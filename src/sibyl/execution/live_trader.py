@@ -5542,6 +5542,13 @@ class LiveTrader:
         quote regime (the S1 re-derivation need). ``setdefault`` for
         spread_cents: the strategy stamps the exact spread it priced against
         when touchable-edge is on. Also feeds the cycle max-age counter.
+
+        The raw two-sided touch (``quote_bid_cents`` / ``quote_ask_cents`` /
+        ``quote_observed_at``, migration 061) is stamped ONLY when the snapshot
+        says the installed quote is ``fresh`` — the freshness gate from the
+        #2046 design (tag ``ref/weather-provenance-2026-08-31``). A producer
+        that already stamped a ``quote_basis`` is final: this fallback never
+        overwrites it.
         """
         info = self._quote_quality_info(signal.contract_id)
         if info is None:
@@ -5549,12 +5556,26 @@ class LiveTrader:
         try:
             if not signal.metadata:
                 signal.metadata = {}
-            signal.metadata["quote_source"] = info.get("source")
             age = info.get("age_s")
+            # A decision-time basis is FINAL. The producer that priced this
+            # signal already recorded what it priced against; this stamp is a
+            # FALLBACK for producers that do not, and it reads the book a second
+            # time. Overwriting here would replace that verdict and back-fill the
+            # keys the producer deliberately omitted — recording a synthetic-
+            # priced decision as real whenever a sweep landed in between. No
+            # producer on main sets `quote_basis` yet; this is the contract for
+            # the first one that does.
+            if signal.metadata.get("quote_basis"):
+                if age is not None:
+                    prev = self._cycle_max_quote_age_s
+                    self._cycle_max_quote_age_s = age if prev is None else max(prev, age)
+                return info
+            signal.metadata["quote_source"] = info.get("source")
             signal.metadata["quote_age_s"] = round(age, 1) if age is not None else None
             if info.get("spread_cents") is not None:
                 signal.metadata.setdefault("spread_cents", info.get("spread_cents"))
-            # The RAW two-sided touch, for every domain (migration 061 columns).
+            # The RAW two-sided touch, for every domain (migration 061 columns) —
+            # but ONLY when it is the touch the decision actually used.
             #
             # `_ledger_quote_fields` reads these off metadata, and its docstring
             # said "only the crypto ladder has a quote to give" — true only
@@ -5565,14 +5586,30 @@ class LiveTrader:
             # baseline: 0 of 4,575 settled rows carried a quote, so entry cost
             # was unknowable and mid could not be separated from the traded side.
             #
+            # `quote_quality` reports whatever quote is INSTALLED, regardless of
+            # age, plus `fresh` (#2055) — while `best_bid_cents`/`best_ask_cents`,
+            # what the strategy priced against, fall back to a synthetic
+            # `mid ± half_spread` once it goes stale. Stamping the stale touch
+            # would attribute the decision to a market nobody consulted — worse
+            # than recording nothing, because a NULL is honestly unknown while a
+            # stale touch looks authoritative and would justify an edge that was
+            # never available. Recording only the used touch makes the persisted
+            # columns a clean biconditional, with no migration to separate the
+            # populations:
+            #
+            #   quote_bid_cents IS NOT NULL  <=>  real fresh two-sided quote used
+            #   quote_bid_cents IS NULL      <=>  synthetic fallback used
+            #
             # Both sides or neither, matching the reader: a lone bid cannot
             # anchor a two-sided baseline, and half a quote stored as a whole one
             # is the fabrication these columns exist to end. `setdefault` so a
             # writer that already stamped an exact touch (the crypto ladder)
             # keeps it — this fills the gap, it does not overrule.
             bid, ask = info.get("bid_cents"), info.get("ask_cents")
+            fresh = bool(info.get("fresh"))
             if (
-                isinstance(bid, int)
+                fresh
+                and isinstance(bid, int)
                 and not isinstance(bid, bool)
                 and isinstance(ask, int)
                 and not isinstance(ask, bool)
@@ -5580,6 +5617,18 @@ class LiveTrader:
                 signal.metadata.setdefault("quote_bid_cents", bid)
                 signal.metadata.setdefault("quote_ask_cents", ask)
                 signal.metadata.setdefault("quote_observed_at", info.get("updated_at"))
+            elif (bid is not None or ask is not None) and "quote_bid_cents" not in signal.metadata:
+                # A quote exists but was not used. Say so, rather than letting
+                # `quote_source` keep naming the venue that supplied it.
+                #
+                # ONLY when nobody else stamped a touch. `directional.py` and the
+                # crypto ladder recorder write the exact touch they priced
+                # against before this runs — that is why the bid/ask above use
+                # `setdefault` — and relabelling such a row `synthetic_stale`
+                # because THIS client's installed quote happens to be stale would
+                # mislabel a genuine touch, breaking the biconditional for the
+                # one domain that already had it right.
+                signal.metadata["quote_source"] = "synthetic_stale"
             if age is not None:
                 prev = self._cycle_max_quote_age_s
                 self._cycle_max_quote_age_s = age if prev is None else max(prev, age)
