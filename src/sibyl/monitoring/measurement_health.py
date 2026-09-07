@@ -623,6 +623,10 @@ _INCOMPLETE_EVENTS_SELECT = (
     "  FROM alpha_event_ledger "
     "  WHERE COALESCE(is_backtest, FALSE) = FALSE AND event_ticker IS NOT NULL "
     "  AND COALESCE(quarantined, FALSE) = FALSE "
+    # Weather ONLY (PR #2014): count the population the scoreboard's completeness
+    # gate actually counts — it excludes the record_only observation rows (see
+    # ``scoreboard._EVENT_PARTITION_SETTLED``); every crypto row is record_only.
+    "  AND (domain <> 'weather' OR COALESCE(record_only, FALSE) = FALSE) "
     "  GROUP BY domain, event_ticker "
     "  HAVING COUNT(*) FILTER (WHERE settled_at IS NOT NULL) > 0 "
     "     AND COUNT(*) FILTER (WHERE settled_at IS NULL) > 0 "
