@@ -6516,10 +6516,20 @@ class LiveTrader:
                     self._forecast_seen.add(signal.contract_id)
             # Mirror the minted provenance into the settlement-pairing registry
             # so the publish site can enrich the SettlementEvent (the join half).
-            reg = self._signal_registry.get(signal.contract_id)
-            if reg is not None:
-                reg["metadata"] = signal.metadata
-                reg["created_at"] = signal.created_at.isoformat()
+            #
+            # DECISION rows only. The registry entry is the signal the strategy
+            # TRADED this cycle; the end-of-cycle weather observation for the
+            # same contract arrives here later under its own identity
+            # (record_only / observation / snapshot_id / forecast_prob / a
+            # different created_at) and must not replace that provenance — the
+            # settlement join would then attribute the fill to an observation
+            # that never traded, on exactly the contracts a decision was made
+            # about. Same discriminator as the `_forecast_seen` bypass above.
+            if not is_observation:
+                reg = self._signal_registry.get(signal.contract_id)
+                if reg is not None:
+                    reg["metadata"] = signal.metadata
+                    reg["created_at"] = signal.created_at.isoformat()
             # `record_prediction` is typed loosely; narrow at the boundary so the
             # caller's "did a row land?" test is a real string check.
             return str(prediction_id) if prediction_id is not None else None

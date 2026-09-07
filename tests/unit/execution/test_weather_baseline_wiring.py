@@ -511,3 +511,52 @@ class TestRecordOnceCollision:
         t = self._trader()
         t._record_alpha_prediction(self._sig())
         assert t._record_alpha_prediction(self._sig()) is None
+
+    # ── the registry mirror: the DECISION signal's provenance must survive ────
+    #
+    # `_record_alpha_prediction` mirrors `metadata` / `created_at` into
+    # `_signal_registry[contract_id]` so the settlement publish site can enrich
+    # the SettlementEvent. The `_forecast_seen` bypass above was given the
+    # observation discriminator; the mirror was not, so for every contract the
+    # strategy TRADED this cycle the end-of-cycle observation overwrote the
+    # decision's provenance with `record_only` / `observation` / `snapshot_id`
+    # and its own created_at — a silent provenance swap on exactly the contracts
+    # a decision was made about.
+
+    def _registered(self, t, sig):
+        """The entry `_process_cycle_signals` creates for an approved signal."""
+        t._signal_registry[sig.contract_id] = {
+            "model_prob": sig.model_prob,
+            "side": sig.side.value,
+            "strategy": "directional",
+            "metadata": sig.metadata,
+            "created_at": sig.created_at.isoformat(),
+        }
+        return t._signal_registry[sig.contract_id]
+
+    def test_an_observation_does_not_clobber_the_decision_signals_registry_entry(self):
+        t = self._trader()
+        decision = self._sig(source="cycle_signal")
+        assert t._record_alpha_prediction(decision) is not None
+        reg = self._registered(t, decision)
+        decision_created_at = reg["created_at"]
+
+        observation = self._sig(record_only=True, observation=True, snapshot_id="x")
+        assert t._record_alpha_prediction(observation) is not None
+
+        assert reg["metadata"] is decision.metadata, "the decision's provenance was replaced"
+        assert "observation" not in reg["metadata"]
+        assert "snapshot_id" not in reg["metadata"]
+        assert reg["created_at"] == decision_created_at
+
+    def test_a_decision_row_still_mirrors_its_minted_provenance(self):
+        """The mirror must keep doing its job for the rows it exists for: the
+        registry entry is created BEFORE the ledger write and must pick up the
+        prediction_id the write minted."""
+        t = self._trader()
+        decision = self._sig(source="cycle_signal")
+        reg = self._registered(t, decision)
+        reg["metadata"] = {}  # the pre-write entry, no provenance yet
+        assert t._record_alpha_prediction(decision) is not None
+        assert reg["metadata"] is decision.metadata
+        assert reg["metadata"].get("prediction_id"), "the minted provenance must reach the join"
