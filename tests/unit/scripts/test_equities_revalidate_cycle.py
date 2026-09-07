@@ -777,26 +777,29 @@ class TestHaltIsClassifiedButNotActuated:
             HALT_ACTUATION_BASIS["n_draws_classified_halt"],
             HALT_ACTUATION_BASIS["n_draws"],
         )
+        # Whitespace-tolerant on purpose (round-4 panel): prose reflows across
+        # `# ` continuation lines and spacing around `=` must not read as drift;
+        # only the NUMBERS are pinned.
+        ws = r"[\s#]*"  # any run of spaces/newlines/`# ` comment leaders
         unit = _unit_text()
-        claims = re.findall(rf"\b({_NUM}) of ({_NUM})\b", unit)
+        claims = re.findall(rf"\b({_NUM}){ws}of{ws}({_NUM})\b", unit)
         assert claims, "the unit header no longer states the count at all"
         for halt, total in claims:
             assert (_num(halt), _num(total)) == (n_halt, n_draws), (
                 f"unit header says '{halt} of {total}'; the module derives {n_halt} of {n_draws}"
             )
-        # The date may wrap onto the next `# ` line of the header.
-        rearm_n = re.findall(r"\(n=(\d+) as of\s+(?:#\s*)?\d{4}-\d{2}-\d{2}", unit)
+        rearm_n = re.findall(rf"\(n\s*=\s*(\d+){ws}as{ws}of{ws}\d{{4}}-\d{{2}}-\d{{2}}", unit)
         assert rearm_n, "the unit's re-arm passage no longer states its n"
         assert all(int(n) == n_draws for n in rearm_n), f"unit re-arm n={rearm_n}, live {n_draws}"
 
         adr = (_REPO / "docs/adr/002-festina-operating-discipline.md").read_text()
-        every = re.search(rf"Every one of the ({_NUM}) classifies HALT", adr)
+        every = re.search(rf"Every\s+one\s+of\s+the\s+({_NUM})\s+classifies\s+HALT", adr)
         assert every, "the ADR no longer states that every recorded draw classifies HALT"
         assert _num(every.group(1)) == n_draws == n_halt, (
             f"ADR says every one of {every.group(1)}; the module derives {n_halt} of {n_draws}"
         )
-        adr_n = re.findall(r"\(n = (\d+), ddof = 1", adr) + re.findall(
-            r"n = (\d+) as of \d{4}-\d{2}-\d{2}", adr
+        adr_n = re.findall(r"\(n\s*=\s*(\d+)\s*,\s*ddof\s*=\s*1", adr) + re.findall(
+            r"n\s*=\s*(\d+)\s+as\s+of\s+\d{4}-\d{2}-\d{2}", adr
         )
         assert len(adr_n) >= 2, "the ADR lost its sd n or its re-arm n"
         assert all(int(n) == n_draws for n in adr_n), f"ADR n={adr_n}, live {n_draws}"
