@@ -102,6 +102,40 @@ class TestNhlAcrossTheYear:
         assert v.state is Expectation.UNKNOWN
 
 
+class TestReplayOneDefectsThroughTheRealRegistry:
+    """The three FALSE_QUIET days replay 1 found, end-to-end. Each row was a
+    listed contract being priced AHEAD of its event; "event today" hid them.
+    """
+
+    def test_nfl_2026_08_30_twelve_week_one_lines_eleven_days_out(self):
+        sun, kickoff = date(2026, 8, 30), date(2026, 9, 10)
+        v = expectation(
+            "nfl",
+            sun,
+            providers=_stack(ScheduleWindow(frozenset({kickoff}), date(2027, 1, 10), "games")),
+        )
+        assert v.state is Expectation.ACTIVE, v.reason
+
+    def test_mlb_all_star_break_with_games_later_that_week(self):
+        break_day = date(2026, 7, 13)
+        w = ScheduleWindow(
+            frozenset({date(2026, 7, 16), date(2026, 7, 17)}), date(2026, 9, 27), "mlb_games"
+        )
+        v = expectation("mlb", break_day, providers=_stack(w))
+        assert v.state is Expectation.ACTIVE, v.reason
+
+    def test_nhl_pre_opener_pricing_is_ACTIVE_and_deep_summer_is_still_QUIET(self):
+        """2026-09-20 sits inside the lookahead of the 10-01 opener: ACTIVE, the
+        safe direction (a silent book then is an alarm, not a hidden one).
+        2026-08-15 does not: QUIET, with the whole season as evidence."""
+        opener = date(2026, 10, 1)
+        w = ScheduleWindow(frozenset({opener}), NHL_LAST, "nhl_games")
+        assert (
+            expectation("nhl", date(2026, 9, 20), providers=_stack(w)).state is Expectation.ACTIVE
+        )
+        assert expectation("nhl", date(2026, 8, 15), providers=_stack(w)).state is Expectation.QUIET
+
+
 class TestOtherDomainsOnDaysTheLedgerNeverSaw:
     def test_equities_on_a_saturday_is_QUIET_by_venue_even_with_coverage(self):
         sat = date(2026, 10, 17)
@@ -138,8 +172,14 @@ class TestOtherDomainsOnDaysTheLedgerNeverSaw:
         )
         assert v.state is Expectation.ACTIVE
 
-    def test_nfl_on_a_bye_free_sunday_is_ACTIVE_and_on_a_tuesday_is_QUIET(self):
-        sun, tue = date(2026, 11, 8), date(2026, 11, 10)
-        w = ScheduleWindow(frozenset({sun}), date(2027, 1, 10), "games")
+    def test_nfl_midweek_is_ACTIVE_because_sunday_is_on_the_slate(self):
+        """A Tuesday in-season has no game, but next Sunday's lines are being
+        priced — replay 1 measured an 11-day lead. Only a window with NO
+        upcoming event within the lookahead is QUIET."""
+        sun, tue, next_sun = date(2026, 11, 8), date(2026, 11, 10), date(2026, 11, 15)
+        w = ScheduleWindow(frozenset({sun, next_sun}), date(2027, 1, 10), "games")
         assert expectation("nfl", sun, providers=_stack(w)).state is Expectation.ACTIVE
-        assert expectation("nfl", tue, providers=_stack(w)).state is Expectation.QUIET
+        assert expectation("nfl", tue, providers=_stack(w)).state is Expectation.ACTIVE
+        # and the same Tuesday with nothing ahead inside the lookahead
+        w_empty_ahead = ScheduleWindow(frozenset({sun}), date(2027, 1, 10), "games")
+        assert expectation("nfl", tue, providers=_stack(w_empty_ahead)).state is Expectation.QUIET

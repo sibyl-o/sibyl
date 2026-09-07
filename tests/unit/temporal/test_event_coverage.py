@@ -25,6 +25,7 @@ from datetime import date, timedelta
 
 from sibyl.temporal import Expectation
 from sibyl.temporal.event_coverage import (
+    ACTIVE_LOOKAHEAD_DAYS,
     ALWAYS_COVERED,
     FORWARD_HORIZON_DAYS,
     EventCoverageProvider,
@@ -56,6 +57,49 @@ class TestTheNamedIncident:
     def test_nhl_opening_night_is_ACTIVE(self):
         w = ScheduleWindow(event_days=frozenset({NHL_OPENER}), horizon=NHL_LAST, source="nhl_games")
         r = EventCoverageProvider(fetch=_fetch_returning(w)).read("nhl", NHL_OPENER)
+        assert r.state is Expectation.ACTIVE
+
+
+class TestASlateToPriceNotAnEventToday:
+    """Replay 1 against the real ledger (2026-09-07) said QUIET on days WITH
+    rows: `sibyl-paper-nfl` wrote 12 distinct KXNFLGAME contracts on Sunday
+    2026-08-30, eleven days before Week-1 kickoff; `sibyl-paper-mlb` wrote a
+    KXMLBGAME row on the All-Star break. A book is active while it has a slate
+    to price, and it starts pricing well ahead. "Event today" was the wrong
+    question; "event within the lookahead" is what the book responds to.
+    """
+
+    def test_the_measured_nfl_lead_is_ACTIVE(self):
+        """Sunday 2026-08-30, kickoff 2026-09-10: 11 days out, rows were written."""
+        sun, kickoff = date(2026, 8, 30), date(2026, 9, 10)
+        w = ScheduleWindow(
+            event_days=frozenset({kickoff}), horizon=date(2027, 1, 10), source="games"
+        )
+        r = EventCoverageProvider(fetch=_fetch_returning(w)).read("nfl", sun)
+        assert r.state is Expectation.ACTIVE, r.reason
+        assert "slate" in r.reason and "11d" in r.reason
+
+    def test_the_lookahead_covers_the_measured_lead_with_margin(self):
+        assert ACTIVE_LOOKAHEAD_DAYS >= 11, (
+            "NFL priced Week 1 eleven days out; a shorter lookahead re-hides it"
+        )
+
+    def test_an_event_beyond_the_lookahead_is_still_QUIET_with_coverage(self):
+        """The lookahead is bounded, or NHL's July would read ACTIVE off a
+        schedule that starts in October."""
+        far = DAY + timedelta(days=ACTIVE_LOOKAHEAD_DAYS + 1)
+        w = ScheduleWindow(event_days=frozenset({far}), horizon=NHL_LAST, source="nhl_games")
+        r = EventCoverageProvider(fetch=_fetch_returning(w)).read("nhl", DAY)
+        assert r.state is Expectation.QUIET
+
+    def test_the_all_star_break_is_ACTIVE_because_next_week_has_games(self):
+        break_day = date(2026, 7, 13)
+        w = ScheduleWindow(
+            event_days=frozenset({date(2026, 7, 16), date(2026, 7, 17)}),
+            horizon=date(2026, 9, 27),
+            source="mlb_games",
+        )
+        r = EventCoverageProvider(fetch=_fetch_returning(w)).read("mlb", break_day)
         assert r.state is Expectation.ACTIVE
 
 
@@ -133,6 +177,12 @@ class TestContinuousDomains:
     def test_weather_is_always_covered(self):
         """Kalshi lists a high-temperature contract for every city every day."""
         assert "weather" in ALWAYS_COVERED
+
+    def test_economics_is_always_covered_because_releases_are_settlements(self):
+        """Replay 1: the release-calendar model said QUIET on 61 of 71 economics
+        days that HAD rows — KXGDP-26Q1-T2.0 priced on 2026-07-08, months before
+        its release. Contracts are listed continuously; releases settle them."""
+        assert "economics" in ALWAYS_COVERED
 
     def test_equities_and_futures_coverage_IS_the_session(self):
         """Their "events" are the NYSE/CME session `venue_session` already

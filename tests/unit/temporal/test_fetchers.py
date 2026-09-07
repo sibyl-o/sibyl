@@ -18,7 +18,7 @@ from the module, not hardcoded — because those tables are the source.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -110,13 +110,30 @@ class TestWindowAndNulls:
         w = default_fetch(db)("nhl", DAY)
         assert w.event_days == frozenset({DAY, date(2026, 10, 2)})
 
-    def test_the_day_query_brackets_as_of_in_UTC(self):
+    def test_the_day_query_brackets_as_of_in_UTC_and_reaches_the_slate(self):
+        """The provider's ACTIVE test looks ahead by ACTIVE_LOOKAHEAD_DAYS. If the
+        query's forward bound stops short of that, the slate is invisible and
+        every pre-event day reads QUIET — replay 1's defect, silently back."""
+        from sibyl.temporal.event_coverage import ACTIVE_LOOKAHEAD_DAYS
+
         db = _FakeDb([], DAY)
         default_fetch(db)("nhl", DAY)
         sql, params = next((s, p) for s, p in db.calls if "max(" not in s)
         start, end = params[0], params[1]
         assert start.tzinfo is UTC and end.tzinfo is UTC
         assert start < datetime(2026, 10, 1, tzinfo=UTC) < end
+        slate_edge = datetime(2026, 10, 1, tzinfo=UTC) + timedelta(days=ACTIVE_LOOKAHEAD_DAYS)
+        assert end > slate_edge, (
+            f"query ends {end.date()} but the provider looks ahead to {slate_edge.date()}"
+        )
+
+    def test_the_mlb_date_query_reaches_the_slate_too(self):
+        from sibyl.temporal.event_coverage import ACTIVE_LOOKAHEAD_DAYS
+
+        db = _FakeDb([], DAY)
+        default_fetch(db)("mlb", DAY)
+        sql, params = next((s, p) for s, p in db.calls if "max(" not in s)
+        assert params[1] >= DAY + timedelta(days=ACTIVE_LOOKAHEAD_DAYS)
 
 
 class TestEconomicsAgainstTheRealTables:
@@ -149,3 +166,10 @@ class TestDispatch:
     def test_unknown_domain_raises_KeyError_for_the_provider_to_render(self):
         with pytest.raises(KeyError):
             default_fetch(_FakeDb([], None))("bonds", DAY)
+
+    def test_economics_is_not_dispatched_it_is_always_covered(self):
+        """The provider never fetches for an ALWAYS_COVERED domain, so a dispatch
+        entry for economics would be dead code — and dead code that LOOKS like
+        the release calendar is how the replay-1 model would creep back."""
+        with pytest.raises(KeyError):
+            default_fetch(_FakeDb([], None))("economics", DAY)

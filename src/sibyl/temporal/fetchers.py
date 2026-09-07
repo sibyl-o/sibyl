@@ -54,17 +54,21 @@ NHL_GAME_TYPES: tuple[str, ...] = ("R", "P")
 #: NFL `game_type` values in `games`: REG, WC, DIV, CON, SB — all real games.
 NFL_GAME_TYPES: tuple[str, ...] = ("REG", "WC", "DIV", "CON", "SB")
 
-#: How many civil days either side of ``as_of`` to load into ``event_days``.
-#: The provider only needs ``as_of`` itself; the slack covers the ET/UTC edge.
-_EVENT_WINDOW_DAYS = 2
+#: Civil days loaded into ``event_days`` around ``as_of``. The provider's ACTIVE
+#: test looks AHEAD by `event_coverage.ACTIVE_LOOKAHEAD_DAYS` (a book prices its
+#: slate before the event), so the forward reach must exceed that or the slate
+#: is invisible and every pre-event day reads QUIET — the replay-1 defect. Two
+#: days back covers the ET/UTC edge for events already under way.
+_EVENT_WINDOW_BACK = 2
+_EVENT_WINDOW_FWD = 16  # >= ACTIVE_LOOKAHEAD_DAYS (14) + ET/UTC slack
 
 _ET_DATE = "({col} AT TIME ZONE 'America/New_York')::date"
 
 
 def _utc_bounds(as_of: date) -> tuple[datetime, datetime]:
-    """A UTC [start, end) that safely contains every ET instant on ``as_of`` ± window."""
-    start = datetime.combine(as_of - timedelta(days=_EVENT_WINDOW_DAYS), datetime.min.time(), UTC)
-    end = datetime.combine(as_of + timedelta(days=_EVENT_WINDOW_DAYS + 1), datetime.min.time(), UTC)
+    """A UTC [start, end) that safely contains every ET instant in the window."""
+    start = datetime.combine(as_of - timedelta(days=_EVENT_WINDOW_BACK), datetime.min.time(), UTC)
+    end = datetime.combine(as_of + timedelta(days=_EVENT_WINDOW_FWD + 1), datetime.min.time(), UTC)
     return start, end
 
 
@@ -103,8 +107,8 @@ def _date_table_fetch(db: _DbLike, *, table: str, date_col: str) -> FetchFn:
     """Fetcher for a table keyed on a civil-date column (MLB)."""
 
     def fetch(domain: str, as_of: date) -> ScheduleWindow:
-        lo = as_of - timedelta(days=_EVENT_WINDOW_DAYS)
-        hi = as_of + timedelta(days=_EVENT_WINDOW_DAYS)
+        lo = as_of - timedelta(days=_EVENT_WINDOW_BACK)
+        hi = as_of + timedelta(days=_EVENT_WINDOW_FWD)
         days = db.fetch_all_dicts(
             f"SELECT DISTINCT {date_col} AS d FROM {table} WHERE {date_col} BETWEEN %s AND %s",
             [lo, hi],
@@ -163,7 +167,10 @@ def default_fetch(db: _DbLike) -> FetchFn:
             db, table="games", ts_col="kickoff", type_col="game_type", types=NFL_GAME_TYPES
         ),
         "mlb": _date_table_fetch(db, table="mlb_games", date_col="game_date"),
-        "economics": calendar_schedule_fetch(),
+        # economics is ALWAYS_COVERED (its contracts are listed continuously;
+        # releases are settlement events), so the provider never fetches for
+        # it. `calendar_schedule_fetch` stays exported for a phase-2
+        # print_schedule clock — the question the release calendar answers.
     }
 
     def fetch(domain: str, as_of: date) -> ScheduleWindow:

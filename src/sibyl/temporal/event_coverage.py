@@ -22,11 +22,16 @@ ACTIVE carries no such burden — an event scheduled today is positive evidence
 regardless of what the table knows about next week. Only QUIET is the claim an
 empty table could fake.
 
-DAY GRANULARITY, deliberately. The consumer asks "should this domain have
-produced any rows in the last N days". At that grain a rained-out game or a
-doubleheader does not change the answer, and game-level precision would make
-every postponement a false alarm. `mlb_games.doubleheader` is therefore
-irrelevant here: two games on one day is one ACTIVE day.
+A SLATE TO PRICE, NOT AN EVENT TODAY. The first replay against the real
+ledger (2026-09-07) said QUIET on 61/71 economics days, 11 NFL days and the
+MLB All-Star break — every one a day WITH rows. The rows were listed
+contracts being priced ahead of their events: 12 KXNFLGAME lines on a Sunday
+eleven days before kickoff, a KXGDP strike months before its release. Event
+day is a SETTLEMENT fact; activity is gated on whether a slate exists. So a
+day is ACTIVE when an event falls within `ACTIVE_LOOKAHEAD_DAYS`, not only
+when one falls today. Day granularity still: a rained-out game or a
+doubleheader does not change the answer, and `mlb_games.doubleheader` is
+irrelevant here — two games on one day is one day with a slate.
 
 PURE. The SQL and the FOMC calendar live behind the injected
 ``fetch(domain, as_of) -> ScheduleWindow`` (see `fetchers.py`), so every rule
@@ -53,15 +58,38 @@ from sibyl.temporal import Expectation, Reading
 #: this set nor SCHEDULED, so every equities verdict was UNKNOWN forever, and
 #: the fake-based unit tests could not see it. `test_registry` now pins the
 #: invariant that every domain reading this clock is in one of the two sets.
-ALWAYS_COVERED: frozenset[str] = frozenset({"crypto", "weather", "equities", "futures"})
+#:
+#: economics joined this set after the first replay against the real ledger:
+#: the calendar-of-releases model said QUIET on 61 of 71 days that HAD rows.
+#: Releases are SETTLEMENT events; the contracts (KXGDP-26Q1-T2.0 priced on
+#: 2026-07-08, months before its release) are listed continuously, so the
+#: book prices something every day. The release calendar remains available
+#: in `fetchers.calendar_schedule_fetch` for a phase-2 print_schedule clock,
+#: which is the question it actually answers.
+ALWAYS_COVERED: frozenset[str] = frozenset(
+    {"crypto", "weather", "equities", "futures", "economics"}
+)
 
 #: Domains whose coverage comes from an ingested schedule via ``fetch``.
-SCHEDULED: frozenset[str] = frozenset({"nhl", "mlb", "nfl", "economics"})
+SCHEDULED: frozenset[str] = frozenset({"nhl", "mlb", "nfl"})
 
 #: Minimum positive forward coverage required before QUIET is allowed. Must be
 #: at least the liveness window it will feed (5 business days ≈ 7 calendar),
 #: or a stall could hide inside it.
 FORWARD_HORIZON_DAYS = 7
+
+#: How far AHEAD a scheduled event makes today ACTIVE.
+#:
+#: A book is active while it has a SLATE TO PRICE, and it starts pricing well
+#: before the event. Measured on the first replay against the real ledger:
+#: `sibyl-paper-nfl` wrote 12 distinct KXNFLGAME contracts on 2026-08-30, a
+#: Sunday with no game, eleven days before Week-1 kickoff; `sibyl-paper-mlb`
+#: wrote a KXMLBGAME row on the 2026-07-13 All-Star break. "Is there an event
+#: TODAY" said QUIET on both — the dangerous direction, hiding real activity —
+#: and the harness's STOP condition caught it. "Is there an event within the
+#: next 14 days" is what a book actually responds to. 14 covers the measured
+#: 11-day NFL lead with margin and still leaves NHL's July QUIET.
+ACTIVE_LOOKAHEAD_DAYS = 14
 
 
 @dataclass(frozen=True)
@@ -88,9 +116,16 @@ FetchFn = Callable[[str, date], ScheduleWindow]
 class EventCoverageProvider:
     clock = "event_coverage"
 
-    def __init__(self, fetch: FetchFn, *, horizon_days: int = FORWARD_HORIZON_DAYS) -> None:
+    def __init__(
+        self,
+        fetch: FetchFn,
+        *,
+        horizon_days: int = FORWARD_HORIZON_DAYS,
+        lookahead_days: int = ACTIVE_LOOKAHEAD_DAYS,
+    ) -> None:
         self._fetch = fetch
         self._horizon_days = horizon_days
+        self._lookahead_days = lookahead_days
 
     def read(self, domain: str, as_of: date) -> Reading:
         if domain in ALWAYS_COVERED:
@@ -115,11 +150,24 @@ class EventCoverageProvider:
                 reason=f"schedule source unavailable: {type(exc).__name__}: {exc}",
             )
 
-        if as_of in window.event_days:
+        # ACTIVE while there is a slate to price: an event today OR within the
+        # lookahead. Books price Week 1 eleven days out; the All-Star break has
+        # next week's games on it. Event-day-only said QUIET on both (replay 1).
+        slate_end = as_of + timedelta(days=self._lookahead_days)
+        upcoming = sorted(d for d in window.event_days if as_of <= d <= slate_end)
+        if upcoming:
+            nearest = upcoming[0]
+            if nearest == as_of:
+                when = "today"
+            else:
+                when = f"in {(nearest - as_of).days}d ({nearest.isoformat()})"
             return Reading(
                 clock=self.clock,
                 state=Expectation.ACTIVE,
-                reason=f"event scheduled {as_of.isoformat()} ({window.source})",
+                reason=(
+                    f"slate to price: {len(upcoming)} event day(s) within "
+                    f"{self._lookahead_days}d, nearest {when} ({window.source})"
+                ),
             )
         if window.horizon is None:
             return Reading(
