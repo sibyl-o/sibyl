@@ -29,14 +29,66 @@ import statistics
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:  # import-time cost stays out of the trading path
+    from sibyl.autopilot.equities_gate import BarResolution
 
 from sibyl.trading.festina._stats import rank_correlation
 
 logger = logging.getLogger(__name__)
+
+
+class _InstanceOnlyFlag:
+    """A derived boolean that REFUSES class-level access instead of lying.
+
+    ``STATIC_BASELINE_RELIABLE`` was a plain class attribute for a long time, so
+    ``Tournament.STATIC_BASELINE_RELIABLE`` was a legitimate, and False, read.
+    Turning it into a ``property`` silently changes that read to the descriptor
+    OBJECT — which is truthy, so a class-level check would flip from "do not
+    auto-prune" to "auto-prune" for every domain, including the binary ones
+    whose safety depends on it being False.
+
+    Raising is the only option that cannot be mistaken for an answer: a silent
+    truthy value re-creates, inside this fix, exactly the failure it addresses.
+    """
+
+    def __init__(self, func: Any) -> None:
+        self._func = func
+        self.__doc__ = func.__doc__
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self._name = name
+
+    def __get__(self, obj: Any, objtype: type | None = None) -> Any:
+        if obj is None:
+            raise AttributeError(
+                f"{self._name} is instance-only — it is DERIVED from whether this "
+                "instance's bar resolved with provenance. Class-level access "
+                "would yield a truthy descriptor and silently enable auto-prune. "
+                "Construct the tournament and read it from the instance."
+            )
+        return self._func(obj)
+
+    def __set__(self, obj: Any, value: Any) -> None:
+        """Refuse assignment — and this is what makes it a DATA descriptor.
+
+        Without `__set__` this is a NON-data descriptor, so `t.FLAG = True`
+        succeeds by writing the instance `__dict__`, which then WINS over the
+        descriptor on every later read. The hand-set flag would be back, exactly
+        the thing this class exists to prevent, and silently. Defining `__set__`
+        closes the write and makes reads take precedence over `__dict__` too.
+        """
+        raise AttributeError(
+            f"{self._name} is derived and read-only — it reflects whether this "
+            "instance's bar resolved with provenance. Assigning to it would "
+            "restore the hand-set flag that vouched for a retired measurement "
+            "for four weeks. Change the BAR, not the badge."
+        )
 
 
 def _tournament_adr005_bypass() -> bool:
@@ -149,6 +201,96 @@ def default_leaderboard_path(domain: str) -> Path:
     if domain == "equities":
         return DEFAULT_LEADERBOARD_PATH
     return Path(f"data/research/tournament_leaderboard_{domain}.json")
+
+
+class ReasonCode(StrEnum):
+    """Stable identity for a rejection/promotion rule (#2005).
+
+    The archive keys idempotency on the REASON, and until now that meant
+    normalising a human-readable f-string: a prefix allowlist plus a
+    numeric-collapsing regex inferring identity from display text. That
+    inference missed four families across three review passes --
+    ``backtest_gate_error`` (round 1), the SIGN on ``mean_ic``/``ci_low`` and
+    the categorical tail of ``backtest_gate_hold`` (round 2), then
+    ``degenerate: pred_std`` and the ADR-016 posterior floor, found only by
+    reading source. Enumerating by hand does not converge.
+
+    A code is declared AT the emission site, so a new rule cannot silently
+    inherit another's identity, and rewording a message cannot change a key.
+    """
+
+    NO_MEAN_IC = "no_mean_ic"
+    #: No bar could be resolved at all — distinct from MEAN_IC_BELOW_BAR, which
+    #: asserts a comparison actually happened. Collapsing the two would record a
+    #: measurement that was never taken.
+    NO_BASELINE_BAR = "no_baseline_bar"
+    MEAN_IC_BELOW_BAR = "mean_ic_below_bar"
+    STREAK_BELOW_REQUIRED = "streak_below_required"
+    DSR_BELOW_FLOOR = "dsr_below_floor"
+    DSR_UNCOMPUTABLE = "dsr_uncomputable"
+    PRED_STD_DEGENERATE = "pred_std_degenerate"
+    POSTERIOR_FLOOR = "posterior_floor"
+    LOST_TO_BASELINE = "lost_to_baseline"
+    BASELINE_NOT_A_CANDIDATE = "baseline_not_a_candidate"
+    INCUMBENT_SELF_PROMOTION = "incumbent_self_promotion"
+    ALREADY_SHADOW = "already_shadow"
+    STRICT_GATES_PASS = "strict_gates_pass"
+    BACKTEST_GATE_HOLD = "backtest_gate_hold"
+    BACKTEST_GATE_PASS = "backtest_gate_pass"
+    BACKTEST_GATE_ERROR = "backtest_gate_error"
+    BACKTEST_GATE_SKIPPED = "backtest_gate_skipped"
+    ADR005_HOLD = "adr005_hold"
+    ADR005_EVAL_ERROR = "adr005_eval_error"
+    SPEC_ERROR = "spec_error"
+    REGISTER_ERROR = "register_error"
+    REGISTRY_PROMOTE_FAILED = "registry_promote_failed"
+    ARTIFACT_REGISTERED = "artifact_registered"
+    ARTIFACT_ALREADY_REGISTERED = "artifact_already_registered"
+
+
+class Reason(str):
+    """A reason string that CARRIES its stable code.
+
+    Deliberately a ``str`` subclass. Every existing consumer -- logs, the
+    ``reason_code`` column, ``AutoPromoteDecision.reason`` comparisons, the
+    ``== BASELINE_REASON`` check -- keeps working untouched, so this is not a
+    breaking refactor of ~20 emission sites and their readers. What it adds is
+    ``.code``: an identity declared where the rejection is decided rather than
+    reverse-engineered from display text downstream.
+
+    ``DSR_UNCOMPUTABLE`` is a SEPARATE code from ``DSR_BELOW_FLOOR`` on purpose:
+    "could not be computed" and "computed and too low" are different causal
+    stories, and collapsing them would destroy a distinction the archive exists
+    to record. That was decided by argument in an earlier review; here it is
+    decided by construction.
+
+    TWO TRAPS, both deliberate, both load-bearing on the ``str`` inheritance
+    that makes this non-breaking (panel #2020 flagged both; neither is fixed by
+    overriding, because the override would destroy the compatibility that is
+    this class's entire reason to exist):
+
+    1. ``==`` and ``hash`` are ``str``'s, so two DIFFERENT codes sharing detail
+       text compare equal and collapse to one entry in a ``set``/``dict``.
+       Overriding ``__eq__`` would break ``decision.reason == BASELINE_REASON``.
+       So: NEVER key a container on a ``Reason``. Key on ``reason.code``.
+    2. Every ``str`` operation returning a new object -- ``.strip()``, ``+``,
+       slicing, an f-string -- yields a plain ``str`` and DROPS ``.code``,
+       after which the key path silently falls back to the legacy normaliser
+       and produces a DIFFERENT key for the same rule, forking the archive.
+       No live path does this today (emission goes straight to ``_verdict_key``
+       with no string op between), and ``test_reason_code_survives_to_the_key``
+       pins that. Do not insert one.
+
+    ``.code`` DOES survive ``pickle``, ``copy`` and ``deepcopy`` (3.11+ restores
+    slot state after ``__getnewargs__``); that was measured, not assumed.
+    """
+
+    __slots__ = ("code",)
+
+    def __new__(cls, code: ReasonCode, detail: str = "") -> Reason:
+        obj = super().__new__(cls, detail or code.value)
+        obj.code = code  # type: ignore[attr-defined]
+        return obj
 
 
 @dataclass
@@ -295,11 +437,22 @@ def deflated_sharpe_ratio(
     var_sr = (1.0 - skew * sample_sharpe + (kurtosis - 1) / 4.0 * sample_sharpe**2) / (
         n_observations - 1
     )
-    if var_sr <= 0:
+    # NaN-BLIND GUARDS (panel #2020, confirmed reachable). `var_sr <= 0` is
+    # False for NaN, so a non-finite sample_sharpe used to fall through to
+    # erfc and return NaN -- and NaN then PASSED the promotion gate, because
+    # `nan < dsr_floor` is also False. The fail direction was OPEN on a gate
+    # whose entire job is to refuse. Reachable: one NaN daily return makes
+    # statistics.stdev NaN, `std <= 0` is NaN-blind too, so per_period_sharpe
+    # returns NaN and it arrives here. Refuse non-finite input up front and
+    # never emit a non-finite DSR -- 0.0 is the conservative pole (reject).
+    if not math.isfinite(sample_sharpe):
+        return 0.0
+    if not math.isfinite(var_sr) or var_sr <= 0:
         return 1.0 if sample_sharpe > sr_zero else 0.0
     z = (sample_sharpe - sr_zero) / math.sqrt(var_sr)
     # Standard normal CDF via erfc (no scipy needed)
-    return 0.5 * math.erfc(-z / math.sqrt(2.0))
+    result = 0.5 * math.erfc(-z / math.sqrt(2.0))
+    return result if math.isfinite(result) else 0.0
 
 
 def compute_round_ic(predictions: list[float], realized: list[float]) -> tuple[float | None, int]:
@@ -468,18 +621,28 @@ class Tournament:
     # Whether the static ``baseline_ic`` is a trustworthy auto-PRUNE threshold
     # absent a measured baseline challenger. False by default (conservative — a
     # new domain must not auto-deactivate challengers against an unverified
-    # constant). EquityTournament sets True: its 0.139 is v7's measured rank IC.
-    # The binary-domain subclasses leave it False — their ``1−Brier`` constants
-    # (0.55–0.80) sit far above live skill and would over-prune (re-audit
-    # 2026-06-10). Promotion gating still uses ``_baseline_reference_ic()``.
-    STATIC_BASELINE_RELIABLE: bool = False
+    # constant). The binary-domain subclasses leave it False — their ``1−Brier``
+    # constants (0.55–0.80) sit far above live skill and would over-prune
+    # (re-audit 2026-06-10). ``EquityTournament`` DERIVES it from whether its bar
+    # resolved with provenance; it is no longer a hand-set literal, because a
+    # hand-set ``True`` kept vouching for ``0.139`` for four months after ADR-028
+    # retired the measurement. Promotion gating uses ``_baseline_reference_ic()``.
+    #
+    # Exposed as a PROPERTY so a subclass can derive it. A plain class attribute
+    # can only be overridden by another constant, which is the shape that let a
+    # hand-set ``True`` outlive the number it vouched for.
+    _STATIC_BASELINE_RELIABLE: bool = False
+
+    @_InstanceOnlyFlag
+    def STATIC_BASELINE_RELIABLE(self) -> bool:  # noqa: N802 — long-standing public name
+        return self._STATIC_BASELINE_RELIABLE
 
     def __init__(
         self,
         *,
         domain: str = "equities",
         state_path: Path | str | None = None,
-        baseline_ic: float = 0.139,  # equities_v7 reference
+        baseline_ic: float | None = None,
         promotion_ic_delta: float = 0.01,
         promotion_streak_required: int = 4,
         max_active: int = MAX_ACTIVE_CHALLENGERS,
@@ -599,9 +762,27 @@ class Tournament:
         # no auto-prune; the max_active cap + manual prune still bound the board.
         if self._measured_baseline_ic() is None and not self.STATIC_BASELINE_RELIABLE:
             logger.info(
-                "prune skipped: no measured baseline and static bar (%.3f) is not a "
+                "prune skipped: no measured baseline and static bar (%s) is not a "
                 "reliable prune threshold for this domain",
                 self.baseline_ic,
+            )
+            return []
+        # A resolvable bar is a PRECONDITION for deactivating anything. Resolve it
+        # ONCE, here, rather than per-entry inside the loop: a bar that changed
+        # mid-sweep would deactivate challengers against different thresholds and
+        # the log would show only the last one. `None` reaching this point means
+        # the guard above passed on a measured baseline that has since gone away,
+        # or a subclass set STATIC_BASELINE_RELIABLE without a resolvable bar —
+        # either way, refusing is the only safe direction. A missed prune costs
+        # compute; a wrong prune destroys a challenger's history.
+        bar = self._baseline_reference_ic()
+        if bar is None:
+            logger.error(
+                "prune REFUSED for domain=%s: no bar could be resolved (measured "
+                "baseline absent and static bar has no provenance). Nothing was "
+                "deactivated. This is fail-closed, not a no-op: fix the bar's "
+                "provenance before auto-prune can run again.",
+                self.domain,
             )
             return []
         leaderboard = self.compute_leaderboard()
@@ -617,18 +798,40 @@ class Tournament:
                 continue  # not enough rounds yet — give it a fair shot
             if entry.consecutive_lead_rounds > 0:
                 continue  # currently leading — keep
-            if entry.mean_ic is None or entry.mean_ic >= self._baseline_reference_ic():
+            if entry.mean_ic is None or entry.mean_ic >= bar:
                 continue  # beating (or matching) baseline — keep
             # `registry` is forwarded so the deactivation actually reaches the
             # archive; without it the write silently no-ops (see
             # deactivate_challenger's docstring).
             self.deactivate_challenger(
-                entry.challenger_name, reason="lost_to_baseline", registry=registry
+                entry.challenger_name, reason=Reason(ReasonCode.LOST_TO_BASELINE), registry=registry
             )
             pruned.append(entry.challenger_name)
         if pruned:
-            logger.info("pruned %d underperforming challenger(s): %s", len(pruned), pruned)
+            # Stamp the BAR, not just the names. When a bar is later found to
+            # have been wrong — which is exactly what ADR-028 did to 0.139 — the
+            # only way to answer "which deactivations used the bad bar?" is if
+            # the bar travelled with the decision. Names alone cannot be
+            # re-adjudicated after the fact.
+            logger.info(
+                "pruned %d underperforming challenger(s) against bar=%.6f (source=%s): %s",
+                len(pruned),
+                bar,
+                "measured_baseline"
+                if self._measured_baseline_ic() is not None
+                else self._static_bar_source(),
+                pruned,
+            )
         return pruned
+
+    def _static_bar_source(self) -> str:
+        """Where the static bar came from, for the prune audit trail.
+
+        Overridden by subclasses that resolve their bar from an artifact. The
+        base answer is honest about the bar being a constructor argument with no
+        provenance attached.
+        """
+        return "static_constructor_arg"
 
     def list_challengers(self, *, active_only: bool = True) -> list[ChallengerSpec]:
         out = []
@@ -778,6 +981,71 @@ class Tournament:
 
     # ---- internal ----------------------------------------------------
 
+    #: Minimum days between two rounds for BOTH to count toward a promotion
+    #: streak. ADR-005's bar is "≥4 consecutive WEEKS of sustained
+    #: out-performance"; this function counts ROUNDS, and until #2006 nothing
+    #: tied the two together — the weekly cadence lived only in the systemd
+    #: timer. Four `tournament_round.py --all-active` runs in one morning
+    #: therefore satisfied a month-long gate.
+    #:
+    #: 6, not 7: the timer has jitter and DST moves an hour, so a strict 7 would
+    #: reject legitimately-weekly rounds. 6 admits weekly cadence and rejects
+    #: anything that could plausibly be a same-week re-run.
+    #:
+    #: This is a MINIMUM only. Whether a LONG gap (a skipped week) should reset
+    #: the streak is a separate policy question for ADR-005 and is deliberately
+    #: NOT decided here — a minimum leaves that behaviour exactly as it was.
+    #:
+    #: PER-CLASS, and 0 disables it. Verified against the live state files
+    #: rather than assumed: the binary/equities domains stamp ``round_at`` with
+    #: a full aware TIMESTAMP and run weekly, so two runs in one morning make
+    #: two distinct cohorts — that is where the bug lives. The sleeve boards
+    #: (``tournament_state_options``/``_options_python``/``_rstrat``) stamp a
+    #: DATE and run Mon–Fri by design, so two runs on one day already collapse
+    #: into one ``rounds_by_at`` key with no spacing rule at all.
+    #: ``StrategyTournament`` therefore overrides this to 0 — see its own note.
+    MIN_ROUND_SPACING_DAYS: int = 6
+
+    @classmethod
+    def _rounds_are_spaced(cls, newer_at: str, older_at: str) -> bool:
+        """True when two ``round_at`` stamps are far enough apart to count as
+        separate evidence.
+
+        The spacing is the statistical content of the claim, not decoration:
+        four rounds in one morning are four correlated draws from ONE regime;
+        four weekly rounds are four semi-independent observations. Counting the
+        former as "4 consecutive weeks" is self-deception, and the realistic
+        trigger is benign — a missed cron, then a hand-run catch-up round.
+
+        An unparseable stamp returns False (does not count). Refusing to credit
+        a round we cannot place in time is the conservative direction.
+        """
+        if cls.MIN_ROUND_SPACING_DAYS <= 0:
+            # Rule disabled for this board. Short-circuit BEFORE parsing: with a
+            # 0 minimum every gap qualifies anyway, and falling through would
+            # let the unparseable-stamp guard below skip rounds that a board
+            # with no spacing rule should still count.
+            return True
+        try:
+            newer = datetime.fromisoformat(str(newer_at))
+            older = datetime.fromisoformat(str(older_at))
+        except (TypeError, ValueError):
+            return False
+        # PANEL-FOUND: an earlier revision refused a naive/aware MIX outright,
+        # reasoning that a promotion gate should not guess a timezone. But with
+        # the ordering above a refusal skips a WIN, silently truncating a real
+        # streak -- and every writer in this codebase stamps UTC (the domain
+        # boards carry explicit `+00:00`; the sleeve boards carry a bare date).
+        # Assuming UTC for a naive stamp is therefore reading the data as
+        # written, not guessing. A worst-case error is hours; the threshold is
+        # days.
+        newer = newer.replace(tzinfo=UTC) if newer.tzinfo is None else newer
+        older = older.replace(tzinfo=UTC) if older.tzinfo is None else older
+        # total_seconds(), not `.days`: timedelta.days floors toward negative
+        # infinity, so abs((-6.9 days).days) is 7 -- a 6.9-day gap would read as
+        # 7 in one direction and 6 in the other.
+        return abs((newer - older).total_seconds()) >= cls.MIN_ROUND_SPACING_DAYS * 86400
+
     def _consecutive_lead_streak(self, challenger_name: str) -> int:
         """How many of the most-recent rounds did this challenger lead by ≥promotion_ic_delta?"""
         # Walk rounds chronologically newest-first per round_at timestamp.
@@ -787,6 +1055,7 @@ class Tournament:
             rounds_by_at.setdefault(r.round_at, {})[r.challenger_name] = r
         sorted_ats = sorted(rounds_by_at.keys(), reverse=True)
         streak = 0
+        last_counted_at: str | None = None
         for at in sorted_ats:
             cohort = rounds_by_at[at]
             this_r = cohort.get(challenger_name)
@@ -796,13 +1065,32 @@ class Tournament:
                 (r.ic for n, r in cohort.items() if n != challenger_name and r.ic is not None),
                 default=None,
             )
-            # Lead iff IC > baseline + delta AND > all other challengers
-            if this_r.ic > self._baseline_reference_ic() + self.promotion_ic_delta and (
-                best_other is None or this_r.ic > best_other
+            # Lead iff IC > baseline + delta AND > all other challengers.
+            # An unresolvable bar ends the streak rather than extending it: a
+            # lead is a claim measured AGAINST something, and without a bar
+            # there is nothing to have led.
+            _bar = self._baseline_reference_ic()
+            if _bar is None or not (
+                this_r.ic > _bar + self.promotion_ic_delta
+                and (best_other is None or this_r.ic > best_other)
             ):
-                streak += 1
-            else:
                 break
+            # PANEL-FOUND (7/7): the spacing check MUST come after the win/lose
+            # decision above. An earlier revision skipped a too-close round
+            # BEFORE evaluating it, so a LOSING round sitting within the window
+            # of a counted win was never examined -- it was laundered, and the
+            # streak sailed past it. That made the gate LOOSER, the exact
+            # opposite of this fix's purpose, and it was reachable through the
+            # same benign trigger the fix cites: a missed cron, then a catch-up
+            # round that happens to lose.
+            #
+            # Ordered this way a loss ALWAYS breaks the streak, and spacing only
+            # decides whether a WIN is fresh evidence or a re-run of evidence
+            # already counted.
+            if last_counted_at is not None and not self._rounds_are_spaced(last_counted_at, at):
+                continue
+            streak += 1
+            last_counted_at = at
         return streak
 
     @staticmethod
@@ -902,7 +1190,7 @@ class Tournament:
                 return sum(ics) / len(ics)
         return None
 
-    def _baseline_reference_ic(self) -> float:
+    def _baseline_reference_ic(self) -> float | None:
         """The IC bar a challenger must clear — the LIVE baseline, not a guess.
 
         Prefers the measured mean IC of the in-roster baseline challenger
@@ -915,6 +1203,13 @@ class Tournament:
         "beat production" mean beating production's MEASURED performance in the
         same window, for every domain. Falls back to the static ``baseline_ic``
         until a baseline challenger has rounds.
+
+        Returns ``None`` when there is neither a measured baseline nor a static
+        bar with provenance. That is a REFUSAL, not a zero: callers must decide
+        what to do without a bar rather than receive a number that compares
+        against nothing. Before ADR-028 this could not happen, because the base
+        class shipped ``baseline_ic = 0.139`` as a default and every caller got a
+        confident answer derived from a retired measurement.
         """
         measured = self._measured_baseline_ic()
         return measured if measured is not None else self.baseline_ic
@@ -928,7 +1223,10 @@ class Tournament:
     ) -> bool:
         if mean_ic is None:
             return False
-        if mean_ic < self._baseline_reference_ic() + self.promotion_ic_delta:
+        bar = self._baseline_reference_ic()
+        if bar is None:
+            return False  # no bar, no promotion — fail closed
+        if mean_ic < bar + self.promotion_ic_delta:
             return False
         if consecutive < self.promotion_streak_required:
             return False
@@ -1008,7 +1306,7 @@ class Tournament:
         if self._is_baseline(
             entry.challenger_name, self.state.challengers.get(entry.challenger_name)
         ):
-            return False, BASELINE_REASON
+            return False, Reason(ReasonCode.BASELINE_NOT_A_CANDIDATE, BASELINE_REASON)
 
         dsr_floor = dsr_floor if dsr_floor is not None else self.AUTO_PROMOTE_DSR_FLOOR
         streak_required = (
@@ -1022,13 +1320,25 @@ class Tournament:
         min_pred_std = min_pred_std if min_pred_std is not None else self.AUTO_PROMOTE_MIN_PRED_STD
 
         if entry.mean_ic is None:
-            return False, "no_mean_ic"
+            return False, Reason(ReasonCode.NO_MEAN_IC)
         baseline_ref = self._baseline_reference_ic()
+        if baseline_ref is None:
+            return (
+                False,
+                Reason(
+                    ReasonCode.NO_BASELINE_BAR,
+                    "no baseline bar could be resolved — refusing to promote "
+                    "against an unknown threshold",
+                ),
+            )
         if entry.mean_ic < baseline_ref + ic_delta_required:
             return (
                 False,
-                f"mean_ic {entry.mean_ic:.4f} below baseline+delta "
-                f"({baseline_ref:.4f}+{ic_delta_required:.4f})",
+                Reason(
+                    ReasonCode.MEAN_IC_BELOW_BAR,
+                    f"mean_ic {entry.mean_ic:.4f} below baseline+delta "
+                    f"({baseline_ref:.4f}+{ic_delta_required:.4f})",
+                ),
             )
         # ADR-016 conjunctive posterior floor (dark by default). ADDS a
         # confidence requirement on top of the IC point check above — never
@@ -1043,19 +1353,46 @@ class Tournament:
         if entry.consecutive_lead_rounds < streak_required:
             return (
                 False,
-                f"streak {entry.consecutive_lead_rounds} below required {streak_required}",
+                Reason(
+                    ReasonCode.STREAK_BELOW_REQUIRED,
+                    f"streak {entry.consecutive_lead_rounds} below required {streak_required}",
+                ),
             )
-        if entry.deflated_sharpe is None or entry.deflated_sharpe < dsr_floor:
-            dsr_str = "None" if entry.deflated_sharpe is None else f"{entry.deflated_sharpe:.3f}"
-            return False, f"DSR {dsr_str} below floor {dsr_floor:.3f}"
+        # Defence in depth: deflated_sharpe_ratio no longer emits a non-finite
+        # value, but this gate must not depend on its caller for a fail-CLOSED
+        # property. `nan < floor` is False, so an unguarded comparison would
+        # let a NaN through the one check meant to stop it.
+        # Bound to a local so the narrowing is LOCAL: a `_dsr_uncomputable`
+        # boolean left the `<` comparison resting on a non-local invariant that
+        # the type checker could not see and a reader had to reconstruct.
+        dsr_value = entry.deflated_sharpe
+        if dsr_value is None or not math.isfinite(dsr_value):
+            dsr_str = "None" if dsr_value is None else f"{dsr_value:.3f}"
+            # Prose says UNCOMPUTABLE, not "below floor" -- NaN is neither
+            # computed nor below anything. Saying "below floor" for a value
+            # that was never computed is the review-corrupting kind of wrong
+            # comment. Safe to word honestly now: since #2005 the archive key
+            # comes from the CODE, so message text no longer moves it.
+            return False, Reason(
+                ReasonCode.DSR_UNCOMPUTABLE,
+                f"DSR {dsr_str} uncomputable (floor {dsr_floor:.3f})",
+            )
+        if dsr_value < dsr_floor:
+            return False, Reason(
+                ReasonCode.DSR_BELOW_FLOOR,
+                f"DSR {dsr_value:.3f} below floor {dsr_floor:.3f}",
+            )
         # D2 degeneracy-guard — fail-open on None (see docstring).
         if entry.pred_std is not None and entry.pred_std < min_pred_std:
             return (
                 False,
-                f"degenerate: pred_std {entry.pred_std:.4f} below floor "
-                f"{min_pred_std:.4f} (hollow expert — pinned predictions)",
+                Reason(
+                    ReasonCode.PRED_STD_DEGENERATE,
+                    f"degenerate: pred_std {entry.pred_std:.4f} below floor "
+                    f"{min_pred_std:.4f} (hollow expert — pinned predictions)",
+                ),
             )
-        return True, "auto:strict_gates"
+        return True, Reason(ReasonCode.STRICT_GATES_PASS, "auto:strict_gates")
 
     def _posterior_floor(
         self, entry: LeaderboardEntry, bar: float, n_active: int | None
@@ -1069,6 +1406,13 @@ class Tournament:
         the already-passed point check, so a posterior fault can never move the
         gate beyond today's behaviour.
         """
+        baseline_ref = self._baseline_reference_ic()
+        if baseline_ref is None:
+            # Explicit, not via the except below. Passing None would raise inside
+            # the posterior and be swallowed as "posterior_error", which reads in
+            # the log like a numerical fault in the posterior rather than a
+            # missing bar. The gate outcome is identical; the DIAGNOSIS is not.
+            return True, float("nan"), "no_baseline_bar:defer_to_point_check"
         try:
             from sibyl.research import tournament_posteriors as _tp
 
@@ -1077,7 +1421,7 @@ class Tournament:
             ]
             return _tp.posterior_confidence(
                 self.domain,
-                self._baseline_reference_ic(),
+                baseline_ref,
                 rounds,
                 bar=bar,
                 n_active=max(1, n_active or 1),
@@ -1119,13 +1463,19 @@ class Tournament:
                 incumbent = spec.parent_model_id or "crypto_v16b"
                 report = gate_fn(spec.name, incumbent, as_of_end=today, domain="crypto")
             else:
-                return True, "backtest_gate:skipped_ungated_domain"
+                return True, Reason(
+                    ReasonCode.BACKTEST_GATE_SKIPPED, "backtest_gate:skipped_ungated_domain"
+                )
         except Exception as exc:  # noqa: BLE001 — fail-closed: gate error ⇒ hold
             logger.warning("backtest gate errored for %s — holding: %s", spec.name, exc)
-            return False, f"backtest_gate_error:{exc}"
+            return False, Reason(ReasonCode.BACKTEST_GATE_ERROR, f"backtest_gate_error:{exc}")
         if report.promote_to_shadow:
-            return True, f"backtest_gate_pass:{report.verdict.reason}"
-        return False, f"backtest_gate_hold:{report.verdict.reason}"
+            return True, Reason(
+                ReasonCode.BACKTEST_GATE_PASS, f"backtest_gate_pass:{report.verdict.reason}"
+            )
+        return False, Reason(
+            ReasonCode.BACKTEST_GATE_HOLD, f"backtest_gate_hold:{report.verdict.reason}"
+        )
 
     def _ensure_shadow_artifact(
         self, spec: ChallengerSpec, model_id: str, registry: Any, *, _register_fn: Any = None
@@ -1141,7 +1491,7 @@ class Tournament:
         if hasattr(registry, "get"):
             try:
                 if registry.get(model_id) is not None:
-                    return True, "artifact_already_registered"
+                    return True, Reason(ReasonCode.ARTIFACT_ALREADY_REGISTERED)
             except Exception:  # noqa: BLE001 — infra hiccup: let register/backstop handle
                 logger.debug("registry.get(%s) errored; attempting register", model_id)
         # The full-data retrain path (_train_and_register_full_data) is equities-specific
@@ -1157,8 +1507,8 @@ class Tournament:
             register_fn(spec, model_id, registry)
         except Exception as exc:  # noqa: BLE001 — fail-closed: never promote unregistered
             logger.warning("T3 registration failed for %s — holding: %s", model_id, exc)
-            return False, f"register_error:{exc}"
-        return True, "artifact_registered"
+            return False, Reason(ReasonCode.REGISTER_ERROR, f"register_error:{exc}")
+        return True, Reason(ReasonCode.ARTIFACT_REGISTERED)
 
     def _pre_register_live_trial(
         self, model_id: str, spec: dict[str, Any], registry: Any, *, _db: Any = None
@@ -1480,6 +1830,20 @@ class Tournament:
         component. Two runs of the same RULE therefore archive ONE verdict, and
         the exact measurement that round is preserved in the row.
         """
+        # #2005: a Reason DECLARES its code at the emission site, so no
+        # inference is needed. The string normalisation below is now the LEGACY
+        # path -- it serves reasons that predate the enum (rows already in the
+        # archive, and any producer not yet converted). It is kept rather than
+        # deleted precisely because it must keep resolving those, but nothing
+        # new should depend on it: four families escaped it across three
+        # review passes.
+        code = getattr(reason, "code", None)
+        if code is not None:
+            # `.value`, never `str(code)`: this IS the archive key, and
+            # `str()` on a plain Enum yields "ReasonCode.NO_MEAN_IC". One
+            # base-class edit would silently re-key the whole archive with
+            # no type error to catch it.
+            return str(code.value)
         text = (reason or "").strip() or "unknown"
         for prefix in cls._VARIABLE_REASON_PREFIXES:
             if text == prefix or text.startswith(prefix + ":"):
@@ -1713,7 +2077,7 @@ class Tournament:
                                 challenger_name=entry.challenger_name,
                                 model_id=model_id,
                                 promoted=False,
-                                reason=f"adr005_gate:{pre.reason}",
+                                reason=Reason(ReasonCode.ADR005_HOLD, f"adr005_gate:{pre.reason}"),
                             )
                         )
                         continue
@@ -1728,7 +2092,9 @@ class Tournament:
                             challenger_name=entry.challenger_name,
                             model_id=model_id,
                             promoted=False,
-                            reason=f"adr005_gate:eval_error:{gate_exc}",
+                            reason=Reason(
+                                ReasonCode.ADR005_EVAL_ERROR, f"adr005_gate:eval_error:{gate_exc}"
+                            ),
                         )
                     )
                     continue
@@ -1750,7 +2116,7 @@ class Tournament:
                             challenger_name=entry.challenger_name,
                             model_id=model_id,
                             promoted=False,
-                            reason=f"spec_error:{exc}",
+                            reason=Reason(ReasonCode.SPEC_ERROR, f"spec_error:{exc}"),
                         )
                     )
                     continue
@@ -1954,6 +2320,55 @@ class Tournament:
 # ---------------------------------------------------------------------
 
 
+def _invalid_bar_reason(value: Any) -> str:
+    """Why ``value`` is not a usable IC bar, or "" if it is.
+
+    The SAME shape checks `resolve_gate_bar` applies to a resolved bar. They
+    existed only there, so the constructor-override path — the one the tests and
+    every ad-hoc caller actually use — accepted `True` (a 1.0 bar, since bool is
+    an int subclass), NaN (every comparison false, so nothing ever prunes or
+    promotes), a negative bar (inverts every `>=`), and 5.63 (prunes the whole
+    board). A guard on one branch of two is not a guard.
+    """
+    if isinstance(value, bool):
+        return "a boolean is not a measurement"
+    if not isinstance(value, (int, float)):
+        return f"not a number ({type(value).__name__})"
+    v = float(value)
+    if not math.isfinite(v):
+        return "not finite"
+    if v < 0:
+        return "negative — it would invert every comparison that consumes it"
+    if v > 1:
+        return "greater than 1.0 — not a rank correlation"
+    return ""
+
+
+def _resolve_equity_bar(path: Path | str) -> BarResolution:
+    """Load the equities gate bar from model metadata, or a refusal.
+
+    Fail-SOFT on IO (an absent or unreadable metadata file yields an unresolved
+    bar, never an exception) but fail-CLOSED on meaning: the returned
+    ``BarResolution`` carries no number unless the bar was present, labelled
+    with its basis, and on the current basis. Callers must handle the refusal;
+    there is deliberately no default to fall back to.
+
+    Deferred import: ``sibyl.autopilot`` and ``sibyl.research`` already import
+    each other function-locally to avoid a hard cycle, and this follows that
+    established shape rather than adding the first module-level edge.
+    """
+    from sibyl.autopilot.equities_gate import BarResolution, resolve_gate_bar
+
+    p = Path(path)
+    try:
+        meta = json.loads(p.read_text())
+    except (OSError, ValueError) as exc:
+        return BarResolution(None, None, f"could not read {p}: {exc}", str(p))
+    if not isinstance(meta, dict):
+        return BarResolution(None, None, f"{p} is not a JSON object", str(p))
+    return resolve_gate_bar(meta, source=str(p))
+
+
 class EquityTournament(Tournament):
     """Equity-specific tournament — preserves the legacy public API.
 
@@ -1965,19 +2380,98 @@ class EquityTournament(Tournament):
     so the registry can substitute a configured instance later.
     """
 
-    # 0.139 is equities_v7's measured rank IC — a real prune threshold even
-    # before a baseline challenger has scored rounds.
-    STATIC_BASELINE_RELIABLE = True
+    #: Where the bar comes from when the caller does not supply one. Read at
+    #: construction, never cached across processes — a rebaseline that rewrites
+    #: this file must reach the next tournament run without a code change.
+    #:
+    #: Anchored to the REPO ROOT, not the process CWD. A relative path resolves
+    #: against wherever the daemon happens to have been started, so a timer with
+    #: a different WorkingDirectory would silently find no metadata, refuse
+    #: every bar, and go quiet — fail-closed, but dead on arrival with no signal.
+    BAR_METADATA_PATH = Path(__file__).resolve().parents[3] / "models/equities_v7/metadata.json"
 
     def __init__(
         self,
         *,
         state_path: Path | str | None = None,
-        baseline_ic: float = 0.139,
+        baseline_ic: float | None = None,
         promotion_ic_delta: float = 0.01,
         promotion_streak_required: int = 4,
         max_active: int = MAX_ACTIVE_CHALLENGERS,
+        bar_metadata_path: Path | str | None = None,
     ) -> None:
+        # THE BAR IS RESOLVED, NOT WRITTEN DOWN. This constructor carried
+        # `baseline_ic: float = 0.139` — v7's rank IC as measured before
+        # ADR-028 (2026-08-04) found the trainer had sampled dates positionally
+        # inside a per-ticker loop, so the "cross-sections" a cross-sectional
+        # ranker was scored on held a median ~27 names out of 439. The corrected
+        # figures are rank_ic 0.0474 and a gate bar of 0.0563; 0.139 was retired
+        # to `invalidated_metrics_pre_2026_08_04` in the same metadata file.
+        #
+        # The literal did not move, because a literal has nothing to move it.
+        # It stayed the auto-prune AND promotion threshold for this domain --
+        # STATIC_BASELINE_RELIABLE was hand-set True and vouched for it -- so
+        # challengers were measured against a bar ~2.9x the deployed model's
+        # corrected performance. On the 2026-09-01 roster, 1 of 173 scored
+        # rounds cleared 0.139 while 16 cleared 0.0563, and promotion required
+        # 0.149 against a best-ever 0.1437: unreachable by construction. That is
+        # the ADR-024/ADR-025 fictional-bar anti-pattern in its FOURTH sighting,
+        # and `autopilot/equities_gate.py` -- written to cure the third -- was
+        # never wired to this caller.
+        # NOTE: `self._bar` must be assigned BEFORE `super().__init__()`, since
+        # `STATIC_BASELINE_RELIABLE` reads it. Do not reorder.
+        self._bar = _resolve_equity_bar(bar_metadata_path or self.BAR_METADATA_PATH)
+        # An explicit bar OVERRIDES resolution, and the override is tracked. A
+        # caller-supplied number is not the measured one, so it must not inherit
+        # the measured one's provenance: `STATIC_BASELINE_RELIABLE` would keep
+        # vouching while `_static_bar_source()` stamped every prune with
+        # "metadata.json#gate_bar_rank_ic" for a value metadata never supplied.
+        # That is the incident's own shape — a flag still vouching after the
+        # number it vouched for was replaced — and it would corrupt the exact
+        # query the stamp exists to answer ("which deactivations used the bad
+        # bar?"). Tests legitimately pass an explicit bar, so this path is
+        # exercised often; it must be honest rather than merely available.
+        self._bar_overridden = baseline_ic is not None
+        if self._bar_overridden:
+            # VALIDATE THE OVERRIDE TOO. The numeric refusals (bool, non-finite,
+            # negative, > 1.0) were implemented on the RESOLVED path and left
+            # open on the path callers actually use, so `baseline_ic=True`
+            # became a 1.0 bar and `float("nan")` made every comparison false.
+            # Fail-closed on one branch only is not fail-closed.
+            bad = _invalid_bar_reason(baseline_ic)
+            if bad:
+                raise ValueError(
+                    f"baseline_ic={baseline_ic!r} is not a usable bar: {bad}. "
+                    "An explicit bar is still a measurement claim and is held to "
+                    "the same shape as a resolved one."
+                )
+            # An explicit argument is a DELIBERATE act at the call site; the
+            # incident was an invisible DEFAULT. So an override is honoured for
+            # prune and promotion alike — the asymmetry in the previous revision
+            # (prune refused it, promotion compared against it) meant the number
+            # the code called "never vouched for" was the live promotion bar.
+            # What it does NOT inherit is the measured bar's PROVENANCE; see
+            # `_static_bar_source`.
+            logger.warning(
+                "equities bar OVERRIDDEN to %s by the caller — resolved value was "
+                "%s (%s). Prune and promotion will both use the override; its "
+                "provenance is recorded as unverified.",
+                baseline_ic,
+                self._bar.bar,
+                self._bar.reason or "resolved",
+            )
+        elif self._bar.resolved:
+            baseline_ic = self._bar.bar
+        else:
+            # Surface the refusal. `_resolve_equity_bar` records WHY it refused
+            # and nothing ever read it, so an unresolvable bar was silently
+            # dead-on-arrival: prune info-skips, promotion refuses, and the
+            # system looks healthy while never doing either.
+            logger.error(
+                "equities bar unresolved (%s) — auto-prune and promotion are "
+                "DISABLED for this domain until the bar's provenance is fixed",
+                self._bar.reason or "no reason recorded",
+            )
         super().__init__(
             domain="equities",
             state_path=state_path,
@@ -1986,6 +2480,34 @@ class EquityTournament(Tournament):
             promotion_streak_required=promotion_streak_required,
             max_active=max_active,
         )
+
+    @_InstanceOnlyFlag
+    def STATIC_BASELINE_RELIABLE(self) -> bool:  # noqa: N802 — overrides a class const
+        """DERIVED, never hand-set.
+
+        A bar is a trustworthy prune threshold exactly when the bar IN USE is
+        the one that resolved with provenance on the current basis. The previous
+        hand-set ``True`` was a standing assertion about a number nobody
+        re-checked; it kept vouching for ``0.139`` for four weeks after ADR-028
+        retired it. Tying the flag to the resolution makes the assertion
+        re-evaluate itself every run.
+
+        A VALIDATED constructor override counts. It is a deliberate act at the
+        call site, unlike the invisible default that caused the incident, and it
+        is held to the same numeric shape as a resolved bar. Treating it as
+        unreliable while `_baseline_reference_ic()` still returned it made prune
+        and promotion disagree about the same number — the worse failure.
+        Provenance is tracked separately, in `_static_bar_source`.
+        """
+        return self._bar_overridden or self._bar.resolved
+
+    def _static_bar_source(self) -> str:
+        if self._bar_overridden:
+            # NEVER attribute an overridden bar to the metadata. The stamp is
+            # read to re-adjudicate past prunes after a bar is invalidated; a
+            # false provenance corrupts precisely that query.
+            return "constructor_override(unverified)"
+        return f"{self._bar.source}#metrics.gate_bar_rank_ic[{self._bar.basis}]"
 
 
 class CryptoTournament(Tournament):

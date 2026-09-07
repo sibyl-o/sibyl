@@ -17,6 +17,12 @@ from sibyl.trading.signal import Signal
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+    # The module-level _mult_cache key is (multiplier, mtime). When two test
+    # files land in the same filesystem-mtime second (1-second resolution), the
+    # new file's mtime matches the cached mtime from the previous test → stale
+    # cache hit → wrong multiplier returned. Reset the cache on every test so
+    # state_path changes are always followed by a fresh file read.
+    S._mult_cache = None
 
 
 def _signal(quantity: int = 10) -> Signal:

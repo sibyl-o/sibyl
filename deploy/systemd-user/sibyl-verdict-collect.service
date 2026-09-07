@@ -18,9 +18,12 @@
 Description=Sibyl RSI verdict collector (B-7) — reads research verdicts, pages the actionable ones
 After=network-online.target
 Wants=network-online.target
+# B-9: the collector's own failure must page — it is the fail-open layer everything else assumes
+OnFailure=sibyl-alert@%N.service
 
 [Service]
 Type=oneshot
+Slice=sibyl-research.slice
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 # --root is the repo, so data/research resolves the same way the launchers write it.

@@ -16,7 +16,7 @@ guarantees:
 | Status | Meaning | Retention |
 |---|---|---|
 | `production` | Currently routing live or paper orders | **Permanent** — never archive without ADR |
-| `shadow_production` | Running in parallel with prod for soak validation (e.g., Equities v8_use_meta_features) | **Permanent** until promoted or rejected |
+| `shadow_production` | Running in parallel with prod for soak validation | **Permanent** until promoted or rejected |
 | `candidate` | Auto-promoted from experimental on metric gate; awaiting full 6-metric review | Keep until decision (typically <30 days) |
 | `experimental` | Active research; metrics may not yet meet promotion gate | **Keep last 5 per domain** by training date; archive older |
 | `deprecated` | Superseded by a newer version, kept for reproducibility | **Archive after 90 days** (move directory to `models/_archive/`, retain registry entry) |
@@ -89,8 +89,10 @@ These are NEVER archived without an ADR:
 
 - All `production` artifacts (currently 7, one per domain: Crypto v16b,
   Equities v7, NFL v3, MLB v2, NHL v1, Weather v2, Economics Bayesian v3)
-- All `shadow_production` artifacts (currently 1: Equities
-  v8_use_meta_features — the earlier v8c residualized variant was demoted)
+- All `shadow_production` artifacts (currently 0 on disk: the
+  `equities_v8_use_meta_features_2026-05-31` label is label VOID (2026-09-01; artifact lost, retired-basis metrics — see `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`)
+  — its artifact was LOST, the failure mode this policy exists to prevent; the
+  earlier v8c variant was demoted 2026-05-31)
 - Bayesian models with R/Stan dependencies (5 directories: nfl_bayesian_v1,
   nhl_bayesian_v1, mlb_bayesian_v1, weather_bayesian_v1, equities_bayesian_v1)
   — these encode irreproducible Stan posterior draws and are part of the
@@ -139,7 +141,7 @@ This policy gets executed when ANY of:
 - Anything with `version` matching a `Production deploy on gmk`
   systemd unit's ExecStart (grep before pruning)
 - Anything that's the comparison baseline for an active candidate
-  (e.g., v7 stays while v8_use_meta_features is in shadow)
+  (e.g., v7 stays while any equities challenger is in shadow)
 
 ## Why we keep deprecated entries (not just delete them)
 

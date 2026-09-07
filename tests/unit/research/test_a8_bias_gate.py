@@ -62,7 +62,18 @@ CENSORED = dict(own_pass=8, own_n=10, own_inel=1, null_pass=2, null_n=10, null_i
 #: -0.000166 despite an 8.8% a_null ineligible rate.
 CANCELLING = dict(own_pass=8, own_n=40, own_inel=1, null_pass=2, null_n=40, null_inel=4)
 
-CONSTS = {"bar_m": BAR, "bias_budget": 0.004931, "bias_bound_z": 1.645}
+# The bootstrap parameters are REGISTERED here rather than passed as call
+# arguments: since #2031 `check_g1_bias` has no n_boot/seed seam, because a
+# signature bypass on a pre-registered gate is a loophole however it is
+# described. Tests that want a faster or different run register it, via
+# `dict(CONSTS, bootstrap_draws=...)` — the mapping IS the seam.
+CONSTS = {
+    "bar_m": BAR,
+    "bias_budget": 0.004931,
+    "bias_bound_z": 1.645,
+    "bootstrap_draws": 4000,
+    "bootstrap_seed": 20260828,
+}
 
 
 def test_mar_imputation_is_identically_zero_by_construction():
@@ -131,20 +142,20 @@ def test_gate_fails_on_identification_even_when_the_point_bias_is_zero():
     precision cannot rescue that — the width is a logical bound.
     """
     rows = _corpus(**dict(own_pass=8, own_n=10, own_inel=2, null_pass=2, null_n=10, null_inel=2))
-    r = check_g1_bias(rows, CONSTS, n_boot=300, seed=1)
+    r = check_g1_bias(rows, dict(CONSTS, bootstrap_draws=300, bootstrap_seed=1))
     assert not r.ok
     assert r.measured["worst_over_budget"] > 10
 
 
 def test_gate_passes_only_when_the_whole_identified_interval_is_inside_budget():
-    r = check_g1_bias(_corpus(**CLEAN), CONSTS, n_boot=300, seed=1)
+    r = check_g1_bias(_corpus(**CLEAN), dict(CONSTS, bootstrap_draws=300, bootstrap_seed=1))
     assert r.ok and r.measured["worst_bound"] == pytest.approx(0.0)
 
 
 def test_every_verdict_reports_the_mechanism_mix_and_the_diagnostics():
     """Panel review, unanimous: a mechanism claim must be a RUNTIME COUNT.
     The shares are emitted whether the gate passes or fails."""
-    r = check_g1_bias(_corpus(**CENSORED), CONSTS, n_boot=300, seed=1)
+    r = check_g1_bias(_corpus(**CENSORED), dict(CONSTS, bootstrap_draws=300, bootstrap_seed=1))
     assert r.measured["tail_floor_of_inel:a_null"] == pytest.approx(1.0)
     assert "unscored_other_share:a_own" in r.measured
     for imp in IMPUTATIONS:
@@ -165,7 +176,7 @@ def test_bias_gate_se_is_the_between_world_se():
     rows = []
     for i in range(20):
         rows += _world(f"w{i}", **(CLEAN if i % 2 else dict(CENSORED, null_inel=8)))
-    r = check_g1_bias(rows, CONSTS, n_boot=4000, seed=1)
+    r = check_g1_bias(rows, dict(CONSTS, bootstrap_draws=4000, bootstrap_seed=1))
     assert r.measured["sharp_hi_se"] > 0.01, "between-world variance was averaged away"
 
 
@@ -180,12 +191,63 @@ def test_budget_is_derived_from_its_stated_fraction():
 
 
 def test_the_sealed_corpus_is_disqualified_on_identification_alone():
-    """The finding, pinned. 35.8x the budget, and B is not the lever."""
+    """The finding, pinned. 44.84x the budget, and B is not the lever."""
     from sibyl.research.rsi_experiment import a8_constants as C
 
     exceeds, multiple = C.identified_width_exceeds_budget()
-    assert exceeds and multiple > 30
+    assert exceeds
+    # PIN THE MEASURED CONSTANT, not an inequality and not a derived ratio.
+    # The previous assertion was `multiple > 30`, satisfied by the stale 35.8x
+    # AND the correct 44.84x alike, so it stood green across all three days the
+    # constant disagreed with its own pre-registration (#2024). An inequality
+    # cannot detect drift in the direction it points.
+    #
+    # The pin is on the BOUND because the bound is what went stale. Pinning
+    # `multiple` instead would admit +/-4.9e-5 of bound drift (0.01 x the
+    # budget) and would couple this test to BIAS_BUDGET, so a legitimate
+    # re-measurement of the separation would redden a test named for the corpus.
+    assert C.SHARP_BOUND_MEASURED == pytest.approx(0.221116, abs=5e-7)
+    assert multiple == pytest.approx(44.842, abs=0.001)  # derived cross-check
     assert C.B_WORLDS is None, "no corpus size can be registered against a logical bound"
+
+
+def test_the_recorded_figures_are_mutually_consistent():
+    """Cross-checks that need no corpus, so they run in CI where it is absent.
+
+    The sealed ledger is ~11 MB and lives only on the collection host, so CI
+    cannot recompute. These pin the ARITHMETIC RELATIONSHIPS between the
+    recorded figures instead: any single one edited by hand breaks at least one
+    of them.
+    """
+    from sibyl.research.rsi_experiment import a8_constants as C
+
+    lo, hi = C.SHARP_INTERVAL_MEASURED
+    assert lo < 0 < hi, "the interval straddles zero; a magnitude would not"
+    assert C.SHARP_BOUND_MEASURED == pytest.approx(max(abs(lo), abs(hi)))
+    assert C.SHARP_BOUND_MEASURED == pytest.approx(hi), "the upper limit binds here"
+
+    # the width identity, verified on the real corpus to six decimals:
+    # u(a_own) 0.076042 + u(a_null) 0.152083. It carries no sample-size term,
+    # which is precisely why B_WORLDS is None.
+    assert C.IDENTIFIED_WIDTH_MEASURED == pytest.approx(0.076042 + 0.152083, abs=1e-6)
+
+    # THE MARGIN IDENTITY. This is the assertion that earns the test its name:
+    # it ties the interval, the width and BOTH SEs into one equation, so no one
+    # of them can be edited alone. An earlier version asserted only
+    # `(hi - lo) > IDENTIFIED_WIDTH_MEASURED` — an INEQUALITY, two lines below a
+    # comment condemning inequalities, which a typo that WIDENS the interval
+    # sails straight through, and which left both SEs pinned by nothing at all.
+    #
+    # It also pins the construction as TWO-SIDED: 1.645 would give 0.038470
+    # against a measured margin of 0.045837.
+    assert (hi - lo) - C.IDENTIFIED_WIDTH_MEASURED == pytest.approx(
+        C.BIAS_BOUND_Z * (C.SHARP_LO_SE_MEASURED + C.SHARP_HI_SE_MEASURED), abs=1e-5
+    )
+
+    # the full hash, not its length: any 64-character string passed that.
+    assert C.SEALED_CORPUS_SHA256 == (
+        "0b342b411e1e0a8d123e9618c7ef49490eaccc96ef60f947efa4883f99f61152"
+    )
 
 
 # ─────────── panel-review fixes, 2026-08-28 (each was a live defect) ───────────
@@ -214,7 +276,7 @@ def test_a_world_missing_a_stream_entirely_fails_the_gate_closed():
     """Distinct from 'unscored': no slots at all is a construction defect, not a
     measurement, so it cannot be absorbed into a bound."""
     rows = _corpus(**CLEAN, k=6) + [r for r in _world("wx", **CLEAN) if r["stream"] != "a_null"]
-    r = check_g1_bias(rows, CONSTS, n_boot=200, seed=1)
+    r = check_g1_bias(rows, dict(CONSTS, bootstrap_draws=200, bootstrap_seed=1))
     assert not r.ok
     assert r.measured["worlds_absent"] == 1.0
     assert "structural defect" in r.detail
@@ -226,7 +288,7 @@ def test_the_reported_interval_keeps_its_sign():
     published as positive. On the real corpus that turned [-0.05077, +0.17667]
     into [+0.05077, +0.17667]."""
     rows = _corpus(**dict(CENSORED, own_inel=6), k=20)
-    r = check_g1_bias(rows, CONSTS, n_boot=400, seed=1)
+    r = check_g1_bias(rows, dict(CONSTS, bootstrap_draws=400, bootstrap_seed=1))
     assert r.measured["sharp_lo"] < 0 < r.measured["sharp_hi"], "signs must survive"
     assert r.measured["sharp_lo"] <= r.measured["sharp_hi"], "lo must not exceed hi"
     assert r.measured["worst_bound"] == pytest.approx(
@@ -249,3 +311,159 @@ def test_b_worlds_is_not_shipped_in_the_indexable_mapping():
 
     assert "b_worlds" not in A8_CONSTANTS
     assert all(v is not None for v in A8_CONSTANTS.values())
+
+
+# ─────────── #2031: the registration must BIND, not merely be recorded ───────────
+
+
+def _tiny_corpus():
+    """A corpus with enough censoring that the bootstrap SE is nonzero, so a
+    different seed/draw count produces a visibly different bound."""
+    rows = []
+    for w in range(24):
+        for stream, p in (("a_own", 0.6), ("a_null", 0.1)):
+            for i in range(20):
+                miss = (i + w) % 7 == 0
+                rows.append(
+                    {
+                        "world_block_id": f"w{w}",
+                        "stream": stream,
+                        "status": "error" if miss else "gated_scored",
+                        "score_s_bits": None if miss else (1.0 if i % 10 < p * 10 else -1.0),
+                    }
+                )
+    return rows
+
+
+def test_each_registered_bootstrap_param_binds_INDEPENDENTLY():
+    """The null test for #2031 — and the earlier version was too weak.
+
+    It mutated BOTH keys at once and asserted only `!=`, which passes if just
+    ONE of them is read. Panel review found the worse case: if the plumbing were
+    transposed (n_boot reading `bootstrap_seed`), that test AND the override
+    test both still passed. So mutate each key alone.
+    """
+    rows = _tiny_corpus()
+    base = check_g1_bias(rows, CONSTS).measured["worst_bound"]
+
+    seed_only = check_g1_bias(rows, dict(CONSTS, bootstrap_seed=12345))
+    assert seed_only.measured["worst_bound"] != base, "bootstrap_seed does not bind"
+
+    draws_only = check_g1_bias(rows, dict(CONSTS, bootstrap_draws=137))
+    assert draws_only.measured["worst_bound"] != base, "bootstrap_draws does not bind"
+
+
+def test_the_registration_resolves_to_the_VALUES_it_names():
+    """`!=` proves movement; this proves BINDING.
+
+    Movement is satisfied by any change at all, including a transposition. This
+    pins the positive identity: the registered pair must resolve to exactly the
+    integers it names, which the result now reports.
+    """
+    rows = _tiny_corpus()
+    m = check_g1_bias(rows, dict(CONSTS, bootstrap_draws=137, bootstrap_seed=12345)).measured
+    assert m["resolved_n_boot"] == 137
+    assert m["resolved_seed"] == 12345
+
+    # and the default path reports the REGISTERED pair, not a duplicate
+    reg = check_g1_bias(rows, CONSTS).measured
+    assert reg["resolved_n_boot"] == CONSTS["bootstrap_draws"]
+    assert reg["resolved_seed"] == CONSTS["bootstrap_seed"]
+
+
+def test_there_is_NO_signature_bypass():
+    """Binding must be STRUCTURAL, not conventional.
+
+    #2040's first draft kept `n_boot`/`seed` keyword parameters as an override
+    "seam", justified as necessary because the tests need a fast draw count.
+    Panel review was near-unanimous that this was self-serving, and it was: the
+    mapping is already the seam, so `dict(CONSTS, bootstrap_draws=200)` is fast,
+    deterministic AND auditable — because the mapping is the object the
+    registration lives in. The parameters were removed.
+
+    This test is the guarantee that they stay removed. Without it, re-adding a
+    kwarg would restore a bypass in the production signature of a pre-registered
+    gate and no test would object — which is how #2031 survived in the first
+    place: a duplicate nothing watched.
+    """
+    import inspect
+
+    params = inspect.signature(check_g1_bias).parameters
+    assert "n_boot" not in params, "a signature bypass of the registration is back"
+    assert "seed" not in params, "a signature bypass of the registration is back"
+    with pytest.raises(TypeError):
+        check_g1_bias(_tiny_corpus(), CONSTS, n_boot=50)  # type: ignore[call-arg]
+
+
+def test_a_minimal_mapping_must_REGISTER_what_it_runs():
+    """A minimal mapping is fine; it just has to register the parameters it wants
+    the analysis run with, like any other caller. The earlier draft instead gave
+    such callers module-level fallbacks equal to the registered values — which
+    silently reproduced #2031 one level down."""
+    minimal = {
+        "bar_m": CONSTS["bar_m"],
+        "bias_budget": CONSTS["bias_budget"],
+        "bootstrap_draws": 50,
+        "bootstrap_seed": 1,
+    }
+    assert check_g1_bias(_tiny_corpus(), minimal).measured["resolved_n_boot"] == 50
+
+
+def test_a_registration_missing_the_keys_FAILS_LOUDLY():
+    """The recurrence the earlier draft would have allowed.
+
+    It kept module-level fallbacks equal to the registered values, so dropping
+    the keys resolved to the SAME numbers: the sealed corpus still returned
+    0.221116, the recompute still exited 0, and the binding tests still passed
+    because they inject the keys. Identical to nine decimals, watched by
+    nothing — #2031's exact shape, one level down. A missing key is now loud.
+    """
+    rows = _tiny_corpus()
+    for missing in ("bootstrap_draws", "bootstrap_seed"):
+        cfg = {k: v for k, v in CONSTS.items() if k != missing}
+        with pytest.raises(KeyError, match=missing):
+            check_g1_bias(rows, cfg)
+
+
+@pytest.mark.parametrize(
+    ("bad", "exc"),
+    [
+        (-5, ValueError),  # SILENTLY returned a zero-SE bound before the guard
+        (0, ValueError),
+        (1, ValueError),  # _world_bound divides by n_boot - 1
+        (True, TypeError),  # isinstance(True, int) is True; int(True) == 1
+        ("400", TypeError),  # a parsed string would change the measurement
+        (137.9, TypeError),  # a truncated float likewise
+    ],
+)
+def test_a_bad_registered_draw_count_is_LOUD(bad, exc):
+    """Making the registration bind widened the blast radius of a wrong entry.
+
+    These values used to be reachable only from a keyword default a programmer
+    set. Now they come from a mapping a scientist edits, and the worst case was
+    SILENT and in the dangerous direction: `bootstrap_draws = -5` made
+    `_world_bound` iterate an empty range, so SE was exactly 0.0 and the gate
+    returned a bound with NO uncertainty margin — tighter, and easier to pass.
+    Measured at 0.2125 with no error raised.
+    """
+    cfg = dict(CONSTS)
+    cfg["bootstrap_draws"] = bad
+    with pytest.raises(exc):
+        check_g1_bias(_tiny_corpus(), cfg)
+
+
+def test_a_negative_draw_count_no_longer_yields_a_zero_SE_bound():
+    """The specific fail-open, pinned by its consequence rather than its type."""
+    cfg = dict(CONSTS)
+    cfg["bootstrap_draws"] = -5
+    with pytest.raises(ValueError, match="bootstrap_draws"):
+        check_g1_bias(_tiny_corpus(), cfg)
+    # and the healthy control still measures
+    assert check_g1_bias(_tiny_corpus(), CONSTS).measured["sharp_hi_se"] > 0
+
+
+def test_a_seed_of_zero_is_legitimate():
+    """Only the TYPE is constrained for the seed; 0 is a real seed."""
+    cfg = dict(CONSTS)
+    cfg["bootstrap_seed"] = 0
+    assert "worst_bound" in check_g1_bias(_tiny_corpus(), cfg).measured

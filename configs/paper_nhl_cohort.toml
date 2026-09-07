@@ -1,0 +1,29 @@
+# NHL cohort shadow config — /etc/sibyl/paper-nhl-cohort.toml (gmk)
+#
+# Roster updated 2026-07-22 (operator-approved): the previous roster referenced
+# nhl_v1/nhl_v2 (deprecated) + nhl_bayesian_v1 (model dir missing), leaving the
+# daemon dead-idling ("cohort not ready", the #1382 class). Current roster =
+# registered, on-disk, non-production challengers so the WS1 PR-3 alpha-ledger
+# mirror accrues pairable challenger evidence (production = nhl_honest_20260711;
+# NHL is data-bound until the season starts ~Oct 7).
+# Previous file: /etc/sibyl/paper-nhl-cohort.toml.bak-20260722
+
+cohort_version = "v1"
+models_root = "/home/sibyl/sibyl/models"
+decisions_path = "/home/sibyl/sibyl/data/validator_decisions.jsonl"
+cycle_seconds = 1800
+
+[[predictors]]
+model_id = "nhl_20260719"
+model_kind = "xgboost_binary"
+
+[[predictors]]
+model_id = "nhl_20260712"
+model_kind = "xgboost_binary"
+
+[[predictors]]
+model_id = "nhl_20260705"
+model_kind = "xgboost_binary"
+
+[base_signal]
+side = "yes"

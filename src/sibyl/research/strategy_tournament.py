@@ -336,6 +336,29 @@ class StrategyTournament(Tournament):
         the append-only PG strategy_trials ledger; 0 (no DB) = base behavior."""
         return max(min(max(concurrent, self.n_trials_floor), DSR_TRIALS_CAP), 1)
 
+    #: DISABLED for sleeve boards (#2006). The base class enforces >=6 days
+    #: between counted rounds because its domains stamp a sub-day TIMESTAMP and
+    #: run weekly, so a same-morning re-run manufactures streak. Neither holds
+    #: here, verified against the live state files:
+    #:
+    #:   * cadence is DAILY BY DESIGN — sibyl-options-sleeves.timer is
+    #:     Mon..Fri 22:15 UTC, and `tournament_state_options.json` carries 293
+    #:     rounds over 32 consecutive dates. A 6-day minimum would silently
+    #:     collapse a legitimate 5-per-week board to ~1 counted round a week.
+    #:   * `round_at` here is a DATE, not a timestamp, so two runs on one day
+    #:     already land on ONE `rounds_by_at` key and cannot double-count.
+    #:
+    #: Whether consecutive DAILY sleeve rounds are independent enough evidence
+    #: for a promotion streak is the same question one cadence down, and it is
+    #: deliberately left open here rather than answered by a constant.
+    #:
+    #: An earlier revision claimed a minimum "can never turn a pause into a
+    #: reset". PANEL-FOUND as unsupported: with the spacing checked BEFORE the
+    #: lead decision it could skip a losing round entirely, which is neither a
+    #: pause nor a reset but a laundering. The ordering below fixes that; the
+    #: claim is dropped rather than restated.
+    MIN_ROUND_SPACING_DAYS: int = 0
+
     def _consecutive_lead_streak(self, challenger_name: str) -> int:
         """Wave-2 P0 scored-vs-skipped protocol: an UNSCORED week (timeout /
         deploy-storm / missing package) PAUSES the streak instead of resetting
@@ -356,6 +379,7 @@ class StrategyTournament(Tournament):
             r = RoundResult(**{k: raw[k] for k in raw if k in RoundResult.__dataclass_fields__})
             rounds_by_at.setdefault(r.round_at, {})[r.challenger_name] = r
         streak = 0
+        last_counted_at: str | None = None
         for at in sorted(rounds_by_at.keys(), reverse=True):
             cohort = rounds_by_at[at]
             this_r = cohort.get(challenger_name)
@@ -365,10 +389,28 @@ class StrategyTournament(Tournament):
                 (r.ic for n, r in cohort.items() if n != challenger_name and r.ic is not None),
                 default=None,
             )
-            if this_r.ic > self._baseline_reference_ic() + self.promotion_ic_delta and (
+            # An unresolvable bar ends the streak rather than extending it, and
+            # must not raise: a lead is a claim measured AGAINST something, so
+            # with no bar there is nothing to have led. This mirrors the base
+            # class's guard because this method is a second copy of that logic —
+            # and the copy is exactly why a diff-scoped type check could not see
+            # it when `_baseline_reference_ic()` widened to `float | None`.
+            _bar = self._baseline_reference_ic()
+            if _bar is None:
+                break
+            if this_r.ic > _bar + self.promotion_ic_delta and (
                 best_other is None or this_r.ic > best_other
             ):
+                # #2006: spacing is checked AFTER the lead decision here for the
+                # same reason as the base class — checking it first would skip a
+                # too-close round without ever asking whether it LOST, laundering
+                # it. (Inert on today's sleeve boards, whose
+                # MIN_ROUND_SPACING_DAYS is 0, but the ordering must not be a
+                # latent trap if that ever changes.)
+                if last_counted_at is not None and not self._rounds_are_spaced(last_counted_at, at):
+                    continue
                 streak += 1
+                last_counted_at = at
             else:
                 break
         return streak

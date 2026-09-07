@@ -2,13 +2,24 @@
 Description=Sibyl Festina weekly cadence (Tuesdays, ADR-002)
 
 [Timer]
-# OnCalendar resolves in the system's configured timezone
-# (/etc/localtime). Default Linux is UTC. To fire at 09:00 local
-# Central Time regardless of DST, set the server timezone explicitly:
-#     sudo timedatectl set-timezone America/Chicago
-# The `TZ` line below is a systemd timer option (v242+) that overrides
-# the system TZ for this timer only, avoiding the need to retune the
-# whole server.
+# Tue 09:00 Central = 10:00 ET. The zone is named INLINE on the
+# OnCalendar line, so this does not depend on the host's /etc/localtime
+# (gmk is America/New_York). An earlier version of this comment told the
+# operator to run `timedatectl set-timezone` and referred to "the TZ line
+# below" — there is no TZ line, and retuning the host clock to fix one
+# timer would have moved every other unit. Corrected 2026-09-05.
+#
+# THIS UNIT RE-RUNS ITS PRODUCERS. sibyl-festina-run.service carries
+# Wants= on v7-bootstrap, uw-scoring, accumulation, analyst and
+# fundamentals, and all five are Type=oneshot with RemainAfterExit=no —
+# so systemd sees them inactive and PULLS THEM IN at this timer's fire,
+# with After= making the run wait. Measured 2026-09-01: all five logged
+# "Starting" at 10:04:36 ET, the instant this timer fired, and the run's
+# own main did not begin until 10:13:06. The artifacts the composite
+# consumes are therefore regenerated HERE, ~34 min after the 09:30 ET
+# open — not merely inherited from the overnight timers. Moving this
+# unit earlier moves that whole cascade, including a pre-open uw-scoring
+# (options flow), which is a change of INPUTS, not just of schedule.
 OnCalendar=Tue 09:00 America/Chicago
 Persistent=true
 # Small randomized delay (0-5 min) so parallel Sibyl-instance deploys

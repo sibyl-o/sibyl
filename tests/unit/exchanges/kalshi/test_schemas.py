@@ -595,3 +595,60 @@ class TestRequestBodyBuilders:
 
         assert len(body["orders"]) == 3
         assert body["orders"][0]["order_id"] == "order-1"
+
+
+# ============================================================
+# Bid/ask sizes + settlement passthroughs (P0-3/P0-4)
+# ============================================================
+
+
+def test_parse_market_listing_reads_fp_sizes() -> None:
+    from sibyl.exchanges.kalshi.schemas import parse_market_listing
+
+    d = parse_market_listing(
+        {
+            "ticker": "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350",
+            "event_ticker": "KXNFLPASSYDS-26SEP10SFLAR",
+            "yes_bid_dollars": "0.0800",
+            "yes_ask_dollars": "0.0900",
+            "yes_bid_size_fp": "37.98",
+            "yes_ask_size_fp": "538.00",
+            "volume_fp": "128.78",
+            "strike_type": "greater",
+            "floor_strike": 349.5,
+        }
+    )
+    assert (d["yes_bid"], d["yes_ask"]) == (8, 9)
+    assert (d["yes_bid_size"], d["yes_ask_size"]) == (37, 538)
+    assert d["volume"] == 128
+    assert d["floor_strike"] == 349.5
+
+
+def test_parse_market_listing_sizes_default_zero() -> None:
+    from sibyl.exchanges.kalshi.schemas import parse_market_listing
+
+    d = parse_market_listing({"ticker": "X", "event_ticker": "E"})
+    assert (d["yes_bid_size"], d["yes_ask_size"]) == (0, 0)
+
+
+def test_parse_market_listing_settlement_passthroughs_round_trip() -> None:
+    from sibyl.exchanges.kalshi.schemas import parse_market_listing
+
+    d = parse_market_listing(
+        {
+            "ticker": "X",
+            "event_ticker": "E",
+            "open_time": "2026-09-10T17:00:00Z",
+            "close_time": "2026-09-14T20:00:00Z",
+            "expiration_value": "yes",
+            "settlement_ts": 1789999999,
+            "settlement_value_dollars": "1.00",
+        }
+    )
+    assert (
+        d["open_time"],
+        d["close_time"],
+        d["expiration_value"],
+        d["settlement_ts"],
+        d["settlement_value"],
+    ) == ("2026-09-10T17:00:00Z", "2026-09-14T20:00:00Z", "yes", 1789999999, "1.00")

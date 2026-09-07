@@ -193,3 +193,118 @@ class TestTrainerContract:
                 ),
                 **train_kwargs,
             )
+
+
+@pytest.mark.parametrize(
+    ("expert_id", "model_cls", "trainer_cls", "train_kwargs"),
+    _TRAINER_CASES,
+    ids=[case[0] for case in _TRAINER_CASES],
+)
+class TestSharedCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks on the SHARED
+    ``save_expert_checkpoint``/``load_expert_checkpoint`` helper — one
+    conversion in ``_shared.py`` covers all 5 equities DL-expert trainers."""
+
+    def _train_and_persist(
+        self,
+        expert_id: str,
+        model_cls: type,
+        trainer_cls: type,
+        train_kwargs: dict[str, Any],
+        cfg: EquitiesDLExpertConfig,
+        out_dir: Path,
+        make_panel,
+    ) -> None:
+        panel, feature_cols = make_panel(n_tickers=5, n_days=180, n_features=4)
+        trainer = trainer_cls()
+        model = trainer.train(panel, feature_cols=feature_cols, config=cfg, **train_kwargs)
+        assert model.is_fitted
+        trainer_cls.persist(model, out_dir, training_config=cfg)
+
+    def test_save_load_records_matching_hash(
+        self,
+        expert_id: str,
+        model_cls: type,
+        trainer_cls: type,
+        train_kwargs: dict[str, Any],
+        cfg: EquitiesDLExpertConfig,
+        tmp_path: Path,
+        make_panel,
+    ) -> None:
+        import hashlib
+
+        out_dir = tmp_path / expert_id
+        self._train_and_persist(
+            expert_id, model_cls, trainer_cls, train_kwargs, cfg, out_dir, make_panel
+        )
+
+        config = json.loads((out_dir / "config.json").read_text())
+        assert "weights_sha256" in config
+        assert config["expert"] == expert_id
+
+        actual = hashlib.sha256((out_dir / "model.pt").read_bytes()).hexdigest()
+        assert config["weights_sha256"] == actual
+
+        state_dict, loaded_config = load_expert_checkpoint(out_dir)
+        assert loaded_config["expert"] == expert_id
+        assert isinstance(state_dict, dict)
+
+    def test_torn_pair_raises_checkpoint_integrity_error(
+        self,
+        expert_id: str,
+        model_cls: type,
+        trainer_cls: type,
+        train_kwargs: dict[str, Any],
+        cfg: EquitiesDLExpertConfig,
+        tmp_path: Path,
+        make_panel,
+    ) -> None:
+        import dataclasses
+
+        from sibyl.atomic_io import CheckpointIntegrityError
+
+        out_dir = tmp_path / expert_id
+        self._train_and_persist(
+            expert_id, model_cls, trainer_cls, train_kwargs, cfg, out_dir, make_panel
+        )
+
+        # Different random_state -> independently re-initialized weights, same
+        # architecture (training is otherwise deterministic per random_state,
+        # so re-running with the SAME seed would reproduce byte-identical
+        # weights and defeat the tear below).
+        other_cfg = dataclasses.replace(cfg, random_state=cfg.random_state + 1)
+        other_dir = tmp_path / f"{expert_id}_other"
+        self._train_and_persist(
+            expert_id, model_cls, trainer_cls, train_kwargs, other_cfg, other_dir, make_panel
+        )
+
+        # Mixed-write window: NEW (different) weights land at the final path,
+        # config.json (and the hash it recorded) is still the FIRST save's.
+        (out_dir / "model.pt").write_bytes((other_dir / "model.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            load_expert_checkpoint(out_dir)
+
+    def test_legacy_artifact_without_hash_still_loads(
+        self,
+        expert_id: str,
+        model_cls: type,
+        trainer_cls: type,
+        train_kwargs: dict[str, Any],
+        cfg: EquitiesDLExpertConfig,
+        tmp_path: Path,
+        make_panel,
+    ) -> None:
+        out_dir = tmp_path / expert_id
+        self._train_and_persist(
+            expert_id, model_cls, trainer_cls, train_kwargs, cfg, out_dir, make_panel
+        )
+
+        config_path = out_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["weights_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        state_dict, loaded_config = load_expert_checkpoint(out_dir)
+        assert loaded_config["expert"] == expert_id
+        assert isinstance(state_dict, dict)

@@ -52,6 +52,7 @@ from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
 if TYPE_CHECKING:
     from sibyl.domains.registry import DomainRegistry
+    from sibyl.risk.prediction_quality_gate import PredictionQualityGate
 
 logger = logging.getLogger(__name__)
 
@@ -570,6 +571,11 @@ class DirectionalStrategy(TradingStrategy):
         # Allow dependency injection for testing (legacy interface)
         model: Any | None = None,
         meta_classifier: Any | None = None,
+        # Optional PredictionQualityGate override — pass a permissive gate for
+        # backtesting where options-chain NaN ratios and absent DL experts are
+        # expected and should not suppress predictions
+        # (see walk_forward_live._build_trading_stack).
+        quality_gate: PredictionQualityGate | None = None,
     ):
         cfg = config or DirectionalConfig()
         super().__init__(cfg)
@@ -602,10 +608,12 @@ class DirectionalStrategy(TradingStrategy):
         # in _get_prediction is the entire enable/disable switch.
         self._shadow_forecaster: Any = None
 
-        # Prediction quality gate — pre-signal quality chokepoint
+        # Prediction quality gate — pre-signal quality chokepoint.
+        # Callers may inject a custom gate (e.g. permissive thresholds for
+        # backtesting where options NaN ratios are structurally expected).
         from sibyl.risk.prediction_quality_gate import PredictionQualityGate
 
-        self._quality_gate = PredictionQualityGate()
+        self._quality_gate = quality_gate if quality_gate is not None else PredictionQualityGate()
 
         # Correlation-aware Kelly: tracks Kelly allocation per group per cycle
         self._group_kelly_used: dict[str, float] = {}
@@ -844,6 +852,35 @@ class DirectionalStrategy(TradingStrategy):
                     return []
             except Exception:
                 logger.warning("PIN model failed — skipping PIN filter (non-fatal)")
+
+        # A book the producer has DECLARED invented is not tradeable at ANY price
+        # on this path, so refuse before pricing rather than after.
+        #
+        # Refusing only the touch is worse than doing nothing. `(None, None)`
+        # routes the caller to `model_prob_cents - market_price_cents`, and on a
+        # stale paper book that mid IS the synthetic number the fabricated
+        # bid/ask were derived from. The touchable path has to clear the spread
+        # and the mid path does not, so the fallback is strictly MORE optimistic:
+        # book (45, 55) / mid 50 / model 65 gives a touchable edge of 10 but a mid
+        # edge of 15. It would take MORE trades on invented prices, and swap a
+        # visibly-synthetic ledger row (45/55 recorded) for one with NULL quote
+        # columns, indistinguishable from a genuine legacy row. Detectable
+        # corruption traded for invisible corruption.
+        #
+        # Scoped to `use_touchable_edge` deliberately. Every domain but crypto
+        # runs with it off, and all 27,582 existing directional rows took the
+        # legacy mid path; this is a prerequisite for turning the flag ON, not a
+        # change to what the flag-off books already do.
+        #
+        # Direct attribute access, not `getattr(..., None)`: `MarketData` carries
+        # the field, so a substitute that lacks it is a contract violation that
+        # should fail loudly rather than be handed the permissive branch.
+        if self._config.use_touchable_edge and market_data.quote_fresh is False:
+            logger.debug(
+                "%s: book declared invented (quote_fresh=False) — no signal",
+                contract_id,
+            )
+            return []
 
         # Get market price (mid-point or last trade)
         market_price_cents = self._get_market_price(market_data, orderbook)
@@ -1898,6 +1935,28 @@ class DirectionalStrategy(TradingStrategy):
         computing edge against garbage.
         """
         from sibyl.markets.paper_client import two_sided_quote_ok
+
+        # Refuse a book the producer has DECLARED invented. A paper book always
+        # looks two-sided -- it substitutes a synthetic `mid +- half_spread` when
+        # no fresh quote is installed -- so (45, 55) off an untouched mid of 50
+        # passes `two_sided_quote_ok` exactly like a real venue touch. Computing
+        # edge against it prices the trade at a level neither side can trade, and
+        # the caller stamps these very values into the alpha ledger's
+        # `quote_bid_cents`/`quote_ask_cents`, whose whole contract is "this
+        # decision priced against a real market".
+        #
+        # This must sit ABOVE the orderbook branch, not inside the market-data
+        # one: `PaperMarketClient.to_orderbook` is by its own docstring "a
+        # synthetic order book snapshot" generated from the same numbers, so a
+        # guard below would be bypassed by the branch that runs first.
+        #
+        # Only a POSITIVE claim of staleness refuses. Nine of the ten `MarketData`
+        # construction sites are real-exchange adapters that leave the field
+        # unasserted, and demanding a `True` here would disable touchable edge for
+        # every live venue -- silently, with the paper book still working and all
+        # tests green, which is the exact failure shape this guard exists to stop.
+        if market_data.quote_fresh is False:
+            return None, None
 
         if orderbook is not None:
             bid, ask = orderbook.best_bid_cents, orderbook.best_ask_cents

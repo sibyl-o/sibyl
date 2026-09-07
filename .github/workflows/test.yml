@@ -64,6 +64,12 @@ jobs:
       - name: Risk percent-vs-fraction unit lint
         run: uv run python scripts/check_risk_pct_units.py
 
+      # PREREG-FU-1 (2026-09-05): two parallel sessions signed same-numbered
+      # A9 amendments 4.5 minutes apart with contradictory estimands. One
+      # active registration per amendment number, enforced mechanically.
+      - name: Preregistration collision check
+        run: uv run python scripts/check_prereg_collisions.py
+
       - name: Test-time API drift lint
         run: uv run python scripts/check_test_api_drift.py
 
@@ -81,6 +87,8 @@ jobs:
 
       - name: Wiring-gap ratchet (tested-but-unwired modules)
         run: uv run python scripts/audit_wiring.py --check
+      - name: Producer census (domain-gated producer, domain-agnostic consumer)
+        run: uv run python scripts/producer_census.py --check
 
       - name: Required-check trigger guard
         # See the twin step in ci.yml's `typecheck` job for the full rationale.
@@ -213,7 +221,7 @@ jobs:
           echo "un-wedged; opam will recreate the repo on add"
 
       - name: Set up OCaml
-        uses: ocaml/setup-ocaml@15d660006c1d3110d77c34b7faa3bddefe8b82f0 # v3
+        uses: ocaml/setup-ocaml@f92e0606b7ae4873dd1238465ea4bf6f8e40d85c # v3
         with:
           # Pinned to 5.2.1 — opam's compiler yank cadence forced repeated
           # bumps (5.1.1/5.2.0/5.3.0/5.4.1/5.4.0/5.5.0 all yanked or

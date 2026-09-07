@@ -1,0 +1,61 @@
+[Unit]
+Description=Sibyl RSI verdict shepherd — drafts adjudication PRs for eligible research verdicts (RSI-A7/RSI-A8) and pages operators
+After=network-online.target
+Wants=network-online.target
+# The shepherd's own failure must page — mirrors sibyl-verdict-collect.service's
+# fail-open OnFailure (Task 3, B-9): a broken shepherd is the one gap nothing
+# else downstream of it would ever notice on its own.
+OnFailure=sibyl-alert@%N.service
+
+[Service]
+Type=oneshot
+Slice=sibyl-research.slice
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# --store-dir matches sibyl-verdict-collect.service's: ShepherdStore's own two
+# ledgers live alongside the collector's verdicts.log/acks.log inside it.
+# --allowlist a7,a8 scopes this tick to the two Milestone-1 pilot identities
+# (PILOT_IDENTITIES) — --general stays at its default OFF.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl monitor verdict-shepherd \
+    --root /home/sibyl/sibyl \
+    --store-dir /home/sibyl/sibyl/data/verdict_ledger \
+    --allowlist a7,a8
+# 42 = detection (T10b's exit-contract truth table: a PR staged, a confirmed
+# page, or a parse-error row written this tick). SuccessExitStatus=42 keeps
+# ExecMainStatus=42 in the journal while keeping the unit's own Result
+# "success", so a detecting tick never renders FAILED and the 15-minute timer
+# keeps firing on schedule. This is the DELIBERATE inverse of the A7 lesson
+# (board #2010): a hidden `SuccessExitStatus=2` there made a real TERMINAL
+# verdict look clean and sit unread for 3 days. Blessing 42 must never
+# collapse it to the same code as a clean no-op (bare 0) — the two stay
+# distinguishable in ExecMainStatus precisely so a detection can't go dark
+# the same way again.
+SuccessExitStatus=42
+# One draft per tick by construction (T10a step 4: AT MOST ONE draft per
+# tick). 600s Claude CLI call (SIBYL_CLAUDE_CLI_TIMEOUT=600) + one lint-retry
+# call at the same 600s cap = 1200s, plus overhead for the pack/gh/git calls
+# around them.
+TimeoutStartSec=1500
+# MEASURED 2026-09-01: the first full live tick (draft + lint + HTTPS push +
+# gh pr create, the `claude` child included) peaked at 345 MiB
+# (MemoryPeak=362209280). 768M gives ~2.2x headroom over that observation —
+# a bigger memo/pack moves the peak, so re-measure if PACK_BYTE_BUDGET or
+# _DRAFT_MAX_TOKENS ever changes — or on a `claude` CLI upgrade (the node
+# baseline heap is the dominant constant). n=1: treat 345 MiB as a floor,
+# not a P99; re-pin after a week of ticks. Ancestor chain verified
+# cap-free on gmk 2026-09-01 (research slice + user slice all infinity),
+# so this value IS the effective limit.
+MemoryMax=768M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-verdict-shepherd
+# Blessed 42 is journal- and artifact-observable (the job/adjudication
+# ledgers this tick writes, the staged PR itself) — NOT `systemctl --user
+# show`-observable. This unit does not set RemainAfterExit, so ActiveState
+# reverts to inactive (and ExecMainStatus stops being queryable) once systemd
+# reaps the oneshot. House-consistent with sibyl-verdict-collect.service: the
+# artifact is the durable channel, not lingering unit state.
+
+[Install]
+WantedBy=default.target

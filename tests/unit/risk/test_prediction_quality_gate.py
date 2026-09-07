@@ -146,6 +146,54 @@ class TestPredictionQualityGate:
         )
         assert result.passed
 
+    def test_expert_gate_skipped_when_all_expected_absent(self):
+        """When expert_failures_unexpected=0 and active_experts=[], total_experts=0
+        and the expert check is skipped entirely (does not block).
+
+        This is the designed-empty configuration: every DL expert is unavailable
+        (no artifact → counted in expert_failures but filtered out of the
+        *unexpected* set), and nothing else reported a failure. total_experts=0
+        means there is no ratio to compute, so the check never runs.
+        """
+        gate = self._gate()
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "confidence": 0.8,
+                "expert_failures": 13,  # DL experts all unavailable (expected)
+                "expert_failures_unexpected": 0,  # options absent, not a failure
+                "active_experts": [],
+            }
+        )
+        assert result.passed
+        assert "expert_health" not in result.details  # gate was not run
+
+    def test_expert_gate_blocked_when_options_unexpectedly_fails(self):
+        """The PRODUCTION gate blocks a lone unexpected options failure.
+
+        The model records ``{"options": options_prob}`` unconditionally, so an
+        absent chain lands as ``{"options": None}`` → expert_failures_unexpected=1
+        with active_experts=[], i.e. total_experts=1 and failure_ratio=100%.
+        Against the production 50% cap that is > threshold → blocked.
+
+        This is exactly why backtesting injects a gate with
+        max_expert_failure_ratio=1.0 (OPS #2924): the comparison is a strict
+        ``>``, so a 1.0 cap tolerates the same 100% ratio instead of silencing
+        every BT prediction. See tests/unit/backtesting/test_bt_quality_gate.py.
+        """
+        gate = self._gate(max_expert_failure_ratio=0.5)
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "confidence": 0.8,
+                "expert_failures": 14,  # 13 DL + 1 options
+                "expert_failures_unexpected": 1,  # options counted as unexpected
+                "active_experts": [],
+            }
+        )
+        assert not result.passed
+        assert "expert_failures" in result.reason
+
     # -- Quality score --
 
     def test_quality_score_perfect(self):

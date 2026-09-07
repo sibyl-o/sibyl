@@ -141,12 +141,14 @@ pre-push: check
     uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
     uv run python scripts/check_observability_pairs.py
     uv run python scripts/check_risk_pct_units.py
+    uv run python scripts/check_prereg_collisions.py
     uv run python scripts/check_test_api_drift.py
     uv run python scripts/check_innerhtml_escapes.py
     uv run python scripts/check_panes_against_routes.py
     uv run python scripts/check_portal_pages_drift.py
     uv run python scripts/check_migration_safety.py --no-heads
     uv run python scripts/audit_wiring.py --check
+    uv run python scripts/producer_census.py --check
     uv run python scripts/audit_docs_coverage.py --check
     # --- workflow + deploy gates (ci.yml workflow-lint job) ---
     bash scripts/check-cache-keys.sh .github/workflows

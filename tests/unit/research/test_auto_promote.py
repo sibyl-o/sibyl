@@ -5,6 +5,7 @@ Strict gates that auto-graduate challengers to shadow_production.
 
 from __future__ import annotations
 
+import math
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,6 +14,8 @@ from sibyl.research.tournament import (
     AutoPromoteDecision,
     EquityTournament,
     LeaderboardEntry,
+    ReasonCode,
+    deflated_sharpe_ratio,
 )
 
 
@@ -737,3 +740,36 @@ class TestBacktestEntryGate:
         )
         gate_fn.assert_not_called()
         assert decisions[0].promoted is True
+
+
+# ── panel #2020: NaN was fail-OPEN on the one gate meant to refuse ──────────
+
+
+class TestNonFiniteDsrFailsClosed:
+    """`nan < dsr_floor` is False, so a NaN DSR PASSED the promotion gate.
+
+    Reachable, not theoretical: one NaN daily return makes `statistics.stdev`
+    NaN; `per_period_sharpe`'s `std <= 0` guard is NaN-blind so it returns NaN;
+    `deflated_sharpe_ratio`'s `var_sr <= 0` guard is NaN-blind too, so it
+    emitted NaN; and the gate's `<` comparison then let it through. Every guard
+    on the chain was written with `<=`/`<`, and every one of them is False for
+    NaN — the failure direction was OPEN at each link.
+    """
+
+    def test_the_estimator_never_emits_a_non_finite_dsr(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            dsr = deflated_sharpe_ratio(bad, 50, 10)
+            assert math.isfinite(dsr), f"sample_sharpe={bad} -> non-finite DSR {dsr}"
+            assert dsr == 0.0, "0.0 is the conservative pole: non-finite must REJECT"
+
+    def test_the_gate_refuses_a_nan_dsr_on_its_own(self, tournament):
+        """Defence in depth: the gate must not depend on its caller for a
+        fail-CLOSED property."""
+        entry = _entry(mean_ic=0.18, deflated_sharpe=float("nan"), consecutive=4)
+        eligible, reason = tournament.is_auto_promotable(entry)
+        assert eligible is False, "a NaN DSR must never be promotable"
+        assert reason.code is ReasonCode.DSR_UNCOMPUTABLE
+
+    def test_a_healthy_dsr_still_passes(self):
+        """The control: the guard must not have made every DSR reject."""
+        assert 0.0 < deflated_sharpe_ratio(3.0, 50, 2) <= 1.0

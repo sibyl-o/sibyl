@@ -396,3 +396,71 @@ class TestTransformerXLTrainer:
         assert expert.is_fitted
         prob = expert.predict_single(rng.standard_normal((5, 2)).astype(np.float32))
         assert 0 <= prob <= 1
+
+
+@pytest.mark.skipif(not HAS_TORCH, reason="torch required")
+class TestTransformerXLCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load()."""
+
+    def _make_expert(self):
+        from sibyl.learning.transformer_expert import TransformerXLConfig, TransformerXLExpert
+
+        cfg = TransformerXLConfig(
+            lookback=8, d_model=16, n_heads=2, n_layers=1, d_ff=32, n_epochs=2, batch_size=8
+        )
+        expert = TransformerXLExpert(input_dim=4, config=cfg)
+        expert._fitted = True
+        return expert
+
+    def test_save_load_records_matching_hash(self, tmp_path) -> None:
+        import hashlib
+        import json
+
+        expert = self._make_expert()
+        save_dir = tmp_path / "txl"
+        expert.save(str(save_dir))
+
+        config = json.loads((save_dir / "config.json").read_text())
+        assert "weights_sha256" in config
+
+        actual = hashlib.sha256((save_dir / "transformer_xl.pt").read_bytes()).hexdigest()
+        assert config["weights_sha256"] == actual
+
+        from sibyl.learning.transformer_expert import TransformerXLExpert
+
+        loaded = TransformerXLExpert.load(str(save_dir))
+        assert loaded.is_fitted
+
+    def test_torn_pair_raises_checkpoint_integrity_error(self, tmp_path) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+        from sibyl.learning.transformer_expert import TransformerXLExpert
+
+        expert = self._make_expert()
+        other = self._make_expert()  # independently re-initialized weights
+
+        save_dir = tmp_path / "txl"
+        expert.save(str(save_dir))
+        other_dir = tmp_path / "txl_other"
+        other.save(str(other_dir))
+
+        (save_dir / "transformer_xl.pt").write_bytes((other_dir / "transformer_xl.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            TransformerXLExpert.load(str(save_dir))
+
+    def test_legacy_artifact_without_hash_still_loads(self, tmp_path) -> None:
+        import json
+
+        from sibyl.learning.transformer_expert import TransformerXLExpert
+
+        expert = self._make_expert()
+        save_dir = tmp_path / "txl"
+        expert.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["weights_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = TransformerXLExpert.load(str(save_dir))
+        assert loaded.is_fitted

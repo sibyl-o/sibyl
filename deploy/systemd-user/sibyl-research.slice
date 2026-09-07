@@ -1,0 +1,4 @@
+[Unit]
+Description=Sibyl research-compute slice — RSI work outranks CI (bootstrap spec B-6)
+[Slice]
+CPUWeight=500

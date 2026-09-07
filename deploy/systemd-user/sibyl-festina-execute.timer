@@ -1,14 +1,33 @@
 [Unit]
-Description=Sibyl Festina paper execution (Tuesdays 09:45 ET, after festina-run)
+Description=Sibyl Festina paper execution (Tuesdays 09:45 CT = 10:45 ET, after festina-run)
 
 [Timer]
-# Tue 09:45 Central (10:45 ET) — 45 min after sibyl-festina-run fires at
-# 09:00. Gives the run service time to persist + the market 15 min to
-# stabilize post-open (NYSE opens 09:30 ET), so quotes are reliable.
+# Tue 09:45 Central = 10:45 ET — 75 MINUTES after the 09:30 ET NYSE open.
 #
-# Also: 45 min is enough slack that a slow-to-finish run doesn't race
-# the execute job, but short enough that the composite signal hasn't
-# decayed meaningfully yet.
+# An earlier version of this comment claimed "the market 15 min to stabilize
+# post-open". That was never what this unit did: 09:45 in America/Chicago is
+# 10:45 ET, so the wait has always been 75 minutes. The claim was retired on
+# 2026-09-05 after a panel review (issue #2128) rather than the schedule being
+# "corrected" to match it, because 75 minutes is the better number here:
+#
+#   * `festina/executor.py` sets `limit_price_cents = price_cents`, so the quote
+#     at execution time fixes BOTH the limit price and the share count
+#     (notional / price). There is no price buffer to absorb a bad quote.
+#   * NYSE opens names in a staggered DMM sequence and the opening auction has
+#     to clear; spreads are at their daily widest right after the bell. 15
+#     minutes is a large-cap heuristic, not a safe floor for a cross-sectional
+#     rebalance.
+#
+# So the wait is deliberate and the ET figure is the one to reason about. If
+# this is ever re-zoned to America/New_York, convert the INSTANT
+# (`Tue 10:45 America/New_York`), never the wall-clock digits — keeping "09:45"
+# and swapping the zone silently moves execution an hour earlier into the worst
+# tape of the day.
+#
+# The 45-minute gap after sibyl-festina-run (Tue 09:00 CT) is NOT about giving
+# the run time to finish: measured on 2026-09-01, festina-run's main process ran
+# for 4 seconds (10:13:06 -> 10:13:10 ET). The gap exists to land execution at a
+# specific market time, not to wait for a producer.
 OnCalendar=Tue 09:45 America/Chicago
 Persistent=true
 RandomizedDelaySec=600

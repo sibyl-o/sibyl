@@ -109,9 +109,17 @@ def world_bootstrap_ci(
     *,
     n_boot: int = 4000,
     seed: int = 20260828,
-    alpha: float = 0.05,
+    alpha: float,
 ) -> tuple[float, float]:
     """CI for the mean, resampling WHOLE WORLDS with replacement.
+
+    ``alpha`` has NO DEFAULT. It carried ``0.05`` until #2041, and that default
+    is the whole mechanism of the defect: ``_equivalence_result`` omitted the
+    argument, so this value silently won over the registered
+    ``alpha_pass = 0.10``. Requiring it one layer up would have left the
+    mechanism intact one layer down — a default holding a value that DISAGREES
+    with the registration, sitting directly underneath the registered flow, is
+    the defect class rather than a convenience.
 
     The cluster is the unit. Resampling rows here would average between-world
     variance away and report an interval far narrower than the design supports
@@ -188,13 +196,41 @@ def _equivalence_result(
     *,
     expected: float,
     margin: float,
+    alpha: float,
     n_boot: int,
     seed: int,
     detail_noun: str,
 ) -> GateResult:
+    """``alpha`` is REQUIRED, deliberately — there is no default to fall back to.
+
+    Until #2041 this function omitted ``alpha`` entirely, so
+    ``world_bootstrap_ci``'s own default of 0.05 won and the registered
+    ``alpha_pass = 0.10`` was read by nothing. The code was STRICTER than the
+    document it claimed to implement (z=1.960 vs 1.645) — the conservative
+    direction, and therefore the easy kind of wrong to leave alone.
+
+    It was resolved in favour of the REGISTRATION, not the code. Under B3's
+    ``defect-free pass >= 0.85`` bar a design stays viable while
+    ``SE <= m/(z + 1.4396)``: 0.005883 at alpha=0.05 against 0.006484 at 0.10,
+    so the registered value tolerates ~10% more noise; equivalently
+    alpha=0.05 needs 1.21x AS MANY worlds (1.102^2), i.e. 0.10 needs ~18%
+    fewer. The direction of the risk agrees — G2 exists to detect the
+    generator drifting off-spec, and in the low-rate regime this gate lives in
+    (p ~ 0.02) a higher ineligible rate means a larger binomial SE — that is
+    exactly where alpha=0.05 fails B3 first. (Only in that regime: past p=0.5
+    a higher rate REDUCES variance, and the whole-world SE also depends on
+    cross-world heterogeneity, not the mean alone.)
+
+    Saturated power at the pilot rate (1.000000 either way) argued for neither;
+    reading it as a tie-break toward the code's own value was the mistake this
+    docstring exists to record.
+
+    A no-default parameter is the point: a default here is what let the
+    registration go unread for the life of the document.
+    """
     observed = sum(per_world.values()) / len(per_world)
     lo, hi = world_bootstrap_ci(
-        {w: v - expected for w, v in per_world.items()}, n_boot=n_boot, seed=seed
+        {w: v - expected for w, v in per_world.items()}, n_boot=n_boot, seed=seed, alpha=alpha
     )
     ok = lo > -margin and hi < margin
     return GateResult(
@@ -212,6 +248,10 @@ def _equivalence_result(
             "ci_lo": lo,
             "ci_hi": hi,
             "margin": margin,
+            # Record WHICH alpha ran. For a parameter whose entire history is
+            # "the registered value was read by nothing", an emitted result
+            # that cannot say what it used is not auditable from the artifact.
+            "alpha": alpha,
             "worlds": float(len(per_world)),
         },
     )
@@ -238,6 +278,11 @@ def check_g2(
         rates,
         expected=baseline_rate,
         margin=float(constants["g2_band"]),
+        # HARD lookup, no `.get` fallback: a missing registered alpha must be a
+        # loud KeyError, matching `constants["g2_band"]` on the line above. A
+        # fallback holding the same value is how #2031 hid, and how #2040's
+        # first draft relocated that defect rather than removing it.
+        alpha=float(constants["alpha_pass"]),
         n_boot=n_boot,
         seed=seed,
         detail_noun="f-stream ineligible rate",
@@ -250,33 +295,31 @@ def check_g2(
 # ------------------------------------------------------------------------ G3
 
 
-def check_g3(
+def structural_audits(
     rows: Sequence[Row],
     constants: Mapping[str, Any],
     *,
     chain_audit: Any | None = None,
 ) -> list[GateResult]:
-    """G3 — deterministic structural audits.
+    """The G3 audits that depend on NOTHING the registration cannot supply.
 
-    Exact, free, and able to catch construction defects the split-half could
-    not see. ``chain_audit`` is the ``fed_history`` verifier
-    (``a7_collector.audit_a7_fed_history``, already bound to its config): the
-    real check recomputes every rendering, so this module DELEGATES rather
-    than reimplementing a weaker string comparison. When it is not supplied
-    the chain reports NOT VERIFIED and ``ok=False`` — an unverifiable chain is
-    not a clean one.
+    Split out of :func:`check_g3` for blocker **B4**
+    (``docs/preregistration/2026-08-31-a8-registration-blockers.md``): a check
+    must not require a quantity its own registration cannot provide. G3's
+    ``world_count_floor`` needs ``b_worlds``, and no B is registrable for A8 —
+    the identified width equals total contrast-stream missingness and carries no
+    sample-size term, so ``B_WORLDS`` is None and the key is deliberately absent
+    from ``A8_CONSTANTS``. The consequence was that ``check_g3(rows,
+    A8_CONSTANTS)`` raised ``KeyError('b_worlds')``: it could not run against
+    the registration it was written for.
+
+    These audits are exact, free, and answer questions about how the CORPUS was
+    built — uniqueness, completeness, permutation coverage, instrument
+    constancy, chain integrity. None of them is a statement about the
+    instrument's verdict, which is why they may be run while a registration is
+    VOID (blocker B5) provided the caller does not present them as gate results.
     """
     out: list[GateResult] = []
-    worlds = {str(r["world_block_id"]) for r in rows}
-    floor = int(constants["b_worlds"])
-    out.append(
-        GateResult(
-            "world_count_floor",
-            len(worlds) >= floor,
-            f"{len(worlds)} worlds vs registered floor {floor}",
-            {"worlds": float(len(worlds)), "floor": float(floor)},
-        )
-    )
 
     rounds_per_world: dict[str, set[int]] = defaultdict(set)
     for r in rows:
@@ -340,6 +383,12 @@ def check_g3(
                 False,
                 "NOT VERIFIED — no chain auditor supplied; the recorded hashes were "
                 "not recomputed. An unverifiable chain is not a clean chain.",
+                # STRUCTURAL marker, not prose. "We could not look" and "we
+                # looked and it is wrong" are different findings, and a consumer
+                # must not have to parse English to tell them apart: the real
+                # auditor RAISES on a genuine hash mismatch, so a spliced
+                # history and a missing config both arrive here as ok=False.
+                {"unverifiable": 1.0},
             )
         )
     else:
@@ -356,4 +405,32 @@ def check_g3(
             # records ok=False WITH the exception text; it never coerces a
             # failure to a pass.
             out.append(GateResult("fed_history_chain", False, f"chain audit refused: {exc}"))
+    return out
+
+
+def check_g3(
+    rows: Sequence[Row],
+    constants: Mapping[str, Any],
+    *,
+    chain_audit: Any | None = None,
+) -> list[GateResult]:
+    """G3 — the world-count floor plus :func:`structural_audits`.
+
+    UNCHANGED in behaviour, including that it raises ``KeyError('b_worlds')``
+    against ``A8_CONSTANTS``. That is deliberate: the floor check is the part
+    blocker B4 names, and silently dropping it here would hide the defect rather
+    than record it. Callers who want the audits that CAN run against the
+    registration should call :func:`structural_audits` directly.
+    """
+    worlds = {str(r["world_block_id"]) for r in rows}
+    floor = int(constants["b_worlds"])
+    out = [
+        GateResult(
+            "world_count_floor",
+            len(worlds) >= floor,
+            f"{len(worlds)} worlds vs registered floor {floor}",
+            {"worlds": float(len(worlds)), "floor": float(floor)},
+        )
+    ]
+    out.extend(structural_audits(rows, constants, chain_audit=chain_audit))
     return out

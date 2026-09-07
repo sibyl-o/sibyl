@@ -30,8 +30,15 @@ from sibyl.models.registry import ModelRegistry
 
 @pytest.fixture
 def registry(tmp_path: Path) -> ModelRegistry:
-    """Empty JSON-backed registry under tmp_path."""
-    return ModelRegistry(path=tmp_path / "registry.json")
+    """Empty JSON-backed registry under tmp_path.
+
+    Explicitly forces backend="json" so SIBYL_REGISTRY_BACKEND=pg in the
+    test environment (gmk production default) doesn't route to the live PG
+    db — which already contains crypto_tft_v17 etc, causing idempotency
+    tests to find the entry "already registered" on the first call and skip
+    all training.
+    """
+    return ModelRegistry(path=tmp_path / "registry.json", backend="json")
 
 
 @pytest.fixture

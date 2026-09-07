@@ -17,14 +17,40 @@ the estimand no longer depends on either.
 Every number below is measured on the sealed A7 corpus or derived from a
 declared requirement. None was chosen because the observed data would clear it.
 
-⚠ THE ONE ASSUMPTION, STATED PLAINLY. Censoring is only partially identified.
-The assumption-free width is 0.094 — 19x the budget, and NOT shrinkable by more
-worlds. The gate passes only because ``EXCLUDED_IMPUTATIONS`` removes the
-"every ineligible slot would have passed" corner (0.059, 12x over). That
-exclusion is mechanistic: A7's ineligibility is essentially all ``tail_floor``,
-so supposing those slots would have scored ABOVE the bar contradicts what made
-them ineligible. It is the load-bearing claim in this registration and needs an
-operator signature on that basis, not on the arithmetic.
+⚠ THE CORPUS IS DISQUALIFIED ON IDENTIFICATION. Censoring is only partially
+identified, and the SHARP identified bound measured on the sealed corpus is
+``SHARP_BOUND_MEASURED`` = 0.221116 against a budget of 0.004931 — **44.84x
+over**. (Quoted unrounded on purpose: 0.2211/0.0049 is 45.12, not 44.84, so a
+reader checking the rounded figures could not reproduce the ratio.)
+``identified_width_exceeds_budget()`` returns True, so no collection run can
+support the primary claim at the declared precision: the width is a LOGICAL
+bound, so more worlds shrink the SE and leave it untouched. ``B_WORLDS`` is
+therefore None and no B is registrable. The lever is the missingness rate, not
+the sample size.
+
+That figure was 0.176673 / 35.8x until 2026-08-31 (#2024). The smaller number
+came from a version that silently DROPPED the 7 worlds whose contrast stream is
+wholly unscored — the most censored worlds in the corpus — so it made the corpus
+look less censored than it is. ``sharp_bias_interval_per_world`` was fixed to
+retain those at full [0, 1] width, and the constant was never recomputed, so the
+code and the pre-registration quoting it disagreed for three days, in the
+optimistic direction, about the one number that says whether the experiment can
+run at all. ``scripts/rsi_a8_recompute.py`` re-derives SHARP_BOUND_MEASURED from
+the sealed ledger and EXITS NONZERO while the two disagree — but only that one
+figure, and only where the ~11 MB ledger is present, which excludes CI. The
+others below are pinned against each other by
+``test_the_recorded_figures_are_mutually_consistent``, which is weaker: it
+cannot catch a coordinated edit of several at once. Do not hand-edit these;
+recompute them.
+
+This paragraph previously described an ``EXCLUDED_IMPUTATIONS`` exclusion as
+"the load-bearing claim in this registration", needing an operator signature on
+that basis. That is RETIRED and the text was stale against the code twelve
+lines below it: the exclusion rested on a misreading of ``tail_floor``, and
+both ``SENSITIVITY_SET`` and ``EXCLUDED_IMPUTATIONS`` are now empty by
+registration. Nothing is excluded; the gate bounds the sharp interval and the
+corners are diagnostics. Left uncorrected this would have solicited an operator
+signature for a premise the module no longer holds.
 """
 
 from __future__ import annotations
@@ -41,7 +67,22 @@ BAR_M = -0.011316
 #: primary separation the budget is a fraction of
 PRIMARY_SEPARATION = 0.4931
 
-#: world-level bootstrap SE of the transmitted bias, at B = 192
+#: World-level bootstrap SE at B = 192 of the ``all_fail`` CORNER IMPUTATION —
+#: not of the sharp bound the gate actually uses. Verified 2026-08-31: it
+#: reproduces to 1e-6 from the sealed corpus, so unlike SHARP_BOUND_MEASURED it
+#: was never stale. Named precisely here because "the transmitted bias" matched
+#: three different measurable quantities and identifying it required computing
+#: all three.
+#:
+#: ⚠ The BINDING endpoint's SE is 10.4x larger (SHARP_HI_SE_MEASURED below; the
+#: lower endpoint's is only 3.1x, but ``hi`` is what binds). B scales as SE², so
+#: feeding this into ``worlds_needed_for_power`` understates the required B by
+#: ~108x. Note ``worlds_needed_for_power`` contains no branch that stops this —
+#: nothing guards it in code. It is inert today only because
+#: ``identified_width_exceeds_budget()`` is True, so no B is registrable and its
+#: output is not consulted. Anyone who fixes the width problem must revisit this
+#: pairing FIRST, or the power calculation will silently under-demand data at
+#: exactly the moment it starts being believed.
 REFERENCE_BIAS_SE = 0.001728
 REFERENCE_B = 192
 
@@ -67,16 +108,50 @@ BIAS_BOUND_Z = 1.96
 SENSITIVITY_SET = ()
 EXCLUDED_IMPUTATIONS = ()
 
-#: MEASURED on the sealed corpus: the one-sided 95% bound on the SHARP
-#: identified bias interval, counting every unscored slot and taking opposite
-#: corners per stream.
-SHARP_BOUND_MEASURED = 0.176673
+#: The corpus these figures are measured on. Recorded so the numbers below name
+#: their own source: an unsealed or substituted ledger is refused by the
+#: recompute script rather than quietly measured.
+SEALED_CORPUS_SHA256 = "0b342b411e1e0a8d123e9618c7ef49490eaccc96ef60f947efa4883f99f61152"
+SEALED_CORPUS_PATH = "data/research/rsi_run4_a7/corpus_sealed.jsonl"
 
-#: No B is registered, and none can be. The sharp bound is 35.8x the budget and
-#: its width (0.195) is a LOGICAL bound: more worlds shrink the SE (0.005 /
-#: 0.014) and leave the width untouched. B is not the lever here; the
-#: missingness rate is.
-#: no B is registrable against a logical bound. Kept OUT of A8_CONSTANTS so a
+#: MEASURED on the sealed corpus: the TWO-SIDED 95% bound on the SHARP
+#: identified bias interval, counting every unscored slot and taking opposite
+#: corners per stream. Reproduce with ``scripts/rsi_a8_recompute.py``.
+#:
+#: This said "one-sided 95%" until 2026-08-31, contradicting ``BIAS_BOUND_Z``
+#: twenty lines above, which says TWO-SIDED and is set to 1.96. The recorded
+#: figures settle it: the margin the interval carries over the identified width
+#: is 0.045837, and 1.96 x (0.005420 + 0.017966) = 0.045837, agreeing to 4e-7,
+#: where a one-sided 1.645 would give 0.038470. A reader recomputing per the old
+#: prose would have got a bound ~0.0074 tighter and concluded the constant was
+#: wrong — the exact confusion this module exists to prevent.
+SHARP_BOUND_MEASURED = 0.221116
+
+#: The interval itself, BOTH endpoints. Recorded because the magnitude alone
+#: loses the sign, and an ``abs()`` in the bound helper once printed a magnitude
+#: as an endpoint — publishing a genuinely negative lower limit as positive.
+#: ``SHARP_BOUND_MEASURED`` is ``max(|lo|, |hi|)`` of this pair.
+SHARP_INTERVAL_MEASURED = (-0.052846, 0.221116)
+
+#: World-level bootstrap SEs of the two endpoints, at B = 192.
+SHARP_LO_SE_MEASURED = 0.005420
+SHARP_HI_SE_MEASURED = 0.017966
+
+#: Mean per-world IDENTIFIED WIDTH. This equals total contrast-stream
+#: missingness EXACTLY — verified on this corpus to six decimals:
+#: u(a_own) 0.076042 + u(a_null) 0.152083 = 0.228125. That identity is why B is
+#: not a lever: the width carries no sample-size term, so more worlds shrink the
+#: SEs above and leave this untouched.
+#:
+#: Note the streams are NOT symmetric: a_null carries EXACTLY twice a_own's
+#: censoring (584 vs 292 slots). A common-``u`` closed form is still exact if
+#: ``u`` is the POOLED rate (876/7680 = 0.1140625, and 2u = 0.228125 on the
+#: nose); it understates by a third only if calibrated on the less-censored
+#: stream alone (2 x 0.076042 = 0.152084).
+IDENTIFIED_WIDTH_MEASURED = 0.228125
+
+#: No B is registered, and none can be: see the width identity above. B is not
+#: the lever here; the missingness rate is. Kept OUT of A8_CONSTANTS so a
 #: consumer indexing the mapping numerically cannot crash on a None.
 B_WORLDS = None
 

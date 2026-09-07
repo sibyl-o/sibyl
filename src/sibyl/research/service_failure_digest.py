@@ -183,6 +183,16 @@ _KNOWN_RECURRING_ONESHOTS: dict[str, str] = {
         'oneshot IS a real failure". Only a failure dated *after* gmk pulled those '
         "fixes is genuinely new."
     ),
+    "sibyl-weekly-pm-letter.service": (
+        "NOTE: this is the Saturday 12:00 UTC PM-letter oneshot — it holds `failed` "
+        "between weekly runs, so a ticket mid-week is usually a *stuck* state, not a "
+        "live failure. UnitFileState=disabled is EXPECTED: the timer triggers it and "
+        "only the timer needs enabling. Exit-1 root causes: (a) Ollama not running "
+        "(`systemctl status ollama` on gmk; restart with `systemctl restart ollama`), "
+        "or (b) model missing (`ollama pull llama3.1:8b`). Re-run to capture fresh "
+        "logs: `sudo systemctl start sibyl-weekly-pm-letter.service`. Clear stuck "
+        "state after fixing: `sudo systemctl reset-failed sibyl-weekly-pm-letter.service`."
+    ),
 }
 
 # Heuristic root-cause patterns. First match wins. Tuned for the
@@ -238,16 +248,51 @@ _CAUSE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "Out of memory — raise MemoryMax= or shrink the workload",
     ),
     (
-        # Ollama-backend failures surface in the journal in TWO formats: the
-        # legacy traceback tail ("sibyl.llm.local_client.OllamaError: ...",
-        # still emitted by call sites outside run_batch) and the concise line
-        # run_batch's own logger.error now emits ("LLM backend error for item
-        # i/n: Ollama read timeout ..."), which contains NO exception class
-        # name — the #1826-era panel caught that matching only "OllamaError:"
-        # would cover exactly the format this PR stops producing.
-        # httpx.ReadTimeout does NOT match the generic Error/Exception pattern
-        # below. OPS_TICKET #2829.
-        re.compile(r"(?:sibyl\.llm\.local_client\.)?OllamaError:|LLM backend error for item"),
+        # A read timeout means Ollama accepted the TCP connection (it is
+        # ALIVE) but inference exceeded SIBYL_OLLAMA_READ_TIMEOUT. Common on
+        # the iGPU when a 20 000-char log chunk taxes the 8B model under
+        # memory pressure. run_batch retries once (OPS_TICKET #2908), so if
+        # this line appears in a FAILED run it means both attempts timed out —
+        # sustained slowness, not "Ollama is down". Restarting Ollama and
+        # pulling the model are both wrong actions here. Placed BEFORE the
+        # generic OllamaError pattern so it wins on timeout-specific lines.
+        # The hint LEADS with the load/timeout advice because that is the common
+        # case, but it must not dead-end an operator: Ollama can also wedge with
+        # the socket still accepting connections, which looks identical from
+        # here (every item times out, retry included). So the restart stays
+        # available as an explicitly CONDITIONAL last step — gated on "every
+        # item timed out even after raising the timeout" — rather than being
+        # withheld entirely.
+        re.compile(r"Ollama read timeout after \d"),
+        "Ollama read timeout — inference exceeded SIBYL_OLLAMA_READ_TIMEOUT; "
+        "check iGPU/CPU load (`radeontop`, `top`) and memory pressure on gmk; "
+        "if recurring, raise SIBYL_OLLAMA_READ_TIMEOUT in the unit env or "
+        "reduce --max-chars-per-service; if EVERY item times out even after "
+        "raising the timeout, Ollama may be wedged — then "
+        "`systemctl restart ollama` IS the right action",
+    ),
+    (
+        # Ollama-backend failures surface in the journal in THREE formats:
+        # (1) legacy traceback tail — "sibyl.llm.local_client.OllamaError: ..."
+        #     still emitted by call sites outside run_batch;
+        # (2) concise per-item logger.error — "LLM backend error for item i/n:
+        #     Ollama read timeout ..." — no exception class name, so a pattern
+        #     matching only "OllamaError:" would miss it (#1826-era panel,
+        #     OPS_TICKET #2829);
+        # (3) run_batch pre-flight abort — "run_batch: Ollama pre-flight failed
+        #     (backend_down|model_missing) — ..." emitted by the fast-abort
+        #     path that returns ALL items as aborted without attempting any call.
+        #     This is the cleanest failure (one log line, no 5×timeout grind),
+        #     yet it was the only format NOT caught by the pattern — a pre-flight
+        #     failure would fall through to the generic "Exited with status N"
+        #     hint instead of the actionable Ollama restart/pull advice.
+        #     httpx.ReadTimeout does NOT match the generic Error/Exception
+        #     pattern below. OPS_TICKET #2876.
+        re.compile(
+            r"(?:sibyl\.llm\.local_client\.)?OllamaError:"
+            r"|LLM backend error for item"
+            r"|run_batch: Ollama pre-flight failed"
+        ),
         "Ollama backend error — check `systemctl status ollama` on gmk; "
         "if down, restart with `systemctl restart ollama`; "
         "if the model is missing, run `ollama pull llama3.1:8b`",
@@ -628,7 +673,14 @@ def synthesize_cause_hint(
             f"present but malformed; fix the unit file (or reinstall) and `systemctl "
             f"daemon-reload`"
         )
-    if unit_file_state == "disabled":
+    # Guard: only fire the "disabled" hint when the unit did NOT actually run
+    # and fail. A timer-driven oneshot (e.g. sibyl-weekly-pm-letter.service)
+    # has UnitFileState=disabled — only the timer needs enabling, not the
+    # service — so when the timer fires it and the script exits non-zero, the
+    # real cause is the exit code, NOT the disabled state. Without this guard
+    # the check fires first and the ticket mis-diagnoses a real failure as
+    # "unit never started" (OPS_TICKET #2957).
+    if unit_file_state == "disabled" and not result_verdict_due:
         return (
             f"Unit is disabled — it won't start at boot. "
             f"`sudo systemctl enable --now {unit}` if it should be running."

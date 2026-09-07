@@ -61,6 +61,7 @@ def stubbed_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, st
         '    case "$arg" in\n'
         '      +%Y) echo "$Y"; exit 0;;\n'
         '      +%m) echo "$M"; exit 0;;\n'
+        '      +%d) echo "$D"; exit 0;;\n'
         '      +%Y%m%d) echo "$Y$M$D"; exit 0;;\n'
         '      +%Y-%m-%dT%H:%M:%SZ) echo "${SIBYL_TEST_DATE}T00:00:00Z"; exit 0;;\n'
         "    esac\n"
@@ -172,7 +173,12 @@ def test_nfl_uses_season_start_year_not_calendar_year(stubbed_env):
     assert calls[0][:4] == ["run", "sibyl", "train", "nfl"]
 
     now = datetime.now(UTC)
-    expected_season = now.year if now.month >= 9 else now.year - 1
+    # Step back for Jan-Aug (full offseason) AND early September (Week 1 not yet
+    # complete — see the script's day < 15 cutoff and OPS #3173).
+    if now.month < 9 or (now.month == 9 and now.day < 15):
+        expected_season = now.year - 1
+    else:
+        expected_season = now.year
     assert calls[0][6] == "--val-season"
     assert calls[0][7] == str(expected_season)
     seasons = calls[0][5].split(",")
@@ -187,6 +193,12 @@ def test_nfl_uses_season_start_year_not_calendar_year(stubbed_env):
     ("test_date", "expected_val"),
     [
         ("2026-08-15", "2025"),  # offseason: complete prior season = v5 holdout
+        ("2026-09-06", "2025"),  # Sep gap: no 2026 games (Week 1 starts Sep 10, OPS #3173)
+        ("2026-09-13", "2025"),  # Sep gap: Week 1 Sunday games haven't kicked off at 06:30 UTC
+        ("2026-09-14", "2025"),  # boundary: last stepped-back day (14 < 15)
+        ("2026-09-15", "2026"),  # boundary: first lifted day (15 is not < 15)
+        ("2026-09-08", "2025"),  # September day "08": the %d octal guard (10#08) is on the path
+        ("2026-09-20", "2026"),  # Sep 15+: Week 1 complete, step-back lifts
         ("2026-10-15", "2026"),  # in-season: rolls to the live season
         ("2027-02-15", "2026"),  # post-Super-Bowl: freshest COMPLETE season
         ("2027-07-15", "2026"),  # deep offseason: still the complete 2026
@@ -194,9 +206,9 @@ def test_nfl_uses_season_start_year_not_calendar_year(stubbed_env):
 )
 def test_nfl_val_season_anchor_dates(stubbed_env, test_date, expected_val):
     """Table-driven anchors (panel): pins the INTENDED rule at fixed dates —
-    including the post-Super-Bowl case where a mis-read of the arithmetic
-    suggested a 6-month staleness that does not exist (Feb 2027 → 2026).
-    The only true gap (Sep 1 → week-1 completion) fail-and-waits by design.
+    including the post-Super-Bowl case and the early-Sep gap closed by OPS #3173
+    (Sep 1 → week-1 completion: step back until day >= 15 so Week 1 is always
+    complete before we use the current season as the validation holdout).
     """
     result = _run("nfl", stubbed_env, test_date=test_date)
     assert result.returncode == 0, result.stderr

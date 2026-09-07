@@ -630,3 +630,86 @@ not mine.**
 6. **Pre-registered analysis only.** No statistic computed on the new corpus that
    is not named in §4. Exploratory work on the A7 corpus is unrestricted; on the
    new corpus it is not.
+
+---
+
+## AMENDMENT №1 (2026-08-29) — the voided signature's parameters survive in the body
+
+**This is a documentation defect in a FROZEN pre-registration, not a change of
+protocol.** Nothing about the re-gate is being re-decided here. No parameter is
+moving. The signed text above is deliberately left exactly as signed — it is the
+historical artifact — and this note is the correction, appended forward-only,
+following the precedent set by the A7 freeze record's LAUNCH DEVIATION №1.
+
+### The defect
+
+The first signature (δ_G1 = 0.020, B ≥ 612) was **VOIDED** on 2026-08-27 for a
+power error, and re-signed the same day at **δ_G1 = 0.040, B = 192**. The banner
+and the title carry the re-signed values. **The body does not.** Six sites still
+present the voided parameters as operative, two of them under the words
+"PRE-REGISTERED":
+
+| site | text as written | superseded by |
+|---|---|---|
+| §4 G1, L148 | `**Margin: δ_G1 = 0.020**` | **δ_G1 = 0.040** |
+| §4 G1, L151 | `**Requires B ≥ 612.**` | **B = 192** |
+| §4 floors, L174 | `world-count floor: **B ≥ 612**` | **B = 192** |
+| §6.1, L244–245 | `**PRE-REGISTERED: delta_G1 = 0.020** … requiring **B >= 612** (3.2x)` | **δ_G1 = 0.040, B = 192 (1.0x)** |
+| §6.2, L266 | `**B_min = 612 worlds**` | **B = 192** |
+| §10.4, L359 | `**B = 612 worlds** x 60 rows = 36,720 rows` | **B = 192 × 60 = 11,520 rows** |
+
+§6.2's `G2 band = ±0.020` is **NOT** in this table. It is unchanged by the
+re-signature — the banner freezes it at ±0.020 — and it is listed here only so
+its similarity to the voided `δ_G1 = 0.020` cannot be mistaken for a seventh
+stale site.
+
+### Why it matters, concretely
+
+A pre-registration binds by being unambiguous. This one currently states its
+central parameter twice, with different values, and the *wrong* one carries the
+words "PRE-REGISTERED". An implementer working from §4 and §6 — the sections
+that specify the gate — builds **B ≥ 612 at δ_G1 = 0.020**: a 36,700-call run
+against the 11,520 the operator actually signed, gated on a margin that was
+withdrawn for a power error.
+
+That is the same failure class the whole re-gate exists to repair. A7 died on a
+tolerance whose derivation did not match its design; this would be a tolerance
+whose value does not match its signature.
+
+### THE BINDING PARAMETER SET
+
+Everything in §4/§6/§10 is superseded by the re-signature banner. In one place,
+unambiguously:
+
+    δ_G1        = 0.040          (G1 equivalence margin)
+    G2 band     = ±0.020         (unchanged by the re-signature)
+    B           = 192 worlds
+    m           = 20 slots/world
+    rows        = 192 × 60 = 11,520      (~1.0x A7, NOT 3.2x)
+    α_pass      = 0.10
+    bar_M       = verbatim from A7 §2
+
+Where any earlier section disagrees with this block, **this block governs**.
+
+### What is NOT changed
+
+- **No parameter moves.** Every value above is the one signed on 2026-08-27.
+- **The launch is still unauthorised.** §9 is explicit that the signature covers
+  the parameters, not the run: the collection requires its own go-ahead after
+  §10's preconditions are met and verified. This amendment does not supply it,
+  and no calls are authorised by it.
+- **§10's other preconditions stand unchanged** — fresh corpus and new lineage
+  (§10.1), frozen derivation with a recorded driver sha (§10.2),
+  `SuccessExitStatus=42` via `build_launch_argv` rather than the sealed-A7
+  exemption (§10.3), verdict capture (§10.5), pre-registered analysis only
+  (§10.6).
+
+### Guard against the obvious objection
+
+Correcting a frozen document *toward* a cheaper run invites exactly the
+suspicion the stopping rule §7 was written for. Two facts settle it: the cheaper
+number is the one the operator **signed** (and the expensive one is the one that
+was **voided**, for an error found by four reviewers), and this amendment moves
+no parameter in either direction — it removes a contradiction that currently
+lets an implementer pick either. The direction of the correction is set by the
+signature, not by cost.

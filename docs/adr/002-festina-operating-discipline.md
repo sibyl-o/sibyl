@@ -2,6 +2,8 @@
 
 **Date:** 2026-04-18
 **Status: SUPERSEDED — read ADR-004 and ADR-005 first.**
+**Amended by ADR-028 (2026-08-04):** the Equities v7 figures 0.139 / IR 1.056 cited in §2 and the §5.1 revisit bands (0.111 / 0.08) derived from them are on a RETIRED basis (v7 rebaselined 0.0474 / IR 1.331; gate bar 0.0563 / 1.88); restatement of the §5.1 bands is pending — see CLAUDE.md "Revisit triggers".
+**Amended 2026-09-02 (panel F20, 7/7; operator-signed):** the §5.1 HALT band's sentinel authority is SUSPENDED — `equities_revalidate.HALT_AUTHORITY = False` (the band still classifies, persists and pages as WARN). VS-10's trial measured a single corrected-basis retrain draw at sd ≈ 0.03, so a healthy draw lands below 0.08 with p ≈ 0.85: the 2026-10-01 quarterly fire was a scheduled false halt. Authority returns only behind a pre-registered K-seed noise-aware floor (TODOS VS-20, due before the 2027-01 fire); `festina_ic_alert.sh` recalibrated to a collapse-only interim (−0.02) in the same change.
 
 > ## ⚠️ READ THIS BEFORE THE REST OF THIS DOCUMENT
 >

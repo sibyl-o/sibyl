@@ -158,3 +158,62 @@ class TestTS2VecEncoder:
         cfg = TS2VecConfig(embed_dim=32)
         encoder = TS2VecEncoder(input_dim=10, config=cfg)
         assert encoder.embed_dim == 32
+
+
+class TestTS2VecCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load()."""
+
+    def _make_fitted_encoder(self) -> TS2VecEncoder:
+        cfg = TS2VecConfig(embed_dim=8, hidden_dim=8, n_layers=2, n_epochs=2, batch_size=4)
+        encoder = TS2VecEncoder(input_dim=5, config=cfg)
+        X = np.random.default_rng(3).standard_normal((8, 10, 5)).astype(np.float32)
+        encoder.pretrain(X, verbose=False)
+        return encoder
+
+    def test_save_load_records_matching_hash(self, tmp_path) -> None:
+        import hashlib
+        import json
+
+        encoder = self._make_fitted_encoder()
+        save_dir = str(tmp_path / "ts2vec")
+        encoder.save(save_dir)
+
+        config = json.loads((tmp_path / "ts2vec" / "config.json").read_text())
+        assert "weights_sha256" in config
+
+        actual = hashlib.sha256((tmp_path / "ts2vec" / "encoder.pt").read_bytes()).hexdigest()
+        assert config["weights_sha256"] == actual
+
+        loaded = TS2VecEncoder.load(save_dir)
+        assert loaded.is_fitted
+
+    def test_torn_pair_raises_checkpoint_integrity_error(self, tmp_path) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+
+        encoder = self._make_fitted_encoder()
+        other = self._make_fitted_encoder()
+
+        save_dir = tmp_path / "ts2vec"
+        encoder.save(str(save_dir))
+        other_dir = tmp_path / "ts2vec_other"
+        other.save(str(other_dir))
+
+        (save_dir / "encoder.pt").write_bytes((other_dir / "encoder.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            TS2VecEncoder.load(str(save_dir))
+
+    def test_legacy_artifact_without_hash_still_loads(self, tmp_path) -> None:
+        import json
+
+        encoder = self._make_fitted_encoder()
+        save_dir = tmp_path / "ts2vec"
+        encoder.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["weights_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = TS2VecEncoder.load(str(save_dir))
+        assert loaded.is_fitted

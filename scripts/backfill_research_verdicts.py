@@ -120,6 +120,82 @@ CORPUS: list[dict[str, Any]] = [
         },
         "bar": {"rank_ic_min": 0.0563, "ir_min": 1.88, "basis": "shared_calendar"},
     },
+    {
+        # The 2026-05-31 shadow label (VS-10, 2026-09-01). INSUFFICIENT, not FAIL:
+        # the 0.158 was never shown wrong on its own terms — it is UNSCOREABLE. It sits
+        # on the per-ticker-phase basis ADR-028 retired (n_periods=148 is that basis's
+        # signature), its PBO=0.0 was computed on zero CPCV splits, AND the artifact no
+        # longer exists anywhere (gmk disk, models/_archive, every surviving borg
+        # archive), so it can never be re-scored on the corrected basis. There is no
+        # VOID outcome; INSUFFICIENT is the honest one. The definition names the exact
+        # model so the fingerprint is distinct from the feature-level v8-levers row.
+        "subject_kind": "model",
+        "subject_id": "equities_v8_use_meta_features_2026-05-31",
+        "subject_version": 8,
+        "domain": "equities",
+        "definition": {
+            "model_id": "equities_v8_use_meta_features_2026-05-31",
+            "parent_model_id": "equities_v7",
+            "recipe": "v8_alpha_preset (sample_weight_halflife_days=365, compute_pbo=True"
+            " — NOT v7's recipe)",
+            "residualize_target": False,
+            "rank_normalize": False,
+            "use_meta_features": True,
+            "trained_at": "2026-05-31T15:20:23Z",
+        },
+        "outcome": "INSUFFICIENT",
+        "stage": "revocation",
+        "reason_code": "artifact_missing_unscoreable",
+        "reason_detail": {
+            "measured_rank_ic": 0.158372,
+            "measured_ir": 1.2206,
+            "measured_hit": 0.973,
+            "measured_n_periods": 148,
+            "measured_pbo": 0.0,
+            "measured_pbo_n_splits": 0,
+            "measured_on": "2026-05-31",
+            "measurement_basis": "per_ticker_phase (retired by ADR-028, PR #1644)",
+            "registry_status_at_revocation": "shadow_production",
+            "shadow_since": "2026-05-31",
+            "artifact_path": "models/equities_v8_use_meta_features_2026-05-31",
+            "artifact_status": (
+                "missing on gmk disk, models/_archive/, every surviving borg archive "
+                "(2026-06-30 lists all equities dirs, lacks it); lost between "
+                "2026-05-31 15:20Z and 2026-06-02; cleanup_models ruled out "
+                "(status was shadow_production throughout, registry path never re-pointed)"
+            ),
+            "live_evidence": (
+                "model_performance_series holds 0 rows for this model; "
+                "sibyl-autopilot-shadow-ic-log fails 'Opening .../model.json failed: No such "
+                "file or directory' on every rebalance; autopilot canary 'Cannot compare — "
+                "missing ic for shadow' daily since 2026-06-29; promotion_trial_registry "
+                "has 0 equities rows (never pre-registered)"
+            ),
+            "why_insufficient": (
+                "Cannot be re-scored on shared-calendar cross-sections: artifact "
+                "unrecoverable. The corrected-basis question ('does use_meta_features add "
+                "skill over the v7 recipe?') is answered only by the pre-registered paired "
+                "two-arm retrain (baseline = gate-bar recipe; treatment = same + "
+                "use_meta_features=True)."
+            ),
+            "source_doc": (
+                "docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md; "
+                "docs/audits/equities_v8_levers_forensic.md §'v9 meta-features promoted to "
+                "shadow (2026-05-31)'; TODOS VS-10"
+            ),
+        },
+        "bar": {
+            "rank_ic_min": 0.0563,
+            "ir_min": 1.88,
+            "basis": "shared_calendar_cross_section",
+            "bar_source": (
+                "v7 recipe retrained on the corrected basis 2026-08-02T22:50Z, "
+                "gmk:/home/sibyl/ab_sharedcal/model_out (rank_ic 0.056252 IR 1.8822 "
+                "n_periods 50)"
+            ),
+        },
+        "n_observations": 0,
+    },
 ]
 
 

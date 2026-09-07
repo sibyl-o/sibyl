@@ -88,10 +88,67 @@ def _executable_lines(path: Path) -> list[tuple[int, str]]:
 
 
 def _promotion_surface() -> list[Path]:
-    """Every script and module that can decide an equities promotion."""
+    """Every script and module that can decide an equities promotion.
+
+    THE DOCSTRING WAS TRUE AND THE GLOB WAS NOT. This listed only
+    ``scripts/retrain_equities*.sh`` and ``src/sibyl/autopilot/*.py`` while
+    claiming completeness, so ``research/tournament.py`` — which decides
+    equities promotion at ``is_auto_promotable`` and deactivates challengers at
+    ``prune_underperformers`` — sat outside a sweep that says it covers
+    everything. ``_BARE_ASSIGN`` matches ``baseline_ic: float = 0.139``
+    perfectly; only the glob spared it, for four weeks after ADR-028.
+
+    A name that asserts completeness has to be checked against the thing it
+    claims to enumerate, which is what ``test_the_surface_covers_every_decider``
+    below now does.
+    """
     paths = sorted(_REPO.glob("scripts/retrain_equities*.sh"))
     paths += sorted((_REPO / "src/sibyl/autopilot").glob("*.py"))
+    # A glob, not two filenames: the completeness test below found
+    # `strategy_tournament.py` on its first run, and naming files one at a time
+    # rebuilds the gap this is closing.
+    paths += sorted((_REPO / "src/sibyl/research").glob("*tournament*.py"))
+    # Found by the completeness test once it learned to see ATTRIBUTE reads.
+    # Both consume `tournament.baseline_ic` directly to gate a decision —
+    # `stacker_gate` admits cohort members, `research_cli` runs promotion Gate 2
+    # — and both were stranded by the `float | None` widening, caught only by
+    # CI's full-repo typecheck.
+    paths += [
+        _REPO / "src/sibyl/domains/crypto/stacker_gate.py",
+        _REPO / "src/sibyl/cli/research_cli.py",
+    ]
     return [p for p in paths if p.is_file()]
+
+
+def test_the_surface_covers_every_decider():
+    """The glob must not silently fall behind the docstring's claim.
+
+    Anything that compares a challenger metric against a bar decides a
+    promotion. Rather than trusting the hand-maintained glob, look for the
+    deciding constructs and assert each file containing one is swept. This is
+    the check whose absence let ``tournament.py`` carry the retired bar.
+    """
+    swept = {p.resolve() for p in _promotion_surface()}
+    deciders = []
+    for path in (_REPO / "src/sibyl").rglob("*.py"):
+        if "test" in path.parts:
+            continue
+        text = path.read_text(errors="ignore")
+        # ATTRIBUTE READS COUNT. The first version keyed on the METHOD name
+        # `_baseline_reference_ic`, which is precisely the heuristic that missed
+        # `crypto/stacker_gate.py` and `cli/research_cli.py` — both read the
+        # plain attribute `tournament.baseline_ic`, and both then failed CI's
+        # full-repo typecheck. A test written to catch a class of miss must not
+        # reproduce the miss.
+        if ".baseline_ic" in text or (
+            "baseline_ic" in text and ("_baseline_reference_ic" in text or "prune" in text)
+        ):
+            deciders.append(path)
+    missing = sorted(str(p.relative_to(_REPO)) for p in deciders if p.resolve() not in swept)
+    assert not missing, (
+        "these modules decide against an equities-style bar but are not in "
+        f"_promotion_surface(): {missing}"
+    )
 
 
 def test_the_sweep_covers_the_known_offenders():

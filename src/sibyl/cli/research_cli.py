@@ -589,6 +589,15 @@ def queue_promote_impl(
     failures: list[str] = []
     if entry_lb.mean_ic is None:
         failures.append("Gate 2 FAIL: mean_ic is None (insufficient rounds)")
+    elif tournament.baseline_ic is None:
+        # `baseline_ic` became `float | None` under ADR-028: a bar with no
+        # resolvable provenance is reported as absent rather than substituted
+        # with a fossil. A gate with no threshold is a FAILURE, not a pass —
+        # this is the promotion path.
+        failures.append(
+            "Gate 2 FAIL: no baseline bar could be resolved — refusing to "
+            "compare against an unknown threshold"
+        )
     else:
         baseline = tournament.baseline_ic + tournament.promotion_ic_delta
         if entry_lb.mean_ic <= baseline:

@@ -232,6 +232,18 @@ def run_weekly_letter(
 
         client = get_llm_client()
 
+    # Preflight: when Ollama is the backend, verify it's reachable and the
+    # resolved model is available before attempting the call. A conclusive
+    # PreflightFailure (backend_down or model_missing) raises immediately so
+    # the journal records a clear, actionable error line — not a raw httpx
+    # traceback that may age out before the OPS ticket arrives.
+    from sibyl.llm.local_client import LLMBackendError, OllamaClient
+
+    if isinstance(client, OllamaClient):
+        preflight = client.check_available(model=model)
+        if preflight is not None:
+            raise LLMBackendError(preflight.message)
+
     resp = client.messages.create(
         model=model,
         max_tokens=2048,

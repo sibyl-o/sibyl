@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -41,6 +42,17 @@ class RankICResult:
     # Per-period L/S returns surfaced for DSR computation downstream (#39).
     # Empty when n_periods=0 or no Q5/Q1 both-present periods.
     long_short_returns: tuple[float, ...] = ()
+    # The per-period IC SERIES the aggregate above is the mean of, with its date keys
+    # and per-date cohort sizes — three aligned tuples (``ics[i]`` is the Spearman IC on
+    # ``period_keys[i]`` over ``n_per_period[i]`` names). ``compute_rank_ic`` built this
+    # list all along and discarded it; a PAIRED comparison of two models scored on the
+    # identical calendar (the VS-10 lever trial) is a statement about per-date
+    # DIFFERENCES and cannot be recovered from two means. The trainer persists the
+    # series as ``rank_ic_per_period.json``. Empty on a legacy or zero-period result;
+    # ``rank_ic == mean(ics)`` up to the 6-dp rounding applied to each entry.
+    ics: tuple[float, ...] = ()
+    period_keys: tuple[str, ...] = ()
+    n_per_period: tuple[int, ...] = ()
 
 
 def build_quintile_targets(
@@ -161,6 +173,19 @@ def build_regression_target(
     return pct_ranks.astype(float)
 
 
+def period_key(value: Any) -> str:
+    """ISO calendar date for a period label; a tz-aware stamp is keyed on its UTC date.
+
+    Two arms scored on the same calendar must produce byte-identical keys, so the key
+    is the date alone — never the raw ``Timestamp`` repr, whose tz suffix and
+    nanosecond field vary with how the frame was built.
+    """
+    ts = pd.Timestamp(value)
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert("UTC")
+    return str(ts.date().isoformat())
+
+
 def compute_rank_ic(
     predicted: np.ndarray,
     actual_returns: np.ndarray,
@@ -191,12 +216,14 @@ def compute_rank_ic(
     )
 
     ic_per_period: list[float] = []
+    period_keys: list[str] = []
+    n_per_period: list[int] = []
     ls_returns: list[float] = []
     long_returns: list[float] = []
     short_returns: list[float] = []
     quintile_means: dict[int, list[float]] = {q: [] for q in range(5)}
 
-    for _, group in df.groupby("date"):
+    for date_val, group in df.groupby("date"):
         if len(group) < 10:
             continue
 
@@ -204,6 +231,8 @@ def compute_rank_ic(
         if np.isnan(corr):
             continue
         ic_per_period.append(corr)
+        period_keys.append(period_key(date_val))
+        n_per_period.append(int(len(group)))
 
         # Portfolio quintile returns
         ranks = group["pred"].rank(method="first", ascending=True, pct=True)
@@ -260,6 +289,9 @@ def compute_rank_ic(
         short_return=round(float(np.mean(short_returns)), 6) if short_returns else 0.0,
         monotonicity=round(mono, 4),
         long_short_returns=tuple(round(float(r), 6) for r in ls_returns),
+        ics=tuple(round(float(c), 6) for c in ic_per_period),
+        period_keys=tuple(period_keys),
+        n_per_period=tuple(n_per_period),
     )
 
 

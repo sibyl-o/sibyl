@@ -119,14 +119,40 @@ class SimulatedMarket:
         return 100_000_000 if self.real_dollar else 99
 
     @property
+    def quote_is_fresh(self) -> bool:
+        """Is the installed two-sided quote recent enough to be authoritative?
+
+        Nothing used to expire a quote, and two things keyed off its mere
+        EXISTENCE: these touch properties, and ``set_price``'s refusal to move a
+        ``kalshi_live`` contract. So one successful ``update_quote`` froze the
+        whole book for that contract at that instant — touch pinned and mid no
+        longer tracking the venue's last trade.
+
+        That is reachable on a HEALTHY sweep, not just a dead one: the feed calls
+        ``update_quote`` only on sane two-sided data, and books go one-sided
+        routinely near resolution, so every skipped update leaves the old quote
+        installed and authoritative.
+
+        Crypto survived it because its quote-quality gate reads the age and
+        refuses to trade. A domain whose gate is inert has no such protection,
+        which is why this belongs in the BOOK rather than in the gate.
+        """
+        if self.quote_bid_cents is None or self.quote_ask_cents is None:
+            return False
+        if self.quote_updated_at is None:
+            return False
+        age_s = (datetime.now(UTC) - self.quote_updated_at).total_seconds()
+        return age_s <= QUOTE_MAX_AGE_S
+
+    @property
     def best_bid_cents(self) -> int:
-        if self.quote_bid_cents is not None:
+        if self.quote_bid_cents is not None and self.quote_is_fresh:
             return self.quote_bid_cents
         return max(1, self.mid_price_cents - self.half_spread_cents)
 
     @property
     def best_ask_cents(self) -> int:
-        if self.quote_ask_cents is not None:
+        if self.quote_ask_cents is not None and self.quote_is_fresh:
             return self.quote_ask_cents
         return min(self._ceiling_cents, self.mid_price_cents + self.half_spread_cents)
 
@@ -152,14 +178,44 @@ class SimulatedMarket:
         )
 
     def to_market_data(self) -> MarketData:
+        # Sample freshness ONCE. `best_bid_cents`, `best_ask_cents` and the two
+        # provenance fields each consulted `quote_is_fresh` independently — five
+        # `datetime.now()` calls describing up to five different instants. The
+        # dangerous divergence is a quote landing mid-construction: the prices
+        # come back as the synthetic fallback while the flag reads fresh, and the
+        # consumer then stamps invented numbers as a real touch. One snapshot has
+        # to mean one instant.
+        fresh = self.quote_is_fresh
+        if fresh and self.quote_bid_cents is not None and self.quote_ask_cents is not None:
+            bid, ask = self.quote_bid_cents, self.quote_ask_cents
+        else:
+            bid = max(1, self.mid_price_cents - self.half_spread_cents)
+            ask = min(self._ceiling_cents, self.mid_price_cents + self.half_spread_cents)
         return MarketData(
             contract_id=self.contract_id,
             last_price_cents=self.mid_price_cents,
-            yes_bid_cents=self.best_bid_cents,
-            yes_ask_cents=self.best_ask_cents,
+            yes_bid_cents=bid,
+            yes_ask_cents=ask,
             volume_24h=self.volume,
             open_interest=self.open_interest,
+            # Provenance travels WITH the prices. `best_bid_cents` silently
+            # substitutes a synthetic touch once the quote is stale, so a
+            # consumer that reads the prices without this flag cannot tell a
+            # market from an invention.
+            quote_fresh=fresh,
+            quote_observed_at=self.quote_updated_at if fresh else None,
         )
+
+
+#: How long an installed two-sided quote stays authoritative.
+#:
+#: `KalshiQuoteFeed`'s full sweep is floored at 120s and it retries with backoff,
+#: so a quote older than this means several sweeps in a row failed to refresh it
+#: — or the venue stopped quoting both sides. Past that point the touch is not a
+#: market, and the synthetic spread around a live mid is at least honest about
+#: being derived. Deliberately generous relative to the sweep floor so ordinary
+#: jitter never flaps the book.
+QUOTE_MAX_AGE_S: float = 900.0
 
 
 class PaperMarketClient(MarketClient):
@@ -312,7 +368,7 @@ class PaperMarketClient(MarketClient):
             raise ContractNotFoundError(f"Contract {contract_id} not registered")
 
         market = self._markets[contract_id]
-        if market.quote_source == QUOTE_SOURCE_KALSHI_LIVE:
+        if market.quote_source == QUOTE_SOURCE_KALSHI_LIVE and market.quote_is_fresh:
             logger.debug(
                 "set_price(%s, %d¢) ignored — contract carries a kalshi_live quote",
                 contract_id,
@@ -400,6 +456,11 @@ class PaperMarketClient(MarketClient):
             "bid_cents": market.quote_bid_cents,
             "ask_cents": market.quote_ask_cents,
             "spread_cents": spread,
+            # Whether this quote is still authoritative. Consumers that record
+            # provenance need it: the bid/ask above are the INSTALLED quote,
+            # which stops being what `best_bid_cents`/`best_ask_cents` return
+            # once it ages past QUOTE_MAX_AGE_S.
+            "fresh": market.quote_is_fresh,
         }
 
     def set_fill_listener(self, listener: Callable[[Fill, Order], None] | None) -> None:

@@ -69,24 +69,40 @@ PY="${SIBYL_DL_COHORT_PY:-/home/sibyl/sibyl/.venv/bin/python}"
 ARCHES=(tft mamba itransformer kan wavenet)
 
 # Row cap applied AFTER generate_samples, per arch (see the driver's
-# --max-samples help). Sized for THIS unit's MemoryMax=12G cgroup cap,
-# against the BINDING arch (wavenet), not a flat rescale of the old constant.
+# --max-samples help). Sized against the BINDING arch (wavenet, lookback=60),
+# not a flat rescale of any single cap value — re-derive against wavenet if
+# either MemoryMax or the arch's lookback changes.
 #
 # OOM FIX (2026-07-26, OPS #2408): the default was 150000 — the driver help's
-# sizing for a 30 GB cap, copied in on 2026-06-01, NOT this unit's 12G
-# (MemoryMax=12G since 2026-04-23). The FIRST arch (tft) OOM-killed the unit
-# on 2026-07-26. A flat `150000 * (12/30) = 60000` rescale is NOT actually
-# safe: using the driver help's own documented formula (samples x lookback x
-# 214 features x 4 bytes, multiplied 3-4x for torch buffers — the same
-# formula the help text uses to explain the 2026-05-19 872k-sample/73GB
-# incident), the binding arch — wavenet, lookback=60, 2x tft's per-sample
-# sequence memory — lands at 9.2-12.3 GB at 60000 samples: at or over the 12G
-# cap, with ~zero headroom. 40000 gives wavenet 6.2-8.2 GB, real headroom
-# under the same worst-case multiplier (the lighter archs, lookback 24-30,
-# have far more room at 40000 and are not the constraint). Dial down further
-# (or via the env var) if a single arch ever presses the cap; raise it only
-# alongside the unit's MemoryMax, and re-derive against wavenet specifically.
+# sizing for a 30 GB cap, copied in on 2026-06-01. The FIRST arch (tft)
+# OOM-killed the unit on 2026-07-26 under the then-12G MemoryMax. A flat
+# `150000 * (12/30) = 60000` rescale is NOT actually safe: using the driver
+# help's own documented formula (samples x lookback x 214 features x 4 bytes,
+# multiplied 3-4x for torch buffers), wavenet at 60000 samples lands at
+# 9.2-12.3 GB — at or over the 12G cap, with ~zero headroom. 40000 gives
+# wavenet 6.2-8.2 GB: real headroom.
+#
+# NOTE (2026-07-29): MemoryMax was bumped to 24G (OPS #2504 / incident #1493,
+# mamba peaked at 12G + 10.1G swap). 40000 is now conservative but still
+# correct — raising MAX_SAMPLES increases training time and risks the timeout
+# (OPS #2894); do NOT increase it without also rederiving the per-phase
+# timeouts below and confirming the unit's TimeoutStartSec is still safe.
 MAX_SAMPLES="${SIBYL_DL_COHORT_MAX_SAMPLES:-40000}"
+
+# Per-phase wall-clock caps (seam-overridable for tests and offline runs).
+# Without inner guards, a single hanging arch consumed the full 6h systemd
+# budget and SIGTERM'd the whole unit, leaving later arches untrained
+# (OPS #2894, 2026-08-16). These caps fire before systemd's TimeoutStartSec
+# so the shell loop's fail-soft (flip RC=1 + Slack alert + continue) takes
+# effect instead.
+#
+# Sizing: sample-gen is paid once and should finish in < 1h on the current
+# data dir; each arch gets 90 min (5 × 90 min = 7.5h training). Worst-case
+# total with -k 120 grace: 1h sample-gen + 5 × (90 min + 2 min) = ~8.7h,
+# well inside TimeoutStartSec=36000 (10h). Raise these only in step with
+# actual arch timing data; do NOT raise without updating TimeoutStartSec.
+SAMPLEGEN_TIMEOUT="${SIBYL_DL_COHORT_SAMPLEGEN_TIMEOUT:-3600}"
+ARCH_TIMEOUT="${SIBYL_DL_COHORT_ARCH_TIMEOUT:-5400}"
 
 # Sample-frame cache on REAL disk. NOT under /tmp: gmk's /tmp is tmpfs, whose
 # pages are charged to this unit's memory cgroup and would eat into MemoryMax.
@@ -109,12 +125,15 @@ export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 NUMEXPR_NUM_THREADS=4 OPENBLAS_NUM_TH
 echo "[dl-retrain] starting $DATE (v17 cohort, CPU, per-arch isolated)" | tee -a "$LOG"
 
 RC=0
+# Arches cut off by `timeout` rather than failing on their own merits.
+# Declared before use so `set -u` is satisfied when nothing timed out.
+TIMED_OUT=()
 
 # Step 1 — generate the labeled sample frame ONCE into the cache. --samples-only
 # exits before training (and before the --max-samples trim, so the cache holds
 # the full frame; each arch trims on load). If this fails, no arch can train.
 echo "[dl-retrain] warming sample cache: $CACHE" | tee -a "$LOG"
-if nice -n 10 "$PY" scripts/train_crypto_v17_cohort.py \
+if timeout -k 120 "$SAMPLEGEN_TIMEOUT" nice -n 10 "$PY" scripts/train_crypto_v17_cohort.py \
         --samples-only --samples-cache "$CACHE" --json \
         >> "$LOG" 2>&1; then
     # Step 2 — train each arch in its OWN process (memory released on exit).
@@ -123,14 +142,27 @@ if nice -n 10 "$PY" scripts/train_crypto_v17_cohort.py \
     # Slack alert fires and the trip surfaces.
     for arch in "${ARCHES[@]}"; do
         echo "[dl-retrain] training arch=$arch (isolated process)" | tee -a "$LOG"
-        if nice -n 10 "$PY" scripts/train_crypto_v17_cohort.py \
+        if timeout -k 120 "$ARCH_TIMEOUT" nice -n 10 "$PY" scripts/train_crypto_v17_cohort.py \
                 --arch "$arch" --overwrite \
                 --samples-cache "$CACHE" --max-samples "$MAX_SAMPLES" --json \
                 >> "$LOG" 2>&1; then
             echo "[dl-retrain] arch=$arch OK" | tee -a "$LOG"
         else
             arch_rc=$?
-            echo "[dl-retrain] arch=$arch FAILED rc=$arch_rc (continuing)" | tee -a "$LOG"
+            # Distinguish "we cut it off" from "it broke". GNU timeout exits
+            # 124 when the deadline SIGTERM fires, and the shell reports 137
+            # (128+9) when the `-k` grace SIGKILL is what finally landed. Both
+            # mean the arch WEDGED — a different diagnosis and a different fix
+            # (raise ARCH_TIMEOUT / find the hang) from a trainer error, which
+            # exits with the driver's own non-zero rc. Without the label an
+            # operator reads "FAILED rc=124" and goes looking for a traceback
+            # the log does not contain. RC/continue semantics are identical.
+            if [[ $arch_rc -eq 124 || $arch_rc -eq 137 ]]; then
+                echo "[dl-retrain] arch=$arch TIMED OUT (wedged) after ${ARCH_TIMEOUT}s rc=$arch_rc (continuing)" | tee -a "$LOG"
+                TIMED_OUT+=("$arch")
+            else
+                echo "[dl-retrain] arch=$arch FAILED rc=$arch_rc (continuing)" | tee -a "$LOG"
+            fi
             RC=1
         fi
     done
@@ -149,6 +181,9 @@ echo "[dl-retrain] count_dl_experts=$N (expect 5)" | tee -a "$LOG"
 # Alert Slack on failure so a quiet regression doesn't go unnoticed.
 if [[ $RC -ne 0 && -n "${SLACK_WEBHOOK_URL:-}" ]]; then
     MSG=":warning: Sibyl DL-expert retrain failed on $(hostname) (rc=$RC). Check $LOG."
+    if [[ ${#TIMED_OUT[@]} -gt 0 ]]; then
+        MSG=":warning: Sibyl DL-expert retrain on $(hostname): ${#TIMED_OUT[@]} arch(es) TIMED OUT (wedged) after ${ARCH_TIMEOUT}s — ${TIMED_OUT[*]} (rc=$RC). Check $LOG."
+    fi
     PAYLOAD=$(python3 -c "import json,sys;print(json.dumps({'text':sys.stdin.read()}))" <<< "$MSG")
     curl -sS -o /dev/null -X POST -H 'Content-type: application/json' \
         --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || true

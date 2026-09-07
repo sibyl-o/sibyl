@@ -367,3 +367,83 @@ def test_run_log_review_non_sibyl_lines_filtered(log_review_mod, tmp_path) -> No
     rows = [json.loads(line) for line in out.read_text().splitlines() if line]
     services = {r["service"] for r in rows if r.get("type") != "run_summary"}
     assert "sshd" not in services
+
+
+def test_run_log_review_first_unit_reviewed_rest_backend_down(log_review_mod, tmp_path) -> None:
+    # Regression for OPS_TICKET #2876: Ollama was available for the first unit
+    # in the batch then crashed. The reviewed unit must carry its real
+    # anomaly_score; the remaining units must be flagged aborted
+    # (anomaly_score=None, NOT a score-0 parse-error clean review that would
+    # hide a real anomaly behind an all-clear). The exit-2 driver must fire so
+    # the incident pipeline surfaces the incomplete scan.
+    from sibyl.llm.local_client import OllamaError
+
+    calls: list[int] = []
+    _boom = OllamaError("Ollama connection refused at http://localhost:11434")
+
+    class _Proxy:
+        def create(self, **_kw: Any) -> _FakeResponse:
+            calls.append(1)
+            if len(calls) == 1:
+                # First call (sibyl-alpha, alphabetically first): answer OK.
+                return _FakeResponse(
+                    content=[
+                        _FakeTextBlock(
+                            text=(
+                                '{"service": "sibyl-alpha", "anomaly_score": 5,'
+                                ' "summary": "ok", "action_recommended": "none"}'
+                            )
+                        )
+                    ]
+                )
+            raise _boom
+
+    class _FirstOkThenBoomClient:
+        def __init__(self) -> None:
+            self.messages = _Proxy()
+
+    # Three services in the journal; _chunk_by_service sorts them alphabetically
+    # so sibyl-alpha is processed first and gets the successful call.
+    journal = (
+        "2026-08-17T05:03:01+00:00 gmk sibyl-alpha[101]: startup ok\n"
+        "2026-08-17T05:03:02+00:00 gmk sibyl-beta[201]: some error\n"
+        "2026-08-17T05:03:03+00:00 gmk sibyl-gamma[301]: another error\n"
+    )
+    webhook_calls: list[dict] = []
+    with patch.object(
+        log_review_mod,
+        "_post_webhook",
+        lambda u, p: webhook_calls.append(p) or True,
+    ):
+        out = log_review_mod.run_log_review(
+            since="24 hours ago",
+            output_dir=tmp_path,
+            webhook_url="https://example.test/hook",
+            alert_threshold=70,
+            journalctl_impl=lambda *a, **kw: journal,
+            client=_FirstOkThenBoomClient(),
+        )
+    rows = [json.loads(line) for line in out.read_text().splitlines() if line]
+    service_rows = [r for r in rows if r.get("type") != "run_summary"]
+    assert len(service_rows) == 3
+    by_svc = {r["service"]: r for r in service_rows}
+    # sibyl-alpha (alphabetically first) was reviewed — real score, not aborted.
+    assert by_svc["sibyl-alpha"]["anomaly_score"] == 5
+    assert not by_svc["sibyl-alpha"].get("aborted")
+    # sibyl-beta and sibyl-gamma were not reviewed after the backend went down —
+    # anomaly_score must be None (never 0), flagged aborted so the run is NOT
+    # counted as a silent all-clear by any score-only aggregator.
+    for svc in ("sibyl-beta", "sibyl-gamma"):
+        assert by_svc[svc]["anomaly_score"] is None, f"{svc} must not be scored clean"
+        assert by_svc[svc].get("aborted") is True
+        assert by_svc[svc].get("aborted_reason") == "llm_error"
+    # No false webhook alert from aborted (un-reviewed) units — anomaly_score=None
+    # must never reach the alert path.
+    assert webhook_calls == []
+    # Run-level completeness signal: 1 reviewed, 2 aborted.
+    summaries = [r for r in rows if r.get("type") == "run_summary"]
+    assert len(summaries) == 1
+    assert summaries[0]["units_reviewed"] == 1
+    assert summaries[0]["units_aborted"] == 2
+    # The exit-2 driver fires — an incomplete scan must not be a silent green.
+    assert log_review_mod._count_aborted_rows(out) == 2

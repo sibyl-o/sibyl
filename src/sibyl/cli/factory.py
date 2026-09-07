@@ -3514,6 +3514,8 @@ def create_live_trader(
 
                 price_feed = PaperPriceFeed(client, crypto_price_service, registry)
 
+            from sibyl.execution.quote_feed import quote_feed_prefixes
+
             # Crypto real-quote sweep (quote-fix): a throttled read-only sweep
             # of tracked crypto contracts' REAL yes_bid/yes_ask from the public
             # Kalshi market endpoint, riding the per-cycle price_feed.update
@@ -3521,7 +3523,18 @@ def create_live_trader(
             # contracts) so real quotes always win. Internally throttled
             # (full-sweep interval floored at 120s, sequential requests,
             # backoff + circuit breaker) — see execution/quote_feed.py.
-            if "crypto" in domain_names:
+            # The sweep universe comes from the ENABLED DOMAINS, not a literal
+            # `if "crypto"`. That literal is why weather had no quote producer:
+            # `update_quote`'s three call sites were all crypto-scoped, so
+            # `quote_quality` stayed empty for weather, `best_bid_cents` fell back
+            # to a SYNTHETIC `mid ± half_spread`, and the quote-quality gate —
+            # itself defaulting to `domains: ["crypto"]` — could never bind to
+            # notice. One sweep serves every domain that has a venue quote source:
+            # a second caller would mean two rate-limit budgets and two notions of
+            # "now", and the quote must be contemporaneous with the model snapshot
+            # it gets compared against.
+            _quote_prefixes = quote_feed_prefixes(domain_names)
+            if _quote_prefixes:
                 from sibyl.execution.quote_feed import MIN_SWEEP_INTERVAL_S, KalshiQuoteFeed
 
                 _qq_cfg = getattr(config.trader, "quote_quality", None)
@@ -3529,7 +3542,9 @@ def create_live_trader(
                     MIN_SWEEP_INTERVAL_S,
                     float(getattr(_qq_cfg, "sweep_interval_s", MIN_SWEEP_INTERVAL_S)),
                 )
-                quote_feed = KalshiQuoteFeed(client, sweep_interval_s=_sweep_s)
+                quote_feed = KalshiQuoteFeed(
+                    client, sweep_interval_s=_sweep_s, contract_prefixes=_quote_prefixes
+                )
                 if price_feed is None:
                     price_feed = quote_feed
                 else:

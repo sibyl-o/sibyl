@@ -16,6 +16,7 @@ from sibyl.llm.local_client import (
     LLMBackendError,
     OllamaClient,
     OllamaError,
+    OllamaReadTimeoutError,
     PreflightFailure,
 )
 
@@ -151,13 +152,25 @@ class TestLLMBackendErrorHierarchy:
         exc = LLMBackendError("backend down")
         assert isinstance(exc, RuntimeError)
 
+    def test_ollama_read_timeout_error_is_ollama_error(self):
+        # OllamaReadTimeoutError must be a subclass of OllamaError so that
+        # a bare ``except OllamaError`` catch still works for callers that
+        # don't distinguish timeout vs connection errors (OPS_TICKET #2908).
+        exc = OllamaReadTimeoutError("Ollama read timeout after 300.0s: timed out")
+        assert isinstance(exc, OllamaError)
+        assert isinstance(exc, LLMBackendError)
+        assert isinstance(exc, RuntimeError)
+
 
 class TestOllamaErrorPaths:
-    def test_read_timeout_surfaces_as_ollama_error(self):
+    def test_read_timeout_surfaces_as_ollama_read_timeout_error(self):
+        # httpx.ReadTimeout must raise OllamaReadTimeoutError (a subclass of
+        # OllamaError) so that run_batch can distinguish "server alive but slow"
+        # from "connection refused" and retry appropriately (OPS_TICKET #2908).
         fake = _FakeClient(exc=httpx.ReadTimeout("read timeout"))
         with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
             client = OllamaClient()
-            with pytest.raises(OllamaError, match="timeout"):
+            with pytest.raises(OllamaReadTimeoutError, match="timeout"):
                 client.messages.create(
                     model="x",
                     max_tokens=10,

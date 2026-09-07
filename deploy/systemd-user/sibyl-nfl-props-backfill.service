@@ -1,0 +1,40 @@
+[Unit]
+# NFL player-prop OBSERVER (spec docs/superpowers/specs/2026-08-29-nfl-player-props-design.md, P0-4).
+# Weekly resumable backfill: settled Kalshi NFL prop markets still inside the
+# venue's ~2-3 month retention window, plus the results sweep. Record-only:
+# writes candlesticks + results into nfl_prop_ladder_snapshots /
+# nfl_prop_market_results. Places NO orders.
+# --resume is REQUIRED — without it, a fully-caught-up re-run re-fetches the
+# candlesticks of every already-archived market (a wasted API spend), and every
+# insert conflicts. The done-set is this script's OWN output — tickers that
+# already have a source='candlestick' snapshot row (Ruling 16a) — NOT the
+# settlement results the hourly capture's sweep writes within ~1h of every
+# settlement; keying on those marked every in-season market done before this
+# unit ever ran and archived zero candles. Skipped tickers count as work, so a
+# caught-up run exits 0, not the exit-2 rotation signature.
+# Deploy (gmk): scripts/sync_user_units.sh; systemctl --user daemon-reload;
+#               systemctl --user enable --now sibyl-nfl-props-backfill.timer
+# Exit 1 = breakage (an API/DB error on any series), exit 2 = detection (events
+# listed, no candles written, nothing skipped). SuccessExitStatus=0, so both are
+# unit failures and page via OnFailure (sibyl-alert@ is the user-scope template —
+# OnFailure only resolves units in the SAME scope).
+Description=Sibyl NFL prop history backfill (weekly, resumable, record-only)
+After=network-online.target
+Wants=network-online.target
+OnFailure=sibyl-alert@%N.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/backfill_nfl_prop_history.py --season 2026 --resume
+SuccessExitStatus=0
+TimeoutStartSec=1800
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-nfl-props-backfill
+
+[Install]
+WantedBy=default.target

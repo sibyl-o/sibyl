@@ -1,0 +1,15 @@
+[Unit]
+Description=Weekly M2/M4 accrual health — Monday, after the 9am digest
+
+[Timer]
+# Monday 13:30 UTC = 09:30 ET: after the daily digest (09:00 ET) has rendered
+# the release clocks, so a detection here lands as the deeper weekly read, not
+# a duplicate page.
+OnCalendar=Mon 13:30 UTC
+# Unlike the sleeve producer (whose missed session IS evidence), this check
+# reconstructs state — catching up after a reboot is correct.
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
