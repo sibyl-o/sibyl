@@ -266,7 +266,7 @@ AMENDMENT_1_SIGNATURE_SECTION = "## §5"
 #: Amendment 1 §2.2: the ceiling, 336 h (14 days) wall clock.
 AMENDMENT_1_CEILING_HOURS = 336.0
 #: Amendment 2 (2026-09-06): the ceiling moved outside probe measurement noise
-#: after attempt 2 refused by 0.027% (t_corpus swung 4,417.5 -> 5,261.3 s on an
+#: after attempt 3 refused by 0.027% (t_corpus swung 4,417.5 -> 5,261.3 s on an
 #: unchanged instrument — host contention). One number changes; everything else
 #: in Amendment 1 is re-affirmed. Same filename/signature discipline.
 AMENDMENT_2_NAMES: tuple[str, ...] = (
@@ -2241,6 +2241,8 @@ def corpus_digest(corpus: A7Corpus) -> str:
         h.update(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8"))
         h.update(b"\n")
     return h.hexdigest()
+
+
 def identity_probe_plan(ov: _TestOverrides) -> tuple[list[_CorpusTask], list[_CorpusTask]]:
     """The pinned probe corpora, split into ``(serial_island, poolable)``.
 
