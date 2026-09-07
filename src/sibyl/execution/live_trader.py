@@ -346,6 +346,47 @@ def _wx_generation_source() -> Any:
     return ladder_cache
 
 
+#: The quantum at which two weather forecasts are the SAME forecast: decimals of
+#: `(corrected_temp, sigma)`. The model's ladder-memo key already rounds to
+#: (2, 3) dp, so this is the memo's own temp quantum and a slightly coarser
+#: sigma one — a sub-0.01 sigma wobble from a re-derived forecast is the same
+#: view re-served, not a moved forecast that re-records the whole universe
+#: every poll (the ~230-rows/contract/day flood the recorder exists to stop).
+#: A real move (a new GFS run shifting corrected_temp by 0.5F+) clears it by
+#: orders of magnitude.
+_WX_FORECAST_QUANTUM_DP = 2
+
+#: `(city, date, metric)` — the weather ladder-memo's event identity, and the key
+#: the recorder freezes a snapshot pair under.
+_WxEventKey = tuple[str, str, str]
+
+
+def _wx_forecast_identity(corrected_temp: Any, sigma: Any) -> tuple[float, float]:
+    """`(corrected_temp, sigma)` quantized to `_WX_FORECAST_QUANTUM_DP`.
+
+    Raises ``TypeError``/``ValueError`` on a malformed pair; the caller decides
+    the blast radius (per entry, never the whole pass).
+    """
+    return (
+        round(float(corrected_temp), _WX_FORECAST_QUANTUM_DP),
+        round(float(sigma), _WX_FORECAST_QUANTUM_DP),
+    )
+
+
+def _wx_snapshot_key(forecast: tuple[float, float], first_seen: datetime) -> str:
+    """The per-event snapshot key: the FORECAST identity plus when it was first seen.
+
+    Deliberately not the ladder generation — that advances every poll, so a
+    gap-fill after a partial write would mint a second snapshot for the same
+    forecast and fork the ladder. The first-seen stamp keeps a forecast that
+    moves away and back (84 → 85 → 84) distinct from its earlier self: it is
+    a new view at a new time, not the old one resumed. Full microsecond
+    resolution, because `first_seen` IS the ladder's `predicted_at` and the
+    key must be exactly as distinct as that timestamp is.
+    """
+    return f"t{forecast[0]:.2f}s{forecast[1]:.2f}-{first_seen:%Y%m%dT%H%M%S.%f}"
+
+
 def _ledger_quote_fields(signal: Any) -> tuple[int | None, int | None, datetime | None]:
     """``(quote_bid_cents, quote_ask_cents, quote_observed_at)`` off a signal's metadata.
 
@@ -1077,6 +1118,12 @@ class LiveTrader:
     #: escaping one. ``None`` rather than ``{}`` so no mutable state is ever
     #: shared through the class; the first use installs an instance dict.
     _weather_observed: dict[str, tuple[float, float]] | None = None
+    #: (city, date, metric) -> (forecast identity, snapshot_key, predicted_at) of
+    #: the event's ladder snapshot that last LANDED (at least one leg written).
+    #: A gap-fill for the same forecast reuses the pair so the ladder stays ONE
+    #: snapshot; a moved forecast mints a new one. Class attribute for the same
+    #: fail-soft reason as ``_weather_observed`` directly above.
+    _weather_snapshots: dict[_WxEventKey, tuple[tuple[float, float], str, datetime]] | None = None
     _shadow_ladder_failures = 0
     _shadow_fail_logged_at = 0
     #: Verdict of the boot-time shadow contract check.
@@ -6027,12 +6074,18 @@ class LiveTrader:
             city, target_date, metric = key[0], key[1], key[2]
             # (corrected_temp, sigma) rides along: it IS the forecast identity, and
             # the only thing that distinguishes a genuinely new view of an event
-            # from the same view re-served on the next poll.
-            index[(str(city).upper(), str(target_date), str(metric))] = (
-                ladder,
-                float(key[3]),
-                float(key[4]),
-            )
+            # from the same view re-served on the next poll. Quantized here
+            # (`_WX_FORECAST_QUANTUM_DP`) so the identity the recorder compares
+            # is the one it stores. Guarded PER ENTRY: one malformed memo entry
+            # costs that entry, not the whole pass — the outer fail-soft handler
+            # would otherwise turn it into "zero observations this cycle" with
+            # every other event's ladder perfectly valid.
+            try:
+                temp, sigma = _wx_forecast_identity(key[3], key[4])
+            except (TypeError, ValueError):
+                logger.debug("weather baseline: malformed ladder memo key %r skipped", key)
+                continue
+            index[(str(city).upper(), str(target_date), str(metric))] = (ladder, temp, sigma)
         return index
 
     def _record_weather_baseline_observations(self) -> None:
@@ -6045,33 +6098,51 @@ class LiveTrader:
         re-creates the bias in reverse (that set over-represents agreement,
         because disagreement is what got traded out of it).
 
-        Once per LADDER GENERATION, not per poll cycle. The generation counter is
-        what the model's own ladder memo is keyed on, so it is the boundary at
-        which the forecast actually changed; recording per 60s poll would
-        multiply autocorrelated duplicates that inflate row counts without adding
-        a single independent observation.
+        Once per MOVED FORECAST, not per poll cycle. The forecast identity is
+        `(corrected_temp, sigma)` as the model's own ladder memo carries it
+        (quantized by `_wx_forecast_identity`); an unchanged one is the same
+        view re-served, and recording it per 60s poll would multiply
+        autocorrelated duplicates that inflate row counts without adding one
+        independent observation. The ladder GENERATION is not that boundary:
+        `ladder_cache.clear()` bumps it on every `build_from_contracts`, once
+        per poll, so it is the cycle counter under another name.
+
+        Snapshot identity is a function of EVENT + FORECAST identity, never of
+        the generation or the pass. The `(snapshot_key, predicted_at)` pair is
+        frozen per event on the first write that lands for a forecast and reused
+        while that forecast stands, so a gap-fill after a partial write completes
+        the SAME ladder instead of forking it into two snapshots with two
+        `predicted_at`s (`_weather_snapshots`). A moved forecast mints a new pair.
         """
         if "weather" not in _CRPS_FORECAST_DOMAINS:  # pragma: no cover - config guard
             return
+        registry = getattr(self, "_domain_registry", None)
+        if registry is None or "weather" not in (
+            getattr(registry, "registered_domains", None) or ()
+        ):
+            # Not a weather book. `_poll_cycle` calls this on EVERY book, so
+            # without this guard a crypto/sports book would warn "no model"
+            # once per poll for the life of the process.
+            return
         contract_ids = list(getattr(self._config, "contract_ids", ()) or ())
+        generation = _wx_generation_source().generation()
         if not contract_ids:
+            # The recorder's universe IS the strategy's — `_config.contract_ids`
+            # is what the poll loop iterates and what the contract refresher
+            # rewrites — so an empty one on a weather book means the scanner or
+            # generator produced nothing this cycle: a baseline with no rows and
+            # no failure anywhere, which is exactly the silent shape to refuse.
+            logger.warning(
+                "weather baseline: gen=%s no contract_ids on this cycle — no observations recorded",
+                generation,
+            )
             return
 
-        # NOT gated on the generation. `ladder_cache.clear()` bumps it on every
-        # `build_from_contracts`, which runs unconditionally once per poll — so a
-        # generation gate is the cycle counter wearing a different name and dedups
-        # nothing. Cadence comes from the forecast identity below instead: an
-        # observation is warranted when the model's view of an event actually
-        # MOVED, which is exactly what (corrected_temp, sigma) records.
-        generation = _wx_generation_source().generation()
-
-        registry = getattr(self, "_domain_registry", None)
         model = None
-        if registry is not None:
-            try:
-                model = registry.get_model("weather")
-            except Exception:
-                logger.debug("weather baseline: get_model failed", exc_info=True)
+        try:
+            model = registry.get_model("weather")
+        except Exception:
+            logger.debug("weather baseline: get_model failed", exc_info=True)
         if model is None:
             logger.warning(
                 "weather baseline: no model for gen=%s over %s scanned contracts "
@@ -6100,8 +6171,10 @@ class LiveTrader:
 
         parser = WeatherContractParser()
 
-        def _entry_for(cid: str) -> tuple[dict[float, float], float, float, float] | None:
-            """`(ladder, temp, sigma, threshold)` for a contract, or None."""
+        def _entry_for(
+            cid: str,
+        ) -> tuple[dict[float, float], tuple[float, float], float, _WxEventKey] | None:
+            """`(ladder, forecast identity, threshold, event key)` for a contract, or None."""
             try:
                 meta = parser.parse(cid)
                 if meta is None:
@@ -6111,17 +6184,18 @@ class LiveTrader:
                 threshold = meta.extra.get("threshold")
                 if not city or not target_date or threshold is None:
                     return None
-                entry = index.get((city, target_date, str(meta.contract_type)))
+                event_key: _WxEventKey = (city, target_date, str(meta.contract_type))
+                entry = index.get(event_key)
                 if entry is None:
                     return None
                 ladder, temp, sigma = entry
-                return ladder, temp, sigma, float(threshold)
+                return ladder, (temp, sigma), float(threshold), event_key
             except Exception:
                 return None
 
         def _probability_for(cid: str) -> float | None:
             entry = _entry_for(cid)
-            return None if entry is None else entry[0].get(entry[3])
+            return None if entry is None else entry[0].get(entry[2])
 
         # One observation per contract per DISTINCT forecast. Without this the
         # pass writes the full universe every poll — ~230 rows per contract per
@@ -6131,16 +6205,31 @@ class LiveTrader:
         observed = self._weather_observed
         if observed is None:
             observed = self._weather_observed = {}
-        fresh: list[str] = []
+        snapshots = self._weather_snapshots
+        if snapshots is None:
+            snapshots = self._weather_snapshots = {}
+
+        # The moved contracts, grouped by EVENT: the snapshot pair is per event,
+        # and the builder takes one `(snapshot_key, now)` per call, so one call
+        # per event is what makes "all strikes of an event share a snapshot"
+        # hold by construction. Contracts with no ladder entry (unparseable, or
+        # not scored this generation) still go through the builder so the
+        # funnel counts them — they can never become a signal.
+        pending: dict[_WxEventKey | None, list[str]] = {}
+        forecast_of: dict[_WxEventKey, tuple[float, float]] = {}
         unchanged = 0
         for cid in dict.fromkeys(contract_ids):
             entry = _entry_for(cid)
-            fid = None if entry is None else (entry[1], entry[2])
-            if fid is not None and observed.get(cid) == fid:
+            if entry is None:
+                pending.setdefault(None, []).append(cid)
+                continue
+            _ladder, fid, _threshold, event_key = entry
+            if observed.get(cid) == fid:
                 unchanged += 1
                 continue
-            fresh.append(cid)
-        if not fresh:
+            pending.setdefault(event_key, []).append(cid)
+            forecast_of[event_key] = fid
+        if not any(key is not None for key in pending):
             logger.debug(
                 "weather baseline: gen=%s no forecast moved (%s contracts unchanged)",
                 generation,
@@ -6160,17 +6249,40 @@ class LiveTrader:
             # into 1, defeating the guard downstream.
             return bid, ask, seen, info.get("age_s")
 
-        signals, funnel = build_observation_signals(
-            contract_ids=fresh,
-            probability_for=_probability_for,
-            quote_for=_quote_for,
-            now=datetime.now(UTC),
-            # Deterministic per generation, so a retry after a partial write
-            # re-derives the SAME snapshot ids instead of forking the ladder.
-            snapshot_key=f"gen{generation}",
-        )
+        now = datetime.now(UTC)
+        signals: list[Signal] = []
+        funnel: dict[str, int] = {}
+        #: event -> the pair this pass wrote under; persisted below ONLY for
+        #: events with at least one landed leg (a pass that writes nothing has
+        #: no snapshot to freeze, and its predicted_at would be a lie).
+        minted: dict[_WxEventKey, tuple[tuple[float, float], str, datetime]] = {}
+        for group, cids in pending.items():
+            if group is None:
+                snapshot_key, predicted_at = "unscored", now
+            else:
+                fid = forecast_of[group]
+                prior = snapshots.get(group)
+                if prior is not None and prior[0] == fid:
+                    # Gap-fill: the forecast that partially landed still stands,
+                    # so the missing legs join the SAME snapshot at the SAME
+                    # predicted_at — one ladder, not two.
+                    _fid, snapshot_key, predicted_at = prior
+                else:
+                    snapshot_key, predicted_at = _wx_snapshot_key(fid, now), now
+                minted[group] = (fid, snapshot_key, predicted_at)
+            built, part = build_observation_signals(
+                contract_ids=cids,
+                probability_for=_probability_for,
+                quote_for=_quote_for,
+                now=predicted_at,
+                snapshot_key=snapshot_key,
+            )
+            signals.extend(built)
+            for name, count in part.items():
+                funnel[name] = funnel.get(name, 0) + count
 
         written = 0
+        landed: set[_WxEventKey] = set()
         for signal in signals:
             # `_record_alpha_prediction` swallows every failure and returns None on
             # any early return, so the CALL succeeding proves nothing. Count the
@@ -6180,7 +6292,10 @@ class LiveTrader:
                 written += 1
                 entry = _entry_for(signal.contract_id)
                 if entry is not None:
-                    observed[signal.contract_id] = (entry[1], entry[2])
+                    observed[signal.contract_id] = entry[1]
+                    landed.add(entry[3])
+        for event_key in landed:
+            snapshots[event_key] = minted[event_key]
         funnel["unchanged_forecast"] = unchanged
 
         # scanned-vs-written on every pass. `logger` here is stdlib, not
@@ -6190,37 +6305,37 @@ class LiveTrader:
             "unchanged=%s "
             "no_probability=%s no_quote=%s one_sided=%s crossed=%s stale=%s unparseable=%s",
             generation,
-            funnel["scanned"],
+            funnel.get("scanned", 0),
             written,
-            funnel["recorded"],
+            funnel.get("recorded", 0),
             unchanged,
-            funnel["no_probability"],
-            funnel["no_quote"],
-            funnel["one_sided"],
-            funnel["crossed"],
-            funnel["stale_quote"],
-            funnel["unparseable"],
+            funnel.get("no_probability", 0),
+            funnel.get("no_quote", 0),
+            funnel.get("one_sided", 0),
+            funnel.get("crossed", 0),
+            funnel.get("stale_quote", 0),
+            funnel.get("unparseable", 0),
         )
 
-        if written < funnel["recorded"]:
-            # Do NOT consume the generation on a partial write. Stamping here
-            # would retire the snapshot with rows missing and nothing would retry
-            # until the next ladder rebuild; leaving it unstamped lets the next
-            # pass re-derive the identical snapshot ids and fill the gap.
+        if written < funnel.get("recorded", 0):
+            # A partial write leaves the unwritten legs UNOBSERVED — they were
+            # never stamped into `observed` — so the next pass retries them, and
+            # because their event's snapshot pair was frozen on the legs that
+            # landed, the retry completes the same ladder rather than forking it.
             logger.warning(
-                "weather baseline: partial write %s/%s for gen=%s — generation NOT "
-                "consumed, next pass will retry",
+                "weather baseline: partial write %s/%s built for gen=%s — unwritten legs "
+                "stay unobserved and retry next pass under the SAME snapshot",
                 written,
-                funnel["recorded"],
+                funnel.get("recorded", 0),
                 generation,
             )
             return
         if written == 0:
             logger.warning(
                 "weather baseline: gen=%s produced NO observations from %s scanned "
-                "— generation NOT consumed",
+                "— nothing marked observed, next pass retries",
                 generation,
-                funnel["scanned"],
+                funnel.get("scanned", 0),
             )
             return
 

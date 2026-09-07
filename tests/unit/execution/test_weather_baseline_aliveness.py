@@ -359,8 +359,8 @@ def test_a_book_without_a_ledger_identity_records_nothing_loudly(tmp_path, monke
         if rec.levelno >= logging.WARNING and rec.getMessage().startswith("weather baseline:")
     ]
     # The ladder WAS built (3 observations) and NONE landed — the funnel must say
-    # so at WARNING and refuse to consume the generation, so the gap is visible
-    # in journald every cycle rather than once at boot.
-    assert any(
-        f"0/{len(CONTRACTS)}" in msg and "NOT consumed" in msg for msg in baseline_warnings
-    ), baseline_warnings
+    # so at WARNING and leave every leg unobserved for the next pass to retry,
+    # so the gap is visible in journald every cycle rather than once at boot.
+    assert any(f"0/{len(CONTRACTS)}" in msg and "retry" in msg for msg in baseline_warnings), (
+        baseline_warnings
+    )

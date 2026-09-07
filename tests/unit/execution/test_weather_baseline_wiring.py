@@ -32,7 +32,12 @@ class _Model:
 def _trader(monkeypatch, *, ladder, quote=(40, 45, SEEN), contract_ids=None):
     t = lt.LiveTrader.__new__(lt.LiveTrader)  # bypass heavy __init__
     t._config = SimpleNamespace(contract_ids=CONTRACTS if contract_ids is None else contract_ids)
-    t._domain_registry = SimpleNamespace(get_model=lambda d: _Model(ladder))
+    # `registered_domains` is what tells the recorder this is a WEATHER book —
+    # `_poll_cycle` calls it on every book, and a crypto/sports one must return
+    # silently rather than warn "no model" once per poll.
+    t._domain_registry = SimpleNamespace(
+        get_model=lambda d: _Model(ladder), registered_domains=["weather"]
+    )
     t._quote_quality_info = lambda cid: (
         None
         if quote is None
@@ -58,8 +63,20 @@ def _trader(monkeypatch, *, ladder, quote=(40, 45, SEEN), contract_ids=None):
     # __init__ must not AttributeError, and None means no mutable state is ever
     # shared through the class). Reset per test so each starts un-observed.
     t._weather_observed = None
+    t._weather_snapshots = None
     monkeypatch.setattr(lt._wx_generation_source(), "generation", lambda: 7, raising=False)
     return t
+
+
+def _advance_cycle(monkeypatch, t, ladder, *, generation, forecast):
+    """The next poll: `ladder_cache.clear()` bumps the generation and the model
+    re-memoizes THIS forecast under the new one. `forecast` is (temp, sigma)."""
+    ladder[("NY", "2026-08-27", "daily_high", *forecast, generation)] = {
+        80.5: 0.71,
+        84.5: 0.43,
+        86.5: 0.12,
+    }
+    monkeypatch.setattr(lt._wx_generation_source(), "generation", lambda: generation, raising=False)
 
 
 @pytest.fixture
@@ -242,6 +259,165 @@ def test_a_memo_with_no_entry_for_this_generation_records_nothing(monkeypatch):
     t = _trader(monkeypatch, ladder=only_old)
     t._record_weather_baseline_observations()
     assert t.recorded == []
+
+
+# ── snapshot identity is the FORECAST, not the poll counter ──────────────────
+#
+# `ladder_cache.clear()` bumps the generation on every poll while the recorder
+# stamps `_weather_observed` per contract on each SUCCESSFUL write. Keyed on the
+# generation, a 2/3 write this minute and a 1/3 gap-fill next minute were three
+# legs of one event under two snapshot_ids and two predicted_ats — the exact
+# CDF-reassembly failure the observation set exists to end, and one that cannot
+# be backfilled. The pair is therefore frozen per (event, forecast) on the first
+# landed write and reused until the forecast moves.
+
+
+def _snapshot_ids(sigs):
+    return {s.metadata["snapshot_id"] for s in sigs}
+
+
+def test_a_gap_fill_after_a_partial_write_completes_the_same_snapshot(monkeypatch, ladder):
+    t = _trader(monkeypatch, ladder=ladder)
+    calls = {"n": 0}
+
+    def _flaky(sig):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            return None  # one leg's write is swallowed, the real contract
+        t.recorded.append(sig)
+        return f"pid{calls['n']}"
+
+    t._record_alpha_prediction = _flaky
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 2, "two of three landed"
+    first_snapshot = _snapshot_ids(t.recorded)
+    first_predicted_at = {s.created_at for s in t.recorded}
+    assert len(first_snapshot) == 1 and len(first_predicted_at) == 1
+
+    # Next poll: new generation, SAME forecast. The ledger is healthy again.
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(84.0, 3.2))
+    t._record_alpha_prediction = lambda sig: (t.recorded.append(sig), "pid")[1]
+    t._record_weather_baseline_observations()
+
+    assert len(t.recorded) == 3, "the unwritten strike must be retried"
+    assert _snapshot_ids(t.recorded) == first_snapshot, "the gap-fill forked the ladder"
+    assert {s.created_at for s in t.recorded} == first_predicted_at, (
+        "the gap-fill must carry the ladder's ORIGINAL predicted_at, not the retry's clock"
+    )
+
+
+def test_a_moved_forecast_mints_a_new_snapshot_for_every_leg(monkeypatch, ladder):
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    old = list(t.recorded)
+    assert len(old) == 3
+
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(85.0, 3.1))
+    t._record_weather_baseline_observations()
+    new = t.recorded[3:]
+    assert len(new) == 3, "a moved forecast is a new observation of every strike"
+    assert len(_snapshot_ids(new)) == 1, "the new ladder must be ONE snapshot"
+    assert _snapshot_ids(new).isdisjoint(_snapshot_ids(old)), "must not join the old one"
+    assert len({s.created_at for s in new}) == 1
+    assert new[0].created_at > old[0].created_at, "a new view at a new time"
+
+
+def test_the_snapshot_key_names_the_forecast_and_never_the_generation(monkeypatch, ladder):
+    """The generation is the cycle counter; a snapshot named after it is a
+    snapshot per poll, which is what forked the ladder."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    (snapshot_id,) = _snapshot_ids(t.recorded)
+    assert "gen" not in snapshot_id, snapshot_id
+    assert snapshot_id.startswith("WX:DAILY_HIGH:2026-08-27:NY@t84.00s3.20-"), snapshot_id
+
+
+def test_a_forecast_that_moves_away_and_back_is_a_new_snapshot(monkeypatch, ladder):
+    """84 -> 85 -> 84 is three views at three times, not the first one resumed;
+    the first-seen stamp in the key is what keeps the third apart from the first."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(85.0, 3.1))
+    t._record_weather_baseline_observations()
+    _advance_cycle(monkeypatch, t, ladder, generation=9, forecast=(84.0, 3.2))
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 9
+    assert len(_snapshot_ids(t.recorded)) == 3, "three views must be three snapshots"
+
+
+def test_a_pass_that_lands_nothing_freezes_no_snapshot(monkeypatch, ladder):
+    """0/3 written means there is no ladder to complete: the next pass mints a
+    fresh pair whose predicted_at is when the rows were actually recorded, not
+    the earlier clock of a pass that recorded nothing."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_alpha_prediction = lambda sig: None
+    t._record_weather_baseline_observations()
+    assert not t._weather_snapshots, "nothing landed, so nothing is frozen"
+
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(84.0, 3.2))
+    t._record_alpha_prediction = lambda sig: (t.recorded.append(sig), "pid")[1]
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3
+    assert len(_snapshot_ids(t.recorded)) == 1
+
+
+def test_sub_quantum_forecast_noise_is_the_same_forecast(monkeypatch, ladder):
+    """A re-derived sigma that wobbles below the identity quantum (2 dp) must
+    not re-record the universe every poll — the exact flood the dedup exists
+    to stop. The memo key itself rounds sigma to 3 dp, so the wobble is real."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(84.0, 3.204))
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3, "float noise re-recorded the ladder"
+    _advance_cycle(monkeypatch, t, ladder, generation=9, forecast=(84.0, 3.21))
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 6, "a move at the quantum IS a moved forecast"
+
+
+def test_a_malformed_memo_entry_costs_only_itself(monkeypatch, ladder):
+    """One bad memo key used to raise out of `_weather_ladder_index` and, via
+    the fail-soft handler, zero the whole pass — every other event's ladder was
+    valid. Per-entry guard: the bad entry is skipped, the good one records."""
+    bad = {("CHI", "2026-08-27", "daily_high", None, "not-a-sigma", 7): {70.5: 0.5}}
+    t = _trader(monkeypatch, ladder={**ladder, **bad})
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3, "the well-formed event must still record"
+
+
+# ── book scoping ─────────────────────────────────────────────────────────────
+
+
+def test_a_non_weather_book_records_nothing_and_stays_silent(monkeypatch, ladder, caplog):
+    """`_poll_cycle` calls the recorder on EVERY book. A crypto/sports book has
+    no weather plugin and must return without a warning — otherwise every
+    non-weather daemon logs "no model" once per poll for life."""
+    import logging
+
+    t = _trader(monkeypatch, ladder=ladder)
+    t._domain_registry = SimpleNamespace(get_model=lambda d: None, registered_domains=["crypto"])
+    with caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"):
+        t._record_weather_baseline_observations()
+    assert t.recorded == []
+    assert not [r for r in caplog.records if r.getMessage().startswith("weather baseline:")]
+
+
+def test_an_empty_universe_on_a_weather_book_warns(monkeypatch, ladder, caplog):
+    """The recorder's universe is the strategy's (`_config.contract_ids`). Empty
+    on a weather book is a baseline with no rows and no failure anywhere — the
+    silent shape this whole feature exists to refuse. It used to `return`."""
+    import logging
+
+    t = _trader(monkeypatch, ladder=ladder, contract_ids=[])
+    with caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"):
+        t._record_weather_baseline_observations()
+    assert t.recorded == []
+    assert any(
+        "no contract_ids" in r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and r.getMessage().startswith("weather baseline:")
+    ), [r.getMessage() for r in caplog.records]
 
 
 # ── the guard collision, driven through the REAL record path ─────────────────

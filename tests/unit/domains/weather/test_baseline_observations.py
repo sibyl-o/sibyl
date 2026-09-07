@@ -29,6 +29,9 @@ from sibyl.domains.weather.baseline_observations import build_observation_signal
 
 NOW = datetime(2026, 8, 27, 12, 0, tzinfo=UTC)
 SEEN = datetime(2026, 8, 27, 11, 59, 30, tzinfo=UTC)
+#: The shape the trader mints: forecast identity + first-seen stamp, never the
+#: ladder generation (which advances every poll).
+SNAPSHOT_KEY = "t84.00s3.20-20260827T120000.000000"
 
 # one event, three strikes; plus a strike of a DIFFERENT event
 LADDER = {
@@ -53,7 +56,7 @@ def _build(contract_ids=None, ladder=None, quotes=None):
         probability_for=lambda cid: ladder.get(cid),
         quote_for=lambda cid: quotes.get(cid),
         now=NOW,
-        snapshot_key="gen7",
+        snapshot_key=SNAPSHOT_KEY,
     )
 
 
@@ -218,16 +221,18 @@ def test_a_bool_quote_cannot_be_stored_as_one_cent():
     assert funnel["no_quote"] == 4
 
 
-def test_the_snapshot_id_is_deterministic_per_generation():
-    """Keyed on the generation, not the wall clock, so a retry after a partial
-    write re-derives the SAME ids instead of forking the ladder."""
+def test_the_snapshot_id_is_a_function_of_the_key_not_the_clock():
+    """The caller owns snapshot identity (it freezes one per event + forecast,
+    see `LiveTrader._weather_snapshots`); the builder must derive the id from
+    the key it is handed and nothing else, so a gap-fill that passes the frozen
+    key re-derives the SAME ids instead of forking the ladder."""
     a, _ = _build()
     b = build_observation_signals(
         contract_ids=list(LADDER),
         probability_for=lambda cid: LADDER.get(cid),
         quote_for=lambda cid: QUOTES.get(cid),
         now=datetime(2027, 1, 1, tzinfo=UTC),  # a DIFFERENT wall clock
-        snapshot_key="gen7",
+        snapshot_key=SNAPSHOT_KEY,
     )[0]
     assert [x.metadata["snapshot_id"] for x in a] == [x.metadata["snapshot_id"] for x in b]
 
