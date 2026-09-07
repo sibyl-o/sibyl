@@ -43,8 +43,10 @@ OnFailure=sibyl-alert@%N.service
 # scored on the SAME store in one run; the shared store cancels drift, and K=30
 # frozen-store fits are then the right denominator FOR THAT statistic.
 # (B) fallback: keep the absolute band but derive it on OPERATIONAL draws
-# accumulated in HALT_ACTUATION_BASIS["recorded_draws"] (n=5 as of 2026-09-05;
-# the live count is HALT_ACTUATION_BASIS["n_draws"]).
+# accumulated in HALT_ACTUATION_BASIS["all_operational_draws"] (n=5 as of
+# 2026-09-05; the live count is HALT_ACTUATION_BASIS["n_draws"]). That is the
+# union of "recorded_draws" (the four the cited pre-registration vouches for)
+# and "draws_after_source" (the 2026-09-05 weekly) — neither list totals 5 alone.
 # Full text: HALT_ACTUATION_BASIS["rearm_requires"]; ADR-002 "What re-arms it".
 #
 # PAGES ON UNIT FAILURE — OnFailure=sibyl-alert@%N.service (decision 2026-09-07,

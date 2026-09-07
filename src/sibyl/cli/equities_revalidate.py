@@ -125,10 +125,12 @@ _N_PERIODS: int = 50
 #: IR is mean/sd of the per-period rank IC — the convention v7's own metadata
 #: pins (`models/equities_v7/metadata.json`: 0.139116 / 0.131751 = 1.0559) — so
 #: mean/IR is the per-period sd, and that over sqrt(n) is the standard error of
-#: the WITHIN-run mean. 0.0563 / 1.88 / sqrt(50) = 0.0042351, recorded at the
-#: five decimals it was first written down with. This is the number the
-#: withdrawn restatement scaled its bands by; it is NOT the retrain noise floor
-#: (see HALT_ACTUATION_BASIS["measured_retrain_dispersion"]).
+#: the WITHIN-run mean: 0.0563 / 1.88 / sqrt(50) = 0.0042351..., rounded to the
+#: five decimals it was first written down with (0.00424). sd/sqrt(n) assumes
+#: the n periods are independent; adjacent cross-sections are autocorrelated,
+#: so the true within-run SE is WIDER and this is a lower bound. This is the
+#: number the withdrawn restatement scaled its bands by; it is NOT the retrain
+#: noise floor (see HALT_ACTUATION_BASIS["measured_retrain_dispersion"]).
 _SE_MEAN: float = round(_REFERENCE_RANK_IC / _REFERENCE_IR / math.sqrt(_N_PERIODS), 5)
 
 #: The corrected-basis measurement, recorded so VS-20 does not have to re-derive
@@ -148,7 +150,9 @@ THRESHOLD_BASIS: dict[str, Any] = {
         "reference_rank_ic / reference_ir / sqrt(n_periods) = "
         f"{_REFERENCE_RANK_IC} / {_REFERENCE_IR} / sqrt({_N_PERIODS}) = {_SE_MEAN}. "
         "IR is mean/sd of the per-period rank IC, so this is the standard error of "
-        "the 50-period mean WITHIN one training run."
+        "the 50-period mean WITHIN one training run — assuming the n_periods are "
+        "independent; adjacent periods are autocorrelated, so the true within-run "
+        "SE is wider and this is a lower bound."
     ),
     "per_period_ic_sd": round(_REFERENCE_RANK_IC / _REFERENCE_IR, 4),
     "se_mean_is": (

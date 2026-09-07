@@ -145,11 +145,37 @@ def _stub(tmp_path: Path, body: str) -> Path:
     return p
 
 
-def _run(stub: Path, halt_file: Path) -> subprocess.CompletedProcess:
+def _run(
+    stub: Path, halt_file: Path, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     env = {**os.environ, "SIBYL_BIN": str(stub), "SIBYL_HALT_FILE": str(halt_file)}
+    env.update(extra_env or {})
     return subprocess.run(
         ["bash", str(_SCRIPT), "testtag"], capture_output=True, text=True, env=env
     )
+
+
+def _fake_curl(tmp_path: Path, body: str) -> dict[str, str]:
+    """A `curl` on PATH that plays the webhook; returns the env that selects it."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    curl = bin_dir / "curl"
+    curl.write_text("#!/usr/bin/env bash\n" + body)
+    curl.chmod(curl.stat().st_mode | stat.S_IEXEC)
+    return {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+        "SLACK_WEBHOOK_URL": "https://hooks.slack.invalid/T0/B0/x",
+    }
+
+
+#: Number words the static prose uses for the draw count, decoded rather than
+#: rewritten — the guard reads the sentence as the operator does.
+_NUMBER_WORDS = "zero one two three four five six seven eight nine ten eleven twelve".split()
+_NUM = "|".join([*_NUMBER_WORDS, r"\d+"])
+
+
+def _num(token: str) -> int:
+    return int(token) if token.isdigit() else _NUMBER_WORDS.index(token.lower())
 
 
 #: Answers `--help` (so preflight passes) and then does what the test needs.
@@ -732,6 +758,49 @@ class TestHaltIsClassifiedButNotActuated:
         )
         assert len(halting) == len(HALT_ACTUATION_BASIS["all_operational_draws"])
 
+    def test_the_static_prose_quotes_the_count_the_module_derives(self) -> None:
+        """The unit header and the ADR are plain text, not f-strings.
+
+        The page and `--help` are formatted from `HALT_ACTUATION_BASIS` and
+        cannot drift; "five of five" in the unit and "Every one of the five" in
+        the ADR are typed, so the day a sixth weekly is appended they keep saying
+        five while the module says 6 of 6 (round 3: OpenAI, Grok, DeepSeek).
+        Every "N of N" the unit states, its "n=N as of" re-arm count, and the
+        ADR's two counts are decoded and compared with the derived pair. TODOS
+        is not pinned: it carries no "N of N" sentence, only an `(n=5)` beside a
+        figure `test_se_mean_is_derived_from_the_reference_it_describes` already
+        reproduces.
+        """
+        from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS
+
+        n_halt, n_draws = (
+            HALT_ACTUATION_BASIS["n_draws_classified_halt"],
+            HALT_ACTUATION_BASIS["n_draws"],
+        )
+        unit = _unit_text()
+        claims = re.findall(rf"\b({_NUM}) of ({_NUM})\b", unit)
+        assert claims, "the unit header no longer states the count at all"
+        for halt, total in claims:
+            assert (_num(halt), _num(total)) == (n_halt, n_draws), (
+                f"unit header says '{halt} of {total}'; the module derives {n_halt} of {n_draws}"
+            )
+        # The date may wrap onto the next `# ` line of the header.
+        rearm_n = re.findall(r"\(n=(\d+) as of\s+(?:#\s*)?\d{4}-\d{2}-\d{2}", unit)
+        assert rearm_n, "the unit's re-arm passage no longer states its n"
+        assert all(int(n) == n_draws for n in rearm_n), f"unit re-arm n={rearm_n}, live {n_draws}"
+
+        adr = (_REPO / "docs/adr/002-festina-operating-discipline.md").read_text()
+        every = re.search(rf"Every one of the ({_NUM}) classifies HALT", adr)
+        assert every, "the ADR no longer states that every recorded draw classifies HALT"
+        assert _num(every.group(1)) == n_draws == n_halt, (
+            f"ADR says every one of {every.group(1)}; the module derives {n_halt} of {n_draws}"
+        )
+        adr_n = re.findall(r"\(n = (\d+), ddof = 1", adr) + re.findall(
+            r"n = (\d+) as of \d{4}-\d{2}-\d{2}", adr
+        )
+        assert len(adr_n) >= 2, "the ADR lost its sd n or its re-arm n"
+        assert all(int(n) == n_draws for n in adr_n), f"ADR n={adr_n}, live {n_draws}"
+
     def test_the_actuation_evidence_cites_a_source_that_says_so(self) -> None:
         """A recorded number whose source does not contain it is not evidence.
 
@@ -1176,6 +1245,53 @@ class TestTheUnitsSuccessExitStatusDecisionIsPinned:
         )
         blessed = set(re.findall(r"^SuccessExitStatus=(.*)$", _unit_text(), re.M)[0].split())
         assert "10" not in blessed, "the escalation target must fail the unit"
+
+    @pytest.mark.parametrize(
+        "failure, fake_curl, want",
+        [
+            # Control: the page lands, the advisory stays 3 — escalation must not
+            # manufacture a failed unit out of a delivered page.
+            ("delivered", "exit 0\n", 3),
+            # HTTP-level: a rotated webhook answers 404/410, and curl exits 0 on
+            # ANY HTTP response unless `--fail` is on the line. The fake models
+            # exactly that, so dropping `--fail` from the runner reddens this
+            # case — a fake that exited 22 unconditionally would stay green
+            # without the flag and prove nothing about it.
+            (
+                "http_4xx",
+                'for a in "$@"; do case "$a" in -f|--fail|--fail-with-body) exit 22;; esac; done\n'
+                "exit 0\n",
+                BROKEN,
+            ),
+            # Transport-level: unreachable host, curl's own rc=7.
+            ("transport", "exit 7\n", BROKEN),
+        ],
+    )
+    def test_a_failed_page_on_an_advisory_escalates_to_BROKEN(
+        self, tmp_path: Path, failure: str, fake_curl: str, want: int
+    ) -> None:
+        """The behavioural twin of the string pin above; the unit header cites this name.
+
+        Round 3 (OpenAI, Grok, DeepSeek, GLM): the runner's `curl` had no
+        `--fail`, so a webhook that ANSWERS and REJECTS counted as a delivered
+        page — `paged` stayed 0, exit 3 stayed blessed, no OnFailure, no post:
+        the #2010 shape with a different cause. Only transport failures (rc
+        7/28) reached the escalation. This drives the real script with a fake
+        `curl` on PATH standing in for the webhook and asserts the exit code,
+        not a substring of the source.
+        """
+        env = _fake_curl(tmp_path, fake_curl)
+        stub = _stub(tmp_path, _PREFLIGHT + "exit 3\n")
+        r = _run(stub, tmp_path / "halt.json", extra_env=env)
+        assert r.returncode == want, f"{failure}: exit {r.returncode}\n{r.stdout}\n{r.stderr}"
+        # The reading itself is in the journal either way — escalation reports
+        # the lost surface, it does not erase the verdict.
+        assert "verdict exit=3 (HALT-ADVISORY)" in r.stdout
+        if want == BROKEN:
+            assert "Slack post failed (curl rc=" in r.stdout, "the failed page was not logged"
+            assert "Escalating to BROKEN" in r.stdout
+        else:
+            assert "Escalating to BROKEN" not in r.stdout, "a delivered page was escalated"
 
     def test_the_unit_still_renders_every_code_distinctly_to_slack(self) -> None:
         """Refusing the blessing only works if the codes stay distinguishable

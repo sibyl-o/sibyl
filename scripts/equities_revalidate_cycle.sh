@@ -117,8 +117,14 @@ notify_slack() {
     # rc captured, not read from `$?` after an `if !` — the negation makes `$?`
     # the status of the TEST, which is always 0 on the failure branch. The first
     # draft of this line logged "rc=0" for every failure.
+    # --fail, because without it curl exits 0 on ANY HTTP response: a rotated
+    # webhook's 404/410 or a Slack 5xx counted as a delivered page, so only
+    # transport failures (rc 7/28) ever reached the 3->10 escalation below and
+    # the common "URL answers, Slack rejects" case left the advisory with no
+    # surface at all. With it an HTTP error is rc=22 and escalates like any other
+    # failed page. (Round-3 panel, 4 legs; body is discarded, so plain --fail.)
     local rc=0
-    curl -sS --max-time 10 -o /dev/null -X POST \
+    curl -sS --fail --max-time 10 -o /dev/null -X POST \
          -H "Content-type: application/json" \
          --data "$payload" "$SLACK_WEBHOOK_URL" 2>/dev/null || rc=$?
     if (( rc != 0 )); then
