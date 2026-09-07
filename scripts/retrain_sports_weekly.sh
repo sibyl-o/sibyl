@@ -114,6 +114,21 @@ if [[ "$DOMAIN" == "nfl" ]]; then
 fi
 TRAILING_4="$((CURRENT_YEAR - 4))"
 
+# On any non-zero exit, emit a one-liner summary as the last journal line.
+# The Python trainer can produce hundreds of structlog lines before the error;
+# the OPS journal_tail is byte-capped, so the actual traceback is frequently
+# truncated (forensic: OPS #3200 showed only a partial timestamp before EOF).
+# A trap guarantees the final line is a short, parseable failure notice with
+# the exact domain and val-season that were used — actionable without digging
+# through the full journal. Fires on set -e exits; not on SIGKILL/OOM-kill.
+_retrain_fail_summary() {
+    local rc=$?
+    [[ $rc -eq 0 ]] && return
+    printf '[%s] retrain-sports: FAILED exit %d — domain=%s val=%s\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" "${DOMAIN:-?}" "${CURRENT_YEAR:-?}" >&2
+}
+trap _retrain_fail_summary EXIT
+
 # Build seasons list: trailing 4 + current. Current year MUST be in the
 # list or the temporal split returns empty val set (regression 2026-05-25).
 SEASONS="$TRAILING_4"

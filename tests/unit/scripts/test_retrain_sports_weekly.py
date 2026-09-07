@@ -248,3 +248,50 @@ def test_script_is_executable():
     a `git restore`.
     """
     assert os.access(SCRIPT, os.X_OK), f"{SCRIPT} must be executable"
+
+
+def test_failure_emits_exit_summary(tmp_path: Path, stubbed_env: dict[str, str]) -> None:
+    """On trainer failure the exit trap must emit a one-liner summary as the
+    final stderr line, so the OPS journal_tail always surfaces the domain and
+    val-season that were actually used.
+
+    Forensic: OPS #3200 showed only a truncated partial timestamp before EOF —
+    the actual ValueError was invisible to the operator. The trap closes that
+    gap: even when the structlog output is byte-capped, the final journal line
+    is parseable without digging through the full journal.
+    """
+    # Replace the success-logging uv stub with a minimal failing one.
+    fail_uv = Path(stubbed_env["uv_bin"])
+    fail_uv.write_text("#!/usr/bin/env bash\nexit 1\n")
+    fail_uv.chmod(0o755)
+
+    # Oct 15 → in-season: no step-back, val=2026
+    result = _run("nfl", stubbed_env, test_date="2026-10-15")
+    assert result.returncode == 1
+
+    last_stderr = result.stderr.strip().splitlines()[-1]
+    assert "retrain-sports: FAILED" in last_stderr
+    assert "domain=nfl" in last_stderr
+    assert "val=2026" in last_stderr
+
+
+def test_failure_in_sep_gap_shows_stepped_back_val(
+    tmp_path: Path, stubbed_env: dict[str, str]
+) -> None:
+    """The trap must report the RESOLVED val-season (after any NFL step-back),
+    not the raw calendar year — so the operator knows what year the trainer
+    actually attempted, not what the clock says.
+    """
+    fail_uv = Path(stubbed_env["uv_bin"])
+    fail_uv.write_text("#!/usr/bin/env bash\nexit 1\n")
+    fail_uv.chmod(0o755)
+
+    # Sep 6 → early-Sep step-back: val must be 2025, not 2026
+    result = _run("nfl", stubbed_env, test_date="2026-09-06")
+    assert result.returncode == 1
+
+    last_stderr = result.stderr.strip().splitlines()[-1]
+    assert "retrain-sports: FAILED" in last_stderr
+    assert "val=2025" in last_stderr, (
+        f"trap must show stepped-back val (2025), not raw year 2026; stderr={result.stderr!r}"
+    )
