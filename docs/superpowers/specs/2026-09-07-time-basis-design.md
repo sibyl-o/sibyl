@@ -396,3 +396,236 @@ is a month away during the six most information-rich hours of the quarter.
 One of the two is wrong and is in use. The `fomc` lane must settle it against the
 Federal Reserve's published schedule before changing either file; picking the
 Python one because it is the serving path would be assuming the answer.
+
+
+---
+
+# 13. Panel adjudication, 2026-09-07 (7 legs, raw at `.claude/handoff/2026-09-07/panel_timebasis_design_raw.md`)
+
+The panel rejected three of this design's choices. All three rejections are
+accepted. Findings were checked against the source before being applied.
+
+## 13.0 The finding that reorders everything: #2110 is not a deadline
+
+The design scheduled the NFL week fix against a **Sep 17** deadline, reasoning
+that `week or 1` is correct during Week 1 and wrong from Week 2. Two legs
+independently said the deadline is *event-anchored*, not date-anchored: the
+defect activates at the first Week-2 **order**, which can be placed as soon as
+Week-2 markets list.
+
+Measured on gmk, last 24 hours of `sibyl-paper-nfl`:
+
+| | |
+|---|---|
+| distinct Week-1 contracts scored (Sep 09–14) | 20 |
+| distinct **Week-2** contracts scored (Sep 17–21) | **20** |
+| Week-2 contracts with an order placed | **≥10** (`DETBUF`, `CINHOU`, `CLETB`, `GBNYJ`, `INDKC`, `MIASF`, `NOBAL`, …) |
+
+So the book is already pricing and trading Week-2 games with `week=1` features,
+which makes the Elo point-in-time cut `season = S AND week < 1` select **zero**
+games from the current season. Those orders are priced on features frozen at the
+end of the prior season. This is not a defect that starts on Sep 17; it is a
+wrong number being produced continuously, today, with orders behind it.
+
+**#2110 moves to the front of the queue, ahead of T0.** It is the only lane with
+a measurable live error. Its named-input test must use a Week-2 date — a Week-1
+`as_of` passes against the buggy code and would be vacuous by construction.
+
+## 13.1 Q1 — the type. Rejected 7 of 7. ACCEPTED.
+
+`SessionDay = NewType("SessionDay", date)` is erased at runtime: `SessionDay(d)
+== plain_date` is `True` forever. The gate stack runs mypy only through
+`scripts/mypy_changed.sh` — **diff-scoped**, so a NewType binds changed lines and
+nothing else.
+
+Two arguments are decisive and neither is about ergonomics:
+
+* **The named seam executes inside Postgres.** The ledger/liveness mixing is
+  hidden by `BETWEEN %s::date - 1 AND %s::date + 1`. That comparison happens in
+  the database, where a Python type has no force at all. The NewType guards
+  precisely the comparison it can never observe.
+* **The real defect dropped basis at a `strftime`, not a `.date()`.** The gkx
+  corruption was `_as_of = str(as_of.date())`. A call-site-shaped defense does not
+  reach a data-shaped bug class.
+
+Verbatim, and adopted as the reason for the reversal: *"If T0 really cannot ship
+that type, drop the NewType. It documents a seam without enforcing it and will be
+cited as having 'fixed' mixing."*
+
+**Revised:** a real runtime `CivilDay` value carrying a **basis id** (see §13.6),
+with `__eq__` / `__lt__` / `__sub__` raising across bases and the basis included
+in `__hash__`. Applied **only** where days are compared, subtracted, or used as a
+join key — ledger keys, liveness, settlement, risk windows — not across 1,300
+files. Unwrap happens at infrastructure adapters, which stay small and re-wrap on
+ingress. And the rule that removes the padding: **a civil day may only be compared
+against instants via `day_bounds`**, never by coarsening the instant to a date.
+
+## 13.2 Q2 — the lint. Rejected 7 of 7. ACCEPTED.
+
+The rule as specified matches a *shape* and goes green over the state that caused
+production loss — the timer-lint-v1 failure mode, re-created by the same author
+who documented it.
+
+The most dangerous item in the whole inventory is **lint-clean under §5 as
+written**: the kill switch's `datetime.now(UTC).strftime("%Y-%m-%d")` has no
+`.date()`, no SQL, and passes ruff `DTZ005` because a tz argument is present.
+That is the daily-loss window resetting at 20:00 ET inside a live slate — a
+silencing error the gate would not see.
+
+Added to T0, all statically reachable:
+
+* every `.date()` call in `src/`/`scripts/`, not only inline `now`/`astimezone`;
+* date-only `strftime` / `format` (`%Y` present, no `%H`/`%M`) and `isoformat()[:10]`;
+* `datetime.utcnow()`, `datetime.today()`;
+* `tz_localize(None)` / `tz_convert(None)`, and `.dt.date`;
+* `date_trunc('day', <timestamptz>)` — **`civil_day()` written in SQL**, session-dependent, and matched by neither `::date` nor `CURRENT_DATE`;
+* `.sql` files and migrations, not only Python string literals;
+* `date.fromisoformat` / `datetime.fromisoformat`, routed through a parse helper that requires a declared basis.
+
+**The SQL check must be structural, not substring.** `SELECT created_at::date,
+kickoff AT TIME ZONE 'America/New_York'` contains the token and is still
+session-dependent, and `created_at::date AT TIME ZONE 'America/New_York'` applies
+the zone *after* the basis was discarded. Only `(created_at AT TIME ZONE
+'America/New_York')::date` is correct. A statement-wide token test is the
+`I/O`-as-IANA-zone error rebuilt.
+
+**Honestly out of reach for T0, and stated as such rather than omitted:**
+interprocedural provenance, dynamically assembled SQL, ORM-generated expressions,
+`resample("D")` / `floor("D")` / `normalize()` (correct iff the index's zone is
+right — a runtime property), and `d - timedelta(days=1)` inheriting an
+already-wrong basis. That last one is the strongest argument for §13.1's type.
+
+**The lint must simulate its own null.** A fixture corpus of every shape above,
+asserting the rule fires. This repo's own convention, and the design omitted it —
+the pinned allowlist only covers shapes already in the inventory, which excludes
+`strftime` and `tz_localize(None)` entirely.
+
+## 13.3 Q3 — the allowlist. Split 4–3. Synthesis ACCEPTED.
+
+Failing on a stale entry is right, for a reason neither pole stated cleanly: a
+developer can refactor `datetime.now(UTC).date()` into `now = datetime.now(UTC);
+d = now.date()`, the old site stops triggering, and auto-pruning would delete the
+waiver while the defect remains — now invisible *and* unwaived. Auto-prune hides a
+backslide. (The §13.2 expansion to all `.date()` calls closes most of this hole on
+its own, which is why the two fixes belong together.)
+
+The "punishes the fixer" objection is real but is an artifact of **site identity**,
+not of failing:
+
+* key entries by a **content fingerprint of the matched fragment**, never
+  `file:line` — otherwise adding a docstring stales an entry and reds an unrelated PR;
+* **one file per entry**, because one allowlist file against four parallel
+  worktrees is guaranteed rebase serialization;
+* the failure must name the exact lines to delete, or offer `--prune`;
+* report waiver **count and oldest age** every run and fail on a count increase,
+  because a quiet waiver count is indistinguishable from a healthy tree;
+* an `until` that lands during a live slate is itself a silencing hazard — expiries
+  page, they do not hard-red a deploy path.
+
+One risk to carry: if the walker regresses, every entry of that shape goes stale
+at once and someone deletes them to get green. The null corpus in §13.2 is the
+only defense, and it must run in the same gate.
+
+## 13.4 Q4 — the six option-expiry sites. Rejected 5–2. ACCEPTED, for a reason I could not have reached alone.
+
+I verified the venue risk one leg raised and it **did not** materialize: all six
+sites serve US venues (Alpaca, Public.com, IBKR, OCC symbols), so ET is right for
+every one.
+
+The argument that stands is about verification, not values: **on an ET host no
+test can distinguish `today(ET)` from `today(UTC)`**, so any test of the change is
+vacuous *by environment*. That is precisely the weather-fix trap, where two
+successive versions of the test were vacuous and only mutation testing caught
+them. The change is verifiable only under a TZ-mutation CI leg.
+
+**Revised:** T0 allowlists all six as *host-dependent, verified US-venue, ET
+intended*. A follow-up flips them behind a CI leg running `TZ=UTC` with a frozen
+clock just after 00:00Z, and pins `TZ` explicitly in CI so "works on the ET host"
+stops being load-bearing.
+
+## 13.5 Q5 — FOMC. Split 5–2. Majority ACCEPTED, with the blocking question narrowed.
+
+Two legs said FOMC is T3-like and must not ship without a retrain, on the premise
+that the posterior *learned* the UTC saturation. That premise is **wrong**:
+training ran on the R calendar, so the posterior learned R's semantics and
+serving is what diverges. Serving currently feeds out-of-distribution values —
+`30`s that never occurred at statement time in training. Aligning serving to
+training moves live inputs *into* the training distribution, so skew **decreases**
+and no retrain is required. The retrain requirement in T3 flows from train/serve
+*consistency*, which is exactly what is absent here.
+
+The majority attached a precondition — what timezone did R's `Date` coercion use?
+— and I narrowed it: `FOMC_DATES <- as.Date(c("2026-01-28", ...))` coerces
+**string literals**, so it involves no timezone at all and is a pure civil-day
+label list. The open question is therefore only what basis `as.Date(df[[date_col]])`
+carries for the panel's own date column. That is one column to check, not a
+pipeline.
+
+Also found, and not in the design: **`post_fomc_hours` carries the same skew, and
+CPI uses the analogous strict comparison.** Fixing only `days_to_fomc` and
+`is_fomc_week` leaves material skew in the same feature bundle. And there is a
+*second* divergence window beyond the post-statement one — 19:00/20:00 ET to
+midnight ET near meetings, where serving sits on the next UTC day and
+`is_fomc_week` flips early on a Sunday evening.
+
+**Revised deliverable before Sep 16, in order:** confirm the panel date column's
+basis; clone the training semantics into serving rather than redesigning to
+"ADR-029 correct"; a characterization replay asserting the *whole* feature bundle
+agrees with training across past meetings, with named inputs inside **both**
+divergence windows; a mutation check that flipping inclusive back to strict fails
+those inputs; deploy well before 14:00 ET on the 16th. Whether whole-civil-day
+granularity is the *right* semantics is a legitimate improvement, explicitly
+after Sep 16 and with a retrain.
+
+## 13.6 Q6 — three distinct gaps, all ACCEPTED
+
+**(a) A timezone is not a trading calendar.** Two legs, independently, same input:
+CME trade dates roll at 17:00 CT on the *previous* calendar day, so a Sunday
+22:30Z instant is civil Sunday in Chicago but belongs to Monday's trade date.
+`civil_day(instant, CT)` returns Sunday. Worse, **both values carry the same
+timezone, so even the §13.1 carrying type would not catch it** — which is why the
+basis must be a **basis id** (`NYSE_SESSION`, `CME_ES_TRADE_DATE`,
+`KALSHI_ET_CONTRACT_DAY`, station policies), not a `ZoneInfo`. Split the API:
+`civil_day(instant, zone)` for wall days, `session_day(instant, calendar)` for
+exchange-assigned trade dates. Without this, ADR-029 permits a basis mismatch
+while appearing fully compliant, and can mark a live CME producer QUIET.
+
+**(b) The Postgres session timezone is still an ambient calendar.** R1 is
+Python-only. I measured `SHOW TimeZone` = `UTC` on gmk today, but nothing *holds*
+it there: `::date`, `CURRENT_DATE` and `date_trunc` all resolve in the session
+zone, which floats with `postgresql.conf`, `PGTZ`, CI, and any operator's psql.
+The sharpest consequence concerns migration 063's CHECK constraint: it is a live
+write-gate whose predicate floats, so each existing row was validated under
+whichever zone was live at insert and **no later migration can reconstruct
+which**. Unlike the weather rows, that population's basis is unknowable per row,
+so quarantine cannot even be scoped. Fix: `SET TIME ZONE 'UTC'` in the single
+connection factory, plus a boot-time `SHOW TimeZone` assertion that fails startup
+like any other invariant. The 8 PG sites and the CHECK constraint also had **no
+owning stage** anywhere in §7–§9; they get one.
+
+**(c) `DayCount.NYSE` has no data source, no freshness contract, and no test.**
+Two legs, independently. §10 tests DST transitions and naive-raises but never
+"today is Labor Day and is not a business day". `festina/nyse_calendar.py` carries
+a hardcoded `_FULL_HOLIDAYS` table covering **2024–2027**, so it expires with no
+gate behind it. A stale list makes `DayCount.NYSE` into `DayCount.WEEKDAY` with a
+false sense of security — the exact bug this module exists to fix. Required test:
+`business_days_between(date(2026, 9, 7), date(2026, 9, 8), count=NYSE) == 0`,
+plus a check that the table covers the current year.
+
+**(d) §8 was wrong on its own terms.** It anchored *all* producer windows to
+`DayCount.NYSE` / `today(ET)`, but crypto is UTC per R3 and weekend-sports
+producers trade Saturdays — re-creating the ambient-calendar sin inside the
+redesign. The expectation layer must supply the window basis **per producer**, and
+`now` must be frozen once per evaluation so a run straddling midnight cannot be
+judged against a day that changed under it.
+
+## 13.7 Revised sequencing
+
+| order | lane | why |
+|---|---|---|
+| **1** | **#2110 NFL week** | Live wrong number with orders behind it, measured above. Serve-only (training passes the real week), so it ships alone. Named input must be Week 2. |
+| 2 | T0 contract + lint + allowlist | Now includes the `CivilDay` runtime type at comparison seams, the expanded lint with its null corpus, fingerprint-keyed one-file-per-entry waivers, and the `SET TIME ZONE 'UTC'` connection assertion. Excludes the six option sites. |
+| 3 | #2111 FOMC | Blocked on the panel-date-column basis check; then clone-training-semantics, whole bundle, both divergence windows, before Sep 16. |
+| 4 | #2134 weather, #2107 mtm | Panel then merge; script-side date fix. |
+| 5 | T2 / task #14 | Per-producer window basis, frozen `now`. |
+| 6 | option-expiry six, PG CHECK constraint, T3–T5 | Each with the verification leg its own §13 finding names. |
