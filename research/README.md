@@ -32,7 +32,6 @@ research/
     strategy.json             # 11 items
     value_investing.json      # 50 items
     weather.json              # 21 items
-  benchmarks/                 # Evaluation results
   papers/                     # Paper notes per item
 ```
 
