@@ -59,10 +59,17 @@ then refused at the §2.1 byte-identity gate — all six probe corpora,
 including the three serially-generated derivation-island corpora. The
 serial-island mismatches prove parallelism was not the cause: every corpus
 row carries `instrument_sha` (the driver FILE's hash, stamped at generation
-time), the digest stripped only wall-clock `ts`, and two ordinary deploys
-landed between the baseline recording and the launch. The gate fired on a
-code-provenance stamp while zero draws moved — and as defined it would
-expire every baseline on every deploy of the checkout.
+time), the digest stripped only wall-clock `ts`, and the driver file changed
+once between the baseline recording and the launch. The manifest witnesses
+that change directly — the baseline (attempt 2) records
+`driver_sha256: 6dce2e98…`, attempts 3 and 4 both record `a2a3dfbf…` — and
+the gmk reflog dates it: the baseline started 2026-09-05 17:15:53 ET on the
+#2120 driver, and #2124 (`2690f293`, the F26 worker-pid fix) was pulled at
+19:11:57 ET, **while that same baseline was still running**. Three further
+pulls that night left the driver untouched. So one ordinary deploy, landing
+mid-baseline, was enough: the gate fired on a code-provenance stamp while
+zero draws moved — and as defined it would expire every baseline on every
+deploy of the checkout that touched the driver.
 
 Registered here: the §2.1 identity digest compares **generation content**
 (draws, statuses, params, payload hashes) and excludes wall-clock (`ts`)
