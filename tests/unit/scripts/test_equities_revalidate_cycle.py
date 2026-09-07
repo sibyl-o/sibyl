@@ -44,10 +44,18 @@ def _unescaped(body: str) -> list[str]:
     return bad
 
 
+#: Directives whose VALUE is a payload systemd rewrites before handing it to a
+#: process or an environment: the shell-in-ExecStart bug class. A unit-reference
+#: directive such as `OnFailure=sibyl-alert@%N.service` uses a specifier ON
+#: PURPOSE — `%N` IS the feature — so it is outside the rule, not an exception
+#: to it.
+_PAYLOAD_DIRECTIVE = re.compile(r"^(Exec[A-Za-z]*|Environment[A-Za-z]*)=")
+
+
 def _unescaped_line(text: str) -> list[str]:
     out = []
     for ln in text.splitlines():
-        if re.match(r"^[A-Za-z][A-Za-z0-9]*=", ln):
+        if _PAYLOAD_DIRECTIVE.match(ln):
             out += [f"{r} : {ln}" for r in _unescaped(ln.split("=", 1)[1])]
     return out
 
@@ -153,8 +161,8 @@ def _signed_in(text: str, draw: float) -> bool:
 
     `f"{abs(draw):.4f}" in text` — the retired form — cannot tell `+0.0503` from
     `-0.0503`, and the sign is the entire content of these draws: it is what puts
-    four of five below the HALT band. Markdown writes the minus as U+2212, so
-    both dashes count; a positive draw must NOT be preceded by either.
+    every one of them below the HALT band. Markdown writes the minus as U+2212,
+    so both dashes count; a positive draw must NOT be preceded by either.
     """
     digits = re.escape(f"{abs(draw):.4f}")
     pattern = rf"[-\u2212]{digits}" if draw < 0 else rf"(?<![-\u2212]){digits}"
@@ -560,11 +568,13 @@ class TestTheUnreadableSentinelPath:
 class TestHaltIsClassifiedButNotActuated:
     """One retrain draw may not stop the book.
 
-    The bands are z-distances from the mean IC across 50 periods WITHIN one
-    training run (SE 0.00424). The scheduled path RETRAINS and reads a single
-    fresh headline IC, whose across-draw scatter the repo has already measured
-    at sd ~ 0.030-0.041 — 7-10x that SE. Four of the five recorded corrected-
-    basis retrains of this same recipe classify HALT under these bands.
+    The withdrawn restatement was z-distances from the mean IC across 50
+    periods WITHIN one training run (SE 0.00424 = 0.0563 / 1.88 / sqrt(50)). The
+    scheduled path RETRAINS and reads a single fresh headline IC, whose
+    across-draw scatter the module computes from the recorded operational draws
+    (sample sd 0.0369 over five weeklies as of 2026-09-05 — ~8.7x that SE).
+    EVERY recorded corrected-basis retrain of this same recipe classifies HALT
+    under the live retired bands; the count is derived, not stored.
 
     So HALT is still classified and still paged; actuation is off until the
     retrain distribution is calibrated. The 2026-09-02 null that missed this
@@ -577,7 +587,7 @@ class TestHaltIsClassifiedButNotActuated:
 
         assert HALT_AUTHORITY is False, (
             "turning this on requires the retrain-scatter calibration recorded "
-            "beside it; four of five recorded draws currently classify HALT"
+            "beside it; every recorded operational draw currently classifies HALT"
         )
 
     def test_a_halt_classification_yields_the_advisory_code(self) -> None:
@@ -600,7 +610,7 @@ class TestHaltIsClassifiedButNotActuated:
         with the draws replaced by zeros, by NaNs, or by the empty list. It
         exercised the flag, not the draws.
 
-        The expected pair per draw is stated outright: all four weekly retrains
+        The expected pair per draw is stated outright: all five weekly retrains
         land in the HALT band and get the ADVISORY code, against the retired
         bands that are deliberately still live. That is the claim the module
         comment, the ADR and the unit header all make, and it is the claim under
@@ -687,9 +697,11 @@ class TestHaltIsClassifiedButNotActuated:
 
         With actuation on, this counts how many ordinary retrains of the current
         recipe would have written the sentinel that stops Festina. The answer is
-        four of five — which is why it is off. If a rebaseline ever moves the
-        bands, this number moves with it and the claim in the module comment,
-        the ADR and the unit header stops being true silently.
+        five of five — which is why it is off. The module DERIVES that count
+        (`n_draws_classified_halt`) and every operator-facing string that quotes
+        it is an f-string over the same data, so if a rebaseline ever moves the
+        bands, this number moves with it and this test — not a stale sentence in
+        the module comment, the ADR or the unit header — is what reddens.
         """
         from unittest.mock import patch
 
@@ -708,12 +720,13 @@ class TestHaltIsClassifiedButNotActuated:
         assert len(halting) == HALT_ACTUATION_BASIS["n_draws_classified_halt"] == 5, (
             f"recorded claim is 5 of 5; the bands now halt {len(halting)}"
         )
-        # FOUR OF FOUR, not four of five. The fifth entry used to be 0.0563 —
+        # EVERY draw, not "four of five". The fifth entry used to be 0.0563 —
         # the reference a restated band is measured FROM, which clears any
         # `reference - k*SE` band by construction and was also the maximum of
         # the set. Scoring a calibration point against its own calibration is
         # not evidence; dropping it makes the claim stronger, and this pins that
-        # it stays dropped.
+        # it stays dropped. (The fifth entry NOW is the 2026-09-05 weekly, an
+        # operational draw harvested after the cited source was filed.)
         assert 0.0563 not in HALT_ACTUATION_BASIS["recorded_draws"], (
             "the band's own anchor is back in the sample used to judge the band"
         )
@@ -724,9 +737,9 @@ class TestHaltIsClassifiedButNotActuated:
 
         SIGNED. The check was `f"{abs(draw):.4f}" in text`, so a source saying
         `+0.0503` would have satisfied a recorded `-0.0503` — and the sign is the
-        whole content of these draws: it is what puts four of five below the
-        band. `_signed_in` requires the minus (ASCII or U+2212) for a negative
-        draw and forbids one for a positive draw.
+        whole content of these draws: it is what puts every one of them below
+        the band. `_signed_in` requires the minus (ASCII or U+2212) for a
+        negative draw and forbids one for a positive draw.
         """
         from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS
 
@@ -1091,20 +1104,24 @@ class TestTheUnitsSuccessExitStatusDecisionIsPinned:
     the unit FAILED — PASS / WARN / HALT-ADVISORY / BROKEN collapse into one
     state at the service-manager layer.
 
-    The decision taken here is NOT to bless 1/2/3, and to write
-    `SuccessExitStatus=0` out so the decision is visible in the file rather than
-    inferred from an absent line (the pattern
-    `sibyl-nfl-props-{capture,backfill}.service` already uses).
+    The decision is `SuccessExitStatus=0 3`: bless the ADVISORY code and nothing
+    else, written out so the choice is visible in the file rather than inferred
+    from an absent line (the pattern `sibyl-nfl-props-{capture,backfill}.service`
+    already uses for `0`).
 
-    Why not `SuccessExitStatus=1 2 3`: those are all READINGS an operator must
-    see, and blessing a verdict code is exactly how board #2010 lost three days.
-    This unit fires four times a year, so a failed unit is signal rather than
-    alert-fatigue noise, and it buys a second surface (the failed-unit sweeper)
-    on top of the one Slack post. Nothing is lost: `ExecMainStatus` still carries
-    the exact code, and an `OnCalendar` + `Persistent=true` timer fires next
-    quarter regardless of how the last run ended. Contrast
+    Why not `SuccessExitStatus=1 2 3`: 1, 2 and 10 are READINGS an operator must
+    see, and blessing a verdict code is how board #2010 lost three days. Exit 3
+    is different under the interim regime — with the band restatement withdrawn
+    every corrected-basis observation classifies HALT, so 3 is the GUARANTEED
+    quarterly outcome, and a unit that fails on schedule teaches the operator
+    that its failure carries no information. Operator decision 2026-09-05,
+    ratified 2026-09-07 (panel 5/7). What pays for the blessing: a page that was
+    attempted and FAILED on the advisory escalates 3 -> 10, which is unblessed,
+    and every unblessed exit now pages via `OnFailure=`. Nothing is lost:
+    `ExecMainStatus` still carries the exact code, and an `OnCalendar` +
+    `Persistent=true` timer fires next quarter regardless. Contrast
     `sibyl-verdict-shepherd.service`, which blesses 42 at a 15-minute cadence —
-    cadence is what separates them, not principle.
+    cadence and expected frequency are what separate the cases, not principle.
 
     Pinned so the choice cannot silently flip in either direction.
     """
@@ -1209,19 +1226,22 @@ class TestTheUnitParses:
         assert "%" not in line, f"a systemd specifier in ExecStart: {line}"
         assert line == "ExecStart=/home/sibyl/sibyl/scripts/equities_revalidate_cycle.sh"
 
-    def test_no_directive_anywhere_carries_an_unescaped_specifier_or_dollar(self) -> None:
+    def test_no_payload_directive_carries_an_unescaped_specifier_or_dollar(self) -> None:
         """The rule the old suite knew and never asserted.
 
         `%` must be doubled and `$` must be doubled for systemd to pass them
-        through. This walks every directive line — not just ExecStart — so the
-        escaping cannot regress into `ExecStartPre`, `Environment`, or a future
-        `ExecStopPost` either.
+        through to a process. This walks every PAYLOAD directive — `Exec*` and
+        `Environment*`, not just ExecStart — so the escaping cannot regress into
+        `ExecStartPre`, `Environment`, or a future `ExecStopPost` either.
+
+        It deliberately does NOT walk unit-reference directives: the OnFailure
+        line added 2026-09-07 is `sibyl-alert@%N.service`, where `%N` is the
+        specifier systemd is SUPPOSED to expand (the failing unit's own name).
+        An earlier form of this test walked every directive and would have
+        flagged it — a guard that reddens on the fleet's standard paging hook is
+        a guard someone disables.
         """
-        offenders = []
-        for ln in _unit_text().splitlines():
-            if not re.match(r"^[A-Za-z][A-Za-z0-9]*=", ln):
-                continue
-            offenders += [f"{reason} : {ln}" for reason in _unescaped(ln.split("=", 1)[1])]
+        offenders = _unescaped_line(_unit_text())
         assert not offenders, "\n".join(offenders)
 
     def test_that_escaping_check_REJECTS_the_bugs_it_was_written_for(self) -> None:
@@ -1241,6 +1261,15 @@ class TestTheUnitParses:
         assert _unescaped("echo %%%s"), "the %%-then-%s false negative is back"
         assert _unescaped("echo %%s $$?") == [], "escaped forms must pass"
         assert _unescaped("PATH=$PATH:/opt") == [], "valid systemd $VAR must not be banned"
+        # Scope: a specifier on a unit-reference directive is the feature, not
+        # the bug; the same specifier inside an Exec payload is still flagged.
+        assert _unescaped_line("OnFailure=sibyl-alert@%N.service") == [], (
+            "the fleet's OnFailure form must not be flagged"
+        )
+        assert _unescaped_line("ExecStart=/bin/bash -c 'printf \"%N\"'"), (
+            "a specifier inside an Exec payload must still be flagged"
+        )
+        assert _unescaped_line("Environment=SLACK_TEXT=%s"), "Environment payloads are in scope"
 
 
 class TestTheInterimRegimeAnnouncesItsOwnFix:
@@ -1283,14 +1312,52 @@ class TestTheThingsTheDirectExecMadeLoadBearing:
     """`ExecStart` is a bare path now, so two properties became structural."""
 
     def test_the_runner_is_executable(self) -> None:
-        """203/EXEC has no in-script mitigation.
+        """203/EXEC has no IN-SCRIPT mitigation.
 
         With `/bin/bash -c` gone there is no interpreter in the unit; systemd
-        execs the file directly. A lost exec bit is now an un-pageable failure
-        (the EXIT trap cannot fire in a process that never started), so the mode
-        is part of the contract rather than an accident of how it was committed.
+        execs the file directly. A lost exec bit is a failure the runner cannot
+        page (the EXIT trap cannot fire in a process that never started), so the
+        mode is part of the contract rather than an accident of how it was
+        committed. The unit's `OnFailure=` is the page for that class — see
+        `test_the_unit_pages_on_unit_failure_via_the_user_scope_template` — and
+        this pins that it should not be needed.
         """
         assert _SCRIPT.stat().st_mode & stat.S_IXUSR, f"{_SCRIPT} lost its exec bit"
+
+    def test_the_unit_pages_on_unit_failure_via_the_user_scope_template(self) -> None:
+        """The 203/EXEC no-page trade was REJECTED (decision 2026-09-07).
+
+        Moving the Slack post into the runner left one silent-failure mode: a
+        runner that never starts posts nothing and only fails the unit. The
+        incident this PR closes is "the gate never ran and nobody noticed", so a
+        failed unit nobody is paged about is that incident again. The fleet's
+        answer is `OnFailure=sibyl-alert@%N.service` — the USER-scope template
+        (OnFailure resolves only within its own scope), in exactly the form the
+        other timer units use, so it is pinned against one of them rather than
+        against a string typed here.
+        """
+        unit = _unit_text()
+        ours = re.findall(r"^OnFailure=(.*)$", unit, re.M)
+        assert ours == ["sibyl-alert@%N.service"], f"OnFailure is missing or wrong: {ours}"
+        # Same form as the fleet, byte for byte.
+        sibling = (_REPO / "deploy/systemd-user/sibyl-nfl-props-backfill.service").read_text()
+        theirs = re.findall(r"^OnFailure=(.*)$", sibling, re.M)
+        assert ours == theirs, "the OnFailure form drifted from the fleet's"
+        # Same scope: the template it names must exist as a USER unit.
+        assert (_REPO / "deploy/systemd-user/sibyl-alert@.service").exists()
+        # In [Unit], where systemd reads it — not [Service], where it is ignored.
+        unit_section = unit.split("[Service]", 1)[0]
+        assert "OnFailure=sibyl-alert@%N.service" in unit_section
+        # And the reason travels with the directive: the class it exists for.
+        paras = [para for para in _comment_paragraphs(unit) if "OnFailure" in para]
+        assert paras, "the OnFailure choice is undocumented in the unit"
+        joined = "\n".join(paras)
+        assert "203/EXEC" in joined, "the failure class the page exists for is not named"
+        assert "REJECTED" in joined, "the reversal of the earlier no-page trade is not recorded"
+        # It pages the codes that fail the unit, and only those: 3 is blessed,
+        # so the routine advisory reading must never reach the pager this way.
+        blessed = set(re.findall(r"^SuccessExitStatus=(.*)$", unit, re.M)[0].split())
+        assert "3" in blessed and "10" not in blessed
 
     def test_the_unit_points_at_a_file_that_exists(self) -> None:
         line = next(ln for ln in _unit_text().splitlines() if ln.startswith("ExecStart="))
