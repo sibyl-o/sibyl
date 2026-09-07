@@ -1,9 +1,19 @@
 #!/usr/bin/env python3
 """Replay the temporal tri-state over the ledger's history and count disagreements.
 
-Ground truth is `alpha_event_ledger` activity per (domain, civil day):
-``COPY (SELECT domain, predicted_at::date, count(*) …) TO STDOUT WITH CSV`` —
-pass it as ``--activity``. For every calendar day in each domain's span
+Ground truth is `alpha_event_ledger` activity per (domain, civil day), passed
+as ``--activity``. THE BASIS OF THAT CSV IS NOT DETECTABLE FROM THE CSV, so the
+query that produces it lives here (``--print-truth-sql``) and nowhere else:
+
+    SELECT domain, (predicted_at AT TIME ZONE 'America/New_York')::date AS d, count(*)
+    FROM alpha_event_ledger WHERE COALESCE(is_backtest,false)=false GROUP BY 1,2 ORDER BY 1,2
+
+The verdicts are computed for the ET civil day, so the truth must be grouped
+on the ET civil day. The first two replays used ``predicted_at::date`` — UTC
+on gmk's docker Postgres — and 17 (domain, day) cells flipped between zero
+and non-zero when regrouped: every Festina row is written by the Monday 23:00
+ET bootstrap, which is TUESDAY in UTC, so replay 2 judged every equities run
+against the wrong day. Basis, not precision. For every calendar day in each domain's span
 (INCLUDING zero-row days, which are the interesting ones) the verdict is
 computed with the REAL providers against the REAL Postgres schedule tables, so
 this runs where the DB is (gmk), not on a laptop.
@@ -42,6 +52,17 @@ from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 
+#: The ONLY query that may produce ``--activity``. Grouped on the ET civil day,
+#: because that is the day the verdicts are computed for. ``predicted_at::date``
+#: (UTC on gmk's docker Postgres) is NOT the same thing: Festina's rows are
+#: written Monday 23:00 ET, which is Tuesday UTC, and 17 (domain, day) cells
+#: flipped between zero and non-zero when the first replays' truth was regrouped.
+TRUTH_SQL = (
+    "SELECT domain, (predicted_at AT TIME ZONE 'America/New_York')::date AS d, count(*) "
+    "FROM alpha_event_ledger WHERE COALESCE(is_backtest,false)=false "
+    "GROUP BY 1,2 ORDER BY 1,2"
+)
+
 #: Unit disabled 2026-08-29 (task #17). Days after this are not a temporal question.
 _RETIRED: dict[str, date] = {"crypto": date(2026, 8, 29)}
 
@@ -50,15 +71,22 @@ _RETIRED: dict[str, date] = {"crypto": date(2026, 8, 29)}
 #: The STOP condition stays strict: a FALSE_QUIET not listed here is a NEW
 #: finding and exits 2. Listing one requires naming why the layer cannot see
 #: that activity, so the next person to add an entry has to justify it, and a
-#: regression cannot hide inside "we knew about that". Replay 2 (2026-09-07)
-#: left exactly these two, predicted before the replay ran.
+#: regression cannot hide inside "we knew about that".
+#:
+#: KEYS ARE ET CIVIL DAYS — the basis of TRUTH_SQL. Replay 2 (UTC-basis truth)
+#: left 07-07 and 07-08; replay 4 (ET-basis truth) found 07-06 as a NEW
+#: FALSE_QUIET and the gate refused — correctly, because these entries were on
+#: the wrong basis. The book's first rows were written late on Monday 07-06 ET,
+#: which is 07-07 in UTC. Same phenomenon, three ET days, corrected here rather
+#: than appended to.
 KNOWN_RESIDUALS: dict[tuple[str, date], str] = {
-    ("nfl", date(2026, 7, 7)): (
-        "sibyl-paper-nfl's first-ever rows: season-futures pricing in July, two months "
-        "before any scheduled game. No game schedule gates futures activity; a "
-        "listed-contracts source (phase 2) would."
+    ("nfl", date(2026, 7, 6)): (
+        "sibyl-paper-nfl's first-ever rows (ET civil day; 07-07 in UTC): season-futures "
+        "pricing in July, two months before any scheduled game. No game schedule gates "
+        "futures activity; a listed-contracts source (phase 2) would."
     ),
-    ("nfl", date(2026, 7, 8)): "same as 2026-07-07",
+    ("nfl", date(2026, 7, 7)): "same phenomenon as 2026-07-06 (ET civil day)",
+    ("nfl", date(2026, 7, 8)): "same phenomenon as 2026-07-06 (ET civil day)",
 }
 
 
@@ -74,10 +102,23 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("--activity", required=True, type=Path, help="CSV: domain,d,count")
+    ap.add_argument("--activity", type=Path, help="CSV: domain,d,count (see --print-truth-sql)")
     ap.add_argument("--json-out", type=Path, default=None, help="write the full per-day table")
+    ap.add_argument(
+        "--print-truth-sql",
+        action="store_true",
+        help="print the ONLY query that may produce --activity (ET civil-day basis), then exit",
+    )
     args = ap.parse_args(argv)
 
+    if args.print_truth_sql:
+        print(TRUTH_SQL)
+        return 0
+    if args.activity is None:
+        print(
+            "BROKEN: --activity is required (generate it with --print-truth-sql)", file=sys.stderr
+        )
+        return 1
     if not args.activity.is_file():
         print(f"BROKEN: {args.activity} not found", file=sys.stderr)
         return 1

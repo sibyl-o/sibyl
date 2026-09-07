@@ -95,6 +95,29 @@ class TestTheStopCondition:
             assert isinstance(reason, str) and reason.strip(), key
 
 
+class TestTheTruthHasABasis:
+    """The CSV cannot say which civil day it was grouped on, so the query that
+    makes it lives in the harness and is pinned here. The first two replays
+    used ``predicted_at::date`` (UTC): Festina's rows are written Monday
+    23:00 ET, Tuesday UTC, so every equities run was judged on the wrong day
+    and 17 (domain, day) cells flipped between zero and non-zero on regroup."""
+
+    def test_truth_is_grouped_on_the_ET_civil_day(self):
+        sql = harness.TRUTH_SQL
+        assert "AT TIME ZONE 'America/New_York'" in sql, sql
+        assert "predicted_at" in sql and "is_backtest" in sql
+        assert "predicted_at::date" not in sql, "UTC ::date is the replay-1/2 defect"
+
+    def test_print_truth_sql_is_a_clean_exit(self, capsys):
+        rc = harness.main(["--print-truth-sql"])
+        assert rc == 0
+        assert "America/New_York" in capsys.readouterr().out
+
+    def test_activity_is_required_without_the_flag(self, capsys):
+        assert harness.main([]) == 1
+        assert "print-truth-sql" in capsys.readouterr().err
+
+
 class TestProcessFactsAndFalsifiability:
     def test_a_retired_units_later_days_are_excluded_not_dead(self):
         retired = harness._RETIRED["crypto"]
