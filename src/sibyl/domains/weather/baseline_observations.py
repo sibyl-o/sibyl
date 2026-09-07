@@ -37,15 +37,40 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from sibyl.markets.base import Side
 from sibyl.trading.signal import Signal
 
-__all__ = ["build_observation_signals"]
+__all__ = ["ObservedQuote", "build_observation_signals"]
 
-#: A quote older than this describes a market that is no longer there.
+#: A quote older than this describes a market that is no longer there. A SECOND
+#: bound, applied on top of the producer's ``fresh`` verdict (see
+#: :class:`ObservedQuote`) — the paper book calls a quote fresh for
+#: ``QUOTE_MAX_AGE_S`` (900s), which is right for "may the strategy still price
+#: against it" and too loose for "was the market there at this ``predicted_at``".
 _MAX_QUOTE_AGE_S = 300.0
+
+
+class ObservedQuote(NamedTuple):
+    """The installed two-sided quote as the producer reports it — facts, uncoerced.
+
+    ``fresh`` is the producer's own verdict on whether ``bid``/``ask`` are still
+    the touch the book serves (for the paper client, ``quote_quality()["fresh"]``
+    — the SAME authority ``LiveTrader._stamp_quote_metadata`` gates the decision
+    rows on, so the two cohorts agree on what a touch is). ``age_s`` is the
+    quote's age at observation time; ``source`` names what installed it
+    (``kalshi_live`` / ``model_seed`` / ...). ``bid``/``ask`` are typed ``Any``
+    on purpose: the builder validates before it converts.
+    """
+
+    bid: Any
+    ask: Any
+    observed_at: datetime
+    age_s: Any
+    source: str
+    fresh: bool
+
 
 # What a scanned contract can fail to become, and why. Reported rather than
 # dropped: a baseline that silently shrinks is how a selected set poses as a
@@ -91,7 +116,7 @@ def build_observation_signals(
     *,
     contract_ids: Iterable[str],
     probability_for: Callable[[str], float | None],
-    quote_for: Callable[[str], tuple[int, int, datetime, float | None] | None],
+    quote_for: Callable[[str], ObservedQuote | None],
     now: datetime,
     snapshot_key: str,
     max_quote_age_s: float = _MAX_QUOTE_AGE_S,
@@ -100,13 +125,26 @@ def build_observation_signals(
 
     ``probability_for`` returns the model's COHERENT ladder probability of YES —
     the PAVA-projected value, not a fresh per-contract score, so the recorded
-    ladder telescopes into a usable CDF. ``quote_for`` returns the raw two-sided
-    touch ``(bid, ask, observed_at)``.
+    ladder telescopes into a usable CDF. ``quote_for`` returns the installed
+    two-sided quote as an :class:`ObservedQuote` (``None`` when nothing is
+    installed at all).
+
+    A quote is a TOUCH only if it passes both freshness bounds, and they are not
+    two policies: the producer's ``fresh`` verdict is the AUTHORITY on whether
+    the numbers are still the touch the book serves (the decision rows are
+    gated on the same flag), and ``max_quote_age_s`` is a second, tighter bound
+    on the age the producer reports — it exists because "still serveable" (900s
+    on the paper book) is looser than "the market was there at this
+    ``predicted_at``". An age that cannot be bounded (``None``, non-numeric) is
+    refused, not waved through: a bound that is skipped when its input is
+    missing is not a bound. All three failures are ``stale_quote`` in the funnel.
 
     Every returned signal is ``quantity=0`` and ``record_only=True``, so no PnL,
     fill or exposure path can act on one, and all strikes of an event share a
     ``snapshot_id`` so the ladder is a single observation rather than a sequence
-    of unrelated ones.
+    of unrelated ones. The snapshot identity is the CALLER's (it freezes one per
+    event + forecast); this derives the id from the key it is handed and nothing
+    else, so re-passing a frozen key re-derives the same ids.
     """
     funnel = dict.fromkeys(_FUNNEL_KEYS, 0)
     out: list[Signal] = []
@@ -131,7 +169,7 @@ def build_observation_signals(
         if quote is None:
             funnel["no_quote"] += 1
             continue
-        bid, ask, observed_at, age_s = quote
+        bid, ask, observed_at, age_s, source, fresh = quote
         reason = _touch_defect(bid, ask)
         if reason is not None:
             funnel[reason] += 1
@@ -139,8 +177,12 @@ def build_observation_signals(
         # Storing `quote_observed_at` is not the same as enforcing it. A quote
         # hours old, recorded at its mid against a `predicted_at` of now, is
         # worse than no quote at all for an at-price calibration statistic: it
-        # asserts a market that was not there.
-        if age_s is not None and age_s > max_quote_age_s:
+        # asserts a market that was not there. `quote_quality` keeps reporting
+        # the INSTALLED numbers after the book has stopped serving them (its
+        # `best_bid/ask` fall back to a synthetic touch), so the producer's
+        # `fresh` verdict is checked first and is authoritative; the age cap is
+        # the second bound, and it needs a number to bind.
+        if not _is_fresh_touch(fresh, age_s, max_quote_age_s):
             funnel["stale_quote"] += 1
             continue
 
@@ -165,6 +207,16 @@ def build_observation_signals(
             "quote_ask_cents": int(ask),
             "quote_observed_at": observed_at,
             "quote_age_s": age_s,
+            # Provenance, so the observation cohort stratifies by quote regime
+            # exactly like the decision cohort (`_stamp_quote_metadata` writes
+            # the same key there). `quote_basis` says what THIS row's touch is
+            # based on — the installed fresh quote named by `source` — and a
+            # producer-set basis is FINAL for the central stamp: it early-returns
+            # on it instead of re-reading the book, so a sweep landing between
+            # this stamp and a later pass can neither relabel a fresh touch
+            # stale nor back-fill a stale one as fresh.
+            "quote_source": source,
+            "quote_basis": source,
             "spread_cents": int(ask) - int(bid),
             "observation": True,
         }
@@ -191,6 +243,17 @@ def build_observation_signals(
         funnel["recorded"] += 1
 
     return out, funnel
+
+
+def _is_fresh_touch(fresh: Any, age_s: Any, max_age_s: float) -> bool:
+    """The freshness predicate, in one place: producer says fresh AND a numeric,
+    bounded age. ``bool`` is excluded from "numeric" for the same reason it is
+    in :func:`_touch_defect` — a stray flag must not read as a 1-second age."""
+    if fresh is not True:
+        return False
+    if not isinstance(age_s, (int, float)) or isinstance(age_s, bool):
+        return False
+    return age_s <= max_age_s
 
 
 def _touch_defect(bid: Any, ask: Any) -> str | None:

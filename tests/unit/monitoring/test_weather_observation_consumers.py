@@ -309,15 +309,18 @@ class TestTheRecorderWritesWhatTheReadersExclude:
     stamps."""
 
     def test_observation_rows_carry_the_strategy_and_record_only_discriminators(self):
-        from sibyl.domains.weather.baseline_observations import build_observation_signals
+        from sibyl.domains.weather.baseline_observations import (
+            ObservedQuote,
+            build_observation_signals,
+        )
 
         seen = datetime(2026, 8, 27, 12, 0, tzinfo=UTC)
         signals, funnel = build_observation_signals(
             contract_ids=["KXHIGHNY-26AUG27-B84.5"],
             probability_for=lambda cid: 0.43,
-            quote_for=lambda cid: (40, 45, seen, 3.0),
+            quote_for=lambda cid: ObservedQuote(40, 45, seen, 3.0, "kalshi_live", True),
             now=seen,
-            snapshot_key="gen1",
+            snapshot_key="t84.00s3.20-20260827T120000.000000",
         )
         assert funnel["recorded"] == 1
         (sig,) = signals

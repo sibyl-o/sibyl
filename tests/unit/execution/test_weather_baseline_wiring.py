@@ -38,14 +38,18 @@ def _trader(monkeypatch, *, ladder, quote=(40, 45, SEEN), contract_ids=None):
     t._domain_registry = SimpleNamespace(
         get_model=lambda d: _Model(ladder), registered_domains=["weather"]
     )
+    # The paper book's `quote_quality()` shape (#2037/#2055): the INSTALLED
+    # touch plus the book's own `fresh` verdict on it.
     t._quote_quality_info = lambda cid: (
         None
         if quote is None
         else {
+            "source": "kalshi_live",
             "bid_cents": quote[0],
             "ask_cents": quote[1],
             "updated_at": quote[2],
             "age_s": 3.0,
+            "fresh": True,
         }
     )
     t.recorded = []
@@ -209,10 +213,12 @@ def test_a_generation_producing_nothing_is_not_consumed(monkeypatch, ladder):
 
     t.quoteless = False
     t._quote_quality_info = lambda cid: {
+        "source": "kalshi_live",
         "bid_cents": 40,
         "ask_cents": 45,
         "updated_at": SEEN,
         "age_s": 3.0,
+        "fresh": True,
     }
     t._record_weather_baseline_observations()
     assert len(t.recorded) == 3, "the retry must actually record"
@@ -384,6 +390,83 @@ def test_a_malformed_memo_entry_costs_only_itself(monkeypatch, ladder):
     t = _trader(monkeypatch, ladder={**ladder, **bad})
     t._record_weather_baseline_observations()
     assert len(t.recorded) == 3, "the well-formed event must still record"
+
+
+# ── freshness: the observation path uses the SAME authority as the decision rows
+#
+# `quote_quality()` reports whatever quote is INSTALLED plus `fresh` (#2055),
+# while `best_bid/ask` — what the strategy prices against — fall back to a
+# synthetic touch once the quote ages out. `_stamp_quote_metadata` gates the
+# decision rows on `fresh`; the observation path read only `age_s` against its
+# own 300s cap and skipped even that when the age was None, so it could record
+# a touch the book had stopped serving — "a market that was not there", the
+# failure the baseline exists to prevent — and never stamped `quote_source`.
+
+
+def _quote_info(**over):
+    base = {
+        "source": "kalshi_live",
+        "bid_cents": 40,
+        "ask_cents": 45,
+        "updated_at": SEEN,
+        "age_s": 3.0,
+        "fresh": True,
+    }
+    base.update(over)
+    return base
+
+
+def test_a_fresh_two_sided_quote_is_recorded_with_its_provenance(monkeypatch, ladder):
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3
+    for s in t.recorded:
+        assert s.metadata["quote_source"] == "kalshi_live"
+        assert s.metadata["quote_basis"] == "kalshi_live"
+        assert lt._ledger_quote_fields(s)[:2] == (40, 45)
+
+
+def test_a_quote_the_book_calls_stale_is_not_a_touch_even_inside_the_age_cap(
+    monkeypatch, ladder, caplog
+):
+    import logging
+
+    t = _trader(monkeypatch, ladder=ladder)
+    t._quote_quality_info = lambda cid: _quote_info(age_s=200.0, fresh=False)
+    with caplog.at_level(logging.INFO, logger="sibyl.execution.live_trader"):
+        t._record_weather_baseline_observations()
+    assert t.recorded == [], "the book stopped serving this touch; it is not a market"
+    assert any("stale=3" in r.getMessage() for r in caplog.records), "funnelled as stale_quote"
+
+
+def test_a_quote_with_no_age_is_not_a_touch(monkeypatch, ladder, caplog):
+    """`age_s` is None when the installed quote was never a real one; the cap
+    cannot bound it and the old path skipped the check entirely."""
+    import logging
+
+    t = _trader(monkeypatch, ladder=ladder)
+    t._quote_quality_info = lambda cid: _quote_info(age_s=None)
+    with caplog.at_level(logging.INFO, logger="sibyl.execution.live_trader"):
+        t._record_weather_baseline_observations()
+    assert t.recorded == []
+    assert any("stale=3" in r.getMessage() for r in caplog.records)
+
+
+def test_the_central_stamp_honours_the_observations_own_basis(monkeypatch, ladder):
+    """The builder pre-writes the touch, so `_stamp_quote_metadata`'s
+    `setdefault`s could never refuse it — the gate's contract was only honest
+    if the observation declared a basis. It now does: run one through the
+    central stamp against a book that has since gone STALE, and the observed
+    touch must survive un-relabelled (the early return on `quote_basis`)."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    sig = t.recorded[0]
+    t._cycle_max_quote_age_s = None
+    t._quote_quality_info = lambda cid: _quote_info(age_s=1200.0, fresh=False)
+    t._stamp_quote_metadata(sig)
+    assert lt._ledger_quote_fields(sig)[:2] == (40, 45), "the observed touch was relabelled"
+    assert sig.metadata["quote_source"] == "kalshi_live"
+    assert sig.metadata["quote_basis"] == "kalshi_live"
 
 
 # ── book scoping ─────────────────────────────────────────────────────────────

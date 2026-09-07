@@ -25,13 +25,22 @@ from datetime import UTC, datetime
 
 import pytest
 
-from sibyl.domains.weather.baseline_observations import build_observation_signals
+from sibyl.domains.weather.baseline_observations import (
+    ObservedQuote,
+    build_observation_signals,
+)
 
 NOW = datetime(2026, 8, 27, 12, 0, tzinfo=UTC)
 SEEN = datetime(2026, 8, 27, 11, 59, 30, tzinfo=UTC)
 #: The shape the trader mints: forecast identity + first-seen stamp, never the
 #: ladder generation (which advances every poll).
 SNAPSHOT_KEY = "t84.00s3.20-20260827T120000.000000"
+
+
+def _q(bid, ask, seen=SEEN, age=3.0, source="kalshi_live", fresh=True) -> ObservedQuote:
+    """The installed quote as the paper book reports it: a fresh venue touch."""
+    return ObservedQuote(bid, ask, seen, age, source, fresh)
+
 
 # one event, three strikes; plus a strike of a DIFFERENT event
 LADDER = {
@@ -41,10 +50,10 @@ LADDER = {
     "KXHIGHCHI-26AUG27-B70.5": 0.88,
 }
 QUOTES = {
-    "KXHIGHNY-26AUG27-B80.5": (68, 72, SEEN, 3.0),
-    "KXHIGHNY-26AUG27-B84.5": (40, 45, SEEN, 3.0),
-    "KXHIGHNY-26AUG27-B86.5": (9, 13, SEEN, 3.0),
-    "KXHIGHCHI-26AUG27-B70.5": (85, 89, SEEN, 3.0),
+    "KXHIGHNY-26AUG27-B80.5": _q(68, 72),
+    "KXHIGHNY-26AUG27-B84.5": _q(40, 45),
+    "KXHIGHNY-26AUG27-B86.5": _q(9, 13),
+    "KXHIGHCHI-26AUG27-B70.5": _q(85, 89),
 }
 
 
@@ -118,7 +127,7 @@ def test_the_exact_touch_is_always_recoverable_so_the_mid_is_never_lossy():
     ledger columns, and the exact float mid is recoverable from it — that is what
     an analysis must use, and it is exact for every spread.
     """
-    quotes = {c: (10 + 2 * i, 15 + 2 * i, SEEN, 3.0) for i, c in enumerate(LADDER)}
+    quotes = {c: _q(10 + 2 * i, 15 + 2 * i) for i, c in enumerate(LADDER)}
     sigs, _ = _build(quotes=quotes)
 
     for s in sigs:
@@ -147,7 +156,7 @@ def test_a_contract_the_model_could_not_score_is_not_an_observation():
 def test_a_contract_without_a_two_sided_quote_is_not_an_observation():
     """The whole purpose is a market baseline; a row with no market is not one.
     Counted, not silently dropped."""
-    sigs, funnel = _build(quotes={"KXHIGHNY-26AUG27-B80.5": (68, 72, SEEN, 3.0)})
+    sigs, funnel = _build(quotes={"KXHIGHNY-26AUG27-B80.5": _q(68, 72)})
     assert [s.contract_id for s in sigs] == ["KXHIGHNY-26AUG27-B80.5"]
     assert funnel["no_quote"] == 3
 
@@ -156,7 +165,7 @@ def test_a_crossed_or_inverted_quote_is_refused():
     """bid > ask is not a market. Recording it as one would put a negative
     spread into the baseline."""
     sigs, funnel = _build(
-        quotes={c: (72, 68, SEEN, 3.0) for c in LADDER},
+        quotes={c: _q(72, 68) for c in LADDER},
     )
     assert sigs == []
     assert funnel["crossed"] == 4, "a crossed book is its own cause, not 'no quote'"
@@ -185,7 +194,7 @@ def test_a_one_sided_book_is_counted_apart_from_a_missing_one():
     them into a generic "no quote" would re-thin exactly the 3c/96c buckets the
     inverted calibration curve lived in. Counted separately so the under-coverage
     is visible rather than inferred."""
-    sigs, funnel = _build(quotes={c: (0, 4, SEEN, 3.0) for c in LADDER})
+    sigs, funnel = _build(quotes={c: _q(0, 4) for c in LADDER})
     assert sigs == []
     assert funnel["one_sided"] == 4
     assert funnel["no_quote"] == 0
@@ -195,28 +204,64 @@ def test_a_stale_quote_is_refused():
     """Storing `quote_observed_at` is not enforcing it. A quote hours old,
     recorded at its mid against a predicted_at of now, asserts a market that was
     not there — worse than no quote for an at-price statistic."""
-    sigs, funnel = _build(quotes={c: (40, 45, SEEN, 9_999.0) for c in LADDER})
+    sigs, funnel = _build(quotes={c: _q(40, 45, age=9_999.0) for c in LADDER})
     assert sigs == []
     assert funnel["stale_quote"] == 4
 
 
-def test_a_fresh_quote_with_unknown_age_is_still_usable():
-    """Unknown age is not evidence of staleness; refusing it would silently drop
-    every venue that does not report one."""
-    sigs, _ = _build(quotes={c: (40, 45, SEEN, None) for c in LADDER})
-    assert len(sigs) == 4
+def test_a_quote_the_producer_calls_stale_is_refused_whatever_its_age():
+    """The producer's `fresh` verdict is the AUTHORITY — the same flag the
+    decision rows are gated on (`_stamp_quote_metadata`), so both cohorts agree
+    on what a touch is. `quote_quality` keeps reporting the installed numbers
+    after the book has stopped serving them; 200s is inside the age cap, and
+    still not a touch if the book says so."""
+    sigs, funnel = _build(quotes={c: _q(40, 45, age=200.0, fresh=False) for c in LADDER})
+    assert sigs == []
+    assert funnel["stale_quote"] == 4
+    assert funnel["no_quote"] == 0, "stale is its own cause, not 'no quote'"
+
+
+def test_an_age_that_cannot_be_bounded_is_refused():
+    """The cap is a bound only if it binds: an age of None (or a non-number)
+    cannot be compared with it, and waving it through would record an
+    installed quote of unknown age as a live touch. `stale_quote`, counted."""
+    for age in (None, "3.0", True):
+        sigs, funnel = _build(quotes={c: _q(40, 45, age=age) for c in LADDER})
+        assert sigs == [], age
+        assert funnel["stale_quote"] == 4, age
+
+
+def test_a_fresh_quote_is_recorded_with_its_provenance():
+    """`quote_source` names what installed the touch (the key the decision rows
+    carry too, so the cohorts stratify alike) and `quote_basis` says what THIS
+    row's touch is based on — a producer-set basis is final for the central
+    stamp, which early-returns on it rather than re-reading the book."""
+    sigs, funnel = _build()
+    assert funnel["recorded"] == 4 and funnel["stale_quote"] == 0
+    for s in sigs:
+        assert s.metadata["quote_source"] == "kalshi_live"
+        assert s.metadata["quote_basis"] == "kalshi_live"
+        assert (s.metadata["quote_bid_cents"], s.metadata["quote_ask_cents"]) == QUOTES[
+            s.contract_id
+        ][:2]
+
+
+def test_the_source_is_the_producers_not_a_constant():
+    sigs, _ = _build(quotes={c: _q(40, 45, source="model_seed") for c in LADDER})
+    assert {s.metadata["quote_source"] for s in sigs} == {"model_seed"}
+    assert {s.metadata["quote_basis"] for s in sigs} == {"model_seed"}
 
 
 def test_a_float_quote_cannot_slip_through_by_coercion():
     """Types are validated BEFORE conversion. An int() applied first would
     truncate 3.9 to 3 and turn True into 1, defeating the guard."""
-    sigs, funnel = _build(quotes={c: (3.9, 45.2, SEEN, 3.0) for c in LADDER})
+    sigs, funnel = _build(quotes={c: _q(3.9, 45.2) for c in LADDER})
     assert sigs == []
     assert funnel["no_quote"] == 4
 
 
 def test_a_bool_quote_cannot_be_stored_as_one_cent():
-    sigs, funnel = _build(quotes={c: (True, 45, SEEN, 3.0) for c in LADDER})
+    sigs, funnel = _build(quotes={c: _q(True, 45) for c in LADDER})
     assert sigs == []
     assert funnel["no_quote"] == 4
 

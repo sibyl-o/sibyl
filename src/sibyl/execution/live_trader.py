@@ -5609,9 +5609,11 @@ class LiveTrader:
             # FALLBACK for producers that do not, and it reads the book a second
             # time. Overwriting here would replace that verdict and back-fill the
             # keys the producer deliberately omitted — recording a synthetic-
-            # priced decision as real whenever a sweep landed in between. No
-            # producer on main sets `quote_basis` yet; this is the contract for
-            # the first one that does.
+            # priced decision as real whenever a sweep landed in between. The
+            # weather observation builder (`weather/baseline_observations.py`)
+            # is the first producer that sets it: its rows never route through
+            # here today, and if one ever does this early return is what keeps
+            # a fresh observed touch from being relabelled by a later book read.
             if signal.metadata.get("quote_basis"):
                 if age is not None:
                     prev = self._cycle_max_quote_age_s
@@ -6166,7 +6168,10 @@ class LiveTrader:
             )
             return
 
-        from sibyl.domains.weather.baseline_observations import build_observation_signals
+        from sibyl.domains.weather.baseline_observations import (
+            ObservedQuote,
+            build_observation_signals,
+        )
         from sibyl.domains.weather.parser import WeatherContractParser
 
         parser = WeatherContractParser()
@@ -6237,7 +6242,7 @@ class LiveTrader:
             )
             return
 
-        def _quote_for(cid: str) -> tuple[int, int, datetime, float | None] | None:
+        def _quote_for(cid: str) -> ObservedQuote | None:
             info = self._quote_quality_info(cid)
             if not info:
                 return None
@@ -6246,8 +6251,18 @@ class LiveTrader:
                 return None
             # Passed through UNCOERCED: the builder validates types before it
             # converts, and an int() here would truncate a float and turn a bool
-            # into 1, defeating the guard downstream.
-            return bid, ask, seen, info.get("age_s")
+            # into 1, defeating the guard downstream. `fresh` is the book's own
+            # verdict — the same `quote_quality()["fresh"]` the decision-row
+            # stamp (`_stamp_quote_metadata`) gates on, so both cohorts agree on
+            # what a touch is; the builder refuses anything else as stale.
+            return ObservedQuote(
+                bid=bid,
+                ask=ask,
+                observed_at=seen,
+                age_s=info.get("age_s"),
+                source=str(info.get("source") or "unknown"),
+                fresh=bool(info.get("fresh")),
+            )
 
         now = datetime.now(UTC)
         signals: list[Signal] = []
