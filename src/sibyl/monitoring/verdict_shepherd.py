@@ -829,16 +829,52 @@ def _owned_memo_path(store: ShepherdStore, pr: dict[str, Any]) -> str:
     per tick, 472 times, while the shepherd itself had nothing to adjudicate.
     A multi-file PR with NO job for its URL is a foreign artifact bundle, and
     foreign PRs under the prefix are skipped, never counted as breakage (panel
-    F8, CN-2). A multi-file PR WITH a job is still refused loudly."""
+    F8, CN-2). The same holds for a jobless PR whose ONE file under the prefix
+    is not a memo at all — a non-``.md`` artifact, or a path that is not
+    ``docs/adjudications/<campaign>/<id>.md`` (a README at the prefix root):
+    the 2026-09-07 panel's "same outage, different trigger". A multi-file PR
+    WITH a job is still refused loudly — until every identity it carried has a
+    terminal adjudication on the ledger (the operator answered the question in
+    a follow-up PR, which is the printed remedy), after which the broken draft
+    is superseded and stops paging; a refusal nobody can acknowledge is not a
+    signal.
+
+    "Ownership" means a CURRENT folded job names this URL. ``jobs_for_pr``
+    reads strict, so a corrupt store raises here (→ ``errors`` → exit 1),
+    never returns a false empty; closed jobs persist in the fold, so a
+    reopened PR keeps its ownership. The one accepted gap: an identity
+    withdrawn and re-staged to a NEW PR leaves the old draft looking foreign
+    — if that old PR is later merged with a second file it is skipped, not
+    refused. Contrived, and documented rather than solved (panel 2026-09-07)."""
     paths = _memo_paths(pr)
     pr_url = str(pr.get("url") or "")
-    if len(paths) != 1 and not store.jobs_for_pr(pr_url):
-        raise _SkipPr(
-            f"PR {pr_url!r} touches {len(paths)} file(s) under {_ADJUDICATIONS_PREFIX!r} "
-            f"and has no matching shepherd job — a foreign artifact bundle, not a memo: "
-            f"{paths}"
-        )
-    return _only_memo_path(pr)
+    jobs = store.jobs_for_pr(pr_url)
+
+    def _foreign(what: str) -> _SkipPr:
+        return _SkipPr(f"PR {pr_url!r} {what} and has no matching shepherd job — foreign, skipped")
+
+    if len(paths) > 1:
+        if not jobs:
+            raise _foreign(
+                f"touches {len(paths)} file(s) under {_ADJUDICATIONS_PREFIX!r} "
+                f"(an artifact bundle, not a memo): {paths}"
+            )
+        answered = store.adjudicated_identities()
+        if all(j.identity in answered for j in jobs):
+            raise _SkipPr(
+                f"PR {pr_url!r} touches {len(paths)} file(s) under "
+                f"{_ADJUDICATIONS_PREFIX!r} but every identity it carried is already "
+                "adjudicated elsewhere — superseded draft, skipped"
+            )
+    path = _only_memo_path(pr)  # zero files, or owned + several: loud
+    if not jobs:
+        if not path.endswith(".md"):
+            raise _foreign(f"'s only file under the prefix is not a memo ({path!r})")
+        try:
+            _campaign_from_memo_path(path)
+        except RuntimeError as exc:
+            raise _foreign(f"'s only file under the prefix is not a memo path ({exc})") from exc
+    return path
 
 
 def _campaign_from_memo_path(path: str) -> str:
@@ -1015,7 +1051,8 @@ def _page_parse_error(
         f"PR: {_one_line(pr_url)}\n"
         f"Parse error: {_one_line(reason)}\n"
         f"The decision block in the merged memo file could not be read. Fix it "
-        f"in a follow-up PR touching the same file."
+        f"in a follow-up PR touching that ONE file and nothing else under "
+        f"docs/adjudications/ — a multi-file bundle is skipped as foreign."
     )
     _page_best_effort(store, job=job, headline=headline, body=body, transport=transport)
 
