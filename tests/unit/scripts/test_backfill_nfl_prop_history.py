@@ -130,12 +130,12 @@ def test_backfill_series_empty_event_counts_and_writes_nothing(monkeypatch):
     assert mod.exit_code(st) == 2
 
 
-def _run_series(client, *, season=2026, archived=None, done=None):
+def _run_series(client, *, season=2026, archived=None, done=None, series_ticker="KXNFLREC"):
     return asyncio.run(
         mod.backfill_series(
             client,
             FakeDb(),
-            series_ticker="KXNFLREC",
+            series_ticker=series_ticker,
             season=season,
             series=SERIES,
             resolver=MagicMock(),
@@ -202,14 +202,65 @@ def test_backfill_series_archived_then_rotated_event_is_not_a_loss(monkeypatch):
 
 def test_backfill_series_unparseable_empty_event_stays_in_the_detection_pool(monkeypatch):
     """A ticker the grammar cannot classify is treated as in-season: the guard
-    fails toward alarm, never away from it."""
+    fails toward alarm, never away from it — and is counted apart so a venue
+    grammar drift reads as itself in the stats line."""
     _patch_writers(monkeypatch)
     client = _empty_market_client("KXNFLREC-25XYZ30MINSEA")
 
     st = _run_series(client)
 
-    assert st.other_season_events == 0
+    assert st.other_season_events == 0 and st.unclassified_events == 1
     assert st.empty_events == 1 and st.lost_events == 1
+    assert mod.exit_code(st) == 2
+
+
+def test_backfill_series_archive_lookup_is_case_insensitive(monkeypatch):
+    """Panel 2026-09-07 round 2 (6/7 legs): rows on disk carry the parser's
+    uppercased event ticker; a lower-case listing must still match, or a fully
+    archived event pages as LOST. The venue call keeps the raw value."""
+    _patch_writers(monkeypatch)
+    client = _empty_market_client("kxnflrec-26sep13minsea")
+
+    st = _run_series(client, archived={"KXNFLREC-26SEP13MINSEA"})
+
+    assert st.archived_events == 1 and st.lost_events == 0
+    client.get_markets.assert_called_once_with(event_ticker="kxnflrec-26sep13minsea")
+    assert mod.exit_code(st) == 0
+
+
+def test_backfill_series_lost_event_beside_a_caught_up_market_still_trips(monkeypatch):
+    """The incident a caught-up run used to mask: one in-season stub with nothing
+    archived beside an in-season market already done. skipped > 0, and the loss
+    still pages — through the real loop, not a hand-built stats object."""
+    _patch_writers(monkeypatch)
+    done_market = "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350"
+    client = MagicMock()
+    client.get_events = AsyncMock(
+        return_value=[
+            {"event_ticker": "KXNFLPASSYDS-26SEP10SFLAR"},  # has a market, already done
+            {"event_ticker": "KXNFLPASSYDS-26SEP13KCNYJ"},  # stub, nothing archived
+        ]
+    )
+    markets_by_event = {"KXNFLPASSYDS-26SEP10SFLAR": [{"ticker": done_market}]}
+    client.get_markets = AsyncMock(
+        side_effect=lambda event_ticker: markets_by_event.get(event_ticker, [])
+    )
+    client.get_candlesticks = AsyncMock()
+
+    st = _run_series(client, series_ticker="KXNFLPASSYDS", done={done_market})
+
+    assert st.skipped == 1 and st.candles == 0
+    assert st.lost_events == 1 and st.archived_events == 0
+    assert mod.exit_code(st) == 2
+
+
+def test_backfill_series_mixed_archived_and_lost_stubs_pages_for_the_lost_one(monkeypatch):
+    _patch_writers(monkeypatch)
+    client = _empty_market_client("KXNFLREC-26SEP13MINSEA", "KXNFLREC-26SEP20KCNYJ")
+
+    st = _run_series(client, archived={"KXNFLREC-26SEP13MINSEA"})
+
+    assert st.empty_events == 2 and st.archived_events == 1 and st.lost_events == 1
     assert mod.exit_code(st) == 2
 
 
@@ -379,6 +430,10 @@ def test_resume_done_set_reads_the_backfills_own_candlestick_output(monkeypatch)
 
         def fetch_all(self, query, params=None):
             self.queries.append(query)
+            if "DISTINCT event_ticker" in query:
+                # Lower-case on purpose: _main must hand backfill_series the
+                # canonical (uppercased) form the archive lookup compares on.
+                return [("kxnflpassyds-26sep10sflar",), (None,)]
             return [(ticker,)]
 
     db = RecordingDb()
@@ -388,6 +443,7 @@ def test_resume_done_set_reads_the_backfills_own_candlestick_output(monkeypatch)
         client, d, *, series_ticker, season, series, resolver, done, archived=None
     ):
         seen["done"] = set(done)
+        seen["archived"] = set(archived or ())
         return mod.BackfillStats(events=1, markets=1, skipped=1)
 
     client = MagicMock()
@@ -402,12 +458,18 @@ def test_resume_done_set_reads_the_backfills_own_candlestick_output(monkeypatch)
 
     assert code == 0  # skipped counts as work
     assert seen["done"] == {ticker}
-    # Two reads of the archive: the done-set (tickers) and the archived-event set
-    # (event tickers, see _ARCHIVED_EVENTS_SQL) — never the results table.
+    # Two reads of the archive: the done-set (tickers, gsis-filtered per Ruling 30)
+    # and the archived-EVENT set (event tickers, deliberately NOT gsis-filtered) —
+    # never the results table. The rows the second query returns must reach
+    # backfill_series, uppercased.
     assert len(db.queries) == 2
-    q = next(q for q in db.queries if "DISTINCT ticker" in q)
-    assert "nfl_prop_ladder_snapshots" in q and "source = 'candlestick'" in q
+    q_done = next(q for q in db.queries if "DISTINCT ticker" in q)
+    assert "nfl_prop_ladder_snapshots" in q_done and "source = 'candlestick'" in q_done
+    assert "gsis_id IS NOT NULL" in q_done
+    q_arch = next(q for q in db.queries if "DISTINCT event_ticker" in q)
+    assert "source = 'candlestick'" in q_arch and "gsis_id" not in q_arch
     assert all("nfl_prop_market_results" not in q for q in db.queries)
+    assert seen["archived"] == {"KXNFLPASSYDS-26SEP10SFLAR"}
 
 
 def test_resume_done_set_excludes_a_ticker_whose_player_never_resolved():

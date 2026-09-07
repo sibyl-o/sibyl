@@ -78,6 +78,10 @@ class BackfillStats:
     # settled listing; parsed off the event ticker, never fetched). Not this run's
     # concern, so not part of the signature `exit_code` reads — see its docstring.
     other_season_events: int = 0
+    # Event tickers the grammar could not classify. Treated as in-season (they
+    # stay in the detection pool) but counted apart so a venue-side grammar drift
+    # reads as itself in the stats line rather than as a rotation loss.
+    unclassified_events: int = 0
     errors: int = 0
 
 
@@ -182,7 +186,12 @@ async def backfill_series(
     events = await client.get_events(series_ticker=series_ticker, status="settled")
     for ev in events:
         st.events += 1
-        event_ticker = str(ev["event_ticker"])
+        raw_event_ticker = str(ev["event_ticker"])
+        # Canonical form for classification and the archive lookup: the rows on
+        # disk carry the parser's reconstructed (uppercased) event ticker, so a
+        # listing that ever came back lower/mixed-case would otherwise read as
+        # LOST (panel 2026-09-07 round 2). The venue call keeps the raw value.
+        event_ticker = raw_event_ticker.upper()
         # Season is an EVENT property, read off the ticker BEFORE any market
         # fetch. gmk 2026-09-01 / 09-07 (pre-season, --season 2026): KXNFLREC
         # listed 161 settled events, every one a 25NOV/25DEC game whose markets
@@ -193,30 +202,32 @@ async def backfill_series(
         # the detection. An unparseable ticker falls through as in-season: the
         # guard fails toward alarm, never away from it.
         ev_season = event_ticker_season(event_ticker)
-        if ev_season is not None and ev_season != season:
+        if ev_season is None:
+            # Counted so a grammar drift shows up as itself in the stats line;
+            # still treated as in-season below (fail toward alarm, never away).
+            st.unclassified_events += 1
+        elif ev_season != season:
             st.other_season_events += 1
             logger.debug(
                 "%s: season %d (backfilling %d) — ignored", event_ticker, ev_season, season
             )
             continue
-        markets = await client.get_markets(event_ticker=event_ticker)
+        markets = await client.get_markets(event_ticker=raw_event_ticker)
         if not markets:
             st.empty_events += 1
             if event_ticker in archived:
                 # Archived on an earlier run, rotated out since: the post-season
                 # tail shape (every settled event of a finished season, all
-                # already on disk). Not a loss.
+                # already on disk). Not a loss. Summarised per series below.
                 st.archived_events += 1
-                logger.info(
-                    "%s: markets rotated out AFTER this script archived them — not a loss",
-                    event_ticker,
-                )
+                logger.debug("%s: archived earlier, markets rotated out since", event_ticker)
             else:
                 st.lost_events += 1
                 logger.warning(
-                    "%s lists but has no retrievable markets and nothing archived — "
-                    "rotated out before capture (LOST)",
+                    "%s lists but has no retrievable markets and nothing archived — LOST "
+                    "(rotated out before capture, or its markets never produced a candle)%s",
                     event_ticker,
+                    "" if ev_season is not None else " [ticker did not classify — grammar drift?]",
                 )
             continue
         for m in markets:
@@ -278,6 +289,12 @@ async def backfill_series(
             st.other_season_events,
             season,
         )
+    if st.archived_events:
+        logger.info(
+            "%s: %d event(s) archived earlier whose markets have since rotated out — not a loss",
+            series_ticker,
+            st.archived_events,
+        )
     return st
 
 
@@ -326,6 +343,13 @@ def exit_code(st: BackfillStats) -> int:
       would page weekly from ~Apr until the ``--season`` bump.
     * The silent-run signature is kept for the remainder: in-season events not
       proven archived, nothing written, nothing skipped.
+
+    Accepted limits (panel 2026-09-07 round 2, documented rather than built): "archived"
+    means at least ONE candlestick row for the event — a partially archived event whose
+    remaining markets rotated out reads as archived, because no market inventory
+    survives rotation; and a market that legitimately never produced a candle and was
+    later removed reads as LOST for as long as its event stays in the settled listing.
+    Both need a persisted per-market inventory to distinguish, which does not exist.
     """
     if st.errors > 0:
         return 1
@@ -343,7 +367,7 @@ async def _main(args: argparse.Namespace) -> int:
     done = {r[0] for r in db.fetch_all(_RESUME_DONE_SQL)} if args.resume else set()
     # Always, resume or not: whether an event was archived is a fact about the
     # archive, and the rotation signature reads it (see `exit_code`).
-    archived = {r[0] for r in db.fetch_all(_ARCHIVED_EVENTS_SQL)}
+    archived = {str(r[0]).upper() for r in db.fetch_all(_ARCHIVED_EVENTS_SQL) if r[0]}
     codes: list[int] = []
     try:
         for s in wanted:

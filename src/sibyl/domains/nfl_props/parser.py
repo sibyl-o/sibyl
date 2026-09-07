@@ -127,6 +127,10 @@ def parse_prop_ticker(ticker: str, series: dict[str, PropSeries]) -> PropTicker 
         return None
     team, ambiguous, initial, surname = player
     dd = int(m.group("dd"))
+    try:
+        date(cal_year, month, dd)  # the same calendar guard event_ticker_season applies
+    except ValueError:
+        return None
     rung = float(m.group("rung"))
     if rung <= 0:
         return None
