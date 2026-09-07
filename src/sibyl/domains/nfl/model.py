@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel, _validate_feature_schema
+from sibyl.domains.nfl.season_week import resolve_season_week
 from sibyl.domains.shared.starvation_guard import STARVED_NAN_RATIO as _STARVED_NAN_RATIO
 from sibyl.domains.shared.starvation_guard import is_starved as _feat_is_starved
 from sibyl.learning.calibration import BayesianCalibrationTracker
@@ -293,6 +294,28 @@ class NFLPredictionModel(PredictionModel):
         season = metadata.extra.get("season", self._current_season or 2026)
         week = context.get("week", self._current_week)
 
+        # A Kalshi game contract is addressed by a CIVIL DATE; every feature here
+        # is addressed by (season, week). When no caller supplied a week — which
+        # is every live prediction, since nothing calls set_week outside the
+        # backtester — resolve BOTH fields from the schedule rather than
+        # defaulting. The old `week or 1` made the Elo cut `week < 1`, selecting
+        # zero current-season games, and `metadata.extra["season"]` is the
+        # CALENDAR year, so a January playoff game claims a season `games` does
+        # not key it under. `resolve_season_week` reads the authoritative row.
+        if week is None:
+            resolved = resolve_season_week(
+                self._db,
+                home_team=home_team,
+                away_team=away_team,
+                game_date=metadata.extra.get("game_date"),
+            )
+            if resolved is None:
+                # Same refusal as a missing opponent, for the same reason: an
+                # unscoreable contract answered confidently is what minted 6,265
+                # phantom season-futures rows into the ledger.
+                return {"probability": 0.5, "confidence": 0.0}
+            season, week = resolved
+
         # EVERY scoreable NFL contract type is a MATCHUP quantity — the model
         # predicts home-vs-away spread / total / win. Without an opponent there
         # is no matchup and the feature vector is one-sided, so refuse.
@@ -457,14 +480,16 @@ class NFLPredictionModel(PredictionModel):
             return {"probability": 0.5, "confidence": 0.0}
 
     def _get_features(
-        self, home_team: str, away_team: str, season: int, week: int | None
+        self, home_team: str, away_team: str, season: int, week: int
     ) -> dict[str, float]:
         """Get features from the orchestrator, creating it lazily."""
         if self._feature_extractor is None:
             from sibyl.domains.nfl.features.extractor import NFLFeatureExtractor
 
             self._feature_extractor = NFLFeatureExtractor(self._db)
-        result = self._feature_extractor.extract(home_team, away_team, season, week or 1)
+        # No `or 1` here. A missing week is refused upstream; a default at this
+        # depth is invisible to the caller and was the whole defect.
+        result = self._feature_extractor.extract(home_team, away_team, season, week)
         return dict(result)
 
     def _contract_probability(
