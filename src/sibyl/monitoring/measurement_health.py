@@ -158,7 +158,10 @@ STALE_OPEN_THRESHOLD_HOURS: dict[str, int] = {
     "nfl": 48,  # weekly games resolve within hours of kickoff; 2d grace
     "nhl": 48,
     # weather: NOT "daily settlement, 2d grace" — that read the metric and not the
-    # ledger. Measured on the live gmk rows (2026-08-29, 4,516 settled): time to
+    # ledger. Measured on the live gmk rows (2026-08-29, 4,516 settled — the rows
+    # with a measurable predicted_at→settled_at interval; the 4,575 cited in
+    # `weather/baseline_observations.py` is the same day's calibration census over
+    # every settled row, a different population of one snapshot): time to
     # resolution is p25 19.4h / median 33.1h / **p95 304.7h**, because the scanned
     # universe spans a 7-day horizon (`domains/weather/contract_generator.py`,
     # horizon_days = 7) — a strike for a target date a week out is open BY DESIGN

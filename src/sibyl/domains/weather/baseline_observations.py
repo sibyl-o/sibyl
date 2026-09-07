@@ -7,6 +7,11 @@ Measured 2026-08-29 across 4,575 settled rows: contracts the market quoted at 3c
 resolved YES 63.6% of the time and contracts quoted at 96c resolved YES 0.0% — an
 exactly inverted calibration curve, and a t=15.57 "skill" against it. Both were
 artifacts. Neither survived contact with the question "what set is this?".
+(4,575 is that day's CALIBRATION census — every settled weather row. The 4,516
+cited beside ``measurement_health.STALE_OPEN_THRESHOLD_HOURS["weather"]`` is the
+same snapshot's TIME-TO-RESOLUTION census, the rows that statistic could be
+computed over: two populations of one day, not a disagreement, and neither is a
+live count.)
 
 Being a pre-gate record domain (ADR-021 #52-weather) removed the *risk-approval*
 selection layer, and was panel-endorsed for exactly that reason. It could not
@@ -72,9 +77,6 @@ class ObservedQuote(NamedTuple):
     fresh: bool
 
 
-# What a scanned contract can fail to become, and why. Reported rather than
-# dropped: a baseline that silently shrinks is how a selected set poses as a
-# complete one, which is the defect this module exists to correct.
 # What a scanned contract can fail to become, and why. Reported rather than
 # dropped: a baseline that silently shrinks is how a selected set poses as a
 # complete one, which is the defect this module exists to correct.

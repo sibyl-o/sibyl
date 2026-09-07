@@ -327,7 +327,11 @@ def test_one_cycle_writes_observation_rows(composed):
         float(r["contract_id"].rsplit("-B", 1)[1]): float(r["predicted_prob"]) for r in observations
     }
     probs = [by_strike[t] for t in STRIKES]
-    assert probs == sorted(probs, reverse=True) or probs == sorted(probs), probs
+    # Non-increasing ONLY: P(high > 80.5) >= P(high > 84.5) >= P(high > 86.5). An
+    # `or sorted(probs)` escape hatch here would pass a ladder projected in the
+    # wrong direction (the daily_low CDF convention), which is exactly the
+    # metric-aware PAVA defect this assertion exists to catch.
+    assert probs == sorted(probs, reverse=True), probs
 
 
 def test_a_second_unmoved_cycle_writes_no_duplicate_observations(composed):
