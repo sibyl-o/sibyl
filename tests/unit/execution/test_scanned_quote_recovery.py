@@ -539,3 +539,263 @@ class TestPinnedQuotes:
         finally:
             lt._scanned_quote_cents = real
         assert calls == [TICKER], "absence must be pinned too, or presence can diverge"
+
+
+# ── the CENTRAL stamp must supply the touch for every domain ──────────────────
+#
+# `_ledger_quote_fields` reads the two-sided touch off `Signal.metadata`, and its
+# docstring said "only the crypto ladder has a quote to give". That was true only
+# because crypto's ladder writer was the sole thing stamping those keys — not
+# because the quote was unavailable elsewhere. It is available for every domain:
+# the paper client's `quote_quality` snapshot already carries `bid_cents`,
+# `ask_cents` and `updated_at`, and `_stamp_quote_metadata` already reads that
+# snapshot on every signal, on the pre-gate path, before the ledger write.
+#
+# It just dropped the two sides and kept the spread. Measured 2026-08-29: 0 of
+# 4,575 settled weather rows carried a quote, so weather's entry cost was
+# unknowable and mid could not be separated from the traded side.
+
+
+class TestCentralQuoteStamp:
+    """Stamp -> extract, as one wire. Testing the stamp alone would pass on a
+    key-name mismatch, which is exactly how the touch went nowhere before."""
+
+    def _trader(self, quote: dict | None):
+        from types import SimpleNamespace
+
+        from sibyl.execution import live_trader as lt
+
+        t = lt.LiveTrader.__new__(lt.LiveTrader)  # bypass heavy __init__
+        t._cycle_max_quote_age_s = None
+        t._client = SimpleNamespace(quote_quality=lambda cid: quote)
+        return t
+
+    def _sig(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(contract_id="KXHIGHNY-26AUG27-B84.5", metadata={})
+
+    def test_the_touch_reaches_the_ledger_columns(self):
+        from datetime import UTC, datetime
+
+        from sibyl.execution import live_trader as lt
+
+        seen_at = datetime(2026, 8, 27, 12, 0, tzinfo=UTC)
+        t = self._trader(
+            {
+                "source": "kalshi_live",
+                "updated_at": seen_at,
+                "age_s": 3.0,
+                "bid_cents": 40,
+                "ask_cents": 44,
+                "spread_cents": 4,
+                "fresh": True,
+            }
+        )
+        sig = self._sig()
+        t._stamp_quote_metadata(sig)
+
+        bid, ask, observed = lt._ledger_quote_fields(sig)
+        assert (bid, ask) == (40, 44), "the two sides must survive to the columns"
+        assert observed == seen_at
+
+    def test_a_one_sided_quote_stamps_nothing(self):
+        """`_ledger_quote_fields` is all-or-nothing on purpose — half a quote
+        recorded as a whole one is the fabrication those columns exist to end.
+        The stamp must not defeat that by writing a lone side."""
+        from sibyl.execution import live_trader as lt
+
+        t = self._trader(
+            {
+                "source": "kalshi_live",
+                "updated_at": None,
+                "age_s": 1.0,
+                "bid_cents": 40,
+                "ask_cents": None,
+                "spread_cents": None,
+                "fresh": True,
+            }
+        )
+        sig = self._sig()
+        t._stamp_quote_metadata(sig)
+        assert lt._ledger_quote_fields(sig) == (None, None, None)
+
+    def test_an_absent_snapshot_is_not_an_error(self):
+        """No quote is a normal state (cold contract); it must not raise."""
+        from sibyl.execution import live_trader as lt
+
+        t = self._trader(None)
+        sig = self._sig()
+        t._stamp_quote_metadata(sig)
+        assert lt._ledger_quote_fields(sig) == (None, None, None)
+
+    def test_the_existing_provenance_stamp_is_unchanged(self):
+        """Additive: quote_source / quote_age_s / spread_cents still ride along."""
+        t = self._trader(
+            {
+                "source": "kalshi_live",
+                "updated_at": None,
+                "age_s": 2.5,
+                "bid_cents": 10,
+                "ask_cents": 12,
+                "spread_cents": 2,
+                "fresh": True,
+            }
+        )
+        sig = self._sig()
+        t._stamp_quote_metadata(sig)
+        assert sig.metadata["quote_source"] == "kalshi_live"
+        assert sig.metadata["quote_age_s"] == 2.5
+        assert sig.metadata["spread_cents"] == 2
+
+    def test_a_writer_that_already_stamped_an_exact_touch_keeps_it(self):
+        """This fills the gap; it does not overrule. The crypto ladder stamps the
+        exact touch it priced against — a central default must not clobber it."""
+        from sibyl.execution import live_trader as lt
+
+        t = self._trader(
+            {
+                "source": "kalshi_live",
+                "updated_at": None,
+                "age_s": 1.0,
+                "bid_cents": 10,
+                "ask_cents": 90,
+                "spread_cents": 80,
+                "fresh": True,
+            }
+        )
+        sig = self._sig()
+        sig.metadata.update(
+            quote_bid_cents=40,
+            quote_ask_cents=44,
+            quote_observed_at="2026-08-27T12:00:00+00:00",
+        )
+        t._stamp_quote_metadata(sig)
+        bid, ask, _ = lt._ledger_quote_fields(sig)
+        assert (bid, ask) == (40, 44), "the writer's own touch must win"
+
+
+# ── the stamp is FRESHNESS-GATED: only the touch the decision used ─────────────
+#
+# `quote_quality()` returns whatever quote is INSTALLED, regardless of age, plus
+# `fresh` (#2055). `best_bid_cents`/`best_ask_cents` — what the strategy actually
+# prices against — fall back to a synthetic `mid ± half_spread` once the quote
+# goes stale. An unconditional stamp would therefore record a real-looking
+# two-sided touch on a decision the strategy priced against invented numbers:
+# worse than recording nothing, because a NULL is honestly unknown while a stale
+# touch looks authoritative and would justify an edge that was never available.
+#
+# Folded from the #2046 design (tag `ref/weather-provenance-2026-08-31`). Driven
+# through the REAL PaperMarketClient so the key names are the producer's own —
+# a hand-built dict would pass on a key-name mismatch, which is exactly how the
+# touch went nowhere before.
+
+
+class TestFreshnessGatedStamp:
+    CID = "KXHIGHNY-26AUG27-B84.5"
+
+    def _client(self, age_s: float | None):
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.markets.paper_client import PaperMarketClient
+
+        c = PaperMarketClient()
+        c.register_contract(self.CID, mid_price_cents=50)
+        if age_s is not None:
+            c.update_quote(self.CID, 30, 60, source="kalshi_live")
+            c._markets[self.CID].quote_updated_at = datetime.now(UTC) - timedelta(seconds=age_s)
+        return c
+
+    def _trader(self, client):
+        from sibyl.execution import live_trader as lt
+
+        t = lt.LiveTrader.__new__(lt.LiveTrader)  # bypass heavy __init__
+        t._cycle_max_quote_age_s = None
+        t._client = client
+        return t
+
+    def _sig(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(contract_id=self.CID, metadata={})
+
+    def test_a_fresh_quote_is_recorded_with_its_numbers(self):
+        from sibyl.execution import live_trader as lt
+
+        sig = self._sig()
+        self._trader(self._client(age_s=1.0))._stamp_quote_metadata(sig)
+        assert lt._ledger_quote_fields(sig)[:2] == (30, 60)
+        assert sig.metadata["quote_source"] == "kalshi_live"
+
+    def test_a_stale_quote_records_a_marker_and_no_numbers(self):
+        """The provenance lie, closed: the strategy priced against the synthetic
+        fallback, so the touch must not be stamped, and `quote_source` must say
+        SYNTHETIC rather than keep naming the venue that supplied a quote nobody
+        used."""
+        from sibyl.execution import live_trader as lt
+        from sibyl.markets.paper_client import QUOTE_MAX_AGE_S
+
+        sig = self._sig()
+        self._trader(self._client(age_s=QUOTE_MAX_AGE_S + 60))._stamp_quote_metadata(sig)
+        assert lt._ledger_quote_fields(sig) == (None, None, None)
+        assert "quote_bid_cents" not in sig.metadata
+        assert "quote_ask_cents" not in sig.metadata
+        assert sig.metadata["quote_source"] == "synthetic_stale"
+
+    def test_the_recorded_touch_is_exactly_what_the_strategy_saw(self):
+        """The biconditional, end to end: whatever `best_bid/ask` returns is what
+        gets recorded, or nothing gets recorded."""
+        from sibyl.execution import live_trader as lt
+        from sibyl.markets.paper_client import QUOTE_MAX_AGE_S
+
+        for age, expect_real in ((1.0, True), (QUOTE_MAX_AGE_S + 60, False)):
+            client = self._client(age_s=age)
+            market = client._markets[self.CID]
+            strategy_saw = (market.best_bid_cents, market.best_ask_cents)
+            sig = self._sig()
+            self._trader(client)._stamp_quote_metadata(sig)
+            recorded = lt._ledger_quote_fields(sig)[:2]
+            if expect_real:
+                assert recorded == strategy_saw == (30, 60)
+            else:
+                assert recorded == (None, None)
+                assert strategy_saw != (30, 60), "strategy should be on the synthetic touch"
+
+    def test_a_never_quoted_book_is_not_labelled_stale(self):
+        """No installed quote at all (a model_seed book) is not a STALE quote —
+        the marker is for a quote that exists and was not used."""
+        from sibyl.execution import live_trader as lt
+
+        sig = self._sig()
+        self._trader(self._client(age_s=None))._stamp_quote_metadata(sig)
+        assert lt._ledger_quote_fields(sig) == (None, None, None)
+        assert sig.metadata["quote_source"] != "synthetic_stale"
+
+    def test_a_writers_own_touch_is_not_relabelled_synthetic(self):
+        """`directional.py` and the crypto ladder recorder stamp the exact touch
+        they priced against BEFORE this runs (why the bid/ask use `setdefault`).
+        Relabelling such a row because THIS client's installed quote happens to
+        be stale would mislabel a genuine touch."""
+        from sibyl.execution import live_trader as lt
+        from sibyl.markets.paper_client import QUOTE_MAX_AGE_S
+
+        sig = self._sig()
+        sig.metadata.update(
+            quote_bid_cents=41, quote_ask_cents=43, quote_observed_at="2026-08-31T12:00:00+00:00"
+        )
+        self._trader(self._client(age_s=QUOTE_MAX_AGE_S + 60))._stamp_quote_metadata(sig)
+        assert lt._ledger_quote_fields(sig)[:2] == (41, 43), "the writer's touch must survive"
+        assert sig.metadata["quote_source"] != "synthetic_stale"
+
+    def test_a_producer_set_quote_basis_is_final(self):
+        """A decision-time basis is not overwritten or back-filled: the stamp
+        is a FALLBACK for producers that record nothing, and it reads the book
+        a second time. Only the cycle max-age counter still advances."""
+        sig = self._sig()
+        sig.metadata["quote_basis"] = "synthetic"
+        t = self._trader(self._client(age_s=1.0))
+        t._stamp_quote_metadata(sig)
+        assert sig.metadata["quote_basis"] == "synthetic"
+        assert "quote_bid_cents" not in sig.metadata, "must not back-fill a synthetic basis"
+        assert "quote_source" not in sig.metadata
+        assert t._cycle_max_quote_age_s is not None and t._cycle_max_quote_age_s >= 1.0
