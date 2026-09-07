@@ -225,6 +225,40 @@ underneath it.
 
 ---
 
+## 6b. The taxonomy that decides what can ship alone
+
+A basis defect in a **model feature** falls into one of three cases, and the case
+— not the deadline — decides whether the fix can ship by itself. Verified per
+issue, not assumed.
+
+| case | training | serving | fixing serving alone | instances |
+|---|---|---|---|---|
+| **A. Serve-only** | correct | wrong | **Safe.** The fix makes serving *match* what the model learned. | #2110 NFL week — `trainer.py:145` passes `int(row["week"])`, the real week from `games`; only the live path coerces to `week or 1`. |
+| **B. Train/serve consistent** | wrong | wrong the *same* way | **Unsafe.** The model learned the corrupted column and is served the corrupted column, so correcting serving alone *creates* a skew. Needs a retrain. | #2105 gkx (PR #2115 says so in its own body), #2109 crypto expiry, #2108 FF5 |
+| **C. Train/serve divergent** | wrong one way | wrong a *different* way | **Unsafe, and worse than B.** The model learned relationship A and is served relationship B. Correcting serving to match training is right only if training's convention is itself right — which must be established, not assumed. | #2111 FOMC |
+
+Case B is why no skew monitor ever fired on the equities defect: train/serve
+*consistency* is exactly what those monitors check, and consistent corruption
+passes.
+
+Case C is the FOMC situation and it is the one to be careful about. Training uses
+R `Date` objects compared **inclusively**, so the meeting day yields 0 for the
+whole civil day. Serving uses UTC instants compared **strictly**, so the feature
+saturates to its 30-day cap the moment the statement lands. Two different
+conventions, both reaching a deployed posterior that lists `days_to_fomc` and
+`is_fomc_week` among its features. Making serving inclusive aligns it with
+training — but a third question sits underneath: whether whole-civil-day
+granularity is the right convention for this feature at all, given the market
+reprices within minutes of the release.
+
+**What this means for the Sep 16 deadline.** The `fomc` lane must not simply flip
+`>` to `>=` and ship. The minimum honest deliverable before Sep 16 is: establish
+which 2026 calendar is correct; decide whether serving should adopt training's
+convention or both should move; and if the latter, say plainly that the fix lands
+after a retrain and that the Sep 16 meeting will be served on the current, wrong
+convention. Shipping a half-fix into a live book against a deadline converts a
+silencing defect into a skew defect.
+
 ## 7. T1 — the four fixes with dates on them
 
 Each is its own worktree, its own PR, panel-reviewed, TDD from the issue's named
