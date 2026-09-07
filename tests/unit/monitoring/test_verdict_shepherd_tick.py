@@ -981,6 +981,36 @@ class TestPollContainmentReachesTheExitContract:
         assert stats.polled_rows == 0
         assert stats.detected is False
 
+    def test_a_foreign_multi_file_bundle_does_not_exit_1_through_the_tick(
+        self, tmp_path: Path
+    ) -> None:
+        """gmk 2026-09-02 → 09-07: PR #2094 (a README plus four JSON artifacts
+        under docs/adjudications/vs10/, no shepherd job) made every tick exit
+        1 — 472 OnFailure pages. The poll-level tests pin `skipped`, this pins
+        the fold that actually paged: `PollOutcome` → `TickStats.errors` →
+        exit. Foreign bundle ⇒ errors 0, nothing detected."""
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        recorder = _Recorder()
+        bundle = _merged_pr(path="docs/adjudications/vs10/README.md")
+        bundle["files"].extend(
+            {"path": f"docs/adjudications/vs10/{name}", "additions": 1}
+            for name in ("aa_report.json", "manifest.json", "verdict.json")
+        )
+
+        stats = _tick(
+            root,
+            store_dir,
+            recorder=recorder,
+            list_prs=_FakeListPrs(recorder, merged=[bundle]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+        )
+
+        assert stats.errors == 0
+        assert stats.polled_rows == 0
+        assert stats.detected is False
+
     def test_a_merged_pr_never_produces_a_withdrawn_row_through_the_tick(
         self, tmp_path: Path
     ) -> None:
