@@ -1192,7 +1192,12 @@ class TestOneBadPrDoesNotWedgeThePoll:
         outcome = poll_merged_adjudications(
             store,
             list_prs=_FakeListPrs(merged=[owned_bad]),
-            read_merged_memo=_FakeReadMergedMemo({}),
+            # A VALID block behind the bad path: if the path check were dropped
+            # the poll would record a row, so `rows == []` pins the refusal
+            # itself, not a downstream read failure (round-2 panel).
+            read_merged_memo=_FakeReadMergedMemo(
+                {("docs/adjudications/README.md", _MERGE_SHA): _memo_with_block(_filled_block())}
+            ),
             transport=_FakeTransport(),
         )
 
@@ -1245,6 +1250,52 @@ class TestOneBadPrDoesNotWedgeThePoll:
             transport=_FakeTransport(),
         )
         assert after.errors == 0 and after.skipped == 1
+
+    def test_an_owned_multi_file_pr_stays_loud_until_EVERY_identity_it_carries_is_answered(
+        self, tmp_path: Path
+    ) -> None:
+        """Round-2 panel: one identity cannot tell `all(...)` from `any(...)`.
+        A coalesced draft carrying two identities is still breakage while one
+        of them is unanswered; it goes quiet only when both are."""
+        second = _IDENTITY[:3] + ("c" * 64,)
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(pr_url=_PR_URL, identity=self._BAD_IDENTITY, status="open"))
+        store.append_job(_job(pr_url=_PR_URL, identity=second, status="open"))
+        bad = _pr(
+            url=_PR_URL,
+            path=_MEMO_PATH,
+            extra_files=[{"path": "docs/adjudications/RSI-A7/second.md", "additions": 1}],
+        )
+
+        def _answer(identity: tuple[str, str, str, str], sha: str) -> None:
+            store.append_adjudication(
+                Adjudication(
+                    identity=identity,
+                    campaign="RSI-A7",
+                    decided_at=_epoch("2026-09-07T10:00:00Z"),
+                    decision="adopt",
+                    chosen_option="option-1",
+                    pr_url=f"https://github.com/sibyl-o/sibyl/pull/{sha[:4]}",
+                    merge_commit_sha=sha,
+                    operator_note="answered in a follow-up PR",
+                )
+            )
+
+        def _poll():
+            return poll_merged_adjudications(
+                store,
+                list_prs=_FakeListPrs(merged=[bad]),
+                read_merged_memo=_FakeReadMergedMemo({}),
+                transport=_FakeTransport(),
+            )
+
+        _answer(self._BAD_IDENTITY, "1111aaaa1111aaaa")
+        half = _poll()
+        assert half.errors == 1 and half.skipped == 0  # one of two answered: still loud
+
+        _answer(second, "2222bbbb2222bbbb")
+        done = _poll()
+        assert done.errors == 0 and done.skipped == 1
 
     def test_the_withdrawn_pass_still_runs_after_a_merged_pass_failure(
         self, tmp_path: Path

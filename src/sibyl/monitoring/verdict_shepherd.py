@@ -837,7 +837,12 @@ def _owned_memo_path(store: ShepherdStore, pr: dict[str, Any]) -> str:
     terminal adjudication on the ledger (the operator answered the question in
     a follow-up PR, which is the printed remedy), after which the broken draft
     is superseded and stops paging; a refusal nobody can acknowledge is not a
-    signal.
+    signal. "Answered" is deliberately timeless and campaign-agnostic: an
+    identity is a content-addressed verdict artifact ``(run, attempt, kind,
+    sha256)`` with ONE answer under first-wins, so a draft for an identity the
+    ledger already holds a terminal decision for is a duplicate by definition —
+    there is no epoch in which quieting it hides a live question (round-2 panel
+    asked for epoch scoping; this is why it is not needed).
 
     "Ownership" means a CURRENT folded job names this URL. ``jobs_for_pr``
     reads strict, so a corrupt store raises here (→ ``errors`` → exit 1),
