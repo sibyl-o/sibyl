@@ -45,6 +45,22 @@ from pathlib import Path
 #: Unit disabled 2026-08-29 (task #17). Days after this are not a temporal question.
 _RETIRED: dict[str, date] = {"crypto": date(2026, 8, 29)}
 
+#: FALSE_QUIET days that are UNDERSTOOD and accepted, each with its reason.
+#:
+#: The STOP condition stays strict: a FALSE_QUIET not listed here is a NEW
+#: finding and exits 2. Listing one requires naming why the layer cannot see
+#: that activity, so the next person to add an entry has to justify it, and a
+#: regression cannot hide inside "we knew about that". Replay 2 (2026-09-07)
+#: left exactly these two, predicted before the replay ran.
+KNOWN_RESIDUALS: dict[tuple[str, date], str] = {
+    ("nfl", date(2026, 7, 7)): (
+        "sibyl-paper-nfl's first-ever rows: season-futures pricing in July, two months "
+        "before any scheduled game. No game schedule gates futures activity; a "
+        "listed-contracts source (phase 2) would."
+    ),
+    ("nfl", date(2026, 7, 8)): "same as 2026-07-07",
+}
+
 
 def _load_activity(path: Path) -> dict[str, dict[date, int]]:
     rows: dict[str, dict[date, int]] = defaultdict(dict)
@@ -82,18 +98,65 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     activity = _load_activity(args.activity)
+    summary, table, new_false_quiet = replay(
+        activity,
+        providers=providers,
+        expectation_fn=expectation,
+        domain_clocks=DOMAIN_CLOCKS,
+        expectation_enum=Expectation,
+    )
+
+    for domain, s in summary.items():
+        print(f"\n{domain}")
+        for k, v in s.items():
+            print(f"  {k:18s} {v}")
+
+    if args.json_out:
+        args.json_out.write_text(
+            json.dumps({"summary": summary, "days": table}, indent=2, default=str)
+        )
+        print(f"\nwrote {args.json_out}")
+
+    if new_false_quiet:
+        print(
+            "\nDETECTED: NEW FALSE_QUIET — the layer would have hidden real activity "
+            "on a day not in KNOWN_RESIDUALS",
+            file=sys.stderr,
+        )
+        return 2
+    known = sum(s.get("KNOWN_RESIDUAL", 0) for s in summary.values() if "days" in s)
+    print(f"\nclean: no NEW FALSE_QUIET on any mapped domain ({known} known residual(s), listed)")
+    return 0
+
+
+def replay(
+    activity: dict[str, dict[date, int]],
+    *,
+    providers: list,
+    expectation_fn,
+    domain_clocks: dict,
+    expectation_enum,
+) -> tuple[dict[str, dict], list[dict], bool]:
+    """Walk every day of every domain's span. Pure given its inputs.
+
+    Returns ``(summary, per_day_table, new_false_quiet_found)``. Only a
+    FALSE_QUIET that is NOT in ``KNOWN_RESIDUALS`` sets the flag — the gate is
+    strict for anything new and honest about what it already knows.
+    """
+    E = expectation_enum
     table: list[dict] = []
     summary: dict[str, dict] = {}
-    any_false_quiet = False
+    new_false_quiet = False
 
     for domain in sorted(activity):
-        if domain not in DOMAIN_CLOCKS:
+        if domain not in domain_clocks:
             summary[domain] = {"note": "not mapped in DOMAIN_CLOCKS — skipped"}
             continue
         days = activity[domain]
         lo, hi = min(days), max(days)
-        counts = {s.value: 0 for s in Expectation}
+        counts = {s.value: 0 for s in E}
         false_quiet: list[str] = []
+        known_residual: list[str] = []
         false_dead: list[str] = []
         excluded = 0
         d = lo
@@ -104,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
                 d += timedelta(days=1)
                 continue
             n = days.get(d, 0)
-            v = expectation(domain, d, providers=providers)
+            v = expectation_fn(domain, d, providers=providers)
             counts[v.state.value] += 1
             table.append(
                 {
@@ -115,9 +178,12 @@ def main(argv: list[str] | None = None) -> int:
                     "reason": v.reason,
                 }
             )
-            if v.state is Expectation.QUIET and n > 0:
-                false_quiet.append(d.isoformat())
-            elif v.state is Expectation.ACTIVE and n == 0:
+            if v.state is E.QUIET and n > 0:
+                if (domain, d) in KNOWN_RESIDUALS:
+                    known_residual.append(d.isoformat())
+                else:
+                    false_quiet.append(d.isoformat())
+            elif v.state is E.ACTIVE and n == 0:
                 false_dead.append(d.isoformat())
             d += timedelta(days=1)
 
@@ -132,33 +198,17 @@ def main(argv: list[str] | None = None) -> int:
             "days": sum(counts.values()),
             **counts,
             "FALSE_QUIET": len(false_quiet),
+            "KNOWN_RESIDUAL": len(known_residual),
             "FALSE_DEAD": len(false_dead),
             "excluded_retired": excluded,
             "active_branch": active_branch,
             "false_quiet_days": false_quiet[:10],
+            "known_residual_days": known_residual[:10],
             "false_dead_days": false_dead[:10],
         }
-        any_false_quiet |= bool(false_quiet)
+        new_false_quiet |= bool(false_quiet)
 
-    for domain, s in summary.items():
-        print(f"\n{domain}")
-        for k, v in s.items():
-            print(f"  {k:18s} {v}")
-
-    if args.json_out:
-        args.json_out.write_text(
-            json.dumps({"summary": summary, "days": table}, indent=2, default=str)
-        )
-        print(f"\nwrote {args.json_out}")
-
-    if any_false_quiet:
-        print(
-            "\nDETECTED: FALSE_QUIET > 0 — the layer would have hidden real activity",
-            file=sys.stderr,
-        )
-        return 2
-    print("\nclean: FALSE_QUIET == 0 on every mapped domain")
-    return 0
+    return summary, table, new_false_quiet
 
 
 if __name__ == "__main__":
