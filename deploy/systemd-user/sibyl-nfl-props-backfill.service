@@ -14,8 +14,12 @@
 # caught-up run exits 0, not the exit-2 rotation signature.
 # Deploy (gmk): scripts/sync_user_units.sh; systemctl --user daemon-reload;
 #               systemctl --user enable --now sibyl-nfl-props-backfill.timer
-# Exit 1 = breakage (an API/DB error on any series), exit 2 = detection (events
-# listed, no candles written, nothing skipped). SuccessExitStatus=0, so both are
+# Exit 1 = breakage (an API/DB error on any series), exit 2 = detection: an
+# in-season event LOST (no markets left and nothing archived), or in-season
+# events not already archived listed with nothing written and nothing skipped.
+# Other seasons' events never count (pre-season they are the whole settled
+# listing), and an event archived before its markets rotated out is not a loss
+# (the finished season's tail). SuccessExitStatus=0, so both are
 # unit failures and page via OnFailure (sibyl-alert@ is the user-scope template —
 # OnFailure only resolves units in the SAME scope).
 Description=Sibyl NFL prop history backfill (weekly, resumable, record-only)
