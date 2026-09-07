@@ -122,70 +122,129 @@ def test_backfill_series_empty_event_counts_and_writes_nothing(monkeypatch):
     )
 
     assert st.events == 1 and st.empty_events == 1
+    assert st.lost_events == 1 and st.archived_events == 0
     assert st.markets == 0 and st.candles == 0 and st.errors == 0
     assert db.snaps == [] and db.results == []
     client.get_candlesticks.assert_not_called()
     assert done == set()
+    assert mod.exit_code(st) == 2
 
 
-def test_backfill_series_other_season_stub_is_not_the_rotation_signature(monkeypatch):
-    """gmk 2026-09-01 and 09-07 (pre-season, --season 2026): KXNFLREC listed 161
-    settled events, every one a 2025 game whose markets Kalshi had rotated out
-    (events=161, markets=0, skipped=0) -> exit 2 -> a rotation page for a loss
-    that never happened. A rotated-out stub from another season is counted on
-    its own; only an in-season stub is the signature."""
-    _patch_writers(monkeypatch)
-    client = MagicMock()
-    client.get_events = AsyncMock(
-        return_value=[
-            {"event_ticker": "KXNFLREC-25NOV30MINSEA"},
-            {"event_ticker": "KXNFLREC-26SEP13MINSEA"},
-        ]
-    )
-    client.get_markets = AsyncMock(return_value=[])
-    client.get_candlesticks = AsyncMock()
-
-    st = asyncio.run(
+def _run_series(client, *, season=2026, archived=None, done=None):
+    return asyncio.run(
         mod.backfill_series(
             client,
             FakeDb(),
             series_ticker="KXNFLREC",
-            season=2026,
+            season=season,
             series=SERIES,
             resolver=MagicMock(),
-            done=set(),
+            done=done if done is not None else set(),
+            archived=archived,
         )
     )
 
+
+def _empty_market_client(*event_tickers: str) -> MagicMock:
+    client = MagicMock()
+    client.get_events = AsyncMock(return_value=[{"event_ticker": t} for t in event_tickers])
+    client.get_markets = AsyncMock(return_value=[])
+    client.get_candlesticks = AsyncMock()
+    return client
+
+
+def test_backfill_series_other_season_events_are_never_fetched_and_exit_0(monkeypatch):
+    """gmk 2026-09-01 and 09-07 (pre-season, --season 2026): KXNFLREC listed 161
+    settled events, every one a 2025 game whose markets Kalshi had rotated out
+    (events=161, markets=0, skipped=0) -> exit 2 -> a rotation page for a loss
+    that never happened. The incident shape, end to end: counted apart, never
+    fetched, exit 0."""
+    _patch_writers(monkeypatch)
+    client = _empty_market_client("KXNFLREC-25NOV30MINSEA", "KXNFLREC-25DEC25KCNYJ")
+
+    st = _run_series(client)
+
+    assert st.events == 2 and st.other_season_events == 2
+    assert st.empty_events == 0 and st.lost_events == 0
+    client.get_markets.assert_not_called()
+    assert mod.exit_code(st) == 0
+
+
+def test_backfill_series_in_season_lost_event_beside_other_season_stubs_is_the_signature(
+    monkeypatch,
+):
+    """The other-season stub is classified apart; the in-season stub with nothing
+    archived IS the rotation signature and still trips exit 2."""
+    _patch_writers(monkeypatch)
+    client = _empty_market_client("KXNFLREC-25NOV30MINSEA", "KXNFLREC-26SEP13MINSEA")
+
+    st = _run_series(client)
+
     assert st.events == 2
-    assert st.other_season_events == 1 and st.empty_events == 1
-    assert st.markets == 0 and st.candles == 0 and st.errors == 0
-    client.get_candlesticks.assert_not_called()
+    assert st.other_season_events == 1
+    assert st.empty_events == 1 and st.lost_events == 1 and st.archived_events == 0
+    client.get_markets.assert_called_once_with(event_ticker="KXNFLREC-26SEP13MINSEA")
+    assert mod.exit_code(st) == 2
+
+
+def test_backfill_series_archived_then_rotated_event_is_not_a_loss(monkeypatch):
+    """The finished season's tail: every settled event of --season is a stub, but
+    this script archived them all on earlier runs. Not a loss; without this the
+    unit would page weekly from ~April until the --season bump."""
+    _patch_writers(monkeypatch)
+    client = _empty_market_client("KXNFLREC-26SEP13MINSEA", "KXNFLREC-26SEP20KCNYJ")
+
+    st = _run_series(client, archived={"KXNFLREC-26SEP13MINSEA", "KXNFLREC-26SEP20KCNYJ"})
+
+    assert st.empty_events == 2 and st.archived_events == 2 and st.lost_events == 0
+    assert mod.exit_code(st) == 0
+
+
+def test_backfill_series_unparseable_empty_event_stays_in_the_detection_pool(monkeypatch):
+    """A ticker the grammar cannot classify is treated as in-season: the guard
+    fails toward alarm, never away from it."""
+    _patch_writers(monkeypatch)
+    client = _empty_market_client("KXNFLREC-25XYZ30MINSEA")
+
+    st = _run_series(client)
+
+    assert st.other_season_events == 0
+    assert st.empty_events == 1 and st.lost_events == 1
+    assert mod.exit_code(st) == 2
 
 
 def test_exit_code_scopes_the_rotation_signature_to_the_requested_season():
+    S = mod.BackfillStats
     # The 09-07 KXNFLREC shape — every listed event a last-season stub: nothing of
     # ours was lost, so no detection.
+    assert mod.exit_code(S(events=161, other_season_events=161, candles=0, skipped=0)) == 0
+    # ONE in-season event lost beside them IS the signature.
     assert (
-        mod.exit_code(mod.BackfillStats(events=161, other_season_events=161, candles=0, skipped=0))
-        == 0
-    )
-    # ONE in-season event rotated out with nothing written IS the signature.
-    assert (
-        mod.exit_code(mod.BackfillStats(events=161, other_season_events=160, candles=0, skipped=0))
+        mod.exit_code(
+            S(events=161, other_season_events=160, empty_events=1, lost_events=1, skipped=0)
+        )
         == 2
     )
+    # A lost event trips it even beside skipped (caught-up) and written markets — a
+    # caught-up run cannot mask a loss.
+    assert mod.exit_code(S(events=5, empty_events=1, lost_events=1, candles=40, skipped=3)) == 2
+    # Archived-then-rotated stubs are not a loss (finished-season tail).
+    assert mod.exit_code(S(events=3, empty_events=3, archived_events=3, candles=0, skipped=0)) == 0
+    # The silent-run signature survives: in-season events, nothing written, nothing
+    # skipped, nothing proven archived.
+    assert mod.exit_code(S(events=3, candles=0, skipped=0)) == 2
     # Skipped still counts as work beside other-season stubs.
-    assert (
-        mod.exit_code(mod.BackfillStats(events=2, other_season_events=1, candles=0, skipped=1)) == 0
-    )
+    assert mod.exit_code(S(events=2, other_season_events=1, candles=0, skipped=1)) == 0
+    # Empty settled listing (a new series): nothing to detect.
+    assert mod.exit_code(S()) == 0
     # Breakage still outranks everything.
     assert (
         mod.exit_code(
-            mod.BackfillStats(events=161, other_season_events=161, candles=0, skipped=0, errors=1)
+            S(events=161, other_season_events=161, lost_events=0, candles=0, skipped=0, errors=1)
         )
         == 1
     )
+    assert mod.exit_code(S(events=1, empty_events=1, lost_events=1, errors=1)) == 1
 
 
 def test_backfill_series_missing_open_time_errors_and_skips_candles(monkeypatch):
@@ -325,7 +384,9 @@ def test_resume_done_set_reads_the_backfills_own_candlestick_output(monkeypatch)
     db = RecordingDb()
     seen: dict[str, set[str]] = {}
 
-    async def fake_backfill(client, d, *, series_ticker, season, series, resolver, done):
+    async def fake_backfill(
+        client, d, *, series_ticker, season, series, resolver, done, archived=None
+    ):
         seen["done"] = set(done)
         return mod.BackfillStats(events=1, markets=1, skipped=1)
 
@@ -341,10 +402,12 @@ def test_resume_done_set_reads_the_backfills_own_candlestick_output(monkeypatch)
 
     assert code == 0  # skipped counts as work
     assert seen["done"] == {ticker}
-    assert len(db.queries) == 1
-    q = db.queries[0]
+    # Two reads of the archive: the done-set (tickers) and the archived-event set
+    # (event tickers, see _ARCHIVED_EVENTS_SQL) — never the results table.
+    assert len(db.queries) == 2
+    q = next(q for q in db.queries if "DISTINCT ticker" in q)
     assert "nfl_prop_ladder_snapshots" in q and "source = 'candlestick'" in q
-    assert "nfl_prop_market_results" not in q
+    assert all("nfl_prop_market_results" not in q for q in db.queries)
 
 
 def test_resume_done_set_excludes_a_ticker_whose_player_never_resolved():
