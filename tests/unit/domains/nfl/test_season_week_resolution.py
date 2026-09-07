@@ -218,3 +218,45 @@ class TestTheTickerAndTheScheduleUseDifferentAbbreviations:
             _meta(home_team="LAR", away_team="SF", game_date="2026-09-10"),
         )
         assert ex.calls[0][0] == "LAR"
+
+
+class TestShapesWithAnOpponentButNoDate:
+    """`_SPREAD_PATTERN` and `_TOTAL_PATTERN` set a real ``away_team`` but no
+    ``game_date`` — only the dated ``KXNFLGAME-`` branch sets one. Those contracts
+    therefore refuse now, where before they were scored with week-1 features.
+
+    That is a deliberate decision, not an oversight, and it is recorded here so
+    it stays one. A ticker carrying no date cannot be placed on a schedule, and
+    the alternative — look the matchup up season-wide and take whatever comes
+    back — is the guessing this change exists to remove. Measured on gmk over
+    72h: the book scored 541,890 `KXNFLGAME-` lines and 50 `KXNFL-` lines, all
+    of the latter being `-WIN-` season futures that already refused on the
+    missing-opponent guard. No spread or total contract is live, so this path is
+    dormant; if Kalshi lists one, it refuses loudly in the log rather than
+    scoring it wrong.
+    """
+
+    def test_a_spread_shape_without_a_game_date_refuses(self):
+        m, ex = _model([(2026, 2)])
+        meta = ContractMetadata(
+            domain="nfl",
+            contract_type="spread",
+            raw_id="KXNFL-26-SPREAD-KC-BAL--3.0",
+            extra={"home_team": "KC", "away_team": "BAL", "season": 2026, "line": -3.0},
+        )
+        out = m.predict_full(meta.raw_id, meta)
+        assert out["confidence"] == 0.0
+        assert ex.calls == []
+        m._db.fetch_all.assert_not_called()
+
+    def test_the_same_shape_scores_when_a_week_is_supplied(self):
+        """The backtester supplies one, so the dormant path is reachable on demand."""
+        m, ex = _model(None)
+        meta = ContractMetadata(
+            domain="nfl",
+            contract_type="spread",
+            raw_id="KXNFL-26-SPREAD-KC-BAL--3.0",
+            extra={"home_team": "KC", "away_team": "BAL", "season": 2026, "line": -3.0},
+        )
+        m.predict_full(meta.raw_id, meta, week=5)
+        assert ex.calls and ex.calls[0][3] == 5
