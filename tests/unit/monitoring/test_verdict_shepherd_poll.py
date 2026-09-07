@@ -1196,7 +1196,11 @@ class TestOneBadPrDoesNotWedgeThePoll:
             # the poll would record a row, so `rows == []` pins the refusal
             # itself, not a downstream read failure (round-2 panel).
             read_merged_memo=_FakeReadMergedMemo(
-                {("docs/adjudications/README.md", _MERGE_SHA): _memo_with_block(_filled_block())}
+                {
+                    ("docs/adjudications/README.md", _MERGE_SHA): _memo_with_block(
+                        _filled_block(identity=self._BAD_IDENTITY)
+                    )
+                }
             ),
             transport=_FakeTransport(),
         )
