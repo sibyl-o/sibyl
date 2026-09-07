@@ -128,6 +128,66 @@ def test_backfill_series_empty_event_counts_and_writes_nothing(monkeypatch):
     assert done == set()
 
 
+def test_backfill_series_other_season_stub_is_not_the_rotation_signature(monkeypatch):
+    """gmk 2026-09-01 and 09-07 (pre-season, --season 2026): KXNFLREC listed 161
+    settled events, every one a 2025 game whose markets Kalshi had rotated out
+    (events=161, markets=0, skipped=0) -> exit 2 -> a rotation page for a loss
+    that never happened. A rotated-out stub from another season is counted on
+    its own; only an in-season stub is the signature."""
+    _patch_writers(monkeypatch)
+    client = MagicMock()
+    client.get_events = AsyncMock(
+        return_value=[
+            {"event_ticker": "KXNFLREC-25NOV30MINSEA"},
+            {"event_ticker": "KXNFLREC-26SEP13MINSEA"},
+        ]
+    )
+    client.get_markets = AsyncMock(return_value=[])
+    client.get_candlesticks = AsyncMock()
+
+    st = asyncio.run(
+        mod.backfill_series(
+            client,
+            FakeDb(),
+            series_ticker="KXNFLREC",
+            season=2026,
+            series=SERIES,
+            resolver=MagicMock(),
+            done=set(),
+        )
+    )
+
+    assert st.events == 2
+    assert st.other_season_events == 1 and st.empty_events == 1
+    assert st.markets == 0 and st.candles == 0 and st.errors == 0
+    client.get_candlesticks.assert_not_called()
+
+
+def test_exit_code_scopes_the_rotation_signature_to_the_requested_season():
+    # The 09-07 KXNFLREC shape — every listed event a last-season stub: nothing of
+    # ours was lost, so no detection.
+    assert (
+        mod.exit_code(mod.BackfillStats(events=161, other_season_events=161, candles=0, skipped=0))
+        == 0
+    )
+    # ONE in-season event rotated out with nothing written IS the signature.
+    assert (
+        mod.exit_code(mod.BackfillStats(events=161, other_season_events=160, candles=0, skipped=0))
+        == 2
+    )
+    # Skipped still counts as work beside other-season stubs.
+    assert (
+        mod.exit_code(mod.BackfillStats(events=2, other_season_events=1, candles=0, skipped=1)) == 0
+    )
+    # Breakage still outranks everything.
+    assert (
+        mod.exit_code(
+            mod.BackfillStats(events=161, other_season_events=161, candles=0, skipped=0, errors=1)
+        )
+        == 1
+    )
+
+
 def test_backfill_series_missing_open_time_errors_and_skips_candles(monkeypatch):
     """No datetime.now() fallback for open_time/close_time: missing/invalid ->
     errors += 1, logged, skipped — the ticker is never marked done."""

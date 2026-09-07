@@ -2,10 +2,30 @@ from __future__ import annotations
 
 import pytest
 
-from sibyl.domains.nfl_props.parser import NFLPropsContractParser, parse_prop_ticker
+from sibyl.domains.nfl_props.parser import (
+    NFLPropsContractParser,
+    event_ticker_season,
+    parse_prop_ticker,
+)
 from sibyl.domains.nfl_props.series import load_series
 
 SERIES = load_series()
+
+
+@pytest.mark.parametrize(
+    "event_ticker,expected",
+    [
+        ("KXNFLREC-25NOV30MINSEA", 2025),
+        ("KXNFLPASSYDS-26JAN11SFLAR", 2025),  # January belongs to the previous autumn's season
+        ("KXNFLPASSYDS-26SEP10SFLAR", 2026),
+        ("kxnflrec-25nov30minsea", 2025),  # case-insensitive, like parse_prop_ticker
+        ("KXNFLREC-25XYZ30MINSEA", None),  # unknown month token
+        ("KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350", None),  # a MARKET ticker is not an event
+        ("garbage", None),
+    ],
+)
+def test_event_ticker_season(event_ticker: str, expected: int | None) -> None:
+    assert event_ticker_season(event_ticker) == expected
 
 
 @pytest.mark.parametrize(

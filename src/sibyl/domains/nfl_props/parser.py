@@ -147,6 +147,30 @@ def parse_prop_ticker(ticker: str, series: dict[str, PropSeries]) -> PropTicker 
     )
 
 
+_EVENT_TICKER = re.compile(
+    r"^(?P<series>KXNFL[A-Z]+)-(?P<yy>\d{2})(?P<mon>[A-Z]{3})(?P<dd>\d{2})(?P<teams>[A-Z]{4,6})$"
+)
+
+
+def event_ticker_season(event_ticker: str) -> int | None:
+    """The NFL season an EVENT ticker (``KXNFLREC-25NOV30MINSEA``) belongs to, or None.
+
+    The market-ticker grammar above carries the same date token; this reads it
+    off the event prefix alone, for events whose markets the venue has already
+    rotated out — ``/markets?event_ticker`` returns nothing, so there is no
+    market ticker left to parse. Same Jan/Feb rule as :func:`parse_prop_ticker`.
+    A market ticker (three dash-separated parts) is not an event ticker: None.
+    """
+    m = _EVENT_TICKER.match(event_ticker.upper())
+    if not m:
+        return None
+    month = _MONTH_MAP.get(m.group("mon"))
+    if month is None:
+        return None
+    cal_year = 2000 + int(m.group("yy"))
+    return cal_year - 1 if month <= 2 else cal_year
+
+
 class NFLPropsContractParser(ContractParser):
     """ContractParser for the observer; registered ahead of ``nfl`` in Phase 1."""
 

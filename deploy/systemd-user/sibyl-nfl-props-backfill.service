@@ -15,7 +15,9 @@
 # Deploy (gmk): scripts/sync_user_units.sh; systemctl --user daemon-reload;
 #               systemctl --user enable --now sibyl-nfl-props-backfill.timer
 # Exit 1 = breakage (an API/DB error on any series), exit 2 = detection (events
-# listed, no candles written, nothing skipped). SuccessExitStatus=0, so both are
+# OF THE --season BEING BACKFILLED listed, no candles written, nothing skipped;
+# last season's rotated-out stubs are counted apart and never trip it — pre-season
+# they are the whole settled listing). SuccessExitStatus=0, so both are
 # unit failures and page via OnFailure (sibyl-alert@ is the user-scope template —
 # OnFailure only resolves units in the SAME scope).
 Description=Sibyl NFL prop history backfill (weekly, resumable, record-only)

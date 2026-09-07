@@ -21,8 +21,11 @@ is unscoped by season because nfl_prop_ladder_snapshots carries no `season`
 column (the ticker's season lives in the ticker text; migration 064).
 
 Exit codes: 0 ok · 1 BREAKAGE (an API/DB error on any series) · 2 DETECTION
-(events were listed but no candles were written AND nothing was skipped as
-already-done — a fully caught-up run skips, which is work, not a silent empty).
+(events of THE SEASON BEING BACKFILLED were listed but no candles were written
+AND nothing was skipped as already-done — a fully caught-up run skips, which is
+work, not a silent empty). Rotated-out stubs from another season are counted
+apart and never trip it: pre-season the settled listing is nothing but last
+season's leftovers.
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sibyl.db import SibylDatabase
-from sibyl.domains.nfl_props.parser import PropTicker, parse_prop_ticker
+from sibyl.domains.nfl_props.parser import PropTicker, event_ticker_season, parse_prop_ticker
 from sibyl.domains.nfl_props.players import PlayerResolver
 from sibyl.domains.nfl_props.series import PropSeries, load_series, series_for_season
 from sibyl.domains.nfl_props.store import (
@@ -61,6 +64,10 @@ class BackfillStats:
     unresolved: int = 0
     no_candles: int = 0
     empty_events: int = 0  # listed event with zero markets = rotated out
+    # A rotated-out stub from ANOTHER season (last season's games outlive their
+    # markets in the settled listing). Not this run's loss, so not part of the
+    # rotation signature `exit_code` reads — see its docstring.
+    other_season_events: int = 0
     errors: int = 0
 
 
@@ -162,6 +169,22 @@ async def backfill_series(
         st.events += 1
         markets = await client.get_markets(event_ticker=ev["event_ticker"])
         if not markets:
+            ev_season = event_ticker_season(ev["event_ticker"])
+            if ev_season is not None and ev_season != season:
+                # gmk 2026-09-01 / 09-07 (pre-season, --season 2026): KXNFLREC
+                # listed 161 settled events, every one a 25NOV/25DEC game whose
+                # markets Kalshi had rotated out — events=161, markets=0,
+                # skipped=0 read as "this season's markets rotated out" and
+                # paged for a loss that never happened. Another season's stub
+                # is counted on its own and stays out of the detection.
+                st.other_season_events += 1
+                logger.info(
+                    "%s: rotated out, season %d (backfilling %d) — ignored",
+                    ev["event_ticker"],
+                    ev_season,
+                    season,
+                )
+                continue
             st.empty_events += 1
             logger.warning(
                 "%s lists but has no retrievable markets (rotated out?)", ev["event_ticker"]
@@ -246,10 +269,17 @@ def exit_code(st: BackfillStats) -> int:
     ``skipped`` counts as work: a caught-up ``--resume`` run legitimately writes zero
     candles because every market already has its candlestick history, and that must
     not read as the rotation signature either (Ruling 16a).
+
+    ``other_season_events`` do not count as listed: the detection is scoped to the
+    season being backfilled. Pre-season, every settled event under a series can be a
+    rotated-out stub from LAST season (gmk 2026-09-07: KXNFLREC 161/161), and reading
+    that as "this season's markets rotated out" exits 2 and pages for a loss that
+    never happened. An in-season stub with nothing written still trips it.
     """
     if st.errors > 0:
         return 1
-    return 2 if (st.events > 0 and st.candles == 0 and st.skipped == 0) else 0
+    in_season_events = st.events - st.other_season_events
+    return 2 if (in_season_events > 0 and st.candles == 0 and st.skipped == 0) else 0
 
 
 async def _main(args: argparse.Namespace) -> int:
