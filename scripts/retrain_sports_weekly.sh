@@ -67,23 +67,50 @@ CURRENT_YEAR="$(date -u +%Y)"
 # (Jan-Aug: zero completed games for the new label) — e.g. an August 2026
 # run must validate on the COMPLETE 2025 season, which is exactly the v5
 # gate's pre-season holdout. Post-Super-Bowl the arithmetic still lands
-# on the freshest complete season (Feb 2027: 2027-1 = 2026). The ONLY
-# gap is the ~10 days between Sep 1 and week-1 completion: that one run
-# targets a zero-game season, the trainer fails, set -e aborts pre-gate
-# (production untouched), and the next Sunday self-heals — expected,
-# fail-and-wait by design (panel-reviewed; a games-exist pre-check would
-# couple this wrapper to the DB for two noisy-but-safe runs per year).
-# 10# forces base-10: date +%m zero-pads, and a bare "08"/"09" is invalid
-# OCTAL in bash arithmetic — the comparison silently fails (=false) exactly
-# in August/September (caught by the anchor-date tests; ingest-odds-smart.sh
-# guards the same hazard).
+# on the freshest complete season (Feb 2027: 2027-1 = 2026).
+#
+# Early-September gap: NFL Week 1 opens on the Thursday after Labor Day
+# (Labor Day is the first Monday of September, Sep 1-7; so the Week-1
+# Thursday kickoff is Sep 4-10 and Monday Night Football closes Week 1 no
+# later than Sep 14). Game results are ingested by sibyl-ingest-nfl.timer on
+# Tuesdays 09:00 UTC, so Week 1 is in the DB no earlier than Tue Sep 9 and
+# no later than Tue Sep 15. A Sunday retrain on Sep 6 2026 (OPS #3173; Labor
+# Day was Sep 7) targeted val_season=2026 with zero ingested games -> empty
+# validation split -> exit 1. Stepping back while day < 15 in September
+# guarantees no Sunday run targets the current season before Week 1 has been
+# ingested: every Sunday with day >= 15 is after the latest possible Week-1
+# ingest. The cutoff is year-invariant and deliberately conservative — when
+# Labor Day is Sep 1, Week 1 is ingested by Tue Sep 9 yet the Sun Sep 14 run
+# still steps back (one week of freshness traded for a rule with no calendar
+# lookup).
+#
+# This REPLACES the #1253 fail-and-wait canary for Sep 1-14 (that run used
+# to fail loudly by design). Consequence, stated so nobody mistakes an early-
+# September success for the old behaviour: an NFL ingestion outage is now
+# first detectable at the first Sunday with day >= 15, exactly as on main
+# from that date on — a delay of at most two weeks. Accepted because the old
+# early-September failure was EXPECTED in every Labor-Day position and so
+# carried no outage information, and the stepped-back run retrains on the
+# same complete prior season the late-August run already used (paper
+# registry; an identical retrain cannot clear the sports promotion gate's
+# +0.01 accuracy delta).
+#
+# 10# forces base-10: date +%m/%d zero-pads, and bare "08"/"09" are INVALID
+# octal in bash arithmetic (bash errors) — "06" is valid octal (= 6), but 10#
+# is kept on both expansions for uniformity. Caught by the anchor-date tests;
+# ingest-odds-smart.sh guards the same hazard.
+#
 # MLB off-season window (documented 2026-07-11): MLB seasons are calendar-year
 # and start late March, so every Sunday run Jan..late-Mar passes a --val-season
 # with zero completed games -> temporal split raises "Validation set is empty"
-# -> set -e aborts pre-gate. Same fail-and-wait class as the NFL Sep gap, just
-# ~13 weeks long; the first post-Opening-Day Sunday self-heals.
-if [[ "$DOMAIN" == "nfl" && "$((10#$(date -u +%m)))" -lt 9 ]]; then
-    CURRENT_YEAR="$((CURRENT_YEAR - 1))"
+# -> set -e aborts pre-gate: fail-and-wait by design, ~13 weeks long; the
+# first post-Opening-Day Sunday self-heals.
+if [[ "$DOMAIN" == "nfl" ]]; then
+    _MONTH="$((10#$(date -u +%m)))"
+    _DAY="$((10#$(date -u +%d)))"
+    if [[ "$_MONTH" -lt 9 ]] || [[ "$_MONTH" -eq 9 && "$_DAY" -lt 15 ]]; then
+        CURRENT_YEAR="$((CURRENT_YEAR - 1))"
+    fi
 fi
 TRAILING_4="$((CURRENT_YEAR - 4))"
 

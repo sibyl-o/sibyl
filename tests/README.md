@@ -1,6 +1,6 @@
 # Tests
 
-Test suite for Sibyl. 1891 `.py` files under `tests/` (1786 `test_*.py`; snapshot 2026-09-01) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 1912 `.py` files under `tests/` (1806 `test_*.py`; snapshot 2026-09-05) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 
@@ -41,8 +41,8 @@ the module table, which is recursive).
   │                                   MCP contract · deribit/options/v17-cohort · schema ·
   │                                   temporal safety · risk cascade · deployment configs
   │
-  └── unit/                        1608 files — self-contained, no external deps
-      ├── scripts/            172     Script-level guards, audits, sync/roster tooling
+  └── unit/                        1740 files — self-contained, no external deps
+      ├── scripts/            196     Script-level guards, audits, sync/roster tooling
       ├── monitoring/         190     PnL, alerts, calibration, portal routes, incidents, scoreboard
       │   └── opportunities/    9
       ├── learning/           116     Calibration, drift, stacking, alpha ledger, playbooks
@@ -64,8 +64,8 @@ the module table, which is recursive).
       │   ├── crypto_rv_overlay/ 9 · sleeves/ 8
       ├── execution/           85     Live trader, executor, arb, microprice, robustness
       │   └── csp_executor/    13
-      ├── research/            56     Registry, scout, tournament, digest
-      │   └── rsi_experiment/   2     RSI run-3 pooled verdict / null-shard replay
+      ├── research/            70     Registry, scout, tournament, digest
+      │   └── rsi_experiment/  21     A6/A7/A9 collector/derivation/corpus/seam/stats/artifacts suites + canary-instrument + harness/conftest-timeout
       ├── cli/                 49     Factory, CLI sub-modules, soak tests
       ├── risk/                38     6-layer risk hierarchy + Greeks/multi-leg limits
       ├── exchanges/           28     kalshi · polymarket · alpaca · kraken · ibkr ·
@@ -208,7 +208,7 @@ in `integration/_fakes.py`. The factory functions require no external services.
 | domains/economics | 30 | ~570 |
 | Other (scripts, research, cli, exchanges, autopilot, optim, positions, doctor, etc.) | 556 | ~8850 |
 
-> Basis: `test_*.py` files under `tests/unit/` only — 1608 files, 29,546 raw `def test_`
+> Basis: `test_*.py` files under `tests/unit/` only — 1740 files (snapshot 2026-09-05); raw `def test_` counts drift with it
 > (integration tests, conftest and fixture modules sit outside the table; the 30,474
 > *collected* unit count is higher because it expands `@pytest.mark.parametrize`).
 > File counts are **recursive** per module. Named rows are exact; Other is the computed

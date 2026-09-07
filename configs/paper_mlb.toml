@@ -31,13 +31,15 @@ log_dir = "logs/trading"
 
 [domains.mlb]
 enabled = true
-model_dir = "@production"    # follow registry production MLB model (sports_promotion gate auto-promotes; was pinned models/mlb_v2)
-# ADR-025: blend OFF — the Bayesian posterior's fixed effects were trained on
-# the removed leaky season-cumulative family; blending leak-fitted
-# coefficients into the honest rebaseline would reintroduce the bias. Also
-# makes gate-object == deployed-object (the #1049 gate scores XGB+beta-cal).
-# Revisit as an iteration candidate once an honest posterior re-fit ships.
-bayesian_blend = 0.0
+# 2026-08-08 ADR-025 look-1 VERDICT=FAIL (delta=+0.0139 vs market; Brier 0.2592 > 0.25 ceiling — failed BOTH legs).
+# mlb_20260712 production status REVOKED per docs/runbooks/jul20-checkpoint-2026.md section 1.
+# get_production(mlb) is now None, so "@production" would crash _resolve_model_dir on restart
+# and strand the 10-position open book (settles run in-daemon). Pinned explicitly instead:
+# the daemon keeps serving the DEPRECATED artifact as a PAPER-ONLY challenger book and keeps
+# settling. RESTORE "@production" when a successor promotes; until then sports_promotion
+# gate flips will NOT reach this daemon.
+model_dir = "models/mlb_20260712"
+bayesian_blend = 0.0  # ADR-025: leak-era posterior; re-enable only via honest re-fit
 
 [trader]
 mode = "paper"

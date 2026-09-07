@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl put-write timer (Monday 10:00 ET)
+Description=Sibyl put-write timer (Monday 10:00 CT)
 
 [Timer]
 # Monday 10:00 Central (11:00 ET) — market open + liquid option chain;

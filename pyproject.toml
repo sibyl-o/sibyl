@@ -317,6 +317,19 @@ constraint-dependencies = [
     # uv — if h2 ever leaves the resolution graph. Drop it once nothing in the
     # tree pulls httpx[http2], rather than leaving it as archaeology.
     "h2>=4.4.1",
+
+    # nltk: GHSA-m4rf-3fr8-xwx3 (CRITICAL) plus nine further Dependabot
+    # alerts (GHSA-6hwm-xvph-95vm, GHSA-5gh2-94qg-qppq, GHSA-qx2g-xrx7-vfh8,
+    # five MEDIUM, one LOW), all patched in 3.10.3. Transitive only — reaches
+    # us via textblob (extra `nfl`), imported solely by
+    # domains/nfl/ingestion/ingest_news.py and run by sibyl-ingest-news.timer
+    # every 2 h. NOT covered: GHSA-8mgp-746c-j5xp (HIGH, model-artifact path
+    # bypass) has no upstream fix as of 3.10.3 and stays open — a floor
+    # cannot address it; revisit when nltk ships one.
+    #
+    # REMOVAL CONDITION: same inert-constraint hazard as h2 — drop this entry
+    # when textblob (and with it nltk) leaves the resolution graph.
+    "nltk>=3.10.3",
 ]
 
 # Linux (ROCm 6.4 production) + macOS (dev).

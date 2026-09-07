@@ -47,6 +47,10 @@ from sibyl.trading.festina import (
     SignalValue,
     verdict_from_score,
 )
+from sibyl.trading.festina.plan_freshness import (
+    DEFAULT_MAX_RUN_AGE_HOURS,
+    stale_run_reason,
+)
 from sibyl.trading.festina.runner import FestinaRunResult, run_pipeline
 from sibyl.trading.festina.sources import SignalSource
 
@@ -1436,6 +1440,26 @@ def execute(
         0.05, "--max-position", help="Per-name weight cap (fraction)."
     ),
     max_positions: int = typer.Option(20, "--max-positions"),
+    max_run_age_hours: int = typer.Option(
+        DEFAULT_MAX_RUN_AGE_HOURS,
+        "--max-run-age-hours",
+        min=1,
+        help=(
+            "Refuse to execute a plan older than this many hours. Festina's "
+            "cadence is weekly, so a plan older than a few days is from a "
+            "previous cycle."
+        ),
+    ),
+    allow_stale_run_id: int = typer.Option(
+        0,
+        "--allow-stale-run-id",
+        help=(
+            "Break-glass: execute THIS run id even if it is stale. Deliberately "
+            "scoped to one run rather than a blanket disable — a blanket flag "
+            "pasted into the systemd unit would silently disable the guard "
+            "forever, while a run id is superseded next cycle."
+        ),
+    ),
     min_conviction: float = typer.Option(
         0.3,
         "--min-conviction",
@@ -1723,6 +1747,8 @@ def execute(
             covariance_lambda=covariance_lambda,
             mu_shrinkage=mu_shrinkage,
             proportional_gamma=proportional_gamma,
+            max_run_age_hours=max_run_age_hours,
+            allow_stale_run_id=allow_stale_run_id,
         )
     )
 
@@ -1846,6 +1872,8 @@ async def _execute_async(
     covariance_lambda: float = 0.0,
     mu_shrinkage: float = 0.0,
     proportional_gamma: float = 0.0,
+    max_run_age_hours: int = DEFAULT_MAX_RUN_AGE_HOURS,
+    allow_stale_run_id: int = 0,
 ) -> None:
     from datetime import UTC, datetime
 
@@ -1883,6 +1911,24 @@ async def _execute_async(
         raise typer.Exit(code=1)
 
     actual_run_id: int = row["run_id"]
+
+    # A plan from a previous cycle must not be traded. `get_latest()` returns
+    # the most recent run whatever its age, and the systemd unit's
+    # `After=sibyl-festina-run.service` ORDERS but does not PULL — there is no
+    # `Wants=`. So a failed or skipped festina-run leaves this timer firing 45
+    # minutes later against last week's conviction scores, additively, logging
+    # an ordinary-looking `Placed: N`. See trading/festina/plan_freshness.py.
+    stale = stale_run_reason(row.get("run_at"), max_age_hours=max_run_age_hours)
+    if stale is not None:
+        if allow_stale_run_id == actual_run_id:
+            console.print(
+                f"[yellow]Break-glass: executing STALE run {actual_run_id} "
+                f"because --allow-stale-run-id={allow_stale_run_id} names it.[/] {stale}"
+            )
+        else:
+            console.print(f"[red]Refusing to execute run {actual_run_id}:[/] {stale}")
+            raise typer.Exit(code=2)
+
     scores_payload = row.get("scores") or {}
     if not scores_payload:
         console.print(f"[yellow]Run {actual_run_id} has empty scores[/]")

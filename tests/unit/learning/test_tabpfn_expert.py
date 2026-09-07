@@ -195,6 +195,21 @@ class TestTabPFNExpertPersistence:
         config = json.loads((save_dir / "config.json").read_text())
         assert config["n_ensemble"] == 8
 
+    def test_save_atomic_no_orphan_tmp(self, expert, tmp_path):
+        """CKPT-FU-2: atomic writes leave only the three final files."""
+        X = np.array([[1.0, 2.0], [3.0, 4.0]])
+        y = np.array([0, 1])
+        expert.fit(X, y)
+
+        save_dir = tmp_path / "tabpfn"
+        expert.save(save_dir)
+
+        assert {p.name for p in save_dir.iterdir()} == {
+            "X_train.npy",
+            "y_train.npy",
+            "config.json",
+        }
+
     def test_save_unfitted_raises(self, expert, tmp_path):
         """Cannot save before fitting."""
         with pytest.raises(ValueError, match="Cannot save unfitted"):

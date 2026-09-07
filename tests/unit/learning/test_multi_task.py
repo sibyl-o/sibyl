@@ -436,3 +436,68 @@ class TestTorchUnavailable:
             from sibyl.learning.multi_task import MultiTaskModel
 
             MultiTaskModel({"x": 5})
+
+
+@pytest.mark.skipif(not HAS_TORCH, reason="torch required")
+class TestMultiTaskCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load()."""
+
+    def _make_fitted_model(self):
+        from sibyl.learning.multi_task import MultiTaskModel
+
+        model = MultiTaskModel(DOMAIN_DIMS, TINY_CONFIG)
+        model.fit(_make_all_domain_data(), verbose=False)
+        return model
+
+    def test_save_load_records_matching_hash(self, tmp_path) -> None:
+        import hashlib
+        import json
+
+        from sibyl.learning.multi_task import MultiTaskModel
+
+        model = self._make_fitted_model()
+        save_dir = tmp_path / "multi_task"
+        model.save(str(save_dir))
+
+        config = json.loads((save_dir / "config.json").read_text())
+        assert "weights_sha256" in config
+
+        actual = hashlib.sha256((save_dir / "model.pt").read_bytes()).hexdigest()
+        assert config["weights_sha256"] == actual
+
+        loaded = MultiTaskModel.load(str(save_dir))
+        assert loaded.is_fitted
+
+    def test_torn_pair_raises_checkpoint_integrity_error(self, tmp_path) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+        from sibyl.learning.multi_task import MultiTaskModel
+
+        model = self._make_fitted_model()
+        other = self._make_fitted_model()
+
+        save_dir = tmp_path / "multi_task"
+        model.save(str(save_dir))
+        other_dir = tmp_path / "multi_task_other"
+        other.save(str(other_dir))
+
+        (save_dir / "model.pt").write_bytes((other_dir / "model.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            MultiTaskModel.load(str(save_dir))
+
+    def test_legacy_artifact_without_hash_still_loads(self, tmp_path) -> None:
+        import json
+
+        from sibyl.learning.multi_task import MultiTaskModel
+
+        model = self._make_fitted_model()
+        save_dir = tmp_path / "multi_task"
+        model.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["weights_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = MultiTaskModel.load(str(save_dir))
+        assert loaded.is_fitted

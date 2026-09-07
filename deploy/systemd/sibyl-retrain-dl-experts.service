@@ -5,6 +5,17 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Run as sibyl, mirroring retrain-mlb (audit 2026-06-09 #37 precedent): as
+# root this system-scope unit wrote artifacts whose OWNERSHIP survived only
+# because in-place writes reuse the old inode — the #2101 atomic saves mint
+# NEW inodes via os.replace, so a root run would leave root-owned model
+# files for the sibyl-user daemons (TODOS CKPT-FU-1; the _carry_meta chown
+# in atomic_io is the belt, this is the suspenders). sibyl carries the
+# render+video groups, so ROCm access is unchanged.
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
+Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/scripts/retrain_dl_experts_weekly.sh

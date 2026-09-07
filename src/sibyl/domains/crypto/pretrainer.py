@@ -32,6 +32,7 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+from sibyl.atomic_io import atomic_torch_save  # noqa: E402
 from sibyl.learning.device import get_device  # noqa: E402
 
 try:
@@ -207,11 +208,13 @@ class MaskedAutoencoderPretrainer:
                 logger.info("MAE early stop at epoch %d", epoch + 1)
                 break
 
-        # Save encoder weights
+        # Save encoder weights. Single artifact, no paired config file to
+        # hash-verify against (this is a standalone pretraining output, not a
+        # save()/load() checkpoint pair) — atomic write only.
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         encoder_path = output_dir / "pretrained_encoder.pt"
-        torch.save(best_state, encoder_path)
+        atomic_torch_save(best_state, encoder_path)
         logger.info(
             "MAE encoder saved to %s (loss=%.6f, %d epochs)", encoder_path, best_loss, epoch + 1
         )

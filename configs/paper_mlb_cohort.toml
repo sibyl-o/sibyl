@@ -1,0 +1,28 @@
+# MLB cohort shadow config — /etc/sibyl/paper-mlb-cohort.toml (gmk)
+#
+# Roster updated 2026-07-22 (operator-approved): the previous roster referenced
+# mlb_v3 + mlb_bayesian_v1 whose model dirs no longer exist on gmk, leaving the
+# daemon dead-idling ("cohort not ready", the #1382 class). Current roster =
+# registered, on-disk, non-production challengers so the WS1 PR-3 alpha-ledger
+# mirror accrues pairable challenger evidence (production = mlb_20260712).
+# Previous file: /etc/sibyl/paper-mlb-cohort.toml.bak-20260722
+
+cohort_version = "v1"
+models_root = "/home/sibyl/sibyl/models"
+decisions_path = "/home/sibyl/sibyl/data/validator_decisions.jsonl"
+cycle_seconds = 1800  # 30 min — MLB games slate is dense intra-day
+
+[[predictors]]
+model_id = "mlb_20260719"
+model_kind = "xgboost_binary"
+
+[[predictors]]
+model_id = "mlb_mkt_20260712"
+model_kind = "xgboost_binary"
+
+[[predictors]]
+model_id = "mlb_honest_20260711"
+model_kind = "xgboost_binary"
+
+[base_signal]
+side = "yes"

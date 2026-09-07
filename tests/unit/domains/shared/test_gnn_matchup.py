@@ -573,3 +573,117 @@ class TestSaveLoad:
         assert meta["n_heads"] == 8
         assert meta["fitted"] is True
         assert meta["input_dim"] == node_features.shape[1]
+
+
+@pytestmark_torch
+@pytest.mark.skipif(not HAS_TORCH, reason="torch required")
+class TestGNNMatchupCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load().
+
+    encoder.pt is the hash-verified PRIMARY paired with config.json;
+    classifier.pt is an atomic-but-unverified RESIDUAL (see save()'s comment).
+    """
+
+    def _make_fitted_model(self, synthetic_graph):
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupConfig, GNNMatchupModel
+
+        node_features, edge_index, labels = synthetic_graph
+        model = GNNMatchupModel(config=GNNMatchupConfig(n_epochs=3, hidden_dim=16, n_layers=2))
+        model.fit(node_features, edge_index, labels)
+        return model
+
+    def test_save_load_records_matching_hash(self, synthetic_graph, tmp_path) -> None:
+        import hashlib
+
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
+
+        model = self._make_fitted_model(synthetic_graph)
+        save_dir = tmp_path / "gnn_matchup"
+        model.save(str(save_dir))
+
+        config = json.loads((save_dir / "config.json").read_text())
+        assert "weights_sha256" in config
+
+        actual = hashlib.sha256((save_dir / "encoder.pt").read_bytes()).hexdigest()
+        assert config["weights_sha256"] == actual
+
+        loaded = GNNMatchupModel.load(str(save_dir))
+        assert loaded.is_fitted
+
+    def test_torn_pair_raises_checkpoint_integrity_error(self, synthetic_graph, tmp_path) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
+
+        model = self._make_fitted_model(synthetic_graph)
+        other = self._make_fitted_model(synthetic_graph)
+
+        save_dir = tmp_path / "gnn_matchup"
+        model.save(str(save_dir))
+        other_dir = tmp_path / "gnn_matchup_other"
+        other.save(str(other_dir))
+
+        # Tear the PRIMARY (encoder.pt) — the one hash-verified by config.json.
+        (save_dir / "encoder.pt").write_bytes((other_dir / "encoder.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            GNNMatchupModel.load(str(save_dir))
+
+    def test_legacy_artifact_without_hash_still_loads(self, synthetic_graph, tmp_path) -> None:
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
+
+        model = self._make_fitted_model(synthetic_graph)
+        save_dir = tmp_path / "gnn_matchup"
+        model.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["weights_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = GNNMatchupModel.load(str(save_dir))
+        assert loaded.is_fitted
+
+    def test_torn_residual_raises_checkpoint_integrity_error(
+        self, synthetic_graph, tmp_path
+    ) -> None:
+        """Panel HIGH: a crash between the residual write and the pair commit
+        must fail loud too, not just a torn PRIMARY.
+
+        Corrupts the residual's bytes directly (flip the last byte) rather
+        than swapping in a second independently-trained model's weights --
+        fit() calls a hard-coded torch.manual_seed(42), so "train twice,
+        hope they differ" is a no-op-tear trap here (confirmed: two fits on
+        identical data can produce byte-identical classifier weights). A
+        direct byte flip guarantees a hash mismatch with zero dependence on
+        training determinism.
+        """
+        from sibyl.atomic_io import CheckpointIntegrityError
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
+
+        model = self._make_fitted_model(synthetic_graph)
+        save_dir = tmp_path / "gnn_matchup"
+        model.save(str(save_dir))
+
+        residual_path = save_dir / "classifier.pt"
+        original = residual_path.read_bytes()
+        residual_path.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
+
+        with pytest.raises(CheckpointIntegrityError):
+            GNNMatchupModel.load(str(save_dir))
+
+    def test_legacy_residual_without_hash_still_loads(self, synthetic_graph, tmp_path) -> None:
+        """Back-compat: an artifact saved before classifier_sha256 existed
+        (but WITH weights_sha256 for the primary) still loads."""
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
+
+        model = self._make_fitted_model(synthetic_graph)
+        save_dir = tmp_path / "gnn_matchup"
+        model.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["classifier_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = GNNMatchupModel.load(str(save_dir))
+        assert loaded.is_fitted

@@ -9,6 +9,7 @@ Wants=network-online.target
 ConditionACPower=true
 
 [Service]
+# Deliberately root: reads /etc/sibyl/env.backup-only (0600 root:root) and owns the root:root 0700 borg repo (restore-drill lock parity)
 Type=oneshot
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/borg.env
