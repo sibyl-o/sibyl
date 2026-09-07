@@ -974,6 +974,11 @@ class LiveTrader:
         # lazily on the first warning that needs them (a DB handle per warning
         # would be a leak) and never on the signal path.
         self._temporal_providers: list[Any] | None = None
+        # One entry — today's verdict for this book's domain. Recomputed on the
+        # ET midnight rollover, never on a threshold tick (panel, PR #2145).
+        self._temporal_note_cache: dict[tuple[str, Any], str] = {}
+        # Bound on the off-loop lookup; a slow Postgres yields "timed out", not a stall.
+        self._temporal_note_timeout_s: float = 1.0
         self._transient_errors = 0  # H11: track transient error count
         self._price_feed_failures = 0  # H12: track consecutive price feed failures
 
@@ -1254,8 +1259,8 @@ class LiveTrader:
 
         return domain_from_checkpoint_path(getattr(self._config, "checkpoint_path", ""))
 
-    def _expected_activity_note(self) -> str:
-        """``expected: <state> (<why>)`` for the empty-cycle warning. NEVER raises.
+    async def _expected_activity_note(self) -> str:
+        """``expected: <state> (<why>)`` for the empty-cycle warning. NEVER raises, never stalls.
 
         Was this quiet EXPECTED? Answered by `sibyl.temporal` — should this
         domain have produced work on this civil day — as ACTIVE / QUIET /
@@ -1281,17 +1286,45 @@ class LiveTrader:
 
             from sibyl.temporal.registry import expectation
 
-            if self._temporal_providers is None:
-                from sibyl.temporal.wiring import default_providers
-
-                self._temporal_providers = default_providers()
             domain = self._process_ledger_domain() or ""
             # Civil day in the venue/operator zone. A 19:00 ET cycle is still
             # "today" here though it is tomorrow in UTC, and every clock the
             # layer reads is ET-based. Basis, not precision.
             today = _dt.now(ZoneInfo("America/New_York")).date()
-            verdict = expectation(domain, today, providers=self._temporal_providers)
-            return f"expected: {verdict.state.value} ({verdict.reason})"
+
+            # The verdict is a per-civil-day fact. Panel review (PR #2145):
+            # re-querying it on every threshold-th empty cycle ran two SQL
+            # statements every ~50s per idle book, forever, on the pool the
+            # book trades through — for a log line. Memoised on (domain, day),
+            # so the ET midnight rollover recomputes and nothing else does.
+            key = (domain, today)
+            cached = self._temporal_note_cache.get(key)
+            if cached is not None:
+                return cached
+
+            if self._temporal_providers is None:
+                from sibyl.temporal.wiring import default_providers
+
+                self._temporal_providers = default_providers()
+            providers = self._temporal_providers
+
+            # `fetch_all_dicts` is synchronous psycopg2. Called inline it would
+            # BLOCK the event loop for the statement's duration; "never raises"
+            # is not "never stalls". Off the loop, and bounded: a slow Postgres
+            # yields an honest "timed out" note and the cycle continues.
+            note = await asyncio.wait_for(
+                asyncio.to_thread(expectation, domain, today, providers=providers),
+                timeout=self._temporal_note_timeout_s,
+            )
+            text = f"expected: {note.state.value} ({note.reason})"
+            self._temporal_note_cache = {key: text}  # one entry: today's
+            return text
+        except TimeoutError:
+            # Deliberately NOT cached: the next warning gets another bounded try.
+            return (
+                f"expected: unknown (temporal lookup timed out after "
+                f"{self._temporal_note_timeout_s:.1f}s — not cached, will retry)"
+            )
         except Exception as exc:  # noqa: BLE001 — a monitoring note must never kill a cycle
             return f"expected: unknown (temporal layer raised {type(exc).__name__}: {exc})"
 
@@ -2176,7 +2209,7 @@ class LiveTrader:
                     "No signals for %d consecutive cycles (%d contracts polled) — %s",
                     self._consecutive_empty_cycles,
                     len(self._config.contract_ids),
-                    self._expected_activity_note(),
+                    await self._expected_activity_note(),
                 )
         else:
             self._consecutive_empty_cycles = 0

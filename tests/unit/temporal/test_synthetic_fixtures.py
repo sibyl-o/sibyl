@@ -137,24 +137,27 @@ class TestReplayOneDefectsThroughTheRealRegistry:
 
 
 class TestOtherDomainsOnDaysTheLedgerNeverSaw:
-    def test_equities_on_a_saturday_is_QUIET_by_venue_even_with_coverage(self):
-        sat = date(2026, 10, 17)
-        v = expectation(
-            "equities",
-            sat,
-            providers=_stack(ScheduleWindow(frozenset({sat}), date(2027, 1, 1), "x")),
-        )
-        assert v.state is Expectation.QUIET
-        assert "NYSE closed" in v.reason
-
-    def test_equities_on_the_following_monday_is_ACTIVE(self):
-        mon = date(2026, 10, 19)
-        v = expectation(
-            "equities",
-            mon,
-            providers=_stack(ScheduleWindow(frozenset({mon}), date(2027, 1, 1), "x")),
-        )
-        assert v.state is Expectation.ACTIVE
+    def test_equities_reads_UNKNOWN_while_its_venue_clock_still_answers(self):
+        """Panel review (PR #2145): "always covered" read ACTIVE on 16 of 21
+        sessions for a weekly book — wrong three days in four. The composed
+        verdict is now honestly UNKNOWN (coverage is declared NO_SOURCE_YET and
+        UNKNOWN never collapses), but the VENUE clock must still be proven
+        end-to-end: Saturday closed with the next open as evidence, Monday open.
+        A verdict that went UNKNOWN because every clock went dark would pass a
+        weaker test; this one reads the individual clocks."""
+        sat, mon = date(2026, 10, 17), date(2026, 10, 19)
+        w = ScheduleWindow(frozenset({sat, mon}), date(2027, 1, 1), "x")
+        for day, venue_state, venue_text in (
+            (sat, Expectation.QUIET, "NYSE closed"),
+            (mon, Expectation.ACTIVE, "NYSE session"),
+        ):
+            v = expectation("equities", day, providers=_stack(w))
+            assert v.state is Expectation.UNKNOWN, (day, v.reason)
+            by_clock = {r.clock: r for r in v.readings}
+            assert by_clock["venue_session"].state is venue_state, (day, v.reason)
+            assert venue_text in by_clock["venue_session"].reason
+            assert by_clock["event_coverage"].state is Expectation.UNKNOWN
+            assert "weekly book" in by_clock["event_coverage"].reason
 
     def test_weather_is_ACTIVE_on_all_three_clocks_every_day(self):
         for d in (date(2026, 7, 4), date(2026, 12, 25), date(2027, 1, 1)):

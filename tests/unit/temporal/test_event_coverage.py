@@ -23,11 +23,15 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+import pytest
+
 from sibyl.temporal import Expectation
 from sibyl.temporal.event_coverage import (
     ACTIVE_LOOKAHEAD_DAYS,
     ALWAYS_COVERED,
     FORWARD_HORIZON_DAYS,
+    NO_SOURCE_YET,
+    SCHEDULED,
     EventCoverageProvider,
     ScheduleWindow,
 )
@@ -178,23 +182,44 @@ class TestContinuousDomains:
         """Kalshi lists a high-temperature contract for every city every day."""
         assert "weather" in ALWAYS_COVERED
 
-    def test_economics_is_always_covered_because_releases_are_settlements(self):
-        """Replay 1: the release-calendar model said QUIET on 61 of 71 economics
-        days that HAD rows — KXGDP-26Q1-T2.0 priced on 2026-07-08, months before
-        its release. Contracts are listed continuously; releases settle them."""
-        assert "economics" in ALWAYS_COVERED
+    def test_always_covered_is_only_the_two_domains_with_no_schedule_at_all(self):
+        """Panel review (PR #2145) struck economics, equities and futures. Putting
+        economics here turned 61/71 FALSE_QUIET into 71/71 ACTIVE by fiat and
+        then read ACTIVE-with-zero-rows on six weekdays the book had nothing to
+        do; equities read ACTIVE on 16 of 21 sessions for a weekly book. A fiat
+        ACTIVE is an inference asserted past its evidence."""
+        assert ALWAYS_COVERED == frozenset({"crypto", "weather"})
 
-    def test_equities_and_futures_coverage_IS_the_session(self):
-        """Their "events" are the NYSE/CME session `venue_session` already
-        reads; this clock has nothing independent to add. Found by the
-        synthetic fixtures: with equities in neither set, every equities
-        verdict was UNKNOWN forever and no fake-based test could see it."""
-        assert "equities" in ALWAYS_COVERED
-        assert "futures" in ALWAYS_COVERED
+
+class TestDeclaredNoSourceYet:
+    """The honest answer for a domain this clock cannot read yet is UNKNOWN,
+    said with the reason — not an ACTIVE the ledger contradicts."""
+
+    @pytest.mark.parametrize("domain", sorted(NO_SOURCE_YET))
+    def test_declared_domains_read_UNKNOWN_with_their_reason(self, domain):
         r = EventCoverageProvider(
-            fetch=_fetch_returning(ScheduleWindow(frozenset(), None, "x"))
-        ).read("equities", DAY)
-        assert r.state is Expectation.ACTIVE
+            fetch=_fetch_returning(ScheduleWindow(frozenset({DAY}), NHL_LAST, "x"))
+        ).read(domain, DAY)
+        assert r.state is Expectation.UNKNOWN, domain
+        assert NO_SOURCE_YET[domain] in r.reason
+
+    def test_declared_domains_never_touch_the_fetcher(self):
+        def spy(domain: str, as_of: date) -> ScheduleWindow:
+            raise AssertionError("no fetch for a domain with no source")
+
+        for domain in NO_SOURCE_YET:
+            EventCoverageProvider(fetch=spy).read(domain, DAY)
+
+    def test_the_three_sets_are_disjoint(self):
+        """A domain in two sets would answer two ways; the registry pins that
+        every event_coverage domain is in exactly one."""
+        assert not (set(NO_SOURCE_YET) & ALWAYS_COVERED)
+        assert not (set(NO_SOURCE_YET) & SCHEDULED)
+        assert not (ALWAYS_COVERED & SCHEDULED)
+
+    def test_every_declared_reason_says_why(self):
+        for domain, reason in NO_SOURCE_YET.items():
+            assert reason.strip(), domain
 
     def test_continuous_domains_never_touch_the_fetcher(self):
         calls: list[str] = []

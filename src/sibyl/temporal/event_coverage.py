@@ -47,31 +47,51 @@ from datetime import date, timedelta
 
 from sibyl.temporal import Expectation, Reading
 
-#: Domains with no schedule to be absent from. 24/7 markets, a contract
-#: listed every single day (Kalshi runs a high-temperature market per city
-#: daily), or a book whose "events" ARE the venue session — equities and
-#: futures trade every NYSE/CME day, so their coverage is exactly what
-#: `venue_session` already reads, and this clock has nothing independent to
-#: add. ACTIVE without consulting any table; the venue clock decides.
+#: Domains with genuinely no schedule to be absent from: a 24/7 market, or a
+#: contract listed every single day (Kalshi runs a high-temperature market per
+#: city daily). ACTIVE without consulting any table.
 #:
-#: Found by the synthetic fixtures on their first run: equities was in neither
-#: this set nor SCHEDULED, so every equities verdict was UNKNOWN forever, and
-#: the fake-based unit tests could not see it. `test_registry` now pins the
-#: invariant that every domain reading this clock is in one of the two sets.
-#:
-#: economics joined this set after the first replay against the real ledger:
-#: the calendar-of-releases model said QUIET on 61 of 71 days that HAD rows.
-#: Releases are SETTLEMENT events; the contracts (KXGDP-26Q1-T2.0 priced on
-#: 2026-07-08, months before its release) are listed continuously, so the
-#: book prices something every day. The release calendar remains available
-#: in `fetchers.calendar_schedule_fetch` for a phase-2 print_schedule clock,
-#: which is the question it actually answers.
-ALWAYS_COVERED: frozenset[str] = frozenset(
-    {"crypto", "weather", "equities", "futures", "economics"}
-)
+#: Panel review (PR #2145) struck economics, equities and futures from this
+#: set, and was right to. Putting economics here turned 61/71 FALSE_QUIET into
+#: 71/71 ACTIVE by fiat — and the replay on the corrected basis then showed six
+#: ACTIVE days with zero rows (07-25 Sat, 07-27 Mon, 08-03 Mon, 08-09 Sun,
+#: 08-24 Mon, 09-04 Fri): weekdays on which the book had nothing to do, a real
+#: state the fiat made unexpressible. Equities was worse: Festina is a weekly
+#: Monday-evening book, so "always covered" read ACTIVE-with-zero-rows on 16 of
+#: 21 sessions — wrong three days in four, in a warning template shared across
+#: domains, which trains the operator to ignore the note for every domain.
+#: Annotate-only is not a licence to be confidently wrong.
+ALWAYS_COVERED: frozenset[str] = frozenset({"crypto", "weather"})
 
 #: Domains whose coverage comes from an ingested schedule via ``fetch``.
 SCHEDULED: frozenset[str] = frozenset({"nhl", "mlb", "nfl"})
+
+#: Domains this clock CANNOT yet answer for, declared rather than accidental.
+#:
+#: Each reads UNKNOWN with the reason below — loud in the report, never a
+#: page, and true. The phase-2 source for all three is the same: the listed
+#: contracts the book is actually polling (`contract_ids` in `_poll_cycle`),
+#: which is evidence, where a schedule window is inference. Equities also has a
+#: cheaper honest option — Festina's own systemd cadence (ACTIVE on run day,
+#: QUIET with coverage_until = next run) — deferred with the rest.
+#:
+#: `test_registry` pins that every domain reading this clock is in EXACTLY ONE
+#: of SCHEDULED / ALWAYS_COVERED / NO_SOURCE_YET. The first version of that
+#: invariant was written after the synthetic fixtures found equities in NEITHER
+#: set and reading UNKNOWN by accident; the difference between then and now is
+#: that the UNKNOWN is declared and says why.
+NO_SOURCE_YET: dict[str, str] = {
+    "economics": (
+        "contracts are listed continuously and releases only SETTLE them; the "
+        "release calendar answers print_schedule's question, not this one. No "
+        "listing source yet"
+    ),
+    "equities": (
+        "Festina is a weekly book; its cadence is Sibyl's own timer, not a venue "
+        "schedule. Not modelled yet — reading ACTIVE here was wrong 16 of 21 days"
+    ),
+    "futures": "coverage would be the CME session plus roll schedule; not modelled yet",
+}
 
 #: Minimum positive forward coverage required before QUIET is allowed. Must be
 #: at least the liveness window it will feed (5 business days ≈ 7 calendar),
@@ -133,6 +153,14 @@ class EventCoverageProvider:
                 clock=self.clock,
                 state=Expectation.ACTIVE,
                 reason=f"{domain} has continuous coverage — no schedule to be absent from",
+            )
+        if domain in NO_SOURCE_YET:
+            # Declared, not accidental: the honest answer today is "cannot tell",
+            # said with the reason, rather than an ACTIVE the data contradicts.
+            return Reading(
+                clock=self.clock,
+                state=Expectation.UNKNOWN,
+                reason=f"{domain}: {NO_SOURCE_YET[domain]}",
             )
         if domain not in SCHEDULED:
             return Reading(

@@ -76,18 +76,47 @@ _RETIRED: dict[str, date] = {"crypto": date(2026, 8, 29)}
 #: KEYS ARE ET CIVIL DAYS — the basis of TRUTH_SQL. Replay 2 (UTC-basis truth)
 #: left 07-07 and 07-08; replay 4 (ET-basis truth) found 07-06 as a NEW
 #: FALSE_QUIET and the gate refused — correctly, because these entries were on
-#: the wrong basis. The book's first rows were written late on Monday 07-06 ET,
-#: which is 07-07 in UTC. Same phenomenon, three ET days, corrected here rather
-#: than appended to.
-KNOWN_RESIDUALS: dict[tuple[str, date], str] = {
+#: the wrong basis. The book's first rows were written 20:00-23:00 ET on Monday
+#: 07-06 (07-07 in UTC), series KXNFL — season futures. Same phenomenon, three
+#: ET days, corrected here rather than appended to.
+#:
+#: AN ENTRY IS A PREDICATE, NOT A STRING (panel review, PR #2145, 6 of 6 legs).
+#: A reason string is documentation; it cannot fail. So every entry is
+#: RE-VALIDATED on every replay: the day must be reached, must still have rows,
+#: and current code must still say QUIET. If any of that stops being true —
+#: a backfill removed the rows, a fetcher fix changed the verdict — the entry is
+#: STALE and the gate exits 2 until someone re-investigates or removes it. A
+#: contributor who blesses a real defect with a plausible string therefore
+#: only greens the gate while the defect reproduces exactly; the moment the
+#: rows or the verdict move, it fires. Each entry also EXPIRES: these three
+#: exist only until the phase-2 listings source replaces schedule inference,
+#: and `until` makes that a date the gate enforces, not a hope.
+KNOWN_RESIDUALS: dict[tuple[str, date], tuple[str, date]] = {
     ("nfl", date(2026, 7, 6)): (
-        "sibyl-paper-nfl's first-ever rows (ET civil day; 07-07 in UTC): season-futures "
-        "pricing in July, two months before any scheduled game. No game schedule gates "
-        "futures activity; a listed-contracts source (phase 2) would."
+        "sibyl-paper-nfl's first-ever rows (ET civil day; 07-07 in UTC): 895 KXNFL "
+        "season-futures rows written 20:00-23:00 ET, two months before any scheduled "
+        "game. No game schedule gates futures activity; a listed-contracts source "
+        "(phase 2) would.",
+        date(2026, 12, 31),
     ),
-    ("nfl", date(2026, 7, 7)): "same phenomenon as 2026-07-06 (ET civil day)",
-    ("nfl", date(2026, 7, 8)): "same phenomenon as 2026-07-06 (ET civil day)",
+    ("nfl", date(2026, 7, 7)): (
+        "same phenomenon as 2026-07-06 (ET civil day): 3,450 KXNFL rows",
+        date(2026, 12, 31),
+    ),
+    ("nfl", date(2026, 7, 8)): (
+        "same phenomenon as 2026-07-06 (ET civil day): 1,920 KXNFL rows",
+        date(2026, 12, 31),
+    ),
 }
+
+#: Substrings that mark an UNKNOWN reading as an INSTRUMENT FAILURE rather than
+#: a declared inability. The registry writes "provider raised X" and the
+#: providers write "... unavailable: X" on any exception; a declared UNKNOWN
+#: (NO_SOURCE_YET, forward window exhausted, no provider registered) never
+#: contains either. Panel review (DeepSeek): a provider that dies mid-span
+#: turns every later day UNKNOWN and the FALSE_QUIET-only gate exits 0 — the
+#: layer validated nothing for that tail and the gate was green.
+_INSTRUMENT_FAILURE_MARKERS: tuple[str, ...] = ("provider raised ", " unavailable: ")
 
 
 def _load_activity(path: Path) -> dict[str, dict[date, int]]:
@@ -139,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     activity = _load_activity(args.activity)
-    summary, table, new_false_quiet = replay(
+    summary, table, gate_fired = replay(
         activity,
         providers=providers,
         expectation_fn=expectation,
@@ -150,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     for domain, s in summary.items():
         print(f"\n{domain}")
         for k, v in s.items():
-            print(f"  {k:18s} {v}")
+            print(f"  {k:22s} {v}")
 
     if args.json_out:
         args.json_out.write_text(
@@ -158,15 +187,23 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"\nwrote {args.json_out}")
 
-    if new_false_quiet:
+    mapped = [s for s in summary.values() if "days" in s]
+    if gate_fired:
+        fq = sum(s["FALSE_QUIET"] for s in mapped)
+        st = sum(s["STALE_RESIDUAL"] for s in mapped)
+        inf = sum(s["INSTRUMENT_FAILURE"] for s in mapped)
         print(
-            "\nDETECTED: NEW FALSE_QUIET — the layer would have hidden real activity "
-            "on a day not in KNOWN_RESIDUALS",
+            f"\nDETECTED: new FALSE_QUIET={fq} (would hide activity)  "
+            f"stale residual={st} (allowlist entry no longer reproduces)  "
+            f"instrument failure={inf} (a provider raised; those days validated nothing)",
             file=sys.stderr,
         )
         return 2
-    known = sum(s.get("KNOWN_RESIDUAL", 0) for s in summary.values() if "days" in s)
-    print(f"\nclean: no NEW FALSE_QUIET on any mapped domain ({known} known residual(s), listed)")
+    known = sum(s["KNOWN_RESIDUAL"] for s in mapped)
+    print(
+        f"\nclean: no new FALSE_QUIET, no stale residual, no instrument failure "
+        f"({known} known residual(s) reproduced and listed)"
+    )
     return 0
 
 
@@ -177,17 +214,28 @@ def replay(
     expectation_fn,
     domain_clocks: dict,
     expectation_enum,
+    today: date | None = None,
 ) -> tuple[dict[str, dict], list[dict], bool]:
     """Walk every day of every domain's span. Pure given its inputs.
 
-    Returns ``(summary, per_day_table, new_false_quiet_found)``. Only a
-    FALSE_QUIET that is NOT in ``KNOWN_RESIDUALS`` sets the flag — the gate is
-    strict for anything new and honest about what it already knows.
+    Returns ``(summary, per_day_table, gate_fired)``. The gate fires on any of:
+
+    * a NEW FALSE_QUIET — QUIET on a day with rows, not in ``KNOWN_RESIDUALS``;
+    * a STALE residual — a ``KNOWN_RESIDUALS`` entry for a replayed domain that
+      was not observed exactly as (QUIET, rows > 0) this run, or is past its
+      ``until``. An allowlist entry is a predicate; if it stops reproducing it
+      must be re-investigated, not inherited;
+    * an INSTRUMENT FAILURE — an UNKNOWN reading whose reason names an
+      exception. A dead provider must not turn a domain's tail UNKNOWN and
+      leave the gate green.
+
+    FALSE_DEAD and declared UNKNOWNs are reported, never gate.
     """
     E = expectation_enum
+    run_day = today or date.today()
     table: list[dict] = []
     summary: dict[str, dict] = {}
-    new_false_quiet = False
+    gate_fired = False
 
     for domain in sorted(activity):
         if domain not in domain_clocks:
@@ -197,8 +245,9 @@ def replay(
         lo, hi = min(days), max(days)
         counts = {s.value: 0 for s in E}
         false_quiet: list[str] = []
-        known_residual: list[str] = []
+        observed_residual: set[date] = set()
         false_dead: list[str] = []
+        instrument_failure: list[str] = []
         excluded = 0
         d = lo
         while d <= hi:
@@ -221,12 +270,26 @@ def replay(
             )
             if v.state is E.QUIET and n > 0:
                 if (domain, d) in KNOWN_RESIDUALS:
-                    known_residual.append(d.isoformat())
+                    observed_residual.add(d)
                 else:
                     false_quiet.append(d.isoformat())
             elif v.state is E.ACTIVE and n == 0:
                 false_dead.append(d.isoformat())
+            elif v.state is E.UNKNOWN and any(m in v.reason for m in _INSTRUMENT_FAILURE_MARKERS):
+                instrument_failure.append(d.isoformat())
             d += timedelta(days=1)
+
+        # Re-validate every residual declared for this domain against what this
+        # run actually observed. Not observed as (QUIET, rows>0), or expired ->
+        # STALE. A predicate that no longer holds is a finding, not a pass.
+        stale: list[str] = []
+        for (dom, rd), (_reason, until) in KNOWN_RESIDUALS.items():
+            if dom != domain:
+                continue
+            if run_day > until:
+                stale.append(f"{rd.isoformat()} (expired {until.isoformat()})")
+            elif rd not in observed_residual:
+                stale.append(f"{rd.isoformat()} (not reproduced: rows gone or verdict changed)")
 
         unfalsifiable = counts["active"] == 0
         active_branch = (
@@ -239,17 +302,21 @@ def replay(
             "days": sum(counts.values()),
             **counts,
             "FALSE_QUIET": len(false_quiet),
-            "KNOWN_RESIDUAL": len(known_residual),
+            "KNOWN_RESIDUAL": len(observed_residual),
+            "STALE_RESIDUAL": len(stale),
+            "INSTRUMENT_FAILURE": len(instrument_failure),
             "FALSE_DEAD": len(false_dead),
             "excluded_retired": excluded,
             "active_branch": active_branch,
             "false_quiet_days": false_quiet[:10],
-            "known_residual_days": known_residual[:10],
+            "known_residual_days": sorted(x.isoformat() for x in observed_residual)[:10],
+            "stale_residuals": stale[:10],
+            "instrument_failure_days": instrument_failure[:10],
             "false_dead_days": false_dead[:10],
         }
-        new_false_quiet |= bool(false_quiet)
+        gate_fired |= bool(false_quiet) or bool(stale) or bool(instrument_failure)
 
-    return summary, table, new_false_quiet
+    return summary, table, gate_fired
 
 
 if __name__ == "__main__":

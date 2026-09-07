@@ -88,10 +88,16 @@ class TestHorizonIsTheWholeTable:
 
 
 class TestGameTypeFilters:
-    def test_nhl_excludes_preseason_by_default(self):
-        """Pending evidence Kalshi lists preseason. Documented in fetchers.py."""
-        assert "PR" not in NHL_GAME_TYPES
-        assert set(NHL_GAME_TYPES) == {"R", "P"}
+    def test_nhl_includes_preseason_the_safe_direction(self):
+        """Panel review (PR #2145, 6 of 6 legs) reversed the first draft's
+        exclusion. The severity model decides the default: excluding PR when
+        Kalshi lists it and the book prices it is QUIET-with-rows — FALSE_QUIET,
+        the gating direction, and in the live loop a dead preseason book would
+        read "expected: quiet". Including PR when Kalshi does NOT list it is
+        FALSE_DEAD — reported, never gates. Every default here errs toward
+        FALSE_DEAD. Narrow only after a replay over listed contracts."""
+        assert "PR" in NHL_GAME_TYPES
+        assert set(NHL_GAME_TYPES) == {"PR", "R", "P"}
 
     def test_nhl_filter_reaches_both_queries(self):
         db = _FakeDb([], DAY)

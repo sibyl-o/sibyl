@@ -44,12 +44,22 @@ class _DbLike(Protocol):
 
 
 #: NHL `game_type` values that count as scheduled activity. `PR` (preseason,
-#: 392 rows in the table) is EXCLUDED pending evidence that Kalshi lists
-#: preseason contracts — counting it would mark early-October days ACTIVE and,
-#: if the book correctly writes nothing, read as a dead book. The backtest
-#: cannot settle this (its window is entirely off-season); the first live
-#: October will. Flip to include "PR" if preseason contracts appear.
-NHL_GAME_TYPES: tuple[str, ...] = ("R", "P")
+#: 392 rows in the table) is INCLUDED — panel review (PR #2145, 6 of 6 legs)
+#: reversed the first draft's exclusion, and the severity model says why:
+#:
+#:   exclude PR, Kalshi lists it, book prices it  -> QUIET-with-rows = FALSE_QUIET,
+#:                                                   the STOP direction; and in the
+#:                                                   live loop the empty-cycle
+#:                                                   warning on a dead book would
+#:                                                   read "expected: quiet"
+#:   include PR, Kalshi does not list it          -> ACTIVE-with-zero-rows = FALSE_DEAD,
+#:                                                   reported, never gates
+#:
+#: Every default in this layer must err toward FALSE_DEAD. "Pending evidence"
+#: is not evidence, and the first preseason puck drops in ~3 weeks. Narrow to
+#: ("R", "P") only after a replay over listed Kalshi contracts shows preseason
+#: is not listed.
+NHL_GAME_TYPES: tuple[str, ...] = ("PR", "R", "P")
 
 #: NFL `game_type` values in `games`: REG, WC, DIV, CON, SB — all real games.
 NFL_GAME_TYPES: tuple[str, ...] = ("REG", "WC", "DIV", "CON", "SB")

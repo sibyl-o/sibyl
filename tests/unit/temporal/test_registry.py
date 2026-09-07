@@ -56,21 +56,30 @@ class TestClockSelection:
         for dom in ("mlb", "nhl", "nfl", "crypto", "economics", "equities", "weather"):
             assert dom in DOMAIN_CLOCKS, dom
 
-    def test_every_domain_that_reads_event_coverage_has_a_source(self):
+    def test_every_domain_that_reads_event_coverage_is_in_exactly_one_set(self):
         """Structural invariant. A domain whose clocks include event_coverage
-        must be in SCHEDULED (a fetcher exists) or ALWAYS_COVERED (no schedule
-        to be absent from) — otherwise the provider answers UNKNOWN for it on
-        every day, forever, and nothing built on fakes will notice. That is
-        exactly what happened to equities before the synthetic fixtures ran."""
-        from sibyl.temporal.event_coverage import ALWAYS_COVERED, SCHEDULED
+        must be in EXACTLY ONE of SCHEDULED (a fetcher exists), ALWAYS_COVERED
+        (no schedule to be absent from), or NO_SOURCE_YET (declared UNKNOWN,
+        with a reason). In none: an ACCIDENTAL UNKNOWN nothing built on fakes
+        will notice — what happened to equities before the synthetic fixtures
+        ran. In two: the provider would answer two ways. The difference between
+        the first version of this test and this one is that "no source" is now
+        a declared state that says why, not a hole."""
+        from sibyl.temporal.event_coverage import ALWAYS_COVERED, NO_SOURCE_YET, SCHEDULED
 
-        sourced = SCHEDULED | ALWAYS_COVERED
-        unsourced = sorted(
-            d
-            for d, clocks in DOMAIN_CLOCKS.items()
-            if "event_coverage" in clocks and d not in sourced
-        )
-        assert unsourced == [], f"event_coverage is demanded but has no source for: {unsourced}"
+        sets = {
+            "SCHEDULED": SCHEDULED,
+            "ALWAYS_COVERED": ALWAYS_COVERED,
+            "NO_SOURCE_YET": set(NO_SOURCE_YET),
+        }
+        problems = []
+        for d, clocks in DOMAIN_CLOCKS.items():
+            if "event_coverage" not in clocks:
+                continue
+            hits = [name for name, s in sets.items() if d in s]
+            if len(hits) != 1:
+                problems.append(f"{d}: in {hits or 'NONE'}")
+        assert problems == [], f"event_coverage domains must be in exactly one set: {problems}"
 
     def test_a_provider_for_an_unrequired_clock_is_not_called(self):
         venue, cov, prt = _Fake("venue_session"), _Fake("event_coverage"), _Fake("print_schedule")
