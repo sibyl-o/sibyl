@@ -229,6 +229,44 @@ A curated, representative subset (54 units across 12 categories below) — **not
 >
 > (accumulation/analyst/fundamentals were wired into `festina-run` in PR #726 — before that their 0.35 combined weight was redistributed away every run.)
 
+### Every `OnCalendar=` names its zone (#2129)
+
+systemd evaluates a **bare** `OnCalendar=` in the **host's** zone. gmk is
+`America/New_York`, so a unit documented as UTC fires four or five hours from
+where its own comment says — and moves by an hour twice a year, in a system
+whose settlement and session boundaries are the thing being scheduled around.
+
+Measured 2026-09-05: of 189 units with `OnCalendar=`, **93 carried no zone
+token**, and 32 of those named a zone in their own text that the schedule did
+not. Exactly one unit did it correctly.
+
+Rules for authoring a timer:
+
+* A market/session rule takes the **IANA zone**, never a UTC approximation —
+  `09:30 ET ≈ 14:30 UTC` is true for part of the year only.
+* A venue-anchored instant takes `UTC` (e.g. `funding-harvest`: Bybit settles
+  funding at 00:00/08:00/16:00 UTC, so the venue's clock is the anchor).
+* Re-zoning an existing unit converts the **INSTANT**, never the wall-clock
+  digits. Keeping "09:45" and swapping `America/Chicago` → `America/New_York`
+  moves the job an hour, silently.
+* Cannot resolve one yet? Use an **expiring** waiver, not prose:
+  `# TZ-DEFERRED(2026-10-15): upstream feed timing unmeasured`. It suppresses
+  the finding until that date and then stops, so a hold cannot be forgotten.
+
+Enforced by `scripts/check_timer_timezones.py` in `just pre-push`.
+
+**Two traps recorded here because both cost real time:**
+
+1. **A unit can be accidentally correct.** `sibyl-futures-continuous` was
+   "corrected" from a bare `22:00` to its documented `22:00 UTC` — but its
+   comment also promised yfinance "~6 hours to ingest the day's settle", and
+   CME pit close is ~21:00 UTC. Only the accidental host-local reading (22:00 ET
+   = 02:00 UTC) satisfies that. The fix was reverted. When a comment contradicts
+   itself, the **functional invariant** outranks the literal time.
+2. **A stale `Description=` is a live lie.** PR #305 moved `Timezone=` inline for
+   31 units and updated the comments but not the Descriptions, so `put-write`
+   said "Monday 10:00 ET" while firing 11:00 ET for months.
+
 ### OnFailure instant-alert pattern
 
 The 2026-07 liveness audit found **zero `OnFailure=` directives fleet-wide** — systemd itself could never page anyone. Two complementary layers now exist:

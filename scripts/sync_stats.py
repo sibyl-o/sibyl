@@ -107,8 +107,20 @@ def count_alembic_migrations() -> int:
 
 def count_r_files() -> int:
     """R scripts repo-wide (r_strategies/ flywheel suite + domain bayesian/
-    ingestion scripts), excluding .venv/renv/.git — matches /sync Layer 1."""
-    skip = {".venv", "renv", ".git"}
+    ingestion scripts), excluding vendored and NESTED-CHECKOUT trees.
+
+    `.claude` is in the skip set because agent worktrees live under
+    `.claude/worktrees/<id>/`, and each one is a FULL copy of the repo. On
+    2026-09-07 seven of them (9.7 GB) inflated this count from 85 to 1360 — and
+    because `/sync` tells the operator to run `stats-fix` on drift, that number
+    would have been written into CLAUDE.md and README.md as measured truth. A
+    generated stat is trusted precisely because nobody re-derives it by hand,
+    so a generator that counts copies of the repo is worse than no generator.
+
+    The skip is by directory NAME, not path prefix: a nested checkout is always
+    a copy, never source, wherever in the tree it appears.
+    """
+    skip = {".venv", "renv", ".git", ".claude"}
     return sum(
         1
         for p in REPO_ROOT.rglob("*.R")
