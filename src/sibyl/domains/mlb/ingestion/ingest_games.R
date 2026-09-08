@@ -105,12 +105,47 @@ for (yr in seasons) {
                                  "World Series"),
       !is.na(game_pk)
     ) |>
-    arrange(game_pk, desc(game_date)) |>
+    # Deliberately still ordering on the `game_date` INSTANT, not on
+    # `official_date`. This picks which row survives when a postponed game appears
+    # on several dates, and "the latest instant" is the one actually played —
+    # `official_date` is day-resolution and would tie. Ordering is the one place
+    # the UTC instant is the right field; the stored day is not.
+    #
+    # PARSED first, deliberately. `desc()` on the raw character column is a
+    # BYTE-lexicographic sort, which equals chronological order only if every value
+    # is the same fixed-width Zulu form — an invariant nothing enforces. A date-only
+    # value, a millisecond form, or a `+00:00` offset each sort against `Z`
+    # differently, so a placeholder row could outrank the played one. That mattered
+    # less before: both rows produced the same stored day. It matters now, because
+    # the surviving row's `official_date` is what gets written.
+    arrange(game_pk, desc(as.POSIXct(game_date, tz = "UTC"))) |>
     distinct(game_pk, .keep_all = TRUE) |>
     transmute(
       game_id       = as.integer(game_pk),
       season        = as.integer(yr),
-      game_date     = as.Date(game_date),
+      # `official_date` is the game's LOCAL calendar date — what Kalshi tickers,
+      # the MLB parser's ET date, and every downstream join mean by "the day this
+      # game was played". `game_date` is the UTC INSTANT as a character string
+      # ("2026-09-06T00:10:00Z"), so `as.Date(game_date)` truncated the STRING and
+      # filed every game starting at or after 20:00 ET on the FOLLOWING day.
+      #
+      # Measured before the change: of the 15 games on 2026-09-05, three had a UTC
+      # day different from their official date, and all three sat in `mlb_games`
+      # under 2026-09-06. Season 2026 holds 2,430 rows.
+      #
+      # What that cost: `_make_mlb_settler` joins (game_date, home, away) on the
+      # ticker's ET date, so a shifted row does not miss quietly — in a series it
+      # matches the PREVIOUS NIGHT'S game between the same two teams and writes
+      # that result into the append-only alpha_event_ledger. Verified against
+      # statsapi: KXMLBGAME-26AUG052140DETSEA-DET is recorded as a DET win; DET won
+      # on 2026-08-04 and SEA won on 2026-08-05.
+      #
+      # `domains/mlb/data/fetcher.py:167-186` already made exactly this correction
+      # on 2026-07-24 (P0-3a) and says so in its own comment. This script runs
+      # daily at 10:00 UTC and does DELETE-season-then-insert, so it was the last
+      # writer every day and silently reverted that fix. A fix on one of two
+      # writers is not a fix.
+      game_date     = as.Date(official_date),
       home_team     = ifelse(as.character(teams_home_team_id) %in% names(team_map),
                              team_map[as.character(teams_home_team_id)], NA_character_),
       away_team     = ifelse(as.character(teams_away_team_id) %in% names(team_map),
@@ -208,6 +243,34 @@ for (yr in seasons) {
   if (nrow(games_df) < n_before_dedup) {
     cat(sprintf("  Defensive dedup: %d → %d rows (dropped %d game_id duplicates)\n",
                 n_before_dedup, nrow(games_df), n_before_dedup - nrow(games_df)))
+  }
+
+  # Refuse BEFORE the DELETE if any day failed to parse.
+  #
+  # `game_date` is NOT NULL, so an NA would abort the insert after the season has
+  # already been deleted inside this transaction. Postgres rolls that back, so the
+  # table survives — but it survives STALE, and it would go stale again every night
+  # until a human noticed. This turns that into a loud stop before anything is
+  # removed.
+  #
+  # Measured on the live 2026 frame before making the change: 2,465 rows after the
+  # filter, of which 0 have `official_date` NA or empty and 0 fail `as.Date` —
+  # including all 27 Postponed and 2 Completed Early rows. So this asserts a
+  # property that currently holds rather than papering over one that does not.
+  #
+  # Deliberately NOT `coalesce(as.Date(official_date), as.Date(game_date))`: that
+  # fallback silently reinstates the exact UTC-day defect being fixed, and does so
+  # preferentially on postponed and rescheduled rows — the ones most likely to have
+  # a hole, and the ones whose dates matter most. A loud stop beats a quiet wrong
+  # day.
+  n_bad <- sum(is.na(games_df$game_date))
+  if (n_bad > 0) {
+    stop(sprintf(
+      paste0("ingest_games: %d of %d rows have an unparseable official_date for ",
+             "season %d. Refusing to DELETE the season. Inspect the source rows; do ",
+             "NOT fall back to the UTC game_date instant, which is the defect this ",
+             "guard exists to prevent."),
+      n_bad, nrow(games_df), yr))
   }
 
   dbBegin(con)
