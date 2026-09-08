@@ -78,9 +78,12 @@ It gates itself the same way Amendment 1 does, on TWO surfaces: with its §8
 unsigned nothing changes and ``--identity-baseline-dir`` refuses as unlicensed;
 with §8 signed and its §9 addendum still PENDING, recording is licensed and
 every ``W > 1`` launch refuses; only a §9 addendum naming the recorded
-manifest's sha256 admits a parallel launch — and a sha of a manifest cannot be
-written before that manifest exists, so the addendum is itself proof of the
-ordering.
+manifest's sha256 admits a parallel launch. That ordering is an operator
+obligation supported by two refusals — recording under an already-signed
+addendum, and a signed §9 over an unsigned §8 — not a cryptographic proof: a
+64-hex string can be typed before the artifact it names exists. What the
+launch check establishes is agreement between the signed sha and the bytes on
+disk.
 
 Three things about the exit contract are easy to get wrong, so they are stated:
 
@@ -666,10 +669,11 @@ class _Amendment3State:
       REFUSES. This is the deliberate middle state: the stored-row baseline
       cannot exist before the driver that records it is merged, so there is a
       window in which the code is in force and no artifact answers to it.
-    * **§8 signed, §9 signed** — the addendum names a manifest sha256, which is
-      cryptographic proof the addendum was written AFTER the artifact it names
-      (a sha of a manifest cannot precede that manifest). Launches are gated on
-      the stored rows behind that manifest.
+    * **§8 signed, §9 signed** — the addendum names a manifest sha256 and
+      launches are gated on the stored rows behind it. The naming is NOT proof
+      of order (a 64-hex string can be typed at any time); what is enforced is
+      that the sha matches the artifact on disk, that recording refuses under an
+      already-signed addendum, and that a signed §9 over an unsigned §8 refuses.
 
     ``addendum_detail`` follows :class:`_AmendmentState`'s discipline: its
     default says the addendum was never RESOLVED, not that it was searched for
@@ -1047,12 +1051,28 @@ def _heading_anchor(text: str, section: str) -> int:
     whitespace (so ``## §8 Sign-off surface`` matches while a hypothetical
     ``## §80`` does not).
 
+    F34: and a heading inside a FENCED CODE BLOCK is not a heading either. Every
+    signature surface in these documents is a fenced block, so a later block that
+    quotes ``## §9`` at column 0 — an amendment quoting its own layout, say —
+    would otherwise move the last-heading anchor and could make an unsigned §8
+    read as signed. The filed document happens not to do that, but pinning the
+    fixture is not the same as fixing the parser.
+
     Returns -1 when no such heading exists, matching ``rfind``'s contract so
     callers are unchanged.
     """
-    pattern = re.compile(rf"^{re.escape(section)}(?:\s.*)?$", re.MULTILINE)
-    matches = list(pattern.finditer(text))
-    return matches[-1].start() if matches else -1
+    pattern = re.compile(rf"^{re.escape(section)}(?:\s.*)?$")
+    offset = 0
+    in_fence = False
+    found = -1
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_fence = not in_fence
+        elif not in_fence and pattern.match(line.rstrip("\n")):
+            found = offset
+        offset += len(line)
+    return found
 
 
 def _resolve_amendment(
@@ -2910,17 +2930,24 @@ def _probe_entry(task: _CorpusTask, rec: dict[str, Any], *, serial: bool) -> dic
     """One comparable row of the identity probe: WHICH corpus, and what was
     measured of it.
 
-    ``content_sha256``/``row_count`` are ``None`` on the pre-Amendment-3 path
-    (nothing asked for them) and populated under Amendment 3. The RAW canonical
-    bytes never appear here: they are megabytes per corpus and this row is
-    sealed into artifacts of record.
+    F34: ``content_sha256``/``row_count`` are OMITTED on the pre-Amendment-3
+    path rather than written as ``None``. The digest baseline is an artifact the
+    pre-amendment regime already defines, and emitting two null keys into it
+    changed that artifact's shape under a regime that never asked for them.
+    "the unsigned path is what ``2690f293e`` ships" is this amendment's
+    load-bearing claim, and F29 blocked its predecessor for exactly this class of
+    unconditional change. Under Amendment 3 the keys are present and populated.
+    The RAW canonical bytes never appear here: they are megabytes per corpus and
+    this row is sealed into artifacts of record.
     """
-    return {
+    entry = {
         **_probe_slot(task, serial=serial),
         "digest": rec["digest"],
-        "content_sha256": rec.get("content_sha256"),
-        "row_count": rec.get("row_count"),
     }
+    if "content_sha256" in rec or "row_count" in rec:
+        entry["content_sha256"] = rec.get("content_sha256")
+        entry["row_count"] = rec.get("row_count")
+    return entry
 
 
 def _run_identity_probe_records(
@@ -3199,6 +3226,10 @@ _IDENTITY_BASELINE_MANIFEST_KEYS: tuple[str, ...] = (
     "environment",
     "recorded_at",
     "cost",
+    # F34: registered in §3.2 as REQUIRED, so the launch gate must actually
+    # require it — a §3.2 "all required" list with an unchecked member is a
+    # promise the code does not keep.
+    "instrument_sha_provenance",
 )
 
 #: The slot identity of one probe position, checked POSITIONALLY against the
@@ -3324,9 +3355,10 @@ def _identity_baseline_manifest(
         "frozen_surface_sha256": dict(frozen_surface_sha256),
         "amendment_1_sha256": amendment_1_sha256,
         "amendment_3_sha256_at_recording": amendment_3_sha256_at_recording,
-        # An addendum names a manifest's sha256, so it cannot be written before
-        # the manifest exists. Recording under an ALREADY-signed addendum is
-        # refused (§6), and this field is that refusal's sealed witness.
+        # Recording under an ALREADY-signed addendum is refused (§6); this field
+        # is that refusal's sealed witness. It is NOT evidence that the addendum
+        # was written second — a sha can be typed before its artifact exists —
+        # only that no signed addendum was present when this baseline was sealed.
         "addendum_signed_at_recording": False,
         "environment": {"python": sys.version, "platform": sys.platform},
         "recorded_at": recorded_at,

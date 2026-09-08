@@ -6016,3 +6016,67 @@ def test_a3_does_not_change_the_probe_pricing_or_the_parameter_set():
     serial, poolable = drv.identity_probe_plan(ov)
     assert all(task.content_bytes is False for task in [*serial, *poolable])
     assert drv._CorpusTask(index=1, cell=1.0, family="h0", tau=0.1).content_bytes is False
+
+
+def test_a3_the_registered_manifest_keys_are_exactly_what_the_gate_requires():
+    """§3.2 says "every key below is REQUIRED". Panel F34 found that untrue: the
+    document registered ``instrument_sha_is_cached`` (a bool) while the recorder
+    wrote ``instrument_sha_provenance`` (a sentence), and the launch gate
+    required NEITHER. A registered "all required" list with an unchecked member
+    is a promise the code does not keep, and nothing in the suite could see it
+    because both halves were self-consistent on their own.
+
+    This binds them: the §3.2 table IS the required-key set. Drift in either
+    direction reddens here, at the one place a reader would look.
+    """
+    doc = (
+        Path(__file__).resolve().parents[3]
+        / "docs/preregistration/2026-09-07-a9-amendment-3-identity-gate-stored-rows.md"
+    )
+    body = doc.read_text(encoding="utf-8")
+    table = body[body.index("### 3.2") : body.index("### 3.3")]
+    # Rows are "| `key` | meaning |", but §3.2 groups related keys in one row
+    # ("| `driver_sha256_start`, `driver_sha256_end` | ... |") and writes the
+    # corpora list as `corpora[6]`. Read every backticked identifier out of the
+    # FIRST cell only, so a key merely MENTIONED in a meaning cell never counts
+    # as registered.
+    registered: set[str] = set()
+    for row in re.findall(r"^\|([^|]+)\|", table, re.MULTILINE):
+        for name in re.findall(r"`([a-z0-9_]+)(?:\[\d+\])?`", row):
+            registered.add(name)
+
+    assert registered, "parsed no keys out of §3.2 — the table shape changed"
+    assert registered == set(drv._IDENTITY_BASELINE_MANIFEST_KEYS), (
+        f"§3.2 and _IDENTITY_BASELINE_MANIFEST_KEYS disagree; "
+        f"doc-only={sorted(registered - set(drv._IDENTITY_BASELINE_MANIFEST_KEYS))} "
+        f"code-only={sorted(set(drv._IDENTITY_BASELINE_MANIFEST_KEYS) - registered)}"
+    )
+
+
+def test_a3_a_fenced_block_quoting_the_heading_cannot_move_the_signature_bound():
+    """Panel F34, one step past the F33 fix.
+
+    ``_heading_anchor`` stopped INLINE prose from moving a signature boundary,
+    but every signature surface in these documents IS a fenced block — so a
+    later block quoting ``## §9`` at column 0 (an amendment illustrating its own
+    layout, say) would still have moved the last-heading anchor, dragging §8's
+    slice over the addendum's marker. The filed document happens not to do that;
+    pinning the fixture is not fixing the parser.
+
+    Asserted on the SLICE, because both parses end in a refusal here and an
+    outcome-only assertion would pass either way.
+    """
+    marker = drv.AMENDMENT_1_SIGNATURE_MARKER
+    doc = (
+        "# A3\n\n## §8 Sign-off\n```\nSTATUS: DRAFT — unsigned\n```\n\n"
+        f"## §9 Addendum\n```\nSTATUS: {marker}\n"
+        f"IDENTITY_BASELINE_MANIFEST_SHA256: {'a' * 64}\n```\n\n"
+        "## §10 Notes\n```\n## §9 Addendum   (this document's own layout, quoted)\n```\n"
+    )
+    fenced_anchor = drv._heading_anchor(doc, "## §9")
+    real_anchor = doc.index("## §9")
+    assert fenced_anchor == real_anchor, "the fenced quotation moved the §9 anchor"
+
+    a8 = drv._heading_anchor(doc, "## §8")
+    stop = fenced_anchor if fenced_anchor > a8 else len(doc)
+    assert marker not in doc[a8:stop], "the addendum's marker leaked into the §8 slice"

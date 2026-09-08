@@ -4,8 +4,10 @@
 this order: the sign-off surface is `§8`; the identity-baseline addendum is
 `§9`. Both are unsigned in this document as filed. Until `§8` carries the
 operator's signature the whole of this amendment is INERT: the deployed driver
-takes the pre-amendment path and its behaviour is byte-for-byte what commit
-`2690f293e` ships.
+takes the pre-amendment path and BEHAVES as commit `2690f293e` does, producing
+the same artifacts in the same shapes. §7 states the one exception exactly — the
+sealed attempt manifest gains three additive keys naming which regime ran, which
+gate nothing and enter no `param_sha`.
 
 **Amends:** `2026-09-05-a9-amendment-1-parallel-generation.md` (Amendment 1) —
 its §2.1 gate DEFINITION only: what "byte-identical" is measured against, and
@@ -207,7 +209,7 @@ gate, never a default.
 | `frozen_surface_sha256` | the §6.1.2 frozen-surface digest of the recording run |
 | `amendment_1_sha256`, `amendment_3_sha256_at_recording` | the two governing documents as recorded |
 | `addendum_signed_at_recording` | `false` — §6 refuses to record otherwise |
-| `instrument_sha_is_cached` | `true` — the §2.2 disclosure, carried in the artifact so a reader cannot mistake the per-row stamp for a mid-run deploy witness |
+| `instrument_sha_provenance` | the §2.2 disclosure as a sentence, carried in the artifact so a reader cannot mistake the per-row stamp for a mid-record deploy witness: the per-row `instrument_sha` is the CACHED `_driver_sha()[:16]`, while `driver_sha256_start`/`_end` are uncached reads and can witness one |
 | `environment` | `{python, platform}` |
 | `recorded_at` | ISO UTC, informational |
 | `cost` | `{corpora_generated: 6, preconditions_skipped: ["feasibility_probe"], why_skipped}` |
@@ -418,11 +420,24 @@ is the same neutrality Amendment 1 §4 claims for the gate it amends.
 **Inertness, which is the load-bearing property.** With the `§8` surface
 unsigned, every provision above is inert: the driver resolves this document as
 absent-or-unsigned, keeps the pre-amendment regime, refuses the new
-`--identity-baseline-dir` flag as unlicensed, and its behaviour is byte-for-byte
-that of commit `2690f293e` — the digest baseline, the `ts`-only strip, and the
-existing recording mode. With `§8` signed and `§9` unsigned, recording is
-licensed and every `W > 1` launch refuses under `operator_signature`; that
-intermediate state is deliberate, not a gap.
+`--identity-baseline-dir` flag as unlicensed, and its BEHAVIOUR is that of commit
+`2690f293e` — the digest baseline, the `ts`-only strip, and the existing
+recording mode. Every artifact the pre-amendment regime already defines keeps its
+shape: the digest baseline's probe rows omit `content_sha256`/`row_count`
+entirely rather than carrying them as nulls.
+
+Stated exactly, because "byte-for-byte" would be an over-claim: the sealed
+ATTEMPT MANIFEST does gain three additive keys on every run — `amendment_3`
+(null when not in force), `amendment_3_state`, and `identity_gate_regime`
+(`"digest"` under the pre-amendment regime). They are kept deliberately rather
+than made conditional: an artifact of record should say which regime produced
+it, and a reader comparing two attempts must be able to see that the regime
+changed between them. They move no registered quantity, gate nothing, and enter
+no `param_sha`.
+
+With `§8` signed and `§9` unsigned, recording is licensed and every `W > 1`
+launch refuses under `operator_signature`; that intermediate state is
+deliberate, not a gap.
 
 **How the two surfaces are read, and why this section cannot sign anything.**
 The driver resolves a signature by taking the LAST occurrence of a section
@@ -467,10 +482,14 @@ order", and the difference is stated here rather than left to be discovered:
   study can run against an unrecorded or mismatched baseline.
 - The recorder refuses to seal while `§9` is already signed, so a recording
   cannot be published *after* an addendum that purports to name it.
-- **A signed `§9` above an unsigned `§8` is NOT currently refused at resolution.**
-  It resolves as an addendum-signed, not-in-force state and is inert, because
-  every §8-gated provision is skipped. Signing §8 later would activate that
-  pre-existing addendum.
+- **A signed `§9` above an unsigned `§8` REFUSES at resolution**
+  (`operator_signature`). That state is unreachable through the registered
+  sequence, and resolving it quietly — as an addendum-signed, not-in-force state
+  — would have been inert only until §8 was signed, at which point a
+  pre-existing addendum would silently become live. The refusal is also what
+  proves the §8 slice is bounded: it fires on §8 being unsigned, so had the
+  addendum's marker leaked across the §9 heading, resolution would return a
+  signed state instead of raising.
 - **The addendum is not proof of chronology.** An earlier draft of this section
   claimed that "a sha256 of a manifest cannot be written before the manifest
   exists", and that is false: a 64-hex string can be typed and signed at any
