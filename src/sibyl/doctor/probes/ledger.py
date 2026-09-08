@@ -51,6 +51,37 @@ _SETTLED_POPULATION = "settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) =
 #: scheduling skew between a decision path and a shadow forecaster.
 _SHADOW_GAP_DAYS = 1.0
 
+#: How long `record_only` retains RESOLVING POWER for a domain.
+#:
+#: `record_only` is a RECORDING-MODE flag, not a liveness flag. A domain that
+#: still writes some `record_only = FALSE` rows is one where the flag separates
+#: two live populations, so "the real ones stopped" is a real measurement. A
+#: domain that has written none for a month is one where the flag is CONSTANT,
+#: and a constant carries no information: a decision path that died and a
+#: writer that was changed to tag every row as a forecast produce the identical
+#: column. Past this age the honest verdict is "this ledger cannot answer",
+#: never "the domain is dead".
+#:
+#: This is a PREDICATE, not an allowlist — it names no domain, it is re-derived
+#: from the live timestamps on every run, and it stops applying to a domain the
+#: instant that domain writes one real row again. There is nothing to expire
+#: because there is nothing standing.
+_RECORD_ONLY_WINDOW_DAYS = 30.0
+
+#: Silence — no settled row of ANY kind, real or record_only — that is long
+#: enough to be a stopped producer rather than a slow one.
+#:
+#: Strictly longer than `_STALE_WARN_DAYS` so the two checks form a ladder
+#: instead of contradicting each other at the same age: past 14d check 4 says
+#: "measurement-starved" (WARN), and past 21d this check says "the producer
+#: stopped" (CRITICAL). The extra week is one full settlement cadence for the
+#: slowest domain here — sports settle weekly — so a domain gets a complete
+#: additional cycle to prove it is alive before the claim hardens.
+#:
+#: This is the DEATH signature, and unlike a `record_only` verdict it clears on
+#: its own the moment one row of any kind arrives.
+_SILENT_CRITICAL_DAYS = 21.0
+
 # The paper daemon writes an exact 50 when it has no quote to record. It is a
 # sentinel, not a price, and `_market_rps_for_event` rejects the WHOLE event when
 # any bracket carries one. Kept as an int because the column is INTEGER, so this
@@ -135,9 +166,14 @@ class DomainStats:
     placeholder_price_rows: int
     null_price_rows: int
     newest_settled_at: Any = None
-    #: rows a decision path actually acted on. A `record_only` row is a shadow
-    #: forecast: it settles and scores like a real one, so it keeps every count
-    #: and freshness check green while nothing is being decided.
+    #: rows written with `record_only = FALSE`. This counts a RECORDING MODE,
+    #: not decisions: it is what the writer tagged the row as, and a writer can
+    #: be changed. `live_trader._record_crypto_full_ladders` was (2026-07-14,
+    #: d296a1358 / PR #1353), and every crypto row has been `record_only = TRUE`
+    #: since, while the crypto book kept filling orders. So a low or frozen
+    #: count here means "few rows were tagged real", and only sometimes also
+    #: means "few decisions were made". `classify_liveness` is where that
+    #: distinction is enforced; do not read this field as a decision census.
     real_rows: int = 0
     newest_real_settled_at: Any = None
 
@@ -222,6 +258,95 @@ def staleness_severity(age_days: float | None) -> Severity:
     if age_days >= _STALE_NOTE_DAYS:
         return Severity.NOTE
     return Severity.OK
+
+
+#: Verdicts from :func:`classify_liveness`. Plain strings, not an enum, because
+#: each one is printed verbatim in the finding a human reads — the token in the
+#: report is the token the classifier returned, with no rendering layer between
+#: them that could drift.
+LIVE = "live"
+SILENT = "silent"
+STALLED = "stalled"
+UNMEASURABLE = "unmeasurable"
+NEVER_REAL = "never_real"
+UNKNOWN_AGE = "unknown_age"
+
+#: What each verdict is worth. UNMEASURABLE is deliberately NOT ranked above
+#: CRITICAL even though it is an instrument limitation and `Severity.ERROR`
+#: exists for exactly those. ERROR is for an instrument that BROKE — a
+#: thermometer that reads nothing today and read fine yesterday, where the
+#: remedy is to go fix it. This instrument did not break; it was never able to
+#: answer this question for a domain that records every row as a forecast, and
+#: it never will be. A permanent ERROR is a worse lie than the CRITICAL it
+#: replaces: it says "go repair the probe" about a probe that is working
+#: correctly, and it would page harder, forever, for a condition nobody can
+#: clear. WARN plus text that says the word "cannot" is the honest rank.
+_LIVENESS_SEVERITY: dict[str, Severity] = {
+    LIVE: Severity.OK,
+    SILENT: Severity.CRITICAL,
+    STALLED: Severity.CRITICAL,
+    UNMEASURABLE: Severity.WARN,
+    NEVER_REAL: Severity.WARN,
+    UNKNOWN_AGE: Severity.WARN,
+}
+
+
+def classify_liveness(
+    *,
+    real_rows: int,
+    settled_rows: int,
+    real_age_days: float | None,
+    any_age_days: float | None,
+) -> str:
+    """Can this ledger say whether a domain's decision path is alive, and if so, is it?
+
+    Ordered most-specific first, because the states overlap and the strongest
+    CLAIM is not the strongest severity — a silent domain also has a stale real
+    row, but "nothing at all is arriving" is a measurement, while "the real ones
+    stopped" is an inference about a flag.
+
+    1. ``silent``   — nothing of any kind has settled for a long time. The
+       producer stopped. This is the death signature, it needs no flag to
+       detect, and it clears the moment one row arrives.
+    2. ``never_real`` — the domain has never written a real row. Not the same
+       statement as "it stopped", and never was.
+    3. ``unknown_age`` — the timestamps could not be subtracted. Reported, not
+       skipped: a check that silently drops the rows it cannot evaluate is a
+       detector firing into a void.
+    4. ``stalled``  — real rows stopped while other rows keep arriving, AND the
+       domain wrote real rows recently enough that ``record_only`` still splits
+       two live populations. Genuine shadow masking.
+    5. ``unmeasurable`` — same shape as ``stalled``, but no real row for longer
+       than :data:`_RECORD_ONLY_WINDOW_DAYS`. The flag is constant for this
+       domain, so a dead decision path and a writer retagged to record-only are
+       the SAME measurement and this table cannot choose between them.
+
+    Pure, so every threshold can be pinned against live numbers without a
+    database.
+    """
+    if settled_rows <= 0:
+        return LIVE
+    if any_age_days is not None and any_age_days >= _SILENT_CRITICAL_DAYS:
+        return SILENT
+    if real_rows == 0:
+        return NEVER_REAL
+    if real_age_days is None or any_age_days is None:
+        return UNKNOWN_AGE
+    if real_age_days - any_age_days >= _SHADOW_GAP_DAYS:
+        if real_age_days > _RECORD_ONLY_WINDOW_DAYS:
+            return UNMEASURABLE
+        return STALLED
+    return LIVE
+
+
+def liveness_severity(verdict: str) -> Severity:
+    """Severity for a :func:`classify_liveness` verdict.
+
+    An unrecognised token is ERROR, not OK: a verdict this function does not
+    know is the classifier and the reporter having drifted apart, which is the
+    instrument failing rather than the system.
+    """
+    return _LIVENESS_SEVERITY.get(verdict, Severity.ERROR)
 
 
 def _age_days(newest: Any, db_now: Any) -> float | None:
@@ -530,35 +655,86 @@ class LedgerProbe:
         )
 
     def _shadow_masking_finding(self, stats: list[DomainStats], db_now: Any) -> Finding:
-        """CHECK 5 — is a domain fresh only because its SHADOW is alive?
+        """CHECK 5 — is a domain's decision path alive, and can this table tell?
 
-        Crypto's real production stopped 2026-07-15 and its shadow forecaster
-        kept emitting for six more weeks. Row counts, settlement freshness and
-        1,590 scoreboard series all stayed green on shadow output alone, so the
-        domain that looked healthiest in the system had been dead since July.
-        nfl died loudly, with zero rows; crypto died invisibly.
+        THE HAZARD IS REAL. A ``record_only`` row settles and scores exactly
+        like a real one — that is the point of it — so every check that counts
+        settled rows is blind to a domain whose output has become entirely
+        forecasts. Row counts, settlement freshness and ~1,590 scoreboard series
+        can all stay green on record-only output alone.
 
-        A ``record_only`` row settles and scores exactly like a real one — that
-        is the point of it — so every check that counts settled rows is blind
-        here by construction. This is the one check that asks which rows a
-        decision path actually acted on.
+        THE FIRST INSTRUMENT FOR IT WAS WRONG, and this is the correction.
+        Shipped 2026-08-29 (PR #1998), the check read ``record_only = FALSE`` as
+        "a decision path acted" and reported crypto as *stalled since
+        2026-07-15* at CRITICAL, on the reasoning that its real production had
+        stopped and only its shadow forecaster survived.
 
-        Two states are reported and DELIBERATELY distinguished, because "it
-        stopped" and "it never started" call for different responses:
+        Crypto's production did not stop. What changed on 2026-07-14 was the
+        WRITER: commit ``d296a1358`` (PR #1353, "P1b full-ladder partition
+        recording") made ``_record_crypto_full_ladders`` the single writer of
+        the crypto partition and tagged **every** crypto row ``record_only =
+        True``, because crypto paper is observe-only and every row is therefore
+        a forecast rather than a trade. The book kept trading straight through
+        it: ``paper_ledger_events`` holds 1,902 crypto fills covering 166,772
+        contracts between 2026-08-05 and 2026-08-29. Two other modules already
+        state the rule in as many words — ``scoreboard.py`` ("every crypto row
+        is record_only") and ``measurement_health.py``, both of which scope
+        their ``record_only`` exclusions to weather *because* of it.
 
-        * **stalled** — real rows exist but the newest is materially older than
-          the newest settlement overall.
-        * **shadow-only** — the domain has never written a real row at all.
-          equities is this by design; saying so is not the same as saying it
-          broke.
+        So the CRITICAL was unclearable by construction. No crypto row will ever
+        be written with ``record_only = FALSE`` again; ``newest_real_settled_at``
+        is frozen at 2026-07-15 forever and its age only grows. With PR #2072
+        routing doctor CRITICALs into the incident queue, that is one crypto
+        incident per day in perpetuity, from a false premise.
+
+        THE FIX IS TO STOP TREATING A RECORDING-MODE FLAG AS A LIVENESS SIGNAL.
+        ``record_only`` discriminates only while a domain writes both kinds of
+        row. Once it writes one kind, the column is a constant, and a constant
+        cannot distinguish a decision path that died from a writer that was
+        changed — those are the SAME measurement. :func:`classify_liveness`
+        makes that the reportable outcome, so the check now emits one of:
+
+        * **silent** (CRITICAL) — nothing of any kind has settled for
+          :data:`_SILENT_CRITICAL_DAYS`. The producer stopped. This needs no
+          flag, it is the actual death signature, and it clears by itself the
+          moment a row arrives.
+        * **stalled** (CRITICAL) — real rows stopped while other rows keep
+          arriving, and the domain wrote real rows inside
+          :data:`_RECORD_ONLY_WINDOW_DAYS`, so the flag still splits two live
+          populations. This is the original hazard, kept.
+        * **unmeasurable** (WARN) — the same shape, but no real row for longer
+          than that window. Says the ledger cannot answer, and says which other
+          source can.
+        * **never_real** (WARN) — never wrote a real row at all. A different
+          statement from "it stopped", and it always was.
+
+        WHAT THIS DELIBERATELY DOES NOT DO. It does not consult
+        ``paper_ledger_events`` — the obvious "measure liveness from fills"
+        source — because that table's ``domain`` column is a DIFFERENT namespace
+        from this one's. Live gmk carries ``copy``, ``vrp``, ``unknown``,
+        ``mm_economics``, ``weather_ensemble`` and six separate ``equities_*``
+        books there, and ``paper_ledger.domain_from_checkpoint_path`` documents
+        its own history of filing 257 crypto fills under the literal domain
+        ``"state.json"``. Joining two mismatched namespaces to rescue one
+        verdict would build a second instrument with the first one's disease.
+        The remedy names that table for a HUMAN to read, which is the right
+        weight for evidence that needs a namespace judgement.
+
+        A CONSEQUENCE, STATED RATHER THAN HIDDEN: ``stalled`` decays into
+        ``unmeasurable`` as a domain's last real row ages past the window. That
+        is not the claim weakening arbitrarily — the confidence in "it stopped"
+        came from having recent real rows to compare against, and it should
+        expire with them.
         """
-        stalled: list[tuple[DomainStats, float]] = []
-        never: list[DomainStats] = []
+        verdicts: list[tuple[DomainStats, str, float | None, float | None]] = []
         measured: dict[str, Any] = {
             "population_filter": _SETTLED_POPULATION,
             "db_now": _stamp(db_now),
             "shadow_definition": "record_only IS NOT TRUE counts as real",
             "domains_examined": len(stats),
+            "shadow_gap_days": _SHADOW_GAP_DAYS,
+            "record_only_window_days": _RECORD_ONLY_WINDOW_DAYS,
+            "silent_critical_days": _SILENT_CRITICAL_DAYS,
         }
 
         for s in stats:
@@ -567,41 +743,81 @@ class LedgerProbe:
             measured[f"{s.domain}_shadow_rows"] = shadow
             measured[f"{s.domain}_newest_settled_at"] = _stamp(s.newest_settled_at)
             measured[f"{s.domain}_newest_real_settled_at"] = _stamp(s.newest_real_settled_at)
-            if s.real_rows == 0:
-                if s.settled_rows:
-                    never.append(s)
-                continue
             real_age = _age_days(s.newest_real_settled_at, db_now)
             any_age = _age_days(s.newest_settled_at, db_now)
-            if real_age is None or any_age is None:
-                continue
-            # the gap is what matters: a domain everything is stale on is the
-            # freshness check's job, not this one's.
-            if real_age - any_age >= _SHADOW_GAP_DAYS:
-                stalled.append((s, real_age))
+            verdicts.append(
+                (
+                    s,
+                    classify_liveness(
+                        real_rows=s.real_rows,
+                        settled_rows=s.settled_rows,
+                        real_age_days=real_age,
+                        any_age_days=any_age,
+                    ),
+                    real_age,
+                    any_age,
+                )
+            )
 
-        severity = Severity.OK
-        if stalled or never:
-            severity = Severity.CRITICAL if stalled else Severity.WARN
+        severity = max((liveness_severity(v) for _, v, _, _ in verdicts), default=Severity.OK)
 
-        names = [s.domain for s, _ in stalled] + [s.domain for s in never]
-        if not names:
+        # Worst first: the triage order is the reading order.
+        flagged = sorted(
+            (v for v in verdicts if v[1] != LIVE),
+            key=lambda v: -liveness_severity(v[1]),
+        )
+        if not flagged:
             headline = "no domain is kept fresh by shadow rows alone"
         else:
-            headline = f"{len(names)} domain(s) fresh only on SHADOW rows: " + ", ".join(names)
+            groups: dict[str, list[str]] = {}
+            for s, verdict, _, _ in flagged:
+                groups.setdefault(verdict, []).append(s.domain)
+            headline = "; ".join(
+                f"{len(names)} domain(s) {verdict.upper()}: " + ", ".join(names)
+                for verdict, names in groups.items()
+            )
 
         bits: list[str] = []
-        for s, age in stalled:
-            bits.append(
-                f"{s.domain} last decided {_stamp(s.newest_real_settled_at)} "
-                f"({age:.1f}d ago) while still settling shadow rows today"
-            )
-        for s in never:
-            bits.append(
-                f"{s.domain} has NEVER written a real row ({s.settled_rows} settled, "
-                "all record_only) — by design for a record-only domain, but it "
-                "cannot be read as a live decision path"
-            )
+        for s, verdict, real_age, any_age in flagged:
+            if verdict == SILENT:
+                bits.append(
+                    f"{s.domain} has settled NOTHING of any kind for "
+                    f"{any_age:.1f}d (newest {_stamp(s.newest_settled_at)}) — its "
+                    f"producer stopped, which is the death signature; this one is "
+                    f"true whatever record_only says, and clears when a row arrives"
+                )
+            elif verdict == STALLED:
+                bits.append(
+                    f"{s.domain} last wrote a real row {_stamp(s.newest_real_settled_at)} "
+                    f"({real_age:.1f}d ago) while still settling record_only rows today, "
+                    f"and it was writing real rows inside the "
+                    f"{_RECORD_ONLY_WINDOW_DAYS:.0f}d window, so record_only still "
+                    f"separates two live populations here and this IS a stall"
+                )
+            elif verdict == UNMEASURABLE:
+                bits.append(
+                    f"{s.domain} has written no record_only=FALSE row for "
+                    f"{real_age:.1f}d — longer than the "
+                    f"{_RECORD_ONLY_WINDOW_DAYS:.0f}d window — while rows keep "
+                    f"arriving ({any_age:.1f}d old). record_only is a RECORDING-MODE "
+                    f"flag: with it constant, a decision path that died and a writer "
+                    f"changed to record every row as a forecast are the same "
+                    f"measurement. This ledger CANNOT say whether {s.domain} is alive; "
+                    f"it is not saying that it is"
+                )
+            elif verdict == NEVER_REAL:
+                bits.append(
+                    f"{s.domain} has NEVER written a real row ({s.settled_rows} settled, "
+                    "all record_only) — by design for a record-only domain, but it "
+                    "cannot be read as a live decision path"
+                )
+            else:  # UNKNOWN_AGE and any future token liveness_severity flags
+                bits.append(
+                    f"{s.domain} verdict {verdict!r}: its ages were not computable "
+                    "(clock types differ), so liveness was not evaluated — reported "
+                    "rather than dropped, because a check that silently skips the "
+                    "rows it cannot read is a detector firing into a void"
+                )
         inferred = "; ".join(bits) or (
             "every domain's newest real settlement tracks its newest settlement"
         )
@@ -613,10 +829,18 @@ class LedgerProbe:
             measured=measured,
             inferred=inferred,
             remedy=(
-                "A shadow forecaster settles and scores like production, so row "
-                "counts and staleness stay green while nothing is decided. Check "
-                "the domain's paper daemon and whether its decision path is "
-                "writing record_only for everything."
+                "SILENT: the producer stopped — check that domain's paper daemon and "
+                "settlement subscriber; it clears when rows resume. STALLED: a "
+                "forecaster settles and scores like production, so counts and "
+                "staleness stay green while nothing is decided — check whether the "
+                "decision path is writing record_only for everything. UNMEASURABLE: "
+                "do NOT read it as healthy and do NOT read it as dead. Answer it from "
+                "a source that does not share record_only's semantics — fills and "
+                "settlements in paper_ledger_events, or the daemon's own heartbeat — "
+                "but note that table's `domain` column is a different namespace from "
+                "this one's (it carries copy, vrp, unknown, mm_economics, "
+                "weather_ensemble and six equities_* books), so match the books by "
+                "hand rather than joining on the name."
             ),
         )
 
@@ -628,6 +852,16 @@ class LedgerProbe:
         by asking about nothing — the same shape as a detector that fires into a
         void. Absence is the strongest form of starvation, so it is reported as
         such rather than omitted.
+
+        DELIBERATELY COUNTS ``record_only`` ROWS, and is right to. This check
+        asks "is the DATA fresh enough to score?", and a record-only row scores
+        exactly like any other — the scoreboard's own crypto cohort includes
+        them (``scoreboard.py`` excludes ``record_only`` for weather ONLY). So
+        no ``record_only``-as-liveness assumption lives here: reading a
+        forecast-only domain as fresh is the correct answer to THIS question.
+        Whether anything is DECIDING is check 5's question, and it is a
+        different one — which is exactly why a domain can be green here and
+        flagged there.
         """
         present = {s.domain for s in stats}
         missing = [d for d in _EXPECTED_DOMAINS if d not in present]
@@ -716,9 +950,17 @@ class LedgerProbe:
 
 
 __all__ = [
+    "LIVE",
+    "NEVER_REAL",
+    "SILENT",
+    "STALLED",
+    "UNKNOWN_AGE",
+    "UNMEASURABLE",
     "DomainStats",
     "LedgerProbe",
+    "classify_liveness",
     "ineligible_severity",
+    "liveness_severity",
     "no_side_fraction",
     "parse_domain_row",
     "staleness_severity",

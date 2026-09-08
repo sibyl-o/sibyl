@@ -631,3 +631,283 @@ def test_the_census_sql_actually_selects_the_real_row_columns():
         "MAX(settled_at) FILTER ( WHERE COALESCE(record_only, FALSE) = FALSE ) AS newest_real_settled_at"
         in sql
     )
+
+
+# ── the record_only cutover: a CRITICAL that could never clear (2026-09-08) ───
+#
+# PR #1998 read `record_only = FALSE` as "a decision path acted" and reported
+# crypto as STALLED-since-2026-07-15 at CRITICAL. Crypto's production had not
+# stopped. Commit d296a1358 (2026-07-14, PR #1353) made
+# `_record_crypto_full_ladders` the single writer of the crypto partition and
+# tagged EVERY crypto row `record_only = True`, because crypto paper is
+# observe-only and every row is therefore a forecast. The book kept trading
+# through it — paper_ledger_events holds 1,902 crypto fills / 166,772 contracts
+# over 2026-08-05..08-29.
+#
+# So `newest_real_settled_at` is frozen at 2026-07-15 forever, its age only
+# grows, and the CRITICAL was unclearable by construction. PR #2072 routes
+# doctor CRITICALs into the incident queue.
+#
+# The tests below fail on the pre-fix probe. Each one is mutation-verified.
+
+from sibyl.doctor.probes.ledger import (  # noqa: E402
+    LIVE,
+    NEVER_REAL,
+    SILENT,
+    STALLED,
+    UNMEASURABLE,
+    classify_liveness,
+    liveness_severity,
+)
+
+#: The live gmk cohort, `sibyl doctor run` / alpha_event_ledger, 2026-09-08.
+LIVE_DB_NOW = datetime(2026, 9, 8, 16, 11, 50, 159868, tzinfo=UTC)
+LIVE_COHORT = {
+    "crypto": dict(
+        settled=1_872_369,
+        real=29_006,
+        newest=datetime(2026, 8, 29, 12, 59, 20, 570999, tzinfo=UTC),
+        newest_real=datetime(2026, 7, 15, 21, 59, 38, 357662, tzinfo=UTC),
+    ),
+    "economics": dict(
+        settled=820,
+        real=820,
+        newest=datetime(2026, 8, 8, 13, 50, 52, 438181, tzinfo=UTC),
+        newest_real=datetime(2026, 8, 8, 13, 50, 52, 438181, tzinfo=UTC),
+    ),
+    "mlb": dict(
+        settled=1_283,
+        real=1_283,
+        newest=datetime(2026, 8, 11, 2, 12, 19, 512427, tzinfo=UTC),
+        newest_real=datetime(2026, 8, 11, 2, 12, 19, 512427, tzinfo=UTC),
+    ),
+    "weather": dict(
+        settled=5_355,
+        real=5_346,
+        newest=datetime(2026, 9, 8, 0, 11, 19, 65844, tzinfo=UTC),
+        newest_real=datetime(2026, 9, 8, 0, 5, 45, 335078, tzinfo=UTC),
+    ),
+}
+
+
+def _live_stats():
+    return [_dom(name, **kwargs) for name, kwargs in LIVE_COHORT.items()]
+
+
+def _headline_group(finding: Finding, token: str) -> str:
+    """The headline segment naming one verdict, or "" if it has none.
+
+    Reads the RENDERED headline rather than an internal, because the headline is
+    what a human acts on — a classifier returning the right token into prose
+    that says something else is still a wrong report.
+    """
+    for part in finding.headline.split("; "):
+        if f") {token.upper()}: " in part:
+            return part
+    return ""
+
+
+class TestRecordingModeIsNotLiveness:
+    """`record_only` is a recording-mode flag. Once it is constant for a domain
+    it carries no liveness information, and the honest report says so."""
+
+    def test_the_crypto_cutover_is_not_reported_as_a_stall(self):
+        """THE DEFECT. Real rows frozen since the 2026-07-14 writer change,
+        record-only rows still arriving. The pre-fix probe called this CRITICAL
+        stalled; that asserts a death which did not happen."""
+        f = LedgerProbe()._shadow_masking_finding(_live_stats(), LIVE_DB_NOW)
+        assert "crypto" in _headline_group(f, UNMEASURABLE)
+        # and crypto is in NEITHER critical group — that is the whole fix
+        assert "crypto" not in _headline_group(f, SILENT)
+        assert "crypto" not in _headline_group(f, STALLED)
+        assert liveness_severity(UNMEASURABLE) is Severity.WARN
+        assert liveness_severity(UNMEASURABLE) < Severity.CRITICAL
+
+    def test_the_verdict_never_hardens_as_the_frozen_real_row_ages(self):
+        """THE UNCLEARABILITY, stated directly. No crypto row will ever be
+        written with record_only=FALSE again, so its real age only grows. A
+        verdict that worsens with that age is unclearable by construction."""
+        for extra_days in (0, 30, 365, 3650):
+            verdict = classify_liveness(
+                real_rows=29_006,
+                settled_rows=1_872_369,
+                real_age_days=55.8 + extra_days,
+                any_age_days=0.5,  # record-only rows still arriving today
+            )
+            assert verdict == UNMEASURABLE, extra_days
+            assert liveness_severity(verdict) < Severity.CRITICAL, extra_days
+
+    def test_unmeasurable_differs_from_healthy_in_severity_and_in_text(self):
+        healthy = LedgerProbe()._shadow_masking_finding(
+            [_dom("weather", **LIVE_COHORT["weather"])], LIVE_DB_NOW
+        )
+        unmeasurable = LedgerProbe()._shadow_masking_finding(
+            [_dom("crypto", **LIVE_COHORT["crypto"])], LIVE_DB_NOW
+        )
+        assert healthy.severity is Severity.OK
+        assert unmeasurable.severity is Severity.WARN
+        assert healthy.severity is not unmeasurable.severity
+
+        # TEXT, not just severity: a reader must not be able to mistake one for
+        # the other, and must not be able to read "unmeasurable" as "fine".
+        assert "CANNOT" in (unmeasurable.inferred or "")
+        assert "recording-mode" in (unmeasurable.inferred or "").lower()
+        assert "cannot" not in (healthy.inferred or "").lower()
+        assert UNMEASURABLE.upper() in unmeasurable.headline
+        assert UNMEASURABLE.upper() not in healthy.headline
+
+    def test_the_liveness_rule_names_no_domain_and_so_has_nothing_to_expire(self):
+        """A waiver that is only a reason string cannot fail. This fix carries no
+        allowlist at all: the predicate is structural, re-derived from live
+        timestamps every run, and it stops applying the instant the domain
+        writes one real row — so there is no name to whitelist and no date to go
+        stale."""
+        import inspect as _inspect
+
+        src = _inspect.getsource(classify_liveness)
+        for domain in _EXPECTED_DOMAINS:
+            assert domain not in src, f"{domain!r} hardcoded into the liveness rule"
+        assert "domain" not in _inspect.signature(classify_liveness).parameters
+
+
+class TestDeathIsStillDetected:
+    """The fix must not be a suppression. A domain that is actually dead has to
+    keep producing a CRITICAL from THIS check."""
+
+    def test_a_domain_whose_rows_stop_altogether_is_critical(self):
+        """The death signature: nothing of ANY kind arriving. This needs no flag
+        at all, which is exactly why it survives the flag being useless."""
+        dead = datetime(2026, 7, 20, tzinfo=UTC)  # 50d before LIVE_DB_NOW
+        f = LedgerProbe()._shadow_masking_finding(
+            [_dom("nhl", settled=4_200, real=4_200, newest=dead, newest_real=dead)],
+            LIVE_DB_NOW,
+        )
+        assert f.severity is Severity.CRITICAL
+        assert "nhl" in _headline_group(f, SILENT)
+        assert "producer stopped" in (f.inferred or "")
+
+    def test_death_is_detected_even_when_every_row_was_record_only(self):
+        """The hardest case, and the point of the whole design: a domain that
+        NEVER wrote a real row still gets a CRITICAL when it goes silent. The
+        detector cannot be defeated by the flag being constant, because it does
+        not consult the flag."""
+        dead = datetime(2026, 7, 20, tzinfo=UTC)
+        f = LedgerProbe()._shadow_masking_finding(
+            [_dom("crypto", settled=1_872_369, real=0, newest=dead, newest_real=None)],
+            LIVE_DB_NOW,
+        )
+        assert f.severity is Severity.CRITICAL
+        assert "crypto" in _headline_group(f, SILENT)
+
+    def test_a_domain_that_dies_while_its_shadow_keeps_running_is_still_critical(self):
+        """The ORIGINAL hazard, kept. Real rows stopped 5 days ago while
+        record-only rows arrive today: the flag still splits two live
+        populations, so this genuinely is a stall and must not be softened into
+        'unmeasurable'."""
+        f = LedgerProbe()._shadow_masking_finding(
+            [
+                _dom(
+                    "weather",
+                    settled=500_000,
+                    real=250_000,
+                    newest=LIVE_DB_NOW - timedelta(hours=2),
+                    newest_real=LIVE_DB_NOW - timedelta(days=5),
+                )
+            ],
+            LIVE_DB_NOW,
+        )
+        assert f.severity is Severity.CRITICAL
+        assert "weather" in _headline_group(f, STALLED)
+        assert "this IS a stall" in (f.inferred or "")
+
+    def test_the_stall_window_boundary_is_where_the_claim_expires(self):
+        """Just inside the window the claim is supported; just outside it is
+        not. Both directions, so a mutation to either side reddens."""
+        common = dict(real_rows=10, settled_rows=1000, any_age_days=0.0)
+        assert classify_liveness(real_age_days=29.9, **common) == STALLED
+        assert classify_liveness(real_age_days=30.1, **common) == UNMEASURABLE
+
+    def test_silence_outranks_a_shadow_gap(self):
+        """A silent domain also has a stale real row. The measurement beats the
+        inference: 'nothing is arriving' is observed, 'the real ones stopped' is
+        read off a flag."""
+        assert (
+            classify_liveness(
+                real_rows=10, settled_rows=1000, real_age_days=90.0, any_age_days=40.0
+            )
+            == SILENT
+        )
+
+    def test_never_having_written_a_real_row_is_still_its_own_verdict(self):
+        """ "It never started" and "it stopped" stayed distinct through the
+        rewrite — and neither of them is silence."""
+        assert (
+            classify_liveness(real_rows=0, settled_rows=1_210, real_age_days=None, any_age_days=4.0)
+            == NEVER_REAL
+        )
+        assert liveness_severity(NEVER_REAL) is Severity.WARN
+
+    def test_an_unrecognised_verdict_is_an_instrument_error_not_an_all_clear(self):
+        """If the classifier and the reporter ever drift apart, that is the
+        thermometer breaking — ERROR ranks above CRITICAL for exactly this."""
+        assert liveness_severity("something_new") is Severity.ERROR
+        assert liveness_severity("something_new") > Severity.CRITICAL
+
+
+class TestAgainstTheLiveCohort:
+    """Run the real 2026-09-08 gmk numbers through the real code path.
+
+    Tests with injected collaborators prove the logic, never the wiring, and
+    this defect was only visible because someone ran the probe for real.
+    """
+
+    def test_the_live_cohort_verdicts(self):
+        f = LedgerProbe()._shadow_masking_finding(_live_stats(), LIVE_DB_NOW)
+
+        # crypto: real frozen 2026-07-15 (55.8d), rows arriving to 08-29 (10.1d)
+        assert "crypto" in _headline_group(f, UNMEASURABLE)
+        # economics: newest settlement of ANY kind 2026-08-08 → 31.1d silent
+        assert "economics" in _headline_group(f, SILENT)
+        # mlb: newest settlement of ANY kind 2026-08-11 → 28.6d silent
+        assert "mlb" in _headline_group(f, SILENT)
+        # weather: real settlement 6 minutes behind the newest → healthy
+        assert "weather" not in f.headline
+        assert (
+            classify_liveness(
+                real_rows=5_346,
+                settled_rows=5_355,
+                real_age_days=(LIVE_DB_NOW - LIVE_COHORT["weather"]["newest_real"]).days,
+                any_age_days=(LIVE_DB_NOW - LIVE_COHORT["weather"]["newest"]).days,
+            )
+            == LIVE
+        )
+
+        assert f.severity is Severity.CRITICAL  # from economics + mlb, NOT crypto
+        assert f.measured["crypto_real_rows"] == 29_006
+        assert f.measured["crypto_shadow_rows"] == 1_872_369 - 29_006
+        assert f.measured["crypto_shadow_rows"] == 1_843_363
+
+    def test_the_live_cohort_run_through_the_whole_probe(self):
+        """Not the helper — `run()`, so the wiring is exercised too."""
+        rows = [
+            {
+                "domain": name,
+                "db_now": LIVE_DB_NOW,
+                "settled_rows": kw["settled"],
+                "side_no_rows": kw["settled"],
+                "side_yes_rows": 0,
+                "side_null_rows": 0,
+                "side_unrecognized_rows": 0,
+                "placeholder_price_rows": 0,
+                "null_price_rows": 0,
+                "newest_settled_at": kw["newest"],
+                "real_rows": kw["real"],
+                "newest_real_settled_at": kw["newest_real"],
+            }
+            for name, kw in LIVE_COHORT.items()
+        ]
+        findings = LedgerProbe(db=FakeDB(rows)).run()
+        liveness = _by_measured_key(findings, "record_only_window_days")
+        assert "crypto" in _headline_group(liveness, UNMEASURABLE)
+        assert "crypto" not in _headline_group(liveness, SILENT)
+        assert liveness.severity is Severity.CRITICAL
