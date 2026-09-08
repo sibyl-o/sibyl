@@ -26,7 +26,11 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel, _validate_feature_schema
-from sibyl.domains.nfl.season_week import resolve_season_week
+from sibyl.domains.nfl.season_week import (
+    Unresolved,
+    nfl_season_for,
+    resolve_season_week,
+)
 from sibyl.domains.shared.starvation_guard import STARVED_NAN_RATIO as _STARVED_NAN_RATIO
 from sibyl.domains.shared.starvation_guard import is_starved as _feat_is_starved
 from sibyl.learning.calibration import BayesianCalibrationTracker
@@ -294,14 +298,19 @@ class NFLPredictionModel(PredictionModel):
         season = metadata.extra.get("season", self._current_season or 2026)
         week = context.get("week", self._current_week)
 
+        # `parser.py` stores the CALENDAR year, and its month map includes JAN/FEB,
+        # so a January playoff game claims a season one greater than the one
+        # `games` keys it under. Correct it from the date whether or not a week was
+        # supplied — the backtester supplies a week, and would otherwise keep the
+        # wrong season for every postseason row it evaluates.
+        season = nfl_season_for(metadata.extra.get("game_date"), default=season)
+
         # A Kalshi game contract is addressed by a CIVIL DATE; every feature here
-        # is addressed by (season, week). When no caller supplied a week — which
-        # is every live prediction, since nothing calls set_week outside the
-        # backtester — resolve BOTH fields from the schedule rather than
-        # defaulting. The old `week or 1` made the Elo cut `week < 1`, selecting
-        # zero current-season games, and `metadata.extra["season"]` is the
-        # CALENDAR year, so a January playoff game claims a season `games` does
-        # not key it under. `resolve_season_week` reads the authoritative row.
+        # is addressed by (season, week) AND by the team vocabulary the trainer
+        # used. When no caller supplied a week — which is every live prediction,
+        # since nothing calls set_week outside the backtester — take all of it from
+        # the schedule rather than defaulting. The old `week or 1` made the Elo cut
+        # `week < 1`, selecting zero current-season games.
         if week is None:
             resolved = resolve_season_week(
                 self._db,
@@ -309,12 +318,26 @@ class NFLPredictionModel(PredictionModel):
                 away_team=away_team,
                 game_date=metadata.extra.get("game_date"),
             )
-            if resolved is None:
-                # Same refusal as a missing opponent, for the same reason: an
-                # unscoreable contract answered confidently is what minted 6,265
-                # phantom season-futures rows into the ledger.
-                return {"probability": 0.5, "confidence": 0.0}
-            season, week = resolved
+            if isinstance(resolved, Unresolved):
+                # Refuse rather than answer — an unscoreable contract answered
+                # confidently is what minted 6,265 phantom season-futures rows.
+                # The reason rides along: a schedule miss and a starved feature
+                # vector share this numeric shape but have opposite runbooks, and
+                # a DB_ERROR is an outage rather than a verdict about the contract.
+                return {
+                    "probability": 0.5,
+                    "confidence": 0.0,
+                    "refusal_reason": resolved.value,
+                }
+            season, week = resolved.season, resolved.week
+            # The trainer extracted on `games.home_team`/`away_team` (LA, JAX,
+            # WAS); the ticker carries LAR, JAC, WSH and nothing in the feature
+            # path normalizes. Feeding the ticker spelling asks EloRatings for a
+            # key that was never stored, so those three franchises silently scored
+            # off a default rating. Serve on the schedule's vocabulary so train and
+            # serve agree. `is_home` still comes from the ticker, and an
+            # orientation disagreement is refused above rather than inverted here.
+            home_team, away_team = resolved.home_team, resolved.away_team
 
         # EVERY scoreable NFL contract type is a MATCHUP quantity — the model
         # predicts home-vs-away spread / total / win. Without an opponent there
