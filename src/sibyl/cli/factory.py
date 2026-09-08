@@ -4621,8 +4621,12 @@ def _make_economics_settler():
                 post_obs = MacroDataProvider.latest_observation(macro, "DFF", today)
                 if pre_obs is None or post_obs is None:
                     continue
-                post_ts, post = post_obs
-                _pre_ts, pre = pre_obs
+                # Named distinctly from the KXFEDCUTS settler's `pre`/`post` further
+                # down: these are floats, those are `float | None`, and sharing a
+                # name in one function scope makes mypy infer the narrower type for
+                # both and reject the other block. It caught that, correctly.
+                post_ts, decision_post = post_obs
+                _pre_ts, decision_pre = pre_obs
                 effective = meeting + timedelta(days=1)
                 observed_day = post_ts.date() if hasattr(post_ts, "date") else post_ts
                 if observed_day < effective:
@@ -4636,8 +4640,8 @@ def _make_economics_settler():
                     )
                     continue
                 # Round to nearest 25bps to absorb DFF wiggle around the target.
-                pre_r = round(pre * 4) / 4
-                post_r = round(post * 4) / 4
+                pre_r = round(decision_pre * 4) / 4
+                post_r = round(decision_post * 4) / 4
                 delta_bps = int(round((post_r - pre_r) * 100))
 
                 # Map (letter, digit) → outcome match
