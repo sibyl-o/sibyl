@@ -74,16 +74,20 @@ at ``W = 1`` and kept in an operator-named custody directory. The driver
 difference becomes a NON-BLOCKING stamp, and two witnesses a reload cannot fake
 — wall clock and process — keep the comparison from being vacuous.
 
-It gates itself the same way Amendment 1 does, on TWO surfaces: with its §8
-unsigned nothing changes and ``--identity-baseline-dir`` refuses as unlicensed;
-with §8 signed and its §9 addendum still PENDING, recording is licensed and
-every ``W > 1`` launch refuses; only a §9 addendum naming the recorded
-manifest's sha256 admits a parallel launch. That ordering is an operator
-obligation supported by two refusals — recording under an already-signed
-addendum, and a signed §9 over an unsigned §8 — not a cryptographic proof: a
-64-hex string can be typed before the artifact it names exists. What the
-launch check establishes is agreement between the signed sha and the bytes on
-disk.
+It gates itself on TWO surfaces, and — unlike Amendment 1 — NEITHER of them is
+inside the document. Amendment 3's signature is a DETACHED JSON SIDECAR under
+``docs/preregistration/signatures/`` that names the amendment's own sha256, so
+no Markdown is parsed anywhere in its trust path and the signature binds the
+exact bytes it signed (:func:`_load_signature_sidecar`). With no sign-off
+sidecar nothing changes and ``--identity-baseline-dir`` refuses as unlicensed;
+with the sign-off sidecar present and no addendum sidecar, recording is
+licensed and every ``W > 1`` launch refuses; only an addendum sidecar naming
+the recorded manifest's sha256 admits a parallel launch. That ordering is an
+operator obligation supported by two refusals — recording while an addendum
+sidecar exists, and an addendum sidecar without a sign-off sidecar — not a
+cryptographic proof: a 64-hex string can be typed before the artifact it names
+exists. What the launch check establishes is agreement between the signed sha
+and the bytes on disk.
 
 Three things about the exit contract are easy to get wrong, so they are stated:
 
@@ -314,10 +318,10 @@ AMENDMENT_1_SERIAL_ISLAND_CORPORA = len(NUISANCE_CELLS)
 # content change. Amendment 3 replaces the comparison SUBJECT: a registered
 # 22-field content allowlist over rows recorded once at W = 1 and kept on disk.
 #
-# Everything below is INERT until the amendment's §8 carries an operator
-# signature. With it absent or unsigned :func:`resolve_amendment_3` reports
-# "not in force", ``--identity-baseline-dir`` refuses, and the digest path of
-# commit 2690f293e is what runs — byte for byte.
+# Everything below is INERT until a sign-off SIDECAR exists beside the
+# amendment. With no sidecar :func:`resolve_amendment_3` reports "not in
+# force", ``--identity-baseline-dir`` refuses, and the digest path of commit
+# 2690f293e is what runs — byte for byte.
 
 #: The two filenames the amendment may carry, signed name FIRST so it wins over
 #: a stale draft (the :data:`AMENDMENT_1_NAMES` discipline).
@@ -325,17 +329,87 @@ AMENDMENT_3_NAMES: tuple[str, ...] = (
     "2026-09-07-a9-amendment-3-identity-gate-stored-rows.md",
     "DRAFT-2026-09-07-a9-amendment-3-identity-gate-stored-rows.md",
 )
-#: Surface (i): the sign-off heading. Its signature slice is bounded ABOVE by
-#: :data:`AMENDMENT_3_ADDENDUM_SECTION`, so the addendum's own marker can never
-#: sign the amendment itself.
-AMENDMENT_3_SIGNATURE_SECTION = "## §8"
-#: Surface (ii): the addendum that names the recorded baseline's manifest sha.
-#: Its slice is bounded by the next ``"\n## "`` heading or EOF.
-AMENDMENT_3_ADDENDUM_SECTION = "## §9"
-AMENDMENT_3_ADDENDUM_KEY = "IDENTITY_BASELINE_MANIFEST_SHA256"
-#: Read with ``findall`` and EXACTLY ONE match required: ``search`` would
-#: silently take a stale first line if a re-record ever appended a second.
-_ADDENDUM_SHA_RE = re.compile(rf"^{AMENDMENT_3_ADDENDUM_KEY}:\s*([0-9a-f]{{64}})\s*$", re.M)
+
+# --- Amendment 3's signature: a DETACHED sidecar, never the document ---------
+#
+# Six review rounds under the prose convention found four successive
+# Markdown-parser holes (rfind, a line-anchored regex, a one-boolean fence
+# toggle, a CommonMark-close scanner whose missing end bound ran the §8 slice to
+# EOF) and then the root cause: ``MARKER in text[anchor:stop]`` is a substring
+# search over a slice, so an occurrence ANYWHERE in it signed the document. Every
+# round was one theme — a Markdown document was being asked to carry an
+# authentication token, and text has too many places to hide one.
+#
+# And a seventh hole that no parser fix could have reached: under the prose
+# convention ``_AmendmentState.sha256`` was RECORDED and never CHECKED, so an
+# operator could sign §8 and the document could then be edited — the field
+# allowlist, the compare rule, the custody regime — and the driver would record a
+# different sha without refusing. A signature that does not bind to what was
+# signed is not a signature.
+#
+# So Amendment 3 parses no Markdown at all. Its signature is a JSON object in a
+# sidecar file beside the document, and the sidecar names the amendment's own
+# sha256. The marker string appearing anywhere in the .md now means NOTHING.
+
+#: Sidecars live in this subdirectory of :data:`AMENDMENT_1_DIR_REL`, so a
+#: signature is never mistaken for a registration document.
+AMENDMENT_3_SIGNATURE_DIR = "signatures"
+#: Surface (i): the sign-off. Surface (ii): the addendum naming the recorded
+#: baseline's manifest sha256. The filename is the amendment's own name with
+#: ``.md`` replaced, so a sidecar can never be adopted by a document it was not
+#: written for — and its ``amendment`` field must AGREE with that name anyway.
+SIGNOFF_SURFACE = "signoff"
+ADDENDUM_SURFACE = "addendum"
+SIGNATURE_SIDECAR_SUFFIXES: dict[str, str] = {
+    SIGNOFF_SURFACE: ".signoff.json",
+    ADDENDUM_SURFACE: ".addendum.json",
+}
+SIGNATURE_SIDECAR_FORMAT = "a9-preregistration-signature"
+SIGNATURE_SIDECAR_FORMAT_VERSION = 1
+#: The addendum's payload key — and the label the recorder prints for the
+#: operator to copy into it.
+SIGNATURE_MANIFEST_SHA_KEY = "identity_baseline_manifest_sha256"
+#: The ONLY answer that signs a question. ``PENDING`` is not a signature.
+SIGNATURE_CONFIRMED = "CONFIRMED"
+#: The nine registered §8 Q-lines. Every one must be present and CONFIRMED; a
+#: question that is missing, and a question that is not registered, both refuse.
+AMENDMENT_3_QUESTIONS: tuple[str, ...] = (
+    "A9-A3-Q1",
+    "A9-A3-Q2",
+    "A9-A3-Q3",
+    "A9-A3-Q4",
+    "A9-A3-Q5",
+    "A9-A3-Q6",
+    "A9-A3-Q7",
+    "A9-A3-Q8",
+    "A9-A3-Q9",
+)
+#: EXACT key sets. Missing refuses (an unanswered surface is not a signature)
+#: and EXTRA refuses (an unregistered key is content nobody registered, and a
+#: reader who trusted it would be trusting an unreviewed field).
+SIGNOFF_SIDECAR_KEYS: frozenset[str] = frozenset(
+    {
+        "format",
+        "format_version",
+        "surface",
+        "amendment",
+        "amendment_sha256",
+        "questions",
+        "operator_word",
+        "signed_by",
+        "signed_at",
+    }
+)
+ADDENDUM_SIDECAR_KEYS: frozenset[str] = SIGNOFF_SIDECAR_KEYS | {SIGNATURE_MANIFEST_SHA_KEY}
+#: The one lookup :func:`_load_signature_sidecar` reads, so the two surfaces
+#: cannot drift into two validators.
+SIGNATURE_SIDECAR_KEYS: dict[str, frozenset[str]] = {
+    SIGNOFF_SURFACE: SIGNOFF_SIDECAR_KEYS,
+    ADDENDUM_SURFACE: ADDENDUM_SIDECAR_KEYS,
+}
+#: Matched with ``fullmatch``, so the anchoring lives at the call site and
+#: cannot be lost to a stray ``search``.
+_SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 
 #: Amendment 3 §2.1 — the registered CONTENT allowlist, in the frozen
 #: collector's own row-construction order (``a7_collector.py``'s ``row = {...}``
@@ -630,6 +704,12 @@ class _AmendmentState:
     ``name`` is the FILENAME rather than the full path so the manifest's
     ``amendment`` field is stable across checkouts; ``path`` and ``sha256`` are
     the provenance a reader needs to check which bytes were consulted.
+
+    Amendment 3 reuses this container for its document half, but ``signed``
+    there means something stronger and is decided elsewhere: by
+    :func:`_load_signature_sidecar`, from a detached JSON sidecar that must name
+    ``sha256`` itself. For Amendments 1 and 2 the field is recorded and never
+    checked, which is exactly the weakness the sidecar scheme closes.
     """
 
     name: str | None = None
@@ -660,20 +740,29 @@ class _AmendmentState:
 class _Amendment3State:
     """Amendment 3's TWO signature surfaces, resolved together.
 
+    Both are DETACHED JSON SIDECARS (:func:`_load_signature_sidecar`). Nothing
+    in the amendment's own Markdown is read to decide any of this, and nothing
+    written into that Markdown can change it.
+
     The amendment is a three-step protocol and each step has its own state:
 
-    * **§8 unsigned** (``doc.in_force`` False) — the whole amendment is inert.
-      The Amendment 1 digest gate is the §2.1 comparison, exactly as shipped,
-      and ``--identity-baseline-dir`` refuses as unlicensed.
-    * **§8 signed, §9 PENDING** — recording is licensed and a ``W > 1`` launch
-      REFUSES. This is the deliberate middle state: the stored-row baseline
-      cannot exist before the driver that records it is merged, so there is a
-      window in which the code is in force and no artifact answers to it.
-    * **§8 signed, §9 signed** — the addendum names a manifest sha256 and
-      launches are gated on the stored rows behind it. The naming is NOT proof
-      of order (a 64-hex string can be typed at any time); what is enforced is
-      that the sha matches the artifact on disk, that recording refuses under an
-      already-signed addendum, and that a signed §9 over an unsigned §8 refuses.
+    * **no sign-off sidecar** (``doc.in_force`` False) — the whole amendment is
+      inert. The Amendment 1 digest gate is the §2.1 comparison, exactly as
+      shipped, and ``--identity-baseline-dir`` refuses as unlicensed.
+    * **sign-off sidecar, no addendum sidecar** — recording is licensed and a
+      ``W > 1`` launch REFUSES. This is the deliberate middle state: the
+      stored-row baseline cannot exist before the driver that records it is
+      merged, so there is a window in which the code is in force and no artifact
+      answers to it.
+    * **both sidecars** — the addendum names a manifest sha256 and launches are
+      gated on the stored rows behind it. The naming is NOT proof of order (a
+      64-hex string can be typed at any time); what is enforced is that the sha
+      matches the artifact on disk, that recording refuses while an addendum
+      sidecar exists, and that an addendum sidecar without a sign-off sidecar
+      refuses.
+
+    A sidecar that is PRESENT but invalid never lands in any of the three: it
+    raises. Only lexical absence is quiet.
 
     ``addendum_detail`` follows :class:`_AmendmentState`'s discipline: its
     default says the addendum was never RESOLVED, not that it was searched for
@@ -688,8 +777,8 @@ class _Amendment3State:
     @property
     def in_force(self) -> bool:
         """The AMENDMENT's own force. The addendum gates launches, not force:
-        with §8 signed the recorder is licensed and the digest gate is retired
-        even while §9 is still PENDING."""
+        with the sign-off sidecar present the recorder is licensed and the
+        digest gate is retired even while no addendum sidecar exists."""
         return self.doc.in_force
 
     def record(self) -> dict[str, Any]:
@@ -852,7 +941,7 @@ class _Preflight:
     ceiling_hours: float = FEASIBILITY_CEILING_HOURS
     amendment: _AmendmentState = field(default_factory=lambda: _AmendmentState())
     #: Amendment 3 regime, resolved by the same ``operator_signature``
-    #: precondition (it is an operator signature like §9's and Amendment 1's).
+    #: precondition — but from a DETACHED sidecar, not a marker in a document.
     amendment_3: _Amendment3State = field(default_factory=_Amendment3State)
     identity_attestation: dict[str, Any] | None = None
     #: ``ov.clock()`` at the top of :func:`run`, and that clock. Amendment 1
@@ -1040,15 +1129,37 @@ def gating_corpus_count(ov: _TestOverrides, *, amendment_in_force: bool) -> int:
     return actual_worst_case_corpus_count(ov) if amendment_in_force else worst_case_corpus_count(ov)
 
 
+# ---------------------------------------------------------------------------
+# The A1/A2 LEGACY signature path: a marker on a STATUS line inside a Markdown
+# section. `_heading_occurrences`, `_sole_heading`, `_STATUS_LINE_RE` and
+# `_surface_signed` exist for Amendments 1 and 2 ONLY.
+#
+# Those two are already merged and operator-signed under the prose convention,
+# and their resolution must not change: the hardening layered onto them across
+# F33-F37 is strictly fail-closed, and they still resolve signed (verified by
+# running against the real docs/preregistration directory).
+#
+# Amendment 3 does NOT use any of this. It parses no Markdown at all — its
+# signature is a detached JSON sidecar that binds the document's sha256, so the
+# whole class of "where in the text may a marker hide" questions is gone rather
+# than answered one more time. See the Amendment 3 constants block above and
+# :func:`_load_signature_sidecar`. Do not route a new amendment through the
+# legacy path; route it through the sidecar.
+# ---------------------------------------------------------------------------
+
+
 def _heading_occurrences(text: str, section: str) -> list[int]:
-    """Every offset at which ``section`` opens a line, in ANY Markdown context."""
+    """Every offset at which ``section`` opens a line, in ANY Markdown context.
+
+    A1/A2 legacy path only (see the block comment above).
+    """
     pattern = re.compile(rf"^{re.escape(section)}(?:\s.*)?$", re.MULTILINE)
     return [m.start() for m in pattern.finditer(text)]
 
 
 def _sole_heading(text: str, section: str, *, label: str, path: str) -> int:
     """Offset of the ONE heading opening with ``section``; -1 if there is none.
-    TWO OR MORE IS A REFUSAL.
+    TWO OR MORE IS A REFUSAL. A1/A2 legacy path only.
 
     F36 retires the fence-aware scanner, and with it the whole approach. Four
     consecutive review rounds each found a live false-sign in this code — an
@@ -1085,61 +1196,84 @@ def _sole_heading(text: str, section: str, *, label: str, path: str) -> int:
     return occurrences[0] if occurrences else -1
 
 
-def _resolve_amendment(
-    ov: _TestOverrides,
-    *,
-    names: Sequence[str],
-    section: str,
-    label: str,
-    end_section: str | None = None,
-) -> tuple[_AmendmentState, str | None]:
-    """Look for an amendment document and decide whether it is IN FORCE.
+_STATUS_LINE_RE = re.compile(r"^STATUS:[ \t]*(.*)$", re.MULTILINE)
 
-    Amendment-agnostic: the three things that vary between amendments are the
-    accepted filenames, the sign-off heading, and the human label the refusal
-    text uses. Everything else — the two-filename discipline, the anchoring
-    rule, the unreadable-presence refusal — is one shared body, so a second
-    amendment cannot acquire a subtly weaker signature test by being written
-    later.
+
+def _surface_signed(slice_text: str, *, label: str, path: str, surface: str) -> bool:
+    """Is this signature surface signed? The marker must be ON the surface's own
+    ``STATUS:`` line — not merely somewhere inside the slice. A1/A2 legacy path
+    only: Amendment 3's signature is a detached sidecar and never reaches here.
+
+    F37, and the third distinct root cause under this signature. The test used to
+    be ``MARKER in text[anchor:stop]``: a substring search over a whole slice, so
+    ANY occurrence signed it — in prose, in a fenced example, in a blockquoted
+    illustration, or in a later section that the slice happened to reach. Two
+    live false-signs were demonstrated: a visibly ``DRAFT`` document carrying a
+    blockquoted ``> STATUS: <marker>`` example resolved SIGNED, and a §9 reading
+    ``PENDING`` resolved signed with a sha supplied by a §10 further down.
+
+    §7 had recorded marker-containment as a known weakness for two rounds. It was
+    not theoretical, and documenting a hole honestly is not the same as closing
+    it.
+
+    Every registered surface here carries exactly ONE line-anchored ``STATUS:``
+    line (verified across Amendments 1, 2 and 3). So: zero is unsigned, more than
+    one refuses, and exactly one is signed iff the marker appears on that line.
+    A quotation is indented or prefixed and is therefore not line-anchored; a
+    fenced example is only reachable if it is inside the surface's own slice AND
+    at column zero AND the surface's real STATUS line is absent — which refuses
+    rather than signs.
+    """
+    statuses = _STATUS_LINE_RE.findall(slice_text)
+    if len(statuses) > 1:
+        raise StructuralRefusal(
+            f"{label} document at {path}: the {surface} surface carries "
+            f"{len(statuses)} line-anchored 'STATUS:' lines (exactly 1 required) — a "
+            "surface with two status lines cannot be read without guessing which one "
+            "the operator meant",
+            precondition="operator_signature",
+        )
+    return bool(statuses) and AMENDMENT_1_SIGNATURE_MARKER in statuses[0]
+
+
+def _amendment_absent_detail(directory: Path, names: Sequence[str], label: str) -> str:
+    """The one sentence both resolvers use for "no document at all"."""
+    return (
+        f"no {label} document at {directory} under any of "
+        f"{list(names)} — the pre-amendment regime applies"
+    )
+
+
+def _read_amendment_document(
+    ov: _TestOverrides, *, names: Sequence[str], label: str
+) -> tuple[str, Path, bytes, str] | None:
+    """Locate an amendment document and return ``(name, path, raw, text)``.
+
+    ``None`` means ABSENT — no accepted filename exists lexically — which is the
+    quiet, legitimate pre-amendment state. Present-but-unreadable is not that: a
+    document whose bytes cannot be read can neither be shown signed nor safely
+    assumed unsigned, so it REFUSES.
 
     Several filenames are accepted (signed name FIRST) because the merge that
-    effects the signature may or may not drop the ``DRAFT-`` prefix, and a
+    effects a prose signature may or may not drop the ``DRAFT-`` prefix, and a
     driver that knew only one of them would keep applying the pre-amendment
     regime after the operator had signed — a silent downgrade, which is the
     failure direction this whole gate exists to avoid.
 
-    The signature test is the registration's own, verbatim in shape: the marker
-    must appear after the LAST occurrence of the sign-off heading. A bare
-    containment test would be satisfied by the DRAFT's own front matter, by the
-    marker quoted inside a narrative paragraph, or by a §3 discussion of what
-    the marker means — so an unsigned draft that merely *discusses* being signed
-    would license 336 h and 16-way parallelism.
+    F33: lexical presence, not ``path.exists()``. ``exists()`` FOLLOWS symlinks,
+    so a dangling symlink at an accepted amendment path answers False and the
+    loop skips to the next filename — silently downgrading a present-but-broken
+    amendment to "absent" (or to a stale twin) instead of raising the
+    present-but-unreadable refusal this function promises. Any entry that exists
+    lexically must either yield regular-file UTF-8 bytes or refuse.
 
-    ``end_section`` bounds that slice ABOVE. Amendment 3 carries a SECOND
-    signature surface (its §9 addendum) after its §8 sign-off, and an unbounded
-    ``text[anchor:]`` would let the addendum's marker sign the amendment itself.
-    ``None`` — every pre-Amendment-3 caller — leaves the slice running to end of
-    file, which is byte-for-byte the behaviour before this parameter existed.
-
-    A present-but-unreadable document REFUSES rather than reading as unsigned.
-    Unsigned is a legitimate, quiet state with real consequences (the whole
-    pre-amendment regime), so silently entering it because the bytes could not
-    be decoded would let a corrupt file downgrade a signed amendment. Absence is
-    the quiet state; unreadable presence is a broken instrument.
-
-    Returns the state AND the decoded text, so a caller that has a further
-    section to parse (Amendment 3's addendum) reads the bytes once. A caller
-    with nothing further to parse discards the second element.
+    RAW BYTES are returned alongside the decoded text because Amendment 3's
+    signature binds ``sha256`` of the bytes on disk, and hashing a re-encoding
+    of the decoded text would hash something the operator never signed.
     """
     directory = ov.resolved_amendment_dir()
     for name in names:
         path = directory / name
-        # F33: lexical presence, not `path.exists()`. `exists()` FOLLOWS symlinks,
-        # so a dangling symlink at an accepted amendment path answers False and the
-        # loop skips to the next filename — silently downgrading a present-but-broken
-        # amendment to "absent" (or to a stale twin) instead of raising the
-        # present-but-unreadable refusal this function promises. Any entry that
-        # exists lexically must either yield regular-file UTF-8 bytes or refuse.
         if not os.path.lexists(path):
             continue
         try:
@@ -1152,70 +1286,79 @@ def _resolve_amendment(
                 "nor safely assumed unsigned",
                 precondition="operator_signature",
             ) from exc
-        sha = hashlib.sha256(raw).hexdigest()
-        anchor = _sole_heading(text, section, label=label, path=str(path))
-        if anchor < 0:
-            return (
-                _AmendmentState(
-                    name=name,
-                    path=str(path),
-                    signed=False,
-                    sha256=sha,
-                    detail=(
-                        f"no {section!r} sign-off heading — the signature "
-                        "has nowhere to be recorded"
-                    ),
-                ),
-                text,
-            )
-        stop = len(text)
-        if end_section is not None:
-            bound = _sole_heading(text, end_section, label=label, path=str(path))
-            if bound < 0:
-                # F36: a MISSING mandatory end bound used to leave the slice
-                # running to EOF — the fail-OPEN direction, and a live false-sign
-                # (hide §9 and everything after §8, quotations included, signs it).
-                raise StructuralRefusal(
-                    f"{label} document at {path}: {section!r} is present but its "
-                    f"{end_section!r} bound is not — a sign-off surface whose end is "
-                    "missing would extend to end-of-file, so it is refused rather "
-                    "than read as an unbounded signature",
-                    precondition="operator_signature",
-                )
-            if bound <= anchor:
-                raise StructuralRefusal(
-                    f"{label} document at {path}: {end_section!r} precedes {section!r}, "
-                    "so the two signature slices are not disjoint and neither surface "
-                    "can be read",
-                    precondition="operator_signature",
-                )
-            stop = bound
-        signed = AMENDMENT_1_SIGNATURE_MARKER in text[anchor:stop]
+        return name, path, raw, text
+    return None
+
+
+def _resolve_amendment(
+    ov: _TestOverrides,
+    *,
+    names: Sequence[str],
+    section: str,
+    label: str,
+) -> tuple[_AmendmentState, str | None]:
+    """Look for an amendment document and decide whether it is IN FORCE.
+
+    A1/A2 LEGACY PATH, and the ONLY caller is :func:`resolve_amendment_1`
+    (Amendment 2 is signed under the same prose convention but changes no
+    quantity this driver reads). Amendment 3 does not call this: it reads a
+    detached sidecar (:func:`resolve_amendment_3`) and never slices Markdown.
+
+    The signature test is the registration's own, verbatim in shape: the marker
+    must appear on the ``STATUS:`` line of the sign-off section. A bare
+    containment test would be satisfied by the DRAFT's own front matter, by the
+    marker quoted inside a narrative paragraph, or by a §3 discussion of what
+    the marker means — so an unsigned draft that merely *discusses* being signed
+    would license 336 h and 16-way parallelism.
+
+    Absence is the quiet state; unreadable presence is a broken instrument and
+    refuses (:func:`_read_amendment_document`).
+
+    Returns the state AND the decoded text. The second element is retained
+    because a caller may want the bytes it resolved against; a caller with
+    nothing further to read discards it.
+    """
+    located = _read_amendment_document(ov, names=names, label=label)
+    if located is None:
+        return (
+            _AmendmentState(
+                detail=_amendment_absent_detail(ov.resolved_amendment_dir(), names, label)
+            ),
+            None,
+        )
+    name, path, raw, text = located
+    sha = hashlib.sha256(raw).hexdigest()
+    anchor = _sole_heading(text, section, label=label, path=str(path))
+    if anchor < 0:
         return (
             _AmendmentState(
                 name=name,
                 path=str(path),
-                signed=signed,
+                signed=False,
                 sha256=sha,
                 detail=(
-                    "operator-signed"
-                    if signed
-                    else (
-                        f"present but UNSIGNED: {AMENDMENT_1_SIGNATURE_MARKER!r} does not "
-                        f"appear after the last {section!r} heading"
-                    )
+                    f"no {section!r} sign-off heading — the signature has nowhere to be recorded"
                 ),
             ),
             text,
         )
+    signed = _surface_signed(text[anchor:], label=label, path=str(path), surface=section)
     return (
         _AmendmentState(
+            name=name,
+            path=str(path),
+            signed=signed,
+            sha256=sha,
             detail=(
-                f"no {label} document at {directory} under any of "
-                f"{list(names)} — the pre-amendment regime applies"
-            )
+                "operator-signed"
+                if signed
+                else (
+                    f"present but UNSIGNED: {AMENDMENT_1_SIGNATURE_MARKER!r} does not "
+                    f"appear after the last {section!r} heading"
+                )
+            ),
         ),
-        None,
+        text,
     )
 
 
@@ -1229,104 +1372,332 @@ def resolve_amendment_1(ov: _TestOverrides) -> _AmendmentState:
     )[0]
 
 
-def resolve_amendment_3(ov: _TestOverrides) -> _Amendment3State:
-    """Amendment 3's TWO surfaces: the §8 sign-off and the §9 addendum.
+class _DuplicateJSONKey(ValueError):
+    """A signature sidecar named the same key twice."""
 
-    The §8 slice is bounded above by the §9 heading, so the addendum's own
-    ``REGISTERED — operator-signed`` marker cannot sign the amendment. The §9
-    slice is bounded below by its heading and above by the next ``"\\n## "``
-    heading (or EOF), so a section added after the addendum cannot sign it
-    either.
 
-    Three refusals, all ``operator_signature``, all in the
-    present-but-unreadable class — a surface that is THERE but cannot be read
-    is never read as "unsigned":
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``object_pairs_hook`` that REFUSES a repeated key at any nesting level.
 
-    * §9 appears BEFORE the last §8 heading. The document's own ordering is
-      what makes the two slices disjoint; an inverted document has no
-      well-defined sign-off slice at all.
-    * §9 carries the signature marker but no 64-hex
-      ``IDENTITY_BASELINE_MANIFEST_SHA256`` line.
-    * §9 carries the marker and MORE THAN ONE such line. Read with ``findall``
-      rather than ``search`` precisely so a re-record that appended a second
-      sha cannot be silently answered with the stale first one.
+    F38, and the same defect the six Markdown rounds kept producing in a new
+    costume: a file that reads one way to a person and another to the machine.
+    ``json.loads`` silently keeps the LAST of any duplicated key, so a sidecar
+    whose visible text says ``"operator_word": "TEMPLATE ONLY — NOT A SIGNATURE"``
+    with every question ``PENDING`` — and which then repeats those keys further
+    down with ``CONFIRMED`` — resolves IN FORCE. Verified end-to-end against the
+    real amendment's bytes before this fix.
+
+    The realistic path is not an attacker. It is someone completing a template by
+    APPENDING the real values instead of replacing the placeholders, which is an
+    ordinary way to edit a file. In a scheme whose whole integrity rests on a
+    human reading the sidecar before merging it, "what the reviewer sees is what
+    the driver sees" is the property being defended, and duplicate keys break it.
     """
-    state, text = _resolve_amendment(
-        ov,
-        names=AMENDMENT_3_NAMES,
-        section=AMENDMENT_3_SIGNATURE_SECTION,
+    seen: set[str] = set()
+    for key, _value in pairs:
+        if key in seen:
+            raise _DuplicateJSONKey(key)
+        seen.add(key)
+    return dict(pairs)
+
+
+def _amendment_sidecar_path(amendment_path: Path, surface: str) -> Path:
+    """Where the detached signature for ``surface`` must live.
+
+    ``<dir>/signatures/<amendment filename with .md replaced>``. Deriving the
+    name from the document means a sidecar written for one amendment cannot be
+    dropped beside another and adopted by it; the sidecar's own ``amendment``
+    field is checked against that name as well, so the binding is stated twice
+    and agreeing is not optional.
+    """
+    suffix = SIGNATURE_SIDECAR_SUFFIXES[surface]
+    name = amendment_path.name
+    stem = name[: -len(".md")] if name.endswith(".md") else name
+    return amendment_path.parent / AMENDMENT_3_SIGNATURE_DIR / f"{stem}{suffix}"
+
+
+def _load_signature_sidecar(
+    amendment_path: Path,
+    *,
+    surface: str,
+    amendment_name: str,
+    amendment_sha256: str,
+    label: str,
+) -> dict[str, Any] | None:
+    """Read and fully validate one detached signature sidecar.
+
+    Returns the parsed object when the surface is VALIDLY SIGNED, ``None`` when
+    the sidecar is lexically absent — and raises otherwise. Every refusal is
+    ``operator_signature`` and names what was wrong (which key, which sha, which
+    question), because these messages are the operator's only diagnostic.
+
+    The rules, in the order they are applied, are the operator ruling's 1-10:
+
+    1. **Absent → ``None``.** Not an error: that is the pre-signature state, and
+       it is the ONLY quiet outcome.
+    2. Present but unreadable, not parseable JSON, or not a JSON object →
+       REFUSE. Presence is tested with ``os.path.lexists``, not
+       ``Path.exists``: ``exists()`` follows symlinks, so a DANGLING symlink at
+       a sidecar path would answer False and be read as "no signature yet" —
+       present-but-unreadable silently downgraded to absent, the F33 fix.
+    3. The key set must be EXACTLY the registered set; missing AND extra keys
+       are both named.
+    4. ``format`` / ``format_version`` / ``surface`` must equal the registered
+       constants. ``format_version`` is checked as an ``int`` that is not a
+       ``bool``, since ``True == 1`` in Python and a JSON ``true`` would
+       otherwise pass for version 1.
+    5. ``amendment`` must name the document being resolved.
+    6. **``amendment_sha256`` must equal sha256 of the amendment's BYTES.** This
+       is the binding and the whole point of the scheme: under the retired prose
+       convention the document's sha was recorded and never checked, so an
+       operator could sign §8 and the text could then be edited — the field
+       allowlist, the compare rule, the custody regime — without a refusal. The
+       hash is taken over ``Path.read_bytes()`` (:func:`_read_amendment_document`
+       hands the raw bytes along for exactly this), never over a re-encoding of
+       decoded text: a re-encode can normalise a byte the operator signed, and
+       what was signed is bytes.
+    7. Every registered question present and exactly ``CONFIRMED``. A missing
+       question, an unregistered question, and any other value all refuse —
+       ``PENDING`` is not a signature.
+    8. ``operator_word`` and ``signed_by`` must be non-empty strings. A
+       signature with no operator word is the A8 identification failure
+       repeated: the operator's word IS the signature.
+    10. On the addendum surface, ``identity_baseline_manifest_sha256`` must be
+        64 lowercase hex.
+
+    ``signed_at`` is REQUIRED to be present by rule 3 and its content is
+    deliberately not validated — it is provenance for a reader, and the ruling
+    registers no format for it. Stated rather than left to be discovered.
+
+    (Rule 9 — an addendum sidecar without a sign-off sidecar — spans both
+    surfaces and so lives in :func:`resolve_amendment_3`, not here. Rule 11 is
+    the recorder's, in :func:`_apply_amendment_3`.)
+    """
+    path = _amendment_sidecar_path(amendment_path, surface)
+    what = f"{label} {surface} signature sidecar at {path}"
+    if not os.path.lexists(path):
+        return None
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise StructuralRefusal(
+            f"{what} exists but is not readable ({exc}) — a signature that is present and "
+            "unreadable is never read as absent",
+            precondition="operator_signature",
+        ) from exc
+    try:
+        parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except _DuplicateJSONKey as exc:
+        raise StructuralRefusal(
+            f"{what} names the key {str(exc)!r} more than once. json.loads keeps the LAST "
+            "occurrence, so such a file can read as an unsigned template to a person and as "
+            "a signature to this driver — the sidecar is refused rather than resolved",
+            precondition="operator_signature",
+        ) from exc
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise StructuralRefusal(
+            f"{what} is not parseable JSON ({exc}) — a signature that is present and "
+            "unreadable is never read as absent",
+            precondition="operator_signature",
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise StructuralRefusal(
+            f"{what} parses to a {type(parsed).__name__}, not a JSON object — the registered "
+            f"format is an object carrying {sorted(SIGNATURE_SIDECAR_KEYS[surface])}",
+            precondition="operator_signature",
+        )
+    expected_keys = SIGNATURE_SIDECAR_KEYS[surface]
+    present = frozenset(parsed)
+    if present != expected_keys:
+        missing = sorted(expected_keys - present)
+        extra = sorted(present - expected_keys)
+        raise StructuralRefusal(
+            f"{what} carries the wrong key set: missing {missing}, unregistered {extra} "
+            f"(exactly {sorted(expected_keys)} is the registered set) — a missing key leaves "
+            "the surface unanswered and an unregistered key is content nobody reviewed",
+            precondition="operator_signature",
+        )
+    if parsed["format"] != SIGNATURE_SIDECAR_FORMAT:
+        raise StructuralRefusal(
+            f"{what}: 'format' is {parsed['format']!r}, not the registered "
+            f"{SIGNATURE_SIDECAR_FORMAT!r}",
+            precondition="operator_signature",
+        )
+    version = parsed["format_version"]
+    if (
+        isinstance(version, bool)
+        or not isinstance(version, int)
+        or version != (SIGNATURE_SIDECAR_FORMAT_VERSION)
+    ):
+        raise StructuralRefusal(
+            f"{what}: 'format_version' is {version!r}, not the registered integer "
+            f"{SIGNATURE_SIDECAR_FORMAT_VERSION!r}",
+            precondition="operator_signature",
+        )
+    if parsed["surface"] != surface:
+        raise StructuralRefusal(
+            f"{what}: 'surface' is {parsed['surface']!r}, but this file is the {surface!r} "
+            "surface — a sidecar may not answer for a surface it was not written for",
+            precondition="operator_signature",
+        )
+    if parsed["amendment"] != amendment_name:
+        raise StructuralRefusal(
+            f"{what}: 'amendment' is {parsed['amendment']!r}, but the document being resolved "
+            f"is {amendment_name!r} — a signature written for another document does not sign "
+            "this one",
+            precondition="operator_signature",
+        )
+    claimed_sha = parsed["amendment_sha256"]
+    if claimed_sha != amendment_sha256:
+        raise StructuralRefusal(
+            f"{what}: 'amendment_sha256' is {claimed_sha!r}, but {amendment_path} hashes to "
+            f"{amendment_sha256!r} — the signature binds the exact bytes it signed, so a "
+            "document edited after signing is UNSIGNED until it is signed again",
+            precondition="operator_signature",
+        )
+    questions = parsed["questions"]
+    if not isinstance(questions, dict):
+        raise StructuralRefusal(
+            f"{what}: 'questions' is a {type(questions).__name__}, not a JSON object mapping "
+            f"each of {list(AMENDMENT_3_QUESTIONS)} to {SIGNATURE_CONFIRMED!r}",
+            precondition="operator_signature",
+        )
+    asked = frozenset(AMENDMENT_3_QUESTIONS)
+    answered = frozenset(questions)
+    if answered != asked:
+        raise StructuralRefusal(
+            f"{what}: 'questions' answers the wrong set — missing "
+            f"{sorted(asked - answered)}, unregistered {sorted(answered - asked)} (the "
+            f"registered questions are {list(AMENDMENT_3_QUESTIONS)})",
+            precondition="operator_signature",
+        )
+    for question in AMENDMENT_3_QUESTIONS:
+        answer = questions[question]
+        if answer != SIGNATURE_CONFIRMED:
+            raise StructuralRefusal(
+                f"{what}: question {question} answers {answer!r}, not {SIGNATURE_CONFIRMED!r} "
+                "— every registered question must be confirmed for the surface to be signed, "
+                "and PENDING is not a signature",
+                precondition="operator_signature",
+            )
+    for key in ("operator_word", "signed_by"):
+        value = parsed[key]
+        if not isinstance(value, str) or not value.strip():
+            raise StructuralRefusal(
+                f"{what}: {key!r} is {value!r} — it must be a non-empty string. A signature "
+                "with no operator word is the A8 identification failure repeated: the "
+                "operator's own word is the signature, the file is only its carrier",
+                precondition="operator_signature",
+            )
+    if surface == ADDENDUM_SURFACE:
+        manifest_sha = parsed[SIGNATURE_MANIFEST_SHA_KEY]
+        if not isinstance(manifest_sha, str) or not _SHA256_HEX_RE.fullmatch(manifest_sha):
+            raise StructuralRefusal(
+                f"{what}: {SIGNATURE_MANIFEST_SHA_KEY!r} is {manifest_sha!r}, which is not 64 "
+                "lowercase hex — the addendum's whole content is the identity of the recording "
+                "it authenticates",
+                precondition="operator_signature",
+            )
+    return parsed
+
+
+def resolve_amendment_3(ov: _TestOverrides) -> _Amendment3State:
+    """Amendment 3's TWO surfaces, both DETACHED JSON SIDECARS.
+
+    **No Markdown is parsed here.** The amendment document is read only to be
+    hashed and named; ``## §8`` and ``## §9`` are not looked for, and the
+    signature marker string appearing anywhere in the .md means nothing. That is
+    the whole change: six review rounds of Markdown-boundary fixes were treating
+    a symptom, which is that a text document was being asked to carry an
+    authentication token.
+
+    Three states, and only lexical absence is quiet:
+
+    * no sign-off sidecar → not in force, the pre-amendment digest regime runs;
+    * sign-off sidecar only → in force, recording licensed, ``W > 1`` refuses;
+    * both sidecars → in force and a manifest sha256 is named.
+
+    Rule 9, the one refusal that spans both surfaces: an addendum sidecar
+    present while the sign-off sidecar is ABSENT refuses. The registered order
+    is sign-off, then the re-record, then the addendum naming its manifest sha.
+    Resolving that state quietly — as "addendum signed, amendment not in force"
+    — would be inert only until the sign-off arrived, at which point a
+    pre-existing addendum would silently become live. (An addendum present while
+    the sign-off sidecar is present-but-INVALID never reaches this test: the
+    sign-off's own validation raises first.)
+
+    The addendum is NOT proof of chronology — a 64-hex string can be typed at
+    any time. What the launch check proves is eventual agreement between the
+    signed sha and the bytes on disk.
+    """
+    located = _read_amendment_document(ov, names=AMENDMENT_3_NAMES, label="Amendment 3")
+    if located is None:
+        directory = ov.resolved_amendment_dir()
+        return _Amendment3State(
+            doc=_AmendmentState(
+                detail=_amendment_absent_detail(directory, AMENDMENT_3_NAMES, "Amendment 3")
+            ),
+            addendum_detail=(
+                "no Amendment 3 document — there is nothing for an addendum sidecar to name"
+            ),
+        )
+    name, path, raw, _text = located
+    sha = hashlib.sha256(raw).hexdigest()
+    signoff = _load_signature_sidecar(
+        path,
+        surface=SIGNOFF_SURFACE,
+        amendment_name=name,
+        amendment_sha256=sha,
         label="Amendment 3",
-        end_section=AMENDMENT_3_ADDENDUM_SECTION,
     )
-    if text is None:
-        return _Amendment3State(
-            doc=state,
-            addendum_detail=f"no Amendment 3 document — no {AMENDMENT_3_ADDENDUM_SECTION!r}",
-        )
-    anchor = _sole_heading(
-        text, AMENDMENT_3_ADDENDUM_SECTION, label="Amendment 3", path=state.path or "?"
+    signoff_path = _amendment_sidecar_path(path, SIGNOFF_SURFACE)
+    doc = _AmendmentState(
+        name=name,
+        path=str(path),
+        signed=signoff is not None,
+        sha256=sha,
+        detail=(
+            f"present but UNSIGNED: no sign-off sidecar at {signoff_path}"
+            if signoff is None
+            else (
+                f"operator-signed by {signoff['signed_by']!r} at {signoff['signed_at']!r} in "
+                f"the detached sidecar {signoff_path}, which binds amendment_sha256 {sha}"
+            )
+        ),
     )
-    if anchor < 0:
+    addendum = _load_signature_sidecar(
+        path,
+        surface=ADDENDUM_SURFACE,
+        amendment_name=name,
+        amendment_sha256=sha,
+        label="Amendment 3",
+    )
+    addendum_path = _amendment_sidecar_path(path, ADDENDUM_SURFACE)
+    if addendum is None:
         return _Amendment3State(
-            doc=state,
+            doc=doc,
             addendum_detail=(
-                f"no {AMENDMENT_3_ADDENDUM_SECTION!r} addendum heading — the recorded "
-                "baseline's manifest sha has nowhere to be named"
+                f"no addendum sidecar at {addendum_path} — the recorded baseline's manifest "
+                "sha256 is not named, so no W > 1 launch is authorized"
             ),
         )
-    sign_anchor = _sole_heading(
-        text, AMENDMENT_3_SIGNATURE_SECTION, label="Amendment 3", path=state.path or "?"
-    )
-    if anchor < sign_anchor:
+    if signoff is None:
         raise StructuralRefusal(
-            f"Amendment 3 at {state.path}: the last {AMENDMENT_3_ADDENDUM_SECTION!r} addendum "
-            f"heading precedes the last {AMENDMENT_3_SIGNATURE_SECTION!r} sign-off heading, so "
-            "the two signature slices are not disjoint and neither surface can be read",
+            f"Amendment 3 at {path}: the addendum sidecar {addendum_path} is signed while "
+            f"there is NO sign-off sidecar at {signoff_path} — the registered order is "
+            "sign-off, then the re-record, then the addendum naming its manifest sha. An "
+            "addendum cannot precede the signature that authorizes the recording it names",
             precondition="operator_signature",
         )
-    # F36: §9 is the registered LAST heading, and _sole_heading guarantees there is
-    # exactly one of it, so the addendum slice is simply §9 to end-of-file. No
-    # second notion of "heading" is needed, and the two ends of a slice can no
-    # longer disagree about what one is.
-    tail = text[anchor:]
-    if AMENDMENT_1_SIGNATURE_MARKER not in tail:
-        return _Amendment3State(
-            doc=state,
-            addendum_detail=(
-                f"addendum present but UNSIGNED: {AMENDMENT_1_SIGNATURE_MARKER!r} does not "
-                f"appear under the last {AMENDMENT_3_ADDENDUM_SECTION!r} heading"
-            ),
-        )
-    found = _ADDENDUM_SHA_RE.findall(tail)
-    if len(found) != 1:
-        raise StructuralRefusal(
-            f"Amendment 3 §9 addendum at {state.path} carries the signature marker but "
-            f"{len(found)} readable {AMENDMENT_3_ADDENDUM_KEY} lines (exactly 1 required) — a "
-            "signed surface that is present but unreadable, or that names two baselines, is "
-            "never read as unsigned and never resolved by taking the first line",
-            precondition="operator_signature",
-        )
-    if not state.signed:
-        # F33: the registered sequence is §8 first, then the re-record, then §9
-        # naming the artifact it produced. A signed §9 above an UNSIGNED §8 is an
-        # impossible state, and it used to resolve quietly to "addendum signed,
-        # amendment not in force" — inert only because every §8-gated provision is
-        # skipped, so signing §8 later would silently activate a pre-existing
-        # addendum. Refuse it: the addendum is NOT proof of chronology (a 64-hex
-        # string can be typed at any time), so the ordering must be enforced where
-        # it actually can be rather than assumed.
-        raise StructuralRefusal(
-            f"Amendment 3 at {state.path}: the §9 addendum is signed while the §8 sign-off "
-            "surface is NOT — the registered order is §8, then the re-record, then §9 naming "
-            "its manifest sha. An addendum cannot precede the signature that authorizes the "
-            "recording it names",
-            precondition="operator_signature",
-        )
+    manifest_sha = addendum[SIGNATURE_MANIFEST_SHA_KEY]
     return _Amendment3State(
-        doc=state,
+        doc=doc,
         addendum_signed=True,
-        addendum_manifest_sha256=found[0],
-        addendum_detail=f"addendum signed, naming manifest sha256 {found[0]}",
+        addendum_manifest_sha256=manifest_sha,
+        addendum_detail=(
+            f"addendum sidecar {addendum_path} signed by {addendum['signed_by']!r} at "
+            f"{addendum['signed_at']!r}, naming manifest sha256 {manifest_sha}"
+        ),
     )
 
 
@@ -1458,9 +1829,9 @@ def _apply_amendment_3(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> N
     Nothing here changes a registered quantity: Amendment 3 moves no parameter,
     no ceiling, no count and no seed. What it changes is WHICH artifact the
     §2.1 comparison reads, and the whole of that change is gated on
-    ``st.amendment_3.in_force``. With §8 unsigned this function's only effect is
-    to refuse ``--identity-baseline-dir`` as unlicensed, so the deployed digest
-    path is reached with the preflight state untouched.
+    ``st.amendment_3.in_force``. With no sign-off sidecar this function's only
+    effect is to refuse ``--identity-baseline-dir`` as unlicensed, so the
+    deployed digest path is reached with the preflight state untouched.
 
     The W > 1 refusals mirror the early-read condition in
     :func:`_pre_operator_signature`, ``--feasibility-only`` exemption included:
@@ -1506,11 +1877,14 @@ def _apply_amendment_3(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> N
                 precondition="operator_signature",
             )
         if a3.addendum_signed:
+            # Ruling rule 11 (§6, unchanged): the recorder refuses to seal while
+            # the addendum sidecar exists.
             raise StructuralRefusal(
-                f"Amendment 3 §9 addendum is ALREADY signed ({a3.addendum_detail}), so it "
-                "names a manifest recorded before this run — and an addendum cannot precede "
-                "the artifact it names. File a fresh addendum naming THIS recording's "
-                "manifest sha instead of re-recording under the old one",
+                f"Amendment 3's addendum sidecar is ALREADY present and valid "
+                f"({a3.addendum_detail}), so it names a manifest recorded before this run — "
+                "and an addendum cannot precede the artifact it names. File a fresh addendum "
+                "sidecar naming THIS recording's manifest sha instead of re-recording under "
+                "the old one",
                 precondition="operator_signature",
             )
         return
@@ -1524,10 +1898,11 @@ def _apply_amendment_3(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> N
             )
         if not a3.addendum_signed:
             raise StructuralRefusal(
-                f"Amendment 3 §9 addendum is unsigned ({a3.addendum_detail}), so no manifest "
-                "sha256 is registered and the stored-row baseline is unauthenticated. Record "
-                "the baseline with --record-identity-baseline, then sign §9 naming the "
-                "manifest sha it prints — a W > 1 launch may not begin before that",
+                f"Amendment 3's addendum sidecar is absent ({a3.addendum_detail}), so no "
+                "manifest sha256 is registered and the stored-row baseline is "
+                "unauthenticated. Record the baseline with --record-identity-baseline, then "
+                "file the addendum sidecar naming the manifest sha it prints — a W > 1 launch "
+                "may not begin before that",
                 precondition="operator_signature",
             )
 
@@ -3427,7 +3802,7 @@ def _read_identity_baseline_manifest(
     """Authenticate and validate the stored-row baseline's manifest.
 
     The FIRST thing checked is the manifest's own sha256 against the one the
-    signed §9 addendum names, and it is checked over the RAW FILE BYTES — not
+    signed addendum sidecar names, and it is checked over the RAW FILE BYTES — not
     over a re-serialization of the parsed object, which would accept a byte
     tamper that happens to parse identically. Everything after that is a check
     that the artifact describes THIS study.
@@ -3446,7 +3821,7 @@ def _read_identity_baseline_manifest(
             f"Amendment 3 §2.1 stored-row identity gate: no baseline manifest at {path}. A "
             "parallel run may not begin until its corpora have been shown identical to rows "
             "recorded at W=1 — record them with --record-identity-baseline "
-            "--identity-baseline-dir, then sign the §9 addendum naming the manifest sha",
+            "--identity-baseline-dir, then file the addendum sidecar naming the manifest sha",
             precondition="byte_identity",
         )
     try:
@@ -3462,7 +3837,7 @@ def _read_identity_baseline_manifest(
     if manifest_sha != want_sha:
         raise StructuralRefusal(
             f"Amendment 3 §2.1 stored-row identity gate: the baseline manifest at {path} "
-            f"hashes to {manifest_sha}, but the signed §9 addendum names {want_sha}. The "
+            f"hashes to {manifest_sha}, but the signed addendum sidecar names {want_sha}. The "
             "addendum is the operator's authentication of WHICH recording gates this launch; "
             "a directory that does not match it is not that recording",
             precondition="byte_identity",
@@ -4034,7 +4409,7 @@ def _pre_operator_signature(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight)
     # would invert the point of having a probe at all.
     #
     # Under Amendment 3 the same hoist reads the same things off the stored-row
-    # MANIFEST instead — its authentication against the signed §9 addendum
+    # MANIFEST instead — its authentication against the signed addendum sidecar
     # included, which is the cheapest and most decisive of them.
     if st.workers > 1 and not cfg.record_identity_baseline and not cfg.feasibility_only:
         if st.amendment_3.in_force:
@@ -4988,8 +5363,8 @@ def _identity_baseline_rows_outcome(cfg: _RunConfig, ov: _TestOverrides, st: _Pr
     write_sealed(cfg.out_dir / MANIFEST_FILE_NAME, {"attempts": [*st.prior_attempts, record]})
     print(IDENTITY_BASELINE_BANNER)
     print(json.dumps({"baseline_dir": str(target), "probe": rows}, indent=2))
-    # the line the operator copies into the Amendment 3 §9 addendum
-    print(f"{AMENDMENT_3_ADDENDUM_KEY}: {manifest_sha}")
+    # the value the operator copies into the addendum sidecar's own field
+    print(f"{SIGNATURE_MANIFEST_SHA_KEY}: {manifest_sha}")
     return IDENTITY_BASELINE_EXIT
 
 

@@ -3962,115 +3962,240 @@ def test_identity_baseline_under_feasibility_only_refuses(tmp_path, capsys):
 # one test that reads the real file, and it is the only thing standing between
 # a doc-shape regression and a driver that reads a DRAFT as signed.
 
-#: Everything before the two signature surfaces. Deliberately carries an
-#: explanatory §7 — the section the amendment puts its signing procedure in —
-#: to pin that prose ABOUT signing never signs anything. The literal marker
-#: string must appear nowhere above `## §8`.
-_A3_PREAMBLE = """# A9/C4 Amendment 3 — the §2.1 gate compares stored rows
+#: The amendment DOCUMENT. It carries no signature and cannot be made to carry
+#: one: under the detached-sidecar scheme nothing in this text is read to decide
+#: whether the amendment is in force — the document is read only to be hashed
+#: and named. The §7/§8/§9 prose is here so the fixture is shaped like the file
+#: that ships, and so that prose ABOUT signing is demonstrably inert.
+_A3_DOC = """# A9/C4 Amendment 3 — the §2.1 gate compares stored rows
 
-**Status: DRAFT — unsigned.** Two operator surfaces, in this order and only
-this order: the sign-off surface is `§8`, the identity-baseline addendum `§9`.
+**Status: DRAFT — unsigned.** Neither signature surface is in this document.
+Both are detached JSON sidecars under `docs/preregistration/signatures/`.
 
 ## §2 Registered row-field allowlist
 
 The comparison subject is the registered 22-field content allowlist.
 
-## §7 What this amendment cannot do, and how it is signed
+## §7 How this amendment is signed
 
-The operator signs `§8`; the §6 re-record then runs and prints a manifest sha;
-the operator signs `§9` naming that sha. The status marker itself appears
-nowhere in this section — a document that merely DISCUSSES being signed is not
-signed.
+The operator writes the sign-off sidecar, which names this document's own
+sha256; the §6 re-record then runs and prints a manifest sha; the operator
+writes the addendum sidecar naming that sha. Nothing written into THIS file
+signs anything.
 
+## §8 Sign-off surface — detached
+
+The nine registered questions. The sidecar's `questions` map answers them.
+
+- A9-A3-Q1 (replace the §2.1 comparison subject): PENDING
+- A9-A3-Q9 (the custody regime): PENDING
+
+## §9 Addendum surface — detached
+
+The addendum sidecar names the recorded baseline's manifest sha256.
 """
 
-_A3_SIGN_OFF_SIGNED = """## §8 Sign-off surface
+#: The same document with the RETIRED prose marker planted in it, four ways.
+#: Under the six-round prose convention each of these was — or was one parser
+#: bug away from being — a live false-sign. Under the sidecar scheme they are
+#: all just text, and `test_a3_the_retired_marker_string_in_the_md_signs_nothing`
+#: is the direct regression for F33-F37.
+_A3_RETIRED_MARKER = "REGISTERED — operator-signed"
+
+_A3_MARKER_IN_PROSE = (
+    _A3_DOC
+    + f"""
+## §10 Notes
+
+This document will read "{_A3_RETIRED_MARKER}" once the operator has signed it.
+"""
+)
+
+_A3_MARKER_IN_A_FENCE = (
+    _A3_DOC
+    + f"""
+## §10 Notes
 
 ```
-STATUS: REGISTERED — operator-signed. Signature effected by the operator-authorized merge of PR #9999.
-A9-A3-Q1 (replace the §2.1 comparison subject): CONFIRMED — operator word "go", 2026-09-07 09:00 ET
+STATUS: {_A3_RETIRED_MARKER}
+IDENTITY_BASELINE_MANIFEST_SHA256: {"a" * 64}
+```
+"""
+)
+
+_A3_MARKER_IN_A_BLOCKQUOTE = (
+    _A3_DOC
+    + f"""
+## §10 Notes
+
+> STATUS: {_A3_RETIRED_MARKER}
+> signed_by: dro (operator)
+"""
+)
+
+_A3_MARKER_AS_A_BARE_STATUS_LINE = (
+    _A3_DOC
+    + f"""
+## §10 Notes
+
+STATUS: {_A3_RETIRED_MARKER}
+signed_by: dro (operator)
+signed_at: 2026-09-07
+"""
+)
+
+#: The document as it looked under the retired convention: full `## §8` and
+#: `## §9` surfaces carrying signed STATUS blocks, a manifest sha, and nine
+#: CONFIRMED Q-lines. This EXACT text used to resolve the amendment in force
+#: with a signed addendum; it must now mean nothing at all.
+_A3_FULL_PROSE_SIGNATURE = f"""# A9/C4 Amendment 3 — the §2.1 gate compares stored rows
+
+**Status: REGISTERED — operator-signed.**
+
+## §8 Sign-off surface
+
+```
+STATUS: {_A3_RETIRED_MARKER}. Signature effected by the merge of PR #9999.
+A9-A3-Q1 (replace the §2.1 comparison subject): CONFIRMED — operator word "go"
 signed_by: dro (operator)
 signed_at: 2026-09-07 (merge of PR #9999)
 ```
 
-"""
-
-_A3_SIGN_OFF_UNSIGNED = """## §8 Sign-off surface
+## §9 Addendum — identity baseline manifest
 
 ```
-STATUS: DRAFT — unsigned
-A9-A3-Q1 (replace the §2.1 comparison subject): PENDING
-signed_by:
-signed_at:
-```
-
-"""
-
-_A3_ADDENDUM_PENDING = """## §9 Addendum — identity baseline manifest
-
-```
-STATUS: PENDING — the baseline has not been recorded; no manifest sha is named
-```
-"""
-
-#: The §9 trap: the addendum carries the marker and a sha, but §8 does not.
-#: With an UNBOUNDED §8 slice this document resolves as a signed amendment.
-_A3_ADDENDUM_SIGNED_TEMPLATE = """## §9 Addendum — identity baseline manifest
-
-```
-STATUS: REGISTERED — operator-signed. Signature effected by the operator-authorized merge of PR #9998.
-IDENTITY_BASELINE_MANIFEST_SHA256: {sha}
-IDENTITY_BASELINE_RECORDED_AT: 2026-09-07T00:00:00+00:00
+STATUS: {_A3_RETIRED_MARKER}. Signature effected by the merge of PR #9998.
+IDENTITY_BASELINE_MANIFEST_SHA256: {"b" * 64}
 signed_by: dro (operator)
 signed_at: 2026-09-07 (merge of PR #9998)
 ```
 """
 
-_A3_ADDENDUM_MARKER_WITHOUT_SHA = """## §9 Addendum — identity baseline manifest
-
-```
-STATUS: REGISTERED — operator-signed. Signature effected by the operator-authorized merge of PR #9998.
-signed_by: dro (operator)
-```
-"""
+#: A document with NO section headings at all. A valid sidecar must sign it,
+#: which is how this suite shows that no Markdown STRUCTURE is required either.
+_A3_NO_HEADINGS = "amendment 3 — the §2.1 gate compares stored rows\n"
 
 
-def _a3_addendum(sha: str) -> str:
-    return _A3_ADDENDUM_SIGNED_TEMPLATE.format(sha=sha)
+# ---------------- the detached signature sidecars -------------------------
+#
+# Every path, key and literal below is written out LONGHAND rather than read
+# off the driver. A helper that derived the sidecar path from
+# `drv._amendment_sidecar_path`, or the key set from `drv.SIGNOFF_SIDECAR_KEYS`,
+# would agree with a broken driver by construction — it would move whenever the
+# driver moved and could never witness the move.
+# `test_a3_the_sidecar_fixtures_match_the_drivers_registered_shape` is the one
+# place the two are compared, and it is what fails if they diverge.
+
+_A3_SIDECAR_DIR = "signatures"
+_A3_SIDECAR_SUFFIX = {"signoff": ".signoff.json", "addendum": ".addendum.json"}
+_A3_QUESTION_IDS: tuple[str, ...] = tuple(f"A9-A3-Q{n}" for n in range(1, 10))
+_A3_MANIFEST_KEY = "identity_baseline_manifest_sha256"
 
 
-def _a3_doc(*, sign_off: str = _A3_SIGN_OFF_SIGNED, addendum: str = _A3_ADDENDUM_PENDING) -> str:
-    return _A3_PREAMBLE + sign_off + addendum
+def _a3_doc_path(directory: Path, name: str | None = None) -> Path:
+    return directory / (name or drv.AMENDMENT_3_NAMES[0])
 
 
-#: §8 signed, §9 PENDING — the middle state the amendment describes: recording
-#: is licensed and every W>1 launch refuses.
-_A3_SIGNED = _a3_doc()
-_A3_UNSIGNED = _a3_doc(sign_off=_A3_SIGN_OFF_UNSIGNED)
-#: The marker appears ONLY under §9. §8 must still read UNSIGNED.
-_A3_MARKER_ONLY_IN_ADDENDUM = _a3_doc(
-    sign_off=_A3_SIGN_OFF_UNSIGNED, addendum=_a3_addendum("a" * 64)
-)
+def _a3_doc_sha(directory: Path, name: str | None = None) -> str:
+    """sha256 of the amendment's BYTES — what the sidecar must name."""
+    return hashlib.sha256(_a3_doc_path(directory, name).read_bytes()).hexdigest()
 
 
-def _plant(tmp_path: Path, *, a1: str = _AMENDMENT_SIGNED, a3: str | None = None, a3_name=None):
-    """Both amendment documents in the ONE ``amendment_dir`` the driver reads.
+def _a3_sidecar_path(directory: Path, surface: str, *, name: str | None = None) -> Path:
+    doc = name or drv.AMENDMENT_3_NAMES[0]
+    stem = doc[: -len(".md")] if doc.endswith(".md") else doc
+    return directory / _A3_SIDECAR_DIR / f"{stem}{_A3_SIDECAR_SUFFIX[surface]}"
+
+
+def _a3_payload(
+    directory: Path,
+    surface: str,
+    *,
+    name: str | None = None,
+    manifest_sha: str = "c" * 64,
+    **over,
+) -> dict:
+    """A VALID sidecar payload for ``surface``, bound to the planted bytes."""
+    payload: dict = {
+        "format": "a9-preregistration-signature",
+        "format_version": 1,
+        "surface": surface,
+        "amendment": name or drv.AMENDMENT_3_NAMES[0],
+        "amendment_sha256": _a3_doc_sha(directory, name),
+        "questions": dict.fromkeys(_A3_QUESTION_IDS, "CONFIRMED"),
+        "operator_word": "go — compare the stored rows, not the digests",
+        "signed_by": "dro (operator)",
+        "signed_at": "2026-09-08",
+    }
+    if surface == "addendum":
+        payload[_A3_MANIFEST_KEY] = manifest_sha
+    payload.update(over)
+    return payload
+
+
+def _write_a3_sidecar(
+    directory: Path,
+    surface: str,
+    payload: dict | None = None,
+    *,
+    name: str | None = None,
+    raw: bytes | None = None,
+) -> Path:
+    """Write one sidecar. ``raw`` writes bytes verbatim (malformed-JSON legs)."""
+    path = _a3_sidecar_path(directory, surface, name=name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if raw is not None:
+        path.write_bytes(raw)
+    else:
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return path
+
+
+def _sign_a3(directory: Path, *, name: str | None = None, **over) -> Path:
+    """File the SIGN-OFF sidecar for the planted amendment (surface (i))."""
+    return _write_a3_sidecar(
+        directory, "signoff", _a3_payload(directory, "signoff", name=name, **over), name=name
+    )
+
+
+def _sign_addendum(directory: Path, manifest_sha: str, *, name: str | None = None, **over) -> Path:
+    """File the ADDENDUM sidecar naming ``manifest_sha`` (surface (ii))."""
+    return _write_a3_sidecar(
+        directory,
+        "addendum",
+        _a3_payload(directory, "addendum", name=name, manifest_sha=manifest_sha, **over),
+        name=name,
+    )
+
+
+def _plant(
+    tmp_path: Path,
+    *,
+    a1: str = _AMENDMENT_SIGNED,
+    a3: str | None = None,
+    a3_name=None,
+    signoff: bool = False,
+    addendum_sha: str | None = None,
+):
+    """Both amendment documents in the ONE ``amendment_dir`` the driver reads,
+    plus — when asked — Amendment 3's detached signature sidecars.
 
     Amendment 1 defaults to SIGNED because Amendment 3 amends an Amendment 1
     provision and the driver refuses it in the pre-amendment regime — so an A1
     that is merely absent would make every A3 test a test of that refusal.
+
+    ``signoff``/``addendum_sha`` are the ONLY way a test puts Amendment 3 in
+    force: the document text cannot do it. The sidecars are written AFTER the
+    document, so they bind whatever bytes were planted.
     """
     directory = _write_amendment(tmp_path, a1)
     if a3 is not None:
-        (directory / (a3_name or drv.AMENDMENT_3_NAMES[0])).write_text(a3, encoding="utf-8")
+        _a3_doc_path(directory, a3_name).write_text(a3, encoding="utf-8")
+    if signoff:
+        _sign_a3(directory, name=a3_name)
+    if addendum_sha is not None:
+        _sign_addendum(directory, addendum_sha, name=a3_name)
     return directory
-
-
-def _sign_addendum(directory: Path, manifest_sha: str, *, sign_off: str = _A3_SIGN_OFF_SIGNED):
-    """Rewrite the planted Amendment 3 so its §9 names ``manifest_sha``."""
-    (directory / drv.AMENDMENT_3_NAMES[0]).write_text(
-        _a3_doc(sign_off=sign_off, addendum=_a3_addendum(manifest_sha)), encoding="utf-8"
-    )
 
 
 # ---------------- custody artifact helpers --------------------------------
@@ -4171,7 +4296,7 @@ def a3_baseline(tmp_path_factory):
     (``a3_custody``) and the shared artifact is never mutated.
     """
     root = tmp_path_factory.mktemp("a3_baseline")
-    directory = _plant(root, a3=_A3_SIGNED)
+    directory = _plant(root, a3=_A3_DOC, signoff=True)
     cfg, ov = _parallel_env(root, "rec", amendment_dir=directory)
     custody = root / "custody" / "baseline"
     cfg = dataclasses.replace(cfg, record_identity_baseline=True, identity_baseline_dir=custody)
@@ -4234,186 +4359,671 @@ def _forbid_regeneration(monkeypatch) -> None:
     )
 
 
-# ---------------- resolving Amendment 3's two surfaces --------------------
+# ---------------- resolving Amendment 3's two detached sidecars -----------
+#
+# Amendment 3's signature is a detached JSON sidecar that names the amendment's
+# own sha256. Six review rounds under the retired prose convention found four
+# successive Markdown-parser holes and then their root cause -- a substring
+# search over a text slice, so any occurrence anywhere signed the document --
+# and a seventh hole no parser fix could have reached: the document's sha was
+# RECORDED and never CHECKED, so an operator could sign the sign-off surface and
+# the text could then be edited without a refusal.
+#
+# Every test below drives the REAL resolver, `drv.resolve_amendment_3`. None
+# calls `_load_signature_sidecar` directly: half of what can break a signature
+# is the wiring (which surface is read when, what happens when one is absent and
+# the other is not), and a helper-level test cannot see any of it.
+
+
+def _resolve_a3(directory: Path, tmp_path: Path):
+    """Resolve at the real resolver, against a planted amendment directory."""
+    _cfg, ov = _mini_env(tmp_path, amendment_dir=directory)
+    return drv.resolve_amendment_3(ov)
 
 
 def test_a3_absent_is_the_quiet_pre_amendment_state(tmp_path):
     directory = _plant(tmp_path)
-    _, ov = _mini_env(tmp_path, amendment_dir=directory)
-    state = drv.resolve_amendment_3(ov)
+    state = _resolve_a3(directory, tmp_path)
     assert state.in_force is False
     assert state.addendum_signed is False
     assert state.addendum_manifest_sha256 is None
     assert "no Amendment 3 document" in state.doc.detail
 
 
-def test_a3_an_unsigned_draft_is_present_but_not_in_force(tmp_path):
-    directory = _plant(tmp_path, a3=_A3_UNSIGNED)
-    _, ov = _mini_env(tmp_path, amendment_dir=directory)
-    state = drv.resolve_amendment_3(ov)
+def test_a3_a_document_with_no_sidecar_is_present_but_NOT_in_force(tmp_path):
+    """Ruling rule 1. Absence of a sidecar is the pre-signature state and the
+    ONLY quiet outcome — the document is present, hashed and named, and inert."""
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    state = _resolve_a3(directory, tmp_path)
     assert state.in_force is False
     assert state.doc.name == drv.AMENDMENT_3_NAMES[0]
-    assert "UNSIGNED" in state.doc.detail
+    assert state.doc.sha256 == _a3_doc_sha(directory), "a present document is still provenance"
+    assert "no sign-off sidecar" in state.doc.detail
+    assert str(_a3_sidecar_path(directory, "signoff")) in state.doc.detail
     assert state.addendum_signed is False
 
 
-def test_a3_a_marker_only_in_the_addendum_does_not_sign_the_amendment(tmp_path):
-    """The §8 signature slice is bounded ABOVE by the §9 heading. Without that
-    bound the addendum's own ``REGISTERED — operator-signed`` line — which every
-    real signed §9 carries — would silently sign the amendment itself, and no
-    W=1 test could see it because Amendment 3 at W=1 is inert by design.
+def test_a3_a_valid_sign_off_sidecar_puts_the_amendment_in_force(tmp_path):
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
+    state = _resolve_a3(directory, tmp_path)
+    assert state.in_force is True
+    assert state.doc.signed is True
+    assert state.doc.sha256 == _a3_doc_sha(directory)
+    assert "operator-signed" in state.doc.detail
+    assert str(_a3_sidecar_path(directory, "signoff")) in state.doc.detail
+    assert _a3_doc_sha(directory) in state.doc.detail, "the detail must name what was bound"
+    # the middle state: recording is licensed, no launch is
+    assert state.addendum_signed is False
+    assert "no addendum sidecar" in state.addendum_detail
 
-    Panel F33 changed what this state DOES, not what it means. A signed §9 over
-    an unsigned §8 used to resolve quietly to (not-in-force, addendum-signed) —
-    inert only because the §8-gated provisions are skipped, so signing §8 later
-    would activate a pre-existing addendum. It now REFUSES.
 
-    The refusal is itself the proof of the bound: it fires on ``not
-    state.signed``, so had the addendum's marker leaked across the §9 heading
-    and signed §8, this call would return a happily-signed state instead of
-    raising. Reaching the refusal means the bound held.
+def test_a3_a_valid_addendum_sidecar_names_the_manifest_sha(tmp_path):
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True, addendum_sha="d" * 64)
+    state = _resolve_a3(directory, tmp_path)
+    assert state.in_force is True
+    assert state.addendum_signed is True
+    assert state.addendum_manifest_sha256 == "d" * 64
+    assert state.record()["addendum_manifest_sha256"] == "d" * 64
+    assert "d" * 64 in state.addendum_detail
+
+
+# ---------------- the binding: a signature names the bytes it signed ------
+
+
+def test_a3_appending_one_byte_to_a_signed_document_REFUSES_naming_BOTH_shas(tmp_path):
+    """**The headline.** The seventh hole, and the one no Markdown fix reached.
+
+    Under the retired convention `_AmendmentState.sha256` was recorded and never
+    compared, so an operator could sign the document and its text could then be
+    edited — the field allowlist, the compare rule, the custody regime — and the
+    driver would record a different sha without refusing. A signature that does
+    not bind to what was signed is not a signature.
+
+    One byte is appended, which is the smallest edit that changes nothing a
+    reader would notice and everything the signature covers.
     """
-    directory = _plant(tmp_path, a3=_A3_MARKER_ONLY_IN_ADDENDUM)
-    _, ov = _mini_env(tmp_path, amendment_dir=directory)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
+    signed_sha = _a3_doc_sha(directory)
+    assert _resolve_a3(directory, tmp_path).in_force is True, "the fixture must start IN FORCE"
+
+    path = _a3_doc_path(directory)
+    path.write_bytes(path.read_bytes() + b"\n")
+    edited_sha = _a3_doc_sha(directory)
+    assert edited_sha != signed_sha, "the fixture edit did not move the sha"
+
     with pytest.raises(drv.StructuralRefusal) as exc:
-        drv.resolve_amendment_3(ov)
+        _resolve_a3(directory, tmp_path)
     assert exc.value.precondition == "operator_signature"
     detail = str(exc.value)
-    assert "§9 addendum is signed while the §8 sign-off" in detail, detail
+    assert signed_sha in detail, f"the refusal does not name the SIGNED sha: {detail}"
+    assert edited_sha in detail, f"the refusal does not name the ACTUAL sha: {detail}"
+    assert "edited after signing" in detail, detail
+
+
+def test_a3_an_edit_that_preserves_length_still_breaks_the_binding(tmp_path):
+    """A byte SWAP, not an append: nothing about the file's size or shape moves,
+    and a length check or an mtime check would see nothing. Only the hash does."""
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
+    path = _a3_doc_path(directory)
+    raw = path.read_bytes()
+    path.write_bytes(raw.replace(b"22-field", b"23-field"))
+    assert len(path.read_bytes()) == len(raw), "the fixture changed the length"
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature"
+    assert "edited after signing" in str(exc.value)
+
+
+def test_a3_the_addendum_binds_the_document_bytes_independently(tmp_path):
+    """Both surfaces carry the binding. An addendum whose `amendment_sha256`
+    names other bytes is not a signature over THIS document, even beside a
+    perfectly valid sign-off."""
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
+    _sign_addendum(directory, "d" * 64, amendment_sha256="0" * 64)
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature"
+    detail = str(exc.value)
+    assert "addendum" in detail and "0" * 64 in detail
+    assert _a3_doc_sha(directory) in detail
+
+
+# ---------------- the regression the whole mechanism exists for -----------
+
+_A3_MARKER_IN_THE_DOCUMENT = {
+    "in prose": _A3_MARKER_IN_PROSE,
+    "in a fenced block at column zero": _A3_MARKER_IN_A_FENCE,
+    "in a blockquote": _A3_MARKER_IN_A_BLOCKQUOTE,
+    "as a bare column-zero STATUS line": _A3_MARKER_AS_A_BARE_STATUS_LINE,
+    "as full prose §8 and §9 surfaces": _A3_FULL_PROSE_SIGNATURE,
+}
+
+
+@pytest.mark.parametrize("where", sorted(_A3_MARKER_IN_THE_DOCUMENT))
+def test_a3_the_retired_marker_string_in_the_md_signs_NOTHING(tmp_path, where):
+    """**The direct regression for F33-F37, and the reason the mechanism moved.**
+
+    Four consecutive rounds each found a live false-sign in a Markdown parser
+    under this signature: an `rfind` substring search, a line-anchored regex, a
+    one-boolean fence toggle, and a CommonMark-close scanner whose missing end
+    bound ran the sign-off slice to EOF. Each fix was right about the case it was
+    shown and wrong about the next, because deciding "is this line a heading?" in
+    full Markdown is a parser, and a parser is the wrong thing to put under a
+    signature.
+
+    So the question is retired rather than answered once more: the marker string
+    appearing ANYWHERE in the .md — including the complete `## §8`/`## §9` STATUS
+    blocks that used to sign it under the old convention — must mean nothing.
+
+    This asserts the SECURITY PROPERTY, not a mechanism: whatever the document
+    says, an amendment with no sidecar is NOT in force. A mechanism assertion
+    ("the slice was bounded here") is exactly what made three of the four
+    previous fixes look correct while the next attack walked through.
+    """
+    body = _A3_MARKER_IN_THE_DOCUMENT[where]
+    assert _A3_RETIRED_MARKER in body, "fixture lost its marker"
+    directory = _plant(tmp_path, a3=body)
+
+    state = _resolve_a3(directory, tmp_path)
+
+    assert state.in_force is False, f"the marker {where} signed the amendment"
+    assert state.doc.signed is False, where
+    assert state.addendum_signed is False, where
+    assert state.addendum_manifest_sha256 is None, where
+    assert "no sign-off sidecar" in state.doc.detail, where
+
+
+def test_a3_a_document_whose_text_says_DRAFT_is_signed_by_a_valid_sidecar(tmp_path):
+    """The other direction, and a REGISTERED GAP rather than an oversight: the
+    sidecar binds the exact bytes, so what those bytes SAY about their own status
+    is not consulted. The operator signed this document, front matter included."""
+    assert "Status: DRAFT" in _A3_DOC, "fixture lost the DRAFT front matter"
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
+    assert _resolve_a3(directory, tmp_path).in_force is True
+
+
+def test_a3_signed_at_is_REQUIRED_PRESENT_but_its_content_is_not_validated(tmp_path):
+    """The one registered GAP in the scheme, pinned rather than left to prose.
+
+    ``signed_at`` must be present — the key set is exact, and the corruption
+    matrix's ``a missing signed_at`` leg is the refusing half — but its CONTENT
+    is deliberately unchecked: the ruling registers no format for it, and it is
+    provenance for a reader rather than part of the binding. So a sidecar dated
+    "whenever" still signs. A reader who assumed otherwise would be trusting a
+    check that does not exist, which is why this is a test and not a comment.
+    """
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    _sign_a3(directory, signed_at="whenever")
+    assert _resolve_a3(directory, tmp_path).in_force is True
+
+
+def test_a3_a_document_with_no_headings_at_all_is_signed_by_a_valid_sidecar(tmp_path):
+    """No Markdown STRUCTURE is required either: the resolver reads the document
+    only to hash and name it. A missing `## §8` used to be a refusal."""
+    directory = _plant(tmp_path, a3=_A3_NO_HEADINGS, signoff=True)
+    state = _resolve_a3(directory, tmp_path)
+    assert state.in_force is True
+    assert state.doc.sha256 == _a3_doc_sha(directory)
+
+
+# ---------------- every fail-closed rule, at the resolver -----------------
+
+
+def _drop(key):
+    def mutate(payload: dict) -> None:
+        payload.pop(key)
+
+    return mutate
+
+
+def _set(key, value):
+    def mutate(payload: dict) -> None:
+        payload[key] = value
+
+    return mutate
+
+
+def _answer(question, value):
+    def mutate(payload: dict) -> None:
+        payload["questions"][question] = value
+
+    return mutate
+
+
+def _unanswer(question):
+    def mutate(payload: dict) -> None:
+        payload["questions"].pop(question)
+
+    return mutate
+
+
+#: label -> (mutation of a VALID sign-off payload, substring the refusal must
+#: name). Every entry is a way a sidecar can be wrong; the value pins that the
+#: operator is TOLD which way, because these messages are their only diagnostic.
+_A3_SIDECAR_CORRUPTIONS: dict[str, tuple] = {
+    # rule 3 — the key set is exact
+    "a missing key": (_drop("operator_word"), "missing ['operator_word']"),
+    "a missing questions map": (_drop("questions"), "missing ['questions']"),
+    "a missing signed_at": (_drop("signed_at"), "missing ['signed_at']"),
+    "an unregistered extra key": (
+        _set("approved_by", "a reviewer"),
+        "unregistered ['approved_by']",
+    ),
+    # rule 4 — format, version and surface are the registered constants
+    "a foreign format": (_set("format", "a9-signature"), "'format' is 'a9-signature'"),
+    "a future format_version": (_set("format_version", 2), "'format_version' is 2"),
+    "a JSON true for format_version": (
+        _set("format_version", True),
+        "'format_version' is True",
+    ),
+    "a stringly-typed format_version": (
+        _set("format_version", "1"),
+        "'format_version' is '1'",
+    ),
+    "the other surface's name": (_set("surface", "addendum"), "'surface' is 'addendum'"),
+    # rule 5 — the sidecar must name the document being resolved
+    "another amendment's name": (
+        _set("amendment", "2026-09-05-a9-amendment-1-parallel-generation.md"),
+        "'amendment' is '2026-09-05-a9-amendment-1-parallel-generation.md'",
+    ),
+    # rule 6 — the binding
+    "a sha over other bytes": (_set("amendment_sha256", "0" * 64), "edited after signing"),
+    # rule 7 — every registered question, and only those, answered CONFIRMED
+    "a questions list": (_set("questions", ["A9-A3-Q1"]), "'questions' is a list"),
+    "a questions string": (_set("questions", "CONFIRMED"), "'questions' is a str"),
+    "an empty questions map": (_set("questions", {}), "missing ['A9-A3-Q1'"),
+    "a PENDING question": (
+        _answer("A9-A3-Q4", "PENDING"),
+        "question A9-A3-Q4 answers 'PENDING'",
+    ),
+    "a lowercase confirmation": (
+        _answer("A9-A3-Q1", "confirmed"),
+        "question A9-A3-Q1 answers 'confirmed'",
+    ),
+    "a truthy non-answer": (_answer("A9-A3-Q9", True), "question A9-A3-Q9 answers True"),
+    "an unanswered question": (_unanswer("A9-A3-Q7"), "missing ['A9-A3-Q7']"),
+    "an unregistered question": (
+        _answer("A9-A3-Q10", "CONFIRMED"),
+        "unregistered ['A9-A3-Q10']",
+    ),
+    # rule 8 — the operator's own word IS the signature
+    "an empty operator word": (_set("operator_word", ""), "'operator_word' is ''"),
+    "a whitespace operator word": (_set("operator_word", "   "), "'operator_word' is '   '"),
+    "a null operator word": (_set("operator_word", None), "'operator_word' is None"),
+    "a listy operator word": (_set("operator_word", ["go"]), "'operator_word' is ['go']"),
+    "an empty signer": (_set("signed_by", ""), "'signed_by' is ''"),
+}
+
+
+@pytest.mark.parametrize("label", sorted(_A3_SIDECAR_CORRUPTIONS))
+def test_a3_a_corrupt_sign_off_sidecar_REFUSES_and_names_what_is_wrong(tmp_path, label):
+    """Ruling rules 2-8, each at the real resolver.
+
+    Present-but-invalid is never read as unsigned: that would silently downgrade
+    a broken signature to the pre-amendment regime and tell the operator nothing.
+    """
+    mutate, expected = _A3_SIDECAR_CORRUPTIONS[label]
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    payload = _a3_payload(directory, "signoff")
+    mutate(payload)
+    _write_a3_sidecar(directory, "signoff", payload)
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature", label
+    detail = str(exc.value)
+    assert expected in detail, f"{label}: {detail}"
+    assert str(_a3_sidecar_path(directory, "signoff")) in detail, label
+
+
+def test_a3_NOT_ONE_corrupt_sidecar_can_ever_resolve_the_amendment_IN_FORCE(tmp_path):
+    """**The security property, swept over the whole matrix.**
+
+    The per-case test above pins a MECHANISM (which message names which fault),
+    and a mechanism assertion can pass against a broken implementation — a
+    resolver that raised the right message and then, on some other path, returned
+    a signed state would satisfy every one of them. This asserts the only thing
+    that actually matters: an amendment that has not been validly signed is never
+    in force, by any route, for any corruption.
+    """
+    for index, (label, (mutate, _expected)) in enumerate(sorted(_A3_SIDECAR_CORRUPTIONS.items())):
+        box = tmp_path / f"case{index:02d}"
+        box.mkdir()
+        directory = _plant(box, a3=_A3_DOC)
+        payload = _a3_payload(directory, "signoff")
+        mutate(payload)
+        _write_a3_sidecar(directory, "signoff", payload)
+        try:
+            state = _resolve_a3(directory, box)
+        except drv.StructuralRefusal as exc:
+            assert exc.precondition == "operator_signature", label
+            continue
+        pytest.fail(f"{label}: resolved quietly to in_force={state.in_force} instead of refusing")
+
+
+_A3_UNPARSEABLE = {
+    "truncated JSON": b'{"format": "a9-preregistration-signature"',
+    "an empty file": b"",
+    "a JSON array": b'["REGISTERED"]',
+    "a JSON string": b'"REGISTERED"',
+    "a JSON null": b"null",
+    "a bare number": b"1",
+    "not UTF-8": b"\xff\xfe{}",
+    "Markdown, not JSON": b"STATUS: REGISTERED - operator-signed\n",
+}
+
+
+@pytest.mark.parametrize("label", sorted(_A3_UNPARSEABLE))
+def test_a3_a_sidecar_that_is_not_a_JSON_OBJECT_refuses(tmp_path, label):
+    """Ruling rule 2. A signature that is present and unreadable is never read as
+    absent — that is the direction in which a broken file silently licenses the
+    pre-amendment regime and nobody is told."""
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    _write_a3_sidecar(directory, "signoff", raw=_A3_UNPARSEABLE[label])
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature", label
+    detail = str(exc.value)
+    assert ("not parseable JSON" in detail) or ("not a JSON object" in detail), detail
+
+
+@pytest.mark.parametrize("surface", ["signoff", "addendum"])
+def test_a3_a_dangling_symlink_at_a_sidecar_path_REFUSES(tmp_path, surface):
+    """The F33 fix, on the sidecar paths. `Path.exists()` FOLLOWS symlinks, so a
+    dangling link answers False and would be read as "no signature yet" —
+    present-but-unreadable silently downgraded to absent. Presence must be
+    lexical (`os.path.lexists`)."""
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    path = _a3_sidecar_path(directory, surface)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(directory / "no-such-signature.json", path)
+    assert not path.exists(), "the fixture link resolves, so it tests nothing"
+    assert os.path.lexists(path)
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature", surface
+    assert "not readable" in str(exc.value), surface
+
+
+def test_a3_a_directory_at_a_sidecar_path_refuses(tmp_path):
+    """Present, lexically there, and unreadable as bytes."""
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    _a3_sidecar_path(directory, "signoff").mkdir(parents=True)
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature"
+    assert "not readable" in str(exc.value)
+
+
+# ---------------- rule 9: the addendum requires the sign-off --------------
+
+
+def test_a3_an_addendum_sidecar_without_a_sign_off_sidecar_REFUSES(tmp_path):
+    """Ruling rule 9. Resolving this quietly — "addendum signed, amendment not in
+    force" — would be inert only until the sign-off arrived, at which point a
+    pre-existing addendum would silently become live. The registered order is
+    sign-off, then the re-record, then the addendum naming its manifest sha."""
+    directory = _plant(tmp_path, a3=_A3_DOC, addendum_sha="a" * 64)
+    assert not os.path.lexists(_a3_sidecar_path(directory, "signoff"))
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature"
+    detail = str(exc.value)
+    assert "NO sign-off sidecar" in detail, detail
     assert "cannot precede the signature" in detail, detail
 
 
+def test_a3_an_invalid_sign_off_refuses_BEFORE_the_addendum_ordering_rule(tmp_path):
+    """A docstring claim, verified rather than trusted: with a present-but-invalid
+    sign-off beside a valid addendum, the sign-off's own validation raises first —
+    so the operator is told their signature is malformed, not that their addendum
+    is out of order."""
+    directory = _plant(tmp_path, a3=_A3_DOC, addendum_sha="a" * 64)
+    _write_a3_sidecar(directory, "signoff", _a3_payload(directory, "signoff", operator_word=""))
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    detail = str(exc.value)
+    assert "'operator_word' is ''" in detail, detail
+    assert "NO sign-off sidecar" not in detail, detail
+
+
+_A3_BAD_MANIFEST_SHAS = {
+    "uppercase hex": "A" * 64,
+    "63 hex": "a" * 63,
+    "65 hex": "a" * 65,
+    "a trailing newline": "a" * 64 + "\n",
+    "leading whitespace": " " + "a" * 64,
+    "non-hex characters": "z" * 64,
+    "an integer": 1234,
+    "null": None,
+    "the empty string": "",
+}
+
+
+@pytest.mark.parametrize("label", sorted(_A3_BAD_MANIFEST_SHAS))
+def test_a3_an_addendum_manifest_sha_must_be_64_LOWERCASE_hex(tmp_path, label):
+    """Ruling rule 10. The addendum's whole content is the identity of the
+    recording it authenticates, so a value that is not a sha256 authenticates
+    nothing. `fullmatch`, not `search`: a 64-hex run INSIDE a longer string is
+    not a sha, and the trailing-newline leg is what a `search` would accept."""
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
+    _write_a3_sidecar(
+        directory,
+        "addendum",
+        _a3_payload(directory, "addendum", **{_A3_MANIFEST_KEY: _A3_BAD_MANIFEST_SHAS[label]}),
+    )
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature", label
+    assert _A3_MANIFEST_KEY in str(exc.value), label
+    assert "64 lowercase hex" in str(exc.value), label
+
+
+def test_a3_a_corrupt_ADDENDUM_sidecar_refuses_on_its_own_key_set(tmp_path):
+    """The addendum carries the sign-off's nine keys PLUS the manifest sha, and
+    the two key sets are checked against the surface being read — so a sign-off
+    payload dropped at the addendum path is missing a key, not accepted."""
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
+    payload = _a3_payload(directory, "addendum")
+    payload.pop(_A3_MANIFEST_KEY)
+    _write_a3_sidecar(directory, "addendum", payload)
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature"
+    assert f"missing ['{_A3_MANIFEST_KEY}']" in str(exc.value)
+
+
+# ---------------- where a sidecar must live to be a signature -------------
+
+
+def test_a3_a_sidecar_beside_the_document_instead_of_in_signatures_signs_nothing(tmp_path):
+    """The path is part of the mechanism: a signature is never mistaken for a
+    registration document, and a file dropped in the wrong place is not one."""
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    stray = directory / _a3_sidecar_path(directory, "signoff").name
+    stray.write_text(json.dumps(_a3_payload(directory, "signoff")), encoding="utf-8")
+
+    state = _resolve_a3(directory, tmp_path)
+
+    assert state.in_force is False
+    assert "no sign-off sidecar" in state.doc.detail
+
+
+def test_a3_a_sidecar_written_for_the_OTHER_filename_is_not_adopted(tmp_path):
+    """The sidecar name is derived from the document's own name, so a signature
+    written for the DRAFT twin cannot be adopted by the signed file that
+    supersedes it — the twin the resolver never reads."""
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    (directory / drv.AMENDMENT_3_NAMES[1]).write_text(_A3_DOC, encoding="utf-8")
+    _sign_a3(directory, name=drv.AMENDMENT_3_NAMES[1])
+
+    state = _resolve_a3(directory, tmp_path)
+
+    assert state.doc.name == drv.AMENDMENT_3_NAMES[0], "the resolver read the wrong document"
+    assert state.in_force is False
+
+
 def test_a3_is_signed_under_either_filename(tmp_path):
+    """At the merge that drops the ``DRAFT-`` prefix the sidecar name moves with
+    the document, and a driver that knew only one of them would keep applying the
+    pre-amendment regime after the operator had signed."""
     for name in drv.AMENDMENT_3_NAMES:
         box = tmp_path / f"box-{name[:5]}"
         box.mkdir()
-        directory = _plant(box, a3=_A3_SIGNED, a3_name=name)
-        _, ov = _mini_env(box, amendment_dir=directory)
-        state = drv.resolve_amendment_3(ov)
+        directory = _plant(box, a3=_A3_DOC, a3_name=name, signoff=True)
+        state = _resolve_a3(directory, box)
         assert state.in_force is True, name
         assert state.doc.name == name
 
 
 def test_a3_the_signed_filename_wins_over_a_stale_draft(tmp_path):
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
-    (directory / drv.AMENDMENT_3_NAMES[1]).write_text(_A3_UNSIGNED, encoding="utf-8")
-    _, ov = _mini_env(tmp_path, amendment_dir=directory)
-    state = drv.resolve_amendment_3(ov)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
+    (directory / drv.AMENDMENT_3_NAMES[1]).write_text(_A3_DOC, encoding="utf-8")
+    _sign_a3(directory, name=drv.AMENDMENT_3_NAMES[1])
+    state = _resolve_a3(directory, tmp_path)
     assert state.doc.name == drv.AMENDMENT_3_NAMES[0]
     assert state.in_force is True
 
 
 def test_a3_a_present_but_unreadable_document_refuses_rather_than_reading_unsigned(tmp_path):
     directory = _plant(tmp_path)
-    (directory / drv.AMENDMENT_3_NAMES[0]).write_bytes(b"\xff\xfe not utf-8 \xff")
-    _, ov = _mini_env(tmp_path, amendment_dir=directory)
+    _a3_doc_path(directory).write_bytes(b"\xff\xfe not utf-8 \xff")
     with pytest.raises(drv.StructuralRefusal) as exc:
-        drv.resolve_amendment_3(ov)
+        _resolve_a3(directory, tmp_path)
     assert exc.value.precondition == "operator_signature"
     assert "not readable" in str(exc.value)
 
 
-def test_a3_an_addendum_marker_without_a_sha_line_refuses_as_unreadable(tmp_path):
-    """Present-but-unreadable is never read as unsigned: a §9 that carries the
-    operator's signature but no manifest sha is a broken signature, and reading
-    it as "no addendum" would silently downgrade to the refuse-every-launch
-    state instead of telling the operator their signature is malformed."""
-    directory = _plant(tmp_path, a3=_a3_doc(addendum=_A3_ADDENDUM_MARKER_WITHOUT_SHA))
-    _, ov = _mini_env(tmp_path, amendment_dir=directory)
-    with pytest.raises(drv.StructuralRefusal) as exc:
-        drv.resolve_amendment_3(ov)
-    assert exc.value.precondition == "operator_signature"
-    assert "0 readable" in str(exc.value)
+# ---------------- the documents that actually ship ------------------------
 
 
-def test_a3_two_addendum_sha_lines_refuse_rather_than_taking_the_first(tmp_path):
-    """``findall`` with exactly-one-required, not ``search``: a re-record that
-    appended a second sha would otherwise be answered with the STALE first
-    line, authenticating a launch against a baseline nobody meant."""
-    doubled = _a3_addendum("b" * 64).replace(
-        f"{drv.AMENDMENT_3_ADDENDUM_KEY}: {'b' * 64}",
-        f"{drv.AMENDMENT_3_ADDENDUM_KEY}: {'b' * 64}\n{drv.AMENDMENT_3_ADDENDUM_KEY}: {'c' * 64}",
-    )
-    directory = _plant(tmp_path, a3=_a3_doc(addendum=doubled))
-    _, ov = _mini_env(tmp_path, amendment_dir=directory)
-    with pytest.raises(drv.StructuralRefusal) as exc:
-        drv.resolve_amendment_3(ov)
-    assert exc.value.precondition == "operator_signature"
-    assert "2 readable" in str(exc.value)
-
-
-def test_a3_an_addendum_heading_before_the_sign_off_heading_refuses(tmp_path):
-    """The two slices are disjoint only because §9 follows §8. An inverted
-    document has no well-defined sign-off slice at all, and guessing one is how
-    a DRAFT gets read as signed."""
-    inverted = _A3_PREAMBLE + _A3_ADDENDUM_PENDING + _A3_SIGN_OFF_SIGNED
-    directory = _plant(tmp_path, a3=inverted)
-    _, ov = _mini_env(tmp_path, amendment_dir=directory)
-    with pytest.raises(drv.StructuralRefusal) as exc:
-        drv.resolve_amendment_3(ov)
-    assert exc.value.precondition == "operator_signature"
-    assert "precedes" in str(exc.value)
-
-
-def test_a3_a_signed_addendum_names_the_manifest_sha(tmp_path):
-    directory = _plant(tmp_path, a3=_a3_doc(addendum=_a3_addendum("d" * 64)))
-    _, ov = _mini_env(tmp_path, amendment_dir=directory)
-    state = drv.resolve_amendment_3(ov)
-    assert state.in_force is True
-    assert state.addendum_signed is True
-    assert state.addendum_manifest_sha256 == "d" * 64
-    assert state.record()["addendum_manifest_sha256"] == "d" * 64
-
-
-def test_the_real_amendment_3_signature_state_matches_its_front_matter():
+def test_the_real_amendment_3_is_NOT_in_force_because_no_sidecar_exists():
     """The ONE test that reads the document that will actually ship.
 
-    A signature-marker trap in the real file is invisible to every fixture-driven
-    test above and to every W=1 test, because Amendment 3 at W=1 is inert by
-    design — so a DRAFT whose §8 or §9 accidentally contains the marker phrase
-    (in explanatory prose about signing, say) would resolve as SIGNED and
-    nothing in this suite but this test would notice.
+    Amendment 3 is a pre-registration for a ~12-day study and it is UNSIGNED: it
+    must stay inert, so that with it merged the driver behaves exactly as commit
+    2690f293e does. Under the sidecar scheme inertness is a statement about the
+    filesystem — no `signatures/` file exists — and it can no longer be undone by
+    anything anyone writes into the .md.
     """
-    path = drv.repo_root() / "docs" / "preregistration" / drv.AMENDMENT_3_NAMES[0]
+    directory = drv.repo_root() / "docs" / "preregistration"
+    path = directory / drv.AMENDMENT_3_NAMES[0]
     assert path.exists(), f"the Amendment 3 document is not at {path}"
-    text = path.read_text(encoding="utf-8")
-    front_matter = text.split("\n## ", 1)[0]
-    declared_draft = "Status: DRAFT" in front_matter
 
-    ov = drv._TestOverrides(amendment_dir=path.parent)
-    state = drv.resolve_amendment_3(ov)
-    assert state.doc.signed is not declared_draft, (
-        f"the front matter says {'DRAFT' if declared_draft else 'REGISTERED'} but the "
-        f"resolver reads signed={state.doc.signed}: {state.doc.detail}"
-    )
+    state = drv.resolve_amendment_3(drv._TestOverrides(amendment_dir=directory))
 
-    # the shape rules the resolver depends on, asserted on the real bytes
-    sign_anchor = text.rfind(drv.AMENDMENT_3_SIGNATURE_SECTION)
-    addendum_anchor = text.rfind(drv.AMENDMENT_3_ADDENDUM_SECTION)
-    assert sign_anchor >= 0 and addendum_anchor > sign_anchor, "§9 must follow §8"
-    assert text.find("\n## ", addendum_anchor + 1) < 0, "§9 must be the LAST heading"
-    marker = drv.AMENDMENT_1_SIGNATURE_MARKER
-    assert text[sign_anchor:addendum_anchor].count(marker) <= 1
-    # a PENDING addendum carries no marker and no sha; a signed one carries
-    # exactly one of each, and `resolve_amendment_3` already refused if not
-    assert text[addendum_anchor:].count(marker) == (1 if state.addendum_signed else 0)
+    assert state.in_force is False, state.doc.detail
+    assert state.addendum_signed is False
+    assert state.addendum_manifest_sha256 is None
+    assert state.doc.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert "no sign-off sidecar" in state.doc.detail
+    for surface in ("signoff", "addendum"):
+        sidecar = _a3_sidecar_path(directory, surface)
+        assert not os.path.lexists(sidecar), f"a signature sidecar exists at {sidecar}"
 
 
-def test_the_amendment_3_fixture_shape_matches_the_drivers_constants():
-    """The fixtures above are only evidence if they are shaped like the document
-    the driver reads. Mirrors the Amendment 1 fixture pin."""
-    assert drv.AMENDMENT_3_SIGNATURE_SECTION in _A3_SIGNED
-    assert drv.AMENDMENT_3_ADDENDUM_SECTION in _A3_SIGNED
-    assert _A3_SIGNED.rfind(drv.AMENDMENT_3_ADDENDUM_SECTION) > _A3_SIGNED.rfind(
-        drv.AMENDMENT_3_SIGNATURE_SECTION
-    )
-    # the marker must not appear before §8 in ANY fixture — that is the trap the
-    # Amendment 1 fixtures already pin, re-pinned for the two-surface document
-    marker = drv.AMENDMENT_1_SIGNATURE_MARKER
-    for body in (_A3_SIGNED, _A3_UNSIGNED, _A3_MARKER_ONLY_IN_ADDENDUM):
-        assert marker not in body[: body.rfind(drv.AMENDMENT_3_SIGNATURE_SECTION)]
-    assert marker not in _A3_PREAMBLE
-    assert drv._ADDENDUM_SHA_RE.findall(_a3_addendum("e" * 64)) == ["e" * 64]
+def test_the_real_amendment_1_still_resolves_SIGNED_under_the_legacy_prose_path(tmp_path):
+    """Amendments 1 and 2 are already merged and signed under the prose
+    convention, and the sidecar work must not have changed their resolution. The
+    real filed document, read from the real directory, still reads signed.
+
+    The null test is the second leg: the same resolver run against a directory
+    that does NOT hold the document reports the quiet absent state — so a green
+    first leg cannot be a resolver that says "signed" to anything.
+    """
+    directory = drv.repo_root() / "docs" / "preregistration"
+    assert (directory / drv.AMENDMENT_1_NAMES[0]).exists()
+
+    state = drv.resolve_amendment_1(drv._TestOverrides(amendment_dir=directory))
+    assert state.in_force is True, state.detail
+    assert state.name == drv.AMENDMENT_1_NAMES[0]
+    assert state.detail == "operator-signed"
+
+    absent = drv.resolve_amendment_1(drv._TestOverrides(amendment_dir=tmp_path / "nothing"))
+    assert absent.in_force is False
+
+
+# ---------------- the fixtures, pinned against the driver -----------------
+
+
+def test_a3_the_sidecar_fixtures_match_the_drivers_registered_shape(tmp_path):
+    """The fixtures above are only evidence if they are shaped like the file an
+    operator will actually write. Every literal in them is written out longhand
+    precisely so this ONE test is where the two are compared: if the registered
+    shape moves and the fixtures do not, this fails instead of the whole suite
+    quietly re-testing a shape nobody registered.
+    """
+    assert _A3_SIDECAR_DIR == drv.AMENDMENT_3_SIGNATURE_DIR
+    assert _A3_SIDECAR_SUFFIX == drv.SIGNATURE_SIDECAR_SUFFIXES
+    assert set(_A3_SIDECAR_SUFFIX) == {drv.SIGNOFF_SURFACE, drv.ADDENDUM_SURFACE}
+    assert _A3_QUESTION_IDS == drv.AMENDMENT_3_QUESTIONS
+    assert _A3_MANIFEST_KEY == drv.SIGNATURE_MANIFEST_SHA_KEY
+
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    for surface in _A3_SIDECAR_SUFFIX:
+        assert _a3_sidecar_path(directory, surface) == drv._amendment_sidecar_path(
+            _a3_doc_path(directory), surface
+        )
+    # the sidecar lives UNDER the document's directory, never beside it
+    assert _a3_sidecar_path(directory, "signoff").parent == directory / "signatures"
+
+    payload = {
+        "format": "a9-preregistration-signature",
+        "format_version": 1,
+        "surface": "signoff",
+        "amendment": drv.AMENDMENT_3_NAMES[0],
+        "amendment_sha256": _a3_doc_sha(directory),
+        "questions": dict.fromkeys(_A3_QUESTION_IDS, "CONFIRMED"),
+        "operator_word": "go",
+        "signed_by": "dro (operator)",
+        "signed_at": "2026-09-08",
+    }
+    assert frozenset(payload) == drv.SIGNOFF_SIDECAR_KEYS
+    assert frozenset(payload) | {_A3_MANIFEST_KEY} == drv.ADDENDUM_SIDECAR_KEYS
+    assert payload["format"] == drv.SIGNATURE_SIDECAR_FORMAT
+    assert payload["format_version"] == drv.SIGNATURE_SIDECAR_FORMAT_VERSION
+    assert set(payload["questions"].values()) == {drv.SIGNATURE_CONFIRMED}
+
+    # and the payload the helpers actually write is that payload
+    built = _a3_payload(directory, "signoff", operator_word="go")
+    assert built == payload, "the fixture builder drifted from the registered shape"
+    addendum = _a3_payload(directory, "addendum", manifest_sha="e" * 64, operator_word="go")
+    assert frozenset(addendum) == drv.ADDENDUM_SIDECAR_KEYS
+    assert addendum.pop("surface") == drv.ADDENDUM_SURFACE
+    assert addendum.pop(_A3_MANIFEST_KEY) == "e" * 64
+    assert addendum == {k: v for k, v in payload.items() if k != "surface"}
+
+
+def test_a3_the_drivers_trust_path_no_longer_carries_the_retired_PROSE_symbols():
+    """Amendment 3 parses no Markdown, and this is the tripwire that keeps it
+    that way: the prose-convention constants it used to read are GONE, so a
+    future edit cannot quietly route the signature back through a text slice.
+
+    `_sole_heading`, `_surface_signed` and `_STATUS_LINE_RE` deliberately remain
+    — Amendments 1 and 2 are signed under the prose convention and their
+    resolution must not change — so their continued presence is asserted too,
+    beside the A1 tests that exercise them.
+    """
+    for retired in (
+        "AMENDMENT_3_SIGNATURE_SECTION",
+        "AMENDMENT_3_ADDENDUM_SECTION",
+        "AMENDMENT_3_ADDENDUM_KEY",
+        "_ADDENDUM_SHA_RE",
+    ):
+        assert not hasattr(drv, retired), f"{retired} is back — the prose path was re-opened"
+    for legacy in ("_sole_heading", "_surface_signed", "_STATUS_LINE_RE", "_heading_occurrences"):
+        assert hasattr(drv, legacy), f"{legacy} is the A1/A2 path and is still needed"
+    assert "end_section" not in inspect.signature(drv._resolve_amendment).parameters
+    assert list(inspect.signature(drv.resolve_amendment_3).parameters) == ["ov"]
 
 
 # ---------------- the registered allowlist and its canonicalization -------
@@ -4655,7 +5265,7 @@ def test_a3_no_raw_content_bytes_reaches_a_sealed_artifact(a3_baseline):
 def test_a3_recording_into_an_existing_directory_refuses(tmp_path):
     """§4(c): a baseline is written ONCE. Overwriting one would destroy the
     artifact some prior launch was gated against."""
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
     custody = tmp_path / "custody" / "baseline"
     custody.mkdir(parents=True)
@@ -4672,7 +5282,7 @@ def test_a3_recording_into_an_existing_directory_refuses(tmp_path):
 def test_a3_recording_refuses_when_the_staging_sibling_already_exists(tmp_path):
     """A staging directory left by a SIGKILL'd recorder is not this driver's to
     delete — and silently reusing it would publish someone else's corpora."""
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
     custody = tmp_path / "custody" / "baseline"
     staging = custody.with_name(custody.name + drv.IDENTITY_BASELINE_STAGING_SUFFIX)
@@ -4688,11 +5298,11 @@ def test_a3_recording_refuses_when_the_staging_sibling_already_exists(tmp_path):
 
 @pytest.mark.timeout(600)
 def test_a3_recording_refuses_when_the_addendum_is_already_signed(tmp_path):
-    """An addendum names a manifest's sha256, so it cannot precede the manifest
-    it names. Recording under an already-signed §9 would produce an artifact the
-    signature does not authenticate — and the operator would have no way to see
-    which of the two the gate then read."""
-    directory = _plant(tmp_path, a3=_a3_doc(addendum=_a3_addendum("f" * 64)))
+    """Ruling rule 11. An addendum names a manifest's sha256, so it cannot
+    precede the manifest it names. Recording while an addendum sidecar exists
+    would produce an artifact that signature does not authenticate — and the
+    operator would have no way to see which of the two the gate then read."""
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True, addendum_sha="f" * 64)
     cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
     custody = tmp_path / "custody" / "baseline"
     cfg = dataclasses.replace(cfg, record_identity_baseline=True, identity_baseline_dir=custody)
@@ -4700,7 +5310,7 @@ def test_a3_recording_refuses_when_the_addendum_is_already_signed(tmp_path):
     assert drv.run(cfg, ov) == 1
     verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
     assert verdict["deciding_quantity"] == "precondition:operator_signature"
-    assert "ALREADY signed" in verdict["detail"]
+    assert "addendum sidecar is ALREADY present and valid" in verdict["detail"]
     assert not custody.exists()
 
 
@@ -4708,7 +5318,7 @@ def test_a3_recording_refuses_when_the_addendum_is_already_signed(tmp_path):
 def test_a3_recording_without_the_custody_flag_refuses(tmp_path):
     """§4(a): the custody location has no default. Six full corpora that must
     outlive the run are not something a driver may guess a home for."""
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
     cfg = dataclasses.replace(cfg, record_identity_baseline=True)
 
@@ -4772,7 +5382,7 @@ def test_a3_a_driver_sha_that_moves_during_recording_refuses_to_seal(tmp_path, m
     which — so the recording is refused rather than sealed."""
     shas = iter(["a" * 64, "b" * 64])
     monkeypatch.setattr(drv, "_driver_sha_uncached", lambda: next(shas))
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
     custody = tmp_path / "custody" / "baseline"
     cfg = dataclasses.replace(cfg, record_identity_baseline=True, identity_baseline_dir=custody)
@@ -4812,7 +5422,7 @@ def test_a3_a_worker_parent_canonicalization_divergence_refuses_to_seal(tmp_path
         return data + b"{}\n" if calls["n"] == 2 else data
 
     monkeypatch.setattr(drv, "canonical_content_bytes", diverge)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
     custody = tmp_path / "custody" / "baseline"
     cfg = dataclasses.replace(cfg, record_identity_baseline=True, identity_baseline_dir=custody)
@@ -4836,7 +5446,7 @@ def test_a3_a_faithfully_recorded_baseline_admits_a_parallel_launch(
     let a W=2 run through, or every refusal below proves only that the gate
     refuses everything."""
     baseline = a3_custody()
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, a3_baseline.sha)
 
     rc, _verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
@@ -4878,7 +5488,7 @@ def test_a3_relabelling_instrument_sha_on_every_stored_row_PASSES_and_the_stamp_
     for entry in manifest["corpora"]:
         _rewrite_corpus(baseline, entry["file"], _relabel_provenance)
     sha = _seal(baseline, _rebuild_manifest(baseline, manifest, a3_baseline.ov))
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     rc, _verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
@@ -4910,7 +5520,7 @@ def test_a3_a_different_driver_sha_in_the_manifest_is_reported_not_enforced(
     manifest = json.loads(json.dumps(a3_baseline.manifest))
     manifest["driver_sha256_start"] = manifest["driver_sha256_end"] = "0" * 64
     sha = _seal(baseline, manifest)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     rc, _verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
@@ -4942,7 +5552,7 @@ def test_a3_a_non_uniform_stored_instrument_sha_is_reported_not_enforced(
 
     _rewrite_corpus(baseline, manifest["corpora"][0]["file"], relabel_one)
     sha = _seal(baseline, _rebuild_manifest(baseline, manifest, a3_baseline.ov))
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     rc, _verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
@@ -5080,7 +5690,7 @@ def test_a3_mutating_ONE_content_field_on_the_baseline_side_refuses_and_names_it
     else:
         sha = _seal(baseline, _rebuild_manifest(baseline, manifest, a3_baseline.ov))
 
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
     rc, verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
 
@@ -5112,7 +5722,7 @@ def test_a3_the_same_content_mutation_on_BOTH_sides_PASSES(
     sha = _seal(baseline, _rebuild_manifest(baseline, manifest, a3_baseline.ov))
 
     _mutate_fresh(monkeypatch, cell=0.5, field="fed_history_hash", fn=lambda v: "TAMPERED")
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
     rc, verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
 
@@ -5157,7 +5767,7 @@ def test_a3_mutating_the_FRESH_side_of_a_serial_island_position_refuses(
     """
     baseline = a3_custody()
     _mutate_fresh(monkeypatch, cell=cell, field="fingerprint", fn=lambda v: "FRESHLY-TAMPERED")
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, a3_baseline.sha)
 
     rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
@@ -5190,7 +5800,7 @@ def test_a3_every_one_of_the_six_positions_is_compared(
             _mutate_one_field("fingerprint", lambda v, i=index: f"TAMPERED-{i}"),
         )
     sha = _seal(baseline, _rebuild_manifest(baseline, manifest, a3_baseline.ov))
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
@@ -5219,7 +5829,7 @@ def test_a3_a_tampered_artifact_byte_refuses_BEFORE_any_regeneration(
     data[10] ^= 0x01
     (baseline / name).write_bytes(bytes(data))
     _seal(baseline, json.loads(json.dumps(a3_baseline.manifest)))
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, a3_baseline.sha)
 
     _forbid_regeneration(monkeypatch)
@@ -5240,8 +5850,8 @@ def test_a3_a_manifest_byte_tamper_that_parses_identically_still_refuses(
 
     An implementation that hashed ``json.dumps(parsed)`` instead would accept a
     trailing newline, a re-indent, or any other byte the parser happens to
-    normalize away — and the §9 addendum would then authenticate a file it does
-    not name.
+    normalize away — and the addendum sidecar would then authenticate a file it
+    does not name.
     """
     baseline = a3_custody()
     path = baseline / drv.IDENTITY_BASELINE_MANIFEST_NAME
@@ -5252,7 +5862,7 @@ def test_a3_a_manifest_byte_tamper_that_parses_identically_still_refuses(
     for child in baseline.iterdir():
         child.chmod(0o444)
     baseline.chmod(0o555)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, a3_baseline.sha)
 
     _forbid_regeneration(monkeypatch)
@@ -5260,7 +5870,7 @@ def test_a3_a_manifest_byte_tamper_that_parses_identically_still_refuses(
 
     assert rc == 1
     assert verdict["deciding_quantity"] == "precondition:byte_identity"
-    assert "the signed §9 addendum names" in verdict["detail"]
+    assert "the signed addendum sidecar names" in verdict["detail"]
     assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
     assert metadata["worker_pids_observed"] == 0
 
@@ -5296,7 +5906,7 @@ def test_a3_a_manifest_field_that_disagrees_with_this_run_refuses(
     manifest = json.loads(json.dumps(a3_baseline.manifest))
     manifest[field] = _A3_MANIFEST_DISAGREEMENTS[field]
     sha = _seal(baseline, manifest)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     _forbid_regeneration(monkeypatch)
@@ -5323,7 +5933,7 @@ def test_a3_a_manifest_missing_a_required_field_refuses_naming_it(
     manifest = json.loads(json.dumps(a3_baseline.manifest))
     del manifest["frozen_surface_sha256"]
     sha = _seal(baseline, manifest)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     _forbid_regeneration(monkeypatch)
@@ -5343,7 +5953,7 @@ def test_a3_a_truncated_corpora_list_refuses(tmp_path, monkeypatch, a3_baseline,
     manifest = json.loads(json.dumps(a3_baseline.manifest))
     manifest["corpora"] = manifest["corpora"][:5]
     sha = _seal(baseline, manifest)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     _forbid_regeneration(monkeypatch)
@@ -5366,7 +5976,7 @@ def test_a3_a_manifest_row_count_that_disagrees_with_the_grid_refuses(
     manifest = json.loads(json.dumps(a3_baseline.manifest))
     manifest["corpora"][2]["row_count"] = manifest["expected_rows_per_corpus"] - 1
     sha = _seal(baseline, manifest)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     _forbid_regeneration(monkeypatch)
@@ -5395,7 +6005,7 @@ def test_a3_a_content_sha256_that_disagrees_with_the_canonicalizer_refuses(
     manifest = json.loads(json.dumps(a3_baseline.manifest))
     manifest["corpora"][1]["content_sha256"] = "9" * 64
     sha = _seal(baseline, manifest)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     _forbid_regeneration(monkeypatch)
@@ -5422,7 +6032,7 @@ def test_a3_a_probe_slot_that_disagrees_with_the_plan_refuses(
             manifest["corpora"][3][key],
         )
     sha = _seal(baseline, manifest)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     _forbid_regeneration(monkeypatch)
@@ -5446,7 +6056,7 @@ def test_a3_swapped_probe_files_refuse_on_the_custody_sha(
     a.write_bytes(b_bytes)
     b.write_bytes(a_bytes)
     _seal(baseline, json.loads(json.dumps(manifest)))
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, a3_baseline.sha)
 
     _forbid_regeneration(monkeypatch)
@@ -5488,7 +6098,7 @@ def test_a3_a_stored_corpus_of_the_wrong_cardinality_refuses_at_the_loader(
     with pytest.raises(drv.StructuralRefusal):
         _rebuild_manifest(baseline, manifest, a3_baseline.ov)
     sha = _seal(baseline, _rehash_custody(baseline, manifest))
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     rc, verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
@@ -5510,7 +6120,7 @@ def test_a3_a_writable_artifact_file_refuses(tmp_path, monkeypatch, a3_baseline,
     baseline.chmod(0o755)
     (baseline / name).chmod(0o644)
     baseline.chmod(0o555)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, a3_baseline.sha)
 
     _forbid_regeneration(monkeypatch)
@@ -5535,7 +6145,7 @@ def test_a3_a_corpora_entry_whose_file_is_a_path_refuses(
     manifest = json.loads(json.dumps(a3_baseline.manifest))
     manifest["corpora"][0]["file"] = "../probe00.jsonl"
     sha = _seal(baseline, manifest)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, sha)
 
     _forbid_regeneration(monkeypatch)
@@ -5583,7 +6193,7 @@ def test_a3_a_gate_that_reloads_the_stored_rows_fails_the_wall_clock_witness(
         return real(**kwargs)
 
     monkeypatch.setattr(drv, "make_corpus", reload_instead)
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, a3_baseline.sha)
 
     rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
@@ -5611,7 +6221,7 @@ def test_a3_the_process_witness_refuses_when_no_worker_returned_work(
         # shape of a tally that stopped being wired up
         lambda ctx, workers, *, observed_pids=None: real(ctx, workers, observed_pids=set()),
     )
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, a3_baseline.sha)
 
     rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
@@ -5626,16 +6236,17 @@ def test_a3_the_process_witness_refuses_when_no_worker_returned_work(
 
 @pytest.mark.timeout(600)
 def test_a3_a_launch_refuses_when_the_addendum_is_unsigned(tmp_path, monkeypatch, a3_custody):
-    """The deliberate middle state: §8 signed licenses the RECORDER, not a
-    launch. Refused in ``operator_signature``, before the sacrificial corpus."""
+    """The deliberate middle state: the sign-off sidecar licenses the RECORDER,
+    not a launch. Refused in ``operator_signature``, before the sacrificial
+    corpus."""
     baseline = a3_custody()
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
 
     rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
 
     assert rc == 1
     assert verdict["deciding_quantity"] == "precondition:operator_signature"
-    assert "addendum is unsigned" in verdict["detail"]
+    assert "addendum sidecar is absent" in verdict["detail"]
     assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
     assert not (tmp_path / "w2" / "corpora").exists()
 
@@ -5645,42 +6256,41 @@ def test_a3_an_addendum_naming_a_different_manifest_sha_refuses(tmp_path, monkey
     """The addendum is the operator's authentication of WHICH recording gates
     this launch. A directory that does not match it is not that recording."""
     baseline = a3_custody()
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, "a" * 64)
 
     rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
 
     assert rc == 1
     assert verdict["deciding_quantity"] == "precondition:byte_identity"
-    assert "the signed §9 addendum names " + "a" * 64 in verdict["detail"]
+    assert "the signed addendum sidecar names " + "a" * 64 in verdict["detail"]
     assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
 
 
 @pytest.mark.timeout(600)
-def test_a3_a_marker_only_in_the_addendum_does_not_license_a_launch(
+def test_a3_an_addendum_without_a_sign_off_does_not_license_a_launch(
     tmp_path, monkeypatch, a3_custody
 ):
-    """The slice bound, end to end rather than at the resolver.
+    """Ruling rule 9, end to end rather than at the resolver.
 
-    A W>1 launch under a document whose ONLY marker is in §9 must refuse — if
-    the bound were missing the amendment would read as in force, the addendum
-    would read as signed, and the launch would proceed on a baseline no operator
-    ever signed off.
+    An addendum sidecar beside NO sign-off sidecar must refuse the launch. The
+    quiet reading — "addendum signed, amendment not in force" — would be inert
+    only until the sign-off arrived, at which point a pre-existing addendum would
+    silently become live and the run would proceed on a baseline no operator ever
+    signed off.
 
-    Since panel F33 the refusal arrives EARLIER and more specifically: the
-    signed-§9-over-unsigned-§8 ordering is itself refused at resolution, rather
-    than the launch later failing for the derived reason that
-    ``--identity-baseline-dir`` is unlicensed. Both are `operator_signature`
-    refusals at the same precondition; this one names the actual defect.
+    The refusal arrives at resolution, so it names the actual defect rather than
+    the derived one (``--identity-baseline-dir`` unlicensed). Both are
+    `operator_signature` refusals at the same precondition.
     """
     baseline = a3_custody()
-    directory = _plant(tmp_path, a3=_A3_MARKER_ONLY_IN_ADDENDUM)
+    directory = _plant(tmp_path, a3=_A3_DOC, addendum_sha="a" * 64)
 
     rc, verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
 
     assert rc == 1
     assert verdict["deciding_quantity"] == "precondition:operator_signature"
-    assert "§9 addendum is signed while the §8 sign-off" in verdict["detail"], verdict["detail"]
+    assert "NO sign-off sidecar" in verdict["detail"], verdict["detail"]
     assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
     assert metadata["identity_gate_regime"] == "digest"
     assert metadata["amendment_3"] is None
@@ -5691,7 +6301,7 @@ def test_a3_signed_without_amendment_1_refuses(tmp_path):
     """Amendment 3 amends an Amendment 1 provision — it replaces the subject of
     a comparison that only exists under Amendment 1 — so it has no meaning in
     the pre-amendment regime and the driver will not invent one."""
-    directory = _plant(tmp_path, a1=_AMENDMENT_UNSIGNED, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a1=_AMENDMENT_UNSIGNED, a3=_A3_DOC, signoff=True)
     cfg, ov = _parallel_env(tmp_path, "w1", amendment_dir=directory)
 
     assert drv.run(cfg, ov) == 1
@@ -5707,7 +6317,7 @@ def test_a3_unsigned_refuses_the_custody_flag_as_unlicensed(tmp_path, a3_custody
     """An unsigned tree does not acquire a new comparison subject for the §2.1
     gate — nor a new operator flag."""
     baseline = a3_custody()
-    directory = _plant(tmp_path, a3=_A3_UNSIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC)
     cfg, ov = _parallel_env(tmp_path, "w1", amendment_dir=directory)
     cfg = dataclasses.replace(cfg, identity_baseline_dir=baseline)
 
@@ -5722,7 +6332,7 @@ def test_a3_in_force_refuses_the_digest_baseline_flag(tmp_path, monkeypatch, a3_
     """Exactly one subject is in force. Passing the digest file under Amendment 3
     leaves it to the signature state which flag was ignored."""
     baseline = a3_custody()
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     _sign_addendum(directory, "a" * 64)
     _pin_concurrency(monkeypatch, 4)
     cfg, ov = _parallel_env(tmp_path, "w2", amendment_dir=directory)
@@ -5751,7 +6361,7 @@ def test_a3_feasibility_only_at_W16_needs_no_stored_baseline(tmp_path, monkeypat
     refusal). The second leg is the registered scale at the real W=16, which is
     the projection Amendment 1 registers and the one an operator actually prices.
     """
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
 
     _pin_concurrency(monkeypatch, 8)
     cfg, ov = _parallel_env(tmp_path, "feas", amendment_dir=directory)
@@ -5831,7 +6441,7 @@ def test_a3_the_three_new_flag_combinations_refuse_to_launch(capsys):
 def test_a3_a_custody_dir_inside_out_dir_refuses_and_CREATES_NOTHING(tmp_path):
     """§4(b), the writing half. Under ``out_dir`` the baseline would be
     published into a tree the run rewrites and removes."""
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
     cfg = dataclasses.replace(
         cfg, record_identity_baseline=True, identity_baseline_dir=cfg.out_dir / "inside"
@@ -5847,7 +6457,7 @@ def test_a3_a_custody_dir_inside_out_dir_refuses_and_CREATES_NOTHING(tmp_path):
 def test_a3_an_out_dir_inside_the_custody_dir_refuses(tmp_path):
     """And the other direction: a run's mutable artifacts inside a directory the
     recorder seals 0o555 and the gate refuses write bits on."""
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     cfg, ov = _parallel_env(tmp_path, "custody/inner/out", amendment_dir=directory)
     cfg = dataclasses.replace(
         cfg, record_identity_baseline=True, identity_baseline_dir=tmp_path / "custody"
@@ -5864,7 +6474,7 @@ def test_a3_a_custody_dir_under_the_sealed_root_refuses_and_CREATES_NOTHING(tmp_
     CREATE ``data/research/rsi_run4_a7`` and every later launch would then
     refuse at ``sealed_corpus_isolation`` — one bad flag bricking the study."""
     sealed_root = tmp_path / "fleet"
-    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     cfg, ov = _parallel_env(
         tmp_path, "rec", amendment_dir=directory, sealed_corpus_root=sealed_root
     )
@@ -5893,7 +6503,7 @@ def test_a3_unsigned_leaves_the_DIGEST_gate_exactly_as_deployed(tmp_path, monkey
     different code paths through ``_apply_amendment_3`` and only one of them was
     the failure F29 blocked a previous attempt for.
     """
-    for label, a3 in (("absent", None), ("unsigned", _A3_UNSIGNED)):
+    for label, a3 in (("absent", None), ("present, no sidecar", _A3_DOC)):
         box = tmp_path / label
         box.mkdir()
         directory = _plant(box, a3=a3)
@@ -5928,110 +6538,185 @@ def test_a3_unsigned_leaves_the_DIGEST_gate_exactly_as_deployed(tmp_path, monkey
         assert metadata["amendment_3_state"]["addendum_signed"] is False, label
 
 
-_A3_S8 = "## §8 Sign-off"
-_A3_S9 = "## §9 Addendum"
-_A3_BT = "`" * 3
-_A3_BT4 = "`" * 4
-_A3_TL = "~" * 3
+# ==========================================================================
+# The A1/A2 LEGACY prose path — still live, and now its only tests
+# ==========================================================================
+#
+# Amendment 3 moved its signature to a detached sidecar, but `_sole_heading`,
+# `_heading_occurrences`, `_STATUS_LINE_RE` and `_surface_signed` did not go
+# away: Amendments 1 and 2 are already merged and signed under the prose
+# convention, and their resolution must not change. So the hardening those four
+# rounds bought is still load-bearing code, and it is exercised HERE, against
+# Amendment 1, rather than lost with the Amendment 3 tests that used to be its
+# only coverage.
+
+_A1_S5 = "## §5 Sign-off surface"
+_A1_BT = "`" * 3
 
 
-def _a3_min_doc(body: str) -> str:
-    return f"# A3\n\n{body}"
+def _a1_resolve(tmp_path: Path, body: str):
+    directory = _write_amendment(tmp_path, f"# A9 Amendment 1\n\n{body}")
+    return drv.resolve_amendment_1(
+        dataclasses.replace(drv._TestOverrides(), amendment_dir=directory)
+    )
 
 
-def _a3_resolve(tmp_path, body: str):
-    directory = _plant(tmp_path, a3=_a3_min_doc(body))
-    _cfg, ov = _mini_env(tmp_path, amendment_dir=directory)
-    return drv.resolve_amendment_3(ov)
+_A1_FALSE_SIGN_ATTEMPTS = {
+    "a fenced quotation of the sign-off heading at column zero": (
+        f"{_A1_S5}\n{_A1_BT}\nSTATUS: DRAFT — unsigned\n{_A1_BT}\n\n"
+        f"## §6 Notes\n{_A1_BT}\n{_A1_S5}\nSTATUS: MARKER_HERE\n{_A1_BT}\n"
+    ),
+    "an indented quotation of the whole surface": (
+        f"{_A1_S5}\n\nAn example of a signed surface:\n\n"
+        f"    {_A1_S5}\n    STATUS: MARKER_HERE\n\nSTATUS: DRAFT — unsigned\n"
+    ),
+    "a blockquoted quotation of the whole surface": (
+        f"{_A1_S5}\n\n> {_A1_S5}\n> STATUS: MARKER_HERE\n\nSTATUS: DRAFT — unsigned\n"
+    ),
+    "a second column-zero STATUS line carrying the marker": (
+        f"{_A1_S5}\n\nSTATUS: DRAFT — unsigned\n\nSTATUS: MARKER_HERE\n"
+    ),
+    "the marker in prose on the surface but not on its STATUS line": (
+        f'{_A1_S5}\n\nThe operator will write "MARKER_HERE" here when they sign.\n\n'
+        f"STATUS: DRAFT — unsigned\n"
+    ),
+    "the marker in a later section the slice runs through": (
+        f"{_A1_S5}\n\nSTATUS: DRAFT — unsigned\n\n"
+        f"## §6 What signing looks like\n\nMARKER_HERE, is what it will say.\n"
+    ),
+}
 
 
-@pytest.mark.parametrize(
-    "label,body",
-    [
-        (
-            "mixed fences quoting a signed §9 at column 0",
-            f"{_A3_S8}\n{_A3_BT}\nSTATUS: DRAFT\n{_A3_BT}\n\n{_A3_S9}\n{_A3_BT}\nSTATUS: PENDING\n"
-            f"{_A3_BT}\n\n## §10 Notes\n{_A3_BT}\n{_A3_TL}\n{_A3_S9}\nSTATUS: MARKER_HERE\n{_A3_TL}\n{_A3_BT}\n",
-        ),
-        (
-            "a 4-space-indented run that used to close a fence",
-            f"{_A3_S8}\n{_A3_BT4}\nSTATUS: DRAFT\n    {_A3_BT}\n{_A3_S9}\nSTATUS: MARKER_HERE\n{_A3_BT4}\n",
-        ),
-        (
-            "a list-nested fence quoting §9 (indented, so not line-anchored)",
-            f"{_A3_S8}\n{_A3_BT}\nSTATUS: DRAFT\n{_A3_BT}\n\n{_A3_S9}\n{_A3_BT}\nSTATUS: PENDING\n"
-            f"{_A3_BT}\n\n- item\n  {_A3_BT}\n  {_A3_S9}\n  STATUS: MARKER_HERE\n  {_A3_BT}\n",
-        ),
-        (
-            "a blockquoted fence quoting §9",
-            f"{_A3_S8}\n{_A3_BT}\nSTATUS: DRAFT\n{_A3_BT}\n\n{_A3_S9}\n{_A3_BT}\nSTATUS: PENDING\n"
-            f"{_A3_BT}\n\n> {_A3_BT}\n> {_A3_S9}\n> STATUS: MARKER_HERE\n> {_A3_BT}\n",
-        ),
-    ],
-)
-def test_a3_a_quoted_section_heading_can_never_false_sign(tmp_path, label, body):
-    """Panel F36 retired the fence parser, and this is the invariant that replaced it.
+@pytest.mark.parametrize("label", sorted(_A1_FALSE_SIGN_ATTEMPTS))
+def test_amendment_1_no_quotation_of_its_own_surface_can_false_sign(tmp_path, label):
+    """The four rounds of hardening, on the path that still uses them.
 
-    Four consecutive rounds each found a live false-sign in a Markdown parser
-    under this signature: an `rfind` substring search, a line-anchored regex, a
-    one-boolean fence toggle, and a CommonMark-close scanner that still mis-read
-    indented closers and blockquoted fences. Each fix was right about the case it
-    was shown and wrong about the next, because "is this line a heading?" in full
-    Markdown is a parser, and a parser is the wrong thing to put under a
-    signature.
+    F37's root cause was ``MARKER in text[anchor:]`` — a substring search over a
+    slice, so any occurrence anywhere signed it: in prose, in a fenced example,
+    in a blockquoted illustration, or in a later section the slice reached. F36's
+    was the heading scanner underneath it.
 
-    So this asserts the SECURITY PROPERTY rather than a mechanism: however a
-    document quotes its own section headings, an unsigned §8 must never resolve
-    SIGNED. Either outcome is acceptable — a refusal (the exactly-once rule fires
-    on a second column-0 heading) or a quiet unsigned (the quotation is indented
-    or blockquoted, so it was never a heading and the real slice still holds).
-    Asserting one specific mechanism is what made the previous three fixes look
-    correct while the next attack walked through.
-
-    The marker is substituted in only when a case needs it, so a green result
-    here can never come from the marker simply being absent — see the assertion.
+    This asserts the SECURITY PROPERTY rather than a mechanism, because asserting
+    one specific mechanism is what made three successive fixes look correct while
+    the next attack walked through: an unsigned document must never resolve
+    SIGNED. Either outcome is acceptable — a refusal (a second column-zero
+    heading or STATUS line is a malformed document) or a quiet unsigned (an
+    indented or blockquoted quotation was never a heading at all).
     """
-    body = body.replace("MARKER_HERE", drv.AMENDMENT_1_SIGNATURE_MARKER)
+    body = _A1_FALSE_SIGN_ATTEMPTS[label].replace("MARKER_HERE", drv.AMENDMENT_1_SIGNATURE_MARKER)
     assert drv.AMENDMENT_1_SIGNATURE_MARKER in body, "fixture lost its marker"
+
     try:
-        state = _a3_resolve(tmp_path, body)
+        state = _a1_resolve(tmp_path, body)
     except drv.StructuralRefusal as exc:
         assert exc.precondition == "operator_signature", label
         return
-    assert state.doc.signed is False, f"{label}: an unsigned §8 resolved as SIGNED"
-    assert state.in_force is False, label
+    assert state.in_force is False, f"{label}: an unsigned §5 resolved as SIGNED"
 
 
-def test_a3_a_missing_end_bound_refuses_instead_of_running_to_eof(tmp_path):
-    """F36 CRITICAL, and the fail-OPEN direction. A §8 whose §9 bound could not be
-    found used to leave `stop = len(text)`, so the sign-off slice swallowed the
-    whole rest of the file — every quotation in it included. Hiding §9 (in a
-    fence, in a blockquote, or by deleting it) therefore SIGNED an unsigned
-    amendment. A missing mandatory boundary must never widen a slice."""
-    for label, body in (
-        ("§9 absent", f"{_A3_S8}\n{_A3_BT}\nSTATUS: DRAFT\n{_A3_BT}\n"),
-        ("§9 blockquoted", f"{_A3_S8}\n> {_A3_BT}\n> {_A3_S9}\n> STATUS: X\n> {_A3_BT}\n"),
-    ):
-        with pytest.raises(drv.StructuralRefusal) as exc:
-            _a3_resolve(tmp_path / label.replace(" ", "_"), body)
-        assert exc.value.precondition == "operator_signature", label
-        assert "bound is not" in str(exc.value), label
+def test_amendment_1_the_legacy_rules_still_admit_the_ORDINARY_documents(tmp_path):
+    """The null test for the rules above: they must refuse malformed documents
+    WITHOUT refusing well-formed ones, or they are just a brick.
+
+    Without this leg every assertion in the parametrization above is satisfiable
+    by a resolver that refuses everything.
+    """
+    signed = _a1_resolve(tmp_path / "signed", _AMENDMENT_SIGNED)
+    assert signed.in_force is True
+    assert signed.detail == "operator-signed"
+
+    unsigned = _a1_resolve(tmp_path / "unsigned", _AMENDMENT_UNSIGNED)
+    assert unsigned.in_force is False
+    assert "UNSIGNED" in unsigned.detail
+
+    no_surface = _a1_resolve(tmp_path / "bare", "## §2 What changes\n\nNothing.\n")
+    assert no_surface.in_force is False
+    assert "sign-off heading" in no_surface.detail
 
 
-def test_a3_the_sole_heading_rule_still_admits_the_ordinary_documents(tmp_path):
-    """The null test for the rule above: it must refuse malformed documents
-    WITHOUT refusing well-formed ones, or it is just a brick. Both baselines, and
-    the real filed amendment, resolve normally."""
-    marker = drv.AMENDMENT_1_SIGNATURE_MARKER
-    unsigned = f"{_A3_S8}\n{_A3_BT}\nSTATUS: DRAFT\n{_A3_BT}\n\n{_A3_S9}\n{_A3_BT}\nSTATUS: PENDING\n{_A3_BT}\n"
-    state = _a3_resolve(tmp_path / "unsigned", unsigned)
-    assert state.doc.signed is False and state.addendum_signed is False
+def _a3_write_raw_signoff(directory: Path, text: str) -> None:
+    path = _a3_sidecar_path(directory, "signoff")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
 
-    signed = (
-        f"{_A3_S8}\n{_A3_BT}\nSTATUS: {marker}\n{_A3_BT}\n\n"
-        f"{_A3_S9}\n{_A3_BT}\nSTATUS: {marker}\n"
-        f"IDENTITY_BASELINE_MANIFEST_SHA256: {'a' * 64}\n{_A3_BT}\n"
+
+def test_a3_a_duplicated_sidecar_key_refuses_rather_than_taking_the_last(tmp_path):
+    """F38, and a forged signature that reproduced end-to-end before this fix.
+
+    `json.loads` silently keeps the LAST of any duplicated key. So a sidecar
+    whose visible text reads `"operator_word": "TEMPLATE ONLY — NOT A SIGNATURE"`
+    with every question PENDING, and which repeats those keys further down with
+    CONFIRMED, resolved IN FORCE. It is the six Markdown rounds' defect in a new
+    costume: THE FILE READS ONE WAY TO A PERSON AND ANOTHER TO THE MACHINE, in a
+    scheme whose entire integrity rests on a human reading the sidecar before
+    merging it.
+
+    The realistic path is not an attacker. It is completing a template by
+    APPENDING the real values instead of replacing the placeholders.
+    """
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    sha = _a3_doc_sha(directory)
+    pending = json.dumps(dict.fromkeys(_A3_QUESTION_IDS, "PENDING"))
+    confirmed = json.dumps(dict.fromkeys(_A3_QUESTION_IDS, "CONFIRMED"))
+    forged = (
+        "{\n"
+        '  "format": "a9-preregistration-signature",\n'
+        '  "format_version": 1,\n'
+        '  "surface": "signoff",\n'
+        f'  "amendment": "{drv.AMENDMENT_3_NAMES[0]}",\n'
+        f'  "amendment_sha256": "{sha}",\n'
+        f'  "questions": {pending},\n'
+        '  "operator_word": "TEMPLATE ONLY — NOT A SIGNATURE",\n'
+        '  "signed_by": "(unsigned template)",\n'
+        '  "signed_at": "(unsigned)",\n'
+        f'  "questions": {confirmed},\n'
+        '  "operator_word": "go",\n'
+        '  "signed_by": "dro (operator)"\n'
+        "}\n"
     )
-    state = _a3_resolve(tmp_path / "signed", signed)
-    assert state.doc.signed is True and state.addendum_signed is True
-    assert state.addendum_manifest_sha256 == "a" * 64
+    _a3_write_raw_signoff(directory, forged)
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature"
+    detail = str(exc.value)
+    assert "more than once" in detail, detail
+    assert "questions" in detail or "operator_word" in detail, detail
+
+
+def test_a3_a_duplicated_key_NESTED_in_questions_also_refuses(tmp_path):
+    """The hook must reject duplicates at EVERY nesting level, not just the top.
+    A repeated question id inside `questions` is the same read-two-ways defect
+    one level down, and it decides whether a question was answered."""
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    sha = _a3_doc_sha(directory)
+    forged = (
+        "{\n"
+        '  "format": "a9-preregistration-signature",\n'
+        '  "format_version": 1,\n'
+        '  "surface": "signoff",\n'
+        f'  "amendment": "{drv.AMENDMENT_3_NAMES[0]}",\n'
+        f'  "amendment_sha256": "{sha}",\n'
+        '  "questions": {'
+        + ", ".join(f'"{q}": "CONFIRMED"' for q in _A3_QUESTION_IDS)
+        + ', "A9-A3-Q1": "PENDING", "A9-A3-Q1": "CONFIRMED"},\n'
+        '  "operator_word": "go",\n'
+        '  "signed_by": "dro (operator)",\n'
+        '  "signed_at": "2026-09-08"\n'
+        "}\n"
+    )
+    _a3_write_raw_signoff(directory, forged)
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature"
+    assert "A9-A3-Q1" in str(exc.value)
+
+
+def test_a3_the_duplicate_key_guard_does_not_reject_an_ordinary_sidecar(tmp_path):
+    """The null test for the guard above: a rule that refuses everything is not a
+    guard, it is a brick. A well-formed sidecar — whose `questions` map legitimately
+    repeats the same VALUE nine times under nine distinct keys — still resolves."""
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
+    state = _resolve_a3(directory, tmp_path)
+    assert state.in_force is True and state.doc.signed is True

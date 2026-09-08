@@ -1,21 +1,23 @@
 # A9/C4 Amendment 3 — the §2.1 byte-identity gate compares stored rows, not provenance-bearing digests
 
 **Status: DRAFT — unsigned.** Two operator surfaces, in this order and only
-this order: the sign-off surface is `§8`; the identity-baseline addendum is
-`§9`. Both are unsigned in this document as filed. Until `§8` carries the
-operator's signature the whole of this amendment is INERT: the deployed driver
-takes the pre-amendment path and BEHAVES as commit `2690f293e` does, producing
-the same artifacts in the same shapes. §7 states the one exception exactly — the
-sealed attempt manifest gains three additive keys naming which regime ran, which
-gate nothing and enter no `param_sha`.
+this order: the sign-off, then the identity-baseline addendum. **NEITHER
+SURFACE IS IN THIS DOCUMENT.** Each is a detached JSON signature sidecar under
+`docs/preregistration/signatures/` that names this document's own sha256 (§7).
+As filed, NO SIDECAR EXISTS — and that absence, not anything about this text, is
+what makes the whole of this amendment INERT: the deployed driver takes the
+pre-amendment path and BEHAVES as commit `2690f293e` does, producing the same
+artifacts in the same shapes. §7 states the one exception exactly — the sealed
+attempt manifest gains three additive keys naming which regime ran, which gate
+nothing and enter no `param_sha`.
 
 **Amends:** `2026-09-05-a9-amendment-1-parallel-generation.md` (Amendment 1) —
 its §2.1 gate DEFINITION only: what "byte-identical" is measured against, and
 how. Amendment 1 §2.2 (the ceiling and its projection) is NOT touched by this
 document. Amendment 2 (`2026-09-06-a9-amendment-2-ceiling-vs-measurement-noise.md`,
-PR #2133, unmerged at the time of this drafting) governs the ceiling; this
-document neither depends on it nor conflicts with it, and their driver changes
-are disjoint. Every other provision of Amendment 1 and of the operative
+PR #2133, MERGED and operator-signed 2026-09-08 as `d1cb66662`) governs the
+ceiling at 384 h; this document neither depends on it nor conflicts with it, and
+their driver changes are disjoint. Every other provision of Amendment 1 and of the operative
 registration (`2026-09-02-a9-composition-tolerance-calibration.md`, #2093) is
 untouched and re-affirmed. **Requires Amendment 1 in force** — this amendment
 amends an Amendment 1 provision, has no meaning under the pre-amendment regime,
@@ -56,9 +58,9 @@ Amendment 1 §2.1's HARD GATE paragraph, quoted verbatim:
 **The defect, stated as the observable.** Every A7 row carries exactly 24 keys
 (`a7_collector.py:419-447`): 22 generation-content keys, plus two keys that are
 stamped from configuration and the clock rather than drawn — `instrument_sha`
-(the driver file's own sha256 prefix, `rsi_a9_c4.py:1568`, `:1621-1625`) and
+(the driver file's own sha256 prefix, `rsi_a9_c4.py:2386`, `:2439-2443`) and
 `ts` (wall clock, `a7_collector.py:446`). The deployed comparator
-`corpus_digest` (`rsi_a9_c4.py:2178-2195`) strips ONLY `ts`. `instrument_sha`
+`corpus_digest` (`rsi_a9_c4.py:3045-3070`) strips ONLY `ts`. `instrument_sha`
 therefore rides into the digest, so the recorded digest is a function of the
 driver file's bytes. Any edit to `scripts/rsi_a9_c4.py` — including the edit
 that implements this amendment — changes every row's `instrument_sha` and every
@@ -119,7 +121,7 @@ load-bearing only for readability of the registration (the canonicalization of
 §3.3 sorts keys), but the SET is the compared surface and is fixed here.
 
 `model_id` is content deliberately, not provenance: it is a registered constant
-(`_MODEL_ID = "a9-c4-null-jitter"`, `rsi_a9_c4.py:432`), a run under a different
+(`_MODEL_ID = "a9-c4-null-jitter"`, `rsi_a9_c4.py:621`), a run under a different
 model id is a different study, and the frozen collector's own resume check
 already treats it as identity (`a7_collector.py:339-351`). It is stamped, but
 what it stamps is the study, not the build.
@@ -130,14 +132,14 @@ what it stamps is the study, not the build.
 instrument_sha    ts
 ```
 
-`instrument_sha` is `_driver_sha()[:16]` (`rsi_a9_c4.py:1568`), a 16-hex PREFIX
+`instrument_sha` is `_driver_sha()[:16]` (`rsi_a9_c4.py:2386`), a 16-hex PREFIX
 of the driver file's sha256, stamped from configuration at collection-config
 construction and never derived from a draw. `ts` is `datetime.now(UTC)`
 (`a7_collector.py:446`). Neither is a function of the generation keys; both
 change with facts Amendment 1 §2.1 declares irrelevant to corpus bytes.
 
 Note, and registered as a known limit rather than a hidden one: `instrument_sha`
-comes from a process-cached read (`_driver_sha`, `rsi_a9_c4.py:1621-1625`), so
+comes from a process-cached read (`_driver_sha`, `rsi_a9_c4.py:2439-2443`), so
 the per-row stamp cannot itself witness a deploy that lands mid-run. §6's
 uncached start/end reads are what witness that.
 
@@ -173,14 +175,14 @@ rows, plus one sealed manifest:
 | `manifest.json` | — | — | — | — |
 
 Positions are the flattened `identity_probe_plan` order, serial island first
-(`rsi_a9_c4.py:2198-2240`). The filename stem is `r{index}_cell{cell}` — ONE
+(`rsi_a9_c4.py:3192-3257`). The filename stem is `r{index}_cell{cell}` — ONE
 definition, index-unique across the six slots; the family is carried in the
 manifest's per-corpus record, not in the filename, because the generation
 closure is keyed by index and cell and has no family argument. Nothing outside
 this table may appear in the directory.
 
 Each `.jsonl` file is the byte-exact `corpus_snapshot.jsonl` that `make_corpus`
-writes (`rsi_a9_c4.py:1589`: rows in `_row_sort_key` order, `json.dumps` at its
+writes (`rsi_a9_c4.py:2375`: rows in `_row_sort_key` order, `json.dumps` at its
 defaults, `ts` present), copied byte-for-byte and never re-serialized. The
 snapshot's own encoding is NOT the comparison subject (§3.3 is); it is preserved
 verbatim so that the artifact remains readable by the same strict loader the
@@ -208,7 +210,7 @@ gate, never a default.
 | `a9_module_shas_start`, `a9_module_shas_end` | UNCACHED reads of the A9 modules, same equality rule |
 | `frozen_surface_sha256` | the §6.1.2 frozen-surface digest of the recording run |
 | `amendment_1_sha256`, `amendment_3_sha256_at_recording` | the two governing documents as recorded |
-| `addendum_signed_at_recording` | `false` — §6 refuses to record otherwise |
+| `addendum_signed_at_recording` | `false` — no addendum sidecar existed when this baseline was recorded; §6 refuses to record otherwise |
 | `instrument_sha_provenance` | the §2.2 disclosure as a sentence, carried in the artifact so a reader cannot mistake the per-row stamp for a mid-record deploy witness: the per-row `instrument_sha` is the CACHED `_driver_sha()[:16]`, while `driver_sha256_start`/`_end` are uncached reads and can witness one |
 | `environment` | `{python, platform}` |
 | `recorded_at` | ISO UTC, informational |
@@ -224,7 +226,7 @@ Given a corpus loaded by `A7Corpus.load` (`a7_corpus.py:59-91`), the canonical
 content bytes are:
 
 1. rows sorted by `_row_sort_key` = `(stream, round, collection_index, block,
-   slot)` (`rsi_a9_c4.py:1519-1526`) — the single sort key the driver already
+   slot)` (`rsi_a9_c4.py:2335-2344`) — the single sort key the driver already
    defines once and which `make_corpus` itself writes in;
 2. each row projected to `CONTENT_FIELDS` (§2.1), after the §2.3 schema check;
 3. each projection serialized as
@@ -269,7 +271,7 @@ The launch gate refuses any artifact file or manifest carrying a write bit.
 
 (e) **Read under verification.** The manifest is read AT MOST TWICE — once by
 the early pre-generation check and once by the gate — and BOTH reads verify its
-sha256 against the signed `§9` addendum before parsing. The rows are read ONCE,
+sha256 against the signed addendum sidecar before parsing. The rows are read ONCE,
 by the gate, and only after each file's sha256 has been verified against the
 manifest; the gate then parses from a run-local verified copy under `out_dir`
 (removed in a `finally`), never a second time from the custody path.
@@ -343,9 +345,10 @@ to the §5.2 stamp: reported, never a refusal.
 Additionally BLOCKING, all under `byte_identity` unless noted, all evaluated
 BEFORE any regeneration is dispatched:
 
-- the manifest's sha256 equals the sha256 named in the signed `§9` addendum
-  (an absent or unsigned addendum refuses under `operator_signature`; an
-  addendum naming a different sha refuses under `byte_identity`);
+- the manifest's sha256 equals the sha256 named in the signed addendum SIDECAR
+  (an absent addendum sidecar refuses under `operator_signature`, and a present
+  but invalid one refuses there too — see §7; an addendum sidecar naming a
+  different sha refuses under `byte_identity`);
 - `format`, `format_version`, `canonicalization_id`, `content_fields` and
   `provenance_fields` equal the driver's registered constants;
 - `recorded_at_workers == 1`;
@@ -378,7 +381,7 @@ Recording the baseline this amendment defines requires ONE run:
 merged driver, generating the six probe corpora and persisting their rows under
 §3 and §4. Cost: approximately 7.4 hours (six corpora at gmk's measured
 `t_corpus = 4,417.5 s`). It skips exactly one precondition — `feasibility_probe`
-(`BASELINE_MODE_SKIPS`, `rsi_a9_c4.py:401`), as baseline mode already does — and
+(`BASELINE_MODE_SKIPS`, `rsi_a9_c4.py:590`), as baseline mode already does — and
 exits `4` (`IDENTITY_BASELINE_EXIT`), which is not a study verdict.
 
 The recorder REFUSES to seal if:
@@ -390,7 +393,7 @@ The recorder REFUSES to seal if:
   deployed `_a9_module_shas` is cached by its own contract, so a cached
   end-read could never differ from the start-read and would be a vacuous check);
 - the target directory or its staging sibling already exists;
-- the `§9` addendum is ALREADY signed — an addendum cannot precede the artifact
+- an addendum SIDECAR already exists — an addendum cannot precede the artifact
   it names;
 - the canonical content bytes computed in the generating worker disagree with
   the canonical content bytes recomputed by the parent after reloading the
@@ -402,8 +405,9 @@ outside `out_dir/corpora`, and is removed in a `finally` — on refusal as well 
 on success — so a refused recording never leaves six unsealed corpora sitting in
 the working set. Its removal is recorded in the attestation.
 
-On completion the recorder prints the manifest's sha256 on a line of its own.
-That value is what the operator copies into `§9`.
+On completion the recorder prints the manifest's sha256 on a line of its own,
+labelled `identity_baseline_manifest_sha256`. That value is what the operator
+copies into the addendum sidecar's field of the same name.
 
 ## §7 What this amendment cannot do, and how it is signed
 
@@ -417,9 +421,9 @@ exit contract, and every frozen surface. Nothing registered here can influence
 WHICH verdict fires — only whether a parallel launch is permitted at all, which
 is the same neutrality Amendment 1 §4 claims for the gate it amends.
 
-**Inertness, which is the load-bearing property.** With the `§8` surface
-unsigned, every provision above is inert: the driver resolves this document as
-absent-or-unsigned, keeps the pre-amendment regime, refuses the new
+**Inertness, which is the load-bearing property.** With NO SIGN-OFF SIDECAR on
+disk, every provision above is inert: the driver resolves this amendment as
+unsigned, keeps the pre-amendment regime, refuses the new
 `--identity-baseline-dir` flag as unlicensed, and its BEHAVIOUR is that of commit
 `2690f293e` — the digest baseline, the `ts`-only strip, and the existing
 recording mode. Every artifact the pre-amendment regime already defines keeps its
@@ -435,103 +439,211 @@ it, and a reader comparing two attempts must be able to see that the regime
 changed between them. They move no registered quantity, gate nothing, and enter
 no `param_sha`.
 
-With `§8` signed and `§9` unsigned, recording is licensed and every `W > 1`
-launch refuses under `operator_signature`; that intermediate state is
-deliberate, not a gap.
+With the sign-off sidecar filed and no addendum sidecar, recording is licensed
+and every `W > 1` launch refuses under `operator_signature`; that intermediate
+state is deliberate, not a gap.
 
-**How the two surfaces are read, and why this section cannot sign anything.**
-The driver resolves a signature by taking the LAST occurrence of a section
-heading and testing whether the signature marker constant — `PREREG_SIGNATURE_MARKER`
-(`scripts/rsi_a9_c4.py:306`), the same string as `AMENDMENT_1_SIGNATURE_MARKER`
-(`:263`) — appears in the slice that follows it. For this document:
+**How the two surfaces are read: DETACHED JSON SIDECARS, never this text.**
 
-- the sign-off slice begins at the last `§8` heading and is bounded ABOVE by the
-  `§9` heading, so a marker that appears in the addendum can never sign the
-  amendment;
-- the addendum slice begins at the last `§9` heading and is bounded by the next
-  top-level heading or end-of-file; `§9` is the LAST heading in this file;
-- a document whose `§9` heading precedes its `§8` heading refuses;
-- the addendum's manifest sha is read with a whole-file match that requires
-  EXACTLY ONE `IDENTITY_BASELINE_MANIFEST_SHA256:` line of 64 lowercase hex.
-  Zero matches with the marker present refuses under `operator_signature`
-  (present-but-unreadable is never read as unsigned); two or more refuses under
-  `operator_signature`, so a re-record that appended a second line cannot be
-  silently resolved to the stale first one.
+The earlier drafts of this section registered a prose convention — a marker
+constant inside a section slice — and six review rounds took it apart. F33/F34
+found untrue prose. F35/F36 found four successive Markdown-parser holes (an
+`rfind` substring search, then a line-anchored regex, then a one-boolean fence
+toggle, then a CommonMark-close scanner whose missing end bound ran the sign-off
+slice to end-of-file). F37 found the root cause: the test was
+`MARKER in text[anchor:stop]`, a substring search over a slice, so an occurrence
+ANYWHERE in it signed the document. Every round was one theme — a Markdown
+document was being asked to carry an authentication token, and text has too many
+places to hide one. And a seventh hole no parser fix could reach: the document's
+recorded sha256 was never CHECKED, so an operator could sign the surface and the
+document could then be edited — the field allowlist, the compare rule, the
+custody regime — without a refusal. A signature that does not bind to what was
+signed is not a signature.
 
-Because the resolver is a substring test over a slice, prose is DANGEROUS after
-either heading: a draft that merely discussed the marker there would resolve as
-signed, and no test at `W = 1` could see it, since this amendment is inert at
-`W = 1` by design. Therefore, by construction of this document: **after the `§8`
-heading and after the `§9` heading there is nothing but the fenced status block.
-No prose. Every explanation of the signing procedure lives here in §7, and this
-section never contains the literal marker string.** As filed, the marker string
-appears NOWHERE in this document.
+So the signature moves OUT of the document entirely, and the registered
+mechanism is this:
+
+```
+docs/preregistration/signatures/
+  2026-09-07-a9-amendment-3-identity-gate-stored-rows.signoff.json     (surface i)
+  2026-09-07-a9-amendment-3-identity-gate-stored-rows.addendum.json    (surface ii)
+```
+
+Each sidecar is a JSON object whose key set is EXACTLY:
+
+| Key | Value |
+|---|---|
+| `format` | `"a9-preregistration-signature"` |
+| `format_version` | `1` |
+| `surface` | `"signoff"` or `"addendum"` |
+| `amendment` | the amendment filename being signed |
+| `amendment_sha256` | **64 lowercase hex of this document's BYTES** |
+| `questions` | every §8 Q-id mapped to `"CONFIRMED"` |
+| `operator_word` | the operator's own words, verbatim |
+| `signed_by` | the operator |
+| `signed_at` | ISO date |
+
+and, on the addendum surface only, `identity_baseline_manifest_sha256` — 64
+lowercase hex naming the recorded baseline's `manifest.json`.
+
+The resolver (`resolve_amendment_3` / `_load_signature_sidecar`) applies these
+rules, and every one of them is FAIL-CLOSED, refusing under
+`operator_signature` and naming what was wrong:
+
+1. **Absent sidecar ⇒ UNSIGNED, inert.** Not an error: that is the
+   pre-signature state, and lexical absence is the ONLY quiet outcome.
+2. Present but unreadable, not parseable JSON, or not a JSON object ⇒ REFUSE.
+   Presence is tested lexically, so a DANGLING SYMLINK at a sidecar path refuses
+   rather than reading as absent.
+3. The key set must be EXACTLY the registered set — missing keys and extra keys
+   both refuse, and the refusal names both lists.
+4. `format`, `format_version` and `surface` must equal the registered constants.
+5. `amendment` must name the document being resolved.
+6. **`amendment_sha256` must equal sha256 of this document's bytes**, or REFUSE
+   naming both shas. This is the binding, and it is what makes
+   editing-after-signature impossible: a document edited by one byte after
+   signing is UNSIGNED until it is signed again.
+7. Every registered question must be present and exactly `"CONFIRMED"`. A
+   missing question, an unregistered question, and any other value all refuse —
+   `PENDING` is not a signature.
+8. `operator_word` and `signed_by` must be non-empty strings. A signature with
+   no operator word is the A8 identification failure repeated: the operator's
+   word is the signature, the file is only its carrier.
+9. **The addendum requires the sign-off**: an addendum sidecar present while the
+   sign-off sidecar is absent REFUSES. The registered order is sign-off, then
+   the re-record, then the addendum.
+10. `identity_baseline_manifest_sha256` must be 64 lowercase hex.
+11. The recorder still refuses to seal while an addendum sidecar exists (§6,
+    unchanged).
+
+`signed_at` is required to be present by rule 3 and its content is deliberately
+NOT validated — it is provenance for a reader, and no format is registered for
+it. Stated here rather than left to be discovered.
+
+**This document's own text carries no signature, and cannot be made to carry
+one.** No Markdown is parsed anywhere in Amendment 3's trust path: the driver
+reads this file only to hash it and to name it. `## §8` and `## §9` are not
+located, no slice is taken, no `STATUS:` line is read, and **the retired marker
+string (`PREREG_SIGNATURE_MARKER`) appearing anywhere in this .md — in prose, in
+a fence, in a quotation, in either section below — now means NOTHING.** The
+attack class that consumed four review rounds is gone **from this amendment's
+own signature**, rather than answered once more, and this section may therefore
+discuss the mechanism in plain prose without endangering anything.
+
+Stated precisely, because "gone" would otherwise be one more over-claim of the
+kind this arc has produced repeatedly. The prose mechanism survives in two
+places that Amendment 3 does not touch, and both are recorded here as known
+limits rather than left for a reader to find:
+
+1. **Amendments 1 and 2**, whose already-given signatures are read by the legacy
+   path (next paragraph).
+2. **The operative registration's own §9 signature**, checked by
+   `_pre_operator_signature` with `text.rfind(PREREG_SIGNATURE_SECTION)` followed
+   by a bare `PREREG_SIGNATURE_MARKER in text[anchor:]` — the F35 heading search
+   and the F37 containment test, both verbatim. That precondition gates EVERY A9
+   run, so it is the highest-stakes signature in the lane, and it is strictly
+   more permissive than anything registered here: an unsigned registration whose
+   marker is quoted in a later section, or which has no `## §9` heading at all
+   but mentions the string mid-line, reads as SIGNED.
+
+Neither is a live exposure today — the registration and both amendments ARE
+signed, and the failure direction is "an unsigned document reads signed", not
+"a signed one stops working". But the operative registration's check is outside
+this amendment's registered scope (it is the registration's signature, not the
+§2.1 gate), and widening this amendment to reach it would be exactly the
+unlicensed-scope defect that F29 blocked. It is therefore filed as a separate
+operator decision, not folded in here.
+
+Amendments 1 and 2 are NOT changed by this. They are already merged and signed
+under the prose convention, the hardening layered onto them is strictly
+fail-closed, and they still resolve signed — verified by running the resolver
+against the real `docs/preregistration/` directory. The driver keeps that path
+(`_sole_heading`, `_surface_signed`, `_STATUS_LINE_RE`) for those two documents
+alone, labelled as the legacy path. Two mechanisms exist, deliberately, and this
+paragraph is the explanation of why.
 
 **The signing sequence, and exactly how much of it the driver enforces.**
-(i) The operator signs `§8`, recording their own word and its timestamp against
-each Q-line; the signature is effected by the operator-authorized merge of the PR
-carrying that signed text, the merge-as-signature convention of PR #2085 and
-#2114. (ii) The §6 re-record runs on the merged driver and prints the manifest
-sha. (iii) The operator signs `§9` naming that sha, in a second PR.
+(i) The operator writes the sign-off sidecar — the nine Q-lines of §8 answered
+`CONFIRMED`, their own word, and this document's sha256 — and the signature is
+effected by the operator-authorized merge of the PR carrying it, the
+merge-as-signature convention of PR #2085 and #2114. (ii) The §6 re-record runs
+on the merged driver and prints the manifest sha. (iii) The operator writes the
+addendum sidecar naming that sha, in a second PR.
 
 What the driver actually enforces is narrower than "this order and only this
 order", and the difference is stated here rather than left to be discovered:
 
-- A `W > 1` launch refuses unless BOTH surfaces are signed and the named sha
+- A `W > 1` launch refuses unless BOTH sidecars validate and the named sha
   matches the artifact on disk. This is the property that matters: no parallel
   study can run against an unrecorded or mismatched baseline.
-- The recorder refuses to seal while `§9` is already signed, so a recording
+- The recorder refuses to seal while an addendum sidecar exists, so a recording
   cannot be published *after* an addendum that purports to name it.
-- **A signed `§9` above an unsigned `§8` REFUSES at resolution**
+- **An addendum sidecar without a sign-off sidecar REFUSES at resolution**
   (`operator_signature`). That state is unreachable through the registered
   sequence, and resolving it quietly — as an addendum-signed, not-in-force state
-  — would have been inert only until §8 was signed, at which point a
-  pre-existing addendum would silently become live. The refusal is also what
-  proves the §8 slice is bounded: it fires on §8 being unsigned, so had the
-  addendum's marker leaked across the §9 heading, resolution would return a
-  signed state instead of raising.
-- **The addendum is not proof of chronology.** An earlier draft of this section
-  claimed that "a sha256 of a manifest cannot be written before the manifest
-  exists", and that is false: a 64-hex string can be typed and signed at any
-  time. What the launch check proves is *eventual agreement* between the signed
-  sha and the bytes on disk — not that the signature came second. The ordering
-  above is an operator obligation supported by two code refusals, not a
-  cryptographic guarantee.
-- **Marker containment is not signature validation.** The resolver tests whether
-  the marker string appears in a section's slice. It does not verify that
-  `STATUS` reads REGISTERED, that every Q-line has left PENDING, or that
-  `signed_by` and `signed_at` are non-empty. A document could therefore resolve
-  as signed while still visibly reading DRAFT. That gap is inherited from the
-  Amendment 1 mechanism and is not repaired here; it is recorded so that no
-  reader mistakes a resolved signature for a validated one. A signed `§8`
-  accompanied by no operator word would be the A8 identification failure
-  repeated — the operator's word, not the marker, is the signature.
+  — would have been inert only until the sign-off arrived, at which point a
+  pre-existing addendum would silently become live.
+- **The addendum is not proof of chronology.** A 64-hex string can be typed and
+  signed at any time. What the launch check proves is *eventual agreement*
+  between the signed sha and the bytes on disk — not that the signature came
+  second. The ordering above is an operator obligation supported by two code
+  refusals, not a cryptographic guarantee.
+- **What a valid sidecar does and does not assert.** Under the retired prose
+  convention, marker containment asserted nothing about the Q-lines, the status,
+  or the operator's word; that gap is now CLOSED — rules 6, 7 and 8 make a
+  signature mean "these exact bytes, every question confirmed, in this named
+  operator's own words". What remains, stated plainly: the front matter is not
+  read, so a document whose text still says DRAFT can carry a valid signature.
+  That is not a hole in the same sense — the sha binding means the operator
+  signed exactly those bytes, DRAFT word included — but a reader should know
+  that the status line is prose, not state.
 
 **And what a signature cannot rescue.** The pre-existing digest baseline on gmk
 is dead the moment any driver edit merges — including the edit implementing this
 amendment. It cannot be reused under any reading of any section here; it can
 only be re-recorded. No `W > 1` launch is possible until a real re-record has
-completed on the merged driver and its manifest sha has been signed into `§9`.
+completed on the merged driver and its manifest sha has been named in a valid
+addendum sidecar.
 
-## §8 Sign-off surface
+## §8 Sign-off surface — detached
+
+**The signature for this surface is not here.** It is
+`docs/preregistration/signatures/2026-09-07-a9-amendment-3-identity-gate-stored-rows.signoff.json`,
+and as filed that file DOES NOT EXIST, which is what makes this amendment inert
+(§7). Nothing written into this section — no status, no answer, no marker —
+signs anything.
+
+What this section registers is the QUESTIONS, in their registered form. The
+sidecar's `questions` map answers them: every Q-id below must appear there
+mapped to exactly `"CONFIRMED"`, alongside the operator's own word and this
+document's sha256, or the resolver refuses.
 
 ```
-STATUS: DRAFT — unsigned
+STATUS: DRAFT — unsigned (prose; the resolver does not read this line)
 A9-A3-Q1 (replace the Amendment 1 §2.1 comparison with the stored-row canonical-content comparison over the 22-field CONTENT_FIELDS allowlist; PROVENANCE_FIELDS = instrument_sha, ts): PENDING
-A9-A3-Q2 (authorize W=1 re-recording under §6 — one or more candidate recordings to distinct unused custody directories, of which the §9 addendum selects exactly one as the reference; each ~7.4 h, persisting the six probe corpora as rows under §3/§4): PENDING
+A9-A3-Q2 (authorize W=1 re-recording under §6 — one or more candidate recordings to distinct unused custody directories, of which the addendum sidecar selects exactly one as the reference; each ~7.4 h, persisting the six probe corpora as rows under §3/§4): PENDING
 A9-A3-Q3 (register the §5.2 driver-stamp line as NON-BLOCKING): PENDING
 A9-A3-Q4 (register the §2.3 schema rule as FAIL-CLOSED: a row whose key set is not exactly the 24 registered keys refuses before any comparison): PENDING
 A9-A3-Q5 (register the §4 custody regime, including the new --identity-baseline-dir operator flag with no default, seal-then-rename publication, and read-only verification before parse): PENDING
-A9-A3-Q6 (register the §6 recorder refusals: refuse to seal on a mid-record driver or module sha movement, on an existing target directory OR an existing staging sibling, when the parent's recomputed canonical content differs from the worker's, or when the §9 addendum is already signed): PENDING
+A9-A3-Q6 (register the §6 recorder refusals: refuse to seal on a mid-record driver or module sha movement, on an existing target directory OR an existing staging sibling, when the parent's recomputed canonical content differs from the worker's, or when an addendum sidecar already exists): PENDING
 A9-A3-Q7 (register the §5.3 anti-vacuity witnesses — the wall-clock witness and the worker-process witness — and their BLOCKING status, with the limits §5.3 states): PENDING
-A9-A3-Q8 (register the TWO-SURFACE SIGNATURE PROTOCOL of §7: the three Amendment 3 states; §9 as a second signature surface; the §8/§9 slice, ordering and disjointness rules; exactly-one-manifest-sha parsing; every associated operator_signature refusal; the requirement that Amendment 1 be in force; and the retirement of the --identity-baseline digest-baseline flag while this amendment is in force): PENDING
+A9-A3-Q8 (register the DETACHED-SIDECAR SIGNATURE PROTOCOL of §7, which REPLACES the prose-marker convention for this amendment: both operator surfaces are JSON sidecars under docs/preregistration/signatures/ named for this document, so no Markdown is parsed in Amendment 3's trust path and the retired marker string appearing anywhere in this .md means nothing; the registered format constants (a9-preregistration-signature, format_version 1, surface signoff|addendum) and the EXACT key set of each surface, missing and extra keys alike refusing; the BYTE BINDING — amendment_sha256 must equal sha256 of this document's bytes, so a document edited after signing is unsigned until signed again; every registered question present and exactly CONFIRMED, PENDING never a signature; non-empty operator_word and signed_by; absent sidecar = inert and quiet while a PRESENT-but-unreadable or dangling-symlink sidecar REFUSES; addendum-requires-signoff; the addendum's 64-lowercase-hex identity_baseline_manifest_sha256; the three Amendment 3 states; every associated operator_signature refusal; the requirement that Amendment 1 be in force; and the retirement of the --identity-baseline digest-baseline flag while this amendment is in force): PENDING
 A9-A3-Q9 (register the launch-time MANIFEST AND FILE VALIDATION surface of §5.3 as BLOCKING — format and format_version, canonicalization_id, content_fields and provenance_fields equal to the driver's registered constants, recorded_at_workers == 1, param_sha, corpus_geometry, geometry_sha256, expected_rows_per_corpus, the corpora-list cardinality, driver_sha256_start == driver_sha256_end, per-file sha256, per-corpus content_sha256, and the non-empty-bytes guard): PENDING
-signed_by:
-signed_at:
+signed_by: (recorded in the sidecar, not here)
+signed_at: (recorded in the sidecar, not here)
 ```
 
-## §9 Addendum — identity baseline manifest
+## §9 Addendum — identity baseline manifest, detached
+
+**The signature for this surface is not here either.** It is
+`docs/preregistration/signatures/2026-09-07-a9-amendment-3-identity-gate-stored-rows.addendum.json`,
+carrying the same key set as the sign-off sidecar plus
+`identity_baseline_manifest_sha256` — 64 lowercase hex naming the recorded
+baseline's `manifest.json`, the value §6's recorder prints on completion. As
+filed that file DOES NOT EXIST, and an addendum sidecar present while the
+sign-off sidecar is absent REFUSES (§7 rule 9).
 
 ```
 STATUS: PENDING — the baseline has not been recorded; no manifest sha is named
+(prose; the resolver does not read this line)
 ```
