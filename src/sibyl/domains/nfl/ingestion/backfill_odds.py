@@ -665,6 +665,10 @@ async def run_backfill(
     failures: list[str] = []
     unavailable: list[str] = []
     write_failures = 0
+    # Calls this run actually placed. NOT len(needed) — an auth abort leaves
+    # the tail unattempted — and NOT len(completed), which under --resume also
+    # holds keys an EARLIER run finished.
+    calls_placed = 0
 
     async with httpx.AsyncClient(
         headers={"User-Agent": "Sibyl-NFL/1.0"},
@@ -681,6 +685,7 @@ async def run_backfill(
             )
 
             result = await fetch_snapshot(client, api_key, snapshot_date)
+            calls_placed += 1
 
             if result.failed:
                 # NOT marked complete: a failed fetch stays retryable, both
@@ -743,10 +748,14 @@ async def run_backfill(
     save_progress(completed, empty_terminal)
 
     logger.info(
-        "Backfill complete: %d rows stored, ~%d games covered across %d API calls",
+        "Backfill %s: %d rows stored, ~%d games covered across %d API call(s) "
+        "of %d planned; %d failed",
+        "complete" if not failures else "INCOMPLETE",
         total_rows,
         total_games_covered,
-        len(completed),
+        calls_placed,
+        len(needed),
+        len(failures),
     )
     if unavailable:
         logger.warning(

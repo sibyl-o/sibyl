@@ -223,6 +223,22 @@ class TestFailuresPropagate:
         result = backfill_odds.store_odds_rows(db, [{"game_id": f"G{i}"} for i in range(3)])
         assert (result.stored, result.failed) == (2, 1)
 
+    def test_the_summary_counts_what_the_run_actually_did(self, sandbox, monkeypatch, caplog):
+        """An aborted run must not sign off as "complete" over a call count it
+        did not place: `len(needed)` ignores the abort, and `len(completed)`
+        under --resume also holds keys an EARLIER run finished."""
+        _set_needed(
+            monkeypatch,
+            [("2026-09-01", "opening"), ("2026-09-02", "opening"), ("2026-09-03", "opening")],
+        )
+        sandbox["outcomes"]["2026-09-01"] = _failed("auth")
+
+        with caplog.at_level("INFO"), pytest.raises(backfill_odds.BackfillFailed):
+            asyncio.run(backfill_odds.run_backfill(seasons=[2026], max_snapshot_date="2026-09-08"))
+
+        assert "Backfill INCOMPLETE" in caplog.text
+        assert "1 API call(s) of 3 planned; 1 failed" in caplog.text
+
     def test_a_clean_run_does_not_raise(self, sandbox, monkeypatch):
         """The null test: with no failure scripted, nothing is raised — so the
         tests above redden for the failure, not for the plumbing."""
