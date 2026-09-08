@@ -40,6 +40,28 @@ Purpose: a solo operator's cross-area timeline (infra ⇄ ops ⇄ models ⇄ mat
 be pasted into LLM conversations as context. Ask it questions like "what was I doing in
 mid-June" or "when did the equities rebaseline happen".
 
+## 2026-09-07 → 2026-09-13
+
+**areas:** research (RSI/A9), math/stats, docs, ci
+
+**shipped:**
+- **A9 Amendment 2 SIGNED — the ceiling, and only the ceiling** (#2133, `d1cb66662`): Amendment 1 §2.2's wall-clock ceiling 336 → 384 h after a refusal by 0.027% that turned on 5.4 minutes while the probe's own `t_corpus` had moved 19% between two runs of an unchanged instrument. The PR was cut back from the version panel F29 blocked: the `corpus_digest` change and the §2.4 that registered it are struck and reverted, so the science gate is a zero-diff against main. Two honesty repairs rode along — §1's attempt numbering corrected against the run manifest's own `attempt` field (2 = the W=1 baseline; the 0.027% refusal is 3), and §2's slice disclosure reworded because nothing in `_common_metadata` records the slice. F32 approved 7/7 and caught two residues of the revert itself (blank lines eaten in the gate neighbourhood; a comment still saying "attempt 2").
+- **A9 Amendment 3 built and panelled** (#2148, DRAFT, **unsigned and inert**): design D — the §2.1 gate stores the six W=1 probe corpora as rows, recomputes both sides through one canonicalizer, compares over a registered 22-field allowlist (fail-closed on any 25th or missing key), and reports the driver sha as a non-blocking stamp. Nine Q-lines, two signature surfaces (§8 rules, §9 addendum naming the artifact sha after the re-record). 278 tests, ruff + mypy clean. Merging does not sign it.
+- **/sync docs** (#2135, #2141, #2144): three sync efforts reconciled; a stats generator that was counting nested worktree checkouts fixed twice over (name-skip, then `git ls-files`); WORKLOG's 08-31 week folded back inside its own format contract after a previous sync appended two bullets outside the field order.
+
+**decisions:**
+- Design D chosen for the identity gate after an F30 consult ranked it first on 5 of 6 legs. C (blocking on a driver-sha change) rejected unanimously: the driver is deliberately unfrozen under §7.5, so blocking on it re-creates the incident with a better error message and taxes a licensed action.
+- The identity digest's definition is registrable content, not an implementation detail — but it gets its OWN signed amendment. Folding it into the ceiling amendment was what F29 blocked, and the operator's signature there predated the incident that motivated it.
+- Two signature surfaces in a fixed order, with the limits stated: §8 registers the rules and licenses the re-record; §9 names the resulting artifact's sha. The addendum is NOT proof of chronology — a 64-hex string can be typed at any time — and the document says so rather than implying a guarantee the code cannot give.
+
+**incidents:**
+- **The 2026-09-05 W=1 baseline is unusable and no design rescues it.** It stored six precomputed digest hexes, not rows (`persist=False`, rows discarded), so a redefined digest can never match it. The fix that was supposed to unblock the relaunch would have guaranteed a fresh refusal. Durable lesson: **check what an artifact actually CONTAINS before building on a claim about it** — the claim "no re-record needed" had already propagated into four records before the artifact was read.
+- **A signature boundary that ordinary editing could move.** Signature slices were delimited by `rfind("## §9")`, a bare substring search, so an editorial sentence mentioning the heading after the real one put the bound in the prose and made an unsigned §8 read as SIGNED. Also found: a dangling symlink at an amendment path read as *absent* rather than present-but-unreadable (`Path.exists()` follows symlinks), and a signed §9 over an unsigned §8 resolved quietly instead of refusing. Durable lesson: **a boundary that ordinary editing can move is not a boundary**, and its regression test must assert on the slice, not the outcome — both parses refuse there.
+- **Three behaviour changes shipped with the suite still 276/276 green; two were entirely uncovered.** Durable lesson: **a green suite that does not move when behaviour moves is not evidence.** Repaired by binding the document to the code (the §3.2 manifest table pinned to `_IDENTITY_BASELINE_MANIFEST_KEYS`) and mutation-verifying that binding in both directions.
+- **The recurring defect class of the whole arc was prose, not code**: "no re-record needed", "cryptographic proof it was written second", "byte-for-byte `2690f293e`", and a §7 paragraph describing behaviour changed forty minutes earlier. Fixing the document is not fixing the code — the same false claim survived in comments twice. Filed as a memory.
+
+**state:** Amendment 2 in force (ceiling 384 h). Amendment 3 complete but UNSIGNED and inert; the study has still never started, and a ~7.4 h W=1 re-record precedes any launch under every design. Sequence from here: sign §8 → re-record on the merged driver → sign §9 naming the manifest sha → attempt 5 (~298 h ≈ 12.4 days to verdict, VACUOUS still likelier per §8(3)). MLB still has no production model; NFL props Kalshi look ≈ Sep 22.
+
 ## 2026-08-31 → 2026-09-06
 
 **areas:** research (RSI agent layer, new), models, math/stats, monitoring, deploy, cli, docs
