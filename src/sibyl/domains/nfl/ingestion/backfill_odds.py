@@ -7,6 +7,13 @@ historical endpoint.
 
 Requires a paid Odds API plan (historical endpoint access).
 
+Snapshot dates are derived backwards from kickoff (opening = kickoff−7d,
+closing = kickoff−1d), so an IN-SEASON run's needed-list is mostly dates that
+have not happened yet. ``run_backfill(..., max_snapshot_date=...)`` defaults to
+today (UTC) and drops those — without it the weekly in-season timer
+(``deploy/scripts/nfl-odds-backfill.sh``) would spend ~140 calls/week on
+snapshots the historical endpoint cannot serve.
+
 Usage:
     # Backfill everything missing (2020-2025)
     uv run python -m sibyl.domains.nfl.ingestion.backfill_odds
@@ -32,7 +39,7 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -378,8 +385,13 @@ async def run_backfill(
     seasons: list[int],
     dry_run: bool = False,
     resume: bool = False,
+    max_snapshot_date: str | None = None,
 ) -> None:
-    """Main backfill loop."""
+    """Main backfill loop.
+
+    ``max_snapshot_date`` (``YYYY-MM-DD``, default = today in UTC) is the
+    newest snapshot date this run will ask the historical endpoint for.
+    """
     api_key = os.environ.get("ODDS_API_KEY", "")
     if not api_key:
         logger.error("ODDS_API_KEY not set. Add it to .env or environment.")
@@ -395,8 +407,37 @@ async def run_backfill(
         seasons,
     )
 
+    # Never ask for a snapshot that hasn't happened yet. The needed dates are
+    # derived BACKWARDS from kickoff (opening = kickoff−7d, closing =
+    # kickoff−1d), so mid-season most of them are still in the future — the
+    # historical endpoint cannot serve those, and each attempt still bills the
+    # per-call credit. Before this filter a weekly in-season run would have
+    # burned ~140 calls/week on dates that do not exist yet (verified
+    # 2026-09-08: 146 needed for season 2026, only 5 were <= today).
+    # Default = today (UTC): the filter is a no-op for a genuinely historical
+    # backfill and only bites the in-season case.
+    cutoff = max_snapshot_date or datetime.now(UTC).date().isoformat()
+    future = [(d, lab) for d, lab in needed if d > cutoff]
+    if future:
+        needed = [(d, lab) for d, lab in needed if d <= cutoff]
+        logger.info(
+            "Deferred %d snapshot date(s) after cutoff %s (not yet observable); %d remain",
+            len(future),
+            cutoff,
+            len(needed),
+        )
+
     if not needed:
-        logger.info("All games already have odds coverage!")
+        if future:
+            # NOT "fully covered" — the remaining work is simply not fetchable
+            # yet. Saying otherwise is how a starved feature stays invisible.
+            logger.info(
+                "Nothing fetchable yet: all %d remaining snapshot date(s) are after %s",
+                len(future),
+                cutoff,
+            )
+        else:
+            logger.info("All games already have odds coverage!")
         db.close()
         return
 
