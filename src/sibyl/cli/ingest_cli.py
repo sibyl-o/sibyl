@@ -248,10 +248,16 @@ def _ingest_odds_backfill(start_season: int, end_season: int, console: Console) 
 
     console.print(f"[bold green]Backfilling[/] historical odds ({start_season}-{end_season})")
 
-    from sibyl.domains.nfl.ingestion.backfill_odds import run_backfill
+    from sibyl.domains.nfl.ingestion.backfill_odds import BackfillFailed, run_backfill
 
     seasons = list(range(start_season, end_season + 1))
-    asyncio.run(run_backfill(seasons=seasons, resume=True))
+    try:
+        asyncio.run(run_backfill(seasons=seasons, resume=True))
+    except BackfillFailed as exc:
+        # The weekly unit's OnFailure= is only armed if this exits non-zero.
+        # An expired ODDS_API_KEY used to land here as a green run.
+        console.print(f"[red]Odds backfill FAILED: {exc}[/]")
+        raise typer.Exit(1) from exc
     console.print("[green]Done.[/] Odds backfill complete.")
 
 

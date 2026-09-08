@@ -14,6 +14,12 @@ today (UTC) and drops those — without it the weekly in-season timer
 (``deploy/scripts/nfl-odds-backfill.sh``) would spend ~140 calls/week on
 snapshots the historical endpoint cannot serve.
 
+Three outcomes, never two (``SnapshotResult``): a snapshot the venue SERVED
+with zero events is a terminal answer and is remembered so it is not re-billed
+weekly forever; a snapshot that FAILED (auth, 5xx, transport, exhausted 429s)
+stays retryable and makes the run exit non-zero via ``BackfillFailed``, so the
+unit's ``OnFailure=`` actually fires.
+
 Usage:
     # Backfill everything missing (2020-2025)
     uv run python -m sibyl.domains.nfl.ingestion.backfill_odds
@@ -39,8 +45,10 @@ import json
 import logging
 import os
 import sys
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, Literal
 
 import httpx
 
@@ -106,6 +114,67 @@ DEFAULT_BOOKMAKERS = [
 # already arrive free via nflverse in games.home/away_moneyline). Verified
 # 2026-07-10: 3 markets = 30 credits/call, 2 markets = 20.
 DEFAULT_MARKETS = ["spreads", "totals"]
+DEFAULT_REGIONS = ["us"]
+# DERIVED, never hardcoded: the billing rule is 10 credits x markets x regions,
+# so the constant has to move when DEFAULT_MARKETS does. It did not, and the
+# run log understated its own cost by exactly 2x — measured live 2026-09-08,
+# 3,815 -> 3,895 credits used across 5 calls (20/call, not the logged 10).
+CREDITS_PER_CALL = 10 * len(DEFAULT_MARKETS) * len(DEFAULT_REGIONS)
+
+
+class BackfillFailed(RuntimeError):
+    """At least one snapshot was requested and did not come back.
+
+    Raised at the END of a run (after progress and the coverage report are
+    durable) so a partial outage still keeps whatever it managed to fetch,
+    while the process still exits non-zero. Before this existed every failure
+    class — expired key, 5xx, network, exhausted 429 — was flattened into an
+    empty event list, so the weekly unit went green while writing nothing:
+    the same silent success this whole timer exists to end.
+    """
+
+
+SnapshotOutcome = Literal["ok", "unavailable", "failed"]
+
+
+@dataclass(frozen=True)
+class SnapshotResult:
+    """What one historical call actually did — three outcomes, not two.
+
+    ``ok``           HTTP 200. ``events`` may legitimately be EMPTY: that is
+                     the venue's answer, not a fault, and history does not
+                     change, so it is terminal (see ``load_empty_snapshots``).
+    ``unavailable``  HTTP 422, the endpoint's "I cannot serve that date".
+                     Deliberately neither fatal nor terminal — the request
+                     instant is hardcoded to 12:00Z while the timer fires at
+                     11:00Z, so a same-day 422 can become servable next week;
+                     recording it as terminal would lose that snapshot for
+                     good, and paging on it would page forever.
+    ``failed``       Auth, exhausted 429s, other HTTP status, transport. The
+                     call did not happen. Never terminal, always retryable,
+                     and the run exits non-zero.
+    """
+
+    outcome: SnapshotOutcome
+    events: list[dict]
+    reason: str = ""
+
+    @property
+    def failed(self) -> bool:
+        return self.outcome == "failed"
+
+    @property
+    def served_nothing(self) -> bool:
+        """A 200 that carried zero events — the only terminal empty."""
+        return self.outcome == "ok" and not self.events
+
+
+@dataclass(frozen=True)
+class StoreResult:
+    """Rows written vs rows that raised. A write failure is NOT a store."""
+
+    stored: int
+    failed: int
 
 
 def get_missing_snapshot_dates(
@@ -145,17 +214,70 @@ def get_missing_snapshot_dates(
     return [(row["snapshot_date"], row["label"]) for _, row in df.iterrows()]
 
 
-def load_progress() -> set[str]:
-    """Load previously completed snapshot dates from progress file."""
-    if PROGRESS_FILE.exists():
+def _read_progress() -> dict[str, Any]:
+    """Raw progress document, or {} when absent/unreadable."""
+    if not PROGRESS_FILE.exists():
+        return {}
+    try:
         data = json.loads(PROGRESS_FILE.read_text())
-        return set(data.get("completed", []))
-    return set()
+    except (OSError, ValueError):
+        logger.warning("Progress file %s unreadable — starting clean", PROGRESS_FILE)
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
-def save_progress(completed: set[str]) -> None:
-    """Save completed snapshot dates for resumption."""
-    PROGRESS_FILE.write_text(json.dumps({"completed": sorted(completed)}))
+def load_progress() -> set[str]:
+    """Snapshot keys an INTERRUPTED run already fetched (resumption only).
+
+    Cleared once a run completes — it answers "where was I?", nothing more.
+    """
+    return set(_read_progress().get("completed", []))
+
+
+def load_empty_snapshots() -> set[str]:
+    """Snapshot keys the venue SERVED with zero events — a terminal answer.
+
+    The idempotency guard everywhere else is row presence
+    (``get_missing_snapshot_dates``), which a zero-event snapshot can never
+    satisfy: the date stays "missing" and gets re-billed at CREDITS_PER_CALL
+    every single week, forever, to learn the same nothing. Historical
+    snapshots are immutable, so one successful empty answer is final.
+
+    Deliberately narrow. Only an HTTP 200 with an empty event list lands here
+    — never a failed fetch (that must stay retryable, or this becomes the
+    silent-success bug again), never a 422 (see ``SnapshotResult``), and never
+    "events arrived but none resolved to a game_id", which is a mapping gap
+    in ``resolve_game_id``, not an answer from the venue.
+
+    (The MLB sibling solves the same problem with a PG ledger table,
+    ``mlb_odds_backfill_days``; here the run's own progress file is already
+    the state store, so it needs no migration to carry one more key.)
+    """
+    return set(_read_progress().get("empty", []))
+
+
+def save_progress(completed: set[str], empty: set[str] | None = None) -> None:
+    """Persist run state.
+
+    ``empty=None`` preserves whatever terminal record is already on disk, so
+    a caller that only knows about resumption cannot erase it.
+    """
+    if empty is None:
+        empty = load_empty_snapshots()
+    PROGRESS_FILE.write_text(json.dumps({"completed": sorted(completed), "empty": sorted(empty)}))
+
+
+def clear_completed_progress(empty: set[str]) -> None:
+    """End-of-run cleanup: drop the resumption half, KEEP the terminal half.
+
+    The old code unlinked the whole file on success, which is precisely what
+    made a zero-event date non-convergent — the only record that it had been
+    answered died with the run that answered it.
+    """
+    if empty:
+        save_progress(set(), empty)
+    elif PROGRESS_FILE.exists():
+        PROGRESS_FILE.unlink()
 
 
 def resolve_game_id(
@@ -248,10 +370,16 @@ def parse_event_odds(
     return rows
 
 
-def store_odds_rows(db: NFLDatabase, rows: list[dict]) -> int:
-    """Upsert odds rows into odds_history. Returns count stored."""
+def store_odds_rows(db: NFLDatabase, rows: list[dict]) -> StoreResult:
+    """Upsert odds rows into odds_history.
+
+    Returns stored AND failed counts. A row that raised is not a row that
+    landed: it used to be logged at DEBUG (invisible under the unit's default
+    level) and silently omitted from the count, so a run that stored nothing
+    at all still reported success.
+    """
     if not rows:
-        return 0
+        return StoreResult(0, 0)
 
     query = """
         INSERT INTO odds_history (
@@ -280,13 +408,24 @@ def store_odds_rows(db: NFLDatabase, rows: list[dict]) -> int:
             last_update = EXCLUDED.last_update
     """
     stored = 0
+    failed = 0
     for row in rows:
         try:
             db.execute(query, row)
             stored += 1
         except Exception:
-            logger.debug("Failed to store row for %s", row.get("game_id"), exc_info=True)
-    return stored
+            failed += 1
+            # NFLDatabase.execute takes a fresh connection and commits per
+            # call, so one bad row cannot poison the rest — keep going, but
+            # loudly, and let the caller fail the run.
+            logger.error(
+                "Failed to store %s row for game %s (%s) — NOT counted as stored",
+                row.get("market_type"),
+                row.get("game_id"),
+                row.get("bookmaker"),
+                exc_info=True,
+            )
+    return StoreResult(stored, failed)
 
 
 async def fetch_snapshot(
@@ -296,12 +435,18 @@ async def fetch_snapshot(
     *,
     _retry_count: int = 0,
     _max_retries: int = 3,
-) -> list[dict]:
-    """Fetch historical odds for a single date. Returns list of events."""
+) -> SnapshotResult:
+    """Fetch historical odds for a single date.
+
+    Returns a ``SnapshotResult``, not a bare list: "the venue served this
+    date and had nothing" and "the call did not happen" are different facts,
+    and collapsing them into ``[]`` is what let an expired ODDS_API_KEY
+    produce a green weekly run that wrote nothing.
+    """
     url = f"{ODDS_API_BASE}/historical/sports/{SPORT}/odds"
     params = {
         "apiKey": api_key,
-        "regions": "us",
+        "regions": ",".join(DEFAULT_REGIONS),
         "markets": ",".join(DEFAULT_MARKETS),
         "bookmakers": ",".join(DEFAULT_BOOKMAKERS),
         "oddsFormat": "american",
@@ -321,14 +466,14 @@ async def fetch_snapshot(
                 snapshot_date,
                 remaining,
             )
-            return []
+            return SnapshotResult("unavailable", [], "http_422")
 
         if response.status_code == 401:
             logger.error(
                 "  Auth error (401) — check API plan supports historical. Remaining: %s",
                 remaining,
             )
-            return []
+            return SnapshotResult("failed", [], "auth")
 
         if response.status_code == 429:
             if _retry_count >= _max_retries:
@@ -337,7 +482,7 @@ async def fetch_snapshot(
                     _max_retries,
                     snapshot_date,
                 )
-                return []
+                return SnapshotResult("failed", [], "rate_limited")
             wait_secs = 60 * (2**_retry_count)  # Exponential backoff: 60, 120, 240s
             logger.warning(
                 "  Rate limited (429). Waiting %ds (retry %d/%d)...",
@@ -366,7 +511,7 @@ async def fetch_snapshot(
             used,
             remaining,
         )
-        return events
+        return SnapshotResult("ok", events)
 
     except httpx.HTTPStatusError as exc:
         logger.warning(
@@ -375,10 +520,10 @@ async def fetch_snapshot(
             snapshot_date,
             exc.response.text[:200],
         )
-        return []
+        return SnapshotResult("failed", [], f"http_{exc.response.status_code}")
     except httpx.RequestError as exc:
         logger.warning("  Request error for %s: %s", snapshot_date, exc)
-        return []
+        return SnapshotResult("failed", [], "network")
 
 
 async def run_backfill(
@@ -391,6 +536,10 @@ async def run_backfill(
 
     ``max_snapshot_date`` (``YYYY-MM-DD``, default = today in UTC) is the
     newest snapshot date this run will ask the historical endpoint for.
+
+    Raises ``BackfillFailed`` if any requested snapshot could not be fetched
+    or stored, so an expired key or a prolonged outage exits non-zero instead
+    of reporting a green run that wrote nothing.
     """
     api_key = os.environ.get("ODDS_API_KEY", "")
     if not api_key:
@@ -427,6 +576,26 @@ async def run_backfill(
             len(needed),
         )
 
+    # Drop dates the venue has already answered with zero events. Coverage
+    # (`get_missing_snapshot_dates`) can never record such an answer — there
+    # is no row to record it WITH — so without this the date is "missing"
+    # again next Tuesday, and every Tuesday after that, at CREDITS_PER_CALL
+    # a time. Loaded unconditionally, NOT gated on `resume`: it is a fact
+    # about the venue's history, not about this run's interruption.
+    empty_terminal = load_empty_snapshots()
+    skipped_empty = 0
+    if empty_terminal:
+        before = len(needed)
+        needed = [(d, lab) for d, lab in needed if f"{d}_{lab}" not in empty_terminal]
+        skipped_empty = before - len(needed)
+        if skipped_empty:
+            logger.info(
+                "Skipping %d snapshot date(s) already SERVED with zero events "
+                "(terminal — delete %s to re-ask)",
+                skipped_empty,
+                PROGRESS_FILE,
+            )
+
     if not needed:
         if future:
             # NOT "fully covered" — the remaining work is simply not fetchable
@@ -435,6 +604,13 @@ async def run_backfill(
                 "Nothing fetchable yet: all %d remaining snapshot date(s) are after %s",
                 len(future),
                 cutoff,
+            )
+        elif skipped_empty:
+            # Also not "fully covered": the venue answered, and had nothing.
+            logger.info(
+                "Nothing left to fetch: all %d remaining snapshot date(s) already "
+                "returned zero events",
+                skipped_empty,
             )
         else:
             logger.info("All games already have odds coverage!")
@@ -451,11 +627,12 @@ async def run_backfill(
 
     # Cost estimate
     api_calls = len(needed)
-    credits_cost = api_calls * 10
+    credits_cost = api_calls * CREDITS_PER_CALL
     logger.info(
-        "API calls needed: %d (≈%d credits). Estimated time: %d min",
+        "API calls needed: %d (≈%d credits at %d/call). Estimated time: %d min",
         api_calls,
         credits_cost,
+        CREDITS_PER_CALL,
         max(1, api_calls * 2 // 60),
     )
 
@@ -476,7 +653,7 @@ async def run_backfill(
                 "  Season ~%s: %d calls (%d credits)",
                 yr,
                 by_season[yr],
-                by_season[yr] * 10,
+                by_season[yr] * CREDITS_PER_CALL,
             )
 
         db.close()
@@ -485,6 +662,9 @@ async def run_backfill(
     # Fetch and store
     total_rows = 0
     total_games_covered = 0
+    failures: list[str] = []
+    unavailable: list[str] = []
+    write_failures = 0
 
     async with httpx.AsyncClient(
         headers={"User-Agent": "Sibyl-NFL/1.0"},
@@ -500,39 +680,80 @@ async def run_backfill(
                 snapshot_date,
             )
 
-            events = await fetch_snapshot(client, api_key, snapshot_date)
+            result = await fetch_snapshot(client, api_key, snapshot_date)
+
+            if result.failed:
+                # NOT marked complete: a failed fetch stays retryable, both
+                # within this run's --resume file and on next week's run.
+                failures.append(f"{snapshot_date} ({label}): {result.reason}")
+                if result.reason == "auth":
+                    # Nothing in this run can fix a rejected key, and every
+                    # further call is a doomed request against the same
+                    # credentials. Stop; the exit code carries the alarm.
+                    logger.error(
+                        "Aborting run after auth failure — %d of %d snapshot(s) unattempted",
+                        len(needed) - i,
+                        len(needed),
+                    )
+                    break
+                await asyncio.sleep(1.2)
+                continue
+
+            if result.outcome == "unavailable":
+                # The endpoint refused the date (422). Retryable, not fatal —
+                # see SnapshotResult.
+                unavailable.append(f"{snapshot_date} ({label})")
+                await asyncio.sleep(1.2)
+                continue
 
             captured_at = datetime.fromisoformat(f"{snapshot_date}T12:00:00+00:00")
 
             batch_rows = 0
             batch_games = set()
-            for event in events:
+            for event in result.events:
                 rows = parse_event_odds(db, event, label, captured_at)
-                stored = store_odds_rows(db, rows)
-                batch_rows += stored
-                if stored > 0:
+                store = store_odds_rows(db, rows)
+                batch_rows += store.stored
+                write_failures += store.failed
+                if store.stored > 0:
                     batch_games.add(rows[0]["game_id"] if rows else None)
 
             total_rows += batch_rows
             total_games_covered += len(batch_games)
 
+            if result.served_nothing:
+                logger.warning(
+                    "  %s (%s): served with ZERO events — recording terminal so the "
+                    "weekly run stops re-billing %d credits for the same answer",
+                    snapshot_date,
+                    label,
+                    CREDITS_PER_CALL,
+                )
+                empty_terminal.add(progress_key)
+
             # Save progress
             completed.add(progress_key)
             if i % 10 == 0:
-                save_progress(completed)
+                save_progress(completed, empty_terminal)
 
             # Rate limit: 1 request per second minimum
             await asyncio.sleep(1.2)
 
     # Final progress save
-    save_progress(completed)
+    save_progress(completed, empty_terminal)
 
     logger.info(
         "Backfill complete: %d rows stored, ~%d games covered across %d API calls",
         total_rows,
         total_games_covered,
-        len(needed),
+        len(completed),
     )
+    if unavailable:
+        logger.warning(
+            "%d snapshot date(s) unavailable (422) — retryable next run: %s",
+            len(unavailable),
+            ", ".join(unavailable[:10]),
+        )
 
     # Final coverage report
     df = db.fetch_dataframe("""
@@ -562,9 +783,15 @@ async def run_backfill(
 
     db.close()
 
-    # Clean up progress file on success
-    if PROGRESS_FILE.exists():
-        PROGRESS_FILE.unlink()
+    # Clean up the RESUMPTION half of the progress file; the terminal record
+    # of zero-event snapshots has to outlive the run that earned it.
+    clear_completed_progress(empty_terminal)
+
+    if failures or write_failures:
+        raise BackfillFailed(
+            f"{len(failures)} snapshot fetch failure(s), {write_failures} row write failure(s)"
+            + (f" — {'; '.join(failures[:10])}" if failures else "")
+        )
 
 
 def main() -> None:
@@ -590,13 +817,17 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    asyncio.run(
-        run_backfill(
-            seasons=args.seasons,
-            dry_run=args.dry_run,
-            resume=args.resume,
+    try:
+        asyncio.run(
+            run_backfill(
+                seasons=args.seasons,
+                dry_run=args.dry_run,
+                resume=args.resume,
+            )
         )
-    )
+    except BackfillFailed as exc:
+        logger.error("Backfill FAILED: %s", exc)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
