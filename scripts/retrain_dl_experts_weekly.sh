@@ -124,14 +124,29 @@ ARCH_TIMEOUT="${SIBYL_DL_COHORT_ARCH_TIMEOUT:-5400}"
 # after BTC had taken 3h. That is the ONLY sample-gen timing this repo
 # records. It gives a per-asset rate of
 #   10800s / 54000 bars = 0.20 s/bar
-# EXTRAPOLATED from that rate (linear in bars, which is what O(N_bars) and the
-# "each asset takes hours" observation both assert):
-#   unbounded, 2 assets x ~58K bars : 2 x 58000 x 0.20 = ~23200s = ~6.4h
-#                                     -> 6.4x over SAMPLEGEN_TIMEOUT. This is
-#                                        the OPS #2877 failure, reproduced on
-#                                        paper from the measured rate.
-#   capped,    2 assets x 6000 bars : 2 x 6000  x 0.20 =   2400s = 40 min
-#                                     -> fits 3600s with ~20 min (33%) margin.
+# ---- 0.20 s/bar IS FALSIFIED. Do not budget on it. ----
+# The 2026-09-06 run below completed the UNCAPPED warm step in 3204s over
+# 2 x 58,576 = 117,152 bars. At 0.20 s/bar that same work is 23,430s = 6.5h,
+# which SAMPLEGEN_TIMEOUT (3600s) would have killed at the one-hour mark.
+# It did not get killed. So 0.20 s/bar cannot describe this input on this host,
+# and an earlier draft of this block budgeting on it "for conservatism" was
+# substituting a different, already-refuted measurement — the ADR-028 failure
+# mode, not prudence. A pessimistic number is only conservative while it is
+# still admissible.
+#
+# The two rates differ ~7.4x on one host four months apart (0.20 in May,
+# 0.0273 here). THAT is an open finding, not a safety margin: until it is
+# reconciled we do not know whether the May figure was a different code path,
+# a cold cache, host contention, or simply wrong. Reconcile it by re-running
+# the May method on today's host; do not launder it into a budget.
+#
+# EXTRAPOLATED from the LIVE rate (0.0273 s/bar), which is the only rate this
+# input has actually exhibited:
+#   capped, 2 assets x 6000 bars : 2 x 6000 x 0.0273 = ~328s = ~5.5 min
+#                                  -> fits 3600s with ~91% margin.
+# If the May rate ever turns out to be the honest one for some other input
+# shape, 6000 bars still lands at 2400s and still fits. The cap is safe under
+# BOTH rates, which is why nothing here depends on resolving the 7.4x first.
 # MEASURED (2026-09-06, gmk, `journalctl -u sibyl-retrain-dl-experts.service`)
 # — the live UNCAPPED warm step, which is the run this cap exists to bound:
 #   03:06:19  warming sample cache: /var/tmp/sibyl-dl-cohort/samples-2026-09-06
