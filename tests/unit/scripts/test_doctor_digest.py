@@ -13,15 +13,19 @@ exit contract deliberately keeps the unit green for a DETECTION (a unit that
 reddens every time it does its job gets muted — that reasoning is sound and is not
 changed here).
 
-So findings route into the incident store, which mints GitHub issues. Three
+So findings route into the incident store, which mints GitHub issues. Four
 invariants make that safe, and each is pinned below:
 
 * identity is STABLE, or a daily producer refills the channel it is trying to make
   credible (the 2026-07 flood, 48 issues);
 * an all-clear is EVIDENCE, because silence from "fixed" and silence from "the
   digest broke" are the same silence;
+* a probe that did not RUN is neither a finding nor a pass — it has zero findings,
+  so it used to queue nothing AND vote for the all-clear, letting a broken
+  instrument close the incidents it could no longer confirm;
 * failing to DELIVER reddens the unit, or this reports its own failure into the
-  journald nobody reads.
+  journald nobody reads — and "delivery" is what the notifier's own predicate
+  says it is, not what `config.enabled` says.
 """
 
 from __future__ import annotations
@@ -38,8 +42,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import doctor_digest as dd  # noqa: E402
 
 
-def _probe(name: str, severity: str, findings: list[dict] | None = None) -> dict:
-    return {"probe": name, "severity": severity, "findings": findings or []}
+def _probe(
+    name: str,
+    severity: str,
+    findings: list[dict] | None = None,
+    *,
+    error: str | None = None,
+    skipped: str | None = None,
+) -> dict:
+    """The shape `sibyl doctor run --json` actually emits (see cli/doctor_cli.py).
+
+    `error` and `skipped` are part of that shape and were absent from this helper,
+    which is one reason nothing here could see that a crashed probe queued nothing.
+    """
+    return {
+        "probe": name,
+        "severity": severity,
+        "skipped": skipped,
+        "error": error,
+        "findings": findings or [],
+    }
 
 
 def _finding(severity: str, headline: str) -> dict:
@@ -52,8 +74,19 @@ def _finding(severity: str, headline: str) -> dict:
 
 
 def _live_notifier() -> MagicMock:
+    """A notifier that CAN deliver and DOES.
+
+    Deliberately explicit rather than relying on MagicMock's truthy default: the
+    two attributes this stub gets wrong are exactly the two the real class was
+    getting wrong, and a reader must be able to see which behaviour is asserted.
+    Delivery-configuration questions are asked of the REAL class in
+    `TestTheDeliveryPredicateIsTheRealOne` — a MagicMock cannot see
+    `notify_sync`'s short-circuit, which is how that defect survived two rounds.
+    """
     n = MagicMock()
     n.config.enabled = True
+    n.can_deliver.return_value = True
+    n.notify_sync.return_value = True
     return n
 
 
@@ -279,23 +312,35 @@ class TestFailingToDeliverRedensTheUnit:
         n.notify_sync.side_effect = RuntimeError("boom")
         assert self._run_main(tmp_path, monkeypatch, n) == dd.BROKEN_EXIT_CODE
 
-    def test_a_DISABLED_notifier_does_NOT_redden(self, tmp_path, monkeypatch):
-        """Reversed after panel review, and gmk is the named input.
+    def test_a_delivery_that_REPORTS_failure_reddens(self, tmp_path, monkeypatch):
+        """`notify_sync` returns False for a failed POST or a rejected Slack call.
 
-        `SIBYL_WEBHOOK_URLS` is set NOWHERE on the production host — not in
-        /etc/sibyl/env, which is the digest unit's only EnvironmentFile. The
-        first draft counted a disabled notifier as an undelivered finding, so on
-        the day this shipped the unit would have gone red and STAYED red: the
-        digest has reported CRITICAL every day since 2026-07-15. A unit that is
-        red every day gets muted, which is precisely the silence this change
-        exists to break — reached through the exit code instead of issue volume.
-
-        Not-configured is a deployment fact; a failed POST is a delivery failure.
-        Only the second may redden the unit. Detection still exits 42.
+        That return value was discarded, so a delivery that reported failure was
+        indistinguishable from one that succeeded — the same silence a raised
+        exception would have caused, arriving by the quieter road.
         """
-        n = MagicMock()
-        n.config.enabled = False
-        assert self._run_main(tmp_path, monkeypatch, n) == dd.DETECTED_EXIT_CODE
+        n = _live_notifier()
+        n.notify_sync.return_value = False
+        assert self._run_main(tmp_path, monkeypatch, n) == dd.BROKEN_EXIT_CODE
+
+    def test_a_notifier_that_CANNOT_deliver_reddens(self, tmp_path, monkeypatch):
+        """Reverses the earlier "not-configured is a deployment fact" carve-out.
+
+        That carve-out was adopted on a factual premise — that gmk configures no
+        delivery, so counting it would redden the unit every day. Measured on the
+        host 2026-09-08: `SIBYL_WEBHOOK_URLS` is indeed unset in /etc/sibyl/env
+        (the unit's only EnvironmentFile), but `SLACK_WEBHOOK_URL` IS set and
+        `WebhookNotifier.from_env` falls back to it, so `config.urls` is non-empty
+        and gmk delivers. `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_PAGES` and
+        `SIBYL_INCIDENTS_ENABLED` are set there too.
+
+        With the daily-red risk gone, what remains is a host that reached no
+        surface at all reporting success — which is the exact state this script
+        exists to make impossible.
+        """
+        n = _live_notifier()
+        n.can_deliver.return_value = False
+        assert self._run_main(tmp_path, monkeypatch, n) == dd.BROKEN_EXIT_CODE
 
     def test_a_delivered_finding_keeps_the_detection_exit_code(self, tmp_path, monkeypatch):
         """The doctrine survives: detecting is not failing."""
@@ -330,6 +375,192 @@ class TestTheEventTypesAreRegisteredEndToEnd:
         from sibyl.monitoring.webhooks import DEFAULT_SEVERITY, SEVERITY_CRITICAL
 
         assert DEFAULT_SEVERITY.get(dd.EVENT_DOCTOR_FINDING) == SEVERITY_CRITICAL
+
+
+class TestABrokenProbeIsNotACleanProbe:
+    """`run_probes` isolates a crashing probe into `ProbeResult.error` with an
+    EMPTY findings list, and a `SkipProbe` into `.skipped` the same way (see
+    `doctor/probe.py`). Reading only `findings` therefore saw NOTHING from either.
+
+    Which is the one state the incident queue most needs to surface: `Severity.ERROR`
+    ranks ABOVE `CRITICAL` in this codebase precisely because a broken instrument
+    means the fire cannot be ruled out, and `SkipProbe`'s own docstring says
+    "Skipped is NOT a pass".
+    """
+
+    def test_a_CRASHED_probe_is_queued(self):
+        n = _live_notifier()
+        with patch.object(dd, "_notifier", return_value=n):
+            undelivered = dd._queue_findings([_probe("units", "ERROR", error="RuntimeError: boom")])
+        assert undelivered == 0
+        details = _sent(n, dd.EVENT_DOCTOR_FINDING)[0][1]["details"]
+        assert details["probe"] == "units"
+        assert details["doctor_severity"] == "ERROR"
+        assert "RuntimeError: boom" in details["reason"]
+
+    def test_a_SKIPPED_probe_is_queued(self):
+        n = _live_notifier()
+        with patch.object(dd, "_notifier", return_value=n):
+            dd._queue_findings([_probe("units", "OK", skipped="no systemd on this machine")])
+        details = _sent(n, dd.EVENT_DOCTOR_FINDING)[0][1]["details"]
+        assert details["doctor_severity"] == "SKIPPED"
+        assert "no systemd" in details["reason"]
+
+    def test_a_CRASHED_probe_does_NOT_emit_the_all_clear(self):
+        """The amplification, and it is worse than "queues nothing".
+
+        A crashed probe has no findings, so it landed in the CLEAN bucket and
+        voted for the full-clear recovery — which the ingress turns into a close
+        on EVERY active row of the paired fault. A broken instrument was able to
+        close the very incidents it could no longer confirm.
+        """
+        results = [
+            _probe("units", "ERROR", error="RuntimeError: boom"),
+            _probe("ledger", "OK"),
+            _probe("parity", "OK"),
+        ]
+        n = _live_notifier()
+        with patch.object(dd, "_notifier", return_value=n):
+            dd._queue_findings(results)
+        assert _sent(n, dd.EVENT_DOCTOR_FINDING_RECOVERED) == [], (
+            "a probe that could not answer closed every open doctor incident"
+        )
+
+    def test_a_SKIPPED_probe_does_NOT_emit_the_all_clear(self):
+        n = _live_notifier()
+        with patch.object(dd, "_notifier", return_value=n):
+            dd._queue_findings(
+                [_probe("units", "OK", skipped="no systemd"), _probe("ledger", "OK")]
+            )
+        assert _sent(n, dd.EVENT_DOCTOR_FINDING_RECOVERED) == []
+
+    def test_a_crash_and_a_finding_from_ONE_probe_are_SEPARATE_incidents(self):
+        """ "ledger crashed" and "ledger says crypto is dead" are different facts.
+
+        Sharing an identity would let a repair to one close the other.
+        """
+        assert dd._broken_identity("ledger") != dd._identity("ledger")
+
+    def test_a_fully_clean_run_still_emits_the_all_clear(self):
+        """The guard must exclude broken probes WITHOUT disabling recovery."""
+        n = _live_notifier()
+        with patch.object(dd, "_notifier", return_value=n):
+            dd._queue_findings([_probe("ledger", "OK"), _probe("parity", "OK")])
+        assert _sent(n, dd.EVENT_DOCTOR_FINDING_RECOVERED)
+
+
+class TestTheDeliveryPredicateIsTheRealOne:
+    """Built with the REAL `WebhookNotifier`, on purpose.
+
+    Every other test here drives a `MagicMock`, which cannot see the branch that
+    actually decides whether anything is delivered — `notify_sync`'s short-circuit.
+    That is why a guard reading `config.enabled` survived two panel rounds:
+    `enabled` comes from `SIBYL_WEBHOOK_ENABLED` (default "1") and is True on a
+    notifier that delivers nothing at all.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _no_ambient_slack(self, monkeypatch):
+        # A developer's shell (or gmk) may export these; the matrix below sets
+        # them deliberately, so an ambient value would silently flip cases.
+        for var in (
+            "SLACK_BOT_TOKEN",
+            "SLACK_CHANNEL_PAGES",
+            "SLACK_CHANNEL_OPS",
+            "SLACK_CHANNEL_DIGEST",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+    @staticmethod
+    def _notifier(*, enabled=True, urls=(), hook=None):
+        from sibyl.monitoring.webhooks import WebhookConfig, WebhookNotifier
+
+        return WebhookNotifier(WebhookConfig(urls=list(urls), enabled=enabled), incident_hook=hook)
+
+    def test_an_incident_hook_alone_IS_a_delivery_surface(self):
+        """The bug, end to end: `urls=[]` + a live hook delivered NOTHING.
+
+        `notify_sync` short-circuited before `notify()` — where the incident hook
+        fires — so the CRITICAL reached neither the store nor a log line, and the
+        run reported it delivered. The hook is the SYSTEM OF RECORD (webhooks.py
+        says so in as many words); "no Slack configured" must not decide what the
+        tracker remembers.
+        """
+        calls: list[tuple] = []
+        n = self._notifier(urls=[], hook=lambda *a: calls.append(a))
+        with patch.object(dd, "_notifier", return_value=n):
+            undelivered = dd._queue_findings(
+                [_probe("ledger", "CRITICAL", [_finding("CRITICAL", "crypto is dead")])]
+            )
+        assert calls, "the incident hook was never reached"
+        assert calls[0][0] == dd.EVENT_DOCTOR_FINDING
+        assert undelivered == 0
+
+    def test_no_surface_at_all_is_reported_as_UNDELIVERED(self):
+        """enabled=True, no URLs, no hook, no Slack — and it used to pass silently.
+
+        `config.enabled` is True here, which is the whole point: it is not a
+        statement about delivery.
+        """
+        n = self._notifier(urls=[], hook=None)
+        assert n.config.enabled is True
+        assert n.can_deliver(dd.EVENT_DOCTOR_FINDING, "critical") is False
+        with patch.object(dd, "_notifier", return_value=n):
+            undelivered = dd._queue_findings(
+                [_probe("ledger", "CRITICAL", [_finding("CRITICAL", "crypto is dead")])]
+            )
+        assert undelivered == 1
+
+    @pytest.mark.parametrize(
+        ("enabled", "urls", "with_hook", "env", "expected"),
+        [
+            (False, ["https://x.invalid/h"], True, {}, False),
+            (True, [], False, {}, False),
+            (True, [], True, {}, True),
+            (True, ["https://x.invalid/h"], False, {}, True),
+            (
+                True,
+                [],
+                False,
+                {"SLACK_BOT_TOKEN": "xoxb-t", "SLACK_CHANNEL_PAGES": "C1"},
+                True,
+            ),
+            (True, [], False, {"SLACK_CHANNEL_PAGES": "C1"}, False),
+            (True, [], False, {"SLACK_BOT_TOKEN": "xoxb-t"}, False),
+        ],
+    )
+    def test_can_deliver_MIRRORS_the_branch_notify_sync_takes(
+        self, enabled, urls, with_hook, env, expected, monkeypatch
+    ):
+        """The predicate and the branch it predicts, checked against each other.
+
+        `can_deliver` is only worth having if it agrees with `notify_sync` in
+        every configuration — a second copy of the condition that drifts is how
+        this class of bug is written in the first place. The observable is
+        whether `notify()` (which holds the incident-hook call and every send)
+        was reached at all.
+        """
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        n = self._notifier(
+            enabled=enabled, urls=urls, hook=(lambda *a: None) if with_hook else None
+        )
+
+        reached: list[tuple] = []
+
+        async def _fake_notify(*args, **kwargs):
+            reached.append((args, kwargs))
+            return True
+
+        with patch.object(n, "notify", _fake_notify):
+            n.notify_sync(dd.EVENT_DOCTOR_FINDING, "m", {}, severity="critical")
+
+        predicted = n.can_deliver(dd.EVENT_DOCTOR_FINDING, "critical")
+        assert predicted is expected
+        assert bool(reached) is expected, (
+            f"can_deliver said {predicted} but notify_sync {'did' if reached else 'did not'} "
+            "reach notify() — the predicate and the branch have drifted"
+        )
 
 
 @pytest.mark.parametrize("severity", ["CRITICAL", "ERROR"])
