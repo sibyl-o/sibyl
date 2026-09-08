@@ -595,6 +595,7 @@ class CrossDomainSignalProvider:
         from datetime import UTC, datetime
 
         from sibyl.domains.shared.calendar import (
+            CalendarContract,
             days_until_next_cpi,
             days_until_next_fomc,
             days_until_next_gdp,
@@ -603,8 +604,12 @@ class CrossDomainSignalProvider:
         )
 
         now = dt if dt is not None else datetime.now(UTC)
-        d_fomc = days_until_next_fomc(now)
-        d_cpi = days_until_next_cpi(now)
+        # INSTANT preserves the values this provider has always produced. The
+        # cross-domain priors are off by default (ADR / CLAUDE.md), and no trained
+        # artifact is known to consume these, so there is nothing to realign to.
+        _cc = CalendarContract.INSTANT
+        d_fomc = days_until_next_fomc(now, contract=_cc)
+        d_cpi = days_until_next_cpi(now, contract=_cc)
         d_jobs = days_until_next_jobs(now)
         d_gdp = days_until_next_gdp(now)
 
@@ -614,5 +619,5 @@ class CrossDomainSignalProvider:
             "days_to_jobs": d_jobs,
             "days_to_gdp": d_gdp,
             "event_within_24h": (1.0 if min(d_fomc, d_cpi, d_jobs, d_gdp) <= 0 else 0.0),
-            "is_fomc_week": 1.0 if is_fomc_week(now) else 0.0,
+            "is_fomc_week": 1.0 if is_fomc_week(now, contract=_cc) else 0.0,
         }
