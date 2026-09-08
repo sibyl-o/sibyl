@@ -95,13 +95,20 @@ def render_digest(
         sev = str(p.get("severity"))
         if err := p.get("error"):
             lines.append(f"  {sev}  {name}: probe errored — {err}")
-            continue
-        if skipped := p.get("skipped"):
+        elif skipped := p.get("skipped"):
             lines.append(f"  {sev}  {name}: skipped — {skipped}")
+        elif sev == "OK":
             continue
-        if sev == "OK":
-            continue
-        lines.append(f"  {sev}  {name}")
+        else:
+            lines.append(f"  {sev}  {name}")
+        # Findings are rendered UNDER the header above rather than skipped with
+        # it. `run_probes` accumulates findings as they arrive precisely so the
+        # answers a probe gave before dying survive ("if it raises on its fourth
+        # question, the three answers it already yielded are real and must
+        # survive"), and this loop used to `continue` past them the moment
+        # `error` was set — printing "probe errored" while discarding the fire it
+        # had already seen. During an incident the probe most likely to crash is
+        # the one nearest the problem, so those are the findings that matter most.
         for f in p.get("findings") or []:
             if str(f.get("severity")) not in _ABOVE_OK:
                 continue

@@ -124,6 +124,52 @@ def test_ok_probes_are_summarised_not_expanded():
     assert "OK: a" in out, "it belongs in the trailing one-line summary instead"
 
 
+def test_a_crash_does_not_erase_the_findings_the_probe_ALREADY_made():
+    """`run_probes` keeps what a probe yielded before it died — so must this.
+
+    Its accumulate-as-they-arrive loop exists for one stated reason: "if it
+    raises on its fourth question, the three answers it already yielded are real
+    and must survive." This renderer read `error` first and `continue`d, so those
+    answers were printed nowhere: the operator saw "probe errored" and no trace
+    of the fire the instrument had already seen. During an incident the probe
+    most likely to crash is the one nearest the problem, which makes these the
+    findings that matter most.
+    """
+    out = render_digest(
+        [
+            _probe(
+                "ledger",
+                "ERROR",
+                findings=[("CRITICAL", "3 of 7 domains have 0 settled rows", {"domains": 3})],
+                error="RuntimeError: PG went away",
+            )
+        ],
+        expected_probes=("ledger",),
+    )
+    assert "PG went away" in out, "the crash must still be named"
+    assert "3 of 7 domains have 0 settled rows" in out, (
+        "the finding the probe made BEFORE crashing vanished from the digest"
+    )
+    assert "domains = 3" in out, "and it must still carry the number it was derived from"
+
+
+def test_a_skip_does_not_erase_the_findings_the_probe_ALREADY_made():
+    """Same shape via `SkipProbe`: `run_probes` catches it on the same loop."""
+    out = render_digest(
+        [
+            _probe(
+                "units",
+                "CRITICAL",
+                findings=[("CRITICAL", "sibyl-dx-kernel is dead", {"failed_units": 1})],
+                skipped="no systemd beyond this point",
+            )
+        ],
+        expected_probes=("units",),
+    )
+    assert "no systemd beyond this point" in out
+    assert "sibyl-dx-kernel is dead" in out
+
+
 @pytest.mark.parametrize("sev", ["ERROR", "CRITICAL", "WARN"])
 def test_anything_above_ok_appears_in_the_digest(sev):
     out = render_digest(
