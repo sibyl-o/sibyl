@@ -928,6 +928,11 @@ def build_feature_row(
     # the shared builder so the score-time paths (live predict,
     # ValueScorer, Festina scorer) produce byte-identical gkx_*
     # features — closes the present-at-train / NaN-at-serve skew.
+    # Seeded BEFORE the try: the handler below logs `_as_of`, and the import and
+    # the coarsening are both inside the try, so an early failure would otherwise
+    # raise NameError out of the handler — turning a fail-soft path into a hard
+    # one at exactly the moment it is trying to report a problem.
+    _as_of: Any = as_of
     try:
         from sibyl.domains.equities.firm_characteristics import (
             compute_gkx_features,
@@ -944,7 +949,15 @@ def build_feature_row(
             )
         )
     except Exception:
-        pass  # GKX features are optional; extractor features suffice
+        # Stay fail-soft — a gkx failure must not cost the whole row — but SAY SO.
+        # This is the one gkx call site whose output becomes a TRAINING SET rather
+        # than a single scored row, and it is the site that produced the original
+        # as_of-coarsening bug. It swallowed with a bare `pass`, so a gkx block
+        # that silently stopped computing left no trace anywhere. The other three
+        # sites (model.py, serving_features.py, scripts/paper_equities.py) stay at
+        # DEBUG deliberately: they run per-ticker inside serve loops, where WARNING
+        # would be a log-volume change, not an observability one.
+        logger.warning("gkx features unavailable for %s at %s", ticker, _as_of, exc_info=True)
 
     # Derived pointwise formula features (approach C-A) — computed in this shared
     # builder (alongside gkx above) so train and score produce the identical

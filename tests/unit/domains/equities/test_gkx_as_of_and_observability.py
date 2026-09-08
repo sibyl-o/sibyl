@@ -11,6 +11,11 @@ operand and ``NaT.normalize()`` raises ``AttributeError``. Swallowed, that
 silently replaces "the 6 market-relative features are NaN" with "all 63 gkx
 features are absent" — a strictly larger loss, in the silencing direction.
 
+**T2 — the trainer's own call site must say something when gkx fails.**
+``equity_feature_assembly`` swallowed the failure with a bare ``pass``. That is
+the path that produced the original as_of-coarsening bug, and the one path whose
+output becomes a training set rather than a single scored row.
+
 **T3 — pins the measured pandas semantics** the as_of guard reasons about, so a
 future comment cannot restate the (false) claim that comparing a
 ``datetime64[ns, UTC]`` column against a naive date-time STRING raises.
@@ -18,12 +23,17 @@ future comment cannot restate the (false) claim that comparing a
 
 from __future__ import annotations
 
+import logging
 import math
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 
+import sibyl.domains.equities.equity_feature_assembly as efa
+import sibyl.domains.equities.firm_characteristics as fc
+from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
 from sibyl.domains.equities.firm_characteristics import compute_gkx_features
 
 AS_OF = pd.Timestamp("2025-06-17 04:00:00+00:00")
@@ -88,6 +98,115 @@ class TestEmptyAsOfKeepsTheGkxBlock:
         assert pd.Timestamp(as_of) is pd.NaT  # premise of the guard
         out = compute_gkx_features(_frame(), {}, "AAPL", as_of, spy_prices=_frame(start=400.0))
         assert out
+
+
+# ── T2: the trainer's call site must be observable ───────────────────────────
+
+
+class _FakeStore:
+    """Store stub: every ``load_*`` returns an empty frame."""
+
+    def __getattr__(self, name: str) -> Any:
+        if not name.startswith("load_"):
+            raise AttributeError(name)
+
+        def _loader(*_a: Any, **_k: Any) -> pd.DataFrame:
+            return pd.DataFrame()
+
+        return _loader
+
+
+def _empty_ctx() -> dict[str, Any]:
+    return {
+        "fred_macro": None,
+        "regime_provider": None,
+        "spy_prices": pd.DataFrame(),
+        "sector_etf_dict": {},
+        "altdata_bundle": None,
+        "finnhub_earnings_by_ticker": {},
+        "fmp_dividends_by_ticker": {},
+        "fmp_splits_by_ticker": {},
+        "uw_etf_passive_by_ticker": {},
+        "uw_market_tide_df": pd.DataFrame(),
+        "ticker_peers": {},
+        "ticker_rets_1m": {},
+        "ticker_rets_3m": {},
+        "ticker_pe": {},
+    }
+
+
+class TestGkxFailureIsObservableInTheTrainerPath:
+    def _build_row(self, monkeypatch, caplog, boom):
+        monkeypatch.setattr(fc, "compute_gkx_features", boom)
+        store = _FakeStore()
+        frames = efa.load_ticker_frames(store, "AAA")
+        with caplog.at_level(logging.WARNING, logger=efa.__name__):
+            row = efa.build_feature_row(
+                store,
+                _empty_ctx(),
+                frames,
+                "AAA",
+                AS_OF,
+                extractor=EquitiesFeatureExtractor(),
+                prices=_frame(),
+            )
+        return row, [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    def test_a_gkx_failure_is_logged_at_warning(self, monkeypatch, caplog):
+        """``equity_feature_assembly`` is the site whose output becomes a
+        TRAINING SET, and it swallowed gkx failures with a bare ``pass``. The
+        other three sites log at DEBUG; this one logged nothing at all.
+
+        The import inside ``build_feature_row`` is function-local, so the patch
+        has to land on the SOURCE module — patching an attribute of the assembly
+        module would be a no-op that passes for the wrong reason.
+        """
+
+        def _boom(*_a: Any, **_k: Any) -> dict[str, float]:
+            raise RuntimeError("gkx exploded")
+
+        row, warnings = self._build_row(monkeypatch, caplog, _boom)
+
+        # Still fail-soft: a gkx failure must not cost the whole row.
+        assert row is not None
+
+        assert warnings, "a gkx failure in the TRAINER path emitted nothing at all"
+        assert any("gkx" in r.getMessage().lower() for r in warnings)
+        assert any("AAA" in r.getMessage() for r in warnings)
+        # The traceback is the whole point — a message without it names the
+        # symptom and hides the cause.
+        assert any(r.exc_info for r in warnings)
+
+    def test_the_handler_survives_a_failure_before_as_of_is_coarsened(self, monkeypatch, caplog):
+        """The handler interpolates ``_as_of``, which is assigned INSIDE the try,
+        AFTER the function-local import. If it were not seeded before the try, an
+        import failure would make the handler itself raise ``NameError`` — a
+        fail-soft path turning hard at the exact moment it tries to report a
+        problem, and a NameError masking the real cause.
+
+        Removing the name from the source module makes the function-local
+        ``from ... import compute_gkx_features`` raise ImportError, which is
+        precisely a failure reaching the handler with ``_as_of`` unassigned.
+        """
+        monkeypatch.delattr(fc, "compute_gkx_features")
+
+        store = _FakeStore()
+        frames = efa.load_ticker_frames(store, "AAA")
+        with caplog.at_level(logging.WARNING, logger=efa.__name__):
+            row = efa.build_feature_row(
+                store,
+                _empty_ctx(),
+                frames,
+                "AAA",
+                AS_OF,
+                extractor=EquitiesFeatureExtractor(),
+                prices=_frame(),
+            )
+
+        assert row is not None, "the handler raised instead of logging"
+        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert warnings, "an import failure in the gkx block emitted nothing"
+        assert any("AAA" in r.getMessage() for r in warnings)
 
 
 # ── T3: pin the pandas semantics the as_of guard reasons about ───────────────
