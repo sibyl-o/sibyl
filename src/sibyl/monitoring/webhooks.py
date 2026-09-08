@@ -697,6 +697,34 @@ class WebhookNotifier:
             logger.warning("chat.postMessage to %s failed: %s", channel, exc)
             return False
 
+    def can_deliver(self, event_type: str, severity: str | None = None) -> bool:
+        """Would :meth:`notify_sync` actually reach a delivery surface for this event?
+
+        The PREDICATE and the branch it predicts live in one place on purpose.
+        Callers were approximating this with ``config.enabled``, which answers a
+        different question: ``enabled`` comes from ``SIBYL_WEBHOOK_ENABLED``
+        (default ``"1"`` → True) and is INDEPENDENT of whether any URL, channel
+        or hook exists. A notifier built with ``urls=[]`` is therefore
+        ``enabled=True`` and delivers NOTHING — :meth:`notify_sync` returns True
+        from its short-circuit below without sending — so a caller gating on
+        ``enabled`` records a success for an alert nobody received. That is how
+        ``doctor_digest`` reported CRITICAL findings as delivered while the
+        incident store got zero of them.
+
+        Three surfaces count, and the incident hook is one of them: it is the
+        SYSTEM OF RECORD (see the block in :meth:`notify`), so "no Slack
+        configured" must not decide what the tracker remembers. Before this,
+        ``notify_sync`` short-circuited past a live hook whenever the host had
+        no URL and no channel — the sync path silently recorded less than the
+        async path, which fires the hook unconditionally.
+        """
+        if not self.config.enabled:
+            return False
+        if self._incident_hook is not None or self.config.urls:
+            return True
+        sev = severity or severity_for(event_type)
+        return bool(channel_for_severity(sev) and os.environ.get("SLACK_BOT_TOKEN", "").strip())
+
     def notify_sync(
         self,
         event_type: str,
@@ -713,15 +741,13 @@ class WebhookNotifier:
 
         ``severity`` follows the same routing rules as :meth:`notify`.
         """
-        if not self.config.enabled:
+        if not self.can_deliver(event_type, severity):
+            # Nothing to deliver TO. Still True, not False: a host with no
+            # alerting configured has not suffered a failed send, and returning
+            # False here would make every such caller log a phantom error. A
+            # caller that needs to tell the two apart asks `can_deliver()` first
+            # — which is the whole reason that predicate is public.
             return True
-        # If there are no webhook URLs AND no severity-routed channel
-        # available, there is nothing to do — preserve the original
-        # short-circuit so callers without any Slack config remain free.
-        if not self.config.urls:
-            sev = severity or severity_for(event_type)
-            if not (channel_for_severity(sev) and os.environ.get("SLACK_BOT_TOKEN", "").strip()):
-                return True
 
         try:
             loop = asyncio.get_running_loop()
