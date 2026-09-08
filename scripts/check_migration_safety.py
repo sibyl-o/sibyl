@@ -14,6 +14,16 @@ Patterns it flags
 * ``op.alter_column(...)`` calls that pass ``nullable=False`` (an existing-
   data-killer if the column has NULLs).
 * Multiple heads — `alembic heads` returning >1 revision.
+* A non-``CONCURRENTLY`` index build on a table in ``CONCURRENT_INDEX_TABLES``
+  (and the ``op.create_index`` twin without ``postgresql_concurrently=True``).
+  This one is about AVAILABILITY, not destructiveness — a plain ``CREATE INDEX``
+  holds a SHARE lock for the whole build, so on a table a live trading path
+  writes it blocks that path for the length of a full heap scan. Same file
+  because "what may a migration do to production" is one question with two
+  failure modes. Exempt when the same migration creates the table.
+* ``CREATE``/``DROP INDEX CONCURRENTLY`` without an ``autocommit_block`` — that
+  aborts at runtime rather than merely blocking, since alembic wraps migrations
+  in a transaction.
 
 The lint is intentionally **AST-based**, not regex, so it doesn't fire on
 ``# op.drop_table()`` commented-out lines or on string literals.
@@ -71,6 +81,37 @@ DESTRUCTIVE_SQL_PATTERNS: list[tuple[str, str]] = [
     (r"\bdelete\s+from\b", "DELETE FROM"),
 ]
 
+#: Tables written on a LIVE path, where a plain (non-CONCURRENT) ``CREATE INDEX``
+#: holds a SHARE lock for a full heap scan and blocks production writes for its
+#: duration. Value is the evidence — a table earns a place here by measurement,
+#: not by suspicion.
+#:
+#: Exempt when the SAME migration creates the table (migration 039 creates
+#: alpha_event_ledger and indexes it four lines later): a table that does not
+#: exist yet has no concurrent writers to block, and CONCURRENTLY there would be
+#: strictly slower for no benefit. The exemption is mechanical — derived from the
+#: file's own CREATE TABLE — rather than a prose waiver, so it cannot rot.
+CONCURRENT_INDEX_TABLES: dict[str, str] = {
+    "alpha_event_ledger": (
+        "written on the live settle path; 1,011,110 rows measured on gmk "
+        "2026-07-31 (migration 060), crypto partition ~1.8M since"
+    ),
+}
+
+#: ``CREATE [UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] [<name>] ON [ONLY] <table>``
+#:
+#: The index NAME is optional in this pattern even though SQL requires it, because
+#: the scanner routinely sees it MISSING: migrations 060 and 066 both build the
+#: statement as an f-string (``CREATE INDEX ... {_INDEX} ... ON <table>``) and
+#: constant resolution keeps only the literal parts, dropping the placeholder.
+#: Requiring ``\S+`` there made this rule silently no-op on the exact two
+#: migrations it exists for — caught by mutation-testing it, not by reading it.
+_CREATE_INDEX_RE = re.compile(
+    r"\bcreate\s+(?:unique\s+)?index\s+(?P<conc>concurrently\s+)?"
+    r"(?:if\s+not\s+exists\s+)?(?:\S+\s+)?on\s+(?:only\s+)?(?P<table>[\w.\"]+)",
+    re.IGNORECASE,
+)
+
 SAFETY_TOKEN = "SAFETY:"
 # How many comment lines above a destructive call we accept as the
 # justification. 5 is the line count called out in scripts/check_migration_safety.py
@@ -97,7 +138,41 @@ def _kwarg_matches(call: ast.Call, name: str, expected: object) -> bool:
     return False
 
 
-def _extract_string_arg(call: ast.Call) -> str | None:
+def _module_string_constants(tree: ast.Module) -> dict[str, str]:
+    """Module-level ``NAME = "<sql>"`` assignments, as a name -> string map.
+
+    Migrations routinely hoist a long statement into a module constant and call
+    ``op.execute(_CREATE)`` (migrations 060 and 066 both do). Without this, every
+    such call reaches the scanner as a bare ``ast.Name``, is skipped as "dynamic",
+    and the file passes vacuously — so moving SQL into a constant would silently
+    switch the lint off. A check that is bypassed by an ordinary refactor is not a
+    check.
+
+    Literal-parts-only for f-strings, matching ``_extract_string_arg``: the
+    placeholders are usually the index NAME, never the verb or the table.
+    """
+    consts: dict[str, str] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Name):
+            continue
+        value = node.value
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            consts[target.id] = value.value
+        elif isinstance(value, ast.JoinedStr):
+            parts = [
+                piece.value
+                for piece in value.values
+                if isinstance(piece, ast.Constant) and isinstance(piece.value, str)
+            ]
+            if parts:
+                consts[target.id] = "".join(parts)
+    return consts
+
+
+def _extract_string_arg(call: ast.Call, consts: dict[str, str] | None = None) -> str | None:
     """If ``call``'s first positional arg is a string literal (or
     ``sa.text("...")``/``text("...")`` wrapper around one), return the string.
 
@@ -106,10 +181,16 @@ def _extract_string_arg(call: ast.Call) -> str | None:
     destructiveness and conservatively skip rather than false-positive.
     Concatenated literals (``"DROP " "TABLE foo"``) collapse to a single
     str at parse time so they Just Work.
+
+    ``consts`` resolves a module-level constant reference (see
+    :func:`_module_string_constants`).
     """
     if not call.args:
         return None
     arg = call.args[0]
+    # A module-level constant holding the statement — the 060/066 idiom.
+    if isinstance(arg, ast.Name) and consts is not None and arg.id in consts:
+        return consts[arg.id]
     # sa.text("...") / text("...") unwrap to the inner str literal
     if isinstance(arg, ast.Call):
         inner_fn = arg.func
@@ -144,6 +225,52 @@ def _destructive_sql_match(sql: str) -> str | None:
     for pattern, label in DESTRUCTIVE_SQL_PATTERNS:
         if re.search(pattern, sql_stripped, flags=re.IGNORECASE):
             return label
+    return None
+
+
+_CREATE_TABLE_RE = re.compile(
+    r"\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?P<table>[\w.\"]+)", re.IGNORECASE
+)
+
+
+def _tables_created_in(tree: ast.Module, source: str) -> set[str]:
+    """Tables this migration itself creates — via ``op.create_table("x")`` or SQL.
+
+    Used to exempt the index builds that immediately follow, which have no
+    concurrent writers to block.
+    """
+    created: set[str] = set()
+    for match in _CREATE_TABLE_RE.finditer(source):
+        created.add(match.group("table").strip('"').split(".")[-1].strip('"'))
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "create_table"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            created.add(node.args[0].value)
+    return created
+
+
+def _blocking_index_build(sql: str) -> str | None:
+    """Return the hot table this SQL builds a NON-concurrent index on, else None.
+
+    A plain ``CREATE INDEX`` holds a SHARE lock on the table for the entire build
+    — reads continue, every INSERT/UPDATE blocks. On a table written by a live
+    trading path that is an outage for the length of a full heap scan, and a
+    PARTIAL index does not shorten it: the predicate has to be evaluated per row.
+    ``CONCURRENTLY`` takes only SHARE UPDATE EXCLUSIVE and does not block DML.
+    """
+    normalized = " ".join(re.sub(r"--[^\n]*", "", sql).split())
+    for match in _CREATE_INDEX_RE.finditer(normalized):
+        if match.group("conc"):
+            continue
+        table = match.group("table").strip('"').split(".")[-1].strip('"')
+        if table in CONCURRENT_INDEX_TABLES:
+            return table
     return None
 
 
@@ -192,7 +319,23 @@ def scan_file(path: Path) -> list[str]:
         return [f"{path.name}:{exc.lineno}: SyntaxError — cannot parse"]
 
     func_map = _build_func_map(tree)
+    consts = _module_string_constants(tree)
+    self_created = _tables_created_in(tree, source)
     findings: list[str] = []
+
+    # CONCURRENTLY cannot run inside a transaction block and alembic wraps every
+    # migration in one, so a CONCURRENTLY statement without an autocommit block is
+    # not a slow migration — it is one that aborts on contact with Postgres. Cheap
+    # file-level check, because getting this wrong is the obvious way to comply
+    # with the rule below and still break the deploy.
+    if re.search(r"\b(create|drop)\s+index\s+concurrently\b", source, re.IGNORECASE):
+        if "autocommit_block" not in source:
+            findings.append(
+                f"{path.name}: uses CREATE/DROP INDEX CONCURRENTLY without "
+                "`with op.get_context().autocommit_block():` — CONCURRENTLY cannot "
+                "run inside a transaction block and alembic opens one. See "
+                "migration 060 for the pattern."
+            )
 
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -228,11 +371,55 @@ def scan_file(path: Path) -> list[str]:
                 )
             continue
 
+        # Pass 3: op.create_index(...) on a hot table without
+        # postgresql_concurrently=True. The typed-call twin of pass 2's SQL form.
+        if call_name == "create_index":
+            table = None
+            if len(node.args) >= 2:
+                candidate = node.args[1]
+                if isinstance(candidate, ast.Constant) and isinstance(candidate.value, str):
+                    table = candidate.value
+            for kw in node.keywords:
+                if kw.arg == "table_name" and isinstance(kw.value, ast.Constant):
+                    table = kw.value.value
+            if table in self_created:
+                continue
+            if table in CONCURRENT_INDEX_TABLES and not _kwarg_matches(
+                node, "postgresql_concurrently", True
+            ):
+                comments = _comment_lines_above(source_lines, node.lineno, SAFETY_LOOKBACK)
+                if not any(SAFETY_TOKEN in line for line in comments):
+                    findings.append(
+                        f"{path.name}:{node.lineno}: op.create_index(...) on "
+                        f"`{table}` without postgresql_concurrently=True — "
+                        f"{CONCURRENT_INDEX_TABLES[table]}. A plain build holds a "
+                        f"SHARE lock for a full heap scan and blocks every write "
+                        f"for its duration."
+                    )
+            continue
+
         # Pass 2: op.execute("...DROP...") string SQL (F5 v1.0 GA)
         if call_name == "execute":
-            sql = _extract_string_arg(node)
+            sql = _extract_string_arg(node, consts)
             if sql is None:
                 continue
+
+            # Availability, not destructiveness: a plain CREATE INDEX on a table
+            # a live path writes blocks that path for the length of the build.
+            hot_table = _blocking_index_build(sql)
+            if hot_table is not None and hot_table in self_created:
+                hot_table = None
+            if hot_table is not None:
+                comments = _comment_lines_above(source_lines, node.lineno, SAFETY_LOOKBACK)
+                if not any(SAFETY_TOKEN in line for line in comments):
+                    findings.append(
+                        f"{path.name}:{node.lineno}: CREATE INDEX on `{hot_table}` "
+                        f"is not CONCURRENTLY — {CONCURRENT_INDEX_TABLES[hot_table]}. "
+                        f"A plain build holds a SHARE lock for a full heap scan and "
+                        f"blocks every write for its duration (a PARTIAL index does "
+                        f"not shorten it). See migration 060 for the pattern."
+                    )
+
             label = _destructive_sql_match(sql)
             if label is None:
                 continue

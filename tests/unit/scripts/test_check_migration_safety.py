@@ -250,3 +250,131 @@ class TestRepoIsClean:
         for path in sorted(versions_dir.glob("*.py")):
             findings.extend(check_migration_safety.scan_file(path))
         assert findings == [], "real migrations failed extended lint:\n" + "\n".join(findings)
+
+
+class TestConcurrentIndexOnHotTables:
+    """A plain ``CREATE INDEX`` holds a SHARE lock for the whole build: reads
+    continue, every INSERT/UPDATE blocks. On ``alpha_event_ledger`` — written by
+    the live settle path, 1,011,110 rows measured 2026-07-31 and ~1.8M in the
+    crypto partition since — that is an outage for the length of a full heap scan,
+    and a PARTIAL index does not shorten it because the predicate is evaluated per
+    row. Migration 060 set the CONCURRENTLY precedent on this exact table.
+
+    Availability rather than destructiveness, so it is a different question from
+    the rest of this lint — but the same file, because "what may a migration do to
+    production" is one question with two failure modes.
+    """
+
+    def test_plain_create_index_on_a_hot_table_is_flagged(self, tmp_path: Path) -> None:
+        src = (
+            "from alembic import op\n"
+            "def upgrade():\n"
+            "    op.execute('CREATE INDEX IF NOT EXISTS ix_x ON alpha_event_ledger (domain)')\n"
+        )
+        findings = check_migration_safety.scan_file(_write(tmp_path, src))
+        assert len(findings) == 1
+        assert "not CONCURRENTLY" in findings[0]
+
+    def test_concurrently_passes(self, tmp_path: Path) -> None:
+        src = (
+            "from alembic import op\n"
+            "def upgrade():\n"
+            "    with op.get_context().autocommit_block():\n"
+            "        op.execute('CREATE INDEX CONCURRENTLY ix_x ON alpha_event_ledger (domain)')\n"
+        )
+        assert check_migration_safety.scan_file(_write(tmp_path, src)) == []
+
+    def test_a_cold_table_is_not_the_lint_s_business(self, tmp_path: Path) -> None:
+        """The list is curated by measurement. Flagging every CREATE INDEX would
+        make the rule noise, and noise is how a real finding gets waved through."""
+        src = (
+            "from alembic import op\n"
+            "def upgrade():\n"
+            "    op.execute('CREATE INDEX ix_x ON some_small_table (id)')\n"
+        )
+        assert check_migration_safety.scan_file(_write(tmp_path, src)) == []
+
+    def test_indexing_a_table_this_migration_creates_is_exempt(self, tmp_path: Path) -> None:
+        """Migration 039 creates alpha_event_ledger and indexes it four lines
+        later. A table that does not exist yet has no writers to block, so
+        CONCURRENTLY there is strictly slower for nothing.
+
+        The exemption is derived from the file's own CREATE TABLE rather than
+        written as a waiver comment, so it cannot outlive its justification.
+        """
+        src = (
+            "from alembic import op\n"
+            "def upgrade():\n"
+            "    op.execute('CREATE TABLE IF NOT EXISTS alpha_event_ledger (id int)')\n"
+            "    op.execute('CREATE INDEX ix_x ON alpha_event_ledger (id)')\n"
+        )
+        assert check_migration_safety.scan_file(_write(tmp_path, src)) == []
+
+    def test_hiding_the_sql_in_a_module_constant_does_not_bypass_the_rule(
+        self, tmp_path: Path
+    ) -> None:
+        """Migrations 060 and 066 both hoist the statement into a module constant
+        and call `op.execute(_CREATE)`. Before this, that reached the scanner as a
+        bare Name, was skipped as "dynamic", and the file passed vacuously — so an
+        ordinary refactor switched the lint off. A check that an idiom can turn
+        off is not a check.
+        """
+        src = (
+            "from alembic import op\n"
+            "_CREATE = 'CREATE INDEX ix_x ON alpha_event_ledger (domain)'\n"
+            "def upgrade():\n"
+            "    op.execute(_CREATE)\n"
+        )
+        findings = check_migration_safety.scan_file(_write(tmp_path, src))
+        assert len(findings) == 1
+        assert "not CONCURRENTLY" in findings[0]
+
+    def test_concurrently_without_an_autocommit_block_is_flagged(self, tmp_path: Path) -> None:
+        """Not a slow migration — one that aborts on contact with Postgres.
+        CONCURRENTLY cannot run inside a transaction block and alembic opens one,
+        so this is the obvious way to comply with the rule and still break the
+        deploy.
+        """
+        src = (
+            "from alembic import op\n"
+            "def upgrade():\n"
+            "    op.execute('CREATE INDEX CONCURRENTLY ix_x ON alpha_event_ledger (domain)')\n"
+        )
+        findings = check_migration_safety.scan_file(_write(tmp_path, src))
+        assert len(findings) == 1
+        assert "autocommit_block" in findings[0]
+
+    def test_op_create_index_typed_call_is_covered_too(self, tmp_path: Path) -> None:
+        src = (
+            "from alembic import op\n"
+            "def upgrade():\n"
+            "    op.create_index('ix_x', 'alpha_event_ledger', ['domain'])\n"
+        )
+        findings = check_migration_safety.scan_file(_write(tmp_path, src))
+        assert len(findings) == 1
+        assert "postgresql_concurrently" in findings[0]
+
+    def test_op_create_index_with_the_flag_passes(self, tmp_path: Path) -> None:
+        src = (
+            "from alembic import op\n"
+            "def upgrade():\n"
+            "    op.create_index('ix_x', 'alpha_event_ledger', ['domain'],\n"
+            "                    postgresql_concurrently=True)\n"
+        )
+        assert check_migration_safety.scan_file(_write(tmp_path, src)) == []
+
+
+class TestMigration066BuildsItsIndexConcurrently:
+    """The migration this rule was written for, asserted directly as well as via
+    TestRepoIsClean — so a future edit that loosens the rule and the migration
+    together still reddens something."""
+
+    def test_066_uses_concurrently_inside_an_autocommit_block(self) -> None:
+        versions_dir = check_migration_safety.VERSIONS_DIR
+        path = versions_dir / "066_alpha_ledger_approval_counter.py"
+        if not path.is_file():
+            pytest.skip("migration 066 not present in this checkout")
+        source = path.read_text()
+        assert "CREATE INDEX CONCURRENTLY" in source
+        assert "autocommit_block" in source
+        assert check_migration_safety.scan_file(path) == []
