@@ -99,8 +99,11 @@ _UNTIL_RE = re.compile(r"^#\s*until:(?P<rule>[^=]+)=(?P<date>\d{4}-\d{2}-\d{2})\
 
 # A date-only format: has a year, has no clock field. `%Y-%m-%d` is the shape the
 # kill switch uses; `%Y-%m-%dT%H:%M` is an instant and is fine.
-_DATE_ONLY_FMT = re.compile(r"%[YyGg]")
-_CLOCK_FMT = re.compile(r"%[HIMSfzZjs]")
+# %F is %Y-%m-%d, %D is %m/%d/%y, %x is the locale date — all civil days that the
+# year-token rule alone would miss entirely. %j is the day of the YEAR, a date
+# field; counting it as a clock token let `strftime("%Y-%j")` pass as an instant.
+_DATE_ONLY_FMT = re.compile(r"%[YyGgFDx]")
+_CLOCK_FMT = re.compile(r"%[HIMSfzZs]")
 
 _BANNED_CALLS = {
     "date.today": "host-local; names no calendar",
@@ -118,10 +121,18 @@ _BANNED_ATTRS = {
 # recognised.
 _SQL_COERCIONS = (
     (re.compile(r"(?i)::\s*date\b"), "::date"),
+    (
+        re.compile(r"(?i)\bCAST\s*\((?P<inner>[^()]*(?:\([^()]*\)[^()]*)*)\bAS\s+DATE\s*\)"),
+        "CAST AS date",
+    ),
     (re.compile(r"(?i)\bCURRENT_DATE\b"), "CURRENT_DATE"),
     (re.compile(r"(?i)\bdate_trunc\s*\(\s*'day'\s*,([^)]*)\)"), "date_trunc('day')"),
 )
-_ZONED = re.compile(r"(?i)AT\s+TIME\s+ZONE\s+'[A-Za-z_]+/[A-Za-z_+\-0-9]+'")
+# A zone literal is either an IANA area/name or a bare name like 'UTC'. Requiring
+# a slash flagged `(x AT TIME ZONE 'UTC')::date` — the compliant form the contract
+# itself recommends for INTERNAL_UTC — which would have taught people that
+# baselining is how you handle UTC.
+_ZONED = re.compile(r"(?i)AT\s+TIME\s+ZONE\s+'[A-Za-z_]+(?:/[A-Za-z_+\-0-9]+)?'")
 
 
 @dataclass(frozen=True)
@@ -134,23 +145,38 @@ class Finding:
 
     @property
     def fingerprint(self) -> str:
-        """Identity is the rule plus the offending text, NOT path:line.
+        """Rule + FILE + offending text. Not the line number, and not text alone.
 
-        Keyed by line, adding a docstring above a recorded site would retire its
-        entry and surface a new one in an unrelated PR — which is what trains
-        people to leave defects alone. Keyed by content, a refactor that merely
-        moves the site still matches, and one that CHANGES it correctly reappears
-        as new.
+        Not the line: adding a docstring above a recorded site would otherwise
+        retire its entry and surface a new one in an unrelated PR, which trains
+        people to leave defects alone.
+
+        But the file is required, and leaving it out was a real hole. Panel review
+        of this PR, five of seven legs independently: with identity as text alone,
+        pasting an already-recorded line verbatim into a NEW file reproduces an
+        existing fingerprint and the gate stays green. The smallest change that
+        adds an unnamed derivation was a copy-paste. The ratchet was monotonic in
+        the set of distinct line texts, which is not the thing it claims to bound.
+
+        Per-rule counts are enforced separately, because two identical lines in one
+        file still share a fingerprint and count is what bounds that.
         """
-        h = hashlib.sha256(f"{self.rule}|{self.snippet.strip()}".encode()).hexdigest()
-        return h[:16]
+        h = hashlib.sha256(f"{self.rule}|{self.path}|{self.snippet.strip()}".encode())
+        return h.hexdigest()[:16]
 
 
-def _load_baseline(root: Path) -> tuple[set[str], dict[str, dt.date], list[str]]:
+_COUNT_RE = re.compile(r"^#\s*count:(?P<rule>.+)=(?P<n>\d+)\s*$")
+
+
+def _load_baseline(
+    root: Path,
+) -> tuple[set[str], dict[str, dt.date], dict[str, int], list[str]]:
     f = root / BASELINE
     if not f.is_file():
-        return set(), {}, [f"baseline missing: {BASELINE} (run --emit-baseline)"]
-    fps, untils = set(), {}
+        return set(), {}, {}, [f"baseline missing: {BASELINE} (run --emit-baseline)"]
+    fps: set[str] = set()
+    untils: dict[str, dt.date] = {}
+    counts: dict[str, int] = {}
     for line in f.read_text().splitlines():
         line = line.strip()
         if not line:
@@ -159,9 +185,12 @@ def _load_baseline(root: Path) -> tuple[set[str], dict[str, dt.date], list[str]]
             m = _UNTIL_RE.match(line)
             if m:
                 untils[m.group("rule").strip()] = dt.date.fromisoformat(m.group("date"))
+            m = _COUNT_RE.match(line)
+            if m:
+                counts[m.group("rule").strip()] = int(m.group("n"))
             continue
         fps.add(line.split()[0])
-    return fps, untils, []
+    return fps, untils, counts, []
 
 
 class _Visitor(ast.NodeVisitor):
@@ -309,10 +338,14 @@ def scan(root: Path) -> tuple[list[Finding], list[str]]:
             findings.extend(v.found)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    # Case-INSENSITIVE, and `cast` is admitted. The patterns are
+                    # themselves case-insensitive, so a lowercase-only prefilter
+                    # silently skipped `SELECT CURRENT_DATE`, and admitting only
+                    # `::` would have made `CAST(x AS date)` the idiom for getting
+                    # past the gate with the defect fully intact.
+                    low = node.value.lower()
                     if len(node.value) > 12 and (
-                        "::" in node.value
-                        or "date_trunc" in node.value.lower()
-                        or "current_date" in node.value.lower()
+                        "::" in low or "date_trunc" in low or "current_date" in low or "cast" in low
                     ):
                         findings.extend(_scan_sql_text(rp, node.value, getattr(node, "lineno", 1)))
     for rel in SQL_ROOTS:
@@ -364,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
             print(fp)
         return 0
 
-    baseline, untils, missing = _load_baseline(args.root)
+    baseline, untils, counts, missing = _load_baseline(args.root)
     if missing:
         for m in missing:
             print(f"BROKEN: {m}", file=sys.stderr)
@@ -386,6 +419,17 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
+    # Two identical lines in ONE file share a fingerprint — same rule, same path,
+    # same text — so identity alone cannot bound them. The per-rule count is what
+    # does, and it is why the baseline header is checked rather than decorative.
+    grew = []
+    for rule, recorded in counts.items():
+        seen = by_rule.get(rule, 0)
+        if seen > recorded:
+            grew.append(f"{rule}: {seen} site(s), baseline recorded {recorded}")
+    for g in grew:
+        print(f"GREW    {g}", file=sys.stderr)
+
     overdue = []
     for rule, deadline in untils.items():
         if now >= deadline and by_rule.get(rule, 0) > 0:
@@ -393,10 +437,10 @@ def main(argv: list[str] | None = None) -> int:
     for o in overdue:
         print(f"OVERDUE {o}", file=sys.stderr)
 
-    if new or overdue:
+    if new or overdue or grew:
         print(
             f"\nDETECTED: {len(new)} new unnamed civil-day derivation(s), "
-            f"{len(overdue)} overdue rule(s)",
+            f"{len(grew)} rule(s) above baseline, {len(overdue)} overdue rule(s)",
             file=sys.stderr,
         )
         return 2

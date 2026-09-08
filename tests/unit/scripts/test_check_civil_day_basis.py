@@ -216,16 +216,95 @@ class TestFingerprintShape:
         b = gate.Finding("p", 1, "rule-b", "d", "same text")
         assert a.fingerprint != b.fingerprint
 
-    def test_the_path_is_not(self):
+    def test_the_line_number_is_not(self):
         a = gate.Finding("one.py", 1, "r", "d", "x = a.date()")
-        b = gate.Finding("two.py", 99, "r", "d", "x = a.date()")
+        b = gate.Finding("one.py", 99, "r", "d", "x = a.date()")
         assert a.fingerprint == b.fingerprint
+
+    def test_the_path_IS(self):
+        """An earlier version of this file asserted the opposite, and it was
+        wrong. With identity as text alone, pasting an already-recorded line into
+        a new file reproduces an existing fingerprint and the gate stays green —
+        the smallest change that adds an unnamed derivation was a copy-paste."""
+        a = gate.Finding("one.py", 1, "r", "d", "x = a.date()")
+        b = gate.Finding("two.py", 1, "r", "d", "x = a.date()")
+        assert a.fingerprint != b.fingerprint
 
     def test_dates_in_the_baseline_header_parse(self, tmp_path):
         (tmp_path / "scripts").mkdir(parents=True)
         (tmp_path / "scripts" / "civil_baseline.txt").write_text(
             "# until:.date()=2027-01-01\nabc\n"
         )
-        fps, untils, missing = gate._load_baseline(tmp_path)
+        fps, untils, counts, missing = gate._load_baseline(tmp_path)
         assert missing == [] and fps == {"abc"}
         assert untils[".date()"] == dt.date(2027, 1, 1)
+
+    def test_counts_in_the_baseline_header_parse(self, tmp_path):
+        (tmp_path / "scripts").mkdir(parents=True)
+        (tmp_path / "scripts" / "civil_baseline.txt").write_text("# count:.date()=226\nabc\n")
+        _fps, _u, counts, missing = gate._load_baseline(tmp_path)
+        assert missing == [] and counts[".date()"] == 226
+
+
+class TestTheCopyPasteLeak:
+    """Panel review, five of seven legs, independently: the ratchet was monotonic
+    in the set of distinct line TEXTS, which is not what it claims to bound."""
+
+    def test_pasting_a_recorded_line_into_a_new_file_fails(self, tmp_path):
+        root = _tree(tmp_path, "x = a.date()\n")
+        findings, _ = gate.scan(root)
+        (root / "scripts" / "civil_baseline.txt").write_text(
+            "# b\n" + "\n".join(f.fingerprint for f in findings) + "\n"
+        )
+        assert gate.main(["--root", str(root)]) == 0
+        # verbatim copy, new file — used to reproduce an existing fingerprint
+        (root / "src" / "sibyl" / "pasted.py").write_text("x = a.date()\n")
+        assert gate.main(["--root", str(root)]) == 2
+
+    def test_a_second_identical_line_in_the_SAME_file_is_caught_by_count(self, tmp_path):
+        """Two identical lines in one file still share a fingerprint — path and
+        text are equal — so identity alone cannot bound them. The per-rule count
+        is what does."""
+        root = _tree(tmp_path, "x = a.date()\n")
+        gate.main(["--root", str(root), "--emit-baseline"])
+        findings, _ = gate.scan(root)
+        (root / "scripts" / "civil_baseline.txt").write_text(
+            "# count:.date()=1\n" + "\n".join({f.fingerprint for f in findings}) + "\n"
+        )
+        assert gate.main(["--root", str(root)]) == 0
+        (root / "src" / "sibyl" / "m.py").write_text("x = a.date()\nx = a.date()\n")
+        assert gate.main(["--root", str(root)]) == 2, (
+            "two identical lines share one fingerprint; only the count can see the second"
+        )
+
+
+class TestTheSqlSpellingsThatWouldBecomeTheDodge:
+    def test_CAST_AS_date_is_caught(self, tmp_path):
+        """If only `::date` is blocked, `CAST(x AS date)` becomes the idiom people
+        reach for to get past the gate, with the defect fully intact."""
+        src = 'q = "SELECT CAST(created_at AS date) FROM t"\n'
+        assert "sql CAST AS date" in _rules(_tree(tmp_path, src))
+
+    def test_a_zoned_CAST_is_not_flagged(self, tmp_path):
+        src = "q = \"SELECT CAST(created_at AT TIME ZONE 'America/New_York' AS date) FROM t\"\n"
+        assert _rules(_tree(tmp_path, src)) == []
+
+    def test_a_bare_zone_name_counts_as_zoned(self, tmp_path):
+        """`'UTC'` has no slash. Requiring one flagged the compliant form the
+        contract itself recommends for INTERNAL_UTC, which would have taught
+        people that baselining is how you handle UTC."""
+        src = "q = \"SELECT (created_at AT TIME ZONE 'UTC')::date FROM t\"\n"
+        assert _rules(_tree(tmp_path, src)) == []
+
+
+class TestTheDateOnlyFormatsThatWereMissed:
+    @pytest.mark.parametrize("fmt", ["%F", "%D", "%x", "%Y-%j"])
+    def test_other_date_only_formats_fire(self, tmp_path, fmt):
+        """`%F` IS `%Y-%m-%d`. `%j` is the day of the YEAR — a date field that the
+        clock-token list wrongly excused."""
+        src = f'import datetime as d\nx = d.datetime.now(d.UTC).strftime("{fmt}")\n'
+        assert "date-only strftime" in _rules(_tree(tmp_path, src)), fmt
+
+    def test_a_real_instant_format_still_does_not_fire(self, tmp_path):
+        src = 'import datetime as d\nx = d.datetime.now(d.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")\n'
+        assert _rules(_tree(tmp_path, src)) == []

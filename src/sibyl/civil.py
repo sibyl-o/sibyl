@@ -70,12 +70,21 @@ _CT: Final = ZoneInfo("America/Chicago")
 _UTC: Final = _dt.UTC
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class _Rule:
     """A zone plus the local wall-clock offset at which its day begins.
 
     ``day_start`` is a ``timedelta`` from local midnight. Zero for an ordinary
     civil day; negative for a session day that opens the previous evening.
+
+    ``eq=False`` is load-bearing, not style. With value equality, ``Enum``
+    ALIASES any member whose value compares equal to an earlier one — and
+    ``ZoneInfo`` caches instances, so ``_Rule(_ET)`` written twice is the same
+    value. The first version of this file declared five bases and produced three:
+    ``NYSE_SESSION`` silently became ``KALSHI_ET`` and ``INTERNAL_UTC.name``
+    returned ``"VENUE_UTC"``. In a contract whose entire purpose is NAMING the
+    calendar, two of the five names did not exist. Identity semantics keep each
+    declared basis a distinct member.
     """
 
     zone: ZoneInfo
@@ -187,11 +196,36 @@ class DayCount(Enum):
     NYSE = "nyse"
 
 
+def _nyse_table_span() -> tuple[int, int]:
+    from sibyl.trading.festina.nyse_calendar import _FULL_HOLIDAYS
+
+    years = {d.year for d in _FULL_HOLIDAYS}
+    return min(years), max(years)
+
+
 def _is_business_day(d: _dt.date, count: DayCount) -> bool:
+    # A pandas Timestamp or a datetime is not equal to — and does not hash like —
+    # a date, so it would miss every holiday-set membership test and silently
+    # answer weekends-only. With 45 `.dt.date` sites in this tree that is not
+    # hypothetical.
+    if isinstance(d, _dt.datetime):
+        d = d.date()
     if d.weekday() >= 5:
         return False
     if count is DayCount.WEEKDAY:
         return True
+    lo, hi = _nyse_table_span()
+    if not (lo <= d.year <= hi):
+        # Refusing is the whole point. The holiday table is hardcoded, and
+        # answering outside it means every holiday in the range reads as a
+        # trading day — Christmas 2019 included. A backtest would get day counts
+        # inflated by exactly the holiday count, with no error anywhere. That is
+        # the silencing direction, and it ranks above the noise of a raise.
+        raise ValueError(
+            f"DayCount.NYSE has no holiday data for {d.year}; the table covers "
+            f"{lo}-{hi}. Answering here would count {d.year}'s market holidays as "
+            "trading days. Extend the table or pass DayCount.WEEKDAY explicitly."
+        )
     from sibyl.trading.festina.nyse_calendar import is_trading_day
 
     return bool(is_trading_day(d))
