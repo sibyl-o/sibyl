@@ -783,8 +783,8 @@ class LedgerProbe:
                 bits.append(
                     f"{s.domain} has settled NOTHING of any kind for "
                     f"{any_age:.1f}d (newest {_stamp(s.newest_settled_at)}) — its "
-                    f"producer stopped, which is the death signature; this one is "
-                    f"true whatever record_only says, and clears when a row arrives"
+                    f"producer stopped, which is the death signature, and this one "
+                    f"is true whatever record_only says and clears when a row arrives"
                 )
             elif verdict == STALLED:
                 bits.append(
@@ -802,8 +802,8 @@ class LedgerProbe:
                     f"arriving ({any_age:.1f}d old). record_only is a RECORDING-MODE "
                     f"flag: with it constant, a decision path that died and a writer "
                     f"changed to record every row as a forecast are the same "
-                    f"measurement. This ledger CANNOT say whether {s.domain} is alive; "
-                    f"it is not saying that it is"
+                    f"measurement. This ledger CANNOT say whether {s.domain} is "
+                    f"alive, and it is not saying that it is"
                 )
             elif verdict == NEVER_REAL:
                 bits.append(

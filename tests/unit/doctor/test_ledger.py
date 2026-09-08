@@ -731,7 +731,7 @@ class TestRecordingModeIsNotLiveness:
             verdict = classify_liveness(
                 real_rows=29_006,
                 settled_rows=1_872_369,
-                real_age_days=55.8 + extra_days,
+                real_age_days=54.8 + extra_days,  # crypto's real age on 2026-09-08
                 any_age_days=0.5,  # record-only rows still arriving today
             )
             assert verdict == UNMEASURABLE, extra_days
@@ -886,6 +886,19 @@ class TestAgainstTheLiveCohort:
         assert f.measured["crypto_real_rows"] == 29_006
         assert f.measured["crypto_shadow_rows"] == 1_872_369 - 29_006
         assert f.measured["crypto_shadow_rows"] == 1_843_363
+
+    def test_one_inferred_chunk_per_flagged_domain(self):
+        """`inferred` joins the per-domain verdicts with "; ", so no verdict may
+        CONTAIN that separator. Caught by rendering the live cohort and reading
+        it: three flagged domains produced five chunks, and two of them began
+        mid-sentence."""
+        f = LedgerProbe()._shadow_masking_finding(_live_stats(), LIVE_DB_NOW)
+        chunks = (f.inferred or "").split("; ")
+        assert len(chunks) == 3, chunks  # crypto, economics, mlb — not weather
+        for chunk in chunks:
+            assert chunk.split(" ")[0] in LIVE_COHORT, (
+                f"chunk does not open with a domain: {chunk!r}"
+            )
 
     def test_the_live_cohort_run_through_the_whole_probe(self):
         """Not the helper — `run()`, so the wiring is exercised too."""
