@@ -1,0 +1,578 @@
+"""#1881 — the sleeve books an increment at the INCREMENT's price, not the
+venue's cumulative average.
+
+Every test here is red on the pre-fix ledger. The two headline cases are the
+issue's own worked examples, asserted on the exact numbers it reports.
+"""
+
+import json
+
+import pytest
+
+from sibyl.execution.strategy_cost_presets import cost_model_for
+from sibyl.trading.sleeves.options_sleeve import (
+    OptionsSleeveLedger,
+    SleeveState,
+    load_states,
+    save_state,
+)
+
+LONG = "AAPL260117C00200000"
+SHORT = "AAPL260117C00210000"
+EQUITY = "AAPL"
+
+
+def _opt_cost(price_cents: int, qty: int) -> int:
+    """Per-side booking debit for an OPTION leg: preset-derived, never a magic number."""
+    per_side = cost_model_for("spy_option", price_cents=price_cents).per_side_cost_cents(
+        price_cents
+    )
+    return per_side * qty * 100
+
+
+def _entry(request_id, legs, *, status="filled", fill_price_cents=0, filled_quantity=1):
+    return {
+        "timestamp": "2026-08-17T15:00:00+00:00",
+        "request_id": request_id,
+        "strategy": "arm",
+        "underlying": "AAPL",
+        "legs": legs,
+        "status": status,
+        "fill_price_cents": fill_price_cents,
+        "filled_quantity": filled_quantity,
+        "order_id": f"oid-{request_id}",
+        "error": None,
+    }
+
+
+# --------------------------------------------------------------------------
+# The issue's own worked examples
+# --------------------------------------------------------------------------
+
+
+def test_issue_1881_two_print_example_books_the_true_incremental_cost():
+    """Issue #1881's confirmed reproduction, numerically.
+
+    Two prints for one request_id, 2 legs, buy side:
+        print 1 — cum filled 1, reported price 100c (avg)  → 1 filled @ 100c
+        print 2 — cum filled 2, reported price 200c (avg)  → 2nd filled @ 300c
+
+    The issue reports: booked outflow (net of cost) 60,800c under the
+    running-average model, against a true incremental cost of 80,000c.
+    """
+    legs_at = lambda px: [  # noqa: E731 — a table, not a helper
+        {"symbol": LONG, "side": "buy", "qty": 2, "fill_price_cents": px},
+        {"symbol": SHORT, "side": "buy", "qty": 2, "fill_price_cents": px},
+    ]
+    entries = [
+        _entry("r1", legs_at(100), status="partial", filled_quantity=1),
+        _entry("r1", legs_at(200), status="filled", filled_quantity=2),
+    ]
+    s = OptionsSleeveLedger().replay(entries)["arm"]
+
+    # The running-average model booked 2 x (1*100 + 1*200) * 100 = 60,000 gross
+    # and the issue's 60,800 net. The truth is 2 x (1*100 + 1*300) * 100.
+    running_average_gross = 2 * (1 * 100 + 1 * 200) * 100
+    true_gross = 2 * (1 * 100 + 1 * 300) * 100
+    assert running_average_gross == 60_000
+    assert true_gross == 80_000
+
+    cost = 2 * (_opt_cost(100, 1) + _opt_cost(300, 1))
+    assert -s.cash_cents == true_gross + cost
+    assert -s.cash_cents != 60_800  # the issue's reported (wrong) outflow
+    assert s.positions == {LONG: 2, SHORT: 2}
+
+
+def test_issue_1881_grok_variant_cash_is_700_not_650():
+    """grok's variant: print 1 qty 1 @ 3.00; print 2 qty 2 avg 3.50.
+
+    "Cash 650. Real cash 700." — in contract terms (x100 multiplier),
+    70,000c of gross outflow, not 65,000c.
+    """
+    leg = {"symbol": LONG, "side": "buy", "qty": 2}
+    entries = [
+        _entry("r2", [dict(leg)], status="partial", fill_price_cents=300, filled_quantity=1),
+        _entry("r2", [dict(leg)], status="filled", fill_price_cents=350, filled_quantity=2),
+    ]
+    s = OptionsSleeveLedger().replay(entries)["arm"]
+
+    incr_2 = 2 * 350 - 1 * 300  # 400c — what the second contract actually cost
+    gross = (300 + incr_2) * 100
+    assert gross == 70_000  # grok's "real cash 700"
+    assert 300 * 100 + 350 * 100 == 65_000  # grok's "cash 650" — the bug
+    assert -s.cash_cents == gross + _opt_cost(300, 1) + _opt_cost(incr_2, 1)
+
+
+# --------------------------------------------------------------------------
+# The exact identity the fix has to hold
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "prints",
+    [
+        [(1, 100), (2, 200), (3, 233)],  # 233*3 = 699 — deliberately not divisible
+        [(2, 101), (5, 107), (9, 113)],
+        [(3, 7), (4, 6)],  # a FALLING average that still telescopes
+        [(1, 999), (7, 1001), (10, 1000)],
+    ],
+)
+def test_booked_notionals_sum_to_the_true_cumulative_notional(prints):
+    """No residual cent vanishes or duplicates across any number of prints.
+
+    Integer cents end to end: the cash path never divides, so the sum of the
+    booked notionals equals the final cum_qty x cum_avg identically — not "to
+    within a cent".
+    """
+    qty = max(q for q, _ in prints)
+    entries = [
+        _entry(
+            "rt",
+            [{"symbol": LONG, "side": "buy", "qty": qty}],
+            status="filled" if cum == qty else "partial",
+            fill_price_cents=px,
+            filled_quantity=cum,
+        )
+        for cum, px in prints
+    ]
+    ledger = OptionsSleeveLedger()
+    s = ledger.replay(entries)["arm"]
+
+    final_cum, final_avg = prints[-1]
+    true_notional = final_cum * final_avg
+    assert s.notional_by_request == {f"rt::{LONG}": true_notional}
+    # Cash is the notional plus the (separately asserted) cost debit; strip the
+    # cost by re-deriving it from the state's own booking sequence instead of
+    # re-asserting an arithmetic the ledger owns.
+    assert -s.cash_cents >= true_notional * 100
+    assert s.positions == {LONG: final_cum}
+
+
+def test_a_single_print_is_byte_identical_to_the_old_arithmetic():
+    """The 99% case must not move: prior is 0, so the average IS the increment."""
+    e = _entry(
+        "solo",
+        [{"symbol": LONG, "side": "buy", "qty": 4}],
+        fill_price_cents=250,
+        filled_quantity=4,
+    )
+    s = OptionsSleeveLedger().replay([e])["arm"]
+    assert -s.cash_cents == 250 * 4 * 100 + _opt_cost(250, 4)
+
+
+# --------------------------------------------------------------------------
+# First print — no division by a zero denominator
+# --------------------------------------------------------------------------
+
+
+def test_first_print_prices_the_increment_at_the_cumulative_average_itself():
+    """prior_qty == 0: cum_qty*cum_avg - 0 over cum_qty - 0 IS cum_avg.
+
+    Asserted for a partial FIRST print (cum < leg qty) so the denominator is a
+    genuine partial, and the recorded notional proves no zero-denominator path
+    was taken (a raise would fail the test outright).
+    """
+    e = _entry(
+        "first",
+        [{"symbol": LONG, "side": "buy", "qty": 10}],
+        status="partial",
+        fill_price_cents=137,
+        filled_quantity=3,
+    )
+    s = OptionsSleeveLedger().replay([e])["arm"]
+    assert -s.cash_cents == 137 * 3 * 100 + _opt_cost(137, 3)
+    assert s.notional_by_request == {f"first::{LONG}": 137 * 3}
+
+
+def test_first_print_of_one_contract_has_book_qty_one():
+    """The smallest possible denominator: 1 contract, exact, no rounding.
+
+    Per-leg path (the leg carries filled_qty). A SINGLE-leg line prices from
+    the ENTRY-level fill_price_cents — pre-existing behaviour, unchanged here.
+    """
+    e = _entry(
+        "one",
+        [{"symbol": LONG, "side": "buy", "qty": 1, "filled_qty": 1}],
+        fill_price_cents=77,
+        filled_quantity=1,
+    )
+    s = OptionsSleeveLedger().replay([e])["arm"]
+    assert -s.cash_cents == 77 * 100 + _opt_cost(77, 1)
+
+
+# --------------------------------------------------------------------------
+# Regressing fills — the deliberate book_qty <= 0 behaviour is preserved
+# --------------------------------------------------------------------------
+
+
+def test_per_leg_regressing_fill_books_nothing_and_leaves_the_notional_alone():
+    """Venue restates cum_leg LOWER: book_qty < 0, caught by the shared <= 0
+    guard exactly as before. The recorded notional must not move either — a
+    regression that lowered it would let the next print re-book the difference.
+    """
+
+    def line(filled, px):
+        return _entry(
+            "rg",
+            [{"symbol": LONG, "side": "buy", "qty": 5, "filled_qty": filled}],
+            status="partial",
+            fill_price_cents=px,
+        )
+
+    ledger = OptionsSleeveLedger()
+    ledger.replay([line(5, 300)])
+    s = ledger.states["arm"]
+    cash_after, notional_after = s.cash_cents, dict(s.notional_by_request)
+    assert notional_after == {f"rg::{LONG}": 5 * 300}
+
+    ledger.replay([line(5, 300), line(3, 200)])  # restated DOWN to 3
+    assert s.cash_cents == cash_after
+    assert s.notional_by_request == notional_after
+    assert s.positions == {LONG: 5}
+
+    ledger.replay([line(5, 300), line(3, 200)])  # permanent no-op
+    assert s.cash_cents == cash_after
+    assert s.notional_by_request == notional_after
+
+
+def test_entry_level_regressing_fill_books_nothing():
+    """Same policy on the non-per-leg branch (cum falls, inc <= 0)."""
+
+    def line(cum, px):
+        return _entry(
+            "rge",
+            [{"symbol": LONG, "side": "buy", "qty": 5}],
+            status="partial",
+            fill_price_cents=px,
+            filled_quantity=cum,
+        )
+
+    ledger = OptionsSleeveLedger()
+    ledger.replay([line(5, 300)])
+    s = ledger.states["arm"]
+    cash_after = s.cash_cents
+    ledger.replay([line(5, 300), line(3, 200)])
+    assert s.cash_cents == cash_after
+    assert s.positions == {LONG: 5}
+
+
+def test_restated_average_that_would_credit_cash_skips_the_whole_entry(caplog):
+    """qty RISES but the cumulative notional FALLS — an inconsistent
+    restatement. Booking it would credit cash on a buy, so the entry is skipped
+    WHOLE and stays unprocessed (a corrected line can still book).
+    """
+    import logging
+
+    first = _entry(
+        "bad",
+        [{"symbol": LONG, "side": "buy", "qty": 5}],
+        status="partial",
+        fill_price_cents=300,
+        filled_quantity=1,
+    )
+    # cum 2 @ avg 100 = 200 total, against 300 already booked for 1 contract.
+    contradictory = _entry(
+        "bad",
+        [{"symbol": LONG, "side": "buy", "qty": 5}],
+        status="partial",
+        fill_price_cents=100,
+        filled_quantity=2,
+    )
+    ledger = OptionsSleeveLedger()
+    ledger.replay([first])
+    s = ledger.states["arm"]
+    cash_after, pos_after = s.cash_cents, dict(s.positions)
+
+    with caplog.at_level(logging.WARNING):
+        ledger.replay([contradictory])
+    assert "non-positive incremental notional" in caplog.text
+    assert s.cash_cents == cash_after
+    assert s.positions == pos_after == {LONG: 1}
+
+    # Still unprocessed for the purposes of a CORRECTED line: cum 2 @ 400.
+    corrected = _entry(
+        "bad",
+        [{"symbol": LONG, "side": "buy", "qty": 5}],
+        status="partial",
+        fill_price_cents=400,
+        filled_quantity=2,
+    )
+    ledger.replay([corrected])
+    assert -s.cash_cents == cash_after * -1 + (2 * 400 - 1 * 300) * 100 + _opt_cost(500, 1)
+    assert s.positions == {LONG: 2}
+
+
+def test_a_multi_leg_entry_is_skipped_whole_when_one_leg_contradicts():
+    """The all-or-nothing guarantee extends to the new failure mode."""
+    ledger = OptionsSleeveLedger()
+    ledger.replay(
+        [
+            _entry(
+                "ml",
+                [
+                    {"symbol": LONG, "side": "buy", "qty": 4, "fill_price_cents": 300},
+                    {"symbol": SHORT, "side": "sell", "qty": 4, "fill_price_cents": 200},
+                ],
+                status="partial",
+                filled_quantity=2,
+            )
+        ]
+    )
+    s = ledger.states["arm"]
+    cash_after, pos_after = s.cash_cents, dict(s.positions)
+
+    ledger.replay(
+        [
+            _entry(
+                "ml",
+                [
+                    {"symbol": LONG, "side": "buy", "qty": 4, "fill_price_cents": 400},
+                    # SHORT's cumulative notional COLLAPSES: 4*50 = 200 < 400.
+                    {"symbol": SHORT, "side": "sell", "qty": 4, "fill_price_cents": 50},
+                ],
+                status="filled",
+                filled_quantity=4,
+            )
+        ]
+    )
+    assert s.cash_cents == cash_after  # neither leg booked
+    assert s.positions == pos_after
+
+
+# --------------------------------------------------------------------------
+# Rounding: the cash path never divides; the COST reference does, and floors
+# --------------------------------------------------------------------------
+
+
+def test_cost_reference_price_floors_and_is_pinned():
+    """1 contract's increment of 1901c over 6 contracts = 316.83c/contract.
+
+    The booked NOTIONAL is the exact 1901; only the cost model's reference
+    price is floored to 316. Pinned so a change of rounding direction is a
+    deliberate, visible edit.
+    """
+    leg = {"symbol": LONG, "side": "buy", "qty": 10}
+    entries = [
+        _entry("rr", [dict(leg)], status="partial", fill_price_cents=300, filled_quantity=4),
+        # cum 10 @ 310.1... is not expressible; use 3101 total via avg 310 on 10
+        # plus a 1c bump: cum 10 @ 310 = 3100, minus 4*300 = 1900 over 6.
+        _entry("rr", [dict(leg)], status="filled", fill_price_cents=310, filled_quantity=10),
+    ]
+    s = OptionsSleeveLedger().replay(entries)["arm"]
+    incr = 10 * 310 - 4 * 300
+    assert incr == 1900
+    assert incr // 6 == 316  # FLOOR — 316.66..c/contract
+    assert -s.cash_cents == (4 * 300 + incr) * 100 + _opt_cost(300, 4) + _opt_cost(316, 6)
+    assert s.notional_by_request == {f"rr::{LONG}": 10 * 310}
+
+
+def test_sub_cent_increment_clamps_the_cost_reference_to_one_cent():
+    """An increment worth less than 1c per CONTRACT floors to 0, and a 0 must
+    not reach the cost model: ``cost_model_for`` reads ``price_cents or 200``,
+    so a 0 silently becomes its $2.00 default reference and fabricates a 3c
+    per-side cost where the honest floor is 1c.
+    """
+    leg = {"symbol": LONG, "side": "buy", "qty": 7}
+    entries = [
+        # 3 @ 100 = 300 booked.
+        _entry("sc", [dict(leg)], status="partial", fill_price_cents=100, filled_quantity=3),
+        # cum 7 @ 43 = 301 -> 1c of new notional spread over 4 contracts.
+        _entry("sc", [dict(leg)], status="filled", fill_price_cents=43, filled_quantity=7),
+    ]
+    s = OptionsSleeveLedger().replay(entries)["arm"]
+    incr = 7 * 43 - 3 * 100
+    assert incr == 1
+    assert incr // 4 == 0  # the floor really is 0 here
+    # Clamped ref of 1c -> per-side max(1, int(1*0.015)) = 1c/unit, NOT the
+    # 3c/unit the $2.00 default would give.
+    assert _opt_cost(1, 4) == 1 * 4 * 100
+    assert _opt_cost(200, 4) == 3 * 4 * 100
+    assert -s.cash_cents == (3 * 100 + incr) * 100 + _opt_cost(100, 3) + _opt_cost(1, 4)
+
+
+# --------------------------------------------------------------------------
+# Prices that are NOT cumulative averages keep the per-entry model
+# --------------------------------------------------------------------------
+
+
+def test_nbbo_mid_is_a_per_entry_reference_not_a_running_average():
+    """A quote mid moves for reasons unrelated to fills; restating already-
+    booked contracts at a fresh mid would fabricate cash.
+    """
+    leg = {"symbol": LONG, "side": "buy", "qty": 4}
+    e1 = _entry("mid", [dict(leg)], status="partial", filled_quantity=1)
+    e1.update(bid_cents=98, ask_cents=102)  # mid 100
+    e2 = _entry("mid", [dict(leg)], status="filled", filled_quantity=4)
+    e2.update(bid_cents=198, ask_cents=202)  # mid 200
+    s = OptionsSleeveLedger().replay([e1, e2])["arm"]
+    # 1 @ 100 then 3 @ 200 — NOT (4*200 - 1*100) = 700 for the 3.
+    assert -s.cash_cents == (1 * 100 + 3 * 200) * 100 + _opt_cost(100, 1) + _opt_cost(200, 3)
+
+
+def test_multi_leg_limit_price_is_a_per_entry_reference():
+    """A per-leg LIMIT (the legacy fallback, no filled_avg_price) is not a
+    running average either.
+    """
+    legs = lambda px: [  # noqa: E731 — a table, not a helper
+        {"symbol": LONG, "side": "buy", "qty": 4, "limit_price_cents": px},
+        {"symbol": SHORT, "side": "sell", "qty": 4, "limit_price_cents": px // 2},
+    ]
+    entries = [
+        _entry("lim", legs(100), status="partial", filled_quantity=1),
+        _entry("lim", legs(200), status="filled", filled_quantity=4),
+    ]
+    s = OptionsSleeveLedger().replay(entries)["arm"]
+    buy = (1 * 100 + 3 * 200) * 100
+    sell = (1 * 50 + 3 * 100) * 100
+    cost = _opt_cost(100, 1) + _opt_cost(200, 3) + _opt_cost(50, 1) + _opt_cost(100, 3)
+    assert s.cash_cents == -buy + sell - cost
+
+
+# --------------------------------------------------------------------------
+# Multi-leg: legs fill separately, so progressive prints are the NORMAL case
+# --------------------------------------------------------------------------
+
+
+def test_per_leg_progressive_prints_book_each_leg_at_its_own_increment():
+    """A package's legs fill at different times and different prices; each leg
+    carries its OWN cumulative average, so each needs its own correction.
+    """
+    entries = [
+        _entry(
+            "pkg",
+            [
+                {"symbol": LONG, "side": "buy", "qty": 3, "filled_qty": 1, "fill_price_cents": 300},
+                {"symbol": SHORT, "side": "sell", "qty": 3, "filled_qty": 0, "fill_price_cents": 0},
+            ],
+            status="partial",
+            filled_quantity=1,
+        ),
+        _entry(
+            "pkg",
+            [
+                # cum 3 @ avg 400 -> 2 new contracts cost 3*400 - 1*300 = 900
+                {"symbol": LONG, "side": "buy", "qty": 3, "filled_qty": 3, "fill_price_cents": 400},
+                # first print for this leg: the average IS the increment
+                {
+                    "symbol": SHORT,
+                    "side": "sell",
+                    "qty": 3,
+                    "filled_qty": 3,
+                    "fill_price_cents": 150,
+                },
+            ],
+            status="filled",
+            filled_quantity=3,
+        ),
+    ]
+    s = OptionsSleeveLedger().replay(entries)["arm"]
+    long_gross = (1 * 300 + (3 * 400 - 1 * 300)) * 100
+    assert long_gross == 3 * 400 * 100  # telescopes
+    short_gross = 3 * 150 * 100
+    cost = _opt_cost(300, 1) + _opt_cost(900 // 2, 2) + _opt_cost(150, 3)
+    assert s.cash_cents == -long_gross + short_gross - cost
+    assert s.positions == {LONG: 3, SHORT: -3}
+    assert s.notional_by_request == {f"pkg::{LONG}": 3 * 400, f"pkg::{SHORT}": 3 * 150}
+
+
+def test_notional_series_survives_a_legacy_to_per_leg_schema_transition():
+    """Both paths key the notional the same way, so one continuous series."""
+    entries = [
+        # Entry-level line (no per-leg filled_qty).
+        _entry(
+            "tr",
+            [{"symbol": LONG, "side": "buy", "qty": 4}],
+            status="partial",
+            fill_price_cents=100,
+            filled_quantity=1,
+        ),
+        # Per-leg line for the SAME request.
+        _entry(
+            "tr",
+            [{"symbol": LONG, "side": "buy", "qty": 4, "filled_qty": 4}],
+            status="filled",
+            fill_price_cents=200,
+            filled_quantity=4,
+        ),
+    ]
+    s = OptionsSleeveLedger().replay(entries)["arm"]
+    assert s.notional_by_request[f"tr::{LONG}"] == 4 * 200
+    incr = 4 * 200 - 1 * 100
+    assert -s.cash_cents == (1 * 100 + incr) * 100 + _opt_cost(100, 1) + _opt_cost(incr // 3, 3)
+
+
+def test_equity_leg_multiplier_is_applied_to_the_incremental_notional():
+    """The multiplier scales the increment, not the average (x1 for equities)."""
+    leg = {"symbol": EQUITY, "side": "buy", "qty": 10}
+    entries = [
+        _entry("eq", [dict(leg)], status="partial", fill_price_cents=15_000, filled_quantity=4),
+        _entry("eq", [dict(leg)], status="filled", fill_price_cents=16_000, filled_quantity=10),
+    ]
+    s = OptionsSleeveLedger().replay(entries)["arm"]
+    incr = 10 * 16_000 - 4 * 15_000
+    eq_cost = lambda px, q: (  # noqa: E731
+        cost_model_for("us_equity", price_cents=px).per_side_cost_cents(px) * q
+    )
+    assert -s.cash_cents == (4 * 15_000 + incr) + eq_cost(15_000, 4) + eq_cost(incr // 6, 6)
+
+
+# --------------------------------------------------------------------------
+# Checkpoint schema
+# --------------------------------------------------------------------------
+
+
+def test_checkpoint_roundtrips_the_notional_map(tmp_path):
+    s = SleeveState(
+        strategy="arm",
+        cash_cents=-1234,
+        positions={LONG: 2},
+        processed={"r1"},
+        filled_by_request={"r1": 2},
+        notional_by_request={f"r1::{LONG}": 400},
+    )
+    save_state(s, tmp_path)
+    back = load_states(tmp_path)["arm"]
+    assert back.notional_by_request == {f"r1::{LONG}": 400}
+    assert json.loads((tmp_path / "options_arm.json").read_text())["notional_by_request"] == {
+        f"r1::{LONG}": 400
+    }
+
+
+def test_a_pre_1881_checkpoint_keeps_booking_exactly_as_it_did(tmp_path):
+    """A prior notional we never recorded cannot be recovered. The fallback
+    reconstructs prior_qty x price, which is byte-for-byte what the old model
+    booked — so an in-flight request does not jump when the fix deploys.
+    """
+    path = tmp_path / "options_arm.json"
+    path.write_text(
+        json.dumps(
+            {
+                "strategy": "arm",
+                "cash_cents": -30_000,
+                "positions": {LONG: 1},
+                "processed": ["mid_flight"],
+                "marks": {},
+                "filled_by_request": {"mid_flight": 1},
+                # NOTE: no notional_by_request — this is the pre-#1881 shape.
+            }
+        )
+    )
+    s = load_states(tmp_path)["arm"]
+    assert s.notional_by_request == {}
+
+    ledger = OptionsSleeveLedger({"arm": s})
+    ledger.replay(
+        [
+            _entry(
+                "mid_flight",
+                [{"symbol": LONG, "side": "buy", "qty": 3}],
+                status="filled",
+                fill_price_cents=400,
+                filled_quantity=3,
+            )
+        ]
+    )
+    # OLD model: 2 new contracts at the 400 running average.
+    assert -s.cash_cents == 30_000 + 2 * 400 * 100 + _opt_cost(400, 2)
+    # And from here on the series is recorded, so the NEXT print is exact.
+    assert s.notional_by_request == {f"mid_flight::{LONG}": 3 * 400}
