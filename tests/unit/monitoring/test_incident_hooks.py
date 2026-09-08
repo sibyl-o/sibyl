@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+import types
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -25,12 +27,118 @@ async def test_webhook_invokes_incident_hook_on_critical():
 
 
 @pytest.mark.asyncio
-async def test_webhook_incident_hook_failure_never_breaks_notify():
+async def test_webhook_incident_hook_failure_never_breaks_notify(monkeypatch):
+    """The doctrine is "never BREAK the webhook" — not "never report".
+
+    Both halves are pinned here, because the distinction is the whole point. A
+    raising hook must not propagate and must not abort the notification path
+    below it: the Slack projection is still worth having when the record write
+    failed. What it must NOT do is stamp success. The return value used to be
+    completely independent of the hook's outcome on every path — this one fell
+    through to the legacy no-URL `return True` — so a caller counting returns
+    could not see a failed system-of-record write. `doctor_digest` renders
+    exactly that count as "N incident(s) could not be delivered to the incident
+    queue", and on a hook-only host it counted zero while PG received nothing.
+
+    A successful webhook does not launder it either: the POST below SUCCEEDS
+    here and the result is still False, because Slack is the projection and PG
+    `incidents` is the record.
+    """
+    # An ambient channel would route this critical away from the URL path.
+    for var in ("SLACK_CHANNEL_PAGES", "SLACK_BOT_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+
+    def hook(event_type, message, severity, details):
+        raise RuntimeError("ingress down")
+
+    posted: list[str] = []
+
+    class _Resp:
+        status_code = 200
+        text = "ok"
+
+    class _Client:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json=None, headers=None):
+            posted.append(url)
+            return _Resp()
+
+    fake_httpx = types.SimpleNamespace(AsyncClient=_Client, TimeoutException=TimeoutError)
+
+    n = WebhookNotifier(WebhookConfig(urls=["https://example.invalid/hook"]), incident_hook=hook)
+    with patch.dict(sys.modules, {"httpx": fake_httpx}):
+        ok = await n.notify("ledger_drift", "drift", severity="critical")
+
+    assert posted == ["https://example.invalid/hook"], (
+        "the hook's failure aborted the send path — the doctrine it must preserve"
+    )
+    assert ok is False, "a failed system-of-record write reported as delivered"
+
+
+@pytest.mark.asyncio
+async def test_webhook_hook_only_host_reports_a_RAISING_hook_as_undelivered(monkeypatch):
+    """The configuration where the hook is the ONLY surface — no URLs, no channel.
+
+    This is the path `can_deliver` newly admits (a live hook counts as a delivery
+    surface because it is the system of record). Its failure is therefore total:
+    nothing reached PG, and there is no Slack projection to notice from.
+    """
+    for var in ("SLACK_CHANNEL_PAGES", "SLACK_BOT_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+
     def hook(event_type, message, severity, details):
         raise RuntimeError("ingress down")
 
     n = WebhookNotifier(WebhookConfig(urls=[]), incident_hook=hook)
+    assert await n.notify("ledger_drift", "drift", severity="critical") is False
+
+
+def test_notify_sync_carries_the_hook_failure_to_a_non_async_caller(monkeypatch):
+    """Deliberately NOT an async test — the sync wrapper is the reporting path.
+
+    `notify_sync` only returns a real result when no loop is running: inside one
+    it schedules a fire-and-forget task and returns True, which no return value
+    could carry. `doctor_digest` runs from a systemd unit with no loop, so it is
+    on the branch that can report — but only if `notify()` gives it something to
+    report, which before this it never did for a hook failure.
+    """
+    for var in ("SLACK_CHANNEL_PAGES", "SLACK_BOT_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+
+    def hook(event_type, message, severity, details):
+        raise RuntimeError("ingress down")
+
+    n = WebhookNotifier(WebhookConfig(urls=[]), incident_hook=hook)
+    assert n.can_deliver("ledger_drift", "critical") is True
+    assert n.notify_sync("ledger_drift", "drift", severity="critical") is False
+
+
+@pytest.mark.asyncio
+async def test_webhook_hook_only_host_still_reports_SUCCESS_when_the_hook_works(monkeypatch):
+    """The over-correction guard, and the legacy no-op it must not disturb.
+
+    A working hook with nothing else configured is a SUCCESSFUL delivery — the
+    record got it — and a notifier with no hook and nothing configured has not
+    suffered a failed send either. Returning False for either would make every
+    such caller log a phantom error, which is the behaviour the no-URL tail was
+    written to prevent.
+    """
+    for var in ("SLACK_CHANNEL_PAGES", "SLACK_BOT_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+
+    n = WebhookNotifier(WebhookConfig(urls=[]), incident_hook=lambda *a: None)
     assert await n.notify("ledger_drift", "drift", severity="critical") is True
+
+    bare = WebhookNotifier(WebhookConfig(urls=[]))
+    assert await bare.notify("ledger_drift", "drift", severity="critical") is True
 
 
 @pytest.mark.asyncio

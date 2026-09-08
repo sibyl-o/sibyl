@@ -182,6 +182,101 @@ class TestNotifyRouting:
         assert "<@" not in post["json"]["text"]
 
     @pytest.mark.asyncio()
+    async def test_a_REJECTED_channel_send_with_no_backup_url_reports_FAILURE(
+        self, monkeypatch, tmp_path
+    ):
+        """Slack accepted the request and refused the message — that is a failure.
+
+        `_send_to_channel` returns False for it (Slack answers 200 with
+        ``ok: false``), the send is persisted to the fallback file and
+        ``_total_failed`` is incremented — and then, with no backup URL to fall
+        through to, control reached the legacy "no URLs configured" tail and
+        returned True anyway. Every caller that counts this return value was told
+        an alert landed that Slack had explicitly rejected.
+        """
+        monkeypatch.setenv("SLACK_CHANNEL_PAGES", "C_PAGES")
+        monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-stub")
+
+        class FakeResp:
+            status_code = 200
+            text = "ok"
+
+            def json(self):
+                return {"ok": False, "error": "channel_not_found"}
+
+        class FakeClient:
+            def __init__(self, timeout=None):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            async def post(self, url, json=None, headers=None):
+                return FakeResp()
+
+        fake = types.SimpleNamespace(AsyncClient=FakeClient, TimeoutException=TimeoutError)
+        with patch.dict(sys.modules, {"httpx": fake}):
+            n = WebhookNotifier(
+                WebhookConfig(urls=[], fallback_path=str(tmp_path / "failed.jsonl"))
+            )
+            ok = await n.notify(EVENT_KILL_SWITCH, "drawdown -8%")
+
+        assert ok is False, "a rejected Slack message was reported as delivered"
+        assert n.stats["total_failed"] == 1
+
+    @pytest.mark.asyncio()
+    async def test_a_REJECTED_channel_send_still_falls_through_to_a_backup_url(
+        self, monkeypatch, tmp_path
+    ):
+        """The over-correction guard: a backup URL that WORKS is still a success.
+
+        The channel path deliberately falls through to the webhook URLs "as a
+        backup if any are configured", so the rejection above must not redden a
+        send that a configured backup completed.
+        """
+        monkeypatch.setenv("SLACK_CHANNEL_PAGES", "C_PAGES")
+        monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-stub")
+
+        class FakeResp:
+            def __init__(self, url):
+                self.status_code = 200
+                self.text = "ok"
+                self._url = url
+
+            def json(self):
+                if "slack.com" in self._url:
+                    return {"ok": False, "error": "channel_not_found"}
+                return {"ok": True}
+
+        class FakeClient:
+            def __init__(self, timeout=None):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            async def post(self, url, json=None, headers=None):
+                return FakeResp(url)
+
+        fake = types.SimpleNamespace(AsyncClient=FakeClient, TimeoutException=TimeoutError)
+        with patch.dict(sys.modules, {"httpx": fake}):
+            n = WebhookNotifier(
+                WebhookConfig(
+                    urls=["https://example.invalid/hook"],
+                    fallback_path=str(tmp_path / "failed.jsonl"),
+                )
+            )
+            ok = await n.notify(EVENT_KILL_SWITCH, "drawdown -8%")
+
+        assert ok is True
+
+    @pytest.mark.asyncio()
     async def test_missing_channel_falls_back_to_url_behavior(self, monkeypatch):
         """No SLACK_CHANNEL_* env → existing single-URL path is used."""
         for v in ("SLACK_CHANNEL_PAGES", "SLACK_CHANNEL_OPS", "SLACK_CHANNEL_DIGEST"):

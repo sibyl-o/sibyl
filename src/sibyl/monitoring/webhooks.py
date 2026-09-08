@@ -460,8 +460,15 @@ class WebhookNotifier:
         default) maps event types to their default severity via
         :func:`severity_for` so existing callers keep working.
 
-        Returns True if at least one delivery succeeded (or if notifications
-        are disabled/no URLs configured).  Never raises.
+        Returns True if every surface that was ATTEMPTED succeeded, or if none
+        was attempted (disabled / nothing configured / the type is filtered out
+        of ``notify_events``) — "nothing to send to" is not a failed send, and
+        callers that need to tell those apart ask :meth:`can_deliver` first.
+        Returns False if a surface was attempted and failed: a webhook POST with
+        no other URL succeeding, a Slack channel rejection with no backup URL to
+        fall through to, or the incident hook raising. The hook counts because it
+        is the SYSTEM OF RECORD (see the block below), so neither a successful
+        Slack post nor a successful webhook may vouch for it.  Never raises.
         """
         if not self.config.enabled:
             return True
@@ -528,19 +535,38 @@ class WebhookNotifier:
         #
         # Deliberately still BELOW the ALL_EVENT_TYPES check above: a wholly
         # unregistered event type is a caller bug and must not reach the SoR.
+        #
+        # `hook_failed` is what makes the outcome REPORTABLE, and it changes
+        # nothing about the control flow: the exception is still swallowed, every
+        # Slack/webhook branch below still runs, and "never break webhook on hook
+        # failure" still holds — that doctrine is about not aborting the send, not
+        # about the return value. Without it the hook's success or failure had
+        # ZERO influence on what this method returned on every single path, so a
+        # caller counting returns could not see a failed system-of-record write:
+        # `doctor_digest` renders "N incident(s) could not be delivered to the
+        # incident queue" from exactly that count, and on a hook-only host (the
+        # configuration `can_deliver` newly admits) it reported every CRITICAL
+        # delivered while PG got none. A successful Slack post masked it too.
+        hook_failed = False
         if self._incident_hook is not None:
             try:
                 self._incident_hook(event_type, message, sev, details)
             except Exception:  # noqa: BLE001 — never break webhook on hook failure
-                # exc_info: these failures are swallowed by design, so the log
-                # is the ONLY signal. This bug class already hid for 5 days;
-                # a bare message without a traceback is how that happens.
+                hook_failed = True
+                # exc_info: the traceback is the only diagnosis. The failure is
+                # no longer silent in the RETURN value, but the log is still the
+                # only place the cause appears. This bug class already hid for 5
+                # days; a bare message without a traceback is how that happens.
                 logger.warning("incident_hook raised", exc_info=True)
 
         # ── NOTIFICATION SHAPING (Slack only, below this line) ────────────
         if event_type not in self.config.notify_events:
+            # Slack was deliberately opted out for this type, so nothing below
+            # was attempted and there is no failed send to report — True, as
+            # before. The SoR write above DID happen, though, so if it failed
+            # that is the one thing this return can honestly carry.
             logger.debug("Event type %s not in notify_events, skipping", event_type)
-            return True
+            return not hook_failed
 
         # Tier-2 audit (2026-05-21): dedup. Suppress identical alerts
         # fired within `dedup_ttl_s` of each other. Catches the
@@ -557,7 +583,7 @@ class WebhookNotifier:
                     sev,
                     self.config.dedup_ttl_s,
                 )
-                return True
+                return not hook_failed
             self._record_sent(event_type, sev, message)
 
         # γ-2 audit hook (2026-05-21): persist a chat_action row so the
@@ -601,15 +627,30 @@ class WebhookNotifier:
             )
             if channel_send_ok:
                 self._total_sent += 1
-                return True
+                # A successful Slack post must not vouch for the SoR write. Slack
+                # is the PROJECTION; PG `incidents` is the record, and reporting
+                # success because the projection landed is how a failed record
+                # write stays invisible.
+                return not hook_failed
             self._total_failed += 1
             self._persist_failed(f"slack-channel:{channel}", event_type, message, details)
             # Fall through to webhook URLs as a backup if any are configured.
 
         if not self.config.urls:
-            # No URLs configured — preserve legacy "no-op success" behavior
-            # so existing callers without any Slack config don't see False.
-            return True
+            # No URLs configured. The legacy "no-op success" is preserved for what
+            # it was actually about — a host with NOTHING configured has not
+            # suffered a failed send, and returning False there would make every
+            # such caller log a phantom error. But two things above this line are
+            # real failures and were being reported as success:
+            #   * a channel send that was ATTEMPTED and rejected, with no backup
+            #     URL to fall through to — the send genuinely failed;
+            #   * a system-of-record hook that raised.
+            # Neither is "nothing was configured", and calling them success is
+            # what let `doctor_digest` count an unreachable CRITICAL as delivered.
+            if channel and bot_token:
+                # Reached only when the attempt above failed (success returned).
+                return False
+            return not hook_failed
 
         any_success = False
 
@@ -629,7 +670,8 @@ class WebhookNotifier:
                 self._total_failed += 1
                 self._persist_failed(url, event_type, message, details)
 
-        return any_success
+        # A webhook that landed does not vouch for the record write either.
+        return any_success and not hook_failed
 
     async def _send_to_channel(
         self,
@@ -717,6 +759,22 @@ class WebhookNotifier:
         ``notify_sync`` short-circuited past a live hook whenever the host had
         no URL and no channel — the sync path silently recorded less than the
         async path, which fires the hook unconditionally.
+
+        It answers "is a surface CONFIGURED", not "will this particular event
+        land on one", and two gates inside :meth:`notify` can still refuse an
+        event this returns True for:
+
+        * an event type absent from ``ALL_EVENT_TYPES`` — :meth:`notify` reports
+          False for it deliberately ("a caller bug, not an operator opt-out").
+          On a hook-only host that is a CHANGE: ``notify_sync`` used to
+          short-circuit True before reaching that check. False is the honest
+          answer and matches the async path, but it is a behaviour change for
+          any caller passing an unregistered type.
+        * an event type excluded from ``config.notify_events`` — Slack is
+          deliberately silent, and :meth:`notify` returns True having sent no
+          Slack message. The incident hook still fires (it sits ABOVE that gate),
+          so the SYSTEM OF RECORD is unaffected; on a host with URLs, no hook and
+          a narrowed ``notify_events``, this predicate is optimistic.
         """
         if not self.config.enabled:
             return False
