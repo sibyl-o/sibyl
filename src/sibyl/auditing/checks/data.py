@@ -5,6 +5,10 @@ These catch the white-space failures from the audit:
 - DuckDB analytics archive rotation isn't monitored
 - A research_queue ticket stuck `claimed` blocks tournament progress
 - audit_trail.jsonl could fill /var or rotate silently
+- NFL opening lines could stop arriving with nothing asserting they exist
+  (2026-09-08: season 2026 had 0/272 games covered for ~7 months because the
+  weekly in-season backfill `market_features.py` names as its producer had no
+  timer at all — see `check_nfl_opening_odds_coverage`)
 """
 
 from __future__ import annotations
@@ -239,6 +243,167 @@ def check_research_queue_deadlock() -> Finding:
         severity="info",
         ok=True,
         summary=f"research_queue clean (no rows stuck > {max_age_h}h)",
+    )
+
+
+def _current_nfl_season(now: datetime | None = None) -> int:
+    """NFL seasons are labeled by START year: Sep-Dec = this calendar year,
+    Jan-Feb (playoffs + Super Bowl) = the previous one.
+
+    Mirrors ``src/sibyl/domains/nfl_props/parser.py`` (``season = cal_year - 1
+    if month <= 2 else cal_year``) and ``deploy/scripts/nfl-odds-backfill.sh``.
+    Mar-Aug resolves to the season about to start, which is what an off-season
+    coverage question means.
+    """
+    now = now or datetime.now(UTC)
+    return now.year - 1 if now.month <= 2 else now.year
+
+
+def _unmeasured_opening_odds(summary: str, actual: str = "") -> Finding:
+    """An explicit 'could not measure' finding.
+
+    A coverage check that returns ok=True when it could not reach the DB is
+    exactly the silent pass that let 2026 sit at 0/272 for seven months.
+    """
+    return Finding(
+        surface="nfl/opening_odds_coverage",
+        check_id="nfl_opening_odds_upcoming_coverage",
+        severity="warn",
+        ok=False,
+        summary=f"UNMEASURED — {summary}",
+        expected="a coverage measurement",
+        actual=actual[:300] or "no measurement taken",
+        detail={"measured": False},
+        remediation=(
+            "restore DB access, then re-run `sibyl audit run` — an unmeasured "
+            "coverage check proves nothing about opening-line freshness"
+        ),
+    )
+
+
+@register_check(
+    surface="nfl/opening_odds_coverage",
+    check_id="nfl_opening_odds_upcoming_coverage",
+    description=(
+        "games kicking off in the next 14 days have odds_history market_type='opening' rows"
+    ),
+)
+def check_nfl_opening_odds_coverage() -> Finding:
+    """Upcoming NFL games have opening lines — the v5 market-feature producer.
+
+    ``domains/nfl/features/market_features.py`` reads five features from
+    ``odds_history`` rows with ``market_type = 'opening'``, produced ONLY by
+    the weekly in-season backfill (``deploy/scripts/nfl-odds-backfill.sh``, its
+    timer added 2026-09-08). Nothing previously asserted those rows existed, so
+    a missing timer was invisible until someone looked: season 2026 stood at
+    0 of 272 games covered on the morning of 2026-09-08.
+
+    Deliberately ``warn``, never ``block_deploy``: a game whose opening line
+    is legitimately not yet posted (kickoff still > T−7d, a late schedule
+    change) would otherwise red the whole pipeline for a non-defect.
+    """
+    cfg = _load_audit_config().get("nfl_odds", {}) or {}
+    horizon_days = int(cfg.get("opening_coverage_horizon_days", 14))
+
+    try:
+        from sibyl.db import get_db
+    except Exception as exc:
+        return _unmeasured_opening_odds(f"sibyl.db import failed: {type(exc).__name__}", str(exc))
+
+    season = _current_nfl_season()
+    try:
+        with get_db().get_connection() as c, c.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM information_schema.tables "
+                "WHERE table_name IN ('games', 'odds_history')"
+            )
+            if cur.fetchone()[0] < 2:
+                return _unmeasured_opening_odds(
+                    "games/odds_history table(s) absent — NFL schema not deployed here",
+                    "table lookup returned < 2",
+                )
+            cur.execute(
+                """
+                SELECT
+                    count(*) AS upcoming,
+                    count(*) FILTER (WHERE o.game_id IS NULL) AS missing
+                FROM games g
+                LEFT JOIN (
+                    SELECT DISTINCT game_id
+                    FROM odds_history
+                    WHERE market_type = 'opening'
+                ) o ON g.game_id = o.game_id
+                WHERE g.season = %s
+                  AND g.kickoff IS NOT NULL
+                  AND g.kickoff >= now()
+                  AND g.kickoff < now() + make_interval(days => %s)
+                """,
+                (season, horizon_days),
+            )
+            row = cur.fetchone()
+    except Exception as exc:
+        return _unmeasured_opening_odds(f"coverage query failed: {type(exc).__name__}", str(exc))
+
+    if row is None:
+        return _unmeasured_opening_odds("coverage query returned no row")
+
+    upcoming = int(row[0])
+    missing = int(row[1])
+    covered = upcoming - missing
+    # Raw numbers the verdict was reasoned from travel with the finding.
+    measured = {
+        "measured": True,
+        "season": season,
+        "horizon_days": horizon_days,
+        "upcoming_games": upcoming,
+        "games_with_opening": covered,
+        "games_missing_opening": missing,
+    }
+
+    if upcoming == 0:
+        return Finding(
+            surface="nfl/opening_odds_coverage",
+            check_id="nfl_opening_odds_upcoming_coverage",
+            severity="info",
+            ok=True,
+            summary=(
+                f"no NFL games kick off in the next {horizon_days}d "
+                f"(season {season}) — nothing to cover"
+            ),
+            detail=measured,
+        )
+
+    if missing > 0:
+        return Finding(
+            surface="nfl/opening_odds_coverage",
+            check_id="nfl_opening_odds_upcoming_coverage",
+            severity="warn",
+            ok=False,
+            summary=(
+                f"{missing}/{upcoming} season-{season} games kicking off within "
+                f"{horizon_days}d have NO opening lines"
+            ),
+            expected=f"0 of {upcoming} upcoming games missing market_type='opening'",
+            actual=f"{missing} missing, {covered} covered",
+            detail=measured,
+            remediation=(
+                "run `systemctl --user start sibyl-nfl-odds-backfill.service` "
+                "(or `sibyl ingest nfl odds-backfill --start-season "
+                f"{season} --end-season {season}`) and check the timer is "
+                "enabled; some games may simply be outside their T-7d window"
+            ),
+        )
+
+    return Finding(
+        surface="nfl/opening_odds_coverage",
+        check_id="nfl_opening_odds_upcoming_coverage",
+        severity="info",
+        ok=True,
+        summary=(
+            f"all {upcoming} season-{season} games kicking off within "
+            f"{horizon_days}d have opening lines"
+        ),
+        detail=measured,
     )
 
 
