@@ -118,6 +118,13 @@ _COLUMNS = (
     "strike_type",
     "side",
     "market_price_cents",
+    # Migration 066. This fixture is a MODEL of the real table, so a column the
+    # readers select has to exist here or the literals cannot execute — which is
+    # exactly how this file caught the approval-counter reads at rebase time,
+    # where a textual auto-merge saw no conflict. Rows default to the migration's
+    # own `NOT NULL DEFAULT 0`: none of them is an approval, and this file's
+    # subject is cohort membership, not approvals.
+    "approval_count",
 )
 
 
@@ -153,6 +160,7 @@ def _row(
         "strike_type": None,
         "side": "yes",
         "market_price_cents": 55,
+        "approval_count": 0,
     }
 
 
