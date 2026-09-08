@@ -246,6 +246,14 @@ def check_research_queue_deadlock() -> Finding:
     )
 
 
+# An opening line IS the kickoff−7d snapshot: `get_missing_snapshot_dates` in
+# domains/nfl/ingestion/backfill_odds.py derives the date as `(gameday - 7)`,
+# and `run_backfill` refuses to ask the historical endpoint for a date in the
+# future. So a game can only be EXPECTED to carry an opening row once that
+# snapshot instant has already elapsed.
+OPENING_SNAPSHOT_LEAD_DAYS = 7
+
+
 def _current_nfl_season(now: datetime | None = None) -> int:
     """NFL seasons are labeled by START year: Sep-Dec = this calendar year,
     Jan-Feb (playoffs + Super Bowl) = the previous one.
@@ -285,11 +293,12 @@ def _unmeasured_opening_odds(summary: str, actual: str = "") -> Finding:
     surface="nfl/opening_odds_coverage",
     check_id="nfl_opening_odds_upcoming_coverage",
     description=(
-        "games kicking off in the next 14 days have odds_history market_type='opening' rows"
+        "games whose kickoff−7d opening snapshot has elapsed have "
+        "odds_history market_type='opening' rows"
     ),
 )
-def check_nfl_opening_odds_coverage() -> Finding:
-    """Upcoming NFL games have opening lines — the v5 market-feature producer.
+def check_nfl_opening_odds_coverage(now: datetime | None = None) -> Finding:
+    """Upcoming NFL games that are DUE an opening line have one.
 
     ``domains/nfl/features/market_features.py`` reads five features from
     ``odds_history`` rows with ``market_type = 'opening'``, produced ONLY by
@@ -298,19 +307,39 @@ def check_nfl_opening_odds_coverage() -> Finding:
     a missing timer was invisible until someone looked: season 2026 stood at
     0 of 272 games covered on the morning of 2026-09-08.
 
-    Deliberately ``warn``, never ``block_deploy``: a game whose opening line
-    is legitimately not yet posted (kickoff still > T−7d, a late schedule
-    change) would otherwise red the whole pipeline for a non-defect.
+    **Why the window is 7 days and must not be widened back to 14.** An
+    opening line IS the kickoff−7d snapshot (``OPENING_SNAPSHOT_LEAD_DAYS``),
+    and the producer correctly refuses to ask the historical endpoint for a
+    date that has not happened yet. A game 8-14 days out therefore has its
+    opening snapshot still in the FUTURE — it is *supposed* to have no row.
+    The first cut of this check counted those games as missing, so it would
+    have warned about correct behaviour every single day, on the producer's
+    normal operating point, which is how a real 0/272 gets ignored. The
+    counted window is the intersection of "still upcoming" and "its opening
+    snapshot instant has passed", and the config can only narrow it.
+
+    Deliberately ``warn``, never ``block_deploy``: a game inside T−7d whose
+    book simply has not posted yet (a late schedule change, a flexed kickoff)
+    is a real miss to look at, not a reason to red the pipeline.
     """
     cfg = _load_audit_config().get("nfl_odds", {}) or {}
-    horizon_days = int(cfg.get("opening_coverage_horizon_days", 14))
+    configured_horizon = int(cfg.get("opening_coverage_horizon_days", OPENING_SNAPSHOT_LEAD_DAYS))
+    # min(), not the raw config: widening past the lead time cannot find a
+    # real defect, it can only re-import the false alarm.
+    horizon_days = min(configured_horizon, OPENING_SNAPSHOT_LEAD_DAYS)
 
     try:
         from sibyl.db import get_db
     except Exception as exc:
         return _unmeasured_opening_odds(f"sibyl.db import failed: {type(exc).__name__}", str(exc))
 
-    season = _current_nfl_season()
+    now = now or datetime.now(UTC)
+    season = _current_nfl_season(now)
+    # The window is bound as timestamps rather than computed in SQL with
+    # now() + make_interval, so the derivation above lives where it can be
+    # read and tested, and the season rule and the window share one clock.
+    window_start = now
+    window_end = now + timedelta(days=horizon_days)
     try:
         with get_db().get_connection() as c, c.cursor() as cur:
             cur.execute(
@@ -335,10 +364,10 @@ def check_nfl_opening_odds_coverage() -> Finding:
                 ) o ON g.game_id = o.game_id
                 WHERE g.season = %s
                   AND g.kickoff IS NOT NULL
-                  AND g.kickoff >= now()
-                  AND g.kickoff < now() + make_interval(days => %s)
+                  AND g.kickoff >= %s
+                  AND g.kickoff < %s
                 """,
-                (season, horizon_days),
+                (season, window_start, window_end),
             )
             row = cur.fetchone()
     except Exception as exc:
@@ -355,6 +384,8 @@ def check_nfl_opening_odds_coverage() -> Finding:
         "measured": True,
         "season": season,
         "horizon_days": horizon_days,
+        "configured_horizon_days": configured_horizon,
+        "opening_lead_days": OPENING_SNAPSHOT_LEAD_DAYS,
         "upcoming_games": upcoming,
         "games_with_opening": covered,
         "games_missing_opening": missing,
@@ -367,8 +398,8 @@ def check_nfl_opening_odds_coverage() -> Finding:
             severity="info",
             ok=True,
             summary=(
-                f"no NFL games kick off in the next {horizon_days}d "
-                f"(season {season}) — nothing to cover"
+                f"no season-{season} game is yet DUE an opening line "
+                f"(none kicks off within {horizon_days}d) — nothing to cover"
             ),
             detail=measured,
         )
@@ -380,17 +411,19 @@ def check_nfl_opening_odds_coverage() -> Finding:
             severity="warn",
             ok=False,
             summary=(
-                f"{missing}/{upcoming} season-{season} games kicking off within "
-                f"{horizon_days}d have NO opening lines"
+                f"{missing}/{upcoming} season-{season} games DUE an opening line "
+                f"(kickoff within {horizon_days}d) have NONE"
             ),
-            expected=f"0 of {upcoming} upcoming games missing market_type='opening'",
+            expected=f"0 of {upcoming} due games missing market_type='opening'",
             actual=f"{missing} missing, {covered} covered",
             detail=measured,
             remediation=(
                 "run `systemctl --user start sibyl-nfl-odds-backfill.service` "
                 "(or `sibyl ingest nfl odds-backfill --start-season "
                 f"{season} --end-season {season}`) and check the timer is "
-                "enabled; some games may simply be outside their T-7d window"
+                "enabled; every game counted here is already past its "
+                "kickoff-7d snapshot, so a book that has not posted is the "
+                "only innocent explanation"
             ),
         )
 
@@ -400,8 +433,8 @@ def check_nfl_opening_odds_coverage() -> Finding:
         severity="info",
         ok=True,
         summary=(
-            f"all {upcoming} season-{season} games kicking off within "
-            f"{horizon_days}d have opening lines"
+            f"all {upcoming} season-{season} games DUE an opening line "
+            f"(kickoff within {horizon_days}d) have one"
         ),
         detail=measured,
     )
