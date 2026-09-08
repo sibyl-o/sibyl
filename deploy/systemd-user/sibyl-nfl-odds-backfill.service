@@ -1,0 +1,53 @@
+[Unit]
+# Weekly IN-SEASON NFL odds backfill — the producer of the
+# `odds_history.market_type='opening'` rows the NFL v5 market features read.
+#
+# WHY THIS UNIT EXISTS (measured 2026-09-08): src/sibyl/domains/nfl/features/
+# market_features.py names this job as its own producer — "an upcoming game's
+# opening rows appear only once the weekly in-season backfill has run inside
+# its T−7d window (v5 ops checklist item)" — but NO SUCH TIMER EXISTED. The
+# only odds units were sibyl-ingest-odds.{service,timer}, the unrelated
+# 15-minute LIVE scraper, which writes API market keys ('spreads','totals'),
+# never 'opening'. The gap was silent for ~7 months: season 2026 had 0 of 272
+# games with an opening line until an operator ran the backfill by hand on
+# 2026-09-08 (2024: 265/285 and 2025: 262/285, also hand-run). Every v5 market
+# feature would have been NaN for Week 1.
+#
+# Cost: the wrapper runs `sibyl ingest nfl odds-backfill` for the CURRENT
+# season only, and run_backfill drops snapshot dates in the future (default
+# cutoff = today UTC). Steady state in-season is therefore a handful of
+# historical calls per week at 20 credits each (2 markets x 10), well inside
+# the paid 20K/month plan.
+#
+# Freshness backstop: the auditing check `nfl_opening_odds_upcoming_coverage`
+# (src/sibyl/auditing/checks/data.py) warns when games kicking off in the next
+# 14 days have zero opening rows, so a second silent stall is visible.
+#
+# Deploy (gmk): scripts/sync_user_units.sh; systemctl --user daemon-reload;
+#               systemctl --user enable --now sibyl-nfl-odds-backfill.timer
+# A skip (off-season) exits 0. A real failure exits non-zero and pages via
+# OnFailure — sibyl-alert@ is the user-scope template, and OnFailure only
+# resolves units in the SAME scope, so this unit must stay user-scope.
+Description=Sibyl NFL weekly in-season odds backfill (opening/closing snapshots)
+After=network-online.target
+Wants=network-online.target
+OnFailure=sibyl-alert@%N.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/deploy/scripts/nfl-odds-backfill.sh
+SuccessExitStatus=0
+# The backfiller sleeps 1.2s between API calls and retries 429s with
+# exponential backoff (60/120/240s) — a catch-up week with a backlog of
+# elapsed dates needs real headroom.
+TimeoutStartSec=3600
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-nfl-odds-backfill
+
+[Install]
+WantedBy=default.target

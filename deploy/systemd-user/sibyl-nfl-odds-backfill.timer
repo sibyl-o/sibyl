@@ -1,0 +1,22 @@
+[Unit]
+Description=Weekly NFL in-season odds backfill (opening/closing snapshots)
+
+[Timer]
+# Tue 11:00 UTC, chosen to sit between two constraints:
+#   * AFTER sibyl-ingest-nfl.timer (Tue 09:00 UTC + RandomizedDelaySec=600),
+#     which refreshes the `games` schedule — get_missing_snapshot_dates()
+#     reads `games`, so running first would miss newly-landed kickoffs.
+#   * BEFORE the earliest kickoff−7d window closes. Sunday-1pm-ET games have
+#     their opening snapshot on the PRECEDING Sunday, so a Tuesday run always
+#     lands inside the window for the games ~12 days out and catches up any
+#     elapsed opening dates for this week's slate.
+# Persistent=true so a host that was down on Tuesday still catches up rather
+# than silently losing that week's openings (the exact failure class this
+# whole unit exists to end).
+OnCalendar=Tue *-*-* 11:00:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+Unit=sibyl-nfl-odds-backfill.service
+
+[Install]
+WantedBy=timers.target
