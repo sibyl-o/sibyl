@@ -193,6 +193,19 @@ _KNOWN_RECURRING_ONESHOTS: dict[str, str] = {
         "logs: `sudo systemctl start sibyl-weekly-pm-letter.service`. Clear stuck "
         "state after fixing: `sudo systemctl reset-failed sibyl-weekly-pm-letter.service`."
     ),
+    "sibyl-retrain-nfl.service": (
+        "NOTE: this is the Sunday 06:30 UTC NFL weekly retrain (Type=oneshot) — it "
+        "holds `failed` between Sunday runs, so a ticket days after the bad run is "
+        "a *stuck* state from an already-fixed cause, not a live failure. "
+        "Known exit-1 root cause (Sep 1-14 gap, OPS #3173/#3215): the bash wrapper "
+        "`retrain_sports_weekly.sh` passed val_season=<current_year> before NFL Week 1 "
+        "was ingested, producing an empty validation split. Fixed by PR #2132 (step back "
+        "when month==Sep && day<15). Before treating as new: confirm gmk pulled PR #2132 "
+        "(`git log scripts/retrain_sports_weekly.sh | head -1` in the repo should show "
+        "the `fix(nfl-retrain): extend Sep step-back` commit). The failed state "
+        "clears on the next successful Sunday run; `sudo systemctl reset-failed "
+        "sibyl-retrain-nfl.service` clears it immediately after a fix."
+    ),
 }
 
 # Heuristic root-cause patterns. First match wins. Tuned for the
@@ -296,6 +309,22 @@ _CAUSE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "Ollama backend error — check `systemctl status ollama` on gmk; "
         "if down, restart with `systemctl restart ollama`; "
         "if the model is missing, run `ollama pull llama3.1:8b`",
+    ),
+    (
+        # Sports-domain trainer (nfl/mlb/nhl) raises this when the --val-season
+        # argument points to a season with no completed games — i.e. an offseason
+        # run. For NFL this is the Jan-Aug window AND the Sep 1-14 pre-Week-1 gap
+        # (the bash wrapper `retrain_sports_weekly.sh` now steps back for both;
+        # OPS #3173/#3215, fixed PR #2132). For MLB it is the Jan–late-Mar
+        # offseason (fail-and-wait by design: self-heals when games exist).
+        # Placed before the generic "Unhandled exception" pattern so the season
+        # number is surfaced rather than just "ValueError".
+        re.compile(r"Validation set is empty — no games found for season >= (\d+)"),
+        "Trainer val_season={0} has no completed games — likely offseason window "
+        "or wrong val_season passed; check the journal above for the domain. "
+        "For NFL Sep 1-14 (pre-Week 1): confirm gmk pulled PR #2132 "
+        "(`retrain_sports_weekly.sh` day<15 step-back). "
+        "The unit self-heals once games for that season exist.",
     ),
     (
         re.compile(

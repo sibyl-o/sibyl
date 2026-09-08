@@ -6,7 +6,7 @@ The interesting behavior is:
   1. Seasons window MUST include the current year — otherwise the
      temporal split returns an empty val set (caught 2026-05-25 in NHL
      retry: `Validation set is empty`).
-  2. Domain validation: only mlb/nhl accepted.
+  2. Domain validation: only mlb/nhl/nfl accepted.
   3. It trains into a VERSIONED candidate dir (models/<domain>_<UTC-date>),
      never the fixed models/<domain>_v1 — so a retrain can't blind-overwrite
      a production artifact.

@@ -251,6 +251,35 @@ class TestExtractCauseHint:
         assert "Missing Python module" in hint
         assert "status 1" not in hint
 
+    def test_validation_set_empty_beats_generic_traceback(self) -> None:
+        # NFL Sep-gap failure (OPS #3173/#3215): the trainer's exact error message
+        # should surface the season number and the PR #2132 hint rather than the
+        # generic "Unhandled exception: ValueError" the traceback pattern would give.
+        lines = [
+            "Traceback (most recent call last):",
+            '  File "src/sibyl/domains/nfl/trainer.py", line 275, in _temporal_split',
+            "    raise ValueError(",
+            "ValueError: Validation set is empty — no games found for season >= 2026.",
+            "  Check that val_season=2026 is included in the seasons list",
+            "status=1/FAILURE",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "val_season=2026" in hint, hint
+        assert "no completed games" in hint or "no games" in hint.lower(), hint
+        assert "PR #2132" in hint, hint
+        # Must win over both the generic traceback and the exit-status fallback.
+        assert "Unhandled exception" not in hint, hint
+        assert "Exited with status" not in hint, hint
+
+    def test_validation_set_empty_mlb_offseason(self) -> None:
+        # MLB Jan-Mar offseason produces the same message; hint must be actionable.
+        lines = [
+            "ValueError: Validation set is empty — no games found for season >= 2027.",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "val_season=2027" in hint, hint
+        assert "offseason" in hint.lower(), hint
+
     def test_empty_returns_blank(self) -> None:
         assert extract_cause_hint([]) == ""
         assert extract_cause_hint(["", "   "]) == ""
@@ -1245,6 +1274,14 @@ class TestStaleRecurrenceDedup:
 
     def test_recurring_unit_is_registered(self) -> None:
         assert _RECURRING_UNIT in _KNOWN_RECURRING_ONESHOTS
+
+    def test_retrain_nfl_is_registered(self) -> None:
+        # Pin that the Sep-gap service is in the registry (OPS #3215) so a
+        # rename is caught here rather than by silently dropping the note.
+        assert "sibyl-retrain-nfl.service" in _KNOWN_RECURRING_ONESHOTS
+        note = _KNOWN_RECURRING_ONESHOTS["sibyl-retrain-nfl.service"]
+        assert "PR #2132" in note
+        assert "Sep" in note
 
     def test_stale_recurrence_is_suppressed(self) -> None:
         ts = "Tue 2026-06-16 04:00:13 EDT"
