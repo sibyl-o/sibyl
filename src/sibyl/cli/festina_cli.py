@@ -18,7 +18,8 @@ from __future__ import annotations
 import logging
 import math
 import os
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as _dt_time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -3049,7 +3050,11 @@ class _DecisionPriceResolver:
         instead of walking further back: an older bar is a different day's
         price, not this decision's.
         """
-        from sibyl.trading.festina.nyse_calendar import normalize_to_session_close_utc
+        from sibyl.trading.festina.nyse_calendar import (
+            normalize_to_session_close_utc,
+            previous_trading_day,
+            session_close_hour_et,
+        )
 
         try:
             anchor = normalize_to_session_close_utc(as_of)
@@ -3062,6 +3067,33 @@ class _DecisionPriceResolver:
         # UTC reading is correct, and the ADR-029 gate is right to ask why.
         # Narrowing both sides to a session date is the whole fix.
         anchor_session = civil_day(anchor, Basis.INTERNAL_UTC)
+
+        # ...and then verifying it, because the normalizer is overloaded on
+        # instants and labels. It returns EARLY for a value that is already UTC
+        # midnight on a trading day, treating it as a session label — but
+        # 2026-04-17T00:00Z is also a real instant, 20:00 ET on the 16th, four
+        # hours after Thursday's close and thirteen before Friday's open. Asked
+        # about that instant it answers "session 2026-04-17", a session that has
+        # not opened.
+        #
+        # The old instant compare skipped that bar by accident: a 04:00Z stamp is
+        # later than a 00:00Z anchor. Comparing sessions removes the accident, so
+        # the guard has to become deliberate. Date-only timestamps coerce to
+        # exactly this value and this resolver serves historical backfills, so the
+        # path is reachable — 0 of 28 stored runs today, which makes it latent
+        # rather than impossible.
+        #
+        # Checked here rather than in the calendar: `forward_returns.py` shares
+        # that normalizer and relies on the idempotency branch to re-normalize
+        # values it has already anchored. This caller is the one that holds a true
+        # instant, so this is where the question can be asked.
+        session_close_utc = datetime.combine(
+            anchor_session,
+            _dt_time(session_close_hour_et(anchor_session)),
+            tzinfo=_ET_ZONE,
+        ).astimezone(UTC)
+        if as_of < session_close_utc:
+            anchor_session = previous_trading_day(anchor_session - timedelta(days=1))
         for session, close in reversed(self._history(ticker)):
             if session > anchor_session:
                 continue
