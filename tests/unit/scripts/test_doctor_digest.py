@@ -342,6 +342,32 @@ class TestFailingToDeliverRedensTheUnit:
         n.can_deliver.return_value = False
         assert self._run_main(tmp_path, monkeypatch, n) == dd.BROKEN_EXIT_CODE
 
+    def test_a_RAISING_incident_hook_reddens_and_the_ERROR_LINE_IS_TRUE(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """End to end, on the REAL notifier — the sentence must be true when printed.
+
+        `main()` prints "N incident(s) could not be delivered to the incident
+        queue". The incident queue IS the incident hook, and its outcome was
+        swallowed whole: `notify()` logged the exception and returned True from
+        the legacy no-URL tail, so this line could never fire for the one failure
+        it names. A MagicMock returning False cannot prove this — it only proves
+        the counting, which was already there. This drives the real class.
+        """
+        from sibyl.monitoring.webhooks import WebhookConfig, WebhookNotifier
+
+        # A developer shell (or gmk) may export these; with a channel resolvable
+        # the critical route would attempt a real POST to slack.com.
+        for var in ("SLACK_BOT_TOKEN", "SLACK_CHANNEL_PAGES", "SLACK_WEBHOOK_URL"):
+            monkeypatch.delenv(var, raising=False)
+
+        def _hook(*_args):
+            raise RuntimeError("ingress down: PG connection refused")
+
+        n = WebhookNotifier(WebhookConfig(urls=[], enabled=True), incident_hook=_hook)
+        assert self._run_main(tmp_path, monkeypatch, n) == dd.BROKEN_EXIT_CODE
+        assert "could not be delivered to the incident queue" in capsys.readouterr().err
+
     def test_a_delivered_finding_keeps_the_detection_exit_code(self, tmp_path, monkeypatch):
         """The doctrine survives: detecting is not failing."""
         assert self._run_main(tmp_path, monkeypatch, _live_notifier()) == dd.DETECTED_EXIT_CODE
@@ -441,6 +467,97 @@ class TestABrokenProbeIsNotACleanProbe:
         """
         assert dd._broken_identity("ledger") != dd._identity("ledger")
 
+    def test_a_probe_that_CRASHED_AFTER_a_finding_queues_BOTH(self):
+        """The mirror-image bug: reading `error` first threw the finding away.
+
+        `run_probes` accumulates findings as they arrive rather than
+        materialising `list(probe.run())`, for a reason it states outright: "if
+        it raises on its fourth question, the three answers it already yielded
+        are real and must survive". So `error` AND `findings` populated together
+        is a supported, intended shape — and triage matched on `error` and
+        `continue`d before `findings` was ever read, so the CRITICAL the probe
+        HAD seen was reported nowhere and the probe appeared only as "probe did
+        not run".
+
+        Driven through `_queue_findings` on a real crashed-probe result rather
+        than by staging the buckets: the defect is in the ROUTING, and a test
+        that hands `_build_events` two pre-made buckets cannot see it. The
+        two-message assertion is what fails if someone later "simplifies" the
+        dual membership back into a single bucket — a probe is both broken and
+        actionable, and the two facts are separately repairable.
+        """
+        crashed_with_a_finding = _probe(
+            "ledger",
+            "ERROR",
+            [_finding("CRITICAL", "crypto is dead")],
+            error="RuntimeError: PG went away",
+        )
+        results = [crashed_with_a_finding, _probe("units", "OK")]
+
+        n = _live_notifier()
+        with patch.object(dd, "_notifier", return_value=n):
+            undelivered = dd._queue_findings(results)
+
+        sent = _sent(n, dd.EVENT_DOCTOR_FINDING)
+        messages = [c[0][1] for c in sent]
+        assert dd._broken_identity("ledger") in messages, "the crashed instrument was not queued"
+        assert dd._identity("ledger") in messages, (
+            "the CRITICAL this probe reported BEFORE it died was discarded — "
+            "during an incident the probe most likely to crash is the one "
+            "nearest the problem"
+        )
+        assert len(messages) == 2 and len(set(messages)) == 2, (
+            f"one event per FACT, neither dropped nor double-counted: {messages}"
+        )
+        assert undelivered == 0
+
+        details = {c[0][1]: c[1]["details"] for c in sent}
+        assert "PG went away" in details[dd._broken_identity("ledger")]["reason"]
+        assert details[dd._broken_identity("ledger")]["doctor_severity"] == "ERROR"
+        assert details[dd._identity("ledger")]["headline"] == "crypto is dead"
+        assert details[dd._identity("ledger")]["finding_count"] == 1
+
+        # ...and it still does not vote clean. Being in two buckets must not
+        # smuggle it into the third.
+        actionable, broken, clean = dd._triage(results)
+        assert "ledger" in actionable and "ledger" in broken and "ledger" not in clean
+        assert _sent(n, dd.EVENT_DOCTOR_FINDING_RECOVERED) == []
+
+    def test_a_probe_that_SKIPPED_AFTER_a_finding_queues_BOTH(self):
+        """`SkipProbe` is caught on the same accumulate loop, so same shape."""
+        results = [
+            _probe(
+                "units",
+                "CRITICAL",
+                [_finding("CRITICAL", "sibyl-dx-kernel is dead")],
+                skipped="lost systemd halfway through",
+            )
+        ]
+        n = _live_notifier()
+        with patch.object(dd, "_notifier", return_value=n):
+            dd._queue_findings(results)
+        messages = [c[0][1] for c in _sent(n, dd.EVENT_DOCTOR_FINDING)]
+        assert sorted(messages) == sorted([dd._broken_identity("units"), dd._identity("units")])
+
+    def test_a_skip_with_NO_REASON_is_STILL_not_a_pass(self):
+        """`run_probes` sets `skipped = str(exc)`, and a bare `raise SkipProbe`
+        stringifies to `""` — falsy. A truthiness test therefore let a probe that
+        skipped without giving a reason fall through to `clean`, where it voted
+        for the full-clear and closed every active doctor incident on the
+        strength of an empty string. `ProbeResult` documents None as "it ran",
+        which is the predicate this must use.
+        """
+        results = [_probe("units", "OK", skipped=""), _probe("ledger", "OK")]
+        n = _live_notifier()
+        with patch.object(dd, "_notifier", return_value=n):
+            dd._queue_findings(results)
+        assert _sent(n, dd.EVENT_DOCTOR_FINDING_RECOVERED) == [], (
+            "a reasonless skip closed every open doctor incident"
+        )
+        assert [c[0][1] for c in _sent(n, dd.EVENT_DOCTOR_FINDING)] == [
+            dd._broken_identity("units")
+        ]
+
     def test_a_fully_clean_run_still_emits_the_all_clear(self):
         """The guard must exclude broken probes WITHOUT disabling recovery."""
         n = _live_notifier()
@@ -495,6 +612,62 @@ class TestTheDeliveryPredicateIsTheRealOne:
         assert calls, "the incident hook was never reached"
         assert calls[0][0] == dd.EVENT_DOCTOR_FINDING
         assert undelivered == 0
+
+    def test_a_hook_that_RAISES_is_reported_as_UNDELIVERED(self):
+        """The other half of "the hook IS a delivery surface".
+
+        `can_deliver` counts a live hook, so this host proceeds — and `notify()`
+        catches the hook's exception, logs it, and used to fall through to the
+        legacy no-URL `return True`. The hook's outcome had ZERO influence on the
+        return value on every path, so the count this script renders as
+        "N incident(s) could not be delivered to the incident queue" could not
+        count the thing it names: PG got nothing and the run reported success.
+        """
+
+        def _hook(*_args):
+            raise RuntimeError("ingress down: PG connection refused")
+
+        n = self._notifier(urls=[], hook=_hook)
+        assert n.can_deliver(dd.EVENT_DOCTOR_FINDING, "critical") is True
+        with patch.object(dd, "_notifier", return_value=n):
+            undelivered = dd._queue_findings(
+                [_probe("ledger", "CRITICAL", [_finding("CRITICAL", "crypto is dead")])]
+            )
+        assert undelivered == 1, "the system-of-record write failed and the run called it delivered"
+
+    def test_an_ALL_CLEAR_still_routes_on_a_host_that_can_only_deliver_INFO(self, monkeypatch):
+        """The all-clear is an `info` event; the precheck asks about `critical`.
+
+        A host with `SLACK_CHANNEL_DIGEST` but no `SLACK_CHANNEL_PAGES` cannot
+        route a CRITICAL, and the unconditional precheck returned on that fact
+        before the recovery block — so a perfectly clean run sent no all-clear
+        it was perfectly able to send, leaving every active doctor incident open
+        (`ttl_due_closes` EXCLUDES recovery-paired types, so the paired event is
+        the ONLY close path). It also logged "no delivery surface for 0
+        incident(s)" as an ERROR daily, which is how a unit gets muted.
+        """
+        monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-t")
+        monkeypatch.setenv("SLACK_CHANNEL_DIGEST", "C_DIGEST")
+        n = self._notifier(urls=[], hook=None)
+        assert n.can_deliver(dd.EVENT_DOCTOR_FINDING, "critical") is False
+        assert n.can_deliver(dd.EVENT_DOCTOR_FINDING_RECOVERED, "info") is True
+
+        reached: list[str] = []
+
+        async def _fake_notify(event_type, *args, **kwargs):
+            reached.append(event_type)
+            return True
+
+        with (
+            patch.object(n, "notify", _fake_notify),
+            patch.object(dd, "_notifier", return_value=n),
+        ):
+            undelivered = dd._queue_findings([_probe("ledger", "OK"), _probe("parity", "OK")])
+
+        assert undelivered == 0
+        assert reached == [dd.EVENT_DOCTOR_FINDING_RECOVERED], (
+            "the all-clear never left the building on a host that could deliver it"
+        )
 
     def test_no_surface_at_all_is_reported_as_UNDELIVERED(self):
         """enabled=True, no URLs, no hook, no Slack — and it used to pass silently.

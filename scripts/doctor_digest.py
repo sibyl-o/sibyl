@@ -135,6 +135,24 @@ def _triage(results: list[dict]) -> tuple[dict[str, list[dict]], dict[str, str],
     A probe that could not answer was closing the incidents it could no longer
     confirm. `skipped` had the same shape and the same effect, against
     `SkipProbe`'s own docstring ("Skipped is NOT a pass").
+
+    The first two buckets OVERLAP, and that is the point. `run_probes` accumulates
+    findings as they arrive rather than materialising `list(probe.run())`, for a
+    reason its own comment states: "if it raises on its fourth question, the three
+    answers it already yielded are real and must survive". So `error` and
+    `findings` are BOTH populated on a supported, intended shape — and reading
+    `error` first and skipping past `findings` discarded exactly what the runner
+    went out of its way to preserve. That is the same defect as the one above,
+    inverted: a probe that crashed after seeing a fire was reported only as "probe
+    did not run", and during an incident the probe most likely to crash is the one
+    nearest the problem.
+
+    A probe may therefore appear in BOTH `actionable` and `broken`. It cannot
+    double-count: `_build_events` mints one event per (probe, bucket) under
+    DISTINCT identities (`_identity` vs `_broken_identity`), so the two coalesce
+    into two separately-repairable, separately-closable incidents rather than one
+    counted twice. `clean` stays exclusive of both — a probe is clean only when it
+    ran to completion AND found nothing queueable.
     """
     actionable: dict[str, list[dict]] = {}
     broken: dict[str, str] = {}
@@ -144,12 +162,8 @@ def _triage(results: list[dict]) -> tuple[dict[str, list[dict]], dict[str, str],
         name = str(probe.get("probe") or "?")
         error = probe.get("error")
         skipped = probe.get("skipped")
-        if error:
-            broken[name] = f"error: {error}"
-            continue
-        if skipped:
-            broken[name] = f"skipped: {skipped}"
-            continue
+        # `findings` is read FIRST and unconditionally — see the docstring. It is
+        # the half a crash used to swallow.
         hits = [
             f
             for f in probe.get("findings") or []
@@ -157,7 +171,18 @@ def _triage(results: list[dict]) -> tuple[dict[str, list[dict]], dict[str, str],
         ]
         if hits:
             actionable[name] = hits
-        else:
+        # `is not None`, not truthiness: `ProbeResult` documents None as "it ran",
+        # and `run_probes` sets `skipped = str(exc)`, so a bare `raise SkipProbe`
+        # yields "" — falsy. A probe that skipped without giving a reason would
+        # otherwise fall through to `clean` and vote for the full-clear, closing
+        # every active doctor incident on the strength of an empty string.
+        if error is not None:
+            # error before skipped: `run_probes` cannot set both, but if a future
+            # shape ever did, a crash is the louder fact.
+            broken[name] = f"error: {error}"
+        elif skipped is not None:
+            broken[name] = f"skipped: {skipped}"
+        elif not hits:
             clean.append(name)
     return actionable, broken, sorted(clean)
 
@@ -173,9 +198,20 @@ def _build_events(
     have become N issues. Worst grade wins the event; every headline rides in the
     body, so nothing is hidden by the collapse.
 
+    A probe that crashed AFTER yielding a queueable finding appears in both
+    buckets and therefore mints TWO events, under two identities. That is not a
+    double count: "ledger crashed" and "ledger says crypto is dead" are different
+    facts, and they become two incidents that are separately repairable and
+    separately closable. Collapsing them would make repairing one close the other.
+
     Broken probes come FIRST. `Severity.ERROR` outranks `CRITICAL` in this
-    codebase — a broken instrument means the fire cannot be ruled out — so if the
-    per-run cap has to drop something, it must not be the instrument failure.
+    codebase — a broken instrument means the fire cannot be ruled out — so a
+    finding is always sacrificed to the per-run cap before an instrument failure
+    is. Stated as the guarantee that actually holds: no finding is ever kept while
+    an instrument failure is dropped. It is NOT "an instrument failure is never
+    dropped" — when broken probes alone exceed the cap the overflow is named in
+    the log (never silently dropped), which is the best available under a hard
+    cap that exists to stop a producer flooding the channel.
     """
     events: list[tuple[str, dict]] = [
         (
@@ -267,12 +303,22 @@ def _queue_findings(results: list[dict]) -> int:
         # (default "1") and is True on a notifier with no URLs, no channel and
         # no hook, whose `notify_sync` returns True having sent nothing. Every
         # CRITICAL finding on such a host was counted as delivered.
-        deliverable = bool(notifier.can_deliver(EVENT_DOCTOR_FINDING, "critical"))
+        #
+        # Asked only when there is something to raise, and the `bool(raised)`
+        # short-circuit is load-bearing. This predicate is about the CRITICAL
+        # route (`SLACK_CHANNEL_PAGES`); the all-clear below routes at `info`
+        # (`SLACK_CHANNEL_DIGEST`). Asking it unconditionally made a host with a
+        # digest channel and no pages channel return here on a perfectly clean
+        # run — skipping a recovery it could have delivered, so every active
+        # doctor incident stayed open — while logging "no delivery surface for 0
+        # incident(s)" as an ERROR every single day, which is how a unit gets
+        # muted.
+        undeliverable = bool(raised) and not notifier.can_deliver(EVENT_DOCTOR_FINDING, "critical")
     except Exception:  # noqa: BLE001 — SAFETY: reporting must never break the digest
         logging.warning("doctor digest: notifier unavailable", exc_info=True)
         return len(raised)
 
-    if not deliverable:
+    if undeliverable:
         # COUNTED undelivered, reversing the earlier "not-configured is a
         # deployment fact" carve-out — because the fact that carve-out rested on
         # is not true. It was adopted on the reading that gmk configures no
@@ -300,10 +346,14 @@ def _queue_findings(results: list[dict]) -> int:
     undelivered = 0
     for message, details in raised:
         try:
-            # The return value is the point: `notify_sync` reports False for a
-            # POST that failed or a Slack API that rejected the message, and
-            # discarding it made a failed delivery indistinguishable from a
-            # successful one.
+            # The return value is the point, and it now reports the surface this
+            # script actually cares about. `notify_sync` returns False for a POST
+            # that failed, for a Slack channel that rejected the message with no
+            # backup URL to fall through to, and — the one that matters here —
+            # for an incident hook that RAISED. The hook is the incident queue;
+            # its outcome used to be swallowed whole (logged and discarded), so
+            # this loop could not count the thing the ERROR line below names, and
+            # a successful Slack post masked a failed queue write.
             sent = notifier.notify_sync(
                 EVENT_DOCTOR_FINDING, message, details=details, severity="critical"
             )
