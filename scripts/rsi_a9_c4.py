@@ -1040,39 +1040,88 @@ def gating_corpus_count(ov: _TestOverrides, *, amendment_in_force: bool) -> int:
     return actual_worst_case_corpus_count(ov) if amendment_in_force else worst_case_corpus_count(ov)
 
 
+def _heading_lines(text: str) -> list[tuple[int, str]]:
+    """Every REAL ATX heading in ``text`` as ``(offset, line)``, fenced code
+    excluded, following CommonMark closely enough that ordinary prose cannot
+    forge one.
+
+    F35 (convergent, and a live false-sign): the first fence-aware pass toggled
+    a single boolean on any line starting with a backtick or tilde run. Three ways that
+    breaks — a tilde fence inside a backtick fence flips the flag OFF mid-block; a
+    same-marker run nested inside another does the same; and ``lstrip()`` made an
+    INDENTED line (which CommonMark reads as code, not a fence) open one. A
+    document quoting a signed §9 inside mixed fences therefore produced a
+    fence-aware ``## §9`` anchor that was the QUOTE, which pushed §8's slice down
+    over the REAL addendum's marker: an unsigned §8 resolving as SIGNED. The
+    threat model is accidental quoting, not a hostile operator — an operator who
+    wants a signature just writes one.
+
+    Rules applied: a fence opens on a run of >= 3 backticks or tildes indented
+    <= 3 spaces, and closes only on a run of the SAME character that is at least
+    as long and carries nothing but whitespace after it. An unclosed fence runs
+    to end-of-file, which is CommonMark's rule and is fail-closed here (later
+    headings simply stop existing, so a slice cannot be forged open).
+    """
+    headings: list[tuple[int, str]] = []
+    fence_char: str | None = None
+    fence_len = 0
+    offset = 0
+    for raw in text.splitlines(keepends=True):
+        line = raw.rstrip("\n").rstrip("\r")
+        indent = len(line) - len(line.lstrip(" "))
+        body = line.lstrip(" ")
+        run_char = body[0] if body[:1] in ("`", "~") else None
+        run = len(body) - len(body.lstrip(run_char)) if run_char else 0
+        if fence_char is None:
+            # an opener must be indented <= 3 and, for backticks, carry no
+            # further backtick in its info string
+            if (
+                run_char
+                and run >= 3
+                and indent <= 3
+                and not (run_char == "`" and "`" in body[run:])
+            ):
+                fence_char, fence_len = run_char, run
+            elif indent <= 3 and line.lstrip(" ").startswith("#"):
+                headings.append((offset, line))
+        elif run_char == fence_char and run >= fence_len and not body[run:].strip():
+            fence_char, fence_len = None, 0
+        offset += len(raw)
+    return headings
+
+
 def _heading_anchor(text: str, section: str) -> int:
-    """Offset of the LAST real Markdown heading line opening with ``section``.
+    """Offset of the LAST real heading opening with ``section``, or -1.
 
     F33: the signature slices used to be delimited by ``text.rfind(section)``, a
-    bare substring search. ``"## §8"`` occurring inside prose, a quotation, or a
-    fenced block would move a signature boundary — and a signature boundary that
-    ordinary editing can move is not a boundary. A heading must therefore be a
-    heading: at the start of a line, and either the whole line or followed by
-    whitespace (so ``## §8 Sign-off surface`` matches while a hypothetical
-    ``## §80`` does not).
+    bare substring search, so ``"## §8"`` in prose, a quotation, or a fenced
+    block moved a signature boundary — and a boundary ordinary editing can move
+    is not a boundary. A heading must be a heading: start of line, and either the
+    whole line or followed by whitespace (``## §8 Sign-off surface`` matches,
+    ``## §80`` does not). Fenced code is excluded by :func:`_heading_lines`.
 
-    F34: and a heading inside a FENCED CODE BLOCK is not a heading either. Every
-    signature surface in these documents is a fenced block, so a later block that
-    quotes ``## §9`` at column 0 — an amendment quoting its own layout, say —
-    would otherwise move the last-heading anchor and could make an unsigned §8
-    read as signed. The filed document happens not to do that, but pinning the
-    fixture is not the same as fixing the parser.
-
-    Returns -1 when no such heading exists, matching ``rfind``'s contract so
-    callers are unchanged.
+    Returns -1 like ``rfind`` so callers are unchanged.
     """
     pattern = re.compile(rf"^{re.escape(section)}(?:\s.*)?$")
-    offset = 0
-    in_fence = False
     found = -1
-    for line in text.splitlines(keepends=True):
-        stripped = line.lstrip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-        elif not in_fence and pattern.match(line.rstrip("\n")):
+    for offset, line in _heading_lines(text):
+        if pattern.match(line):
             found = offset
-        offset += len(line)
     return found
+
+
+def _next_heading_after(text: str, offset: int) -> int:
+    """Offset of the first real heading strictly after ``offset``, or -1.
+
+    F35: the addendum's END bound was ``text.find("\n## ", ...)`` — a raw scan
+    that a ``## `` line inside the §9 fence truncates, and that disagrees with
+    the fence-aware anchor bounding its START. One notion of "heading", used on
+    both ends.
+    """
+    for start, _line in _heading_lines(text):
+        if start > offset:
+            return start
+    return -1
 
 
 def _resolve_amendment(
@@ -1253,7 +1302,8 @@ def resolve_amendment_3(ov: _TestOverrides) -> _Amendment3State:
             "the two signature slices are not disjoint and neither surface can be read",
             precondition="operator_signature",
         )
-    stop = text.find("\n## ", anchor + 1)
+    # F35: fence-aware, and the SAME notion of "heading" that bounds the start
+    stop = _next_heading_after(text, anchor)
     tail = text[anchor:] if stop < 0 else text[anchor:stop]
     if AMENDMENT_1_SIGNATURE_MARKER not in tail:
         return _Amendment3State(

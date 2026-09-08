@@ -6080,3 +6080,54 @@ def test_a3_a_fenced_block_quoting_the_heading_cannot_move_the_signature_bound()
     a8 = drv._heading_anchor(doc, "## §8")
     stop = fenced_anchor if fenced_anchor > a8 else len(doc)
     assert marker not in doc[a8:stop], "the addendum's marker leaked into the §8 slice"
+
+
+def test_a3_mixed_fences_quoting_a_signed_addendum_cannot_false_sign_either_surface():
+    """Panel F35's crafted attack, and a live false-sign in the first fix.
+
+    The F34 fence guard toggled ONE boolean on any backtick-or-tilde line. So a
+    notes block that quotes a signed §9 using a DIFFERENT fence marker flipped
+    the flag off mid-block: the last "fence-aware" ``## §9`` became the QUOTE,
+    which pushed §8's slice down over the REAL addendum's marker and resolved an
+    UNSIGNED §8 as signed. Accidental quoting is the threat model — a hostile
+    operator would simply write a signature.
+
+    Asserted on the anchors and the slice, not on the final verdict: this
+    document refuses either way (the ordering rule fires), so an outcome-only
+    test would pass with the boundary wide open.
+    """
+    marker = drv.AMENDMENT_1_SIGNATURE_MARKER
+    bt, tl = "`" * 3, "~" * 3
+    doc = (
+        f"# A3\n\n## §8 Sign-off\n{bt}\nSTATUS: DRAFT — unsigned\n{bt}\n\n"
+        f"## §9 Addendum\n{bt}\nSTATUS: {marker}\n"
+        f"IDENTITY_BASELINE_MANIFEST_SHA256: {'a' * 64}\n{bt}\n\n"
+        f"## §10 Notes\n{bt}\n{tl}\n## §9 Addendum\nSTATUS: {marker}\n"
+        f"IDENTITY_BASELINE_MANIFEST_SHA256: {'b' * 64}\n{tl}\n{bt}\n"
+    )
+    assert drv._heading_anchor(doc, "## §9") == doc.index("## §9"), (
+        "the quoted §9 inside mixed fences became the anchor"
+    )
+    a8 = drv._heading_anchor(doc, "## §8")
+    stop = drv._heading_anchor(doc, "## §9")
+    assert marker not in doc[a8:stop], "the real addendum's marker leaked into the §8 slice"
+
+
+def test_a3_an_indented_fence_does_not_open_a_code_block():
+    """CommonMark: four spaces of indent is an indented code block, not a fence.
+    The first guard used ``lstrip()``, so an indented line opened one — which
+    both HIDES real headings after it and REVEALS quoted ones inside it."""
+    bt = "`" * 3
+    doc = f"# A\n\n    {bt}\n## §8 Fake heading in indented code\n    {bt}\n\n## §8 Real\n"
+    assert drv._heading_anchor(doc, "## §8") == doc.rindex("## §8")
+
+
+def test_a3_an_unclosed_fence_swallows_later_headings_fail_closed():
+    """An unclosed fence runs to EOF (CommonMark). That direction is safe: the
+    headings after it stop existing, so a slice cannot be forged OPEN — the
+    resolver simply finds no sign-off surface. Pinned so nobody 'fixes' it into
+    auto-closing, which would reopen the quoting hole."""
+    bt = "`" * 3
+    doc = f"# A\n\n## §8 Real\n\n{bt}\n## §9 Addendum quoted, fence never closed\n"
+    assert drv._heading_anchor(doc, "## §8") == doc.index("## §8")
+    assert drv._heading_anchor(doc, "## §9") == -1
