@@ -1040,88 +1040,49 @@ def gating_corpus_count(ov: _TestOverrides, *, amendment_in_force: bool) -> int:
     return actual_worst_case_corpus_count(ov) if amendment_in_force else worst_case_corpus_count(ov)
 
 
-def _heading_lines(text: str) -> list[tuple[int, str]]:
-    """Every REAL ATX heading in ``text`` as ``(offset, line)``, fenced code
-    excluded, following CommonMark closely enough that ordinary prose cannot
-    forge one.
+def _heading_occurrences(text: str, section: str) -> list[int]:
+    """Every offset at which ``section`` opens a line, in ANY Markdown context."""
+    pattern = re.compile(rf"^{re.escape(section)}(?:\s.*)?$", re.MULTILINE)
+    return [m.start() for m in pattern.finditer(text)]
 
-    F35 (convergent, and a live false-sign): the first fence-aware pass toggled
-    a single boolean on any line starting with a backtick or tilde run. Three ways that
-    breaks — a tilde fence inside a backtick fence flips the flag OFF mid-block; a
-    same-marker run nested inside another does the same; and ``lstrip()`` made an
-    INDENTED line (which CommonMark reads as code, not a fence) open one. A
-    document quoting a signed §9 inside mixed fences therefore produced a
-    fence-aware ``## §9`` anchor that was the QUOTE, which pushed §8's slice down
-    over the REAL addendum's marker: an unsigned §8 resolving as SIGNED. The
-    threat model is accidental quoting, not a hostile operator — an operator who
-    wants a signature just writes one.
 
-    Rules applied: a fence opens on a run of >= 3 backticks or tildes indented
-    <= 3 spaces, and closes only on a run of the SAME character that is at least
-    as long and carries nothing but whitespace after it. An unclosed fence runs
-    to end-of-file, which is CommonMark's rule and is fail-closed here (later
-    headings simply stop existing, so a slice cannot be forged open).
+def _sole_heading(text: str, section: str, *, label: str, path: str) -> int:
+    """Offset of the ONE heading opening with ``section``; -1 if there is none.
+    TWO OR MORE IS A REFUSAL.
+
+    F36 retires the fence-aware scanner, and with it the whole approach. Four
+    consecutive review rounds each found a live false-sign in this code — an
+    ``rfind`` substring search, then a line-anchored regex, then a one-boolean
+    fence toggle, then a CommonMark-close scanner that still mis-read indented
+    closers, blockquoted fences, and a §9 hidden inside a fence (which silently
+    unbounded the §8 slice to EOF, the fail-OPEN direction). Every fix was
+    correct about the case it was shown and wrong about the next one, because
+    deciding "is this line a heading?" in full Markdown is a parser, and a parser
+    is the wrong thing to put under a signature.
+
+    So the question changes. These documents contain each section heading
+    EXACTLY ONCE — verified across Amendments 1, 2 and 3, and it is inherent to
+    the form, since a registration has one sign-off surface. A second occurrence,
+    quoted or fenced or blockquoted or indented, is therefore not a boundary to
+    disambiguate but a malformed document, and it REFUSES. That kills the entire
+    attack class at once: there is no "last heading" to move, because more than
+    one is an error. No Markdown context is examined, so no Markdown edge case
+    can be got wrong.
+
+    The cost is honest and small: an author who quotes this document's own
+    section headings inside it gets a loud refusal telling them not to. That is
+    the right trade for the one boolean that decides whether an operator signed.
     """
-    headings: list[tuple[int, str]] = []
-    fence_char: str | None = None
-    fence_len = 0
-    offset = 0
-    for raw in text.splitlines(keepends=True):
-        line = raw.rstrip("\n").rstrip("\r")
-        indent = len(line) - len(line.lstrip(" "))
-        body = line.lstrip(" ")
-        run_char = body[0] if body[:1] in ("`", "~") else None
-        run = len(body) - len(body.lstrip(run_char)) if run_char else 0
-        if fence_char is None:
-            # an opener must be indented <= 3 and, for backticks, carry no
-            # further backtick in its info string
-            if (
-                run_char
-                and run >= 3
-                and indent <= 3
-                and not (run_char == "`" and "`" in body[run:])
-            ):
-                fence_char, fence_len = run_char, run
-            elif indent <= 3 and line.lstrip(" ").startswith("#"):
-                headings.append((offset, line))
-        elif run_char == fence_char and run >= fence_len and not body[run:].strip():
-            fence_char, fence_len = None, 0
-        offset += len(raw)
-    return headings
-
-
-def _heading_anchor(text: str, section: str) -> int:
-    """Offset of the LAST real heading opening with ``section``, or -1.
-
-    F33: the signature slices used to be delimited by ``text.rfind(section)``, a
-    bare substring search, so ``"## §8"`` in prose, a quotation, or a fenced
-    block moved a signature boundary — and a boundary ordinary editing can move
-    is not a boundary. A heading must be a heading: start of line, and either the
-    whole line or followed by whitespace (``## §8 Sign-off surface`` matches,
-    ``## §80`` does not). Fenced code is excluded by :func:`_heading_lines`.
-
-    Returns -1 like ``rfind`` so callers are unchanged.
-    """
-    pattern = re.compile(rf"^{re.escape(section)}(?:\s.*)?$")
-    found = -1
-    for offset, line in _heading_lines(text):
-        if pattern.match(line):
-            found = offset
-    return found
-
-
-def _next_heading_after(text: str, offset: int) -> int:
-    """Offset of the first real heading strictly after ``offset``, or -1.
-
-    F35: the addendum's END bound was ``text.find("\n## ", ...)`` — a raw scan
-    that a ``## `` line inside the §9 fence truncates, and that disagrees with
-    the fence-aware anchor bounding its START. One notion of "heading", used on
-    both ends.
-    """
-    for start, _line in _heading_lines(text):
-        if start > offset:
-            return start
-    return -1
+    occurrences = _heading_occurrences(text, section)
+    if len(occurrences) > 1:
+        raise StructuralRefusal(
+            f"{label} document at {path}: {section!r} opens a line "
+            f"{len(occurrences)} times (exactly 1 required) — a signature surface "
+            "must be unambiguous, and a document that quotes its own section "
+            "heading cannot be sliced without guessing which one is the surface",
+            precondition="operator_signature",
+        )
+    return occurrences[0] if occurrences else -1
 
 
 def _resolve_amendment(
@@ -1192,7 +1153,7 @@ def _resolve_amendment(
                 precondition="operator_signature",
             ) from exc
         sha = hashlib.sha256(raw).hexdigest()
-        anchor = _heading_anchor(text, section)
+        anchor = _sole_heading(text, section, label=label, path=str(path))
         if anchor < 0:
             return (
                 _AmendmentState(
@@ -1209,9 +1170,26 @@ def _resolve_amendment(
             )
         stop = len(text)
         if end_section is not None:
-            bound = _heading_anchor(text, end_section)
-            if bound > anchor:
-                stop = bound
+            bound = _sole_heading(text, end_section, label=label, path=str(path))
+            if bound < 0:
+                # F36: a MISSING mandatory end bound used to leave the slice
+                # running to EOF — the fail-OPEN direction, and a live false-sign
+                # (hide §9 and everything after §8, quotations included, signs it).
+                raise StructuralRefusal(
+                    f"{label} document at {path}: {section!r} is present but its "
+                    f"{end_section!r} bound is not — a sign-off surface whose end is "
+                    "missing would extend to end-of-file, so it is refused rather "
+                    "than read as an unbounded signature",
+                    precondition="operator_signature",
+                )
+            if bound <= anchor:
+                raise StructuralRefusal(
+                    f"{label} document at {path}: {end_section!r} precedes {section!r}, "
+                    "so the two signature slices are not disjoint and neither surface "
+                    "can be read",
+                    precondition="operator_signature",
+                )
+            stop = bound
         signed = AMENDMENT_1_SIGNATURE_MARKER in text[anchor:stop]
         return (
             _AmendmentState(
@@ -1285,7 +1263,9 @@ def resolve_amendment_3(ov: _TestOverrides) -> _Amendment3State:
             doc=state,
             addendum_detail=f"no Amendment 3 document — no {AMENDMENT_3_ADDENDUM_SECTION!r}",
         )
-    anchor = _heading_anchor(text, AMENDMENT_3_ADDENDUM_SECTION)
+    anchor = _sole_heading(
+        text, AMENDMENT_3_ADDENDUM_SECTION, label="Amendment 3", path=state.path or "?"
+    )
     if anchor < 0:
         return _Amendment3State(
             doc=state,
@@ -1294,7 +1274,9 @@ def resolve_amendment_3(ov: _TestOverrides) -> _Amendment3State:
                 "baseline's manifest sha has nowhere to be named"
             ),
         )
-    sign_anchor = _heading_anchor(text, AMENDMENT_3_SIGNATURE_SECTION)
+    sign_anchor = _sole_heading(
+        text, AMENDMENT_3_SIGNATURE_SECTION, label="Amendment 3", path=state.path or "?"
+    )
     if anchor < sign_anchor:
         raise StructuralRefusal(
             f"Amendment 3 at {state.path}: the last {AMENDMENT_3_ADDENDUM_SECTION!r} addendum "
@@ -1302,9 +1284,11 @@ def resolve_amendment_3(ov: _TestOverrides) -> _Amendment3State:
             "the two signature slices are not disjoint and neither surface can be read",
             precondition="operator_signature",
         )
-    # F35: fence-aware, and the SAME notion of "heading" that bounds the start
-    stop = _next_heading_after(text, anchor)
-    tail = text[anchor:] if stop < 0 else text[anchor:stop]
+    # F36: §9 is the registered LAST heading, and _sole_heading guarantees there is
+    # exactly one of it, so the addendum slice is simply §9 to end-of-file. No
+    # second notion of "heading" is needed, and the two ends of a slice can no
+    # longer disagree about what one is.
+    tail = text[anchor:]
     if AMENDMENT_1_SIGNATURE_MARKER not in tail:
         return _Amendment3State(
             doc=state,

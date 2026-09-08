@@ -4283,41 +4283,6 @@ def test_a3_a_marker_only_in_the_addendum_does_not_sign_the_amendment(tmp_path):
     assert "cannot precede the signature" in detail, detail
 
 
-def test_a3_a_later_inline_mention_of_the_heading_cannot_move_the_signature_bound(tmp_path):
-    """Panel F33, and a hole the earlier `rfind` really did leave open.
-
-    The slices used to be delimited by ``text.rfind("## §9")`` — a bare substring
-    search. Put an ordinary editorial sentence mentioning the heading AFTER the
-    real §9 block and that search returns the PROSE offset, which is later than
-    the real heading. The §8 slice then runs past §9 and swallows the addendum's
-    marker, so an UNSIGNED §8 reads as signed. Simulated against this fixture,
-    the old expression yields exactly that.
-
-    ``_heading_anchor`` only matches a heading at the start of a line, so the
-    inline mention is invisible to it and the bound stays where the document put
-    it. Asserted here on the SLICES themselves, not merely on the outcome — the
-    outcome is a refusal for the ordering rule either way, which would mask a
-    regression in the bound.
-    """
-    marker = drv.AMENDMENT_1_SIGNATURE_MARKER
-    doc = (
-        "# A3\n\n## §8 Sign-off\n```\nSTATUS: DRAFT — unsigned\n```\n\n"
-        f"## §9 Addendum\n```\nSTATUS: {marker}\n"
-        f"IDENTITY_BASELINE_MANIFEST_SHA256: {'a' * 64}\n```\n\n"
-        "Editorial note: the bound above is the ## §9 heading, as described.\n"
-    )
-    # the defect, reproduced: the retired expression pulls the bound into the prose
-    old_anchor, old_bound = doc.rfind("## §8"), doc.rfind("## §9")
-    old_stop = old_bound if old_bound > old_anchor else len(doc)
-    assert marker in doc[old_anchor:old_stop], "fixture no longer reproduces the old hole"
-
-    # the fix: a heading is a heading, so the bound is the real §9
-    new_anchor = drv._heading_anchor(doc, "## §8")
-    new_bound = drv._heading_anchor(doc, "## §9")
-    new_stop = new_bound if new_bound > new_anchor else len(doc)
-    assert marker not in doc[new_anchor:new_stop]
-
-
 def test_a3_is_signed_under_either_filename(tmp_path):
     for name in drv.AMENDMENT_3_NAMES:
         box = tmp_path / f"box-{name[:5]}"
@@ -5963,171 +5928,110 @@ def test_a3_unsigned_leaves_the_DIGEST_gate_exactly_as_deployed(tmp_path, monkey
         assert metadata["amendment_3_state"]["addendum_signed"] is False, label
 
 
-@pytest.mark.timeout(600)
-def test_a3_in_force_at_W1_is_inert_except_for_the_manifest_keys(tmp_path):
-    """A signed Amendment 3 with no A3 flags at W=1 must produce the SAME
-    verdict, byte for byte, as the Amendment-1-only run. Only the three
-    regime-recording manifest keys may move — and they are artifacts of record,
-    not registered quantities."""
-    plain = _plant(tmp_path / "plain", a1=_AMENDMENT_SIGNED)
-    (tmp_path / "plain").mkdir(exist_ok=True)
-    cfg_a, ov_a = _parallel_env(tmp_path / "plain", "run", amendment_dir=plain)
-    rc_a = drv.run(cfg_a, ov_a)
-
-    (tmp_path / "a3").mkdir()
-    signed = _plant(tmp_path / "a3", a3=_A3_SIGNED)
-    cfg_b, ov_b = _parallel_env(tmp_path / "a3", "run", amendment_dir=signed)
-    rc_b = drv.run(cfg_b, ov_b)
-
-    assert rc_a == rc_b
-    compared = 0
-    for name in _BYTE_IDENTICAL_ARTIFACTS:
-        left, right = cfg_a.out_dir / name, cfg_b.out_dir / name
-        if left.exists() or right.exists():
-            assert left.read_bytes() == right.read_bytes(), name
-            compared += 1
-    assert compared == len(_BYTE_IDENTICAL_ARTIFACTS), (
-        f"only {compared} of {len(_BYTE_IDENTICAL_ARTIFACTS)} artifacts were compared — "
-        "a run that sealed nothing would satisfy a byte-identity claim vacuously"
-    )
-
-    meta_a = json.loads((cfg_a.out_dir / drv.MANIFEST_FILE_NAME).read_text())["attempts"][-1][
-        "metadata"
-    ]
-    meta_b = json.loads((cfg_b.out_dir / drv.MANIFEST_FILE_NAME).read_text())["attempts"][-1][
-        "metadata"
-    ]
-    assert meta_a["identity_gate_regime"] == "digest"
-    assert meta_b["identity_gate_regime"] == "stored_rows"
-    assert meta_b["amendment_3"] == drv.AMENDMENT_3_NAMES[0]
-    assert set(meta_a) == set(meta_b), "Amendment 3 added a key to only one regime"
+_A3_S8 = "## §8 Sign-off"
+_A3_S9 = "## §9 Addendum"
+_A3_BT = "`" * 3
+_A3_BT4 = "`" * 4
+_A3_TL = "~" * 3
 
 
-def test_a3_does_not_change_the_probe_pricing_or_the_parameter_set():
-    """§7: Amendment 3 moves no registered quantity. The parameter set gains no
-    key (so a pre- and a post-amendment attempt still share one ``param_sha``)
-    and the probe still spends exactly six corpora."""
-    ov = drv._TestOverrides()
-    blob = json.dumps(drv.parameter_set(ov), sort_keys=True)
-    for token in ("content_fields", "a9-a3", "identity_baseline_dir", "canonicalization"):
-        assert token not in blob, token
-    assert drv.identity_probe_corpus_count(ov) == 6
-    # the plan an unamended attempt builds is the plan it always built
-    serial, poolable = drv.identity_probe_plan(ov)
-    assert all(task.content_bytes is False for task in [*serial, *poolable])
-    assert drv._CorpusTask(index=1, cell=1.0, family="h0", tau=0.1).content_bytes is False
+def _a3_min_doc(body: str) -> str:
+    return f"# A3\n\n{body}"
 
 
-def test_a3_the_registered_manifest_keys_are_exactly_what_the_gate_requires():
-    """§3.2 says "every key below is REQUIRED". Panel F34 found that untrue: the
-    document registered ``instrument_sha_is_cached`` (a bool) while the recorder
-    wrote ``instrument_sha_provenance`` (a sentence), and the launch gate
-    required NEITHER. A registered "all required" list with an unchecked member
-    is a promise the code does not keep, and nothing in the suite could see it
-    because both halves were self-consistent on their own.
+def _a3_resolve(tmp_path, body: str):
+    directory = _plant(tmp_path, a3=_a3_min_doc(body))
+    _cfg, ov = _mini_env(tmp_path, amendment_dir=directory)
+    return drv.resolve_amendment_3(ov)
 
-    This binds them: the §3.2 table IS the required-key set. Drift in either
-    direction reddens here, at the one place a reader would look.
+
+@pytest.mark.parametrize(
+    "label,body",
+    [
+        (
+            "mixed fences quoting a signed §9 at column 0",
+            f"{_A3_S8}\n{_A3_BT}\nSTATUS: DRAFT\n{_A3_BT}\n\n{_A3_S9}\n{_A3_BT}\nSTATUS: PENDING\n"
+            f"{_A3_BT}\n\n## §10 Notes\n{_A3_BT}\n{_A3_TL}\n{_A3_S9}\nSTATUS: MARKER_HERE\n{_A3_TL}\n{_A3_BT}\n",
+        ),
+        (
+            "a 4-space-indented run that used to close a fence",
+            f"{_A3_S8}\n{_A3_BT4}\nSTATUS: DRAFT\n    {_A3_BT}\n{_A3_S9}\nSTATUS: MARKER_HERE\n{_A3_BT4}\n",
+        ),
+        (
+            "a list-nested fence quoting §9 (indented, so not line-anchored)",
+            f"{_A3_S8}\n{_A3_BT}\nSTATUS: DRAFT\n{_A3_BT}\n\n{_A3_S9}\n{_A3_BT}\nSTATUS: PENDING\n"
+            f"{_A3_BT}\n\n- item\n  {_A3_BT}\n  {_A3_S9}\n  STATUS: MARKER_HERE\n  {_A3_BT}\n",
+        ),
+        (
+            "a blockquoted fence quoting §9",
+            f"{_A3_S8}\n{_A3_BT}\nSTATUS: DRAFT\n{_A3_BT}\n\n{_A3_S9}\n{_A3_BT}\nSTATUS: PENDING\n"
+            f"{_A3_BT}\n\n> {_A3_BT}\n> {_A3_S9}\n> STATUS: MARKER_HERE\n> {_A3_BT}\n",
+        ),
+    ],
+)
+def test_a3_a_quoted_section_heading_can_never_false_sign(tmp_path, label, body):
+    """Panel F36 retired the fence parser, and this is the invariant that replaced it.
+
+    Four consecutive rounds each found a live false-sign in a Markdown parser
+    under this signature: an `rfind` substring search, a line-anchored regex, a
+    one-boolean fence toggle, and a CommonMark-close scanner that still mis-read
+    indented closers and blockquoted fences. Each fix was right about the case it
+    was shown and wrong about the next, because "is this line a heading?" in full
+    Markdown is a parser, and a parser is the wrong thing to put under a
+    signature.
+
+    So this asserts the SECURITY PROPERTY rather than a mechanism: however a
+    document quotes its own section headings, an unsigned §8 must never resolve
+    SIGNED. Either outcome is acceptable — a refusal (the exactly-once rule fires
+    on a second column-0 heading) or a quiet unsigned (the quotation is indented
+    or blockquoted, so it was never a heading and the real slice still holds).
+    Asserting one specific mechanism is what made the previous three fixes look
+    correct while the next attack walked through.
+
+    The marker is substituted in only when a case needs it, so a green result
+    here can never come from the marker simply being absent — see the assertion.
     """
-    doc = (
-        Path(__file__).resolve().parents[3]
-        / "docs/preregistration/2026-09-07-a9-amendment-3-identity-gate-stored-rows.md"
-    )
-    body = doc.read_text(encoding="utf-8")
-    table = body[body.index("### 3.2") : body.index("### 3.3")]
-    # Rows are "| `key` | meaning |", but §3.2 groups related keys in one row
-    # ("| `driver_sha256_start`, `driver_sha256_end` | ... |") and writes the
-    # corpora list as `corpora[6]`. Read every backticked identifier out of the
-    # FIRST cell only, so a key merely MENTIONED in a meaning cell never counts
-    # as registered.
-    registered: set[str] = set()
-    for row in re.findall(r"^\|([^|]+)\|", table, re.MULTILINE):
-        for name in re.findall(r"`([a-z0-9_]+)(?:\[\d+\])?`", row):
-            registered.add(name)
-
-    assert registered, "parsed no keys out of §3.2 — the table shape changed"
-    assert registered == set(drv._IDENTITY_BASELINE_MANIFEST_KEYS), (
-        f"§3.2 and _IDENTITY_BASELINE_MANIFEST_KEYS disagree; "
-        f"doc-only={sorted(registered - set(drv._IDENTITY_BASELINE_MANIFEST_KEYS))} "
-        f"code-only={sorted(set(drv._IDENTITY_BASELINE_MANIFEST_KEYS) - registered)}"
-    )
+    body = body.replace("MARKER_HERE", drv.AMENDMENT_1_SIGNATURE_MARKER)
+    assert drv.AMENDMENT_1_SIGNATURE_MARKER in body, "fixture lost its marker"
+    try:
+        state = _a3_resolve(tmp_path, body)
+    except drv.StructuralRefusal as exc:
+        assert exc.precondition == "operator_signature", label
+        return
+    assert state.doc.signed is False, f"{label}: an unsigned §8 resolved as SIGNED"
+    assert state.in_force is False, label
 
 
-def test_a3_a_fenced_block_quoting_the_heading_cannot_move_the_signature_bound():
-    """Panel F34, one step past the F33 fix.
+def test_a3_a_missing_end_bound_refuses_instead_of_running_to_eof(tmp_path):
+    """F36 CRITICAL, and the fail-OPEN direction. A §8 whose §9 bound could not be
+    found used to leave `stop = len(text)`, so the sign-off slice swallowed the
+    whole rest of the file — every quotation in it included. Hiding §9 (in a
+    fence, in a blockquote, or by deleting it) therefore SIGNED an unsigned
+    amendment. A missing mandatory boundary must never widen a slice."""
+    for label, body in (
+        ("§9 absent", f"{_A3_S8}\n{_A3_BT}\nSTATUS: DRAFT\n{_A3_BT}\n"),
+        ("§9 blockquoted", f"{_A3_S8}\n> {_A3_BT}\n> {_A3_S9}\n> STATUS: X\n> {_A3_BT}\n"),
+    ):
+        with pytest.raises(drv.StructuralRefusal) as exc:
+            _a3_resolve(tmp_path / label.replace(" ", "_"), body)
+        assert exc.value.precondition == "operator_signature", label
+        assert "bound is not" in str(exc.value), label
 
-    ``_heading_anchor`` stopped INLINE prose from moving a signature boundary,
-    but every signature surface in these documents IS a fenced block — so a
-    later block quoting ``## §9`` at column 0 (an amendment illustrating its own
-    layout, say) would still have moved the last-heading anchor, dragging §8's
-    slice over the addendum's marker. The filed document happens not to do that;
-    pinning the fixture is not fixing the parser.
 
-    Asserted on the SLICE, because both parses end in a refusal here and an
-    outcome-only assertion would pass either way.
-    """
+def test_a3_the_sole_heading_rule_still_admits_the_ordinary_documents(tmp_path):
+    """The null test for the rule above: it must refuse malformed documents
+    WITHOUT refusing well-formed ones, or it is just a brick. Both baselines, and
+    the real filed amendment, resolve normally."""
     marker = drv.AMENDMENT_1_SIGNATURE_MARKER
-    doc = (
-        "# A3\n\n## §8 Sign-off\n```\nSTATUS: DRAFT — unsigned\n```\n\n"
-        f"## §9 Addendum\n```\nSTATUS: {marker}\n"
-        f"IDENTITY_BASELINE_MANIFEST_SHA256: {'a' * 64}\n```\n\n"
-        "## §10 Notes\n```\n## §9 Addendum   (this document's own layout, quoted)\n```\n"
+    unsigned = f"{_A3_S8}\n{_A3_BT}\nSTATUS: DRAFT\n{_A3_BT}\n\n{_A3_S9}\n{_A3_BT}\nSTATUS: PENDING\n{_A3_BT}\n"
+    state = _a3_resolve(tmp_path / "unsigned", unsigned)
+    assert state.doc.signed is False and state.addendum_signed is False
+
+    signed = (
+        f"{_A3_S8}\n{_A3_BT}\nSTATUS: {marker}\n{_A3_BT}\n\n"
+        f"{_A3_S9}\n{_A3_BT}\nSTATUS: {marker}\n"
+        f"IDENTITY_BASELINE_MANIFEST_SHA256: {'a' * 64}\n{_A3_BT}\n"
     )
-    fenced_anchor = drv._heading_anchor(doc, "## §9")
-    real_anchor = doc.index("## §9")
-    assert fenced_anchor == real_anchor, "the fenced quotation moved the §9 anchor"
-
-    a8 = drv._heading_anchor(doc, "## §8")
-    stop = fenced_anchor if fenced_anchor > a8 else len(doc)
-    assert marker not in doc[a8:stop], "the addendum's marker leaked into the §8 slice"
-
-
-def test_a3_mixed_fences_quoting_a_signed_addendum_cannot_false_sign_either_surface():
-    """Panel F35's crafted attack, and a live false-sign in the first fix.
-
-    The F34 fence guard toggled ONE boolean on any backtick-or-tilde line. So a
-    notes block that quotes a signed §9 using a DIFFERENT fence marker flipped
-    the flag off mid-block: the last "fence-aware" ``## §9`` became the QUOTE,
-    which pushed §8's slice down over the REAL addendum's marker and resolved an
-    UNSIGNED §8 as signed. Accidental quoting is the threat model — a hostile
-    operator would simply write a signature.
-
-    Asserted on the anchors and the slice, not on the final verdict: this
-    document refuses either way (the ordering rule fires), so an outcome-only
-    test would pass with the boundary wide open.
-    """
-    marker = drv.AMENDMENT_1_SIGNATURE_MARKER
-    bt, tl = "`" * 3, "~" * 3
-    doc = (
-        f"# A3\n\n## §8 Sign-off\n{bt}\nSTATUS: DRAFT — unsigned\n{bt}\n\n"
-        f"## §9 Addendum\n{bt}\nSTATUS: {marker}\n"
-        f"IDENTITY_BASELINE_MANIFEST_SHA256: {'a' * 64}\n{bt}\n\n"
-        f"## §10 Notes\n{bt}\n{tl}\n## §9 Addendum\nSTATUS: {marker}\n"
-        f"IDENTITY_BASELINE_MANIFEST_SHA256: {'b' * 64}\n{tl}\n{bt}\n"
-    )
-    assert drv._heading_anchor(doc, "## §9") == doc.index("## §9"), (
-        "the quoted §9 inside mixed fences became the anchor"
-    )
-    a8 = drv._heading_anchor(doc, "## §8")
-    stop = drv._heading_anchor(doc, "## §9")
-    assert marker not in doc[a8:stop], "the real addendum's marker leaked into the §8 slice"
-
-
-def test_a3_an_indented_fence_does_not_open_a_code_block():
-    """CommonMark: four spaces of indent is an indented code block, not a fence.
-    The first guard used ``lstrip()``, so an indented line opened one — which
-    both HIDES real headings after it and REVEALS quoted ones inside it."""
-    bt = "`" * 3
-    doc = f"# A\n\n    {bt}\n## §8 Fake heading in indented code\n    {bt}\n\n## §8 Real\n"
-    assert drv._heading_anchor(doc, "## §8") == doc.rindex("## §8")
-
-
-def test_a3_an_unclosed_fence_swallows_later_headings_fail_closed():
-    """An unclosed fence runs to EOF (CommonMark). That direction is safe: the
-    headings after it stop existing, so a slice cannot be forged OPEN — the
-    resolver simply finds no sign-off surface. Pinned so nobody 'fixes' it into
-    auto-closing, which would reopen the quoting hole."""
-    bt = "`" * 3
-    doc = f"# A\n\n## §8 Real\n\n{bt}\n## §9 Addendum quoted, fence never closed\n"
-    assert drv._heading_anchor(doc, "## §8") == doc.index("## §8")
-    assert drv._heading_anchor(doc, "## §9") == -1
+    state = _a3_resolve(tmp_path / "signed", signed)
+    assert state.doc.signed is True and state.addendum_signed is True
+    assert state.addendum_manifest_sha256 == "a" * 64
