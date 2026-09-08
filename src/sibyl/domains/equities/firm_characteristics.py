@@ -793,8 +793,31 @@ class FirmCharacteristicsCalculator:
             # double-weights that session instead of raising.
             #
             # Verified DatetimeIndex/unique/UTC on both sides through the real
-            # producer, so this guard is a contract, not a workaround — and it
-            # fails loudly, which is the direction that cannot hide.
+            # producer, so this guard is a contract, not a workaround.
+            #
+            # But it is a contract for TESTS AND NEW CALLERS — not a production
+            # alarm. Do not read the raise as "this cannot hide". Every existing
+            # path into `compute_gkx_features` wraps it in a blanket
+            # `except Exception`, with no intermediate handler, so in production
+            # these raises are swallowed exactly like any other failure:
+            #
+            #   model.py:819                    logger.debug(..., exc_info=True)
+            #   serving_features.py:84          logger.debug(...)
+            #   scripts/paper_equities.py:339   logger.debug(...)
+            #   equity_feature_assembly.py:946  logger.warning(..., exc_info=True)
+            #
+            # Only the last of those is above DEBUG, and only because this review
+            # promoted it — it was a bare `pass`. So the raise buys a loud
+            # failure in the test suite and for any future caller that does not
+            # blanket-catch; on the four live paths it buys a log line, and on
+            # three of them a quiet one.
+            #
+            # Same swallow, one more way in: `.align(join="inner")` raises
+            # TypeError ("Cannot join tz-naive with tz-aware DatetimeIndex") on a
+            # tz mismatch. Inside `compute_gkx_features` both indexes come from
+            # the same store so they agree, but `model.py` takes `prices` and
+            # `spy_prices` from two independent context keys, so a mismatch is
+            # representable and would land in the same DEBUG line.
             for _name, _s in (("returns", returns), ("market_returns", market_returns)):
                 if not isinstance(_s.index, pd.DatetimeIndex):
                     raise TypeError(
@@ -1082,9 +1105,30 @@ def compute_gkx_features(
                 # date-only-ness — so `as_of = "2024-03-08 13:45"` was normalised
                 # to midnight and the mask then admitted the WHOLE session,
                 # including bars after as_of. That is lookahead, silently, on a
-                # shared train/serve path. The previous code raised on this
-                # input; refusing is the only change that does not trade a loud
-                # failure for a quiet one.
+                # shared train/serve path.
+                #
+                # This refusal is a deliberate TIGHTENING — NOT the restoration
+                # of an error that already existed. Measured on the pinned
+                # pandas 2.3.3, against a datetime64[ns, UTC] column whose
+                # session stamps sit at 04:00:00+00:00:
+                #
+                #   <= "2024-03-08"        -> kept 7, last 03-07 04:00 UTC
+                #                             (the real bug this branch fixes)
+                #   <= "2024-03-08 13:45"  -> kept 8, last 03-08 04:00 UTC
+                #                             (exact instant; no raise, no lookahead)
+                #   <= "2024-03-08 02:00"  -> kept 7 (exact instant, session excluded)
+                #
+                # pandas LOCALIZES a naive comparison STRING to the column's tz,
+                # so the code before this branch did not raise on this input.
+                # Only a naive Timestamp OBJECT raises TypeError, and no call
+                # site passes one: the parameter is typed `as_of: str` and all
+                # four sites pass `str(...)`. Refusing is still the right call —
+                # an ambiguous stamp should not be silently reinterpreted — but
+                # it is a new restriction, so a caller that legitimately needs
+                # sub-daily semantics must pass a tz-aware value rather than
+                # assume this used to work. Pinned by
+                # tests/unit/domains/equities/test_gkx_as_of_and_observability.py
+                # ::TestPandasAsOfComparisonSemantics.
                 raise ValueError(
                     f"naive as_of with a time component is ambiguous: {as_of!r}. "
                     "Pass a tz-aware timestamp, or a date for end-of-session semantics."
