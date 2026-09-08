@@ -710,30 +710,37 @@ class TestApprovalsCountRatherThanInsert:
         have recorded nothing at all for them."""
         increment, create = await _approve("KXNFLGAME-26SEP08KCBAL-KC", "nfl", touched=0)
         create.assert_called_once()
-        # TWICE: once to try the increment (no row yet), then again after creating
-        # it. A created row is born with approval_count=0, so a gate reading
-        # `WHERE approval_count > 0` would drop every sports decision approved
-        # exactly once — one column meaning two different things across domains.
-        assert increment.call_count == 2
+        # ONCE, and AFTER the create. The count is what stamps approval_count on a
+        # row born at 0, so a gate reading `WHERE approval_count > 0` still sees a
+        # sports decision approved exactly once. It used to run twice — a failed
+        # probe before the create, then the real one after — and that first probe
+        # is what made `unmatched_approvals` report every sports contract as a
+        # censored decision. See TestTheCensoredCounterMeansWhatItSays.
+        assert increment.call_count == 1
 
-    async def test_nfl_RE_approval_increments_and_does_not_add_a_second_row(self):
-        """The case that actually proves boundedness, and the one my first pass
-        missed — mutation-testing "ignore the increment result" reddened nothing
-        without it.
+    async def test_nfl_RE_approval_counts_exactly_once(self):
+        """The path a mispricing outliving its order TTL takes ~100 times a day per
+        contract. Every one of those approvals must be a single counter bump.
 
-        nfl creates its row on first approval. Every later approval on the same
-        contract must be a counter bump: this is the path a mispricing outliving
-        its order TTL takes ~100 times a day per contract, and inserting there is
-        the ~20k-rows/day flood the counter design exists to prevent.
+        This asserts the COUNT only. The row-level half of boundedness — that the
+        second approval adds no second row — is not observable while the forecast
+        writer is a mock, so it is proven against a stateful ledger double in
+        `TestTheCensoredCounterMeansWhatItSays::test_a_re_approval_adds_no_second_row`.
+        The writer IS invoked here, and must be: it is record-once per contract
+        (`_RECORD_ONCE_DOMAINS`) over an ON CONFLICT DO NOTHING insert, so calling
+        it on a contract that already has a row is by construction a no-op.
         """
         increment, create = await _approve("KXNFLGAME-26SEP08KCBAL-KC", "nfl", touched=1)
         increment.assert_called_once()
-        create.assert_not_called()
+        assert create.call_count == 1, "the record-once writer, which cannot duplicate"
 
-    async def test_a_failed_increment_still_creates_for_nfl(self):
-        """The fallback sits OUTSIDE the try. Wrapping both meant an increment
-        failure skipped the create and nfl recorded NOTHING — caught by the
-        pre-existing test_handle_market_data_nfl_still_records_midloop."""
+    async def test_a_failed_count_still_creates_for_nfl(self):
+        """A count that raises must not cost nfl its forecast row — the hazard
+        the pre-existing test_handle_market_data_nfl_still_records_midloop pins.
+
+        Under create-before-count this is structural rather than a matter of where
+        the `try` starts: the row is already written before anything can throw.
+        """
         _, create = await _approve("KXNFLGAME-26SEP08KCBAL-KC", "nfl", touched=0, raises=True)
         create.assert_called_once()
 
@@ -764,3 +771,112 @@ class TestApprovalsCountRatherThanInsert:
         assert any("alpha_approval_unmatched" in r.message for r in caplog.records), (
             "an approval that recorded nothing must be greppable, not invisible"
         )
+
+
+# ── the censored counter has to mean the same thing in every domain ───────────
+
+_MODEL = "nfl_lf4_20260711"
+
+
+class _ForecastRowDb:
+    """A DB double for the REAL ``AlphaEventLedger``, stateful in the one dimension
+    the create/count ordering lives in: whether the forecast row exists YET.
+
+    ``record_approval``'s ``UPDATE ... RETURNING`` matches only rows that exist, so
+    it answers 0 before the forecast row is written and 1 after — which is the
+    whole of what the ordering can change. Nothing else is modelled: this cannot
+    prove the SQL, and does not try to (that is the Postgres integration test's
+    job). What it CAN do is let the real counter be computed by the real code from
+    a real answer, so the test observes ``unmatched_approvals`` rather than
+    staging it — a test that set the counter directly could not tell the two
+    orderings apart at all.
+
+    ``rows`` is a set because the production insert is ON CONFLICT DO NOTHING on
+    the natural key and the writer is record-once per contract, so "write the
+    forecast row twice" genuinely yields one row.
+    """
+
+    def __init__(self) -> None:
+        self.rows: set[str] = set()
+        self.counted: list[str] = []  # every record_approval query, in order
+        self.matched: list[str] = []  # ...and the ones that found a row
+
+    def execute_returning(self, sql: str, params: tuple) -> tuple:
+        contract_id = str(params[0])
+        self.counted.append(contract_id)
+        if contract_id not in self.rows:
+            return (0,)
+        self.matched.append(contract_id)
+        return (1,)
+
+
+async def _approve_for_real(cid: str, domain: str, *, approvals: int = 1):
+    """Drive the real path with a REAL ledger over :class:`_ForecastRowDb`."""
+    trader, _ = _make_md_trader([cid], [_approval_sig(cid, domain)])
+    trader._alpha_model_identity = MagicMock(return_value=(_MODEL, 0, None))
+
+    db = _ForecastRowDb()
+    ledger = AlphaEventLedger(db=db)
+    # The forecast writer, modelled by its ONE observable effect: afterwards the
+    # row exists. Idempotent, exactly as the real one is.
+    trader._record_alpha_prediction = MagicMock(
+        side_effect=lambda s: db.rows.add(str(s.contract_id))
+    )
+    with patch("sibyl.learning.alpha_event_ledger.AlphaEventLedger", return_value=ledger):
+        for _ in range(approvals):
+            await trader._handle_market_data(
+                cid, _md(cid), OrderBook(contract_id=cid), positions=[]
+            )
+    return ledger, db
+
+
+class TestTheCensoredCounterMeansWhatItSays:
+    """``unmatched_approvals`` counts approvals whose decision was NOT recorded.
+    ``_ledger_health`` publishes it as the evidence that an acted cohort is
+    CENSORED rather than merely small, so a false positive there does not just add
+    noise — it argues that a working book's measurement is untrustworthy.
+
+    Counting before creating made it a false positive on every domain that has no
+    forecast writer. nfl/mlb/nhl/economics write their forecast at this very call
+    site, so the first approval of every sports contract probed an absent row,
+    bumped the counter, then created the row and counted the approval anyway. The
+    decision WAS recorded. One per contract is one per contract that ever traded,
+    which saturates the signal precisely where it is supposed to discriminate.
+    """
+
+    async def test_a_first_sports_approval_is_not_reported_as_censored(self):
+        ledger, db = await _approve_for_real("KXNFLGAME-26SEP08KCBAL-KC", "nfl")
+
+        assert ledger.unmatched_approvals == 0, (
+            "the decision was recorded — creating the row and then counting on it "
+            "is not a censored approval"
+        )
+        assert ledger.unmatched_approvals_by_model == {}
+        # ...and it is not zero because nothing was counted: the approval really
+        # did land on a row, in exactly one query.
+        assert db.matched == ["KXNFLGAME-26SEP08KCBAL-KC"]
+        assert db.counted == ["KXNFLGAME-26SEP08KCBAL-KC"]
+
+    async def test_a_re_approval_adds_no_second_row(self):
+        """Boundedness, at the level where rows are observable: two approvals of
+        one contract are two counts against ONE row."""
+        ledger, db = await _approve_for_real("KXNFLGAME-26SEP08KCBAL-KC", "nfl", approvals=2)
+
+        assert db.rows == {"KXNFLGAME-26SEP08KCBAL-KC"}
+        assert len(db.matched) == 2
+        assert ledger.unmatched_approvals == 0
+
+    async def test_a_genuinely_unmatched_crypto_approval_IS_still_censored(self):
+        """The counter must stay armed. Crypto's ladder writes at END of cycle
+        while approvals fire DURING it, so a contract's first tracked cycle really
+        does have no row to count against — and new listings are where mispricings
+        cluster, which makes that loss biased rather than random.
+
+        Without this, "make the counter always report zero" would pass the test
+        above, and the fix would have deleted the signal instead of correcting it.
+        """
+        ledger, db = await _approve_for_real("KXBTCD-26SEP01-B100", "crypto")
+
+        assert ledger.unmatched_approvals == 1
+        assert ledger.unmatched_approvals_by_model == {(_MODEL, 0): 1}
+        assert db.rows == set(), "a synthesised crypto row would corrupt the partition"

@@ -6604,28 +6604,54 @@ class LiveTrader:
         an extra leg with a different predicted_prob, so the ladder would stop
         telescoping to Σp≈1 and RPS would be scored over a corrupted partition.
 
-        Increment-if-exists, else create, because the domains differ in what they
-        have already written by this point:
+        Ensure the row exists, THEN count, because the domains differ in who wrote
+        the forecast by the time an approval gets here:
 
-          crypto   the end-of-cycle ladder wrote the bracket's forecast -> increment
+          crypto   the end-of-cycle ladder wrote the bracket's forecast -> count it
                    (before this, both call sites were suppressed and NOTHING was
                    recorded: 40 approvals and 12 fills on its final day, zero rows)
-          weather  the pre-gate write recorded the forecast -> increment (before
+          weather  the pre-gate write recorded the forecast -> count it (before
                    this the post-approval write was silently deduped by
                    `_forecast_seen`, so weather has never recorded a decision)
-          nfl/mlb/ no pre-gate write, so the first approval must still CREATE the
-          nhl/econ row exactly as before; only re-approvals increment. Swapping
-                   straight to an increment would have recorded nothing at all for
-                   them.
+          nfl/mlb/ no pre-gate write, so this call site IS their forecast writer.
+          nhl/econ It creates the row and then counts the approval on it. Swapping
+                   straight to a count would have recorded nothing at all for them.
 
-        Bounded either way: at most one row per contract, and every later approval
-        is a counter bump. Fail-soft — recording a decision must never break it.
+        The create-before-count order is load-bearing rather than stylistic — see
+        the comment on it below. Bounded either way: at most one row per contract,
+        and every later approval is a counter bump. Fail-soft — recording a
+        decision must never break it.
         """
+        # CREATE FIRST, THEN COUNT — the order is this method's whole contract.
+        #
+        # `record_approval` reads "no open forecast row to count against" as a LOST
+        # decision: it increments `unmatched_approvals`, which `_ledger_health`
+        # publishes as the evidence that an acted cohort is CENSORED rather than
+        # merely small. So the count may only run once the row that SHOULD exist
+        # does.
+        #
+        # Counting first and creating second made that counter lie on exactly the
+        # domains with no forecast writer. nfl/mlb/nhl/economics write their
+        # forecast HERE, so every sports contract's FIRST approval found no row,
+        # bumped the counter, then created the row and counted the approval
+        # anyway. The decision was recorded and reported censored in the same
+        # breath — once per contract, which is to say always, saturating the one
+        # signal that is supposed to tell a starved cohort from a trading one.
+        pre_gate = self._is_pre_gate_record_signal(signal)
+        if not pre_gate:
+            # No forecast writer for this domain, so this write IS the forecast
+            # row, as it has always been for nfl/mlb/nhl/economics. Bounded, and
+            # unconditional on purpose: all four are in `_RECORD_ONCE_DOMAINS`, so
+            # `_record_alpha_prediction` is record-once per contract per process,
+            # and the insert beneath it is ON CONFLICT DO NOTHING on the natural
+            # key — so a restart with a cold `_forecast_seen` cannot duplicate a
+            # row either. This is also precisely what main does at this call site.
+            self._record_alpha_prediction(signal)
+
         touched = 0
         # Identity is needed to ADDRESS a row, so an unresolvable one only skips
-        # the increment — it must not skip the fallback. `_record_alpha_prediction`
-        # does its own identity handling and returns early itself, and short-
-        # circuiting ahead of it changed behaviour for signals carrying no model id.
+        # the count — never the create, which does its own identity handling and
+        # is now unconditional above.
         identity = self._alpha_model_identity(signal)
         try:
             if identity is not None:
@@ -6639,55 +6665,34 @@ class LiveTrader:
                         approved_at=datetime.now(UTC),
                     )
         except Exception:  # noqa: BLE001 — SAFETY: never break the trade path
-            # Deliberately OUTSIDE the fallback below. Wrapping both meant an
-            # increment failure skipped the create too, and nfl recorded NOTHING —
-            # caught by test_handle_market_data_nfl_still_records_midloop.
+            # The create already happened above, so a failed count can no longer
+            # cost nfl its row — the hazard test_handle_market_data_nfl_still_
+            # records_midloop pins. It costs only the count.
             logger.debug("alpha ledger record_approval failed", exc_info=True)
 
-        if touched:
+        if touched or not pre_gate:
             return
 
-        if self._is_pre_gate_record_signal(signal):
-            # Do not synthesise a row: for crypto it would join the event's
-            # partition as an extra leg with a different predicted_prob, so the
-            # ladder would stop telescoping to Σp≈1 and RPS would score a
-            # corrupted partition.
-            #
-            # But DO NOT be quiet about it. This is not a rare edge: the crypto
-            # ladder writes at END of cycle while approvals fire DURING it, so a
-            # contract's first tracked cycle has no row to count against — and new
-            # listings are exactly where mispricings cluster, which makes the loss
-            # biased rather than random. A silent skip here is the same shape as
-            # the 48-day silence this whole repair exists to end, so it gets a
-            # greppable token and a counter rather than a debug line.
-            logger.warning(
-                "alpha_approval_unmatched: approved %s (%s) with no open forecast row "
-                "to count against — decision NOT recorded",
-                signal.contract_id,
-                self._resolve_signal_domain(signal),
-            )
-            return
-
-        # No forecast writer for this domain, so this write IS the forecast row —
-        # as it has always been for nfl/mlb/nhl/economics.
-        self._record_alpha_prediction(signal)
-        # ...and it is born with approval_count=0, which would make a gate reading
-        # `WHERE approval_count > 0` drop every sports decision approved exactly
-        # once. Count the approval that just created it, so one column means one
-        # thing across all six domains.
-        if identity is not None:
-            try:
-                model_id, version, _ = identity
-                ledger = self._alpha_ledger_or_none()
-                if ledger is not None:
-                    ledger.record_approval(
-                        contract_id=str(signal.contract_id),
-                        model_id=str(model_id),
-                        model_version=version,
-                        approved_at=datetime.now(UTC),
-                    )
-            except Exception:  # noqa: BLE001 — SAFETY: the row exists; the count is a bonus
-                logger.debug("alpha ledger post-create approval count failed", exc_info=True)
+        # A pre-gate domain (crypto ladder, weather) whose forecast writer left no
+        # row. Deliberately do NOT synthesise one: for crypto it would join the
+        # event's partition as an extra leg with a different predicted_prob, so the
+        # ladder would stop telescoping to Σp≈1 and RPS would score a corrupted
+        # partition. Losing one decision is worse than nothing; corrupting the
+        # forecast series is worse than that.
+        #
+        # But DO NOT be quiet about it. This is not a rare edge: the crypto ladder
+        # writes at END of cycle while approvals fire DURING it, so a contract's
+        # first tracked cycle has no row to count against — and new listings are
+        # exactly where mispricings cluster, which makes the loss biased rather
+        # than random. A silent skip here is the same shape as the 48-day silence
+        # this whole repair exists to end, so it gets a greppable token and a
+        # counter rather than a debug line.
+        logger.warning(
+            "alpha_approval_unmatched: approved %s (%s) with no open forecast row "
+            "to count against — decision NOT recorded",
+            signal.contract_id,
+            self._resolve_signal_domain(signal),
+        )
 
     def _crypto_records_end_of_cycle(self, signal: Any) -> bool:
         """True iff this signal is a crypto scalar-bracket forecast, which records
