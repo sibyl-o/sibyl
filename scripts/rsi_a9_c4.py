@@ -159,6 +159,7 @@ import shutil
 import sys
 import tempfile
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Executor, Future, ProcessPoolExecutor
 from dataclasses import dataclass, field
@@ -1375,26 +1376,31 @@ def resolve_amendment_1(ov: _TestOverrides) -> _AmendmentState:
     )[0]
 
 
-#: Code points that occupy no visual space: the zero-width family, the word
-#: joiner, the BOM as a character, and the directional-format controls.
-_INVISIBLE_CHARS = (
-    "\u200b\u200c\u200d\u2060\ufeff\u00ad\u061c\u180e"
-    + "".join(chr(c) for c in range(0x202A, 0x202F))
-    + "".join(chr(c) for c in range(0x2066, 0x206A))
-)
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp", "Zs"})
 
 
 def _has_visible_text(value: str) -> bool:
     """Does this string carry a character a person would SEE?
 
-    F39: the operator-word check was ``value.strip()``, which is emptiness in
-    CODE POINTS. A single space and a bare newline were refused, but a
-    ZERO-WIDTH SPACE passed — so a sidecar could satisfy "the operator's own
-    word is the signature" while displaying nothing at all beside the field.
-    That is the arc's recurring defect once more: the file reads one way to a
-    person and another to the machine.
+    F39 found the check was ``value.strip()`` — emptiness in CODE POINTS, so a
+    ZERO-WIDTH SPACE satisfied "the operator's own word is the signature" while
+    displaying nothing. F40 found the FIX was an enumerated denylist of about
+    fifteen invisible code points, of which the tests pinned six: shrinking it to
+    those six was a mutation no test caught, and every future invisible code
+    point would have to be remembered and added by hand.
+
+    So ask Unicode instead of listing. A character counts as visible unless it is
+    whitespace or belongs to a category that renders nothing: Cc (control), Cf
+    (format — the zero-width and directional-override family), Cs (surrogate), or
+    Zl/Zp/Zs (line/paragraph/space separators). Co (private use) is deliberately
+    NOT excluded: it may render in the operator's own font, and refusing a word a
+    person can actually see would be the wrong direction for a rule whose whole
+    purpose is that the signature is legible.
     """
-    return bool(value.translate({ord(c): None for c in _INVISIBLE_CHARS}).strip())
+    return any(
+        not char.isspace() and unicodedata.category(char) not in _INVISIBLE_CATEGORIES
+        for char in value
+    )
 
 
 def _reject_json_constant(literal: str) -> Any:
@@ -3884,9 +3890,25 @@ def _read_identity_baseline_manifest(
             precondition="byte_identity",
         )
     try:
-        manifest = json.loads(raw.decode("utf-8"))
+        # F40: the SAME duplicate-key guard the sidecar parser uses. The operator
+        # reads this manifest before signing its sha256 into the addendum, so a
+        # manifest that reads one way to a person and another to the driver
+        # defeats that review exactly as a duplicated sidecar key would.
+        manifest = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_no_duplicate_keys,
+            parse_constant=_reject_json_constant,
+        )
         if not isinstance(manifest, dict):
             raise ValueError("the baseline manifest must be a JSON object")
+    except _DuplicateJSONKey as exc:
+        raise StructuralRefusal(
+            f"Amendment 3 §2.1 stored-row identity gate: baseline manifest at {path} names "
+            f"the key {str(exc)!r} more than once. json.loads keeps the LAST occurrence, so "
+            "such a manifest reads one way to the operator who signs its sha256 into the §9 "
+            "addendum and another way to this gate — it is refused rather than parsed",
+            precondition="byte_identity",
+        ) from exc
     except (ValueError, UnicodeDecodeError) as exc:
         raise StructuralRefusal(
             f"Amendment 3 §2.1 stored-row identity gate: baseline manifest at {path} is "

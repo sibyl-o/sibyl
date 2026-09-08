@@ -34,6 +34,7 @@ import shutil
 import stat
 import sys
 import textwrap
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -6771,3 +6772,63 @@ def test_a3_a_non_json_constant_in_a_sidecar_refuses(tmp_path, literal):
         _resolve_a3(directory, tmp_path)
     assert exc.value.precondition == "operator_signature"
     assert "not parseable JSON" in str(exc.value) or "not JSON" in str(exc.value)
+
+
+def test_a3_the_visible_word_rule_is_a_unicode_category_not_a_list():
+    """F40 named a mutation no test caught: the F39 fix ENUMERATED about fifteen
+    invisible code points and the tests pinned six, so shrinking the set to those
+    six survived — and every future invisible code point would have had to be
+    remembered by hand.
+
+    The rule now asks Unicode instead of listing, and this pins the RULE rather
+    than its members: every category that renders nothing is refused, including
+    code points the retired list omitted entirely (U+00A0 NBSP was missing from
+    it). A denylist regression fails here without anyone having to think of the
+    right character first.
+    """
+    invisible = [
+        "\u200b",  # Cf — zero-width space
+        "\u2060",  # Cf — word joiner
+        "\ufeff",  # Cf — BOM as a character
+        "\u202e",  # Cf — right-to-left override
+        "\u2066",  # Cf — first strong isolate
+        "\u180e",  # Cf — Mongolian vowel separator
+        "\u00ad",  # Cf — soft hyphen
+        "\u00a0",  # Zs — NBSP, ABSENT from the retired enumerated set
+        "\u2028",  # Zl — line separator
+        "\u2029",  # Zp — paragraph separator
+        "\u0001",  # Cc — control
+    ]
+    for char in invisible:
+        assert not drv._has_visible_text(char), repr(char)
+        assert unicodedata.category(char) in drv._INVISIBLE_CATEGORIES, repr(char)
+
+    # the null side: a rule that refuses every word is not a guard
+    for visible in ("go", "\u5b57", "\u200bgo\u200b", "  ok  ", "\u00e9"):
+        assert drv._has_visible_text(visible), repr(visible)
+
+
+def test_a3_a_duplicated_key_in_the_BASELINE_MANIFEST_refuses(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """F40. The sidecar parser refused duplicate keys; the baseline MANIFEST
+    parser did not — and the operator reads that manifest before signing its
+    sha256 into the addendum. A manifest that reads one way to a person and
+    another to the driver defeats that review exactly as a duplicated sidecar key
+    would, one artifact over. Same guard, same reason."""
+    baseline = a3_custody()
+    manifest_path = baseline / drv.IDENTITY_BASELINE_MANIFEST_NAME
+    text = manifest_path.read_text(encoding="utf-8")
+    doubled = text.rstrip().rstrip("}").rstrip().rstrip(",")
+    doubled += ', "recorded_at_workers": 1, "recorded_at_workers": 8}'
+    _unlock(baseline)
+    manifest_path.write_text(doubled, encoding="utf-8")
+    sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    for path in baseline.iterdir():
+        path.chmod(0o444)
+    baseline.chmod(0o555)
+
+    directory = _plant(tmp_path, a3=_A3_DOC, signoff=True, addendum_sha=sha)
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+    assert rc == 1
+    assert "more than once" in verdict["detail"], verdict["detail"]
