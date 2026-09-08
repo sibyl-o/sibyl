@@ -494,9 +494,20 @@ rules, and every one of them is FAIL-CLOSED, refusing under
    pre-signature state, and lexical absence is the ONLY quiet outcome.
 2. Present but unreadable, not parseable JSON, or not a JSON object ⇒ REFUSE.
    Presence is tested lexically, so a DANGLING SYMLINK at a sidecar path refuses
-   rather than reading as absent.
+   rather than reading as absent. **A key repeated at ANY nesting level ⇒ REFUSE**,
+   and **the non-JSON literals `NaN`, `Infinity` and `-Infinity` ⇒ REFUSE** even
+   though Python's parser accepts them. Both rules defend one property: what a
+   person reads in the sidecar is what the driver reads. `json.loads` keeps the
+   LAST of a duplicated key, so before this rule a sidecar whose visible text
+   said `"operator_word": "TEMPLATE ONLY — NOT A SIGNATURE"` with every question
+   `PENDING`, and which repeated those keys further down, resolved IN FORCE —
+   verified against this document's own bytes. The realistic path is not an
+   attacker but someone completing a template by APPENDING values instead of
+   replacing placeholders.
 3. The key set must be EXACTLY the registered set — missing keys and extra keys
-   both refuse, and the refusal names both lists.
+   both refuse, and the refusal names both lists. Because rule 2 has already
+   rejected duplicates, this is a claim about the FILE and not merely about the
+   dict a parser happened to build from it.
 4. `format`, `format_version` and `surface` must equal the registered constants.
 5. `amendment` must name the document being resolved.
 6. **`amendment_sha256` must equal sha256 of this document's bytes**, or REFUSE
@@ -627,7 +638,7 @@ A9-A3-Q4 (register the §2.3 schema rule as FAIL-CLOSED: a row whose key set is 
 A9-A3-Q5 (register the §4 custody regime, including the new --identity-baseline-dir operator flag with no default, seal-then-rename publication, and read-only verification before parse): PENDING
 A9-A3-Q6 (register the §6 recorder refusals: refuse to seal on a mid-record driver or module sha movement, on an existing target directory OR an existing staging sibling, when the parent's recomputed canonical content differs from the worker's, or when an addendum sidecar already exists): PENDING
 A9-A3-Q7 (register the §5.3 anti-vacuity witnesses — the wall-clock witness and the worker-process witness — and their BLOCKING status, with the limits §5.3 states): PENDING
-A9-A3-Q8 (register the DETACHED-SIDECAR SIGNATURE PROTOCOL of §7, which REPLACES the prose-marker convention for this amendment: both operator surfaces are JSON sidecars under docs/preregistration/signatures/ named for this document, so no Markdown is parsed in Amendment 3's trust path and the retired marker string appearing anywhere in this .md means nothing; the registered format constants (a9-preregistration-signature, format_version 1, surface signoff|addendum) and the EXACT key set of each surface, missing and extra keys alike refusing; the BYTE BINDING — amendment_sha256 must equal sha256 of this document's bytes, so a document edited after signing is unsigned until signed again; every registered question present and exactly CONFIRMED, PENDING never a signature; non-empty operator_word and signed_by; absent sidecar = inert and quiet while a PRESENT-but-unreadable or dangling-symlink sidecar REFUSES; addendum-requires-signoff; the addendum's 64-lowercase-hex identity_baseline_manifest_sha256; the three Amendment 3 states; every associated operator_signature refusal; the requirement that Amendment 1 be in force; and the retirement of the --identity-baseline digest-baseline flag while this amendment is in force): PENDING
+A9-A3-Q8 (register the DETACHED-SIDECAR SIGNATURE PROTOCOL of §7, which REPLACES the prose-marker convention for this amendment: both operator surfaces are JSON sidecars under docs/preregistration/signatures/ named for this document, so no Markdown is parsed in Amendment 3's trust path and the retired marker string appearing anywhere in this .md means nothing; the registered format constants (a9-preregistration-signature, format_version 1, surface signoff|addendum) and the EXACT key set of each surface, missing and extra keys alike refusing; the BYTE BINDING — amendment_sha256 must equal sha256 of this document's bytes, so a document edited after signing is unsigned until signed again; every registered question present and exactly CONFIRMED, PENDING never a signature; non-empty operator_word and signed_by; absent sidecar = inert and quiet while a PRESENT-but-unreadable or dangling-symlink sidecar REFUSES; addendum-requires-signoff; the addendum's 64-lowercase-hex identity_baseline_manifest_sha256; the three Amendment 3 states; every associated operator_signature refusal; the requirement that Amendment 1 be in force; and the retirement of the --identity-baseline digest-baseline flag while this amendment is in force; the PARSE-BOUNDARY rules of §7 rule 2 — a key repeated at any nesting level refuses, and the non-JSON literals NaN/Infinity/-Infinity refuse — and the requirement that `operator_word` and `signed_by` carry a VISIBLE character rather than merely being non-empty in code points): PENDING
 A9-A3-Q9 (register the launch-time MANIFEST AND FILE VALIDATION surface of §5.3 as BLOCKING — format and format_version, canonicalization_id, content_fields and provenance_fields equal to the driver's registered constants, recorded_at_workers == 1, param_sha, corpus_geometry, geometry_sha256, expected_rows_per_corpus, the corpora-list cardinality, driver_sha256_start == driver_sha256_end, per-file sha256, per-corpus content_sha256, and the non-empty-bytes guard): PENDING
 signed_by: (recorded in the sidecar, not here)
 signed_at: (recorded in the sidecar, not here)

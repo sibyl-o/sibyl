@@ -6720,3 +6720,54 @@ def test_a3_the_duplicate_key_guard_does_not_reject_an_ordinary_sidecar(tmp_path
     directory = _plant(tmp_path, a3=_A3_DOC, signoff=True)
     state = _resolve_a3(directory, tmp_path)
     assert state.in_force is True and state.doc.signed is True
+
+
+@pytest.mark.parametrize(
+    "label,word",
+    [
+        ("zero-width space", "​"),
+        ("zero-width non-joiner", "‌"),
+        ("word joiner", "⁠"),
+        ("BOM as a character", "﻿"),
+        ("soft hyphen", "­"),
+        ("mixed invisibles", "​⁠﻿"),
+    ],
+)
+def test_a3_an_invisible_operator_word_refuses(tmp_path, label, word):
+    """F39. The check was `value.strip()` — emptiness in CODE POINTS. A space and
+    a bare newline refused, but a ZERO-WIDTH SPACE passed, so a sidecar could
+    satisfy "the operator's own word is the signature" while displaying nothing
+    at all beside the field. The arc's recurring defect once more: the file reads
+    one way to a person and another to the machine."""
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    _sign_a3(directory, operator_word=word)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature"
+    assert "VISIBLE" in str(exc.value), str(exc.value)
+
+
+def test_a3_a_visible_operator_word_still_signs(tmp_path):
+    """The null test: a rule that refuses every word is not a guard. Ordinary
+    words — including ones padded with invisibles — still sign."""
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    _sign_a3(directory, operator_word="​go​")
+    assert _resolve_a3(directory, tmp_path).in_force is True
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_a3_a_non_json_constant_in_a_sidecar_refuses(tmp_path, literal):
+    """F39. Python's json accepts NaN/Infinity; JSON does not. A sidecar this
+    driver reads and a conforming validator rejects is a file that reads two
+    ways — the same property the duplicate-key rule defends, one layer down."""
+    directory = _plant(tmp_path, a3=_A3_DOC)
+    payload = _a3_payload(directory, "signoff")
+    text = json.dumps(payload).replace(f'"{payload["signed_at"]}"', literal, 1)
+    assert literal in text, "fixture failed to inject the literal"
+    path = _a3_sidecar_path(directory, "signoff")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        _resolve_a3(directory, tmp_path)
+    assert exc.value.precondition == "operator_signature"
+    assert "not parseable JSON" in str(exc.value) or "not JSON" in str(exc.value)

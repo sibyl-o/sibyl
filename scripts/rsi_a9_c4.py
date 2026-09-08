@@ -321,7 +321,10 @@ AMENDMENT_1_SERIAL_ISLAND_CORPORA = len(NUISANCE_CELLS)
 # Everything below is INERT until a sign-off SIDECAR exists beside the
 # amendment. With no sidecar :func:`resolve_amendment_3` reports "not in
 # force", ``--identity-baseline-dir`` refuses, and the digest path of commit
-# 2690f293e is what runs — byte for byte.
+# 2690f293e is what RUNS. Not "byte for byte": the sealed attempt manifest
+# still gains three additive keys naming which regime ran (§7). F34 blocked
+# that exact over-claim in the document; it must not survive in the code the
+# document describes.
 
 #: The two filenames the amendment may carry, signed name FIRST so it wins over
 #: a stale draft (the :data:`AMENDMENT_1_NAMES` discipline).
@@ -1372,6 +1375,40 @@ def resolve_amendment_1(ov: _TestOverrides) -> _AmendmentState:
     )[0]
 
 
+#: Code points that occupy no visual space: the zero-width family, the word
+#: joiner, the BOM as a character, and the directional-format controls.
+_INVISIBLE_CHARS = (
+    "\u200b\u200c\u200d\u2060\ufeff\u00ad\u061c\u180e"
+    + "".join(chr(c) for c in range(0x202A, 0x202F))
+    + "".join(chr(c) for c in range(0x2066, 0x206A))
+)
+
+
+def _has_visible_text(value: str) -> bool:
+    """Does this string carry a character a person would SEE?
+
+    F39: the operator-word check was ``value.strip()``, which is emptiness in
+    CODE POINTS. A single space and a bare newline were refused, but a
+    ZERO-WIDTH SPACE passed — so a sidecar could satisfy "the operator's own
+    word is the signature" while displaying nothing at all beside the field.
+    That is the arc's recurring defect once more: the file reads one way to a
+    person and another to the machine.
+    """
+    return bool(value.translate({ord(c): None for c in _INVISIBLE_CHARS}).strip())
+
+
+def _reject_json_constant(literal: str) -> Any:
+    """Refuse ``NaN`` / ``Infinity`` / ``-Infinity``.
+
+    F39: Python's ``json`` accepts these by default, but they are NOT JSON — no
+    other reader is obliged to parse them, so a sidecar carrying one is a file
+    that this driver reads and a conforming validator rejects. In a scheme whose
+    integrity rests on a human and their tools reading the same file the driver
+    reads, that divergence is the defect, however harmless the field looks.
+    """
+    raise ValueError(f"{literal!r} is not JSON")
+
+
 class _DuplicateJSONKey(ValueError):
     """A signature sidecar named the same key twice."""
 
@@ -1486,7 +1523,11 @@ def _load_signature_sidecar(
             precondition="operator_signature",
         ) from exc
     try:
-        parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+        parsed = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_no_duplicate_keys,
+            parse_constant=_reject_json_constant,
+        )
     except _DuplicateJSONKey as exc:
         raise StructuralRefusal(
             f"{what} names the key {str(exc)!r} more than once. json.loads keeps the LAST "
@@ -1582,9 +1623,9 @@ def _load_signature_sidecar(
             )
     for key in ("operator_word", "signed_by"):
         value = parsed[key]
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str) or not _has_visible_text(value):
             raise StructuralRefusal(
-                f"{what}: {key!r} is {value!r} — it must be a non-empty string. A signature "
+                f"{what}: {key!r} is {value!r} — it must carry a VISIBLE word. A signature "
                 "with no operator word is the A8 identification failure repeated: the "
                 "operator's own word is the signature, the file is only its carrier",
                 precondition="operator_signature",
