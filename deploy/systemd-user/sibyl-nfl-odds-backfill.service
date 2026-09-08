@@ -20,14 +20,20 @@
 # the paid 20K/month plan.
 #
 # Freshness backstop: the auditing check `nfl_opening_odds_upcoming_coverage`
-# (src/sibyl/auditing/checks/data.py) warns when games kicking off in the next
-# 14 days have zero opening rows, so a second silent stall is visible.
+# (src/sibyl/auditing/checks/data.py) warns when a game that is DUE an opening
+# line has none. "Due" means kickoff within 7 days, i.e. its kickoff−7d
+# snapshot has already elapsed — a wider window counts games this unit is
+# CORRECT not to have fetched yet, and an alarm that fires on the normal
+# operating point is how a real 0/272 gets ignored.
 #
 # Deploy (gmk): scripts/sync_user_units.sh; systemctl --user daemon-reload;
 #               systemctl --user enable --now sibyl-nfl-odds-backfill.timer
 # A skip (off-season) exits 0. A real failure exits non-zero and pages via
 # OnFailure — sibyl-alert@ is the user-scope template, and OnFailure only
-# resolves units in the SAME scope, so this unit must stay user-scope.
+# resolves units in the SAME scope, so this unit must stay user-scope. That
+# non-zero is real as of the 2026-09-08 panel folds: fetch failures (auth,
+# 5xx, transport, exhausted 429s) and row-write failures raise BackfillFailed
+# instead of flattening into "the venue had nothing".
 Description=Sibyl NFL weekly in-season odds backfill (opening/closing snapshots)
 After=network-online.target
 Wants=network-online.target

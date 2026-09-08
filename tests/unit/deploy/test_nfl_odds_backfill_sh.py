@@ -3,10 +3,13 @@
 This wrapper is the weekly in-season producer of the ``market_type='opening'``
 rows the NFL v5 market features read. Its whole job is two decisions:
 
-  1. **Is it in season?** Sep-Feb runs, Mar-Aug skips with exit 0. An
+  1. **Is it in season?** Sep-Mar runs, Apr-Aug skips with exit 0. An
      over-broad window burns process spawns (and, on a catch-up week, credits)
      on months with no schedule; an under-broad one drops the playoff/Super
-     Bowl games whose kickoff−7d snapshots land in early February.
+     Bowl games whose kickoff−7d snapshots land in early February. March is
+     inside the window on purpose — it is the drain for that February tail,
+     which the next scheduled run (September, new season year) could never
+     revisit.
   2. **Which season year?** NFL seasons are labeled by START year, so a
      January run must target the PREVIOUS calendar year. Passing the bare
      calendar year in January would ask for a season with no games and
@@ -123,7 +126,7 @@ def test_in_season_runs_the_backfill(stubbed_env, test_date):
 @pytest.mark.parametrize(
     "test_date",
     [
-        "2026-03-01",  # first off-season day
+        "2026-04-01",  # first off-season day
         "2026-06-15",  # deep off-season
         "2026-08-31",  # last off-season day — Sep 1 flips it on
     ],
@@ -138,6 +141,46 @@ def test_off_season_skips_with_exit_zero(stubbed_env, test_date):
     assert _calls(stubbed_env["log_path"]) == []
 
 
+@pytest.mark.parametrize("test_date", ["2027-03-01", "2027-03-02", "2027-03-30"])
+def test_march_drains_the_february_tail(stubbed_env, test_date):
+    """The Feb→Mar boundary strands work if March skips.
+
+    February is in-season and March was not, so a February snapshot the
+    February runs missed — the Super Bowl's kickoff−7d, or anything left by a
+    host outage — had no run left that would ask for it: the next scheduled
+    run is in September, and September targets the NEW season. Permanent loss,
+    silently, which is the failure class this whole unit exists to end.
+
+    March must therefore RUN, and it must target the season that just ended.
+    """
+    result = _run(stubbed_env, test_date)
+    assert result.returncode == 0, result.stderr
+    calls = _calls(stubbed_env["log_path"])
+    assert len(calls) == 1, f"March must drain the February tail, got {calls}"
+    assert calls[0] == [
+        "ingest",
+        "nfl",
+        "odds-backfill",
+        "--start-season",
+        "2026",
+        "--end-season",
+        "2026",
+    ]
+
+
+def test_the_window_closes_on_april_first(stubbed_env):
+    """The boundary is pinned on BOTH sides: Mar 31 still drains, Apr 1 stops.
+    By April the tail has had four Tuesdays and the next schedule has not
+    landed, so a further run would only spawn a process to learn nothing."""
+    assert _run(stubbed_env, "2027-03-31").returncode == 0
+    assert len(_calls(stubbed_env["log_path"])) == 1
+
+    result = _run(stubbed_env, "2027-04-01")
+    assert result.returncode == 0, result.stderr
+    assert "skipping" in result.stdout.lower()
+    assert len(_calls(stubbed_env["log_path"])) == 1, "April must not place a call"
+
+
 # --- season year rule --------------------------------------------------------
 
 
@@ -148,6 +191,7 @@ def test_off_season_skips_with_exit_zero(stubbed_env, test_date):
         ("2026-12-20", "2026"),
         ("2027-01-10", "2026"),  # Jan: PREVIOUS calendar year
         ("2027-02-08", "2026"),  # Feb (Super Bowl): still the 2026 season
+        ("2027-03-02", "2026"),  # Mar catch-up: the season that just ENDED
     ],
 )
 def test_season_year_uses_start_year_not_calendar_year(stubbed_env, test_date, expected_season):
