@@ -603,6 +603,37 @@ revenue `-$0.055000` and model fee `$0.00363825` yields trade fee `$0.003639`.
 Computing `0.07 × 1 × 0.055 × 0.945` gives `$0.00363825` — an exact match, which
 confirms both the rate and that `P` is the price in dollars.
 
+> ### ⚠ CORRECTION 2026-09-08 — the bolded consequence below is wrong for our likely tier
+>
+> The caveat two paragraphs down is not a footnote to this claim; it **negates**
+> it for a non-direct member, and it resolves in the direction this heading does
+> not. Kalshi's page defines
+> **`Net fee = trade fee + rounding fee − rebate`**, where the rounding fee is
+> "the adjustment that restores the user's target balance precision". The
+> `$0.000001` granularity applies to the *trade fee*; the *balance* then aligns
+> to `$0.01` for a non-direct member.
+>
+> The caveat below worries that ceiling the **fee alone** and aligning
+> **revenue + fee** are "different quantities that only sometimes agree." They
+> always agree in our case. Checked exhaustively on 2026-09-08 over 99 prices ×
+> 1–2000 contracts in exact `Decimal`: **0 mismatches.** An integer contract
+> count at an integer-cent price makes revenue already cent-aligned, so the
+> alignment falls entirely on the fee and `ceil_cent(raw fee)` *is* the venue's
+> net account cost.
+>
+> **So for a non-direct member `kalshi_fee_cents` is RIGHT, and the over-charge
+> table below applies only to a direct member** — where the residual is bounded
+> by `$0.0001` granularity, not by the raw trade fee. The 7.29× figure is not a
+> quotable standalone result.
+>
+> The tier is still unknown and is still the operator question §10.1 names. What
+> changed is which answer the tiers give: this is no longer "the repo is wrong,
+> pending a detail", it is "the repo is right unless we are a direct member".
+>
+> Recorded because this section was cited into a 7-leg panel on 2026-09-08 with
+> the caveat dropped, and five legs re-derived the arithmetic and inherited the
+> error. The arithmetic here is correct; the heading is the defect.
+
 **Consequence: the ceil in `kalshi_fee_cents` is an artifact, not the venue.**
 With `p` in integer cents, `7·n·p·(100−p)` is the fee *exactly*, in units of
 1/10000 cent — which is precisely `$0.000001`, the venue's rounding granularity.
