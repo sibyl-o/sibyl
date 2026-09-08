@@ -874,9 +874,24 @@ let build_trading_context
   let kill_switch =
     (* Resolve the declared calendar here, not inside the switch: [of_name_exn]
        raises on a name it does not know, so a typo in [risk.day_basis] stops the
-       book at startup instead of quietly seating it on a default calendar. A
-       book running the wrong daily-loss day looks completely healthy. *)
-    let basis = Sibyl_risk.Civil.of_name_exn config.risk.day_basis in
+       book at startup instead of quietly seating it on a default calendar. A book
+       running the wrong daily-loss day looks completely healthy.
+
+       A book that declares NOTHING still starts -- refusing would break every
+       config that predates this field -- but it says so, loudly, once, at startup.
+       UTC rolls the daily-loss budget at 20:00 America/New_York, so "undeclared"
+       is a real risk posture and not a neutral default. *)
+    let basis =
+      if String.is_empty config.risk.day_basis
+      then (
+        eprintf
+          "kill_switch: this book declares no risk.day_basis, so its daily-loss \
+           budget runs on UTC -- which rolls at 20:00 America/New_York, mid-session \
+           for any US venue. Declare one of KALSHI_ET, NYSE_SESSION, \
+           CME_TRADE_DATE, VENUE_UTC or INTERNAL_UTC in the [risk] section.\n";
+        Sibyl_risk.Civil.Internal_utc)
+      else Sibyl_risk.Civil.of_name_exn config.risk.day_basis
+    in
     Sibyl_risk.Kill_switch.create
       ~initial_equity_cents ~config:ks_config ~basis ()
   in

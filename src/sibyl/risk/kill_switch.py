@@ -33,6 +33,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from datetime import date as _date
 from typing import Any
 
 from sibyl.civil import Basis, civil_day
@@ -350,6 +351,27 @@ class KillSwitch:
         """History of all kill switch events."""
         return list(self._events)
 
+    @staticmethod
+    def _parse_day_key(key: str) -> tuple[_date, str] | None:
+        """``"2026-09-08@KALSHI_ET"`` -> ``(date(2026, 9, 8), "KALSHI_ET")``.
+
+        ``None`` when the string is not a well-formed day key.
+
+        Checking the tag with ``endswith`` alone is not enough, and the gap is in
+        the silencing direction: ``"@KALSHI_ET"`` and ``"1xxx@KALSHI_ET"`` both
+        carry the right tag with no usable date, and a caller that accepts them
+        seats a key the next comparison reads as a day roll. Worse, the reset
+        script's date compare is lexicographic, and ``"1xxx" < "2026-09-09"`` is
+        true — so a corrupted checkpoint could clear a live halt.
+        """
+        day_part, sep, basis_part = key.partition("@")
+        if not sep or not basis_part:
+            return None
+        try:
+            return _date.fromisoformat(day_part), basis_part
+        except ValueError:
+            return None
+
     def _day_key(self, *, now: datetime | None = None) -> str:
         """This book's civil day, TAGGED with the basis that produced it.
 
@@ -616,14 +638,18 @@ class KillSwitch:
         # Validate BEFORE any mutation. This method clears the trip first and
         # rebaselines equity after, so a raise partway through would leave the
         # switch in a state neither the caller nor the checkpoint describes.
-        if basis_day is not None and not basis_day.endswith(f"@{self._basis.name}"):
-            raise ValueError(
-                f"rebase_for_paper_reset got day key {basis_day!r}, which is not on "
-                f"this book's basis ({self._basis.name}). A day key means nothing "
-                f"without the calendar that produced it: seating an untagged or "
-                f"foreign key here makes the next update_equity read a day roll and "
-                f"re-anchor the loss budget to the current balance."
-            )
+        if basis_day is not None:
+            parsed = self._parse_day_key(basis_day)
+            if parsed is None or parsed[1] != self._basis.name:
+                raise ValueError(
+                    f"rebase_for_paper_reset got day key {basis_day!r}, which is not a "
+                    f"well-formed day on this book's basis "
+                    f"(expected 'YYYY-MM-DD@{self._basis.name}'). A day key means "
+                    f"nothing without the calendar that produced it, and a key with the "
+                    f"right tag but no usable date is worse than one with neither: the "
+                    f"next update_equity reads it as a day roll and re-anchors the loss "
+                    f"budget to the current balance."
+                )
         was_triggered = self._triggered
         prior_reason = self._trigger_event.reason if self._trigger_event else None
         # Clear trigger state FIRST so no subsequent equity comparison can
@@ -752,24 +778,7 @@ class KillSwitch:
             else:
                 logger.warning("Ignoring invalid day_start_equity_cents=%d from checkpoint", val)
         if "current_day" in state:
-            restored = str(state["current_day"])
-            if restored.endswith(f"@{self._basis.name}"):
-                self._current_day = restored
-            else:
-                # An untagged key (written before this book had a basis) or one
-                # tagged with a DIFFERENT basis. Adopting it would make the next
-                # `update_equity` see a mismatch, take the day-roll branch, and
-                # re-anchor the budget to current equity — the deploy itself
-                # handing a losing book a fresh budget mid-session. Instead: keep
-                # day_start and triggered exactly as restored, and adopt today's
-                # key WITHOUT rolling.
-                logger.warning(
-                    "kill switch: checkpoint day %r is not on this book's basis (%s) — "
-                    "adopting today's key WITHOUT re-anchoring the daily-loss budget",
-                    restored,
-                    self._basis.name,
-                )
-                self._current_day = self._day_key()
+            self._restore_day(str(state["current_day"]))
         if "consecutive_errors" in state:
             self._consecutive_errors = max(0, int(state["consecutive_errors"]))
         # Ensure peak >= current (prevents drawdown bypass)
@@ -788,6 +797,76 @@ class KillSwitch:
                 self._peak_equity_cents / 100,
                 self._current_equity_cents / 100,
             )
+
+    def _restore_day(self, restored: str) -> None:
+        """Adopt a checkpointed day key, or decide what an unreadable one means.
+
+        **A key on this book's basis** is adopted verbatim. If its date is past,
+        the next :meth:`update_equity` rolls and re-anchors, which is correct
+        because a day really did pass.
+
+        **A key this book cannot interpret** — untagged (written before day keys
+        carried a basis) or tagged with a different one — cannot be adopted as-is:
+        the next comparison would read a day roll and re-anchor the budget to
+        current equity. Between 20:00 and 24:00 Eastern that is mid-slate, the
+        deploy itself handing a losing book a fresh budget.
+
+        But replacing it with *today's* key strands the day-start anchor, and that
+        is its own defect: the book would measure a new day's budget against an old
+        day's equity, and since the daily-loss check runs BEFORE the day reset, a
+        book that lost money before going down trips on its first update. A false
+        halt whose reason misdescribes its cause.
+
+        So when the stored date is unambiguously in the past, we keep the DATE and
+        re-tag it with this book's basis. The ordinary roll path then handles it
+        exactly as it handles a tagged key — no second re-anchoring mechanism, no
+        new branch in ``update_equity``.
+
+        "Unambiguously" means two or more days back. An untagged key is
+        UTC-derived, so the event it describes falls on this book's day ``D``,
+        ``D-1`` or ``D+1``; inside that window we fall back to today's key and hold
+        the anchor, which fails toward halting — the safe direction.
+        """
+        parsed = self._parse_day_key(restored)
+        if parsed is not None and parsed[1] == self._basis.name:
+            self._current_day = restored
+            return
+
+        # Parse the date part on its own, NOT via _parse_day_key. An untagged key
+        # has no "@" at all, so a parser that requires the tag returns None for it
+        # — and the untagged key is the migration case this branch exists to
+        # handle. Requiring the tag makes the staleness test dead code for the only
+        # inputs that reach it in production.
+        day_part = restored.partition("@")[0]
+        try:
+            stored_date: _date | None = _date.fromisoformat(day_part)
+        except ValueError:
+            stored_date = None
+
+        today = civil_day(datetime.now(UTC), self._basis)
+        if stored_date is not None and (today - stored_date).days >= 2:
+            self._current_day = f"{stored_date.isoformat()}@{self._basis.name}"
+            logger.warning(
+                "kill switch: checkpoint day %r is not on this book's basis (%s) but is "
+                "%d days old — re-tagging it as %r so the ordinary day roll re-anchors "
+                "the budget, rather than measuring a new day against a stale anchor",
+                restored,
+                self._basis.name,
+                (today - stored_date).days,
+                self._current_day,
+            )
+            return
+
+        self._current_day = self._day_key()
+        logger.warning(
+            "kill switch: checkpoint day %r is not on this book's basis (%s) — adopting "
+            "%r and HOLDING the restored day-start budget of $%.2f, because this may "
+            "still be the same session the key was written in",
+            restored,
+            self._basis.name,
+            self._current_day,
+            self._day_start_equity_cents / 100,
+        )
 
     def trigger(self, reason: str) -> KillSwitchEvent:
         """Public: manually activate the kill switch (e.g. supervisor emergency)."""

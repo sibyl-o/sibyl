@@ -197,6 +197,10 @@ let test_the_live_engine_actually_resolves_its_configured_basis () =
     true
     (String.is_substring src ~substring:"Civil.of_name_exn config.risk.day_basis");
   Alcotest.(check bool)
+    "and an undeclared basis is announced rather than assumed"
+    true
+    (String.is_substring src ~substring:"String.is_empty config.risk.day_basis");
+  Alcotest.(check bool)
     "and passes it to the kill switch"
     true
     (String.is_substring src ~substring:"~config:ks_config ~basis ()")

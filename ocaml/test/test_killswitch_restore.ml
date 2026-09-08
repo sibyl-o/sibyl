@@ -79,6 +79,11 @@ let fresh_et () =
   Sibyl_risk.Kill_switch.create ~initial_equity_cents:1_000_000
     ~basis:Sibyl_risk.Civil.Kalshi_et ()
 
+let days_ago n =
+  let today = Sibyl_risk.Civil.civil_day Sibyl_risk.Civil.Kalshi_et (Time_float_unix.now ()) in
+  Date.to_string (Date.add_days today (-n))
+;;
+
 let test_matching_basis_key_is_adopted () =
   let ks = fresh_et () in
   let own = ks.Sibyl_risk.Kill_switch.current_day in
@@ -90,21 +95,42 @@ let test_matching_basis_key_is_adopted () =
     ks.Sibyl_risk.Kill_switch.current_day
 
 let test_legacy_untagged_key_is_discarded () =
+  (* YESTERDAY, not an ancient date. An untagged key is UTC-derived, so one a day
+     behind could still describe the session in progress -- that ambiguity is why
+     the anchor is held. Two or more days back is NOT ambiguous and re-anchors
+     instead; see the stale_anchor group. *)
   let ks = fresh_et () in
   let own = ks.Sibyl_risk.Kill_switch.current_day in
   Sibyl_risk.Kill_switch.restore_state ks
-    (snapshot_with ~current_day:"2020-01-02" ~day_start_cents:950_000 ~killed:false);
+    (snapshot_with ~current_day:(days_ago 1) ~day_start_cents:950_000 ~killed:false);
   Alcotest.(check string) "an untagged pre-migration key is replaced by our own" own
     ks.Sibyl_risk.Kill_switch.current_day;
   Alcotest.(check int) "the restored day-start budget is NOT re-anchored" 950_000
     ks.Sibyl_risk.Kill_switch.day_start_equity_cents
 
 let test_other_basis_key_is_discarded () =
+  (* Yesterday, so this stays inside the ambiguous window where today's key is
+     adopted. A foreign key two or more days old is re-tagged with its own date
+     instead; see the stale_anchor group. *)
   let ks = fresh_et () in
   let own = ks.Sibyl_risk.Kill_switch.current_day in
   Sibyl_risk.Kill_switch.restore_state ks
-    (snapshot_with ~current_day:"2020-01-02@INTERNAL_UTC" ~day_start_cents:950_000 ~killed:false);
+    (snapshot_with
+       ~current_day:(days_ago 1 ^ "@INTERNAL_UTC")
+       ~day_start_cents:950_000
+       ~killed:false);
   Alcotest.(check string) "a key from another basis is replaced by our own" own
+    ks.Sibyl_risk.Kill_switch.current_day
+
+let test_a_stale_other_basis_key_keeps_its_date () =
+  let ks = fresh_et () in
+  Sibyl_risk.Kill_switch.restore_state ks
+    (snapshot_with
+       ~current_day:(days_ago 3 ^ "@INTERNAL_UTC")
+       ~day_start_cents:1_000_000
+       ~killed:false);
+  Alcotest.(check string) "a demonstrably past foreign key is re-tagged, not replaced"
+    (days_ago 3 ^ "@KALSHI_ET")
     ks.Sibyl_risk.Kill_switch.current_day
 
 let test_discarding_the_key_does_not_discard_the_trip () =
@@ -112,7 +138,7 @@ let test_discarding_the_key_does_not_discard_the_trip () =
      tripped across the migration -- losing that would be a stealth un-trip. *)
   let ks = fresh_et () in
   Sibyl_risk.Kill_switch.restore_state ks
-    (snapshot_with ~current_day:"2020-01-02" ~day_start_cents:950_000 ~killed:true);
+    (snapshot_with ~current_day:(days_ago 1) ~day_start_cents:950_000 ~killed:true);
   Alcotest.(check bool) "restored trip survives an uninterpretable day key" true
     (Sibyl_risk.Kill_switch.is_killed ks)
 
@@ -123,12 +149,80 @@ let test_the_next_equity_update_does_not_re_anchor () =
      passes none of it. *)
   let ks = fresh_et () in
   Sibyl_risk.Kill_switch.restore_state ks
-    (snapshot_with ~current_day:"2020-01-02" ~day_start_cents:1_000_000 ~killed:false);
+    (snapshot_with ~current_day:(days_ago 1) ~day_start_cents:1_000_000 ~killed:false);
   let event = Sibyl_risk.Kill_switch.update_equity ks ~current_equity_cents:960_000 in
   Alcotest.(check int) "day-start still the restored anchor, not the new balance"
     1_000_000 ks.Sibyl_risk.Kill_switch.day_start_equity_cents;
   Alcotest.(check bool) "a 4%% intraday drawdown is measured against the real anchor"
     true (Option.is_none event)
+
+
+(* ------------------------------------------------------------------ *)
+(* Discarding a key must not strand the day-start ANCHOR.              *)
+(*                                                                     *)
+(* Holding the anchor is right while the discarded key might describe  *)
+(* the session still running. It is wrong once a day has demonstrably  *)
+(* passed: the book would measure a new day's budget against an old    *)
+(* day's equity, and since the daily-loss check runs BEFORE the day    *)
+(* reset, a book that lost money before going down trips on its first  *)
+(* update -- a false halt whose reason misdescribes its own cause.     *)
+(*                                                                     *)
+(* An untagged key is UTC-derived, so the event it describes falls on  *)
+(* this book's day D, D-1 or D+1. Two or more days behind today is     *)
+(* therefore unambiguous, and only then do we roll.                    *)
+(* ------------------------------------------------------------------ *)
+
+let restored_with day =
+  let ks = fresh_et () in
+  Sibyl_risk.Kill_switch.restore_state ks
+    (snapshot_with ~current_day:day ~day_start_cents:1_000_000 ~killed:false);
+  ks
+;;
+
+let test_an_untagged_key_two_days_old_keeps_its_date () =
+  (* The measured production case: gmk's paper_futures checkpoint carries a bare
+     UTC date. A parser that requires the '@' returns None for it, so the
+     staleness test would never fire on the only input that reaches it.
+
+     A demonstrably past date is RE-TAGGED, not replaced by today's, so the
+     ordinary day roll re-anchors the budget instead of a second mechanism. *)
+  let ks = restored_with (days_ago 2) in
+  Alcotest.(check string) "the past date is kept and re-tagged"
+    (days_ago 2 ^ "@KALSHI_ET")
+    ks.Sibyl_risk.Kill_switch.current_day;
+  Alcotest.(check int) "and the restored anchor stands until a real update rolls it"
+    1_000_000 ks.Sibyl_risk.Kill_switch.day_start_equity_cents
+
+let test_the_ordinary_roll_then_re_anchors_it () =
+  let ks = restored_with (days_ago 2) in
+  let event = Sibyl_risk.Kill_switch.update_equity ks ~current_equity_cents:990_000 in
+  Alcotest.(check bool) "a 1%% move does not trip" true (Option.is_none event);
+  Alcotest.(check int) "the roll re-anchored the budget" 990_000
+    ks.Sibyl_risk.Kill_switch.day_start_equity_cents
+
+let test_an_untagged_key_from_yesterday_adopts_todays_key () =
+  let ks = restored_with (days_ago 1) in
+  Alcotest.(check string) "inside the +/-1 ambiguity we take today's key"
+    (Sibyl_risk.Civil.day_key Sibyl_risk.Civil.Kalshi_et (Time_float_unix.now ()))
+    ks.Sibyl_risk.Kill_switch.current_day;
+  Alcotest.(check int) "and hold the anchor" 1_000_000
+    ks.Sibyl_risk.Kill_switch.day_start_equity_cents
+
+let test_a_malformed_key_holds_the_anchor () =
+  (* No date to reason about means no evidence a day passed. *)
+  let ks = restored_with "not-a-day@KALSHI_ET" in
+  Alcotest.(check int) "malformed key holds the anchor" 1_000_000
+    ks.Sibyl_risk.Kill_switch.day_start_equity_cents;
+  Alcotest.(check string) "and its key is refused" (Sibyl_risk.Civil.day_key Sibyl_risk.Civil.Kalshi_et (Time_float_unix.now ()))
+    ks.Sibyl_risk.Kill_switch.current_day
+
+let test_an_empty_date_with_a_valid_tag_is_refused () =
+  (* "@KALSHI_ET" carries the right tag and no usable date. Accepting it seats a
+     key the next comparison reads as a day roll. *)
+  let ks = restored_with "@KALSHI_ET" in
+  Alcotest.(check string) "a tag with no date is not a day key"
+    (Sibyl_risk.Civil.day_key Sibyl_risk.Civil.Kalshi_et (Time_float_unix.now ()))
+    ks.Sibyl_risk.Kill_switch.current_day
 
 let () =
   Alcotest.run "killswitch_restore"
@@ -139,6 +233,18 @@ let () =
         ; Alcotest.test_case "restore_ignores_malformed_json" `Quick
             test_restore_ignores_malformed_json
         ] )
+    ; ( "stale_anchor"
+      , [ Alcotest.test_case "untagged two days old keeps its date" `Quick
+            test_an_untagged_key_two_days_old_keeps_its_date
+        ; Alcotest.test_case "the ordinary roll then re-anchors" `Quick
+            test_the_ordinary_roll_then_re_anchors_it
+        ; Alcotest.test_case "untagged yesterday adopts today's key" `Quick
+            test_an_untagged_key_from_yesterday_adopts_todays_key
+        ; Alcotest.test_case "malformed key holds the anchor" `Quick
+            test_a_malformed_key_holds_the_anchor
+        ; Alcotest.test_case "empty date with a valid tag is refused" `Quick
+            test_an_empty_date_with_a_valid_tag_is_refused
+        ] )
     ; ( "day_basis"
       , [ Alcotest.test_case "matching basis key adopted" `Quick
             test_matching_basis_key_is_adopted
@@ -146,6 +252,8 @@ let () =
             test_legacy_untagged_key_is_discarded
         ; Alcotest.test_case "other-basis key discarded" `Quick
             test_other_basis_key_is_discarded
+        ; Alcotest.test_case "stale other-basis key keeps its date" `Quick
+            test_a_stale_other_basis_key_keeps_its_date
         ; Alcotest.test_case "trip survives a discarded key" `Quick
             test_discarding_the_key_does_not_discard_the_trip
         ; Alcotest.test_case "next update does not re-anchor" `Quick

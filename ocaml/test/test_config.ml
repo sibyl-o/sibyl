@@ -240,17 +240,19 @@ day_basis = "KALSHI_ET"
        (Sibyl_risk.Civil.of_name_exn config.risk.day_basis))
 
 let test_day_basis_defaults_to_internal_utc () =
-  (* A config that does not declare one keeps the behaviour it has today. UTC
-     stays available as an explicit CHOICE with a name on it -- what is removed
-     is UTC arriving by default with nothing recording that it was chosen. *)
+  (* A config that does not declare one still starts, on UTC, keeping the
+     behaviour it has today -- but the config layer reports EMPTY rather than
+     "INTERNAL_UTC", so the engine can tell "declared UTC" from "said nothing" and
+     warn about the second. UTC stays available as an explicit CHOICE with a name
+     on it; what is removed is UTC arriving silently. *)
   let path = "/tmp/sibyl_dx_test_no_day_basis.toml" in
   Out_channel.write_all path ~data:{|
 [risk]
 max_abs_delta = 50.0
 |};
   let config = Sibyl_config.Config.load path in
-  Alcotest.(check string) "undeclared basis falls back to INTERNAL_UTC"
-    "INTERNAL_UTC" config.risk.day_basis
+  Alcotest.(check string) "an undeclared basis is reported as empty, not as UTC"
+    "" config.risk.day_basis
 
 let test_the_shipped_dx_configs_all_declare_a_basis () =
   (* The point of the change. A default that silently applies to the production

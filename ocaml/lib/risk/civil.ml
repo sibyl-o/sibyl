@@ -100,6 +100,26 @@ let civil_day basis instant =
     one, and it means different days. An untagged key restored across that window
     would compare unequal to the new key, take the day-roll branch, and re-anchor
     the budget mid-slate — the deploy itself causing the defect it fixes. *)
+(** ["2026-09-08@KALSHI_ET"] -> [Some (date, "KALSHI_ET")]; [None] if malformed.
+
+    Checking the tag with [is_suffix] alone is not enough, and the gap is in the
+    silencing direction: ["@KALSHI_ET"] and ["1xxx@KALSHI_ET"] both carry the
+    right tag with no usable date. A caller that accepts one seats a key the next
+    comparison reads as a day roll, and the reset script's date compare is
+    lexicographic — ["1xxx"] sorts before ["2026-09-09"], so a corrupted
+    checkpoint could clear a live halt. *)
+let parse_day_key key =
+  match String.rsplit2 key ~on:'@' with
+  | None -> None
+  | Some (day, basis_name) ->
+    if String.is_empty basis_name
+    then None
+    else (
+      match Date.of_string day with
+      | d -> Some (d, basis_name)
+      | exception _ -> None)
+;;
+
 let day_key basis instant =
   Printf.sprintf "%s@%s" (Date.to_string (civil_day basis instant)) (name basis)
 ;;

@@ -195,6 +195,39 @@ class TestTheDeployCannotReAnchorMidSession:
         ks.restore_state({"current_day": key})
         assert ks._current_day == key
 
+    def test_a_key_tagged_with_a_DIFFERENT_basis_is_discarded(self):
+        """The gap panel review found. Every other test here uses an UNTAGGED key
+        or a matching one, so the check could be weakened from
+        `endswith(f"@{basis.name}")` to `"@" in restored` and stay green — while a
+        book whose calendar was re-declared would adopt the old calendar's key,
+        read a day roll on the next update, and re-anchor mid-session. That is the
+        same defect as the untagged case, one config change later."""
+        ks = _ks("nfl")
+        today = civil_day(dt.datetime.now(dt.UTC), Basis.KALSHI_ET).isoformat()
+        ks.restore_state({"current_day": f"{today}@VENUE_UTC", "day_start_equity_cents": 1_000_000})
+        assert ks._current_day == f"{today}@KALSHI_ET", (
+            "a key from another calendar must be replaced by this book's own"
+        )
+        assert ks._day_start_equity_cents == 1_000_000
+
+    def test_and_the_next_update_does_not_roll_after_that_discard(self):
+        """The consumer-level half. Asserting the field is not enough — what
+        matters is that update_equity does not then take the day-roll branch."""
+        ks = _ks("nfl", equity=1_000_000)
+        today = civil_day(dt.datetime.now(dt.UTC), Basis.KALSHI_ET).isoformat()
+        ks.restore_state({"current_day": f"{today}@VENUE_UTC", "day_start_equity_cents": 1_000_000})
+        ks.update_equity(990_000)
+        assert ks._day_start_equity_cents == 1_000_000, "the budget was re-anchored"
+
+    def test_a_tagged_key_with_no_usable_date_is_discarded(self):
+        """`"@KALSHI_ET"` and `"1xxx@KALSHI_ET"` carry the right tag and no date. A
+        suffix check accepts both; the next comparison then reads a day roll."""
+        for bad in ("@KALSHI_ET", "1xxx@KALSHI_ET", "2026-13-45@KALSHI_ET"):
+            ks = _ks("nfl")
+            ks.restore_state({"current_day": bad, "day_start_equity_cents": 1_000_000})
+            assert ks._current_day != bad, f"{bad!r} was adopted as a day key"
+            assert ks._current_day.endswith("@KALSHI_ET")
+
 
 class TestTheHaltHoldsUntilTheBooksOwnDayRolls:
     """The coupling test. It fails if the boundary is right and the un-trip timer
@@ -301,14 +334,19 @@ class TestTheRebaseCannotSeatAnUninterpretableDay:
 
     def test_omitting_the_day_uses_this_books_own_key(self):
         """The default is not 'UTC today' any more — it is this book's day,
-        tagged, which is the only value the next update_equity can compare."""
+        tagged, which is the only value the next update_equity can compare.
+
+        Bracketed by a read before and after, because the rebase reads its own
+        clock: a day roll landing between the two would fail a correct
+        implementation once a day, and a flaky test in this file is worse than no
+        test — it teaches the next reader to re-run rather than to look."""
+        before = civil_day(dt.datetime.now(dt.UTC), Basis.KALSHI_ET)
         ks = _ks("nfl")
         ks.rebase_for_paper_reset(900_000)
+        after = civil_day(dt.datetime.now(dt.UTC), Basis.KALSHI_ET)
         stored = ks.snapshot_state()["current_day"]
         assert stored.endswith("@KALSHI_ET")
-        assert (
-            stored == civil_day(dt.datetime.now(dt.UTC), Basis.KALSHI_ET).isoformat() + "@KALSHI_ET"
-        )
+        assert stored in {f"{before.isoformat()}@KALSHI_ET", f"{after.isoformat()}@KALSHI_ET"}
 
     def test_the_default_rebase_does_not_strand_the_next_update(self):
         """The consumer check: after a default rebase, the very next equity
@@ -491,3 +529,202 @@ class TestAConfigCanDeclareTheBasisToo:
 
         with pytest.raises((KeyError, ValueError)):
             RiskManager(bankroll_cents=1_000_000, domain="nfl", day_basis="KALSHI_EST")
+
+
+class TestAStaleAnchorDoesNotSurviveTheMigration:
+    """Discarding an uninterpretable day key must not strand the day-start anchor.
+
+    Measured on gmk, 2026-09-08: `paper_futures_state.json` holds
+    `triggered=false, current_day="2026-09-07"` — untagged, UTC-derived, a day old.
+    `paper_mlb_state.json` holds a halted book in the same format.
+
+    Replacing such a key with TODAY'S key is right while it might describe the
+    session still running. It is wrong once a day has demonstrably passed: the book
+    would measure a new day's budget against an old day's equity, and because the
+    daily-loss check runs BEFORE the day reset, a book that lost money before going
+    down trips on its first update. A false halt whose reason misdescribes its
+    cause.
+
+    The fix keeps the DATE and re-tags it with this book's basis, so the ordinary
+    roll handles it exactly as it handles any past-dated key. No second
+    re-anchoring mechanism, and the restored anchor is preserved until a real
+    update rolls it — which is the contract `test_restore_day_start_equity` has
+    always pinned.
+
+    "Demonstrably" means two or more days back. An untagged key is UTC-derived, so
+    the event it describes falls on this book's day D, D-1 or D+1; inside that
+    window the conservative choice stands.
+    """
+
+    def _restored(self, stored: str, *, equity: int = 900_000, anchor: int = 1_000_000):
+        ks = _ks("nfl", equity=1_000_000)
+        ks.restore_state(
+            {
+                "triggered": False,
+                "peak_equity_cents": 1_000_000,
+                "current_equity_cents": equity,
+                "day_start_equity_cents": anchor,
+                "current_day": stored,
+            }
+        )
+        return ks
+
+    def _today(self) -> dt.date:
+        return civil_day(dt.datetime.now(dt.UTC), Basis.KALSHI_ET)
+
+    def test_an_untagged_key_two_days_old_keeps_its_date(self):
+        """The measured production case. An UNTAGGED key has no '@', so a parser
+        that requires one returns None for it and the staleness test never fires —
+        which is precisely the migration this had to cover."""
+        old = (self._today() - dt.timedelta(days=2)).isoformat()
+        ks = self._restored(old)
+        assert ks.snapshot_state()["current_day"] == f"{old}@KALSHI_ET", (
+            "a demonstrably past date must be re-tagged, not replaced by today"
+        )
+
+    def test_and_the_ordinary_roll_then_re_anchors_it(self):
+        """The point of re-tagging rather than re-anchoring: no new mechanism, the
+        existing day-roll path does the work."""
+        old = (self._today() - dt.timedelta(days=2)).isoformat()
+        ks = self._restored(old, equity=990_000)
+        assert ks.snapshot_state()["day_start_equity_cents"] == 1_000_000
+        ks.update_equity(990_000)
+        assert ks.snapshot_state()["day_start_equity_cents"] == 990_000
+        assert ks.snapshot_state()["current_day"].endswith("@KALSHI_ET")
+
+    def test_an_untagged_key_from_yesterday_adopts_todays_key(self):
+        """Inside the +/-1 ambiguity a UTC-derived key could still describe the
+        session in progress, so no roll is invited."""
+        y = (self._today() - dt.timedelta(days=1)).isoformat()
+        ks = self._restored(y)
+        assert ks.snapshot_state()["current_day"] == f"{self._today().isoformat()}@KALSHI_ET"
+        assert ks.snapshot_state()["day_start_equity_cents"] == 1_000_000
+
+    def test_a_foreign_tagged_key_two_days_old_keeps_its_date(self):
+        old = (self._today() - dt.timedelta(days=2)).isoformat()
+        ks = self._restored(f"{old}@VENUE_UTC")
+        assert ks.snapshot_state()["current_day"] == f"{old}@KALSHI_ET"
+
+    def test_a_malformed_key_adopts_todays_key(self):
+        """No date to reason about means no evidence a day passed."""
+        ks = self._restored("not-a-day@KALSHI_ET")
+        assert ks.snapshot_state()["current_day"] == f"{self._today().isoformat()}@KALSHI_ET"
+        assert ks.snapshot_state()["day_start_equity_cents"] == 1_000_000
+
+    def test_a_key_on_this_basis_is_left_exactly_as_stored(self):
+        """Not this method's job. A key we CAN read is adopted verbatim, and the
+        ordinary day-roll path re-anchors it on the next equity update."""
+        old = (self._today() - dt.timedelta(days=2)).isoformat()
+        ks = self._restored(f"{old}@KALSHI_ET", equity=990_000)
+        assert ks.snapshot_state()["current_day"] == f"{old}@KALSHI_ET"
+        assert ks.snapshot_state()["day_start_equity_cents"] == 1_000_000
+        # 990_000 against a 1_000_000 anchor is -1%, under the 5% limit. It has to
+        # be: the daily-loss check runs BEFORE the day reset, deliberately, so a
+        # book restored with a stale anchor and a real loss trips on its first
+        # update instead of rolling. That ordering is what makes a stranded anchor
+        # a false halt rather than a cosmetic one.
+        ks.update_equity(990_000)
+        assert ks.snapshot_state()["day_start_equity_cents"] == 990_000
+
+
+class TestTheRolledDecisionIsAnOrdering:
+    """`have_day < want_day`, not `have_day != want_day`.
+
+    Panel review found this: every other test in this file has
+    `have_day <= want_day`, so `<` could be weakened to `!=` and stay green. The
+    two differ only when the stored day is AHEAD of today — clock skew between the
+    trader and the reset job, a checkpoint written by a forward-skewed host, a
+    hand-edited file. `!=` reads that as rolled and clears a live halt.
+
+    Malformed dates matter for the same reason and are the more likely input: the
+    comparison is lexicographic on the date part, and `"1xxx" < "2026-09-09"` is
+    true, so a corrupted key with the right tag would clear a halt.
+    """
+
+    def _fires(self, stored: str, now: dt.datetime, domain: str = "nfl") -> bool:
+        import sys
+        from pathlib import Path
+
+        scripts = str(Path(__file__).resolve().parents[3] / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        from paper_killswitch_daily_reset import _day_has_rolled
+
+        basis = _DOMAIN_BASIS[domain]
+        return _day_has_rolled(stored, f"{civil_day(now, basis).isoformat()}@{basis.name}", domain)
+
+    NOON = dt.datetime(2026, 9, 8, 16, 0, tzinfo=UTC)  # 12:00 ET
+
+    def test_a_stored_day_in_the_FUTURE_does_not_clear(self):
+        assert not self._fires("2026-09-10@KALSHI_ET", self.NOON)
+
+    def test_a_stored_day_one_day_ahead_does_not_clear(self):
+        assert not self._fires("2026-09-09@KALSHI_ET", self.NOON)
+
+    def test_the_same_day_does_not_clear(self):
+        assert not self._fires("2026-09-08@KALSHI_ET", self.NOON)
+
+    def test_a_past_day_does_clear(self):
+        assert self._fires("2026-09-07@KALSHI_ET", self.NOON)
+
+    def test_a_date_that_sorts_low_but_is_not_a_date_does_not_clear(self):
+        """`"1xxx" < "2026-09-09"` lexicographically. A string compare clears the
+        halt; parsing refuses it."""
+        for bad in ("1xxx@KALSHI_ET", "@KALSHI_ET", "0000-00-00@KALSHI_ET"):
+            assert not self._fires(bad, self.NOON), f"{bad!r} cleared a halt"
+
+
+class TestTheScriptsEntryPointUsesTheBooksCalendar:
+    """`main()` was the one line no test executed.
+
+    Panel review named the mutation: replace `civil_day(now, basis)` with
+    `now.date()` in `main()` and every test still passes, because they all build
+    `basis_day` themselves and call `_reset_one` directly. That mutation is the
+    original defect wearing the new tag — at 20:06 EDT the UTC date is already
+    tomorrow, so a Kalshi halt recorded that evening clears mid-slate with a basis
+    that MATCHES and therefore prints nothing.
+    """
+
+    def test_main_resets_each_book_on_its_own_calendar(self, tmp_path, monkeypatch):
+        import importlib
+        import sys
+        from pathlib import Path
+
+        scripts = str(Path(__file__).resolve().parents[3] / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        mod = importlib.import_module("paper_killswitch_daily_reset")
+
+        seen: dict[str, str] = {}
+        monkeypatch.setattr(mod, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(mod.subprocess, "run", lambda *a, **k: None)
+        monkeypatch.setattr(
+            mod, "_reset_one", lambda domain, basis, basis_day: seen.__setitem__(domain, basis_day)
+        )
+
+        assert mod.main() == 0
+        assert seen, "main() visited no domains"
+
+        now = dt.datetime.now(UTC)
+        for domain, basis_day in seen.items():
+            basis = _DOMAIN_BASIS[domain]
+            expected = f"{civil_day(now, basis).isoformat()}@{basis.name}"
+            assert basis_day == expected, (
+                f"main() handed {domain} the key {basis_day!r}; on this book's own "
+                f"calendar today is {expected!r}. A UTC date wearing the book's tag "
+                "clears an evening halt mid-slate and prints nothing."
+            )
+
+    def test_every_domain_it_visits_has_a_declared_basis(self):
+        """`DOMAINS` and `_DOMAIN_BASIS` live in different files with no coupling.
+        A book in `DOMAINS` with no basis is skipped, so its halts never clear."""
+        import importlib
+        import sys
+        from pathlib import Path
+
+        scripts = str(Path(__file__).resolve().parents[3] / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        mod = importlib.import_module("paper_killswitch_daily_reset")
+        missing = [d for d in mod.DOMAINS if d not in _DOMAIN_BASIS]
+        assert not missing, f"domains with no daily-loss basis: {missing}"

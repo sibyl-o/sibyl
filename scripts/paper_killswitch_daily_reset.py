@@ -55,17 +55,19 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sibyl.civil import Basis, civil_day
-from sibyl.risk.kill_switch import _DOMAIN_BASIS
-
 # Ensure the project src/ is importable when run from systemd as a script.
+# Every `sibyl` import MUST come after this: under systemd the script runs from a
+# working directory with no `sibyl` on the path, so an import placed above the
+# insert fails at startup — and the failure is a dead recovery job, which shows up
+# as books that never un-halt.
 _THIS = Path(__file__).resolve()
 _REPO = _THIS.parent.parent  # /home/sibyl/sibyl/
 sys.path.insert(0, str(_REPO / "src"))
 
+from sibyl.civil import Basis, civil_day  # noqa: E402
 from sibyl.monitoring.pnl_tracker import PnLTracker  # noqa: E402
 from sibyl.risk.drawdown_monitor import DrawdownMonitor  # noqa: E402
-from sibyl.risk.kill_switch import KillSwitch  # noqa: E402
+from sibyl.risk.kill_switch import _DOMAIN_BASIS, KillSwitch  # noqa: E402
 
 logging.basicConfig(
     format="paper_killswitch_reset: %(message)s",
@@ -79,7 +81,13 @@ DATA_DIR = _REPO / "data"
 # durable stop→rebase→restart reset — it sat triggered for days (e.g. 5.5d on a
 # self-healed reconciliation_escalation trip) because the hourly scrubber's
 # file-only clear is clobbered by the running trader's checkpoint.
-DOMAINS = ("crypto", "economics", "nhl", "mlb", "weather", "equities", "futures")
+# Every name here must appear in `_DOMAIN_BASIS`, or the book is visited and
+# skipped: a domain the recovery job cannot place on a calendar is one it can
+# never un-halt. Pinned by test_every_domain_it_visits_has_a_declared_basis.
+#
+# `nfl` has no paper state file on the current host, but it IS in the basis table,
+# and two lists in two files with no coupling is exactly how they drift.
+DOMAINS = ("crypto", "economics", "nfl", "nhl", "mlb", "weather", "equities", "futures")
 
 
 def _day_has_rolled(stored: str, basis_day: str, domain: str) -> bool:
@@ -96,17 +104,35 @@ def _day_has_rolled(stored: str, basis_day: str, domain: str) -> bool:
     """
     if not stored:
         return False
-    want_day, _, want_basis = basis_day.partition("@")
-    have_day, _, have_basis = stored.partition("@")
-    if have_basis != want_basis:
-        print(
-            f"  {domain}: checkpoint day {stored!r} is not on this book's basis "
-            f"({want_basis}) — refusing to clear the halt; it will clear on the next "
-            "roll once the book has written a tagged key",
-            flush=True,
+    have = KillSwitch._parse_day_key(stored)
+    want = KillSwitch._parse_day_key(basis_day)
+    if want is None:
+        # We built this one; if it is malformed the caller is broken, not the file.
+        logger.error("%s: computed day key %r is malformed — refusing to clear", domain, basis_day)
+        return False
+    if have is None:
+        logger.warning(
+            "%s: checkpoint day %r is not a well-formed day key — refusing to clear the "
+            "halt. A key with no usable date compares lexicographically against a real "
+            "one ('1xxx' sorts before '2026-09-09'), which would clear a live halt.",
+            domain,
+            stored,
         )
         return False
-    return have_day < want_day
+    if have[1] != want[1]:
+        logger.warning(
+            "%s: checkpoint day %r is on basis %s, not this book's %s — refusing to clear "
+            "the halt. It clears on the next roll once the book has written a key on its "
+            "own basis.",
+            domain,
+            stored,
+            have[1],
+            want[1],
+        )
+        return False
+    # Dates, not strings. `<` is deliberate and `!=` would be wrong: a stored day
+    # AHEAD of today (clock skew, a hand-edited checkpoint) must NOT clear a halt.
+    return have[0] < want[0]
 
 
 def _reset_one(domain: str, basis: Basis, basis_day: str) -> None:  # noqa: PLR0915
@@ -219,7 +245,12 @@ def main() -> int:
     for domain in DOMAINS:
         basis = _DOMAIN_BASIS.get(domain)
         if basis is None:
-            print(f"  {domain}: no daily-loss basis declared — skipping", flush=True)
+            logger.error(
+                "%s: no daily-loss day basis declared for this domain — skipping. Add it "
+                "to _DOMAIN_BASIS in risk/kill_switch.py; a book the recovery job cannot "
+                "place on a calendar is a book it can never un-halt.",
+                domain,
+            )
             continue
         _reset_one(domain, basis, f"{civil_day(now, basis).isoformat()}@{basis.name}")
     return 0

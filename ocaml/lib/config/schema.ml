@@ -32,10 +32,14 @@ type risk_config =
         (** Which civil day this book's daily-loss budget runs on, by name:
             KALSHI_ET, NYSE_SESSION, CME_TRADE_DATE, VENUE_UTC or INTERNAL_UTC.
 
+            EMPTY means the book declared nothing. That is deliberately distinct
+            from an explicit ["INTERNAL_UTC"]: the engine falls back to UTC either
+            way, but it can only say so out loud if it can tell the two apart, and
+            a book silently seated on UTC is the defect this field exists to stop.
+
             Carried as a string because [Sibyl_config] does not depend on
-            [Sibyl_risk], where [Civil.t] lives. The name is resolved -- and a
-            typo rejected -- by [Civil.of_name_exn] at the point the kill switch
-            is built. *)
+            [Sibyl_risk], where [Civil.t] lives. The name is resolved -- and a typo
+            rejected -- at the point the kill switch is built. *)
   }
 [@@deriving sexp]
 
@@ -396,7 +400,7 @@ let default =
       ; max_exposure_pct = 0.50
       ; max_underlying_pct = 0.30
       ; min_margin_reserve_pct = 0.30
-      ; day_basis = "INTERNAL_UTC"
+      ; day_basis = "" (* undeclared; see the field comment *)
       }
   ; strategy =
       { name = "delta_hedge"

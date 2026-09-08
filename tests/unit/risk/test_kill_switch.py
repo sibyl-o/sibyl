@@ -757,12 +757,18 @@ class TestRebaseForPaperReset:
         ``"2026-09-08"`` is a valid day under both the old UTC rule and the
         Eastern one a sports book now runs on, and it means different days.
         """
-        ks = self._make_tripped_ks()
-        ks.rebase_for_paper_reset(8_000)
         from datetime import UTC, datetime
 
-        expected = datetime.now(UTC).strftime("%Y-%m-%d") + "@INTERNAL_UTC"
-        assert ks.snapshot_state()["current_day"] == expected
+        # Bracketed by a read before and after: the rebase reads its own clock, so
+        # a midnight landing between the two would fail a correct implementation.
+        before = datetime.now(UTC).strftime("%Y-%m-%d")
+        ks = self._make_tripped_ks()
+        ks.rebase_for_paper_reset(8_000)
+        after = datetime.now(UTC).strftime("%Y-%m-%d")
+        assert ks.snapshot_state()["current_day"] in {
+            f"{before}@INTERNAL_UTC",
+            f"{after}@INTERNAL_UTC",
+        }
 
 
 # ============================================================
