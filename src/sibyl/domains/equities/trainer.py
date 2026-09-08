@@ -32,6 +32,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from sibyl.build import build_sha_pinned
+
 logger = logging.getLogger(__name__)
 
 #: HOW the metrics in this trainer's `metadata.json` were measured. Stamped into
@@ -2347,6 +2349,25 @@ class EquitiesModelTrainer:
             "lgbm_deterministic": self.config.lgbm_deterministic,
             "meta_feature_columns": list(self._meta_feature_columns),
             "injected_adopted_features": list(self._injected_adopted_features),
+            # WHICH FEATURE CODE COMPUTED THIS. `basis` above attests how the
+            # metric was SAMPLED; nothing attested what the features WERE. PR
+            # #2115 changes gkx market-relative values (beta / beta_squared /
+            # coskewness / downside_beta gain a populated SPY block), so artifacts
+            # either side of it are two different measurement processes — and the
+            # draw series pools them into one `sd` unless a row says which. Read
+            # by `draw_series.resolve_code_build`.
+            #
+            # `build_sha_pinned`, not `build_sha`: the display resolver falls back
+            # to the deploy stamp file and `git rev-parse HEAD`, which describe THE
+            # CHECKOUT, so a fit started before a deploy would stamp the sha that
+            # landed during it. `None` is recorded honestly as unknown downstream
+            # rather than defaulted to anything.
+            #
+            # The live draw-series hook below could read this from the env itself;
+            # writing it INTO the artifact is what lets a later HARVEST of the same
+            # directory recover it too. The live append is fail-soft, so the
+            # harvester is the back-fill and must not be blind.
+            "build_sha": build_sha_pinned(),
         }
 
         if boruta_result is not None:
