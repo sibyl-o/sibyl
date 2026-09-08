@@ -20,7 +20,8 @@ copies caller-supplied ``metadata.extra["as_of"]`` into the context verbatim and
 **T2 — the trainer's own call site must say something when gkx fails.**
 ``equity_feature_assembly`` swallowed the failure with a bare ``pass``. That is
 the path that produced the original as_of-coarsening bug, and the one path whose
-output becomes a training set rather than a single scored row.
+output becomes a training set rather than a single scored row. It must also not
+say it 10^5 times: a flood is a different way of being invisible.
 
 **T3 — pins the measured pandas semantics** the as_of guard reasons about, so a
 future comment cannot restate the (false) claim that comparing a
@@ -306,6 +307,126 @@ class TestGkxFailureIsObservableInTheTrainerPath:
         warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
         assert warnings, "an import failure in the gkx block emitted nothing"
         assert any("AAA" in r.getMessage() for r in warnings)
+
+
+class TestASystemicGkxFailureIsBoundedNotFlooded:
+    """``build_feature_row`` runs once per (ticker, as_of). A SYSTEMIC gkx break
+    — a bad import, a format change — therefore fires the handler on every panel
+    row: 10^3-10^6 WARNINGs, each formatting a full traceback, in the one run
+    where the logs matter most. A bare ``pass`` was invisible; a flood is a
+    different way of being invisible.
+    """
+
+    def test_n_failures_produce_one_traceback_and_one_summary(self, monkeypatch, caplog):
+        def _boom(*_a: Any, **_k: Any) -> dict[str, float]:
+            raise RuntimeError("gkx exploded")
+
+        monkeypatch.setattr(fc, "compute_gkx_features", _boom)
+        efa.flush_gkx_failure_summary()  # start from a clean tally
+        store = _FakeStore()
+        n = 25
+
+        with caplog.at_level(logging.DEBUG, logger=efa.__name__):
+            for i in range(n):
+                ticker = f"T{i:03d}"
+                row = efa.build_feature_row(
+                    store,
+                    _empty_ctx(),
+                    efa.load_ticker_frames(store, ticker),
+                    ticker,
+                    AS_OF,
+                    extractor=EquitiesFeatureExtractor(),
+                    prices=_frame(),
+                )
+                assert row is not None  # still fail-soft, every row
+
+            per_row = [
+                r
+                for r in caplog.records
+                if r.levelno >= logging.WARNING and "gkx features unavailable" in r.getMessage()
+            ]
+            # Count the RECORDS, not "something was logged": the whole finding is
+            # that N of these is the defect.
+            assert len(per_row) == 1, f"{len(per_row)} warnings for {n} rows of one failure"
+            assert per_row[0].exc_info, "the one surviving warning must carry the traceback"
+            assert "T000" in per_row[0].getMessage()  # the FIRST, not the last
+
+            # The suppressed rows are counted, and the count is stated — otherwise
+            # bounding the flood would just be a quieter way of hiding the scale.
+            efa.flush_gkx_failure_summary()
+            summary = [
+                r
+                for r in caplog.records
+                if r.levelno >= logging.WARNING and " rows (" in r.getMessage()
+            ]
+
+        assert len(summary) == 1, "the suppressed failures were never summarised"
+        assert f"for {n} rows" in summary[0].getMessage()
+        assert "RuntimeError" in summary[0].getMessage()
+
+    def test_a_second_run_gets_its_own_traceback(self, monkeypatch, caplog):
+        """The tally is per-run. A suppressed reason must not stay suppressed for
+        the life of the process, or the next run's first break is invisible."""
+
+        def _boom(*_a: Any, **_k: Any) -> dict[str, float]:
+            raise RuntimeError("gkx exploded")
+
+        monkeypatch.setattr(fc, "compute_gkx_features", _boom)
+        efa.flush_gkx_failure_summary()
+        store = _FakeStore()
+
+        def _one_row() -> list[logging.LogRecord]:
+            caplog.clear()
+            with caplog.at_level(logging.DEBUG, logger=efa.__name__):
+                efa.build_feature_row(
+                    store,
+                    _empty_ctx(),
+                    efa.load_ticker_frames(store, "AAA"),
+                    "AAA",
+                    AS_OF,
+                    extractor=EquitiesFeatureExtractor(),
+                    prices=_frame(),
+                )
+            return [r for r in caplog.records if r.levelno >= logging.WARNING and r.exc_info]
+
+        assert len(_one_row()) == 1
+        assert len(_one_row()) == 0, "same run, same reason — the traceback repeated"
+        efa.flush_gkx_failure_summary()
+        assert len(_one_row()) == 1, "a new run must get its own traceback"
+        efa.flush_gkx_failure_summary()
+
+
+class TestTheTwoNoneSentinelsAreUnreachableHere:
+    """``model.py`` coerces a ``None`` as_of to ``""``; this path coerces it to
+    ``str(None) == "None"``. Two sentinels for one absence, with opposite
+    failure economics — ``""`` parses to ``NaT`` and degrades to the 4-feature
+    family, ``"None"`` is refused by ``pd.Timestamp`` and costs the block.
+
+    They are left as they are because the divergence is UNREACHABLE: the PIT
+    slice at the top of ``build_feature_row`` compares the tz-aware price column
+    against ``None`` and raises long before the gkx block. Pinned here so that
+    making that slice ``None``-tolerant reddens exactly where the sentinel would
+    then start to matter.
+    """
+
+    def test_the_assembly_sentinel_would_be_refused_by_pandas(self):
+        assert pd.Timestamp("") is pd.NaT  # model.py's sentinel: degrades
+        with pytest.raises(ValueError, match="unable to parse"):
+            pd.Timestamp(str(None))  # this path's sentinel: refused
+
+    def test_but_a_none_as_of_never_reaches_the_gkx_block(self):
+        store = _FakeStore()
+        frames = efa.load_ticker_frames(store, "AAA")
+        with pytest.raises(TypeError, match="Invalid comparison"):
+            efa.build_feature_row(
+                store,
+                _empty_ctx(),
+                frames,
+                "AAA",
+                None,
+                extractor=EquitiesFeatureExtractor(),
+                prices=_frame(),
+            )
 
 
 # ── T3: pin the pandas semantics the as_of guard reasons about ───────────────

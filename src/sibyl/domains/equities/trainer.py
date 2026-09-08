@@ -1189,6 +1189,13 @@ class EquitiesModelTrainer:
                 features["_fwd_return"] = float(fwd_return.loc[dt])
                 all_rows.append(features)
 
+        # Same shape as the shrinkage report below. `build_feature_row` logs the
+        # FIRST gkx failure of each kind with its traceback and only COUNTS the
+        # rest, so the tally has to be stated somewhere or the scale of a systemic
+        # break is lost. End of the loop, so the count belongs to the run that
+        # produced it.
+        _efa.flush_gkx_failure_summary()
+
         # STATE THE SHRINKAGE. `if not all_rows` below catches only a TOTAL failure;
         # this names a partial one, which is the shape that actually happened (the
         # median cross-section carried 27 of 439 names and nothing said so for four
