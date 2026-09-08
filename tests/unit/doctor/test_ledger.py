@@ -1112,8 +1112,9 @@ class TestARetiredDomainIsNotADeadOne:
 
     def test_an_empty_registry_does_not_retire_every_domain_at_once(self):
         """THE REACHABLE TRAP. `ModelRegistry()` defaults to the json backend and
-        `models/registry.json` is gitignored under ADR-011 and absent on gmk — a
-        missing file loads as ZERO entries without raising. Believing that would
+        `models/registry.json` is gitignored under ADR-011, so it ships with no
+        checkout — it is absent from this repo's working trees right now — and a
+        missing file loads as ZERO entries WITHOUT raising. Believing that would
         retire all seven domains and disarm the detector completely."""
         census = _resolve_production_census(EXPECTED, FakeRegistry({}))
         assert census.resolved == 0

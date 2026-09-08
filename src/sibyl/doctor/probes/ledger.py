@@ -294,9 +294,11 @@ class ProductionCensus:
     ``None`` for every domain has not told you that every domain is retired; it
     has told you it is empty or misconfigured. That state is REACHABLE and
     silent: ``ModelRegistry`` defaults to the JSON backend, ``models/registry.json``
-    is gitignored under ADR-011 and absent on gmk, and a missing file loads as
-    zero entries WITHOUT raising. Believing that would retire all seven domains
-    at once and disarm the death detector completely. So a ``None`` is only read
+    is gitignored under ADR-011 and therefore ships with no checkout — it is
+    absent from this repo's working trees right now, and present on gmk only
+    because something regenerates it — and a missing file loads as zero entries
+    WITHOUT raising. Believing that would retire all seven domains at once and
+    disarm the death detector completely. So a ``None`` is only read
     as a retirement when the same registry, in the same run, named a production
     model for at least one OTHER domain — the instrument must demonstrate it can
     say yes before its no is believed. The cost is that one domain's verdict
@@ -436,9 +438,14 @@ RETIREMENT_UNKNOWN = "retirement_unknown"
 #:
 #: RETIRED is NOTE. It is true, worth recording, and asks for no action: an
 #: operator revoked the production model and the domain went quiet as a direct
-#: consequence. Nothing is being suppressed by that rank — check 4 still reports
-#: the same domain's settlement staleness at WARN, so a retirement can never
-#: become invisible; only the claim that it is a FAULT is withdrawn.
+#: consequence. Nothing is suppressed by that rank in the case that produced it:
+#: a domain retired via the SILENCE branch is by definition >= 21d quiet
+#: (`_SILENT_CRITICAL_DAYS`), which is past check 4's 14d `_STALE_WARN_DAYS`, so
+#: check 4 still reports it at WARN and the retirement cannot become invisible.
+#: Only the claim that it is a FAULT is withdrawn. (A retirement reached via the
+#: STALL branch has rows arriving and so is fresh for check 4 — there the NOTE
+#: is the only mention, which is the right weight for a domain that is both
+#: undeployed and still receiving rows.)
 _LIVENESS_SEVERITY: dict[str, Severity] = {
     LIVE: Severity.OK,
     SILENT: Severity.CRITICAL,
