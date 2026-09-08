@@ -27,6 +27,10 @@
     "class": "WIRED_FP",
     "reason": "Imported by src/sibyl/cli/__init__.py:2573 (imports TelegramPoller). Instantiated at line 2575 and called in `sibyl chatops poll` command. Wired into live CLI route for Telegram callback polling."
   },
+  "src/sibyl/civil.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "INTENTIONALLY UNWIRED ON ARRIVAL (2026-09-08, ADR-029). T0 of the time-basis program ships the contract, the gate and the baseline; the 506 existing civil-day derivations migrate to it one area at a time, each PR dropping its own baseline entries. Wiring a consumer in the same PR would have made the contract un-reviewable and bundled a behaviour change into it \u2014 the mistake panel review rejected for the six option-expiry sites. This entry retires when the first migration lands; if it is still here with no migration merged, the contract is shelfware and that is the signal. Enforcement is live regardless: scripts/check_civil_day_basis.py runs in just pre-push and CI today."
+  },
   "src/sibyl/compat/cow_guard.py": {
     "class": "DARK_TOOL",
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
