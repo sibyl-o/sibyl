@@ -4584,8 +4584,7 @@ def _make_economics_settler():
                 month = month_map.get(mon_str)
                 digit = int(digit_str)
                 meeting = _fomc_meeting_for(year, month) if month else None
-                # Resolve at meeting + 2 days (DFF settles to new target by then).
-                if meeting is None or today < meeting + timedelta(days=2):
+                if meeting is None:
                     continue
 
                 if macro is None:
@@ -4595,9 +4594,46 @@ def _make_economics_settler():
                         logger.warning("economics_settler: macro load failed", exc_info=True)
                         return settlements
 
-                pre = MacroDataProvider.latest_value(macro, "DFF", meeting - timedelta(days=1))
-                post = MacroDataProvider.latest_value(macro, "DFF", meeting + timedelta(days=2))
-                if pre is None or post is None:
+                # Gate on the DATA, not on a calendar offset.
+                #
+                # This used to open at `today >= meeting + 2 days`, on the comment
+                # "DFF settles to new target by then". It does not. A new target is
+                # effective the day AFTER the announcement, the New York Fed
+                # publishes EFFR a business day late, and FRED's own store lags
+                # further — measured on the live macro store, 5 days.
+                #
+                # So at meeting+2 the newest DFF row available is from BEFORE the
+                # decision, and `latest_value` (at-or-before) silently returned it
+                # for BOTH sides. Measured across every 2026 meeting with the store
+                # truncated to its real lag: pre and post resolved to the same
+                # pre-decision row every time, delta_bps was 0 every time, and every
+                # KXFEDDECISION contract settled "the Fed held" — with no error, no
+                # NaN and no warning — regardless of what the Fed actually did.
+                #
+                # The fix is to require an observation that could actually reflect
+                # the decision: one dated at or after the effective date. If we do
+                # not have it yet, refuse and try again tomorrow. Waiting is
+                # recoverable; writing a fabricated "held" into the append-only
+                # ledger is not.
+                pre_obs = MacroDataProvider.latest_observation(
+                    macro, "DFF", meeting - timedelta(days=1)
+                )
+                post_obs = MacroDataProvider.latest_observation(macro, "DFF", today)
+                if pre_obs is None or post_obs is None:
+                    continue
+                post_ts, post = post_obs
+                _pre_ts, pre = pre_obs
+                effective = meeting + timedelta(days=1)
+                observed_day = post_ts.date() if hasattr(post_ts, "date") else post_ts
+                if observed_day < effective:
+                    logger.info(
+                        "economics_settler: %s not settled — newest DFF observation is "
+                        "%s, before the %s effective date; a 'hold' here would be the "
+                        "publication lag, not the Fed",
+                        cid,
+                        observed_day,
+                        effective,
+                    )
                     continue
                 # Round to nearest 25bps to absorb DFF wiggle around the target.
                 pre_r = round(pre * 4) / 4

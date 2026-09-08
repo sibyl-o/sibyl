@@ -166,6 +166,47 @@ class MacroDataProvider:
     # -- Query helpers (stateless, take macro dict) ----------------------
 
     @staticmethod
+    def latest_observation(
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: object,
+    ) -> tuple[object, float] | None:
+        """``(observation_date, value)`` at or before *as_of*, or ``None``.
+
+        The same lookup as :meth:`latest_value`, except it also returns WHEN the
+        value was observed — which the caller usually needs and cannot recover.
+
+        ``latest_value`` answers "the newest value not after this date", and a
+        caller reading it as "the value on this date" is silently wrong whenever
+        the series lags. FRED's daily rate series publish a few business days
+        behind, so asking for a date inside that lag returns a row from before it
+        with no signal that it did.
+
+        The concrete cost of not having this: the KXFEDDECISION settler compared
+        ``latest_value(DFF, meeting - 1d)`` against
+        ``latest_value(DFF, meeting + 2d)``. Measured against the live store, whose
+        publication lag is 5 days, every 2026 meeting resolved BOTH calls to the
+        same pre-decision row, so every contract settled "the Fed held" with a
+        delta of zero regardless of what the Fed actually did. A caller that can
+        see the observation date can refuse instead.
+        """
+        if macro is None or as_of is None:
+            return None
+        df = macro.get(series_id)
+        if df is None or df.empty:
+            return None
+        ts = pd.Timestamp(as_of)
+        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
+            if ts.tzinfo is None:
+                ts = ts.tz_localize(df["timestamp"].dt.tz)
+        elif ts.tzinfo is not None:
+            ts = ts.tz_localize(None)
+        filtered = df[df["timestamp"] <= ts]
+        if filtered.empty:
+            return None
+        return filtered["timestamp"].iloc[-1], float(filtered["value"].iloc[-1])
+
+    @staticmethod
     def latest_value(
         macro: dict[str, pd.DataFrame] | None,
         series_id: str,
