@@ -132,15 +132,29 @@ ARCH_TIMEOUT="${SIBYL_DL_COHORT_ARCH_TIMEOUT:-5400}"
 #                                        paper from the measured rate.
 #   capped,    2 assets x 6000 bars : 2 x 6000  x 0.20 =   2400s = 40 min
 #                                     -> fits 3600s with ~20 min (33%) margin.
+# MEASURED (2026-09-06, gmk, `journalctl -u sibyl-retrain-dl-experts.service`)
+# — the live UNCAPPED warm step, which is the run this cap exists to bound:
+#   03:06:19  warming sample cache: /var/tmp/sibyl-dl-cohort/samples-2026-09-06
+#   03:59:43  training arch=tft          -> warm step = 53m24s = 3204s
+#   04:42:00  finished rc=0              -> whole run  = 95m41s
+# 3204s against SAMPLEGEN_TIMEOUT=3600s is **89% of the cap, with the input
+# unbounded and growing**. That is the number that makes this fix urgent
+# rather than tidy: the step has not failed since OPS #2894 raised the caps,
+# it is simply close, and nothing in the run reports how close.
+#
+# That run implies ~0.027 s/bar (2 assets x ~58.5K bars), ~7x FASTER than the
+# 2026-05-18 rate above. Both are real measurements on the same host four
+# months apart; the gap is not reconciled here and one of them is the wrong
+# basis for a budget. The 40-min figure above therefore stands DELIBERATELY on
+# the SLOWER rate: if 0.20 s/bar is stale the true capped warm step is nearer
+# 5-6 min and the margin is simply larger, whereas sizing on the faster rate
+# would leave no headroom if the slower one is the honest one.
+#
 # DROPPED as unsourced: the earlier "6000 bars -> ~13 min" and "5 arch
 # trainings at ~36 min each" figures appear nowhere but the patch that added
-# them, and ~13 min is not even consistent with the measured rate (which gives
-# 20 min for 6000 bars on ONE asset). A faster warm figure (~53 min for 58.5K
-# bars/asset, i.e. ~0.054 s/bar, ~3.7x the measured rate) has been reported
-# from gmk but is NOT recorded anywhere in this repo and is not relied on
-# here: the 40-min budget above uses the SLOWER sourced rate deliberately, so
-# the conclusion does not depend on the unsourced number. If the faster rate
-# is real the warm step lands nearer 11 min and the margin is simply larger.
+# them. The second is contradicted outright by the 2026-09-06 journal: all
+# five arches took 42m17s TOTAL (tft 29s, mamba 29m55s, itransformer 8m51s,
+# kan 1m48s, wavenet 1m14s), not ~3h, and only mamba is long.
 # Per-arch training time is left to ARCH_TIMEOUT above (90 min each), which is
 # OPS #2894's budget, not this fix's claim.
 #
