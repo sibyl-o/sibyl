@@ -1055,24 +1055,47 @@ def compute_gkx_features(
         # from LAGGING the pairing; this stops it losing the observation at all.
         _cut = pd.Timestamp(as_of)
         _d = spy_prices["date"]
-        if _cut.tzinfo is None and _cut != _cut.normalize():
-            # A NAIVE stamp carrying a time component is ambiguous, and the
-            # first version of this branch tested tz-naivety rather than
-            # date-only-ness — so `as_of = "2024-03-08 13:45"` was normalised to
-            # midnight and the mask then admitted the WHOLE session, including
-            # bars after as_of. That is lookahead, silently, on a shared
-            # train/serve path. The previous code raised on this input; refusing
-            # is the only change that does not trade a loud failure for a quiet
-            # one.
-            raise ValueError(
-                f"naive as_of with a time component is ambiguous: {as_of!r}. "
-                "Pass a tz-aware timestamp, or a date for end-of-session semantics."
-            )
-        if _cut.tzinfo is None and getattr(_d.dt, "tz", None) is not None:
-            _mask = _d.dt.tz_convert("UTC").dt.normalize() <= _cut.normalize().tz_localize("UTC")
+        if _cut is pd.NaT:
+            # `model.py` passes `str(as_of) if as_of is not None else ""` on the
+            # LIVE predict path, and `pd.Timestamp("")` is NaT (so are None and
+            # NaN). NaT.tzinfo is None, so a guard reading
+            # `_cut.tzinfo is None and _cut != _cut.normalize()` evaluates its
+            # right operand and NaT.normalize() raises AttributeError. BOTH
+            # branches below call .normalize(), so testing NaT inside either one
+            # is not enough — the guard has to wrap the whole block.
+            #
+            # The raise would not surface. Every caller wraps this in a blanket
+            # `except Exception`, so it silently trades "the 6 market-relative
+            # features are NaN" for "all 63 gkx features are absent" — ~28% of
+            # v7's trained importance, lost toward silence.
+            #
+            # An unusable cut means no usable SPY history, which is exactly what
+            # the plain `<= as_of` mask produced before this branch existed:
+            # all-False. Keep that. `len(spy_pit) > 20` is then False and
+            # `spy_rets` stays None, so the 6 market-relative features come back
+            # NaN and every other gkx feature is still computed.
+            spy_pit = spy_prices.iloc[0:0]
         else:
-            _mask = _d <= _cut
-        spy_pit = spy_prices[_mask].sort_values("date")
+            if _cut.tzinfo is None and _cut != _cut.normalize():
+                # A NAIVE stamp carrying a time component is ambiguous, and the
+                # first version of this branch tested tz-naivety rather than
+                # date-only-ness — so `as_of = "2024-03-08 13:45"` was normalised
+                # to midnight and the mask then admitted the WHOLE session,
+                # including bars after as_of. That is lookahead, silently, on a
+                # shared train/serve path. The previous code raised on this
+                # input; refusing is the only change that does not trade a loud
+                # failure for a quiet one.
+                raise ValueError(
+                    f"naive as_of with a time component is ambiguous: {as_of!r}. "
+                    "Pass a tz-aware timestamp, or a date for end-of-session semantics."
+                )
+            if _cut.tzinfo is None and getattr(_d.dt, "tz", None) is not None:
+                _mask = _d.dt.tz_convert("UTC").dt.normalize() <= _cut.normalize().tz_localize(
+                    "UTC"
+                )
+            else:
+                _mask = _d <= _cut
+            spy_pit = spy_prices[_mask].sort_values("date")
         if len(spy_pit) > 20:
             spy_rets = spy_pit.set_index("date")["close"].pct_change().dropna()
 
