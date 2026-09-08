@@ -1293,7 +1293,13 @@ _EVENT_PARTITION_SETTLED = (
     "FROM alpha_event_ledger "
     "WHERE event_ticker = %s AND model_id = %s AND model_version = %s AND domain = %s "
     "AND COALESCE(is_backtest, FALSE) = FALSE "
-    "AND NOT COALESCE(quarantined, FALSE)"
+    "AND NOT COALESCE(quarantined, FALSE) "
+    # Weather ONLY (PR #2014): the unselected-baseline observation rows are
+    # ``record_only = TRUE`` under the SAME identity as the decision rows and are
+    # not the cohort ``_CRPS_LEDGER_SELECT`` reads, so this gate must count the same
+    # population — or one open observation leg would stall a fully-settled decision
+    # ladder forever. Scoped by domain because EVERY crypto row is record_only.
+    "AND (domain <> 'weather' OR COALESCE(record_only, FALSE) = FALSE)"
 )
 
 # Scalar-bracket cohort read. The ledger has no ``scalar_bracket_event_id``
@@ -1391,13 +1397,20 @@ _CRPS_LEDGER_SELECT = (
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND COALESCE(is_backtest, FALSE) = FALSE "
     "AND NOT COALESCE(quarantined, FALSE) "  # migration 052 (see _LEDGER_SELECT)
+    # PR #2014: the ``weather_baseline`` observation rows (``record_only``, same
+    # identity) are a SEPARATE cohort — never unioned into the decision-row series.
+    # This read is weather-only by routing (``crps_domains``); crypto's
+    # ``_SCALAR_LEDGER_SELECT`` deliberately carries no such predicate.
+    "AND COALESCE(record_only, FALSE) = FALSE "
     "AND event_ticker IN ("
     "  SELECT event_ticker FROM alpha_event_ledger "
     "  WHERE model_id = %s AND model_version = %s AND domain = %s "
     "  AND settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE "
     # migration 052: exclude quarantined rows from the recency ranking too, or a
     # contaminated row's settled_at could claim a top-N slot the outer query then drops.
+    # Same argument for the observation rows (an observation-only event's settled_at).
     "  AND NOT COALESCE(quarantined, FALSE) "
+    "  AND COALESCE(record_only, FALSE) = FALSE "
     "  AND event_ticker IS NOT NULL "
     "  GROUP BY event_ticker ORDER BY max(settled_at) DESC LIMIT %s"
     ") "

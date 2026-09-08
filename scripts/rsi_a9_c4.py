@@ -265,6 +265,16 @@ AMENDMENT_1_SIGNATURE_SECTION = "## §5"
 
 #: Amendment 1 §2.2: the ceiling, 336 h (14 days) wall clock.
 AMENDMENT_1_CEILING_HOURS = 336.0
+#: Amendment 2 (2026-09-06): the ceiling moved outside probe measurement noise
+#: after attempt 3 refused by 0.027% (t_corpus swung 4,417.5 -> 5,261.3 s on an
+#: unchanged instrument — host contention). One number changes; everything else
+#: in Amendment 1 is re-affirmed. Same filename/signature discipline.
+AMENDMENT_2_NAMES: tuple[str, ...] = (
+    "2026-09-06-a9-amendment-2-ceiling-vs-measurement-noise.md",
+    "DRAFT-2026-09-06-a9-amendment-2-ceiling-vs-measurement-noise.md",
+)
+AMENDMENT_2_SIGNATURE_SECTION = "## §4"
+AMENDMENT_2_CEILING_HOURS = 384.0
 #: Amendment 1 §2.2: the registered contingency multiplier. A flat 1.10 on the
 #: WHOLE projection over-counts (H₁'s eligible-forcing redraws carry ≲10% on the
 #: ~31% of the budget that drifts) — deliberately the conservative direction.
@@ -683,6 +693,7 @@ class _Preflight:
     workers_available: int | None = None
     ceiling_hours: float = FEASIBILITY_CEILING_HOURS
     amendment: _AmendmentState = field(default_factory=lambda: _AmendmentState())
+    amendment2: _AmendmentState = field(default_factory=lambda: _AmendmentState())
     identity_attestation: dict[str, Any] | None = None
     #: ``ov.clock()`` at the top of :func:`run`, and that clock. Amendment 1
     #: §2.2 (F24): the ceiling gates the PROJECTION only, and the realized wall
@@ -869,6 +880,78 @@ def gating_corpus_count(ov: _TestOverrides, *, amendment_in_force: bool) -> int:
     return actual_worst_case_corpus_count(ov) if amendment_in_force else worst_case_corpus_count(ov)
 
 
+def _resolve_amendment(
+    ov: _TestOverrides, *, names: tuple[str, ...], section: str, label: str
+) -> _AmendmentState:
+    """Shared amendment-resolution discipline (see resolve_amendment_1's
+    docstring for the full rationale): accepted filenames tried signed-name
+    first; the signature marker must appear after the LAST occurrence of the
+    document's own sign-off heading; present-but-unreadable REFUSES; absence
+    is the quiet pre-amendment state."""
+    directory = ov.resolved_amendment_dir()
+    for name in names:
+        path = directory / name
+        if not path.exists():
+            continue
+        try:
+            raw = path.read_bytes()
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise StructuralRefusal(
+                f"{label} document at {path} exists but is not readable ({exc}) — a "
+                "present amendment whose bytes cannot be read can neither be shown signed "
+                "nor safely assumed unsigned",
+                precondition="operator_signature",
+            ) from exc
+        sha = hashlib.sha256(raw).hexdigest()
+        anchor = text.rfind(section)
+        if anchor < 0:
+            return _AmendmentState(
+                name=name,
+                path=str(path),
+                signed=False,
+                sha256=sha,
+                detail=(
+                    f"no {section!r} sign-off heading — the signature has nowhere to be recorded"
+                ),
+            )
+        signed = AMENDMENT_1_SIGNATURE_MARKER in text[anchor:]
+        return _AmendmentState(
+            name=name,
+            path=str(path),
+            signed=signed,
+            sha256=sha,
+            detail=(
+                "operator-signed"
+                if signed
+                else (
+                    f"present but UNSIGNED: {AMENDMENT_1_SIGNATURE_MARKER!r} does not appear "
+                    f"after the last {section!r} heading"
+                )
+            ),
+        )
+    return _AmendmentState(
+        detail=(
+            f"no {label} document at {directory} under any of "
+            f"{list(names)} — the prior regime applies"
+        )
+    )
+
+
+def resolve_amendment_2(ov: _TestOverrides) -> _AmendmentState:
+    """Amendment 2 (ceiling 336 -> 384 h): same resolution discipline as
+    Amendment 1 — accepted filenames, marker anchored after the LAST sign-off
+    heading (§4 in this document), present-but-unreadable REFUSES. Amendment 2
+    without Amendment 1 in force is meaningless (it amends A1's §2.2) and is
+    treated as not-in-force by the caller."""
+    return _resolve_amendment(
+        ov,
+        names=AMENDMENT_2_NAMES,
+        section=AMENDMENT_2_SIGNATURE_SECTION,
+        label="Amendment 2",
+    )
+
+
 def resolve_amendment_1(ov: _TestOverrides) -> _AmendmentState:
     """Look for the Amendment 1 document and decide whether it is IN FORCE.
 
@@ -891,54 +974,11 @@ def resolve_amendment_1(ov: _TestOverrides) -> _AmendmentState:
     be decoded would let a corrupt file downgrade a signed amendment. Absence is
     the quiet state; unreadable presence is a broken instrument.
     """
-    directory = ov.resolved_amendment_dir()
-    for name in AMENDMENT_1_NAMES:
-        path = directory / name
-        if not path.exists():
-            continue
-        try:
-            raw = path.read_bytes()
-            text = raw.decode("utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise StructuralRefusal(
-                f"Amendment 1 document at {path} exists but is not readable ({exc}) — a "
-                "present amendment whose bytes cannot be read can neither be shown signed "
-                "nor safely assumed unsigned",
-                precondition="operator_signature",
-            ) from exc
-        sha = hashlib.sha256(raw).hexdigest()
-        anchor = text.rfind(AMENDMENT_1_SIGNATURE_SECTION)
-        if anchor < 0:
-            return _AmendmentState(
-                name=name,
-                path=str(path),
-                signed=False,
-                sha256=sha,
-                detail=(
-                    f"no {AMENDMENT_1_SIGNATURE_SECTION!r} sign-off heading — the signature "
-                    "has nowhere to be recorded"
-                ),
-            )
-        signed = AMENDMENT_1_SIGNATURE_MARKER in text[anchor:]
-        return _AmendmentState(
-            name=name,
-            path=str(path),
-            signed=signed,
-            sha256=sha,
-            detail=(
-                "operator-signed"
-                if signed
-                else (
-                    f"present but UNSIGNED: {AMENDMENT_1_SIGNATURE_MARKER!r} does not appear "
-                    f"after the last {AMENDMENT_1_SIGNATURE_SECTION!r} heading"
-                )
-            ),
-        )
-    return _AmendmentState(
-        detail=(
-            f"no Amendment 1 document at {directory} under any of "
-            f"{list(AMENDMENT_1_NAMES)} — the pre-amendment regime applies"
-        )
+    return _resolve_amendment(
+        ov,
+        names=AMENDMENT_1_NAMES,
+        section=AMENDMENT_1_SIGNATURE_SECTION,
+        label="Amendment 1",
     )
 
 
@@ -1010,6 +1050,14 @@ def _apply_amendment_1(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> N
         st.ceiling_hours = FEASIBILITY_CEILING_HOURS
         return
     st.ceiling_hours = AMENDMENT_1_CEILING_HOURS
+    # Amendment 2 (2026-09-06) moves ONLY the ceiling; it is meaningful only on
+    # top of Amendment 1, so it is resolved here and never on the pre-amendment
+    # path. Unsigned/absent -> the Amendment 1 ceiling stands (no downgrade of
+    # any other provision either way).
+    a2 = resolve_amendment_2(ov)
+    st.amendment2 = a2
+    if a2.in_force:
+        st.ceiling_hours = AMENDMENT_2_CEILING_HOURS
     # Amendment 1 §2.1: one corpus per task, and the derivation's three cells
     # are ONE serial island — so there are never more than N_gen − S poolable
     # corpora, and a W above that is a declaration the study cannot honour.
@@ -3094,6 +3142,8 @@ def _common_metadata(cfg: _RunConfig, st: _Preflight) -> dict[str, Any]:
         "ceiling_hours": st.ceiling_hours,
         "amendment": st.amendment.name if st.amendment.in_force else None,
         "amendment_state": st.amendment.record(),
+        "amendment2": st.amendment2.name if st.amendment2.in_force else None,
+        "amendment2_state": st.amendment2.record(),
         "identity_attestation": st.identity_attestation,
         # the ceiling gates the PROJECTION only; this is what the run really
         # cost, elapsed at the moment this record was written

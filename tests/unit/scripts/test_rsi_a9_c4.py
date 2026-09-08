@@ -2394,6 +2394,35 @@ STATUS: DRAFT — unsigned.
 """
 
 
+_AMENDMENT_2_SIGNED = """# A9 Amendment 2 — the ceiling moves outside probe measurement noise
+
+**Status: REGISTERED — operator-signed.**
+
+## §2 What changes
+
+Ceiling 336 h -> 384 h. Everything else re-affirmed.
+
+## §4 Sign-off surface
+
+```
+STATUS: REGISTERED — operator-signed
+signed_by: dro (operator)
+signed_at: 2026-09-06
+```
+"""
+
+_AMENDMENT_2_UNSIGNED = """# A9 Amendment 2 — DRAFT
+
+**Status: DRAFT — REGISTERED — operator-signed is what §4 would say, quoted here in prose.**
+
+## §4 Sign-off surface
+
+```
+STATUS: DRAFT
+```
+"""
+
+
 def _write_amendment(tmp_path: Path, body: str, *, name: str | None = None) -> Path:
     """Plant an amendment fixture and return the directory to point
     ``amendment_dir`` at."""
@@ -3929,3 +3958,45 @@ def test_identity_baseline_under_feasibility_only_refuses(tmp_path, capsys):
         )
     assert exc.value.code == 1
     assert "never read under --feasibility-only" in capsys.readouterr().err
+
+
+def test_amendment_2_raises_the_ceiling_only_when_signed(tmp_path, monkeypatch):
+    """(Amendment 2) A1+A2 both signed -> 384 h; A2 absent or unsigned -> the
+    Amendment 1 ceiling (336 h) stands. One number moves, nothing else."""
+    _pin_concurrency(monkeypatch, 8)
+    # A2 absent -> 336
+    cfg, ov, st = _apply_env(tmp_path / "absent", _AMENDMENT_SIGNED, workers=2)
+    drv._apply_amendment_1(cfg, ov, st)
+    assert st.ceiling_hours == drv.AMENDMENT_1_CEILING_HOURS == 336.0
+    assert st.amendment2.in_force is False
+
+    # A2 present but UNSIGNED -> still 336
+    cfg2, ov2, st2 = _apply_env(tmp_path / "unsigned", _AMENDMENT_SIGNED, workers=2)
+    (ov2.resolved_amendment_dir() / drv.AMENDMENT_2_NAMES[0]).write_text(
+        _AMENDMENT_2_UNSIGNED, encoding="utf-8"
+    )
+    drv._apply_amendment_1(cfg2, ov2, st2)
+    assert st2.ceiling_hours == 336.0
+    assert st2.amendment2.signed is False
+
+    # A2 SIGNED -> 384, and the state rides the run state for the manifest
+    cfg3, ov3, st3 = _apply_env(tmp_path / "signed", _AMENDMENT_SIGNED, workers=2)
+    (ov3.resolved_amendment_dir() / drv.AMENDMENT_2_NAMES[0]).write_text(
+        _AMENDMENT_2_SIGNED, encoding="utf-8"
+    )
+    drv._apply_amendment_1(cfg3, ov3, st3)
+    assert st3.ceiling_hours == drv.AMENDMENT_2_CEILING_HOURS == 384.0
+    assert st3.amendment2.in_force is True
+
+
+def test_amendment_2_never_applies_without_amendment_1(tmp_path):
+    """A2 amends A1's §2.2 — on the pre-amendment path (A1 absent/unsigned)
+    the registered 24 h regime stands even with a signed A2 present."""
+    cfg, ov, st = _apply_env(tmp_path, None, workers=1)
+    ov.resolved_amendment_dir().mkdir(parents=True, exist_ok=True)
+    (ov.resolved_amendment_dir() / drv.AMENDMENT_2_NAMES[0]).write_text(
+        _AMENDMENT_2_SIGNED, encoding="utf-8"
+    )
+    drv._apply_amendment_1(cfg, ov, st)
+    assert st.ceiling_hours == drv.FEASIBILITY_CEILING_HOURS == 24.0
+    assert st.amendment2.in_force is False
