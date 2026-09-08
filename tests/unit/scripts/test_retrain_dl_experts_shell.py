@@ -379,13 +379,20 @@ class TestMaxInputBars:
             )
 
     def test_default_max_input_bars_sized_to_bound_sample_gen_time(self, tmp_path: Path):
-        """Default (env unset) must bound sample-gen time within the 6h timeout.
+        """Default (env unset) must bound sample-gen time within its phase cap.
 
         OPS #2877: with no bar limit, generate_samples is O(N_bars) and drifts
-        past TimeoutStartSec as the dataset grows (54K bars → ~3h on CPU, plus
-        5 arch trainings → total >6h). 6000 bars → ~13 min, giving ample
-        budget. The default must be >= 3000 (enough rows for MAX_SAMPLES after
-        NaN-dropna) and <= 10000 (still bounded well under 6h).
+        past its deadline as the dataset grows. At the one measured rate
+        (0.20 s/bar — 54K bars in ~3h, gmk CPU 2026-05-18) an unbounded 2-asset
+        warm projects to ~6.4h against a 1h SAMPLEGEN_TIMEOUT.
+
+        The window: >= 3200 labeled bars are needed to yield MAX_SAMPLES=40000
+        rows at 18 rows/bar (2 assets x 3 strikes x 3 expiries) under the ~30%
+        NaN-dropna attrition this was sized against — the `x n_assets` term
+        being legitimate only because #2154 made the trim time-ordered. The
+        upper bound keeps the warm step comfortably inside its phase cap; the
+        exact arithmetic is asserted in TestSizingDerivation below, so this
+        test is the coarse envelope, not the derivation.
         """
         _, called, _ = _run(tmp_path, omit_max_input_bars=True)
         (warm,) = [c for c in called if "--samples-only" in c]
@@ -395,12 +402,133 @@ class TestMaxInputBars:
         toks = warm.split()
         idx = toks.index("--max-input-bars")
         default_val = int(toks[idx + 1])
-        assert default_val >= 3000, (
-            f"default --max-input-bars={default_val} too small: need >= 3000 bars "
-            "to produce MAX_SAMPLES=40000 rows (40000 / (2×3×3 combos) + 90 warmup "
-            "+ 30% NaN-dropna buffer)"
+        assert default_val >= 3200, (
+            f"default --max-input-bars={default_val} too small: need >= 3200 labeled "
+            "bars for MAX_SAMPLES=40000 rows at 18 rows/bar (2x3x3) under ~30% "
+            "NaN-dropna attrition"
         )
         assert default_val <= 10000, (
-            f"default --max-input-bars={default_val} too large: > 10000 bars re-opens "
-            "the OPS #2877 timeout risk (54K bars → ~3h; limit must stay << 54K)"
+            f"default --max-input-bars={default_val} too large: at the measured "
+            "0.20 s/bar, 2 assets x 10000 bars = 4000s, already past the 3600s "
+            "SAMPLEGEN_TIMEOUT (OPS #2877/#2894)"
+        )
+
+
+# ── OPS #2877 sizing: the derivation must be true of the deployed unit ──
+
+_UNIT = (
+    Path(__file__).resolve().parents[3] / "deploy" / "systemd" / "sibyl-retrain-dl-experts.service"
+)
+
+# The ONLY sample-gen timing this repo records: BTC over 54K bars took ~3h on
+# gmk CPU (2026-05-18), documented in the per-asset re-load comment in
+# sibyl/domains/crypto/training/sample_generation.py, which exists because of
+# that same run. 10800s / 54000 bars.
+_MEASURED_S_PER_BAR = 10800 / 54000  # 0.20
+_N_ASSETS = 2  # DEFAULT_ASSETS = ("BTC", "ETH") in train_crypto_v17_cohort.py
+
+
+def _script_text() -> str:
+    return _SCRIPT.read_text()
+
+
+def _shell_default(var: str) -> int:
+    """Extract `VAR="${ENV_VAR:-N}"` from the script."""
+    import re
+
+    m = re.search(rf'^{var}="\$\{{[A-Z_]+:-(\d+)\}}"', _script_text(), re.M)
+    assert m, f"could not find the {var} default in {_SCRIPT}"
+    return int(m.group(1))
+
+
+def _unit_timeout_start_sec() -> int:
+    import re
+
+    m = re.search(r"^TimeoutStartSec=(\d+)", _UNIT.read_text(), re.M)
+    assert m, f"no TimeoutStartSec in {_UNIT}"
+    return int(m.group(1))
+
+
+class TestSizingDerivation:
+    """The MAX_INPUT_BARS block is an ARGUMENT, and an argument can go stale
+    without any code changing. OPS #2894 moved TimeoutStartSec 6h → 10h and
+    added a 1h per-phase cap on the sample-gen step; the sizing block was still
+    reasoning against "the 6h TimeoutStartSec", which was both the wrong number
+    and the wrong deadline. These pin the premises to their sources.
+    """
+
+    def test_every_timeout_claim_matches_the_deployed_unit(self):
+        """No comment here may cite a TimeoutStartSec the unit file disagrees
+        with. Catches the 6h→10h drift in BOTH places it appeared (the header
+        blurb and the OPS #2877 sizing block)."""
+        import re
+
+        text = _script_text()
+        actual = _unit_timeout_start_sec()
+
+        seconds_claims = [int(v) for v in re.findall(r"TimeoutStartSec=(\d+)", text)]
+        hours_claims = [int(v) for v in re.findall(r"(\d+)\s*h TimeoutStartSec", text)]
+        assert seconds_claims or hours_claims, (
+            "the script no longer cites TimeoutStartSec at all — the sizing "
+            "argument has lost its premise"
+        )
+        for claimed in seconds_claims:
+            assert claimed == actual, (
+                f"script claims TimeoutStartSec={claimed}, unit file says {actual}"
+            )
+        for claimed_h in hours_claims:
+            assert claimed_h * 3600 == actual, (
+                f"script claims {claimed_h}h TimeoutStartSec, unit file says {actual}s"
+            )
+
+        # Where a seconds figure carries a parenthetical hours gloss, they must
+        # agree with each other too.
+        for secs, hrs in re.findall(r"TimeoutStartSec=(\d+)\s*\((\d+)h\)", text):
+            assert int(secs) == int(hrs) * 3600, (
+                f"TimeoutStartSec={secs} glossed as {hrs}h — inconsistent"
+            )
+
+    def test_sizing_block_argues_against_the_deadline_that_binds(self):
+        """After OPS #2894 the warm step's binding deadline is the 1h
+        SAMPLEGEN_TIMEOUT, not the 10h TimeoutStartSec. A block sized against
+        the outer backstop is over-permissive by ~6x."""
+        text = _script_text()
+        start = text.index("# Input-bar limit for the --samples-only cache-warm step")
+        end = text.index("MAX_INPUT_BARS=", start)
+        block = text[start:end]
+        assert "SAMPLEGEN_TIMEOUT" in block, (
+            "the MAX_INPUT_BARS sizing block does not mention SAMPLEGEN_TIMEOUT, "
+            "the per-phase cap that actually bounds the warm step (OPS #2894)"
+        )
+
+    def test_default_bars_fit_the_sample_gen_timeout_at_the_measured_rate(self):
+        """Standing guard (passes before and after this fix, by construction):
+        the default bar cap, costed at the one rate this repo has measured,
+        must fit inside the sample-gen phase timeout for ALL assets.
+
+        Deliberately uses the slower SOURCED rate rather than the faster
+        (~0.054 s/bar) figure reported from gmk but recorded nowhere, so the
+        conclusion does not rest on an unsourced measurement.
+        """
+        bars = _shell_default("MAX_INPUT_BARS")
+        budget_s = _shell_default("SAMPLEGEN_TIMEOUT")
+        projected_s = _N_ASSETS * bars * _MEASURED_S_PER_BAR
+        assert projected_s < budget_s, (
+            f"{_N_ASSETS} assets x {bars} bars at the measured "
+            f"{_MEASURED_S_PER_BAR:.2f}s/bar = {projected_s:.0f}s, which does not "
+            f"fit SAMPLEGEN_TIMEOUT={budget_s}s"
+        )
+
+    def test_unbounded_generation_would_not_fit(self):
+        """The premise of the whole fix: without a cap the warm step blows the
+        phase timeout at the measured rate. If this ever stops holding the cap
+        is no longer load-bearing and the modeling cost of 6000 bars is being
+        paid for nothing."""
+        budget_s = _shell_default("SAMPLEGEN_TIMEOUT")
+        # ~54K bars/asset was already the observed size in 2026-05; the store
+        # only grows.
+        projected_s = _N_ASSETS * 54000 * _MEASURED_S_PER_BAR
+        assert projected_s > budget_s, (
+            f"unbounded generation projects to {projected_s:.0f}s, which now fits "
+            f"SAMPLEGEN_TIMEOUT={budget_s}s — re-justify MAX_INPUT_BARS"
         )

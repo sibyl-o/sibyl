@@ -144,9 +144,16 @@ def generate_samples(
         # OPS #2877: limit sample generation to the most-recent `max_bars`
         # labeled bars when set. The feature extractor needs a warmup window
         # (90 bars) before the first labeled point, so the effective range is
-        # [max(0, n - max_bars), n).  Without this cap, processing grows O(N)
-        # as the dataset accumulates — 54K bars → ~3h on CPU, causing the
-        # weekly service to exceed its 6h TimeoutStartSec.
+        # [max(90, n - max_bars), n).  Without this cap, processing grows O(N)
+        # as the dataset accumulates: at the one measured rate this repo has
+        # (~3h for BTC over 54K bars on gmk CPU, 2026-05-18 — see the per-asset
+        # re-load comment above, which exists because of that same run), an
+        # unbounded 2-asset warm extrapolates to ~6.4h and blows the weekly
+        # service's 1h per-phase sample-gen timeout.
+        #
+        # NOTE this bounds each asset independently. It does NOT make the
+        # returned frame time-ordered — rows still accumulate asset-major (see
+        # `all_rows` below), which is #2154; the caller sorts by `as_of`.
         if max_bars is not None:
             start_idx = max(90, n - max_bars)
             if start_idx > 90:

@@ -33,7 +33,9 @@
 # Process exit is the only reliable way to hand a torch/numpy working set back
 # to the OS, so per-arch peak = one arch's training (well under 12G), never the
 # running sum of all five. Paying sample-gen once (not once per arch) keeps the
-# run inside the 6h TimeoutStartSec.
+# run inside the unit's TimeoutStartSec=36000 (10h). NB this line still claimed
+# 6h for a week after OPS #2894 raised it — hence the shell test that
+# cross-checks every TimeoutStartSec figure here against the unit file.
 #
 # Opt-in: enable via `systemctl --user enable --now sibyl-retrain-dl-experts.timer`.
 #
@@ -41,7 +43,8 @@
 # Time budget: ~5-6h CPU for all 5 archs (sequential; sample-gen runs once).
 #
 # Operability/test seams (all default to production values — behaviour is
-# unchanged when unset): SIBYL_DL_COHORT_{PY,LOGDIR,CACHE_DIR,MAX_SAMPLES,ENV}.
+# unchanged when unset): SIBYL_DL_COHORT_{PY,LOGDIR,CACHE_DIR,MAX_SAMPLES,ENV,
+# SAMPLEGEN_TIMEOUT,ARCH_TIMEOUT,MAX_INPUT_BARS}.
 
 set -euo pipefail
 
@@ -106,20 +109,78 @@ ARCH_TIMEOUT="${SIBYL_DL_COHORT_ARCH_TIMEOUT:-5400}"
 
 # Input-bar limit for the --samples-only cache-warm step (OPS #2877).
 #
-# Without this cap, generate_samples iterates every bar in the dataset,
-# growing O(N_bars) as ingest accumulates data: 54K bars → ~3h on CPU, which
-# (plus 5 arch trainings at ~36 min each) pushes the weekly run past the
-# 6h TimeoutStartSec. As the dataset kept growing, sample generation alone
-# started exceeding the timeout, and the service was SIGTERM'd mid-warm.
+# Without this cap, generate_samples walks every bar in the dataset, so the
+# warm step grows O(N_bars) as ingest accumulates and eventually blows its
+# deadline. THE DEADLINE THAT BINDS IS SAMPLEGEN_TIMEOUT (3600s) above, not
+# TimeoutStartSec — OPS #2894 moved the systemd cap to 10h and put a 1h
+# per-phase cap on this step, so the warm step now has ~6x LESS budget than
+# the 6h this fix was originally argued against. Everything below is derived
+# against 3600s.
 #
-# Sizing: we need enough labeled rows to cover MAX_SAMPLES (40000) after the
-# per-arch --max-samples trim, accounting for NaN-dropna attrition (~30%):
+# ---- timing, with provenance ----
+# MEASURED (2026-05-18, gmk CPU; recorded in the comment at
+# sample_generation.py's per-asset re-load, which exists because of that same
+# incident): BTC sample-gen over 54K bars took ~3h, and ETH crashed at 10:50Z
+# after BTC had taken 3h. That is the ONLY sample-gen timing this repo
+# records. It gives a per-asset rate of
+#   10800s / 54000 bars = 0.20 s/bar
+# EXTRAPOLATED from that rate (linear in bars, which is what O(N_bars) and the
+# "each asset takes hours" observation both assert):
+#   unbounded, 2 assets x ~58K bars : 2 x 58000 x 0.20 = ~23200s = ~6.4h
+#                                     -> 6.4x over SAMPLEGEN_TIMEOUT. This is
+#                                        the OPS #2877 failure, reproduced on
+#                                        paper from the measured rate.
+#   capped,    2 assets x 6000 bars : 2 x 6000  x 0.20 =   2400s = 40 min
+#                                     -> fits 3600s with ~20 min (33%) margin.
+# DROPPED as unsourced: the earlier "6000 bars -> ~13 min" and "5 arch
+# trainings at ~36 min each" figures appear nowhere but the patch that added
+# them, and ~13 min is not even consistent with the measured rate (which gives
+# 20 min for 6000 bars on ONE asset). A faster warm figure (~53 min for 58.5K
+# bars/asset, i.e. ~0.054 s/bar, ~3.7x the measured rate) has been reported
+# from gmk but is NOT recorded anywhere in this repo and is not relied on
+# here: the 40-min budget above uses the SLOWER sourced rate deliberately, so
+# the conclusion does not depend on the unsourced number. If the faster rate
+# is real the warm step lands nearer 11 min and the margin is simply larger.
+# Per-arch training time is left to ARCH_TIMEOUT above (90 min each), which is
+# OPS #2894's budget, not this fix's claim.
+#
+# ---- row sizing (corrected for #2154) ----
+# `max_bars` counts LABELED bars: generate_samples sets
+# start_idx = max(90, n - max_bars), and the loop ends at n - min(expiry_days)
+# (= 24 hourly bars for the 1d expiry), so 6000 yields ~5976 labeled bars.
+# Each labeled bar emits one row per (asset, strike, expiry):
 #   rows_per_bar = n_assets × n_strikes × n_expiries = 2 × 3 × 3 = 18
-#   bars_for_40k = 40000 / 18 ≈ 2222
-#   + 90 warmup + 30% buffer → ~3000 bars minimum
-# 6000 gives 2× headroom (for sparser/future data) and ~13 min on CPU,
-# comfortably inside the 6h budget. Raise via the env var only alongside a
-# data-quality investigation (sparse panel → fewer usable rows per bar).
+#   rows_at_6000 = 5976 × 18 ≈ 107.6K   (before the NaN-dropna)
+# We need MAX_SAMPLES (40000) rows to SURVIVE dropna, so 6000 bars tolerates
+# up to 1 - 40000/107600 ≈ 63% attrition. At the ~30% attrition assumed when
+# this was first sized, the minimum is 40000 / (18 × 0.7) ≈ 3175 labeled bars,
+# so 6000 carries ~1.9x headroom.
+#
+# That `× n_assets` is only legitimate as of #2154. The trim it feeds
+# (`--max-samples`, a tail slice) used to run on an ASSET-MAJOR frame, so it
+# kept the last asset rather than the newest rows and discarded BTC almost
+# entirely — the arithmetic multiplied in an asset count the trim then threw
+# away. train_crypto_v17_cohort.py now sorts by `as_of` before trimming, which
+# is what makes 18 (not 9) the right divisor here.
+#
+# ---- what 6000 costs, and when to raise it (this is a MODELING choice) ----
+# Bars are hourly, so 6000 bars ≈ 250 days ≈ 8 months of history per asset,
+# against ~6.7 years unbounded. Given up: multi-cycle regime coverage — one
+# seasonal stretch, not a halving cycle or a full bear market.
+# BUT the binding constraint on what the experts actually SEE is MAX_SAMPLES,
+# not this: after the per-arch trim, 40000 rows / 18 ≈ 2222 bars ≈ 93 days.
+# Raising MAX_INPUT_BARS ALONE buys nothing — it generates rows the trim then
+# discards, and costs warm-step wall clock against the 3600s cap. The 6000/2222
+# gap is deliberate headroom for dropna attrition, not usable history.
+# Raise it only:
+#   * together with MAX_SAMPLES (itself capped by MemoryMax — see the wavenet
+#     derivation above) if the evidence is that ~93 days of context is too
+#     short: a cohort run where val loss is still improving at the end of the
+#     window, or an out-of-regime failure the current window cannot represent;
+#   * or on its own if the panel has gone sparse enough that 6000 bars stops
+#     yielding 40000 post-dropna rows — the driver's "samples: n_rows=" log is
+#     the check, and the symptom is n_rows drifting toward MAX_SAMPLES.
+# Re-derive the 40-min warm budget above against 3600s before either.
 MAX_INPUT_BARS="${SIBYL_DL_COHORT_MAX_INPUT_BARS:-6000}"
 
 # Sample-frame cache on REAL disk. NOT under /tmp: gmk's /tmp is tmpfs, whose

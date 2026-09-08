@@ -528,3 +528,216 @@ class TestAvailabilityFilter:
     def test_cli_flag_override(self, driver):
         args = driver._build_parser().parse_args(["--min-availability-pct", "0"])
         assert args.min_availability_pct == 0.0
+
+
+# ── #2154: the --max-samples tail slice ran on an ASSET-MAJOR frame ──
+
+
+class _OrderingStore:
+    """Minimal CryptoDataStore double: N hourly bars per asset, no extras.
+
+    ``query_engine = None`` selects ``generate_samples``' pandas path, so the
+    frame under test is built by the REAL accumulation loop rather than by the
+    test. That matters: the defect IS the row ordering, so a hand-built frame
+    would assert nothing.
+    """
+
+    def __init__(self, *, n_bars: int) -> None:
+        self._n = n_bars
+        self.query_engine = None
+
+    def load(self, asset: str, interval: str):
+        import numpy as np
+
+        base = 60000.0 if asset == "BTC" else 3000.0
+        close = np.linspace(base, base * 1.05, self._n)
+        return pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2026-01-01", periods=self._n, freq="h", tz="UTC"),
+                "open": close,
+                "high": close * 1.001,
+                "low": close * 0.999,
+                "close": close,
+                "volume": np.linspace(1000.0, 1500.0, self._n),
+            }
+        )
+
+    # Supplementary loaders generate_samples calls; all empty.
+    def load_macro(self, *a, **kw):
+        return pd.DataFrame()
+
+    def load_fear_greed(self):
+        return pd.DataFrame()
+
+    def load_stablecoin_supply(self):
+        return pd.DataFrame()
+
+    def load_tvl(self):
+        return pd.DataFrame()
+
+    def load_funding_rates(self, *a, **kw):
+        return pd.DataFrame()
+
+    def load_open_interest(self, *a, **kw):
+        return pd.DataFrame()
+
+    def load_iv(self, *a, **kw):
+        return pd.DataFrame()
+
+    def load_onchain(self, *a, **kw):
+        return pd.DataFrame()
+
+
+class _OrderingExtractor:
+    """Cheap stand-in for CryptoFeatureExtractor.
+
+    Only the three members ``generate_samples`` actually touches. The real
+    214-feature extractor needs >720 warmup bars and ~20s for 140 bars, which
+    would make this a minutes-long test while contributing nothing: the row
+    ORDER — the thing under test — is produced by generate_samples' loop, not
+    by the extractor.
+    """
+
+    def core_feature_names(self) -> list[str]:
+        return ["feat_a"]
+
+    def feature_names(self) -> list[str]:
+        return ["feat_a"]
+
+    def extract(self, prices, meta, as_of, **kw) -> dict:
+        return {"feat_a": float(prices.iloc[-1]["close"]), "vol_30d": 0.65}
+
+    def _contract_features(self, spot, meta, as_of, implied_vol, shared_vol) -> dict:
+        return {"moneyness": float(spot) / max(float(meta.extra["strike"]), 1.0)}
+
+
+def _real_two_asset_frame(n_bars: int = 140) -> pd.DataFrame:
+    """Build a two-asset frame through the REAL generate_samples."""
+    from sibyl.domains.crypto.training.sample_generation import generate_samples
+
+    return generate_samples(
+        store=_OrderingStore(n_bars=n_bars),
+        extractor=_OrderingExtractor(),
+        interval="1h",
+        assets=["BTC", "ETH"],
+        strike_pcts=[1.0],
+        expiry_days=[1],
+    )
+
+
+class TestTrimOrdering:
+    """#2154: `sample_df.iloc[-max_samples:]` is only "the newest rows" if the
+    frame is time-ordered. `generate_samples` accumulates `all_rows` inside
+    `for asset in assets:` and sorts only WITHIN an asset, so it returns
+    [BTC in time order..., ETH in time order...]. The tail therefore kept the
+    LAST ASSET; at the production MAX_SAMPLES=40000 that discarded BTC almost
+    entirely, and `cohort_training._split_train_cal`'s "temporal" 80/20 split
+    was splitting on asset. The driver now sorts by `as_of` first.
+    """
+
+    def test_generate_samples_really_is_asset_major(self):
+        """Pin the precondition this regression depends on.
+
+        If `generate_samples` is ever fixed at source, this fails and tells the
+        next reader why the driver-side sort became redundant — rather than
+        letting the guard below silently stop testing anything.
+        """
+        frame = _real_two_asset_frame()
+        assert not frame.empty, "fixture produced no rows"
+        assert set(frame["asset"]) == {"BTC", "ETH"}
+        assert not frame["as_of"].is_monotonic_increasing, (
+            "generate_samples now returns a time-ordered frame; the driver-side "
+            "sort in train_crypto_v17_cohort.py may be redundant (#2154)"
+        )
+        # Asset-major: every BTC row precedes every ETH row.
+        assets = frame["asset"].tolist()
+        assert assets == sorted(assets, key=lambda a: 0 if a == "BTC" else 1)
+
+    def _run_main_capturing(self, driver, monkeypatch, tmp_path, frame, argv_extra):
+        monkeypatch.setattr(driver, "_build_samples", lambda **kw: (frame, ["feat_a"]))
+        captured: dict = {}
+
+        def fake_run_cohort(*, sample_df, **kw):
+            captured["df"] = sample_df.copy()
+            return []
+
+        monkeypatch.setattr(driver, "run_cohort", fake_run_cohort)
+        rc = driver.main(
+            [
+                *argv_extra,
+                "--registry-path",
+                str(tmp_path / "registry.json"),
+                "--output-root",
+                str(tmp_path),
+            ]
+        )
+        assert rc == 0
+        return captured["df"]
+
+    def test_trim_keeps_both_assets(self, driver, tmp_path, monkeypatch):
+        """THE regression: a trim smaller than the last asset's row count must
+        still yield a cross-sectional panel, not one asset."""
+        frame = _real_two_asset_frame()
+        per_asset = int(frame["asset"].value_counts().min())
+        # Cap strictly below one asset's contribution — the exact condition
+        # under which the old tail slice degenerated to a single asset.
+        max_samples = per_asset - 10
+        assert max_samples > 0
+
+        out = self._run_main_capturing(
+            driver, monkeypatch, tmp_path, frame, ["--max-samples", str(max_samples)]
+        )
+
+        assert len(out) == max_samples
+        assert set(out["asset"]) == {"BTC", "ETH"}, (
+            f"trim kept only {set(out['asset'])} — the tail slice is running on an "
+            "asset-major frame again (#2154)"
+        )
+
+    def test_trim_keeps_the_actually_newest_rows(self, driver, tmp_path, monkeypatch):
+        """ "(kept newest)" must be true of `as_of`, not of position."""
+        frame = _real_two_asset_frame()
+        per_asset = int(frame["asset"].value_counts().min())
+        max_samples = per_asset - 10
+
+        out = self._run_main_capturing(
+            driver, monkeypatch, tmp_path, frame, ["--max-samples", str(max_samples)]
+        )
+
+        newest = frame["as_of"].sort_values().iloc[-max_samples:].tolist()
+        assert out["as_of"].tolist() == newest
+        assert out["as_of"].max() == frame["as_of"].max()
+
+    def test_frame_is_time_ordered_even_when_the_trim_does_not_fire(
+        self, driver, tmp_path, monkeypatch
+    ):
+        """The second #2154 consequence: `_split_train_cal` documents a
+        time-sorted precondition, so the ordering must be repaired whether or
+        not `--max-samples` trims. Without this, a no-trim run still trains on
+        one asset and calibrates on the other."""
+        frame = _real_two_asset_frame()
+
+        out = self._run_main_capturing(driver, monkeypatch, tmp_path, frame, [])
+
+        assert len(out) == len(frame)
+        assert out["as_of"].is_monotonic_increasing, (
+            "frame handed to run_cohort is not time-ordered; the E12 80/20 "
+            "'temporal' split will split on asset (#2154)"
+        )
+
+    def test_frame_without_as_of_is_refused(self, driver, tmp_path, monkeypatch):
+        """Fail loud rather than trim an unorderable frame. A silent skip here
+        would reinstate exactly the defect (a positional tail sold as
+        chronological)."""
+        frame = pd.DataFrame({"label": [0, 1], "feat_a": [0.1, 0.2]})
+        monkeypatch.setattr(driver, "_build_samples", lambda **kw: (frame, ["feat_a"]))
+        monkeypatch.setattr(driver, "run_cohort", lambda **kw: [])
+        with pytest.raises(RuntimeError, match="no 'as_of' column"):
+            driver.main(
+                [
+                    "--registry-path",
+                    str(tmp_path / "registry.json"),
+                    "--output-root",
+                    str(tmp_path),
+                ]
+            )

@@ -403,11 +403,18 @@ def _build_parser() -> argparse.ArgumentParser:
             "Only applies to fresh generation (cache miss / --samples-only). "
             "Sets start_idx = max(90, n_bars - N) so the feature-extraction "
             "loop covers at most N labeled bars instead of the full history. "
-            "Use to bound sample-gen time as the dataset grows: "
-            "54K bars → ~3h on CPU; 6000 bars → ~13 min (OPS #2877). "
+            "Use to bound sample-gen time as the dataset grows. The one "
+            "measured data point (gmk CPU, 2026-05-18) is 54K bars per asset "
+            "in ~3h, i.e. ~0.20 s/bar; extrapolating linearly, 6000 bars over "
+            "2 assets is ~40 min (OPS #2877). "
             "Default: no limit (process all bars). "
             "The weekly retrain service uses SIBYL_DL_COHORT_MAX_INPUT_BARS "
-            "(default 6000) to stay within its 6h TimeoutStartSec."
+            "(default 6000) to stay inside its 1h per-phase sample-gen "
+            "timeout (OPS #2894 moved TimeoutStartSec to 10h and added the "
+            "tighter per-phase caps). NOTE this is a modeling knob as well as "
+            "an ops cap — at the 1h default interval 6000 bars is ~8 months "
+            "of history per asset — but --max-samples binds first: see the "
+            "sizing block in scripts/retrain_dl_experts_weekly.sh."
         ),
     )
     p.add_argument(
@@ -496,6 +503,43 @@ def main(argv: list[str] | None = None) -> int:
                 # writes everywhere else in the codebase.
                 sample_df.to_parquet(cache_path, compression="snappy", index=False)
                 logger.info("samples cached to: %s", cache_path)
+
+        # Restore the time ordering the rest of this pipeline assumes (#2154).
+        #
+        # `generate_samples` returns an ASSET-MAJOR frame, not a time-ordered
+        # one: `all_rows` accumulates inside `for asset in assets:` and is only
+        # ever sorted WITHIN an asset, so the layout is
+        # [BTC in time order..., ETH in time order...]. Two downstream readers
+        # treat it as time-major and were silently wrong:
+        #   * the --max-samples trim below, whose tail slice kept the LAST
+        #     ASSET rather than the newest rows (at MAX_SAMPLES=40000 that
+        #     discarded BTC almost entirely); and
+        #   * `cohort_training._split_train_cal`, whose docstring asserts
+        #     "already time-sorted upstream (generate_samples sorts by as_of)"
+        #     — it does not — so its "temporal" 80/20 E12 calibration split
+        #     was splitting on ASSET, training on one and calibrating on the
+        #     other.
+        # Sorting is what makes both of those statements true; it is the
+        # documented intent, not a new policy.
+        #
+        # Sorted HERE rather than inside generate_samples so the fix also
+        # covers a cache written by an older build (every arch re-sorts on
+        # load), and unconditionally rather than inside the trim guard so the
+        # split is fixed even on a run that never trims.
+        #
+        # Stable (mergesort): the 18 rows sharing an `as_of` (2 assets x 3
+        # strikes x 3 expiries) keep their generation order, so the frame is
+        # reproducible run-to-run.
+        if "as_of" not in sample_df.columns:
+            raise RuntimeError(
+                "sample frame has no 'as_of' column, so it cannot be time-ordered. "
+                "Every row emitted by generate_samples carries one; a frame without "
+                "it is not a v17 cohort sample frame. Refusing to run rather than "
+                "trim/split an asset-major frame as if it were chronological (#2154). "
+                f"columns={list(sample_df.columns)[:12]}..."
+            )
+        sample_df = sample_df.sort_values("as_of", kind="mergesort").reset_index(drop=True)
+
         logger.info("samples: n_rows=%d n_features=%d", len(sample_df), len(feature_cols))
 
         if args.samples_only:
@@ -514,7 +558,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.max_samples is not None and args.max_samples < len(sample_df):
-            # Keep the tail — newest rows. Two reasons:
+            # Keep the tail — newest rows. Only true because of the `as_of`
+            # sort above (#2154); on an asset-major frame this slice kept the
+            # last asset. Two reasons for taking the tail rather than a
+            # uniform subsample:
             #   1. The cohort_training trainer does a temporal 80/20 split
             #      internally for E12 beta calibration; keeping the tail
             #      maximizes overlap with the distribution the predictor
@@ -523,12 +570,25 @@ def main(argv: list[str] | None = None) -> int:
             #      Slicing rows hits the dominant term linearly; subsampling
             #      uniformly would also work but breaks the temporal
             #      contiguity sequence-build assumes.
+            # NOTE: the tail is now shared across assets, so at a fixed
+            # --max-samples it spans FEWER distinct bars than it did while the
+            # bug was live (40000 rows = ~2222 hourly bars of both assets,
+            # where it was ~4444 bars of one). Raise --max-samples, not
+            # --max-input-bars, to buy back time depth.
             original = len(sample_df)
             sample_df = sample_df.iloc[-args.max_samples :].reset_index(drop=True)
+            # Report the retained asset count: it is the cheapest standing
+            # check that the tail is still cross-sectional (#2154 showed as
+            # n_assets=1 in a log nobody was reading for it).
+            n_assets_kept = sample_df["asset"].nunique() if "asset" in sample_df.columns else -1
             logger.info(
-                "max_samples cap: trimmed n_rows=%d → %d (kept newest)",
+                "max_samples cap: trimmed n_rows=%d → %d "
+                "(kept newest by as_of; n_assets=%d, as_of %s..%s)",
                 original,
                 len(sample_df),
+                n_assets_kept,
+                sample_df["as_of"].iloc[0],
+                sample_df["as_of"].iloc[-1],
             )
 
     results = run_cohort(

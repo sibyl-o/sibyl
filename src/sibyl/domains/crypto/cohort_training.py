@@ -220,11 +220,19 @@ def _split_train_cal(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Temporal 80/20 split for E12 calibration.
 
-    ``sample_df`` is already time-sorted upstream
-    (``sample_generation.generate_samples`` sorts by ``as_of``). Taking
-    the last ``cal_fraction`` keeps train→cal forward in time, so the
+    PRECONDITION (caller's): ``sample_df`` must be sorted by ``as_of``.
+    Taking the last ``cal_fraction`` keeps train→cal forward in time, so the
     calibrator sees probabilities from the same distribution shift the
     deployed model will encounter post-promotion.
+
+    This docstring previously claimed the ordering came for free because
+    ``sample_generation.generate_samples`` "sorts by ``as_of``". It does not
+    — it accumulates rows inside ``for asset in assets:`` and sorts only
+    WITHIN an asset, returning an asset-major frame. On such a frame this
+    split is not temporal at all: it trains on one asset and calibrates on
+    the next (#2154). ``scripts/train_crypto_v17_cohort.py``, the only
+    production caller, now sorts by ``as_of`` before ``run_cohort``; a new
+    caller must do the same.
     """
     n = len(sample_df)
     n_cal = max(1, int(n * cal_fraction))
