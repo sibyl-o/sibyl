@@ -259,9 +259,15 @@ def _current_nfl_season(now: datetime | None = None) -> int:
     Jan-Feb (playoffs + Super Bowl) = the previous one.
 
     Mirrors ``src/sibyl/domains/nfl_props/parser.py`` (``season = cal_year - 1
-    if month <= 2 else cal_year``) and ``deploy/scripts/nfl-odds-backfill.sh``.
-    Mar-Aug resolves to the season about to start, which is what an off-season
-    coverage question means.
+    if month <= 2 else cal_year``). Mar-Aug resolves to the season about to
+    start, which is what an off-season COVERAGE question means.
+
+    Deliberately NOT the same as ``deploy/scripts/nfl-odds-backfill.sh``, which
+    branches on ``month >= 9`` and so resolves March to the season that just
+    ENDED — its March window exists precisely to drain that season's February
+    tail. The two rules agree on every real game date (no NFL game falls in
+    Mar-Aug) and diverge only when fed a clock, where they answer different
+    questions.
     """
     now = now or datetime.now(UTC)
     return now.year - 1 if now.month <= 2 else now.year

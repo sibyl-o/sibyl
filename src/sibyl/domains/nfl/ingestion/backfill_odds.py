@@ -20,8 +20,15 @@ weekly forever; a snapshot that FAILED (auth, 5xx, transport, exhausted 429s)
 stays retryable and makes the run exit non-zero via ``BackfillFailed``, so the
 unit's ``OnFailure=`` actually fires.
 
+Coverage is per-LABEL: a game missing only its ``opening`` row is still
+offered the kickoff−7d snapshot, even though its ``closing`` row landed. The
+old predicate treated the two as one unit, which made the row
+``market_features.py`` actually reads unreachable for any game whose closing
+snapshot arrived first.
+
 Usage:
-    # Backfill everything missing (2020-2025)
+    # Backfill everything missing (every season in `games` from 2020 up —
+    # DERIVED from the schedule, so the current season is never excluded)
     uv run python -m sibyl.domains.nfl.ingestion.backfill_odds
 
     # Specific seasons
@@ -121,6 +128,35 @@ DEFAULT_REGIONS = ["us"]
 # 3,815 -> 3,895 credits used across 5 calls (20/call, not the logged 10).
 CREDITS_PER_CALL = 10 * len(DEFAULT_MARKETS) * len(DEFAULT_REGIONS)
 
+# A FLOOR, not a moving target: the earliest season this backfill has ever been
+# pointed at. It does not rot, because it does not track the calendar.
+EARLIEST_BACKFILL_SEASON = 2020
+
+
+def resolve_seasons(db: NFLDatabase, seasons: list[int] | None) -> list[int]:
+    """The seasons this run will target — DERIVED from the schedule, not typed.
+
+    ``None`` means "every season the schedule knows about, from
+    ``EARLIEST_BACKFILL_SEASON`` up". The default used to be the literal list
+    ``[2020..2025]``, so a bare invocation could not touch season 2026 — the
+    season the weekly timer exists to serve — and every September would need a
+    human to notice and edit it.
+
+    Asking ``games`` rather than the clock is what makes this rot-proof, and it
+    needs no fourth copy of the NFL season-year rule (Sep-Dec = this calendar
+    year, Jan-Feb = the previous one). That rule answers "which season does
+    this GAME DATE belong to"; it is the wrong instrument for "which seasons
+    have work", where the schedule itself is the authority and already carries
+    the answer as a column.
+    """
+    if seasons is not None:
+        return sorted(set(seasons))
+    df = db.fetch_dataframe(
+        "SELECT DISTINCT season FROM games WHERE season >= %s ORDER BY season",
+        (EARLIEST_BACKFILL_SEASON,),
+    )
+    return [int(row["season"]) for _, row in df.iterrows()]
+
 
 class BackfillFailed(RuntimeError):
     """At least one snapshot was requested and did not come back.
@@ -183,31 +219,57 @@ def get_missing_snapshot_dates(
 ) -> list[tuple[str, str]]:
     """Find (snapshot_date, label) pairs we need to fetch.
 
-    Returns a deduplicated list of (date_str, 'opening'|'closing') tuples
-    for games that have no odds_history coverage.
+    Returns a deduplicated list of (date_str, 'opening'|'closing') tuples for
+    games missing THAT label — not for games missing both.
+
+    Coverage is per-label because the labels are separately consumed and
+    separately produced. ``features/market_features.py`` filters on
+    ``market_type = 'opening'`` alone, so the opening row is the one this whole
+    producer exists for; but the two labels come from two different snapshot
+    dates (kickoff−7d and kickoff−1d) and therefore two different API calls,
+    either of which can fail on its own.
+
+    The predicate used to be "the game has NO row in ('opening','closing')",
+    which made the two labels one indivisible unit: the moment EITHER landed,
+    the game left the missing set and NEITHER date was ever offered again. A
+    game holding only a closing row could never have its opening line fetched
+    — precisely the row the consumer reads. It also quietly defeated the
+    retry semantics: a run where the opening fetch failed and the closing one
+    succeeded dropped the game from the missing set, so the failure stayed
+    retryable in principle and became unreachable in practice.
+
+    Per-label coverage cannot cost more calls than the coarse version in the
+    common case: a game missing BOTH labels contributes the same two dates it
+    always did, and the UNION still dedupes across games. The only dates it
+    adds are the per-label gaps that were previously unrequestable.
     """
     query = """
-        WITH missing_games AS (
+        WITH scheduled AS (
             SELECT g.game_id, g.kickoff::date as gameday
             FROM games g
-            LEFT JOIN (
-                SELECT DISTINCT game_id
-                FROM odds_history
-                WHERE market_type IN ('opening', 'closing')
-            ) o ON g.game_id = o.game_id
             WHERE g.season = ANY(%s)
               AND g.kickoff IS NOT NULL
-              AND o.game_id IS NULL
+        ),
+        covered AS (
+            SELECT DISTINCT game_id, market_type
+            FROM odds_history
+            WHERE market_type IN ('opening', 'closing')
         )
         SELECT DISTINCT
-            (gameday - 7)::text as snapshot_date,
+            (s.gameday - 7)::text as snapshot_date,
             'opening' as label
-        FROM missing_games
+        FROM scheduled s
+        LEFT JOIN covered c
+               ON c.game_id = s.game_id AND c.market_type = 'opening'
+        WHERE c.game_id IS NULL
         UNION
         SELECT DISTINCT
-            (gameday - 1)::text as snapshot_date,
+            (s.gameday - 1)::text as snapshot_date,
             'closing' as label
-        FROM missing_games
+        FROM scheduled s
+        LEFT JOIN covered c
+               ON c.game_id = s.game_id AND c.market_type = 'closing'
+        WHERE c.game_id IS NULL
         ORDER BY snapshot_date, label
     """
     df = db.fetch_dataframe(query, (seasons,))
@@ -527,12 +589,15 @@ async def fetch_snapshot(
 
 
 async def run_backfill(
-    seasons: list[int],
+    seasons: list[int] | None = None,
     dry_run: bool = False,
     resume: bool = False,
     max_snapshot_date: str | None = None,
 ) -> None:
     """Main backfill loop.
+
+    ``seasons=None`` (the default) targets every season the schedule holds
+    from ``EARLIEST_BACKFILL_SEASON`` up — see ``resolve_seasons``.
 
     ``max_snapshot_date`` (``YYYY-MM-DD``, default = today in UTC) is the
     newest snapshot date this run will ask the historical endpoint for.
@@ -547,6 +612,25 @@ async def run_backfill(
         sys.exit(1)
 
     db = NFLDatabase(NFLDatabaseConfig.from_env())
+
+    requested = seasons
+    seasons = resolve_seasons(db, seasons)
+    if not seasons:
+        # An empty schedule is not full coverage. Claiming otherwise is the
+        # same silent success this unit exists to end — get_missing_snapshot_
+        # dates() would return nothing and the run would sign off green while
+        # the real story is that sibyl-ingest-nfl has not populated `games`.
+        # Loud, but not a page: a fresh dev database looks exactly like this.
+        if requested is None:
+            logger.warning(
+                "No seasons >= %d in `games` — the schedule is EMPTY, not covered. "
+                "Run the NFL schedule ingest first (sibyl-ingest-nfl.service).",
+                EARLIEST_BACKFILL_SEASON,
+            )
+        else:
+            logger.warning("No seasons requested (%r) — nothing to do.", requested)
+        db.close()
+        return
 
     # Find what's missing
     needed = get_missing_snapshot_dates(db, seasons)
@@ -773,11 +857,19 @@ async def run_backfill(
         WHERE market_type IN ('opening', 'closing')
         GROUP BY 1 ORDER BY 1
     """)
-    total_df = db.fetch_dataframe("""
+    # Report on exactly the seasons THIS RUN processed. The window used to be
+    # the literal `BETWEEN 2020 AND 2025`, so a 2026 run's "Final coverage"
+    # block could not see the season it had just backfilled: it reported
+    # success against a range that excluded the work. Binding `seasons` makes
+    # the report an account of the run rather than a second hardcoded guess.
+    total_df = db.fetch_dataframe(
+        """
         SELECT season, COUNT(*) as total
-        FROM games WHERE season BETWEEN 2020 AND 2025
+        FROM games WHERE season = ANY(%s)
         GROUP BY 1 ORDER BY 1
-    """)
+    """,
+        (seasons,),
+    )
     merged = df.merge(total_df, on="season", how="right").fillna(0)
     logger.info("Final coverage:")
     for _, row in merged.iterrows():
@@ -811,8 +903,12 @@ def main() -> None:
         "--seasons",
         type=int,
         nargs="+",
-        default=[2020, 2021, 2022, 2023, 2024, 2025],
-        help="Seasons to backfill (default: 2020-2025)",
+        default=None,
+        help=(
+            "Seasons to backfill (default: every season in `games` from "
+            f"{EARLIEST_BACKFILL_SEASON} up — derived, so it cannot exclude "
+            "the current season the way the old hardcoded 2020-2025 did)"
+        ),
     )
     parser.add_argument(
         "--dry-run",

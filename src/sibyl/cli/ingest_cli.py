@@ -152,7 +152,12 @@ def ingest_impl(
             return
 
         if source == "odds-backfill":
-            _ingest_odds_backfill(start_season or 2022, end_season or 2024, console)
+            # No hardcoded window: unset means "derive it from the schedule".
+            # `start_season or 2022, end_season or 2024` was a THIRD rotted
+            # copy of the same defect — a bare `sibyl ingest nfl odds-backfill`
+            # could not reach season 2025, let alone the 2026 season the new
+            # weekly timer exists to serve.
+            _ingest_odds_backfill(start_season, end_season, console)
             return
 
         if source == "news":
@@ -242,15 +247,35 @@ def _ingest_qbr_backfill(start_season: int, end_season: int, console: Console) -
         db.close()
 
 
-def _ingest_odds_backfill(start_season: int, end_season: int, console: Console) -> None:
-    """Backfill historical odds via The Odds API (targeted -- only missing data)."""
+def _ingest_odds_backfill(
+    start_season: int | None, end_season: int | None, console: Console
+) -> None:
+    """Backfill historical odds via The Odds API (targeted -- only missing data).
+
+    Both bounds unset means DERIVE the season list from the schedule rather
+    than from a literal that has to be edited every September.
+    """
     import asyncio
 
-    console.print(f"[bold green]Backfilling[/] historical odds ({start_season}-{end_season})")
+    from sibyl.domains.nfl.ingestion.backfill_odds import (
+        EARLIEST_BACKFILL_SEASON,
+        BackfillFailed,
+        run_backfill,
+    )
 
-    from sibyl.domains.nfl.ingestion.backfill_odds import BackfillFailed, run_backfill
+    seasons: list[int] | None
+    if start_season is None and end_season is None:
+        seasons = None
+        console.print("[bold green]Backfilling[/] historical odds (seasons from the schedule)")
+    else:
+        lo = start_season if start_season is not None else EARLIEST_BACKFILL_SEASON
+        hi = end_season if end_season is not None else lo
+        if hi < lo:
+            console.print(f"[red]--end-season {hi} precedes --start-season {lo}[/]")
+            raise typer.Exit(2)
+        seasons = list(range(lo, hi + 1))
+        console.print(f"[bold green]Backfilling[/] historical odds ({lo}-{hi})")
 
-    seasons = list(range(start_season, end_season + 1))
     try:
         asyncio.run(run_backfill(seasons=seasons, resume=True))
     except BackfillFailed as exc:
