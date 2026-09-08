@@ -1,8 +1,20 @@
 [Unit]
-Description=Daily reset of paper-trader kill switches at UTC day boundary
+Description=Paper kill-switch reset — fires hourly; the script skips until each book's OWN civil day rolls
 
 [Timer]
-OnCalendar=*-*-* 00:05:00 UTC
+# HOURLY, not once at a fixed instant.
+#
+# This unit CLEARS a triggered halt, so its clock and the kill switch's clock are
+# one control. At 00:05 UTC it fired at 20:06 EDT — verified on the host — so a
+# book halted at 19:00 ET for exhausting its daily budget resumed into the same
+# evening slate with a fresh one.
+#
+# The books no longer share a day: Kalshi books roll at ET midnight, the futures
+# book at 17:00 CT, crypto at UTC midnight. No single OnCalendar expresses all
+# three without drifting from the table in `risk/kill_switch.py`, so the schedule
+# became coarse and the SKIP does the work — the script no-ops until that book's
+# own basis day has actually rolled.
+OnCalendar=*-*-* *:05:00 UTC
 Persistent=true
 RandomizedDelaySec=120
 Unit=sibyl-paper-killswitch-reset.service

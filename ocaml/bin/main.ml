@@ -872,8 +872,13 @@ let build_trading_context
     }
   in
   let kill_switch =
+    (* Resolve the declared calendar here, not inside the switch: [of_name_exn]
+       raises on a name it does not know, so a typo in [risk.day_basis] stops the
+       book at startup instead of quietly seating it on a default calendar. A
+       book running the wrong daily-loss day looks completely healthy. *)
+    let basis = Sibyl_risk.Civil.of_name_exn config.risk.day_basis in
     Sibyl_risk.Kill_switch.create
-      ~initial_equity_cents ~config:ks_config ()
+      ~initial_equity_cents ~config:ks_config ~basis ()
   in
   let bridge = Sibyl_ipc.Bridge.create () in
   let position_limits : Sibyl_risk.Position_limits.config =

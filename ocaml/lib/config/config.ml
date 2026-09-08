@@ -184,6 +184,15 @@ let load (path : string) : Schema.t =
     | Some s -> (try Float.of_string s with _ -> default.risk.max_abs_delta)
     | None -> default.risk.max_abs_delta
   in
+  (* Not validated here: an unknown name must fail LOUDLY at the point of use
+     rather than fall back to a default, and the resolver that can say so lives
+     in Sibyl_risk, which this library does not depend on. Carrying the string
+     keeps the declaration intact for that resolver. *)
+  let day_basis =
+    match find ~section:"risk" ~key:"day_basis" with
+    | Some s -> s
+    | None -> default.risk.day_basis
+  in
   let max_abs_gamma =
     match find ~section:"risk" ~key:"max_abs_gamma" with
     | Some s -> (try Float.of_string s with _ -> default.risk.max_abs_gamma)
@@ -1001,6 +1010,7 @@ let load (path : string) : Schema.t =
       ; max_exposure_pct
       ; max_underlying_pct
       ; min_margin_reserve_pct
+      ; day_basis
       }
   ; strategy =
       { name = strategy_name

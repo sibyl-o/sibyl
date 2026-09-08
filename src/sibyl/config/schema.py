@@ -59,6 +59,12 @@ class RiskConfig:
     max_daily_loss_pct: float = 0.10  # 10% daily loss → kill switch
     max_drawdown_pct: float = 0.20  # 20% drawdown → kill switch
     max_consecutive_errors: int = 10
+    # Which civil day this book's daily-loss budget runs on, by name:
+    # KALSHI_ET, NYSE_SESSION, CME_TRADE_DATE, VENUE_UTC or INTERNAL_UTC.
+    # None means "use the domain table in risk/kill_switch.py", which is the
+    # right default for the Python books; the OCaml dx books declare it because
+    # they run four venues and have no domain to derive it from.
+    day_basis: str | None = None
     # Rolling-realized-loss kill switch (opt-in): sum of last N days' PnL%.
     # Catches alternating-sign drawdowns that streak/sharpe checks miss.
     rolling_realized_loss_enabled: bool = False

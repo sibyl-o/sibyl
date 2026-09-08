@@ -215,6 +215,82 @@ exchange = "deribit"
 
 (* ── Runner ─────────────────────────────────── *)
 
+
+(* ── Daily-loss day basis ──────────────────────
+
+   Four dx books run against four venues -- Alpaca equity options, Kalshi
+   binaries, IBKR futures, crypto -- and every one of them derived its
+   daily-loss day in UTC. For the Kalshi book that put the reset at 20:00
+   Eastern, in the middle of the evening slate it trades. The venue's calendar
+   is a property of the book, so it is declared in the book's own config. *)
+
+let test_day_basis_is_read_from_the_risk_section () =
+  let path = "/tmp/sibyl_dx_test_day_basis.toml" in
+  Out_channel.write_all path ~data:{|
+[risk]
+day_basis = "KALSHI_ET"
+|};
+  let config = Sibyl_config.Config.load path in
+  Alcotest.(check string) "declared basis is carried through" "KALSHI_ET"
+    config.risk.day_basis;
+  (* The string is only a declaration until something resolves it; the resolver
+     is what a mis-typed basis has to fail on. *)
+  Alcotest.(check bool) "and it resolves" true
+    (Sibyl_risk.Civil.equal Sibyl_risk.Civil.Kalshi_et
+       (Sibyl_risk.Civil.of_name_exn config.risk.day_basis))
+
+let test_day_basis_defaults_to_internal_utc () =
+  (* A config that does not declare one keeps the behaviour it has today. UTC
+     stays available as an explicit CHOICE with a name on it -- what is removed
+     is UTC arriving by default with nothing recording that it was chosen. *)
+  let path = "/tmp/sibyl_dx_test_no_day_basis.toml" in
+  Out_channel.write_all path ~data:{|
+[risk]
+max_abs_delta = 50.0
+|};
+  let config = Sibyl_config.Config.load path in
+  Alcotest.(check string) "undeclared basis falls back to INTERNAL_UTC"
+    "INTERNAL_UTC" config.risk.day_basis
+
+let test_the_shipped_dx_configs_all_declare_a_basis () =
+  (* The point of the change. A default that silently applies to the production
+     books would leave the defect in place under a better name, so each shipped
+     book states its venue's calendar and this asserts they did. *)
+  let expected =
+    [ "paper_kalshi_dx", "KALSHI_ET"
+    ; "paper_alpaca_dx_full", "NYSE_SESSION"
+    ; "paper_ibkr_dx", "CME_TRADE_DATE"
+    ; "paper_crypto_dx", "VENUE_UTC"
+    ]
+  in
+  (* Probe for one of the FILES, not for a directory named configs/.
+
+     There are two such directories -- the repo's configs/ and ocaml/configs/ --
+     and which one a relative path reaches depends on the cwd, which differs
+     between `dune test` and `dune exec`. Worse, Config.load returns the full
+     default config for a file that does not exist (see test_missing_file_
+     defaults), so pointing at the wrong directory does not raise: it silently
+     asserts against defaults and reports whatever the default happens to be. *)
+  let root =
+    let candidates = [ "../../../../configs"; "../../../configs"; "configs"; "../configs" ] in
+    let has_the_books dir =
+      Sys_unix.file_exists_exn (Filename.concat dir "paper_kalshi_dx.toml")
+    in
+    match List.find candidates ~f:has_the_books with
+    | Some p -> p
+    | None -> failwith "the dx paper configs were not found from any candidate location"
+  in
+  List.iter expected ~f:(fun (name, basis) ->
+    let path = Filename.concat root (name ^ ".toml") in
+    let config = Sibyl_config.Config.load path in
+    Alcotest.(check string)
+      (Printf.sprintf "%s declares its venue calendar" name)
+      basis
+      config.risk.day_basis;
+    (* A declared name that does not resolve would crash the book at startup,
+       so check every shipped value against the resolver too. *)
+    ignore (Sibyl_risk.Civil.of_name_exn config.risk.day_basis : Sibyl_risk.Civil.t))
+
 let () =
   Alcotest.run
     "config"
@@ -233,6 +309,14 @@ let () =
         ; Alcotest.test_case "seed_config_single_line_instruments" `Quick
             test_seed_config_single_line_instruments
         ; Alcotest.test_case "log_path" `Quick test_log_path
+        ] )
+    ; ( "day_basis"
+      , [ Alcotest.test_case "read_from_risk_section" `Quick
+            test_day_basis_is_read_from_the_risk_section
+        ; Alcotest.test_case "defaults_to_internal_utc" `Quick
+            test_day_basis_defaults_to_internal_utc
+        ; Alcotest.test_case "shipped_dx_configs_declare_one" `Quick
+            test_the_shipped_dx_configs_all_declare_a_basis
         ] )
     ; ( "exchange"
       , [ Alcotest.test_case "alpaca_config" `Quick test_alpaca_exchange_config

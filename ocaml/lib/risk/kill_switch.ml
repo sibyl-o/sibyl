@@ -47,14 +47,16 @@ type t =
   ; mutable current_equity_cents : int
   ; mutable day_start_equity_cents : int
   ; mutable current_day : string          (** "YYYY-MM-DD" *)
+  ; basis : Civil.t
+        (** which civil day this book's daily-loss budget runs on *)
   ; mutable consecutive_errors : int
   ; mutable events : event list           (** reverse-chronological *)
   }
 
 (** Create a kill switch with equity tracking and auto-triggers. *)
-let create ~initial_equity_cents ?(config = default_config) () =
-  let now = Time_float.now () in
-  let day = Time_float.to_date now ~zone:Time_float.Zone.utc in
+let create ~initial_equity_cents ?(config = default_config) ?(basis = Civil.Internal_utc) () =
+  let now = Time_float_unix.now () in
+  let day_key = Civil.day_key basis now in
   { killed = false
   ; reason = None
   ; killed_at = None
@@ -62,7 +64,8 @@ let create ~initial_equity_cents ?(config = default_config) () =
   ; peak_equity_cents = initial_equity_cents
   ; current_equity_cents = initial_equity_cents
   ; day_start_equity_cents = initial_equity_cents
-  ; current_day = Date.to_string day
+  ; current_day = day_key
+  ; basis
   ; consecutive_errors = 0
   ; events = []
   }
@@ -127,8 +130,8 @@ let update_equity t ~current_equity_cents =
   else begin
     t.current_equity_cents <- current_equity_cents;
     (* Check new trading day *)
-    let now = Time_float.now () in
-    let today = Date.to_string (Time_float.to_date now ~zone:Time_float.Zone.utc) in
+    let now = Time_float_unix.now () in
+    let today = Civil.day_key t.basis now in
     if not (String.equal today t.current_day) then begin
       t.current_day <- today;
       t.day_start_equity_cents <- current_equity_cents
@@ -198,8 +201,8 @@ let record_success t =
 (** Reset daily counters for new trading day. *)
 let new_trading_day t ~equity_cents =
   let equity = Option.value equity_cents ~default:t.current_equity_cents in
-  let now = Time_float.now () in
-  let today = Date.to_string (Time_float.to_date now ~zone:Time_float.Zone.utc) in
+  let now = Time_float_unix.now () in
+  let today = Civil.day_key t.basis now in
   t.current_day <- today;
   t.day_start_equity_cents <- equity
 
@@ -257,8 +260,30 @@ let restore_state t (json : Yojson.Safe.t) =
       t.current_equity_cents <- v);
     Option.iter (get_int "day_start_equity_cents") ~f:(fun v ->
       t.day_start_equity_cents <- v);
+    (* A day key is only meaningful alongside the basis that produced it, so a
+       key this book cannot interpret is DISCARDED rather than adopted.
+
+       Two shapes arrive here: a bare "2026-09-08" written before day keys were
+       tagged, and a key tagged with a basis this book no longer runs on. Adopt
+       either and the next [update_equity] compares its own freshly-tagged key
+       against the stale one, finds them different, takes the new-trading-day
+       branch, and re-anchors [day_start_equity_cents] to the current balance.
+       Between 20:00 and 24:00 Eastern that lands mid-slate, so the deploy would
+       silently cause the defect it ships to fix.
+
+       Everything else in the checkpoint is still restored: this governs which
+       day we think it is, not whether the switch is tripped. *)
     Option.iter (get_string "current_day") ~f:(fun v ->
-      t.current_day <- v);
+      let tag = "@" ^ Civil.name t.basis in
+      if String.is_suffix v ~suffix:tag
+      then t.current_day <- v
+      else
+        eprintf
+          "kill_switch: checkpoint day %S is not on this book's basis (%s); \
+           keeping %S and holding the restored day-start budget\n"
+          v
+          (Civil.name t.basis)
+          t.current_day);
     Option.iter (get_int "consecutive_errors") ~f:(fun v ->
       t.consecutive_errors <- v);
     (match List.Assoc.find fields ~equal:String.equal "events" with

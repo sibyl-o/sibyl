@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from sibyl.risk.tail_risk import CVaRCheckResult, CVaRGate
     from sibyl.risk.vpin_gate import VPINEstimator
 
+from sibyl.civil import Basis
 from sibyl.markets.base import OrderBook, Position
 from sibyl.risk.drift_gate import DriftGate, DriftGateResult
 from sibyl.risk.feature_health import (
@@ -172,6 +173,7 @@ class RiskManager:
         event_bus: Any | None = None,
         audit_trail: Any | None = None,
         domain: str | None = None,
+        day_basis: str | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -233,6 +235,12 @@ class RiskManager:
             event_bus=event_bus,
             audit_trail=audit_trail,
             domain=domain,
+            # An explicitly declared calendar wins over the domain table. Resolved
+            # here rather than inside KillSwitch so an unknown name raises with the
+            # config in hand -- the same contract as OCaml's Civil.of_name_exn. A
+            # book seated on the wrong calendar looks completely healthy, so this
+            # must not fall back.
+            basis=Basis[day_basis] if day_basis else None,
         )
 
         # Layer 2: Position limits

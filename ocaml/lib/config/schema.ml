@@ -28,6 +28,14 @@ type risk_config =
   ; max_exposure_pct : float
   ; max_underlying_pct : float
   ; min_margin_reserve_pct : float
+  ; day_basis : string
+        (** Which civil day this book's daily-loss budget runs on, by name:
+            KALSHI_ET, NYSE_SESSION, CME_TRADE_DATE, VENUE_UTC or INTERNAL_UTC.
+
+            Carried as a string because [Sibyl_config] does not depend on
+            [Sibyl_risk], where [Civil.t] lives. The name is resolved -- and a
+            typo rejected -- by [Civil.of_name_exn] at the point the kill switch
+            is built. *)
   }
 [@@deriving sexp]
 
@@ -388,6 +396,7 @@ let default =
       ; max_exposure_pct = 0.50
       ; max_underlying_pct = 0.30
       ; min_margin_reserve_pct = 0.30
+      ; day_basis = "INTERNAL_UTC"
       }
   ; strategy =
       { name = "delta_hedge"
