@@ -62,6 +62,26 @@ Four things make that claim structural rather than asserted:
   amendment forbids parallelizing is deterministic, which is all §2.1 asks of
   it. They are not, and do not claim to be, evidence about parallelism.
 
+**Amendment 3 (2026-09-07) — the §2.1 gate compares STORED ROWS.** The gate
+above compares :func:`corpus_digest`, which strips only ``ts`` and therefore
+hashes ``instrument_sha`` — a stamp of THIS FILE's own sha256. Any edit to this
+script moves every row's stamp and every digest with zero draws moved, so the
+gate refused a launch on evidence of a code deploy rather than of a content
+change (Attempt 4, all six corpora). Amendment 3 replaces the comparison
+subject: a registered 22-field CONTENT allowlist (:data:`CONTENT_FIELDS`,
+provenance being exactly ``instrument_sha`` and ``ts``) over rows recorded once
+at ``W = 1`` and kept in an operator-named custody directory. The driver
+difference becomes a NON-BLOCKING stamp, and two witnesses a reload cannot fake
+— wall clock and process — keep the comparison from being vacuous.
+
+It gates itself the same way Amendment 1 does, on TWO surfaces: with its §8
+unsigned nothing changes and ``--identity-baseline-dir`` refuses as unlicensed;
+with §8 signed and its §9 addendum still PENDING, recording is licensed and
+every ``W > 1`` launch refuses; only a §9 addendum naming the recorded
+manifest's sha256 admits a parallel launch — and a sha of a manifest cannot be
+written before that manifest exists, so the addendum is itself proof of the
+ordering.
+
 Three things about the exit contract are easy to get wrong, so they are stated:
 
 * **A usage error exits 1, not 2.** ``argparse`` exits 2 by getopt convention,
@@ -127,13 +147,15 @@ import math
 import multiprocessing
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Executor, Future, ProcessPoolExecutor
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -275,6 +297,96 @@ AMENDMENT_1_CONTINGENCY = 1.10
 #: t_corpus``. S is a COUNT OF CORPORA, not of tasks — DERIVED from the
 #: registered grid rather than re-typed as a literal 3.
 AMENDMENT_1_SERIAL_ISLAND_CORPORA = len(NUISANCE_CELLS)
+
+# ---------------------------------------------------------------------------
+# Amendment 3 (2026-09-07) — the §2.1 byte-identity gate compares STORED ROWS
+# ---------------------------------------------------------------------------
+#
+# Amendment 1 §2.1's gate compares :func:`corpus_digest`, which hashes every
+# row key except ``ts`` — ``instrument_sha`` included. That field is a stamp of
+# this driver file's own sha256 (``_driver_sha()[:16]``, see
+# :func:`make_corpus`), so ANY edit to this script moves every row's provenance
+# stamp and therefore every digest, with zero draws moved. The gate then
+# refuses a launch on evidence of a code deploy rather than on evidence of a
+# content change. Amendment 3 replaces the comparison SUBJECT: a registered
+# 22-field content allowlist over rows recorded once at W = 1 and kept on disk.
+#
+# Everything below is INERT until the amendment's §8 carries an operator
+# signature. With it absent or unsigned :func:`resolve_amendment_3` reports
+# "not in force", ``--identity-baseline-dir`` refuses, and the digest path of
+# commit 2690f293e is what runs — byte for byte.
+
+#: The two filenames the amendment may carry, signed name FIRST so it wins over
+#: a stale draft (the :data:`AMENDMENT_1_NAMES` discipline).
+AMENDMENT_3_NAMES: tuple[str, ...] = (
+    "2026-09-07-a9-amendment-3-identity-gate-stored-rows.md",
+    "DRAFT-2026-09-07-a9-amendment-3-identity-gate-stored-rows.md",
+)
+#: Surface (i): the sign-off heading. Its signature slice is bounded ABOVE by
+#: :data:`AMENDMENT_3_ADDENDUM_SECTION`, so the addendum's own marker can never
+#: sign the amendment itself.
+AMENDMENT_3_SIGNATURE_SECTION = "## §8"
+#: Surface (ii): the addendum that names the recorded baseline's manifest sha.
+#: Its slice is bounded by the next ``"\n## "`` heading or EOF.
+AMENDMENT_3_ADDENDUM_SECTION = "## §9"
+AMENDMENT_3_ADDENDUM_KEY = "IDENTITY_BASELINE_MANIFEST_SHA256"
+#: Read with ``findall`` and EXACTLY ONE match required: ``search`` would
+#: silently take a stale first line if a re-record ever appended a second.
+_ADDENDUM_SHA_RE = re.compile(rf"^{AMENDMENT_3_ADDENDUM_KEY}:\s*([0-9a-f]{{64}})\s*$", re.M)
+
+#: Amendment 3 §2.1 — the registered CONTENT allowlist, in the frozen
+#: collector's own row-construction order (``a7_collector.py``'s ``row = {...}``
+#: literal). ``model_id`` is content deliberately: it is a registered constant
+#: (:data:`_MODEL_ID`), and a run under a different model id is a different
+#: study, which is how the frozen collector's own resume check treats it.
+CONTENT_FIELDS: tuple[str, ...] = (
+    "schema_version",
+    "stream",
+    "round",
+    "pair",
+    "arm",
+    "collection_index",
+    "block",
+    "slot",
+    "status",
+    "params",
+    "invalid_text",
+    "fingerprint",
+    "score_s_bits",
+    "leg_d_bits",
+    "distance_nats",
+    "fed_token",
+    "world_block_id",
+    "donor_index",
+    "cell_permutation",
+    "fed_history_hash",
+    "payload_hash",
+    "model_id",
+)
+#: Amendment 3 §2.2 — stamped from config or the clock, never a draw.
+PROVENANCE_FIELDS: tuple[str, ...] = ("instrument_sha", "ts")
+#: Amendment 3 §2.3's FAIL-CLOSED schema rule: a row whose key set is not
+#: EXACTLY this union refuses before any comparison. There is no denylist — a
+#: key added to the frozen collector is a refusal, never a silent inclusion.
+_ROW_KEY_SET = frozenset(CONTENT_FIELDS) | frozenset(PROVENANCE_FIELDS)
+
+IDENTITY_BASELINE_FORMAT = "a9-a3-identity-baseline"
+IDENTITY_BASELINE_FORMAT_VERSION = 1
+#: The canonicalization the manifest names. Changing the projection or the
+#: serializer means changing this id, which forces a re-record — which is the
+#: point of registering it.
+CANONICALIZATION_ID = "a9-a3-content-v1"
+#: The manifest INSIDE the baseline directory. Distinct from
+#: :data:`MANIFEST_FILE_NAME`, which is the attempt lineage in ``out_dir``.
+IDENTITY_BASELINE_MANIFEST_NAME = "manifest.json"
+IDENTITY_BASELINE_STAGING_SUFFIX = ".staging"
+#: Where the recorder generates before it publishes. Deliberately NOT under
+#: ``out_dir/corpora``, so :func:`persisted_corpora_shas` can never seal probe
+#: output as derivation evidence.
+IDENTITY_PROBE_STAGE_DIR = "identity_probe_stage"
+#: Where the launch gate parses from: a run-local copy of the custody bytes,
+#: made only after each file's sha256 has been verified, removed in a finally.
+IDENTITY_VERIFIED_DIR = ".identity_baseline_verified"
 
 #: §4.4 — never an input, never re-read, never pooled.
 SEALED_CORPUS_REL = "data/research/rsi_run4_a7"
@@ -541,6 +653,50 @@ class _AmendmentState:
         }
 
 
+@dataclass(frozen=True)
+class _Amendment3State:
+    """Amendment 3's TWO signature surfaces, resolved together.
+
+    The amendment is a three-step protocol and each step has its own state:
+
+    * **§8 unsigned** (``doc.in_force`` False) — the whole amendment is inert.
+      The Amendment 1 digest gate is the §2.1 comparison, exactly as shipped,
+      and ``--identity-baseline-dir`` refuses as unlicensed.
+    * **§8 signed, §9 PENDING** — recording is licensed and a ``W > 1`` launch
+      REFUSES. This is the deliberate middle state: the stored-row baseline
+      cannot exist before the driver that records it is merged, so there is a
+      window in which the code is in force and no artifact answers to it.
+    * **§8 signed, §9 signed** — the addendum names a manifest sha256, which is
+      cryptographic proof the addendum was written AFTER the artifact it names
+      (a sha of a manifest cannot precede that manifest). Launches are gated on
+      the stored rows behind that manifest.
+
+    ``addendum_detail`` follows :class:`_AmendmentState`'s discipline: its
+    default says the addendum was never RESOLVED, not that it was searched for
+    and found absent.
+    """
+
+    doc: _AmendmentState = field(default_factory=_AmendmentState)
+    addendum_signed: bool = False
+    addendum_manifest_sha256: str | None = None
+    addendum_detail: str = "addendum not resolved (a refusal preceded resolution)"
+
+    @property
+    def in_force(self) -> bool:
+        """The AMENDMENT's own force. The addendum gates launches, not force:
+        with §8 signed the recorder is licensed and the digest gate is retired
+        even while §9 is still PENDING."""
+        return self.doc.in_force
+
+    def record(self) -> dict[str, Any]:
+        return {
+            **self.doc.record(),
+            "addendum_signed": self.addendum_signed,
+            "addendum_manifest_sha256": self.addendum_manifest_sha256,
+            "addendum_detail": self.addendum_detail,
+        }
+
+
 # ============================================================================
 # Scale seam
 # ============================================================================
@@ -635,6 +791,14 @@ class _RunConfig:
     #: workflow (record once into the run's own out-dir, then launch) needs no
     #: flag at all.
     identity_baseline: Path | None = None
+    #: Amendment 3 §4's custody location for the STORED-ROW baseline. There is
+    #: deliberately NO default: the digest baseline could sit in the run's own
+    #: out-dir because it was one small file this driver wrote and re-wrote, but
+    #: the stored-row baseline is six full corpora that must survive the run,
+    #: sit outside ``out_dir``, and be written exactly once — a location the
+    #: driver must never guess. ``None`` under Amendment 3 refuses wherever the
+    #: directory would be read or written.
+    identity_baseline_dir: Path | None = None
 
 
 @dataclass
@@ -683,6 +847,9 @@ class _Preflight:
     workers_available: int | None = None
     ceiling_hours: float = FEASIBILITY_CEILING_HOURS
     amendment: _AmendmentState = field(default_factory=lambda: _AmendmentState())
+    #: Amendment 3 regime, resolved by the same ``operator_signature``
+    #: precondition (it is an operator signature like §9's and Amendment 1's).
+    amendment_3: _Amendment3State = field(default_factory=_Amendment3State)
     identity_attestation: dict[str, Any] | None = None
     #: ``ov.clock()`` at the top of :func:`run`, and that clock. Amendment 1
     #: §2.2 (F24): the ceiling gates the PROJECTION only, and the realized wall
@@ -869,14 +1036,47 @@ def gating_corpus_count(ov: _TestOverrides, *, amendment_in_force: bool) -> int:
     return actual_worst_case_corpus_count(ov) if amendment_in_force else worst_case_corpus_count(ov)
 
 
-def resolve_amendment_1(ov: _TestOverrides) -> _AmendmentState:
-    """Look for the Amendment 1 document and decide whether it is IN FORCE.
+def _heading_anchor(text: str, section: str) -> int:
+    """Offset of the LAST real Markdown heading line opening with ``section``.
 
-    Two filenames are accepted (:data:`AMENDMENT_1_NAMES`, signed name first)
-    because the merge that effects the signature may or may not drop the
-    ``DRAFT-`` prefix, and a driver that knew only one of them would keep
-    applying the pre-amendment regime after the operator had signed — a silent
-    downgrade, which is the failure direction this whole gate exists to avoid.
+    F33: the signature slices used to be delimited by ``text.rfind(section)``, a
+    bare substring search. ``"## §8"`` occurring inside prose, a quotation, or a
+    fenced block would move a signature boundary — and a signature boundary that
+    ordinary editing can move is not a boundary. A heading must therefore be a
+    heading: at the start of a line, and either the whole line or followed by
+    whitespace (so ``## §8 Sign-off surface`` matches while a hypothetical
+    ``## §80`` does not).
+
+    Returns -1 when no such heading exists, matching ``rfind``'s contract so
+    callers are unchanged.
+    """
+    pattern = re.compile(rf"^{re.escape(section)}(?:\s.*)?$", re.MULTILINE)
+    matches = list(pattern.finditer(text))
+    return matches[-1].start() if matches else -1
+
+
+def _resolve_amendment(
+    ov: _TestOverrides,
+    *,
+    names: Sequence[str],
+    section: str,
+    label: str,
+    end_section: str | None = None,
+) -> tuple[_AmendmentState, str | None]:
+    """Look for an amendment document and decide whether it is IN FORCE.
+
+    Amendment-agnostic: the three things that vary between amendments are the
+    accepted filenames, the sign-off heading, and the human label the refusal
+    text uses. Everything else — the two-filename discipline, the anchoring
+    rule, the unreadable-presence refusal — is one shared body, so a second
+    amendment cannot acquire a subtly weaker signature test by being written
+    later.
+
+    Several filenames are accepted (signed name FIRST) because the merge that
+    effects the signature may or may not drop the ``DRAFT-`` prefix, and a
+    driver that knew only one of them would keep applying the pre-amendment
+    regime after the operator had signed — a silent downgrade, which is the
+    failure direction this whole gate exists to avoid.
 
     The signature test is the registration's own, verbatim in shape: the marker
     must appear after the LAST occurrence of the sign-off heading. A bare
@@ -885,60 +1085,194 @@ def resolve_amendment_1(ov: _TestOverrides) -> _AmendmentState:
     the marker means — so an unsigned draft that merely *discusses* being signed
     would license 336 h and 16-way parallelism.
 
+    ``end_section`` bounds that slice ABOVE. Amendment 3 carries a SECOND
+    signature surface (its §9 addendum) after its §8 sign-off, and an unbounded
+    ``text[anchor:]`` would let the addendum's marker sign the amendment itself.
+    ``None`` — every pre-Amendment-3 caller — leaves the slice running to end of
+    file, which is byte-for-byte the behaviour before this parameter existed.
+
     A present-but-unreadable document REFUSES rather than reading as unsigned.
     Unsigned is a legitimate, quiet state with real consequences (the whole
     pre-amendment regime), so silently entering it because the bytes could not
     be decoded would let a corrupt file downgrade a signed amendment. Absence is
     the quiet state; unreadable presence is a broken instrument.
+
+    Returns the state AND the decoded text, so a caller that has a further
+    section to parse (Amendment 3's addendum) reads the bytes once. A caller
+    with nothing further to parse discards the second element.
     """
     directory = ov.resolved_amendment_dir()
-    for name in AMENDMENT_1_NAMES:
+    for name in names:
         path = directory / name
-        if not path.exists():
+        # F33: lexical presence, not `path.exists()`. `exists()` FOLLOWS symlinks,
+        # so a dangling symlink at an accepted amendment path answers False and the
+        # loop skips to the next filename — silently downgrading a present-but-broken
+        # amendment to "absent" (or to a stale twin) instead of raising the
+        # present-but-unreadable refusal this function promises. Any entry that
+        # exists lexically must either yield regular-file UTF-8 bytes or refuse.
+        if not os.path.lexists(path):
             continue
         try:
             raw = path.read_bytes()
             text = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise StructuralRefusal(
-                f"Amendment 1 document at {path} exists but is not readable ({exc}) — a "
+                f"{label} document at {path} exists but is not readable ({exc}) — a "
                 "present amendment whose bytes cannot be read can neither be shown signed "
                 "nor safely assumed unsigned",
                 precondition="operator_signature",
             ) from exc
         sha = hashlib.sha256(raw).hexdigest()
-        anchor = text.rfind(AMENDMENT_1_SIGNATURE_SECTION)
+        anchor = _heading_anchor(text, section)
         if anchor < 0:
-            return _AmendmentState(
+            return (
+                _AmendmentState(
+                    name=name,
+                    path=str(path),
+                    signed=False,
+                    sha256=sha,
+                    detail=(
+                        f"no {section!r} sign-off heading — the signature "
+                        "has nowhere to be recorded"
+                    ),
+                ),
+                text,
+            )
+        stop = len(text)
+        if end_section is not None:
+            bound = _heading_anchor(text, end_section)
+            if bound > anchor:
+                stop = bound
+        signed = AMENDMENT_1_SIGNATURE_MARKER in text[anchor:stop]
+        return (
+            _AmendmentState(
                 name=name,
                 path=str(path),
-                signed=False,
+                signed=signed,
                 sha256=sha,
                 detail=(
-                    f"no {AMENDMENT_1_SIGNATURE_SECTION!r} sign-off heading — the signature "
-                    "has nowhere to be recorded"
+                    "operator-signed"
+                    if signed
+                    else (
+                        f"present but UNSIGNED: {AMENDMENT_1_SIGNATURE_MARKER!r} does not "
+                        f"appear after the last {section!r} heading"
+                    )
                 ),
-            )
-        signed = AMENDMENT_1_SIGNATURE_MARKER in text[anchor:]
-        return _AmendmentState(
-            name=name,
-            path=str(path),
-            signed=signed,
-            sha256=sha,
+            ),
+            text,
+        )
+    return (
+        _AmendmentState(
             detail=(
-                "operator-signed"
-                if signed
-                else (
-                    f"present but UNSIGNED: {AMENDMENT_1_SIGNATURE_MARKER!r} does not appear "
-                    f"after the last {AMENDMENT_1_SIGNATURE_SECTION!r} heading"
-                )
+                f"no {label} document at {directory} under any of "
+                f"{list(names)} — the pre-amendment regime applies"
+            )
+        ),
+        None,
+    )
+
+
+def resolve_amendment_1(ov: _TestOverrides) -> _AmendmentState:
+    """Amendment 1's signature state (see :func:`_resolve_amendment`)."""
+    return _resolve_amendment(
+        ov,
+        names=AMENDMENT_1_NAMES,
+        section=AMENDMENT_1_SIGNATURE_SECTION,
+        label="Amendment 1",
+    )[0]
+
+
+def resolve_amendment_3(ov: _TestOverrides) -> _Amendment3State:
+    """Amendment 3's TWO surfaces: the §8 sign-off and the §9 addendum.
+
+    The §8 slice is bounded above by the §9 heading, so the addendum's own
+    ``REGISTERED — operator-signed`` marker cannot sign the amendment. The §9
+    slice is bounded below by its heading and above by the next ``"\\n## "``
+    heading (or EOF), so a section added after the addendum cannot sign it
+    either.
+
+    Three refusals, all ``operator_signature``, all in the
+    present-but-unreadable class — a surface that is THERE but cannot be read
+    is never read as "unsigned":
+
+    * §9 appears BEFORE the last §8 heading. The document's own ordering is
+      what makes the two slices disjoint; an inverted document has no
+      well-defined sign-off slice at all.
+    * §9 carries the signature marker but no 64-hex
+      ``IDENTITY_BASELINE_MANIFEST_SHA256`` line.
+    * §9 carries the marker and MORE THAN ONE such line. Read with ``findall``
+      rather than ``search`` precisely so a re-record that appended a second
+      sha cannot be silently answered with the stale first one.
+    """
+    state, text = _resolve_amendment(
+        ov,
+        names=AMENDMENT_3_NAMES,
+        section=AMENDMENT_3_SIGNATURE_SECTION,
+        label="Amendment 3",
+        end_section=AMENDMENT_3_ADDENDUM_SECTION,
+    )
+    if text is None:
+        return _Amendment3State(
+            doc=state,
+            addendum_detail=f"no Amendment 3 document — no {AMENDMENT_3_ADDENDUM_SECTION!r}",
+        )
+    anchor = _heading_anchor(text, AMENDMENT_3_ADDENDUM_SECTION)
+    if anchor < 0:
+        return _Amendment3State(
+            doc=state,
+            addendum_detail=(
+                f"no {AMENDMENT_3_ADDENDUM_SECTION!r} addendum heading — the recorded "
+                "baseline's manifest sha has nowhere to be named"
             ),
         )
-    return _AmendmentState(
-        detail=(
-            f"no Amendment 1 document at {directory} under any of "
-            f"{list(AMENDMENT_1_NAMES)} — the pre-amendment regime applies"
+    sign_anchor = _heading_anchor(text, AMENDMENT_3_SIGNATURE_SECTION)
+    if anchor < sign_anchor:
+        raise StructuralRefusal(
+            f"Amendment 3 at {state.path}: the last {AMENDMENT_3_ADDENDUM_SECTION!r} addendum "
+            f"heading precedes the last {AMENDMENT_3_SIGNATURE_SECTION!r} sign-off heading, so "
+            "the two signature slices are not disjoint and neither surface can be read",
+            precondition="operator_signature",
         )
+    stop = text.find("\n## ", anchor + 1)
+    tail = text[anchor:] if stop < 0 else text[anchor:stop]
+    if AMENDMENT_1_SIGNATURE_MARKER not in tail:
+        return _Amendment3State(
+            doc=state,
+            addendum_detail=(
+                f"addendum present but UNSIGNED: {AMENDMENT_1_SIGNATURE_MARKER!r} does not "
+                f"appear under the last {AMENDMENT_3_ADDENDUM_SECTION!r} heading"
+            ),
+        )
+    found = _ADDENDUM_SHA_RE.findall(tail)
+    if len(found) != 1:
+        raise StructuralRefusal(
+            f"Amendment 3 §9 addendum at {state.path} carries the signature marker but "
+            f"{len(found)} readable {AMENDMENT_3_ADDENDUM_KEY} lines (exactly 1 required) — a "
+            "signed surface that is present but unreadable, or that names two baselines, is "
+            "never read as unsigned and never resolved by taking the first line",
+            precondition="operator_signature",
+        )
+    if not state.signed:
+        # F33: the registered sequence is §8 first, then the re-record, then §9
+        # naming the artifact it produced. A signed §9 above an UNSIGNED §8 is an
+        # impossible state, and it used to resolve quietly to "addendum signed,
+        # amendment not in force" — inert only because every §8-gated provision is
+        # skipped, so signing §8 later would silently activate a pre-existing
+        # addendum. Refuse it: the addendum is NOT proof of chronology (a 64-hex
+        # string can be typed at any time), so the ordering must be enforced where
+        # it actually can be rather than assumed.
+        raise StructuralRefusal(
+            f"Amendment 3 at {state.path}: the §9 addendum is signed while the §8 sign-off "
+            "surface is NOT — the registered order is §8, then the re-record, then §9 naming "
+            "its manifest sha. An addendum cannot precede the signature that authorizes the "
+            "recording it names",
+            precondition="operator_signature",
+        )
+    return _Amendment3State(
+        doc=state,
+        addendum_signed=True,
+        addendum_manifest_sha256=found[0],
+        addendum_detail=f"addendum signed, naming manifest sha256 {found[0]}",
     )
 
 
@@ -977,6 +1311,12 @@ def _apply_amendment_1(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> N
     started at 1/16 of the declared parallelism would be discovered by its wall
     clock, days later, and an operator who declared 16 workers is entitled to be
     told that the flag did not take.
+
+    Amendment 3 is resolved from HERE, at the tail, on every non-refusing path.
+    It is an operator signature like Amendment 1's, it reads Amendment 1's
+    resolved state (it amends Amendment 1 §2.1 and has no meaning without it),
+    and it reads the EFFECTIVE ``W`` this function just settled — so it cannot
+    run before this one finishes.
     """
     st.amendment = resolve_amendment_1(ov)
     st.workers_declared = st.workers
@@ -1008,51 +1348,134 @@ def _apply_amendment_1(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> N
             )
         st.workers = 1
         st.ceiling_hours = FEASIBILITY_CEILING_HOURS
+    else:
+        st.ceiling_hours = AMENDMENT_1_CEILING_HOURS
+        # Amendment 1 §2.1: one corpus per task, and the derivation's three cells
+        # are ONE serial island — so there are never more than N_gen − S poolable
+        # corpora, and a W above that is a declaration the study cannot honour.
+        n_gen = gating_corpus_count(ov, amendment_in_force=True)
+        max_workers = n_gen - AMENDMENT_1_SERIAL_ISLAND_CORPORA
+        if st.workers > max_workers:
+            raise StructuralRefusal(
+                f"--workers {st.workers} exceeds the poolable corpus count "
+                f"{max_workers} = N_gen {n_gen} - the "
+                f"{AMENDMENT_1_SERIAL_ISLAND_CORPORA}-corpus "
+                "serial island (Amendment 1 §2.1: the derivation's nuisance cells run on ONE "
+                "registered bootstrap stream and are never pool tasks). A W the plan cannot "
+                "provision would make the §2.2 projection describe a run that cannot happen",
+                precondition="worker_declaration",
+            )
+        # Amendment 1 §2.1's shortfall clause. W is a DECLARATION, and a host that
+        # cannot provision it does not make the declaration true: 16 tasks on 4 CPUs
+        # take four times as long as the §2.2 projection says. So the EFFECTIVE W is
+        # the smaller of the two, and it is what the projection, the pool and the
+        # manifest all use. The re-projection's ceiling test happens at the probe,
+        # which is the first point t_corpus is known; what is decided here is which W
+        # that projection is computed at.
+        effective = min(st.workers_declared, st.workers_available)
+        if st.workers_declared > 1 and effective <= 1:
+            # A declared W>1 that degraded to serial would ALSO skip the §2.1
+            # identity gate, which only runs at W>1 — a launch precondition
+            # bypassed by a property of the host rather than by a decision. The
+            # command line keeps one meaning: if it cannot be honoured, it refuses.
+            raise StructuralRefusal(
+                f"cannot honour --workers {st.workers_declared} on this host: "
+                f"{st.workers_available} effective worker. Running it serially would also "
+                "skip the Amendment 1 §2.1 byte-identity gate, which only runs at W > 1 — a "
+                "launch precondition silently bypassed by the size of the machine. Declare "
+                "--workers 1 to run serially on purpose",
+                precondition="worker_declaration",
+            )
+        if effective < st.workers_declared:
+            print(
+                f"WORKER SHORTFALL: --workers {st.workers_declared} declared, this host offers "
+                f"{st.workers_available} — re-projecting the §6.1.6 ceiling test at the "
+                f"EFFECTIVE W={effective}",
+                file=sys.stderr,
+            )
+        st.workers = effective
+    _apply_amendment_3(cfg, ov, st)
+
+
+def _apply_amendment_3(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    """Resolve Amendment 3 and refuse every incoherent combination of its two
+    signature surfaces with the operator's flags.
+
+    Nothing here changes a registered quantity: Amendment 3 moves no parameter,
+    no ceiling, no count and no seed. What it changes is WHICH artifact the
+    §2.1 comparison reads, and the whole of that change is gated on
+    ``st.amendment_3.in_force``. With §8 unsigned this function's only effect is
+    to refuse ``--identity-baseline-dir`` as unlicensed, so the deployed digest
+    path is reached with the preflight state untouched.
+
+    The W > 1 refusals mirror the early-read condition in
+    :func:`_pre_operator_signature`, ``--feasibility-only`` exemption included:
+    the probe never opens a pool and never reaches the gate, so demanding a
+    7.4 h stored-row baseline before a 74-minute go/no-go probe would invert the
+    point of having a probe — and would silently remove the ability to price a
+    W = 16 projection, which Amendment 1 registers.
+    """
+    st.amendment_3 = resolve_amendment_3(ov)
+    a3 = st.amendment_3
+    if not a3.in_force:
+        if cfg.identity_baseline_dir is not None:
+            raise StructuralRefusal(
+                "--identity-baseline-dir names the Amendment 3 §4 stored-row custody "
+                f"location, and Amendment 3 is not in force: {a3.doc.detail}. An unsigned "
+                "tree does not acquire a new comparison subject for the §2.1 gate",
+                precondition="operator_signature",
+            )
         return
-    st.ceiling_hours = AMENDMENT_1_CEILING_HOURS
-    # Amendment 1 §2.1: one corpus per task, and the derivation's three cells
-    # are ONE serial island — so there are never more than N_gen − S poolable
-    # corpora, and a W above that is a declaration the study cannot honour.
-    n_gen = gating_corpus_count(ov, amendment_in_force=True)
-    max_workers = n_gen - AMENDMENT_1_SERIAL_ISLAND_CORPORA
-    if st.workers > max_workers:
+    if not st.amendment.in_force:
         raise StructuralRefusal(
-            f"--workers {st.workers} exceeds the poolable corpus count "
-            f"{max_workers} = N_gen {n_gen} - the {AMENDMENT_1_SERIAL_ISLAND_CORPORA}-corpus "
-            "serial island (Amendment 1 §2.1: the derivation's nuisance cells run on ONE "
-            "registered bootstrap stream and are never pool tasks). A W the plan cannot "
-            "provision would make the §2.2 projection describe a run that cannot happen",
-            precondition="worker_declaration",
+            f"Amendment 3 is signed ({a3.doc.detail}) but Amendment 1 is not in force: "
+            f"{st.amendment.detail}. Amendment 3 amends Amendment 1 §2.1 — it replaces the "
+            "subject of a comparison that only exists under Amendment 1 — so it has no "
+            "meaning in the pre-amendment regime and the driver will not invent one",
+            precondition="operator_signature",
         )
-    # Amendment 1 §2.1's shortfall clause. W is a DECLARATION, and a host that
-    # cannot provision it does not make the declaration true: 16 tasks on 4 CPUs
-    # take four times as long as the §2.2 projection says. So the EFFECTIVE W is
-    # the smaller of the two, and it is what the projection, the pool and the
-    # manifest all use. The re-projection's ceiling test happens at the probe,
-    # which is the first point t_corpus is known; what is decided here is which W
-    # that projection is computed at.
-    effective = min(st.workers_declared, st.workers_available)
-    if st.workers_declared > 1 and effective <= 1:
-        # A declared W>1 that degraded to serial would ALSO skip the §2.1
-        # identity gate, which only runs at W>1 — a launch precondition
-        # bypassed by a property of the host rather than by a decision. The
-        # command line keeps one meaning: if it cannot be honoured, it refuses.
+    if cfg.identity_baseline is not None:
         raise StructuralRefusal(
-            f"cannot honour --workers {st.workers_declared} on this host: "
-            f"{st.workers_available} effective worker. Running it serially would also skip "
-            "the Amendment 1 §2.1 byte-identity gate, which only runs at W > 1 — a launch "
-            "precondition silently bypassed by the size of the machine. Declare --workers 1 "
-            "to run serially on purpose",
-            precondition="worker_declaration",
+            "Amendment 3 is in force: the digest file named by --identity-baseline is no "
+            "longer the §2.1 reference (its digests hash instrument_sha, a stamp of this "
+            "driver's own bytes, so they refuse on a deploy rather than on a content "
+            "change). Use --identity-baseline-dir",
+            precondition="operator_signature",
         )
-    if effective < st.workers_declared:
-        print(
-            f"WORKER SHORTFALL: --workers {st.workers_declared} declared, this host offers "
-            f"{st.workers_available} — re-projecting the §6.1.6 ceiling test at the "
-            f"EFFECTIVE W={effective}",
-            file=sys.stderr,
-        )
-    st.workers = effective
+    if cfg.record_identity_baseline:
+        if cfg.identity_baseline_dir is None:
+            raise StructuralRefusal(
+                "recording a stored-row baseline under Amendment 3 requires "
+                "--identity-baseline-dir: §4 gives the custody location no default, because "
+                "six full corpora that must outlive the run are not something a driver may "
+                "guess a home for",
+                precondition="operator_signature",
+            )
+        if a3.addendum_signed:
+            raise StructuralRefusal(
+                f"Amendment 3 §9 addendum is ALREADY signed ({a3.addendum_detail}), so it "
+                "names a manifest recorded before this run — and an addendum cannot precede "
+                "the artifact it names. File a fresh addendum naming THIS recording's "
+                "manifest sha instead of re-recording under the old one",
+                precondition="operator_signature",
+            )
+        return
+    if st.workers > 1 and not cfg.feasibility_only:
+        if cfg.identity_baseline_dir is None:
+            raise StructuralRefusal(
+                f"a W={st.workers} launch under Amendment 3 requires --identity-baseline-dir: "
+                "the §2.1 gate compares this run's freshly generated rows against the stored "
+                "rows in that directory, and §4 gives it no default location",
+                precondition="operator_signature",
+            )
+        if not a3.addendum_signed:
+            raise StructuralRefusal(
+                f"Amendment 3 §9 addendum is unsigned ({a3.addendum_detail}), so no manifest "
+                "sha256 is registered and the stored-row baseline is unauthenticated. Record "
+                "the baseline with --record-identity-baseline, then sign §9 naming the "
+                "manifest sha it prints — a W > 1 launch may not begin before that",
+                precondition="operator_signature",
+            )
 
 
 # ============================================================================
@@ -1516,12 +1939,14 @@ def assert_error_rows_are_modeled(corpus: A7Corpus, *, index: int, cell: float) 
             )
 
 
-def _row_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
+def _row_sort_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
     """The canonical row ordering, defined ONCE.
 
-    :func:`make_corpus` writes its snapshot in this order and
-    :func:`corpus_digest` hashes in it, so the byte-identity gate cannot drift
-    from the thing it certifies by the two growing separate sort keys.
+    :func:`make_corpus` writes its snapshot in this order,
+    :func:`corpus_digest` hashes in it, and Amendment 3's
+    :func:`canonical_content_bytes` canonicalizes in it — so the byte-identity
+    gate cannot drift from the thing it certifies by three sort keys growing
+    apart.
     """
     return (row["stream"], row["round"], row["collection_index"], row["block"], row["slot"])
 
@@ -1625,6 +2050,19 @@ def _driver_sha() -> str:
     return _DRIVER_SHA
 
 
+def _driver_sha_uncached() -> str:
+    """Re-hash this file from disk, ignoring the cache.
+
+    Amendment 3 §6 refuses to seal a baseline if the driver moved DURING the
+    ~7.4 h recording — the 2026-09-05 19:11:57 event, where a ``git pull``
+    landed under a running process. :func:`_driver_sha` cannot witness that: it
+    caches, so calling it at the start and at the end returns the same string by
+    construction and the check would be vacuous. Resolves ``__file__`` exactly
+    as the cached twin does, so the two hash the same file.
+    """
+    return sha256_file(Path(__file__).resolve())
+
+
 _A9_MODULE_SHAS: dict[str, str] | None = None
 
 
@@ -1645,21 +2083,33 @@ def _a9_module_shas() -> dict[str, str]:
     """
     global _A9_MODULE_SHAS
     if _A9_MODULE_SHAS is None:
-        root = repo_root()
-        out: dict[str, str] = {}
-        for name in A9_COMPUTING_MODULES:
-            mod = importlib.import_module(name)
-            loaded = getattr(mod, "__file__", None)
-            if loaded is None:  # pragma: no cover - unreachable for a file-backed module
-                continue
-            path = Path(loaded).resolve()
-            try:
-                key = path.relative_to(root).as_posix()
-            except ValueError:
-                key = str(path)
-            out[key] = sha256_file(path)
-        _A9_MODULE_SHAS = out
+        _A9_MODULE_SHAS = _a9_module_shas_uncached()
     return _A9_MODULE_SHAS
+
+
+def _a9_module_shas_uncached() -> dict[str, str]:
+    """:func:`_a9_module_shas` without the cache — the same loop, no global.
+
+    The cached reader's whole justification ("nothing under
+    ``sibyl.research.rsi_experiment`` is reloaded mid-process") is a statement
+    about IMPORTS, not about the bytes on disk, and Amendment 3 §6's mid-record
+    check is about the bytes on disk. Called twice around a recording, the
+    cached reader can never differ from itself; this one can.
+    """
+    root = repo_root()
+    out: dict[str, str] = {}
+    for name in A9_COMPUTING_MODULES:
+        mod = importlib.import_module(name)
+        loaded = getattr(mod, "__file__", None)
+        if loaded is None:  # pragma: no cover - unreachable for a file-backed module
+            continue
+        path = Path(loaded).resolve()
+        try:
+            key = path.relative_to(root).as_posix()
+        except ValueError:
+            key = str(path)
+        out[key] = sha256_file(path)
+    return out
 
 
 # ============================================================================
@@ -1722,6 +2172,12 @@ class _CorpusTask:
     #: analysis-family task never carries it, so the ~11,520-row hash is paid
     #: exactly six times per parallel attempt and never 3,200 times.
     digest: bool = False
+    #: Amendment 3 §5.1's comparison subject: also return this corpus's
+    #: :func:`canonical_content_bytes`, its row count, its distinct
+    #: ``instrument_sha`` values and its ``ts`` bounds. Set only by
+    #: :func:`identity_probe_plan` under Amendment 3; False everywhere else, so
+    #: an unamended attempt ships exactly the record it always shipped.
+    content_bytes: bool = False
 
 
 @dataclass(frozen=True)
@@ -1784,6 +2240,24 @@ def reduce_task(task: _CorpusTask, corpus: A7Corpus) -> dict[str, Any]:
         rec["tau_hat"] = math.ceil(_dedust(q90(boots)) * 1000) / 1000
     if task.digest:
         rec["digest"] = corpus_digest(corpus)
+    if task.content_bytes:
+        # RETURNED, never raised. `StructuralRefusal.__init__` takes
+        # keyword-only arguments, and an exception with keyword-only init args
+        # is not guaranteed to survive the pickle round trip a pool uses to
+        # ship a worker failure home — the refusal would arrive as an
+        # unpickling error and be sealed as `corpus_generation`, blaming the
+        # generator for a schema fault. The parent re-raises it verbatim.
+        try:
+            rec["content_bytes"] = canonical_content_bytes(
+                corpus.rows,
+                where=f"fresh {task.family} r={task.index} cell={task.cell}",
+            )
+        except StructuralRefusal as exc:
+            rec["content_bytes"] = None
+            rec["content_error"] = str(exc)
+        rec["row_count"] = len(corpus.rows)
+        rec["instrument_shas"] = sorted(corpus.instrument_shas())
+        rec["ts_min"], rec["ts_max"] = _row_ts_bounds(corpus.rows)
     rec["worker_pid"] = os.getpid()
     return rec
 
@@ -2178,10 +2652,18 @@ def collect_drift_family(
 def corpus_digest(corpus: A7Corpus) -> str:
     """sha256 over the corpus's canonical row dump with ``ts`` stripped.
 
-    ``ts`` is wall-clock and is the ONLY field that legitimately differs between
-    two generations of the same corpus, so it is excluded and everything else is
-    compared. This is the profiling study's byte-identity harness, promoted from
-    a working note to the gate Amendment 1 §2.1 makes a launch precondition.
+    **PROVENANCE-BEARING BY CONSTRUCTION, and this is the pre-Amendment-3
+    comparison.** ``ts`` is the only field stripped, so the digest also hashes
+    ``instrument_sha`` — which :func:`make_corpus` stamps as ``_driver_sha()
+    [:16]``, a hash of THIS FILE. Any edit to this script therefore moves every
+    row's stamp and every digest with zero draws moved, and a gate built on this
+    digest refuses whenever the driver was deployed between recording and
+    launch. (It said "``ts`` is the ONLY field that legitimately differs
+    between two generations of the same corpus" until 2026-09-07; that was
+    false whenever the driver had changed, and Attempt 4 refused on exactly it.)
+    Amendment 3 replaces the comparison with :func:`canonical_content_bytes`
+    over a registered content allowlist; this function is retained unchanged as
+    the comparison every attempt run WITHOUT that amendment makes.
 
     Rows are sorted by :func:`_row_sort_key` — the same ordering
     :func:`make_corpus` writes its snapshot in — so the digest is a property of
@@ -2195,7 +2677,128 @@ def corpus_digest(corpus: A7Corpus) -> str:
     return h.hexdigest()
 
 
-def identity_probe_plan(ov: _TestOverrides) -> tuple[list[_CorpusTask], list[_CorpusTask]]:
+# ---------------------------------------------------------------------------
+# Amendment 3 §2/§3.3 — the registered projection and canonicalization
+# ---------------------------------------------------------------------------
+
+
+def _grid_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """The row's coordinates in the collection grid, for refusal messages. Uses
+    ``.get`` because a row that FAILED the schema check is exactly the row whose
+    coordinates a reader needs, and it may be missing keys."""
+    return tuple(row.get(k) for k in ("stream", "round", "collection_index", "block", "slot"))
+
+
+def _project_content(row: Mapping[str, Any], *, where: str) -> dict[str, Any]:
+    """Amendment 3 §2.3, FAIL-CLOSED: the row's key set must be EXACTLY the 22
+    content fields plus the 2 provenance fields, and the projection keeps the
+    content fields in registered order.
+
+    There is deliberately no denylist. A field added to the frozen collector
+    refuses here rather than being silently swept into the comparison (making
+    an unregistered quantity gate a launch) or silently dropped from it (making
+    the gate blind to a real content change). Either direction is a change to
+    what "byte-identical" means, and §2.3 registers that as an amendment-level
+    decision, not an implementation one.
+    """
+    keys = set(row)
+    if keys != _ROW_KEY_SET:
+        raise StructuralRefusal(
+            f"{where}: row key set != CONTENT_FIELDS ∪ PROVENANCE_FIELDS at grid key "
+            f"{_grid_key(row)} — missing {sorted(_ROW_KEY_SET - keys)!r}, "
+            f"extra {sorted(keys - _ROW_KEY_SET)!r}. §2.3 is fail-closed: a row schema this "
+            "amendment does not register cannot be compared under it",
+            precondition="byte_identity",
+        )
+    return {k: row[k] for k in CONTENT_FIELDS}
+
+
+def canonical_content_bytes(rows: Sequence[Mapping[str, Any]], *, where: str) -> bytes:
+    """Amendment 3 §3.3's canonicalization, named by :data:`CANONICALIZATION_ID`.
+
+    Rows sorted by :func:`_row_sort_key` (the ONE sort key this driver has),
+    each projected to :data:`CONTENT_FIELDS`, each serialized with EVERY
+    ``json.dumps`` keyword stated explicitly and terminated by a newline.
+
+    Both sides of the §5.1 comparison are produced by this one function from
+    rows one loader (``A7Corpus.load``) parsed, so the stored side's on-disk
+    encoding — which is ``make_corpus``'s default-separator snapshot, not this
+    compact one — never enters the comparison. That asymmetry is why the gate
+    never hashes or compares snapshot BYTES.
+
+    ``allow_nan=False`` makes a NaN a refusal rather than a bare ``NaN`` token
+    that no strict JSON reader accepts; ``ensure_ascii=True`` is stated rather
+    than inherited so a future default change cannot silently move both sides
+    of a comparison that claims to be byte identity.
+    """
+    out: list[bytes] = []
+    for row in sorted(rows, key=_row_sort_key):
+        payload = _project_content(row, where=where)
+        out.append(
+            json.dumps(
+                payload,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+                ensure_ascii=True,
+            ).encode("utf-8")
+            + b"\n"
+        )
+    return b"".join(out)
+
+
+def _first_content_difference(a: bytes, b: bytes) -> str:
+    """Name the FIRST place two canonical content dumps disagree — the row's
+    grid key and the field, with both values — so a refusal is diagnosable
+    without re-running a 7.4 h recording."""
+    la, lb = a.split(b"\n"), b.split(b"\n")
+    if len(la) != len(lb):
+        return f"row-count {len(la) - 1} (baseline) != {len(lb) - 1} (fresh)"
+    for i, (x, y) in enumerate(zip(la, lb, strict=True)):
+        if x == y:
+            continue
+        rx, ry = json.loads(x), json.loads(y)
+        key = _grid_key(rx)
+        for f in sorted(set(rx) | set(ry)):
+            if rx.get(f) != ry.get(f):
+                return (
+                    f"row {i} {key}: field {f!r} baseline={rx.get(f)!r:.80} != "
+                    f"fresh={ry.get(f)!r:.80}"
+                )
+    return "bytes differ but no line differs (impossible; report this)"
+
+
+def _row_ts_bounds(rows: Sequence[Mapping[str, Any]]) -> tuple[str | None, str | None]:
+    """The earliest and latest ``ts`` in a corpus, read off the UNPROJECTED
+    rows. Amendment 3 §5.3's wall-clock witness: the projection drops ``ts``
+    (it is provenance, not content), so the bounds have to be taken before it.
+
+    ``(None, None)`` when any row lacks the field, which is a schema refusal's
+    business — this function never raises, so a diagnostic cannot pre-empt the
+    refusal that actually explains the corpus.
+    """
+    stamps: list[str] = []
+    for row in rows:
+        value = row.get("ts")
+        if not isinstance(value, str):
+            return (None, None)
+        stamps.append(value)
+    if not stamps:
+        return (None, None)
+    stamps.sort()
+    return (stamps[0], stamps[-1])
+
+
+def _expected_rows(ov: _TestOverrides) -> int:
+    """The FULL collection grid's cardinality — the same Cartesian product
+    ``A7Corpus._validate`` builds, derived from the registered geometry rather
+    than typed as a literal (11,520 at registered scale)."""
+    return len(A7_STREAMS) * ov.n_rounds * (2 * ov.k_pairs) * ov.h_blocks * ov.slots_per_block
+
+
+def identity_probe_plan(
+    ov: _TestOverrides, *, content_bytes: bool = False
+) -> tuple[list[_CorpusTask], list[_CorpusTask]]:
     """The pinned probe corpora, split into ``(serial_island, poolable)``.
 
     The serial island is §3.1's FULL three-cell derivation block at ``r = 0``,
@@ -2213,13 +2816,32 @@ def identity_probe_plan(ov: _TestOverrides) -> tuple[list[_CorpusTask], list[_Co
     ``tau`` is a dummy: the probe compares corpus DIGESTS, and the reduction it
     also performs is exercised for its own sake (a seam refusal in a worker must
     surface here, not 200 hours in) with its numeric output discarded.
+
+    ``content_bytes`` additionally asks each task for its Amendment 3 canonical
+    content dump. It defaults False, so the plan an unamended attempt builds is
+    the plan it always built; only the A3 recorder and the A3 launch gate set
+    it, and an analysis-family task never carries it at any regime.
     """
     serial = [
-        _CorpusTask(index=DERIVATION_INDEX, cell=cell, family="derivation", tau=0.0, digest=True)
+        _CorpusTask(
+            index=DERIVATION_INDEX,
+            cell=cell,
+            family="derivation",
+            tau=0.0,
+            digest=True,
+            content_bytes=content_bytes,
+        )
         for cell in NUISANCE_CELLS
     ]
     poolable = [
-        _CorpusTask(index=H0_START, cell=1.0, family="h0", tau=0.0, digest=True),
+        _CorpusTask(
+            index=H0_START,
+            cell=1.0,
+            family="h0",
+            tau=0.0,
+            digest=True,
+            content_bytes=content_bytes,
+        ),
         _CorpusTask(
             index=H1_START,
             cell=1.0,
@@ -2227,6 +2849,7 @@ def identity_probe_plan(ov: _TestOverrides) -> tuple[list[_CorpusTask], list[_Co
             tau=0.0,
             drift=DriftSpec(kind="parity_asymmetric", stream=DRIFT_STREAM, delta=DELTA_DETECT),
             digest=True,
+            content_bytes=content_bytes,
         ),
         _CorpusTask(
             index=H1_PRIME_START,
@@ -2235,6 +2858,7 @@ def identity_probe_plan(ov: _TestOverrides) -> tuple[list[_CorpusTask], list[_Co
             tau=0.0,
             drift=DriftSpec(kind="parity_symmetric", stream=DRIFT_STREAM, delta=DELTA_DETECT),
             digest=True,
+            content_bytes=content_bytes,
         ),
     ]
     return serial, poolable
@@ -2248,22 +2872,71 @@ def identity_probe_corpus_count(ov: _TestOverrides) -> int:
     return len(serial) + len(poolable)
 
 
-def _probe_entry(task: _CorpusTask, rec: dict[str, Any], *, serial: bool) -> dict[str, Any]:
-    """One comparable row of the identity probe: WHICH corpus, and its digest."""
+def _probe_stem(index: int, cell: float) -> str:
+    """The per-corpus directory and filename stem of the probe plan's six slots.
+
+    ONE definition, used by the recorder's staging closure and by its published
+    filenames alike, so a stored file can never be attributed to a directory it
+    did not come from. The six plan slots are index-unique except for the
+    derivation island's three cells, which the cell disambiguates; the family is
+    deliberately absent because the generator closure
+    (``make(index, *, cell, drift)``) never sees one.
+    """
+    return f"r{index}_cell{cell}"
+
+
+def _probe_slot(task: _CorpusTask, *, serial: bool) -> dict[str, Any]:
+    """WHICH corpus a probe position is — the slot identity checked
+    positionally, in both the Amendment 1 digest gate and the Amendment 3
+    stored-row gate, before anything is compared."""
     return {
         "family": task.family,
         "index": task.index,
         "cell": task.cell,
         "drift": None if task.drift is None else task.drift.kind,
         "serial_island": serial,
-        "digest": rec["digest"],
     }
 
 
-def run_identity_probe(
-    ov: _TestOverrides, *, serial_run: _TaskRunner, poolable_run: _TaskRunner
-) -> list[dict[str, Any]]:
-    """Generate the probe corpora and return their digest rows.
+def _identity_probe_slots(ov: _TestOverrides) -> list[dict[str, Any]]:
+    """The six probe positions' slot identities, in plan order."""
+    serial, poolable = identity_probe_plan(ov)
+    return [_probe_slot(task, serial=True) for task in serial] + [
+        _probe_slot(task, serial=False) for task in poolable
+    ]
+
+
+def _probe_entry(task: _CorpusTask, rec: dict[str, Any], *, serial: bool) -> dict[str, Any]:
+    """One comparable row of the identity probe: WHICH corpus, and what was
+    measured of it.
+
+    ``content_sha256``/``row_count`` are ``None`` on the pre-Amendment-3 path
+    (nothing asked for them) and populated under Amendment 3. The RAW canonical
+    bytes never appear here: they are megabytes per corpus and this row is
+    sealed into artifacts of record.
+    """
+    return {
+        **_probe_slot(task, serial=serial),
+        "digest": rec["digest"],
+        "content_sha256": rec.get("content_sha256"),
+        "row_count": rec.get("row_count"),
+    }
+
+
+def _run_identity_probe_records(
+    ov: _TestOverrides,
+    *,
+    serial_run: _TaskRunner,
+    poolable_run: _TaskRunner,
+    content_bytes: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Generate the probe corpora and return ``(rows, records)``.
+
+    ``rows`` is the sealed, comparable probe listing :func:`run_identity_probe`
+    has always returned. ``records`` is the RAW reduced record per corpus, in
+    the same order — serial island first — which the Amendment 3 recorder and
+    launch gate need because it is where the canonical content bytes ride.
+    Callers must drop those bytes before anything is sealed.
 
     ``serial_run`` always executes in the calling process — that is the point of
     the serial island. ``poolable_run`` is the runner under test: the serial one
@@ -2271,7 +2944,7 @@ def run_identity_probe(
     The two halves are concatenated in a fixed order so the recorded and the
     re-run row lists are positionally comparable.
     """
-    serial_tasks, poolable_tasks = identity_probe_plan(ov)
+    serial_tasks, poolable_tasks = identity_probe_plan(ov, content_bytes=content_bytes)
     serial_recs = run_task_batch(serial_tasks, serial_run)
     poolable_recs = run_task_batch(poolable_tasks, poolable_run)
     # the probe rows are compared POSITIONALLY against the recorded baseline, so
@@ -2282,6 +2955,11 @@ def run_identity_probe(
     _assert_task_alignment(
         poolable_recs, poolable_tasks, what="the identity probe's pooled corpora"
     )
+    records = [*serial_recs, *poolable_recs]
+    for rec in records:
+        raw = rec.get("content_bytes")
+        if raw is not None:
+            rec["content_sha256"] = hashlib.sha256(raw).hexdigest()
     rows = [
         _probe_entry(task, rec, serial=True)
         for task, rec in zip(serial_tasks, serial_recs, strict=True)
@@ -2290,7 +2968,15 @@ def run_identity_probe(
         _probe_entry(task, rec, serial=False)
         for task, rec in zip(poolable_tasks, poolable_recs, strict=True)
     ]
-    return rows
+    return rows, records
+
+
+def run_identity_probe(
+    ov: _TestOverrides, *, serial_run: _TaskRunner, poolable_run: _TaskRunner
+) -> list[dict[str, Any]]:
+    """The Amendment 1 digest probe: the rows half of
+    :func:`_run_identity_probe_records`, with no content bytes requested."""
+    return _run_identity_probe_records(ov, serial_run=serial_run, poolable_run=poolable_run)[0]
 
 
 def identity_baseline_payload(
@@ -2484,6 +3170,668 @@ def _identity_baseline_path(cfg: _RunConfig) -> Path:
 
 
 # ============================================================================
+# Amendment 3 §3-§6 — the stored-row baseline: record it, read it, gate on it
+# ============================================================================
+
+#: Every key Amendment 3 §3.2 makes REQUIRED. A manifest missing one is not a
+#: manifest this driver knows how to read, and reading it partially would mean
+#: silently dropping whichever check the missing field feeds.
+_IDENTITY_BASELINE_MANIFEST_KEYS: tuple[str, ...] = (
+    "format",
+    "format_version",
+    "canonicalization_id",
+    "content_fields",
+    "provenance_fields",
+    "recorded_at_workers",
+    "param_sha",
+    "geometry_sha256",
+    "corpus_geometry",
+    "expected_rows_per_corpus",
+    "corpora",
+    "driver_sha256_start",
+    "driver_sha256_end",
+    "a9_module_shas_start",
+    "a9_module_shas_end",
+    "frozen_surface_sha256",
+    "amendment_1_sha256",
+    "amendment_3_sha256_at_recording",
+    "addendum_signed_at_recording",
+    "environment",
+    "recorded_at",
+    "cost",
+)
+
+#: The slot identity of one probe position, checked POSITIONALLY against the
+#: plan before anything is compared (the Amendment 1 gate's own field list).
+_PROBE_SLOT_FIELDS: tuple[str, ...] = ("family", "index", "cell", "drift", "serial_island")
+
+
+def _identity_baseline_dir(cfg: _RunConfig) -> Path:
+    """Amendment 3 §4(a): the custody location, which has no default.
+
+    ``_identity_baseline_path`` may fall back to ``out_dir`` because the digest
+    baseline is one small file this driver owns. This one holds six full corpora
+    that must OUTLIVE the run and sit outside ``out_dir``, so there is nowhere
+    the driver could honestly guess. ``_apply_amendment_3`` already refuses
+    every reachable path that would arrive here with ``None``; this is the
+    structural backstop, not the operator-facing message.
+    """
+    if cfg.identity_baseline_dir is None:  # pragma: no cover - refused upstream
+        raise StructuralRefusal(
+            "Amendment 3 §4: no --identity-baseline-dir. The stored-row custody location has "
+            "no default and the driver never guesses one",
+            precondition="operator_signature",
+        )
+    return cfg.identity_baseline_dir
+
+
+def _load_baseline_corpus(path: Path, ov: _TestOverrides, *, subject: str) -> A7Corpus:
+    """Parse a stored corpus through the STRICT loader — the same
+    ``A7Corpus.load`` call :func:`make_corpus` makes on its own snapshot.
+
+    Never a hand parser: a second parser is a second definition of what a row
+    is, and the strict loader IS a gate layer (it is what makes a dropped,
+    duplicated or foreign row a refusal rather than a shorter corpus). Its
+    failures are ``byte_identity``, not ``corpus_generation`` — nothing was
+    generated here, an artifact was read.
+    """
+    try:
+        return A7Corpus.load(
+            str(path),
+            k_pairs=ov.k_pairs,
+            h_blocks=ov.h_blocks,
+            slots_per_block=ov.slots_per_block,
+            expected_rounds=ov.n_rounds,
+        )
+    except StructuralRefusal:  # pragma: no cover - the loader raises A7CorpusError
+        raise
+    except Exception as exc:  # noqa: BLE001 — a stored artifact that will not parse
+        raise StructuralRefusal(
+            f"Amendment 3 §5: the stored baseline corpus {subject} does not load through the "
+            f"strict A7 loader — {type(exc).__name__}: {exc}",
+            precondition="byte_identity",
+        ) from exc
+
+
+def _identity_baseline_manifest(
+    directory: Path,
+    ov: _TestOverrides,
+    *,
+    slots: Sequence[Mapping[str, Any]],
+    param_sha: str,
+    geometry_sha256: str,
+    frozen_surface_sha256: Mapping[str, str],
+    driver_sha256_start: str,
+    driver_sha256_end: str,
+    a9_module_shas_start: Mapping[str, str],
+    a9_module_shas_end: Mapping[str, str],
+    amendment_1_sha256: str | None,
+    amendment_3_sha256_at_recording: str | None,
+    recorded_at: str,
+) -> dict[str, Any]:
+    """Amendment 3 §3.2's manifest, built by RE-READING every file in
+    ``directory``.
+
+    Each ``corpora`` entry's ``sha256``, ``row_count``, ``content_sha256`` and
+    ``instrument_shas`` are recomputed here from the bytes actually on disk,
+    through the strict loader and the registered canonicalizer — never copied
+    from whatever the generating worker reported. A manifest that merely
+    restated the recorder's own beliefs would agree with a corrupted directory.
+
+    ``slots`` carries the six probe positions' identity (family / index / cell /
+    drift / serial_island) plus the ``file`` each was written to, in plan order.
+    """
+    corpora: list[dict[str, Any]] = []
+    for position, slot in enumerate(slots):
+        name = str(slot["file"])
+        path = directory / name
+        data = path.read_bytes()
+        subject = f"probe{position:02d} {name}"
+        corpus = _load_baseline_corpus(path, ov, subject=subject)
+        content = canonical_content_bytes(corpus.rows, where=f"baseline {subject}")
+        corpora.append(
+            {
+                "position": position,
+                **{key: slot[key] for key in _PROBE_SLOT_FIELDS},
+                "file": name,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "row_count": len(corpus.rows),
+                "content_sha256": hashlib.sha256(content).hexdigest(),
+                "instrument_shas": sorted(corpus.instrument_shas()),
+            }
+        )
+    return {
+        "format": IDENTITY_BASELINE_FORMAT,
+        "format_version": IDENTITY_BASELINE_FORMAT_VERSION,
+        "canonicalization_id": CANONICALIZATION_ID,
+        "content_fields": list(CONTENT_FIELDS),
+        "provenance_fields": list(PROVENANCE_FIELDS),
+        "recorded_at_workers": 1,
+        "param_sha": param_sha,
+        "geometry_sha256": geometry_sha256,
+        "corpus_geometry": {
+            "k_pairs": ov.k_pairs,
+            "h_blocks": ov.h_blocks,
+            "slots_per_block": ov.slots_per_block,
+            "n_rounds": ov.n_rounds,
+        },
+        "expected_rows_per_corpus": _expected_rows(ov),
+        "corpora": corpora,
+        "driver_sha256_start": driver_sha256_start,
+        "driver_sha256_end": driver_sha256_end,
+        "a9_module_shas_start": dict(a9_module_shas_start),
+        "a9_module_shas_end": dict(a9_module_shas_end),
+        "frozen_surface_sha256": dict(frozen_surface_sha256),
+        "amendment_1_sha256": amendment_1_sha256,
+        "amendment_3_sha256_at_recording": amendment_3_sha256_at_recording,
+        # An addendum names a manifest's sha256, so it cannot be written before
+        # the manifest exists. Recording under an ALREADY-signed addendum is
+        # refused (§6), and this field is that refusal's sealed witness.
+        "addendum_signed_at_recording": False,
+        "environment": {"python": sys.version, "platform": sys.platform},
+        "recorded_at": recorded_at,
+        "cost": {
+            "corpora_generated": len(corpora),
+            "preconditions_skipped": list(BASELINE_MODE_SKIPS),
+            "why_skipped": (
+                "the §6.1.6 ceiling gates STUDIES; this mode collects no analysis family, "
+                "reaches no verdict, exits off-contract, and generates exactly the corpora "
+                "listed in 'corpora' — a bounded cost that needs no projection to bound it"
+            ),
+        },
+        # v2 §6: the per-row `instrument_sha` is `_driver_sha()[:16]`, and that
+        # reader CACHES. It is a true statement about the driver this process
+        # IMPORTED and is therefore not a witness to a mid-record deploy — only
+        # the uncached start/end pair above is. Stated here so a reader of the
+        # artifact cannot mistake row-level uniformity for that guarantee.
+        "instrument_sha_provenance": (
+            "per-row instrument_sha is the CACHED _driver_sha()[:16]; it cannot witness a "
+            "mid-record deploy. driver_sha256_start/end are uncached reads and can"
+        ),
+    }
+
+
+def _read_identity_baseline_manifest(
+    directory: Path,
+    ov: _TestOverrides,
+    st: _Preflight,
+    *,
+    require_geometry_sha: bool = True,
+) -> tuple[dict[str, Any], str]:
+    """Authenticate and validate the stored-row baseline's manifest.
+
+    The FIRST thing checked is the manifest's own sha256 against the one the
+    signed §9 addendum names, and it is checked over the RAW FILE BYTES — not
+    over a re-serialization of the parsed object, which would accept a byte
+    tamper that happens to parse identically. Everything after that is a check
+    that the artifact describes THIS study.
+
+    ``require_geometry_sha=False`` is the EARLY call, hoisted into the
+    ``operator_signature`` precondition exactly as the digest baseline's is:
+    ``param_sha`` is known there but the geometry has not been hashed yet, so a
+    missing or wrong-study baseline costs a file read rather than a 74-minute
+    sacrificial corpus. Called a second time by the gate with the geometry in
+    hand — the manifest is read at most twice, both times authenticated; the
+    rows are read once.
+    """
+    path = directory / IDENTITY_BASELINE_MANIFEST_NAME
+    if not path.exists():
+        raise StructuralRefusal(
+            f"Amendment 3 §2.1 stored-row identity gate: no baseline manifest at {path}. A "
+            "parallel run may not begin until its corpora have been shown identical to rows "
+            "recorded at W=1 — record them with --record-identity-baseline "
+            "--identity-baseline-dir, then sign the §9 addendum naming the manifest sha",
+            precondition="byte_identity",
+        )
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise StructuralRefusal(
+            f"Amendment 3 §2.1 stored-row identity gate: baseline manifest at {path} exists "
+            f"but is not readable ({exc})",
+            precondition="byte_identity",
+        ) from exc
+    manifest_sha = hashlib.sha256(raw).hexdigest()
+    want_sha = st.amendment_3.addendum_manifest_sha256
+    if manifest_sha != want_sha:
+        raise StructuralRefusal(
+            f"Amendment 3 §2.1 stored-row identity gate: the baseline manifest at {path} "
+            f"hashes to {manifest_sha}, but the signed §9 addendum names {want_sha}. The "
+            "addendum is the operator's authentication of WHICH recording gates this launch; "
+            "a directory that does not match it is not that recording",
+            precondition="byte_identity",
+        )
+    try:
+        manifest = json.loads(raw.decode("utf-8"))
+        if not isinstance(manifest, dict):
+            raise ValueError("the baseline manifest must be a JSON object")
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise StructuralRefusal(
+            f"Amendment 3 §2.1 stored-row identity gate: baseline manifest at {path} is "
+            f"unreadable ({exc})",
+            precondition="byte_identity",
+        ) from exc
+    missing = [key for key in _IDENTITY_BASELINE_MANIFEST_KEYS if key not in manifest]
+    if missing:
+        raise StructuralRefusal(
+            f"Amendment 3 §3.2 requires every manifest field; {path} is missing {missing!r}. "
+            "A partially-read manifest silently drops whichever check the absent field feeds",
+            precondition="byte_identity",
+        )
+    recorded_at = manifest["recorded_at_workers"]
+    if recorded_at != 1:
+        raise StructuralRefusal(
+            f"Amendment 3 §5.3: the baseline at {path} records "
+            f"recorded_at_workers={recorded_at!r}, not 1 — a reference recorded under "
+            "parallelism cannot be the serial side of a serial-vs-parallel comparison",
+            precondition="byte_identity",
+        )
+    want_geometry = {
+        "k_pairs": ov.k_pairs,
+        "h_blocks": ov.h_blocks,
+        "slots_per_block": ov.slots_per_block,
+        "n_rounds": ov.n_rounds,
+    }
+    checks: list[tuple[str, Any, Any]] = [
+        ("format", manifest["format"], IDENTITY_BASELINE_FORMAT),
+        ("format_version", manifest["format_version"], IDENTITY_BASELINE_FORMAT_VERSION),
+        ("canonicalization_id", manifest["canonicalization_id"], CANONICALIZATION_ID),
+        ("content_fields", manifest["content_fields"], list(CONTENT_FIELDS)),
+        ("provenance_fields", manifest["provenance_fields"], list(PROVENANCE_FIELDS)),
+        ("param_sha", manifest["param_sha"], st.param_sha),
+        ("corpus_geometry", manifest["corpus_geometry"], want_geometry),
+        ("expected_rows_per_corpus", manifest["expected_rows_per_corpus"], _expected_rows(ov)),
+        (
+            "len(corpora)",
+            len(manifest["corpora"]) if isinstance(manifest["corpora"], list) else None,
+            identity_probe_corpus_count(ov),
+        ),
+        ("driver_sha256_end", manifest["driver_sha256_end"], manifest["driver_sha256_start"]),
+    ]
+    if require_geometry_sha:
+        checks.append(("geometry_sha256", manifest["geometry_sha256"], st.geometry_sha))
+    for field_name, got, want in checks:
+        if got != want:
+            raise StructuralRefusal(
+                f"Amendment 3 §5.3: the baseline at {path} does not describe this run — "
+                f"{field_name} {got!r} != {want!r}. Stored rows are only comparable within one "
+                "parameter set, one geometry, one canonicalization and one probe plan; "
+                "re-record",
+                precondition="byte_identity",
+            )
+    # Every later reader joins `file` onto a directory path — the custody
+    # directory to hash it, and the run-local verified copy to parse it. A
+    # `corpora` entry that is not an object, or whose `file` is not a BARE
+    # filename, would therefore aim a read or a write somewhere this driver
+    # never meant to touch, and would arrive at `run`'s `except Exception` as
+    # `internal_error` — "the instrument broke" rather than "the artifact is
+    # not one this driver can read", which is the finding. Fail closed here,
+    # named, before either path is built.
+    for position, entry in enumerate(manifest["corpora"]):
+        if not isinstance(entry, Mapping):
+            raise StructuralRefusal(
+                f"Amendment 3 §3.2: the baseline at {path} lists a non-object corpora entry at "
+                f"position {position} ({type(entry).__name__})",
+                precondition="byte_identity",
+            )
+        name = entry.get("file")
+        if not isinstance(name, str) or name in ("", ".", "..") or Path(name).name != name:
+            raise StructuralRefusal(
+                f"Amendment 3 §3.2: the baseline at {path} names corpora[{position}].file "
+                f"{name!r}, which is not a bare filename. Every stored corpus lives directly "
+                "in the custody directory and is copied by that name into the run-local "
+                "verified directory; a path is not a name",
+                precondition="byte_identity",
+            )
+    return manifest, manifest_sha
+
+
+def _refuse_writable_artifacts(directory: Path, manifest: Mapping[str, Any]) -> None:
+    """Amendment 3 §4(d): the published baseline is read-only, and a file with
+    a write bit set is a custody breach whether or not its bytes still match.
+
+    Checked BEFORE any parse: the sha comparison proves what the bytes were at
+    the moment they were hashed, and a writable artifact is one that can change
+    after that.
+    """
+    targets = [directory / IDENTITY_BASELINE_MANIFEST_NAME]
+    targets += [directory / str(entry["file"]) for entry in manifest["corpora"]]
+    for path in targets:
+        try:
+            mode = path.stat().st_mode
+        except OSError as exc:  # pragma: no cover - the sha read already opened these
+            raise StructuralRefusal(
+                f"Amendment 3 §4: cannot stat the baseline artifact {path} ({exc})",
+                precondition="byte_identity",
+            ) from exc
+        if mode & 0o222:
+            raise StructuralRefusal(
+                f"Amendment 3 §4(d): the baseline artifact {path} is WRITABLE "
+                f"(st_mode={mode & 0o777:#o}). A custody artifact that can still be edited "
+                "cannot certify what a launch was gated against; the recorder seals these "
+                "0o444 and a write bit means something re-opened them",
+                precondition="byte_identity",
+            )
+
+
+def _load_stored_baseline(
+    directory: Path,
+    ov: _TestOverrides,
+    manifest: Mapping[str, Any],
+    *,
+    verified_root: Path,
+) -> list[dict[str, Any]]:
+    """Verify, copy, parse and canonicalize the six stored corpora — and
+    generate NOTHING.
+
+    Order is load → verify → project, and every step refuses before the next
+    one runs, so a tampered artifact is answered by a file read rather than by
+    six full corpus generations:
+
+    1. each file's sha256 against the manifest, checked BEFORE a byte is parsed;
+    2. the slot identity (family/index/cell/drift/serial_island) against the
+       probe plan, positionally;
+    3. the bytes copied to a run-local ``verified_root`` and parsed only from
+       there — the custody path is never read a second time, so nothing the
+       parser sees can differ from what was hashed;
+    4. the row count against both the manifest and the registered grid;
+    5. **the canonical content sha against the manifest's** — Amendment 3
+       §5 (v2 §5), and the one check that binds THIS process's canonicalizer to
+       the one that recorded. Both sides of the §5.1 comparison otherwise run
+       through the current canonicalizer, so a projection edit that dropped a
+       field would move both sides identically and the compare would pass on 21
+       fields while the manifest claimed 22. Costs nothing and forces a
+       re-record on a canonicalization change, which is what registering
+       ``canonicalization_id`` is for.
+    """
+    slots = _identity_probe_slots(ov)
+    expected_rows = int(manifest["expected_rows_per_corpus"])
+    out: list[dict[str, Any]] = []
+    for position, (entry, slot) in enumerate(zip(manifest["corpora"], slots, strict=True)):
+        name = str(entry["file"])
+        subject = (
+            f"probe{position:02d} {name} ({slot['family']} r={slot['index']} cell={slot['cell']})"
+        )
+        source = directory / name
+        if not source.exists():
+            raise StructuralRefusal(
+                f"Amendment 3 §5: the baseline manifest lists {name} at position {position} "
+                f"but no such file exists in {directory}",
+                precondition="byte_identity",
+            )
+        data = source.read_bytes()
+        got_sha = hashlib.sha256(data).hexdigest()
+        if got_sha != entry.get("sha256"):
+            raise StructuralRefusal(
+                f"Amendment 3 §5.3: the stored corpus {subject} does not match the sha256 the "
+                f"signed manifest records — manifest {entry.get('sha256')!r}, file "
+                f"{got_sha!r}. The artifact was altered after it was sealed; nothing has been "
+                "regenerated",
+                precondition="byte_identity",
+            )
+        for key in _PROBE_SLOT_FIELDS:
+            if entry.get(key) != slot[key]:
+                raise StructuralRefusal(
+                    f"Amendment 3 §5.1: {subject}: probe slot {key} "
+                    f"{entry.get(key)!r} != {slot[key]!r} — the probe plan moved, so the "
+                    "recorded corpora and this run's are not positionally comparable; "
+                    "re-record",
+                    precondition="byte_identity",
+                )
+        copy = verified_root / name
+        copy.write_bytes(data)
+        corpus = _load_baseline_corpus(copy, ov, subject=subject)
+        if len(corpus.rows) != expected_rows or len(corpus.rows) != entry.get("row_count"):
+            raise StructuralRefusal(
+                f"Amendment 3 §5.3: {subject} holds {len(corpus.rows)} rows; the manifest "
+                f"records row_count={entry.get('row_count')!r} and the registered grid is "
+                f"{expected_rows}",
+                precondition="byte_identity",
+            )
+        content = canonical_content_bytes(corpus.rows, where=f"baseline {subject}")
+        content_sha = hashlib.sha256(content).hexdigest()
+        if content_sha != entry.get("content_sha256"):
+            raise StructuralRefusal(
+                f"Amendment 3 §5.3: canonicalizing {subject} under "
+                f"{CANONICALIZATION_ID!r} yields content_sha256 {content_sha}, but the signed "
+                f"manifest records {entry.get('content_sha256')!r}. The bytes are intact, so "
+                "what moved is the CANONICALIZATION — this driver's projection or serializer "
+                "is not the one that recorded, and a comparison run through it would move "
+                "both sides identically and prove nothing. Re-record",
+                precondition="byte_identity",
+            )
+        ts_min, ts_max = _row_ts_bounds(corpus.rows)
+        out.append(
+            {
+                "subject": subject,
+                "content": content,
+                "content_sha256": content_sha,
+                "row_count": len(corpus.rows),
+                "instrument_shas": sorted(corpus.instrument_shas()),
+                "ts_min": ts_min,
+                "ts_max": ts_max,
+            }
+        )
+    return out
+
+
+def _parse_row_timestamp(value: str | None, *, subject: str) -> datetime:
+    """Parse a row's ``ts`` for the §5.3 wall-clock witness. Unparseable is a
+    refusal, never a pass: an unreadable timestamp cannot witness anything, and
+    the witness is the thing that distinguishes a regeneration from a reload."""
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise StructuralRefusal(
+            f"Amendment 3 §5.3: {subject} carries an unreadable row timestamp {value!r} "
+            f"({exc}) — the wall-clock witness cannot be evaluated",
+            precondition="byte_identity",
+        ) from exc
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def identity_gate_stored_rows(
+    cfg: _RunConfig,
+    ov: _TestOverrides,
+    st: _Preflight,
+    *,
+    serial_run: _TaskRunner,
+    poolable_run: _TaskRunner,
+) -> dict[str, Any]:
+    """Amendment 3 §5: Amendment 1 §2.1's acceptance test, with the comparison
+    subject replaced.
+
+    The gate this supersedes hashed ``instrument_sha`` — a stamp of the driver
+    file's own bytes — so it refused whenever the driver had been deployed
+    between recording and launch, with no draw moved. This one compares the
+    registered 22-field CONTENT of stored rows against the same projection of
+    freshly generated ones, and reports the driver difference instead of
+    enforcing it (§5.2, non-blocking).
+
+    Three checks keep that non-blocking stamp from turning the gate vacuous —
+    the failure mode of trusting an artifact to prove its own freshness:
+
+    * **§5.3 wall-clock witness (BLOCKING).** Every fresh corpus's earliest row
+      timestamp must be at or after the instant this gate started. A gate that
+      quietly compared the stored rows against themselves would fail it.
+    * **§5.3 process witness (BLOCKING, pooled positions only).** At least one
+      OS process other than this one must have returned work. The serial island
+      is generated in the parent by construction, so this covers positions 3-5 —
+      which are exactly the ones §2.1 asks a question about.
+    * **the canonicalization binding**, done in :func:`_load_stored_baseline`
+      before anything is generated.
+
+    A mismatch is a STRUCTURAL_REFUSAL and not a warning: a parallel run whose
+    corpora differ from the serial ones would produce a complete, plausible,
+    fully-sealed set of §6.3 artifacts describing a study nobody registered.
+    """
+    directory = _identity_baseline_dir(cfg)
+    manifest, manifest_sha = _read_identity_baseline_manifest(directory, ov, st)
+    _refuse_writable_artifacts(directory, manifest)
+    verified_root = cfg.out_dir / IDENTITY_VERIFIED_DIR
+    try:
+        shutil.rmtree(verified_root, ignore_errors=True)
+        verified_root.mkdir(parents=True)
+        stored = _load_stored_baseline(directory, ov, manifest, verified_root=verified_root)
+
+        # ---- nothing above generated anything; from here it does ------------
+        gate_started_at = datetime.now(UTC)
+        rows, records = _run_identity_probe_records(
+            ov, serial_run=serial_run, poolable_run=poolable_run, content_bytes=True
+        )
+        try:
+            _assert_regeneration_happened(st, stored, records, gate_started_at=gate_started_at)
+            mismatches: list[str] = []
+            for want, rec in zip(stored, records, strict=True):
+                fresh = rec.get("content_bytes")
+                if not isinstance(fresh, bytes) or not fresh or not want["content"]:
+                    raise StructuralRefusal(
+                        f"Amendment 3 §5.1: {want['subject']}: one side of the comparison is "
+                        f"not non-empty bytes (baseline {len(want['content'])} bytes, fresh "
+                        f"{type(fresh).__name__}). A comparison of nothing against nothing is "
+                        "not a passed gate",
+                        precondition="byte_identity",
+                    )
+                if want["content"] != fresh:
+                    mismatches.append(
+                        f"{want['subject']}: {_first_content_difference(want['content'], fresh)}"
+                    )
+            if mismatches:
+                raise StructuralRefusal(
+                    f"Amendment 3 §5.1 stored-row identity gate FAILED at W={st.workers}: "
+                    + "; ".join(mismatches)
+                    + ". Parallel generation is registered ONLY as an execution property that "
+                    "cannot move corpus bytes; a run whose bytes moved is not the registered "
+                    "study",
+                    precondition="byte_identity",
+                )
+            stamp = _identity_stamp(manifest, stored)
+        finally:
+            # megabytes per corpus, and they must never reach a sealed artifact
+            for rec in records:
+                rec.pop("content_bytes", None)
+    finally:
+        shutil.rmtree(verified_root, ignore_errors=True)
+    print(stamp["line"])
+    return {
+        "baseline_dir": str(directory),
+        "baseline_manifest_sha256": manifest_sha,
+        "addendum_manifest_sha256": st.amendment_3.addendum_manifest_sha256,
+        "workers": st.workers,
+        "n_probe_corpora": len(rows),
+        "result": "match",
+        "regime": "stored_rows",
+        "stamp": stamp,
+        "probe": rows,
+    }
+
+
+def _assert_regeneration_happened(
+    st: _Preflight,
+    stored: Sequence[Mapping[str, Any]],
+    records: Sequence[Mapping[str, Any]],
+    *,
+    gate_started_at: datetime,
+) -> None:
+    """Amendment 3 §5.3's anti-vacuity witnesses, BLOCKING.
+
+    The registered comparison is only evidence if the fresh side really was
+    generated by this process, now. The obvious test — "every fresh row's
+    ``instrument_sha`` equals this driver's" — is TAUTOLOGICAL in the registered
+    steady state: after the re-record on the merged driver the stored rows carry
+    that very sha, so reloading them would satisfy it, and for the three serial
+    positions it is doubly vacuous (same process, same cached value on both
+    sides by construction). It rides the §5.2 stamp instead, reported and not
+    enforced.
+
+    What is enforced is what a reload CANNOT fake:
+
+    * every fresh corpus's earliest ``ts`` is at or after the instant the gate
+      started, and strictly after the stored side's latest ``ts``;
+    * at least one process other than this one returned work.
+
+    The process witness covers the POOLED half only — the serial island is
+    generated in the parent by definition, and its runner is deliberately built
+    without a pid tally. Stated rather than overclaimed.
+    """
+    for want, rec in zip(stored, records, strict=True):
+        subject = want["subject"]
+        error = rec.get("content_error")
+        if error:
+            raise StructuralRefusal(str(error), precondition="byte_identity")
+        if rec.get("row_count") != want["row_count"]:
+            raise StructuralRefusal(
+                f"Amendment 3 §5.3: {subject}: the regenerated corpus holds "
+                f"{rec.get('row_count')!r} rows, the stored one {want['row_count']}",
+                precondition="byte_identity",
+            )
+        fresh_min = _parse_row_timestamp(rec.get("ts_min"), subject=f"regenerated {subject}")
+        if fresh_min < gate_started_at:
+            raise StructuralRefusal(
+                f"Amendment 3 §5.3 wall-clock witness: {subject}: the 'regenerated' corpus's "
+                f"earliest row timestamp {rec.get('ts_min')!r} PRECEDES the instant this gate "
+                f"started ({gate_started_at.isoformat()}). Those rows were not generated by "
+                "this gate — a comparison of a recorded artifact against itself passes by "
+                "construction and certifies nothing",
+                precondition="byte_identity",
+            )
+        stored_max = want.get("ts_max")
+        if stored_max is not None:
+            baseline_max = _parse_row_timestamp(stored_max, subject=f"stored {subject}")
+            if baseline_max >= fresh_min:
+                raise StructuralRefusal(
+                    f"Amendment 3 §5.3 wall-clock witness: {subject}: the stored corpus's "
+                    f"latest row timestamp {stored_max!r} is not strictly before the "
+                    f"regenerated corpus's earliest {rec.get('ts_min')!r} — the two row sets "
+                    "overlap in time and cannot be two separate generations",
+                    precondition="byte_identity",
+                )
+    foreign = st.worker_pids - {os.getpid()}
+    if not foreign:
+        raise StructuralRefusal(
+            f"Amendment 3 §5.3 process witness: no OS process other than this one "
+            f"({os.getpid()}) returned a probe corpus, yet the launch declares W={st.workers}. "
+            "The three POOLED probe positions are the serial-vs-parallel half of the "
+            "comparison; if none of them crossed a process boundary, the gate compared this "
+            "process against itself",
+            precondition="byte_identity",
+        )
+
+
+def _identity_stamp(
+    manifest: Mapping[str, Any], stored: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """Amendment 3 §5.2's driver stamp — REGISTERED AS NON-BLOCKING.
+
+    This is the honest replacement for the check Amendment 1's digest gate made
+    by accident. A driver that differs from the one that recorded is a FACT
+    worth putting in the artifact and on stdout; it is not, on its own, evidence
+    that a corpus moved — the content comparison answers that question directly,
+    and it is the only thing that decides. ``blocking`` is carried in the record
+    so a reader never has to infer it.
+    """
+    baseline_driver = str(manifest.get("driver_sha256_start"))
+    current_driver = _driver_sha()
+    same = baseline_driver == current_driver
+    observed = sorted({sha for entry in stored for sha in entry["instrument_shas"]})
+    uniform = len(observed) == 1
+    line = (
+        f"IDENTITY STAMP: baseline driver_sha256={baseline_driver[:16]} "
+        f"current={current_driver[:16]} ({'same' if same else 'DIFFERENT'}); "
+        f"stored instrument_sha uniform={uniform} {observed}"
+    )
+    return {
+        "line": line,
+        "driver_sha256_baseline": baseline_driver,
+        "driver_sha256_current": current_driver,
+        "same_driver": same,
+        "stored_instrument_sha_uniform": uniform,
+        "stored_instrument_shas": observed,
+        "blocking": False,
+    }
+
+
+# ============================================================================
 # §6.1 preconditions
 # ============================================================================
 
@@ -2618,8 +3966,19 @@ def _pre_operator_signature(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight)
     # `--feasibility-only` is exempt: it never opens a pool and never reaches
     # the gate, so demanding a 7.4 h baseline before a 74-minute go/no-go probe
     # would invert the point of having a probe at all.
+    #
+    # Under Amendment 3 the same hoist reads the same things off the stored-row
+    # MANIFEST instead — its authentication against the signed §9 addendum
+    # included, which is the cheapest and most decisive of them.
     if st.workers > 1 and not cfg.record_identity_baseline and not cfg.feasibility_only:
-        _read_identity_baseline(_identity_baseline_path(cfg), ov, st, require_geometry_sha=False)
+        if st.amendment_3.in_force:
+            _read_identity_baseline_manifest(
+                _identity_baseline_dir(cfg), ov, st, require_geometry_sha=False
+            )
+        else:
+            _read_identity_baseline(
+                _identity_baseline_path(cfg), ov, st, require_geometry_sha=False
+            )
 
 
 def _assert_catalog_owner(a7: ModuleType, root: Path) -> str:
@@ -2813,6 +4172,8 @@ def validate_paths(cfg: _RunConfig, ov: _TestOverrides) -> None:
     targets: list[tuple[str, Path]] = [("out_dir", cfg.out_dir), ("geometry", cfg.geometry)]
     if cfg.identity_baseline is not None:
         targets.append(("identity_baseline", cfg.identity_baseline))
+    if cfg.identity_baseline_dir is not None:
+        targets.append(("identity_baseline_dir", cfg.identity_baseline_dir))
     for label, raw in targets:
         path = Path(raw).resolve()
         if path == sealed or path.is_relative_to(sealed):
@@ -2820,6 +4181,28 @@ def validate_paths(cfg: _RunConfig, ov: _TestOverrides) -> None:
                 f"SEALED-CORPUS ISOLATION: --{label.replace('_', '-')} {path} resolves to or "
                 f"under the sealed run-4 corpus at {sealed}. §4.4 — the sealed corpus is never "
                 "an input and is never written to; nothing has been created",
+                precondition="path_isolation",
+            )
+    # Amendment 3 §4(b): the stored-row baseline must not overlap the run's own
+    # working set in either direction. Under `out_dir` it would be published
+    # into a tree the run rewrites, sha'd as a persisted corpus, or removed with
+    # it; containing `out_dir` it would put a run's mutable artifacts inside a
+    # directory the recorder seals 0o555 and the gate refuses write bits on.
+    if cfg.identity_baseline_dir is not None:
+        baseline_dir = Path(cfg.identity_baseline_dir).resolve()
+        out_dir = Path(cfg.out_dir).resolve()
+        overlap = (
+            "resolves to or under --out-dir"
+            if baseline_dir == out_dir or baseline_dir.is_relative_to(out_dir)
+            else ("contains --out-dir" if out_dir.is_relative_to(baseline_dir) else None)
+        )
+        if overlap is not None:
+            raise StructuralRefusal(
+                f"CUSTODY ISOLATION: --identity-baseline-dir {baseline_dir} {overlap} "
+                f"{out_dir}. Amendment 3 §4(b) keeps the stored-row baseline OUTSIDE the "
+                "run's working set — it has to outlive the run, stay read-only while the run "
+                "writes, and never be sealed as this attempt's own evidence; nothing has been "
+                "created",
                 precondition="path_isolation",
             )
 
@@ -3094,6 +4477,13 @@ def _common_metadata(cfg: _RunConfig, st: _Preflight) -> dict[str, Any]:
         "ceiling_hours": st.ceiling_hours,
         "amendment": st.amendment.name if st.amendment.in_force else None,
         "amendment_state": st.amendment.record(),
+        # ---- Amendment 3 artifacts of record (also NOT §7.5 parameters) -----
+        # Which SUBJECT the §2.1 comparison had this attempt is a regime, like
+        # W: it moves no registered quantity, and a reader of two attempts'
+        # manifests must be able to see that it changed between them.
+        "amendment_3": st.amendment_3.doc.name if st.amendment_3.in_force else None,
+        "amendment_3_state": st.amendment_3.record(),
+        "identity_gate_regime": "stored_rows" if st.amendment_3.in_force else "digest",
         "identity_attestation": st.identity_attestation,
         # the ceiling gates the PROJECTION only; this is what the run really
         # cost, elapsed at the moment this record was written
@@ -3237,6 +4627,8 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
         if cfg.feasibility_only:
             return _feasibility_only_outcome(cfg, st)
         if cfg.record_identity_baseline:
+            if st.amendment_3.in_force:
+                return _identity_baseline_rows_outcome(cfg, ov, st)
             return _identity_baseline_outcome(cfg, ov, st)
         return _run_families(cfg, ov, st)
     except StructuralRefusal as exc:
@@ -3246,18 +4638,32 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
 
 
 def _make_closure(
-    cfg: _RunConfig, ov: _TestOverrides, st: _Preflight, *, persist: bool = True
+    cfg: _RunConfig,
+    ov: _TestOverrides,
+    st: _Preflight,
+    *,
+    persist: bool = True,
+    probe_root: Path | None = None,
 ) -> Callable[..., A7Corpus]:
     """The parent-process generator. ``persist=False`` is the identity probe's:
     it regenerates ``r = 0`` at all three cells, and must NOT drop them into
     ``out_dir/corpora`` where the real derivation's retained ledgers live and
     where ``persisted_corpora_shas`` would then seal a probe artifact as
-    evidence."""
+    evidence.
+
+    ``probe_root`` is the Amendment 3 recorder's, and it is the ONE mode that
+    keeps every probe corpus: each is written under
+    ``probe_root/<probe stem>``, outside ``out_dir/corpora`` for exactly the
+    reason above, so ``persisted_corpora_shas`` still never sees probe output.
+    ``None`` — every other caller, the deployed path included — leaves the
+    persist-dir policy byte-for-byte what it was."""
     corpora_dir = cfg.out_dir / "corpora"
 
     def make(index: int, *, cell: float, drift: DriftSpec | None) -> A7Corpus:
         persist_dir = None
-        if persist and index == DERIVATION_INDEX:
+        if probe_root is not None:
+            persist_dir = probe_root / _probe_stem(index, cell)
+        elif persist and index == DERIVATION_INDEX:
             persist_dir = corpora_dir / f"r{index}_cell{cell}x"
         return make_corpus(
             index=index,
@@ -3336,6 +4742,191 @@ def _identity_baseline_outcome(cfg: _RunConfig, ov: _TestOverrides, st: _Preflig
     return IDENTITY_BASELINE_EXIT
 
 
+def _identity_baseline_rows_outcome(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
+    """Amendment 3 §6: record the six probe corpora AS ROWS at W=1, publish
+    them read-only into custody, and exit off-contract.
+
+    The publication is seal-then-rename: everything is generated into a staging
+    SIBLING of the target and the directory is renamed into place only after its
+    manifest is sealed, so a refusal — or a crash — never leaves a partial
+    baseline at the path a launch will read. Both the target and the staging
+    path must not already exist; neither is ever removed, because a directory
+    that is already there is either a previous baseline (which §4 says is
+    written once) or something that is not this driver's to delete.
+
+    Two refusals sit between generation and the seal:
+
+    * the parent re-loads each just-written snapshot through the strict loader
+      and re-canonicalizes it, and refuses unless the bytes agree with what the
+      generating worker computed. A loader/canonicalizer divergence therefore
+      cannot be SEALED, only refused — the recording is where that has to be
+      caught, since after publication both sides of every future comparison run
+      through the same code.
+    * the driver's and the A9 modules' sha256 are re-read UNCACHED at the end
+      and must equal the start reads. ~7.4 h is long enough for a ``git pull``
+      to land under a running process; that happened on 2026-09-05 19:11:57.
+    """
+    target = _identity_baseline_dir(cfg)
+    staging = target.with_name(target.name + IDENTITY_BASELINE_STAGING_SUFFIX)
+    if target.exists():
+        raise StructuralRefusal(
+            f"Amendment 3 §4(c): the identity baseline directory {target} already exists. A "
+            "baseline is written ONCE into a fresh custody location — overwriting one would "
+            "destroy the artifact some prior launch was gated against. Choose a new location",
+            precondition="byte_identity",
+        )
+    if staging.exists():
+        # Never removed for us by us: a staging directory that is ALREADY there
+        # when a recording starts was left by a process this one killed nothing
+        # of — a SIGKILL'd recorder, or another writer entirely — and deleting
+        # someone else's unsealed corpora to make room is not this driver's
+        # call. A staging directory THIS run creates is cleaned up in the
+        # finally below, so the ordinary refusal path leaves nothing to trip on.
+        raise StructuralRefusal(
+            f"Amendment 3 §4(c): the staging directory {staging} already exists — a killed "
+            "recording left it, or something else owns that path. It is not removed "
+            "automatically; inspect it and move it aside",
+            precondition="byte_identity",
+        )
+    driver_start = _driver_sha_uncached()
+    modules_start = _a9_module_shas_uncached()
+    recorded_at = datetime.now(UTC).isoformat()
+    stage_root = cfg.out_dir / IDENTITY_PROBE_STAGE_DIR
+    records: list[dict[str, Any]] = []
+    try:
+        serial = serial_task_runner(
+            _make_closure(cfg, ov, st, persist=False, probe_root=stage_root),
+            observed_pids=st.worker_pids,
+        )
+        rows, records = _run_identity_probe_records(
+            ov, serial_run=serial, poolable_run=serial, content_bytes=True
+        )
+        slots = _identity_probe_slots(ov)
+        plan_serial, plan_poolable = identity_probe_plan(ov, content_bytes=True)
+        plan = [*plan_serial, *plan_poolable]
+        staging.mkdir(parents=True)
+        for position, (task, slot, rec) in enumerate(zip(plan, slots, records, strict=True)):
+            subject = f"probe{position:02d} {task.family} r={task.index} cell={task.cell}"
+            error = rec.get("content_error")
+            if error:
+                raise StructuralRefusal(str(error), precondition="byte_identity")
+            stem = _probe_stem(task.index, task.cell)
+            source = stage_root / stem / "corpus_snapshot.jsonl"
+            data = source.read_bytes()
+            # re-read through the SAME strict loader, re-canonicalize in the
+            # PARENT, and require agreement with the worker. Deliberately a
+            # refusal and not an `assert`: `-O` strips asserts, and run()'s
+            # `except Exception` would seal an AssertionError as
+            # `internal_error` — "the instrument broke" rather than "the
+            # instrument disagreed with itself", which is the finding.
+            reloaded = _load_baseline_corpus(source, ov, subject=subject)
+            parent_bytes = canonical_content_bytes(reloaded.rows, where=f"reloaded {subject}")
+            if parent_bytes != rec.get("content_bytes"):
+                raise StructuralRefusal(
+                    f"Amendment 3 §6: {subject}: the canonical content the generating worker "
+                    "computed differs from what the parent computes after re-loading the "
+                    "same snapshot through the strict loader — "
+                    f"{_first_content_difference(parent_bytes, rec.get('content_bytes') or b'')}"
+                    ". A loader/canonicalizer divergence must never be sealed: after "
+                    "publication both sides of every comparison run through this code",
+                    precondition="byte_identity",
+                )
+            if rec.get("instrument_shas") != [driver_start[:16]]:
+                raise StructuralRefusal(
+                    f"Amendment 3 §6: {subject}: rows carry instrument_sha "
+                    f"{rec.get('instrument_shas')!r}, not the driver hashed at recording "
+                    f"start ({driver_start[:16]!r}) — a deploy landed mid-record",
+                    precondition="byte_identity",
+                )
+            name = f"probe{position:02d}_{stem}.jsonl"
+            # a byte COPY: the published file is exactly what make_corpus wrote,
+            # never a re-serialization, so nothing about this driver's JSON
+            # settings can enter the artifact
+            (staging / name).write_bytes(data)
+            slot["file"] = name
+        driver_end = _driver_sha_uncached()
+        modules_end = _a9_module_shas_uncached()
+        if driver_end != driver_start or modules_end != modules_start:
+            raise StructuralRefusal(
+                f"Amendment 3 §6: the instrument moved DURING this recording — driver "
+                f"{driver_start[:16]} -> {driver_end[:16]}, a9 modules "
+                f"{'unchanged' if modules_end == modules_start else 'CHANGED'}. Refusing to "
+                "seal: half these corpora were generated by one instrument and half by "
+                "another, and nothing downstream could tell which",
+                precondition="byte_identity",
+            )
+        manifest = _identity_baseline_manifest(
+            staging,
+            ov,
+            slots=slots,
+            param_sha=st.param_sha,
+            geometry_sha256=st.geometry_sha,
+            frozen_surface_sha256=st.frozen_sha,
+            driver_sha256_start=driver_start,
+            driver_sha256_end=driver_end,
+            a9_module_shas_start=modules_start,
+            a9_module_shas_end=modules_end,
+            amendment_1_sha256=st.amendment.sha256,
+            amendment_3_sha256_at_recording=st.amendment_3.doc.sha256,
+            recorded_at=recorded_at,
+        )
+        manifest_sha = write_sealed(staging / IDENTITY_BASELINE_MANIFEST_NAME, manifest)
+        for child in sorted(staging.iterdir()):
+            child.chmod(0o444)
+        staging.chmod(0o555)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # atomic publication: a partial recording never appears at `target`
+        os.rename(staging, target)
+    finally:
+        # ALWAYS, not only on success. A refusal that left six full unsealed
+        # corpora in the working set would leave gigabytes nothing records and
+        # nothing reads (they sit outside out_dir/corpora, so
+        # `persisted_corpora_shas` never sees them either) — and a staging
+        # directory left behind would additionally make the RETRY refuse on the
+        # "already exists" rule above, so the operator would have to clean up
+        # after a refusal before being allowed to act on it. The successful path
+        # renames `staging` away, so this only ever fires on the refusal path,
+        # and only on a directory this run created.
+        shutil.rmtree(stage_root, ignore_errors=True)
+        if staging.exists():
+            staging.chmod(0o755)
+            shutil.rmtree(staging, ignore_errors=True)
+        # megabytes per corpus; nothing sealed may carry them
+        for rec in records:
+            rec.pop("content_bytes", None)
+    param_file = seal_parameter_file(cfg, st.param_set)
+    st.identity_attestation = {
+        "baseline_dir": str(target),
+        "baseline_manifest_sha256": manifest_sha,
+        "workers": 1,
+        "n_probe_corpora": len(rows),
+        "result": "recorded_rows",
+        "regime": "stored_rows",
+        "identity_probe_stage_removed": not stage_root.exists(),
+        "probe": rows,
+    }
+    record = build_manifest(
+        artifacts={
+            IDENTITY_BASELINE_MANIFEST_NAME: manifest_sha,
+            PARAMETER_FILE_NAME: param_file["sha256"],
+        },
+        binding_cell=None,
+        param_sha=st.param_sha,
+        attempt=st.attempt,
+        metadata={
+            "mode": "identity_baseline_rows",
+            "parameter_file": param_file,
+            **_common_metadata(cfg, st),
+        },
+    )
+    write_sealed(cfg.out_dir / MANIFEST_FILE_NAME, {"attempts": [*st.prior_attempts, record]})
+    print(IDENTITY_BASELINE_BANNER)
+    print(json.dumps({"baseline_dir": str(target), "probe": rows}, indent=2))
+    # the line the operator copies into the Amendment 3 §9 addendum
+    print(f"{AMENDMENT_3_ADDENDUM_KEY}: {manifest_sha}")
+    return IDENTITY_BASELINE_EXIT
+
+
 def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
     fams = analysis_families(ov)
     make = _make_closure(cfg, ov, st)
@@ -3346,7 +4937,10 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
     # baseline path. The probe regenerates its corpora without persisting them,
     # so it can never overwrite the two §4.3-retained ledgers.
     if st.workers > 1:
-        st.identity_attestation = identity_gate(
+        # Amendment 3 §5.1 replaces the comparison SUBJECT — stored rows rather
+        # than provenance-bearing digests — and nothing else about this call.
+        gate = identity_gate_stored_rows if st.amendment_3.in_force else identity_gate
+        st.identity_attestation = gate(
             cfg,
             ov,
             st,
@@ -3772,6 +5366,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="where the W=1 byte-identity baseline is written and read "
         f"(default: <out-dir>/{IDENTITY_BASELINE_FILE_NAME})",
     )
+    ap.add_argument(
+        "--identity-baseline-dir",
+        default=None,
+        metavar="PATH",
+        help="Amendment 3 stored-row baseline directory. Custody: no default, must sit "
+        "outside --out-dir (and not contain it), is written ONCE and sealed read-only. "
+        "Required by --record-identity-baseline and by any --workers > 1 launch whenever "
+        "Amendment 3 is in force; refuses when it is not",
+    )
     return ap
 
 
@@ -3804,6 +5407,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             "--workers > 1 and WRITES under --record-identity-baseline; at W=1 with neither "
             "it would be silently ignored"
         )
+    if args.identity_baseline_dir and args.feasibility_only:
+        ap.error(
+            "--identity-baseline-dir is never read under --feasibility-only (the probe "
+            "prices the Amendment 3 gate but does not run it); drop the flag or run the "
+            "full study"
+        )
+    if args.identity_baseline_dir and args.identity_baseline:
+        ap.error(
+            "--identity-baseline (Amendment 1's digest file) and --identity-baseline-dir "
+            "(Amendment 3's stored rows) name the two DIFFERENT subjects the §2.1 gate can "
+            "compare, and exactly one of them is in force; passing both leaves it to the "
+            "signature state which flag was ignored"
+        )
+    if args.identity_baseline_dir and int(args.workers) == 1 and not args.record_identity_baseline:
+        ap.error(
+            "--identity-baseline-dir names the directory the Amendment 3 §2.1 gate READS at "
+            "--workers > 1 and WRITES under --record-identity-baseline; at W=1 with neither "
+            "it would be silently ignored"
+        )
     cfg = _RunConfig(
         out_dir=Path(args.out_dir).resolve(),
         geometry=Path(args.geometry).resolve(),
@@ -3812,6 +5434,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         record_identity_baseline=bool(args.record_identity_baseline),
         identity_baseline=(
             Path(args.identity_baseline).resolve() if args.identity_baseline else None
+        ),
+        identity_baseline_dir=(
+            Path(args.identity_baseline_dir).resolve() if args.identity_baseline_dir else None
         ),
     )
     return run(cfg, _TestOverrides())

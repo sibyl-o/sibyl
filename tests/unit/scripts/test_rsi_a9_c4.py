@@ -30,9 +30,13 @@ import math
 import os
 import random
 import re
+import shutil
+import stat
 import sys
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -44,7 +48,7 @@ from sibyl.research.rsi_experiment.a7_collector import (
     A7_STREAMS,
     world_block_id,
 )
-from sibyl.research.rsi_experiment.a7_constants import TOKEN_RENDERINGS
+from sibyl.research.rsi_experiment.a7_constants import TOKEN_RENDERINGS, margin_bucket
 from sibyl.research.rsi_experiment.a7_corpus import A7Corpus
 from sibyl.research.rsi_experiment.a9_seam import A9DriftRefusal
 from sibyl.research.rsi_experiment.collector import unit_map
@@ -3453,10 +3457,20 @@ def test_validate_paths_covers_every_operator_supplied_path():
     must enumerate every path the operator can aim at the filesystem, and the
     set of those paths is a property of ``_RunConfig``."""
     src = inspect.getsource(drv.validate_paths)
-    for label in ("out_dir", "geometry", "identity_baseline"):
+    for label in ("out_dir", "geometry", "identity_baseline", "identity_baseline_dir"):
         assert f'"{label}"' in src, label
     path_fields = {f.name for f in dataclasses.fields(drv._RunConfig) if "Path" in str(f.type)}
-    assert path_fields == {"out_dir", "geometry", "identity_baseline"}
+    assert path_fields == {
+        "out_dir",
+        "geometry",
+        "identity_baseline",
+        # Amendment 3 §4's custody directory is the FOURTH path an operator can
+        # aim at the filesystem, and it belongs here for the same reason
+        # `identity_baseline` does: the recorder does `mkdir(parents=True)` on
+        # it, so one pointed under the sealed root would CREATE
+        # `data/research/rsi_run4_a7` and brick every later launch.
+        "identity_baseline_dir",
+    }
 
 
 def test_the_amendment_state_default_does_not_CLAIM_a_search_that_never_RAN(tmp_path):
@@ -3929,3 +3943,2076 @@ def test_identity_baseline_under_feasibility_only_refuses(tmp_path, capsys):
         )
     assert exc.value.code == 1
     assert "never read under --feasibility-only" in capsys.readouterr().err
+
+
+# ==========================================================================
+# Amendment 3 (2026-09-07) — the §2.1 gate compares STORED ROWS
+# ==========================================================================
+#
+# The whole of this block exercises the REAL call sites: the artifact is built
+# by `drv.run` in `--record-identity-baseline` mode and the gate is exercised by
+# `drv.run` at W=2. Nothing here calls `identity_gate_stored_rows` directly,
+# because the thing under test is a LAUNCH PRECONDITION and half of what could
+# break it is the wiring (which regime is selected, when the manifest is read,
+# what is generated before what is verified) rather than the comparison itself.
+#
+# The Amendment 3 document lands in `docs/preregistration/` UNSIGNED, so every
+# test here drives a FIXTURE through the `amendment_dir` override.
+# `test_the_real_amendment_3_signature_state_matches_its_front_matter` is the
+# one test that reads the real file, and it is the only thing standing between
+# a doc-shape regression and a driver that reads a DRAFT as signed.
+
+#: Everything before the two signature surfaces. Deliberately carries an
+#: explanatory §7 — the section the amendment puts its signing procedure in —
+#: to pin that prose ABOUT signing never signs anything. The literal marker
+#: string must appear nowhere above `## §8`.
+_A3_PREAMBLE = """# A9/C4 Amendment 3 — the §2.1 gate compares stored rows
+
+**Status: DRAFT — unsigned.** Two operator surfaces, in this order and only
+this order: the sign-off surface is `§8`, the identity-baseline addendum `§9`.
+
+## §2 Registered row-field allowlist
+
+The comparison subject is the registered 22-field content allowlist.
+
+## §7 What this amendment cannot do, and how it is signed
+
+The operator signs `§8`; the §6 re-record then runs and prints a manifest sha;
+the operator signs `§9` naming that sha. The status marker itself appears
+nowhere in this section — a document that merely DISCUSSES being signed is not
+signed.
+
+"""
+
+_A3_SIGN_OFF_SIGNED = """## §8 Sign-off surface
+
+```
+STATUS: REGISTERED — operator-signed. Signature effected by the operator-authorized merge of PR #9999.
+A9-A3-Q1 (replace the §2.1 comparison subject): CONFIRMED — operator word "go", 2026-09-07 09:00 ET
+signed_by: dro (operator)
+signed_at: 2026-09-07 (merge of PR #9999)
+```
+
+"""
+
+_A3_SIGN_OFF_UNSIGNED = """## §8 Sign-off surface
+
+```
+STATUS: DRAFT — unsigned
+A9-A3-Q1 (replace the §2.1 comparison subject): PENDING
+signed_by:
+signed_at:
+```
+
+"""
+
+_A3_ADDENDUM_PENDING = """## §9 Addendum — identity baseline manifest
+
+```
+STATUS: PENDING — the baseline has not been recorded; no manifest sha is named
+```
+"""
+
+#: The §9 trap: the addendum carries the marker and a sha, but §8 does not.
+#: With an UNBOUNDED §8 slice this document resolves as a signed amendment.
+_A3_ADDENDUM_SIGNED_TEMPLATE = """## §9 Addendum — identity baseline manifest
+
+```
+STATUS: REGISTERED — operator-signed. Signature effected by the operator-authorized merge of PR #9998.
+IDENTITY_BASELINE_MANIFEST_SHA256: {sha}
+IDENTITY_BASELINE_RECORDED_AT: 2026-09-07T00:00:00+00:00
+signed_by: dro (operator)
+signed_at: 2026-09-07 (merge of PR #9998)
+```
+"""
+
+_A3_ADDENDUM_MARKER_WITHOUT_SHA = """## §9 Addendum — identity baseline manifest
+
+```
+STATUS: REGISTERED — operator-signed. Signature effected by the operator-authorized merge of PR #9998.
+signed_by: dro (operator)
+```
+"""
+
+
+def _a3_addendum(sha: str) -> str:
+    return _A3_ADDENDUM_SIGNED_TEMPLATE.format(sha=sha)
+
+
+def _a3_doc(*, sign_off: str = _A3_SIGN_OFF_SIGNED, addendum: str = _A3_ADDENDUM_PENDING) -> str:
+    return _A3_PREAMBLE + sign_off + addendum
+
+
+#: §8 signed, §9 PENDING — the middle state the amendment describes: recording
+#: is licensed and every W>1 launch refuses.
+_A3_SIGNED = _a3_doc()
+_A3_UNSIGNED = _a3_doc(sign_off=_A3_SIGN_OFF_UNSIGNED)
+#: The marker appears ONLY under §9. §8 must still read UNSIGNED.
+_A3_MARKER_ONLY_IN_ADDENDUM = _a3_doc(
+    sign_off=_A3_SIGN_OFF_UNSIGNED, addendum=_a3_addendum("a" * 64)
+)
+
+
+def _plant(tmp_path: Path, *, a1: str = _AMENDMENT_SIGNED, a3: str | None = None, a3_name=None):
+    """Both amendment documents in the ONE ``amendment_dir`` the driver reads.
+
+    Amendment 1 defaults to SIGNED because Amendment 3 amends an Amendment 1
+    provision and the driver refuses it in the pre-amendment regime — so an A1
+    that is merely absent would make every A3 test a test of that refusal.
+    """
+    directory = _write_amendment(tmp_path, a1)
+    if a3 is not None:
+        (directory / (a3_name or drv.AMENDMENT_3_NAMES[0])).write_text(a3, encoding="utf-8")
+    return directory
+
+
+def _sign_addendum(directory: Path, manifest_sha: str, *, sign_off: str = _A3_SIGN_OFF_SIGNED):
+    """Rewrite the planted Amendment 3 so its §9 names ``manifest_sha``."""
+    (directory / drv.AMENDMENT_3_NAMES[0]).write_text(
+        _a3_doc(sign_off=sign_off, addendum=_a3_addendum(manifest_sha)), encoding="utf-8"
+    )
+
+
+# ---------------- custody artifact helpers --------------------------------
+
+
+def _unlock(directory: Path) -> None:
+    """Undo the recorder's 0o555/0o444 seal so a test can tamper. Every test
+    that does this re-seals before launching, because the gate refuses a
+    writable artifact and would otherwise answer with the WRONG mechanism."""
+    directory.chmod(0o755)
+    for path in directory.iterdir():
+        path.chmod(0o644)
+
+
+def _seal(directory: Path, manifest: dict) -> str:
+    """Write the manifest through the driver's own sealer and restore the
+    read-only custody mode. Returns the sha the §9 addendum must name."""
+    _unlock(directory)
+    sha = drv.write_sealed(directory / drv.IDENTITY_BASELINE_MANIFEST_NAME, manifest)
+    for path in directory.iterdir():
+        path.chmod(0o444)
+    directory.chmod(0o555)
+    return sha
+
+
+def _read_rows(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _write_rows(path: Path, rows: list[dict]) -> None:
+    # `make_corpus`'s own snapshot encoding: default separators, insertion
+    # order, one row per line (:1971). A re-serialization in any OTHER encoding
+    # would move the file sha for a reason that has nothing to do with content.
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def _rewrite_corpus(directory: Path, name: str, mutate) -> None:
+    _unlock(directory)
+    path = directory / name
+    rows = _read_rows(path)
+    mutate(rows)
+    _write_rows(path, rows)
+
+
+def _rebuild_manifest(directory: Path, base: dict, ov) -> dict:
+    """Rebuild the manifest with the driver's OWN builder, which re-reads every
+    file in ``directory`` through the strict loader and the registered
+    canonicalizer. A hand-written manifest would agree with a corrupted
+    directory by construction; this one cannot."""
+    slots = drv._identity_probe_slots(ov)
+    for slot, entry in zip(slots, base["corpora"], strict=True):
+        slot["file"] = entry["file"]
+    return drv._identity_baseline_manifest(
+        directory,
+        ov,
+        slots=slots,
+        param_sha=base["param_sha"],
+        geometry_sha256=base["geometry_sha256"],
+        frozen_surface_sha256=base["frozen_surface_sha256"],
+        driver_sha256_start=base["driver_sha256_start"],
+        driver_sha256_end=base["driver_sha256_end"],
+        a9_module_shas_start=base["a9_module_shas_start"],
+        a9_module_shas_end=base["a9_module_shas_end"],
+        amendment_1_sha256=base["amendment_1_sha256"],
+        amendment_3_sha256_at_recording=base["amendment_3_sha256_at_recording"],
+        recorded_at=base["recorded_at"],
+    )
+
+
+def _rehash_custody(directory: Path, manifest: dict) -> dict:
+    """Patch ONLY each file's custody sha256, leaving ``row_count`` and
+    ``content_sha256`` as recorded.
+
+    Needed because the production builder REFUSES on a corpus that no longer
+    loads — which is itself the finding for the loader-visible half of the
+    mutation matrix: the recorder could not have sealed such a corpus, so those
+    legs have to be staged by hand at the one field the tamper invalidates.
+    """
+    for entry in manifest["corpora"]:
+        entry["sha256"] = hashlib.sha256((directory / entry["file"]).read_bytes()).hexdigest()
+    return manifest
+
+
+class _Baseline(NamedTuple):
+    dir: Path
+    manifest: dict
+    sha: str
+    ov: object
+    out_dir: Path
+
+
+@pytest.fixture(scope="module")
+def a3_baseline(tmp_path_factory):
+    """ONE real ``--record-identity-baseline`` run, shared by the whole block.
+
+    Recording is the expensive half and is the same real code path every time,
+    so it runs once; every test that tampers takes a private ``copytree`` of it
+    (``a3_custody``) and the shared artifact is never mutated.
+    """
+    root = tmp_path_factory.mktemp("a3_baseline")
+    directory = _plant(root, a3=_A3_SIGNED)
+    cfg, ov = _parallel_env(root, "rec", amendment_dir=directory)
+    custody = root / "custody" / "baseline"
+    cfg = dataclasses.replace(cfg, record_identity_baseline=True, identity_baseline_dir=custody)
+    assert drv.run(cfg, ov) == drv.IDENTITY_BASELINE_EXIT
+    raw = (custody / drv.IDENTITY_BASELINE_MANIFEST_NAME).read_bytes()
+    yield _Baseline(
+        dir=custody,
+        manifest=json.loads(raw),
+        sha=hashlib.sha256(raw).hexdigest(),
+        ov=ov,
+        out_dir=cfg.out_dir,
+    )
+    _unlock(custody)
+
+
+@pytest.fixture
+def a3_custody(tmp_path, a3_baseline):
+    """A private, writable-on-teardown copy of the recorded baseline."""
+    made: list[Path] = []
+
+    def copy(name: str = "baseline") -> Path:
+        dest = tmp_path / "custody" / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(a3_baseline.dir, dest)
+        made.append(dest)
+        return dest
+
+    yield copy
+    for path in made:
+        if path.exists():
+            _unlock(path)
+
+
+def _launch_w2(tmp_path, directory, baseline_dir, monkeypatch, *, out="w2", workers=2, **over):
+    """A real W>1 launch through ``drv.run``. Returns (rc, verdict, metadata)."""
+    _pin_concurrency(monkeypatch, 4)
+    cfg, ov = _parallel_env(tmp_path, out, amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, workers=workers, identity_baseline_dir=baseline_dir, **over)
+    rc = drv.run(cfg, ov)
+    verdict_path = cfg.out_dir / "verdict.json"
+    verdict = json.loads(verdict_path.read_text()) if verdict_path.exists() else None
+    attempts = json.loads((cfg.out_dir / drv.MANIFEST_FILE_NAME).read_text())["attempts"]
+    return rc, verdict, attempts[-1]["metadata"]
+
+
+def _forbid_regeneration(monkeypatch) -> None:
+    """v2 §9.2's tripwire, and the ONLY sound evidence that a refusal happened
+    before anything was generated.
+
+    "``out_dir/corpora`` holds only r1001" proves nothing here: the identity
+    probe writes to ``corpora`` in NO mode — the gate's serial half is built
+    with ``persist=False`` and the pooled half hands its workers
+    ``persist_dir=None`` — so that assertion is true whether the probe ran zero
+    times or six. Precedent: ``test_a_serial_run_never_builds_a_pool``.
+    """
+    monkeypatch.setattr(
+        drv,
+        "_run_identity_probe_records",
+        lambda *a, **k: pytest.fail("the gate regenerated before verifying the artifact"),
+    )
+
+
+# ---------------- resolving Amendment 3's two surfaces --------------------
+
+
+def test_a3_absent_is_the_quiet_pre_amendment_state(tmp_path):
+    directory = _plant(tmp_path)
+    _, ov = _mini_env(tmp_path, amendment_dir=directory)
+    state = drv.resolve_amendment_3(ov)
+    assert state.in_force is False
+    assert state.addendum_signed is False
+    assert state.addendum_manifest_sha256 is None
+    assert "no Amendment 3 document" in state.doc.detail
+
+
+def test_a3_an_unsigned_draft_is_present_but_not_in_force(tmp_path):
+    directory = _plant(tmp_path, a3=_A3_UNSIGNED)
+    _, ov = _mini_env(tmp_path, amendment_dir=directory)
+    state = drv.resolve_amendment_3(ov)
+    assert state.in_force is False
+    assert state.doc.name == drv.AMENDMENT_3_NAMES[0]
+    assert "UNSIGNED" in state.doc.detail
+    assert state.addendum_signed is False
+
+
+def test_a3_a_marker_only_in_the_addendum_does_not_sign_the_amendment(tmp_path):
+    """The §8 signature slice is bounded ABOVE by the §9 heading. Without that
+    bound the addendum's own ``REGISTERED — operator-signed`` line — which every
+    real signed §9 carries — would silently sign the amendment itself, and no
+    W=1 test could see it because Amendment 3 at W=1 is inert by design.
+
+    Panel F33 changed what this state DOES, not what it means. A signed §9 over
+    an unsigned §8 used to resolve quietly to (not-in-force, addendum-signed) —
+    inert only because the §8-gated provisions are skipped, so signing §8 later
+    would activate a pre-existing addendum. It now REFUSES.
+
+    The refusal is itself the proof of the bound: it fires on ``not
+    state.signed``, so had the addendum's marker leaked across the §9 heading
+    and signed §8, this call would return a happily-signed state instead of
+    raising. Reaching the refusal means the bound held.
+    """
+    directory = _plant(tmp_path, a3=_A3_MARKER_ONLY_IN_ADDENDUM)
+    _, ov = _mini_env(tmp_path, amendment_dir=directory)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.resolve_amendment_3(ov)
+    assert exc.value.precondition == "operator_signature"
+    detail = str(exc.value)
+    assert "§9 addendum is signed while the §8 sign-off" in detail, detail
+    assert "cannot precede the signature" in detail, detail
+
+
+def test_a3_a_later_inline_mention_of_the_heading_cannot_move_the_signature_bound(tmp_path):
+    """Panel F33, and a hole the earlier `rfind` really did leave open.
+
+    The slices used to be delimited by ``text.rfind("## §9")`` — a bare substring
+    search. Put an ordinary editorial sentence mentioning the heading AFTER the
+    real §9 block and that search returns the PROSE offset, which is later than
+    the real heading. The §8 slice then runs past §9 and swallows the addendum's
+    marker, so an UNSIGNED §8 reads as signed. Simulated against this fixture,
+    the old expression yields exactly that.
+
+    ``_heading_anchor`` only matches a heading at the start of a line, so the
+    inline mention is invisible to it and the bound stays where the document put
+    it. Asserted here on the SLICES themselves, not merely on the outcome — the
+    outcome is a refusal for the ordering rule either way, which would mask a
+    regression in the bound.
+    """
+    marker = drv.AMENDMENT_1_SIGNATURE_MARKER
+    doc = (
+        "# A3\n\n## §8 Sign-off\n```\nSTATUS: DRAFT — unsigned\n```\n\n"
+        f"## §9 Addendum\n```\nSTATUS: {marker}\n"
+        f"IDENTITY_BASELINE_MANIFEST_SHA256: {'a' * 64}\n```\n\n"
+        "Editorial note: the bound above is the ## §9 heading, as described.\n"
+    )
+    # the defect, reproduced: the retired expression pulls the bound into the prose
+    old_anchor, old_bound = doc.rfind("## §8"), doc.rfind("## §9")
+    old_stop = old_bound if old_bound > old_anchor else len(doc)
+    assert marker in doc[old_anchor:old_stop], "fixture no longer reproduces the old hole"
+
+    # the fix: a heading is a heading, so the bound is the real §9
+    new_anchor = drv._heading_anchor(doc, "## §8")
+    new_bound = drv._heading_anchor(doc, "## §9")
+    new_stop = new_bound if new_bound > new_anchor else len(doc)
+    assert marker not in doc[new_anchor:new_stop]
+
+
+def test_a3_is_signed_under_either_filename(tmp_path):
+    for name in drv.AMENDMENT_3_NAMES:
+        box = tmp_path / f"box-{name[:5]}"
+        box.mkdir()
+        directory = _plant(box, a3=_A3_SIGNED, a3_name=name)
+        _, ov = _mini_env(box, amendment_dir=directory)
+        state = drv.resolve_amendment_3(ov)
+        assert state.in_force is True, name
+        assert state.doc.name == name
+
+
+def test_a3_the_signed_filename_wins_over_a_stale_draft(tmp_path):
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    (directory / drv.AMENDMENT_3_NAMES[1]).write_text(_A3_UNSIGNED, encoding="utf-8")
+    _, ov = _mini_env(tmp_path, amendment_dir=directory)
+    state = drv.resolve_amendment_3(ov)
+    assert state.doc.name == drv.AMENDMENT_3_NAMES[0]
+    assert state.in_force is True
+
+
+def test_a3_a_present_but_unreadable_document_refuses_rather_than_reading_unsigned(tmp_path):
+    directory = _plant(tmp_path)
+    (directory / drv.AMENDMENT_3_NAMES[0]).write_bytes(b"\xff\xfe not utf-8 \xff")
+    _, ov = _mini_env(tmp_path, amendment_dir=directory)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.resolve_amendment_3(ov)
+    assert exc.value.precondition == "operator_signature"
+    assert "not readable" in str(exc.value)
+
+
+def test_a3_an_addendum_marker_without_a_sha_line_refuses_as_unreadable(tmp_path):
+    """Present-but-unreadable is never read as unsigned: a §9 that carries the
+    operator's signature but no manifest sha is a broken signature, and reading
+    it as "no addendum" would silently downgrade to the refuse-every-launch
+    state instead of telling the operator their signature is malformed."""
+    directory = _plant(tmp_path, a3=_a3_doc(addendum=_A3_ADDENDUM_MARKER_WITHOUT_SHA))
+    _, ov = _mini_env(tmp_path, amendment_dir=directory)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.resolve_amendment_3(ov)
+    assert exc.value.precondition == "operator_signature"
+    assert "0 readable" in str(exc.value)
+
+
+def test_a3_two_addendum_sha_lines_refuse_rather_than_taking_the_first(tmp_path):
+    """``findall`` with exactly-one-required, not ``search``: a re-record that
+    appended a second sha would otherwise be answered with the STALE first
+    line, authenticating a launch against a baseline nobody meant."""
+    doubled = _a3_addendum("b" * 64).replace(
+        f"{drv.AMENDMENT_3_ADDENDUM_KEY}: {'b' * 64}",
+        f"{drv.AMENDMENT_3_ADDENDUM_KEY}: {'b' * 64}\n{drv.AMENDMENT_3_ADDENDUM_KEY}: {'c' * 64}",
+    )
+    directory = _plant(tmp_path, a3=_a3_doc(addendum=doubled))
+    _, ov = _mini_env(tmp_path, amendment_dir=directory)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.resolve_amendment_3(ov)
+    assert exc.value.precondition == "operator_signature"
+    assert "2 readable" in str(exc.value)
+
+
+def test_a3_an_addendum_heading_before_the_sign_off_heading_refuses(tmp_path):
+    """The two slices are disjoint only because §9 follows §8. An inverted
+    document has no well-defined sign-off slice at all, and guessing one is how
+    a DRAFT gets read as signed."""
+    inverted = _A3_PREAMBLE + _A3_ADDENDUM_PENDING + _A3_SIGN_OFF_SIGNED
+    directory = _plant(tmp_path, a3=inverted)
+    _, ov = _mini_env(tmp_path, amendment_dir=directory)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.resolve_amendment_3(ov)
+    assert exc.value.precondition == "operator_signature"
+    assert "precedes" in str(exc.value)
+
+
+def test_a3_a_signed_addendum_names_the_manifest_sha(tmp_path):
+    directory = _plant(tmp_path, a3=_a3_doc(addendum=_a3_addendum("d" * 64)))
+    _, ov = _mini_env(tmp_path, amendment_dir=directory)
+    state = drv.resolve_amendment_3(ov)
+    assert state.in_force is True
+    assert state.addendum_signed is True
+    assert state.addendum_manifest_sha256 == "d" * 64
+    assert state.record()["addendum_manifest_sha256"] == "d" * 64
+
+
+def test_the_real_amendment_3_signature_state_matches_its_front_matter():
+    """The ONE test that reads the document that will actually ship.
+
+    A signature-marker trap in the real file is invisible to every fixture-driven
+    test above and to every W=1 test, because Amendment 3 at W=1 is inert by
+    design — so a DRAFT whose §8 or §9 accidentally contains the marker phrase
+    (in explanatory prose about signing, say) would resolve as SIGNED and
+    nothing in this suite but this test would notice.
+    """
+    path = drv.repo_root() / "docs" / "preregistration" / drv.AMENDMENT_3_NAMES[0]
+    assert path.exists(), f"the Amendment 3 document is not at {path}"
+    text = path.read_text(encoding="utf-8")
+    front_matter = text.split("\n## ", 1)[0]
+    declared_draft = "Status: DRAFT" in front_matter
+
+    ov = drv._TestOverrides(amendment_dir=path.parent)
+    state = drv.resolve_amendment_3(ov)
+    assert state.doc.signed is not declared_draft, (
+        f"the front matter says {'DRAFT' if declared_draft else 'REGISTERED'} but the "
+        f"resolver reads signed={state.doc.signed}: {state.doc.detail}"
+    )
+
+    # the shape rules the resolver depends on, asserted on the real bytes
+    sign_anchor = text.rfind(drv.AMENDMENT_3_SIGNATURE_SECTION)
+    addendum_anchor = text.rfind(drv.AMENDMENT_3_ADDENDUM_SECTION)
+    assert sign_anchor >= 0 and addendum_anchor > sign_anchor, "§9 must follow §8"
+    assert text.find("\n## ", addendum_anchor + 1) < 0, "§9 must be the LAST heading"
+    marker = drv.AMENDMENT_1_SIGNATURE_MARKER
+    assert text[sign_anchor:addendum_anchor].count(marker) <= 1
+    # a PENDING addendum carries no marker and no sha; a signed one carries
+    # exactly one of each, and `resolve_amendment_3` already refused if not
+    assert text[addendum_anchor:].count(marker) == (1 if state.addendum_signed else 0)
+
+
+def test_the_amendment_3_fixture_shape_matches_the_drivers_constants():
+    """The fixtures above are only evidence if they are shaped like the document
+    the driver reads. Mirrors the Amendment 1 fixture pin."""
+    assert drv.AMENDMENT_3_SIGNATURE_SECTION in _A3_SIGNED
+    assert drv.AMENDMENT_3_ADDENDUM_SECTION in _A3_SIGNED
+    assert _A3_SIGNED.rfind(drv.AMENDMENT_3_ADDENDUM_SECTION) > _A3_SIGNED.rfind(
+        drv.AMENDMENT_3_SIGNATURE_SECTION
+    )
+    # the marker must not appear before §8 in ANY fixture — that is the trap the
+    # Amendment 1 fixtures already pin, re-pinned for the two-surface document
+    marker = drv.AMENDMENT_1_SIGNATURE_MARKER
+    for body in (_A3_SIGNED, _A3_UNSIGNED, _A3_MARKER_ONLY_IN_ADDENDUM):
+        assert marker not in body[: body.rfind(drv.AMENDMENT_3_SIGNATURE_SECTION)]
+    assert marker not in _A3_PREAMBLE
+    assert drv._ADDENDUM_SHA_RE.findall(_a3_addendum("e" * 64)) == ["e" * 64]
+
+
+# ---------------- the registered allowlist and its canonicalization -------
+
+#: The two provenance names, written HERE as a literal and never read from the
+#: driver. This is the whole point of v2 §9.1: `CONTENT_FIELDS` is the constant
+#: the mutation matrix exists to police, so deriving the matrix from it would
+#: make a birth-defect omission (a content field mis-filed as provenance) pass
+#: the schema check, the union assertion, the static pin AND the matrix at once.
+_PROVENANCE_NAMES_TEST_LOCAL = {"instrument_sha", "ts"}
+
+
+def _real_row(tmp_path) -> dict:
+    """One row from a corpus the REAL generator built through the frozen
+    collector — the ground truth the allowlist is measured against."""
+    cfg, ov = _mini_env(tmp_path)
+    batch, geom = ov.geometry_loader(str(cfg.geometry))
+    corpus = drv.make_corpus(
+        index=drv.DERIVATION_INDEX, cell=1.0, drift=None, ov=ov, geom=geom, base_batch=batch
+    )
+    return dict(corpus.rows[0])
+
+
+def test_a3_CONTENT_FIELDS_is_exactly_the_collectors_row_keys_minus_two_provenance_names(
+    tmp_path,
+):
+    """The allowlist is derived from a LIVE row, not asserted against a literal
+    the same author wrote in the same PR.
+
+    Failure mode this exists for: `payload_hash` written into `PROVENANCE_FIELDS`
+    instead of `CONTENT_FIELDS`. The 24-key union stays intact, so §2.3's schema
+    check passes, a static tuple pin passes, and the golden vector passes —
+    while the field silently stops being compared for ever.
+    """
+    row = _real_row(tmp_path)
+    derived = set(row) - _PROVENANCE_NAMES_TEST_LOCAL
+    assert len(derived) == 22, sorted(derived)
+    assert derived == set(drv.CONTENT_FIELDS)
+    assert set(drv.PROVENANCE_FIELDS) == _PROVENANCE_NAMES_TEST_LOCAL
+    assert set(row) == set(drv._ROW_KEY_SET) == derived | _PROVENANCE_NAMES_TEST_LOCAL
+    assert len(drv.CONTENT_FIELDS) == len(set(drv.CONTENT_FIELDS)) == 22
+    # and the mutation matrix below is parametrized over THIS set, not over
+    # `drv.CONTENT_FIELDS` — pinned here so a field can never be quietly
+    # dropped from both the allowlist and its own test at once
+    assert set(_A3_MUTATIONS) == derived
+
+
+#: The golden vector's corpus: hand-built rows in the frozen collector's own
+#: schema, at a scale small enough to write the expected first line by hand.
+def _golden_corpus():
+    return _grid_corpus(
+        lambda *a: "gated_scored", k_pairs=1, h_blocks=2, slots_per_block=2, n_rounds=1
+    )
+
+
+#: EVERY one of the 22 registered key names, spelled out in the test source, in
+#: the `sort_keys=True` order the canonicalizer emits. This literal is the only
+#: place the field names are bound to reality at BIRTH rather than after commit:
+#: a name dropped from `CONTENT_FIELDS` disappears from this line, and a name
+#: added appears in it.
+_A3_GOLDEN_FIRST_LINE = (
+    b'{"arm":"A","block":0,"cell_permutation":null,"collection_index":0,'
+    b'"distance_nats":null,"donor_index":null,"fed_history_hash":"0000000000000000",'
+    b'"fed_token":"MRG3","fingerprint":null,"invalid_text":null,'
+    b'"leg_d_bits":{"leg0":0.0,"leg1":0.0,"leg10":0.0,"leg2":0.0,"leg3":0.0,'
+    b'"leg4":0.0,"leg5":0.0,"leg6":0.0,"leg7":0.0,"leg8":0.0,"leg9":0.0},'
+    b'"model_id":"a9-c4-test","pair":0,'
+    b'"params":{"nu":3.0,"scale_mult":1.0,"shift_sd":0.0},'
+    b'"payload_hash":"0000000000000000","round":0,"schema_version":2,'
+    b'"score_s_bits":0.0,"slot":0,"status":"gated_scored","stream":"a_null",'
+    b'"world_block_id":"r0-u0-b0"}'
+)
+
+
+def test_a3_the_golden_vectors_first_line_is_the_hand_written_expected_bytes(tmp_path):
+    """The canonicalization, pinned by a literal rather than by re-running the
+    thing under test.
+
+    Both sides of the §5.1 comparison go through ``canonical_content_bytes``, so
+    a projection or serializer edit that dropped a field would move both sides
+    identically and the compare would pass on 21 fields while claiming 22. The
+    launch-time defence is the manifest's ``content_sha256`` (checked below);
+    this is the CI defence, and it reddens before a live gate ever could.
+    """
+    corpus = _golden_corpus()
+    # the hand-built golden rows really are the frozen collector's schema
+    assert set(corpus.rows[0]) == set(_real_row(tmp_path))
+
+    data = drv.canonical_content_bytes(corpus.rows, where="golden")
+    lines = data.split(b"\n")
+    assert lines[-1] == b"", "every canonical line is newline-terminated"
+    assert len(lines) - 1 == len(corpus.rows)
+    assert lines[0] == _A3_GOLDEN_FIRST_LINE
+    for name in drv.CONTENT_FIELDS:
+        assert f'"{name}":'.encode() in _A3_GOLDEN_FIRST_LINE, name
+    for name in drv.PROVENANCE_FIELDS:
+        assert f'"{name}":'.encode() not in _A3_GOLDEN_FIRST_LINE, name
+
+
+def test_a3_the_canonicalizer_is_insensitive_to_provenance_and_to_order(tmp_path):
+    """Provenance is what the gate must NOT see, and row arrival order is what
+    a parallel run is allowed to change. Both are pinned in one place."""
+    corpus = _golden_corpus()
+    want = drv.canonical_content_bytes(corpus.rows, where="golden")
+
+    shuffled = list(corpus.rows)
+    random.Random(1234).shuffle(shuffled)
+    relabelled = [
+        {**row, "instrument_sha": "f" * 16, "ts": "1999-01-01T00:00:00+00:00"} for row in shuffled
+    ]
+    assert relabelled != corpus.rows
+    assert drv.canonical_content_bytes(relabelled, where="golden") == want
+
+
+def test_a3_a_25th_row_key_refuses_BEFORE_any_comparison():
+    """§2.3 is fail-closed and has no denylist: a key added to the frozen
+    collector is a refusal, never a silent inclusion (an unregistered quantity
+    gating a launch) and never a silent exclusion (a gate blind to a real
+    content change)."""
+    rows = [dict(row) for row in _golden_corpus().rows]
+    rows[0]["a_new_collector_field"] = 1
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.canonical_content_bytes(rows, where="baseline probe03.jsonl")
+    assert exc.value.precondition == "byte_identity"
+    assert "extra ['a_new_collector_field']" in str(exc.value)
+    assert "baseline probe03.jsonl" in str(exc.value)
+
+
+def test_a3_a_missing_content_key_refuses_naming_it():
+    rows = [dict(row) for row in _golden_corpus().rows]
+    del rows[0]["payload_hash"]
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.canonical_content_bytes(rows, where="fresh h0 r=1 cell=1.0")
+    assert exc.value.precondition == "byte_identity"
+    assert "missing ['payload_hash']" in str(exc.value)
+
+
+def test_a3_a_non_finite_content_value_refuses_rather_than_serializing_NaN():
+    """``allow_nan=False`` is stated explicitly. Python's default would emit a
+    bare ``NaN`` token that no strict JSON reader accepts, and ``NaN != NaN``
+    would then make a corpus fail to compare equal to ITSELF."""
+    rows = [dict(row) for row in _golden_corpus().rows]
+    rows[0]["distance_nats"] = float("nan")
+    with pytest.raises(ValueError):
+        drv.canonical_content_bytes(rows, where="golden")
+
+
+# ---------------- the recorder --------------------------------------------
+
+
+@pytest.mark.timeout(900)
+def test_a3_recording_stores_the_six_probe_corpora_and_exits_off_contract(a3_baseline):
+    """The §6 recorder, end to end, on the shared recording."""
+    directory, manifest = a3_baseline.dir, a3_baseline.manifest
+    names = sorted(path.name for path in directory.iterdir())
+    assert names == [drv.IDENTITY_BASELINE_MANIFEST_NAME] + [
+        f"probe0{i}_{stem}.jsonl"
+        for i, stem in enumerate(
+            [
+                f"r{drv.DERIVATION_INDEX}_cell0.5",
+                f"r{drv.DERIVATION_INDEX}_cell1.0",
+                f"r{drv.DERIVATION_INDEX}_cell2.0",
+                f"r{drv.H0_START}_cell1.0",
+                f"r{drv.H1_START}_cell1.0",
+                f"r{drv.H1_PRIME_START}_cell1.0",
+            ]
+        )
+    ]
+
+    # §4(d): sealed read-only, files and directory alike
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o555
+    for path in directory.iterdir():
+        assert stat.S_IMODE(path.stat().st_mode) == 0o444, path
+
+    assert manifest["format"] == drv.IDENTITY_BASELINE_FORMAT
+    assert manifest["format_version"] == drv.IDENTITY_BASELINE_FORMAT_VERSION
+    assert manifest["canonicalization_id"] == drv.CANONICALIZATION_ID
+    assert manifest["content_fields"] == list(drv.CONTENT_FIELDS)
+    assert manifest["provenance_fields"] == list(drv.PROVENANCE_FIELDS)
+    assert manifest["recorded_at_workers"] == 1
+    assert manifest["addendum_signed_at_recording"] is False
+    assert manifest["driver_sha256_start"] == manifest["driver_sha256_end"] == drv._driver_sha()
+    assert manifest["expected_rows_per_corpus"] == drv._expected_rows(a3_baseline.ov)
+    assert [entry["position"] for entry in manifest["corpora"]] == list(range(6))
+    assert [entry["serial_island"] for entry in manifest["corpora"]] == [True] * 3 + [False] * 3
+    assert len({entry["content_sha256"] for entry in manifest["corpora"]}) == 6, (
+        "six positions that share a content sha would be one corpus compared six times"
+    )
+    for entry in manifest["corpora"]:
+        data = (directory / entry["file"]).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == entry["sha256"]
+        assert entry["row_count"] == manifest["expected_rows_per_corpus"]
+
+    # the staging sibling and the working stage are both gone
+    assert not directory.with_name(directory.name + drv.IDENTITY_BASELINE_STAGING_SUFFIX).exists()
+    assert not (a3_baseline.out_dir / drv.IDENTITY_PROBE_STAGE_DIR).exists()
+
+    attempt = json.loads((a3_baseline.out_dir / drv.MANIFEST_FILE_NAME).read_text())["attempts"][-1]
+    assert attempt["metadata"]["mode"] == "identity_baseline_rows"
+    attestation = attempt["metadata"]["identity_attestation"]
+    assert attestation["result"] == "recorded_rows"
+    assert attestation["regime"] == "stored_rows"
+    assert attestation["identity_probe_stage_removed"] is True
+    assert attestation["baseline_manifest_sha256"] == a3_baseline.sha
+    assert attempt["metadata"]["identity_gate_regime"] == "stored_rows"
+    # §4.3's retained ledgers are the real run's; a probe artifact sealed as
+    # derivation evidence would be evidence of a derivation that never happened
+    persisted = sorted(p.name for p in (a3_baseline.out_dir / "corpora").iterdir())
+    assert persisted == [f"r{drv.SACRIFICIAL_INDEX}_cell1.0x"]
+
+
+def test_a3_no_raw_content_bytes_reaches_a_sealed_artifact(a3_baseline):
+    """Canonical bytes are megabytes per corpus at registered scale and are
+    popped in a ``finally`` on both the recorder's and the gate's path. Every
+    sealed file is re-parsed here rather than grepped, so a nested occurrence
+    cannot hide."""
+    sealed = sorted(a3_baseline.out_dir.rglob("*.json"))
+    assert {path.name for path in sealed} >= {
+        drv.MANIFEST_FILE_NAME,
+        drv.PARAMETER_FILE_NAME,
+    }, "nothing was scanned — this test would pass on an empty out-dir"
+    for path in sealed:
+        blob = json.dumps(json.loads(path.read_text(encoding="utf-8")))
+        assert "content_bytes" not in blob, path
+    assert "content_bytes" not in json.dumps(a3_baseline.manifest)
+    manifest_probe = a3_baseline.manifest["corpora"][0]
+    assert set(manifest_probe) == {
+        "position",
+        *drv._PROBE_SLOT_FIELDS,
+        "file",
+        "sha256",
+        "row_count",
+        "content_sha256",
+        "instrument_shas",
+    }
+
+
+@pytest.mark.timeout(600)
+def test_a3_recording_into_an_existing_directory_refuses(tmp_path):
+    """§4(c): a baseline is written ONCE. Overwriting one would destroy the
+    artifact some prior launch was gated against."""
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
+    custody = tmp_path / "custody" / "baseline"
+    custody.mkdir(parents=True)
+    cfg = dataclasses.replace(cfg, record_identity_baseline=True, identity_baseline_dir=custody)
+
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "already exists" in verdict["detail"]
+    assert sorted(custody.iterdir()) == []
+
+
+@pytest.mark.timeout(600)
+def test_a3_recording_refuses_when_the_staging_sibling_already_exists(tmp_path):
+    """A staging directory left by a SIGKILL'd recorder is not this driver's to
+    delete — and silently reusing it would publish someone else's corpora."""
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
+    custody = tmp_path / "custody" / "baseline"
+    staging = custody.with_name(custody.name + drv.IDENTITY_BASELINE_STAGING_SUFFIX)
+    staging.mkdir(parents=True)
+    cfg = dataclasses.replace(cfg, record_identity_baseline=True, identity_baseline_dir=custody)
+
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "staging directory" in verdict["detail"]
+    assert not custody.exists()
+
+
+@pytest.mark.timeout(600)
+def test_a3_recording_refuses_when_the_addendum_is_already_signed(tmp_path):
+    """An addendum names a manifest's sha256, so it cannot precede the manifest
+    it names. Recording under an already-signed §9 would produce an artifact the
+    signature does not authenticate — and the operator would have no way to see
+    which of the two the gate then read."""
+    directory = _plant(tmp_path, a3=_a3_doc(addendum=_a3_addendum("f" * 64)))
+    cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
+    custody = tmp_path / "custody" / "baseline"
+    cfg = dataclasses.replace(cfg, record_identity_baseline=True, identity_baseline_dir=custody)
+
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:operator_signature"
+    assert "ALREADY signed" in verdict["detail"]
+    assert not custody.exists()
+
+
+@pytest.mark.timeout(600)
+def test_a3_recording_without_the_custody_flag_refuses(tmp_path):
+    """§4(a): the custody location has no default. Six full corpora that must
+    outlive the run are not something a driver may guess a home for."""
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, record_identity_baseline=True)
+
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:operator_signature"
+    assert "--identity-baseline-dir" in verdict["detail"]
+    assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
+
+
+def test_a3_the_mid_record_instrument_readers_are_UNCACHED(monkeypatch):
+    """The §6 start/end equality check is meaningless unless the END read really
+    re-hashes the files.
+
+    ``_driver_sha`` and ``_a9_module_shas`` both memoize — deliberately: they
+    describe the driver this PROCESS imported, and a process must not report two
+    answers for one lifetime. Calling either twice therefore cannot witness a
+    ``git pull`` landing under a 7.4 h recording (the 2026-09-05 19:11:57
+    event). Pinned by POISONING the two caches: the cached readers must return
+    the poison and the uncached ones must ignore it and go to disk. The driver
+    file itself is never touched — an xdist sibling or a spawned pool worker
+    could re-import it mid-test.
+    """
+    path = Path(drv.__file__).resolve()
+    on_disk = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert drv._driver_sha_uncached() == on_disk
+    assert drv._driver_sha() == on_disk
+    assert drv._a9_module_shas_uncached() == drv._a9_module_shas()
+
+    monkeypatch.setattr(drv, "_DRIVER_SHA", "0" * 64)
+    monkeypatch.setattr(drv, "_A9_MODULE_SHAS", {"poisoned.py": "0" * 64})
+    assert drv._driver_sha() == "0" * 64, "the cached reader stopped caching"
+    assert drv._a9_module_shas() == {"poisoned.py": "0" * 64}
+    assert drv._driver_sha_uncached() == on_disk, (
+        "_driver_sha_uncached returned the cached value — a mid-record deploy "
+        "would be invisible and half a baseline would seal under the wrong sha"
+    )
+    modules = drv._a9_module_shas_uncached()
+    assert "poisoned.py" not in modules
+    assert modules and all(len(sha) == 64 for sha in modules.values())
+
+
+def test_a3_the_manifest_discloses_that_per_row_instrument_sha_cannot_witness_a_deploy(
+    a3_baseline,
+):
+    """v2 §6. The per-row ``instrument_sha`` is the CACHED reader's value, so
+    row-level uniformity is NOT evidence that no deploy landed mid-record — only
+    the uncached start/end pair is. A reader of the artifact must not have to
+    infer that, so the manifest says it."""
+    note = a3_baseline.manifest["instrument_sha_provenance"]
+    assert "CACHED" in note
+    assert "cannot witness a mid-record deploy" in note
+    assert "driver_sha256_start/end are uncached reads and can" in note
+
+
+@pytest.mark.timeout(600)
+def test_a3_a_driver_sha_that_moves_during_recording_refuses_to_seal(tmp_path, monkeypatch):
+    """~7.4 h is long enough for a ``git pull`` to land under a running process;
+    that happened on 2026-09-05 19:11:57. Half the corpora would then come from
+    one instrument and half from another, and nothing downstream could tell
+    which — so the recording is refused rather than sealed."""
+    shas = iter(["a" * 64, "b" * 64])
+    monkeypatch.setattr(drv, "_driver_sha_uncached", lambda: next(shas))
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
+    custody = tmp_path / "custody" / "baseline"
+    cfg = dataclasses.replace(cfg, record_identity_baseline=True, identity_baseline_dir=custody)
+
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    # the FIRST uncached read is compared against the rows' own stamp, so the
+    # mid-record movement is caught before the end read is even taken
+    assert "aaaaaaaaaaaaaaaa" in verdict["detail"]
+    assert not custody.exists(), "a refused recording published a baseline"
+    assert not custody.with_name(custody.name + drv.IDENTITY_BASELINE_STAGING_SUFFIX).exists()
+    assert not (cfg.out_dir / drv.IDENTITY_PROBE_STAGE_DIR).exists(), (
+        "the staging corpora survived a refusal — gigabytes nothing records and "
+        "nothing reads, and the retry would then refuse on 'staging already exists'"
+    )
+
+
+@pytest.mark.timeout(600)
+def test_a3_a_worker_parent_canonicalization_divergence_refuses_to_seal(tmp_path, monkeypatch):
+    """The recorder re-loads every just-written snapshot through the strict
+    loader and re-canonicalizes it in the PARENT, and refuses unless the bytes
+    agree with what the generating worker computed.
+
+    Deliberately a ``StructuralRefusal`` and not a bare ``assert``: ``-O`` strips
+    asserts, and ``run``'s ``except Exception`` would seal an ``AssertionError``
+    as ``internal_error`` — "the instrument broke" rather than "the instrument
+    disagreed with itself", which is the finding.
+    """
+    real = drv.canonical_content_bytes
+    calls = {"n": 0}
+
+    def diverge(rows, *, where):
+        data = real(rows, where=where)
+        calls["n"] += 1
+        # the parent's re-read is the SECOND canonicalization of position 0
+        return data + b"{}\n" if calls["n"] == 2 else data
+
+    monkeypatch.setattr(drv, "canonical_content_bytes", diverge)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
+    custody = tmp_path / "custody" / "baseline"
+    cfg = dataclasses.replace(cfg, record_identity_baseline=True, identity_baseline_dir=custody)
+
+    rc = drv.run(cfg, ov)
+    assert rc == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:byte_identity", verdict["detail"]
+    assert "the generating worker computed differs" in verdict["detail"]
+    assert not custody.exists()
+
+
+# ---------------- the launch gate: the passing path -----------------------
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_faithfully_recorded_baseline_admits_a_parallel_launch(
+    tmp_path, monkeypatch, capsys, a3_baseline, a3_custody
+):
+    """The gate's null test in the OTHER direction: an untouched baseline must
+    let a W=2 run through, or every refusal below proves only that the gate
+    refuses everything."""
+    baseline = a3_custody()
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, a3_baseline.sha)
+
+    rc, _verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc in (0, 2), "a passing gate must not refuse; 0/2 are the study's own verdict"
+    attestation = metadata["identity_attestation"]
+    assert attestation["result"] == "match"
+    assert attestation["regime"] == "stored_rows"
+    assert attestation["n_probe_corpora"] == 6
+    assert attestation["baseline_manifest_sha256"] == a3_baseline.sha
+    assert attestation["addendum_manifest_sha256"] == a3_baseline.sha
+    assert attestation["stamp"]["blocking"] is False
+    assert attestation["stamp"]["same_driver"] is True
+    assert attestation["stamp"]["stored_instrument_sha_uniform"] is True
+    assert len(attestation["probe"]) == 6
+    assert metadata["identity_gate_regime"] == "stored_rows"
+    assert metadata["amendment_3"] == drv.AMENDMENT_3_NAMES[0]
+    assert metadata["amendment_3_state"]["addendum_signed"] is True
+    assert metadata["worker_pids_observed"] >= 2
+    assert "IDENTITY STAMP:" in capsys.readouterr().out
+    # §4(e): the run-local verified copy is removed in a `finally`
+    assert not (tmp_path / "w2" / drv.IDENTITY_VERIFIED_DIR).exists()
+
+
+@pytest.mark.timeout(900)
+def test_a3_relabelling_instrument_sha_on_every_stored_row_PASSES_and_the_stamp_reports_it(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """The defect Amendment 3 repairs, demonstrated.
+
+    Attempt 4 refused on all six corpora because the deployed digest hashes
+    ``instrument_sha`` — a stamp of the driver file's own bytes — so a deploy
+    between recording and launch moved every digest with zero draws moved.
+    Under Amendment 3 that same relabelling is invisible to the comparison and
+    visible in the §5.2 stamp, which is registered NON-BLOCKING.
+    """
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    for entry in manifest["corpora"]:
+        _rewrite_corpus(baseline, entry["file"], _relabel_provenance)
+    sha = _seal(baseline, _rebuild_manifest(baseline, manifest, a3_baseline.ov))
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    rc, _verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc in (0, 2)
+    stamp = metadata["identity_attestation"]["stamp"]
+    assert metadata["identity_attestation"]["result"] == "match"
+    assert stamp["stored_instrument_shas"] == ["f" * 16]
+    assert stamp["stored_instrument_sha_uniform"] is True
+    assert stamp["blocking"] is False
+
+
+def _relabel_provenance(rows: list[dict]) -> None:
+    for row in rows:
+        row["instrument_sha"] = "f" * 16
+        # deliberately BACKWARDS in time: §5.3's wall-clock witness requires the
+        # stored rows to be strictly older than the regenerated ones
+        row["ts"] = "1999-01-01T00:00:00+00:00"
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_different_driver_sha_in_the_manifest_is_reported_not_enforced(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """§5.2 is a FACT in the artifact, not a verdict. A driver that differs from
+    the one that recorded is worth stating; it is not on its own evidence that a
+    corpus moved, and the content comparison answers that question directly."""
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    manifest["driver_sha256_start"] = manifest["driver_sha256_end"] = "0" * 64
+    sha = _seal(baseline, manifest)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    rc, _verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc in (0, 2)
+    stamp = metadata["identity_attestation"]["stamp"]
+    assert stamp["same_driver"] is False
+    assert stamp["driver_sha256_baseline"] == "0" * 64
+    assert stamp["driver_sha256_current"] == drv._driver_sha()
+    assert stamp["blocking"] is False
+    assert metadata["identity_attestation"]["result"] == "match"
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_non_uniform_stored_instrument_sha_is_reported_not_enforced(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """The stamp's ``uniform=False`` branch. A baseline whose rows carry two
+    driver stamps is worth SAYING — it is what a mid-record deploy looks like
+    after the fact — but the recorder already refuses to seal one, so at launch
+    time it is a report, not a second refusal."""
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+
+    def relabel_one(rows: list[dict]) -> None:
+        rows[0]["instrument_sha"] = "e" * 16
+        for row in rows:
+            row["ts"] = "1999-01-01T00:00:00+00:00"
+
+    _rewrite_corpus(baseline, manifest["corpora"][0]["file"], relabel_one)
+    sha = _seal(baseline, _rebuild_manifest(baseline, manifest, a3_baseline.ov))
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    rc, _verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc in (0, 2)
+    stamp = metadata["identity_attestation"]["stamp"]
+    assert stamp["stored_instrument_sha_uniform"] is False
+    assert "e" * 16 in stamp["stored_instrument_shas"]
+    assert len(stamp["stored_instrument_shas"]) == 2
+    assert stamp["blocking"] is False
+
+
+# ---------------- the 22-field mutation matrix ----------------------------
+
+
+def _within_bucket(value: float) -> float:
+    """Perturb a score WITHOUT leaving its ``fed_token`` margin bucket, so the
+    strict loader still admits the row and the CONTENT comparison is what
+    refuses. A cross-bucket move would be a loader refusal wearing a content
+    refusal's clothes."""
+    for candidate in (value + 1e-9, value - 1e-9, value + 1e-6, value - 1e-6):
+        if candidate != value and margin_bucket(candidate) == margin_bucket(value):
+            return candidate
+    raise AssertionError(f"no within-bucket perturbation of {value!r}")
+
+
+#: field -> (mutator, refusal class, a substring unique to the MECHANISM).
+#:
+#: Two classes, both fail-closed, and the split is a property of the frozen
+#: instrument rather than a choice: `A7Corpus.load` re-derives the grid and
+#: re-checks the row invariants, so eleven of the registered content fields
+#: cannot be moved at all without the strict loader refusing FIRST — the
+#: recorder could not even have sealed such a corpus (asserted per leg below).
+#: The other eleven are invisible to the loader and are exactly what the
+#: content comparison exists for.
+#:
+#: `precondition:byte_identity` alone would be no evidence: the loader, the
+#: schema check, the file-sha verify, the row-count check, the canonicalization
+#: binding and the compare all satisfy it. Every leg pins its own mechanism.
+_A3_MUTATIONS: dict[str, tuple] = {
+    # -- loader-visible: the strict A7 loader refuses before any comparison --
+    "schema_version": (lambda v: v + 97, "loader", "line 1: row fails A7 conformance"),
+    "stream": (lambda v: "not_a_stream", "loader", "line 1: row fails A7 conformance"),
+    "round": (lambda v: v + 97, "loader", "rounds not contiguous from 0"),
+    "pair": (lambda v: v + 1, "loader", "unit identity drift"),
+    "arm": (lambda v: "F" if v == "A" else "A", "loader", "unit identity drift"),
+    "collection_index": (lambda v: v + 1, "loader", "not the exact collection grid"),
+    "block": (lambda v: v + 1, "loader", "not the exact collection grid"),
+    "slot": (lambda v: v + 1, "loader", "not the exact collection grid"),
+    "status": (lambda v: "not_a_terminal_status", "loader", "not A7-terminal"),
+    "fed_token": (
+        lambda v: TOKEN_RENDERINGS["m1"] if v != TOKEN_RENDERINGS["m1"] else TOKEN_RENDERINGS["m2"],
+        "loader",
+        "line 1: row fails A7 conformance",
+    ),
+    "world_block_id": (lambda v: "r99-u99-b99", "loader", "world identity drift"),
+    # -- loader-invisible: the §5.1 content comparison is the ONLY thing that
+    #    can catch these, which is precisely why they are registered content ---
+    "params": (
+        lambda v: {**v, "scale_mult": float(v["scale_mult"]) + 1.0},
+        "compare",
+        "field 'params'",
+    ),
+    "invalid_text": (lambda v: "TAMPERED", "compare", "field 'invalid_text'"),
+    "fingerprint": (lambda v: "TAMPERED", "compare", "field 'fingerprint'"),
+    "score_s_bits": (_within_bucket, "compare", "field 'score_s_bits'"),
+    "leg_d_bits": (
+        lambda v: {**v, sorted(v)[0]: float(v[sorted(v)[0]]) + 1.0},
+        "compare",
+        "field 'leg_d_bits'",
+    ),
+    "distance_nats": (lambda v: (v or 0.0) + 1.0, "compare", "field 'distance_nats'"),
+    "donor_index": (lambda v: (v or 0) + 1, "compare", "field 'donor_index'"),
+    "cell_permutation": (
+        lambda v: list(reversed(v)) if isinstance(v, list) else [9, 9],
+        "compare",
+        "field 'cell_permutation'",
+    ),
+    "fed_history_hash": (lambda v: "TAMPERED", "compare", "field 'fed_history_hash'"),
+    "payload_hash": (lambda v: "TAMPERED", "compare", "field 'payload_hash'"),
+    "model_id": (lambda v: "some-other-model", "compare", "field 'model_id'"),
+}
+
+
+def _mutate_one_field(field: str, mutator) -> Callable[[list[dict]], None]:
+    """Return a row-mutator that edits ONE row's ``field`` and asserts the value
+    really moved.
+
+    v2 §9.6: ``donor_index`` and ``cell_permutation`` are ``None`` off the
+    ``a_null`` stream, ``payload_hash`` is ``None`` when ``params`` is, and
+    ``invalid_text`` is ``None`` on every row of a clean corpus — so a leg that
+    mutated ``None -> None`` would pass vacuously while testing nothing. The
+    row is chosen for a non-``None`` value where one exists, and the pre/post
+    inequality is asserted BEFORE the gate ever runs.
+    """
+
+    def mutate(rows: list[dict]) -> None:
+        index = next((i for i, row in enumerate(rows) if row[field] is not None), 0)
+        before = rows[index][field]
+        after = mutator(before)
+        assert json.dumps(before, sort_keys=True) != json.dumps(after, sort_keys=True), (
+            f"the {field!r} leg mutated {before!r} to itself — a vacuous case"
+        )
+        rows[index][field] = after
+
+    return mutate
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("field", sorted(_A3_MUTATIONS))
+def test_a3_mutating_ONE_content_field_on_the_baseline_side_refuses_and_names_it(
+    tmp_path, monkeypatch, a3_baseline, a3_custody, field
+):
+    """One registered content field moved on the stored side; the launch must
+    refuse, and its detail must name the MECHANISM that caught it.
+
+    Parametrized over the field set derived from a live row (see
+    ``test_a3_CONTENT_FIELDS_is_exactly_the_collectors_row_keys_minus_two_provenance_names``),
+    never over ``drv.CONTENT_FIELDS`` — that constant is the thing this matrix
+    polices, and a matrix derived from it would silently shrink with it.
+    """
+    mutator, refusal_class, mechanism = _A3_MUTATIONS[field]
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    name = manifest["corpora"][0]["file"]
+    _rewrite_corpus(baseline, name, _mutate_one_field(field, mutator))
+
+    if refusal_class == "loader":
+        # the production builder REFUSES to describe a corpus that no longer
+        # loads — itself the finding: the recorder could never have sealed this
+        with pytest.raises(drv.StructuralRefusal) as sealing:
+            _rebuild_manifest(baseline, manifest, a3_baseline.ov)
+        assert sealing.value.precondition == "byte_identity"
+        sha = _seal(baseline, _rehash_custody(baseline, manifest))
+    else:
+        sha = _seal(baseline, _rebuild_manifest(baseline, manifest, a3_baseline.ov))
+
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+    rc, verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert mechanism in verdict["detail"], verdict["detail"]
+    assert name in verdict["detail"]
+    if refusal_class == "loader":
+        assert "does not load through the strict A7 loader" in verdict["detail"]
+        assert metadata["worker_pids_observed"] == 0, (
+            "a corpus that will not parse was answered by generating six more"
+        )
+    else:
+        assert "stored-row identity gate FAILED" in verdict["detail"]
+        assert "row 0 " in verdict["detail"], "the refusal must name the row's grid key"
+
+
+@pytest.mark.timeout(900)
+def test_a3_the_same_content_mutation_on_BOTH_sides_PASSES(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """The matrix's control. A stored-side edit refuses because the two sides
+    DISAGREE, not because the gate refuses any edited artifact — apply the same
+    edit to the freshly generated side and the comparison passes."""
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    name = manifest["corpora"][0]["file"]
+    _rewrite_corpus(baseline, name, _mutate_one_field("fed_history_hash", lambda v: "TAMPERED"))
+    sha = _seal(baseline, _rebuild_manifest(baseline, manifest, a3_baseline.ov))
+
+    _mutate_fresh(monkeypatch, cell=0.5, field="fed_history_hash", fn=lambda v: "TAMPERED")
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+    rc, verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc in (0, 2), (verdict or {}).get("detail")
+    assert metadata["identity_attestation"]["result"] == "match"
+
+
+def _mutate_fresh(monkeypatch, *, cell: float, field: str, fn) -> None:
+    """Edit the FRESHLY generated side of one serial-island position.
+
+    v2 §9.5: this reaches positions 0-2 only. Those three really are the
+    parent's own ``make_corpus`` (the serial island is generated in the calling
+    process by construction), while positions 3-5 cross a real ``spawn``
+    boundary with a by-name re-import, which no parent ``monkeypatch`` can
+    follow. The pooled half's fresh direction is covered in-process by the
+    ``_FakeExecutor`` seam instead; inventing a production env-var mutation hook
+    to reach a real worker would be adding a defect surface to test with.
+    """
+    real = drv.make_corpus
+
+    def wrapper(**kwargs):
+        corpus = real(**kwargs)
+        if kwargs["index"] == drv.DERIVATION_INDEX and kwargs["cell"] == cell:
+            row = min(corpus.rows, key=drv._row_sort_key)
+            row[field] = fn(row[field])
+        return corpus
+
+    monkeypatch.setattr(drv, "make_corpus", wrapper)
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("position,cell", [(0, 0.5), (1, 1.0), (2, 2.0)])
+def test_a3_mutating_the_FRESH_side_of_a_serial_island_position_refuses(
+    tmp_path, monkeypatch, a3_baseline, a3_custody, position, cell
+):
+    """The matrix's OTHER direction, at the three positions a parent
+    monkeypatch can actually reach (see ``_mutate_fresh``'s docstring for the
+    spawn boundary that bounds it).
+
+    A gate that only ever compared the stored side against itself would pass
+    every leg here, and every stored-side leg above.
+    """
+    baseline = a3_custody()
+    _mutate_fresh(monkeypatch, cell=cell, field="fingerprint", fn=lambda v: "FRESHLY-TAMPERED")
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, a3_baseline.sha)
+
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "stored-row identity gate FAILED" in verdict["detail"]
+    assert "field 'fingerprint'" in verdict["detail"]
+    assert "fresh='FRESHLY-TAMPERED'" in verdict["detail"]
+    assert a3_baseline.manifest["corpora"][position]["file"] in verdict["detail"]
+
+
+@pytest.mark.timeout(900)
+def test_a3_every_one_of_the_six_positions_is_compared(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """Nothing above proves the gate compares more than the first position: a
+    loop that broke after position 0, or that compared ``stored[0]`` against
+    every fresh corpus, would pass every single-position test in this file.
+
+    One artifact, six distinct mutations, one launch, and the refusal must name
+    all six.
+    """
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    for index, entry in enumerate(manifest["corpora"]):
+        _rewrite_corpus(
+            baseline,
+            entry["file"],
+            _mutate_one_field("fingerprint", lambda v, i=index: f"TAMPERED-{i}"),
+        )
+    sha = _seal(baseline, _rebuild_manifest(baseline, manifest, a3_baseline.ov))
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    for index, entry in enumerate(manifest["corpora"]):
+        assert f"probe{index:02d}" in verdict["detail"], index
+        assert entry["file"] in verdict["detail"], index
+        assert f"TAMPERED-{index}" in verdict["detail"], index
+
+
+# ---------------- artifact authentication, before anything is generated ---
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_tampered_artifact_byte_refuses_BEFORE_any_regeneration(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """Order is verify → parse → generate. A tampered custody file is answered
+    by a file read, never by six full corpus generations."""
+    baseline = a3_custody()
+    name = a3_baseline.manifest["corpora"][3]["file"]
+    _unlock(baseline)
+    data = bytearray((baseline / name).read_bytes())
+    data[10] ^= 0x01
+    (baseline / name).write_bytes(bytes(data))
+    _seal(baseline, json.loads(json.dumps(a3_baseline.manifest)))
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, a3_baseline.sha)
+
+    _forbid_regeneration(monkeypatch)
+    rc, verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "does not match the sha256" in verdict["detail"]
+    assert name in verdict["detail"]
+    assert metadata["worker_pids_observed"] == 0
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_manifest_byte_tamper_that_parses_identically_still_refuses(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """The manifest is authenticated over its RAW FILE BYTES.
+
+    An implementation that hashed ``json.dumps(parsed)`` instead would accept a
+    trailing newline, a re-indent, or any other byte the parser happens to
+    normalize away — and the §9 addendum would then authenticate a file it does
+    not name.
+    """
+    baseline = a3_custody()
+    path = baseline / drv.IDENTITY_BASELINE_MANIFEST_NAME
+    _unlock(baseline)
+    raw = path.read_bytes()
+    path.write_bytes(raw + b"\n")
+    assert json.loads(path.read_bytes()) == json.loads(raw), "the tamper must parse identically"
+    for child in baseline.iterdir():
+        child.chmod(0o444)
+    baseline.chmod(0o555)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, a3_baseline.sha)
+
+    _forbid_regeneration(monkeypatch)
+    rc, verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "the signed §9 addendum names" in verdict["detail"]
+    assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
+    assert metadata["worker_pids_observed"] == 0
+
+
+#: Every manifest field the launch gate re-derives from THIS run, and a value
+#: that disagrees with it. v2 §9.4: only one of these ~10 checks was covered by
+#: the first plan, and a check nothing exercises is a check that can be deleted
+#: by accident.
+_A3_MANIFEST_DISAGREEMENTS = {
+    "format": "some-other-format",
+    "format_version": 99,
+    "canonicalization_id": "a9-a3-content-v99",
+    "content_fields": ["schema_version"],
+    "provenance_fields": ["ts"],
+    "param_sha": "deadbeef" * 8,
+    "corpus_geometry": {"k_pairs": 9, "h_blocks": 9, "slots_per_block": 9, "n_rounds": 9},
+    "geometry_sha256": "c0ffee" * 10 + "abcd",
+    "expected_rows_per_corpus": 7,
+    "recorded_at_workers": 8,
+}
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("field", sorted(_A3_MANIFEST_DISAGREEMENTS))
+def test_a3_a_manifest_field_that_disagrees_with_this_run_refuses(
+    tmp_path, monkeypatch, a3_baseline, a3_custody, field
+):
+    """Stored rows are comparable only within one parameter set, one geometry,
+    one canonicalization and one probe plan. The addendum is RE-SIGNED for the
+    edited manifest each time, so the addendum check cannot be what fires and
+    each leg really exercises its own field."""
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    manifest[field] = _A3_MANIFEST_DISAGREEMENTS[field]
+    sha = _seal(baseline, manifest)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    _forbid_regeneration(monkeypatch)
+    rc, verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    if field == "recorded_at_workers":
+        assert "recorded_at_workers=8" in verdict["detail"]
+    else:
+        assert f"{field} " in verdict["detail"], verdict["detail"]
+        assert "does not describe this run" in verdict["detail"]
+    assert metadata["worker_pids_observed"] == 0
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_manifest_missing_a_required_field_refuses_naming_it(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """A partially-read manifest silently drops whichever check the absent field
+    feeds — which is indistinguishable, from the artifact, from that check
+    having passed."""
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    del manifest["frozen_surface_sha256"]
+    sha = _seal(baseline, manifest)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    _forbid_regeneration(monkeypatch)
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "missing ['frozen_surface_sha256']" in verdict["detail"]
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_truncated_corpora_list_refuses(tmp_path, monkeypatch, a3_baseline, a3_custody):
+    """Five positions is not the registered probe plan, and a gate that simply
+    compared what it was given would certify a launch on five sixths of the
+    evidence."""
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    manifest["corpora"] = manifest["corpora"][:5]
+    sha = _seal(baseline, manifest)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    _forbid_regeneration(monkeypatch)
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "len(corpora) 5 != 6" in verdict["detail"]
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_manifest_row_count_that_disagrees_with_the_grid_refuses(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """The files are UNTOUCHED and the addendum is re-signed, so neither the
+    loader nor the file-sha check nor the addendum check can fire — only the
+    manifest's own row_count can. That is what makes this a test of that check
+    rather than of ``precondition:byte_identity`` in general."""
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    manifest["corpora"][2]["row_count"] = manifest["expected_rows_per_corpus"] - 1
+    sha = _seal(baseline, manifest)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    _forbid_regeneration(monkeypatch)
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert f"row_count={manifest['expected_rows_per_corpus'] - 1}" in verdict["detail"]
+    assert "probe02" in verdict["detail"]
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_content_sha256_that_disagrees_with_the_canonicalizer_refuses(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """The one check that binds THIS process's canonicalizer to the one that
+    recorded, through the signed manifest.
+
+    Without it, both sides of the comparison run through the CURRENT
+    canonicalizer, so a projection edit that dropped a field would move both
+    sides identically and the compare would pass on 21 fields while the manifest
+    claimed 22. Costs one hash and forces a re-record on a canonicalization
+    change — which is what registering ``canonicalization_id`` is for.
+    """
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    manifest["corpora"][1]["content_sha256"] = "9" * 64
+    sha = _seal(baseline, manifest)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    _forbid_regeneration(monkeypatch)
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "what moved is the CANONICALIZATION" in verdict["detail"]
+    assert "probe01" in verdict["detail"]
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_probe_slot_that_disagrees_with_the_plan_refuses(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """Slot identity is checked POSITIONALLY before anything is compared: a
+    baseline recorded under a different probe plan is not positionally
+    comparable with this run's, whatever its bytes say."""
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    for key in drv._PROBE_SLOT_FIELDS:
+        manifest["corpora"][3][key], manifest["corpora"][4][key] = (
+            manifest["corpora"][4][key],
+            manifest["corpora"][3][key],
+        )
+    sha = _seal(baseline, manifest)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    _forbid_regeneration(monkeypatch)
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "probe slot family" in verdict["detail"]
+    assert "'h1'" in verdict["detail"] and "'h0'" in verdict["detail"]
+
+
+@pytest.mark.timeout(900)
+def test_a3_swapped_probe_files_refuse_on_the_custody_sha(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    baseline = a3_custody()
+    manifest = a3_baseline.manifest
+    a, b = (baseline / manifest["corpora"][3]["file"], baseline / manifest["corpora"][4]["file"])
+    _unlock(baseline)
+    a_bytes, b_bytes = a.read_bytes(), b.read_bytes()
+    a.write_bytes(b_bytes)
+    b.write_bytes(a_bytes)
+    _seal(baseline, json.loads(json.dumps(manifest)))
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, a3_baseline.sha)
+
+    _forbid_regeneration(monkeypatch)
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "does not match the sha256" in verdict["detail"]
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize(
+    "case,mechanism",
+    [
+        ("duplicate", "not the exact collection grid"),
+        ("truncate", "not the exact collection grid"),
+        ("empty", "empty snapshot"),
+    ],
+)
+def test_a3_a_stored_corpus_of_the_wrong_cardinality_refuses_at_the_loader(
+    tmp_path, monkeypatch, a3_baseline, a3_custody, case, mechanism
+):
+    """The strict loader IS a gate layer — it is what makes a dropped,
+    duplicated or foreign row a refusal rather than a shorter corpus. Never
+    relax it, and never read the rows with a second hand-written parser."""
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    name = manifest["corpora"][2]["file"]
+
+    def mutate(rows: list[dict]) -> None:
+        if case == "duplicate":
+            rows.append(dict(rows[0]))
+        elif case == "truncate":
+            rows.pop()
+        else:
+            rows.clear()
+
+    _rewrite_corpus(baseline, name, mutate)
+    with pytest.raises(drv.StructuralRefusal):
+        _rebuild_manifest(baseline, manifest, a3_baseline.ov)
+    sha = _seal(baseline, _rehash_custody(baseline, manifest))
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    rc, verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "does not load through the strict A7 loader" in verdict["detail"]
+    assert mechanism in verdict["detail"]
+    assert name in verdict["detail"]
+    assert metadata["worker_pids_observed"] == 0
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_writable_artifact_file_refuses(tmp_path, monkeypatch, a3_baseline, a3_custody):
+    """§4(d). A sha proves what the bytes were when they were hashed; a file
+    that can still be edited cannot certify what a launch was gated against."""
+    baseline = a3_custody()
+    name = a3_baseline.manifest["corpora"][0]["file"]
+    baseline.chmod(0o755)
+    (baseline / name).chmod(0o644)
+    baseline.chmod(0o555)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, a3_baseline.sha)
+
+    _forbid_regeneration(monkeypatch)
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "is WRITABLE" in verdict["detail"]
+    assert name in verdict["detail"]
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_corpora_entry_whose_file_is_a_path_refuses(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """Both consumers join ``file`` onto a directory — the custody path to hash
+    it and the run-local verified directory to write it. A traversal there would
+    aim a read or a write outside both, and would arrive at ``run``'s
+    ``except Exception`` as ``internal_error``: "the instrument broke" rather
+    than "this artifact is not one this driver can read"."""
+    baseline = a3_custody()
+    manifest = json.loads(json.dumps(a3_baseline.manifest))
+    manifest["corpora"][0]["file"] = "../probe00.jsonl"
+    sha = _seal(baseline, manifest)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, sha)
+
+    _forbid_regeneration(monkeypatch)
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "is not a bare filename" in verdict["detail"]
+
+
+# ---------------- §5.3 anti-vacuity ---------------------------------------
+
+
+@pytest.mark.timeout(900)
+def test_a3_a_gate_that_reloads_the_stored_rows_fails_the_wall_clock_witness(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """The registered comparison is evidence only if the fresh side really was
+    generated by this process, now.
+
+    The obvious witness — "every fresh row's ``instrument_sha`` equals this
+    driver's" — is TAUTOLOGICAL in the registered steady state: the stored rows
+    carry that same sha after the re-record, so reloading them satisfies it, and
+    for the three serial positions it is doubly vacuous. This test stages
+    exactly that reload and requires the gate to catch it on ``ts`` instead.
+    """
+    baseline = a3_custody()
+    stored = {
+        entry["cell"]: baseline / entry["file"]
+        for entry in a3_baseline.manifest["corpora"]
+        if entry["serial_island"]
+    }
+    real = drv.make_corpus
+
+    def reload_instead(**kwargs):
+        path = stored.get(kwargs["cell"])
+        if kwargs["index"] == drv.DERIVATION_INDEX and path is not None:
+            return A7Corpus.load(
+                str(path),
+                k_pairs=kwargs["ov"].k_pairs,
+                h_blocks=kwargs["ov"].h_blocks,
+                slots_per_block=kwargs["ov"].slots_per_block,
+                expected_rounds=kwargs["ov"].n_rounds,
+            )
+        return real(**kwargs)
+
+    monkeypatch.setattr(drv, "make_corpus", reload_instead)
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, a3_baseline.sha)
+
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "wall-clock witness" in verdict["detail"]
+    assert "probe00" in verdict["detail"]
+
+
+@pytest.mark.timeout(900)
+def test_a3_the_process_witness_refuses_when_no_worker_returned_work(
+    tmp_path, monkeypatch, a3_baseline, a3_custody
+):
+    """§5.3's second witness, and the one that makes the POOLED half mean
+    something: the three pooled positions are the serial-vs-parallel half of
+    §2.1's question, and if none of them crossed a process boundary the gate
+    compared this process against itself and passed by construction."""
+    baseline = a3_custody()
+    real = drv.parallel_task_runner
+    monkeypatch.setattr(
+        drv,
+        "parallel_task_runner",
+        # a real pool that reports its pids into a set nobody reads: the exact
+        # shape of a tally that stopped being wired up
+        lambda ctx, workers, *, observed_pids=None: real(ctx, workers, observed_pids=set()),
+    )
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, a3_baseline.sha)
+
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "process witness" in verdict["detail"]
+
+
+# ---------------- signature-state / flag coherence ------------------------
+
+
+@pytest.mark.timeout(600)
+def test_a3_a_launch_refuses_when_the_addendum_is_unsigned(tmp_path, monkeypatch, a3_custody):
+    """The deliberate middle state: §8 signed licenses the RECORDER, not a
+    launch. Refused in ``operator_signature``, before the sacrificial corpus."""
+    baseline = a3_custody()
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:operator_signature"
+    assert "addendum is unsigned" in verdict["detail"]
+    assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
+    assert not (tmp_path / "w2" / "corpora").exists()
+
+
+@pytest.mark.timeout(600)
+def test_a3_an_addendum_naming_a_different_manifest_sha_refuses(tmp_path, monkeypatch, a3_custody):
+    """The addendum is the operator's authentication of WHICH recording gates
+    this launch. A directory that does not match it is not that recording."""
+    baseline = a3_custody()
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, "a" * 64)
+
+    rc, verdict, _metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "the signed §9 addendum names " + "a" * 64 in verdict["detail"]
+    assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
+
+
+@pytest.mark.timeout(600)
+def test_a3_a_marker_only_in_the_addendum_does_not_license_a_launch(
+    tmp_path, monkeypatch, a3_custody
+):
+    """The slice bound, end to end rather than at the resolver.
+
+    A W>1 launch under a document whose ONLY marker is in §9 must refuse — if
+    the bound were missing the amendment would read as in force, the addendum
+    would read as signed, and the launch would proceed on a baseline no operator
+    ever signed off.
+
+    Since panel F33 the refusal arrives EARLIER and more specifically: the
+    signed-§9-over-unsigned-§8 ordering is itself refused at resolution, rather
+    than the launch later failing for the derived reason that
+    ``--identity-baseline-dir`` is unlicensed. Both are `operator_signature`
+    refusals at the same precondition; this one names the actual defect.
+    """
+    baseline = a3_custody()
+    directory = _plant(tmp_path, a3=_A3_MARKER_ONLY_IN_ADDENDUM)
+
+    rc, verdict, metadata = _launch_w2(tmp_path, directory, baseline, monkeypatch)
+
+    assert rc == 1
+    assert verdict["deciding_quantity"] == "precondition:operator_signature"
+    assert "§9 addendum is signed while the §8 sign-off" in verdict["detail"], verdict["detail"]
+    assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
+    assert metadata["identity_gate_regime"] == "digest"
+    assert metadata["amendment_3"] is None
+
+
+@pytest.mark.timeout(600)
+def test_a3_signed_without_amendment_1_refuses(tmp_path):
+    """Amendment 3 amends an Amendment 1 provision — it replaces the subject of
+    a comparison that only exists under Amendment 1 — so it has no meaning in
+    the pre-amendment regime and the driver will not invent one."""
+    directory = _plant(tmp_path, a1=_AMENDMENT_UNSIGNED, a3=_A3_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "w1", amendment_dir=directory)
+
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:operator_signature"
+    assert "Amendment 1 is not in force" in verdict["detail"]
+    assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
+    assert not (cfg.out_dir / "corpora").exists()
+
+
+@pytest.mark.timeout(600)
+def test_a3_unsigned_refuses_the_custody_flag_as_unlicensed(tmp_path, a3_custody):
+    """An unsigned tree does not acquire a new comparison subject for the §2.1
+    gate — nor a new operator flag."""
+    baseline = a3_custody()
+    directory = _plant(tmp_path, a3=_A3_UNSIGNED)
+    cfg, ov = _parallel_env(tmp_path, "w1", amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, identity_baseline_dir=baseline)
+
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:operator_signature"
+    assert "is not in force" in verdict["detail"]
+
+
+@pytest.mark.timeout(600)
+def test_a3_in_force_refuses_the_digest_baseline_flag(tmp_path, monkeypatch, a3_custody):
+    """Exactly one subject is in force. Passing the digest file under Amendment 3
+    leaves it to the signature state which flag was ignored."""
+    baseline = a3_custody()
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    _sign_addendum(directory, "a" * 64)
+    _pin_concurrency(monkeypatch, 4)
+    cfg, ov = _parallel_env(tmp_path, "w2", amendment_dir=directory)
+    cfg = dataclasses.replace(
+        cfg,
+        workers=2,
+        identity_baseline_dir=baseline,
+        identity_baseline=tmp_path / "digest.json",
+    )
+
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:operator_signature"
+    assert "--identity-baseline-dir" in verdict["detail"]
+
+
+@pytest.mark.timeout(900)
+def test_a3_feasibility_only_at_W16_needs_no_stored_baseline(tmp_path, monkeypatch):
+    """``--feasibility-only`` never opens a pool and never reaches the gate, so
+    demanding a 7.4 h stored-row baseline before a 74-minute go/no-go probe
+    would invert the point of having a probe — and would silently remove the
+    ability to price a W=16 projection, which Amendment 1 registers.
+
+    Two legs, because W=16 is not provisionable at miniature scale (the plan has
+    only 12 poolable corpora there, and a W the plan cannot provision is its own
+    refusal). The second leg is the registered scale at the real W=16, which is
+    the projection Amendment 1 registers and the one an operator actually prices.
+    """
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+
+    _pin_concurrency(monkeypatch, 8)
+    cfg, ov = _parallel_env(tmp_path, "feas", amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, workers=8, feasibility_only=True)
+    assert drv.run(cfg, ov) == drv.FEASIBILITY_ONLY_EXIT == 3
+    metadata = json.loads((cfg.out_dir / drv.MANIFEST_FILE_NAME).read_text())["attempts"][-1][
+        "metadata"
+    ]
+    assert metadata["mode"] == "feasibility_only"
+    assert metadata["identity_gate_regime"] == "stored_rows"
+    assert metadata["workers"] == 8
+    assert metadata["feasibility"]["identity_probe_corpora"] == 6
+
+    _pin_concurrency(monkeypatch, 16)
+    big_cfg, big_ov = _registered_scale_env(tmp_path, "feas16", directory)
+    big_cfg = dataclasses.replace(big_cfg, workers=16, feasibility_only=True)
+    assert drv.run(big_cfg, big_ov) == drv.FEASIBILITY_ONLY_EXIT, (
+        "the W=16 projection was pre-empted by an Amendment 3 baseline demand"
+    )
+    assert not (big_cfg.out_dir / "verdict.json").exists()
+    big = json.loads((big_cfg.out_dir / drv.MANIFEST_FILE_NAME).read_text())["attempts"][-1][
+        "metadata"
+    ]
+    assert big["workers"] == 16
+    assert big["identity_gate_regime"] == "stored_rows"
+    # the probe still PRICES the gate it did not run — Amendment 3 changed the
+    # gate's SUBJECT, not its six-corpus cost
+    assert big["feasibility"]["identity_probe_corpora"] == 6
+
+
+def test_a3_the_three_new_flag_combinations_refuse_to_launch(capsys):
+    """Each has a coherent-looking reading in which one flag is simply ignored.
+    Every leg pins a substring unique to ITS combination, so a single catch-all
+    error message could not satisfy all three."""
+    common = ["--out-dir", "/tmp/a3-out", "--geometry", "/tmp/a3-geom.npz"]
+    cases = [
+        (
+            [*common, "--identity-baseline-dir", "/tmp/a3", "--feasibility-only", "--workers", "4"],
+            "never read under --feasibility-only",
+        ),
+        (
+            [
+                *common,
+                "--identity-baseline-dir",
+                "/tmp/a3",
+                "--identity-baseline",
+                "/tmp/b.json",
+                # W>1 so the Amendment 1 "ignored at W=1" error cannot be what
+                # fires — this leg must exercise the two-subjects rule itself
+                "--workers",
+                "4",
+            ],
+            "two DIFFERENT subjects",
+        ),
+        (
+            [*common, "--identity-baseline-dir", "/tmp/a3", "--workers", "1"],
+            "it would be silently ignored",
+        ),
+    ]
+    for argv, mechanism in cases:
+        with pytest.raises(SystemExit) as exc:
+            drv.main(argv)
+        assert exc.value.code == 1, argv
+        err = capsys.readouterr().err
+        assert "REFUSING TO LAUNCH" in err
+        assert mechanism in err, argv
+
+    # and the two coherent combinations still parse
+    ap = drv.build_parser()
+    assert ap.parse_args(["--identity-baseline-dir", "/tmp/a3", "--workers", "4"]).workers == 4
+    assert ap.parse_args(
+        ["--identity-baseline-dir", "/tmp/a3", "--record-identity-baseline"]
+    ).record_identity_baseline
+
+
+@pytest.mark.timeout(600)
+def test_a3_a_custody_dir_inside_out_dir_refuses_and_CREATES_NOTHING(tmp_path):
+    """§4(b), the writing half. Under ``out_dir`` the baseline would be
+    published into a tree the run rewrites and removes."""
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "rec", amendment_dir=directory)
+    cfg = dataclasses.replace(
+        cfg, record_identity_baseline=True, identity_baseline_dir=cfg.out_dir / "inside"
+    )
+    before = _tree_bytes(tmp_path)
+
+    assert drv.run(cfg, ov) == 1
+    assert not cfg.out_dir.exists(), "path isolation must write nothing at all"
+    assert _tree_bytes(tmp_path) == before
+
+
+@pytest.mark.timeout(600)
+def test_a3_an_out_dir_inside_the_custody_dir_refuses(tmp_path):
+    """And the other direction: a run's mutable artifacts inside a directory the
+    recorder seals 0o555 and the gate refuses write bits on."""
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "custody/inner/out", amendment_dir=directory)
+    cfg = dataclasses.replace(
+        cfg, record_identity_baseline=True, identity_baseline_dir=tmp_path / "custody"
+    )
+
+    assert drv.run(cfg, ov) == 1
+    assert not cfg.out_dir.exists()
+
+
+@pytest.mark.timeout(600)
+def test_a3_a_custody_dir_under_the_sealed_root_refuses_and_CREATES_NOTHING(tmp_path):
+    """§4.4's writing half for the FOURTH operator-supplied path: the recorder
+    does ``mkdir(parents=True)``, so one pointed under the sealed root would
+    CREATE ``data/research/rsi_run4_a7`` and every later launch would then
+    refuse at ``sealed_corpus_isolation`` — one bad flag bricking the study."""
+    sealed_root = tmp_path / "fleet"
+    directory = _plant(tmp_path, a3=_A3_SIGNED)
+    cfg, ov = _parallel_env(
+        tmp_path, "rec", amendment_dir=directory, sealed_corpus_root=sealed_root
+    )
+    cfg = dataclasses.replace(
+        cfg,
+        record_identity_baseline=True,
+        identity_baseline_dir=sealed_root / drv.SEALED_CORPUS_REL / "baseline",
+    )
+    before = _tree_bytes(tmp_path)
+
+    assert drv.run(cfg, ov) == 1
+    assert not (sealed_root / drv.SEALED_CORPUS_REL).exists(), "the sealed root was created"
+    assert not cfg.out_dir.exists()
+    assert _tree_bytes(tmp_path) == before
+
+
+# ---------------- the F29 invariant: unsigned changes NOTHING -------------
+
+
+@pytest.mark.timeout(900)
+def test_a3_unsigned_leaves_the_DIGEST_gate_exactly_as_deployed(tmp_path, monkeypatch):
+    """**The invariant the whole amendment is subordinate to.** With Amendment 3
+    absent or unsigned, the driver takes the digest path of commit 2690f293e.
+
+    Both absent and present-but-unsigned are run here, because they are
+    different code paths through ``_apply_amendment_3`` and only one of them was
+    the failure F29 blocked a previous attempt for.
+    """
+    for label, a3 in (("absent", None), ("unsigned", _A3_UNSIGNED)):
+        box = tmp_path / label
+        box.mkdir()
+        directory = _plant(box, a3=a3)
+        base_cfg, base_ov = _parallel_env(box, "base", amendment_dir=directory)
+        assert (
+            drv.run(dataclasses.replace(base_cfg, record_identity_baseline=True), base_ov) == 4
+        ), label
+        # the pre-Amendment-3 artifact, in the pre-Amendment-3 place
+        baseline = base_cfg.out_dir / drv.IDENTITY_BASELINE_FILE_NAME
+        payload = json.loads(baseline.read_text())
+        assert payload["recorded_at_workers"] == 1
+        assert len(payload["probe"]) == 6
+        assert all(len(row["digest"]) == 64 for row in payload["probe"])
+        assert not (box / "custody").exists()
+        record = json.loads((base_cfg.out_dir / drv.MANIFEST_FILE_NAME).read_text())["attempts"][-1]
+        assert record["metadata"]["mode"] == "identity_baseline", label
+        assert record["metadata"]["identity_gate_regime"] == "digest", label
+        assert record["metadata"]["amendment_3"] is None, label
+        assert record["metadata"]["identity_attestation"]["result"] == "recorded", label
+
+        _pin_concurrency(monkeypatch, 4)
+        cfg, ov = _parallel_env(box, "w2", amendment_dir=directory)
+        cfg = dataclasses.replace(cfg, workers=2, identity_baseline=baseline)
+        rc = drv.run(cfg, ov)
+        assert rc in (0, 2), label
+        metadata = json.loads((cfg.out_dir / drv.MANIFEST_FILE_NAME).read_text())["attempts"][-1][
+            "metadata"
+        ]
+        assert metadata["identity_gate_regime"] == "digest", label
+        assert metadata["identity_attestation"]["result"] == "match", label
+        assert "regime" not in metadata["identity_attestation"], label
+        assert metadata["amendment_3_state"]["addendum_signed"] is False, label
+
+
+@pytest.mark.timeout(600)
+def test_a3_in_force_at_W1_is_inert_except_for_the_manifest_keys(tmp_path):
+    """A signed Amendment 3 with no A3 flags at W=1 must produce the SAME
+    verdict, byte for byte, as the Amendment-1-only run. Only the three
+    regime-recording manifest keys may move — and they are artifacts of record,
+    not registered quantities."""
+    plain = _plant(tmp_path / "plain", a1=_AMENDMENT_SIGNED)
+    (tmp_path / "plain").mkdir(exist_ok=True)
+    cfg_a, ov_a = _parallel_env(tmp_path / "plain", "run", amendment_dir=plain)
+    rc_a = drv.run(cfg_a, ov_a)
+
+    (tmp_path / "a3").mkdir()
+    signed = _plant(tmp_path / "a3", a3=_A3_SIGNED)
+    cfg_b, ov_b = _parallel_env(tmp_path / "a3", "run", amendment_dir=signed)
+    rc_b = drv.run(cfg_b, ov_b)
+
+    assert rc_a == rc_b
+    compared = 0
+    for name in _BYTE_IDENTICAL_ARTIFACTS:
+        left, right = cfg_a.out_dir / name, cfg_b.out_dir / name
+        if left.exists() or right.exists():
+            assert left.read_bytes() == right.read_bytes(), name
+            compared += 1
+    assert compared == len(_BYTE_IDENTICAL_ARTIFACTS), (
+        f"only {compared} of {len(_BYTE_IDENTICAL_ARTIFACTS)} artifacts were compared — "
+        "a run that sealed nothing would satisfy a byte-identity claim vacuously"
+    )
+
+    meta_a = json.loads((cfg_a.out_dir / drv.MANIFEST_FILE_NAME).read_text())["attempts"][-1][
+        "metadata"
+    ]
+    meta_b = json.loads((cfg_b.out_dir / drv.MANIFEST_FILE_NAME).read_text())["attempts"][-1][
+        "metadata"
+    ]
+    assert meta_a["identity_gate_regime"] == "digest"
+    assert meta_b["identity_gate_regime"] == "stored_rows"
+    assert meta_b["amendment_3"] == drv.AMENDMENT_3_NAMES[0]
+    assert set(meta_a) == set(meta_b), "Amendment 3 added a key to only one regime"
+
+
+def test_a3_does_not_change_the_probe_pricing_or_the_parameter_set():
+    """§7: Amendment 3 moves no registered quantity. The parameter set gains no
+    key (so a pre- and a post-amendment attempt still share one ``param_sha``)
+    and the probe still spends exactly six corpora."""
+    ov = drv._TestOverrides()
+    blob = json.dumps(drv.parameter_set(ov), sort_keys=True)
+    for token in ("content_fields", "a9-a3", "identity_baseline_dir", "canonicalization"):
+        assert token not in blob, token
+    assert drv.identity_probe_corpus_count(ov) == 6
+    # the plan an unamended attempt builds is the plan it always built
+    serial, poolable = drv.identity_probe_plan(ov)
+    assert all(task.content_bytes is False for task in [*serial, *poolable])
+    assert drv._CorpusTask(index=1, cell=1.0, family="h0", tau=0.1).content_bytes is False
