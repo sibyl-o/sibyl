@@ -31,8 +31,9 @@ transfers ledger ROWS, and none writes.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+import enum
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from sibyl.doctor.probe import Finding, Severity, SkipProbe
@@ -260,6 +261,144 @@ def staleness_severity(age_days: float | None) -> Severity:
     return Severity.OK
 
 
+class Retirement(enum.Enum):
+    """Whether a domain has anything deployed that COULD be deciding.
+
+    An enum rather than a bare ``str | None`` because the three states are not
+    two: "the registry says no production model" and "the registry could not be
+    asked" look identical if you model the answer as an optional string, and
+    collapsing them is precisely how a lookup failure would come to mean
+    "retired, therefore fine".
+    """
+
+    #: a production model resolves — a quiet decision path here is a fault.
+    ACTIVE = "active"
+    #: the registry answered, and it deploys nothing for this domain.
+    RETIRED = "retired"
+    #: the registry could not be asked, or its answer is not credible.
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class ProductionCensus:
+    """What the model registry says about each domain's production model.
+
+    THE PREDICATE, AND WHY IT CANNOT ROT. There is no domain list here. Each
+    verdict is re-derived from a live ``get_production(domain)`` call on every
+    run, so a domain stops being retired the moment a successor promotes, and
+    becomes retired the moment one is revoked. Nothing is waived, so there is
+    nothing to expire — the repo's standing rule that a waiver must be a
+    predicate with an expiry is satisfied by having no waiver at all.
+
+    CORROBORATION, AND WHY IT IS DELIBERATELY NON-LOCAL. A registry that answers
+    ``None`` for every domain has not told you that every domain is retired; it
+    has told you it is empty or misconfigured. That state is REACHABLE and
+    silent: ``ModelRegistry`` defaults to the JSON backend, ``models/registry.json``
+    is gitignored under ADR-011 and absent on gmk, and a missing file loads as
+    zero entries WITHOUT raising. Believing that would retire all seven domains
+    at once and disarm the death detector completely. So a ``None`` is only read
+    as a retirement when the same registry, in the same run, named a production
+    model for at least one OTHER domain — the instrument must demonstrate it can
+    say yes before its no is believed. The cost is that one domain's verdict
+    depends on the registry rows of others; that is stated rather than hidden,
+    and it buys a failure mode that fails loud instead of quiet.
+    """
+
+    #: domain → production model_id, or None when the registry answered "none".
+    #: A domain ABSENT from this mapping was not asked about, which is not the
+    #: same statement and is never read as a retirement.
+    models: Mapping[str, str | None] = field(default_factory=dict)
+    #: domain → why its lookup failed. Populated for every queried domain when
+    #: the registry itself could not be constructed.
+    errors: Mapping[str, str] = field(default_factory=dict)
+    #: which backend answered ("pg"/"json"), for the measured record.
+    backend: str | None = None
+    #: False when nothing was asked at all. Its verdict is ACTIVE for every
+    #: domain — an unasked question must leave the death detector armed, never
+    #: soften a CRITICAL.
+    consulted: bool = True
+
+    @property
+    def resolved(self) -> int:
+        """How many queried domains resolved a production model."""
+        return sum(1 for v in self.models.values() if v)
+
+    def retirement_for(self, domain: str) -> Retirement:
+        if not self.consulted:
+            return Retirement.ACTIVE
+        if domain in self.errors:
+            return Retirement.UNKNOWN
+        if domain not in self.models:
+            return Retirement.UNKNOWN
+        if self.models[domain] is not None:
+            return Retirement.ACTIVE
+        # A "none" is only credible from a registry that said "yes" elsewhere.
+        return Retirement.RETIRED if self.resolved else Retirement.UNKNOWN
+
+    def why_unknown(self, domain: str) -> str:
+        """The reason a domain's retirement could not be decided, for the report.
+
+        The verdict text is joined with ``"; "`` per domain, and this is the one
+        place a verbatim EXCEPTION MESSAGE reaches it — an arbitrary string that
+        may carry that separator or a newline and would then split one domain's
+        verdict into fragments beginning mid-sentence. Flattened here, at the
+        rendering boundary, so ``errors`` keeps the message the registry
+        actually raised.
+        """
+        if domain in self.errors:
+            flat = " ".join(self.errors[domain].split()).replace("; ", ", ")
+            return f"registry lookup failed — {flat}"
+        if domain not in self.models:
+            return "the registry was not asked about this domain"
+        return (
+            f"the registry named a production model for 0 of the {len(self.models)} "
+            "domains queried, so it is empty or misconfigured and its silence about "
+            "this one is not evidence"
+        )
+
+    @classmethod
+    def not_consulted(cls) -> ProductionCensus:
+        return cls(models={}, errors={}, backend=None, consulted=False)
+
+
+def _resolve_production_census(
+    domains: Sequence[str], registry: Any | None = None
+) -> ProductionCensus:
+    """Ask the model registry which domains currently deploy a production model.
+
+    LAZY BY CONSTRUCTION. ``sibyl.models.registry`` is imported INSIDE this
+    call, never at module import, for the same reason ``doctor/__init__.py``
+    builds its probes lazily: ``sibyl.cli`` imports the doctor package on every
+    ``sibyl`` invocation including ``sibyl run --paper``, and a diagnostic must
+    never become an import-time dependency of the trading entrypoint.
+
+    NEVER RAISES. Every failure path returns a census whose verdict is UNKNOWN,
+    which is louder than both alternatives — see :meth:`ProductionCensus.retirement_for`.
+    """
+    reg = registry
+    if reg is None:
+        try:
+            from sibyl.models.registry import ModelRegistry
+
+            reg = ModelRegistry()
+        except Exception as exc:  # noqa: BLE001 - a diagnostic must not cascade
+            failure = f"{type(exc).__name__}: {exc}"
+            return ProductionCensus(models={}, errors=dict.fromkeys(domains, failure))
+
+    models: dict[str, str | None] = {}
+    errors: dict[str, str] = {}
+    for domain in domains:
+        try:
+            entry = reg.get_production(domain)
+        except Exception as exc:  # noqa: BLE001 - one bad lookup must not deny the rest
+            errors[domain] = f"{type(exc).__name__}: {exc}"
+            continue
+        models[domain] = getattr(entry, "model_id", None) if entry is not None else None
+    # Private, but it names the object that actually answered — including an
+    # injected fake — where reading the env var would only name the default.
+    return ProductionCensus(models=models, errors=errors, backend=getattr(reg, "_backend", None))
+
+
 #: Verdicts from :func:`classify_liveness`. Plain strings, not an enum, because
 #: each one is printed verbatim in the finding a human reads — the token in the
 #: report is the token the classifier returned, with no rendering layer between
@@ -270,6 +409,8 @@ STALLED = "stalled"
 UNMEASURABLE = "unmeasurable"
 NEVER_REAL = "never_real"
 UNKNOWN_AGE = "unknown_age"
+RETIRED = "retired"
+RETIREMENT_UNKNOWN = "retirement_unknown"
 
 #: What each verdict is worth. UNMEASURABLE is deliberately NOT ranked above
 #: CRITICAL even though it is an instrument limitation and `Severity.ERROR`
@@ -281,6 +422,23 @@ UNKNOWN_AGE = "unknown_age"
 #: replaces: it says "go repair the probe" about a probe that is working
 #: correctly, and it would page harder, forever, for a condition nobody can
 #: clear. WARN plus text that says the word "cannot" is the honest rank.
+#:
+#: RETIREMENT_UNKNOWN *is* ERROR, and the distinction above is exactly why. That
+#: instrument DID break: the registry answered yesterday and cannot be reached
+#: today, the remedy is to go fix it, and the verdict disappears the moment
+#: either the registry answers or the domain's rows resume. It is not
+#: unclearable by construction, so the argument against a permanent ERROR does
+#: not apply to it. It is ranked above CRITICAL on this module's own principle —
+#: a confirmed fire is information, a broken instrument means you cannot rule
+#: the fire out — and it is the loudest rank for a reason: this is the branch a
+#: lookup failure would otherwise use to hide a dead producer behind a
+#: comfortable "retired".
+#:
+#: RETIRED is NOTE. It is true, worth recording, and asks for no action: an
+#: operator revoked the production model and the domain went quiet as a direct
+#: consequence. Nothing is being suppressed by that rank — check 4 still reports
+#: the same domain's settlement staleness at WARN, so a retirement can never
+#: become invisible; only the claim that it is a FAULT is withdrawn.
 _LIVENESS_SEVERITY: dict[str, Severity] = {
     LIVE: Severity.OK,
     SILENT: Severity.CRITICAL,
@@ -288,7 +446,30 @@ _LIVENESS_SEVERITY: dict[str, Severity] = {
     UNMEASURABLE: Severity.WARN,
     NEVER_REAL: Severity.WARN,
     UNKNOWN_AGE: Severity.WARN,
+    RETIRED: Severity.NOTE,
+    RETIREMENT_UNKNOWN: Severity.ERROR,
 }
+
+
+def _decommission_aware(fault_verdict: str, retirement: Retirement) -> str:
+    """Downgrade a FAULT claim about a decision path that was retired.
+
+    ``silent`` and ``stalled`` both assert the same thing: something that ought
+    to be deciding has stopped. That assertion needs a subject. Where the
+    registry deploys nothing, there is no decision path to have stopped — the
+    quiet is the retirement's intended consequence, and paging on it daily is
+    the same failure mode as the unclearable CRITICAL this check was rewritten
+    to remove.
+
+    A lookup that could not answer is NOT treated as a retirement. It returns a
+    louder verdict than the fault it replaced, because "I could not check" must
+    never be a cheaper outcome than "it is on fire".
+    """
+    if retirement is Retirement.RETIRED:
+        return RETIRED
+    if retirement is Retirement.UNKNOWN:
+        return RETIREMENT_UNKNOWN
+    return fault_verdict
 
 
 def classify_liveness(
@@ -297,6 +478,7 @@ def classify_liveness(
     settled_rows: int,
     real_age_days: float | None,
     any_age_days: float | None,
+    retirement: Retirement = Retirement.ACTIVE,
 ) -> str:
     """Can this ledger say whether a domain's decision path is alive, and if so, is it?
 
@@ -321,13 +503,19 @@ def classify_liveness(
        domain, so a dead decision path and a writer retagged to record-only are
        the SAME measurement and this table cannot choose between them.
 
+    ``retirement`` is the answer to a question this table cannot ask: does the
+    domain deploy anything that COULD be deciding? Where it does not, the two
+    FAULT verdicts (1 and 4) become ``retired``/``retirement_unknown`` via
+    :func:`_decommission_aware`. It defaults to ACTIVE so an unasked question
+    leaves the death detector fully armed.
+
     Pure, so every threshold can be pinned against live numbers without a
     database.
     """
     if settled_rows <= 0:
         return LIVE
     if any_age_days is not None and any_age_days >= _SILENT_CRITICAL_DAYS:
-        return SILENT
+        return _decommission_aware(SILENT, retirement)
     if real_rows == 0:
         return NEVER_REAL
     if real_age_days is None or any_age_days is None:
@@ -335,7 +523,7 @@ def classify_liveness(
     if real_age_days - any_age_days >= _SHADOW_GAP_DAYS:
         if real_age_days > _RECORD_ONLY_WINDOW_DAYS:
             return UNMEASURABLE
-        return STALLED
+        return _decommission_aware(STALLED, retirement)
     return LIVE
 
 
@@ -363,6 +551,11 @@ def _age_days(newest: Any, db_now: Any) -> float | None:
         return float(delta.total_seconds()) / _SECONDS_PER_DAY
     except (TypeError, AttributeError):
         return None
+
+
+def _days(age_days: float | None) -> str:
+    """Render an age for prose without inventing one it does not have."""
+    return f"{age_days:.1f}d" if age_days is not None else "an age that is not computable"
 
 
 def _staleness_sort_key(age_days: float | None) -> float:
@@ -403,16 +596,17 @@ def _resolve_db(db: Any | None) -> Any:
 class LedgerProbe:
     """Is the ``alpha_event_ledger`` cohort what a reader of it believes?
 
-    ``db`` is injectable so tests run against a fake; the default resolves the
-    shared :class:`~sibyl.db.SibylDatabase` singleton lazily, inside
-    :meth:`run`, so constructing the probe never touches a socket.
+    ``db`` and ``registry`` are injectable so tests run against fakes; both
+    defaults resolve lazily, inside :meth:`run`, so constructing the probe
+    touches neither a socket nor the model registry.
     """
 
     name = "ledger"
     summary = "alpha_event_ledger integrity — side skew, unscoreable prices, freshness"
 
-    def __init__(self, db: Any | None = None) -> None:
+    def __init__(self, db: Any | None = None, registry: Any | None = None) -> None:
         self._db = db
+        self._registry = registry
 
     def run(self) -> list[Finding]:
         db = _resolve_db(self._db)
@@ -435,6 +629,14 @@ class LedgerProbe:
 
         if not stats:
             return [self._empty_ledger_finding()]
+
+        # Resolved HERE, not at import and not in the constructor: `sibyl.cli`
+        # imports the doctor package on every `sibyl` invocation, so the model
+        # registry must not become a startup dependency of `sibyl run --paper`.
+        # Asked about every expected domain rather than only the ones with
+        # settled rows, so the corroboration denominator does not move with
+        # whichever domains happen to have settled anything today.
+        census = _resolve_production_census(_EXPECTED_DOMAINS, self._registry)
 
         findings = [
             self._side_skew_finding(stats),
@@ -471,7 +673,7 @@ class LedgerProbe:
                 ),
             ),
             self._freshness_finding(stats, db_now),
-            self._shadow_masking_finding(stats, db_now),
+            self._shadow_masking_finding(stats, db_now, census),
         ]
         if len(rows) >= _MAX_DOMAIN_ROWS:
             findings.append(self._truncation_finding(len(rows)))
@@ -654,7 +856,12 @@ class LedgerProbe:
             remedy=remedy,
         )
 
-    def _shadow_masking_finding(self, stats: list[DomainStats], db_now: Any) -> Finding:
+    def _shadow_masking_finding(
+        self,
+        stats: list[DomainStats],
+        db_now: Any,
+        census: ProductionCensus | None = None,
+    ) -> Finding:
         """CHECK 5 — is a domain's decision path alive, and can this table tell?
 
         THE HAZARD IS REAL. A ``record_only`` row settles and scores exactly
@@ -708,6 +915,43 @@ class LedgerProbe:
         * **never_real** (WARN) — never wrote a real row at all. A different
           statement from "it stopped", and it always was.
 
+        THEN THE SAME MISTAKE APPEARED IN A SECOND DOMAIN. ``silent`` — nothing
+        of any kind for 21 days — is the right death signature for a domain that
+        is supposed to be deciding, and on 2026-09-08 it fired on **mlb**, whose
+        silence is an operator decision. ``mlb_20260712`` was REVOKED on
+        2026-08-08 after failing its pre-registered ADR-025 look-1 verdict;
+        ``get_production("mlb")`` returns None, and mlb's last prediction is
+        2026-08-08 with its last settlement 2026-08-11. It went quiet exactly
+        when it was retired. Paging daily and forever on the expected
+        consequence of a retirement is the identical failure mode to the crypto
+        CRITICAL above, arriving through a different door — one permanent false
+        page traded for another.
+
+        A FAULT CLAIM NEEDS A SUBJECT. Both CRITICAL verdicts assert that
+        something which ought to be deciding has stopped. Where the registry
+        deploys nothing, there is nothing to have stopped, so
+        :func:`_decommission_aware` turns those two into:
+
+        * **retired** (NOTE) — no production model resolves. Quiet is expected.
+        * **retirement_unknown** (ERROR) — the registry could not be asked, or
+          answered "none" for every domain and is therefore not credible. Louder
+          than the CRITICAL it replaced, deliberately: a lookup failure must
+          never be the cheap way to make a dead producer look retired.
+
+        THE PREDICATE NAMES NO DOMAIN. It is a live ``get_production`` call per
+        run (:class:`ProductionCensus`), so a retired domain un-retires by
+        itself the moment a successor promotes, and — because ``retired`` is
+        reachable only THROUGH the silence branch — it also un-retires the
+        moment rows resume, whatever the registry says. A hardcoded ``{"mlb"}``
+        would have rotted at the next promotion.
+
+        WHAT ``retired`` DOES NOT CLAIM. The registry is the operator's
+        declaration of what is deployed, not proof that no process is running: a
+        paper config PINNED to an artifact path (``/etc/sibyl/paper-mlb.toml``
+        is, deliberately, since the revocation) can still run a retired model.
+        The verdict therefore says the registry deploys nothing here — the
+        reason the quiet is expected — and leaves the stronger claim unmade.
+
         WHAT THIS DELIBERATELY DOES NOT DO. It does not consult
         ``paper_ledger_events`` — the obvious "measure liveness from fills"
         source — because that table's ``domain`` column is a DIFFERENT namespace
@@ -726,6 +970,7 @@ class LedgerProbe:
         came from having recent real rows to compare against, and it should
         expire with them.
         """
+        census = census if census is not None else ProductionCensus.not_consulted()
         verdicts: list[tuple[DomainStats, str, float | None, float | None]] = []
         measured: dict[str, Any] = {
             "population_filter": _SETTLED_POPULATION,
@@ -735,6 +980,12 @@ class LedgerProbe:
             "shadow_gap_days": _SHADOW_GAP_DAYS,
             "record_only_window_days": _RECORD_ONLY_WINDOW_DAYS,
             "silent_critical_days": _SILENT_CRITICAL_DAYS,
+            # The raw registry answer, published so the retirement verdict below
+            # can be re-derived rather than taken on trust.
+            "registry_backend": census.backend,
+            "registry_consulted": census.consulted,
+            "registry_domains_queried": len(census.models) + len(census.errors),
+            "registry_production_models_resolved": census.resolved,
         }
 
         for s in stats:
@@ -743,6 +994,7 @@ class LedgerProbe:
             measured[f"{s.domain}_shadow_rows"] = shadow
             measured[f"{s.domain}_newest_settled_at"] = _stamp(s.newest_settled_at)
             measured[f"{s.domain}_newest_real_settled_at"] = _stamp(s.newest_real_settled_at)
+            measured[f"{s.domain}_production_model"] = census.models.get(s.domain)
             real_age = _age_days(s.newest_real_settled_at, db_now)
             any_age = _age_days(s.newest_settled_at, db_now)
             verdicts.append(
@@ -753,6 +1005,7 @@ class LedgerProbe:
                         settled_rows=s.settled_rows,
                         real_age_days=real_age,
                         any_age_days=any_age,
+                        retirement=census.retirement_for(s.domain),
                     ),
                     real_age,
                     any_age,
@@ -805,6 +1058,26 @@ class LedgerProbe:
                     f"measurement. This ledger CANNOT say whether {s.domain} is "
                     f"alive, and it is not saying that it is"
                 )
+            elif verdict == RETIRED:
+                bits.append(
+                    f"{s.domain} resolves NO production model in the registry, so it is "
+                    f"RETIRED rather than dead — its newest settlement of any kind is "
+                    f"{_days(any_age)} old (newest {_stamp(s.newest_settled_at)}), and "
+                    f"that quiet is the expected consequence of the retirement, not a "
+                    f"fault. This says the registry deploys nothing here, NOT that "
+                    f"nothing is running — a paper config pinned to an artifact path "
+                    f"can still run a revoked model. It stops being retired by itself "
+                    f"the moment a successor promotes or a row arrives"
+                )
+            elif verdict == RETIREMENT_UNKNOWN:
+                bits.append(
+                    f"{s.domain} has settled nothing of any kind for {_days(any_age)} and "
+                    f"the model registry could NOT be asked whether that is a retirement "
+                    f"({census.why_unknown(s.domain)}) — so this is reported as neither "
+                    f"retired nor healthy. A lookup failure must not be the cheap way to "
+                    f"make a dead producer look decommissioned, so the instrument is "
+                    f"reported broken instead, which ranks above the CRITICAL it replaced"
+                )
             elif verdict == NEVER_REAL:
                 bits.append(
                     f"{s.domain} has NEVER written a real row ({s.settled_rows} settled, "
@@ -829,6 +1102,14 @@ class LedgerProbe:
             measured=measured,
             inferred=inferred,
             remedy=(
+                "RETIRED: nothing to do — the registry deploys no production model for "
+                "that domain, so the quiet is the retirement working as intended. It "
+                "clears itself when a successor promotes. If you did NOT intend it, the "
+                "defect is the missing registry row, not the ledger. RETIREMENT_UNKNOWN: "
+                "the registry could not be reached or returned nothing for any domain "
+                "(check SIBYL_REGISTRY_BACKEND — the json default reads models/"
+                "registry.json, which ADR-011 gitignores and does not ship). Until it "
+                "answers, treat the domain as possibly DEAD, not as retired. "
                 "SILENT: the producer stopped — check that domain's paper daemon and "
                 "settlement subscriber; it clears when rows resume. STALLED: a "
                 "forecaster settles and scores like production, so counts and "
@@ -862,6 +1143,24 @@ class LedgerProbe:
         Whether anything is DECIDING is check 5's question, and it is a
         different one — which is exactly why a domain can be green here and
         flagged there.
+
+        AUDITED FOR THE SAME MISTAKE CHECK 5 MADE, AND DELIBERATELY LEFT AT
+        WARN. This check also goes yellow on a decommissioned domain, and on a
+        healthy one whose events have not happened yet: on 2026-09-08 nfl showed
+        6,657 predictions and zero settlements two days before the season's
+        first kickoff, and equities 1,816 with its oldest prediction 35 days old
+        against a 30-day horizon. Neither is a fault. But the SEVERITY is not
+        the wrong part — "there is no settled evidence for this domain" is true
+        in every one of those cases, and it is the statement the digest exists to
+        make: nfl stopped producing for seven weeks in 2026-07 and this WARN was
+        the detector that already said so, unread. Softening it would blind the
+        one check that caught that. What was wrong was the TEXT implying a
+        fault, so the text now names the alternative and says which measurement
+        separates them. It cannot take that measurement itself: the population
+        here is settled rows only, and deciding whether an unsettled row is
+        overdue needs a per-domain settlement horizon the ledger does not carry.
+        Inventing a threshold for it would be a guess wearing a measurement's
+        clothes, which is the one thing this package exists to prevent.
         """
         present = {s.domain for s in stats}
         missing = [d for d in _EXPECTED_DOMAINS if d not in present]
@@ -914,7 +1213,14 @@ class LedgerProbe:
         if missing:
             inferred += (
                 f"; {', '.join(missing)} produced no settled row at all, so no age exists "
-                "and every measurement for them is computed on nothing"
+                "and every measurement for them is computed on nothing. This counts "
+                "SETTLED rows only, and TWO different states produce that same zero: a "
+                "producer that died, and a live producer whose predictions have not "
+                "resolved yet — a pre-season sport, or a horizon longer than the model's "
+                "own age. This check cannot separate them, because the ledger carries no "
+                "per-domain settlement horizon to compare against. Count the domain's "
+                "UNSETTLED non-backtest rows and read their newest prediction time before "
+                "calling it a fault"
             )
 
         return Finding(
@@ -926,8 +1232,12 @@ class LedgerProbe:
             remedy=(
                 f"Past {_STALE_WARN_DAYS:.0f} days a domain is measurement-starved regardless "
                 "of how good its other numbers look — a promotion gate reading it is ranking "
-                "on stale evidence. Check that domain's settlement subscriber and its market "
-                "scanner; sibyl-settlement-reconciler.timer back-fills aged-open rows."
+                "on stale evidence. That is a statement about the EVIDENCE, not yet about a "
+                "fault: before chasing the settlement subscriber and market scanner, check "
+                "whether the domain has a production model at all (check 5 says so per "
+                "domain) and whether its predictions are simply unresolved — a domain out of "
+                "season or inside its horizon is starved and healthy at the same time. "
+                "sibyl-settlement-reconciler.timer back-fills genuinely aged-open rows."
             ),
         )
 
@@ -952,12 +1262,16 @@ class LedgerProbe:
 __all__ = [
     "LIVE",
     "NEVER_REAL",
+    "RETIRED",
+    "RETIREMENT_UNKNOWN",
     "SILENT",
     "STALLED",
     "UNKNOWN_AGE",
     "UNMEASURABLE",
     "DomainStats",
     "LedgerProbe",
+    "ProductionCensus",
+    "Retirement",
     "classify_liveness",
     "ineligible_severity",
     "liveness_severity",

@@ -12,8 +12,10 @@ in CI's unit lane, and a test that only passes on gmk is not a test.
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -653,9 +655,15 @@ def test_the_census_sql_actually_selects_the_real_row_columns():
 from sibyl.doctor.probes.ledger import (  # noqa: E402
     LIVE,
     NEVER_REAL,
+    RETIRED,
+    RETIREMENT_UNKNOWN,
     SILENT,
     STALLED,
     UNMEASURABLE,
+    ProductionCensus,
+    Retirement,
+    _decommission_aware,
+    _resolve_production_census,
     classify_liveness,
     liveness_severity,
 )
@@ -690,8 +698,50 @@ LIVE_COHORT = {
 }
 
 
+#: `get_production(domain)` on gmk, 2026-09-08, SIBYL_REGISTRY_BACKEND=pg. Six
+#: of seven resolve; mlb's `mlb_20260712` was REVOKED 2026-08-08 after failing
+#: its pre-registered ADR-025 look-1 verdict, and mlb has 58 registry entries
+#: with none at `production`.
+LIVE_REGISTRY = {
+    "crypto": "crypto_v16b",
+    "economics": "economics_bayesian_v3",
+    "equities": "equities_v7",
+    "mlb": None,
+    "nfl": "nfl_lf4_20260711",
+    "nhl": "nhl_honest_20260711",
+    "weather": "weather_v2",
+}
+
+
+class FakeRegistry:
+    """Stands in for ModelRegistry, recording which domains were asked about.
+
+    Returns an object with a ``model_id`` rather than a bare string, because
+    that is the shape ``ModelRegistry.get_production`` returns and a fake that
+    does not model the API cannot catch a caller that misreads it.
+    """
+
+    def __init__(self, models=None, *, raises=None, backend="pg"):
+        self._models = dict(models or {})
+        self._raises = raises
+        self._backend = backend
+        self.asked: list[str] = []
+
+    def get_production(self, domain):
+        self.asked.append(domain)
+        if self._raises is not None:
+            raise self._raises
+        model_id = self._models.get(domain)
+        return SimpleNamespace(model_id=model_id, domain=domain) if model_id else None
+
+
 def _live_stats():
     return [_dom(name, **kwargs) for name, kwargs in LIVE_COHORT.items()]
+
+
+def _live_census():
+    """The registry half of the live cohort, through the real resolver."""
+    return _resolve_production_census(EXPECTED, FakeRegistry(LIVE_REGISTRY))
 
 
 def _headline_group(finding: Finding, token: str) -> str:
@@ -859,17 +909,24 @@ class TestAgainstTheLiveCohort:
 
     Tests with injected collaborators prove the logic, never the wiring, and
     this defect was only visible because someone ran the probe for real.
+
+    The registry state is part of "the real numbers": mlb's verdict depends on
+    ``get_production("mlb")`` returning None on that same box, so the cohort
+    carries :data:`LIVE_REGISTRY` alongside the ledger counts.
     """
 
     def test_the_live_cohort_verdicts(self):
-        f = LedgerProbe()._shadow_masking_finding(_live_stats(), LIVE_DB_NOW)
+        f = LedgerProbe()._shadow_masking_finding(_live_stats(), LIVE_DB_NOW, _live_census())
 
         # crypto: real frozen 2026-07-15 (55.8d), rows arriving to 08-29 (10.1d)
         assert "crypto" in _headline_group(f, UNMEASURABLE)
-        # economics: newest settlement of ANY kind 2026-08-08 → 31.1d silent
+        # economics: newest settlement of ANY kind 2026-08-08 → 31.1d silent,
+        # and economics_bayesian_v3 IS deployed, so that silence is a fault.
         assert "economics" in _headline_group(f, SILENT)
-        # mlb: newest settlement of ANY kind 2026-08-11 → 28.6d silent
-        assert "mlb" in _headline_group(f, SILENT)
+        # mlb: equally silent (28.6d), but no production model resolves — the
+        # model was revoked 2026-08-08 and the rows stopped the same day.
+        assert "mlb" in _headline_group(f, RETIRED)
+        assert "mlb" not in _headline_group(f, SILENT)
         # weather: real settlement 6 minutes behind the newest → healthy
         assert "weather" not in f.headline
         assert (
@@ -882,17 +939,21 @@ class TestAgainstTheLiveCohort:
             == LIVE
         )
 
-        assert f.severity is Severity.CRITICAL  # from economics + mlb, NOT crypto
+        assert f.severity is Severity.CRITICAL  # from economics alone now
         assert f.measured["crypto_real_rows"] == 29_006
         assert f.measured["crypto_shadow_rows"] == 1_872_369 - 29_006
         assert f.measured["crypto_shadow_rows"] == 1_843_363
+        # The registry answer that decided mlb, published raw next to the counts.
+        assert f.measured["mlb_production_model"] is None
+        assert f.measured["economics_production_model"] == "economics_bayesian_v3"
+        assert f.measured["registry_production_models_resolved"] == 6
 
     def test_one_inferred_chunk_per_flagged_domain(self):
         """`inferred` joins the per-domain verdicts with "; ", so no verdict may
         CONTAIN that separator. Caught by rendering the live cohort and reading
         it: three flagged domains produced five chunks, and two of them began
         mid-sentence."""
-        f = LedgerProbe()._shadow_masking_finding(_live_stats(), LIVE_DB_NOW)
+        f = LedgerProbe()._shadow_masking_finding(_live_stats(), LIVE_DB_NOW, _live_census())
         chunks = (f.inferred or "").split("; ")
         assert len(chunks) == 3, chunks  # crypto, economics, mlb — not weather
         for chunk in chunks:
@@ -901,7 +962,14 @@ class TestAgainstTheLiveCohort:
             )
 
     def test_the_live_cohort_run_through_the_whole_probe(self):
-        """Not the helper — `run()`, so the wiring is exercised too."""
+        """Not the helper — `run()`, so the wiring is exercised too.
+
+        Including the registry wiring: with no registry injected this run reads
+        the real ``ModelRegistry``, which on a dev laptop is the json backend
+        with no ``models/registry.json`` — zero entries, every domain None. That
+        must NOT retire all four domains, and the assertion below that mlb is
+        RETIRED only holds because the live registry is passed in.
+        """
         rows = [
             {
                 "domain": name,
@@ -919,8 +987,307 @@ class TestAgainstTheLiveCohort:
             }
             for name, kw in LIVE_COHORT.items()
         ]
-        findings = LedgerProbe(db=FakeDB(rows)).run()
+        findings = LedgerProbe(db=FakeDB(rows), registry=FakeRegistry(LIVE_REGISTRY)).run()
         liveness = _by_measured_key(findings, "record_only_window_days")
         assert "crypto" in _headline_group(liveness, UNMEASURABLE)
         assert "crypto" not in _headline_group(liveness, SILENT)
+        assert "mlb" in _headline_group(liveness, RETIRED)
+        assert "economics" in _headline_group(liveness, SILENT)
         assert liveness.severity is Severity.CRITICAL
+        assert liveness.measured["registry_backend"] == "pg"
+
+
+# ── a retired domain is not a dead one (2026-09-08, follow-up) ───────────────
+#
+# The fix above replaced crypto's unclearable CRITICAL with an honest
+# `unmeasurable`, and its new `silent` verdict — nothing of ANY kind for 21d —
+# immediately fired on mlb, whose silence is an OPERATOR DECISION.
+#
+# `mlb_20260712` was REVOKED 2026-08-08 after failing its pre-registered ADR-025
+# look-1 verdict (Δ+0.0139 excess vs a +0.01 bar, Brier 0.2592 over a 0.25
+# ceiling). `get_production("mlb")` returns None. mlb's last prediction is
+# 2026-08-08 and its last settlement 2026-08-11 — it went quiet exactly when it
+# was retired. Paging daily forever on that is the same failure mode the fix
+# above exists to remove, traded from one domain to another.
+#
+# A fault claim needs a subject. Where the registry deploys nothing, there is no
+# decision path to have stopped.
+
+_DEAD = datetime(2026, 7, 20, tzinfo=UTC)  # 50d before LIVE_DB_NOW
+
+
+def _census(**models):
+    """A census from a registry answering exactly these domains."""
+    return _resolve_production_census(tuple(models), FakeRegistry(models))
+
+
+def _silent_domain(name="mlb"):
+    """A domain whose rows stopped 50 days ago. Verdict depends only on the
+    registry answer supplied alongside it."""
+    return [_dom(name, settled=1_283, real=1_283, newest=_DEAD, newest_real=_DEAD)]
+
+
+class TestARetiredDomainIsNotADeadOne:
+    def test_a_domain_with_no_production_model_is_retired_not_critical(self):
+        """THE DEFECT. mlb's live numbers, with mlb's live registry answer."""
+        census = _census(mlb=None, nfl="nfl_lf4_20260711", weather="weather_v2")
+        f = LedgerProbe()._shadow_masking_finding(_silent_domain("mlb"), LIVE_DB_NOW, census)
+
+        assert "mlb" in _headline_group(f, RETIRED)
+        assert "mlb" not in _headline_group(f, SILENT)
+        assert f.severity is Severity.NOTE
+        assert f.severity < Severity.CRITICAL
+
+    def test_a_domain_WITH_a_production_model_that_goes_quiet_is_still_critical(self):
+        """THE LOAD-BEARING ONE. The fix must not be a suppression: the only
+        thing that changed for mlb is the registry answer, so the identical
+        cohort with a model deployed must still page."""
+        census = _census(mlb="mlb_20260712", nfl="nfl_lf4_20260711")
+        f = LedgerProbe()._shadow_masking_finding(_silent_domain("mlb"), LIVE_DB_NOW, census)
+
+        assert "mlb" in _headline_group(f, SILENT)
+        assert "mlb" not in _headline_group(f, RETIRED)
+        assert f.severity is Severity.CRITICAL
+        assert "producer stopped" in (f.inferred or "")
+
+    def test_a_registry_lookup_that_raises_is_not_read_as_a_retirement(self):
+        """A lookup failure must never be the cheap way to make a dead producer
+        look decommissioned. It reports LOUDER than the CRITICAL it replaced,
+        per this module's rule that a broken instrument outranks a visible
+        fire — you cannot rule the fire out."""
+        census = _resolve_production_census(
+            EXPECTED, FakeRegistry(raises=RuntimeError("could not connect to server"))
+        )
+        f = LedgerProbe()._shadow_masking_finding(_silent_domain("mlb"), LIVE_DB_NOW, census)
+
+        assert "mlb" in _headline_group(f, RETIREMENT_UNKNOWN)
+        assert "mlb" not in _headline_group(f, RETIRED)
+        assert f.severity is Severity.ERROR
+        assert f.severity > Severity.CRITICAL
+        assert "could not connect to server" in (f.inferred or "")
+        assert "neither retired nor healthy" in (f.inferred or "")
+
+    def test_a_retired_domain_that_starts_predicting_again_stops_being_retired(self):
+        """No state, no expiry to forget. `retired` is reachable only THROUGH
+        the silence branch, so one arriving row un-retires the domain on the
+        very next run — whatever the registry still says."""
+        census = _census(mlb=None, nfl="nfl_lf4_20260711")
+        resumed = [
+            _dom(
+                "mlb",
+                settled=1_400,
+                real=1_400,
+                newest=LIVE_DB_NOW - timedelta(hours=3),
+                newest_real=LIVE_DB_NOW - timedelta(hours=3),
+            )
+        ]
+        f = LedgerProbe()._shadow_masking_finding(resumed, LIVE_DB_NOW, census)
+
+        assert f.severity is Severity.OK
+        assert "RETIRED" not in f.headline
+        assert (
+            classify_liveness(
+                real_rows=1_400,
+                settled_rows=1_400,
+                real_age_days=0.125,
+                any_age_days=0.125,
+                retirement=Retirement.RETIRED,
+            )
+            == LIVE
+        )
+
+    def test_the_successor_promoting_re_arms_the_death_detector(self):
+        """The other direction of the same property: the verdict tracks the
+        registry, so a hardcoded {"mlb"} would have rotted here."""
+        cohort = _silent_domain("mlb")
+        retired = _census(mlb=None, nfl="nfl_lf4_20260711")
+        promoted = _census(mlb="mlb_20260915", nfl="nfl_lf4_20260711")
+
+        assert LedgerProbe()._shadow_masking_finding(cohort, LIVE_DB_NOW, retired).severity is (
+            Severity.NOTE
+        )
+        assert LedgerProbe()._shadow_masking_finding(cohort, LIVE_DB_NOW, promoted).severity is (
+            Severity.CRITICAL
+        )
+
+    def test_an_empty_registry_does_not_retire_every_domain_at_once(self):
+        """THE REACHABLE TRAP. `ModelRegistry()` defaults to the json backend and
+        `models/registry.json` is gitignored under ADR-011 and absent on gmk — a
+        missing file loads as ZERO entries without raising. Believing that would
+        retire all seven domains and disarm the detector completely."""
+        census = _resolve_production_census(EXPECTED, FakeRegistry({}))
+        assert census.resolved == 0
+        for domain in EXPECTED:
+            assert census.retirement_for(domain) is Retirement.UNKNOWN
+
+        f = LedgerProbe()._shadow_masking_finding(_silent_domain("mlb"), LIVE_DB_NOW, census)
+        assert f.severity is Severity.ERROR
+        assert "empty or misconfigured" in (f.inferred or "")
+
+    def test_a_none_is_only_believed_from_a_registry_that_said_yes_elsewhere(self):
+        """The corroboration rule stated directly, both sides."""
+        assert _census(mlb=None).retirement_for("mlb") is Retirement.UNKNOWN
+        assert _census(mlb=None, nfl="nfl_lf4").retirement_for("mlb") is Retirement.RETIRED
+
+    def test_a_domain_the_registry_was_not_asked_about_is_unknown_not_retired(self):
+        census = _census(nfl="nfl_lf4_20260711")
+        assert "mlb" not in census.models
+        assert census.retirement_for("mlb") is Retirement.UNKNOWN
+
+    def test_a_stall_is_gated_on_retirement_too_since_it_asserts_the_same_fault(self):
+        """`stalled` also claims a decision path stopped. Same subject problem."""
+        common = dict(real_rows=250_000, settled_rows=500_000, real_age_days=5.0, any_age_days=0.0)
+        assert classify_liveness(**common, retirement=Retirement.ACTIVE) == STALLED
+        assert classify_liveness(**common, retirement=Retirement.RETIRED) == RETIRED
+        assert classify_liveness(**common, retirement=Retirement.UNKNOWN) == RETIREMENT_UNKNOWN
+
+    def test_an_unasked_registry_leaves_the_death_detector_armed(self):
+        """The default. An unanswered question must not soften a CRITICAL, so a
+        caller that forgets the census gets the loud answer, not the quiet one."""
+        assert ProductionCensus.not_consulted().retirement_for("mlb") is Retirement.ACTIVE
+        f = LedgerProbe()._shadow_masking_finding(_silent_domain("mlb"), LIVE_DB_NOW)
+        assert f.severity is Severity.CRITICAL
+        assert "mlb" in _headline_group(f, SILENT)
+
+    def test_retired_is_visibly_distinct_from_healthy_and_from_silent(self):
+        """Severity AND text: a reader must be able to tell WHY it is quiet."""
+        retired = LedgerProbe()._shadow_masking_finding(
+            _silent_domain("mlb"), LIVE_DB_NOW, _census(mlb=None, nfl="nfl_lf4")
+        )
+        silent = LedgerProbe()._shadow_masking_finding(
+            _silent_domain("mlb"), LIVE_DB_NOW, _census(mlb="mlb_20260712", nfl="nfl_lf4")
+        )
+        healthy = LedgerProbe()._shadow_masking_finding(
+            [_dom("weather", **LIVE_COHORT["weather"])], LIVE_DB_NOW, _live_census()
+        )
+
+        assert healthy.severity is Severity.OK
+        assert retired.severity is Severity.NOTE
+        assert silent.severity is Severity.CRITICAL
+
+        assert "RETIRED" in retired.headline
+        assert "RETIRED" not in silent.headline and "RETIRED" not in healthy.headline
+        # The text must say WHY it is quiet, not merely that it is.
+        assert "no production model" in (retired.inferred or "").lower()
+        assert "expected consequence of the retirement" in (retired.inferred or "")
+        assert "producer stopped" not in (retired.inferred or "")
+
+    def test_retired_does_not_claim_nothing_is_running(self):
+        """A paper config PINNED to an artifact path can still run a revoked
+        model — /etc/sibyl/paper-mlb.toml is, deliberately, since 2026-08-08. The
+        verdict says the REGISTRY deploys nothing, and leaves the stronger claim
+        unmade."""
+        f = LedgerProbe()._shadow_masking_finding(
+            _silent_domain("mlb"), LIVE_DB_NOW, _census(mlb=None, nfl="nfl_lf4")
+        )
+        assert "NOT that nothing is running" in (f.inferred or "")
+
+    def test_the_verdict_publishes_the_registry_answer_it_was_derived_from(self):
+        f = LedgerProbe()._shadow_masking_finding(
+            _silent_domain("mlb"), LIVE_DB_NOW, _census(mlb=None, nfl="nfl_lf4")
+        )
+        assert f.measured["mlb_production_model"] is None
+        assert f.measured["registry_production_models_resolved"] == 1
+        assert f.measured["registry_domains_queried"] == 2
+        assert f.measured["registry_consulted"] is True
+
+    def test_one_inferred_chunk_per_domain_survives_an_exception_message(self):
+        """`inferred` joins on "; " and a raised exception's text is the one
+        arbitrary string that reaches it. A driver error carrying that separator
+        would split one verdict into fragments beginning mid-sentence — the
+        defect 71ff6b43f fixed, one input later."""
+        census = _resolve_production_census(
+            EXPECTED, FakeRegistry(raises=RuntimeError("connection failed; retrying; gave up"))
+        )
+        f = LedgerProbe()._shadow_masking_finding(_silent_domain("mlb"), LIVE_DB_NOW, census)
+        chunks = (f.inferred or "").split("; ")
+        assert len(chunks) == 1, chunks
+        assert chunks[0].startswith("mlb ")
+
+
+class TestTheRetirementRuleCannotRot:
+    def test_it_names_no_domain(self):
+        """A waiver that is only a reason string cannot fail. There is no
+        allowlist here at all — the answer comes from a live registry call."""
+        import inspect as _inspect
+
+        for fn in (
+            _decommission_aware,
+            ProductionCensus.retirement_for,
+            _resolve_production_census,
+        ):
+            src = _inspect.getsource(fn)
+            for domain in EXPECTED:
+                assert domain not in src, f"{domain!r} hardcoded into {fn.__name__}"
+
+    def test_the_registry_is_read_lazily_inside_run_not_at_import(self):
+        """`sibyl/cli/__init__.py` imports the doctor package on every `sibyl`
+        invocation, including `sibyl run --paper`. A diagnostic must never become
+        an import-time dependency of the trading entrypoint — the reason
+        `doctor/__init__.py` builds its probes lazily in the first place."""
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, sibyl.doctor;"
+                "from sibyl.doctor import LedgerProbe;"
+                "LedgerProbe();"
+                "print('sibyl.models.registry' in sys.modules)",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert proc.stdout.strip() == "False", proc.stdout
+
+    def test_constructing_the_probe_does_not_resolve_a_registry(self):
+        assert LedgerProbe()._registry is None
+
+    def test_run_actually_wires_the_census_in(self):
+        """A predicate nobody calls is the defect this workstream keeps finding.
+        Assert run() builds and passes it, not merely that it exists."""
+        import inspect as _inspect
+
+        src = _inspect.getsource(LedgerProbe.run)
+        assert "_resolve_production_census" in src
+        assert "_shadow_masking_finding(stats, db_now, census)" in src
+
+    def test_run_asks_the_registry_about_every_expected_domain(self):
+        """The corroboration denominator must not move with whichever domains
+        happen to have settled rows today."""
+        registry = FakeRegistry(LIVE_REGISTRY)
+        LedgerProbe(db=FakeDB(rows=[_row("crypto")]), registry=registry).run()
+        assert registry.asked == list(EXPECTED)
+
+
+class TestFreshnessStillReportsARetiredDomain:
+    """The retirement must not make a domain invisible — only un-alarming."""
+
+    def test_a_retired_domains_staleness_is_still_reported_by_check_4(self):
+        """`retired` withdraws the FAULT claim, not the domain. Its 40-day
+        settlement gap is still a WARN here, so a retirement can never become
+        invisible — only un-alarming."""
+        rows = _all_domains("mlb", newest_settled_at=NOW - timedelta(days=40))
+        findings = LedgerProbe(db=FakeDB(rows=rows), registry=FakeRegistry(LIVE_REGISTRY)).run()
+
+        liveness = _by_measured_key(findings, "record_only_window_days")
+        assert "mlb" in _headline_group(liveness, RETIRED)
+
+        freshness = _freshness(findings)
+        assert freshness.severity is Severity.WARN
+        assert "mlb 40.0d" in freshness.inferred
+
+    def test_zero_settled_rows_names_the_pre_settlement_case_it_cannot_rule_out(self):
+        """nfl on 2026-09-08: 6,657 predictions, zero settlements, two days
+        before the season's first kickoff. equities: oldest prediction 35d old
+        against a 30d horizon. Neither is a fault, and this check cannot tell
+        them from a dead producer — it has no per-domain horizon. It says so
+        rather than implying the fault."""
+        findings = LedgerProbe(
+            db=FakeDB(rows=[_row("crypto")]), registry=FakeRegistry(LIVE_REGISTRY)
+        ).run()
+        finding = _freshness(findings)
+        assert "computed on nothing" in finding.inferred  # the true part, kept
+        assert "have not resolved yet" in finding.inferred
+        assert "no per-domain settlement horizon" in finding.inferred
+        assert "UNSETTLED" in finding.inferred
