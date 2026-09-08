@@ -8,8 +8,14 @@ wraps it in a blanket ``except Exception``, so anything it raises is invisible.
 ``pd.Timestamp("")`` is ``NaT``. ``NaT.tzinfo`` is ``None``, so a guard written
 as ``_cut.tzinfo is None and _cut != _cut.normalize()`` evaluates its right
 operand and ``NaT.normalize()`` raises ``AttributeError``. Swallowed, that
-silently replaces "the 6 market-relative features are NaN" with "all 63 gkx
+silently replaces "the 4 market-relative risk features are NaN" with "all 63 gkx
 features are absent" — a strictly larger loss, in the silencing direction.
+
+**T1b — a naive ``as_of`` carrying a time must be RESOLVED, not refused.** Same
+economics, one input class over: a ``raise`` whose only audience is a blanket
+``except`` is a silent full-block drop. And the input is reachable — the plugin
+copies caller-supplied ``metadata.extra["as_of"]`` into the context verbatim and
+``model.py`` passes ``str(as_of)``.
 
 **T2 — the trainer's own call site must say something when gkx fails.**
 ``equity_feature_assembly`` swallowed the failure with a bare ``pass``. That is
@@ -64,8 +70,9 @@ def _frame(n: int = 300, seed: int = 42, start: float = 100.0) -> pd.DataFrame:
 class TestEmptyAsOfKeepsTheGkxBlock:
     def test_empty_as_of_returns_the_block_with_market_features_nan(self):
         """``as_of=""`` is what ``model.py`` sends when ``context["as_of"]`` is
-        ``None``. It must degrade to "no usable SPY history" — the 6
-        market-relative features NaN — not to an exception that costs the block.
+        ``None``. It must degrade to "no usable SPY history" — the 4
+        market-relative risk features NaN — not to an exception that costs the
+        block.
         """
         out = compute_gkx_features(_frame(), {}, "AAPL", "", spy_prices=_frame(start=400.0))
 
@@ -98,6 +105,98 @@ class TestEmptyAsOfKeepsTheGkxBlock:
         assert pd.Timestamp(as_of) is pd.NaT  # premise of the guard
         out = compute_gkx_features(_frame(), {}, "AAPL", as_of, spy_prices=_frame(start=400.0))
         assert out
+
+
+# ── T1b: a naive as_of WITH a time is resolved, not refused ──────────────────
+
+
+def _differences(a: dict[str, float], b: dict[str, float]) -> list[str]:
+    """Keys whose values differ, NaN-aware (``nan != nan``, so a plain ``a == b``
+    can never hold for a dict this function returns)."""
+    if set(a) != set(b):
+        return sorted(set(a) ^ set(b))
+    out = []
+    for k, va in a.items():
+        vb = b[k]
+        both_nan = isinstance(va, float) and isinstance(vb, float) and math.isnan(va)
+        both_nan = both_nan and math.isnan(vb)
+        if not (both_nan or va == vb):
+            out.append(f"{k}: {va} != {vb}")
+    return out
+
+
+class TestANaiveAsOfWithATimeIsResolvedNotRefused:
+    """``str(datetime(2024, 3, 8, 13, 45))`` is a REACHABLE input, not a
+    hypothetical one: ``EquitiesPlugin.get_prediction_context`` assigns
+    ``ctx["as_of"] = metadata.extra["as_of"]`` verbatim from caller-supplied
+    backtest metadata, and ``model._extract_features`` then passes
+    ``str(as_of)``. A round of this PR refused that shape with ``ValueError``;
+    all four production callers wrap the function in a blanket ``except
+    Exception``, so the refusal was invisible and cost all 63 gkx features —
+    the exact failure shape this PR exists to end, moved to a new input class.
+
+    pandas already handled it, correctly: it localizes a naive comparison string
+    to the column's tz and filters at that instant. These pin that behaviour at
+    the FUNCTION boundary (``TestPandasAsOfComparisonSemantics`` pins it at the
+    pandas boundary, which a broken guard would sail straight past).
+    """
+
+    @staticmethod
+    def _cut() -> pd.Timestamp:
+        """An instant inside the final session's gap: strictly after the
+        second-to-last session stamp, strictly before the last one."""
+        spy = _frame(start=400.0)
+        return spy["date"].iloc[-1] - pd.Timedelta(hours=1)
+
+    @pytest.mark.parametrize("as_str", [str, lambda ts: str(ts.to_pydatetime())])
+    def test_a_naive_as_of_with_a_time_returns_a_populated_block(self, as_str):
+        """Both shapes the live path can produce: a naive STRING, and a naive
+        ``datetime`` put through ``str()`` (which is what ``model.py`` does)."""
+        cut = self._cut()
+        naive = as_str(cut.tz_convert(None))
+        assert pd.Timestamp(naive).tzinfo is None  # premise: this IS the refused shape
+        assert pd.Timestamp(naive) != pd.Timestamp(naive).normalize()
+
+        out = compute_gkx_features(
+            _frame(), {}, "AAA", naive, spy_prices=_frame(start=400.0, seed=7)
+        )
+
+        assert out, "the whole gkx block was dropped for a naive as_of with a time"
+        # The market-relative family is COMPUTED, not degraded: a resolvable cut
+        # is not the same as an unusable one.
+        assert not math.isnan(out["gkx_beta"])
+        assert not math.isnan(out["gkx_ret_12m"])
+
+    def test_the_cut_is_the_exact_instant_not_the_whole_session(self):
+        """ "Strictly at or before that instant" — pinned by construction: feeding
+        the SPY frame pre-truncated to the cut must give a byte-identical result,
+        which can only hold if the mask admitted nothing after it.
+
+        Widening the cut to the end of its session (``.normalize()``) is the
+        lookahead the first draft of this branch actually shipped, and it would
+        redden here because the full frame carries a later bar.
+        """
+        cut = self._cut()
+        naive = str(cut.tz_convert(None))
+        prices, spy = _frame(), _frame(start=400.0, seed=7)
+        spy_truncated = spy[spy["date"] <= cut]
+
+        # Anti-vacuity: there IS a bar after the cut for a widened mask to leak.
+        assert len(spy_truncated) < len(spy)
+
+        full = compute_gkx_features(prices, {}, "AAA", naive, spy_prices=spy)
+        pre_cut = compute_gkx_features(prices, {}, "AAA", naive, spy_prices=spy_truncated)
+        assert _differences(full, pre_cut) == []
+
+    def test_a_naive_cut_matches_the_same_instant_written_tz_aware(self):
+        """The naive string is read in the price column's own tz. Same instant,
+        same answer — the localization is explicit now, but it is not new."""
+        cut = self._cut()
+        prices, spy = _frame(), _frame(start=400.0, seed=7)
+        naive = compute_gkx_features(prices, {}, "AAA", str(cut.tz_convert(None)), spy_prices=spy)
+        aware = compute_gkx_features(prices, {}, "AAA", str(cut), spy_prices=spy)
+        assert pd.Timestamp(str(cut)).tzinfo is not None  # premise: different branch
+        assert _differences(naive, aware) == []
 
 
 # ── T2: the trainer's call site must be observable ───────────────────────────

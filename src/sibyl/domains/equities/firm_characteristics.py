@@ -1042,12 +1042,19 @@ def compute_gkx_features(
         fund_dict: Most-recent-as-of fundamentals dict (or ``None``).
         ticker: Ticker symbol.
         as_of: Evaluation date (``YYYY-MM-DD`` or anything ``compute_all``
-            accepts as ``as_of_date``).
+            accepts as ``as_of_date``). Used to cut ``spy_prices``: a date-only
+            value means "through the END of that session"; a value carrying a
+            time (tz-aware, or naive and then read in the price column's own
+            tz) cuts at that exact instant; anything that parses to ``NaT``
+            (``""``, ``None``, ``NaN``) means "no usable SPY history".
         spy_prices: Optional SPY OHLCV frame. Filtered to ``date <= as_of``
             and converted to a daily-return series for the beta /
             coskewness / downside-beta risk features. When ``None`` or too
-            short (≤20 rows), those 6 risk features come back NaN — exactly
-            as the trainer behaves when SPY history is thin.
+            short (≤20 rows), the 4 market-relative risk features (beta,
+            beta_squared, coskewness, downside_beta) come back NaN — exactly
+            as the trainer behaves when SPY history is thin. The other two
+            risk features (tail_risk, max_drawdown) need only the ticker's
+            own returns and are still computed.
         calc: Optional pre-built calculator (lets a batch caller reuse one
             instance across tickers). Defaults to a fresh
             ``FirmCharacteristicsCalculator()``.
@@ -1078,66 +1085,73 @@ def compute_gkx_features(
         # from LAGGING the pairing; this stops it losing the observation at all.
         _cut = pd.Timestamp(as_of)
         _d = spy_prices["date"]
+        _col_tz = getattr(_d.dt, "tz", None)
         if _cut is pd.NaT:
             # `model.py` passes `str(as_of) if as_of is not None else ""` on the
             # LIVE predict path, and `pd.Timestamp("")` is NaT (so are None and
             # NaN). NaT.tzinfo is None, so a guard reading
             # `_cut.tzinfo is None and _cut != _cut.normalize()` evaluates its
-            # right operand and NaT.normalize() raises AttributeError. BOTH
-            # branches below call .normalize(), so testing NaT inside either one
-            # is not enough — the guard has to wrap the whole block.
+            # right operand and NaT.normalize() raises AttributeError. The
+            # date-only/with-a-time split below asks `_cut != _cut.normalize()`
+            # for every naive cut, so testing NaT inside that chain is not enough
+            # — the guard has to precede the whole block.
             #
-            # The raise would not surface. Every caller wraps this in a blanket
-            # `except Exception`, so it silently trades "the 6 market-relative
-            # features are NaN" for "all 63 gkx features are absent" — ~28% of
-            # v7's trained importance, lost toward silence.
+            # A raise here would not surface. Every caller wraps this in a blanket
+            # `except Exception`, so it silently trades "the 4 market-relative
+            # risk features are NaN" for "all 63 gkx features are absent" — ~28%
+            # of v7's trained importance, lost toward silence.
             #
             # An unusable cut means no usable SPY history, which is exactly what
             # the plain `<= as_of` mask produced before this branch existed:
             # all-False. Keep that. `len(spy_pit) > 20` is then False and
-            # `spy_rets` stays None, so the 6 market-relative features come back
-            # NaN and every other gkx feature is still computed.
+            # `spy_rets` stays None, so the 4 market-relative risk features come
+            # back NaN and every other gkx feature is still computed.
             spy_pit = spy_prices.iloc[0:0]
         else:
-            if _cut.tzinfo is None and _cut != _cut.normalize():
-                # A NAIVE stamp carrying a time component is ambiguous, and the
-                # first version of this branch tested tz-naivety rather than
-                # date-only-ness — so `as_of = "2024-03-08 13:45"` was normalised
-                # to midnight and the mask then admitted the WHOLE session,
-                # including bars after as_of. That is lookahead, silently, on a
-                # shared train/serve path.
-                #
-                # This refusal is a deliberate TIGHTENING — NOT the restoration
-                # of an error that already existed. Measured on the pinned
-                # pandas 2.3.3, against a datetime64[ns, UTC] column whose
-                # session stamps sit at 04:00:00+00:00:
+            # Four cases, in the order they must be tested. Only the third is new;
+            # the other three reproduce what this code already did.
+            if _cut.tzinfo is not None:
+                # TZ-AWARE — an unambiguous instant. Compare at it.
+                _mask = _d <= _cut
+            elif _cut != _cut.normalize():
+                # NAIVE, CARRYING A TIME. Localize to the price column's OWN tz
+                # and compare at that instant — which is exactly what pandas was
+                # already doing implicitly, made explicit. Measured on the pinned
+                # pandas 2.3.3, against a datetime64[ns, UTC] column whose session
+                # stamps sit at 04:00:00+00:00:
                 #
                 #   <= "2024-03-08"        -> kept 7, last 03-07 04:00 UTC
-                #                             (the real bug this branch fixes)
+                #                             (the real bug the next branch fixes)
                 #   <= "2024-03-08 13:45"  -> kept 8, last 03-08 04:00 UTC
-                #                             (exact instant; no raise, no lookahead)
-                #   <= "2024-03-08 02:00"  -> kept 7 (exact instant, session excluded)
+                #   <= "2024-03-08 02:00"  -> kept 7 (session stamp is later)
                 #
-                # pandas LOCALIZES a naive comparison STRING to the column's tz,
-                # so the code before this branch did not raise on this input.
-                # Only a naive Timestamp OBJECT raises TypeError, and no call
-                # site passes one: the parameter is typed `as_of: str` and all
-                # four sites pass `str(...)`. Refusing is still the right call —
-                # an ambiguous stamp should not be silently reinterpreted — but
-                # it is a new restriction, so a caller that legitimately needs
-                # sub-daily semantics must pass a tz-aware value rather than
-                # assume this used to work. Pinned by
-                # tests/unit/domains/equities/test_gkx_as_of_and_observability.py
-                # ::TestPandasAsOfComparisonSemantics.
-                raise ValueError(
-                    f"naive as_of with a time component is ambiguous: {as_of!r}. "
-                    "Pass a tz-aware timestamp, or a date for end-of-session semantics."
-                )
-            if _cut.tzinfo is None and getattr(_d.dt, "tz", None) is not None:
+                # Do NOT .normalize() this: widening a 02:00 cut to the whole
+                # 03-08 session admits the 04:00 bar, which is lookahead on a
+                # shared train/serve path. The exact instant is the strictly
+                # earlier cut, so there is nothing to look ahead at.
+                #
+                # An earlier round REFUSED this input with ValueError. That was
+                # wrong in the silencing direction: all four production callers
+                # wrap this function in a blanket `except Exception`, so the raise
+                # would not have surfaced — it would have traded "the 4 market-
+                # relative risk features are NaN" for "all 63 gkx features are
+                # absent", ~28% of v7's trained importance, at DEBUG. And the
+                # input is REACHABLE: `plugin.get_prediction_context` copies
+                # caller-supplied `metadata.extra["as_of"]` into the context
+                # verbatim, and `model._extract_features` then passes
+                # `str(as_of)` — a backtest handing it a naive `datetime` yields
+                # exactly "2024-03-08 13:45:00". (The plugin's OWN default is
+                # `datetime.now(UTC)`, tz-aware, and takes the first branch.)
+                _mask = _d <= (_cut.tz_localize(_col_tz) if _col_tz is not None else _cut)
+            elif _col_tz is not None:
+                # DATE-ONLY against a tz-aware column — "through the END of that
+                # session". This is the branch that fixes the lost as_of session.
                 _mask = _d.dt.tz_convert("UTC").dt.normalize() <= _cut.normalize().tz_localize(
                     "UTC"
                 )
             else:
+                # DATE-ONLY against a naive column. Unchanged, and unexercised in
+                # production (the price store emits tz-aware stamps on both sides).
                 _mask = _d <= _cut
             spy_pit = spy_prices[_mask].sort_values("date")
         if len(spy_pit) > 20:
