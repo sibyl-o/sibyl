@@ -354,8 +354,8 @@ class ProductionCensus:
             return "the registry was not asked about this domain"
         return (
             f"the registry named a production model for 0 of the {len(self.models)} "
-            "domains queried, so it is empty or misconfigured and its silence about "
-            "this one is not evidence"
+            "domains it answered for, so it is empty or misconfigured and its silence "
+            "about this one is not evidence"
         )
 
     @classmethod
@@ -561,8 +561,14 @@ def _age_days(newest: Any, db_now: Any) -> float | None:
 
 
 def _days(age_days: float | None) -> str:
-    """Render an age for prose without inventing one it does not have."""
-    return f"{age_days:.1f}d" if age_days is not None else "an age that is not computable"
+    """Render an age for prose without inventing one it does not have.
+
+    Defensive: both verdicts that use it are reachable only where the age WAS
+    computable. It exists so a future branch cannot turn a None into a
+    ``TypeError`` inside a diagnostic, which is the one place a crash is least
+    affordable.
+    """
+    return f"{age_days:.1f}d" if age_days is not None else "an unknown number of days"
 
 
 def _staleness_sort_key(age_days: float | None) -> float:
