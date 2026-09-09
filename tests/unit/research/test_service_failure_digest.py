@@ -109,6 +109,22 @@ class TestExtractCauseHint:
         assert "borg create failed" in hint
         assert "ReadWritePaths" not in hint
 
+    def test_validation_set_empty_beats_generic_valueerror(self) -> None:
+        # OPS #3173/#3224: retrain_sports_weekly.sh passed val_season=2026 during
+        # the early-September Week-1 gap; NFLModelTrainer's temporal split then
+        # raised ValueError: Validation set is empty. The specific pattern must
+        # win over "Unhandled exception: ValueError" to name the empty-split root
+        # cause rather than just the exception class.
+        lines = [
+            "Traceback (most recent call last):",
+            "  File 'nfl/trainer.py', line 275, in _split",
+            "ValueError: Validation set is empty — no games found for season >= 2026",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "Temporal split" in hint or "val_season" in hint
+        assert "PR #2132" in hint
+        assert "Unhandled exception" not in hint
+
     def test_unhandled_exception_class(self) -> None:
         lines = [
             "Traceback (most recent call last):",
@@ -697,6 +713,29 @@ class TestSynthesizeCauseHint:
         assert "reset-failed" in hint
         assert "SYSTEM_UNITS_TRIAGE.md" in hint
 
+    def test_retrain_nfl_empty_journal_carries_recurrence_note(self) -> None:
+        # OPS #3224: sibyl-retrain-nfl.service stuck in `failed` after the
+        # Sep-6-2026 early-Sep Week-1 gap run. The journal ages out before the
+        # digest re-scans, so the hint must come from the unit's entry in
+        # _KNOWN_RECURRING_ONESHOTS — not from a pattern the empty tail would
+        # never match. The note must reference PR #2132 and the triage doc so
+        # the operator can close without re-investigating.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "1",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-retrain-nfl.service")
+        assert "exited non-zero" in hint
+        assert "status 1" in hint
+        assert "PR #2132" in hint
+        assert "OPS #3173" in hint
+        assert "SYSTEM_UNITS_TRIAGE.md" in hint
+
     def test_failed_empty_journal_exit_code_unknown_unit_has_no_recurrence_note(self) -> None:
         # A unit not in _KNOWN_RECURRING_ONESHOTS keeps the plain exit-code hint
         # — the note is opt-in per unit, so there's no regression to the generic
@@ -1245,6 +1284,12 @@ class TestStaleRecurrenceDedup:
 
     def test_recurring_unit_is_registered(self) -> None:
         assert _RECURRING_UNIT in _KNOWN_RECURRING_ONESHOTS
+
+    def test_retrain_nfl_is_registered(self) -> None:
+        # OPS #3224: sibyl-retrain-nfl.service must be in the known-recurring
+        # set so the digest can suppress re-tickets for the same stuck-failed
+        # state once a worker resolves the first ticket.
+        assert "sibyl-retrain-nfl.service" in _KNOWN_RECURRING_ONESHOTS
 
     def test_stale_recurrence_is_suppressed(self) -> None:
         ts = "Tue 2026-06-16 04:00:13 EDT"

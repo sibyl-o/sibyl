@@ -386,6 +386,30 @@ hardened so a *transient* max-season-lookup `None` for a seasonal domain steps
 back one season instead of falling back to the empty calendar year (PR #934). NFL
 is covered: `nfl ∈ _COMPLETED_SEASON_QUERY` ⇒ `seasonal=True`.
 
+**`sibyl-retrain-nfl.service` is the sibling unit (distinct from `sibyl-train.service`)
+and has its own recurrence class (OPS #3173 / #3224).** This unit runs
+`retrain_sports_weekly.sh nfl` (Sunday 06:30 UTC), which computes `CURRENT_YEAR`
+in shell and passes it as `--val-season`. The shell script did not step back
+`CURRENT_YEAR` during the early-September Week-1 gap (Sep 1–14): NFL Week 1
+opens on the Thursday after Labor Day (Sep 4–10 depending on year); game results
+land in the DB on the following Tuesday (Sep 9–15 at latest), so a **Sunday
+retrain on Sep 6 2026 ran with `val_season=2026` and zero ingested games →
+`ValueError: Validation set is empty` → exit 1.** Fixed by PR #2132 (`day < 15`
+guard in `scripts/retrain_sports_weekly.sh`; anchor-date table in
+`tests/unit/scripts/test_retrain_sports_weekly.py`). The first Sunday with
+`day >= 15` is always after the latest possible Week-1 ingest (Tue Sep 15),
+so every Sunday run from Sep 15 onward can safely use the current year.
+
+A ticket for `sibyl-retrain-nfl.service` arriving between Sep 6 and the next
+Sunday-06:30 fire is almost certainly the Sep-6 stuck-state:
+
+1. Confirm gmk pulled PR #2132 (`git log --oneline -1` in `/home/sibyl/sibyl`)
+2. Either wait for the next Sunday run to self-heal, or clear immediately:
+   `sudo systemctl reset-failed sibyl-retrain-nfl.service` — the unit is `static`
+   so there is no `[Install]` block, and `reset-failed` alone is the operator lever.
+3. Only if a *fresh-code* run (after gmk pulled PR #2132) still fails is this
+   a genuinely new cause — read `Result` / `ExecMainStatus` per the section above.
+
 **A second, distinct exit-1 cause (OPS #1891 → PR #985, fixed 2026-06-18):** the
 3-way split carves the calibration holdout `X_val_cal` out of `X_val` *before* the
 CV-pruning block, so when `min_feature_importance` pruning actually drops features

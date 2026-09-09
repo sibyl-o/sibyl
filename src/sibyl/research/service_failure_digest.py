@@ -183,6 +183,18 @@ _KNOWN_RECURRING_ONESHOTS: dict[str, str] = {
         'oneshot IS a real failure". Only a failure dated *after* gmk pulled those '
         "fixes is genuinely new."
     ),
+    "sibyl-retrain-nfl.service": (
+        "NOTE: this is the Sunday-06:30 NFL versioned retrain (Type=oneshot) — it "
+        "holds `failed` between weekly runs. Known exit-1 cause: the shell "
+        "CURRENT_YEAR was not stepped back during the early-September Week-1 gap "
+        "(Sep 1–14), so --val-season pointed at a year with zero ingested games → "
+        "ValueError: Validation set is empty → exit 1. Fixed by PR #2132 (day < 15 "
+        "guard in retrain_sports_weekly.sh; OPS #3173). Before treating as new: "
+        "confirm gmk pulled PR #2132 and that the next Sunday-06:30 run cleared the "
+        "state (or `sudo systemctl reset-failed sibyl-retrain-nfl.service`); see "
+        'deploy/SYSTEM_UNITS_TRIAGE.md §"A failed static oneshot IS a real failure". '
+        "Only a failure dated *after* gmk pulled PR #2132 is genuinely new."
+    ),
     "sibyl-weekly-pm-letter.service": (
         "NOTE: this is the Saturday 12:00 UTC PM-letter oneshot — it holds `failed` "
         "between weekly runs, so a ticket mid-week is usually a *stuck* state, not a "
@@ -296,6 +308,17 @@ _CAUSE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "Ollama backend error — check `systemctl status ollama` on gmk; "
         "if down, restart with `systemctl restart ollama`; "
         "if the model is missing, run `ollama pull llama3.1:8b`",
+    ),
+    (
+        # NFL/MLB/NHL temporal split: the requested val_season has no ingested
+        # games — typically an early-September NFL run before Week-1 ingest
+        # (OPS #3173/#3224, fixed by PR #2132 in retrain_sports_weekly.sh).
+        # Keep before the generic Traceback pattern so it wins over
+        # "Unhandled exception: ValueError".
+        re.compile(r"ValueError: Validation set is empty"),
+        "Temporal split has no data for the requested val_season — NFL offseason "
+        "or early-September Week-1 gap (OPS #3173, fixed PR #2132); "
+        "check retrain_sports_weekly.sh day < 15 guard and gmk pull status",
     ),
     (
         re.compile(
