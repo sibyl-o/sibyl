@@ -15,6 +15,10 @@ properties matter more than the mapping:
 A provider that returns a reading for the wrong clock is a bug in that
 provider; it is surfaced as UNKNOWN for the slot it was asked to fill rather
 than trusted under the wrong name.
+
+All three registry-manufactured UNKNOWNs — no provider, provider raised,
+provider answered for the wrong clock — are ``broken=True``: the instrument
+failed, and the harness must not read those days as validated.
 """
 
 from __future__ import annotations
@@ -43,7 +47,9 @@ DOMAIN_CLOCKS: dict[str, tuple[str, ...]] = {
 
 
 def _unknown(clock: str, reason: str) -> Reading:
-    return Reading(clock=clock, state=Expectation.UNKNOWN, reason=reason)
+    """A registry-manufactured UNKNOWN. Always broken: the registry only speaks
+    for a clock when the clock's own instrument could not."""
+    return Reading(clock=clock, state=Expectation.UNKNOWN, reason=reason, broken=True)
 
 
 def expectation(domain: str, as_of: date, *, providers: Sequence[Provider]) -> Verdict:

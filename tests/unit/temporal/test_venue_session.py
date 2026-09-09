@@ -72,20 +72,33 @@ class TestFailClosed:
         assert r.state is Expectation.UNKNOWN
         assert "bonds" in r.reason
 
-    def test_a_calendar_exception_is_an_UNKNOWN_reading(self):
+    def test_a_calendar_exception_is_a_BROKEN_UNKNOWN_reading(self):
+        """Round 1 (six legs): this reason — `"NYSE calendar raised …"` —
+        contained neither of the harness's substring markers, so a dead
+        calendar exited 0. The flag is the contract now."""
+
         def broken(d: date) -> bool:
             raise RuntimeError("holiday table unreadable")
 
         r = VenueSessionProvider(is_trading_day=broken).read("equities", TUE)
         assert r.state is Expectation.UNKNOWN
         assert "RuntimeError" in r.reason
+        assert r.broken is True
 
-    def test_a_calendar_that_never_opens_is_UNKNOWN_not_quiet(self):
+    def test_a_calendar_that_never_opens_is_a_BROKEN_UNKNOWN_not_quiet(self):
         """If the calendar says closed for the whole search window, it cannot
         supply the next-open evidence, so the day is UNKNOWN. A broken calendar
-        must not manufacture an endless weekend."""
+        must not manufacture an endless weekend — and it IS a broken calendar,
+        so the reading says so structurally."""
         r = VenueSessionProvider(is_trading_day=lambda d: False).read("equities", TUE)
         assert r.state is Expectation.UNKNOWN
+        assert r.broken is True
+
+    def test_answered_readings_are_not_broken(self):
+        assert VenueSessionProvider().read("equities", SAT).broken is False
+        assert VenueSessionProvider().read("equities", TUE).broken is False
+        assert VenueSessionProvider().read("nhl", SAT).broken is False
+        assert VenueSessionProvider().read("bonds", TUE).broken is False, "unmapped is declared"
 
 
 class TestReadingShape:

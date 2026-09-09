@@ -16,7 +16,12 @@ Three venue classes, kept distinct because they fail differently:
 
 Only the NYSE path can throw (the calendar is code that reads a table); it is
 fail-soft to UNKNOWN naming the exception, because this runs on the trading
-loop's warning path and must never kill a cycle.
+loop's warning path and must never kill a cycle. Both failure shapes — the
+calendar raised, or it reports closed for the whole search window — are
+flagged ``broken=True``: they are instrument failures, and the replay harness
+gates on that flag. Round 1 of panel review found the first draft's
+``"NYSE calendar raised …"`` reason evaded the harness's substring markers, so
+a dead calendar exited 0 (six legs).
 """
 
 from __future__ import annotations
@@ -81,6 +86,7 @@ class VenueSessionProvider:
                 clock=self.clock,
                 state=Expectation.UNKNOWN,
                 reason=f"NYSE calendar raised {type(exc).__name__}: {exc}",
+                broken=True,
             )
 
         if next_open is None:
@@ -92,6 +98,7 @@ class VenueSessionProvider:
                     f"{as_of.isoformat()} — cannot supply next-open evidence, so this is a "
                     "broken calendar, not a long weekend"
                 ),
+                broken=True,
             )
         return Reading(
             clock=self.clock,

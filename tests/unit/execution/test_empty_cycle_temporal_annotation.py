@@ -9,12 +9,16 @@ validated against a known-noisy baseline where an operator can see "the old
 alarm fired, the new layer says expected-quiet" and check by hand which is
 right. Phase 1 is annotate-only: nothing gates on the verdict.
 
-Two properties matter more than the text:
+Three properties matter more than the text:
 
 * IT NEVER RAISES INTO THE CYCLE. The annotation runs inside `_poll_cycle`. A
   monitoring note that can kill a paper book is worse than no note. Any
   exception — provider, DB, the layer itself — becomes "expected: unknown
   (…raised X)" and the cycle completes.
+* IT NEVER WAITS. The lookup is a single-flight task the cycle starts and
+  later harvests; the first warning of a civil day says the lookup started,
+  the next carries the verdict. `test_empty_cycle_temporal_note_cache.py`
+  holds the timing and thread-count proofs.
 * IT KEYS OFF THE LEDGER'S OWN DOMAIN. `_process_ledger_domain()` — the same
   resolver the fill/settlement producers use — so "did this domain write
   rows" and "should it have" share one identity by construction.
@@ -26,6 +30,7 @@ Two properties matter more than the text:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date
 from unittest.mock import patch
@@ -59,7 +64,21 @@ def _empty_trader(ledger_domain: str | None = "nhl"):
     trader._config.empty_cycle_warn_threshold = 1  # trip on the first empty cycle
     if ledger_domain is not None:
         trader._config.ledger_domain = ledger_domain
+    trader._temporal_today = lambda: DAY
     return trader, mocks
+
+
+async def _warn_twice(trader) -> None:
+    """The first warning starts the lookup, the second harvests it."""
+    await trader._poll_cycle()
+    inflight = getattr(trader, "_temporal_note_inflight", None)
+    if inflight is not None:
+        await asyncio.wait({inflight})
+    await trader._poll_cycle()
+
+
+def _warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "No signals for" in r.getMessage()]
 
 
 class TestTheAnnotation:
@@ -72,17 +91,18 @@ class TestTheAnnotation:
             patch("sibyl.temporal.registry.expectation", return_value=v) as exp,
             caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"),
         ):
-            await trader._poll_cycle()
+            await _warn_twice(trader)
 
-        msg = "\n".join(
-            r.getMessage() for r in caplog.records if "No signals for" in r.getMessage()
-        )
-        assert "No signals for 1 consecutive cycles" in msg, "the original alarm text must survive"
-        assert "expected: quiet" in msg
-        assert "no games until 2026-10-01" in msg, "the clock's reason must reach the operator"
+        msgs = _warnings(caplog)
+        assert len(msgs) == 2
+        for msg in msgs:
+            assert "No signals for" in msg, "the original alarm text must survive"
+        assert "lookup started" in msgs[0], msgs[0]
+        assert "expected: quiet" in msgs[1]
+        assert "no games until 2026-10-01" in msgs[1], "the clock's reason must reach the operator"
         # keyed off the LEDGER domain, on a civil day
         (args, kwargs) = exp.call_args
-        assert args[0] == "nhl" and isinstance(args[1], date)
+        assert args[0] == "nhl" and args[1] == DAY
 
     @pytest.mark.asyncio
     async def test_an_unexpected_quiet_is_named_too(self, caplog):
@@ -93,9 +113,27 @@ class TestTheAnnotation:
             patch("sibyl.temporal.registry.expectation", return_value=v),
             caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"),
         ):
-            await trader._poll_cycle()
-        msg = "\n".join(r.getMessage() for r in caplog.records)
-        assert "expected: active" in msg
+            await _warn_twice(trader)
+        assert "expected: active" in _warnings(caplog)[1]
+
+    @pytest.mark.asyncio
+    async def test_the_cycle_never_awaits_the_lookup(self):
+        """`_expected_activity_note` returns before the lookup has run at all:
+        the task is scheduled, not awaited. Annotate-only in the sense that
+        matters — the cycle's timing does not depend on Postgres."""
+        trader, _ = _empty_trader("nhl")
+        v = _verdict("nhl", Expectation.QUIET, "x")
+        with (
+            patch("sibyl.temporal.wiring.default_providers", return_value=[]),
+            patch("sibyl.temporal.registry.expectation", return_value=v) as exp,
+        ):
+            note = await trader._expected_activity_note()
+            assert exp.call_count == 0, "the lookup ran before the note returned"
+            assert "lookup started" in note
+            inflight = trader._temporal_note_inflight
+            assert inflight is not None and not inflight.done()
+            await asyncio.wait({inflight})
+        assert exp.call_count == 1
 
 
 class TestNeverRaisesIntoTheCycle:
@@ -107,10 +145,10 @@ class TestNeverRaisesIntoTheCycle:
             patch("sibyl.temporal.registry.expectation", side_effect=RuntimeError("boom")),
             caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"),
         ):
-            await trader._poll_cycle()  # must not raise
-        msg = "\n".join(r.getMessage() for r in caplog.records)
-        assert "No signals for 1 consecutive cycles" in msg
-        assert "expected: unknown" in msg and "RuntimeError" in msg
+            await _warn_twice(trader)  # must not raise
+        msgs = _warnings(caplog)
+        assert "expected: unknown" in msgs[1] and "RuntimeError" in msgs[1], msgs[1]
+        assert trader._temporal_note_cache == {}, "a raise is reported, never cached"
 
     @pytest.mark.asyncio
     async def test_a_raising_provider_construction_still_logs(self, caplog):
@@ -119,9 +157,34 @@ class TestNeverRaisesIntoTheCycle:
             patch("sibyl.temporal.wiring.default_providers", side_effect=OSError("no db")),
             caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"),
         ):
-            await trader._poll_cycle()
-        msg = "\n".join(r.getMessage() for r in caplog.records)
-        assert "No signals for" in msg and "expected: unknown" in msg and "OSError" in msg
+            await _warn_twice(trader)
+        msgs = _warnings(caplog)
+        assert "expected: unknown" in msgs[1] and "OSError" in msgs[1], msgs[1]
+
+    @pytest.mark.asyncio
+    async def test_a_raise_is_retried_on_the_next_warning(self, caplog):
+        """A raise is not cached and not sticky: the next warning starts a
+        fresh lookup (single-flight still holds — the failed task is gone)."""
+        trader, _ = _empty_trader("nhl")
+        calls = {"n": 0}
+
+        def flaky(domain, as_of, *, providers):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("first")
+            return _verdict("nhl", Expectation.QUIET, "second")
+
+        with (
+            patch("sibyl.temporal.wiring.default_providers", return_value=[]),
+            patch("sibyl.temporal.registry.expectation", side_effect=flaky),
+            caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"),
+        ):
+            await _warn_twice(trader)  # started, then harvested the raise
+            await _warn_twice(trader)  # started again, then harvested the verdict
+        msgs = _warnings(caplog)
+        assert "RuntimeError" in msgs[1], msgs[1]
+        assert "expected: quiet" in msgs[3], msgs[3]
+        assert calls["n"] == 2
 
 
 class TestDomainIdentity:
@@ -134,25 +197,13 @@ class TestDomainIdentity:
             patch("sibyl.temporal.wiring.default_providers", return_value=[]),
             caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"),
         ):
-            await trader._poll_cycle()
-        msg = "\n".join(r.getMessage() for r in caplog.records)
+            await _warn_twice(trader)
+        msg = _warnings(caplog)[1]
         assert "expected: unknown" in msg
         assert "domain" in msg.lower()
 
 
 class TestCostDiscipline:
-    @pytest.mark.asyncio
-    async def test_providers_are_built_once_across_warnings(self):
-        trader, _ = _empty_trader("nhl")
-        v = _verdict("nhl", Expectation.QUIET, "x")
-        with (
-            patch("sibyl.temporal.wiring.default_providers", return_value=[]) as build,
-            patch("sibyl.temporal.registry.expectation", return_value=v),
-        ):
-            await trader._poll_cycle()
-            await trader._poll_cycle()
-        assert build.call_count == 1, "a DB handle per warning is a leak, not a feature"
-
     @pytest.mark.asyncio
     async def test_a_cycle_with_signals_never_touches_the_layer(self):
         """The negative that keeps the annotation off the signal path.
@@ -186,3 +237,4 @@ class TestCostDiscipline:
         with patch("sibyl.temporal.registry.expectation") as exp:
             await trader._poll_cycle()
         exp.assert_not_called()
+        assert trader._temporal_note_inflight is None

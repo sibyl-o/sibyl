@@ -1023,13 +1023,29 @@ class LiveTrader:
         self._tasks: list[asyncio.Task] = []
         self._consecutive_empty_cycles = 0
         # Temporal-expectation providers for the empty-cycle annotation. Built
-        # lazily on the first warning that needs them (a DB handle per warning
-        # would be a leak) and never on the signal path.
+        # lazily, OFF the loop, on the first lookup that needs them, and
+        # memoised only when the set is complete (`wiring.covers_every_clock`)
+        # — an incomplete set (DB handle failed) is used once and discarded, or
+        # one transient failure reads "no provider registered" for the
+        # process's life (panel round 1: OpenAI, Kimi). Never on the signal path.
         self._temporal_providers: list[Any] | None = None
         # One entry — today's verdict for this book's domain. Recomputed on the
         # ET midnight rollover, never on a threshold tick (panel, PR #2145).
-        self._temporal_note_cache: dict[tuple[str, Any], str] = {}
-        # Bound on the off-loop lookup; a slow Postgres yields "timed out", not a stall.
+        self._temporal_note_cache: dict[tuple[str, date], str] = {}
+        # SINGLE-FLIGHT, FIRE-AND-FORGET. At most one lookup task exists at a
+        # time and the poll cycle never awaits it: a warning either serves the
+        # cached note, reports the in-flight lookup, or starts one. Round-1
+        # panel review (six legs) on the first draft's `wait_for(to_thread())`:
+        # a timeout cancels the AWAIT, not the OS thread, and the timed-out
+        # path deliberately retried, so a stalled Postgres left one zombie
+        # thread per warning — each holding a wiring-pool connection and one
+        # default-executor worker, the executor `_settle_*` runs on. Now the
+        # bound is one thread, whatever the DB does.
+        self._temporal_note_inflight: asyncio.Future[str] | None = None
+        self._temporal_note_inflight_key: tuple[str, date] | None = None
+        self._temporal_note_started_at: float = 0.0
+        # Reporting threshold only — past it the note says the lookup is slow.
+        # Nothing waits on it; a lookup that runs past it is not restarted.
         self._temporal_note_timeout_s: float = 1.0
         self._transient_errors = 0  # H11: track transient error count
         self._price_feed_failures = 0  # H12: track consecutive price feed failures
@@ -1344,18 +1360,22 @@ class LiveTrader:
         Any exception — provider, DB, the layer itself — becomes
         ``expected: unknown (…raised X)``. A monitoring note that can kill a
         paper book is worse than no note.
+
+        NEVER STALLS, BY CONSTRUCTION. The lookup is a single-flight task the
+        cycle never awaits: the first warning of a civil day STARTS it and
+        reports so; a later warning HARVESTS the finished result into the
+        per-day cache (or reports that the lookup is still running, past its
+        bound if so); no second task is started while one is in flight, and
+        the thread is never cancelled — it cannot be — so the worst case on a
+        Postgres that never answers is ONE thread, not one per warning. A
+        result that arrives for a civil day that has already rolled over is
+        dropped. Provider construction runs inside the same task, off the
+        loop; the first draft called `default_providers()` on the loop with
+        no bound at all.
         """
         try:
-            from datetime import datetime as _dt
-            from zoneinfo import ZoneInfo
-
-            from sibyl.temporal.registry import expectation
-
             domain = self._process_ledger_domain() or ""
-            # Civil day in the venue/operator zone. A 19:00 ET cycle is still
-            # "today" here though it is tomorrow in UTC, and every clock the
-            # layer reads is ET-based. Basis, not precision.
-            today = _dt.now(ZoneInfo("America/New_York")).date()
+            today = self._temporal_today()
 
             # The verdict is a per-civil-day fact. Panel review (PR #2145):
             # re-querying it on every threshold-th empty cycle ran two SQL
@@ -1367,31 +1387,91 @@ class LiveTrader:
             if cached is not None:
                 return cached
 
-            if self._temporal_providers is None:
-                from sibyl.temporal.wiring import default_providers
+            inflight = self._temporal_note_inflight
+            if inflight is not None:
+                if not inflight.done():
+                    elapsed = time.monotonic() - self._temporal_note_started_at
+                    if elapsed > self._temporal_note_timeout_s:
+                        return (
+                            f"expected: unknown (temporal lookup still running after "
+                            f"{elapsed:.0f}s, past its {self._temporal_note_timeout_s:.1f}s "
+                            "bound — a slow Postgres; single-flight, not restarted, never "
+                            "awaited by the cycle)"
+                        )
+                    return (
+                        f"expected: unknown (temporal lookup in flight for {elapsed:.1f}s — "
+                        "result on the next warning)"
+                    )
+                # Finished since the last warning: harvest it, off the task.
+                self._temporal_note_inflight = None
+                finished_key = self._temporal_note_inflight_key
+                self._temporal_note_inflight_key = None
+                try:
+                    text = inflight.result()
+                except Exception as exc:  # noqa: BLE001 — a raise is reported, not cached
+                    if finished_key == key:
+                        return (
+                            f"expected: unknown (temporal layer raised {type(exc).__name__}: {exc})"
+                        )
+                    # a raise for a day that has passed: drop it, start today's
+                else:
+                    if finished_key == key:
+                        self._temporal_note_cache = {key: text}  # one entry: today's
+                        return text
+                    # LATE: computed for a civil day that has rolled over. Dropped.
 
-                self._temporal_providers = default_providers()
-            providers = self._temporal_providers
-
-            # `fetch_all_dicts` is synchronous psycopg2. Called inline it would
-            # BLOCK the event loop for the statement's duration; "never raises"
-            # is not "never stalls". Off the loop, and bounded: a slow Postgres
-            # yields an honest "timed out" note and the cycle continues.
-            note = await asyncio.wait_for(
-                asyncio.to_thread(expectation, domain, today, providers=providers),
-                timeout=self._temporal_note_timeout_s,
+            # Start today's lookup and return without waiting for it. The task
+            # owns provider construction and the psycopg2 statements; the cycle
+            # owns nothing but a reference to it.
+            task = asyncio.ensure_future(
+                asyncio.to_thread(self._temporal_lookup_blocking, domain, today)
             )
-            text = f"expected: {note.state.value} ({note.reason})"
-            self._temporal_note_cache = {key: text}  # one entry: today's
-            return text
-        except TimeoutError:
-            # Deliberately NOT cached: the next warning gets another bounded try.
+            # Retrieve the exception if one is never harvested (stop() before the
+            # next warning), so asyncio does not log "exception was never retrieved".
+            task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+            self._temporal_note_inflight = task
+            self._temporal_note_inflight_key = key
+            self._temporal_note_started_at = time.monotonic()
             return (
-                f"expected: unknown (temporal lookup timed out after "
-                f"{self._temporal_note_timeout_s:.1f}s — not cached, will retry)"
+                "expected: unknown (temporal lookup started off-loop — result on the next warning)"
             )
         except Exception as exc:  # noqa: BLE001 — a monitoring note must never kill a cycle
             return f"expected: unknown (temporal layer raised {type(exc).__name__}: {exc})"
+
+    def _temporal_today(self) -> date:
+        """The ET civil day the annotation is computed for.
+
+        A 19:00 ET cycle is still "today" here though it may be tomorrow in
+        UTC, and every clock the layer reads is ET-based. Basis, not precision.
+        A seam, so the midnight rollover can be driven by a test: round-1 panel
+        review (Kimi) found the cache-key test pre-seeded a key shape the
+        `key = domain` mutant never produced, so it pinned dict replacement,
+        not day-sensitivity.
+        """
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("America/New_York")).date()
+
+    def _temporal_lookup_blocking(self, domain: str, today: date) -> str:
+        """The synchronous half of the annotation. Runs in the default executor.
+
+        Builds the providers if none are memoised — `default_providers()` opens
+        a DB handle, which is exactly why it must not run on the loop — and
+        memoises them ONLY when the set covers every clock. An incomplete set
+        is used for this one reading (so the note names the missing clock) and
+        discarded, so the next civil day retries construction.
+        """
+        from sibyl.temporal.registry import expectation
+
+        providers = self._temporal_providers
+        if providers is None:
+            from sibyl.temporal.wiring import covers_every_clock, default_providers
+
+            providers = default_providers()
+            if covers_every_clock(providers):
+                self._temporal_providers = providers
+        note = expectation(domain, today, providers=providers)
+        return f"expected: {note.state.value} ({note.reason})"
 
     def _ledger_domain_for(self, contract_id: str) -> str:
         """THE ledger identity for an event on ``contract_id`` — "whose money moved".

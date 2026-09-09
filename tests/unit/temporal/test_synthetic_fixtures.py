@@ -153,6 +153,7 @@ class TestOtherDomainsOnDaysTheLedgerNeverSaw:
         ):
             v = expectation("equities", day, providers=_stack(w))
             assert v.state is Expectation.UNKNOWN, (day, v.reason)
+            assert v.broken is False, "declared, not an instrument failure"
             by_clock = {r.clock: r for r in v.readings}
             assert by_clock["venue_session"].state is venue_state, (day, v.reason)
             assert venue_text in by_clock["venue_session"].reason

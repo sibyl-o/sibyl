@@ -173,9 +173,14 @@ class TestDispatch:
         with pytest.raises(KeyError):
             default_fetch(_FakeDb([], None))("bonds", DAY)
 
-    def test_economics_is_not_dispatched_it_is_always_covered(self):
-        """The provider never fetches for an ALWAYS_COVERED domain, so a dispatch
-        entry for economics would be dead code — and dead code that LOOKS like
-        the release calendar is how the replay-1 model would creep back."""
+    def test_economics_is_not_dispatched_it_is_declared_no_source_yet(self):
+        """The provider returns UNKNOWN for a NO_SOURCE_YET domain before it
+        would fetch, so a dispatch entry for economics would be dead code — and
+        dead code that LOOKS like the release calendar is how the replay-1
+        model would creep back. (The previous name said "always covered";
+        round 1 called that the lie it was.)"""
+        from sibyl.temporal.event_coverage import NO_SOURCE_YET
+
+        assert "economics" in NO_SOURCE_YET
         with pytest.raises(KeyError):
             default_fetch(_FakeDb([], None))("economics", DAY)

@@ -71,9 +71,19 @@ SCHEDULED: frozenset[str] = frozenset({"nhl", "mlb", "nfl"})
 #: Each reads UNKNOWN with the reason below — loud in the report, never a
 #: page, and true. The phase-2 source for all three is the same: the listed
 #: contracts the book is actually polling (`contract_ids` in `_poll_cycle`),
-#: which is evidence, where a schedule window is inference. Equities also has a
-#: cheaper honest option — Festina's own systemd cadence (ACTIVE on run day,
-#: QUIET with coverage_until = next run) — deferred with the rest.
+#: which is evidence, where a schedule window is inference.
+#:
+#: A Festina-TIMER-derived clock for equities (ACTIVE on the systemd run day,
+#: QUIET with coverage_until = next run) was proposed by four legs of panel
+#: review round 1 and REFUSED by the operator, on Gemini's and Kimi's argument:
+#: a clock read from the timer models PROCESS EXECUTION, not market
+#: expectation, and it is a hand-maintained calendar in all but name — the
+#: thing this package's rules forbid. A broken or moved timer would then read
+#: QUIET on the Tuesday it failed and hide the missing trades: the STOP
+#: direction. The listings source is the only honest successor. The cost of
+#: refusing it — every equities replay day is UNKNOWN by construction — is
+#: made visible instead: the harness reports a 100%-UNKNOWN domain as
+#: UNVALIDATED, so exit 0 no longer reads as "equities works".
 #:
 #: `test_registry` pins that every domain reading this clock is in EXACTLY ONE
 #: of SCHEDULED / ALWAYS_COVERED / NO_SOURCE_YET. The first version of that
@@ -176,6 +186,7 @@ class EventCoverageProvider:
                 clock=self.clock,
                 state=Expectation.UNKNOWN,
                 reason=f"schedule source unavailable: {type(exc).__name__}: {exc}",
+                broken=True,
             )
 
         # ACTIVE while there is a slate to price: an event today OR within the

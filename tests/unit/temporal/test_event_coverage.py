@@ -88,6 +88,27 @@ class TestASlateToPriceNotAnEventToday:
             "NFL priced Week 1 eleven days out; a shorter lookahead re-hides it"
         )
 
+    def test_the_lookahead_is_exactly_fourteen_days(self):
+        """Pinned to the value, not a floor. Four legs (round 1): `>= 11` let
+        11, 12 and 13 through, and every boundary fixture derived its distance
+        from the constant, so the advertised margin over the measured lead was
+        never tested. 14 is a decision; change the number here on purpose."""
+        assert ACTIVE_LOOKAHEAD_DAYS == 14
+
+    def test_the_boundary_is_inclusive_at_fourteen_and_exclusive_at_fifteen(self):
+        """LITERAL days, deliberately not `ACTIVE_LOOKAHEAD_DAYS ± 1` (Grok:
+        a test that tracks the constant cannot see the constant move).
+        2026-09-07 → 2026-09-21 is exactly 14 days: ACTIVE. 2026-09-22 is 15:
+        QUIET. `d <= slate_end` → `d <` would flip the first (OpenAI, GLM)."""
+        day = date(2026, 9, 7)
+        w14 = ScheduleWindow(frozenset({date(2026, 9, 21)}), horizon=NHL_LAST, source="games")
+        w15 = ScheduleWindow(frozenset({date(2026, 9, 22)}), horizon=NHL_LAST, source="games")
+        r14 = EventCoverageProvider(fetch=_fetch_returning(w14)).read("nfl", day)
+        r15 = EventCoverageProvider(fetch=_fetch_returning(w15)).read("nfl", day)
+        assert r14.state is Expectation.ACTIVE, r14.reason
+        assert "14d" in r14.reason
+        assert r15.state is Expectation.QUIET, r15.reason
+
     def test_an_event_beyond_the_lookahead_is_still_QUIET_with_coverage(self):
         """The lookahead is bounded, or NHL's July would read ACTIVE off a
         schedule that starts in October."""
@@ -158,15 +179,32 @@ class TestFailSoft:
         r = EventCoverageProvider(fetch=boom).read("nhl", DAY)
         assert r.state is Expectation.UNKNOWN
         assert "ConnectionError" in r.reason
+        assert r.broken is True, "an exception is an instrument failure, flagged, not prose"
 
     def test_an_unsupported_domain_is_UNKNOWN(self):
         """An earlier version used "futures" as the exemplar; futures is now
-        ALWAYS_COVERED by design (its coverage IS the venue session), so the
-        exemplar moved to a domain nothing maps. The property is unchanged."""
+        declared NO_SOURCE_YET, so the exemplar moved to a domain nothing maps.
+        The property is unchanged."""
         w = ScheduleWindow(event_days=frozenset({DAY}), horizon=NHL_LAST, source="x")
         r = EventCoverageProvider(fetch=_fetch_returning(w)).read("bonds", DAY)
         assert r.state is Expectation.UNKNOWN
         assert "bonds" in r.reason
+
+    def test_declared_unknowns_are_not_broken(self):
+        """Declared inability is not instrument failure: no source yet, an
+        empty table, an exhausted forward window, an unmapped domain. None of
+        these may gate the replay as a broken provider would."""
+        empty = ScheduleWindow(frozenset(), None, "nhl_games")
+        exhausted = ScheduleWindow(frozenset(), DAY + timedelta(days=3), "nhl_games")
+        cases = [
+            EventCoverageProvider(fetch=_fetch_returning(empty)).read("equities", DAY),
+            EventCoverageProvider(fetch=_fetch_returning(empty)).read("nhl", DAY),
+            EventCoverageProvider(fetch=_fetch_returning(exhausted)).read("nhl", DAY),
+            EventCoverageProvider(fetch=_fetch_returning(empty)).read("bonds", DAY),
+        ]
+        for r in cases:
+            assert r.state is Expectation.UNKNOWN, r.reason
+            assert r.broken is False, r.reason
 
 
 class TestContinuousDomains:

@@ -50,11 +50,56 @@ class TestClockSelection:
     def test_weather_reads_all_three(self):
         assert DOMAIN_CLOCKS["weather"] == ("venue_session", "event_coverage", "print_schedule")
 
-    def test_every_paper_domain_is_mapped(self):
-        """The seven paper books the watchdog expects. A domain missing here
-        can never be anything but UNKNOWN."""
-        for dom in ("mlb", "nhl", "nfl", "crypto", "economics", "equities", "weather"):
-            assert dom in DOMAIN_CLOCKS, dom
+    def test_the_mapping_is_exactly_the_paper_domains_plus_futures(self):
+        """BOTH directions, against the doctor's expected-ledger-domain set —
+        the seven paper books — plus the futures overlay. Round 1 (Grok, Kimi):
+        the previous version listed seven literals without futures, so
+        deleting `"futures"` from the mapping survived. A domain missing here
+        can never be anything but UNKNOWN; a domain present that no book
+        writes is a clock nothing consumes."""
+        from sibyl.doctor.probes.ledger import _EXPECTED_DOMAINS
+
+        expected = set(_EXPECTED_DOMAINS) | {"futures"}
+        assert set(DOMAIN_CLOCKS) == expected, (
+            f"missing: {expected - set(DOMAIN_CLOCKS)}; extra: {set(DOMAIN_CLOCKS) - expected}"
+        )
+
+    def test_every_coverage_source_set_member_reads_event_coverage(self):
+        """The REVERSE invariant (OpenAI, round 1): removing `event_coverage`
+        from economics' tuple made it ACTIVE-by-fiat through its always-ACTIVE
+        Kalshi venue clock, and the forward invariant below skipped it. Every
+        domain declared in SCHEDULED / ALWAYS_COVERED / NO_SOURCE_YET must be
+        mapped WITH the clock those sets exist for."""
+        from sibyl.temporal.event_coverage import ALWAYS_COVERED, NO_SOURCE_YET, SCHEDULED
+
+        for d in sorted(SCHEDULED | ALWAYS_COVERED | set(NO_SOURCE_YET)):
+            assert d in DOMAIN_CLOCKS, d
+            assert "event_coverage" in DOMAIN_CLOCKS[d], f"{d} would never read its coverage"
+
+    def test_economics_is_declared_UNKNOWN_not_ACTIVE_by_fiat(self):
+        """End-to-end through the real providers: economics' venue clock is
+        ACTIVE every day, so its verdict is UNKNOWN ONLY because it reads
+        `event_coverage` and that clock is declared NO_SOURCE_YET. Pinned
+        explicitly, not by the set invariants alone."""
+        from sibyl.temporal.event_coverage import NO_SOURCE_YET, EventCoverageProvider
+        from sibyl.temporal.venue_session import VenueSessionProvider
+
+        assert "economics" in NO_SOURCE_YET
+
+        def spy(domain: str, as_of: date):
+            raise AssertionError("no fetch for a declared domain")
+
+        v = expectation(
+            "economics",
+            DAY,
+            providers=[VenueSessionProvider(), EventCoverageProvider(fetch=spy)],
+        )
+        assert v.state is Expectation.UNKNOWN, v.reason
+        assert v.broken is False, "declared, not an instrument failure"
+        by_clock = {r.clock: r for r in v.readings}
+        assert by_clock["venue_session"].state is Expectation.ACTIVE
+        assert by_clock["event_coverage"].state is Expectation.UNKNOWN
+        assert NO_SOURCE_YET["economics"] in by_clock["event_coverage"].reason
 
     def test_every_domain_that_reads_event_coverage_is_in_exactly_one_set(self):
         """Structural invariant. A domain whose clocks include event_coverage
@@ -102,6 +147,7 @@ class TestNeverRaises:
         bad = [r for r in v.readings if r.clock == "event_coverage"]
         assert len(bad) == 1 and bad[0].state is Expectation.UNKNOWN
         assert "ConnectionError" in bad[0].reason
+        assert bad[0].broken is True and v.broken is True
         # the healthy clock's reading is still there, so the report stays loud
         assert any(r.clock == "venue_session" and r.state is Expectation.ACTIVE for r in v.readings)
 
@@ -118,6 +164,7 @@ class TestNeverRaises:
 
         v = expectation("nhl", DAY, providers=[_Fake("venue_session"), _Mislabelled()])
         assert v.state is Expectation.UNKNOWN
+        assert v.broken is True, "a provider bug is an instrument failure"
 
 
 class TestMissingProviderIsNotSkipped:
@@ -127,6 +174,7 @@ class TestMissingProviderIsNotSkipped:
         assert v.state is Expectation.UNKNOWN
         missing = [r for r in v.readings if r.clock == "print_schedule"]
         assert len(missing) == 1 and "no provider" in missing[0].reason.lower()
+        assert missing[0].broken is True and v.broken is True, "a missing instrument is broken"
 
     def test_an_unmapped_domain_is_UNKNOWN(self):
         v = expectation("bonds", DAY, providers=[_Fake("venue_session")])
@@ -143,3 +191,4 @@ class TestComposition:
     def test_all_active_is_active(self):
         v = expectation("crypto", DAY, providers=[_Fake("venue_session"), _Fake("event_coverage")])
         assert v.state is Expectation.ACTIVE
+        assert v.broken is False

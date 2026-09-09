@@ -202,6 +202,88 @@ class TestReadingIsHonestByConstruction:
         with pytest.raises(ValueError):
             Reading(clock="vibes", state=Expectation.ACTIVE, reason="x")
 
+    @pytest.mark.parametrize("bad", [None, "active", 1, "unknown"])
+    def test_a_reading_must_carry_a_real_expectation(self, bad):
+        """Kimi (round 1): `state=None` passed construction and fell through
+        `compose()`'s ordering — neither UNKNOWN nor QUIET — into ACTIVE.
+        Absence coerced to fine, inside the module that exists to end that."""
+        with pytest.raises(ValueError, match="Expectation"):
+            Reading(clock="venue_session", state=bad, reason="x")
+
+    def test_a_broken_reading_must_be_unknown(self):
+        """An instrument that failed cannot also have answered."""
+        with pytest.raises(ValueError, match="broken"):
+            Reading(clock="venue_session", state=Expectation.ACTIVE, reason="x", broken=True)
+        with pytest.raises(ValueError, match="broken"):
+            Reading(
+                clock="venue_session",
+                state=Expectation.QUIET,
+                reason="x",
+                coverage_until=DAY,
+                broken=True,
+            )
+        r = Reading(clock="venue_session", state=Expectation.UNKNOWN, reason="x", broken=True)
+        assert r.broken is True
+
+
+class TestBrokenIsStructural:
+    """Rule 3. The harness gates on `Verdict.broken`, never on the reason's
+    prose — round 1 found `"NYSE calendar raised …"` evading a substring
+    contract. So the flag has to be carried by the fold, exactly."""
+
+    def test_a_broken_reading_makes_the_verdict_broken(self):
+        v = compose(
+            [
+                _active("venue_session"),
+                Reading(
+                    clock="event_coverage",
+                    state=Expectation.UNKNOWN,
+                    reason="schedule source unavailable: OperationalError: down",
+                    broken=True,
+                ),
+            ],
+            as_of=DAY,
+            domain="nhl",
+        )
+        assert v.state is Expectation.UNKNOWN
+        assert v.broken is True
+
+    def test_a_declared_unknown_is_not_broken(self):
+        v = compose(
+            [_active("venue_session"), _unknown("event_coverage", "no source yet")],
+            as_of=DAY,
+            domain="equities",
+        )
+        assert v.state is Expectation.UNKNOWN
+        assert v.broken is False
+
+    def test_quiet_without_evidence_is_a_BROKEN_unknown(self):
+        """A provider that says QUIET and cannot show why is the dead-provider
+        shape rule 2 catches — an instrument defect, so the harness must see it."""
+        v = compose(
+            [_active("venue_session"), _quiet("event_coverage", until=None, reason="no rows")],
+            as_of=DAY,
+            domain="nhl",
+        )
+        assert v.state is Expectation.UNKNOWN
+        assert v.broken is True
+
+    def test_quiet_with_expired_coverage_is_a_declared_unknown(self):
+        """The forward window ran out: the provider once knew and no longer
+        does. A true state, the same one event_coverage reports as exhausted."""
+        v = compose(
+            [_quiet("event_coverage", until=DAY - timedelta(days=1))], as_of=DAY, domain="nhl"
+        )
+        assert v.state is Expectation.UNKNOWN
+        assert v.broken is False
+
+    def test_healthy_readings_compose_unbroken(self):
+        for readings in (
+            [_active("venue_session"), _active("event_coverage")],
+            [_active("venue_session"), _quiet("event_coverage", until=DAY + timedelta(days=30))],
+        ):
+            assert compose(readings, as_of=DAY, domain="nhl").broken is False
+
     def test_verdict_is_frozen(self):
         v = compose([_active("venue_session")], as_of=DAY, domain="crypto")
         with pytest.raises((AttributeError, TypeError)):

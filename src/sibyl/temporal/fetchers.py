@@ -11,12 +11,14 @@ ScheduleWindow``. This module supplies the real ones:
 * **economics** — the FOMC/CPI/jobs/GDP release tables in
   `domains/shared/calendar.py` (all four extend into late 2027).
 
-BASIS. A game at 19:00 ET is the NEXT civil day in UTC. Every timestamptz
-column is converted with ``AT TIME ZONE 'America/New_York'`` BEFORE taking the
-date, so "the day a game is scheduled" means the day the book, the venue and
-the operator all mean. Doing ``::date`` on the raw UTC stamp would put every
-evening game on tomorrow — the exact class of basis defect this week's
-timezone sweep was about. `mlb_games.game_date` is already a civil date.
+BASIS. A late-evening ET game — 20:00 EDT or 19:00 EST and later — is already
+the NEXT civil day in UTC (19:00 EDT is 23:00 UTC the same date; the offset is
+4 h in summer, 5 h in winter). Every timestamptz column is converted with
+``AT TIME ZONE 'America/New_York'`` BEFORE taking the date, so "the day a game
+is scheduled" means the day the book, the venue and the operator all mean.
+Doing ``::date`` on the raw UTC stamp would put every late game on tomorrow —
+the exact class of basis defect this week's timezone sweep was about.
+`mlb_games.game_date` is already a civil date.
 
 HORIZON. ``ScheduleWindow.horizon`` is the last day the source knows ABOUT AT
 ALL — ``max()`` over the whole table, not the query window — because that is
@@ -177,10 +179,13 @@ def default_fetch(db: _DbLike) -> FetchFn:
             db, table="games", ts_col="kickoff", type_col="game_type", types=NFL_GAME_TYPES
         ),
         "mlb": _date_table_fetch(db, table="mlb_games", date_col="game_date"),
-        # economics is ALWAYS_COVERED (its contracts are listed continuously;
-        # releases are settlement events), so the provider never fetches for
-        # it. `calendar_schedule_fetch` stays exported for a phase-2
-        # print_schedule clock — the question the release calendar answers.
+        # economics is NO_SOURCE_YET (declared UNKNOWN: its contracts are
+        # listed continuously and releases only SETTLE them, so a release
+        # calendar answers print_schedule's question, not this one). The
+        # provider returns before it would fetch, so a dispatch entry here
+        # would be dead code that LOOKS like the replay-1 model.
+        # `calendar_schedule_fetch` stays exported for a phase-2
+        # print_schedule clock.
     }
 
     def fetch(domain: str, as_of: date) -> ScheduleWindow:
