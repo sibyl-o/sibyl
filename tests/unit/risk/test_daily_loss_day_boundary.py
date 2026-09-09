@@ -87,6 +87,10 @@ class TestOneSessionMustBeOneBudget:
             f"lost {abs(total):.2%} of opening equity inside one Eastern day under a "
             f"{self.LIMIT:.0%} limit, with no trip"
         )
+        # The figure, pinned: 1 - 0.951^2 = 9.56%. The PR body and a code comment
+        # both said 9.65% (panel review, round 2 — four legs); that number would
+        # need a 5.0% first leg, which trips. The prose was wrong, the test was not.
+        assert round(total, 4) == -0.0956
 
     def test_the_same_loss_in_one_budget_would_have_tripped(self):
         """The comparison that makes it a defect rather than a quirk: identical
@@ -163,13 +167,88 @@ class TestEachBookGetsItsOwnDay:
         assert _DOMAIN_BASIS["futures"] is Basis.CME_TRADE_DATE
         assert _DOMAIN_BASIS["futures"] is not _DOMAIN_BASIS["nfl"]
 
+    def test_every_book_is_seated_on_the_calendar_its_venue_settles_on(self):
+        """Every VALUE, as a literal — not read back from the table.
+
+        Panel review, round 2: four legs independently found that the two tests
+        above pin `futures`, `nfl` and `crypto` only, and the tests that drive
+        `main()` compute their expectation from `_DOMAIN_BASIS` itself. So
+        `"weather": Basis.VENUE_UTC` — or `equities` on `INTERNAL_UTC` — was a
+        one-token change that stayed green while seating a live book back on the
+        UTC day this PR exists to leave. That is the original incident, as a test
+        gap. The expected values are written out by hand from the venue table in
+        the PR body and must never be derived from the code under test.
+        """
+        assert _DOMAIN_BASIS == {
+            "nfl": Basis.KALSHI_ET,
+            "mlb": Basis.KALSHI_ET,
+            "nhl": Basis.KALSHI_ET,
+            "economics": Basis.KALSHI_ET,
+            "weather": Basis.KALSHI_ET,
+            "equities": Basis.NYSE_SESSION,
+            "futures": Basis.CME_TRADE_DATE,
+            "crypto": Basis.VENUE_UTC,
+        }
+
     def test_an_undeclared_domain_is_refused_not_defaulted(self):
         with pytest.raises(ValueError, match="no daily-loss day basis"):
             KillSwitch(initial_equity_cents=1_000, domain="bonds")
 
+    def test_a_switch_with_neither_domain_nor_basis_says_so_loudly(self, caplog):
+        """The constructor comment promised "loudly" and the branch had no log
+        (panel review, round 2 — Kimi). OCaml announces the fallback at startup
+        via eprintf; Python was silent, and UTC is the calendar this defect
+        lived on."""
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="sibyl.risk.kill_switch"):
+            ks = KillSwitch(initial_equity_cents=1_000)
+        assert ks._basis is Basis.INTERNAL_UTC
+        said = [r.getMessage() for r in caplog.records if "INTERNAL_UTC" in r.getMessage()]
+        assert said, "a switch seated on UTC by default must say so"
+        assert "20:00" in said[0], "and say what that costs: the budget rolls at 20:00 ET"
+
+    def test_and_a_switch_given_a_calendar_does_not_warn(self, caplog):
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="sibyl.risk.kill_switch"):
+            KillSwitch(initial_equity_cents=1_000, domain="nfl")
+            KillSwitch(initial_equity_cents=1_000, basis=Basis.INTERNAL_UTC)
+        assert not [r for r in caplog.records if "INTERNAL_UTC" in r.getMessage()], (
+            "a declared calendar — even a declared UTC — is not the silent default"
+        )
+
     def test_the_day_key_carries_its_basis(self):
         assert _ks("nfl")._day_key().endswith("@KALSHI_ET")
         assert _ks("crypto")._day_key().endswith("@VENUE_UTC")
+
+    # 20:30 EDT on Tuesday the 8th. UTC has rolled to the 9th; Eastern has not;
+    # the CME trade date rolled at 17:00 CT and is already the 9th.
+    EVENING = dt.datetime(2026, 9, 9, 0, 30, tzinfo=UTC)
+
+    @pytest.mark.parametrize(
+        ("domain", "expected"),
+        [
+            ("nfl", "2026-09-08@KALSHI_ET"),
+            ("mlb", "2026-09-08@KALSHI_ET"),
+            ("economics", "2026-09-08@KALSHI_ET"),
+            ("equities", "2026-09-08@NYSE_SESSION"),
+            ("futures", "2026-09-09@CME_TRADE_DATE"),
+            ("crypto", "2026-09-09@VENUE_UTC"),
+        ],
+    )
+    def test_the_day_key_is_the_books_day_not_the_utc_date(self, domain, expected):
+        """The seam `_day_key(now=...)` was built for exactly this and no test used
+        it (panel review, round 2 — Kimi). Every other assertion on a key's DATE
+        reads the real clock, so `civil_day(now, basis)` → `now.date()` inside
+        `_day_key` — the original defect wearing a truthful-looking tag — stayed
+        green for the ~18 hours a day the UTC and Eastern dates agree. This is
+        the direct port of OCaml's `test_day_key_carries_the_basis`."""
+        assert _ks(domain)._day_key(now=self.EVENING) == expected
+
+    def test_a_declared_utc_key_on_the_same_instant(self):
+        ks = KillSwitch(initial_equity_cents=1_000, basis=Basis.INTERNAL_UTC)
+        assert ks._day_key(now=self.EVENING) == "2026-09-09@INTERNAL_UTC"
 
 
 class TestTheDeployCannotReAnchorMidSession:
@@ -524,11 +603,26 @@ class TestAConfigCanDeclareTheBasisToo:
 
     def test_an_unknown_basis_name_is_refused(self):
         """Same contract as OCaml's of_name_exn: a typo stops the book rather
-        than seating it on a default calendar, which looks completely healthy."""
+        than seating it on a default calendar, which looks completely healthy.
+
+        `ValueError` specifically, naming the valid calendars. Round 1 folded the
+        bare `KeyError` into that message; this test then accepted either, so a
+        revert to the bare `KeyError` stayed green (panel review, round 2 —
+        Grok, Kimi)."""
         from sibyl.risk.risk_manager import RiskManager
 
-        with pytest.raises((KeyError, ValueError)):
+        with pytest.raises(ValueError, match="KALSHI_ET, NYSE_SESSION, CME_TRADE_DATE"):
             RiskManager(bankroll_cents=1_000_000, domain="nfl", day_basis="KALSHI_EST")
+
+    def test_an_empty_basis_name_is_refused_not_treated_as_absent(self):
+        """`day_basis = ""` is a real value to find in TOML. "Declared as nothing"
+        is a config mistake, not a request for the domain default — OCaml's
+        `of_name_exn ""` raises the same way, and that case had a test while the
+        Python one did not."""
+        from sibyl.risk.risk_manager import RiskManager
+
+        with pytest.raises(ValueError, match="''"):
+            RiskManager(bankroll_cents=1_000_000, domain="nfl", day_basis="")
 
 
 class TestAStaleAnchorDoesNotSurviveTheMigration:
@@ -627,6 +721,93 @@ class TestAStaleAnchorDoesNotSurviveTheMigration:
         assert ks.snapshot_state()["day_start_equity_cents"] == 990_000
 
 
+class TestAFutureDatedKeyCannotReAnchorTheBudget:
+    """ "Adopted verbatim" had no upper bound on the date.
+
+    Panel review, round 2 (Grok, Kimi): a checkpoint carrying
+    `"2026-09-10@KALSHI_ET"` — a forward-skewed host clock, a restored backup, a
+    hand edit — parses, matches the basis, and was adopted as-is. The next
+    `update_equity` then saw `today != self._current_day`, took the day-roll
+    branch INSIDE the live session, and re-anchored the budget to the current
+    balance: the mid-slate re-anchor this whole mechanism exists to prevent. The
+    reset script already refused a future key (`_day_has_rolled` is an ordering);
+    the restore path did not, in either language.
+
+    A future date on this basis is now clamped to today's key with the anchor
+    HELD, the same policy an unreadable key inside the ±1 window already gets.
+    Relative to the real clock, because `_restore_day` reads it — a midnight
+    landing mid-test leaves "two days ahead" still ahead, so the assertions hold.
+    """
+
+    def _restored(self, stored: str, *, equity: int = 990_000, anchor: int = 1_000_000):
+        ks = _ks("nfl", equity=1_000_000)
+        ks.restore_state(
+            {
+                "triggered": False,
+                "peak_equity_cents": 1_000_000,
+                "current_equity_cents": equity,
+                "day_start_equity_cents": anchor,
+                "current_day": stored,
+            }
+        )
+        return ks
+
+    def _today(self) -> dt.date:
+        return civil_day(dt.datetime.now(dt.UTC), Basis.KALSHI_ET)
+
+    def test_a_key_two_days_ahead_on_this_basis_is_clamped_to_today(self):
+        ahead = (self._today() + dt.timedelta(days=2)).isoformat()
+        ks = self._restored(f"{ahead}@KALSHI_ET")
+        assert ks.snapshot_state()["current_day"] != f"{ahead}@KALSHI_ET", (
+            "a future-dated key was adopted verbatim"
+        )
+        assert ks.snapshot_state()["current_day"].endswith("@KALSHI_ET")
+        assert ks.snapshot_state()["day_start_equity_cents"] == 1_000_000, "the anchor moved"
+
+    def test_one_day_ahead_is_still_ahead(self):
+        ahead = (self._today() + dt.timedelta(days=1)).isoformat()
+        ks = self._restored(f"{ahead}@KALSHI_ET")
+        assert ks.snapshot_state()["current_day"] != f"{ahead}@KALSHI_ET"
+
+    def test_and_the_next_update_does_not_roll(self):
+        """The consumer-level half, and the one that matters: under "adopted
+        verbatim" this update took the day-roll branch and moved the anchor to
+        990_000."""
+        ahead = (self._today() + dt.timedelta(days=2)).isoformat()
+        ks = self._restored(f"{ahead}@KALSHI_ET", equity=990_000)
+        ks.update_equity(990_000)
+        assert ks.snapshot_state()["day_start_equity_cents"] == 1_000_000, (
+            "the budget was re-anchored to the current balance mid-session"
+        )
+
+    def test_a_future_foreign_key_holds_the_anchor_too(self):
+        """The sibling mutation (OpenAI): `abs((today - stored_date).days) >= 2` on
+        the staleness line would re-tag a foreign key two days AHEAD as a future
+        key on this basis, and the next update would roll. The difference is
+        signed on purpose."""
+        ahead = (self._today() + dt.timedelta(days=2)).isoformat()
+        ks = self._restored(f"{ahead}@VENUE_UTC", equity=990_000)
+        assert ks.snapshot_state()["current_day"] != f"{ahead}@KALSHI_ET", (
+            "a future foreign key was re-tagged as a future key on this basis"
+        )
+        ks.update_equity(990_000)
+        assert ks.snapshot_state()["day_start_equity_cents"] == 1_000_000
+
+    def test_the_clamp_does_not_discard_the_trip(self):
+        ahead = (self._today() + dt.timedelta(days=2)).isoformat()
+        ks = _ks("nfl")
+        ks.restore_state({"triggered": True, "current_day": f"{ahead}@KALSHI_ET"})
+        assert ks.is_triggered is True
+
+    def test_a_past_key_on_this_basis_is_still_adopted_verbatim(self):
+        """The clamp is one-sided. A past date is a day that really passed and
+        the ordinary roll must still handle it — `test_a_key_on_this_basis_is_left_exactly_as_stored`
+        pins that; this is the boundary case, yesterday."""
+        y = (self._today() - dt.timedelta(days=1)).isoformat()
+        ks = self._restored(f"{y}@KALSHI_ET")
+        assert ks.snapshot_state()["current_day"] == f"{y}@KALSHI_ET"
+
+
 class TestTheRolledDecisionIsAnOrdering:
     """`have_day < want_day`, not `have_day != want_day`.
 
@@ -704,6 +885,7 @@ class TestTheScriptsEntryPointUsesTheBooksCalendar:
 
         assert mod.main() == 0
         assert seen, "main() visited no domains"
+        assert set(seen) == set(mod.DOMAINS), "main() skipped a book in DOMAINS"
 
         now = dt.datetime.now(UTC)
         for domain, basis_day in seen.items():
@@ -714,6 +896,45 @@ class TestTheScriptsEntryPointUsesTheBooksCalendar:
                 f"calendar today is {expected!r}. A UTC date wearing the book's tag "
                 "clears an evening halt mid-slate and prints nothing."
             )
+
+    def test_main_at_a_frozen_evening_instant_hands_each_book_its_own_day(
+        self, tmp_path, monkeypatch
+    ):
+        """The test above reads the real clock, so the mutation it was written to
+        kill — `now.date()` for `civil_day(now, basis)` in `main()` — survived
+        whenever it ran between 04:00 and 22:00 UTC, which is most of the day
+        (panel review, round 2 — OpenAI, GLM, Kimi; round 1 fold #2 judged
+        incomplete). This drives `main()` at 20:30 EDT through its clock seam and
+        writes every expectation out as a literal: no table, no clock.
+        """
+        import importlib
+        import sys
+        from pathlib import Path
+
+        scripts = str(Path(__file__).resolve().parents[3] / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        mod = importlib.import_module("paper_killswitch_daily_reset")
+
+        seen: dict[str, str] = {}
+        monkeypatch.setattr(mod, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(mod.subprocess, "run", lambda *a, **k: None)
+        monkeypatch.setattr(
+            mod, "_reset_one", lambda domain, basis, basis_day: seen.__setitem__(domain, basis_day)
+        )
+
+        evening = dt.datetime(2026, 9, 9, 0, 30, tzinfo=UTC)  # 20:30 EDT on the 8th
+        assert mod.main(now=evening) == 0
+        assert seen == {
+            "nfl": "2026-09-08@KALSHI_ET",
+            "mlb": "2026-09-08@KALSHI_ET",
+            "nhl": "2026-09-08@KALSHI_ET",
+            "economics": "2026-09-08@KALSHI_ET",
+            "weather": "2026-09-08@KALSHI_ET",
+            "equities": "2026-09-08@NYSE_SESSION",
+            "futures": "2026-09-09@CME_TRADE_DATE",
+            "crypto": "2026-09-09@VENUE_UTC",
+        }
 
     def test_every_domain_it_visits_has_a_declared_basis(self):
         """`DOMAINS` and `_DOMAIN_BASIS` live in different files with no coupling.
@@ -728,3 +949,23 @@ class TestTheScriptsEntryPointUsesTheBooksCalendar:
         mod = importlib.import_module("paper_killswitch_daily_reset")
         missing = [d for d in mod.DOMAINS if d not in _DOMAIN_BASIS]
         assert not missing, f"domains with no daily-loss basis: {missing}"
+
+    def test_and_every_book_with_a_basis_is_visited(self):
+        """The other direction. The test above is `DOMAINS ⊆ _DOMAIN_BASIS`, so
+        deleting `"nfl"` — or `"mlb"`, halted on gmk right now — from `DOMAINS`
+        stayed green while the recovery job stopped visiting that book: a halt
+        that never clears, with no log line, because an unvisited book never
+        reaches the error branch (panel review, round 2 — DeepSeek, Kimi)."""
+        import importlib
+        import sys
+        from pathlib import Path
+
+        scripts = str(Path(__file__).resolve().parents[3] / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        mod = importlib.import_module("paper_killswitch_daily_reset")
+        assert set(mod.DOMAINS) == set(_DOMAIN_BASIS), (
+            f"DOMAINS and _DOMAIN_BASIS have drifted: "
+            f"unvisited={set(_DOMAIN_BASIS) - set(mod.DOMAINS)}, "
+            f"undeclared={set(mod.DOMAINS) - set(_DOMAIN_BASIS)}"
+        )

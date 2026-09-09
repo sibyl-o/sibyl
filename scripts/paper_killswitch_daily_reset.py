@@ -229,7 +229,16 @@ def _reset_one(domain: str, basis: Basis, basis_day: str) -> None:  # noqa: PLR0
         )
 
 
-def main() -> int:
+def main(now: datetime | None = None) -> int:
+    """Visit every book once, at ONE instant, and reset the ones whose day rolled.
+
+    ``now`` is the clock seam. It exists for the test that drives this entry
+    point at a frozen evening instant: without it the test could only read the
+    real clock, and the mutation it exists to kill — ``now.date()`` in place of
+    ``civil_day(now, basis)`` — differs from the real answer for only the four or
+    five hours a day when the UTC and Eastern dates disagree. A guard that is red
+    one run in five is a lottery, not a guard. Production passes nothing.
+    """
     # Per-book civil day, not one UTC day for everyone.
     #
     # This script CLEARS a triggered halt, so its clock and the kill switch's clock
@@ -241,7 +250,7 @@ def main() -> int:
     # The timer now fires hourly and this skip does the work, because the bases roll
     # at different instants (ET midnight, UTC midnight, 17:00 CT) and no single
     # OnCalendar can express all three without drifting from the table.
-    now = datetime.now(UTC)
+    now = now or datetime.now(UTC)
     for domain in DOMAINS:
         basis = _DOMAIN_BASIS.get(domain)
         if basis is None:

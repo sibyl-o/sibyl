@@ -48,8 +48,8 @@ logger = logging.getLogger(__name__)
 # be `datetime.now(UTC)`, which rolls at 20:00 America/New_York in EDT and 19:00 in
 # EST: the middle of every US evening slate these books trade. An Eastern day
 # therefore carried TWO budgets. Measured: lose 4.9% by 19:59 ET, get re-anchored
-# to the reduced equity, lose 4.9% again, and finish ~9.65% down inside one Eastern
-# day with no trip, no error and no log line.
+# to the reduced equity, lose 4.9% again, and finish ~9.56% down (1 - 0.951^2)
+# inside one Eastern day with no trip, no error and no log line.
 #
 # A single global Eastern rule was rejected on review: it just moves the straddle
 # to 00:00 ET for the futures book, whose session runs overnight and whose day
@@ -214,14 +214,22 @@ class KillSwitch:
         self.config = config or KillSwitchConfig()
         # An explicit basis wins; otherwise derive it from the domain. A domain we
         # do not have a rule for is a hard error rather than a quiet UTC default —
-        # a default is exactly how this defect survived, and every production
-        # construction passes a domain (`cli/factory.py` -> `RiskManager` ->
-        # here). A KillSwitch with neither is an ad-hoc or test instance and keeps
-        # the historical UTC behaviour, loudly.
+        # a default is exactly how this defect survived. The two production
+        # constructions pass one or the other: `cli/factory.py` -> `RiskManager` ->
+        # here passes the domain, and the paper reset script passes the basis
+        # (grepped 2026-09-09; `backtesting/walk_forward_live.py` builds a
+        # RiskManager with neither and lands here). A KillSwitch with neither is
+        # an ad-hoc, backtest or test instance and keeps the historical UTC
+        # behaviour — loudly, because UTC is the calendar this defect lived on.
         if basis is not None:
             self._basis = basis
         elif domain is None:
             self._basis = Basis.INTERNAL_UTC
+            logger.warning(
+                "KillSwitch built with neither domain nor basis: daily-loss budget runs "
+                "on INTERNAL_UTC, which rolls at 20:00 America/New_York (19:00 in EST), "
+                "mid-session for any US venue. Pass domain= or basis= for a real book."
+            )
         elif domain in _DOMAIN_BASIS:
             self._basis = _DOMAIN_BASIS[domain]
         else:
@@ -826,9 +834,35 @@ class KillSwitch:
         UTC-derived, so the event it describes falls on this book's day ``D``,
         ``D-1`` or ``D+1``; inside that window we fall back to today's key and hold
         the anchor, which fails toward halting — the safe direction.
+
+        **A key on this basis dated AFTER today** is the one shape "adopted
+        verbatim" gets wrong. A forward-skewed host clock, a restored backup, a
+        hand edit: the next :meth:`update_equity` compares its own key against the
+        future one, reads a day roll, and re-anchors the budget inside the live
+        session — the mid-slate re-anchor this whole mechanism exists to prevent.
+        The reset script already refuses a future key (``_day_has_rolled`` is an
+        ordering); the restore path now does too. It is clamped to today's key
+        with the anchor HELD, which fails toward halting.
         """
+        today = civil_day(datetime.now(UTC), self._basis)
+        own = f"{today.isoformat()}@{self._basis.name}"
+
         parsed = self._parse_day_key(restored)
         if parsed is not None and parsed[1] == self._basis.name:
+            if parsed[0] > today:
+                self._current_day = own
+                logger.warning(
+                    "kill switch: checkpoint day %r is on this book's basis (%s) but %d "
+                    "day(s) AHEAD of today — adopting %r and HOLDING the restored "
+                    "day-start budget of $%.2f, because adopting a future key makes the "
+                    "next equity update read a day roll and re-anchor mid-session",
+                    restored,
+                    self._basis.name,
+                    (parsed[0] - today).days,
+                    self._current_day,
+                    self._day_start_equity_cents / 100,
+                )
+                return
             self._current_day = restored
             return
 
@@ -843,7 +877,10 @@ class KillSwitch:
         except ValueError:
             stored_date = None
 
-        today = civil_day(datetime.now(UTC), self._basis)
+        # Signed, deliberately: a stored date AHEAD of today gives a negative
+        # difference, which is not >= 2 and so falls through to the hold branch
+        # below. Wrapping this in abs() would re-tag a future foreign key with this
+        # basis and invite exactly the mid-session roll the clamp above refuses.
         if stored_date is not None and (today - stored_date).days >= 2:
             self._current_day = f"{stored_date.isoformat()}@{self._basis.name}"
             logger.warning(
@@ -857,7 +894,7 @@ class KillSwitch:
             )
             return
 
-        self._current_day = self._day_key()
+        self._current_day = own
         logger.warning(
             "kill switch: checkpoint day %r is not on this book's basis (%s) — adopting "
             "%r and HOLDING the restored day-start budget of $%.2f, because this may "

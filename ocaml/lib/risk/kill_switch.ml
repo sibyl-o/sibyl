@@ -255,10 +255,32 @@ let snapshot_state t : Yojson.Safe.t =
     stale, and keeping it would measure a new day's budget against an old day's
     equity — a book that lost money before going down would return already at its
     limit. So a key that old gets a real roll. Inside the ±1 ambiguity we keep the
-    anchor, which fails toward halting: the safe direction. *)
+    anchor, which fails toward halting: the safe direction.
+
+    A key on this basis dated AFTER today is the one shape "adopted verbatim"
+    gets wrong. A forward-skewed host clock, a restored backup, a hand edit: the
+    next [update_equity] compares its own key against the future one, reads a
+    day roll, and re-anchors the budget inside the live session — the mid-slate
+    re-anchor this mechanism exists to prevent. It is clamped to today's key with
+    the anchor HELD, which fails toward halting. Python clamps the same way. *)
 let restore_day t v =
+  let now = Time_float_unix.now () in
+  let today = Civil.civil_day t.basis now in
   match Civil.parse_day_key v with
-  | Some (_, basis_name) when String.equal basis_name (Civil.name t.basis) -> t.current_day <- v
+  | Some (d, basis_name) when String.equal basis_name (Civil.name t.basis) ->
+    if Date.( > ) d today
+    then (
+      t.current_day <- Civil.day_key t.basis now;
+      eprintf
+        "kill_switch: checkpoint day %S is on this book's basis (%s) but %d day(s) AHEAD \
+         of today; adopting %S and HOLDING the restored day-start budget, because \
+         adopting a future key makes the next equity update read a day roll and \
+         re-anchor mid-session\n"
+        v
+        (Civil.name t.basis)
+        (Date.diff d today)
+        t.current_day)
+    else t.current_day <- v
   | _ ->
     (* Parse the date part on its own, NOT via [parse_day_key]. An untagged key
        has no ['@'] at all, so a parser that requires the tag returns [None] for
@@ -267,8 +289,8 @@ let restore_day t v =
        inputs that reach it in production. *)
     let day_part = Option.value_map (String.rsplit2 v ~on:'@') ~default:v ~f:fst in
     let stored_date = try Some (Date.of_string day_part) with _ -> None in
-    let now = Time_float_unix.now () in
-    let today = Civil.civil_day t.basis now in
+    (* [Date.diff today d] is signed on purpose: a stored date AHEAD of today is
+       negative, not [>= 2], and falls through to the hold branch. *)
     (match stored_date with
      | Some d when Date.diff today d >= 2 ->
        t.current_day <- Printf.sprintf "%s@%s" (Date.to_string d) (Civil.name t.basis);

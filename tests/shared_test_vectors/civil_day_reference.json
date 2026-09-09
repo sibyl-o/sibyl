@@ -105,6 +105,17 @@
       }
     },
     {
+      "instant": "2026-09-06T21:59:00Z",
+      "why": "Sunday 16:59 CT \u2014 one minute before the CME open. Still Sunday's trade date. The 16:30 and 17:00 instants bracket the boundary an hour wide; this one pins it to the minute, so a sub-hour drift in the offset (7h01m) cannot pass.",
+      "days": {
+        "KALSHI_ET": "2026-09-06",
+        "NYSE_SESSION": "2026-09-06",
+        "CME_TRADE_DATE": "2026-09-06",
+        "VENUE_UTC": "2026-09-06",
+        "INTERNAL_UTC": "2026-09-06"
+      }
+    },
+    {
       "instant": "2026-09-06T22:00:00Z",
       "why": "Sunday 17:00 CT \u2014 the CME open. Civil Sunday in Chicago, Monday's trade date.",
       "days": {
@@ -161,7 +172,7 @@
     },
     {
       "instant": "2026-11-01T05:30:00Z",
-      "why": "US fall-back: 00:30 CDT, the FIRST pass through the repeated local hour.",
+      "why": "US fall-back, Eastern: 01:30 EDT, the FIRST pass through New York's repeated hour. Chicago is 00:30 CDT and has not reached its repeated hour yet.",
       "days": {
         "KALSHI_ET": "2026-11-01",
         "NYSE_SESSION": "2026-11-01",
@@ -172,7 +183,18 @@
     },
     {
       "instant": "2026-11-01T06:30:00Z",
-      "why": "US fall-back: 01:30 CST, the SECOND pass through the same local wall clock.",
+      "why": "US fall-back, Eastern: 01:30 EST, the SECOND pass through New York's repeated hour. Chicago is 01:30 CDT, its FIRST pass — Central falls back an hour later, at 07:00Z.",
+      "days": {
+        "KALSHI_ET": "2026-11-01",
+        "NYSE_SESSION": "2026-11-01",
+        "CME_TRADE_DATE": "2026-11-01",
+        "VENUE_UTC": "2026-11-01",
+        "INTERNAL_UTC": "2026-11-01"
+      }
+    },
+    {
+      "instant": "2026-11-01T07:30:00Z",
+      "why": "US fall-back, Central: 01:30 CST, the SECOND pass through Chicago's repeated hour. New York is 02:30 EST, already past its transition.",
       "days": {
         "KALSHI_ET": "2026-11-01",
         "NYSE_SESSION": "2026-11-01",

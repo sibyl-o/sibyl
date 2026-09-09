@@ -224,6 +224,66 @@ let test_an_empty_date_with_a_valid_tag_is_refused () =
     (Sibyl_risk.Civil.day_key Sibyl_risk.Civil.Kalshi_et (Time_float_unix.now ()))
     ks.Sibyl_risk.Kill_switch.current_day
 
+
+(* ------------------------------------------------------------------ *)
+(* A FUTURE-dated key on this basis must not re-anchor the budget.    *)
+(*                                                                     *)
+(* Panel review, round 2 (Grok, Kimi): "adopted verbatim" had no      *)
+(* upper bound on the date. A checkpoint carrying "2026-09-10@KALSHI_ET" *)
+(* from a forward-skewed clock or a hand edit was adopted, and the     *)
+(* next update_equity saw today <> current_day, took the day-roll      *)
+(* branch INSIDE the live session, and re-anchored day_start_equity to *)
+(* the current balance -- the mid-slate re-anchor this whole mechanism *)
+(* exists to prevent. The reset script already refused a future key;  *)
+(* the restore path did not, in either language.                      *)
+(* ------------------------------------------------------------------ *)
+
+let own_key_now () =
+  Sibyl_risk.Civil.day_key Sibyl_risk.Civil.Kalshi_et (Time_float_unix.now ())
+;;
+
+let test_a_future_key_on_this_basis_is_clamped_to_today () =
+  let ks = restored_with (days_ago (-2) ^ "@KALSHI_ET") in
+  Alcotest.(check string) "a matching-basis key two days AHEAD is clamped to today's key"
+    (own_key_now ())
+    ks.Sibyl_risk.Kill_switch.current_day;
+  Alcotest.(check int) "and the restored anchor is HELD"
+    1_000_000 ks.Sibyl_risk.Kill_switch.day_start_equity_cents
+
+let test_one_day_ahead_is_clamped_too () =
+  let ks = restored_with (days_ago (-1) ^ "@KALSHI_ET") in
+  Alcotest.(check string) "one day ahead is still ahead"
+    (own_key_now ())
+    ks.Sibyl_risk.Kill_switch.current_day
+
+let test_the_next_update_does_not_roll_after_the_clamp () =
+  (* The consumer-level half. Under "adopted verbatim" this update took the
+     day-roll branch and moved the anchor to 990_000. *)
+  let ks = restored_with (days_ago (-2) ^ "@KALSHI_ET") in
+  let event = Sibyl_risk.Kill_switch.update_equity ks ~current_equity_cents:990_000 in
+  Alcotest.(check bool) "a 1%% move does not trip" true (Option.is_none event);
+  Alcotest.(check int) "the budget was NOT re-anchored to the current balance"
+    1_000_000 ks.Sibyl_risk.Kill_switch.day_start_equity_cents
+
+let test_a_future_foreign_key_holds_the_anchor () =
+  (* The staleness diff is signed: a foreign key two days AHEAD is -2, not >= 2,
+     so it takes the hold branch rather than being re-tagged as a future key on
+     this basis. An abs() on that line would re-tag it and the next update would
+     roll. *)
+  let ks = restored_with (days_ago (-2) ^ "@INTERNAL_UTC") in
+  Alcotest.(check string) "a future foreign key is replaced by today's own key"
+    (own_key_now ())
+    ks.Sibyl_risk.Kill_switch.current_day;
+  let _ = Sibyl_risk.Kill_switch.update_equity ks ~current_equity_cents:990_000 in
+  Alcotest.(check int) "and the next update does not roll"
+    1_000_000 ks.Sibyl_risk.Kill_switch.day_start_equity_cents
+
+let test_a_future_key_does_not_discard_the_trip () =
+  let ks = fresh_et () in
+  Sibyl_risk.Kill_switch.restore_state ks
+    (snapshot_with ~current_day:(days_ago (-2) ^ "@KALSHI_ET") ~day_start_cents:1_000_000 ~killed:true);
+  Alcotest.(check bool) "the trip survives the clamp" true (Sibyl_risk.Kill_switch.is_killed ks)
+
 let () =
   Alcotest.run "killswitch_restore"
     [ ( "restore"
@@ -258,5 +318,17 @@ let () =
             test_discarding_the_key_does_not_discard_the_trip
         ; Alcotest.test_case "next update does not re-anchor" `Quick
             test_the_next_equity_update_does_not_re_anchor
+        ] )
+    ; ( "future_key"
+      , [ Alcotest.test_case "matching-basis key two days ahead is clamped" `Quick
+            test_a_future_key_on_this_basis_is_clamped_to_today
+        ; Alcotest.test_case "one day ahead is clamped too" `Quick
+            test_one_day_ahead_is_clamped_too
+        ; Alcotest.test_case "next update does not roll after the clamp" `Quick
+            test_the_next_update_does_not_roll_after_the_clamp
+        ; Alcotest.test_case "future foreign key holds the anchor" `Quick
+            test_a_future_foreign_key_holds_the_anchor
+        ; Alcotest.test_case "future key does not discard the trip" `Quick
+            test_a_future_key_does_not_discard_the_trip
         ] )
     ]
