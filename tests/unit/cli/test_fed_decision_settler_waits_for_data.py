@@ -7,7 +7,9 @@ comment *"DFF settles to new target by then"*.
 
 It does not. Three lags stack:
 
-* the new target is effective the day **after** the announcement;
+* the new target is effective the day **after** the announcement (the FOMC
+  implementation note: "Effective <next business day>, the Committee directs the
+  Desk to ... maintain the federal funds rate in a target range of ...");
 * the New York Fed publishes EFFR one business day late;
 * FRED's store lags further still — measured on the live macro store, **5 days**.
 
@@ -30,24 +32,49 @@ into the append-only ledger with no error, no NaN and no warning. That is the
 silencing direction: a fabricated outcome is indistinguishable from a real one,
 and it becomes the ground truth the economics model is scored against.
 
-The gate is now on the DATA: settle only once an observation exists that could
-actually reflect the decision. Waiting is recoverable; a fabricated "held" is not.
+The gate is now on the DATA: the settler waits for the observation dated ON the
+effective date and reports the contract PENDING until that row exists (the
+forecast sweep retries a pending id every cycle and never dead-letters it — see
+``SettlementBatch``). Waiting is recoverable; a fabricated "held" is not.
 
 There are 45 unsettled KXFEDDECISION predictions on the live ledger waiting for
 the 2026-09-16 meeting.
+
+How the store is modelled here (PR #2162 panel, OpenAI): FRED rows carry their
+OBSERVATION date — ``macro_fetcher`` stamps ``obs.date`` — however late they reach
+the parquet. "Late data" is therefore a store whose CONTENTS change between
+sweeps while every row keeps its own date: ``_Store.arrive`` appends rows to a
+live store the same settler instance reads on its next call. A fixture dated
+``meeting + 6`` is not late data; it is a different day's observation.
+
+On clocks: the settler tests use the PAST 2026-07-29 meeting so nothing needs
+freezing — the outcome is a pure function of the store (``today`` only chooses a
+log level). Where a calendar gate must be exercised (a RATECUTCOUNT horizon, a CPI
+release date) ``datetime.datetime`` IS patched before the factory call: the
+factory's inner ``from datetime import UTC, datetime`` executes at construction
+time, so the patch reaches it. (An earlier docstring here claimed it could not;
+that was wrong — Kimi, PR #2162 panel.)
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import logging
 
 import pandas as pd
 import pytest
 
+from sibyl.cli import factory
 from sibyl.domains.shared.macro_provider import MacroDataProvider
+from sibyl.execution.live_trader import SettlementBatch
 
 MEETING = dt.date(2026, 9, 16)
 EFFECTIVE = MEETING + dt.timedelta(days=1)
+MEETING_JUL = dt.date(2026, 7, 29)
+EFFECTIVE_JUL = MEETING_JUL + dt.timedelta(days=1)
+
+H0, H25, H26, C25, C26 = (f"KXFEDDECISION-26JUL-{c}" for c in ("H0", "H25", "H26", "C25", "C26"))
+PARTITION = {H0, H25, H26, C25, C26}
 
 
 def _series(rows: list[tuple[str, float]]) -> dict[str, pd.DataFrame]:
@@ -59,6 +86,47 @@ def _series(rows: list[tuple[str, float]]) -> dict[str, pd.DataFrame]:
             }
         )
     }
+
+
+class _Store:
+    """A macro store whose CONTENTS change between settler calls while every row
+    keeps its own observation date — the shape of the real FRED ingest."""
+
+    def __init__(self, rows: list[tuple[str, float]]):
+        self.rows = list(rows)
+
+    def arrive(self, *rows: tuple[str, float]) -> None:
+        self.rows.extend(rows)
+
+    def macro(self) -> dict[str, pd.DataFrame]:
+        return _series(sorted(self.rows))
+
+
+@pytest.fixture
+def build(monkeypatch):
+    """The REAL ``_make_economics_settler`` reading a live ``_Store``.
+
+    Returns ``(settle, store)``; ``settle`` is one settler INSTANCE, so calling it
+    again after ``store.arrive(...)`` is "the next sweep, no restart"."""
+
+    def _build(rows: list[tuple[str, float]]):
+        store = _Store(rows)
+        monkeypatch.setattr(MacroDataProvider, "load", lambda self: store.macro())
+        return factory._make_economics_settler(), store
+
+    return _build
+
+
+def _pin_today(monkeypatch, y: int, m: int, d: int) -> None:
+    import datetime as _dt
+    from datetime import UTC, datetime
+
+    class FakeDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(y, m, d, tzinfo=tz or UTC)
+
+    monkeypatch.setattr(_dt, "datetime", FakeDateTime)
 
 
 class TestLatestObservationExposesWhen:
@@ -87,23 +155,6 @@ class TestLatestObservationExposesWhen:
     def test_it_returns_None_for_a_missing_series(self):
         assert MacroDataProvider.latest_observation(_series([]), "NOPE", MEETING) is None
 
-
-class TestTheLagIsNotAHold:
-    """The whole point. These reproduce the measured production condition."""
-
-    def _newest_before(self, macro) -> dt.date:
-        obs = MacroDataProvider.latest_observation(macro, "DFF", dt.date(2026, 9, 30))
-        assert obs is not None
-        return obs[0].date()
-
-    def test_a_pre_decision_observation_is_recognisable_as_one(self):
-        """The live store's 5-day lag, at the moment the old gate opened."""
-        macro = _series([("2026-09-11", 3.63), ("2026-09-13", 3.63)])
-        assert self._newest_before(macro) < EFFECTIVE, (
-            "with only pre-decision rows, the newest observation must read as before "
-            "the effective date — this is what the settler now refuses on"
-        )
-
     def test_both_sides_of_the_old_comparison_collapse_to_one_row(self):
         """Why the old code always said 'held': at-or-before returns the same row
         for a date before the meeting AND a date after it."""
@@ -111,128 +162,310 @@ class TestTheLagIsNotAHold:
         pre = MacroDataProvider.latest_value(macro, "DFF", MEETING - dt.timedelta(days=1))
         post = MacroDataProvider.latest_value(macro, "DFF", MEETING + dt.timedelta(days=2))
         assert pre == post == pytest.approx(3.63)
-        assert int(round((round(post * 4) / 4 - round(pre * 4) / 4) * 100)) == 0, (
-            "delta_bps is 0 because both reads are the SAME pre-decision row, not "
-            "because the Fed held"
+        obs = MacroDataProvider.latest_observation(macro, "DFF", MEETING + dt.timedelta(days=2))
+        assert obs is not None and obs[0].date() == dt.date(2026, 9, 13) < EFFECTIVE, (
+            "the 'post' read is a pre-decision row — visible only through the date"
         )
 
-    def test_a_post_decision_observation_is_recognisable_and_carries_the_move(self):
-        macro = _series([("2026-09-13", 3.63), ("2026-09-18", 3.88)])
-        newest = self._newest_before(macro)
-        assert newest >= EFFECTIVE
-        pre = MacroDataProvider.latest_value(macro, "DFF", MEETING - dt.timedelta(days=1))
-        post = MacroDataProvider.latest_observation(macro, "DFF", dt.date(2026, 9, 30))[1]
-        assert int(round((round(post * 4) / 4 - round(pre * 4) / 4) * 100)) == 25
 
-    def test_the_effective_date_is_the_day_AFTER_the_announcement(self):
-        """An observation dated ON the meeting day is still pre-decision: the new
-        target takes effect the following day. Gating on `>= meeting` rather than
-        `>= meeting + 1` would admit a row that cannot show the move."""
-        macro = _series([("2026-09-16", 3.63)])
-        assert self._newest_before(macro) == MEETING
-        assert MEETING < EFFECTIVE
+class TestFirstObservationOnOrAfter:
+    """The complement the settler actually needs: the row ON the event date,
+    waited for — never "the newest row we happen to have"."""
+
+    def test_it_returns_the_first_row_at_or_after(self):
+        macro = _series([("2026-09-13", 3.63), ("2026-09-17", 3.88), ("2026-09-25", 3.62)])
+        got = MacroDataProvider.first_observation_on_or_after(macro, "DFF", EFFECTIVE)
+        assert got is not None
+        assert got[0].date() == EFFECTIVE and got[1] == pytest.approx(3.88)
+
+    def test_it_returns_None_while_no_such_row_exists(self):
+        """The publication lag, as the settler sees it: nothing to read YET."""
+        macro = _series([("2026-09-13", 3.63), ("2026-09-16", 3.63)])
+        assert MacroDataProvider.first_observation_on_or_after(macro, "DFF", EFFECTIVE) is None
+
+    def test_it_skips_a_gap_to_the_next_row(self):
+        macro = _series([("2026-09-13", 3.63), ("2026-09-19", 3.88)])
+        got = MacroDataProvider.first_observation_on_or_after(macro, "DFF", EFFECTIVE)
+        assert got is not None and got[0].date() == dt.date(2026, 9, 19)
+
+    def test_it_handles_a_tz_naive_frame(self):
+        df = pd.DataFrame({"timestamp": pd.to_datetime(["2026-09-17"]), "value": [3.88]})
+        got = MacroDataProvider.first_observation_on_or_after({"DFF": df}, "DFF", EFFECTIVE)
+        assert got is not None and got[1] == pytest.approx(3.88)
+
+    def test_missing_series_or_empty_store(self):
+        assert MacroDataProvider.first_observation_on_or_after(_series([]), "DFF", MEETING) is None
+        assert MacroDataProvider.first_observation_on_or_after(None, "DFF", MEETING) is None
 
 
-class TestTheRoundingBoundaryIsALiveHazard:
-    """Secondary, and separate from the lag — recorded because the live rate sits
-    on the boundary right now.
+class TestTheSettlerWaitsForTheEffectiveDayRow:
+    """These run the real ``_make_economics_settler`` against a live fake store.
 
-    The comment on the rounding says it is there to "absorb DFF wiggle around the
-    target". At a .625 boundary it does the opposite and AMPLIFIES it: the
-    effective rate has been oscillating between 3.62 and 3.63 all year, and those
-    two round to 3.50 and 3.75. A one-basis-point wiggle becomes a reported
-    quarter-point policy move.
-
-    Not fixed here: with the lag gate in place the settler no longer reads rows at
-    random points in the wiggle, and changing the rounding is a separate decision
-    about what the contract means. It is pinned so it is not forgotten.
+    Mutation testing on the first version of this PR found that every test
+    exercised ``latest_observation`` and the arithmetic but never drove the
+    settler — removing the gate entirely left them all green. A gate nothing
+    drives is not a gate. Every test here drives it.
     """
 
-    def test_one_basis_point_becomes_twenty_five(self):
-        lo, hi = 3.62, 3.63
-        assert round(lo * 4) / 4 == 3.50
-        assert round(hi * 4) / 4 == 3.75
-        delta = int(round((round(hi * 4) / 4 - round(lo * 4) / 4) * 100))
-        assert delta == 25, "a 1bp move in EFFR reports as a 25bp policy change"
+    def _only(self, result, cid):
+        return [s for s in result if s[0] == cid]
 
-    def test_the_live_rate_is_on_that_boundary(self):
-        """Measured on the live store: DFF has been 3.62-3.63 through 2026."""
-        for v in (3.62, 3.63):
-            assert 3.615 <= v <= 3.635
-
-
-class TestTheSettlerItselfRefuses:
-    """Mutation testing found the gap this closes, and it is the one that matters.
-
-    Every test above exercises `latest_observation` and the arithmetic. Removing
-    the settler's effective-date gate entirely — restoring the defect verbatim —
-    left all of them green, and so did weakening it from `>= meeting + 1` to
-    `>= meeting`. A gate nothing drives is not a gate.
-
-    These run the real `_make_economics_settler` against a fake macro store.
-
-    They use the PAST 2026-07-29 meeting rather than the upcoming September one,
-    and freeze no clock. `_make_economics_settler` does `from datetime import UTC,
-    datetime` inside its own body, so a patched module attribute never reaches it —
-    and a test that silently fails to freeze the clock is worse than one that does
-    not try. A meeting already in the past stays in the past, so these are stable.
-    """
-
-    MEETING_JUL = dt.date(2026, 7, 29)
-    CONTRACT = "KXFEDDECISION-26JUL-H0"  # "the Fed holds"
-
-    def _settle_with(self, monkeypatch, rows):
-        from sibyl.cli import factory
-        from sibyl.domains.shared.macro_provider import MacroDataProvider as MDP
-
-        macro = _series(rows)
-        monkeypatch.setattr(MDP, "load", lambda self: macro, raising=False)
-        settle = factory._make_economics_settler()
-        return [s for s in settle({self.CONTRACT}) if s[0] == self.CONTRACT]
-
-    def test_only_pre_decision_rows_settle_nothing(self, monkeypatch):
+    def test_only_pre_decision_rows_are_PENDING_not_settled(self, build):
         """The measured production condition: the store lags, so the newest row
-        predates the decision. The old code answered 'held'; this answers nothing."""
-        assert self._settle_with(monkeypatch, [("2026-07-24", 3.63), ("2026-07-26", 3.63)]) == [], (
+        predates the decision. The old code answered 'held'; this answers
+        'not yet' — and says so, so the sweep does not count it as a miss."""
+        settle, _ = build([("2026-07-24", 3.63), ("2026-07-26", 3.63)])
+        result = settle({H0})
+        assert self._only(result, H0) == [], (
             "settled a Fed decision from rows that all predate it — a 'hold' here "
             "is the publication lag, not the Fed"
         )
-
-    def test_a_row_dated_ON_the_meeting_is_still_refused(self, monkeypatch):
-        """The new target is effective the day AFTER the announcement, so a row
-        stamped with the meeting date cannot show the move. This is exactly what
-        separates `>= meeting + 1` from `>= meeting`."""
-        assert self._settle_with(monkeypatch, [("2026-07-26", 3.63), ("2026-07-29", 3.63)]) == []
-
-    def test_a_post_effective_row_does_settle(self, monkeypatch):
-        """The gate must not be a permanent refusal — once the data arrives the
-        contract resolves normally."""
-        got = self._settle_with(monkeypatch, [("2026-07-28", 3.63), ("2026-07-30", 3.63)])
-        assert got, "a post-effective observation exists; the contract should settle"
-        assert got[0][1] is True, "flat rate across the meeting = the Fed held = H0 yes"
-
-    def test_a_real_move_settles_the_hold_contract_NO(self, monkeypatch):
-        got = self._settle_with(monkeypatch, [("2026-07-28", 3.63), ("2026-07-30", 3.88)])
-        assert got and got[0][1] is False, "rate moved 25bps; 'the Fed holds' is NO"
-
-    def test_data_arriving_LATE_still_settles(self, monkeypatch):
-        """The realistic production case, and the reason `post` is read at TODAY
-        rather than at a fixed offset from the meeting.
-
-        The live store lags 5 days, so the first observation that can reflect a
-        2026-07-29 decision lands around 2026-08-04 — well after the old
-        `meeting + 2` window. Reading at that fixed offset would find only
-        pre-decision rows forever, so the gate would refuse permanently and the
-        contract would never settle at all. Refusing forever is safer than
-        answering wrongly, but it is still a broken settler.
-
-        A mutation that reverts `post` to `meeting + timedelta(days=2)` passes
-        every other test in this file, because their fixtures all happen to place
-        the post row inside that window. This one does not.
-        """
-        got = self._settle_with(monkeypatch, [("2026-07-28", 3.63), ("2026-08-04", 3.88)])
-        assert got, (
-            "the post-decision observation arrived on 2026-08-04, six days after the "
-            "meeting — reading `post` at a fixed meeting+2 offset never sees it"
+        assert isinstance(result, SettlementBatch) and H0 in result.pending, (
+            "a not-yet-published print must be reported PENDING, or the forecast "
+            "sweep dead-letters the row after three misses and never asks again"
         )
-        assert got[0][1] is False, "rate moved 25bps; 'the Fed holds' is NO"
+
+    def test_a_row_dated_ON_the_meeting_is_still_pending(self, build):
+        """The new target is effective the day AFTER the announcement, so a row
+        stamped with the meeting date cannot show the move."""
+        settle, _ = build([("2026-07-26", 3.63), ("2026-07-29", 3.63)])
+        result = settle({H0})
+        assert self._only(result, H0) == [] and H0 in result.pending
+
+    def test_a_meeting_still_ahead_is_pending_not_unresolvable(self, build):
+        """The 45 live rows on 2026-09-09: the September meeting has not happened.
+        Under the old sweep accounting they would be dead-lettered in three
+        sweeps (three minutes at a 60s poll) a week before the decision."""
+        sep_h0 = "KXFEDDECISION-26SEP-H0"
+        settle, _ = build([("2026-09-07", 3.63), ("2026-09-08", 3.63)])
+        result = settle({sep_h0})
+        assert result == [] and sep_h0 in result.pending
+
+    def test_the_effective_day_row_settles_a_hold(self, build):
+        settle, _ = build([("2026-07-28", 3.63), ("2026-07-30", 3.63)])
+        got = self._only(settle({H0}), H0)
+        assert got == [(H0, True, 0.0)], "flat rate across the meeting = the Fed held = H0 yes"
+
+    def test_data_arriving_LATE_settles_once_it_arrives(self, build):
+        """The realistic production case, modelled as the ingest actually behaves.
+
+        Sweep 1: the store holds only the pre-decision row — the effective-day
+        observation has not been published. PENDING. Then the 2026-07-30 row
+        ARRIVES (still dated 07-30: a late row keeps its observation date) and
+        the SAME settler instance — no restart — settles on its next call.
+        """
+        settle, store = build([("2026-07-28", 3.63)])
+        first = settle({H0})
+        assert first == [] and H0 in first.pending
+        store.arrive(("2026-07-30", 3.88))
+        got = self._only(settle({H0}), H0)
+        assert got == [(H0, False, 25.0)], "rate moved 25bps; 'the Fed holds' is NO"
+
+    def test_post_is_the_effective_day_row_not_the_newest_row(self, build):
+        """After a pause the store can hold rows well past the meeting — a later
+        meeting's print, an intermeeting move. The decision is read from the
+        row ON the effective date; a move three weeks later is not this meeting's.
+        (Grok, Kimi, OpenAI — PR #2162 panel.)"""
+        settle, _ = build([("2026-07-28", 3.63), ("2026-07-30", 3.63), ("2026-08-20", 3.88)])
+        got = self._only(settle({H0}), H0)
+        assert got == [(H0, True, 0.0)], (
+            "the Fed held on 07-29 (07-28 → 07-30 flat); the 08-20 move belongs to "
+            "something else and must not be attributed to this meeting"
+        )
+
+    def test_a_hole_across_the_effective_date_is_unresolvable_not_answered_later(
+        self, build, caplog
+    ):
+        """No row on/near the effective date, next row three weeks on: the store
+        has a hole. That row may be a different event's print, so the read is
+        UNRESOLVABLE (a WARNING, and it counts toward dead-letter) — it is
+        neither settled from the later row nor reported as merely pending."""
+        settle, _ = build([("2026-07-28", 3.63), ("2026-08-20", 3.88)])
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            result = settle({H0})
+        assert self._only(result, H0) == []
+        assert H0 not in result.pending
+        assert any(
+            "UNRESOLVABLE" in r.getMessage() and "hole" in r.getMessage() for r in caplog.records
+        )
+
+    def test_pre_is_the_row_before_the_meeting_not_the_meeting_day_row(self, build):
+        """The pre side is gated too (the panel found ``_pre_ts`` was read by no
+        gate). A meeting-day print differing from the day before must not become
+        'pre': the comparison is meeting-1 → effective."""
+        settle, _ = build([("2026-07-28", 3.63), ("2026-07-29", 3.88), ("2026-07-30", 3.88)])
+        got = self._only(settle({H25}), H25)
+        assert got == [(H25, True, 25.0)], "pre is the 07-28 row (3.63): a 25bp hike"
+
+    def test_a_missing_pre_row_is_unresolvable_never_a_crash(self, build):
+        """DeepSeek's mutation: an unguarded unpack of a missing pre row raised
+        ``TypeError``, which ``_settle_expired`` swallows — taking the WHOLE
+        batch down with it. Missing pre is unresolvable for that contract only."""
+        settle, _ = build([("2026-07-30", 3.88)])
+        result = settle({H0})
+        assert self._only(result, H0) == [] and H0 not in result.pending
+
+    def test_a_pre_row_far_before_the_meeting_is_unresolvable(self, build):
+        """A gappy store (…June 1, then the effective date) would otherwise compute
+        a 'move' across two months of missing prints."""
+        settle, _ = build([("2026-06-01", 3.63), ("2026-07-30", 3.63)])
+        result = settle({H0})
+        assert self._only(result, H0) == [] and H0 not in result.pending
+
+    def test_the_sign_of_the_move_is_settled_not_only_its_magnitude(self, build):
+        """Kimi's surviving mutation: swapping pre and post negates the delta and
+        H0 alone (``delta == 0``) cannot see it. C25 and H25 can."""
+        settle, _ = build([("2026-07-28", 3.63), ("2026-07-30", 3.38)])
+        result = settle({H25, C25})
+        assert {s[0]: (s[1], s[2]) for s in result} == {C25: (True, -25.0), H25: (False, -25.0)}
+
+
+class TestTheQuantizationBoundaryDoesNotSettleWrong:
+    """The `.625` boundary — decided, not pinned (PR #2162 panel, 7/7).
+
+    Rounding each LEVEL to the 25bp grid put the decision boundary at x.625 and
+    x.875 — exactly where the effective rate sits (a few bp under the top of its
+    range: 3.62-3.63 inside 3.50-3.75, ~3.87 after a 25bp hike). So a 1bp wobble
+    across a hold read as a 25bp move (3.62→3.50, 3.63→3.75: H0 NO, H25 YES) and a
+    real 24bp hike read as a hold (3.63→3.75, 3.87→3.75: H0 YES). Kimi's point,
+    verified: after a real hike the target mid is itself a boundary, so every
+    contract code is exposed at some meeting.
+
+    The move is now the RAW basis-point delta quantized to the nearest 25, which
+    puts the boundaries at ±12.5bp and ±37.5bp — where the rate never sits across
+    one meeting absent a policy move. Each case below drives all five contracts
+    of the partition through the settler and asserts the ONE code that settles
+    YES plus the realized delta every row carries.
+    """
+
+    @pytest.mark.parametrize(
+        ("pre", "post", "yes_code", "delta"),
+        [
+            pytest.param(3.62, 3.63, H0, 0.0, id="hold-1bp-wobble-up-across-.625"),
+            pytest.param(3.63, 3.62, H0, 0.0, id="hold-1bp-wobble-down-across-.625"),
+            pytest.param(3.63, 3.63, H0, 0.0, id="hold-flat"),
+            pytest.param(3.63, 3.87, H25, 25.0, id="hike-25-landing-under-3.875"),
+            pytest.param(3.63, 3.88, H25, 25.0, id="hike-25-landing-over-3.875"),
+            pytest.param(3.62, 3.88, H25, 25.0, id="hike-26bp-raw"),
+            pytest.param(3.63, 3.38, C25, -25.0, id="cut-25"),
+            pytest.param(3.63, 3.37, C25, -25.0, id="cut-26bp-raw-was-read-as-50"),
+            pytest.param(3.63, 4.13, H26, 50.0, id="hike-50"),
+            pytest.param(3.63, 3.12, C26, -50.0, id="cut-51bp-raw"),
+        ],
+    )
+    def test_exactly_one_code_settles_yes_and_it_is_the_right_one(
+        self, build, pre, post, yes_code, delta
+    ):
+        settle, _ = build([("2026-07-28", pre), ("2026-07-30", post)])
+        result = {s[0]: (s[1], s[2]) for s in settle(PARTITION)}
+        assert set(result) == PARTITION, "every leg of the partition settles together"
+        assert {cid for cid, (yes, _) in result.items() if yes} == {yes_code}, (
+            f"{pre} → {post}: the partition must resolve exactly {yes_code} YES, got "
+            f"{[cid for cid, (yes, _) in result.items() if yes]}"
+        )
+        assert {rv for _, rv in result.values()} == {delta}
+
+
+class TestRateCutCountUsesTheSameGate:
+    """KXRATECUTCOUNT had the identical defect and was untouched by the first
+    version of this PR (Gemini, Grok, GLM): ``latest_value`` at meeting-1 and
+    meeting+2, both the same pre-decision row, so every cut count was computed
+    from data that could not show a cut. Every meeting inside the horizon is now
+    read exactly as a KXFEDDECISION contract is — the effective-day row, waited for.
+    """
+
+    T3 = "KXRATECUTCOUNT-26DEC31-T3"
+
+    # Cuts at Mar 18, Sep 16 and Dec 9; holds elsewhere. Pre row at meeting-1 and
+    # the effective-day row for every meeting EXCEPT December, whose print has not
+    # been published when the horizon passes (the store lags).
+    ROWS_LAGGING_AT_DEC = [
+        ("2026-01-27", 4.50),
+        ("2026-01-29", 4.50),
+        ("2026-03-17", 4.50),
+        ("2026-03-19", 4.25),
+        ("2026-04-28", 4.25),
+        ("2026-04-30", 4.25),
+        ("2026-06-16", 4.25),
+        ("2026-06-18", 4.25),
+        ("2026-07-28", 4.25),
+        ("2026-07-30", 4.25),
+        ("2026-09-15", 4.25),
+        ("2026-09-17", 4.00),
+        ("2026-10-27", 4.00),
+        ("2026-10-29", 4.00),
+        ("2026-12-08", 4.00),
+    ]
+
+    def test_a_meeting_whose_print_is_not_yet_published_makes_the_count_PENDING(
+        self, build, monkeypatch
+    ):
+        """Three cuts happened; the store cannot show the third yet. The old read
+        counted two (the December pre-decision row on both sides) and settled
+        'fewer than 3 cuts' — a fabricated NO. Now: pending until the row lands."""
+        _pin_today(monkeypatch, 2027, 1, 5)
+        settle, store = build(self.ROWS_LAGGING_AT_DEC)
+        first = settle({self.T3})
+        assert first == [] and self.T3 in first.pending, (
+            "the December print is not in the store — the count is not knowable yet"
+        )
+        store.arrive(("2026-12-10", 3.75))
+        assert settle({self.T3}) == [(self.T3, True, 3.0)]
+
+    def test_a_horizon_still_ahead_is_pending(self, build, monkeypatch):
+        _pin_today(monkeypatch, 2026, 6, 1)
+        settle, _ = build(self.ROWS_LAGGING_AT_DEC)
+        result = settle({self.T3})
+        assert result == [] and self.T3 in result.pending
+
+    def test_a_sub_quarter_wobble_at_a_hold_meeting_is_not_a_cut(self, build, monkeypatch):
+        """Under level-rounding a 3.63 → 3.62 wobble at a hold meeting counted as a
+        25bp cut. With the delta quantized it is 0."""
+        _pin_today(monkeypatch, 2027, 1, 5)
+        rows = [(d, v) for d, v in self.ROWS_LAGGING_AT_DEC if not d.startswith("2026-12")]
+        rows += [("2026-12-08", 3.63), ("2026-12-10", 3.62)]
+        settle, _ = build(rows)
+        # Sep cut (4.25 → 4.00) + Mar cut = 2; the December wobble is not a third.
+        assert settle({self.T3}) == [(self.T3, False, 2.0)]
+
+
+class TestCalendarGatesReportPending:
+    """The other 'not yet' gates in the same settler — a release date not reached,
+    a series that has not been ingested for the month — were already refusing
+    correctly; they just never told the sweep, which dead-lettered them."""
+
+    def test_cpi_before_its_release_date_is_pending(self, build, monkeypatch):
+        _pin_today(monkeypatch, 2026, 8, 1)  # July CPI releases 2026-08-13
+        settle, _ = build([])
+        cid = "KXCPI-26JUL-T0.3"
+        result = settle({cid})
+        assert result == [] and cid in result.pending
+
+    def test_cpi_after_release_but_before_ingest_is_pending(self, monkeypatch):
+        _pin_today(monkeypatch, 2026, 8, 20)
+        df = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2026-05-01", "2026-06-01"], utc=True),
+                "value": [320.0, 321.0],
+            }
+        )
+        monkeypatch.setattr(MacroDataProvider, "load", lambda self: {"CPIAUCSL": df})
+        settle = factory._make_economics_settler()
+        cid = "KXCPI-26JUL-T0.3"
+        result = settle({cid})
+        assert result == [] and cid in result.pending
+
+    def test_an_unparseable_id_is_neither_settled_nor_pending(self, build):
+        settle, _ = build([("2026-07-28", 3.63), ("2026-07-30", 3.63)])
+        result = settle({"KXRATECUTCOUNT-26DEC31"})  # strike-less: unresolvable forever
+        assert result == [] and result.pending == frozenset()
+
+
+class TestComposedSettlerUnionsPending:
+    def test_pending_ids_survive_composition_and_plain_lists_contribute_none(self):
+        first = lambda ids: [("A", True)]  # noqa: E731 — a legacy plain-list settler
+        second = lambda ids: SettlementBatch([("B", False, 1.0)], pending={"C"})  # noqa: E731
+        composed = factory._compose_settlers([first, second])
+        out = composed({"A", "B", "C"})
+        assert list(out) == [("A", True), ("B", False, 1.0)]
+        assert out.pending == frozenset({"C"})

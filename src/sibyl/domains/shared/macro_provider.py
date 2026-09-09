@@ -166,11 +166,36 @@ class MacroDataProvider:
     # -- Query helpers (stateless, take macro dict) ----------------------
 
     @staticmethod
+    def _series_and_stamp(
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: object,
+    ) -> tuple[pd.DataFrame, pd.Timestamp] | None:
+        """The series frame and *as_of* coerced onto the frame's tz convention.
+
+        The one place the tz-branching lives — three lookups share it, so they
+        cannot drift (review: ``latest_observation`` began life as a verbatim copy
+        of ``latest_value``'s branches).
+        """
+        if macro is None or as_of is None:
+            return None
+        df = macro.get(series_id)
+        if df is None or df.empty:
+            return None
+        ts = pd.Timestamp(as_of)
+        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
+            if ts.tzinfo is None:
+                ts = ts.tz_localize(df["timestamp"].dt.tz)
+        elif ts.tzinfo is not None:
+            ts = ts.tz_localize(None)
+        return df, ts
+
+    @staticmethod
     def latest_observation(
         macro: dict[str, pd.DataFrame] | None,
         series_id: str,
         as_of: object,
-    ) -> tuple[object, float] | None:
+    ) -> tuple[pd.Timestamp, float] | None:
         """``(observation_date, value)`` at or before *as_of*, or ``None``.
 
         The same lookup as :meth:`latest_value`, except it also returns WHEN the
@@ -189,22 +214,46 @@ class MacroDataProvider:
         same pre-decision row, so every contract settled "the Fed held" with a
         delta of zero regardless of what the Fed actually did. A caller that can
         see the observation date can refuse instead.
+
+        The timestamp is the row's OBSERVATION date as the ingest stamped it
+        (FRED ``obs.date`` at midnight UTC — see ``macro_fetcher``), never the
+        date the row reached the store. A late-published row keeps its own date.
         """
-        if macro is None or as_of is None:
+        found = MacroDataProvider._series_and_stamp(macro, series_id, as_of)
+        if found is None:
             return None
-        df = macro.get(series_id)
-        if df is None or df.empty:
-            return None
-        ts = pd.Timestamp(as_of)
-        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
-            if ts.tzinfo is None:
-                ts = ts.tz_localize(df["timestamp"].dt.tz)
-        elif ts.tzinfo is not None:
-            ts = ts.tz_localize(None)
+        df, ts = found
         filtered = df[df["timestamp"] <= ts]
         if filtered.empty:
             return None
-        return filtered["timestamp"].iloc[-1], float(filtered["value"].iloc[-1])
+        return pd.Timestamp(filtered["timestamp"].iloc[-1]), float(filtered["value"].iloc[-1])
+
+    @staticmethod
+    def first_observation_on_or_after(
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: object,
+    ) -> tuple[pd.Timestamp, float] | None:
+        """``(observation_date, value)`` of the FIRST row dated at or after *as_of*,
+        or ``None`` while no such row exists.
+
+        The complement of :meth:`latest_observation`, for a caller that needs the
+        value ON an event date and is prepared to WAIT for it. Reading "the newest
+        row not after today" instead admits whatever the store holds once any row
+        clears the date — after a pause that can be a later event's print
+        (settling a July FOMC from September's rate) or an intermeeting move.
+        The first row on/after the event is the event's own print; ``None`` means
+        it has not been published yet, which the caller reports as pending rather
+        than answering from the wrong row.
+        """
+        found = MacroDataProvider._series_and_stamp(macro, series_id, as_of)
+        if found is None:
+            return None
+        df, ts = found
+        filtered = df[df["timestamp"] >= ts]
+        if filtered.empty:
+            return None
+        return pd.Timestamp(filtered["timestamp"].iloc[0]), float(filtered["value"].iloc[0])
 
     @staticmethod
     def latest_value(
@@ -223,21 +272,8 @@ class MacroDataProvider:
         as_of:
             Point in time (datetime or Timestamp).
         """
-        if macro is None or as_of is None:
-            return None
-        df = macro.get(series_id)
-        if df is None or df.empty:
-            return None
-        ts = pd.Timestamp(as_of)
-        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
-            if ts.tzinfo is None:
-                ts = ts.tz_localize(df["timestamp"].dt.tz)
-        elif ts.tzinfo is not None:
-            ts = ts.tz_localize(None)
-        filtered = df[df["timestamp"] <= ts]
-        if filtered.empty:
-            return None
-        return float(filtered["value"].iloc[-1])
+        obs = MacroDataProvider.latest_observation(macro, series_id, as_of)
+        return None if obs is None else obs[1]
 
     @staticmethod
     def change_value(

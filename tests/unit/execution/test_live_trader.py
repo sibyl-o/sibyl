@@ -1583,6 +1583,39 @@ class TestAutoSettlement:
         warns = [r for r in caplog.records if "no mark for" in r.getMessage()]
         assert len(warns) == 1
 
+    def test_held_position_awaiting_its_truth_is_visible_then_settles(self, caplog):
+        """The traded path has no dead-letter and used to retry in silence forever
+        (PR #2162 panel). A position the settler reports PENDING is logged once on
+        entry, tracked, and cleared when it resolves — never marked settled early."""
+        from sibyl.execution.live_trader import SettlementBatch
+
+        cid = "KXFEDDECISION-26SEP-H0"
+        trader, _ = _make_trader(contract_ids=[cid])
+        tracker = PnLTracker(initial_equity_cents=100_000_000)
+        tracker.record_fill(cid, Side.YES, 50, 10)
+        trader._pnl_tracker = tracker
+        outcomes = iter(
+            [
+                SettlementBatch(pending={cid}),
+                SettlementBatch(pending={cid}),
+                SettlementBatch([(cid, True, 0.0)]),
+            ]
+        )
+        trader._contract_settler = lambda ids: next(outcomes)
+
+        with caplog.at_level("INFO", logger="sibyl.execution.live_trader"):
+            trader._settle_expired()
+            assert tracker.open_position_ids == {cid}
+            assert trader._position_settle_pending == {cid}
+            trader._settle_expired()  # still pending: no second log line
+            trader._settle_expired()  # resolves
+
+        waits = [r for r in caplog.records if "awaiting its settlement truth" in r.getMessage()]
+        assert len(waits) == 1 and cid in waits[0].getMessage()
+        assert trader._position_settle_pending == set()
+        assert tracker.open_position_ids == set()
+        assert cid in trader._settled_contract_ids
+
 
 # ============================================================
 # Pre-scan universe filter (audit 2026-06-09 F#18)
@@ -3421,6 +3454,101 @@ class TestWeatherForecastSettlement:
         # Miss, miss, resolve (reset), miss, miss → still NOT dead-lettered.
         assert cid not in trader._forecast_dead_letter.get("economics", set())
         assert settled  # the resolve landed
+
+    # ── PENDING is not a miss (PR #2162 panel, 7/7 legs) ──────────────────────────
+
+    def test_a_pending_contract_is_never_dead_lettered(self):
+        # A settler that RECOGNISES the contract but reports its truth does not
+        # exist yet (SettlementBatch.pending) resets the miss count like a resolve.
+        # Six sweeps, all pending: still attempted on every one.
+        from sibyl.execution.live_trader import SettlementBatch
+
+        cid = "KXFEDDECISION-26SEP-H0"
+        rows = [
+            {
+                "contract_id": cid,
+                "prediction_id": "p1",
+                "model_id": "economics_bayesian_v3",
+                "model_version": 3,
+                "regime_id": "1",
+                "predicted_prob": 0.5,
+            }
+        ]
+        trader, settled, _ = self._rekey_trader(rows, domain="economics")
+        settler_inputs: list[set] = []
+
+        def _settler(cids):
+            settler_inputs.append(set(cids))
+            return SettlementBatch(pending={cid})
+
+        trader._contract_settler = _settler
+        for _ in range(6):
+            trader._settle_signal_forecasts()
+        assert [cid in s for s in settler_inputs] == [True] * 6
+        assert cid not in trader._forecast_dead_letter.get("economics", set())
+        assert trader._forecast_settle_pending["economics"] == {cid}
+        assert settled == []
+
+    def test_real_economics_settler_pending_rows_survive_the_sweep_then_settle(self, monkeypatch):
+        """Drives the REAL consumer with the REAL settler (OpenAI's test, PR #2162).
+
+        The KXFEDDECISION settler refuses while FRED's DFF store lags the decision.
+        Before this fix the sweep counted every refusal as a miss, so at the
+        economics daemon's 60-second poll the 45 open September rows would be
+        dead-lettered within three minutes of deploy and never attempted again
+        until a restart — "settled wrong" had become "never settled".
+
+        Sweep MORE than three times before the effective-day print exists, then
+        let the print ARRIVE in the store (same process, no restart) and require
+        the row to settle.
+        """
+        import pandas as pd
+
+        from sibyl.cli import factory
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+        from sibyl.execution.live_trader import _FORECAST_DEAD_LETTER_MISSES
+
+        cid = "KXFEDDECISION-26JUL-H0"
+        rows = [
+            {
+                "contract_id": cid,
+                "prediction_id": "p1",
+                "model_id": "economics_bayesian_v3",
+                "model_version": 3,
+                "regime_id": "1",
+                "predicted_prob": 0.5,
+            }
+        ]
+        trader, settled, captured = self._rekey_trader(rows, domain="economics")
+
+        store = {"rows": [("2026-07-28", 3.63)]}  # pre-decision only: the store lags
+
+        def _macro(_self):
+            return {
+                "DFF": pd.DataFrame(
+                    {
+                        "timestamp": pd.to_datetime([r[0] for r in store["rows"]], utc=True),
+                        "value": [r[1] for r in store["rows"]],
+                    }
+                )
+            }
+
+        monkeypatch.setattr(MacroDataProvider, "load", _macro)
+        trader._contract_settler = factory._make_economics_settler()
+
+        for _ in range(_FORECAST_DEAD_LETTER_MISSES + 2):
+            trader._settle_signal_forecasts()
+        assert settled == [], "nothing may settle from pre-decision rows"
+        assert cid not in trader._forecast_dead_letter.get("economics", set()), (
+            "a row waiting on the publication lag was dead-lettered — it would never "
+            "be attempted again until a restart"
+        )
+
+        store["rows"].append(("2026-07-30", 3.63))  # the effective-day print lands
+        trader._settle_signal_forecasts()
+        assert settled == [(cid, "economics_bayesian_v3", 3, True)]
+        assert [e.contract_id for e in captured] == [cid]
+        assert trader._forecast_settle_pending["economics"] == set()
 
     def test_full_window_settled_zero_is_counted(self):
         # A sweep that fetched a FULL ledger window yet settled 0 was previously
