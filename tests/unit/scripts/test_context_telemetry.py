@@ -748,6 +748,10 @@ HARNESS_TURNS: list[tuple[str, dict[str, Any]]] = [
     ("tool_result", _tool_result("2026-09-08T14:12:00.000Z")),
     ("sidechain prompt", _user("2026-09-08T14:13:00.000Z", "Read-only reconnaissance…", isSidechain=True)),
     ("no message body", {"type": "user", "timestamp": "2026-09-08T14:14:00.000Z", "isSidechain": False}),
+    # the ⏺ family: Claude Code's own notices rendered as a user turn (8 live rows)
+    ("agent finished notice", _user("2026-09-08T14:15:00.000Z", '⏺ Agent "Build the enforcement hooks PR" finished · 28m 8s\n\nThe hooks…')),
+    ("api error notice", _user("2026-09-08T14:16:00.000Z", "⏺ API Error: Connection lost mid-response. The response above may be incomplete.")),
+    ("background command notice", _user("2026-09-08T14:17:00.000Z", '⏺ Background command "Run A9 attempt 5" finished')),
 ]  # fmt: skip
 
 OPERATOR_TURNS: list[tuple[str, dict[str, Any]]] = [
@@ -1194,6 +1198,38 @@ def test_override_rate_needs_a_denominator(
     rows = _run_json(ct, capsys, ["--state-dir", str(quiet), "--no-gh", *COMMON])
     assert rows[0]["hook_blocks"] == 0 and rows[0]["overrides"] == 0
     assert rows[0]["override_rate"] is None, "0 / 0 is undefined, not a clean 0.0"
+
+
+def test_hook_error_rows_are_not_blocks(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#2169's run_fail_open writes {predicate: hook_error, outcome: fail_open,
+    command: <exception>} into the SAME file as _log_block. Live on 2026-09-10:
+    12 such rows and zero blocks read as blocks=12. They are hook_errors."""
+    state = tmp_path / "state"
+    _write_jsonl(state / f"{SESSION}.jsonl", _fixture_transcript())  # 1 override
+    crash = {
+        "command": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1",
+        "hook": "citation_lint",
+        "outcome": "fail_open",
+        "predicate": "hook_error",
+    }
+    _write_jsonl(
+        state / "hook_blocks.log",
+        [
+            *_fixture_hook_log(),
+            {"ts": "2026-09-10T09:51:32Z", **crash},
+            {"ts": "2026-09-10T09:52:08Z", **crash, "hook": "memory_write_gate"},
+        ],
+    )
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    row = rows[0]
+    assert row["hook_blocks"] == 2 and row["hook_errors"] == 2
+    assert row["hook_blocks_by_predicate"] == {"merge": 1, "systemctl": 1}, "no hook_error family"
+    assert row["override_rate"] == pytest.approx(1 / 3, abs=0.001), "crashes are not gated events"
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    out = capsys.readouterr().out
+    assert "hook FAILURES" in out and "excluded from blocks: 2" in out
 
 
 def test_append_key_includes_tz_and_subagents(

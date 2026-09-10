@@ -24,7 +24,9 @@ INPUTS (all read-only — this script never writes to any of them):
 * ``<state>/hook_blocks.log`` — ``{ts, hook, predicate, command}`` per block
   (PR #2169 H4). Blocks only — an override is not logged there, so
   ``overrides`` is harvested from the transcripts instead: Bash commands
-  carrying ``SIBYL_ACTION_PREDICATES_DISABLE=…``.
+  carrying ``SIBYL_ACTION_PREDICATES_DISABLE=…``. The same file also receives
+  ``run_fail_open``'s crash rows (``predicate: hook_error``, ``outcome:
+  fail_open``); those are ``hook_errors`` (``--json``), never blocks.
 * ``<state>/memory/`` — the auto-memory directory (file count and ``feedback_*``
   count NOW — stamped on the current week's row only — and ``memory_new`` =
   files FIRST SEEN in the week, per the ``<state>/context_telemetry_seen.json``
@@ -189,6 +191,11 @@ OP_MIN_BASIS = f"engaged-{IDLE_CAP_MIN}"
 #: * ``<local-command-caveat>``  14 rows, ``isMeta`` — the flag catches it; kept
 #: * ``<system-reminder>``        1 row,  ``isMeta`` — same
 #: * ``<local-command-stderr>``   0 rows live; the sibling of ``-stdout``
+#: * ``⏺ ``                       8 rows, no flag — Claude Code's own notices
+#:   rendered as a user turn: ``⏺ API Error: Connection lost mid-response`` (6),
+#:   ``⏺ Background command "…" finished`` (1), ``⏺ Agent "…" finished ·
+#:   28m 8s`` (1). Found on the live re-run of this fold: the only "operator"
+#:   message of 2026-09-10 was the Agent-finished notice.
 #:
 #: NOT excluded by prefix: ``<command-name>``/``<command-message>`` (20 rows) are
 #: the operator's own slash commands (``/model``, ``/sync``) and count as
@@ -203,6 +210,7 @@ _HARNESS_PREFIXES = (
     "<local-command-caveat>",
     "<system-reminder>",
     "[Request interrupted",
+    "⏺ ",
 )
 
 #: Metric keys in table order, with their short table headers.
@@ -634,6 +642,17 @@ def _predicate_family(predicate: Any) -> str:
     return str(predicate or "?").split(":", 1)[0] or "?"
 
 
+def _is_hook_error(row: dict[str, Any]) -> bool:
+    """A row #2169's ``run_fail_open`` wrote when a hook CRASHED — ``{predicate:
+    "hook_error", outcome: "fail_open", command: <the exception>}`` — shares the
+    file with ``_log_block``'s rows but is a hook failure, not a block. Found on
+    the live re-run of this fold: 12 such rows read as ``blocks=12`` with zero
+    enforcement having happened."""
+    return (
+        row.get("outcome") == "fail_open" or _predicate_family(row.get("predicate")) == "hook_error"
+    )
+
+
 # ── memory dir ──────────────────────────────────────────────────────
 
 
@@ -931,6 +950,7 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
     row["op_min_basis"] = OP_MIN_BASIS
     row["operator_minutes_by_day"] = None
     row["panel_out_unresolved"] = None
+    row["hook_errors"] = None
 
     have_transcripts = bool(inputs.transcripts)
     if have_transcripts:
@@ -987,12 +1007,14 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
 
     hook_rows = _log_week_rows(inputs.hook_log, monday, tz, through)
     if hook_rows is not None:
-        row["hook_blocks"] = len(hook_rows)
-        fam = Counter(_predicate_family(r.get("predicate")) for r in hook_rows)
+        blocks = [r for r in hook_rows if not _is_hook_error(r)]
+        row["hook_blocks"] = len(blocks)
+        row["hook_errors"] = len(hook_rows) - len(blocks)
+        fam = Counter(_predicate_family(r.get("predicate")) for r in blocks)
         row["hook_blocks_by_predicate"] = dict(sorted(fam.items()))
         # A16: a rate AMONG GATED EVENTS — both terms measured, and at least one
         # such event; 0 gated events is an undefined rate, never a clean 0.0.
-        if row["overrides"] is not None and (gated := len(hook_rows) + int(row["overrides"])):
+        if row["overrides"] is not None and (gated := len(blocks) + int(row["overrides"])):
             row["override_rate"] = round(int(row["overrides"]) / gated, 3)
 
     if inputs.memory is not None:
@@ -1159,6 +1181,13 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
         lines.append(
             f"panel calls whose result bytes could not be found: {unresolved} "
             "(panel_out_kb is a lower bound for those weeks; see panel_out_unresolved in --json)"
+        )
+    hook_errors = sum(int(r.get("hook_errors") or 0) for r in rows)
+    if hook_errors:
+        lines.append(
+            f"hook_blocks.log rows that are hook FAILURES (predicate hook_error / outcome "
+            f"fail_open), excluded from blocks: {hook_errors} — the #2169 hooks are installed and "
+            "crashing; see hook_errors in --json"
         )
     if absent:
         lines.append("absent inputs: " + ", ".join(absent))
