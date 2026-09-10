@@ -75,6 +75,9 @@ class TestConvert:
         assert len(dq.enqueued) == 1
         assert dq.enqueued[0]["payload"]["ops_ticket_id"] == 1
         assert dq.enqueued[0]["payload"]["origin"] == "ops_ticket"
+        # Pilot claim filter: every routed row is EXPLICITLY classified so a
+        # pilot set (docs,tests,lint) excludes it by name, not by accident.
+        assert dq.enqueued[0]["payload"]["class"] == conv.OPS_TASK_CLASS == "ops"
         # The OPS_TICKET is completed (routed) so it leaves the queue.
         assert rq.completed and rq.completed[0][0] == 1
         assert rq.completed[0][1]["routed_to_dispatch"] == dq.enqueued[0]["id"]

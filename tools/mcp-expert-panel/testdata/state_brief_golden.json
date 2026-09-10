@@ -1,0 +1,224 @@
+[
+  {
+    "headline": "flags",
+    "measured": {
+      "env_file": "/etc/sibyl/env",
+      "env_file_readable": true,
+      "flags": {
+        "SIBYL_ONLY_IN_UNIT": {
+          "env_file": "unset",
+          "units": [
+            "sibyl-a.service[system]"
+          ]
+        },
+        "SIBYL_RISK_OVERRIDE": {
+          "env_file": "set",
+          "units": [
+            "sibyl-a.service[system]",
+            "sibyl-b.service[user]"
+          ]
+        }
+      },
+      "observed_at": "",
+      "secret_named_omitted": 1,
+      "section": "flags",
+      "units_examined": 2,
+      "units_running": 2,
+      "units_unreadable": {},
+      "unmeasurable": []
+    },
+    "probe": "state",
+    "severity": "OK"
+  },
+  {
+    "headline": "units",
+    "measured": {
+      "both_scopes": [
+        "sibyl-a.service"
+      ],
+      "failed_units": 1,
+      "observed_at": "2026-09-10T12:00:00+00:00",
+      "running_services": 1,
+      "section": "units",
+      "system_units": 3,
+      "timers_active": 1,
+      "units": [
+        {
+          "active_state": "active",
+          "exec_main_start": "Mon 2026-09-07 15:51:46 EDT",
+          "name": "sibyl-a.service",
+          "scope": "system",
+          "sub_state": "running",
+          "unit_file_state": "enabled"
+        },
+        {
+          "active_state": "failed",
+          "exec_main_start": "Mon 2026-09-07 15:51:46 EDT",
+          "name": "sibyl-broken.service",
+          "scope": "system",
+          "sub_state": "failed",
+          "unit_file_state": "enabled"
+        },
+        {
+          "active_state": "inactive",
+          "exec_main_start": "",
+          "name": "sibyl-idle.service",
+          "scope": "system",
+          "sub_state": "dead",
+          "unit_file_state": "disabled"
+        },
+        {
+          "active_state": "active",
+          "last_trigger": "Sat 2026-09-05 12:08:07 EDT",
+          "name": "sibyl-a.timer",
+          "next_elapse": "Sat 2026-09-12 12:00:14 EDT",
+          "scope": "user",
+          "sub_state": "waiting",
+          "unit_file_state": "enabled"
+        }
+      ],
+      "unmeasurable": {},
+      "user_units": 1
+    },
+    "probe": "state",
+    "severity": "OK"
+  },
+  {
+    "headline": "registry",
+    "measured": {
+      "backend": "json",
+      "dl_expert_gate_count": 2,
+      "dl_expert_tagged": 2,
+      "host": "goldenhost",
+      "observed_at": "2026-09-10T12:00:00+00:00",
+      "production": {
+        "crypto": {
+          "model_id": "crypto_v7_20260910",
+          "version": 7
+        },
+        "economics": {
+          "model_id": "economics_v7_20260910",
+          "version": 7
+        },
+        "equities": {
+          "model_id": "equities_v7_20260910",
+          "version": 7
+        },
+        "futures": {
+          "model_id": "futures_v7_20260910",
+          "version": 7
+        },
+        "mlb": {
+          "model_id": "mlb_v7_20260910",
+          "version": 7
+        },
+        "nfl": {
+          "model_id": "nfl_v7_20260910",
+          "version": 7
+        },
+        "nhl": {
+          "model_id": "nhl_v7_20260910",
+          "version": 7
+        },
+        "weather": {
+          "model_id": "weather_v7_20260910",
+          "version": 7
+        }
+      },
+      "section": "registry",
+      "unmeasurable": []
+    },
+    "probe": "state",
+    "severity": "OK"
+  },
+  {
+    "headline": "ledger",
+    "measured": {
+      "database": "127.0.0.1:5432/sibyl",
+      "db_now": "2026-09-10T12:00:00+00:00",
+      "domains": {
+        "crypto": {
+          "active_open": 100,
+          "newest_predicted_at": null,
+          "newest_settled_live": "2026-09-10T10:00:00+00:00",
+          "newest_settled_reconciler": null,
+          "oldest_open_predicted_at": null,
+          "quarantined": 0,
+          "rows": 1000,
+          "settled": 900
+        },
+        "futures": {
+          "active_open": 0,
+          "newest_predicted_at": null,
+          "newest_settled_live": null,
+          "newest_settled_reconciler": null,
+          "oldest_open_predicted_at": null,
+          "quarantined": 0,
+          "rows": 0,
+          "settled": 0
+        }
+      },
+      "domains_with_zero_rows": [
+        "futures"
+      ],
+      "host": "goldenhost",
+      "observed_at": "2026-09-10T12:00:00+00:00",
+      "section": "ledger",
+      "truncated": false,
+      "unmeasurable": []
+    },
+    "probe": "state",
+    "severity": "OK"
+  },
+  {
+    "headline": "calendar",
+    "measured": {
+      "civil": {},
+      "civil_day": {
+        "america_chicago": "2026-09-10",
+        "america_new_york": "2026-09-10",
+        "utc": "2026-09-10"
+      },
+      "fomc": {
+        "calendar_last_entry": "2026-10-28T18:00:00+00:00",
+        "next": "2026-09-16T18:00:00+00:00"
+      },
+      "host": "goldenhost",
+      "nfl": {
+        "database": "127.0.0.1:5432/sibyl",
+        "future_games": 271,
+        "game_id": "2026_01_SF_LA",
+        "league_filtered": true,
+        "max_kickoff": "2027-02-08T00:00:00+00:00",
+        "next_kickoff": "2026-09-11T00:35:00+00:00",
+        "schedule_ingested_at": "2026-09-01T00:00:00+00:00",
+        "season": 2026,
+        "week": 1
+      },
+      "now_utc": "2026-09-10T12:00:00+00:00",
+      "observed_at": "2026-09-10T12:00:00+00:00",
+      "retrain_timers": {
+        "sibyl-retrain-dl-experts.timer": [],
+        "sibyl-retrain-equities.timer": [
+          {
+            "active_state": "active",
+            "last_trigger": "Sat 2026-09-05 12:08:07 EDT",
+            "next_elapse": "Sat 2026-09-12 12:00:14 EDT",
+            "scope": "system",
+            "sub_state": "waiting",
+            "unit_file_state": "enabled"
+          }
+        ]
+      },
+      "scopes_read": [
+        "system",
+        "user"
+      ],
+      "scopes_unreadable": [],
+      "section": "calendar",
+      "unmeasurable": {}
+    },
+    "probe": "state",
+    "severity": "OK"
+  }
+]

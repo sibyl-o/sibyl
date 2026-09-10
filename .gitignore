@@ -37,6 +37,11 @@ docs/llms-full.txt
 *.tar.gz
 *.log
 *.jsonl
+# …except the captured payload/transcript FIXTURES: those are test inputs, not
+# runtime artifacts, and a test that reads one silently loses it to the rule
+# above (#2169's subagent transcript was dropped from its commit exactly so —
+# green locally, missing file in CI).
+!tests/unit/scripts/fixtures/*.jsonl
 catboost_info/
 logs/
 .flagged
