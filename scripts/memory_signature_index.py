@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Content-signature index for the Claude auto-memory directory.
+
+WHY: the auto-memory dir holds ~380 files, ~126 of them ``feedback_*``, and the
+same lesson ("verify before asserting") exists under 21 distinct names — nine
+files carry explicit "this is the 2nd/3rd time" markers. Nothing prevented a
+22nd. This module is the shared recipe behind the PreToolUse write-gate
+(``_claude_memory_write_gate.py``) and the operator CLI that collapses the
+duplicates.
+
+SIGNATURE RECIPE (deterministic; change it here and ONLY here)
+  1. Decode as UTF-8 (undecodable bytes replaced), lowercase.
+  2. Split a leading YAML frontmatter block (``---`` … ``---``). Take the
+     ``description:`` value (surrounding quotes stripped).
+  3. From the body, drop headings and blank lines, take the FIRST paragraph
+     (lines up to the next blank line).
+  4. Text = description + " " + first paragraph, with markdown punctuation
+     (``# * _ ` > [ ] ( ) | ~``) and every non-``[a-z0-9']`` byte turned into a
+     space.
+  5. Tokens = ``[a-z][a-z0-9']{2,}`` (≥3 chars, must start with a letter),
+     minus STOPWORDS.
+  6. Top 12 tokens by (count desc, token asc); the surviving set is sorted
+     alphabetically, joined with single spaces, sha256-hexed.
+
+Two files share a signature only when their description + opening paragraph
+say the same twelve content words. That catches a re-written sibling of an
+existing lesson; it does NOT catch a paraphrase — ``--report-duplicates
+--near J`` adds a Jaccard-overlap report over the same token sets for the
+human pass.
+
+CLI::
+
+    memory_signature_index.py --rebuild                 # rewrite .signatures.json
+    memory_signature_index.py --report-duplicates       # exact-signature groups
+    memory_signature_index.py --report-duplicates --near 0.5   # + Jaccard ≥ 0.5 pairs
+    memory_signature_index.py --memory-dir <dir> …      # override the target dir
+
+Index file: ``<memory dir>/.signatures.json`` = ``{signature: filename}``.
+When several files share a signature at rebuild time the alphabetically-first
+filename is kept (the report shows every member).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+INDEX_NAME = ".signatures.json"
+TOP_N = 12
+#: The memory index file is never a lesson; it is exempt from signatures.
+EXEMPT_FILES = frozenset({"MEMORY.md"})
+
+STOPWORDS = frozenset(
+    """
+    a about above after again against all also always am an and any are aren't as at
+    be because been before being below between both but by can can't cannot could
+    couldn't did didn't do does doesn't doing don't down during each even every few
+    for from further get gets got had hadn't has hasn't have haven't having he he'd
+    he'll he's her here here's hers herself him himself his how how's i i'd i'll i'm
+    i've if in into is isn't it it's its itself just let's may me might more most
+    much must mustn't my myself never no nor not now of off on once one only or other
+    ought our ours ourselves out over own same shan't she she'd she'll she's should
+    shouldn't since so some still such than that that's the their theirs them
+    themselves then there there's these they they'd they'll they're they've this those
+    through to too under until up upon us very via was wasn't we we'd we'll we're
+    we've were weren't what what's when when's where where's which while who who's whom
+    why why's will with won't would wouldn't yes yet you you'd you'll you're you've
+    your yours yourself yourselves
+    the's it'll also already another back been being both came come does done etc
+    first found gave give given goes going gone made make makes making many need
+    needs new next non old per put rather really said say says see seen set
+    take taken than then things think though three time times two use used using
+    want way ways well went whether within without
+    """.split()
+)
+
+_FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+_TOKEN = re.compile(r"[a-z][a-z0-9']{2,}")
+_MD_PUNCT = re.compile(r"[#*_`>\[\]()|~]")
+_NON_WORD = re.compile(r"[^a-z0-9']+")
+
+
+def split_frontmatter(text: str) -> tuple[str, str]:
+    """Return ``(frontmatter, body)``; frontmatter is ``""`` when absent."""
+    m = _FRONTMATTER.match(text)
+    if not m:
+        return "", text
+    return m.group(1), text[m.end() :]
+
+
+def description_of(text: str) -> str:
+    """The frontmatter ``description:`` value (lowercased, quotes stripped), or ``""``."""
+    fm, _ = split_frontmatter(text.lower())
+    for line in fm.splitlines():
+        if line.startswith("description:"):
+            val = line[len("description:") :].strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1]
+            return val.strip()
+    return ""
+
+
+def first_paragraph(body: str) -> str:
+    """First non-heading paragraph of a lowercased markdown body."""
+    para: list[str] = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if para:
+                break
+            continue
+        if stripped.startswith("#"):
+            continue
+        para.append(stripped)
+    return " ".join(para)
+
+
+def signature_tokens(text: str) -> list[str]:
+    """The sorted top-``TOP_N`` content tokens of ``text`` (see the recipe above)."""
+    lowered = text.lower()
+    desc = description_of(lowered)
+    _, body = split_frontmatter(lowered)
+    para = first_paragraph(body)
+    combined = _MD_PUNCT.sub(" ", f"{desc} {para}")
+    combined = _NON_WORD.sub(" ", combined)
+    counts = Counter(t for t in _TOKEN.findall(combined) if t not in STOPWORDS)
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_N]
+    return sorted(tok for tok, _ in ranked)
+
+
+def signature_of_text(text: str) -> str:
+    return hashlib.sha256(" ".join(signature_tokens(text)).encode("utf-8")).hexdigest()
+
+
+def signature_of_file(path: Path) -> str:
+    return signature_of_text(path.read_bytes().decode("utf-8", errors="replace"))
+
+
+def memory_files(memory_dir: Path) -> list[Path]:
+    return sorted(p for p in memory_dir.glob("*.md") if p.is_file() and p.name not in EXEMPT_FILES)
+
+
+def build_index(memory_dir: Path) -> dict[str, str]:
+    """``{signature: filename}`` over every memory ``.md`` (first name wins on a tie)."""
+    index: dict[str, str] = {}
+    for p in memory_files(memory_dir):
+        try:
+            sig = signature_of_file(p)
+        except OSError:
+            continue
+        index.setdefault(sig, p.name)
+    return index
+
+
+def load_index(memory_dir: Path) -> dict[str, str] | None:
+    path = memory_dir / INDEX_NAME
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {str(k): str(v) for k, v in data.items()}
+
+
+def save_index(memory_dir: Path, index: dict[str, str]) -> None:
+    """Atomic write (tmp + rename) so a crashed hook never leaves a torn index."""
+    path = memory_dir / INDEX_NAME
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(index, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def load_or_build_index(memory_dir: Path) -> dict[str, str]:
+    index = load_index(memory_dir)
+    if index is None:
+        index = build_index(memory_dir)
+        save_index(memory_dir, index)
+    return index
+
+
+def duplicate_groups(memory_dir: Path) -> list[list[str]]:
+    """Filenames grouped by identical signature (groups of ≥2 only)."""
+    by_sig: dict[str, list[str]] = {}
+    for p in memory_files(memory_dir):
+        try:
+            by_sig.setdefault(signature_of_file(p), []).append(p.name)
+        except OSError:
+            continue
+    return sorted([sorted(v) for v in by_sig.values() if len(v) > 1])
+
+
+def near_duplicate_pairs(memory_dir: Path, threshold: float) -> list[tuple[float, str, str]]:
+    """Pairs whose signature token sets overlap with Jaccard ≥ ``threshold``."""
+    toks: dict[str, set[str]] = {}
+    for p in memory_files(memory_dir):
+        try:
+            toks[p.name] = set(signature_tokens(p.read_bytes().decode("utf-8", errors="replace")))
+        except OSError:
+            continue
+    names = sorted(toks)
+    pairs: list[tuple[float, str, str]] = []
+    for i, a in enumerate(names):
+        sa = toks[a]
+        if not sa:
+            continue
+        for b in names[i + 1 :]:
+            sb = toks[b]
+            if not sb:
+                continue
+            j = len(sa & sb) / len(sa | sb)
+            if j >= threshold:
+                pairs.append((round(j, 3), a, b))
+    pairs.sort(key=lambda t: (-t[0], t[1], t[2]))
+    return pairs
+
+
+def default_memory_dir() -> Path:
+    """``$SIBYL_MEMORY_DIR`` else ``~/.claude/projects/<slug of main checkout>/memory``."""
+    env = os.environ.get("SIBYL_MEMORY_DIR")
+    if env:
+        return Path(env)
+    here = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd())
+    root = here
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(here), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        ).stdout.strip()
+        if common:
+            c = Path(common)
+            root = (c if c.is_absolute() else (here / c).resolve()).parent.resolve()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(root))
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")))
+    return base / "projects" / slug / "memory"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="memory_signature_index", description=__doc__.split("\n\n")[0]
+    )
+    ap.add_argument(
+        "--memory-dir", type=Path, default=None, help="auto-memory dir (default: derived)"
+    )
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--rebuild", action="store_true", help="rewrite <dir>/.signatures.json")
+    g.add_argument(
+        "--report-duplicates", action="store_true", help="print groups sharing a signature"
+    )
+    ap.add_argument(
+        "--near",
+        type=float,
+        default=None,
+        metavar="J",
+        help="with --report-duplicates: also list pairs with Jaccard token overlap >= J",
+    )
+    args = ap.parse_args(argv)
+
+    memory_dir = args.memory_dir or default_memory_dir()
+    if not memory_dir.is_dir():
+        print(f"memory dir not found: {memory_dir}", file=sys.stderr)
+        return 2
+
+    if args.rebuild:
+        index = build_index(memory_dir)
+        save_index(memory_dir, index)
+        n_files = len(memory_files(memory_dir))
+        print(f"rebuilt {memory_dir / INDEX_NAME}: {len(index)} signatures over {n_files} files")
+        return 0
+
+    groups = duplicate_groups(memory_dir)
+    n_files = len(memory_files(memory_dir))
+    print(f"memory dir: {memory_dir}  ({n_files} files)")
+    print(f"exact-signature duplicate groups: {len(groups)}")
+    for grp in groups:
+        print(f"  [{len(grp)}] " + "  ".join(grp))
+    if args.near is not None:
+        pairs = near_duplicate_pairs(memory_dir, args.near)
+        print(f"near-duplicate pairs (Jaccard >= {args.near}): {len(pairs)}")
+        for j, a, b in pairs:
+            print(f"  {j:.2f}  {a}  ~  {b}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

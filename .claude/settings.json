@@ -47,6 +47,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/scripts/_claude_memory_write_gate.py",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [
