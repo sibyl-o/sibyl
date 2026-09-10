@@ -1,0 +1,859 @@
+#!/usr/bin/env python3
+"""Weekly context-telemetry harvester — Step 5 of the 2026-09-09 proposal.
+
+WHY. Every number in ``transcript_forensics_12_claims.md`` came from ONE
+artisanal forensic pass over one transcript. Steps 1-4 of the proposal
+(CLAUDE.md cut + memory write-gate, compaction re-inject + ``sibyl doctor
+state``, citation lint on Stop, action predicates) each name a one-week
+signal; without a harvester none of them is observable and the next
+regression announces itself as another 485→66. This script is that harvester:
+grep-class, read-only, one markdown table, weeks as rows.
+
+INPUTS (all read-only — this script never writes to any of them):
+
+* ``<state>/*.jsonl`` — Claude Code session transcripts (``<state>`` is
+  ``~/.claude/projects/<slug-of-main-checkout>``). Plus, by default,
+  ``<state>/<session>/subagents/agent-*.jsonl`` — the subagent transcripts,
+  because "five parallel agents each dispatching seven-leg panels" is the exact
+  cost pattern the proposal names and those calls are NOT in the parent file.
+  Sidechain records never count toward ``sessions``/``operator_minutes``
+  (their "user" turns are the parent's prompts, not the operator's).
+  ``--no-subagents`` gives the spec-literal top-level-only numbers.
+* ``<state>/citation_lint.log`` — one JSON line ``{ts, n_flagged, samples,…}``
+  per Stop-hook FIRE (PR #2169 H3 writes a row only when ``n_flagged > 0``).
+* ``<state>/hook_blocks.log`` — ``{ts, hook, predicate, command}`` per block
+  (PR #2169 H4). Blocks only — an override is not logged there, so
+  ``overrides`` is harvested from the transcripts instead: Bash commands
+  carrying ``SIBYL_ACTION_PREDICATES_DISABLE=…``.
+* ``<state>/memory/`` — the auto-memory directory (file count, ``feedback_*``
+  count, files CREATED in the week — ``st_birthtime`` where the platform has
+  it, else mtime; the basis used is stamped into ``sources``).
+* ``gh pr list --state merged`` — one call, cached to a file; ``--no-gh`` skips.
+
+``n/a`` IS NOT ``0``. A missing input renders ``n/a`` (JSON ``null``), never
+``0`` — absence must not read as "clean" (the ``Severity.ERROR``-above-
+``CRITICAL`` principle in ``src/sibyl/doctor/probe.py``: a broken thermometer
+is worse than a confirmed fire because you cannot rule the fire out). This
+also applies INSIDE a present log: the hook logs record fires only, so a week
+that ends before a log's first row is indistinguishable from "hook not yet
+installed" and renders ``n/a``; a week at or after the first row with no rows
+is a measured ``0``.
+
+``operator_minutes`` IS A PROXY: per local day, last operator message minus
+first operator message, summed over the days in the week. It ignores gaps
+inside a day and splits a session that crosses local midnight. Days and ISO
+weeks are bucketed in ``--tz`` (default ``America/New_York`` — the operator's
+day, not the transcripts' UTC; ADR-029 "today is three different days").
+
+OUTPUT. A markdown table on stdout (``--json`` for the raw rows). ``--append``
+also writes one JSON line per week to ``<state>/context_telemetry.jsonl``,
+idempotently: a row for the same ``(week, computed_through)`` is REPLACED, not
+duplicated, so re-running on the same day is safe and a later day adds a new
+observation of the same week rather than overwriting the earlier one.
+
+No daemon, no timer, no cron — the operator runs ``just telemetry`` or wires it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta, tzinfo
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+DEFAULT_TZ = "America/New_York"
+DEFAULT_REPO = "sibyl-o/sibyl"
+DEFAULT_WEEKS = 4
+OUTPUT_NAME = "context_telemetry.jsonl"
+GH_CACHE_NAME = "context_telemetry_gh_cache.json"
+GH_CACHE_MAX_AGE_HOURS = 24.0
+GH_LIMIT = 500
+LINT_LOG_NAME = "citation_lint.log"
+HOOK_LOG_NAME = "hook_blocks.log"
+MEMORY_DIR_NAME = "memory"
+PANEL_TOOL_PREFIX = "mcp__expert-panel__panel_"
+AGENT_TOOL_NAME = "Agent"
+
+_UUID_STEM = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+#: Same shape as ``scripts/_claude_action_predicates.py::_SSH_GMK`` (PR #2169).
+_SSH_GMK = re.compile(r"\bssh\s+(?:-\S+\s+)*(?:\S+@)?\S*gmk\S*")
+#: The gmk-resident fact classes the proposal's Step 2 gives a home to.
+_GMK_FACT = re.compile(r"systemctl|/etc/sibyl/env|count_dl_experts|alpha_event_ledger")
+_UNVERIFIED = re.compile(r"\bUNVERIFIED\b")
+_OVERRIDE = re.compile(r"SIBYL_ACTION_PREDICATES_DISABLE=")
+#: Harness-generated "user" turns that are not the operator typing.
+_PSEUDO_USER_PREFIXES = ("<command-name>", "<local-command-stdout>", "<local-command-stderr>")
+
+#: Metric keys in table order, with their short table headers.
+COLUMNS: tuple[tuple[str, str], ...] = (
+    ("sessions", "sessions"),
+    ("operator_minutes", "op_min"),
+    ("compactions", "compact"),
+    ("unverified_tags", "unverif"),
+    ("lint_fires", "lint_fires"),
+    ("lint_flagged", "lint_flag"),
+    ("hook_blocks", "blocks"),
+    ("hook_blocks_by_predicate", "by_pred"),
+    ("overrides", "overrides"),
+    ("gmk_fact_probes", "gmk_probes"),
+    ("panel_calls", "panel"),
+    ("panel_input_kb", "panel_kb"),
+    ("merged_prs", "merged"),
+    ("panel_kb_per_merged_pr", "kb/pr"),
+    ("memory_files", "mem_files"),
+    ("memory_feedback", "mem_fb"),
+    ("memory_new", "mem_new"),
+    ("agents_spawned", "agents"),
+)
+METRIC_KEYS: tuple[str, ...] = tuple(k for k, _ in COLUMNS)
+
+
+# ── time helpers ────────────────────────────────────────────────────
+
+
+def parse_ts(raw: Any) -> datetime | None:
+    """ISO-8601 → aware UTC datetime; ``None`` for anything unparseable."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def week_start(d: date) -> date:
+    """The ISO week's Monday."""
+    return d - timedelta(days=d.weekday())
+
+
+def local_date(ts: datetime, tz: tzinfo) -> date:
+    return ts.astimezone(tz).date()
+
+
+def _note(msg: str) -> None:
+    print(f"[context_telemetry] {msg}", file=sys.stderr)
+
+
+# ── transcripts ─────────────────────────────────────────────────────
+
+
+@dataclass
+class TranscriptStats:
+    """Everything the harvester needs from one transcript file, as timestamps."""
+
+    path: Path
+    sidechain: bool
+    user_ts: list[datetime] = field(default_factory=list)
+    compactions: list[datetime] = field(default_factory=list)
+    unverified: list[datetime] = field(default_factory=list)
+    gmk_probes: list[datetime] = field(default_factory=list)
+    overrides: list[datetime] = field(default_factory=list)
+    panel: list[tuple[datetime, float]] = field(default_factory=list)
+    agents: list[datetime] = field(default_factory=list)
+    parse_errors: int = 0
+
+
+def _want(line: bytes) -> bool:
+    """Cheap pre-filter: skip tool_result lines that carry nothing we count.
+
+    Purely an optimisation — every line that survives is parsed and classified
+    by structure, so a false positive costs time, never correctness.
+    """
+    if b"compact_boundary" in line or b"tool_use" in line or b"UNVERIFIED" in line:
+        return True
+    return b"tool_result" not in line
+
+
+def _content(rec: dict[str, Any]) -> Any:
+    msg = rec.get("message")
+    return msg.get("content") if isinstance(msg, dict) else None
+
+
+def _is_operator_message(rec: dict[str, Any]) -> bool:
+    if rec.get("isMeta") or rec.get("isCompactSummary") or rec.get("isSidechain"):
+        return False
+    content = _content(rec)
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return False
+        text = "".join(
+            str(b.get("text", ""))
+            for b in content
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
+    else:
+        return False
+    return not text.lstrip().startswith(_PSEUDO_USER_PREFIXES)
+
+
+def parse_transcript(path: Path, sidechain: bool) -> TranscriptStats:
+    stats = TranscriptStats(path=path, sidechain=sidechain)
+    with path.open("rb") as fh:
+        for line in fh:
+            if not _want(line):
+                continue
+            try:
+                rec = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                stats.parse_errors += 1
+                continue
+            if not isinstance(rec, dict):
+                continue
+            ts = parse_ts(rec.get("timestamp"))
+            if ts is None:
+                continue
+            kind = rec.get("type")
+            if kind == "system":
+                if rec.get("subtype") == "compact_boundary":
+                    stats.compactions.append(ts)
+            elif kind == "user":
+                if not sidechain and _is_operator_message(rec):
+                    stats.user_ts.append(ts)
+            elif kind == "assistant":
+                _harvest_assistant(rec, ts, stats)
+    return stats
+
+
+def _harvest_assistant(rec: dict[str, Any], ts: datetime, stats: TranscriptStats) -> None:
+    content = _content(rec)
+    if isinstance(content, str):
+        stats.unverified.extend([ts] * len(_UNVERIFIED.findall(content)))
+        return
+    if not isinstance(content, list):
+        return
+    for blk in content:
+        if not isinstance(blk, dict):
+            continue
+        btype = blk.get("type")
+        if btype == "text":
+            stats.unverified.extend([ts] * len(_UNVERIFIED.findall(str(blk.get("text", "")))))
+        elif btype == "tool_use":
+            name = str(blk.get("name", ""))
+            raw_input = blk.get("input")
+            inp: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
+            if name == AGENT_TOOL_NAME:
+                stats.agents.append(ts)
+            elif name.startswith(PANEL_TOOL_PREFIX):
+                stats.panel.append((ts, len(json.dumps(inp)) / 1024))
+            elif name == "Bash":
+                cmd = str(inp.get("command") or "")
+                if _SSH_GMK.search(cmd) and _GMK_FACT.search(cmd):
+                    stats.gmk_probes.append(ts)
+                if _OVERRIDE.search(cmd):
+                    stats.overrides.append(ts)
+
+
+def find_transcripts(state_dir: Path, include_subagents: bool) -> list[tuple[Path, bool]]:
+    """``(path, is_sidechain)`` for every transcript under the state dir.
+
+    Top-level transcripts are ``<uuid>.jsonl`` — the UUID test is what keeps this
+    script's own ``context_telemetry.jsonl`` output out of its inputs.
+    """
+    if not state_dir.is_dir():
+        return []
+    found: list[tuple[Path, bool]] = []
+    for p in sorted(state_dir.glob("*.jsonl")):
+        if _UUID_STEM.match(p.stem):
+            found.append((p, False))
+    if include_subagents:
+        for p in sorted(state_dir.glob("*/subagents/agent-*.jsonl")):
+            found.append((p, True))
+    return found
+
+
+# ── hook logs ───────────────────────────────────────────────────────
+
+
+@dataclass
+class JsonlLog:
+    path: Path
+    rows: list[dict[str, Any]]
+    first_ts: datetime | None
+    parse_errors: int = 0
+
+
+def read_jsonl_log(path: Path) -> JsonlLog | None:
+    """Rows of a hook log with a parsed ``ts``; ``None`` when the file is absent."""
+    if not path.is_file():
+        return None
+    rows: list[dict[str, Any]] = []
+    errors = 0
+    with path.open("rb") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                errors += 1
+                continue
+            if not isinstance(rec, dict):
+                errors += 1
+                continue
+            ts = parse_ts(rec.get("ts"))
+            if ts is None:
+                errors += 1
+                continue
+            rec["_ts"] = ts
+            rows.append(rec)
+    first = min((r["_ts"] for r in rows), default=None)
+    return JsonlLog(path=path, rows=rows, first_ts=first, parse_errors=errors)
+
+
+def _predicate_family(predicate: Any) -> str:
+    """``merge:panel_record_for_head`` → ``merge``; ``systemctl:stop:<unit>`` → ``systemctl``."""
+    return str(predicate or "?").split(":", 1)[0] or "?"
+
+
+# ── memory dir ──────────────────────────────────────────────────────
+
+
+@dataclass
+class MemoryStats:
+    files: int
+    feedback: int
+    created: list[datetime]
+    time_basis: str  # "birthtime" | "mtime" | "mixed"
+
+
+def memory_stats(mem_dir: Path, time_basis: str = "auto") -> MemoryStats | None:
+    """Counts NOW plus one creation stamp per file.
+
+    ``memory_new`` wants CREATION (the write-gate signal is "no new sibling
+    lesson"), and mtime moves on every Edit — so ``auto`` uses ``st_birthtime``
+    where the platform has it (macOS; Linux ≥ 3.12 on statx filesystems) and
+    falls back to mtime, recording which basis was used. ``mtime`` forces the
+    fallback (birthtime cannot be set after the fact, so tests pin it).
+    """
+    if not mem_dir.is_dir():
+        return None
+    files = 0
+    feedback = 0
+    created: list[datetime] = []
+    bases: set[str] = set()
+    for p in mem_dir.iterdir():
+        if not p.is_file():
+            continue
+        files += 1
+        if p.name.startswith("feedback_"):
+            feedback += 1
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        birth = None if time_basis == "mtime" else getattr(st, "st_birthtime", None)
+        if time_basis == "birthtime" and birth is None:
+            raise OSError(f"{p}: platform has no st_birthtime; use --memory-time auto|mtime")
+        bases.add("birthtime" if birth else "mtime")
+        created.append(datetime.fromtimestamp(birth or st.st_mtime, tz=UTC))
+    basis = bases.pop() if len(bases) == 1 else ("mixed" if bases else "mtime")
+    return MemoryStats(files=files, feedback=feedback, created=created, time_basis=basis)
+
+
+# ── merged PRs via gh (one call, cached) ────────────────────────────
+
+
+@dataclass
+class MergedPrs:
+    merged_at: list[datetime]
+    mode: str  # "cache" | "live"
+    fetched_at: str
+
+
+def _load_gh_cache(
+    cache_path: Path, repo: str, since: date, max_age_hours: float
+) -> MergedPrs | None:
+    if not cache_path.is_file():
+        return None
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("repo") != repo:
+        return None
+    fetched = parse_ts(data.get("fetched_at"))
+    try:
+        cached_since = date.fromisoformat(str(data.get("since")))
+    except ValueError:
+        return None
+    if fetched is None or cached_since > since:
+        return None
+    if datetime.now(UTC) - fetched > timedelta(hours=max_age_hours):
+        return None
+    merged = [t for t in (parse_ts(p.get("mergedAt")) for p in data.get("prs") or []) if t]
+    return MergedPrs(merged_at=merged, mode="cache", fetched_at=str(data.get("fetched_at")))
+
+
+def merged_prs(repo: str, since: date, cache_path: Path, max_age_hours: float) -> MergedPrs | None:
+    """Merged-PR timestamps since ``since`` — from a fresh cache, else ONE ``gh`` call.
+
+    ``None`` means the instrument failed (no ``gh``, non-zero exit, bad JSON);
+    the caller renders ``n/a``. The cache is written next to the output, never
+    into any input.
+    """
+    cached = _load_gh_cache(cache_path, repo, since, max_age_hours)
+    if cached is not None:
+        return cached
+    argv = [
+        "gh",
+        "pr",
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "merged",
+        "--search",
+        f"merged:>={since.isoformat()}",
+        "--json",
+        "number,mergedAt",
+        "--limit",
+        str(GH_LIMIT),
+    ]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        _note(f"gh unavailable ({exc}) — merged_prs renders n/a")
+        return None
+    if proc.returncode != 0:
+        _note(f"gh pr list exited {proc.returncode}: {proc.stderr.strip()[:200]} — n/a")
+        return None
+    try:
+        prs = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        _note("gh pr list returned non-JSON — merged_prs renders n/a")
+        return None
+    if not isinstance(prs, list):
+        return None
+    if len(prs) >= GH_LIMIT:
+        _note(f"gh returned {len(prs)} PRs (== --limit {GH_LIMIT}); merged_prs may be truncated")
+    fetched_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps(
+                {"repo": repo, "since": since.isoformat(), "fetched_at": fetched_at, "prs": prs},
+                indent=1,
+            ),
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        _note(f"could not write gh cache {cache_path}: {exc}")
+    merged = [t for t in (parse_ts(p.get("mergedAt")) for p in prs if isinstance(p, dict)) if t]
+    return MergedPrs(merged_at=merged, mode="live", fetched_at=fetched_at)
+
+
+# ── aggregation ─────────────────────────────────────────────────────
+
+
+@dataclass
+class Inputs:
+    transcripts: list[TranscriptStats]
+    lint_log: JsonlLog | None
+    hook_log: JsonlLog | None
+    memory: MemoryStats | None
+    prs: MergedPrs | None
+    gh_mode: str  # "off" | "failed" | "cache" | "live"
+    include_subagents: bool
+
+
+def _in_week(d: date, monday: date, through: date) -> bool:
+    """In the ISO week starting ``monday`` AND not after ``computed_through``."""
+    return monday <= d <= min(monday + timedelta(days=6), through)
+
+
+def _count_in_week(stamps: list[datetime], monday: date, tz: tzinfo, through: date) -> int:
+    return sum(1 for t in stamps if _in_week(local_date(t, tz), monday, through))
+
+
+def _log_week_rows(
+    log: JsonlLog | None, monday: date, tz: tzinfo, through: date
+) -> list[dict[str, Any]] | None:
+    """Rows of a hook log in the week — ``None`` when the log is absent OR the
+    whole week predates its first row (a fires-only log cannot distinguish
+    "installed, quiet" from "not installed" before its first fire)."""
+    if log is None:
+        return None
+    week_end = min(monday + timedelta(days=6), through)
+    if log.first_ts is None or week_end < local_date(log.first_ts, tz):
+        return None
+    return [r for r in log.rows if _in_week(local_date(r["_ts"], tz), monday, through)]
+
+
+def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dict[str, Any]:
+    row: dict[str, Any] = {key: None for key in METRIC_KEYS}
+    row["week"] = monday.isoformat()
+    row["week_end"] = (monday + timedelta(days=6)).isoformat()
+
+    have_transcripts = bool(inputs.transcripts)
+    if have_transcripts:
+        sessions = 0
+        by_day: dict[date, list[datetime]] = defaultdict(list)
+        compactions = unverified = gmk = overrides = agents = panel_calls = 0
+        panel_kb = 0.0
+        for t in inputs.transcripts:
+            week_user = [u for u in t.user_ts if _in_week(local_date(u, tz), monday, through)]
+            if week_user and not t.sidechain:
+                sessions += 1
+            for u in week_user:
+                by_day[local_date(u, tz)].append(u)
+            compactions += _count_in_week(t.compactions, monday, tz, through)
+            unverified += _count_in_week(t.unverified, monday, tz, through)
+            gmk += _count_in_week(t.gmk_probes, monday, tz, through)
+            overrides += _count_in_week(t.overrides, monday, tz, through)
+            agents += _count_in_week(t.agents, monday, tz, through)
+            for ts, kb in t.panel:
+                if _in_week(local_date(ts, tz), monday, through):
+                    panel_calls += 1
+                    panel_kb += kb
+        minutes = 0.0
+        for stamps in by_day.values():
+            minutes += (max(stamps) - min(stamps)).total_seconds() / 60
+        row.update(
+            sessions=sessions,
+            operator_minutes=round(minutes),
+            compactions=compactions,
+            unverified_tags=unverified,
+            overrides=overrides,
+            gmk_fact_probes=gmk,
+            panel_calls=panel_calls,
+            panel_input_kb=round(panel_kb, 2),
+            agents_spawned=agents,
+        )
+
+    lint_rows = _log_week_rows(inputs.lint_log, monday, tz, through)
+    if lint_rows is not None:
+        row["lint_fires"] = len(lint_rows)
+        row["lint_flagged"] = sum(int(r.get("n_flagged") or 0) for r in lint_rows)
+
+    hook_rows = _log_week_rows(inputs.hook_log, monday, tz, through)
+    if hook_rows is not None:
+        row["hook_blocks"] = len(hook_rows)
+        fam = Counter(_predicate_family(r.get("predicate")) for r in hook_rows)
+        row["hook_blocks_by_predicate"] = dict(sorted(fam.items()))
+
+    if inputs.memory is not None:
+        row["memory_files"] = inputs.memory.files
+        row["memory_feedback"] = inputs.memory.feedback
+        row["memory_new"] = _count_in_week(inputs.memory.created, monday, tz, through)
+
+    if inputs.prs is not None:
+        merged = _count_in_week(inputs.prs.merged_at, monday, tz, through)
+        row["merged_prs"] = merged
+        if merged > 0 and row["panel_input_kb"] is not None:
+            row["panel_kb_per_merged_pr"] = round(float(row["panel_input_kb"]) / merged, 2)
+    return row
+
+
+def sources_summary(inputs: Inputs, state_dir: Path) -> dict[str, Any]:
+    def _log(log: JsonlLog | None, name: str) -> dict[str, Any]:
+        if log is None:
+            return {"present": False, "path": str(state_dir / name)}
+        return {
+            "present": True,
+            "path": str(log.path),
+            "rows": len(log.rows),
+            "first_ts": log.first_ts.isoformat() if log.first_ts else None,
+            "parse_errors": log.parse_errors,
+        }
+
+    top = [t for t in inputs.transcripts if not t.sidechain]
+    sub = [t for t in inputs.transcripts if t.sidechain]
+    return {
+        "state_dir": str(state_dir),
+        "transcripts": len(top),
+        "subagent_transcripts": len(sub) if inputs.include_subagents else None,
+        "transcript_parse_errors": sum(t.parse_errors for t in inputs.transcripts),
+        "lint_log": _log(inputs.lint_log, LINT_LOG_NAME),
+        "hook_log": _log(inputs.hook_log, HOOK_LOG_NAME),
+        "memory_dir": inputs.memory is not None,
+        "memory_time_basis": inputs.memory.time_basis if inputs.memory else None,
+        "gh": {
+            "mode": inputs.gh_mode,
+            "fetched_at": inputs.prs.fetched_at if inputs.prs else None,
+        },
+    }
+
+
+def compute_rows(
+    inputs: Inputs, since: date, through: date, tz: tzinfo, state_dir: Path
+) -> list[dict[str, Any]]:
+    computed_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    sources = sources_summary(inputs, state_dir)
+    rows: list[dict[str, Any]] = []
+    monday = week_start(since)
+    last = week_start(through)
+    while monday <= last:
+        row = compute_week(inputs, monday, tz, through)
+        row["computed_through"] = through.isoformat()
+        row["computed_at"] = computed_at
+        row["tz"] = str(tz)
+        row["sources"] = sources
+        rows.append(row)
+        monday += timedelta(days=7)
+    return rows
+
+
+# ── rendering ───────────────────────────────────────────────────────
+
+
+def _cell(key: str, value: Any) -> str:
+    if value is None:
+        return "n/a"
+    if key == "hook_blocks_by_predicate":
+        return " ".join(f"{k}={v}" for k, v in value.items()) if value else "0"
+    if isinstance(value, float):
+        return f"{value:.1f}"
+    return str(value)
+
+
+def render_table(rows: list[dict[str, Any]]) -> str:
+    headers = ["week", *[h for _, h in COLUMNS]]
+    lines = ["| " + " | ".join(headers) + " |", "|" + "|".join("---" for _ in headers) + "|"]
+    for row in rows:
+        cells = [row["week"], *[_cell(k, row.get(k)) for k, _ in COLUMNS]]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def render_footnotes(rows: list[dict[str, Any]]) -> str:
+    if not rows:
+        return ""
+    src = rows[0]["sources"]
+    absent = []
+    if src["transcripts"] == 0:
+        absent.append("transcripts")
+    if not src["lint_log"]["present"]:
+        absent.append(LINT_LOG_NAME)
+    if not src["hook_log"]["present"]:
+        absent.append(HOOK_LOG_NAME)
+    if not src["memory_dir"]:
+        absent.append("memory/")
+    if src["gh"]["mode"] in ("off", "failed"):
+        absent.append(f"gh ({src['gh']['mode']})")
+    lines = [
+        "",
+        f"computed_through={rows[0]['computed_through']}  tz={rows[0]['tz']}  "
+        f"state_dir={src['state_dir']}  transcripts={src['transcripts']}"
+        + (
+            f" (+{src['subagent_transcripts']} subagent)"
+            if src["subagent_transcripts"] is not None
+            else " (subagents excluded)"
+        ),
+        "n/a = input absent (or the week predates a fires-only log's first row) — never a 0.",
+        "op_min = proxy: per local day, last operator message − first, summed. "
+        "mem_files/mem_fb = counts NOW, not per week; mem_new = files created in the week "
+        f"({src['memory_time_basis'] or 'n/a'}). overrides = Bash commands carrying "
+        "SIBYL_ACTION_PREDICATES_DISABLE= (the H4 log records blocks only).",
+    ]
+    if absent:
+        lines.append("absent inputs: " + ", ".join(absent))
+    if src["transcript_parse_errors"]:
+        lines.append(f"transcript lines that failed to parse: {src['transcript_parse_errors']}")
+    return "\n".join(lines)
+
+
+# ── append (idempotent) ─────────────────────────────────────────────
+
+
+def append_rows(out_path: Path, rows: list[dict[str, Any]]) -> tuple[int, int]:
+    """Replace rows sharing ``(week, computed_through)``; keep everything else.
+
+    Returns ``(replaced, total_after)``. Atomic: temp file + ``os.replace``.
+    """
+    new_keys = {(r["week"], r["computed_through"]) for r in rows}
+    kept: list[str] = []
+    replaced = 0
+    if out_path.is_file():
+        for line in out_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                old = json.loads(line)
+            except json.JSONDecodeError:
+                kept.append(line)
+                continue
+            if isinstance(old, dict) and (old.get("week"), old.get("computed_through")) in new_keys:
+                replaced += 1
+                continue
+            kept.append(line)
+    kept.extend(json.dumps(r, sort_keys=True) for r in rows)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_suffix(out_path.suffix + ".tmp")
+    tmp.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    os.replace(tmp, out_path)
+    return replaced, len(kept)
+
+
+# ── CLI ─────────────────────────────────────────────────────────────
+
+
+def _slug(path: Path) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def default_state_dir() -> Path:
+    """``$SIBYL_CLAUDE_STATE_DIR`` → ``~/.claude/projects/<slug of the MAIN checkout>``.
+
+    The main checkout (not this worktree) owns the transcripts and the memory
+    dir, so resolve through ``git rev-parse --git-common-dir`` first.
+    """
+    env = os.environ.get("SIBYL_CLAUDE_STATE_DIR")
+    if env:
+        return Path(env)
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))) / "projects"
+    repo = Path(__file__).resolve().parent.parent
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        ).stdout.strip()
+        common = Path(out)
+        if not common.is_absolute():
+            common = (repo / common).resolve()
+        repo = common.parent.resolve()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return base / _slug(repo)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="context_telemetry",
+        description=__doc__.split("\n\n")[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    add = ap.add_argument
+    add(
+        "--state-dir",
+        type=Path,
+        default=None,
+        help="Claude project-state dir (default: derived from the main checkout)",
+    )
+    add(
+        "--since",
+        type=date.fromisoformat,
+        default=None,
+        help="first week to report (snapped to its Monday); default --weeks back",
+    )
+    add(
+        "--through",
+        type=date.fromisoformat,
+        default=None,
+        help="last date to count (default: today in --tz); stamps computed_through",
+    )
+    add(
+        "--weeks",
+        type=int,
+        default=DEFAULT_WEEKS,
+        help=f"weeks to report when --since is absent (default {DEFAULT_WEEKS})",
+    )
+    add("--tz", default=DEFAULT_TZ, help=f"day/week bucketing zone (default {DEFAULT_TZ})")
+    add("--json", action="store_true", help="print the raw rows as JSON instead of the table")
+    add(
+        "--append",
+        action="store_true",
+        help=f"append/replace rows in <state>/{OUTPUT_NAME} (or --out)",
+    )
+    add("--out", type=Path, default=None, help="override the --append target")
+    add("--no-gh", action="store_true", help="skip the merged-PR lookup (renders n/a)")
+    add("--repo", default=DEFAULT_REPO, help=f"GitHub repo for merged PRs (default {DEFAULT_REPO})")
+    add(
+        "--gh-cache",
+        type=Path,
+        default=None,
+        help=f"merged-PR cache file (default <state>/{GH_CACHE_NAME})",
+    )
+    add(
+        "--gh-cache-hours",
+        type=float,
+        default=GH_CACHE_MAX_AGE_HOURS,
+        help=f"reuse the cache if younger than this (default {GH_CACHE_MAX_AGE_HOURS:g})",
+    )
+    add(
+        "--no-subagents",
+        action="store_true",
+        help="top-level transcripts only (spec-literal; undercounts panel calls)",
+    )
+    add(
+        "--memory-time",
+        choices=("auto", "birthtime", "mtime"),
+        default="auto",
+        help="creation stamp for memory_new: auto = birthtime where available, else mtime",
+    )
+    return ap
+
+
+def load_inputs(args: argparse.Namespace, state_dir: Path, since: date) -> Inputs:
+    transcripts = [
+        parse_transcript(p, side) for p, side in find_transcripts(state_dir, not args.no_subagents)
+    ]
+    lint_log = read_jsonl_log(state_dir / LINT_LOG_NAME)
+    hook_log = read_jsonl_log(state_dir / HOOK_LOG_NAME)
+    memory = memory_stats(state_dir / MEMORY_DIR_NAME, args.memory_time)
+    prs: MergedPrs | None = None
+    gh_mode = "off"
+    if not args.no_gh:
+        cache = args.gh_cache or (state_dir / GH_CACHE_NAME)
+        prs = merged_prs(args.repo, week_start(since), cache, args.gh_cache_hours)
+        gh_mode = prs.mode if prs else "failed"
+    return Inputs(
+        transcripts=transcripts,
+        lint_log=lint_log,
+        hook_log=hook_log,
+        memory=memory,
+        prs=prs,
+        gh_mode=gh_mode,
+        include_subagents=not args.no_subagents,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        tz = ZoneInfo(args.tz)
+    except (KeyError, ValueError, OSError) as exc:
+        print(f"unknown --tz {args.tz!r}: {exc}", file=sys.stderr)
+        return 2
+    state_dir = args.state_dir or default_state_dir()
+    through: date = args.through or datetime.now(tz).date()
+    since: date = args.since or (week_start(through) - timedelta(weeks=args.weeks - 1))
+    if since > through:
+        print(f"--since {since} is after --through {through}", file=sys.stderr)
+        return 2
+    if not state_dir.is_dir():
+        _note(f"state dir {state_dir} does not exist — every column renders n/a")
+
+    inputs = load_inputs(args, state_dir, since)
+    rows = compute_rows(inputs, since, through, tz, state_dir)
+
+    if args.append:
+        out = args.out or (state_dir / OUTPUT_NAME)
+        replaced, total = append_rows(out, rows)
+        _note(f"appended {len(rows)} row(s) to {out} (replaced {replaced}; {total} total)")
+
+    if args.json:
+        print(json.dumps(rows, indent=2, sort_keys=True))
+    else:
+        print(render_table(rows))
+        print(render_footnotes(rows))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
