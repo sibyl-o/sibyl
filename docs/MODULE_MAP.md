@@ -1,12 +1,14 @@
 # Module Map
 
-> **Provenance.** Moved verbatim out of `CLAUDE.md` on 2026-09-09 as step 1 of the
-> context-cut (`.claude/handoff/2026-09-09/proposal_bootstrap_out_of_dev_hell.md`). This
-> hand-maintained copy is INTERIM: PR `claude/enforcement-hooks-2026-09-09` adds
-> `scripts/gen_module_map.py`, which regenerates this file from the tree and fails
-> `just pre-push` on drift. Until that lands, edit here, not in `CLAUDE.md`.
->
-> Full class catalog with descriptions: `docs/KEY_CLASSES.md`.
+> **Provenance.** Extracted MECHANICALLY (by header range, byte-for-byte) from `CLAUDE.md` at
+> `origin/main` 7f315a455 on 2026-09-09 — step 1 of
+> `.claude/handoff/2026-09-09/proposal_bootstrap_out_of_dev_hell.md`. INTERIM hand-maintained copy:
+> `claude/enforcement-hooks-2026-09-09` adds `scripts/gen_module_map.py`, which regenerates this file
+> from the tree and fails `just pre-push` on drift. Until then, edit here, not in `CLAUDE.md`.
+> Deliberate post-extraction edits are listed at the bottom of the file.
+
+
+> Full class catalog with descriptions: `docs/KEY_CLASSES.md`. Rows below are one-line purpose summaries; consult KEY_CLASSES.md for the per-class breakdown.
 
 | Module | Purpose |
 |--------|---------|
@@ -55,7 +57,7 @@
 | `src/sibyl/learning/kill_switch_investigator.py` | Kill-switch trip auto-investigation flywheel: PG `NOTIFY sibyl_kill_switch` → gather context → headless `claude --print` → draft PR. Critical reasons only, 24h dedup. Unit `sibyl-killswitch-investigator.service`. Injects prior playbooks for the trip signature (empty store ⇒ byte-identical prompt); no-match + no-fix → OPS_TICKET. Detail: `docs/KEY_CLASSES.md`. |
 | `src/sibyl/learning/playbook_store.py` (+ playbook_vector/trajectory_index/playbook_bridges/operator_model/curated_playbooks) | Hermes-inspired **procedural memory**. PlaybookStore = distilled diagnose→fix→verify playbooks keyed by `signature` (migration 025). Weekly `scripts/playbook_synthesis.py` (a script, not a `learning/` module) distills from resolved trajectories, auto-deprecates <0.3, exports high-score SKILL.md. `curated_playbooks.py` = version-controlled baseline playbooks surfaced by `lookup_by_signature` as a fallback when PG holds none — closes the `kill_switch_no_playbook` gap for structurally un-distillable trip classes (e.g. crypto `drawdown` scalar-bracket concentration, mlb `daily_loss` correlated-bet doubling + miscalibration, crypto `daily_loss` bracket concentration + model miscalibration); curated entries carry no PG id so they're never scored/deprecated and a real distilled playbook always wins. OperatorModel = advisory PROMOTE approval profile (never auto-confirms — ADR-005 sign-off preserved). Cross-domain transfer via `playbook_bridges.toml` (off by default). All fail-soft, off hot path. Detail: `docs/KEY_CLASSES.md`. |
 | `src/sibyl/dispatch/` | Autonomous-dev dispatch loop: PG-backed work queue (SKIP LOCKED), `claude_resilient` rate-limit-resilient runner, `automerge` safe-path classifier, `pr_merge_consumer`, idle-time `reconcile`, the event-driven `notify_listener` (LISTEN `dispatch_tasks_changed`) behind `sibyl-dispatch-listener.service`, and `draft_sweep` (daily `sibyl dispatch sweep-drafts` timer: escalates stale/scope-overlapping dispatch DRAFT PRs — drafts are invisible to automerge+reconcile, the OPS #2146→#2160 rot class; observe-only). CLI: `sibyl dispatch`. |
-| `src/sibyl/db.py` | PG connection pool (SibylDatabase). Default `max_connections = 16` (`DB_MAX_CONNECTIONS`); `SibylDatabase.from_env()` builds a NEW instance with its own pool — only `get_db()` is the singleton (verified 2026-09-09). |
+| `src/sibyl/db.py` | PG connection pool (SibylDatabase). Default `max_connections = 16` (`DB_MAX_CONNECTIONS`, `db.py:114`); `SibylDatabase.from_env()` builds a NEW instance with its own pool — only `get_db()` is the singleton (verified 2026-09-09; the old "max 5" elsewhere was stale). |
 | `src/sibyl/build.py` | Which git SHA did THIS process import? Daemons import the package once at startup, so a `git pull` changes nothing until a restart — the answer has to live in the emitted DATA. `build_sha()` resolves env → stamp file → git (display/diagnostics). `build_sha_pinned()` is **env-only**, for the MEASUREMENT path: the fallbacks describe the CHECKOUT, so a daemon still on build A would otherwise start writing B into the append-only options trade log the instant a deploy rewrote the stamp (matches the OCaml writer, which reads the env with no fallback). `build_provenance()` carries `source` so the over-claim caveat travels with the value. Artifacts are written by `scripts/lib/build_stamp.sh` — ONE writer, shared by `deploy-local.sh` and `restart_stale_daemons.sh` — and verified against `/proc/<pid>/environ` by deploy-local's postcondition. |
 | `src/sibyl/cache.py` | TTLCache (monotonic). |
 | `src/sibyl/log_config.py` | structlog config + log_timing() context manager. Calls `init_sentry()` at the end, so every daemon that configures logging gets Sentry from one gated call. |
@@ -70,4 +72,12 @@
 | `src/sibyl/compat/` | Copy-on-write guard (`cow_guard.py`) — defensive shared-state isolation. |
 | `src/sibyl/security/` | Repo/CI secret-leak hardening (2026-07-26, #1464, follow-up to the #1435 CryptoCompare-key leak). `fixture_lint.py` = secret-named-assignment lint for test fixtures (catches a real credential hardcoded on a `*_key`/`*_token`/`*_secret` field; placeholder prefixes like `TESTONLY_`/`your_`/`${VAR}` pass). `secret_canary.py` = provider-agnostic canary that greps a working tree for the actual LIVE values of known env-var credentials (belt-and-suspenders to gitleaks' pattern rules); trusted-context-only (post-merge/self-hosted), never a PR-authored job. |
 | `src/sibyl/doctor/` | (#1609) Read-only INTERROGATIVE machinery — `sibyl doctor` asks the live fleet and the live data what is true right now (distinct from `audit`, which checks the repo/config for drift). `probe.py` is the contract: `Finding.measured` is REQUIRED (raw values with units) and every conclusion drawn goes in `inferred`, rendered under a different label — a probe cannot report "3.5 GB/hour" without also showing the RSS and uptime it divided (the 2026-07-31 memory-incident lesson encoded in the interface). `Severity.ERROR` ranks ABOVE `CRITICAL` (a broken instrument means you cannot rule the fire out); unattended runs page only on CRITICAL/ERROR (`--strict` for deploy gates). 3 probes (`probes/{units,capacity,ledger}.py`) built LAZILY via `all_probes()` — a diagnostic must never become an import-time dependency of `sibyl run`. CLI: `cli/doctor_cli.py`. |
-| `deploy/` | 500 systemd units (239 system + 261 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `deploy/` | 498 systemd units (237 system + 261 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+
+---
+
+**Deliberate post-extraction edits (everything else is byte-identical to `origin/main` `CLAUDE.md` lines 49–115):**
+
+1. `src/sibyl/db.py` row — pool size corrected from the stale "max 5" to the measured `max_connections = 16` + the `from_env()` second-pool fact.
+2. The `deploy/` row's unit count above is a **second hand copy of a GENERATED number**: `scripts/sync_stats.py` regenerates only the copy in `CLAUDE.md`. That is the drift class this cut exists to remove and is accepted here ONLY because `scripts/gen_module_map.py` (PR `claude/enforcement-hooks-2026-09-09`) replaces this whole file with a generated one. If that PR is abandoned, delete this row and point at `CLAUDE.md`'s Stats line instead.
+

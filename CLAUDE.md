@@ -41,7 +41,7 @@ Every assertion of the form *"X is merged / closed / enabled / = N / verified"* 
 ## Two enforced orderings (contracts, not inheritance)
 
 - `RiskManager.check_signal()` runs a FIXED 6-layer ladder — KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate (optional VPIN + futures Margin sub-layers between PositionLimits and Liquidity). Reordering or skipping is a bug; the OCaml twin makes it a compile error (`gated.ml`).
-- `PredictionQualityGate.check()` is the pre-signal chokepoint and runs BEFORE the ladder.
+- `PredictionQualityGate.check()` is the pre-signal chokepoint (data freshness, feature completeness, dead zone, expert health) and runs BEFORE the ladder.
 
 ## Prices and units
 
@@ -61,6 +61,7 @@ v7 is frozen production. **Challengers are compared against the GATE BAR 0.0563 
 ```bash
 uv run pytest tests/ -q                          # unit (integration deselected by addopts)
 uv run pytest tests/ -o "addopts=" -q            # all (needs the dev DB)
+uv run pytest -m integration -v                  # integration only
 uv run pytest tests/unit/risk/ -o "addopts=" -q  # one subsystem
 ```
 
