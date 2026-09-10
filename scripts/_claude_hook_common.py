@@ -57,19 +57,32 @@ BLOCK_EXIT = 2
 
 PAYLOAD_EXCERPT_CHARS = 80
 
+#: The ``outcome`` enum every hook_blocks.log row uses. PINNED: #2170's telemetry
+#: fold allowlists ``"blocked"``, and a row written as ``"block"`` is invisible to
+#: it — a divergence no test on either side would have caught, because each side
+#: only ever read its own spelling. Changed here and ONLY here.
+OUTCOME_BLOCKED = "blocked"
+OUTCOME_FAIL_OPEN = "fail_open"
+OUTCOME_OK = "ok"
+OUTCOMES = frozenset({OUTCOME_BLOCKED, OUTCOME_FAIL_OPEN, OUTCOME_OK})
 
-def _parse_payload(raw: str) -> dict[str, Any] | None:
-    """``raw`` decoded as a JSON object, or None when it is not one. Never raises.
 
-    A non-object (list, bare string, number) decodes cleanly but is not a payload;
-    it comes back as ``{}`` — "no fields", the same as absent — while genuinely
-    undecodable text comes back as None so the caller can record it.
+def _parse_payload(raw: str) -> tuple[dict[str, Any] | None, str]:
+    """``(payload, why)`` — ``payload`` is None when ``raw`` is not a JSON OBJECT.
+
+    A non-object (list, bare string, number) decodes cleanly but is not a payload.
+    It used to come back as ``{}``, i.e. indistinguishable from "absent", so a
+    harness that started sending a different top-level shape would silently
+    no-op every predicate with zero telemetry. Both failures are now reported,
+    with the reason naming which one it was.
     """
     try:
         data = json.loads(raw)
     except (ValueError, RecursionError):  # ValueError covers JSONDecodeError
-        return None
-    return data if isinstance(data, dict) else {}
+        return None, "unparseable payload"
+    if not isinstance(data, dict):
+        return None, f"non-object payload ({type(data).__name__})"
+    return data, "ok"
 
 
 def read_payload(hook: str = "read_payload") -> dict[str, Any]:
@@ -101,9 +114,15 @@ def read_payload(hook: str = "read_payload") -> dict[str, Any]:
         source = "CLAUDE_TOOL_INPUT"
     if not raw.strip():
         return {}
-    parsed = _parse_payload(raw)
+    parsed, why = _parse_payload(raw)
     if parsed is not None:
         return parsed
+    record_hook_error(hook, f"{why} on {source}: {raw[:PAYLOAD_EXCERPT_CHARS]!r}")
+    return {}
+
+
+def record_hook_error(hook: str, detail: str) -> None:
+    """One ``predicate=hook_error, outcome=fail_open`` row. Never raises."""
     try:
         append_jsonl(
             state_file("hook_blocks.log", env_var="SIBYL_HOOK_BLOCKS_LOG"),
@@ -111,13 +130,38 @@ def read_payload(hook: str = "read_payload") -> dict[str, Any]:
                 "ts": now_iso(),
                 "hook": hook,
                 "predicate": "hook_error",
-                "command": (f"unparseable payload on {source}: {raw[:PAYLOAD_EXCERPT_CHARS]!r}"),
-                "outcome": "fail_open",
+                "command": detail[:300],
+                "outcome": OUTCOME_FAIL_OPEN,
             },
         )
     except Exception:  # noqa: BLE001 — telemetry must never defeat the fail-open contract
         pass
-    return {}
+
+
+def tool_name_of(payload: dict[str, Any], hook: str, event: str = "PreToolUse") -> str | None:
+    """The payload's ``tool_name``, or None when this hook has nothing to act on.
+
+    There is NO default. ``payload.get("tool_name", "Bash")`` meant a harness
+    that renamed the field left every predicate reading a value the payload never
+    contained — silently, with no row to notice it by (R15). A payload that
+    carries a DIFFERENT ``hook_event_name`` (the Stop capture has no
+    ``tool_name`` at all, legitimately) is simply out of scope; a payload for
+    THIS event that is missing the field is a schema mismatch and says so.
+    """
+    if not payload:
+        return None
+    declared = str(payload.get("hook_event_name") or "")
+    if declared and declared != event:
+        return None
+    name = payload.get("tool_name")
+    if isinstance(name, str) and name:
+        return name
+    record_hook_error(
+        hook,
+        f"schema mismatch: no tool_name in a {declared or event} payload "
+        f"(keys: {sorted(payload)[:12]})",
+    )
+    return None
 
 
 def slug_for(path: Path | str) -> str:
@@ -273,7 +317,12 @@ def recent_tool_uses(
 ) -> list[dict[str, Any]]:
     """The last ``n`` ``tool_use`` blocks in transcript order (oldest first).
 
-    Each item: ``{"name": <tool>, "input": <dict>, "ts": <timestamp or "">}``.
+    Each item: ``{"id": <tool_use_id>, "name": <tool>, "input": <dict>,
+    "ts": <timestamp or "">}``. The ID is kept so a caller can EXCLUDE the call
+    the hook is firing for: a transcript that already carries the current
+    ``tool_use_id`` would otherwise let a command satisfy its own precondition
+    (R17).
+
     With ``tool_name`` the FILTER runs first and the window second, so "the last
     10 Bash calls" means ten Bash calls — not ten tool calls of which two or
     three happen to be Bash.
@@ -298,12 +347,39 @@ def recent_tool_uses(
                     continue
                 found.append(
                     {
+                        "id": str(blk.get("id", "")),
                         "name": name,
                         "input": blk.get("input") if isinstance(blk.get("input"), dict) else {},
                         "ts": str(entry.get("timestamp", "")),
                     }
                 )
     return found[-n:] if n > 0 else found
+
+
+def is_subagent_transcript(path: Path, max_bytes: int = 1_000_000) -> bool:
+    """True when ``path`` is a SUBAGENT's (sidechain) transcript.
+
+    Every transcript entry carries ``isSidechain``; it is ``false`` for a
+    main-loop session and ``true`` for a Task subagent's own history. That
+    matters because a subagent resolves ITS transcript, not its parent's — so a
+    precondition the coordinator satisfied before delegating (the duplicate
+    search, the gmk read) is simply absent, and a predicate that treats absence
+    as "never happened" hard-BLOCKS a delegation workflow this repo uses. A
+    subagent therefore fails OPEN with a row, never a block (R17).
+    """
+    try:
+        for line in tail_lines(path, max_bytes):
+            if '"isSidechain"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if entry.get("isSidechain") is True:
+                return True
+    except OSError:
+        return False
+    return False
 
 
 def last_assistant_text(path: Path, max_bytes: int = 2_000_000) -> str:
@@ -353,14 +429,5 @@ def run_fail_open(main: Callable[[], int], hook_name: str) -> int:
     except Exception as exc:  # noqa: BLE001 — fail-OPEN is the contract: a crashed hook must never wedge a session
         print(f"[{hook_name}] hook error — failing OPEN:", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
-        append_jsonl(
-            state_file("hook_blocks.log", env_var="SIBYL_HOOK_BLOCKS_LOG"),
-            {
-                "ts": now_iso(),
-                "hook": hook_name,
-                "predicate": "hook_error",
-                "command": f"{type(exc).__name__}: {exc}"[:300],
-                "outcome": "fail_open",
-            },
-        )
+        record_hook_error(hook_name, f"{type(exc).__name__}: {exc}")
         return 0

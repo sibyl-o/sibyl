@@ -203,7 +203,7 @@ def test_empty_write_to_a_new_memory_file_is_blocked(memory_dir: Path):
         assert res.returncode == 2, (repr(content), res.stderr)
         assert "a lesson is never empty" in res.stderr
     rec = json.loads((memory_dir / "hook_blocks.log").read_text().strip().splitlines()[-1])
-    assert rec["predicate"] == "empty_new_file" and rec["outcome"] == "block"
+    assert rec["predicate"] == "empty_new_file" and rec["outcome"] == "blocked"
     # An empty overwrite of an EXISTING file is not this bypass.
     existing = _write_payload(memory_dir, "feedback_kalshi_fee_rounding.md", "")
     assert _run(existing, memory_dir).returncode == 0
@@ -395,6 +395,78 @@ def test_stale_index_entry_is_dropped_not_enforced(memory_dir: Path):
     # the stale pointer to the fee file must not block, and the real twin is
     # only found once the index is rebuilt.
     assert res.returncode == 0, res.stderr
+
+
+# R21 — the index update is read-modify-write, so it needs a LOCK, not just an
+# atomic write. Two hooks that each read, add one entry and replace the file
+# leave one entry GONE.
+
+
+def test_contending_writes_do_not_lose_index_entries(memory_dir: Path):
+    """Eight writers lined up on the SAME read-modify-write.
+
+    The parent holds the lock while every child starts, so they all reach the
+    index at once — the exact interleaving that loses updates. Serialized by the
+    lock, all eight entries survive; without it they all read the same (absent)
+    index, each save base+their own, and the last writer wins.
+    """
+    import concurrent.futures
+    import time
+
+    lessons = {
+        f"feedback_concurrent_{i}.md": (
+            f"---\nname: feedback_concurrent_{i}\n"
+            f'description: "Distinct lesson {i} about topic{i} widget{i} lever{i}."\n---\n\n'
+            f"Body about topic{i} widget{i} lever{i} and nothing else at all.\n"
+        )
+        for i in range(8)
+    }
+    # The pool must OUTLIVE the lock: its __exit__ joins every child, so shutting
+    # it down inside the `with` would wait for children that are waiting for us.
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    try:
+        with msi.index_lock(memory_dir) as held:
+            assert held is True
+            futures = [
+                pool.submit(
+                    _run,
+                    _write_payload(memory_dir, name, content),
+                    memory_dir,
+                    {"SIBYL_MEMORY_INDEX_LOCK_TIMEOUT_S": "20"},
+                )
+                for name, content in lessons.items()
+            ]
+            time.sleep(1.0)  # every child is now blocked on the lock we hold
+        results = [f.result(timeout=60) for f in futures]
+    finally:
+        pool.shutdown(wait=True)
+    assert [r.returncode for r in results] == [0] * 8, [r.stderr for r in results if r.returncode]
+    index = json.loads((memory_dir / msi.INDEX_NAME).read_text())
+    for name, content in lessons.items():
+        assert index.get(msi.signature_of_text(content)) == name, (
+            f"{name} was lost from the index: {sorted(index.values())}"
+        )
+
+
+def test_index_lock_times_out_instead_of_blocking_the_session(memory_dir: Path):
+    """A hook that WAITS on a lock is worse than an index one entry stale: the rules
+    still run (they only READ), only the index UPDATE is skipped."""
+    fresh = (
+        "---\nname: feedback_while_locked\n"
+        'description: "An unrelated lesson about lockstep cadence and pager fatigue."\n---\n\n'
+        "Body about lockstep cadence, pager fatigue and nothing else whatsoever.\n"
+    )
+    with msi.index_lock(memory_dir) as first:
+        assert first is True
+        # flock is per open-file-description, so the child really contends here.
+        res = _run(
+            _write_payload(memory_dir, "feedback_while_locked.md", fresh),
+            memory_dir,
+            {"SIBYL_MEMORY_INDEX_LOCK_TIMEOUT_S": "0.2"},
+        )
+    assert res.returncode == 0, res.stderr
+    index = json.loads((memory_dir / msi.INDEX_NAME).read_text())
+    assert msi.signature_of_text(fresh) not in index  # the update was skipped, not lost
 
 
 # ── operator CLI ────────────────────────────────────────────────────

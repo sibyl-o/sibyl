@@ -1,5 +1,17 @@
 #!/usr/bin/env bash
-# SessionStart(matcher: compact) hook: re-inject MEMORY.md + today's handoff after a compaction.
+# SessionStart(startup|resume|compact) hook: the hooks' HEARTBEAT, and — on a
+# compaction only — the re-injection of MEMORY.md + today's handoff.
+#
+# TWO JOBS, deliberately in one hook.
+#
+# 1. HEARTBEAT (every SessionStart source). One row
+#    {hook: session_guards, event: loaded, outcome: ok} written by the bash-only
+#    appender, BEFORE anything else this script does. Without it the telemetry
+#    cannot tell "the hooks fired and nothing tripped" from "the hooks were
+#    never installed in this session" — every other row is a failure, so silence
+#    is ambiguous. It is deliberately NOT outcome "blocked", so #2170's
+#    block-only fold ignores it (panel round 2, R20).
+# 2. RE-INJECTION (source == compact only), below.
 #
 # WHY (transcript forensics 2026-09-08/09): one auto-compaction at 15:28:57Z
 # evicted MEMORY.md; it was never re-Read; every later `Edit` on it returned
@@ -52,33 +64,61 @@ HANDOFF_CAP=2560       # 2.5 KB
 HANDOFF_MAX_BYTES=10240  # a "newest .md" candidate larger than this is a raw dump, skip it
 TOTAL_CAP=9500         # hard ceiling on everything this hook emits
 
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=/dev/null
+if [[ -r "$here/_claude_hook_log.sh" ]]; then
+    . "$here/_claude_hook_log.sh"
+else
+    hook_log_event() { :; }
+    HOOK_OUTCOME_OK="ok"
+fi
+
 payload=""
 if [[ ! -t 0 ]]; then
     payload=$(cat 2>/dev/null || true)
 fi
-# Defensive: if the payload names a source and it is not the compaction
-# event, do nothing (the matcher already scopes us; this survives a
-# misregistration without a matcher). jq first, grep when jq is absent/broken.
-src=""
-if [[ -n "$payload" ]]; then
+
+# One string field out of the payload: jq when it is present and working, else a
+# grep over the raw JSON. Neither is a full parser; both are enough for a flat
+# string field, and the fallback exists because a broken jq must not silently
+# turn a guard into "always".
+json_field() {
+    local name="$1" value=""
+    [[ -z "$payload" ]] && return 0
     if command -v jq >/dev/null 2>&1; then
-        src=$(printf '%s' "$payload" | jq -r '.source // empty' 2>/dev/null || true)
+        value=$(printf '%s' "$payload" | jq -r --arg k "$name" '.[$k] // empty' 2>/dev/null || true)
     fi
-    if [[ -z "$src" ]]; then
-        src=$(printf '%s' "$payload" \
-            | grep -oE '"source"[[:space:]]*:[[:space:]]*"[^"]*"' 2>/dev/null \
+    if [[ -z "$value" ]]; then
+        value=$(printf '%s' "$payload" \
+            | grep -oE "\"$name\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" 2>/dev/null \
             | head -n 1 \
             | sed -E 's/.*:[[:space:]]*"([^"]*)"$/\1/' || true)
     fi
-    if [[ -n "$src" && "$src" != "compact" ]]; then
-        exit 0
-    fi
+    printf '%s' "$value"
+}
+
+src=$(json_field source)
+payload_cwd=$(json_field cwd)
+
+# The project dir is the payload's `cwd` FIRST — the harness says where the
+# session actually runs, and $CLAUDE_PROJECT_DIR can point at a different
+# checkout entirely (Grok, R21; the same ordering _claude_hook_common.project_dir
+# uses). Everything derived below — the slug, the memory dir, the log path —
+# follows from this one choice.
+proj="${payload_cwd:-${CLAUDE_PROJECT_DIR:-$(pwd -P)}}"
+config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+
+# ── 1. the heartbeat, before anything else and whatever the source ──
+HOOK_LOG_PROJECT_DIR="$proj" hook_log_event session_guards loaded "$HOOK_OUTCOME_OK" "${src:-unknown}"
+
+# Defensive: if the payload names a source and it is not the compaction event,
+# emit nothing (the matcher now admits startup|resume|compact; only a compaction
+# needs the re-read).
+if [[ -n "$src" && "$src" != "compact" ]]; then
+    exit 0
 fi
 
 slug() { printf '%s' "$1" | sed -E 's/[^A-Za-z0-9]/-/g'; }
-
-proj="${CLAUDE_PROJECT_DIR:-$(pwd -P)}"
-config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
 main_checkout=""
 if command -v git >/dev/null 2>&1; then

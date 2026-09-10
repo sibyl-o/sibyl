@@ -49,7 +49,11 @@ ENTRY_POINTS = [
     "_claude_compact_reinject.sh",
 ]
 
-FIXTURES = ["hook_payload_write.json", "hook_payload_stop.json"]
+FIXTURES = [
+    "hook_payload_write.json",
+    "hook_payload_stop.json",
+    "hook_payload_subagent_pretooluse.json",
+]
 
 
 def _payload(name: str) -> str:
@@ -228,3 +232,97 @@ def test_absent_payload_is_silent(tmp_path: Path) -> None:
     """No input at all is normal, not an error — it must not log."""
     assert json.loads(_read_payload_via("", tmp_path)) == {}
     assert not _rows(tmp_path)
+
+
+# ── R15: a payload that is not the shape we expect is REPORTED ──────
+
+
+def test_non_object_json_is_a_recorded_schema_error(tmp_path: Path) -> None:
+    """`[1, 2]` decodes cleanly and is not a payload. It used to come back as {} —
+    indistinguishable from 'absent' — so a harness that changed the top-level shape
+    would no-op every predicate with zero telemetry."""
+    assert json.loads(_read_payload_via("[1, 2]", tmp_path)) == {}
+    errors = _hook_errors(tmp_path)
+    assert len(errors) == 1, errors
+    assert "non-object payload (list)" in str(errors[0]["command"])
+    assert errors[0]["outcome"] == "fail_open"
+
+
+@pytest.mark.parametrize(
+    "entry,tool",
+    [("_claude_action_predicates.py", "Bash"), ("_claude_memory_write_gate.py", "Write")],
+)
+def test_missing_tool_name_is_a_schema_mismatch_row(entry: str, tool: str, tmp_path: Path) -> None:
+    """No default. `payload.get("tool_name", "Bash")` meant a renamed field left the
+    predicate reading a value the payload never carried, silently."""
+    payload = json.loads(_payload("hook_payload_write.json"))
+    payload.pop("tool_name")
+    payload["tool_input"] = {"command": "gh pr merge 2112", "file_path": "/x/y.md", "content": "z"}
+    proc = _run(entry, json.dumps(payload), tmp_path)
+    assert proc.returncode == 0, proc.stderr[-500:]
+    errors = _hook_errors(tmp_path)
+    assert len(errors) == 1, errors
+    assert "schema mismatch: no tool_name" in str(errors[0]["command"])
+    assert "hook_event_name" in str(errors[0]["command"])  # the keys it DID carry
+
+
+def test_a_stop_payload_has_no_tool_name_and_that_is_not_an_error(tmp_path: Path) -> None:
+    """The captured Stop payload legitimately carries no tool_name; a PreToolUse hook
+    handed one is OUT OF SCOPE, not broken."""
+    proc = _run("_claude_action_predicates.py", _payload("hook_payload_stop.json"), tmp_path)
+    assert proc.returncode == 0
+    assert not _hook_errors(tmp_path)
+
+
+# ── R20: the outcome enum is one constant, shared by both languages ──
+
+
+def test_outcome_enum_is_pinned_and_shared_with_the_shell_appender() -> None:
+    """#2170's telemetry fold allowlists `outcome == "blocked"`. This head emitted
+    `"block"`, and no test on either side could see the divergence because each read
+    only its own spelling."""
+    sys.path.insert(0, str(_SCRIPTS))
+    import _claude_hook_common as common
+
+    assert common.OUTCOME_BLOCKED == "blocked"
+    assert common.OUTCOMES == {"blocked", "fail_open", "ok"}
+    shell = (_SCRIPTS / "_claude_hook_log.sh").read_text(encoding="utf-8")
+    assert f'HOOK_OUTCOME_BLOCKED="{common.OUTCOME_BLOCKED}"' in shell
+    assert f'HOOK_OUTCOME_FAIL_OPEN="{common.OUTCOME_FAIL_OPEN}"' in shell
+    assert f'HOOK_OUTCOME_OK="{common.OUTCOME_OK}"' in shell
+    # No hook may spell it any other way.
+    for name in ("_claude_action_predicates.py", "_claude_memory_write_gate.py"):
+        src = (_SCRIPTS / name).read_text(encoding="utf-8")
+        assert '"outcome": "block"' not in src
+        assert '"outcome": "blocked"' not in src, f"{name} should use the shared constant"
+
+
+# ── R20: the SessionStart heartbeat ─────────────────────────────────
+
+
+@pytest.mark.parametrize("source", ["startup", "resume", "compact"])
+def test_session_start_writes_a_loaded_heartbeat_row(source: str, tmp_path: Path) -> None:
+    """Every other row is a failure, so silence could mean 'nothing tripped' OR 'the
+    hooks were never installed'. The heartbeat separates them — and it is written
+    FIRST, before the compact-only branch can exit."""
+    payload = json.dumps({"hook_event_name": "SessionStart", "source": source})
+    proc = _run("_claude_compact_reinject.sh", payload, tmp_path)
+    assert proc.returncode == 0, proc.stderr[-500:]
+    beats = [r for r in _rows(tmp_path) if r.get("event") == "loaded"]
+    assert len(beats) == 1, _rows(tmp_path)
+    assert beats[0]["hook"] == "session_guards"
+    assert beats[0]["outcome"] == "ok"
+    assert beats[0]["source"] == source
+    assert not _hook_errors(tmp_path)
+    # Only a compaction re-injects.
+    assert ("RE-INJECTED" in proc.stdout) == (source == "compact")
+
+
+def test_settings_registers_the_reinject_hook_for_all_three_sources() -> None:
+    settings = json.loads((_SCRIPTS.parent / ".claude" / "settings.json").read_text())
+    matchers = [
+        grp.get("matcher")
+        for grp in settings["hooks"]["SessionStart"]
+        if any(h["command"].endswith("_claude_compact_reinject.sh") for h in grp["hooks"])
+    ]
+    assert matchers == ["startup|resume|compact"]

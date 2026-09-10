@@ -57,6 +57,7 @@ import memory_signature_index as msi  # noqa: E402
 HOOK = "memory_write_gate"
 NEAR_DUPLICATE_JACCARD = 0.5
 DEFAULT_INDEX_BUDGET_S = 6.0
+DEFAULT_LOCK_TIMEOUT_S = 5.0
 
 #: Phrase (lowercase substring of the description) → the ONE file that lesson class lives in.
 #: Phrases are ANCHORED to the lesson, not to a word: "provenance" alone would misroute a
@@ -97,7 +98,7 @@ def _log_block(predicate: str, file_path: Path, existing: str, payload: dict) ->
             "predicate": predicate,
             "command": f"Write {file_path}",
             "existing": existing,
-            "outcome": "block",
+            "outcome": common.OUTCOME_BLOCKED,
         },
     )
 
@@ -113,10 +114,17 @@ def _index_budget_s() -> float:
         return DEFAULT_INDEX_BUDGET_S
 
 
+def _lock_timeout_s() -> float:
+    try:
+        return float(os.environ.get("SIBYL_MEMORY_INDEX_LOCK_TIMEOUT_S", DEFAULT_LOCK_TIMEOUT_S))
+    except ValueError:
+        return DEFAULT_LOCK_TIMEOUT_S
+
+
 def decide(payload: dict) -> int:
     if os.environ.get("SIBYL_MEMORY_GATE_DISABLE"):
         return 0
-    if payload.get("tool_name", "Write") != "Write":
+    if common.tool_name_of(payload, HOOK) != "Write":
         return 0
     tool_input = payload.get("tool_input") or {}
     raw_path = tool_input.get("file_path")
@@ -147,6 +155,21 @@ def decide(payload: dict) -> int:
             )
         return 0
 
+    with msi.index_lock(memory_dir, timeout_s=_lock_timeout_s()) as locked:
+        return _decide_locked(payload, file_path, memory_dir, content, is_new, locked)
+
+
+def _decide_locked(
+    payload: dict, file_path: Path, memory_dir: Path, content: str, is_new: bool, locked: bool
+) -> int:
+    """Rules 1 and 2 with the index READ, MODIFIED and WRITTEN under one lock.
+
+    ``save_index`` is atomic per write, which prevented a torn file but not a
+    LOST UPDATE — two hooks each reading, adding one entry and replacing the
+    file leaves one entry gone. ``locked`` is False when the lock could not be
+    taken in time: the rules still run (they only READ), the index update is
+    skipped rather than blocking the session.
+    """
     # ── Rule 1: signature + Jaccard ─────────────────────────────────
     sig = msi.signature_of_text(content)
     index: dict[str, str] | None = {}
@@ -213,7 +236,7 @@ def decide(payload: dict) -> int:
                 )
 
     # ── Allow: record the signature (drop any stale entry for this filename) ──
-    if index is not None and memory_dir.is_dir():
+    if locked and index is not None and memory_dir.is_dir():
         for k in [k for k, v in index.items() if v == file_path.name]:
             del index[k]
         index[sig] = file_path.name

@@ -591,7 +591,12 @@ def gmk_systemctl_calls(command: str) -> list[SystemctlCall]:
 # ── logging ────────────────────────────────────────────────────────
 
 
-def _log(predicate: str, command: str, payload: dict[str, Any], outcome: str = "block") -> None:
+def _log(
+    predicate: str,
+    command: str,
+    payload: dict[str, Any],
+    outcome: str = common.OUTCOME_BLOCKED,
+) -> None:
     common.append_jsonl(
         common.state_file("hook_blocks.log", payload, env_var="SIBYL_HOOK_BLOCKS_LOG"),
         {
@@ -605,22 +610,34 @@ def _log(predicate: str, command: str, payload: dict[str, Any], outcome: str = "
 
 
 def _log_block(predicate: str, command: str, payload: dict[str, Any]) -> None:
-    _log(predicate, command, payload, "block")
+    _log(predicate, command, payload, common.OUTCOME_BLOCKED)
 
 
 def _note(msg: str) -> None:
     print(f"[{HOOK}] {msg}", file=sys.stderr)
 
 
-def _recent_bash_commands(payload: dict[str, Any], n: int) -> list[str] | None:
-    """The last ``n`` Bash command strings of this session, or None if no transcript."""
+def _recent_bash_commands(payload: dict[str, Any], n: int) -> tuple[list[str] | None, str]:
+    """``(commands, why)`` — the last ``n`` Bash commands of THIS session.
+
+    ``commands`` is None when the transcript cannot be used as evidence, and
+    ``why`` says which instrument failed: ``no_transcript`` (none resolvable) or
+    ``subagent_context`` (a sidechain transcript — the precondition the parent
+    satisfied lives in the PARENT's history, so absence here is not evidence of
+    absence). Both fail OPEN with a row. The CURRENT call is excluded by
+    ``tool_use_id``, so a command can never satisfy itself as its own prior.
+    """
     tp = common.transcript_path(payload)
     if tp is None:
-        return None
+        return None, "no_transcript"
+    if common.is_subagent_transcript(tp):
+        return None, "subagent_context"
+    current = str(payload.get("tool_use_id") or "")
     return [
         str(tu["input"].get("command") or "")
         for tu in common.recent_tool_uses(tp, n, tool_name="Bash")
-    ]
+        if not (current and tu.get("id") == current)
+    ], "ok"
 
 
 # ── predicate 1: merge ─────────────────────────────────────────────
@@ -967,10 +984,10 @@ def check_issue(command: str, payload: dict[str, Any], regions: list[Region] | N
     regions = scan_regions(command) if regions is None else regions
     if not any(_ISSUE_CREATE.search(r.masked) for r in regions):
         return 0
-    recent = _recent_bash_commands(payload, ISSUE_LOOKBACK)
+    recent, why = _recent_bash_commands(payload, ISSUE_LOOKBACK)
     if recent is None:
-        _note("no transcript for this session — issue predicate cannot run; failing OPEN")
-        _log("issue:no_transcript", command, payload, "fail_open")
+        _note(f"{why} — issue predicate cannot run on this session's history; failing OPEN")
+        _log(f"issue:{why}", command, payload, common.OUTCOME_FAIL_OPEN)
         return 0
     if any(_matches_any_region(c, _ISSUE_SEARCH) for c in recent):
         return 0
@@ -1020,16 +1037,17 @@ def check_systemctl(command: str, payload: dict[str, Any]) -> int:
     if not mutations:
         return 0
     recent: list[str] | None = None
+    why = "ok"
     recent_loaded = False
     for mut in mutations:
         if _read_before_in_same_command(command, calls, mut):
             continue
         if not recent_loaded:
-            recent = _recent_bash_commands(payload, SYSTEMCTL_LOOKBACK)
+            recent, why = _recent_bash_commands(payload, SYSTEMCTL_LOOKBACK)
             recent_loaded = True
         if recent is None:
-            _note("no transcript for this session — systemctl predicate cannot run; failing OPEN")
-            _log("systemctl:no_transcript", command, payload, "fail_open")
+            _note(f"{why} — systemctl predicate cannot run on this session's history; failing OPEN")
+            _log(f"systemctl:{why}", command, payload, common.OUTCOME_FAIL_OPEN)
             return 0
         if any(
             (not c.mutating and c.unit_id == mut.unit_id)
@@ -1060,7 +1078,7 @@ def check_systemctl(command: str, payload: dict[str, Any]) -> int:
 def decide(payload: dict[str, Any]) -> int:
     if os.environ.get("SIBYL_ACTION_PREDICATES_DISABLE"):
         return 0
-    if payload.get("tool_name", "Bash") != "Bash":
+    if common.tool_name_of(payload, HOOK) != "Bash":
         return 0
     command = str((payload.get("tool_input") or {}).get("command") or "")
     if not command.strip():

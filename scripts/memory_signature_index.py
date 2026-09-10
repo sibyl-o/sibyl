@@ -50,6 +50,7 @@ filename is kept (the report shows every member).
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -59,9 +60,12 @@ import sys
 import tempfile
 import time
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 INDEX_NAME = ".signatures.json"
+LOCK_NAME = ".signatures.lock"
 TOP_N = 12
 #: The memory index file is never a lesson; it is exempt from signatures.
 EXEMPT_FILES = frozenset({"MEMORY.md"})
@@ -219,6 +223,46 @@ def save_index(memory_dir: Path, index: dict[str, str]) -> None:
         except OSError:
             pass
         raise
+
+
+@contextmanager
+def index_lock(memory_dir: Path, timeout_s: float = 5.0) -> Iterator[bool]:
+    """Hold an exclusive ``flock`` on ``<memory dir>/.signatures.lock``.
+
+    :func:`save_index` is atomic per WRITE, which stops a torn file but not a
+    LOST UPDATE: two hooks that both read the index, each add their own entry
+    and each replace the file leave one entry gone (OpenAI, R21). The whole
+    read-modify-write runs under this lock instead.
+
+    Yields False when the lock could not be taken within ``timeout_s`` — the
+    caller then skips the index UPDATE rather than blocking a session; a hook
+    that waits is worse than an index that is one entry stale (``just
+    memory-index`` rebuilds it).
+    """
+    path = memory_dir / LOCK_NAME
+    fh = None
+    try:
+        fh = path.open("a+")
+    except OSError:
+        yield False
+        return
+    deadline = time.monotonic() + timeout_s
+    try:
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.05)
+        try:
+            yield True
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    finally:
+        fh.close()
 
 
 def load_or_build_index(memory_dir: Path, budget_s: float | None = None) -> dict[str, str] | None:

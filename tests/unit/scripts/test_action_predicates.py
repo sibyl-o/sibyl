@@ -168,7 +168,7 @@ def _assert_merge_block(res: subprocess.CompletedProcess, tmp_path: Path, predic
     assert "merge predicate failed" in res.stderr
     rec = _blocks(tmp_path)[-1]
     assert rec["hook"] == "action_predicates" and rec["predicate"] == predicate
-    assert rec["outcome"] == "block"
+    assert rec["outcome"] == "blocked"  # R20: the enum #2170's fold allowlists
     return rec
 
 
@@ -652,7 +652,7 @@ def test_issue_create_fails_open_without_a_transcript_and_logs_the_instrument_fa
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
     res = _run("gh issue create --title x", tmp_path)
     assert res.returncode == 0
-    assert "failing OPEN" in res.stderr and "no transcript" in res.stderr
+    assert "failing OPEN" in res.stderr and "no_transcript" in res.stderr
     rec = _blocks(tmp_path)[-1]
     assert rec["predicate"] == "issue:no_transcript" and rec["outcome"] == "fail_open"
     res = _run("ssh gmk 'systemctl stop x'", tmp_path)
@@ -691,7 +691,7 @@ def test_transcript_is_resolved_by_session_id_not_mtime(tmp_path):
     # The NEWEST file is A's-neighbour B; with no ids at all it must not be picked either.
     payload_none = {k: v for k, v in payload_a.items() if k != "session_id"}
     res_none = _run("", tmp_path, extra_env=env, raw=json.dumps(payload_none))
-    assert res_none.returncode == 0 and "no transcript" in res_none.stderr
+    assert res_none.returncode == 0 and "no_transcript" in res_none.stderr
     assert _blocks(tmp_path)[-1]["predicate"] == "issue:no_transcript"
 
 
@@ -886,6 +886,125 @@ def test_prefilter_passes_through_a_broken_interpreters_exit_and_stderr(tmp_path
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
     res = _run_prefilter({"tool_name": "Bash", "tool_input": {"command": "gh pr merge 5"}}, env)
     assert res.returncode == 1 and "boom" in res.stderr and marker.exists()
+
+
+# R3 — the WRAPPER is the registered hook, so ITS give-up paths are the boundary
+
+
+def _bin_without_python3(tmp_path: Path) -> Path:
+    """A PATH dir carrying every tool the wrapper needs — except python3."""
+    import shutil
+
+    d = tmp_path / "nopy"
+    d.mkdir()
+    for tool in ("grep", "sed", "tr", "date", "dirname", "mkdir", "cat", "git"):
+        src = shutil.which(tool)
+        if src:
+            (d / tool).symlink_to(src)
+    return d
+
+
+def test_prefilter_blocks_a_merge_when_python3_is_missing(tmp_path):
+    """'Cannot verify' is a BLOCK for a merge (round-1 A2). The wrapper exited 0 here,
+    so the ONE fail-closed predicate had a fail-OPEN path at the system boundary."""
+    env = {
+        **os.environ,
+        "PATH": str(_bin_without_python3(tmp_path)),
+        "SIBYL_HOOK_BLOCKS_LOG": str(tmp_path / "hook_blocks.log"),
+    }
+    env.pop("SIBYL_ACTION_PREDICATES_DISABLE", None)
+    res = _run_prefilter({"tool_name": "Bash", "tool_input": {"command": "gh pr merge 2112"}}, env)
+    assert res.returncode == 2, res.stderr
+    assert "python3 is not on PATH" in res.stderr
+    rec = _blocks(tmp_path)[-1]
+    assert rec["predicate"] == "merge:prefilter_no_python3" and rec["outcome"] == "blocked"
+    # safe-merge is the same action under another name.
+    res = _run_prefilter(
+        {"tool_name": "Bash", "tool_input": {"command": "just safe-merge 2112"}}, env
+    )
+    assert res.returncode == 2, res.stderr
+    # The deliberate bypass still works without an interpreter.
+    res = _run_prefilter(
+        {"tool_name": "Bash", "tool_input": {"command": "gh pr merge 2112"}},
+        {**env, "SIBYL_ACTION_PREDICATES_DISABLE": "1"},
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_prefilter_logs_its_own_fail_open_when_python3_is_missing(tmp_path):
+    """A non-merge token with no interpreter still fails OPEN — but no longer
+    SILENTLY: the row comes from the bash-only appender."""
+    env = {
+        **os.environ,
+        "PATH": str(_bin_without_python3(tmp_path)),
+        "SIBYL_HOOK_BLOCKS_LOG": str(tmp_path / "hook_blocks.log"),
+    }
+    env.pop("SIBYL_ACTION_PREDICATES_DISABLE", None)
+    res = _run_prefilter(
+        {"tool_name": "Bash", "tool_input": {"command": "ssh gmk systemctl stop x"}}, env
+    )
+    assert res.returncode == 0, res.stderr
+    rec = _blocks(tmp_path)[-1]
+    assert rec["hook"] == "action_predicates"
+    assert rec["predicate"] == "hook_error" and rec["outcome"] == "fail_open"
+    assert "python3 not on PATH" in rec["command"]
+
+
+# R17 — a SUBAGENT resolves its OWN transcript, so absence there is not evidence
+
+
+_FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def _subagent_payload(command: str, transcript: Path) -> dict:
+    payload = json.loads((_FIXTURES / "hook_payload_subagent_pretooluse.json").read_text())
+    payload["tool_input"] = {"command": command}
+    payload["transcript_path"] = str(transcript)
+    return payload
+
+
+@pytest.mark.parametrize(
+    "command,predicate",
+    [
+        ("gh issue create --title x", "issue:subagent_context"),
+        ("ssh gmk 'systemctl stop sibyl-dashboard'", "systemctl:subagent_context"),
+    ],
+)
+def test_subagent_context_fails_open_with_a_row(tmp_path, command, predicate):
+    """The coordinator's duplicate search / gmk read lives in the PARENT's transcript.
+    A subagent that resolves its own history sees none of it, and a hard block on a
+    delegation this repo uses is a false BLOCK — the noisy direction."""
+    payload = _subagent_payload(command, _FIXTURES / "subagent_transcript.jsonl")
+    res = _run("", tmp_path, raw=json.dumps(payload))
+    assert res.returncode == 0, res.stderr
+    assert "subagent_context" in res.stderr and "failing OPEN" in res.stderr
+    rec = _blocks(tmp_path)[-1]
+    assert rec["predicate"] == predicate and rec["outcome"] == "fail_open"
+
+
+def test_a_main_loop_transcript_with_the_same_content_still_blocks(tmp_path):
+    """The contrast that makes the previous test mean something: identical history,
+    isSidechain absent ⇒ a normal session ⇒ the predicate applies."""
+    t = _transcript(tmp_path, ["git status --short"])
+    payload = _subagent_payload("gh issue create --title x", t)
+    assert _run("", tmp_path, raw=json.dumps(payload)).returncode == 2
+
+
+def test_the_current_tool_use_id_cannot_satisfy_its_own_predicate(tmp_path):
+    """`recent_tool_uses` dropped the id, so a transcript that already carries the
+    call being gated let that call count as its own prior search (R17)."""
+    t = _transcript(tmp_path, ['gh issue list --search "dup" && gh issue create --title x'])
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "gh issue create --title x"},
+        "transcript_path": str(t),
+        "tool_use_id": "t0",  # the id _transcript gave that very call
+    }
+    assert _run("", tmp_path, raw=json.dumps(payload)).returncode == 2
+    # The same transcript WITHOUT claiming that call as the current one licenses it.
+    del payload["tool_use_id"]
+    assert _run("", tmp_path, raw=json.dumps(payload)).returncode == 0
 
 
 def test_settings_registers_the_prefilter_not_the_python_hook():
