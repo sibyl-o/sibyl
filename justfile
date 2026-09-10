@@ -155,6 +155,7 @@ pre-push: check
     bash scripts/check-action-pins.sh .github/workflows
     bash scripts/test-session-guards.sh   # session-guard regression (26 cases)
     bash scripts/check_smoke_paths.sh
+    bash scripts/check_legacy_plans_dir.sh   # legacy Serena plans/ must stay archived (PR #2168)
     # --- OCaml build+test (GAP-4): only when dune is installed locally ---
     @if command -v dune >/dev/null 2>&1; then \
         echo "── ocaml dune build+test ──"; \
