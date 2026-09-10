@@ -32,26 +32,39 @@ from sibyl.doctor.probe import Finding
 #: Hard cap on the rendered brief, in bytes (UTF-8).
 BRIEF_CAP_BYTES = 8192
 
-#: Per-section budgets, SIZED AGAINST THE LIVE FLEET (gmk, 2026-09-10) rather
-#: than guessed. The measured requirement, per section, is
-#: ``rendered header + 1 + reserve + every rank-0 body line``:
+#: Per-section budgets. **These are STATIC, hand-calibrated constants — nothing
+#: derives them at render time.** They were calibrated against snapshots of one
+#: fleet (gmk, 2026-09-10) and against the worst case each section's renderer can
+#: produce; they are not a computed fit and they are not an invariant. The
+#: measured requirement, per section, is ``rendered header + 1 + reserve + every
+#: rank-0 body line``, and on that snapshot it was:
 #:
 #:   flags     164 header, ~72/flag        units      121 header, 3,669 rank-0
-#:   registry  104 header, ~300 rank-0     ledger     178 header, 1,066 rank-0
+#:   registry  109 header,   569 total     ledger     178 header, 1,066 rank-0
 #:   calendar   77 header,   733 rank-0
 #:
-#: Two rounds of live runs got here: ranking the lines (R2) was necessary but not
-#: sufficient — at 3,700 units still cut 3 of 39 running services, and registry
-#: and ledger each dropped `weather`, the last domain alphabetically, which is
-#: exactly the "omitted or absent?" ambiguity R2 exists to end. They sum to 7,980,
-#: which with the 81-byte header and 72-byte footer leaves the global guard idle
-#: at the 8,192 cap. flags is deliberately the tight one: its uniform
-#: `file=set units=38/39` tail is the one thing here designed to be cut, and the
-#: interestingness order puts every `file=unset` flag above it.
+#: What that buys, stated honestly rather than as a guarantee: on THAT fleet
+#: every ``FAILED`` line, every running service and every domain row fits. It is
+#: not a promise for a larger fleet — ``units`` has roughly 100 bytes of spare
+#: over its measured rank-0 (ONE more running service, not two), ``ledger`` and
+#: ``calendar`` have room for one more row each, and past those numbers ``_fit``
+#: starts cutting rank-0 lines and says so in the truncation notice. A fleet that
+#: outgrows a budget is a reason to re-measure and re-calibrate this table, not a
+#: silent degradation: the notice names the count and digests the omitted lines.
+#:
+#: They sum to 8,020, which with the 81-byte header and 72-byte footer leaves
+#: 19 bytes under the 8,192 cap, so the global guard stays idle in practice.
+#: flags is deliberately the tight one: its uniform ``file=set units=38/39`` tail
+#: is the one thing here designed to be cut, and the interestingness order puts
+#: every ``file=unset`` flag above it. ``registry`` carries the third-largest
+#: reserve because its ``CAVEAT backend=`` line only renders on the NON-pg path —
+#: a budget calibrated against a ``backend=pg`` run is 100 bytes short the moment
+#: a Mac (or a gmk process that cannot read ``_backend``) renders the caveat, and
+#: that dropped ``weather``, the last domain alphabetically.
 SECTION_BUDGET_BYTES: Mapping[str, int] = {
-    "flags": 1000,
+    "flags": 940,
     "units": 4000,
-    "registry": 560,
+    "registry": 660,
     "ledger": 1420,
     "calendar": 1000,
 }
@@ -89,6 +102,33 @@ _GLOBAL_RANK_LOW = 3  # a section's own drop-first lines
 _DATED_SECTIONS = ("ledger", "calendar")
 
 
+#: Stamp tokens dropped from a line's HASHED form: clocks, not facts, so a
+#: re-observation of unchanged state must not move the digest.
+#:
+#: The panel bridge cannot import this module (it is a standalone tool), so it
+#: RECONSTRUCTS the hashed form from the shown bytes with its own copy of these
+#: two lists (``server.py::_state_hashed_line``). Two things therefore have to
+#: agree, not one: which tokens are dropped, AND how whitespace is normalised —
+#: the bridge split on a single space, so one double space anywhere in a header
+#: would leave it an empty token the filter kept, and every brief would go
+#: INVALID. Both sides now collapse runs of whitespace, and the renderer derives
+#: `hashed` FROM `shown` by the bridge's own rule rather than building it
+#: separately. `tools/mcp-expert-panel/testdata/state_brief_golden.*` pins the
+#: pair from both trees.
+_HEADER_STAMPS: tuple[str, ...] = ("measured=",)
+_SECTION_STAMPS: tuple[str, ...] = ("observed=", "db_now=", "now_utc=")
+
+
+def _one_space(text: str) -> str:
+    """Single-space between tokens, none at the ends — the form both sides hash."""
+    return " ".join(text.split())
+
+
+def drop_stamps(shown: str, stamps: tuple[str, ...]) -> str:
+    """The hashed form of a shown line: stamp tokens out, whitespace collapsed."""
+    return " ".join(t for t in shown.split() if not t.startswith(stamps))
+
+
 @dataclass
 class _Line:
     """A rendered line plus the version of it that participates in the hash."""
@@ -121,9 +161,8 @@ class SectionText:
         return self.ranks[index] if index < len(self.ranks) else RANK_KEEP
 
     def header_line(self) -> _Line:
-        shown = f"## {self.section} observed={self.observed} {self.header}".rstrip()
-        hashed = f"## {self.section} {self.header}".rstrip()
-        return _Line(shown, hashed, _GLOBAL_RANK_HEADER)
+        shown = _one_space(f"## {self.section} observed={self.observed} {self.header}")
+        return _Line(shown, drop_stamps(shown, _SECTION_STAMPS), _GLOBAL_RANK_HEADER)
 
 
 # ---------------------------------------------------------------------------
@@ -175,27 +214,62 @@ def _unit_short(name: str) -> str:
     return base.removesuffix(".service") + (sep + scope if sep else "")
 
 
-#: A DB identity whose host is one of these is THIS box's database, not gmk's.
-_LOCAL_DB_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+#: A DB identity whose host is one of these is THIS box's own database. IPv6
+#: loopback has several spellings and every one of them used to slip the caveat.
+_LOOPBACK_DB_HOSTS = ("localhost", "127.0.0.1", "::1", "0:0:0:0:0:0:0:1", "0.0.0.0")
+
+#: Container/compose service names the project's databases answer to. A service
+#: name is not a hostname the wider network resolves — it names a process on THIS
+#: box, so a count read through one is exactly as local as 127.0.0.1, and
+#: ``DB_HOST=sibyl-db-1`` is a plausible Mac setting (it is gmk's own).
+_CONTAINER_DB_HOSTS = ("sibyl-db-1", "sibyl-db", "db", "postgres", "timescaledb")
+
+
+def db_host_of(identity: Any) -> str:
+    """The host out of a ``host:port/dbname`` identity — IPv6 and sockets intact.
+
+    Splitting on the FIRST colon returned ``""`` for ``::1:5432/sibyl`` and the
+    directory root for a unix-socket handle, so neither ever matched a local
+    host and neither ever got a caveat. The dbname comes off first (a socket
+    host is itself a path), then a trailing ``:<digits>`` port, then brackets.
+    """
+    text = str(identity or "").strip()
+    if not text:
+        return ""
+    head = text.rsplit("/", 1)[0]
+    base, sep, tail = head.rpartition(":")
+    host = base if sep and tail.isdigit() else head
+    return host.strip().strip("[]").lower()
 
 
 def db_locality(identity: Any, host: Any = "") -> str:
-    """The caveat a loopback DB handle needs, naming the host it is local TO.
+    """The caveat a HOST-LOCAL DB handle needs, naming the host it is local TO.
 
     A Mac run reads the local ``sibyl_test`` on 5433 and renders its counts
-    under an ``OK`` header, which is indistinguishable from a gmk read unless
-    the caveat travels WITH the number.
+    under an ``OK`` header, which is indistinguishable from a remote read unless
+    the caveat travels WITH the number. Three identities are host-local and only
+    one of them used to be caught: loopback (in any spelling), a unix socket, and
+    a container/compose service name.
 
-    It names ``host`` rather than saying "NOT gmk" because the first live run of
-    this probe WAS on gmk, where 127.0.0.1:5432 is the production database and
-    "NOT gmk" would have been a false statement stamped onto every ledger line —
+    It names ``host`` rather than naming a machine the read is NOT on, because
+    the first live run of this probe was on the production box itself, where
+    127.0.0.1:5432 IS the production database — a "not the production box"
+    caveat would have been a false statement stamped onto every ledger line,
     the exact failure mode this whole probe exists to prevent.
     """
-    db_host = str(identity or "").split(":", 1)[0].strip().lower()
-    if db_host not in _LOCAL_DB_HOSTS:
+    db_host = db_host_of(identity)
+    if not db_host:
+        return ""
+    if db_host.startswith("/"):
+        kind = "unix socket"
+    elif db_host in _LOOPBACK_DB_HOSTS:
+        kind = "loopback"
+    elif db_host in _CONTAINER_DB_HOSTS:
+        kind = "container"
+    else:
         return ""
     where = str(host).strip() or "this host"
-    return f" (loopback: the DB on {where}, NOT another machine's)"
+    return f" ({kind}: the DB on {where}, NOT another machine's)"
 
 
 # ---------------------------------------------------------------------------
@@ -340,11 +414,17 @@ def _render_registry(m: Mapping[str, Any]) -> SectionText:
         text.add(line)
     if backend != "pg":
         # The caveat lived only in `inferred`, which the brief never carries — so
-        # a Mac run injected `production=None` for eight domains under an OK
-        # header, which reads as a gmk fact and is not one.
+        # a run with a non-pg backend injected `production=None` for eight
+        # domains under an OK header, which reads as a fleet fact and is not one.
+        #
+        # It names the host it ran ON rather than a host it is NOT: `backend`
+        # falls back to "unknown" whenever `_backend` is unreadable, so this line
+        # is reachable ON the production box, where "NOT <that box>" would be
+        # false — the same correction `db_locality` already carries.
+        where = str(m.get("host") or "").strip() or "this host"
         text.add(
-            f"CAVEAT backend={backend}: THIS process's local registry, NOT gmk — "
-            "production=None below is not a gmk fact"
+            f"CAVEAT backend={backend}: THIS process's registry on {where}, "
+            "not the fleet's pg registry"
         )
     production: Mapping[str, Any] = m.get("production") or {}
     for domain in sorted(production):
@@ -502,6 +582,13 @@ def _fit(section: SectionText, budget: int | None) -> list[str]:
     running services above them. An oversized line is SKIPPED, not treated as
     the end of the section — one 5 KB `both-scopes` line used to blank
     everything after it.
+
+    Skipping is bounded to its OWN rank. `continue`-ing past an oversized line
+    used to leak across the rank boundary: a 400-byte running-service line that
+    did not fit left room a small waiting timer then took, so the budget bought
+    a rank-1 line at a rank-0 line's expense — the exact inversion the ranking
+    exists to prevent. Once anything at rank R is skipped, rank R+1 is not
+    considered at all.
     """
     if budget is None:
         return list(section.lines)
@@ -509,9 +596,14 @@ def _fit(section: SectionText, budget: int | None) -> list[str]:
     remaining = budget - header_cost - _TRUNCATION_RESERVE
     order = sorted(range(len(section.lines)), key=lambda i: (section.rank_at(i), i))
     kept: set[int] = set()
+    starved_rank: int | None = None
     for index in order:
+        rank = section.rank_at(index)
+        if starved_rank is not None and rank > starved_rank:
+            break
         cost = _nbytes(section.lines[index]) + 1
         if cost > remaining:
+            starved_rank = rank
             continue
         kept.add(index)
         remaining -= cost
@@ -550,14 +642,10 @@ def render_brief(
     sections = [section_text(f) for f in findings]
     sections.sort(key=lambda s: _ORDER.index(s.section) if s.section in _ORDER else len(_ORDER))
 
-    static_head = f"host={host} sections={len(sections)} cap_bytes={cap}"
-    lines: list[_Line] = [
-        _Line(
-            f"LIVE STATE host={host} measured={measured_at} sections={len(sections)} "
-            f"cap_bytes={cap}",
-            f"LIVE STATE {static_head}",
-        )
-    ]
+    head = _one_space(
+        f"LIVE STATE host={host} measured={measured_at} sections={len(sections)} cap_bytes={cap}"
+    )
+    lines: list[_Line] = [_Line(head, drop_stamps(head, _HEADER_STAMPS))]
     for section in sections:
         lines.append(section.header_line())
         budget = budgets.get(section.section) if budgets is not None else None
@@ -623,7 +711,9 @@ __all__ = [
     "SECTION_BUDGET_BYTES",
     "SectionText",
     "content_sha256",
+    "db_host_of",
     "db_locality",
+    "drop_stamps",
     "omitted_digest",
     "parse_stamp",
     "render_brief",

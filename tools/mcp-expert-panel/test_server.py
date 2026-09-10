@@ -1036,3 +1036,35 @@ def test_a_short_coincidental_line_is_not_counted_as_a_citation():
 def test_an_invalid_brief_leaves_nothing_quotable():
     assert server._state_quotable_lines("some prose") == []
     assert server._state_quotable_lines("LIVE STATE UNAVAILABLE: ssh timed out") == []
+
+
+def test_a_header_or_a_section_stamp_is_not_a_citation():
+    """A14. `[:-1]` dropped only the footer, so the document header and the five
+    `## <section>` lines stayed quotable — `cited=true` was earnable by quoting a
+    CLOCK, which is the "re-derived from the prompt's own text" behaviour this
+    measurement exists to detect. Only body lines are facts about the fleet."""
+    brief = _brief()
+    quotable = server._state_quotable_lines(brief)
+    lines = brief.strip().splitlines()
+    headers = [ln for ln in lines if ln.startswith("## ")]
+    assert len(headers) == 5
+    assert lines[0] not in quotable
+    assert not any(h in quotable for h in headers)
+    assert not server._leg_cited(f"the state says: {lines[0]}", quotable)
+    assert not server._leg_cited(f"the state says: {headers[0]}", quotable)
+    assert server._leg_cited(f"per the brief: {_QUOTABLE}", quotable)
+
+
+def test_the_cap_is_measured_on_the_bytes_handed_over_not_a_stripped_copy():
+    """A12. The collector (`session_start_state.sh`) sizes the FILE it read;
+    this sized `brief.strip()`, so leading/trailing whitespace straddled the cap
+    and the two gatekeepers could disagree about the same brief."""
+    valid = _brief()
+    pad = server.STATE_MAX_BYTES - len(valid.encode("utf-8"))
+    assert pad > 0, "the fixture must start under the cap"
+    oversized = " " * (pad + 1) + valid
+    assert len(oversized.encode("utf-8")) > server.STATE_MAX_BYTES
+    assert server.validate_state_brief(valid)[0] == "VALID"
+    status, reason, _m, _s = server.validate_state_brief(oversized)
+    assert status == "INVALID"
+    assert f"over the {server.STATE_MAX_BYTES} cap" in reason

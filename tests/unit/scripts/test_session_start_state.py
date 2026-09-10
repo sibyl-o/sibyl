@@ -106,6 +106,17 @@ class TestSessionStartState:
         assert result.returncode == 0
         assert result.stdout == BRIEF
 
+    @pytest.mark.parametrize("timeout", ["99999999999999999999", "0", "-5", "1e9", "0020"])
+    def test_an_out_of_range_timeout_is_clamped_not_handed_to_sleep(self, tmp_path, timeout):
+        """A13. `^[0-9]+$` re-admitted the same failure through the integer door:
+        `sleep 99999999999999999999` is rejected exactly as `sleep abc` is, so
+        the watchdog fired at once and every session got the UNAVAILABLE line
+        instead of the brief. The value is bounded on both sides now."""
+        repo = _fake_repo(tmp_path, 'sleep 2\ncat "$BRIEF_FILE"\n')
+        result = _run(repo, timeout=timeout, wait=40)
+        assert result.returncode == 0
+        assert result.stdout == BRIEF, f"timeout={timeout} removed the wait"
+
     def test_probe_failure_is_the_one_line_notice(self, tmp_path):
         repo = _fake_repo(tmp_path, "echo 'partial garbage'\nexit 3\n")
         result = _run(repo)

@@ -253,21 +253,82 @@ def is_secret_named(name: str) -> bool:
 #: Classified, non-leaking reasons. An exception string carries the DB host,
 #: port and user; the brief goes to external providers, so only the token below
 #: is rendered there and the full text stays in ``--json`` (which is local).
+#:
+#: One token per RUNBOOK, which is what the round-2 panel measured this list
+#: against and where it failed: ``no_table`` answered for a missing database and
+#: a missing role (three objects, three remediations, one token that names a
+#: table); ``auth_failed`` answered for both a wrong password and a missing
+#: GRANT; and ``other`` — the token that means "unclassified" — answered for a
+#: server crash, a DNS failure, an exhausted connection pool and a full disk.
 REASON_TOKENS: tuple[str, ...] = (
     "timeout",
     "connection_refused",
+    "connection_dropped",
+    "connection_error",
+    "dns_failure",
+    "too_many_clients",
+    "disk_full",
     "auth_failed",
+    "permission_denied",
+    "no_database",
+    "no_role",
     "no_table",
     "not_found",
     "other",
 )
 
-_REASON_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+#: token -> alternatives, in order; the FIRST token whose alternatives match
+#: wins. An alternative is a needle, or a tuple of needles that must ALL be
+#: present — postgres reports a missing database, role, table and view with one
+#: shared ``does not exist``, so the object's own word has to be part of the
+#: match or the four collapse into whichever pattern is listed first.
+_Needle = str | tuple[str, ...]
+_REASON_PATTERNS: tuple[tuple[str, tuple[_Needle, ...]], ...] = (
     ("timeout", ("timed out", "timeout")),
-    ("no_table", ("does not exist", "no such table", "undefinedtable")),
+    ("disk_full", ("no space left on device", "disk full")),
+    ("too_many_clients", ("too many clients", "too many connections")),
+    (
+        "dns_failure",
+        (
+            "could not translate host name",
+            "name or service not known",
+            "nodename nor servname",
+            "temporary failure in name resolution",
+            "name does not resolve",
+        ),
+    ),
+    (
+        "connection_dropped",
+        (
+            "server closed the connection unexpectedly",
+            "connection reset",
+            "connection aborted",
+            "broken pipe",
+            "terminating connection due to administrator command",
+        ),
+    ),
+    # Before auth_failed: a missing GRANT and a wrong password are the same
+    # section and the same key, so one token for both is a runbook coin-flip.
+    (
+        "permission_denied",
+        ("permission denied for", "must be owner of", "not permitted", "unauthor"),
+    ),
     (
         "auth_failed",
-        ("password", "authentication", "permission denied", "not permitted", "unauthor"),
+        (
+            "password authentication failed",
+            "authentication failed",
+            "no password supplied",
+            "pg_hba.conf",
+            "password",
+            "authentication",
+        ),
+    ),
+    ("no_database", (('database "', "does not exist"),)),
+    ("no_role", (('role "', "does not exist"), ('user "', "does not exist"))),
+    (
+        "no_table",
+        ("no such table", "undefinedtable", "does not exist"),
     ),
     (
         "connection_refused",
@@ -277,23 +338,42 @@ _REASON_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
-#: An exception whose MESSAGE says nothing (``ConnectionError("pg down")``) still
-#: has a type that does. Consulted only after the message patterns, so a specific
-#: message always wins over a generic class.
+#: An exception whose MESSAGE says nothing (``ConnectionError("")``) still has a
+#: type that does. Consulted only after the message patterns, so a specific
+#: message always wins over a generic class. Walked over the MRO, so the entries
+#: must distinguish the SUBCLASSES: ``ConnectionResetError`` under a
+#: ``ConnectionError`` entry alone reads as "nothing is listening" when what
+#: happened is "something is listening and dropped you".
 _REASON_BY_EXC_TYPE: Mapping[str, str] = {
     "TimeoutError": "timeout",
     "ConnectionRefusedError": "connection_refused",
-    "ConnectionError": "connection_refused",
-    "PermissionError": "auth_failed",
+    "ConnectionResetError": "connection_dropped",
+    "ConnectionAbortedError": "connection_dropped",
+    "BrokenPipeError": "connection_dropped",
+    # The base class itself: a connection fault the type alone cannot narrow.
+    # Naming it `connection_refused` would be a claim this object does not make.
+    "ConnectionError": "connection_error",
+    "PermissionError": "permission_denied",
     "FileNotFoundError": "not_found",
 }
 
 
+def _matches(text: str, needle: _Needle) -> bool:
+    if isinstance(needle, tuple):
+        return all(part in text for part in needle)
+    return needle in text
+
+
 def classify_reason(detail: Any) -> str:
-    """One of :data:`REASON_TOKENS` for a failure detail. Never echoes the detail."""
+    """One of :data:`REASON_TOKENS` for a failure detail. Never echoes the detail.
+
+    Pass the EXCEPTION, not a message you formatted around it: the type table
+    below is the only thing that can classify a bare ``ConnectionRefusedError``
+    (whose ``str()`` is empty), and it is skipped for a string.
+    """
     text = str(detail).lower()
     for token, needles in _REASON_PATTERNS:
-        if any(needle in text for needle in needles):
+        if any(_matches(text, needle) for needle in needles):
             return token
     if isinstance(detail, BaseException):
         for cls in type(detail).__mro__:
@@ -916,6 +996,11 @@ class StateProbe:
                 measured={
                     "section": "registry",
                     "observed_at": observed,
+                    # The brief's backend caveat names the host it ran ON. It
+                    # cannot say "not <the fleet host>": `backend` falls back to
+                    # "unknown" when `_backend` is unreadable, so the caveat is
+                    # reachable ON that host, where the claim would be false.
+                    "host": self.hostname,
                     "process_registry_backend": process_backend,
                     "domains": list(DOMAINS),
                     "unmeasurable": [classify_reason(exc)],
@@ -930,6 +1015,7 @@ class StateProbe:
         measured: dict[str, Any] = {
             "section": "registry",
             "observed_at": observed,
+            "host": self.hostname,
             "backend": backend,
             "process_registry_backend": process_backend,
             "production": production,
@@ -943,9 +1029,11 @@ class StateProbe:
         caveat = ""
         if backend != "pg":
             caveat = (
-                f" Backend is {backend!r} in THIS process — gmk daemons run with "
-                "SIBYL_REGISTRY_BACKEND=pg from /etc/sibyl/env; a json read here describes "
-                "this checkout's registry.json, not production."
+                f" Backend is {backend!r} in THIS process on {self.hostname} — the production "
+                "daemons run SIBYL_REGISTRY_BACKEND=pg from /etc/sibyl/env, so what is listed "
+                "here is this process's own registry, not the pg registry they read. Naming a "
+                "machine this is NOT would be the wrong claim: an unreadable `_backend` renders "
+                "this same caveat ON the production box."
             )
         elif gate_count != tagged:
             caveat = (
@@ -1049,15 +1137,23 @@ class StateProbe:
         """Prove the database and the table are reachable, or say why not."""
         observed = self._observed()
         reason: str | None = None
+        # The EXCEPTION, kept alongside the human string. `classify_reason` was
+        # handed the formatted line — which is a str, so the exception-TYPE table
+        # never ran and a bare `ConnectionRefusedError` (empty `str()`) landed in
+        # `other`. `TimeoutError` survived only because "timeout" is a substring
+        # of "timeouterror" in the formatted text.
+        cause: Any = None
         try:
             present = self._db_fetch(_TABLE_PRESENT_SQL, (_LEDGER_TABLE,))
             if not present or not present[0].get("table_present"):
                 reason = f"{_LEDGER_TABLE} does not exist in this database"
+                cause = reason
         except Exception as exc:  # noqa: BLE001 - unreachable is a location
             reason = f"database unreachable ({type(exc).__name__}: {exc})"
+            cause = exc
         if reason is None:
             return None
-        token = classify_reason(reason)
+        token = classify_reason(cause)
         return Finding(
             probe=self.name,
             severity=Severity.ERROR,

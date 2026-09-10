@@ -354,6 +354,74 @@ def by_section(probe: StateProbe) -> dict[str, Finding]:
 # ---------------------------------------------------------------------------
 
 
+class TestReasonTaxonomy:
+    """One token per RUNBOOK. Round 2 measured the old five against the strings
+    postgres and the socket layer actually produce and found three collisions:
+    `no_table` answered for a missing database and a missing role, `auth_failed`
+    for a wrong password and a missing GRANT, and `other` — the token that means
+    "unclassified" — for a server crash, a DNS failure, an exhausted pool and a
+    full disk. A reader cannot act on a token that names the wrong object.
+    """
+
+    @pytest.mark.parametrize(
+        "detail,token",
+        [
+            # A6: three different failing objects, three different remediations.
+            ('FATAL:  database "sibyl" does not exist', "no_database"),
+            ('FATAL:  role "sibyl" does not exist', "no_role"),
+            ('ERROR:  relation "alpha_event_ledger" does not exist', "no_table"),
+            ("alpha_event_ledger does not exist in this database", "no_table"),
+            # A7: bad credential vs missing GRANT — same section, same key.
+            ('FATAL:  password authentication failed for user "sibyl"', "auth_failed"),
+            ("ERROR:  permission denied for table alpha_event_ledger", "permission_denied"),
+            # A8: four things `other` used to swallow.
+            ("server closed the connection unexpectedly", "connection_dropped"),
+            (
+                'could not translate host name "gmk" to address: Name or service not known',
+                "dns_failure",
+            ),
+            ("FATAL:  sorry, too many clients already", "too_many_clients"),
+            ("could not write to file: No space left on device", "disk_full"),
+            # Unchanged classifications, kept pinned.
+            ("connection to server at 127.0.0.1 failed: Connection refused", "connection_refused"),
+            ("statement timeout: canceling statement due to statement timeout", "timeout"),
+            ("bash: sibyl: command not found", "not_found"),
+            ("something nobody has seen before", "other"),
+        ],
+    )
+    def test_a_message_is_classified_by_the_object_that_failed(self, detail, token):
+        from sibyl.doctor.probes.state import REASON_TOKENS, classify_reason
+
+        assert classify_reason(detail) == token
+        assert token in REASON_TOKENS
+
+    @pytest.mark.parametrize(
+        "exc,token",
+        [
+            # A9: `ConnectionError` is the BASE class, so the two below were
+            # labelled "nothing is listening" when something WAS listening and
+            # dropped the connection.
+            (ConnectionResetError(), "connection_dropped"),
+            (ConnectionAbortedError(), "connection_dropped"),
+            (BrokenPipeError(), "connection_dropped"),
+            (ConnectionRefusedError(), "connection_refused"),
+            (ConnectionError(), "connection_error"),
+            (TimeoutError(), "timeout"),
+            (PermissionError(13, "Permission denied", "/etc/sibyl/env"), "permission_denied"),
+            (FileNotFoundError(2, "No such file or directory", "/x"), "not_found"),
+        ],
+    )
+    def test_a_silent_exception_is_classified_by_its_own_type_not_a_base(self, exc, token):
+        from sibyl.doctor.probes.state import classify_reason
+
+        assert str(exc) in (
+            "",
+            "[Errno 13] Permission denied: '/etc/sibyl/env'",
+            "[Errno 2] No such file or directory: '/x'",
+        )
+        assert classify_reason(exc) == token
+
+
 class TestPureHelpers:
     def test_env_file_names_never_values(self):
         text = (
@@ -779,18 +847,31 @@ class TestRegistry:
         assert reg.measured["dl_expert_gate_count"] == 0
         assert "fails closed" in (reg.inferred or "")
 
-    def test_json_backend_is_labelled_as_not_production(self):
+    def test_json_backend_is_labelled_as_not_the_pg_registry(self):
         probe, _, _ = build(registry=FakeRegistry(backend="json"))
         reg = by_section(probe)["registry"]
         assert reg.measured["backend"] == "json"
-        assert "not production" in (reg.inferred or "")
+        assert "not the pg registry they read" in (reg.inferred or "")
+        # A2: naming a machine this is NOT is the claim that was false on gmk.
+        assert "gmk" not in (reg.inferred or "")
+
+    def test_the_registry_section_carries_the_host_its_caveat_names(self):
+        """A2. The brief's caveat has to name the host it ran ON — it cannot say
+        "not gmk", because an unreadable `_backend` renders that caveat ON gmk.
+        The renderer could not name one: `measured` carried no host at all."""
+        probe, _, _ = build(registry=FakeRegistry(backend="json"))
+        assert by_section(probe)["registry"].measured["host"] == "testhost"
+        probe, _, _ = build(registry_raises=ConnectionError("pg down"))
+        assert by_section(probe)["registry"].measured["host"] == "testhost"
 
     def test_registry_failure_is_error_with_no_fake_nones(self):
         probe, _, _ = build(registry_raises=ConnectionError("pg down"))
         reg = by_section(probe)["registry"]
         assert reg.severity is Severity.ERROR
         assert "production" not in reg.measured, "an unreadable registry must not render None rows"
-        assert reg.measured["unmeasurable"] == ["connection_refused"]
+        # A9: the BASE class carries only "a connection fault"; reporting it as
+        # `connection_refused` asserts "nothing is listening", which it does not.
+        assert reg.measured["unmeasurable"] == ["connection_error"]
         assert reg.measured["unmeasurable_detail"] == ["ConnectionError: pg down"]
 
     def test_an_unreadable_backend_is_unknown_not_json(self):
@@ -948,6 +1029,28 @@ class TestLedger:
         assert ledger.severity is Severity.ERROR
         assert ledger.measured["unmeasurable"] == ["no_table"]
         assert "does not exist" in ledger.measured["unmeasurable_detail"][0]
+
+    @pytest.mark.parametrize(
+        "exc,token",
+        [
+            (ConnectionRefusedError(), "connection_refused"),
+            (ConnectionResetError(), "connection_dropped"),
+            (PermissionError(13, "Permission denied", "/tmp/sock"), "permission_denied"),
+        ],
+    )
+    def test_a_silent_db_exception_is_classified_by_type_not_by_the_wrapper(self, exc, token):
+        """A5. `classify_reason` was handed the FORMATTED line ("database
+        unreachable (ConnectionRefusedError: )") — a str, so the exception-type
+        table never ran and every quiet exception landed in `other`.
+        `TimeoutError` survived only because "timeout" is a substring of
+        "timeouterror" in that wrapper text.
+        """
+        probe, _, _ = build(db=FakeDb(raises=exc))
+        ledger = by_section(probe)["ledger"]
+        assert ledger.severity is Severity.ERROR
+        assert ledger.measured["unmeasurable"] == [token]
+        # The detail still carries the human text, and stays out of the brief.
+        assert "database unreachable" in ledger.measured["unmeasurable_detail"][0]
 
     def test_every_db_read_carries_the_probe_timeout(self):
         """R17. `timeout_seconds` bounded systemctl and nothing else — a

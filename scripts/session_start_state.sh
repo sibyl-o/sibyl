@@ -34,7 +34,9 @@
 # ENV
 #   SIBYL_STATE_HOST          ssh host to run on (empty = local)
 #   SIBYL_STATE_TIMEOUT       seconds before giving up (default 20; a
-#                             non-integer is IGNORED, not passed to sleep)
+#                             non-integer is IGNORED, not passed to sleep, and
+#                             an integer is clamped to 1..600 — a value `sleep`
+#                             would reject removes the wait, it does not extend it)
 #   SIBYL_STATE_REMOTE_REPO   repo path on the remote (default /home/sibyl/sibyl)
 set -uo pipefail
 
@@ -45,9 +47,25 @@ REMOTE_REPO="${SIBYL_STATE_REMOTE_REPO:-/home/sibyl/sibyl}"
 # An unvalidated value reached `sleep` directly: `sleep abc` fails INSTANTLY, so
 # a typo'd timeout did not extend the wait, it removed it — the watchdog fired
 # at once and every session got the unavailable line instead of the brief.
+#
+# `^[0-9]+$` alone re-admitted that failure through the integer door: `sleep
+# 99999999999999999999` is rejected by GNU/BSD sleep just as `sleep abc` is, and
+# the digits also overflow bash arithmetic. So the value is bounded on BOTH
+# sides — a length check first (no arithmetic on an unbounded literal), then a
+# clamp — and a hook can only ever wait between 1 second and MAX_TIMEOUT.
 TIMEOUT="${SIBYL_STATE_TIMEOUT:-20}"
-if ! [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || ((TIMEOUT <= 0)); then
+MAX_TIMEOUT=600
+if ! [[ "$TIMEOUT" =~ ^[0-9]+$ ]]; then
     TIMEOUT=20
+elif ((${#TIMEOUT} > 9)); then
+    TIMEOUT=$MAX_TIMEOUT
+else
+    TIMEOUT=$((10#$TIMEOUT))
+    if ((TIMEOUT <= 0)); then
+        TIMEOUT=20
+    elif ((TIMEOUT > MAX_TIMEOUT)); then
+        TIMEOUT=$MAX_TIMEOUT
+    fi
 fi
 # Grace between the group TERM and the group KILL, for a child that ignores TERM.
 KILL_GRACE=3

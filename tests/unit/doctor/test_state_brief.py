@@ -15,7 +15,13 @@ import pytest
 from sibyl.doctor.probe import Finding, Severity
 from sibyl.doctor.state_brief import (
     BRIEF_CAP_BYTES,
+    RANK_DROP_FIRST,
+    RANK_KEEP,
     SECTION_BUDGET_BYTES,
+    SectionText,
+    _fit,
+    db_locality,
+    omitted_digest,
     parse_stamp,
     render_brief,
     section_text,
@@ -136,8 +142,55 @@ class TestShape:
 
         probe, _, _ = build(registry=FakeRegistry(backend="json"))
         registry_block = brief_for(probe).split("## registry")[1].split("## ledger")[0]
-        assert "CAVEAT backend=json: THIS process's local registry, NOT gmk" in registry_block
-        assert "production=None below is not a gmk fact" in registry_block
+        assert "CAVEAT backend=json: THIS process's registry on testhost" in registry_block
+
+    def test_the_caveated_registry_still_lists_every_domain(self):
+        """A1, the round-2 blocker. The `registry` budget was retuned against a
+        gmk `backend=pg` run, where the CAVEAT line does not render at all — so
+        on every non-pg read (every Mac read, and gmk itself when `_backend` is
+        unreadable) the section was 20 bytes short and `_fit` dropped `weather`,
+        the last domain alphabetically. "Omitted or absent?" is the exact
+        ambiguity the ranking exists to end, reintroduced by a live-run fix.
+        """
+        from sibyl.doctor.probes.state import DOMAINS
+        from unit.doctor.test_state import FakeRegistry, entry
+
+        # A json registry that RESOLVES a model per domain — the Mac case. Rows
+        # naming a model are ~34 bytes against ~17 for `production=None`, which
+        # is what makes the caveat's 100 bytes the difference between eight
+        # domains and seven.
+        registry = FakeRegistry(
+            backend="json",
+            production={d: entry(f"{d}_v7_20260910", 7) for d in DOMAINS},
+        )
+        probe, _, _ = build(registry=registry)
+        registry_block = brief_for(probe).split("## registry")[1].split("## ledger")[0]
+        assert "CAVEAT backend=json" in registry_block
+        for domain in DOMAINS:
+            assert f"\n{domain} production={domain}_v7_20260910 v7" in registry_block, domain
+        assert "[truncated" not in registry_block
+
+    def test_no_caveat_anywhere_names_a_machine_the_read_is_not_on(self):
+        """A2. `db_locality` was corrected off "NOT gmk" by a live run — the
+        probe WAS on gmk, where 127.0.0.1:5432 IS production — and the registry
+        sibling kept saying it. It is reachable on gmk: `backend` falls back to
+        "unknown" whenever `_backend` cannot be read.
+        """
+        from unit.doctor.test_state import FakeRegistry
+
+        class NoBackend(FakeRegistry):
+            def __init__(self) -> None:
+                super().__init__()
+                del self._backend
+
+        for registry in (FakeRegistry(backend="json"), NoBackend()):
+            probe, _, _ = build(
+                registry=registry, db=FakeDb(identity=("localhost", 5433, "sibyl_test"))
+            )
+            text = brief_for(probe)
+            assert "CAVEAT backend=" in text
+            assert "gmk" not in text, "no caveat may name a machine the read is NOT on"
+            assert "testhost" in text
 
     def test_a_pg_registry_carries_no_caveat(self):
         probe, _, _ = build()
@@ -162,6 +215,37 @@ class TestShape:
     def test_a_remote_database_is_not_marked(self):
         probe, _, _ = build()
         assert "loopback" not in brief_for(probe)
+
+    @pytest.mark.parametrize(
+        "identity,kind",
+        [
+            ("localhost:5433/sibyl_test", "loopback"),
+            ("127.0.0.1:5432/sibyl", "loopback"),
+            # A10. Split on the FIRST colon, `::1:5432/sibyl` yielded "" — which
+            # matches no host in the table, so IPv6 loopback silently never got
+            # a caveat at all.
+            ("::1:5432/sibyl", "loopback"),
+            ("[::1]:5432/sibyl", "loopback"),
+            ("0:0:0:0:0:0:0:1:5432/sibyl", "loopback"),
+            # A unix socket handle is as local as it gets; the old split returned
+            # the directory root and matched nothing.
+            ("/var/run/postgresql:5432/sibyl", "unix socket"),
+            # `DB_HOST=sibyl-db-1` is gmk's own docker service name and a
+            # plausible Mac setting: a compose service name is not a hostname the
+            # wider network resolves, so a count read through it is local.
+            ("sibyl-db-1:5432/sibyl", "container"),
+        ],
+    )
+    def test_every_host_local_db_identity_gets_the_caveat(self, identity, kind):
+        expected = f" ({kind}: the DB on testhost, NOT another machine's)"
+        assert db_locality(identity, "testhost") == expected
+
+    @pytest.mark.parametrize(
+        "identity",
+        ["gmk:5432/sibyl", "db.example:5432/sibyl", "10.0.0.5:5432/sibyl", "", "?"],
+    )
+    def test_a_non_local_db_identity_gets_no_caveat(self, identity):
+        assert db_locality(identity, "testhost") == ""
 
     def test_calendar_lines_name_the_retrain_timers(self):
         probe, _, _ = build(
@@ -313,6 +397,59 @@ class TestCap:
         flags_block = brief_for(probe).split("## flags")[1].split("## units")[0]
         assert "SIBYL_SHORT file=set" in flags_block
         assert "X" * 1500 not in flags_block
+
+    def test_skipping_an_oversized_line_never_buys_a_lower_ranked_one(self):
+        """A3. `continue` past an oversized line leaked across the RANK boundary:
+        a running-service line that did not fit left room a waiting timer then
+        took, so the squeeze bought a rank-1 line at a rank-0 line's expense —
+        the exact inversion the ranking exists to prevent. (Round 1 `break`-ed,
+        which was safe here and broken elsewhere; this delta introduced it.)
+        """
+        section = SectionText("units", "t", "OK", unit_noun="unit")
+        section.add("running " + "x" * 400, RANK_KEEP)
+        section.add("timer-small", RANK_DROP_FIRST)
+        kept = _fit(section, 300)
+        assert "timer-small" not in kept
+        assert kept == [
+            "[truncated: 2 more units not shown "
+            f"(omitted sha256[:16]={omitted_digest(section.lines)[:16]}); "
+            "full table in --json]"
+        ]
+
+    def test_a_starved_rank_still_keeps_the_rest_of_its_own_rank(self):
+        """The bound is per-RANK, not "stop at the first miss": a 400-byte
+        running service that does not fit must not evict the ones that do."""
+        section = SectionText("units", "t", "OK", unit_noun="unit")
+        section.add("running " + "x" * 400, RANK_KEEP)
+        section.add("running sibyl-small", RANK_KEEP)
+        kept = _fit(section, 300)
+        assert kept[0] == "running sibyl-small"
+        assert kept[1].startswith("[truncated: 1 more unit not shown")
+
+    def test_the_budget_table_is_static_and_a_fleet_that_outgrows_it_says_so(self):
+        """A4/A11. The commit that set these numbers called them "sized from the
+        measured fleet"; nothing computes them at render time. They are ONE
+        fleet's hand calibration, so the property that actually holds is not
+        "every running service always fits" — it is "when one does not, the
+        notice names the count and digests what it dropped".
+        """
+        import inspect
+
+        from sibyl.doctor import state_brief as module
+
+        head = inspect.getsource(module).split("SECTION_BUDGET_BYTES: Mapping")[0]
+        assert "STATIC, hand-calibrated" in head
+        assert "SIZED AGAINST THE LIVE FLEET" not in head
+        assert "derived from the measured requirement" not in head
+
+        system, user = fleet(200, 0)
+        probe, _, _ = build(system=system, user=user)
+        units_block = brief_for(probe).split("## units")[1].split("## registry")[0]
+        shown = units_block.count("\nrunning sibyl-svc-")
+        assert 0 < shown < 200, "past the calibration point rank-0 lines DO get cut"
+        assert "omitted sha256[:16]=" in units_block
+        dropped = int(units_block.split("[truncated: ")[1].split(" ")[0])
+        assert shown + dropped == 200
 
     def test_the_global_guard_drops_timers_before_the_calendar(self):
         """R2. The guard popped from the END of the document, so CALENDAR — the

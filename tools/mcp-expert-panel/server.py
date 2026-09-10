@@ -830,14 +830,23 @@ def _state_stamp(brief: str) -> tuple[str, str]:
 
 
 def _state_hashed_line(line: str, index: int) -> str:
-    """The renderer's hashed form of one shown line (timestamps stripped)."""
+    """The renderer's hashed form of one shown line (timestamps stripped).
+
+    `split()`, not `split(" ")`: one double space anywhere in a header leaves an
+    EMPTY token, which starts with none of the stamp prefixes, so the filter kept
+    it and the rejoin reproduced the double space — every brief would then read
+    as tampered with ("content hash does not match the footer"). The renderer
+    collapses runs of whitespace for exactly this reason and derives its own
+    hashed form by this same rule (`sibyl.doctor.state_brief.drop_stamps`);
+    `testdata/state_brief_golden.*` pins the pair from both trees.
+    """
     if index == 0:
         drop = _STATE_HEADER_STAMPS
     elif line.startswith("## "):
         drop = _STATE_SECTION_STAMPS
     else:
         return line
-    return " ".join(t for t in line.split(" ") if not t.startswith(drop)).rstrip()
+    return " ".join(t for t in line.split() if not t.startswith(drop))
 
 
 def _state_digest(body_lines: list[str]) -> str:
@@ -879,7 +888,11 @@ def validate_state_brief(brief: str) -> tuple[str, str, str, str]:
             "unknown",
             "unknown",
         )
-    size = len(text.encode("utf-8"))
+    # The RAW bytes, not `text`: the collector (`session_start_state.sh`) sizes
+    # the file it read, so measuring the stripped copy here let leading/trailing
+    # whitespace straddle the cap — the two gatekeepers would disagree about the
+    # same brief, and the cap is a promise about the bytes that reach a prompt.
+    size = len(brief.encode("utf-8"))
     if size > STATE_MAX_BYTES:
         return ("INVALID", f"{size} bytes over the {STATE_MAX_BYTES} cap", "unknown", "unknown")
     if not _STATE_HEADER_RE.match(lines[0]):
@@ -945,14 +958,20 @@ def _state_note(state_brief: str) -> str:
 
 
 def _state_quotable_lines(state_brief: str) -> list[str]:
-    """Brief lines long enough that quoting one is evidence of having read it."""
+    """Brief FACT lines: quoting one is evidence of having read the state.
+
+    Headers do not count. The document header and the five `## <section>` lines
+    carry the clocks and the summary counts, so `cited=true` was earnable by
+    quoting a timestamp — which is exactly the "re-derived from the prompt's own
+    text" behaviour the measurement exists to detect. Only body lines qualify.
+    """
     status, _reason, _measured, _sha = validate_state_brief(state_brief)
     if status in ("INVALID", "UNAVAILABLE"):
         return []
     return [
         line.strip()
-        for line in state_brief.strip().splitlines()[:-1]
-        if len(line.strip()) >= _STATE_MIN_QUOTE_CHARS
+        for line in state_brief.strip().splitlines()[1:-1]
+        if len(line.strip()) >= _STATE_MIN_QUOTE_CHARS and not line.startswith("## ")
     ]
 
 
