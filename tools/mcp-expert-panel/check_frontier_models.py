@@ -23,12 +23,40 @@ _PROVIDERS = [
     ("grok", "GROK_API_KEY", "https://api.x.ai/v1/models", "bearer", r"^grok-\d", "grok-4.6"),
     # openai: intentionally absent — the leg runs on the codex CLI subscription
     # (gpt-5.6-sol); freshness is governed by ~/.codex/config.toml, not an API listing.
-    ("deepseek", "DEEPSEEK_API_KEY", "https://api.deepseek.com/models", "bearer", r"^deepseek", "deepseek-v4-pro"),
+    (
+        "deepseek",
+        "DEEPSEEK_API_KEY",
+        "https://api.deepseek.com/models",
+        "bearer",
+        r"^deepseek",
+        "deepseek-v4-pro",
+    ),
     ("glm", "ZAI_API_KEY", "https://api.z.ai/api/paas/v4/models", "bearer", r"^glm-\d", "glm-5.2"),
-    ("kimi", "MOONSHOT_API_KEY", "https://api.moonshot.ai/v1/models", "bearer", r"^kimi", "kimi-k3"),
+    (
+        "kimi",
+        "MOONSHOT_API_KEY",
+        "https://api.moonshot.ai/v1/models",
+        "bearer",
+        r"^kimi",
+        "kimi-k3",
+    ),
     # mistral: medium is the REASONING flagship (large is non-reasoning) -> match only medium.
-    ("mistral", "MISTRAL_API_KEY", "https://api.mistral.ai/v1/models", "bearer", r"^mistral-medium", "mistral-medium-3.5"),
-    ("gemini", "GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/models", "query", r"gemini-\d.*(pro|ultra)", "gemini-3.1-pro-preview"),
+    (
+        "mistral",
+        "MISTRAL_API_KEY",
+        "https://api.mistral.ai/v1/models",
+        "bearer",
+        r"^mistral-medium",
+        "mistral-medium-3.5",
+    ),
+    (
+        "gemini",
+        "GEMINI_API_KEY",
+        "https://generativelanguage.googleapis.com/v1beta/models",
+        "query",
+        r"gemini-\d.*(pro|ultra)",
+        "gemini-3.1-pro-preview",
+    ),
 ]
 
 

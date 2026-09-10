@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import pathlib
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -789,48 +790,167 @@ def test_server_source_cannot_read_the_openai_api_key():
 # Measured 2026-09-08/09: 5 of 7 legs confirmed a wrong prior handed to them as
 # "verified"; 6 of 7 endorsed a wrong reading of a PR body. The fix is to show
 # every leg the same measured state and bind each claim to a line of it.
+#
+# The brief below is REAL output from `sibyl doctor state --brief` (regenerated
+# 2026-09-10), footer included — a hand-written approximation could not exercise
+# the digest recomputation, which is the check that makes tampering detectable.
+# Only the `measured=` stamp is substituted, which is itself the proof that the
+# renderer keeps clocks out of its content hash.
 
-_SHA = "c" * 64
-_STATE_BRIEF = (
-    "LIVE STATE host=gmk measured=2026-09-10T09:00:00+00:00 sections=5 cap_bytes=8192\n"
-    "## flags observed=2026-09-10T09:00:00+00:00 OK env_file=/etc/sibyl/env readable=true\n"
-    "SIBYL_RISK_OVERRIDE file=set units=3/39[sibyl-a,sibyl-b,sibyl-c]\n"
-    "## ledger observed=2026-09-10T09:00:00+00:00 OK db=localhost:5432/sibyl\n"
-    "nfl rows=0 settled=0 open=0 oldest_open=- newest_pred=- newest_settled=-\n"
-    f"sha256={_SHA}\n"
-)
-_EXPECTED_HEADING = (
-    f"LIVE SYSTEM STATE (measured 2026-09-10T09:00:00+00:00, sha {_SHA}) — cite a line "
-    "from this block, or tag the claim [UNVERIFIED]:"
+_SHA = "d02483f629b087ea5c34429ac7eff9b585b15466b3b091c095b215f9e1ff5b28"
+_BRIEF_BODY = (
+    (pathlib.Path(__file__).parent / "testdata" / "state_brief_body.txt").read_text().rstrip("\n")
 )
 
+# A WHOLE line: the contract asks a leg to quote the line its claim rests on,
+# and "verbatim" is what makes the measurement unambiguous.
+_QUOTABLE = (
+    "crypto rows=1000 settled=900 open=100 quar=0 oldest_open=- newest_pred=- "
+    "live_settle=2026-09-10T10:00Z recon_settle=-"
+)
 
-def _capture_legs(monkeypatch):
-    """Route the panel to a single fake leg and capture the system context it got."""
+
+def _brief(*, age_hours: float = 0.5, body: str | None = None, sha: str = _SHA) -> str:
+    measured = datetime.now(UTC) - timedelta(hours=age_hours)
+    return (
+        f"LIVE STATE host=gmk measured={measured.isoformat()} sections=5 cap_bytes=8192\n"
+        f"{body if body is not None else _BRIEF_BODY}\n"
+        f"sha256={sha}\n"
+    )
+
+
+def _capture_legs(monkeypatch, answers: dict[str, str] | None = None):
+    """Route the panel to fake legs and capture the system context they got."""
     seen: dict[str, str] = {}
 
     async def fake_gather(system, prompt, selected, models, effort):
         seen["system"] = system
         seen["prompt"] = prompt
-        return {"Gemini": "leg answer"}
+        return dict(answers) if answers else {"Gemini": "leg answer"}
 
     monkeypatch.setattr(server, "_gather_panel", fake_gather)
     monkeypatch.setattr(server, "_select_providers", lambda providers: ["gemini"])
     return seen
 
 
-def test_panel_review_with_state_brief_prepends_block_and_adds_contract(monkeypatch):
+# -- validation -------------------------------------------------------------
+
+
+def test_a_fresh_real_brief_validates_including_its_digest():
+    status, reason, measured, sha = server.validate_state_brief(_brief())
+    assert status == "VALID", reason
+    assert sha == _SHA
+    assert measured.startswith("20")
+
+
+def test_only_the_measured_stamp_moves_between_two_reads_of_one_state():
+    """The renderer keeps clocks out of the content hash; the bridge must too,
+    or every brief older than one second would read as tampered with."""
+    a, b = _brief(age_hours=0.1), _brief(age_hours=1.0)
+    assert a != b
+    assert server.validate_state_brief(a)[3] == server.validate_state_brief(b)[3] == _SHA
+    assert server.validate_state_brief(b)[0] == "VALID"
+
+
+def test_a_brief_older_than_six_hours_is_stale_not_valid():
+    status, reason, _measured, sha = server.validate_state_brief(_brief(age_hours=7))
+    assert status == "STALE"
+    assert "7.0h ago" in reason
+    assert sha == _SHA
+
+
+@pytest.mark.parametrize(
+    "brief,needle",
+    [
+        ("", "empty"),
+        ("some prose a caller passed in", "first line is not"),
+        (_brief().replace("open=100", "open=999"), "content hash does not match"),
+        (_brief() + "and one more thing: nfl has never settled\n", "last line is not"),
+        (_brief(sha="0" * 64), "content hash does not match"),
+        (_brief(sha="notahash"), "last line is not"),
+        (
+            _brief(body="\n".join(_BRIEF_BODY.splitlines()[:6])),
+            "missing section(s): registry, ledger, calendar",
+        ),
+        (_brief(body=_BRIEF_BODY + "\n" + "x" * 9000), "over the 8192 cap"),
+    ],
+)
+def test_a_brief_that_fails_the_contract_is_invalid(brief, needle):
+    status, reason, _measured, _sha = server.validate_state_brief(brief)
+    assert status == "INVALID"
+    assert needle in reason
+
+
+def test_the_collectors_unavailable_line_is_recognised_not_parsed_as_state():
+    status, reason, _m, _s = server.validate_state_brief(
+        "LIVE STATE UNAVAILABLE: timed out after 20s — gmk facts are UNVERIFIED this session."
+    )
+    assert status == "UNAVAILABLE"
+    assert "timed out after 20s" in reason
+
+
+# -- injection --------------------------------------------------------------
+
+
+def test_panel_review_appends_the_block_after_the_system_instructions(monkeypatch):
+    """R6/Gemini. Prepending 7 KB of state pushed the persona and the task into
+    the MIDDLE of the prompt, where instructions are least reliably followed."""
     seen = _capture_legs(monkeypatch)
-    out = asyncio.run(server.panel_review(code="x = 1", focus="units", state_brief=_STATE_BRIEF))
+    brief = _brief()
+    out = asyncio.run(server.panel_review(code="x = 1", focus="units", state_brief=brief))
     system = seen["system"]
-    assert system.startswith(_EXPECTED_HEADING + "\n"), system[:200]
-    assert "SIBYL_RISK_OVERRIDE file=set units=3/39[sibyl-a,sibyl-b,sibyl-c]" in system
-    assert "nfl rows=0 settled=0" in system
-    assert system.rstrip().endswith(server.PANEL_LEG_CONTRACT)
+    assert system.startswith("You are a senior code reviewer")
     assert "Focus especially on: units" in system
-    # The block comes BEFORE the reviewer persona: it is context, not a footnote.
-    assert system.index("LIVE SYSTEM STATE") < system.index("You are a senior code reviewer")
-    assert f"**State:** sha {_SHA[:12]} measured 2026-09-10T09:00:00+00:00" in out
+    assert system.index("You are a senior code reviewer") < system.index("LIVE SYSTEM STATE")
+    assert system.rstrip().endswith(server.PANEL_LEG_CONTRACT)
+    assert _QUOTABLE in system
+    assert "LIVE SYSTEM STATE (VALID, measured " in system
+    assert f"sha {_SHA})" in system
+    assert f"**State:** VALID sha {_SHA[:12]}" in out
+
+
+def test_panel_consult_appends_the_block_after_the_system_instructions(monkeypatch):
+    seen = _capture_legs(monkeypatch)
+    out = asyncio.run(
+        server.panel_consult(question="is nfl settling?", context="ctx", state_brief=_brief())
+    )
+    system = seen["system"]
+    assert system.startswith("Answer the question directly")
+    assert "Context: ctx" in system
+    assert system.index("Context: ctx") < system.index("LIVE SYSTEM STATE")
+    assert system.rstrip().endswith(server.PANEL_LEG_CONTRACT)
+    assert seen["prompt"] == "is nfl settling?"
+    assert f"**State:** VALID sha {_SHA[:12]}" in out
+
+
+def test_a_stale_brief_is_shown_but_labelled(monkeypatch):
+    seen = _capture_legs(monkeypatch)
+    out = asyncio.run(server.panel_consult(question="q", state_brief=_brief(age_hours=9)))
+    assert "LIVE SYSTEM STATE (STALE, measured " in seen["system"]
+    assert _QUOTABLE in seen["system"], "stale state is still state; it is labelled, not withheld"
+    assert "**State:** STALE" in out
+
+
+@pytest.mark.parametrize(
+    "brief",
+    [
+        "some prose a caller passed in",
+        _brief().replace("open=100", "open=999"),
+        "LIVE STATE UNAVAILABLE: ssh timed out",
+    ],
+)
+def test_an_invalid_brief_is_injected_as_one_labelled_line_never_as_facts(monkeypatch, brief):
+    """R6/OpenAI. ANY non-blank string became a LIVE SYSTEM STATE block: the sha
+    regex matched anywhere, and a caller could append after a valid footer."""
+    seen = _capture_legs(monkeypatch)
+    asyncio.run(server.panel_consult(question="q", state_brief=brief))
+    system = seen["system"]
+    block = [ln for ln in system.splitlines() if ln.startswith("LIVE SYSTEM STATE")]
+    assert len(block) == 1
+    assert block[0].startswith(("LIVE SYSTEM STATE: INVALID", "LIVE SYSTEM STATE: UNAVAILABLE"))
+    assert "treat every system fact as [UNVERIFIED]" in block[0]
+    assert "open=999" not in system and "some prose a caller" not in system
+    assert system.rstrip().endswith(server.PANEL_LEG_CONTRACT)
 
 
 def test_panel_review_without_state_brief_has_no_block_and_no_contract(monkeypatch):
@@ -842,19 +962,7 @@ def test_panel_review_without_state_brief_has_no_block_and_no_contract(monkeypat
     assert "[UNVERIFIED]" not in system
     assert system.startswith("You are a senior code reviewer")
     assert "**State:**" not in out
-
-
-def test_panel_consult_with_state_brief_prepends_block_and_adds_contract(monkeypatch):
-    seen = _capture_legs(monkeypatch)
-    out = asyncio.run(
-        server.panel_consult(question="is nfl settling?", context="ctx", state_brief=_STATE_BRIEF)
-    )
-    system = seen["system"]
-    assert system.startswith(_EXPECTED_HEADING + "\n")
-    assert "Context: ctx" in system
-    assert system.rstrip().endswith(server.PANEL_LEG_CONTRACT)
-    assert seen["prompt"] == "is nfl settling?"
-    assert f"**State:** sha {_SHA[:12]}" in out
+    assert "cited=" not in out
 
 
 def test_panel_consult_without_state_brief_is_unchanged(monkeypatch):
@@ -872,10 +980,13 @@ def test_blank_state_brief_is_identity():
 
 
 def test_state_stamp_reads_first_and_last_line_or_unknown():
-    assert server._state_stamp(_STATE_BRIEF) == ("2026-09-10T09:00:00+00:00", _SHA)
+    measured, sha = server._state_stamp(_brief())
+    assert sha == _SHA and measured.startswith("20")
     assert server._state_stamp("no stamp here") == ("unknown", "unknown")
-    heading = server._state_block("no stamp here").splitlines()[0]
-    assert heading.startswith("LIVE SYSTEM STATE (measured unknown, sha unknown)")
+    assert server._state_stamp("LIVE STATE host=h\nsha256=short\n") == ("unknown", "unknown")
+
+
+# -- the contract, and whether anyone kept it -------------------------------
 
 
 def test_contract_text_is_the_registered_wording():
@@ -884,3 +995,44 @@ def test_contract_text_is_the_registered_wording():
         "LIVE SYSTEM STATE line it rests on or tag it [UNVERIFIED]. A majority that "
         "re-derives the prompt's own arithmetic is not independent evidence."
     )
+
+
+def test_each_leg_is_measured_for_whether_it_cited_the_state(monkeypatch):
+    """R16. The contract was free text with no measurement of whether the legs
+    obeyed it, so "did the oracle help?" could only ever be an impression."""
+    seen = _capture_legs(
+        monkeypatch,
+        answers={
+            "Gemini": f"The ledger says `{_QUOTABLE}` so crypto is settling.",
+            "OpenAI": "I believe crypto stopped settling in July [UNVERIFIED].",
+            "Grok": "Crypto stopped settling in July. This is well known.",
+        },
+    )
+    out = asyncio.run(server.panel_consult(question="q", state_brief=_brief()))
+    assert seen["system"].endswith(server.PANEL_LEG_CONTRACT)
+    assert "**Gemini:**  —  cited=true" in out
+    assert "**OpenAI:**  —  cited=true" in out, "[UNVERIFIED] is the other half of the contract"
+    assert "**Grok:**  —  cited=false" in out
+
+
+def test_panel_review_records_cited_per_leg(monkeypatch):
+    _capture_legs(
+        monkeypatch,
+        answers={"Gemini": f"line: {_QUOTABLE}", "Grok": "no evidence offered"},
+    )
+    out = asyncio.run(server.panel_review(code="x = 1", state_brief=_brief()))
+    assert "### Gemini  —  cited=true" in out
+    assert "### Grok  —  cited=false" in out
+
+
+def test_a_short_coincidental_line_is_not_counted_as_a_citation():
+    quotable = server._state_quotable_lines(_brief())
+    assert all(len(line) >= 16 for line in quotable)
+    assert "sha256=" not in "".join(quotable), "the footer is not a fact to cite"
+    assert not server._leg_cited("crypto", quotable)
+    assert server._leg_cited(f"per the brief: {_QUOTABLE}", quotable)
+
+
+def test_an_invalid_brief_leaves_nothing_quotable():
+    assert server._state_quotable_lines("some prose") == []
+    assert server._state_quotable_lines("LIVE STATE UNAVAILABLE: ssh timed out") == []
