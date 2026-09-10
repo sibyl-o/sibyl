@@ -3,11 +3,15 @@
 Same ``fake_db`` MagicMock harness as ``test_queue.py``: the contract under
 test is the SQL the claim emits (the predicates live in the ``WHERE`` of the
 ``FOR UPDATE SKIP LOCKED`` query, so a rejected row is never locked), the
-params threaded into it, the skipped-row enumeration + once-per-hour log
-dedup, and the ``ack`` / ``cancel(reason=)`` / ``list_by_source`` write and
-read sides. The SQL's SEMANTICS were proven against real Postgres on a temp
-table before this file was written (regex-guarded ``::timestamptz`` cast,
-``COALESCE`` fallback to ``created_at``, ``= ANY`` on ``payload->>'class'``).
+params threaded into it, the aggregated skipped-row visibility pass + the
+once-per-hour per-row log dedup, and the ``ack`` / ``cancel(reason=)`` /
+``list_by_source`` write and read sides.
+
+The SQL's SEMANTICS need a real database, and one of them — that an
+unparseable ``acked_at`` yields NULL instead of raising inside the claim —
+is the whole point of migration 066. That lives in
+``tests/integration/test_safe_timestamptz.py``, where Postgres' own parser
+answers; a string-matching unit test could only re-assert the mistake.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ import pytest
 
 from sibyl.dispatch import queue as q
 from sibyl.dispatch.queue import (
+    _ACKED_AT_SQL,
     DEFAULT_MAX_TASK_AGE_DAYS,
     MAX_TASK_AGE_ENV,
     PILOT_CLASSES_ENV,
@@ -32,6 +37,7 @@ from sibyl.dispatch.queue import (
     _max_task_age_days,
     _pilot_classes,
     _should_log_skip,
+    _skip_reason_sql,
     skip_reason,
 )
 
@@ -115,8 +121,12 @@ class TestEnvPredicates:
         monkeypatch.setenv(MAX_TASK_AGE_ENV, raw)
         assert _max_task_age_days() is None
 
-    def test_max_age_malformed_falls_back_to_default(self, monkeypatch, caplog) -> None:
-        monkeypatch.setenv(MAX_TASK_AGE_ENV, "soon")
+    @pytest.mark.parametrize("raw", ["soon", "nan", "NaN", "inf", "-inf", "Infinity"])
+    def test_max_age_malformed_falls_back_to_default(self, monkeypatch, caplog, raw) -> None:
+        """`float("nan")`/`float("inf")` do not raise (panel R16). `inf`
+        disables the gate through a value that LOOKS configured, and `nan`
+        makes every SQL comparison false so nothing is ever claimable."""
+        monkeypatch.setenv(MAX_TASK_AGE_ENV, raw)
         with caplog.at_level(logging.WARNING):
             assert _max_task_age_days() == 14.0
         assert "invalid" in caplog.text
@@ -142,16 +152,34 @@ class TestClaimFilterSql:
     def test_age_only(self) -> None:
         sql, params = _claim_filter_sql(None, 14.0)
         assert "payload->>'acked_at'" in sql
-        assert "::timestamptz" in sql
+        assert "safe_timestamptz(" in sql
         assert "created_at)" in sql  # COALESCE(... , created_at)
         assert "interval '1 day'" in sql
         assert params == [14.0]
 
-    def test_cast_is_guarded_by_case(self) -> None:
-        """A hand-edited non-ISO acked_at must not raise inside the claim: the
-        cast sits in a CASE whose regex guard is evaluated first."""
-        assert q._ACKED_AT_SQL.startswith("COALESCE(CASE WHEN (payload->>'acked_at') ~ ")
-        assert "THEN (payload->>'acked_at')::timestamptz END" in q._ACKED_AT_SQL
+    def test_cast_goes_through_safe_timestamptz(self) -> None:
+        """Panel R5: the old guard was a regex on the date PREFIX, which is
+        not a parse — `2026-99-99T…` and `2024-02-30T…` both match it and
+        both raise on the cast, inside the WHERE of a FOR UPDATE SKIP LOCKED,
+        halting EVERY claim. Postgres' own parser decides now (migration
+        066), and what it rejects is NULL → COALESCE → never acknowledged."""
+        assert _ACKED_AT_SQL == "COALESCE(safe_timestamptz(payload->>'acked_at'), created_at)"
+        assert "~ '^[0-9]{4}" not in _ACKED_AT_SQL  # the prefix regex is gone
+        assert "::timestamptz" not in _ACKED_AT_SQL  # no bare cast in the claim
+
+    def test_migration_066_defines_the_function_and_the_index(self) -> None:
+        """The claim SQL is only safe if the function it names EXISTS."""
+        from pathlib import Path
+
+        mig = (
+            Path(__file__).resolve().parents[3]
+            / "migrations/versions/066_safe_timestamptz_and_dispatch_class_index.py"
+        ).read_text(encoding="utf-8")
+        assert "CREATE OR REPLACE FUNCTION safe_timestamptz(txt text)" in mig
+        assert "EXCEPTION WHEN others THEN" in mig and "RETURN NULL" in mig
+        # R9: the JSONB claim predicate needs an expression index to be sargable.
+        assert "ON dispatch_tasks ((payload->>'class'))" in mig
+        assert "WHERE status = 'queued'" in mig
 
     def test_both(self) -> None:
         sql, params = _claim_filter_sql(frozenset({"docs"}), 3.0)
@@ -183,6 +211,26 @@ class TestSkipReason:
         assert skip_reason(task_class, stale=stale, classes=classes) == expected
 
 
+class TestSkipReasonSql:
+    """`_skip_reason_sql` must be `skip_reason` written in SQL (panel R4)."""
+
+    def test_mirrors_the_python_precedence(self) -> None:
+        sql = _skip_reason_sql(frozenset({"docs"}), "stale_expr")
+        # class precedence first, staleness last, NULL = claimable
+        assert sql.index(SKIP_UNCLASSIFIED) < sql.index(SKIP_CLASS_NOT_IN_PILOT)
+        assert sql.index(SKIP_CLASS_NOT_IN_PILOT) < sql.index(SKIP_STALE_NEEDS_ACK)
+        assert sql.endswith("ELSE NULL END")
+        # an empty-string class is unclassified, same as a missing key
+        assert "COALESCE(payload->>'class', '') = ''" in sql
+        # the class rides into the reason string, as the Python does
+        assert f"'{SKIP_CLASS_NOT_IN_PILOT}:' || (payload->>'class')" in sql
+
+    def test_filter_off_leaves_only_the_stale_arm(self) -> None:
+        sql = _skip_reason_sql(None, "stale_expr")
+        assert SKIP_UNCLASSIFIED not in sql and SKIP_CLASS_NOT_IN_PILOT not in sql
+        assert f"WHEN stale_expr THEN '{SKIP_STALE_NEEDS_ACK}'" in sql
+
+
 class TestSkipLogDedup:
     def setup_method(self) -> None:
         q._SKIP_LOG_STAMPS.clear()
@@ -199,6 +247,22 @@ class TestSkipLogDedup:
     def test_rows_independent(self) -> None:
         assert _should_log_skip(1, "unclassified", now_mono=0.0)
         assert _should_log_skip(2, "unclassified", now_mono=0.0)
+
+    def test_stamps_older_than_the_window_are_pruned(self) -> None:
+        """Panel R6: unbounded in the always-on listener, where
+        `Restart=always` + `MemoryMax=4G` turns the OOM into a blip."""
+        for did in range(500):
+            _should_log_skip(did, "unclassified", now_mono=0.0)
+        assert len(q._SKIP_LOG_STAMPS) == 500
+        # One call an hour+ later evicts every stamp that can no longer
+        # suppress anything (its own is re-added).
+        _should_log_skip(999, "unclassified", now_mono=3600.0 + 1.0)
+        assert set(q._SKIP_LOG_STAMPS) == {(999, "unclassified")}
+
+    def test_a_live_stamp_is_not_pruned(self) -> None:
+        _should_log_skip(1, "unclassified", now_mono=0.0)
+        _should_log_skip(2, "unclassified", now_mono=3599.0)
+        assert (1, "unclassified") in q._SKIP_LOG_STAMPS
 
 
 # ---------- claim_next end to end (mocked PG) -------------------------
@@ -271,17 +335,21 @@ class TestClaimNextFilter:
         # SELECT, not a post-filter.
         assert sql.index("ANY(%s)") < sql.index("ORDER BY")
 
-    def test_skipped_rows_logged_with_reason(self, fake_db, monkeypatch, caplog) -> None:
+    def test_skipped_rows_logged_with_counts_and_a_bounded_id_sample(
+        self, fake_db, monkeypatch, caplog
+    ) -> None:
+        """Panel R4: counts are exact over the WHOLE queued set (the reason
+        is computed in SQL and aggregated), only the id sample is bounded —
+        so a pilot row behind 200 `ops` rows is no longer invisible."""
         monkeypatch.setenv(PILOT_CLASSES_ENV, "docs,tests,lint")
         monkeypatch.setenv(MAX_TASK_AGE_ENV, "14")
         mock_db, mock_cursor = fake_db
         mock_cursor.fetchone.return_value = None  # nothing claimable
-        # enumeration: (dispatch_id, class, stale)
+        # enumeration: (reason, count, oldest-id sample)
         mock_cursor.fetchall.return_value = [
-            (3, None, False),  # unclassified
-            (4, "ops", False),  # class not in pilot
-            (2, "docs", True),  # stale
-            (9, "docs", False),  # claimable — lost the ORDER BY race; not logged
+            ("class_not_in_pilot:ops", 431, [4, 5, 6, 7, 8]),
+            ("stale_needs_ack", 2, [2, 11]),
+            ("unclassified", 1, [3]),
         ]
         with (
             patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
@@ -290,20 +358,26 @@ class TestClaimNextFilter:
         ):
             assert DispatchQueue().claim_next() is None
         msgs = [r.getMessage() for r in caplog.records]
+        assert any("class_not_in_pilot:ops — 431 queued row(s)" in m for m in msgs)
+        assert any("stale_needs_ack — 2 queued row(s)" in m for m in msgs)
+        assert any("unclassified — 1 queued row(s)" in m for m in msgs)
+        assert any("oldest: 4, 5, 6, 7, 8" in m for m in msgs)
+        # the sampled ids also get their own greppable line
         assert any("dispatch 3: unclassified" in m for m in msgs)
-        assert any("dispatch 4: class_not_in_pilot:ops" in m for m in msgs)
-        assert any("dispatch 2: stale_needs_ack" in m for m in msgs)
-        assert not any("dispatch 9" in m for m in msgs)
-        # The enumeration is read-only: no FOR UPDATE on the visibility query.
         enum_sql = mock_cursor.execute.call_args_list[-1][0][0]
+        # Read-only, aggregated, and NOT capped to a page of rows.
         assert "FOR UPDATE" not in enum_sql
-        assert "payload->>'class'" in enum_sql
+        assert "COUNT(*)" in enum_sql and "GROUP BY reason" in enum_sql
+        assert f"[1:{q._SKIP_SAMPLE_LIMIT}]" in enum_sql
+        assert "LIMIT" not in enum_sql.upper()
 
     def test_skip_log_is_deduped_across_claims(self, fake_db, monkeypatch, caplog) -> None:
+        """The COUNT line repeats every pass (it is the current state); the
+        per-row detail line does not."""
         monkeypatch.setenv(PILOT_CLASSES_ENV, "docs")
         mock_db, mock_cursor = fake_db
         mock_cursor.fetchone.return_value = None
-        mock_cursor.fetchall.return_value = [(3, None, False)]
+        mock_cursor.fetchall.return_value = [("unclassified", 1, [3])]
         with (
             patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
             patch.object(DispatchQueue, "reclaim_stale"),
@@ -312,7 +386,9 @@ class TestClaimNextFilter:
             dq = DispatchQueue()
             dq.claim_next()
             dq.claim_next()
-        assert sum("dispatch 3: unclassified" in r.getMessage() for r in caplog.records) == 1
+        msgs = [r.getMessage() for r in caplog.records]
+        assert sum("dispatch 3: unclassified" in m for m in msgs) == 1
+        assert sum("unclassified — 1 queued row(s)" in m for m in msgs) == 2
 
     def test_enumeration_failure_never_breaks_a_claim(self, fake_db, monkeypatch) -> None:
         monkeypatch.setenv(PILOT_CLASSES_ENV, "docs")
@@ -332,7 +408,7 @@ class TestClaimNextFilter:
         monkeypatch.setenv(PILOT_CLASSES_ENV, "docs")
         mock_db, mock_cursor = fake_db
         mock_cursor.fetchone.return_value = _task_row(dispatch_id=1, payload={"class": "docs"})
-        mock_cursor.fetchall.return_value = [(4, "ops", False)]
+        mock_cursor.fetchall.return_value = [("class_not_in_pilot:ops", 1, [4])]
         with (
             patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
             patch.object(DispatchQueue, "reclaim_stale"),

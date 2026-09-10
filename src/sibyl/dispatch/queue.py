@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import socket
 import time
@@ -48,13 +49,14 @@ TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 #    a fresh ``acked_at``. ``0`` or a negative value disables the gate.
 #
 # Both predicates are applied INSIDE the ``FOR UPDATE SKIP LOCKED`` claim query
-# as SQL ``WHERE`` terms (the payload column is JSONB, so ``payload->>'class'``
-# and ``payload->>'acked_at'`` are indexable expressions), NOT as a Python
-# post-filter: a Python filter would take the row lock on a non-claimable row
-# and hold it while deciding, and would have to release it back — the SQL
-# form never locks a row it will not claim. Skipped rows are enumerated by a
-# separate read-only SELECT (no lock) purely so they can be LOGGED, once per
-# row per reason per hour, never silently.
+# as SQL ``WHERE`` terms (the payload column is JSONB; migration 066 adds the
+# ``(payload->>'class')`` expression index the class predicate needs to be
+# sargable), NOT as a Python post-filter: a Python filter would take the row
+# lock on a non-claimable row and hold it while deciding, and would have to
+# release it back — the SQL form never locks a row it will not claim. Skipped
+# rows are summarised by a separate read-only SELECT (no lock) that aggregates
+# per REASON over the whole queued set, so the counts are exact and only the
+# id sample is bounded — never silently, and never only the first page.
 # ---------------------------------------------------------------------------
 
 PILOT_CLASSES_ENV = "SIBYL_AUTODEV_PILOT_CLASSES"
@@ -67,28 +69,33 @@ SKIP_CLASS_NOT_IN_PILOT = "class_not_in_pilot"
 SKIP_STALE_NEEDS_ACK = "stale_needs_ack"
 
 # The effective acknowledgement timestamp of a row, as SQL. ``acked_at`` is a
-# JSON string written by ``ack``/``seed`` as an ISO-8601 UTC stamp; a value
-# that does not even LOOK like an ISO date (hand-edited payload) must not make
-# the whole claim query raise on the ``::timestamptz`` cast, so the cast sits
-# inside a ``CASE`` whose regex guard is evaluated first (``CASE`` guarantees
-# evaluation order; a bare ``AND`` does not). An unparseable stamp falls back
-# to ``created_at`` — i.e. it is treated as never acknowledged, the safe side.
-_ACKED_AT_SQL = (
-    "COALESCE("
-    "CASE WHEN (payload->>'acked_at') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' "
-    "THEN (payload->>'acked_at')::timestamptz END, "
-    "created_at)"
-)
+# JSON string written by ``ack``/``seed`` as an ISO-8601 UTC stamp. A
+# hand-edited payload must NOT be able to raise inside the claim query: the
+# cast lives in the ``WHERE`` of a ``SELECT … FOR UPDATE SKIP LOCKED``, so one
+# bad row anywhere in the queued set halts EVERY claim fleet-wide, not just
+# its own.
+#
+# The old guard was a regex on the date PREFIX, which is not a parse:
+# ``2026-99-99T99:99:99+00:00`` and ``2024-02-30T00:00:00+00:00`` both match
+# ``^\d{4}-\d{2}-\d{2}`` and both raise on the cast (panel R5). The parse now
+# happens inside ``safe_timestamptz`` (migration 066), whose body is that cast
+# wrapped in ``EXCEPTION WHEN others THEN RETURN NULL`` — Postgres' own parser
+# decides, and anything it rejects is NULL. NULL then falls back through the
+# ``COALESCE`` to ``created_at``: an unparseable stamp reads as NEVER
+# acknowledged, which skips the row rather than claiming it early.
+_ACKED_AT_SQL = "COALESCE(safe_timestamptz(payload->>'acked_at'), created_at)"
 
-# Once-per-row-per-reason-per-hour log dedup. In-process (a oneshot worker logs
-# each skipped row once per invocation; the long-running listener driver logs
-# each once per hour). Keyed on (dispatch_id, reason) so a row whose reason
-# CHANGES (unclassified → stale) is logged again.
+# Once-per-row-per-reason-per-hour log dedup for the per-row detail lines. In
+# process (a oneshot worker logs each skipped row once per invocation; the
+# long-running listener driver logs each once per hour). Keyed on
+# (dispatch_id, reason) so a row whose reason CHANGES (unclassified → stale)
+# is logged again.
 _SKIP_LOG_INTERVAL_S = 3600.0
 _SKIP_LOG_STAMPS: dict[tuple[int, str], float] = {}
-# How many skipped rows the visibility SELECT enumerates per claim. Bounded so
-# a flooded queue cannot turn the hot path into a table scan.
-_SKIP_ENUMERATE_LIMIT = 200
+# How many of the OLDEST skipped ids per reason the visibility pass names.
+# The COUNTS are exact and unbounded; only the id sample is capped, so a
+# flooded queue cannot turn the log into the flood (panel R4).
+_SKIP_SAMPLE_LIMIT = 5
 
 
 def _pilot_classes() -> frozenset[str] | None:
@@ -103,13 +110,21 @@ def _max_task_age_days() -> float | None:
     """The re-acknowledgement horizon in days, or ``None`` when disabled.
 
     A malformed value falls back to the default rather than either crashing
-    the claim path or silently disabling the gate."""
+    the claim path or silently disabling the gate. ``float()`` happily
+    returns ``nan``/``inf`` for the strings ``"nan"``/``"inf"`` (panel R16),
+    and neither is a horizon: ``inf`` disables the gate through a value that
+    LOOKS configured, and ``nan`` makes every comparison in the SQL false, so
+    nothing is ever claimable. :func:`math.isfinite` sends both to the same
+    fallback as ``"soon"``.
+    """
     raw = os.environ.get(MAX_TASK_AGE_ENV)
     if raw is None:
         return DEFAULT_MAX_TASK_AGE_DAYS
     try:
         days = float(raw)
     except ValueError:
+        days = math.nan
+    if not math.isfinite(days):
         logger.warning(
             "invalid %s=%r — using default %.0f", MAX_TASK_AGE_ENV, raw, DEFAULT_MAX_TASK_AGE_DAYS
         )
@@ -139,6 +154,10 @@ def skip_reason(
 
     Pure. Class precedence over staleness: an unclassified row's fix is
     ``seed``/classification, not ``ack``, so that is the reason to surface.
+
+    This is also the ORACLE for :func:`_skip_reason_sql`, which computes the
+    same answer in SQL so the visibility pass can aggregate; a test walks the
+    truth table through both.
     """
     if classes is not None:
         if task_class is None or task_class == "":
@@ -150,15 +169,49 @@ def skip_reason(
     return None
 
 
+def _prune_skip_stamps(now_mono: float) -> None:
+    """Drop stamps older than the dedup window.
+
+    Panel R6: the listener driver is ``Restart=always`` with ``MemoryMax=4G``,
+    so an unbounded dict grows until the OOM killer fires and systemd restarts
+    the unit — which looks like a transient blip, not a leak. A stamp older
+    than the window can never suppress anything again, so it is garbage by
+    definition.
+    """
+    cutoff = now_mono - _SKIP_LOG_INTERVAL_S
+    for key in [k for k, stamped in _SKIP_LOG_STAMPS.items() if stamped < cutoff]:
+        del _SKIP_LOG_STAMPS[key]
+
+
 def _should_log_skip(dispatch_id: int, reason: str, *, now_mono: float | None = None) -> bool:
     """True once per (row, reason) per :data:`_SKIP_LOG_INTERVAL_S`."""
     now_mono = time.monotonic() if now_mono is None else now_mono
+    _prune_skip_stamps(now_mono)
     key = (dispatch_id, reason)
     last = _SKIP_LOG_STAMPS.get(key)
     if last is not None and (now_mono - last) < _SKIP_LOG_INTERVAL_S:
         return False
     _SKIP_LOG_STAMPS[key] = now_mono
     return True
+
+
+def _skip_reason_sql(classes: frozenset[str] | None, stale_sql: str) -> str:
+    """``skip_reason`` as a SQL ``CASE``, so the visibility pass can AGGREGATE.
+
+    Mirrors :func:`skip_reason` exactly, class precedence included. Computing
+    the reason in SQL is what lets the enumeration return per-reason COUNTS
+    over the WHOLE queued set instead of a bounded sample of rows (panel R4):
+    output stays bounded, coverage stops being.
+    """
+    parts: list[str] = []
+    if classes is not None:
+        parts.append(f"WHEN COALESCE(payload->>'class', '') = '' THEN '{SKIP_UNCLASSIFIED}'")
+        parts.append(
+            "WHEN NOT ((payload->>'class') = ANY(%s)) "
+            f"THEN '{SKIP_CLASS_NOT_IN_PILOT}:' || (payload->>'class')"
+        )
+    parts.append(f"WHEN {stale_sql} THEN '{SKIP_STALE_NEEDS_ACK}'")
+    return "CASE " + " ".join(parts) + " ELSE NULL END"
 
 
 # A task stuck in claimed/in_progress longer than this is presumed orphaned —
@@ -341,33 +394,57 @@ class DispatchQueue:
         return task
 
     def _log_skipped(self, classes: frozenset[str] | None, max_age_days: float | None) -> None:
-        """Log (once per row per reason per hour) the queued rows the pilot
-        filter makes unclaimable. Read-only, no ``FOR UPDATE``."""
+        """Say which queued rows the pilot filter makes unclaimable, and why.
+
+        Panel R4: the old pass enumerated the 200 highest-priority queued rows
+        and logged each. A pilot row sitting behind 200 ``ops`` rows was never
+        named at all, so "never silently" was false exactly when it mattered.
+
+        The reason is computed IN SQL (:func:`_skip_reason_sql`) and
+        aggregated, so this emits per-reason COUNTS over the WHOLE queued set
+        every pass — bounded output, unbounded coverage — plus the
+        :data:`_SKIP_SAMPLE_LIMIT` OLDEST ``dispatch_id``s per reason as the
+        actionable handle. Those sampled ids also get an individual line,
+        deduped once per row per reason per hour. Read-only, no ``FOR
+        UPDATE``.
+        """
         stale_sql = (
             f"{_ACKED_AT_SQL} < now() - (%s * interval '1 day')"
             if max_age_days is not None
             else "FALSE"
         )
-        params: tuple[Any, ...] = (max_age_days,) if max_age_days is not None else ()
+        reason_sql = _skip_reason_sql(classes, stale_sql)
+        # Only the CASE carries placeholders (classes, then the stale
+        # interval); the sample bound is a module constant interpolated into
+        # the array slice, because a placeholder in a subscript has no
+        # inferable type.
+        params: list[Any] = []
+        if classes is not None:
+            params.append(sorted(classes))
+        if max_age_days is not None:
+            params.append(max_age_days)
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
-                f"SELECT dispatch_id, payload->>'class', {stale_sql} "
-                "FROM dispatch_tasks WHERE status = 'queued' "
-                "ORDER BY priority DESC, created_at ASC LIMIT %s",
-                (*params, _SKIP_ENUMERATE_LIMIT),
+                "SELECT reason, COUNT(*), "
+                "(ARRAY_AGG(dispatch_id ORDER BY created_at ASC, dispatch_id ASC))"
+                f"[1:{_SKIP_SAMPLE_LIMIT}] "
+                f"FROM (SELECT dispatch_id, created_at, {reason_sql} AS reason "
+                "FROM dispatch_tasks WHERE status = 'queued') s "
+                "WHERE reason IS NOT NULL GROUP BY reason ORDER BY reason",
+                tuple(params),
             )
             rows = cur.fetchall()
-        for dispatch_id, task_class, stale in rows:
-            reason = skip_reason(task_class, stale=bool(stale), classes=classes)
-            if reason is None:
-                continue  # claimable — it simply lost the ORDER BY race
-            if _should_log_skip(int(dispatch_id), reason):
-                logger.warning(
-                    "pilot filter skipped dispatch %d: %s (class=%s)",
-                    int(dispatch_id),
-                    reason,
-                    task_class or "-",
-                )
+        for reason, count, sample in rows:
+            ids = [int(i) for i in (sample or [])]
+            logger.warning(
+                "pilot filter: %s — %d queued row(s) not claimable (oldest: %s)",
+                reason,
+                int(count),
+                ", ".join(str(i) for i in ids) or "-",
+            )
+            for dispatch_id in ids:
+                if _should_log_skip(dispatch_id, str(reason)):
+                    logger.warning("pilot filter skipped dispatch %d: %s", dispatch_id, reason)
 
     def ack(self, dispatch_id: int, *, now: datetime | None = None) -> bool:
         """Stamp ``payload.acked_at`` so a stale row becomes claimable again.
