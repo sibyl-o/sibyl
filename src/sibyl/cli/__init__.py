@@ -2373,6 +2373,16 @@ def dispatch_sweep_drafts(
     dispatch_sweep_drafts_impl(stale_hours, no_comment, json_out)
 
 
+@dispatch_app.command("ack")
+def dispatch_ack(
+    dispatch_id: int = typer.Argument(help="Dispatch ID to re-acknowledge"),
+) -> None:
+    """Re-acknowledge a stale row (stamps payload.acked_at) so it is claimable again."""
+    from sibyl.cli.dispatch_cli import dispatch_ack_impl
+
+    dispatch_ack_impl(dispatch_id)
+
+
 @dispatch_app.command("seed")
 def dispatch_seed(
     plan: str = typer.Option(

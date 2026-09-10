@@ -59,6 +59,8 @@ Cross-process status changes fan out to the ops dashboard in real time via
 | `reconcile.py` | **Idle-time PR self-healing.** When the worker has no task to claim, scans its own still-open PRs: reruns unrelated-shard CI **flakes** once (`gh run rerun --failed`), merges any that went green (safe-path + automerge), and escalates **genuine** failures. Pure `classify_failure`/`decide`; merge gate is independent of the flake classifier (never merges while any check is red). Closes the gap where a flake left a green-able PR stuck red until a human reran it. |
 | `pr_merge_consumer.py` | Applies operator-confirmed/denied `PR` chat-actions via `gh` (merge on ✅, close on ❌). Runs every 60s via `sibyl chatops consume`. |
 | `notify_listener.py` | `DispatchTasksListener` — daemon thread that LISTENs on `dispatch_tasks_changed` and forwards to the dashboard's in-process event bus. |
+| `plan_seed.py` | **Committed-plan intake** (pilot, proposal 2026-09-09 step 6). `sibyl dispatch seed --plan <path> --class <docs\|tests\|lint\|code>` turns the unchecked `- [ ]` lines of a plan under `docs/superpowers/plans/*.md` or `.claude/handoff/<date>/master_plan.md` into queue rows stamped `{source, source_sha (git blob at HEAD), task_index, class, seeded_at, acked_at}`; `subtask_brief` = pointer to the plan + the task line + the plan's `## Global Constraints` block. Refuses (exit 2) a dirty/untracked/off-path file — input is committed artifacts, not a working tree. Idempotent on `(source_sha, task_index)`; a re-committed plan gets fresh rows and its still-open old-sha rows are cancelled `plan_superseded`. |
+| `batch_report.py` | **The daily batch the operator merges from** (pilot). `sibyl dispatch batch-report [--since-hours 24] [--json] [--post]`: one row per open autodev PR (head `claude/dispatch-*` OR label `auto-dev`) — age, `classify_diff` over the COMPLETE paginated file list, CI state (fail-closed like `reconcile.decide`), whether `pr_review.py` left a posted+consistent+head-bound+APPROVE attestation, and the queue row's `class`/`source`. Verdict `merge` ONLY IF safe ∧ CI green ∧ that attestation, else `hold` with every failing leg named. PRs quiet for longer than the window are still listed by number. **Never merges, readies, comments or closes**; `--post` sends the plain-text rendering through the verdict-shepherd `TelegramTransport` (no new channel). No timer ships — see "Pilot mode". |
 | `draft_sweep.py` | **Draft-rot escalation** (observe-only, ADR-005). DRAFT PRs are invisible to both `automerge` and `reconcile`, so a fix needing a human decision has no aging alarm — the 2026-07-09 audit found the same incident ticketed twice (OPS #2146→#2160) while its fix (#1204) rotted as a draft. Daily `sibyl dispatch sweep-drafts` (`sibyl-dispatch-draft-sweep.timer`, 13:10 UTC) flags dispatch drafts older than `SIBYL_DRAFT_SWEEP_STALE_HOURS` (48h) and any pair of open drafts with overlapping changed files (likely re-ticketed duplicates): WARNING logs + one webhook summary + ONE marker-deduped PR comment (fail-closed — comment-lookup failure means no comment, never spam). Artifact `data/dispatch_draft_sweep.json`. One opt-in actuation, `SIBYL_DRAFT_SWEEP_AUTOREADY=1` (default OFF): a stale, NON-overlapping draft whose *remote* CI is fully green and whose diff is safe-path per `automerge.classify_diff` has outlived its needs-human reason (drafts exist because the LOCAL gate was red; green remote CI means the redness didn't reproduce) — it's flipped to ready and the existing reconcile/automerge gates own the merge. The sweep itself never merges/closes. |
 
 ## Lifecycle and status arc
@@ -189,6 +191,46 @@ line, and the comment ends with a machine-greppable marker
 gate can parse CRITICAL/HIGH counts — that wiring is deliberately **not**
 done here (parsing contract only).
 
+## Pilot mode (proposal 2026-09-09 step 6 — minimal autonomy)
+
+What holds, and where:
+
+- **WIP = 1** — by fleet shape, not a knob: one non-templated
+  `sibyl-dispatch-worker.service` (`--max-tasks 1`), one
+  `sibyl-dispatch-listener.service` driver that `_drain`s serially, no worker
+  timer alongside it. Pinned by `tests/unit/dispatch/test_pilot_units.py`.
+  (`scripts/auto_dev_supervisor.sh`'s `SIBYL_AUTODEV_CONCURRENCY` is the
+  Mac-only manual driver and is outside the fleet.)
+- **No auto-merge** — twice over: `automerge.AUTOMERGE_SUSPENDED = True` in
+  code and `SIBYL_AUTODEV_AUTOMERGE=0` in both driver units. Nothing in the
+  pilot adds a third switch or weakens either.
+- **Input from committed artifacts** — `sibyl dispatch seed` (above). Rows
+  carry the plan's blob sha; a plan edited after seeding supersedes its rows.
+- **Claim-time filter** (`queue.claim_next`, the ONLY hot-path change) — two
+  env predicates read at call time and applied as SQL `WHERE` terms of the
+  `FOR UPDATE SKIP LOCKED` claim (JSONB payload; a rejected row is never
+  locked): `SIBYL_AUTODEV_PILOT_CLASSES` (comma list; unset = filter off;
+  set = only rows whose `payload.class` is in the set — an unclassified row
+  is NOT claimable) and `SIBYL_AUTODEV_MAX_TASK_AGE_DAYS` (default 14; a row
+  whose `payload.acked_at` — else `created_at` — is older is `stale_needs_ack`
+  until `sibyl dispatch ack <id>`). Skipped rows are enumerated by a
+  read-only SELECT and logged once per row per reason per hour, never
+  silently. `scripts/ops_tickets_to_dispatch.py` stamps `class=ops` on every
+  row it routes, so the auto-filed channel is excluded from a pilot set by
+  name, not by an absent key.
+- **Daily batch, not piecemeal taps** — both driver units set
+  `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0` (no per-PR Telegram nudge; PRs
+  accumulate on GitHub) and the operator reviews from
+  `sibyl dispatch batch-report`. No timer ships with the pilot; to get the
+  batch at 09:00 ET add a user-scope oneshot pair mirroring
+  `sibyl-dispatch-draft-sweep.{service,timer}` with
+  `ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl dispatch batch-report --post`
+  and `OnCalendar=*-*-* 13:00 UTC` (14:00 UTC once EST returns).
+- **One panel round with the oracle dump** — that is `SIBYL_AUTODEV_PR_REVIEW=1`
+  (`worker._maybe_review_pr`) plus the `state_brief` argument being added to
+  the panel bridge on branch `claude/doctor-state-2026-09-09`; the pilot does
+  not wire `state_brief` itself.
+
 ## Environment knobs
 
 ### Worker / dispatch (`worker.py`, `scripts/dispatch_worker.py`)
@@ -196,6 +238,8 @@ done here (parsing contract only).
 | Var | Default | Effect |
 |-----|---------|--------|
 | `SIBYL_DISPATCH_WORKER` | `0` | Must be `1` to enable the worker (or pass `--force`); guards against a stray `daemon-reload`. |
+| `SIBYL_AUTODEV_PILOT_CLASSES` | unset | Pilot claim filter (`queue.claim_next`). Unset = off. Set = comma list of claimable `payload.class` values; rows without a class are not claimable; set-but-empty = pause (nothing claims). Both driver units ship `docs,tests,lint`. |
+| `SIBYL_AUTODEV_MAX_TASK_AGE_DAYS` | `14` | Rows not acknowledged (`payload.acked_at`, else `created_at`) within this many days are skipped `stale_needs_ack` until `sibyl dispatch ack <id>`. `0`/negative disables. Applies whether or not the class filter is on. |
 | `SIBYL_AUTODEV_MAX_ITERS` | `4` | Iterate-to-green fix-up turns before handing off a `[needs-human]` draft PR. |
 | `SIBYL_AUTODEV_AUTOMERGE` | `0` | `1` enables conditional *silent* auto-merge (safe-path + green CI). The supervisor exports `1`; the gmk oneshot worker leaves it off. |
 | `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL` | `1` | `0` makes autodev purely PR-opening: the PR opens and waits on GitHub as the review queue, but no `PR` chat-action / Telegram tap-to-approve nudge is emitted (nothing prompts a one-tap `chatops resolve --confirm` merge). PRs accumulate for batch review. Use during a release freeze. Independent of `AUTOMERGE`. |
@@ -241,8 +285,17 @@ the gate.
   items tagged with a trailing `(auto-dev)` marker. Idempotent (skips
   codes that already have a non-cancelled task); `--dry-run` to preview.
 - **Worker** — `scripts/dispatch_worker.py`: oneshot CLI/systemd wrapper
-  around `worker.run_once()`. Exit codes: `0` processed a task, `2` queue
+  around `worker.run_once()`. Exit codes: `0` processed a task, `42` queue
   empty, `3` disabled. Flags: `--max-tasks`, `--dry-run`, `--force`.
+- **Committed-plan seeder** — `sibyl dispatch seed --plan <path> --class
+  <docs|tests|lint|code> [--dry-run] [--json]` (`plan_seed.py`); exit 2 on a
+  dirty/untracked/off-path plan.
+- **Daily batch** — `sibyl dispatch batch-report [--since-hours 24] [--json]
+  [--post]` (`batch_report.py`); exit 1 if `gh pr list` failed or a `--post`
+  was not confirmed. **Never merges.**
+- **Re-acknowledge** — `sibyl dispatch ack <id>` stamps `payload.acked_at`
+  so a `stale_needs_ack` row is claimable again; exit 1 if no non-terminal
+  row has that id.
 - **Supervisor** — `scripts/auto_dev_supervisor.sh`: the Mac driver that
   tops up the queue from TODOS.md and runs concurrent worker passes inside
   an active window. Wrap in `caffeinate -i` so display-sleep doesn't pause it.

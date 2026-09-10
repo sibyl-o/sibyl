@@ -15,6 +15,15 @@ Environment=SIBYL_DISPATCH_WORKER=0
 # unattended auto-merge. Flip to =1 to re-enable complement-mode safe-path
 # auto-merge (safe-path + full-CI-green PRs squash-merge silently).
 Environment=SIBYL_AUTODEV_AUTOMERGE=0
+# Pilot (proposal 2026-09-09 step 6 — minimal autonomy). Batch review instead
+# of per-PR taps: the PR opens and waits on GitHub; `sibyl dispatch
+# batch-report` is the daily review surface. No merge nudge, no auto-merge.
+Environment=SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0
+# Pilot claim filter (dispatch/queue.py): only rows whose payload.class is in
+# this set are claimable (seeded via `sibyl dispatch seed --class …`). Rows
+# without a class — and ops-ticket rows, which carry class=ops — are skipped
+# and logged with a reason, never claimed. Must match the listener unit.
+Environment=SIBYL_AUTODEV_PILOT_CLASSES=docs,tests,lint
 # Reasoning-effort tier for each headless claude turn (claude_resilient.py).
 # "max" = deepest reasoning, no token-spend cap — affordable here because the
 # dispatch queue (TODOS.md) bounds how many tasks ever run. Dial back with

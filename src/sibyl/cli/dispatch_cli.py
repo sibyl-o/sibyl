@@ -188,6 +188,21 @@ def dispatch_stats_impl(window_hours: int, json_out: bool) -> None:
     console.print(table)
 
 
+def dispatch_ack_impl(dispatch_id: int) -> None:
+    """sibyl dispatch ack <id>.
+
+    Stamps ``payload.acked_at = now`` so a row older than
+    ``SIBYL_AUTODEV_MAX_TASK_AGE_DAYS`` becomes claimable again. Exit 1 when
+    no non-terminal row has that id.
+    """
+    from sibyl.dispatch.queue import DispatchQueue
+
+    if not DispatchQueue().ack(dispatch_id):
+        console.print(f"[red]no non-terminal dispatch {dispatch_id} to ack[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]acked dispatch {dispatch_id}[/] (re-acknowledgement clock reset)")
+
+
 def dispatch_seed_impl(
     plan: str,
     task_class: str,
