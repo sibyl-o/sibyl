@@ -137,6 +137,8 @@ All bootstraps:
 | **Config Templates** | |
 | `config.prod.toml` | Production live trading config (NFL + crypto, Kalshi + Polymarket) |
 | `config.paper-crypto.toml` | Production paper trading config (crypto-only on mini PC) |
+| **Unit EnvironmentFiles** | |
+| `env/dispatch-pilot.env` | Dispatch-pilot knobs, read by BOTH dispatch driver units via an `EnvironmentFile=` line placed AFTER `/etc/sibyl/env` — `systemd.exec(5)`: *"Settings from these files override settings made with `Environment=`"*, so a unit `Environment=` line could not have flipped `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL` (already set in `/etc/sibyl/env`). Ships PAUSED (`SIBYL_AUTODEV_PILOT_CLASSES=`); the operator edits it and restarts the listener to start the pilot. See `src/sibyl/dispatch/README.md` § Pilot mode. |
 | **Database Tuning** | |
 | `postgresql-sibyl.conf` | PG config: 16GB shared_buffers, NVMe-tuned, aggressive autovacuum |
 | `sysctl-postgresql.conf` | Kernel sysctl: 8448 huge pages for 16GB shared_buffers |

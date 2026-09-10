@@ -43,6 +43,11 @@ DEFAULT_MAX_CONVERT = 3
 # so converting can't outrun the single autodev worker.
 DEFAULT_MAX_ACTIVE = 5
 _PARENT_SESSION = "auto:ops-tickets-to-dispatch"
+# payload.class stamped on every routed row. NOT one of the seedable pilot
+# classes (docs/tests/lint/code) on purpose: an ops ticket is auto-filed
+# work, and the pilot's claim filter (SIBYL_AUTODEV_PILOT_CLASSES) excludes it
+# by name rather than by the accident of an absent key.
+OPS_TASK_CLASS = "ops"
 
 # Kill-switch reasons that are *known, well-characterized, operator-gated benign
 # false-positives*: a ``kill_switch_no_playbook`` gap ticket for one of these is
@@ -216,7 +221,16 @@ def convert_one(
             dispatch.enqueue(
                 parent_session=_PARENT_SESSION,
                 subtask_brief=_brief(ticket_id, payload),
-                payload={"ops_ticket_id": ticket_id, "ops_signature": sig, "origin": "ops_ticket"},
+                # ``class`` is the pilot claim-filter key (dispatch/queue.py):
+                # ops rows are EXPLICITLY classified "ops" so their exclusion
+                # from a pilot set like ``docs,tests,lint`` is a decision the
+                # journal can show, not an accident of a missing key.
+                payload={
+                    "ops_ticket_id": ticket_id,
+                    "ops_signature": sig,
+                    "origin": "ops_ticket",
+                    "class": OPS_TASK_CLASS,
+                },
                 priority=4,
             )
         )
