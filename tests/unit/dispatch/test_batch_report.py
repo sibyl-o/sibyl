@@ -34,15 +34,21 @@ from sibyl.dispatch.batch_report import (
     PANEL_POSTED,
     PANEL_STALE,
     PANEL_UNKNOWN,
+    PANEL_UNTRUSTED,
+    PR_LIST_LIMIT,
+    REASON_LIST_TRUNCATED,
     VERDICT_HOLD,
     VERDICT_MERGE,
+    PRComment,
     build_report,
     ci_state,
     decide,
     is_autodev_pr,
     panel_state,
+    parse_panel_record,
     parse_review_marker,
     post_report,
+    record_authors,
     render_markdown,
     render_text,
     tasks_by_pr_number,
@@ -51,6 +57,24 @@ from sibyl.dispatch.reconcile import Check
 
 NOW = datetime(2026, 9, 10, 13, 0, tzinfo=UTC)
 HEAD = "0123456789abcdef0123456789abcdef01234567"
+OTHER_HEAD = "fedcba9876543210fedcba9876543210fedcba98"
+# The authenticated gh account `record_authors` falls back to, and therefore
+# the only login whose panel record counts unless the env names others.
+OWNER = "raold"
+TRUSTED = frozenset({OWNER})
+
+
+def _record(sha: str = HEAD, *, verdict: str = "MERGEABLE") -> str:
+    """A #2169-contract panel record comment body."""
+    return f"Panel round 1 folded.\n\nPANEL-VERDICT: {verdict} head={sha}\n"
+
+
+def _c(body: str, author: str = OWNER) -> PRComment:
+    return PRComment(author=author, body=body)
+
+
+def _cs(bodies: list[str], author: str = OWNER) -> list[PRComment]:
+    return [_c(b, author) for b in bodies]
 
 
 def _marker(**over: str) -> str:
@@ -106,12 +130,14 @@ class _FakeGh:
         *,
         files_by_pr: dict[int, list[str] | None] | None = None,
         checks_by_pr: dict[int, list[dict[str, Any]] | None] | None = None,
-        comments_by_pr: dict[int, list[str] | None] | None = None,
+        comments_by_pr: dict[int, list[str] | list[tuple[str, str]] | None] | None = None,
+        login: str | None = OWNER,
     ) -> None:
         self.list_payload = list_payload
         self.files_by_pr = files_by_pr or {}
         self.checks_by_pr = checks_by_pr or {}
         self.comments_by_pr = comments_by_pr or {}
+        self.login = login
         self.calls: list[list[str]] = []
 
     def __call__(self, args: list[str]) -> tuple[int, str, str]:
@@ -120,6 +146,11 @@ class _FakeGh:
             if self.list_payload is None:
                 return 1, "", "boom"
             return 0, json.dumps(self.list_payload), ""
+        if args[:2] == ["api", "user"]:
+            # The author allowlist fallback: `gh api user --jq .login`.
+            if self.login is None:
+                return 1, "", "gh not authenticated"
+            return 0, self.login + "\n", ""
         if args[0] == "api" and "/files" in args[1]:
             pr = int(args[1].rsplit("/", 2)[-2])
             files = self.files_by_pr.get(pr, ["docs/x.md"])
@@ -135,7 +166,13 @@ class _FakeGh:
             bodies = self.comments_by_pr.get(int(args[2]), [_marker()])
             if bodies is None:
                 return 1, "", "boom"
-            return 0, json.dumps({"comments": [{"body": b} for b in bodies]}), ""
+            payload = [
+                {"author": {"login": b[0]}, "body": b[1]}
+                if isinstance(b, tuple)
+                else {"author": {"login": OWNER}, "body": b}
+                for b in bodies
+            ]
+            return 0, json.dumps({"comments": payload}), ""
         return 1, "", f"unexpected: {args}"
 
     def mutating_calls(self) -> list[list[str]]:
@@ -172,48 +209,135 @@ class TestCiState:
         assert ci_state([Check("a", "weird")]) == CI_INDETERMINATE
 
 
+def _panel(bodies, head=HEAD, *, authors=TRUSTED, author=OWNER):
+    """`panel_state` over comment bodies attributed to one author."""
+    if bodies is None:
+        return panel_state(None, head, authors=authors)
+    return panel_state(_cs(bodies, author), head, authors=authors)
+
+
 class TestPanelState:
     def test_absent(self) -> None:
-        assert panel_state(["just a human comment"], HEAD) == PANEL_ABSENT
-        assert panel_state([], HEAD) == PANEL_ABSENT
+        assert _panel(["just a human comment"]) == PANEL_ABSENT
+        assert _panel([]) == PANEL_ABSENT
 
     def test_unknown_when_unreadable_or_full_page(self) -> None:
-        assert panel_state(None, HEAD) == PANEL_UNKNOWN
-        assert panel_state(["x"] * 100, HEAD) == PANEL_UNKNOWN
+        assert _panel(None) == PANEL_UNKNOWN
+        assert _panel(["x"] * 100) == PANEL_UNKNOWN
 
     def test_posted(self) -> None:
-        assert panel_state(["hi", _marker()], HEAD) == PANEL_POSTED
+        assert _panel(["hi", _marker()]) == PANEL_POSTED
 
     def test_stale_sha(self) -> None:
-        assert panel_state([_marker(sha="deadbeefcafe")], HEAD) == PANEL_STALE
-        assert panel_state([_marker(sha="unknown")], HEAD) == PANEL_STALE
+        assert _panel([_marker(sha="deadbeefcafe")]) == PANEL_STALE
+        assert _panel([_marker(sha="unknown")]) == PANEL_STALE
 
     def test_inconsistent(self) -> None:
-        assert panel_state([_marker(consistent="0")], HEAD) == PANEL_INCONSISTENT
+        assert _panel([_marker(consistent="0")]) == PANEL_INCONSISTENT
 
     def test_degraded_statuses(self) -> None:
-        assert panel_state([_marker(status="panel_failed")], HEAD) == "degraded:panel_failed"
-        assert panel_state([_marker(status="skipped_too_large")], HEAD) == (
-            "degraded:skipped_too_large"
-        )
+        assert _panel([_marker(status="panel_failed")]) == "degraded:panel_failed"
+        assert _panel([_marker(status="skipped_too_large")]) == "degraded:skipped_too_large"
 
     def test_legacy_v1_marker_is_not_a_pass(self) -> None:
         legacy = "<!-- review: critical=0 high=0 medium=0 low=0 -->"
-        assert panel_state([legacy], HEAD) == "degraded:legacy_marker"
+        assert _panel([legacy]) == "degraded:legacy_marker"
 
     def test_request_changes_is_not_a_pass(self) -> None:
-        assert panel_state([_marker(verdict="request_changes")], HEAD) == (
-            "not_approved:request_changes"
-        )
+        assert _panel([_marker(verdict="request_changes")]) == "not_approved:request_changes"
 
     def test_newest_marker_wins(self) -> None:
-        assert panel_state([_marker(sha="deadbeefcafe"), _marker()], HEAD) == PANEL_POSTED
-        assert panel_state([_marker(), _marker(sha="deadbeefcafe")], HEAD) == PANEL_STALE
+        assert _panel([_marker(sha="deadbeefcafe"), _marker()]) == PANEL_POSTED
+        assert _panel([_marker(), _marker(sha="deadbeefcafe")]) == PANEL_STALE
 
     def test_parse_marker_fields(self) -> None:
         assert parse_review_marker("no marker") is None
         fields = parse_review_marker(_marker(low="3"))
         assert fields is not None and fields["low"] == "3" and fields["status"] == "posted"
+
+
+class TestPanelRecordContract:
+    """R11 — the #2169 record line, full-sha EQUALITY, author allowlisted."""
+
+    def test_record_line_on_this_head_is_posted(self) -> None:
+        assert _panel([_record()]) == PANEL_POSTED
+
+    def test_record_line_for_another_head_is_stale(self) -> None:
+        assert _panel([_record(OTHER_HEAD)]) == PANEL_STALE
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "PANEL-VERDICT: MERGEABLE head=\n",  # the empty-sha forgery
+            "PANEL-VERDICT: MERGEABLE head=0123456789ab\n",  # 12-char prefix
+            f"PANEL-VERDICT: MERGEABLE head={HEAD[:39]}\n",  # 39 chars
+            f"PANEL-VERDICT: MERGEABLE head={HEAD}0\n",  # 41 chars
+            f"PANEL-VERDICT: HOLD head={HEAD}\n",  # not MERGEABLE
+            f"see PANEL-VERDICT: MERGEABLE head={HEAD}\n",  # not at line start
+        ],
+    )
+    def test_short_empty_or_wrong_verdict_never_parses(self, body: str) -> None:
+        """`head_sha.startswith("")` was True — a bare `sha=` vouched for
+        every commit. The regex now demands exactly 40 hex on its own line,
+        so there is nothing for an equality test to be lenient about."""
+        assert parse_panel_record(body) is None
+        assert _panel([body]) == PANEL_ABSENT
+
+    def test_prefix_of_the_head_is_not_equality(self) -> None:
+        """A 40-char sha that is merely a *prefix-compatible* different
+        commit still fails: the comparison is `==`, not `startswith`."""
+        near = HEAD[:39] + ("f" if HEAD[39] != "f" else "0")
+        assert _panel([_record(near)]) == PANEL_STALE
+
+    def test_case_insensitive_sha(self) -> None:
+        assert _panel([_record(HEAD.upper())]) == PANEL_POSTED
+
+    def test_record_from_an_untrusted_author_is_not_a_pass(self) -> None:
+        """An attestation anyone can write is not an attestation."""
+        assert _panel([_record()], author="drive-by-contributor") == PANEL_UNTRUSTED
+
+    def test_marker_from_an_untrusted_author_is_not_a_pass(self) -> None:
+        assert _panel([_marker()], author="drive-by-contributor") == PANEL_UNTRUSTED
+
+    def test_trusted_record_wins_over_an_untrusted_one(self) -> None:
+        comments = [_c(_record(OTHER_HEAD), "stranger"), _c(_record(), OWNER)]
+        assert panel_state(comments, HEAD, authors=TRUSTED) == PANEL_POSTED
+
+    def test_untrusted_is_distinguishable_from_absent(self) -> None:
+        assert _panel(["nothing here"], author="stranger") == PANEL_ABSENT
+
+    def test_record_line_outranks_a_stale_marker(self) -> None:
+        assert _panel([_marker(sha="deadbeefcafe"), _record()]) == PANEL_POSTED
+
+    def test_empty_author_allowlist_trusts_nobody(self) -> None:
+        assert panel_state(_cs([_record()]), HEAD, authors=frozenset()) == PANEL_UNTRUSTED
+
+    def test_author_match_is_case_insensitive(self) -> None:
+        assert panel_state(_cs([_record()], "RaOlD"), HEAD, authors=TRUSTED) == PANEL_POSTED
+
+
+class TestRecordAuthors:
+    def test_env_allowlist_wins(self, monkeypatch) -> None:
+        monkeypatch.setenv("SIBYL_PANEL_RECORD_AUTHORS", " Alice , bob ,")
+        assert record_authors(_FakeGh([])) == frozenset({"alice", "bob"})
+
+    def test_falls_back_to_the_authenticated_gh_account(self, monkeypatch) -> None:
+        monkeypatch.delenv("SIBYL_PANEL_RECORD_AUTHORS", raising=False)
+        assert record_authors(_FakeGh([], login="RaOlD")) == frozenset({"raold"})
+
+    def test_unresolvable_allowlist_trusts_nobody(self, monkeypatch) -> None:
+        """Fail-closed in the direction that never merges."""
+        monkeypatch.delenv("SIBYL_PANEL_RECORD_AUTHORS", raising=False)
+        assert record_authors(_FakeGh([], login=None)) == frozenset()
+        assert record_authors(None) == frozenset()
+
+    def test_a_raising_gh_runner_still_trusts_nobody(self, monkeypatch) -> None:
+        monkeypatch.delenv("SIBYL_PANEL_RECORD_AUTHORS", raising=False)
+
+        def _boom(_args):
+            raise OSError("gh missing")
+
+        assert record_authors(_boom) == frozenset()
 
 
 class TestDecide:
@@ -247,6 +371,15 @@ class TestDecide:
                 assert f"ci:{ci}" in reason
             if panel != PANEL_POSTED:
                 assert f"panel:{panel}" in reason
+        assert REASON_LIST_TRUNCATED not in reason
+
+    def test_a_truncated_listing_holds_an_otherwise_perfect_row(self) -> None:
+        """R7: if the listing cannot be proven complete, no row may say merge
+        — an omitted PR is invisible, and 'merge' on a partial view is a
+        claim about a whole the tool never saw."""
+        got, reason = decide(SAFE, CI_GREEN, PANEL_POSTED, list_truncated=True)
+        assert got == VERDICT_HOLD
+        assert reason.startswith(REASON_LIST_TRUNCATED)
 
 
 class TestTaskJoin:
@@ -297,13 +430,16 @@ class TestBuildReport:
         ]
         rep = build_report(gh_runner=gh, tasks=tasks, now=NOW, since_hours=24.0)
         assert rep is not None
-        assert [r.number for r in rep.rows] == [10, 11, 14]
+        # R8: every open autodev PR is evaluated, #12 (outside the window) too.
+        assert [r.number for r in rep.rows] == [10, 11, 12, 14]
         assert rep.older == [12]
+        assert rep.truncated is False
         by = {r.number: r for r in rep.rows}
         assert by[10].verdict == VERDICT_MERGE and by[10].classification == SAFE
         assert by[10].dispatch_id == 45 and by[10].task_class == "docs"
         assert by[10].task_source == "docs/superpowers/plans/p.md"
         assert by[10].age_hours == pytest.approx(3.0)
+        assert by[10].new_since is True
         assert by[11].verdict == VERDICT_HOLD and "paths:needs_human" in by[11].reason
         assert by[11].task_class == "code" and by[11].task_source is None
         # #14: unreadable files → unknown paths, red CI, stale panel — all three named
@@ -312,9 +448,27 @@ class TestBuildReport:
         assert "paths:unknown" in by[14].reason and "ci:red" in by[14].reason
         assert f"panel:{PANEL_STALE}" in by[14].reason
         assert by[14].dispatch_id is None
-        assert rep.n_merge == 1 and rep.n_hold == 2
+        assert rep.n_merge == 2 and rep.n_hold == 2
         # THE invariant: nothing mutating was ever issued.
         assert gh.mutating_calls() == []
+
+    def test_older_prs_are_evaluated_not_reduced_to_a_number(self) -> None:
+        """R8: before this, a PR quiet for >24h was appended to `older` and
+        `continue`d — the operator saw a number with no paths/CI/panel legs
+        and could not tell an unevaluated PR from a genuinely-held one."""
+        gh = _FakeGh(
+            [_pr(12, created="2026-09-01T10:00:00Z", updated="2026-09-01T10:00:00Z")],
+            files_by_pr={12: ["src/sibyl/risk/kill_switch.py"]},
+        )
+        rep = build_report(gh_runner=gh, tasks=None, now=NOW, since_hours=24.0)
+        assert rep is not None
+        assert rep.older == [12]
+        row = rep.rows[0]
+        assert row.number == 12 and row.new_since is False
+        assert row.classification == NEEDS_HUMAN  # actually classified
+        assert row.ci == CI_GREEN and row.panel == PANEL_POSTED
+        assert "paths:needs_human" in row.reason
+        assert row.as_dict()["new_since"] is False
 
     def test_window_zero_includes_everything(self) -> None:
         gh = _FakeGh([_pr(12, created="2026-09-01T10:00:00Z", updated="2026-09-01T10:00:00Z")])
@@ -325,6 +479,38 @@ class TestBuildReport:
         gh = _FakeGh([_pr(12, updated="garbage")])
         rep = build_report(gh_runner=gh, tasks=None, now=NOW, since_hours=24.0)
         assert rep is not None and [r.number for r in rep.rows] == [12]
+        assert rep.older == []
+
+    def test_full_listing_page_marks_truncated_and_holds_every_row(self) -> None:
+        """R7: `pr list` returning the full budget is not proof of
+        exhaustion, so the report says so and no row may read merge."""
+        gh = _FakeGh([_pr(n) for n in range(1, PR_LIST_LIMIT + 1)])
+        rep = build_report(gh_runner=gh, tasks=None, now=NOW, since_hours=0)
+        assert rep is not None
+        assert rep.truncated is True and rep.as_dict()["truncated"] is True
+        assert rep.n_merge == 0
+        assert all(REASON_LIST_TRUNCATED in r.reason for r in rep.rows)
+        assert "truncated=true" in render_markdown(rep)
+
+    def test_list_asks_for_the_full_exhaustion_budget(self) -> None:
+        gh = _FakeGh([_pr(10)])
+        build_report(gh_runner=gh, tasks=None, now=NOW)
+        list_call = next(c for c in gh.calls if c[:2] == ["pr", "list"])
+        assert "--limit" in list_call
+        assert list_call[list_call.index("--limit") + 1] == str(PR_LIST_LIMIT)
+
+    def test_rename_out_of_a_guarded_tree_classifies_needs_human(self) -> None:
+        """R2: GitHub reports a rename as ONE entry whose `filename` is the
+        DESTINATION. Classifying destinations alone read
+        `git mv src/sibyl/risk/x.py docs/x.md` as a safe docs edit."""
+        gh = _FakeGh([_pr(10)], files_by_pr={10: ["docs/x.md", "src/sibyl/risk/x.py"]})
+        rep = build_report(gh_runner=gh, tasks=None, now=NOW)
+        assert rep is not None
+        assert rep.rows[0].classification == NEEDS_HUMAN
+        assert rep.rows[0].verdict == VERDICT_HOLD
+        files_call = next(c for c in gh.calls if c[0] == "api" and "/files" in c[1])
+        # The jq expression must emit BOTH ends of a rename.
+        assert ".previous_filename" in files_call[-1] and ".filename" in files_call[-1]
 
     def test_per_pr_gh_failures_degrade_that_row_to_hold(self) -> None:
         gh = _FakeGh([_pr(10)], checks_by_pr={10: None}, comments_by_pr={10: None})
@@ -361,24 +547,27 @@ class TestRender:
     def test_markdown(self) -> None:
         md = render_markdown(self._report())
         assert md.startswith(
-            "## autodev batch — 2026-09-10 13:00 UTC · window 24h · 2 PR(s): 1 merge / 1 hold"
+            "## autodev batch — 2026-09-10 13:00 UTC · new-since 24h · 3 PR(s): 2 merge / 1 hold"
         )
-        assert "| PR | title | age | paths | CI | panel | task | verdict |" in md
+        assert "| PR | title | age | new | paths | CI | panel | task | verdict |" in md
         assert (
-            "| #10 | dispatch 45: sync README | 3h | safe | green | posted | d45 · docs | **merge** |"
-            in md
+            "| #10 | dispatch 45: sync README | 3h | · | safe | green | posted "
+            "| d45 · docs | **merge** |" in md
         )
         assert "touch \\| risk" in md  # pipe escaped inside the table
         assert "- #10 verdict: merge" in md
         assert "- #11 verdict: hold: paths:needs_human" in md
-        assert "Older open autodev PR(s)" in md and "#12" in md
+        # R8: #12 is a full row AND is annotated as quiet, not demoted to a number.
+        assert "- #12 verdict: merge" in md
+        assert "no activity in the last 24h: #12" in md
+        assert "truncated" not in md
         assert "This report never merges" in md
 
     def test_text(self) -> None:
         txt = render_text(self._report())
         assert "#10 MERGE" in txt and "#11 HOLD — paths:needs_human" in txt
         assert "https://github.com/sibyl-o/sibyl/pull/10" in txt
-        assert "Older, no activity in window: #12" in txt
+        assert "No activity in the last 24h (still evaluated above): #12" in txt
         assert "|" not in txt.replace("touch | risk", "")  # no table markup for Telegram
 
     def test_empty(self) -> None:

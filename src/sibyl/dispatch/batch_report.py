@@ -8,18 +8,27 @@ the worker stops emitting per-PR Telegram taps too, so autodev PRs simply
 accumulate on GitHub. This module is the review surface for that pile: one
 row per open autodev PR, and a verdict the tool COMPUTES but never ACTS on.
 
-Per PR: number, title, age, ``classify_diff`` over the COMPLETE changed-file
+Per PR: number, title, age, ``classify_diff`` over the COMPLETE changed-path
 list (the deterministic path classifier — never judgment), CI state from
-``gh pr checks``, whether the in-loop panel review (``pr_review.py``) left a
-passing attestation on the CURRENT head sha, and the queue row's pilot
-``class`` / ``source`` when the PR maps back to a dispatch task.
+``gh pr checks``, whether a panel record vouches for the CURRENT head sha,
+and the queue row's pilot ``class`` / ``source`` when the PR maps back to a
+dispatch task.
+
+EVERY open autodev PR is evaluated in full (panel R8). ``--since-hours``
+only annotates which ones have been active recently; an older PR is not
+reduced to a bare number, because "hold" on an unevaluated PR and "hold" on
+an evaluated one are different facts and the operator cannot tell them
+apart. The listing itself is paginated to exhaustion (R7); if it cannot be
+proven exhaustive the whole report is marked ``truncated`` and EVERY verdict
+becomes ``hold(list:truncated)`` — a report that silently omitted a PR would
+be worse than one that says it might have.
 
 The verdict is ``merge`` ONLY IF every leg holds — safe paths ∧ CI green ∧
-a posted, consistent, head-bound, APPROVE panel attestation — otherwise
-``hold`` with every failing leg named. **This tool never merges, readies,
-comments on, or closes anything.** ``--post`` sends the text rendering to
-the operator's Telegram through the existing :class:`TelegramTransport`;
-that is the only side effect it has.
+a head-bound panel record from an allowlisted author — otherwise ``hold``
+with every failing leg named. **This tool never merges, readies, comments
+on, or closes anything.** ``--post`` sends the text rendering to the
+operator's Telegram through the existing :class:`TelegramTransport`; that is
+the only side effect it has.
 
 Everything that touches GitHub goes through the injectable ``gh_runner``
 (the ``automerge.GhRunner`` shape), so the whole report is unit-testable
@@ -29,6 +38,7 @@ offline; the queue lookup is a plain list the caller passes in.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -36,7 +46,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sibyl.dispatch.automerge import SAFE, GhRunner, classify_diff
-from sibyl.dispatch.draft_sweep import DISPATCH_HEAD_PREFIX, _full_changed_files, _hours_since
+from sibyl.dispatch.draft_sweep import DISPATCH_HEAD_PREFIX, full_changed_files, hours_since
 from sibyl.dispatch.queue import DispatchTask
 from sibyl.dispatch.reconcile import Check, _gh_json, _pr_checks
 
@@ -60,9 +70,36 @@ AUTODEV_LABEL = "auto-dev"
 # ``<!-- review: v=2 status=posted verdict=approve consistent=1 sha=<12> … -->``
 REVIEW_MARKER_RE = re.compile(r"<!--\s*review:\s*(?P<fields>[^>]*?)\s*-->")
 
+# The panel RECORD contract (#2169): a comment body line, on its own line,
+# naming the FULL head sha it vouches for. Matched with EQUALITY, never a
+# prefix — ``head_sha.startswith(sha)`` is True for a bare ``sha=``, so the
+# old prefix test let an empty field vouch for every commit that ever exists.
+PANEL_VERDICT_RE = re.compile(
+    r"^PANEL-VERDICT:[ \t]*MERGEABLE[ \t]+head=([0-9a-fA-F]{40})[ \t]*$", re.M
+)
+# Shortest ``sha=`` the in-loop marker may carry and still bind a commit.
+# ``worker._maybe_review_pr`` truncates to 12; anything shorter (or non-hex,
+# or the literal ``unknown``) binds nothing and reads STALE.
+MIN_MARKER_SHA_LEN = 12
+_HEX_RE = re.compile(r"^[0-9a-f]+$")
+
+# Comment authors whose panel record counts. A record is an ATTESTATION, and
+# an attestation anyone can write is not one — any drive-by commenter could
+# paste the contract line and flip a row to `merge`. Comma list, case
+# insensitive; unset falls back to the authenticated gh account (the repo
+# owner), resolved once per report. Unresolvable ⇒ EMPTY ⇒ nothing is
+# trusted ⇒ every row holds. Fail-closed in the direction that never merges.
+PANEL_RECORD_AUTHORS_ENV = "SIBYL_PANEL_RECORD_AUTHORS"
+
+# `gh pr list --limit N` pages internally up to N. A full page cannot be
+# proven exhaustive, so it is reported as truncated rather than believed.
+PR_LIST_LIMIT = 1000
+
 DEFAULT_SINCE_HOURS = 24.0
 VERDICT_MERGE = "merge"
 VERDICT_HOLD = "hold"
+# Leg name in a hold reason when the PR listing could not be proven complete.
+REASON_LIST_TRUNCATED = "list:truncated"
 
 # CI states (``ci_state``). Only GREEN can contribute to a merge verdict.
 CI_GREEN = "green"
@@ -78,6 +115,8 @@ PANEL_ABSENT = "absent"
 PANEL_STALE = "stale"
 PANEL_INCONSISTENT = "inconsistent"
 PANEL_UNKNOWN = "unknown"
+# A panel record exists but nobody on the allowlist wrote it.
+PANEL_UNTRUSTED = "untrusted_author"
 
 _PR_NUMBER_RE = re.compile(r"/pull/(\d+)")
 _TITLE_MAX = 60
@@ -95,6 +134,22 @@ class OpenPR:
     labels: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class PRComment:
+    """One PR comment, with the login that wrote it (the R11 author gate)."""
+
+    author: str
+    body: str
+
+
+@dataclass(frozen=True)
+class PRListing:
+    """The open-autodev listing plus whether it could be proven exhaustive."""
+
+    prs: list[OpenPR]
+    truncated: bool = False
+
+
 @dataclass
 class ReportRow:
     number: int
@@ -109,6 +164,9 @@ class ReportRow:
     task_source: str | None
     verdict: str
     reason: str
+    # Activity inside ``since_hours``. Annotation ONLY — every open PR is
+    # evaluated in full regardless (panel R8).
+    new_since: bool = True
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -124,6 +182,7 @@ class ReportRow:
             "task_source": self.task_source,
             "verdict": self.verdict,
             "reason": self.reason,
+            "new_since": self.new_since,
         }
 
 
@@ -132,9 +191,13 @@ class BatchReport:
     generated_at: datetime
     since_hours: float
     rows: list[ReportRow] = field(default_factory=list)
-    # Open autodev PRs with no activity inside the window — still listed by
-    # number so nothing open is ever invisible (the draft-rot lesson).
+    # Open autodev PRs with no activity inside the window. They are FULLY
+    # evaluated and appear in ``rows`` like every other PR (panel R8); this
+    # list is the "not new since" annotation, nothing more.
     older: list[int] = field(default_factory=list)
+    # The `gh pr list` page was full, so the listing cannot be proven
+    # exhaustive: every verdict is forced to hold (panel R7).
+    truncated: bool = False
 
     @property
     def n_merge(self) -> int:
@@ -148,6 +211,7 @@ class BatchReport:
         return {
             "generated_at": self.generated_at.isoformat(),
             "since_hours": self.since_hours,
+            "truncated": self.truncated,
             "n_merge": self.n_merge,
             "n_hold": self.n_hold,
             "rows": [r.as_dict() for r in self.rows],
@@ -196,23 +260,89 @@ def parse_review_marker(body: str) -> dict[str, str] | None:
     return fields
 
 
-def panel_state(comment_bodies: list[str] | None, head_sha: str) -> str:
-    """Did the in-loop panel leave a PASSING attestation for THIS head?
+def parse_panel_record(body: str) -> str | None:
+    """The full head sha of the LAST ``PANEL-VERDICT: MERGEABLE head=<sha>``
+    line in ``body`` (lowercased), or ``None``. The regex demands exactly 40
+    hex characters on their own line, so a truncated or empty sha does not
+    parse at all — there is nothing left for an equality test to be lenient
+    about."""
+    matches = PANEL_VERDICT_RE.findall(body or "")
+    return matches[-1].lower() if matches else None
 
-    ``None`` (comments unreadable) or a full 100-comment page (marker may be
-    off-page) → ``unknown`` — never read as posted. The newest marker wins.
-    A marker is a pass only when ``status=posted``, ``consistent=1``, its
-    ``sha`` is a prefix of the current head, and ``verdict=approve``.
+
+def record_authors(gh_runner: GhRunner | None = None) -> frozenset[str]:
+    """Logins whose panel record counts, lowercased.
+
+    ``SIBYL_PANEL_RECORD_AUTHORS`` (comma list) wins. Unset falls back to the
+    authenticated gh account — on this fleet the repo owner, i.e. the person
+    whose merge is the authorization anyway. If neither resolves the set is
+    EMPTY, which makes every panel record untrusted and every row hold: the
+    failure mode of an unreadable allowlist must never be "trust everyone".
     """
-    if comment_bodies is None or len(comment_bodies) >= 100:
+    raw = os.environ.get(PANEL_RECORD_AUTHORS_ENV)
+    if raw is not None:
+        return frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
+    if gh_runner is None:
+        return frozenset()
+    try:
+        code, out, _err = gh_runner(["api", "user", "--jq", ".login"])
+    except Exception:  # noqa: BLE001 — an unreachable gh must hold, not raise
+        logger.warning("batch-report: gh api user failed — no trusted panel-record author")
+        return frozenset()
+    login = out.strip().lower()
+    if code != 0 or not login:
+        logger.warning("batch-report: could not resolve the gh account for the author allowlist")
+        return frozenset()
+    return frozenset({login})
+
+
+def panel_state(comments: list[PRComment] | None, head_sha: str, *, authors: frozenset[str]) -> str:
+    """Does a panel record from an ALLOWLISTED author vouch for THIS head?
+
+    ``None`` (comments unreadable) or a full 100-comment page (the record may
+    be off-page) → ``unknown``; never read as posted.
+
+    Two accepted record shapes, newest wins, both author-gated (panel R11):
+
+    1. The ``PANEL-VERDICT: MERGEABLE head=<40-char sha>`` contract line —
+       compared to the head sha by EQUALITY. This is how a human posts a
+       record (the in-loop reviewer is off by default).
+    2. The in-loop ``<!-- review: … -->`` marker, which passes only when
+       ``status=posted``, ``consistent=1``, ``verdict=approve`` and its
+       ``sha`` is a hex prefix of at least :data:`MIN_MARKER_SHA_LEN` chars
+       of the current head. The old code accepted ANY prefix, and
+       ``"abc".startswith("")`` is True — a marker whose sha field was empty
+       or ``unknown`` vouched for every commit.
+
+    A record written by anyone outside the allowlist yields
+    ``untrusted_author``, not ``absent``: "nobody reviewed this" and
+    "somebody who is not a reviewer said it was fine" are different facts.
+    """
+    if comments is None or len(comments) >= 100:
         return PANEL_UNKNOWN
+    head = (head_sha or "").strip().lower()
+    record_sha: str | None = None
     marker: dict[str, str] | None = None
-    for body in comment_bodies:
-        parsed = parse_review_marker(body)
-        if parsed is not None:
-            marker = parsed
+    saw_untrusted = False
+    for comment in comments:
+        body = comment.body or ""
+        parsed_record = parse_panel_record(body)
+        parsed_marker = parse_review_marker(body)
+        if parsed_record is None and parsed_marker is None:
+            continue
+        if comment.author.strip().lower() not in authors:
+            saw_untrusted = True
+            continue
+        if parsed_record is not None:
+            record_sha = parsed_record
+        if parsed_marker is not None:
+            marker = parsed_marker
+    if record_sha is not None:
+        if not head or record_sha != head:
+            return PANEL_STALE
+        return PANEL_POSTED
     if marker is None:
-        return PANEL_ABSENT
+        return PANEL_UNTRUSTED if saw_untrusted else PANEL_ABSENT
     status = marker.get("status")
     if status is None:
         return "degraded:legacy_marker"
@@ -220,8 +350,13 @@ def panel_state(comment_bodies: list[str] | None, head_sha: str) -> str:
         return f"degraded:{status}"
     if marker.get("consistent") != "1":
         return PANEL_INCONSISTENT
-    sha = marker.get("sha", "unknown")
-    if sha == "unknown" or not head_sha or not head_sha.startswith(sha):
+    sha = marker.get("sha", "unknown").strip().lower()
+    if (
+        len(sha) < MIN_MARKER_SHA_LEN
+        or not _HEX_RE.match(sha)
+        or not head
+        or not head.startswith(sha)
+    ):
         return PANEL_STALE
     verdict = marker.get("verdict", "unparseable")
     if verdict != "approve":
@@ -229,10 +364,15 @@ def panel_state(comment_bodies: list[str] | None, head_sha: str) -> str:
     return PANEL_POSTED
 
 
-def decide(classification: str, ci: str, panel: str) -> tuple[str, str]:
-    """The verdict truth table. ``merge`` iff safe ∧ green ∧ posted; every
-    other combination is ``hold`` with EACH failing leg named."""
+def decide(
+    classification: str, ci: str, panel: str, *, list_truncated: bool = False
+) -> tuple[str, str]:
+    """The verdict truth table. ``merge`` iff safe ∧ green ∧ posted ∧ a
+    provably complete PR listing; every other combination is ``hold`` with
+    EACH failing leg named."""
     reasons: list[str] = []
+    if list_truncated:
+        reasons.append(REASON_LIST_TRUNCATED)
     if classification != SAFE:
         reasons.append(f"paths:{classification}")
     if ci != CI_GREEN:
@@ -241,7 +381,7 @@ def decide(classification: str, ci: str, panel: str) -> tuple[str, str]:
         reasons.append(f"panel:{panel}")
     if reasons:
         return VERDICT_HOLD, "; ".join(reasons)
-    return VERDICT_MERGE, "safe paths; CI green; panel approved on this head"
+    return VERDICT_MERGE, "safe paths; CI green; panel record on this head"
 
 
 def tasks_by_pr_number(tasks: Iterable[DispatchTask]) -> dict[int, DispatchTask]:
@@ -261,8 +401,16 @@ def tasks_by_pr_number(tasks: Iterable[DispatchTask]) -> dict[int, DispatchTask]
 # ---------------------------------------------------------------------------
 
 
-def list_open_autodev_prs(gh_runner: GhRunner) -> list[OpenPR] | None:
-    """All open PRs that :func:`is_autodev_pr`. ``None`` = gh failed."""
+def list_open_autodev_prs(gh_runner: GhRunner) -> PRListing | None:
+    """All open PRs that :func:`is_autodev_pr`. ``None`` = gh failed.
+
+    ``gh pr list --limit N`` walks GitHub's pages internally up to ``N``, so
+    :data:`PR_LIST_LIMIT` is the exhaustion budget, not a page size. A FULL
+    page is not proof of exhaustion, so it sets ``truncated`` — which forces
+    every verdict to hold (panel R7). The old ``--limit 100`` plus a WARNING
+    log left the module comment "nothing open is ever invisible" false in the
+    one place it mattered: the report itself still read complete.
+    """
     payload = _gh_json(
         gh_runner,
         [
@@ -271,15 +419,20 @@ def list_open_autodev_prs(gh_runner: GhRunner) -> list[OpenPR] | None:
             "--state",
             "open",
             "--limit",
-            "100",
+            str(PR_LIST_LIMIT),
             "--json",
             "number,title,headRefName,url,createdAt,updatedAt,headRefOid,labels",
         ],
     )
     if not isinstance(payload, list):
         return None
-    if len(payload) >= 100:
-        logger.warning("batch-report: pr list returned 100 rows — results may be truncated")
+    truncated = len(payload) >= PR_LIST_LIMIT
+    if truncated:
+        logger.warning(
+            "batch-report: pr list returned the full %d-row budget — the listing cannot be "
+            "proven exhaustive; every verdict holds",
+            PR_LIST_LIMIT,
+        )
     prs: list[OpenPR] = []
     for item in payload:
         if not isinstance(item, dict) or not isinstance(item.get("number"), int):
@@ -304,15 +457,23 @@ def list_open_autodev_prs(gh_runner: GhRunner) -> list[OpenPR] | None:
                 labels=labels,
             )
         )
-    return prs
+    return PRListing(prs=prs, truncated=truncated)
 
 
-def _comment_bodies(gh_runner: GhRunner, number: int) -> list[str] | None:
+def pr_comments(gh_runner: GhRunner, number: int) -> list[PRComment] | None:
+    """Comment bodies WITH their author logins (the R11 allowlist needs both)."""
     payload = _gh_json(gh_runner, ["pr", "view", str(number), "--json", "comments"])
     if not isinstance(payload, dict):
         return None
-    comments = payload.get("comments") or []
-    return [str(c.get("body") or "") for c in comments if isinstance(c, dict)]
+    raw = payload.get("comments") or []
+    out: list[PRComment] = []
+    for c in raw:
+        if not isinstance(c, dict):
+            continue
+        author = c.get("author")
+        login = str(author.get("login") or "") if isinstance(author, dict) else ""
+        out.append(PRComment(author=login, body=str(c.get("body") or "")))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -331,23 +492,28 @@ def build_report(
     exits non-zero; a report that silently showed zero PRs would be worse
     than no report). Per-PR gh hiccups degrade that ROW to unknown/hold."""
     now = now or datetime.now(UTC)
-    prs = list_open_autodev_prs(gh_runner)
-    if prs is None:
+    listing = list_open_autodev_prs(gh_runner)
+    if listing is None:
         return None
     task_map = tasks_by_pr_number(tasks) if tasks is not None else {}
-    report = BatchReport(generated_at=now, since_hours=since_hours)
-    for pr in sorted(prs, key=lambda p: p.number):
+    authors = record_authors(gh_runner)
+    report = BatchReport(generated_at=now, since_hours=since_hours, truncated=listing.truncated)
+    for pr in sorted(listing.prs, key=lambda p: p.number):
+        # Every open autodev PR is evaluated in full (panel R8). The window
+        # only decides whether the row is flagged "new since"; it never
+        # decides whether the row was looked at.
+        new_since = True
         if since_hours > 0:
-            quiet = _hours_since(pr.updated_at, now=now)
-            # None (unparseable) stays IN the window — visible, not dropped.
+            quiet = hours_since(pr.updated_at, now=now)
+            # None (unparseable) counts as recent — visible, never demoted.
             if quiet is not None and quiet > since_hours:
+                new_since = False
                 report.older.append(pr.number)
-                continue
-        files = _full_changed_files(gh_runner, pr.number)
+        files = full_changed_files(gh_runner, pr.number)
         classification = "unknown" if files is None else classify_diff(files)
         ci = ci_state(_pr_checks(gh_runner, str(pr.number)))
-        panel = panel_state(_comment_bodies(gh_runner, pr.number), pr.head_sha)
-        verdict, reason = decide(classification, ci, panel)
+        panel = panel_state(pr_comments(gh_runner, pr.number), pr.head_sha, authors=authors)
+        verdict, reason = decide(classification, ci, panel, list_truncated=listing.truncated)
         task = task_map.get(pr.number)
         payload = (task.payload if task and isinstance(task.payload, dict) else {}) or {}
         report.rows.append(
@@ -355,7 +521,7 @@ def build_report(
                 number=pr.number,
                 title=pr.title,
                 url=pr.url,
-                age_hours=_hours_since(pr.created_at, now=now),
+                age_hours=hours_since(pr.created_at, now=now),
                 classification=classification,
                 ci=ci,
                 panel=panel,
@@ -364,6 +530,7 @@ def build_report(
                 task_source=str(payload["source"]) if payload.get("source") else None,
                 verdict=verdict,
                 reason=reason,
+                new_since=new_since,
             )
         )
     return report
@@ -402,10 +569,12 @@ def _task_cell(row: ReportRow) -> str:
 
 
 def _header(report: BatchReport) -> str:
-    window = f"window {report.since_hours:g}h" if report.since_hours > 0 else "all open"
+    window = f"new-since {report.since_hours:g}h" if report.since_hours > 0 else "no window"
+    trunc = " · ⚠️ truncated=true (listing not provably complete — every verdict holds)"
     return (
         f"autodev batch — {report.generated_at.strftime('%Y-%m-%d %H:%M UTC')} · {window} · "
         f"{len(report.rows)} PR(s): {report.n_merge} merge / {report.n_hold} hold"
+        f"{trunc if report.truncated else ''}"
     )
 
 
@@ -419,12 +588,13 @@ def render_markdown(report: BatchReport) -> str:
     lines = [f"## {_header(report)}", ""]
     if report.rows:
         lines += [
-            "| PR | title | age | paths | CI | panel | task | verdict |",
-            "|---:|---|---:|---|---|---|---|---|",
+            "| PR | title | age | new | paths | CI | panel | task | verdict |",
+            "|---:|---|---:|:-:|---|---|---|---|---|",
         ]
         for r in report.rows:
             lines.append(
-                f"| #{r.number} | {_cell(r.title)} | {_age(r.age_hours)} | {r.classification} "
+                f"| #{r.number} | {_cell(r.title)} | {_age(r.age_hours)} "
+                f"| {'·' if r.new_since else ' '} | {r.classification} "
                 f"| {r.ci} | {r.panel} | {_cell(_task_cell(r))} | **{r.verdict}** |"
             )
         lines.append("")
@@ -432,12 +602,12 @@ def render_markdown(report: BatchReport) -> str:
             tail = "" if r.verdict == VERDICT_MERGE else f": {r.reason}"
             lines.append(f"- #{r.number} verdict: {r.verdict}{tail}")
     else:
-        lines.append("_No open autodev PRs in the window._")
+        lines.append("_No open autodev PRs._")
     if report.older:
         lines += [
             "",
-            "Older open autodev PR(s) with no activity in the window — still yours to decide: "
-            + ", ".join(f"#{n}" for n in report.older),
+            "Evaluated above but with no activity in the last "
+            f"{report.since_hours:g}h: " + ", ".join(f"#{n}" for n in report.older),
         ]
     lines += ["", _FOOTER, ""]
     return "\n".join(lines)
@@ -455,9 +625,13 @@ def render_text(report: BatchReport) -> str:
                 f"   {r.url}"
             )
     else:
-        lines.append("No open autodev PRs in the window.")
+        lines.append("No open autodev PRs.")
     if report.older:
-        lines += ["", "Older, no activity in window: " + ", ".join(f"#{n}" for n in report.older)]
+        lines += [
+            "",
+            f"No activity in the last {report.since_hours:g}h (still evaluated above): "
+            + ", ".join(f"#{n}" for n in report.older),
+        ]
     lines += ["", _FOOTER]
     return "\n".join(lines)
 
@@ -481,10 +655,17 @@ __all__ = [
     "AUTODEV_HEAD_PREFIX",
     "AUTODEV_LABEL",
     "DEFAULT_SINCE_HOURS",
+    "MIN_MARKER_SHA_LEN",
+    "PANEL_RECORD_AUTHORS_ENV",
+    "PANEL_VERDICT_RE",
+    "PR_LIST_LIMIT",
+    "REASON_LIST_TRUNCATED",
     "VERDICT_HOLD",
     "VERDICT_MERGE",
     "BatchReport",
     "OpenPR",
+    "PRComment",
+    "PRListing",
     "ReportRow",
     "build_report",
     "ci_state",
@@ -493,8 +674,11 @@ __all__ = [
     "is_autodev_pr",
     "list_open_autodev_prs",
     "panel_state",
+    "parse_panel_record",
     "parse_review_marker",
     "post_report",
+    "pr_comments",
+    "record_authors",
     "render_markdown",
     "render_text",
     "tasks_by_pr_number",
