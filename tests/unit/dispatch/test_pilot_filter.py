@@ -382,6 +382,48 @@ class TestCancelReason:
         assert "status='cancelled'" in sql and "error_message=%s" in sql
         assert args == ("plan_superseded", 13)
 
+    @pytest.mark.parametrize("reason", [None, "plan_superseded"])
+    def test_cancel_excludes_every_terminal_status_including_failed(self, fake_db, reason) -> None:
+        """A failed row already carries the error that ended it; overwriting
+        that with `cancelled`/`plan_superseded` would erase why it died."""
+        mock_db, mock_cursor = fake_db
+        with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
+            DispatchQueue().cancel(13, reason=reason)
+        sql, _args = mock_cursor.execute.call_args[0]
+        assert "status NOT IN ('completed','failed','cancelled')" in sql
+
+
+class TestFailTransitionGuard:
+    """`fail()` may only move a row OUT of claimed/in_progress (panel R1)."""
+
+    @pytest.mark.parametrize("retry", [True, False])
+    def test_fail_is_scoped_to_claimed_or_in_progress(self, fake_db, retry) -> None:
+        mock_db, mock_cursor = fake_db
+        mock_cursor.rowcount = 1
+        with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
+            DispatchQueue().fail(13, "boom", retry=retry)
+        sql, _args = mock_cursor.execute.call_args[0]
+        assert "status IN ('claimed','in_progress')" in sql
+
+    def test_fail_retry_cannot_resurrect_a_cancelled_row(self, fake_db, caplog) -> None:
+        """The resurrection path: `seed` cancels a superseded row, then the
+        worker that had already been handed it errors and calls
+        `fail(retry=True)`. Pre-fix that wrote `queued` back over the
+        operator's decision. rowcount 0 = the UPDATE matched nothing."""
+        mock_db, mock_cursor = fake_db
+        mock_cursor.rowcount = 0  # the row is cancelled — no match
+        with (
+            patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
+            caplog.at_level(logging.WARNING, logger="sibyl.dispatch.queue"),
+        ):
+            DispatchQueue().fail(13, "worker died", retry=True)
+        sql, _args = mock_cursor.execute.call_args[0]
+        assert "status='queued'" in sql
+        assert "status IN ('claimed','in_progress')" in sql
+        msgs = " ".join(r.getMessage() for r in caplog.records)
+        assert "did not transition" in msgs
+        assert not any("retrying dispatch 13" in r.getMessage() for r in caplog.records)
+
 
 class TestListBySource:
     def test_filters_on_payload_source(self, fake_db) -> None:
@@ -392,7 +434,17 @@ class TestListBySource:
         assert [r.dispatch_id for r in rows] == [5]
         sql, args = mock_cursor.execute.call_args[0]
         assert "payload->>'source' = %s" in sql
-        assert args == ("p.md", 500)
+        assert args == ("p.md",)
+
+    def test_no_limit_caps_supersession(self, fake_db) -> None:
+        """Panel R15: a LIMIT here silently caps supersession — old-sha rows
+        past the cap stay claimable and their task lines get re-seeded."""
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchall.return_value = []
+        with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
+            DispatchQueue().list_by_source("p.md")
+        sql, _args = mock_cursor.execute.call_args[0]
+        assert "LIMIT" not in sql.upper()
 
     def test_empty_source_rejected(self, fake_db) -> None:
         mock_db, _ = fake_db

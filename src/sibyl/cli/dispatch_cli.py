@@ -244,11 +244,18 @@ def dispatch_seed_impl(
         f"[green]seed {result.source}@{result.source_sha[:12]}[/] class={result.task_class}: "
         f"{result.n_tasks} task(s) → {len(result.enqueued)} enqueued, "
         f"{len(result.skipped_existing)} already present, "
-        f"{len(result.superseded)} superseded{tag}",
+        f"{len(result.superseded)} superseded, "
+        f"{len(result.in_flight)} in flight{tag}",
         soft_wrap=True,
     )
     if result.superseded:
         console.print(f"  cancelled (plan_superseded): {result.superseded}", soft_wrap=True)
+    if result.in_flight:
+        console.print(
+            f"  [yellow]in flight under a superseded plan (NOT cancelled — a running "
+            f"worker has no cancellation channel): {result.in_flight}[/]",
+            soft_wrap=True,
+        )
 
 
 def dispatch_batch_report_impl(since_hours: float, json_out: bool, post: bool) -> None:

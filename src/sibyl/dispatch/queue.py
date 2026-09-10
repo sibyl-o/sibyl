@@ -430,24 +430,47 @@ class DispatchQueue:
         *,
         retry: bool = False,
     ) -> None:
-        """Mark task failed; if ``retry``, requeue with retry_count+1."""
+        """Mark task failed; if ``retry``, requeue with retry_count+1.
+
+        **Transition guard** (panel R1, 2026-09-10): only a row currently in
+        ``claimed``/``in_progress`` may transition. Without it,
+        ``fail(retry=True)`` writes ``queued`` over ANY row — including one
+        ``seed`` just cancelled ``plan_superseded``. That is a resurrection:
+        the operator's reviewed plan no longer contains the task line, the
+        cancel recorded that decision, and a late worker error would hand the
+        line straight back to the next claimer. A terminal state is terminal.
+        A no-op transition is logged rather than silently swallowed.
+        """
         with self._db.transaction() as conn, conn.cursor() as cur:
             if retry:
                 cur.execute(
                     "UPDATE dispatch_tasks SET status='queued', "
                     "retry_count=retry_count+1, worker_session=NULL, "
                     "claimed_at=NULL, error_message=%s "
-                    "WHERE dispatch_id=%s",
+                    "WHERE dispatch_id=%s AND status IN ('claimed','in_progress')",
                     (error_message, dispatch_id),
                 )
-                logger.warning("retrying dispatch %d: %s", dispatch_id, error_message)
+                changed = bool(cur.rowcount and cur.rowcount > 0)
+                if changed:
+                    logger.warning("retrying dispatch %d: %s", dispatch_id, error_message)
             else:
                 cur.execute(
                     "UPDATE dispatch_tasks SET status='failed', completed_at=now(), "
-                    "error_message=%s WHERE dispatch_id=%s",
+                    "error_message=%s "
+                    "WHERE dispatch_id=%s AND status IN ('claimed','in_progress')",
                     (error_message, dispatch_id),
                 )
-                logger.error("failed dispatch %d: %s", dispatch_id, error_message)
+                changed = bool(cur.rowcount and cur.rowcount > 0)
+                if changed:
+                    logger.error("failed dispatch %d: %s", dispatch_id, error_message)
+            if not changed:
+                logger.warning(
+                    "fail(dispatch=%d, retry=%s) did not transition — the row is not "
+                    "claimed/in_progress (terminal or already requeued); left as is: %s",
+                    dispatch_id,
+                    retry,
+                    error_message,
+                )
 
     def reclaim_stale(
         self,
@@ -497,19 +520,25 @@ class DispatchQueue:
     def cancel(self, dispatch_id: int, *, reason: str | None = None) -> None:
         """Cancel a task (terminal). ``reason`` — when given — is recorded in
         ``error_message`` so a cancelled row says WHY (e.g. ``plan_superseded``
-        from ``sibyl dispatch seed``), not just that it was."""
+        from ``sibyl dispatch seed``), not just that it was.
+
+        Excludes EVERY terminal status, ``failed`` included (panel R1): a
+        failed row already carries the error that ended it, and overwriting
+        that with ``cancelled``/``plan_superseded`` would erase why the task
+        actually died.
+        """
         with self._db.transaction() as conn, conn.cursor() as cur:
             if reason is None:
                 cur.execute(
                     "UPDATE dispatch_tasks SET status='cancelled', completed_at=now() "
-                    "WHERE dispatch_id=%s AND status NOT IN ('completed','cancelled')",
+                    "WHERE dispatch_id=%s AND status NOT IN ('completed','failed','cancelled')",
                     (dispatch_id,),
                 )
             else:
                 cur.execute(
                     "UPDATE dispatch_tasks SET status='cancelled', completed_at=now(), "
                     "error_message=%s "
-                    "WHERE dispatch_id=%s AND status NOT IN ('completed','cancelled')",
+                    "WHERE dispatch_id=%s AND status NOT IN ('completed','failed','cancelled')",
                     (reason, dispatch_id),
                 )
 
@@ -568,16 +597,23 @@ class DispatchQueue:
             )
             return [DispatchTask.from_row(r) for r in cur.fetchall()]
 
-    def list_by_source(self, source: str, *, limit: int = 500) -> list[DispatchTask]:
-        """Every row (any status) whose ``payload.source`` is ``source`` —
-        the seed command's idempotency + supersession lookup for one plan file."""
+    def list_by_source(self, source: str) -> list[DispatchTask]:
+        """EVERY row (any status) whose ``payload.source`` is ``source`` — the
+        seed command's idempotency + supersession lookup for one plan file.
+
+        Deliberately UNLIMITED (panel R15): a ``LIMIT`` here caps supersession
+        silently. A plan whose history exceeds the cap would leave old-sha
+        rows uncancelled AND re-seed lines the cap hid, and the caller has no
+        way to tell a truncated answer from a complete one. One plan file's
+        row history is bounded by how many times a human committed that plan.
+        """
         if not source:
             raise ValueError("source must be non-empty")
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
                 f"SELECT {_COLUMNS} FROM dispatch_tasks "
-                "WHERE payload->>'source' = %s ORDER BY created_at DESC LIMIT %s",
-                (source, limit),
+                "WHERE payload->>'source' = %s ORDER BY created_at DESC",
+                (source,),
             )
             return [DispatchTask.from_row(r) for r in cur.fetchall()]
 

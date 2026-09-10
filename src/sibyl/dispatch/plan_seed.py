@@ -15,9 +15,12 @@ Contract
   (``source_sha``), so a row is traceable to the exact bytes it came from.
 * **Idempotent on** ``(source, source_sha, task_index)``. Re-running seeds
   nothing new. Editing the plan changes its blob sha, so the next run seeds
-  fresh rows for the new bytes and CANCELS the still-open rows of the old
+  fresh rows for the new bytes and CANCELS the still-QUEUED rows of the old
   sha with reason ``plan_superseded`` — a worker never claims a task line
-  the reviewed plan no longer contains.
+  the reviewed plan no longer contains. Rows already ``claimed``/
+  ``in_progress`` are LEFT ALONE and reported as ``in_flight``: a running
+  worker has no cancellation channel, so cancelling one only guarantees its
+  eventual ``complete()`` raises and orphans the PR it opened.
 * **One row per task line.** ``subtask_brief`` = a pointer to the plan +
   the task line + the plan's ``## Global Constraints`` block (if present).
   The worker's claude turn is told where the plan is; the brief does not try
@@ -195,6 +198,9 @@ class SeedResult:
     enqueued: list[int] = field(default_factory=list)
     skipped_existing: list[int] = field(default_factory=list)  # task indexes
     superseded: list[int] = field(default_factory=list)  # dispatch ids cancelled
+    # Rows a worker is running RIGHT NOW under a superseded plan: not cancelled
+    # (a worker never learns), reported so the operator can see them.
+    in_flight: list[int] = field(default_factory=list)
     dry_run: bool = False
 
     def as_dict(self) -> dict[str, Any]:
@@ -206,6 +212,7 @@ class SeedResult:
             "enqueued": list(self.enqueued),
             "skipped_existing": list(self.skipped_existing),
             "superseded": list(self.superseded),
+            "in_flight": list(self.in_flight),
             "dry_run": self.dry_run,
         }
 
@@ -246,13 +253,21 @@ def seed_plan(
             idx = payload.get("task_index")
             if isinstance(idx, int):
                 same_sha_indexes.add(idx)
-        elif row.status not in TERMINAL_STATUSES:
-            # A still-open row from an older version of this plan: the
+        elif row.status == "queued":
+            # An UNCLAIMED row from an older version of this plan: the
             # reviewed plan no longer contains those bytes → cancel, with
             # the reason on the row.
             if not dry_run:
                 queue.cancel(row.dispatch_id, reason=SUPERSEDED_REASON)
             result.superseded.append(row.dispatch_id)
+        elif row.status not in TERMINAL_STATUSES:
+            # claimed / in_progress: a worker is running this task RIGHT NOW.
+            # Cancelling it (panel R1) does nothing the worker can observe —
+            # it has no cancellation channel — so the run continues, opens its
+            # PR, and then `complete()` finds a cancelled row and RAISES,
+            # orphaning the PR. Leave the row alone and SAY so instead; the
+            # operator decides whether that in-flight work still matters.
+            result.in_flight.append(row.dispatch_id)
 
     for task in parsed.tasks:
         if task.index in same_sha_indexes:
@@ -282,7 +297,8 @@ def seed_plan(
         )
         result.enqueued.append(dispatch_id)
     logger.info(
-        "seed %s@%s class=%s: %d task(s), %d enqueued, %d existing, %d superseded%s",
+        "seed %s@%s class=%s: %d task(s), %d enqueued, %d existing, %d superseded, "
+        "%d in flight under a superseded plan%s",
         source,
         source_sha[:12],
         task_class,
@@ -290,8 +306,16 @@ def seed_plan(
         len(result.enqueued),
         len(result.skipped_existing),
         len(result.superseded),
+        len(result.in_flight),
         " (dry-run)" if dry_run else "",
     )
+    if result.in_flight:
+        logger.warning(
+            "seed %s: dispatch %s in flight under a superseded plan — NOT cancelled "
+            "(a running worker has no cancellation channel); decide their PRs by hand",
+            source,
+            result.in_flight,
+        )
     return result
 
 

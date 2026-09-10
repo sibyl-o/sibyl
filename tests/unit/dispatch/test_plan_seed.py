@@ -133,7 +133,7 @@ class FakeQueue:
         self.cancelled: list[tuple[int, str | None]] = []
         self._next = 100
 
-    def list_by_source(self, source, *, limit=500):
+    def list_by_source(self, source):
         return [r for r in self.rows if r.payload.get("source") == source]
 
     def enqueue(self, *, parent_session, subtask_brief, payload=None, priority=5):
@@ -200,18 +200,35 @@ class TestSeedPlan:
         res = seed_plan(source=SRC, source_sha="aaa", parsed=parsed, task_class="docs", queue=fq)
         assert res.enqueued == [] and 0 in res.skipped_existing
 
-    def test_new_sha_supersedes_open_rows_only(self) -> None:
+    def test_new_sha_supersedes_queued_rows_only(self) -> None:
         fq = FakeQueue()
         parsed = parse_plan(PLAN)
         seed_plan(source=SRC, source_sha="aaa", parsed=parsed, task_class="docs", queue=fq)
         ids = [r.dispatch_id for r in fq.rows]
         fq.rows[1].status = "completed"  # terminal — left alone
-        fq.rows[2].status = "in_progress"  # open — cancelled
         res = seed_plan(source=SRC, source_sha="bbb", parsed=parsed, task_class="docs", queue=fq)
         assert len(res.enqueued) == 5
         assert sorted(res.superseded) == sorted(i for i in ids if i != ids[1])
         assert all(reason == SUPERSEDED_REASON for _, reason in fq.cancelled)
         assert fq.rows[1].status == "completed"
+
+    @pytest.mark.parametrize("status", ["claimed", "in_progress"])
+    def test_in_flight_row_survives_supersession_and_is_listed(self, status) -> None:
+        """Panel R1: a worker has no cancellation channel. Cancelling the row
+        it is running only guarantees its `complete()` raises and orphans the
+        PR — so the row is LEFT ALONE and reported instead."""
+        fq = FakeQueue()
+        parsed = parse_plan(PLAN)
+        seed_plan(source=SRC, source_sha="aaa", parsed=parsed, task_class="docs", queue=fq)
+        ids = [r.dispatch_id for r in fq.rows]
+        fq.rows[2].status = status
+        res = seed_plan(source=SRC, source_sha="bbb", parsed=parsed, task_class="docs", queue=fq)
+        assert res.in_flight == [ids[2]]
+        assert ids[2] not in res.superseded
+        assert ids[2] not in [cid for cid, _ in fq.cancelled]
+        assert fq.rows[2].status == status  # untouched
+        assert sorted(res.superseded) == sorted(i for i in ids if i != ids[2])
+        assert res.as_dict()["in_flight"] == [ids[2]]
 
     def test_dry_run_writes_nothing(self) -> None:
         fq = FakeQueue()
