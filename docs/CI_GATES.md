@@ -30,6 +30,7 @@ Layers:
 | `check_innerhtml_escapes.py` | unescaped `${...}` → innerHTML XSS | — | ✅ | test.yml `lint` |
 | `check_panes_against_routes.py` | portal `/api/...` URLs with no route | ✅ | ✅ | test.yml `lint` |
 | `check_migration_safety.py` | destructive alembic ops w/o `# SAFETY:` | — | ✅ | test.yml `lint` |
+| `gen_module_map.py --check` | `docs/MODULE_MAP.md` (generated module map) stale vs `src/sibyl/` + `deploy/systemd*/` | — | ✅ | test.yml `lint` |
 | `sibyl config validate --strict` | TOML config schema | ✅ | ✅ | test.yml `config-validate` |
 | `check-deploy-extras.sh` | deploy.conf ↔ pyproject prod extras drift | — | — | test.yml `config-validate` |
 | `sibyl audit pipeline` | 36+ code/config drift checks | — | — | test.yml `config-validate` |
