@@ -45,9 +45,11 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import tempfile
+from datetime import UTC, datetime
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -783,6 +785,217 @@ def _select_providers(providers: str | None) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Live system state — the panel's own oracle
+# ---------------------------------------------------------------------------
+#
+# Measured 2026-09-08/09 (transcript forensics, 12 wrong claims): 5 of 7 legs
+# confirmed a wrong prior the author handed them as "verified", and 6 of 7
+# endorsed a wrong reading of a PR body. A majority that re-derives the prompt's
+# own arithmetic is CORRELATED with the prompt, not independent of it. The only
+# cheap fix the panel found for itself: give every leg the same MEASURED state
+# (`sibyl doctor state --brief`, ≤8 KB, content-hashed) and make each
+# load-bearing claim either quote a line of it or wear a visible [UNVERIFIED].
+
+PANEL_LEG_CONTRACT = (
+    "For every load-bearing factual claim about the running system, quote the "
+    "LIVE SYSTEM STATE line it rests on or tag it [UNVERIFIED]. A majority that "
+    "re-derives the prompt's own arithmetic is not independent evidence."
+)
+
+# The brief's shape is a CONTRACT, mirrored here rather than imported: this tool
+# is standalone and must not import sibyl. First line `LIVE STATE host=…
+# measured=<iso>`, five `## <section>` headers, last line `sha256=<64 hex>`,
+# ≤8192 bytes. See sibyl.doctor.state_brief.
+STATE_MAX_BYTES = 8192
+STATE_MAX_AGE_SECONDS = 6 * 3600
+STATE_SECTIONS = ("flags", "units", "registry", "ledger", "calendar")
+
+_STATE_MEASURED_RE = re.compile(r"\bmeasured=(\S+)")
+_STATE_HEADER_RE = re.compile(r"^LIVE STATE host=\S+")
+_STATE_SHA_RE = re.compile(r"^sha256=([0-9a-f]{64})$")
+_STATE_UNAVAILABLE_PREFIX = "LIVE STATE UNAVAILABLE:"
+
+# Tokens the renderer keeps OUT of its content hash: they are clocks, not facts,
+# so a re-observation of unchanged state must not move the digest.
+_STATE_HEADER_STAMPS: tuple[str, ...] = ("measured=",)
+_STATE_SECTION_STAMPS: tuple[str, ...] = ("observed=", "db_now=", "now_utc=")
+
+
+def _state_stamp(brief: str) -> tuple[str, str]:
+    """``(measured_at, sha256)`` from a `sibyl doctor state --brief`; 'unknown' if absent."""
+    lines = brief.strip().splitlines()
+    measured = _STATE_MEASURED_RE.search(lines[0]) if lines else None
+    sha = _STATE_SHA_RE.match(lines[-1].strip()) if lines else None
+    return (measured.group(1) if measured else "unknown", sha.group(1) if sha else "unknown")
+
+
+def _state_hashed_line(line: str, index: int) -> str:
+    """The renderer's hashed form of one shown line (timestamps stripped).
+
+    `split()`, not `split(" ")`: one double space anywhere in a header leaves an
+    EMPTY token, which starts with none of the stamp prefixes, so the filter kept
+    it and the rejoin reproduced the double space — every brief would then read
+    as tampered with ("content hash does not match the footer"). The renderer
+    collapses runs of whitespace for exactly this reason and derives its own
+    hashed form by this same rule (`sibyl.doctor.state_brief.drop_stamps`);
+    `testdata/state_brief_golden.*` pins the pair from both trees.
+    """
+    if index == 0:
+        drop = _STATE_HEADER_STAMPS
+    elif line.startswith("## "):
+        drop = _STATE_SECTION_STAMPS
+    else:
+        return line
+    return " ".join(t for t in line.split() if not t.startswith(drop))
+
+
+def _state_digest(body_lines: list[str]) -> str:
+    digest = hashlib.sha256()
+    for index, line in enumerate(body_lines):
+        digest.update(_state_hashed_line(line, index).encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def _state_age_seconds(measured_at: str) -> float | None:
+    try:
+        stamp = datetime.fromisoformat(measured_at)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - stamp).total_seconds()
+
+
+def validate_state_brief(brief: str) -> tuple[str, str, str, str]:
+    """``(status, reason, measured_at, sha)`` for a candidate brief.
+
+    Status is VALID, STALE (structurally sound but older than six hours),
+    INVALID (fails the contract) or UNAVAILABLE (the collector said so). Only
+    the first two are shown to the legs AS STATE; nothing else was checked
+    before — any non-blank string became a "LIVE SYSTEM STATE" block, the sha
+    regex matched anywhere in it, and a caller could append whatever they liked
+    after a valid footer.
+    """
+    text = brief.strip()
+    lines = text.splitlines()
+    if not lines:
+        return ("INVALID", "empty", "unknown", "unknown")
+    if lines[0].startswith(_STATE_UNAVAILABLE_PREFIX):
+        return (
+            "UNAVAILABLE",
+            lines[0][len(_STATE_UNAVAILABLE_PREFIX) :].strip() or "no reason given",
+            "unknown",
+            "unknown",
+        )
+    # The RAW bytes, not `text`: the collector (`session_start_state.sh`) sizes
+    # the file it read, so measuring the stripped copy here let leading/trailing
+    # whitespace straddle the cap — the two gatekeepers would disagree about the
+    # same brief, and the cap is a promise about the bytes that reach a prompt.
+    size = len(brief.encode("utf-8"))
+    if size > STATE_MAX_BYTES:
+        return ("INVALID", f"{size} bytes over the {STATE_MAX_BYTES} cap", "unknown", "unknown")
+    if not _STATE_HEADER_RE.match(lines[0]):
+        return ("INVALID", "first line is not 'LIVE STATE host=<host>'", "unknown", "unknown")
+    footer = _STATE_SHA_RE.match(lines[-1].strip())
+    if footer is None:
+        return ("INVALID", "last line is not 'sha256=<64 hex>'", "unknown", "unknown")
+    sha = footer.group(1)
+    measured_match = _STATE_MEASURED_RE.search(lines[0])
+    if measured_match is None:
+        return ("INVALID", "header carries no measured= stamp", "unknown", sha)
+    measured_at = measured_match.group(1)
+    present = [s for s in STATE_SECTIONS if any(ln.startswith(f"## {s} ") for ln in lines)]
+    missing = [s for s in STATE_SECTIONS if s not in present]
+    if missing:
+        return ("INVALID", f"missing section(s): {', '.join(missing)}", measured_at, sha)
+    recomputed = _state_digest(lines[:-1])
+    if recomputed != sha:
+        return ("INVALID", "content hash does not match the footer", measured_at, sha)
+    age = _state_age_seconds(measured_at)
+    if age is None:
+        return ("INVALID", f"measured={measured_at} is not a timestamp", measured_at, sha)
+    if age > STATE_MAX_AGE_SECONDS:
+        return ("STALE", f"measured {age / 3600:.1f}h ago", measured_at, sha)
+    return ("VALID", f"measured {max(age, 0.0) / 3600:.1f}h ago", measured_at, sha)
+
+
+def _state_block(state_brief: str) -> str:
+    """The block a leg sees, or the ONE line that says why there is no state."""
+    status, reason, measured_at, sha = validate_state_brief(state_brief)
+    if status in ("INVALID", "UNAVAILABLE"):
+        # Never as facts: one line, clearly labelled, with nothing quotable in it.
+        return f"LIVE SYSTEM STATE: {status} ({reason}) — treat every system fact as [UNVERIFIED]."
+    label = "VALID" if status == "VALID" else "STALE"
+    return (
+        f"LIVE SYSTEM STATE ({label}, measured {measured_at}, {reason}, sha {sha}) — cite a "
+        f"line from this block, or tag the claim [UNVERIFIED]:\n{state_brief.strip()}"
+    )
+
+
+def _with_live_state(system: str, state_brief: str) -> str:
+    """Append the state block and the leg contract AFTER the system instructions.
+
+    Prepending 7 KB of state pushed the persona and the task instructions into
+    the middle of the prompt, which is where instructions are least reliably
+    followed. Empty/blank `state_brief` returns `system` unchanged — no contract,
+    no block — so a call without the oracle is byte-identical to the pre-oracle
+    behaviour.
+    """
+    if not state_brief or not state_brief.strip():
+        return system
+    return f"{system}\n\n{_state_block(state_brief)}\n\n{PANEL_LEG_CONTRACT}"
+
+
+def _state_note(state_brief: str) -> str:
+    """Header suffix so the transcript records WHICH state the legs were shown."""
+    if not state_brief or not state_brief.strip():
+        return ""
+    status, reason, measured_at, sha = validate_state_brief(state_brief)
+    if status in ("INVALID", "UNAVAILABLE"):
+        return f"  —  **State:** {status} ({reason}) — no state was shown to the legs"
+    return f"  —  **State:** {status} sha {sha[:12]} measured {measured_at}"
+
+
+def _state_quotable_lines(state_brief: str) -> list[str]:
+    """Brief FACT lines: quoting one is evidence of having read the state.
+
+    Headers do not count. The document header and the five `## <section>` lines
+    carry the clocks and the summary counts, so `cited=true` was earnable by
+    quoting a timestamp — which is exactly the "re-derived from the prompt's own
+    text" behaviour the measurement exists to detect. Only body lines qualify.
+    """
+    status, _reason, _measured, _sha = validate_state_brief(state_brief)
+    if status in ("INVALID", "UNAVAILABLE"):
+        return []
+    return [
+        line.strip()
+        for line in state_brief.strip().splitlines()[1:-1]
+        if len(line.strip()) >= _STATE_MIN_QUOTE_CHARS and not line.startswith("## ")
+    ]
+
+
+#: Below this, a "quote" is a coincidence rather than a citation.
+_STATE_MIN_QUOTE_CHARS = 16
+
+
+def _leg_cited(answer: str, quotable: list[str]) -> bool:
+    """Did this leg obey the contract — quote a state line, or tag [UNVERIFIED]?
+
+    A MEASUREMENT, not enforcement. The contract was free text with no way to
+    tell whether any leg followed it; recording the answer per leg is what makes
+    the next round's "did the oracle help?" a number rather than an impression.
+    """
+    if "[UNVERIFIED]" in answer:
+        return True
+    return any(line in answer for line in quotable)
+
+
+def _cited_suffix(answer: str, quotable: list[str], enabled: bool) -> str:
+    return f"  —  cited={str(_leg_cited(answer, quotable)).lower()}" if enabled else ""
+
+
+# ---------------------------------------------------------------------------
 # Panel gather
 # ---------------------------------------------------------------------------
 
@@ -880,6 +1093,7 @@ async def ask_mistral(
 async def panel_consult(
     question: str,
     context: str = "",
+    state_brief: str = "",
     providers: str = "",
     reasoning_effort: str = "max",
     gemini_model: str = GEMINI_DEFAULT,
@@ -896,6 +1110,9 @@ async def panel_consult(
     Args:
         question: The question.
         context: Optional context.
+        state_brief: Optional `sibyl doctor state --brief` output. When given, every leg
+                     is shown it as LIVE SYSTEM STATE and bound by the leg contract:
+                     quote a line of it for each load-bearing claim, or tag [UNVERIFIED].
         providers: ECONOMY — comma list to limit which legs fire (e.g. "gemini,openai").
                    Empty = all configured. All paid; Gemini/DeepSeek are the cheapest legs.
         reasoning_effort: max | high | medium | low | off (default max; drives paid cost).
@@ -906,6 +1123,7 @@ async def panel_consult(
     system = "Answer the question directly and specifically. Be concise but thorough."
     if context:
         system += f"\n\nContext: {context}"
+    system = _with_live_state(system, state_brief)
     models = {
         "gemini": gemini_model,
         "openai": openai_model,
@@ -916,10 +1134,15 @@ async def panel_consult(
         "mistral": mistral_model,
     }
     answers = await _gather_panel(system, question, selected, models, reasoning_effort)
+    quotable = _state_quotable_lines(state_brief)
     sections = [
-        f"## External Consultation\n**Question:** {question}\n**Providers:** {', '.join(answers)}"
+        f"## External Consultation{_state_note(state_brief)}\n**Question:** {question}\n"
+        f"**Providers:** {', '.join(answers)}"
     ]
-    sections += [f"**{name}:**\n{ans}" for name, ans in answers.items()]
+    sections += [
+        f"**{name}:**{_cited_suffix(ans, quotable, bool(quotable))}\n{ans}"
+        for name, ans in answers.items()
+    ]
     return "\n\n---\n\n".join(sections)
 
 
@@ -928,6 +1151,7 @@ async def panel_review(
     code: str,
     focus: str = "",
     context: str = "",
+    state_brief: str = "",
     providers: str = "",
     reasoning_effort: str = "max",
     gemini_model: str = GEMINI_DEFAULT,
@@ -946,6 +1170,9 @@ async def panel_review(
         code: The code to review.
         focus: Optional focus area.
         context: Optional codebase context.
+        state_brief: Optional `sibyl doctor state --brief` output. When given, every leg
+                     is shown it as LIVE SYSTEM STATE and bound by the leg contract:
+                     quote a line of it for each load-bearing claim, or tag [UNVERIFIED].
         providers: ECONOMY — comma list to limit which legs fire. Empty = all configured.
         reasoning_effort: max | high | medium | low | off (default max — strongest thinking).
     """
@@ -961,6 +1188,7 @@ async def panel_review(
         system += f"\n\nFocus especially on: {focus}"
     if context:
         system += f"\n\nCodebase context: {context}"
+    system = _with_live_state(system, state_brief)
     models = {
         "gemini": gemini_model,
         "openai": openai_model,
@@ -973,8 +1201,15 @@ async def panel_review(
     reviews = await _gather_panel(
         system, f"Review this code:\n\n```\n{code}\n```", selected, models, reasoning_effort
     )
-    sections = [f"## External Code Reviews{'  —  **Focus:** ' + focus if focus else ''}"]
-    sections += [f"### {name}\n\n{rev}" for name, rev in reviews.items()]
+    quotable = _state_quotable_lines(state_brief)
+    sections = [
+        f"## External Code Reviews{'  —  **Focus:** ' + focus if focus else ''}"
+        f"{_state_note(state_brief)}"
+    ]
+    sections += [
+        f"### {name}{_cited_suffix(rev, quotable, bool(quotable))}\n\n{rev}"
+        for name, rev in reviews.items()
+    ]
     sections.append(
         "\n---\n*Claude Code reviews natively — reconcile these with your own analysis.*"
     )

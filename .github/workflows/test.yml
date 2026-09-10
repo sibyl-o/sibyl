@@ -95,6 +95,8 @@ jobs:
         run: uv run python scripts/audit_wiring.py --check
       - name: Producer census (domain-gated producer, domain-agnostic consumer)
         run: uv run python scripts/producer_census.py --check
+      - name: Module-map drift (docs/MODULE_MAP.md is generated — `just module-map-fix`)
+        run: uv run python scripts/gen_module_map.py --check
 
       - name: Required-check trigger guard
         # See the twin step in ci.yml's `typecheck` job for the full rationale.
