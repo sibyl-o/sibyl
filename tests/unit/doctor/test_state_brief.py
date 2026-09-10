@@ -248,7 +248,7 @@ class TestCap:
         probe, _, _ = build(system=system, user=user)
         text = brief_for(probe)
         assert nbytes(text) <= BRIEF_CAP_BYTES
-        assert "[truncated: " in text and "more units not shown (omitted sha256=" in text
+        assert "[truncated: " in text and "more units not shown (omitted sha256[:16]=" in text
         # Count is honest: shown + dropped == units the section had.
         units_block = text.split("## units")[1].split("## registry")[0]
         shown = sum(1 for ln in units_block.splitlines() if ln.startswith(("running ", "timer ")))

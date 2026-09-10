@@ -32,19 +32,28 @@ from sibyl.doctor.probe import Finding
 #: Hard cap on the rendered brief, in bytes (UTF-8).
 BRIEF_CAP_BYTES = 8192
 
-#: Per-section budgets, SIZED AGAINST THE LIVE FLEET (gmk, 2026-09-10), not
-#: guessed: at 3,700 the units section still cut 3 of 39 running services, and
-#: registry and ledger each dropped `weather` — the last domain alphabetically —
-#: which is exactly the "omitted or absent?" ambiguity R2 exists to end. They now
-#: sum to 8,000, which with the 81-byte header and 72-byte footer leaves the
-#: global guard idle at the 8,192 cap. flags is deliberately the tight one: its
-#: uniform `file=set units=38/39` tail is the one thing here designed to be cut.
+#: Per-section budgets, SIZED AGAINST THE LIVE FLEET (gmk, 2026-09-10) rather
+#: than guessed. The measured requirement, per section, is
+#: ``rendered header + 1 + reserve + every rank-0 body line``:
+#:
+#:   flags     164 header, ~72/flag        units      121 header, 3,669 rank-0
+#:   registry  104 header, ~300 rank-0     ledger     178 header, 1,066 rank-0
+#:   calendar   77 header,   733 rank-0
+#:
+#: Two rounds of live runs got here: ranking the lines (R2) was necessary but not
+#: sufficient — at 3,700 units still cut 3 of 39 running services, and registry
+#: and ledger each dropped `weather`, the last domain alphabetically, which is
+#: exactly the "omitted or absent?" ambiguity R2 exists to end. They sum to 7,980,
+#: which with the 81-byte header and 72-byte footer leaves the global guard idle
+#: at the 8,192 cap. flags is deliberately the tight one: its uniform
+#: `file=set units=38/39` tail is the one thing here designed to be cut, and the
+#: interestingness order puts every `file=unset` flag above it.
 SECTION_BUDGET_BYTES: Mapping[str, int] = {
-    "flags": 950,
-    "units": 3950,
-    "registry": 650,
-    "ledger": 1400,
-    "calendar": 1050,
+    "flags": 1000,
+    "units": 4000,
+    "registry": 560,
+    "ledger": 1420,
+    "calendar": 1000,
 }
 
 #: Names shown inline for a long list (the rest is a count; the full list is in --json).
@@ -58,8 +67,14 @@ _INLINE_NAMES = 5
 RANK_KEEP = 0
 RANK_DROP_FIRST = 1
 
-#: Notice worst case: 5-digit count + noun + a 64-hex digest of the omitted lines.
-_TRUNCATION_RESERVE = 160
+#: Notice worst case: 5-digit count + noun + the omitted-lines digest.
+#:
+#: The digest is rendered at 16 hex, not 64. Its ONE job is to make the footer
+#: hash move when the omitted content changes, and 64 bits does that; the other
+#: 48 bytes are five sections' worth of live facts (measured on gmk: they cost
+#: one running service, one ledger domain and five flags).
+_TRUNCATION_RESERVE = 110
+_OMITTED_DIGEST_HEX = 16
 _SHA_LINE_BYTES = len("sha256=") + 64 + 1
 _ORDER = ("flags", "units", "registry", "ledger", "calendar")
 
@@ -505,7 +520,8 @@ def _fit(section: SectionText, budget: int | None) -> list[str]:
     omitted = [line for i, line in enumerate(section.lines) if i not in kept]
     notice = (
         f"[truncated: {len(omitted)} more {_plural(section.unit_noun, len(omitted))} not shown "
-        f"(omitted sha256={omitted_digest(omitted)}); full table in --json]"
+        f"(omitted sha256[:16]={omitted_digest(omitted)[:_OMITTED_DIGEST_HEX]}); "
+        "full table in --json]"
     )
     return [section.lines[i] for i in sorted(kept)] + [notice]
 
