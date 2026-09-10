@@ -201,9 +201,12 @@ def state(
         if as_json:
             typer.echo(_json.dumps({"probe": "state", "error": result.error}, indent=2))
         elif brief:
+            # NOT `LIVE STATE host=`. The injection script validates on exactly
+            # that prefix, and a fallback that shares it with a real brief can be
+            # cited as if it were a measured fact row.
             typer.echo(
-                f"LIVE STATE host={probe.hostname} measured={measured_at} UNAVAILABLE: "
-                f"probe crashed ({result.error})"
+                f"LIVE STATE UNAVAILABLE: probe crashed ({result.error}) "
+                f"host={probe.hostname} measured={measured_at}"
             )
         raise typer.Exit(_STATE_EXIT_CRASHED)
 
