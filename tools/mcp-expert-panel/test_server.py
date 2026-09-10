@@ -780,3 +780,107 @@ def test_server_source_cannot_read_the_openai_api_key():
     assert "OPENAI_API_BASE" not in src
     assert "OPENAI_API_KEY" not in server._KEY_NAMES
     assert "OPENAI_API_KEY" in server._CODEX_ENV_DENYLIST
+
+
+# ---------------------------------------------------------------------------
+# Live system state in the panel prompt (state_brief + the per-leg contract)
+# ---------------------------------------------------------------------------
+#
+# Measured 2026-09-08/09: 5 of 7 legs confirmed a wrong prior handed to them as
+# "verified"; 6 of 7 endorsed a wrong reading of a PR body. The fix is to show
+# every leg the same measured state and bind each claim to a line of it.
+
+_SHA = "c" * 64
+_STATE_BRIEF = (
+    "LIVE STATE host=gmk measured=2026-09-10T09:00:00+00:00 sections=5 cap_bytes=8192\n"
+    "## flags observed=2026-09-10T09:00:00+00:00 OK env_file=/etc/sibyl/env readable=true\n"
+    "SIBYL_RISK_OVERRIDE file=set units=3/39[sibyl-a,sibyl-b,sibyl-c]\n"
+    "## ledger observed=2026-09-10T09:00:00+00:00 OK db=localhost:5432/sibyl\n"
+    "nfl rows=0 settled=0 open=0 oldest_open=- newest_pred=- newest_settled=-\n"
+    f"sha256={_SHA}\n"
+)
+_EXPECTED_HEADING = (
+    f"LIVE SYSTEM STATE (measured 2026-09-10T09:00:00+00:00, sha {_SHA}) — cite a line "
+    "from this block, or tag the claim [UNVERIFIED]:"
+)
+
+
+def _capture_legs(monkeypatch):
+    """Route the panel to a single fake leg and capture the system context it got."""
+    seen: dict[str, str] = {}
+
+    async def fake_gather(system, prompt, selected, models, effort):
+        seen["system"] = system
+        seen["prompt"] = prompt
+        return {"Gemini": "leg answer"}
+
+    monkeypatch.setattr(server, "_gather_panel", fake_gather)
+    monkeypatch.setattr(server, "_select_providers", lambda providers: ["gemini"])
+    return seen
+
+
+def test_panel_review_with_state_brief_prepends_block_and_adds_contract(monkeypatch):
+    seen = _capture_legs(monkeypatch)
+    out = asyncio.run(server.panel_review(code="x = 1", focus="units", state_brief=_STATE_BRIEF))
+    system = seen["system"]
+    assert system.startswith(_EXPECTED_HEADING + "\n"), system[:200]
+    assert "SIBYL_RISK_OVERRIDE file=set units=3/39[sibyl-a,sibyl-b,sibyl-c]" in system
+    assert "nfl rows=0 settled=0" in system
+    assert system.rstrip().endswith(server.PANEL_LEG_CONTRACT)
+    assert "Focus especially on: units" in system
+    # The block comes BEFORE the reviewer persona: it is context, not a footnote.
+    assert system.index("LIVE SYSTEM STATE") < system.index("You are a senior code reviewer")
+    assert f"**State:** sha {_SHA[:12]} measured 2026-09-10T09:00:00+00:00" in out
+
+
+def test_panel_review_without_state_brief_has_no_block_and_no_contract(monkeypatch):
+    seen = _capture_legs(monkeypatch)
+    out = asyncio.run(server.panel_review(code="x = 1", focus="units"))
+    system = seen["system"]
+    assert "LIVE SYSTEM STATE" not in system
+    assert server.PANEL_LEG_CONTRACT not in system
+    assert "[UNVERIFIED]" not in system
+    assert system.startswith("You are a senior code reviewer")
+    assert "**State:**" not in out
+
+
+def test_panel_consult_with_state_brief_prepends_block_and_adds_contract(monkeypatch):
+    seen = _capture_legs(monkeypatch)
+    out = asyncio.run(
+        server.panel_consult(question="is nfl settling?", context="ctx", state_brief=_STATE_BRIEF)
+    )
+    system = seen["system"]
+    assert system.startswith(_EXPECTED_HEADING + "\n")
+    assert "Context: ctx" in system
+    assert system.rstrip().endswith(server.PANEL_LEG_CONTRACT)
+    assert seen["prompt"] == "is nfl settling?"
+    assert f"**State:** sha {_SHA[:12]}" in out
+
+
+def test_panel_consult_without_state_brief_is_unchanged(monkeypatch):
+    seen = _capture_legs(monkeypatch)
+    asyncio.run(server.panel_consult(question="q", context="ctx"))
+    assert seen["system"] == (
+        "Answer the question directly and specifically. Be concise but thorough.\n\nContext: ctx"
+    )
+
+
+def test_blank_state_brief_is_identity():
+    assert server._with_live_state("sys", "") == "sys"
+    assert server._with_live_state("sys", "   \n") == "sys"
+    assert server._state_note("") == ""
+
+
+def test_state_stamp_reads_first_and_last_line_or_unknown():
+    assert server._state_stamp(_STATE_BRIEF) == ("2026-09-10T09:00:00+00:00", _SHA)
+    assert server._state_stamp("no stamp here") == ("unknown", "unknown")
+    heading = server._state_block("no stamp here").splitlines()[0]
+    assert heading.startswith("LIVE SYSTEM STATE (measured unknown, sha unknown)")
+
+
+def test_contract_text_is_the_registered_wording():
+    assert server.PANEL_LEG_CONTRACT == (
+        "For every load-bearing factual claim about the running system, quote the "
+        "LIVE SYSTEM STATE line it rests on or tag it [UNVERIFIED]. A majority that "
+        "re-derives the prompt's own arithmetic is not independent evidence."
+    )

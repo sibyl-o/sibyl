@@ -45,6 +45,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import tempfile
@@ -783,6 +784,66 @@ def _select_providers(providers: str | None) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Live system state — the panel's own oracle
+# ---------------------------------------------------------------------------
+#
+# Measured 2026-09-08/09 (transcript forensics, 12 wrong claims): 5 of 7 legs
+# confirmed a wrong prior the author handed them as "verified", and 6 of 7
+# endorsed a wrong reading of a PR body. A majority that re-derives the prompt's
+# own arithmetic is CORRELATED with the prompt, not independent of it. The only
+# cheap fix the panel found for itself: give every leg the same MEASURED state
+# (`sibyl doctor state --brief`, ≤8 KB, content-hashed) and make each
+# load-bearing claim either quote a line of it or wear a visible [UNVERIFIED].
+
+PANEL_LEG_CONTRACT = (
+    "For every load-bearing factual claim about the running system, quote the "
+    "LIVE SYSTEM STATE line it rests on or tag it [UNVERIFIED]. A majority that "
+    "re-derives the prompt's own arithmetic is not independent evidence."
+)
+
+# The brief's first line carries `measured=<iso>`; its last line is `sha256=<64 hex>`.
+# Mirrors sibyl.doctor.state_brief.parse_stamp — this tool is standalone and
+# must not import sibyl.
+_STATE_MEASURED_RE = re.compile(r"\bmeasured=(\S+)")
+_STATE_SHA_RE = re.compile(r"^sha256=([0-9a-f]{64})\s*$", re.MULTILINE)
+
+
+def _state_stamp(brief: str) -> tuple[str, str]:
+    """``(measured_at, sha256)`` from a `sibyl doctor state --brief`; 'unknown' if absent."""
+    lines = brief.strip().splitlines()
+    measured = _STATE_MEASURED_RE.search(lines[0]) if lines else None
+    sha = _STATE_SHA_RE.search(brief)
+    return (measured.group(1) if measured else "unknown", sha.group(1) if sha else "unknown")
+
+
+def _state_block(state_brief: str) -> str:
+    measured_at, sha = _state_stamp(state_brief)
+    return (
+        f"LIVE SYSTEM STATE (measured {measured_at}, sha {sha}) — cite a line from this "
+        f"block, or tag the claim [UNVERIFIED]:\n{state_brief.strip()}"
+    )
+
+
+def _with_live_state(system: str, state_brief: str) -> str:
+    """Prepend the state block to a leg's system context and append the leg contract.
+
+    Empty/blank `state_brief` returns `system` unchanged — no contract, no block —
+    so a call without the oracle is byte-identical to the pre-oracle behaviour.
+    """
+    if not state_brief or not state_brief.strip():
+        return system
+    return f"{_state_block(state_brief)}\n\n{system}\n\n{PANEL_LEG_CONTRACT}"
+
+
+def _state_note(state_brief: str) -> str:
+    """Header suffix so the transcript records WHICH state the legs were shown."""
+    if not state_brief or not state_brief.strip():
+        return ""
+    measured_at, sha = _state_stamp(state_brief)
+    return f"  —  **State:** sha {sha[:12]} measured {measured_at}"
+
+
+# ---------------------------------------------------------------------------
 # Panel gather
 # ---------------------------------------------------------------------------
 
@@ -880,6 +941,7 @@ async def ask_mistral(
 async def panel_consult(
     question: str,
     context: str = "",
+    state_brief: str = "",
     providers: str = "",
     reasoning_effort: str = "max",
     gemini_model: str = GEMINI_DEFAULT,
@@ -896,6 +958,9 @@ async def panel_consult(
     Args:
         question: The question.
         context: Optional context.
+        state_brief: Optional `sibyl doctor state --brief` output. When given, every leg
+                     is shown it as LIVE SYSTEM STATE and bound by the leg contract:
+                     quote a line of it for each load-bearing claim, or tag [UNVERIFIED].
         providers: ECONOMY — comma list to limit which legs fire (e.g. "gemini,openai").
                    Empty = all configured. All paid; Gemini/DeepSeek are the cheapest legs.
         reasoning_effort: max | high | medium | low | off (default max; drives paid cost).
@@ -906,6 +971,7 @@ async def panel_consult(
     system = "Answer the question directly and specifically. Be concise but thorough."
     if context:
         system += f"\n\nContext: {context}"
+    system = _with_live_state(system, state_brief)
     models = {
         "gemini": gemini_model,
         "openai": openai_model,
@@ -917,7 +983,8 @@ async def panel_consult(
     }
     answers = await _gather_panel(system, question, selected, models, reasoning_effort)
     sections = [
-        f"## External Consultation\n**Question:** {question}\n**Providers:** {', '.join(answers)}"
+        f"## External Consultation{_state_note(state_brief)}\n**Question:** {question}\n"
+        f"**Providers:** {', '.join(answers)}"
     ]
     sections += [f"**{name}:**\n{ans}" for name, ans in answers.items()]
     return "\n\n---\n\n".join(sections)
@@ -928,6 +995,7 @@ async def panel_review(
     code: str,
     focus: str = "",
     context: str = "",
+    state_brief: str = "",
     providers: str = "",
     reasoning_effort: str = "max",
     gemini_model: str = GEMINI_DEFAULT,
@@ -946,6 +1014,9 @@ async def panel_review(
         code: The code to review.
         focus: Optional focus area.
         context: Optional codebase context.
+        state_brief: Optional `sibyl doctor state --brief` output. When given, every leg
+                     is shown it as LIVE SYSTEM STATE and bound by the leg contract:
+                     quote a line of it for each load-bearing claim, or tag [UNVERIFIED].
         providers: ECONOMY — comma list to limit which legs fire. Empty = all configured.
         reasoning_effort: max | high | medium | low | off (default max — strongest thinking).
     """
@@ -961,6 +1032,7 @@ async def panel_review(
         system += f"\n\nFocus especially on: {focus}"
     if context:
         system += f"\n\nCodebase context: {context}"
+    system = _with_live_state(system, state_brief)
     models = {
         "gemini": gemini_model,
         "openai": openai_model,
@@ -973,7 +1045,10 @@ async def panel_review(
     reviews = await _gather_panel(
         system, f"Review this code:\n\n```\n{code}\n```", selected, models, reasoning_effort
     )
-    sections = [f"## External Code Reviews{'  —  **Focus:** ' + focus if focus else ''}"]
+    sections = [
+        f"## External Code Reviews{'  —  **Focus:** ' + focus if focus else ''}"
+        f"{_state_note(state_brief)}"
+    ]
     sections += [f"### {name}\n\n{rev}" for name, rev in reviews.items()]
     sections.append(
         "\n---\n*Claude Code reviews natively — reconcile these with your own analysis.*"
