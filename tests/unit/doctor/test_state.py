@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -234,27 +235,37 @@ class FakeDb:
         self,
         *,
         ledger_rows: list[dict] | None = None,
+        unexpected_rows: list[dict] | None = None,
         nfl_future: dict | None = None,
         nfl_next: dict | None = None,
         table_present: bool = True,
+        has_league: bool = False,
         raises: Exception | None = None,
         identity=("db.example", 5432, "sibyl"),
     ) -> None:
         self.ledger_rows = ledger_rows or []
+        self.unexpected_rows = unexpected_rows or []
         self.nfl_future = nfl_future or {"db_now": NOW, "future_games": 0, "next_kickoff": None}
         self.nfl_next = nfl_next
         self.table_present = table_present
+        self.has_league = has_league
         self.raises = raises
         host, port, dbname = identity
         self.config = SimpleNamespace(host=host, port=port, dbname=dbname, password="never")
         self.queries: list[str] = []
+        self.params: list[Any] = []
 
     def fetch_all_dicts(self, query: str, params=None):
         self.queries.append(query)
+        self.params.append(params)
         if self.raises is not None:
             raise self.raises
         if "to_regclass" in query:
             return [{"table_present": self.table_present}]
+        if "information_schema.columns" in query:
+            return [{"column_present": self.has_league}]
+        if "NOT (domain = ANY" in query:
+            return self.unexpected_rows
         if "alpha_event_ledger" in query:
             return self.ledger_rows
         if "future_games" in query:
@@ -272,10 +283,12 @@ def ledger_row(domain: str, rows: int, settled: int, **kw) -> dict:
         "db_now": NOW,
         "rows": rows,
         "settled": settled,
-        "unsettled": rows - settled,
-        "oldest_unsettled_predicted_at": None,
+        "active_open": rows - settled,
+        "quarantined": 0,
+        "oldest_open_predicted_at": None,
         "newest_predicted_at": None,
-        "newest_settled_at": None,
+        "newest_settled_live": None,
+        "newest_settled_reconciler": None,
     }
     row.update(kw)
     return row
@@ -809,9 +822,9 @@ class TestLedger:
                     "crypto",
                     1000,
                     900,
-                    oldest_unsettled_predicted_at=datetime(2026, 9, 1, tzinfo=UTC),
+                    oldest_open_predicted_at=datetime(2026, 9, 1, tzinfo=UTC),
                     newest_predicted_at=datetime(2026, 9, 10, 11, tzinfo=UTC),
-                    newest_settled_at=datetime(2026, 9, 10, 10, tzinfo=UTC),
+                    newest_settled_live=datetime(2026, 9, 10, 10, tzinfo=UTC),
                 )
             ]
         )
@@ -823,16 +836,87 @@ class TestLedger:
         assert table["nfl"] == {
             "rows": 0,
             "settled": 0,
-            "unsettled": 0,
-            "oldest_unsettled_predicted_at": None,
+            "active_open": 0,
+            "quarantined": 0,
+            "oldest_open_predicted_at": None,
             "newest_predicted_at": None,
-            "newest_settled_at": None,
+            "newest_settled_live": None,
+            "newest_settled_reconciler": None,
         }
         assert table["crypto"]["settled"] == 900
-        assert table["crypto"]["oldest_unsettled_predicted_at"] == "2026-09-01T00:00:00+00:00"
+        assert table["crypto"]["oldest_open_predicted_at"] == "2026-09-01T00:00:00+00:00"
         assert ledger.measured["domains_with_zero_rows"] == sorted(set(DOMAINS) - {"crypto"})
         assert ledger.measured["database"] == "db.example:5432/sibyl"
         assert "GROUP BY cannot see them" in (ledger.inferred or "")
+
+    def test_quarantined_rows_are_their_own_column_not_open_forever(self):
+        """R4. A `reconciler:api_lost_pre_capture` row is excluded from every
+        scoreboard read (migration 052), so counting it `open` makes a domain
+        look permanently mid-settlement — a state that can never resolve."""
+        db = FakeDb(ledger_rows=[ledger_row("crypto", 100, 60, active_open=10, quarantined=30)])
+        probe, _, _ = build(db=db)
+        ledger = by_section(probe)["ledger"]
+        crypto = ledger.measured["domains"]["crypto"]
+        assert (crypto["active_open"], crypto["quarantined"]) == (10, 30)
+        assert ledger.measured["domains_with_quarantined_rows"] == ["crypto"]
+        assert "30 quarantined" in ledger.headline
+        sql = next(q for q in db.queries if "alpha_event_ledger" in q)
+        assert "NOT COALESCE(quarantined, FALSE)" in sql
+
+    def test_last_settlement_is_split_live_vs_reconciler(self):
+        """R4. Mixed into one MAX, a live sweep that STOPPED still looks alive
+        because the daily reconciler keeps back-filling behind it."""
+        db = FakeDb(
+            ledger_rows=[
+                ledger_row(
+                    "crypto",
+                    100,
+                    100,
+                    newest_settled_live=datetime(2026, 8, 1, tzinfo=UTC),
+                    newest_settled_reconciler=datetime(2026, 9, 10, tzinfo=UTC),
+                )
+            ]
+        )
+        probe, _, _ = build(db=db)
+        crypto = by_section(probe)["ledger"].measured["domains"]["crypto"]
+        assert crypto["newest_settled_live"] == "2026-08-01T00:00:00+00:00"
+        assert crypto["newest_settled_reconciler"] == "2026-09-10T00:00:00+00:00"
+        sql = next(q for q in db.queries if "alpha_event_ledger" in q)
+        # `%%` in the source: psycopg2 interpolates client-side, so a literal
+        # percent in a parameterised query must be doubled.
+        assert "settle_reason LIKE 'reconciler%%'" in sql
+
+    def test_expected_domains_are_aggregated_without_a_limit(self):
+        """R13. `LIMIT 50` on one GROUP BY meant an expected domain past the
+        limit was SYNTHESISED as a zero row — a fabricated fact, not a missing
+        one. Exactly 50 rows was also labelled truncated without checking for a
+        51st."""
+        db = FakeDb(
+            ledger_rows=[ledger_row("nfl", 5, 5)],
+            unexpected_rows=[ledger_row(f"junk{i:03d}", 1, 0) for i in range(50)],
+        )
+        probe, _, _ = build(db=db)
+        ledger = by_section(probe)["ledger"]
+        expected_sql = next(
+            q for q in db.queries if "domain = ANY" in q and "NOT (domain = ANY" not in q
+        )
+        assert "LIMIT" not in expected_sql
+        assert db.params[db.queries.index(expected_sql)] == (list(DOMAINS),)
+        unexpected_sql = next(q for q in db.queries if "NOT (domain = ANY" in q)
+        assert "LIMIT 51" in unexpected_sql, "N+1, so 'exactly N' is not read as 'N and more'"
+        assert ledger.measured["truncated"] is False
+        assert ledger.measured["unexpected_domains_examined"] == 50
+
+    def test_a_fifty_first_unexpected_domain_marks_truncation(self):
+        db = FakeDb(
+            ledger_rows=[],
+            unexpected_rows=[ledger_row(f"junk{i:03d}", 1, 0) for i in range(51)],
+        )
+        probe, _, _ = build(db=db)
+        ledger = by_section(probe)["ledger"]
+        assert ledger.measured["truncated"] is True
+        assert ledger.measured["unexpected_domains_examined"] == 50
+        assert set(DOMAINS) <= set(ledger.measured["domains"]), "expected domains are never cut"
 
     def test_rows_but_no_settlement_is_a_separate_list(self):
         db = FakeDb(ledger_rows=[ledger_row("nfl", 40, 0)])
@@ -882,7 +966,16 @@ class TestLedger:
         ledger_sql = next(q for q in db.queries if "alpha_event_ledger" in q)
         assert "GROUP BY domain" in ledger_sql
         assert "is_backtest, FALSE) = FALSE" in ledger_sql
-        assert "LIMIT" in ledger_sql
+
+    def test_the_ledger_table_is_schema_qualified_like_its_writers(self):
+        """R12. The presence check resolves `public.alpha_event_ledger`; an
+        unqualified FROM could then read a DIFFERENT table on a search_path that
+        puts another schema first — an empty table under a green section."""
+        db = FakeDb()
+        probe, _, _ = build(db=db, sections=["ledger"])
+        probe.run()
+        for query in (q for q in db.queries if "alpha_event_ledger" in q and "regclass" not in q):
+            assert "FROM public.alpha_event_ledger" in query, query
 
 
 # ---------------------------------------------------------------------------
@@ -907,11 +1000,76 @@ class TestCalendar:
         assert cal.measured["fomc"]["next"] == "2026-09-16T18:00:00+00:00"
         assert cal.measured["fomc"]["calendar_last_entry"] == "2026-10-28T18:00:00+00:00"
 
-    def test_fomc_beyond_calendar_is_none_not_a_guess(self):
+    def test_an_exhausted_fomc_calendar_is_an_error_not_a_quiet_none(self):
+        """R15. "next FOMC: none" under an OK header is a hard-coded table that
+        ran out, not a fact about the Fed — the INSTRUMENT is out of date."""
         probe, _, _ = build(now=datetime(2027, 1, 1, tzinfo=UTC))
         cal = by_section(probe)["calendar"]
         assert cal.measured["fomc"]["next"] is None
-        assert "beyond calendar" in cal.headline
+        assert cal.severity is Severity.ERROR
+        assert cal.measured["unmeasurable"] == {"fomc": "calendar_exhausted"}
+        assert "needs extending" in cal.measured["unmeasurable_detail"]["fomc"]
+
+    def test_a_live_fomc_calendar_is_not_flagged(self):
+        probe, _, _ = build()
+        cal = by_section(probe)["calendar"]
+        assert cal.severity is Severity.OK
+        assert "fomc" not in cal.measured["unmeasurable"]
+
+    def test_the_schedule_stamp_separates_a_stale_table_from_an_offseason(self):
+        """R15. `future_games=0` alone cannot tell "the season ended" from
+        "nobody has ingested the schedule since June"."""
+        db = FakeDb(
+            nfl_future={
+                "db_now": NOW,
+                "future_games": 0,
+                "next_kickoff": None,
+                "max_kickoff": datetime(2026, 2, 8, tzinfo=UTC),
+                "schedule_ingested_at": datetime(2026, 6, 1, tzinfo=UTC),
+            }
+        )
+        probe, _, _ = build(db=db)
+        nfl = by_section(probe)["calendar"].measured["nfl"]
+        assert nfl["future_games"] == 0
+        assert nfl["max_kickoff"] == "2026-02-08T00:00:00+00:00"
+        assert nfl["schedule_ingested_at"] == "2026-06-01T00:00:00+00:00"
+        assert "STALE schedule" in (by_section(probe)["calendar"].inferred or "")
+
+    def test_games_is_schema_qualified_and_league_filtered_only_when_the_column_exists(self):
+        """R12. `games` has no `league` column in this schema, so the filter must
+        not be guessed at — but a future multi-league table would widen the count
+        silently, so it IS applied when the column is there."""
+        without = FakeDb(has_league=False)
+        probe, _, _ = build(db=without, sections=["calendar"])
+        probe.run()
+        games_sql = next(q for q in without.queries if "future_games" in q)
+        assert "FROM public.games" in games_sql
+        assert "league" not in games_sql
+
+        kickoff = datetime(2026, 9, 11, tzinfo=UTC)
+        with_league = FakeDb(
+            has_league=True,
+            nfl_future={"db_now": NOW, "future_games": 3, "next_kickoff": kickoff},
+            nfl_next={"game_id": "g", "season": 2026, "week": 1, "kickoff": kickoff},
+        )
+        probe2, _, _ = build(db=with_league, sections=["calendar"])
+        probe2.run()
+        assert "WHERE league = 'NFL'" in next(q for q in with_league.queries if "future_games" in q)
+        assert "AND league = 'NFL'" in next(
+            q for q in with_league.queries if "ORDER BY kickoff" in q
+        )
+
+    def test_a_timer_missing_from_the_only_readable_scope_is_not_absent_in_both(self):
+        """R15. "ABSENT in both scopes" was printed when one scope never
+        answered. Absent and unknown are different claims."""
+        probe, _, _ = build(
+            system=[timer("sibyl-retrain-equities.timer")],
+            fail_scopes=frozenset({"user"}),
+        )
+        cal = by_section(probe)["calendar"]
+        assert cal.measured["scopes_read"] == ["system"]
+        assert cal.measured["scopes_unreadable"] == ["user"]
+        assert cal.measured["retrain_timers"]["sibyl-retrain-dl-experts.timer"] == []
 
     def test_next_nfl_kickoff_with_season_and_week(self):
         kickoff = datetime(2026, 9, 10, 20, 15, tzinfo=UTC)

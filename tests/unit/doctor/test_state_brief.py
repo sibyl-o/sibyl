@@ -173,6 +173,62 @@ class TestShape:
         assert "fomc next=2026-09-16T18:00Z" in text
         assert "civil america_chicago=2026-09-10 america_new_york=2026-09-10 utc=2026-09-10" in text
 
+    def test_ledger_line_splits_quarantined_and_the_two_settlement_clocks(self):
+        """R4. `open` counted quarantined rows forever, and one `newest_settled`
+        let the reconciler's back-fills stand in for a dead live sweep."""
+        from unit.doctor.test_state import ledger_row
+
+        db = FakeDb(
+            ledger_rows=[
+                ledger_row(
+                    "crypto",
+                    100,
+                    60,
+                    active_open=10,
+                    quarantined=30,
+                    newest_settled_live=datetime(2026, 8, 1, tzinfo=UTC),
+                    newest_settled_reconciler=datetime(2026, 9, 10, tzinfo=UTC),
+                )
+            ]
+        )
+        probe, _, _ = build(db=db)
+        text = brief_for(probe)
+        assert (
+            "crypto rows=100 settled=60 open=10 quar=30 oldest_open=- newest_pred=- "
+            "live_settle=2026-08-01T00:00Z recon_settle=2026-09-10T00:00Z"
+        ) in text
+        assert "nfl rows=0 settled=0 open=0 quar=0" in text
+
+    def test_calendar_carries_the_schedule_stamp_beside_the_future_count(self):
+        """R15. `future_games=0` alone cannot tell an offseason from a schedule
+        table nobody has re-ingested."""
+        db = FakeDb(
+            nfl_future={
+                "db_now": NOW,
+                "future_games": 0,
+                "next_kickoff": None,
+                "max_kickoff": datetime(2026, 2, 8, tzinfo=UTC),
+                "schedule_ingested_at": datetime(2026, 6, 1, tzinfo=UTC),
+            }
+        )
+        probe, _, _ = build(db=db)
+        assert (
+            "nfl schedule max_kickoff=2026-02-08T00:00Z ingested=2026-06-01T00:00Z "
+            "league_filtered=false"
+        ) in brief_for(probe)
+
+    def test_a_timer_is_unknown_in_an_unreadable_scope_never_absent(self):
+        """R15. "ABSENT in both scopes" was printed when one scope never
+        answered — absent and unknown are different claims, and only one of them
+        is evidence that a retrain is not scheduled."""
+        probe, _, _ = build(
+            system=[timer("sibyl-retrain-equities.timer")],
+            fail_scopes=frozenset({"user"}),
+        )
+        text = brief_for(probe)
+        assert "timer sibyl-retrain-dl-experts.timer ABSENT in system, unknown in user" in text
+        assert "ABSENT in both scopes" not in text
+
 
 # ---------------------------------------------------------------------------
 # Cap

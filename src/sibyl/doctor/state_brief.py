@@ -38,10 +38,10 @@ BRIEF_CAP_BYTES = 8192
 #: service) are the ones a session most often quotes, and on gmk that is ~40
 #: lines before a single timer is rendered.
 SECTION_BUDGET_BYTES: Mapping[str, int] = {
-    "flags": 1400,
+    "flags": 1200,
     "units": 3700,
     "registry": 500,
-    "ledger": 1100,
+    "ledger": 1300,
     "calendar": 1000,
 }
 
@@ -344,15 +344,23 @@ def _render_ledger(m: Mapping[str, Any]) -> SectionText:
         text.add(line)
     for domain in sorted(domains):
         t = domains[domain]
+        # `open` EXCLUDES quarantined rows (they are excluded from every
+        # scoreboard read, so counting them open never resolves), and the last
+        # settlement is split by settle_reason — a live sweep that has stopped
+        # still looks alive when the reconciler's back-fills share one MAX.
         text.add(
             f"{domain} rows={t.get('rows', 0)} settled={t.get('settled', 0)} "
-            f"open={t.get('unsettled', 0)} "
-            f"oldest_open={short_iso(t.get('oldest_unsettled_predicted_at'))} "
+            f"open={t.get('active_open', 0)} quar={t.get('quarantined', 0)} "
+            f"oldest_open={short_iso(t.get('oldest_open_predicted_at'))} "
             f"newest_pred={short_iso(t.get('newest_predicted_at'))} "
-            f"newest_settled={short_iso(t.get('newest_settled_at'))}"
+            f"live_settle={short_iso(t.get('newest_settled_live'))} "
+            f"recon_settle={short_iso(t.get('newest_settled_reconciler'))}"
         )
     if m.get("truncated"):
-        text.add("[domain rows hit the query LIMIT — junk domains present]")
+        text.add(
+            f"[more than {m.get('unexpected_domains_examined', 0)} UNEXPECTED domains; "
+            "every expected domain above is complete]"
+        )
     return text
 
 
@@ -376,6 +384,13 @@ def _render_calendar(m: Mapping[str, Any]) -> SectionText:
             f"future_games={nfl.get('future_games', 0)}{extra} "
             f"db={identity}{db_locality(identity)}"
         )
+        # Without these two, a schedule table nobody has re-ingested since June
+        # is indistinguishable from an offseason.
+        text.add(
+            f"nfl schedule max_kickoff={short_iso(nfl.get('max_kickoff'))} "
+            f"ingested={short_iso(nfl.get('schedule_ingested_at'))} "
+            f"league_filtered={str(bool(nfl.get('league_filtered'))).lower()}"
+        )
     fomc: Mapping[str, Any] = m.get("fomc") or {}
     if fomc:
         text.add(
@@ -383,10 +398,17 @@ def _render_calendar(m: Mapping[str, Any]) -> SectionText:
             f"calendar_ends={short_iso(fomc.get('calendar_last_entry'))}"
         )
     timers: Mapping[str, Sequence[Mapping[str, Any]]] = m.get("retrain_timers") or {}
+    read = list(m.get("scopes_read") or [])
+    unreadable = list(m.get("scopes_unreadable") or [])
     for name in sorted(timers):
         rows = timers[name]
         if not rows:
-            text.add(f"timer {name} ABSENT in both scopes")
+            # "ABSENT in both scopes" was said even when a scope never answered.
+            # Absent and unknown are different claims, and only one of them is
+            # evidence that a retrain is not scheduled.
+            absent = f"ABSENT in {','.join(read)}" if read else "not looked for"
+            note = f", unknown in {','.join(unreadable)}" if unreadable else ""
+            text.add(f"timer {name} {absent}{note}")
             continue
         for r in rows:
             nxt = short_systemd_ts(r.get("next_elapse"))

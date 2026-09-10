@@ -130,49 +130,102 @@ _SHOW_PROPERTIES = (
 
 _LEDGER_TABLE = "public.alpha_event_ledger"
 _LEDGER_POPULATION = "COALESCE(is_backtest, FALSE) = FALSE"
-# Bounds the result set no matter what the domain column contains.
+# A quarantined row (migration 052) is excluded from EVERY scoreboard read, so
+# counting it as `open` makes a domain look permanently mid-settlement — the
+# reconciler's `reconciler:api_lost_pre_capture` rows would age open forever.
+_NOT_QUARANTINED = "NOT COALESCE(quarantined, FALSE)"
+# A settlement the live sweep made and one the daily reconciler back-filled are
+# different facts about the settle path: the reconciler stamps
+# `settle_reason='reconciler_cache'|'reconciler_api'` (settlement_reconciler.py),
+# the live sweep does not. Mixed into one MAX, a dead live path looks alive.
+_RECONCILED = "settle_reason LIKE 'reconciler%%'"
+# Bounds only the UNEXPECTED domains: the expected ones are aggregated in full,
+# so a domain past the limit can never be synthesised as a zero row.
 _MAX_LEDGER_DOMAIN_ROWS = 50
 
 _TABLE_PRESENT_SQL = "SELECT to_regclass(%s) IS NOT NULL AS table_present"
+_COLUMN_PRESENT_SQL = """
+SELECT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = %s AND table_name = %s AND column_name = %s
+) AS column_present
+"""
 
-# One pass, one row per domain, no row transfer. `now()` rides along so every age
-# a reader computes is against the DATABASE clock, not the laptop's.
-_LEDGER_SQL = f"""
-SELECT
-    domain,
+# Schema-QUALIFIED, like the writers: the presence check above resolves
+# `public.alpha_event_ledger`, so an unqualified FROM here could read a different
+# table on a search_path that puts another schema first — an empty table under a
+# green section is the worst answer this probe could give.
+_LEDGER_COLUMNS = f"""
     now() AS db_now,
     COUNT(*) AS rows,
-    COUNT(*) FILTER (WHERE settled_at IS NOT NULL) AS settled,
-    COUNT(*) FILTER (WHERE settled_at IS NULL) AS unsettled,
-    MIN(predicted_at) FILTER (WHERE settled_at IS NULL) AS oldest_unsettled_predicted_at,
+    COUNT(*) FILTER (WHERE COALESCE(quarantined, FALSE)) AS quarantined,
+    COUNT(*) FILTER (WHERE settled_at IS NOT NULL AND {_NOT_QUARANTINED}) AS settled,
+    COUNT(*) FILTER (WHERE settled_at IS NULL AND {_NOT_QUARANTINED}) AS active_open,
+    MIN(predicted_at) FILTER (WHERE settled_at IS NULL AND {_NOT_QUARANTINED})
+        AS oldest_open_predicted_at,
     MAX(predicted_at) AS newest_predicted_at,
-    MAX(settled_at) AS newest_settled_at
-FROM alpha_event_ledger
-WHERE {_LEDGER_POPULATION}
+    MAX(settled_at) FILTER (WHERE NOT ({_RECONCILED}) OR settle_reason IS NULL)
+        AS newest_settled_live,
+    MAX(settled_at) FILTER (WHERE {_RECONCILED}) AS newest_settled_reconciler
+"""
+
+# EVERY expected domain, no LIMIT: a `LIMIT 50` past which an expected domain
+# fell would have had it synthesised as a zero row — a fabricated fact.
+_LEDGER_EXPECTED_SQL = f"""
+SELECT domain,{_LEDGER_COLUMNS}
+FROM {_LEDGER_TABLE}
+WHERE {_LEDGER_POPULATION} AND domain = ANY(%s)
 GROUP BY domain
 ORDER BY domain
-LIMIT {_MAX_LEDGER_DOMAIN_ROWS}
+"""
+
+# Anything else the domain column holds. N+1 so "exactly N" can be told from
+# "N and more" instead of being labelled truncated on the nose.
+_LEDGER_UNEXPECTED_SQL = f"""
+SELECT domain,{_LEDGER_COLUMNS}
+FROM {_LEDGER_TABLE}
+WHERE {_LEDGER_POPULATION} AND NOT (domain = ANY(%s))
+GROUP BY domain
+ORDER BY domain
+LIMIT {_MAX_LEDGER_DOMAIN_ROWS + 1}
 """
 
 _DB_NOW_SQL = "SELECT now() AS db_now"
 
+_GAMES_TABLE = "public.games"
 # `games.kickoff` is the column nflfastR ingestion writes (gameday+gametime in
-# America/New_York — see ingest_current_season.R). Two tiny queries rather than
-# one clever one: the aggregate always returns a row, the detail returns 0 or 1.
+# America/New_York — see ingest_current_season.R); `updated_at` is that load's
+# own stamp. `max_kickoff` and the stamp travel WITH the future count because a
+# schedule table nobody has ingested since June is indistinguishable from an
+# offseason if all you have is "future_games=0".
 _NFL_FUTURE_SQL = """
 SELECT now() AS db_now,
-       COUNT(*) AS future_games,
-       MIN(kickoff) AS next_kickoff
-FROM games
-WHERE kickoff > now()
+       COUNT(*) FILTER (WHERE kickoff > now()) AS future_games,
+       MIN(kickoff) FILTER (WHERE kickoff > now()) AS next_kickoff,
+       MAX(kickoff) AS max_kickoff,
+       MAX(updated_at) AS schedule_ingested_at
+FROM {table}{where}
 """
 _NFL_NEXT_SQL = """
 SELECT game_id, season, week, kickoff
-FROM games
-WHERE kickoff > now()
+FROM {table}
+WHERE kickoff > now(){league}
 ORDER BY kickoff
 LIMIT 1
 """
+
+#: What a domain the ledger has never heard of looks like. Explicit, so a zero
+#: is visibly a MEASURED zero and not a missing key rendered as one.
+_EMPTY_LEDGER_ROW: Mapping[str, Any] = {
+    "rows": 0,
+    "settled": 0,
+    "active_open": 0,
+    "quarantined": 0,
+    "oldest_open_predicted_at": None,
+    "newest_predicted_at": None,
+    "newest_settled_live": None,
+    "newest_settled_reconciler": None,
+}
 
 _CIVIL_ZONES: tuple[tuple[str, str], ...] = (
     ("utc", "UTC"),
@@ -518,6 +571,7 @@ class StateProbe:
         self._proc_root = proc_root
         self._timeout_seconds = timeout_seconds
         self._units_cache: _UnitsSnapshot | None = None
+        self._games_league_cache: bool | None = None
 
     # ------------------------------------------------------------------
     # Plumbing
@@ -749,8 +803,10 @@ class StateProbe:
             if only_units:
                 inferred = (
                     f"Presence only, values never read. {len(only_units)} flag(s) are carried "
-                    "by a running unit but absent from the env file — set by a unit's own "
-                    "Environment=/drop-in, which a grep of /etc/sibyl/env alone would call "
+                    "by a running unit but absent from the env file. WHERE they came from is "
+                    "not measured here — a unit Environment=/drop-in, a systemd generator and "
+                    "an operator's exported shell all look identical from /proc; what IS "
+                    "established is that a grep of /etc/sibyl/env alone would call them "
                     "'unset'."
                 )
             else:
@@ -893,8 +949,9 @@ class StateProbe:
             )
         elif gate_count != tagged:
             caveat = (
-                f" count_dl_experts() returned {gate_count} against {tagged} tagged rows — it "
-                "fails closed to 0 on any error, so the gap is an error it swallowed."
+                f" count_dl_experts() returned {gate_count} against {tagged} tagged rows — the "
+                "two reads DISAGREE. This run did not establish why; count_dl_experts() fails "
+                "closed to 0 on error, but a different tag predicate would look the same."
             )
         return Finding(
             probe=self.name,
@@ -917,49 +974,47 @@ class StateProbe:
         unmeasurable = self._ledger_unmeasurable()
         if unmeasurable is not None:
             return unmeasurable
-        rows = self._db_fetch(_LEDGER_SQL)
-        db_now = rows[0].get("db_now") if rows else None
+        expected = list(DOMAINS)
+        rows = self._db_fetch(_LEDGER_EXPECTED_SQL, (expected,))
+        extra = self._db_fetch(_LEDGER_UNEXPECTED_SQL, (expected,))
+        truncated = len(extra) > _MAX_LEDGER_DOMAIN_ROWS
+        extra = extra[:_MAX_LEDGER_DOMAIN_ROWS]
+        db_now = next((r.get("db_now") for r in (*rows, *extra) if r.get("db_now")), None)
         if db_now is None:
             probe_now = self._db_fetch(_DB_NOW_SQL)
             db_now = probe_now[0].get("db_now") if probe_now else None
 
         by_domain: dict[str, dict[str, Any]] = {}
-        for row in rows:
+        for row in (*rows, *extra):
             domain = str(row.get("domain") or "?")
             by_domain[domain] = {
                 "rows": _coerce_int(row.get("rows")),
                 "settled": _coerce_int(row.get("settled")),
-                "unsettled": _coerce_int(row.get("unsettled")),
-                "oldest_unsettled_predicted_at": _stamp(row.get("oldest_unsettled_predicted_at")),
+                # `active_open`, not `unsettled`: a quarantined row is excluded
+                # from every scoreboard read, so counting it open makes a domain
+                # look permanently mid-settlement and can never resolve.
+                "active_open": _coerce_int(row.get("active_open")),
+                "quarantined": _coerce_int(row.get("quarantined")),
+                "oldest_open_predicted_at": _stamp(row.get("oldest_open_predicted_at")),
                 "newest_predicted_at": _stamp(row.get("newest_predicted_at")),
-                "newest_settled_at": _stamp(row.get("newest_settled_at")),
+                "newest_settled_live": _stamp(row.get("newest_settled_live")),
+                "newest_settled_reconciler": _stamp(row.get("newest_settled_reconciler")),
             }
         # The left join, in Python: every expected domain appears, zeros and all.
-        domains = sorted(set(DOMAINS) | set(by_domain))
-        table = {
-            d: by_domain.get(
-                d,
-                {
-                    "rows": 0,
-                    "settled": 0,
-                    "unsettled": 0,
-                    "oldest_unsettled_predicted_at": None,
-                    "newest_predicted_at": None,
-                    "newest_settled_at": None,
-                },
-            )
-            for d in domains
-        }
+        domains = sorted(set(expected) | set(by_domain))
+        table = {d: by_domain.get(d, dict(_EMPTY_LEDGER_ROW)) for d in domains}
         zero_rows = [d for d in domains if table[d]["rows"] == 0]
         never_settled = [d for d in domains if table[d]["rows"] > 0 and table[d]["settled"] == 0]
+        quarantined_only = [d for d in domains if table[d]["quarantined"] and table[d]["rows"] > 0]
         total_rows = sum(t["rows"] for t in table.values())
         total_settled = sum(t["settled"] for t in table.values())
+        total_quarantined = sum(t["quarantined"] for t in table.values())
         return Finding(
             probe=self.name,
             severity=Severity.OK,
             headline=(
                 f"alpha_event_ledger: {total_rows} non-backtest rows, {total_settled} settled, "
-                f"{len(zero_rows)} domain(s) with zero rows"
+                f"{total_quarantined} quarantined, {len(zero_rows)} domain(s) with zero rows"
             ),
             measured={
                 "section": "ledger",
@@ -967,18 +1022,25 @@ class StateProbe:
                 "database": self._db_identity(),
                 "db_now": _stamp(db_now),
                 "population_filter": _LEDGER_POPULATION,
+                "expected_domains": expected,
                 "domains": table,
                 "domains_with_zero_rows": zero_rows,
                 "domains_with_rows_but_no_settlement": never_settled,
-                "truncated": len(rows) >= _MAX_LEDGER_DOMAIN_ROWS,
+                "domains_with_quarantined_rows": quarantined_only,
+                "unexpected_domains_examined": len(extra),
+                "truncated": truncated,
                 "unmeasurable": [],
                 "unmeasurable_detail": [],
                 "unmeasurable_count": 0,
             },
             inferred=(
-                "Zero-row domains are listed explicitly because a GROUP BY cannot see them. "
-                "A zero settled count is a fact about the ledger, not a verdict on the settle "
-                "path — check the calendar section before calling anything 'dead'."
+                "Zero-row domains are listed explicitly because a GROUP BY cannot see them, and "
+                "every EXPECTED domain is aggregated without a LIMIT so none is ever synthesised "
+                "as a zero. `open` excludes quarantined rows; `live` and `recon` split the last "
+                "settlement by settle_reason, because a live sweep that has stopped still looks "
+                "alive if the reconciler's back-fills are mixed into one MAX. A zero settled "
+                "count is a fact about the ledger, not a verdict on the settle path — check the "
+                "calendar section before calling anything 'dead'."
             ),
         )
 
@@ -1045,16 +1107,27 @@ class StateProbe:
 
         nfl: dict[str, Any] = {}
         try:
-            agg = self._db_fetch(_NFL_FUTURE_SQL)
+            league = " WHERE league = 'NFL'" if self._games_has_league() else ""
+            agg = self._db_fetch(_NFL_FUTURE_SQL.format(table=_GAMES_TABLE, where=league))
             head = agg[0] if agg else {}
             nfl = {
                 "database": self._db_identity(),
                 "db_now": _stamp(head.get("db_now")),
                 "future_games": _coerce_int(head.get("future_games")),
                 "next_kickoff": _stamp(head.get("next_kickoff")),
+                # A schedule table nobody has re-ingested since June looks
+                # exactly like an offseason if all you have is future_games=0.
+                "max_kickoff": _stamp(head.get("max_kickoff")),
+                "schedule_ingested_at": _stamp(head.get("schedule_ingested_at")),
+                "league_filtered": bool(league),
             }
             if nfl["future_games"]:
-                rows = self._db_fetch(_NFL_NEXT_SQL)
+                rows = self._db_fetch(
+                    _NFL_NEXT_SQL.format(
+                        table=_GAMES_TABLE,
+                        league=" AND league = 'NFL'" if league else "",
+                    )
+                )
                 if rows:
                     nfl["season"] = rows[0].get("season")
                     nfl["week"] = rows[0].get("week")
@@ -1072,6 +1145,15 @@ class StateProbe:
                 "calendar_last_entry": _stamp(max(dates)) if dates else None,
                 "source": "sibyl.domains.shared.calendar.FOMC_DATES",
             }
+            if dates and not future:
+                # "next FOMC: none" read as OK is a hard-coded table that has run
+                # out, not a fact about the Fed. An exhausted calendar is the
+                # INSTRUMENT being out of date, which is what ERROR means here.
+                problems["fomc"] = "calendar_exhausted"
+                detail["fomc"] = (
+                    f"every FOMC_DATES entry is in the past (last {_stamp(max(dates))}); "
+                    "the table needs extending before any 'next FOMC' claim"
+                )
         except Exception as exc:  # noqa: BLE001
             fail("fomc", exc)
         measured["fomc"] = fomc
@@ -1087,6 +1169,10 @@ class StateProbe:
                 snap.problems.values()
             )
         measured["retrain_timers"] = timers
+        # A timer read as "ABSENT in both scopes" when one scope never answered:
+        # the renderer needs to know which scopes were actually LOOKED at.
+        measured["scopes_read"] = [s for s in _SCOPES if s not in snap.problems]
+        measured["scopes_unreadable"] = sorted(snap.problems)
         measured["unmeasurable"] = problems
         measured["unmeasurable_detail"] = detail
         measured["unmeasurable_count"] = len(problems)
@@ -1113,14 +1199,32 @@ class StateProbe:
             measured=measured,
             inferred=(
                 "Season and meeting dates are why a zero settled count can be a schedule fact "
-                "rather than a dead settle path."
+                "rather than a dead settle path. `max_kickoff` and `schedule_ingested_at` are "
+                "here so a STALE schedule table can be told from an offseason."
                 + (
-                    f" Retrain timer(s) not present in either scope: {', '.join(absent_timers)}."
+                    f" Retrain timer(s) not present in the scope(s) read: "
+                    f"{', '.join(absent_timers)}."
                     if absent_timers
                     else ""
                 )
             ),
         )
+
+    def _games_has_league(self) -> bool:
+        """Does ``public.games`` carry a ``league`` column?
+
+        It does not in this checkout's schema (``domains/nfl/ingestion/
+        schema.sql`` — ``games`` IS the NFL schedule table), but a future
+        multi-league table would silently widen the count, so the filter is
+        applied when the column is there and never guessed at when it is not.
+        """
+        if self._games_league_cache is None:
+            try:
+                rows = self._db_fetch(_COLUMN_PRESENT_SQL, ("public", "games", "league"))
+                self._games_league_cache = bool(rows and rows[0].get("column_present"))
+            except Exception:  # noqa: BLE001 - unknown means "do not filter"
+                self._games_league_cache = False
+        return self._games_league_cache
 
 
 def _command_failure(result: CommandResult, verb: str) -> str:
