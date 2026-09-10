@@ -1055,6 +1055,65 @@ def test_a_header_or_a_section_stamp_is_not_a_citation():
     assert server._leg_cited(f"per the brief: {_QUOTABLE}", quotable)
 
 
+# -- the cross-tree golden pin ----------------------------------------------
+#
+# The (b) ruling: KEEP the digest recomputation (it is the only check here that
+# binds CONTENT rather than shape — a model can re-emit a brief with the middle
+# 3 KB of unit lines dropped "to save tokens" and pass every structural check),
+# on condition that a renderer change reds a test at CHANGE time.
+#
+# `_BRIEF_BODY` above cannot do that: it is a static capture living in THIS
+# tree, so a renderer change leaves it green while every live brief goes
+# INVALID. Not silently — `_state_note` stamps "**State:** INVALID (content hash
+# does not match the footer)" into every panel response, so drift is loud in
+# every transcript — but never at the moment of the change.
+#
+# So: ONE artifact, `testdata/state_brief_golden.{json,txt}`, asserted from both
+# trees. `tests/unit/doctor/test_state_brief.py::TestGoldenPin` asserts the
+# renderer reproduces the .txt byte-for-byte from the .json findings; the test
+# below asserts THIS tree's independent reconstruction of the hashed lines
+# reproduces that same footer. Change either side alone and one of the two reds.
+
+_GOLDEN = (pathlib.Path(__file__).parent / "testdata" / "state_brief_golden.txt").read_text()
+
+
+def _restamped_golden(age_hours: float = 0.5) -> str:
+    """The golden brief with a fresh `measured=` — the stamp is not hashed, so
+    re-stamping it must leave the footer valid. That is the same property the
+    renderer claims, checked from the consumer's side."""
+    measured = (datetime.now(UTC) - timedelta(hours=age_hours)).isoformat()
+    lines = _GOLDEN.strip().splitlines()
+    lines[0] = " ".join(
+        f"measured={measured}" if t.startswith("measured=") else t for t in lines[0].split(" ")
+    )
+    return "\n".join(lines) + "\n"
+
+
+def test_the_renderer_side_golden_validates_here_digest_included():
+    status, reason, measured, sha = server.validate_state_brief(_restamped_golden())
+    assert status == "VALID", reason
+    assert sha == _GOLDEN.strip().splitlines()[-1].removeprefix("sha256=")
+    assert measured.startswith("20")
+
+
+def test_the_golden_carries_an_empty_observation_stamp():
+    """O2. With `observed_at` empty the shown header still carries an
+    `observed=` token; the renderer drops it and collapses the space it leaves,
+    and this tree has to do exactly the same or the brief reads as tampered."""
+    (flags_header,) = [ln for ln in _GOLDEN.splitlines() if ln.startswith("## flags ")]
+    assert " observed= OK " in flags_header
+    assert server._state_hashed_line(flags_header, 1).startswith("## flags OK ")
+    assert server.validate_state_brief(_restamped_golden())[0] == "VALID"
+
+
+def test_a_run_of_whitespace_in_a_header_is_normalised_not_kept_as_an_empty_token():
+    """O2, the mechanism: `split(" ")` on a double space yields an EMPTY token,
+    which starts with none of the stamp prefixes — so the filter kept it, the
+    rejoin reproduced the double space, and every brief went INVALID."""
+    line = "## ledger observed=t  db_now=x  OK db=1"
+    assert server._state_hashed_line(line, 1) == "## ledger OK db=1"
+
+
 def test_the_cap_is_measured_on_the_bytes_handed_over_not_a_stripped_copy():
     """A12. The collector (`session_start_state.sh`) sizes the FILE it read;
     this sized `brief.strip()`, so leading/trailing whitespace straddled the cap

@@ -112,6 +112,23 @@ cd "$repo" 2>/dev/null || true
 # wrapper's sleep). A single TERM to the immediate pid left a TERM-ignoring
 # child running and `wait` blocking on it forever — a hook that cannot hang is
 # the whole point.
+#
+# MEASURED, not assumed (round-2 O1: does `set -m` still create a group with NO
+# controlling terminal, under macOS's ancient bash?). Run TTY-less (`tty` ->
+# "not a tty"; every process `sess=0`) under BOTH bashes with a probe that
+# outlives the timeout — `ps -o pid,ppid,pgid,command`:
+#
+#   /bin/bash 3.2.57   script 2137 pgid 2132 | probe 2142 pgid 2142 | that
+#                      probe's `sleep 60` 2169 pgid 2142 | watchdog 2144/2144
+#   bash 5.3.15        script 2136 pgid 2132 | probe 2146 pgid 2146 | that
+#                      probe's `sleep 60` 2168 pgid 2146 | watchdog 2147/2147
+#
+# The probe DOES get a new PGID and its own children inherit it, so `kill -TERM
+# -"$pid"` reaches them; both runs printed the one-line UNAVAILABLE at the
+# timeout and left no survivors. (bash 3.2 additionally prints its own
+# "Terminated: 15" job notice — on stderr, so stdout stays exactly the one line
+# the contract promises.) The `|| kill -TERM "$pid"` fallback stays for a shell
+# that cannot.
 set -m
 "${cmd[@]}" >"$tmp" 2>/dev/null </dev/null &
 pid=$!

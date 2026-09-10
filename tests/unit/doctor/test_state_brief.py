@@ -8,7 +8,10 @@ rather than as an empty table that reads like a clean pass.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -21,6 +24,7 @@ from sibyl.doctor.state_brief import (
     SectionText,
     _fit,
     db_locality,
+    drop_stamps,
     omitted_digest,
     parse_stamp,
     render_brief,
@@ -543,6 +547,102 @@ class TestCap:
         assert "[truncated" not in text
         assert text.count("\nrunning sibyl-svc-") == 120
         assert text.count("\ntimer sibyl-timer-") == 200
+
+
+# ---------------------------------------------------------------------------
+# The cross-tree golden pin
+# ---------------------------------------------------------------------------
+
+
+GOLDEN_DIR = Path(__file__).resolve().parents[3] / "tools" / "mcp-expert-panel" / "testdata"
+GOLDEN_JSON = GOLDEN_DIR / "state_brief_golden.json"
+GOLDEN_TXT = GOLDEN_DIR / "state_brief_golden.txt"
+
+#: The bridge's copy of the hash contract, re-implemented here from its shown
+#: bytes only — which is all the bridge has. Kept deliberately duplicated rather
+#: than imported: `tools/mcp-expert-panel/server.py` must not import sibyl (and
+#: cannot be imported here — the repo venv carries no `mcp`), so the ONLY thing
+#: that can bind the two implementations is a shared artifact both assert on.
+_HEADER_STAMPS = ("measured=",)
+_SECTION_STAMPS = ("observed=", "db_now=", "now_utc=")
+
+
+def golden_findings() -> list[Finding]:
+    payload = json.loads(GOLDEN_JSON.read_text())
+    return [
+        Finding(
+            probe=f["probe"],
+            severity=Severity[f["severity"]],
+            headline=f["headline"],
+            measured=f["measured"],
+        )
+        for f in payload
+    ]
+
+
+class TestGoldenPin:
+    """The renderer-side half of the (b) ruling: KEEP the bridge's digest
+    recomputation, and put a red test in the tree that would BREAK it.
+
+    The bridge validates every brief by recomputing the content hash from the
+    shown bytes. That check is the only one binding CONTENT rather than shape —
+    a model can re-emit a brief with the middle 3 KB of unit lines dropped "to
+    save tokens" and every structural check still passes. But nothing spanned
+    CHANGE time: `testdata/state_brief_body.txt` is a static capture in the
+    bridge tree, so a renderer change leaves that tree green while every live
+    brief goes INVALID.
+
+    Not silently, to be exact (A15, correcting the coordinator's own prompt):
+    `_state_note` stamps `**State:** INVALID (content hash does not match the
+    footer)` into EVERY panel response, so drift is loud in every transcript.
+    It is just never loud at the moment someone changes the renderer — which is
+    what these two tests, one in each tree over one artifact, are for.
+    """
+
+    def test_the_renderer_reproduces_the_checked_in_golden_brief_byte_for_byte(self):
+        assert (
+            render_brief(
+                golden_findings(), host="goldenhost", measured_at="2026-09-10T12:00:00+00:00"
+            )
+            == GOLDEN_TXT.read_text()
+        )
+
+    def test_every_hashed_line_is_derivable_from_the_shown_bytes(self):
+        """O2. The bridge cannot call `header_line()`; it re-derives the hashed
+        form by filtering stamp tokens out of the line it was shown. So the two
+        have to agree on the tokens AND on whitespace — the renderer builds its
+        `hashed` by this same rule now, instead of assembling it separately.
+        """
+        text = GOLDEN_TXT.read_text()
+        body = text.strip().splitlines()[:-1]
+        digest = hashlib.sha256()
+        for index, line in enumerate(body):
+            if index == 0:
+                hashed = drop_stamps(line, _HEADER_STAMPS)
+            elif line.startswith("## "):
+                hashed = drop_stamps(line, _SECTION_STAMPS)
+            else:
+                hashed = line
+            digest.update(hashed.encode("utf-8") + b"\n")
+        assert digest.hexdigest() == parse_stamp(text)[1]
+
+    def test_the_golden_pins_an_empty_observation_stamp(self):
+        """O2's latent case, made live in the fixture: with `observed_at` empty
+        the shown header still carries the `observed=` token, so both sides must
+        drop an EMPTY token and normalise the space it leaves behind."""
+        text = GOLDEN_TXT.read_text()
+        (flags_header,) = [ln for ln in text.splitlines() if ln.startswith("## flags ")]
+        assert " observed= OK " in flags_header
+        assert "  " not in flags_header, "a double space is what broke the reconstruction"
+
+    @pytest.mark.parametrize(
+        "observed,header",
+        [("", "OK"), ("t  db_now=x", "OK  db=1"), ("", ""), ("  ", "OK")],
+    )
+    def test_a_header_never_carries_a_run_of_whitespace_into_the_hash(self, observed, header):
+        line = SectionText("ledger", observed, header).header_line()
+        assert "  " not in line.shown
+        assert line.hashed == drop_stamps(line.shown, _SECTION_STAMPS)
 
 
 # ---------------------------------------------------------------------------
