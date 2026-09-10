@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import socket
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +27,139 @@ logger = logging.getLogger(__name__)
 
 VALID_STATUSES = frozenset({"queued", "claimed", "in_progress", "completed", "failed", "cancelled"})
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+
+# ---------------------------------------------------------------------------
+# Pilot claim filter (proposal 2026-09-09 step 6 — minimal autonomy)
+#
+# Two claim-time predicates, both read from the environment AT CALL TIME (the
+# same shape as ``worker._merge_approval_requests_enabled``) so an operator
+# flips them via the unit file / ``/etc/sibyl/env`` without a code change and
+# tests monkeypatch them without reloading the module.
+#
+# 1. ``SIBYL_AUTODEV_PILOT_CLASSES`` — comma list of ``payload.class`` values
+#    that are claimable. UNSET = filter OFF = the pre-pilot behaviour (every
+#    queued row is claimable). SET = only rows whose ``payload.class`` is in
+#    the set; a row with NO class is NOT claimable while the filter is on — a
+#    task nobody classified is not pilot-safe. Set-but-empty is a deliberate
+#    pause switch: the filter is on and the set is empty, so nothing claims.
+# 2. ``SIBYL_AUTODEV_MAX_TASK_AGE_DAYS`` (default 14) — a row whose
+#    ``payload.acked_at`` (falling back to ``created_at``) is older than this
+#    is skipped as ``stale_needs_ack`` until ``sibyl dispatch ack <id>`` stamps
+#    a fresh ``acked_at``. ``0`` or a negative value disables the gate.
+#
+# Both predicates are applied INSIDE the ``FOR UPDATE SKIP LOCKED`` claim query
+# as SQL ``WHERE`` terms (the payload column is JSONB, so ``payload->>'class'``
+# and ``payload->>'acked_at'`` are indexable expressions), NOT as a Python
+# post-filter: a Python filter would take the row lock on a non-claimable row
+# and hold it while deciding, and would have to release it back — the SQL
+# form never locks a row it will not claim. Skipped rows are enumerated by a
+# separate read-only SELECT (no lock) purely so they can be LOGGED, once per
+# row per reason per hour, never silently.
+# ---------------------------------------------------------------------------
+
+PILOT_CLASSES_ENV = "SIBYL_AUTODEV_PILOT_CLASSES"
+MAX_TASK_AGE_ENV = "SIBYL_AUTODEV_MAX_TASK_AGE_DAYS"
+DEFAULT_MAX_TASK_AGE_DAYS = 14.0
+
+# Skip reasons (stable strings — they land in the journal and in tests).
+SKIP_UNCLASSIFIED = "unclassified"
+SKIP_CLASS_NOT_IN_PILOT = "class_not_in_pilot"
+SKIP_STALE_NEEDS_ACK = "stale_needs_ack"
+
+# The effective acknowledgement timestamp of a row, as SQL. ``acked_at`` is a
+# JSON string written by ``ack``/``seed`` as an ISO-8601 UTC stamp; a value
+# that does not even LOOK like an ISO date (hand-edited payload) must not make
+# the whole claim query raise on the ``::timestamptz`` cast, so the cast sits
+# inside a ``CASE`` whose regex guard is evaluated first (``CASE`` guarantees
+# evaluation order; a bare ``AND`` does not). An unparseable stamp falls back
+# to ``created_at`` — i.e. it is treated as never acknowledged, the safe side.
+_ACKED_AT_SQL = (
+    "COALESCE("
+    "CASE WHEN (payload->>'acked_at') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' "
+    "THEN (payload->>'acked_at')::timestamptz END, "
+    "created_at)"
+)
+
+# Once-per-row-per-reason-per-hour log dedup. In-process (a oneshot worker logs
+# each skipped row once per invocation; the long-running listener driver logs
+# each once per hour). Keyed on (dispatch_id, reason) so a row whose reason
+# CHANGES (unclassified → stale) is logged again.
+_SKIP_LOG_INTERVAL_S = 3600.0
+_SKIP_LOG_STAMPS: dict[tuple[int, str], float] = {}
+# How many skipped rows the visibility SELECT enumerates per claim. Bounded so
+# a flooded queue cannot turn the hot path into a table scan.
+_SKIP_ENUMERATE_LIMIT = 200
+
+
+def _pilot_classes() -> frozenset[str] | None:
+    """The claimable pilot classes, or ``None`` when the filter is OFF (unset)."""
+    raw = os.environ.get(PILOT_CLASSES_ENV)
+    if raw is None:
+        return None
+    return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
+
+def _max_task_age_days() -> float | None:
+    """The re-acknowledgement horizon in days, or ``None`` when disabled.
+
+    A malformed value falls back to the default rather than either crashing
+    the claim path or silently disabling the gate."""
+    raw = os.environ.get(MAX_TASK_AGE_ENV)
+    if raw is None:
+        return DEFAULT_MAX_TASK_AGE_DAYS
+    try:
+        days = float(raw)
+    except ValueError:
+        logger.warning(
+            "invalid %s=%r — using default %.0f", MAX_TASK_AGE_ENV, raw, DEFAULT_MAX_TASK_AGE_DAYS
+        )
+        return DEFAULT_MAX_TASK_AGE_DAYS
+    return days if days > 0 else None
+
+
+def _claim_filter_sql(
+    classes: frozenset[str] | None, max_age_days: float | None
+) -> tuple[str, list[Any]]:
+    """Extra ``WHERE`` terms (leading ``AND …``) + their params for the claim."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if classes is not None:
+        clauses.append("AND (payload->>'class') = ANY(%s)")
+        params.append(sorted(classes))
+    if max_age_days is not None:
+        clauses.append(f"AND {_ACKED_AT_SQL} >= now() - (%s * interval '1 day')")
+        params.append(max_age_days)
+    return (" ".join(clauses), params)
+
+
+def skip_reason(
+    task_class: str | None, *, stale: bool, classes: frozenset[str] | None
+) -> str | None:
+    """Why a queued row is not claimable under the pilot filter, or ``None``.
+
+    Pure. Class precedence over staleness: an unclassified row's fix is
+    ``seed``/classification, not ``ack``, so that is the reason to surface.
+    """
+    if classes is not None:
+        if task_class is None or task_class == "":
+            return SKIP_UNCLASSIFIED
+        if task_class not in classes:
+            return f"{SKIP_CLASS_NOT_IN_PILOT}:{task_class}"
+    if stale:
+        return SKIP_STALE_NEEDS_ACK
+    return None
+
+
+def _should_log_skip(dispatch_id: int, reason: str, *, now_mono: float | None = None) -> bool:
+    """True once per (row, reason) per :data:`_SKIP_LOG_INTERVAL_S`."""
+    now_mono = time.monotonic() if now_mono is None else now_mono
+    key = (dispatch_id, reason)
+    last = _SKIP_LOG_STAMPS.get(key)
+    if last is not None and (now_mono - last) < _SKIP_LOG_INTERVAL_S:
+        return False
+    _SKIP_LOG_STAMPS[key] = now_mono
+    return True
+
 
 # A task stuck in claimed/in_progress longer than this is presumed orphaned —
 # its worker was SIGTERM'd mid-run (e.g. a deploy restart), leaving it claimed
@@ -145,6 +279,14 @@ class DispatchQueue:
 
         Uses ``FOR UPDATE SKIP LOCKED`` so concurrent workers never
         collide. Returns ``None`` if no queued tasks exist.
+
+        Pilot filter (see the module-level block above): when
+        ``SIBYL_AUTODEV_PILOT_CLASSES`` is set, only rows whose
+        ``payload.class`` is in the set are candidates; and (by default)
+        rows not acknowledged within ``SIBYL_AUTODEV_MAX_TASK_AGE_DAYS`` are
+        not. Both predicates are SQL ``WHERE`` terms of THIS query, so a row
+        the filter rejects is never locked. Rejected rows are enumerated
+        afterwards, outside the transaction, and logged with their reason.
         """
         worker_session = worker_session or _default_worker_id()
         # Opportunistically requeue orphaned claims before claiming. A worker
@@ -155,34 +297,98 @@ class DispatchQueue:
             self.reclaim_stale()
         except Exception:  # noqa: BLE001
             logger.debug("reclaim_stale sweep failed", exc_info=True)
+        classes = _pilot_classes()
+        max_age_days = _max_task_age_days()
+        filter_sql, filter_params = _claim_filter_sql(classes, max_age_days)
+        task: DispatchTask | None = None
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
                 f"""
                 SELECT {_COLUMNS} FROM dispatch_tasks
                 WHERE status = 'queued'
+                {filter_sql}
                 ORDER BY priority DESC, created_at ASC
                 LIMIT 1 FOR UPDATE SKIP LOCKED
-                """
+                """,
+                tuple(filter_params),
             )
             row = cur.fetchone()
-            if row is None:
-                return None
-            task = DispatchTask.from_row(row)
+            if row is not None:
+                task = DispatchTask.from_row(row)
+                cur.execute(
+                    "UPDATE dispatch_tasks SET status='claimed', claimed_at=now(), "
+                    "worker_session=%s WHERE dispatch_id=%s",
+                    (worker_session, task.dispatch_id),
+                )
+                task.status = "claimed"
+                task.worker_session = worker_session
+                task.claimed_at = datetime.now(UTC)
+                logger.info(
+                    "claimed dispatch %d parent=%s worker=%s",
+                    task.dispatch_id,
+                    task.parent_session,
+                    worker_session,
+                )
+        # Visibility, not control: after the claim transaction (no row lock
+        # held), say WHICH queued rows the pilot filter rejected and why —
+        # whether or not something was claimed. Best-effort: a failure here
+        # must never turn a successful claim into an exception.
+        if filter_sql:
+            try:
+                self._log_skipped(classes, max_age_days)
+            except Exception:  # noqa: BLE001
+                logger.debug("skipped-row enumeration failed", exc_info=True)
+        return task
+
+    def _log_skipped(self, classes: frozenset[str] | None, max_age_days: float | None) -> None:
+        """Log (once per row per reason per hour) the queued rows the pilot
+        filter makes unclaimable. Read-only, no ``FOR UPDATE``."""
+        stale_sql = (
+            f"{_ACKED_AT_SQL} < now() - (%s * interval '1 day')"
+            if max_age_days is not None
+            else "FALSE"
+        )
+        params: tuple[Any, ...] = (max_age_days,) if max_age_days is not None else ()
+        with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
-                "UPDATE dispatch_tasks SET status='claimed', claimed_at=now(), "
-                "worker_session=%s WHERE dispatch_id=%s",
-                (worker_session, task.dispatch_id),
+                f"SELECT dispatch_id, payload->>'class', {stale_sql} "
+                "FROM dispatch_tasks WHERE status = 'queued' "
+                "ORDER BY priority DESC, created_at ASC LIMIT %s",
+                (*params, _SKIP_ENUMERATE_LIMIT),
             )
-            task.status = "claimed"
-            task.worker_session = worker_session
-            task.claimed_at = datetime.now(UTC)
-            logger.info(
-                "claimed dispatch %d parent=%s worker=%s",
-                task.dispatch_id,
-                task.parent_session,
-                worker_session,
+            rows = cur.fetchall()
+        for dispatch_id, task_class, stale in rows:
+            reason = skip_reason(task_class, stale=bool(stale), classes=classes)
+            if reason is None:
+                continue  # claimable — it simply lost the ORDER BY race
+            if _should_log_skip(int(dispatch_id), reason):
+                logger.warning(
+                    "pilot filter skipped dispatch %d: %s (class=%s)",
+                    int(dispatch_id),
+                    reason,
+                    task_class or "-",
+                )
+
+    def ack(self, dispatch_id: int, *, now: datetime | None = None) -> bool:
+        """Stamp ``payload.acked_at`` so a stale row becomes claimable again.
+
+        The proposal's "items older than N days needing re-acknowledgement":
+        the operator re-reads the brief and vouches for it with
+        ``sibyl dispatch ack <id>``. Only non-terminal rows can be acked.
+        Returns True iff a row was stamped.
+        """
+        stamp = (now or datetime.now(UTC)).isoformat()
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE dispatch_tasks "
+                "SET payload = COALESCE(payload, '{}'::jsonb) || %s::jsonb "
+                "WHERE dispatch_id=%s AND status NOT IN ('completed','failed','cancelled')",
+                (json.dumps({"acked_at": stamp}), dispatch_id),
             )
-            return task
+            acked = bool(cur.rowcount and cur.rowcount > 0)
+        if acked:
+            logger.info("acked dispatch %d at %s", dispatch_id, stamp)
+        return acked
 
     def mark_in_progress(self, dispatch_id: int) -> None:
         with self._db.transaction() as conn, conn.cursor() as cur:
@@ -288,13 +494,24 @@ class DispatchQueue:
             logger.error("reclaim_stale dead-lettered over-budget orphans: %s", dead)
         return reclaimed
 
-    def cancel(self, dispatch_id: int) -> None:
+    def cancel(self, dispatch_id: int, *, reason: str | None = None) -> None:
+        """Cancel a task (terminal). ``reason`` — when given — is recorded in
+        ``error_message`` so a cancelled row says WHY (e.g. ``plan_superseded``
+        from ``sibyl dispatch seed``), not just that it was."""
         with self._db.transaction() as conn, conn.cursor() as cur:
-            cur.execute(
-                "UPDATE dispatch_tasks SET status='cancelled', completed_at=now() "
-                "WHERE dispatch_id=%s AND status NOT IN ('completed','cancelled')",
-                (dispatch_id,),
-            )
+            if reason is None:
+                cur.execute(
+                    "UPDATE dispatch_tasks SET status='cancelled', completed_at=now() "
+                    "WHERE dispatch_id=%s AND status NOT IN ('completed','cancelled')",
+                    (dispatch_id,),
+                )
+            else:
+                cur.execute(
+                    "UPDATE dispatch_tasks SET status='cancelled', completed_at=now(), "
+                    "error_message=%s "
+                    "WHERE dispatch_id=%s AND status NOT IN ('completed','cancelled')",
+                    (reason, dispatch_id),
+                )
 
     def merge_outcome(self, dispatch_id: int, patch: dict[str, Any]) -> None:
         """Shallow-merge ``patch`` into the task's ``outcome`` jsonb (top-level
@@ -348,6 +565,19 @@ class DispatchQueue:
             cur.execute(
                 f"SELECT {_COLUMNS} FROM dispatch_tasks {where} ORDER BY created_at DESC LIMIT %s",
                 (*params, limit),
+            )
+            return [DispatchTask.from_row(r) for r in cur.fetchall()]
+
+    def list_by_source(self, source: str, *, limit: int = 500) -> list[DispatchTask]:
+        """Every row (any status) whose ``payload.source`` is ``source`` —
+        the seed command's idempotency + supersession lookup for one plan file."""
+        if not source:
+            raise ValueError("source must be non-empty")
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLUMNS} FROM dispatch_tasks "
+                "WHERE payload->>'source' = %s ORDER BY created_at DESC LIMIT %s",
+                (source, limit),
             )
             return [DispatchTask.from_row(r) for r in cur.fetchall()]
 
