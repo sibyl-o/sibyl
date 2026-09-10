@@ -23,13 +23,20 @@
 #
 # Emits (plain-text stdout → added to Claude's context by SessionStart):
 #   1. one RE-INJECTED line, first, so it survives even if the rest is skimmed;
-#   2. the head of MEMORY.md (first 6 KB + a truncation line if larger). This
-#      project's index is newest-first at the top, so the head IS the live part;
-#   3. ONE handoff file from <project>/.claude/handoff/<today>/ (first 2.5 KB),
+#   2. the HEAD of MEMORY.md (first 6 KB + a truncation line if larger). The
+#      head, deliberately: this project's index is NEWEST-FIRST at the top, so
+#      the head IS the live part. A test pins that convention, because the
+#      choice is only correct while it holds (round 2, R11 / X3).
+#   3. ONE handoff file from <project>/.claude/handoff/<today>/ (2.5 KB),
 #      chosen by a STABLE preference, not by mtime — after a panel round the
 #      newest file is the 70 KB raw dump: progress.md → newest *_record.md →
-#      newest .md of at most 10 KB.
-#   Total output ≤ 9,500 characters (TOTAL_CAP, enforced with a final head -c).
+#      newest .md of at most 10 KB. The size cap applies at EVERY step
+#      (round 2, R11): a *_record.md over HANDOFF_MAX_BYTES is skipped like any
+#      other oversized candidate, and progress.md — which is APPENDED to, so
+#      its head is the oldest 2.5 KB of a running log — is injected as its
+#      TAIL when it exceeds the cap, marked [tail].
+#   Total output ≤ 9,500 BYTES (TOTAL_CAP; `head -c` counts bytes, not
+#   characters — the comment used to say characters, R21).
 #   Panel round 1 (A12): one leg reports Claude Code caps plain hook stdout at
 #   ~10,000 characters and spills the rest to a file — UNVERIFIED against the
 #   docs at fold time; the budget is designed to it regardless, because a
@@ -59,9 +66,10 @@ if [[ -n "${SIBYL_COMPACT_REINJECT_DISABLE:-}" ]]; then
     exit 0
 fi
 
-MEMORY_CAP=6144        # 6 KB — the newest-first head of the index
-HANDOFF_CAP=2560       # 2.5 KB
-HANDOFF_MAX_BYTES=10240  # a "newest .md" candidate larger than this is a raw dump, skip it
+# All four are BYTES: every cap below is enforced with `head -c` / `tail -c`.
+MEMORY_CAP=6144        # 6 KB — the newest-first HEAD of the index
+HANDOFF_CAP=2560       # 2.5 KB of the chosen handoff file
+HANDOFF_MAX_BYTES=10240  # over this a candidate is a raw dump: skipped, or tailed
 TOTAL_CAP=9500         # hard ceiling on everything this hook emits
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -156,21 +164,46 @@ fi
 file_size() { wc -c < "$1" 2>/dev/null | tr -d ' ' || echo 0; }
 
 pick_handoff() {
-    # 1. progress.md   2. newest *_record.md   3. newest .md ≤ HANDOFF_MAX_BYTES
+    # Prints "<path>\t<head|tail>".
+    #   1. progress.md — ALWAYS preferred (it is the running record), but over
+    #      HANDOFF_MAX_BYTES it is injected as its TAIL: a running log is
+    #      APPENDED to, so its head is the OLDEST 2.5 KB, which is exactly the
+    #      wrong slice (round 2, R11 — a 40 KB progress.md was injecting its
+    #      first 2.5 KB).
+    #   2. newest *_record.md ≤ HANDOFF_MAX_BYTES — a record is a document, so
+    #      its HEAD is the meaningful part; an oversized one is skipped, not
+    #      tailed. The cap applies here too: before R11 a 70 KB file named
+    #      *_record.md won outright.
+    #   3. newest .md ≤ HANDOFF_MAX_BYTES.
     local dir="$1" f
-    if [[ -f "$dir/progress.md" ]]; then printf '%s\n' "$dir/progress.md"; return 0; fi
-    f=$(ls -t "$dir"/*_record.md 2>/dev/null | head -n 1 || true)
-    if [[ -n "$f" && -f "$f" ]]; then printf '%s\n' "$f"; return 0; fi
+    if [[ -f "$dir/progress.md" ]]; then
+        if [[ "$(file_size "$dir/progress.md")" -gt "$HANDOFF_MAX_BYTES" ]]; then
+            printf '%s\t%s\n' "$dir/progress.md" tail
+        else
+            printf '%s\t%s\n' "$dir/progress.md" head
+        fi
+        return 0
+    fi
     # ls -t is portable across BSD/GNU; names have no newlines here.
     while IFS= read -r f; do
         [[ -f "$f" ]] || continue
-        if [[ "$(file_size "$f")" -le "$HANDOFF_MAX_BYTES" ]]; then printf '%s\n' "$f"; return 0; fi
+        if [[ "$(file_size "$f")" -le "$HANDOFF_MAX_BYTES" ]]; then
+            printf '%s\t%s\n' "$f" head
+            return 0
+        fi
+    done < <(ls -t "$dir"/*_record.md 2>/dev/null || true)
+    while IFS= read -r f; do
+        [[ -f "$f" ]] || continue
+        if [[ "$(file_size "$f")" -le "$HANDOFF_MAX_BYTES" ]]; then
+            printf '%s\t%s\n' "$f" head
+            return 0
+        fi
     done < <(ls -t "$dir"/*.md 2>/dev/null || true)
     return 1
 }
 
 emit() {
-    local now_iso size chosen hsize
+    local now_iso size chosen hsize picked mode
     now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)
     echo "RE-INJECTED AFTER COMPACTION at ${now_iso} — the harness's \"file state is current\" claim after an Edit is FALSE for files whose Read was evicted; Read before Edit."
     echo ""
@@ -189,12 +222,20 @@ emit() {
     fi
 
     if [[ -n "$handoff_dir" && -d "$handoff_dir" ]]; then
-        chosen=$(pick_handoff "$handoff_dir" || true)
+        picked=$(pick_handoff "$handoff_dir" || true)
+        chosen="${picked%%$'\t'*}"
+        mode="${picked##*$'\t'}"
         if [[ -n "$chosen" && -f "$chosen" ]]; then
             hsize=$(file_size "$chosen")
             echo ""
-            echo "--- handoff: ${chosen} (first ${HANDOFF_CAP} of ${hsize} bytes) ---"
-            head -c "$HANDOFF_CAP" "$chosen" 2>/dev/null || true
+            if [[ "$mode" == "tail" ]]; then
+                # A running record APPENDS, so its newest 2.5 KB is the live part.
+                echo "--- handoff: ${chosen} [tail] (last ${HANDOFF_CAP} of ${hsize} bytes) ---"
+                tail -c "$HANDOFF_CAP" "$chosen" 2>/dev/null || true
+            else
+                echo "--- handoff: ${chosen} (first ${HANDOFF_CAP} of ${hsize} bytes) ---"
+                head -c "$HANDOFF_CAP" "$chosen" 2>/dev/null || true
+            fi
             echo ""
             echo "--- end handoff ---"
         fi

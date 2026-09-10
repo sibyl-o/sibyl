@@ -112,6 +112,58 @@ def test_progress_md_wins_over_newer_files(fixture_dirs):
     assert "handoff: " in out and "progress.md" in out
 
 
+# R11 — the size cap applies at EVERY preference step
+
+
+def test_oversized_progress_md_injects_its_TAIL(fixture_dirs):
+    """progress.md is APPENDED to, so its head is the OLDEST 2.5 KB — a 40 KB running
+    log was injecting the start of the day and calling it the state of the session."""
+    prog = fixture_dirs["day"] / "progress.md"
+    prog.write_text("OLDEST_PROGRESS_LINE\n" + ("filler line\n" * 4000) + "NEWEST_PROGRESS_LINE\n")
+    _touch(prog, 1_600_000_000)
+    out = _run({"source": "compact"}, _env(fixture_dirs)).stdout
+    assert "NEWEST_PROGRESS_LINE" in out
+    assert "OLDEST_PROGRESS_LINE" not in out
+    assert "[tail]" in out and "last 2560 of" in out
+
+
+def test_small_progress_md_still_injects_its_head(fixture_dirs):
+    prog = fixture_dirs["day"] / "progress.md"
+    prog.write_text("FIRST_PROGRESS_LINE\nPROGRESS_BODY\n")
+    out = _run({"source": "compact"}, _env(fixture_dirs)).stdout
+    assert "FIRST_PROGRESS_LINE" in out and "[tail]" not in out
+    assert "first 2560 of" in out
+
+
+def test_oversized_record_md_is_skipped_not_injected(fixture_dirs):
+    """A *_record.md had NO size cap at all: a 70 KB dump named *_record.md won
+    outright, and its first 2.5 KB is a header."""
+    big = fixture_dirs["day"] / "panel_record.md"
+    big.write_text("BIG_RECORD_HEAD\n" + ("x" * 40_000))
+    _touch(big, 1_950_000_000)  # newest of everything
+    out = _run({"source": "compact"}, _env(fixture_dirs)).stdout
+    assert "BIG_RECORD_HEAD" not in out
+    assert "NEW_HANDOFF_BODY" in out  # fell through to the next small candidate
+
+
+# R11 / X3 — MEMORY.md keeps the HEAD, and the convention that makes that right
+
+
+def test_memory_md_head_is_injected_and_the_convention_is_stated(fixture_dirs):
+    """The index is NEWEST-FIRST, which is the ONLY reason the head is the live part.
+    Reversing the file's order without revisiting this hook would silently start
+    injecting the oldest 6 KB, so the convention is pinned here as well as in the
+    script's own comment."""
+    mem = fixture_dirs["mem"] / "MEMORY.md"
+    mem.write_text("NEWEST_INDEX_LINE\n" + ("- filler entry\n" * 2000) + "OLDEST_INDEX_LINE\n")
+    out = _run({"source": "compact"}, _env(fixture_dirs)).stdout
+    assert "NEWEST_INDEX_LINE" in out
+    assert "OLDEST_INDEX_LINE" not in out
+    assert "newest-first, head shown" in out
+    source = _SCRIPT.read_text(encoding="utf-8")
+    assert "NEWEST-FIRST" in source and "the head IS the live part" in source
+
+
 def test_record_wins_over_a_newer_raw_dump(fixture_dirs):
     rec = fixture_dirs["day"] / "panel_record.md"
     rec.write_text("# record\nRECORD_BODY\n")
