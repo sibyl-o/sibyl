@@ -221,29 +221,27 @@ def test_merge_fails_closed_when_the_author_allowlist_is_unset(fake_gh, tmp_path
         assert "SIBYL_PANEL_AUTHORS is unset" in res.stderr
 
 
-def test_merge_records_are_ordered_by_the_last_edit_not_creation(fake_gh, tmp_path):
-    """An edited MERGEABLE→HOLD must not lose to a newer forgery (Grok)."""
+def test_merge_records_are_ordered_by_created_at(fake_gh, tmp_path):
+    """A later HOLD retracts an earlier MERGEABLE — the safe direction.
+
+    ROUND 3, T10: this test used to assert ordering on ``max(createdAt, updatedAt)``
+    and it PASSED, because the fixture invented an ``updatedAt`` the oracle never
+    returns (``gh pr view <N> --json comments --jq '.comments[0]|keys'`` has no
+    such key; ``--json lastEditedAt`` is an "Unknown JSON field"). A fake that does
+    not model the API cannot catch a contract the API cannot honour, so the
+    guarantee shipped in the docs and in the docstring while the code ordered on
+    ``createdAt`` all along. The edit case is now
+    ``test_t10_an_edited_record_is_skipped_not_counted``, keyed on the boolean gh
+    ACTUALLY returns.
+    """
     bin_dir, set_resp = fake_gh
-    who = {"login": PANEL_AUTHOR}
     set_resp(
-        {
-            "number": 2112,
-            "headRefOid": HEAD,
-            "comments": [
-                {  # created first, EDITED to HOLD after the second comment landed
-                    "createdAt": "2026-09-09T10:00:00Z",
-                    "updatedAt": "2026-09-09T12:00:00Z",
-                    "body": _verdict("HOLD", HEAD),
-                    "author": who,
-                },
-                {
-                    "createdAt": "2026-09-09T11:00:00Z",
-                    "body": _verdict("MERGEABLE", HEAD),
-                    "author": who,
-                },
-            ],
-            "reviews": [],
-        }
+        _pr(
+            [
+                ("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD)),
+                ("2026-09-09T11:00:00Z", _verdict("HOLD", HEAD)),
+            ]
+        )
     )
     res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
     _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
@@ -1458,3 +1456,296 @@ def test_other_tools_ignored(tmp_path):
         [sys.executable, str(_HOOK)], input=json.dumps(payload), capture_output=True, text=True
     )
     assert res.returncode == 0
+
+
+# ── panel round 3 ───────────────────────────────────────────────────
+#
+# One case per finding the adjudicator verified BY RUNNING the shipped module
+# (`scratchpad/repro.py`). Each was a real hole or a real false block on
+# af4bcc096; the case is written so it fails on that revision and passes here.
+
+
+def _ap():
+    sys.path.insert(0, str(_SCRIPTS))
+    import _claude_action_predicates as ap
+
+    return ap
+
+
+# T1 — the `&&` join check read the RAW command while the offsets came from the
+# NORMALISED one, so the hook false-blocked the remedy its own banner prints.
+
+
+def test_t1_the_and_join_survives_a_line_continuation(tmp_path):
+    """`ssh gmk 'systemctl is-active X && \\<LF> systemctl stop X'` — the multi-line
+    form of the exact command `check_systemctl`'s banner tells the agent to run."""
+    ap = _ap()
+    cmd = "ssh gmk 'systemctl is-active foo.service && \\\n systemctl stop foo.service'"
+    calls = ap.gmk_systemctl_calls(cmd)
+    mut = next(c for c in calls if c.mutating)
+    assert ap._read_before_in_same_command(cmd, calls, mut) is True
+    # end to end: no transcript at all, so ONLY the same-command read can license it
+    assert _run(cmd, tmp_path, transcript=_transcript(tmp_path, [])).returncode == 0
+    # and the guard still holds — a `;` join is not a read-then-mutate
+    semi = "ssh gmk 'systemctl is-active foo.service ; \\\n systemctl stop foo.service'"
+    assert _run(semi, tmp_path, transcript=_transcript(tmp_path, [])).returncode == 2
+
+
+# T2 — a JSON-escaped TAB is a word separator under bash's default IFS, and the
+# shell pre-filter's class did not admit it: no grep hit, exit 0, no Python, no row.
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["gh\tpr\tmerge 5", "gh\tissue\tcreate -t x", "gh\rpr\rmerge 5"],
+    ids=["tab-merge", "tab-issue", "cr-merge"],
+)
+def test_t2_prefilter_matches_a_tab_separated_command(tmp_path, cmd):
+    bin_dir, marker = _fake_python3(tmp_path, "cat >/dev/null; exit 0")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    payload = {"tool_name": "Bash", "tool_input": {"command": cmd}}
+    assert "\\t" in json.dumps(payload) or "\\r" in json.dumps(payload)
+    res = _run_prefilter(payload, env)
+    assert res.returncode == 0, res.stderr
+    assert marker.exists(), cmd
+
+
+def test_t2_a_tab_separated_merge_is_gated_end_to_end(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
+    res = _run("gh\tpr\tmerge 2112", tmp_path, bin_dir=bin_dir)
+    assert res.returncode == 2, res.stderr
+
+
+# T3 — `<<<` is a HERESTRING, not a heredoc. `_HEREDOC` matched at its second `<`
+# and blanked everything after it, so every predicate went blind for the rest of
+# the command.
+
+
+def test_t3_a_herestring_does_not_blank_the_rest_of_the_command(fake_gh, tmp_path):
+    ap = _ap()
+    cmd = f": <<<Z\ngh pr merge 2112 {PIN}"
+    assert "gh pr merge" in ap.strip_heredocs(cmd)
+    assert ap._merge_matches(ap.scan_regions(cmd))
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
+    assert _run(cmd, tmp_path, bin_dir=bin_dir).returncode == 2
+
+
+# T4 — a QUOTED value in a wrapper or a `VAR=` prefix aborted `_CMD_POS` on the
+# masked text, so the whole anchor failed and the merge was ungated.
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'env FOO="a b" gh pr merge 2112',
+        "FOO='a b' gh pr merge 2112",
+        'timeout "30" gh pr merge 2112',
+        'env A="x y" B="z w" gh pr merge 2112',
+    ],
+)
+def test_t4_a_quoted_wrapper_value_does_not_ungate_the_merge(fake_gh, tmp_path, cmd):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
+    res = _run(cmd, tmp_path, bin_dir=bin_dir)
+    assert res.returncode == 2, (cmd, res.stderr)
+    assert "merge predicate failed" in res.stderr
+
+
+# T5 — `opts` was read from the MASKED text, so a quoted `-H "gmk"` host was blank
+# and the call was not recognised as running on gmk at all.
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'systemctl -H "gmk" stop sibyl-dashboard.service',
+        "systemctl -H 'gmk-ts' stop sibyl-dashboard.service",
+        'systemctl --host="gmk" stop sibyl-dashboard.service',
+    ],
+)
+def test_t5_a_quoted_gmk_host_is_still_gated(tmp_path, cmd):
+    t = _transcript(tmp_path, ["git status"])
+    res = _run(cmd, tmp_path, transcript=t)
+    assert res.returncode == 2, (cmd, res.stderr)
+    assert _blocks(tmp_path)[-1]["predicate"] == "systemctl:stop:sibyl-dashboard.service"
+
+
+# T6 — `--match-head-commit` was COUNTED on the raw arguments, so a mention inside
+# a quoted `-b` body counted as a second flag and a correctly-pinned merge blocked.
+
+
+def test_t6_the_flag_is_counted_on_the_masked_arguments(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]))
+    cmd = f'gh pr merge 2112 -b "explains --match-head-commit here" {PIN}'
+    res = _run(cmd, tmp_path, bin_dir=bin_dir)
+    assert res.returncode == 0, res.stderr
+    # A REAL second flag still blocks — the count did not simply get looser.
+    res = _run(f"gh pr merge 2112 {PIN} {PIN}", tmp_path, bin_dir=bin_dir)
+    _assert_merge_block(res, tmp_path, "merge:missing_match_head")
+    assert "carries 2 --match-head-commit flags" in res.stderr
+
+
+# T7 — `_CMD_POS` had no `else` and no `{` anchor.
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "if false; then echo 1; else ssh gmk systemctl stop sibyl-dashboard; fi",
+        "{ ssh gmk systemctl stop sibyl-dashboard; }",
+    ],
+)
+def test_t7_else_and_brace_are_command_positions(tmp_path, cmd):
+    t = _transcript(tmp_path, ["git status"])
+    assert _run(cmd, tmp_path, transcript=t).returncode == 2, cmd
+
+
+def test_t7_a_merge_after_else_is_gated(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
+    cmd = "if false; then echo 1; else gh pr merge 2112; fi"
+    assert _run(cmd, tmp_path, bin_dir=bin_dir).returncode == 2
+
+
+# T8 — `<<\EOF` was not a heredoc at all (false block), and `line.strip()` accepted
+# an INDENTED terminator bash would not, ending the blanking early (false block).
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat >> f <<\\EOF\ngh pr merge 2112\nEOF\n",
+        "cat >> f <<EOF\n  EOF\ngh pr merge 2112\nEOF\n",
+        "cat >> f <<\\EOF\nssh gmk systemctl stop sibyl-dashboard\nEOF\n",
+    ],
+)
+def test_t8_backslash_tag_and_indented_terminators_are_heredoc_bodies(tmp_path, cmd):
+    t = _transcript(tmp_path, ["git status"])
+    res = _run(cmd, tmp_path, transcript=t)
+    assert res.returncode == 0, (cmd, res.stderr)
+    assert _blocks(tmp_path) == []
+
+
+def test_t8_a_tab_indented_terminator_still_ends_a_dash_heredoc(fake_gh, tmp_path):
+    """`<<-` is the ONE form where bash strips leading whitespace, and TABS only —
+    so a command after a tab-indented terminator is live again."""
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
+    cmd = "cat <<-EOF\n\tdata\n\tEOF\ngh pr merge 2112"
+    assert _run(cmd, tmp_path, bin_dir=bin_dir).returncode == 2
+
+
+# T9 — an UNMATCHED opening fence left the text after it countable, contra
+# "OUTSIDE every fence".
+
+
+def test_t9_a_marker_after_an_unterminated_fence_does_not_count():
+    ap = _ap()
+    body = "text\n```\nnot closed\n\n" + _verdict("MERGEABLE", HEAD)
+    assert ap.record_verdict(body) is None
+    # a properly CLOSED fence before the marker is still fine
+    ok = "text\n```\nfenced\n```\n\n" + _verdict("MERGEABLE", HEAD)
+    assert ap.record_verdict(ok) == ("MERGEABLE", HEAD)
+
+
+def test_t9_an_unterminated_fence_blocks_the_merge_end_to_end(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    body = "review\n```\nexample\n\n" + _verdict("MERGEABLE", HEAD)
+    set_resp(_pr([("2026-09-09T10:00:00Z", body)]))
+    res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
+    _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
+
+
+# T10 — the record-ordering contract named keys the oracle never returns. It now
+# orders on `createdAt` and DISTRUSTS a record gh flags as edited.
+
+
+def test_t10_record_order_keys_are_only_what_gh_returns():
+    ap = _ap()
+    assert ap._RECORD_TS_KEYS == ("createdAt",)
+    assert ap._record_ts({"createdAt": "2026-09-09T10:00:00Z"}) == "2026-09-09T10:00:00Z"
+    # a dead key contributes nothing — it is not silently re-admitted
+    assert ap._record_ts({"updatedAt": "2030-01-01T00:00:00Z"}) == ""
+
+
+def test_t10_an_edited_record_is_skipped_not_counted(fake_gh, tmp_path):
+    """gh reports THAT a comment was edited (`includesCreatedEdit`) and never WHEN,
+    so an edited record cannot be ordered against a later one — it is distrusted."""
+    bin_dir, set_resp = fake_gh
+    data = _pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))])
+    data["comments"][0]["includesCreatedEdit"] = True
+    set_resp(data)
+    res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
+    _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
+    assert "1 skipped as edited" in res.stderr
+    # the same record, unedited, passes
+    data["comments"][0]["includesCreatedEdit"] = False
+    set_resp(data)
+    assert _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir).returncode == 0
+
+
+# T12/O3 — the REST surface of the same action. The banner no longer claims the
+# merge action is impossible, only that the CLI path is blocked.
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "gh api -X PUT repos/sibyl-o/sibyl/pulls/2112/merge",
+        "gh api --method PUT repos/sibyl-o/sibyl/pulls/2112/merge -f merge_method=squash",
+        "gh api -XPUT repos/sibyl-o/sibyl/pulls/2112/merge",
+    ],
+)
+def test_t12_a_gh_api_merge_write_is_blocked(tmp_path, cmd):
+    res = _run(cmd, tmp_path)
+    assert res.returncode == 2, (cmd, res.stderr)
+    assert _blocks(tmp_path)[-1]["predicate"] == "merge:rest_api"
+
+
+def test_t12_a_gh_api_merge_read_is_not_blocked(tmp_path):
+    """A bare GET on the same path only ASKS whether a PR is merged."""
+    res = _run("gh api repos/sibyl-o/sibyl/pulls/2112/merge", tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert _blocks(tmp_path) == []
+
+
+def test_t12_the_prefilter_routes_a_rest_merge_to_python(tmp_path):
+    bin_dir, marker = _fake_python3(tmp_path, "cat >/dev/null; exit 0")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    cmd = "gh api -X PUT repos/sibyl-o/sibyl/pulls/2112/merge"
+    assert (
+        _run_prefilter({"tool_name": "Bash", "tool_input": {"command": cmd}}, env).returncode == 0
+    )
+    assert marker.exists()
+
+
+def test_t12_the_block_banner_scopes_its_claim_to_the_cli_path(fake_gh, tmp_path):
+    """The banner is printed to the agent at the exact moment it is motivated to
+    find another route; "makes that impossible" was false and an invitation."""
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
+    err = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir).stderr
+    assert "makes that impossible" not in err
+    assert "blocks the CLI path" in err
+    assert "MCP server or the GitHub web UI" in err
+
+
+# T11 — the allowlist ships UNSET and the banner now says where to set it.
+
+
+def test_t11_the_banner_names_the_variable_and_where_to_set_it(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
+    err = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir).stderr
+    assert "SIBYL_PANEL_AUTHORS is read from THIS hook's environment" in err
+    assert '.claude/settings.json under the top-level "env" key' in err
+    assert "docs/CI_GATES.md" in err
+
+
+def test_t11_the_repo_ships_the_allowlist_unset():
+    """A value committed here would vouch for whoever it named on every machine."""
+    settings = json.loads((_SCRIPTS.parent / ".claude" / "settings.json").read_text())
+    assert "SIBYL_PANEL_AUTHORS" not in json.dumps(settings.get("env") or {})

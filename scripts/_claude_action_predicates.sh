@@ -49,7 +49,7 @@ if [[ -z "${payload//[[:space:]]/}" ]]; then
     exit 0
 fi
 
-# SEPARATOR CLASS: whitespace, a backslash, or the letter n.
+# SEPARATOR CLASS: whitespace, a backslash, or the letters n / r / t.
 #
 # `gh pr \<LF>merge 2169` defeated a plain [[:space:]]+ class — the line
 # continuation puts a BACKSLASH between the words (panel round 2, R4). And this
@@ -57,10 +57,21 @@ fi
 # backslash is "\\" and the newline is "\n", so the four characters between
 # "pr" and "merge" are \ \ \ n. Hence the letter n in the class.
 #
-# A pre-filter may over-match (it costs one Python start-up) but must never
-# under-match (that is a silent hole), so the loose class is the right trade.
-_SEP='[[:space:]\\n]'
-_MERGE_TOKENS="gh${_SEP}+pr${_SEP}+merge|safe-merge"
+# The letters r and t are round 3's T2, and t is the one with force. A TAB is a
+# word separator under bash's default IFS, so `gh<TAB>pr<TAB>merge 2169` RUNS —
+# and JSON encodes it as "\t", which this class did not admit. The grep missed,
+# the wrapper exit 0'd, and the merge predicate never ran: no gate, and no row to
+# notice it by. A silent TOTAL bypass of the one predicate that fails closed.
+#
+# That also retires round 2's reasoning for declining the same class of finding
+# ("the shell grep is a pre-filter only"): this grep does not narrow what Python
+# sees, it DECIDES whether Python runs at all. A pre-filter may over-match (it
+# costs one Python start-up) but an under-match is a hole, so the class is loose.
+_SEP='[[:space:]\\nrt]'
+# The REST surface of the same action (T12/O3): `gh api … pulls/<N>/merge`. The
+# path is precise rather than a bare "gh api" so ordinary API reads still skip
+# Python; the Python matcher then blocks only a WRITE method.
+_MERGE_TOKENS="gh${_SEP}+pr${_SEP}+merge|safe-merge|pulls/[0-9]+/merge"
 _ALL_TOKENS="${_MERGE_TOKENS}|gh${_SEP}+issue${_SEP}+create|systemctl"
 
 printf '%s' "$payload" | grep -qE "$_ALL_TOKENS"

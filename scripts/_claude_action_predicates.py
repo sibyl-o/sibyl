@@ -28,16 +28,20 @@ TRUE before the action runs — never "did you Read file X" (the panel's
        every ``` fence. A marker inside a fenced example does not count; two
        markers in one record void that record (no "last wins").
      * The record's AUTHOR (``author.login``) must be in the comma-separated
-       ``SIBYL_PANEL_AUTHORS`` env allowlist. UNSET ⇒ every record is refused
-       (fail CLOSED) — syntax alone is not identity: any collaborator, or the
-       guarded agent itself, can post the line.
+       ``SIBYL_PANEL_AUTHORS`` env allowlist, read from THIS hook's environment
+       — set it in ``.claude/settings.json`` under the top-level ``env`` key, or
+       export it from the shell that launches ``claude``. It ships UNSET, and
+       UNSET ⇒ every record is refused (fail CLOSED) — syntax alone is not
+       identity: any collaborator, or the guarded agent itself, can post the line.
        RESIDUAL, stated plainly: if the reviewer and the agent share ONE
        GitHub account, author binding proves nothing. A separate reviewer
        account is the real fix; this allowlist only narrows who can vouch.
-     * Records are ordered by ``max(createdAt, updatedAt, submittedAt)`` so an
-       EDITED ``MERGEABLE``→``HOLD`` cannot lose to a newer forgery; among the
-       records naming the CURRENT head the LATEST decides (a later HOLD/BLOCK
-       retracts an earlier MERGEABLE — the safe direction). A 7-char sha,
+     * Records are ordered by ``createdAt`` — the only timestamp the oracle
+       returns (``--json lastEditedAt`` is an "Unknown JSON field") — and among
+       the records naming the CURRENT head the LATEST decides (a later
+       HOLD/BLOCK retracts an earlier MERGEABLE — the safe direction). A record
+       whose ``includesCreatedEdit`` is true was EDITED and cannot be ordered
+       against a later one, so it is skipped rather than counted. A 7-char sha,
        prose that merely contains "panel", a sha quoted in a different record
        than its verdict, or a verdict for an older head never passes.
 
@@ -53,8 +57,14 @@ TRUE before the action runs — never "did you Read file X" (the panel's
      ``merge:push_then_merge``), and a merge that does not carry EXACTLY ONE
      ``--match-head-commit <the fetched head>`` (``merge:missing_match_head``
      — without it a push landing between this check and the merge moves the
-     bytes out from under the verdict; ``safe-merge`` takes it after ``--``).
-     EVERY merge in a chained command is checked (``finditer``).
+     bytes out from under the verdict; ``safe-merge`` takes it after ``--``),
+     and a ``gh api`` WRITE to a ``pulls/<N>/merge`` path (``merge:rest_api``
+     — the same irreversible action with no head to pin). EVERY merge in a
+     chained command is checked (``finditer``).
+
+     SCOPE, stated plainly: this predicate gates the CLI path. A merge made
+     through an MCP server or the GitHub web UI never reaches a Bash hook and
+     is NOT blocked — an accepted residual, not a closed one.
 
      RESIDUAL: ``--match-head-commit`` closes the check→merge race for the
      HEAD, not for the RECORD — a HOLD posted while ``gh pr merge`` is in
@@ -144,36 +154,62 @@ SYSTEMCTL_LOOKBACK = 10
 GH_TIMEOUT_S = 20
 
 _SEG = r"[^;&|\n]*"
+#: A wrapper option's or an assignment's VALUE, which may be QUOTED.
+#: Every anchor below runs on the quote-MASKED text, where ``FOO="a b"`` reads
+#: ``FOO="   "`` — and a bare ``\S*`` stops dead at the opening quote, aborting the
+#: whole ``_CMD_POS`` anchor. ``env FOO="a b" gh pr merge 2169`` was therefore
+#: matched by NOTHING: no gate, no row, a silent bypass (round 3, T4). The quoted
+#: alternatives come FIRST so a masked span is consumed whole.
+_VALUE = r"(?:\"[^\"]*\"|'[^']*'|\S*)"
 #: TRANSPARENT WRAPPERS: a command run through one of these is still that command.
 #: ``env X=1 gh …``, ``command -- gh …``, ``xargs gh …``, ``nohup``, ``time``,
 #: ``timeout 30 …`` all defeated a matcher anchored only to ``sudo`` (round 2, R5).
 #: Each clause consumes the wrapper's own flags — and, where the flag takes one
 #: (``sudo -u dro``), its value — but never a bare word, which would swallow the
-#: wrapped command itself.
+#: wrapped command itself. ``env``'s assignment and ``timeout``'s duration also
+#: accept a quoted value (T4).
 _WRAPPERS = (
     r"(?:"
     r"\bsudo\b(?:\s+(?:--|-\S+(?:\s+[^-\s]\S*)?))*\s+"
-    r"|\benv\b(?:\s+(?:--|-\S+|[A-Za-z_][A-Za-z0-9_]*=\S*))*\s+"
+    r"|\benv\b(?:\s+(?:--|-\S+|[A-Za-z_][A-Za-z0-9_]*=" + _VALUE + r"))*\s+"
     r"|\bcommand\b(?:\s+(?:--|-\S+))*\s+"
     r"|\bxargs\b(?:\s+(?:--|-\S+(?:\s+[^-\s]\S*)?))*\s+"
     r"|\bnohup\b\s+"
     r"|\btime\b(?:\s+(?:--|-\S+))*\s+"
-    r"|\btimeout\b(?:\s+(?:--|-\S+|\d+(?:\.\d+)?[smhd]?))*\s+"
+    r"|\btimeout\b(?:\s+(?:--|-\S+|\d+(?:\.\d+)?[smhd]?|\"[^\"]*\"|'[^']*'))*\s+"
     r")*"
 )
-#: Command position: line start / after a separator / after then|do, then any number of
-#: transparent wrappers, then optional ``VAR=value`` prefixes. Applied to the quote-MASKED
-#: text of a scan region (see :func:`mask_quoted`, :func:`scan_regions`).
+#: Command position: line start / after a separator / after ``then``/``do``/``else`` /
+#: after a ``{`` group opener, then any number of transparent wrappers, then optional
+#: ``VAR=value`` prefixes. Applied to the quote-MASKED text of a scan region (see
+#: :func:`mask_quoted`, :func:`scan_regions`). ``else`` and ``{`` are round 3's T7:
+#: ``if …; else ssh gmk systemctl stop x; fi`` and ``{ ssh gmk systemctl stop x; }``
+#: were both ungated, while ``while``/``until`` already worked through ``\bdo\s+``.
 _CMD_POS = (
-    r"(?:^\s*(?:--\s+)?|[;&|(]\s*|\bthen\s+|\bdo\s+)"
+    r"(?:^\s*(?:--\s+)?|[;&|(]\s*|\bthen\s+|\bdo\s+|\belse\s+|\{\s*)"
     + _WRAPPERS
-    + r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+    + r"(?:[A-Za-z_][A-Za-z0-9_]*="
+    + _VALUE
+    + r"\s+)*"
 )
 #: ``gh`` may be invoked by path (``/usr/bin/gh``, ``./bin/gh``) — R21, Grok.
 _GH = r"(?:\S*/)?gh"
 _MERGE_GH = re.compile(_CMD_POS + _GH + r"\s+pr\s+merge\b(?P<rest>" + _SEG + ")", re.MULTILINE)
 _MERGE_SAFE = re.compile(
     _CMD_POS + r"(?:just\s+safe-merge|(?:\S*/)?safe-merge\.sh)\b(?P<rest>" + _SEG + ")",
+    re.MULTILINE,
+)
+#: ``gh api … pulls/<N>/merge`` with a WRITE method — the REST surface of the same
+#: action (round 3, T12/O3). Two lookaheads keep it to a WRITE: a bare
+#: ``gh api repos/o/r/pulls/N/merge`` is a GET that only ASKS whether a PR is
+#: merged, and blocking that would be a false block. Non-``gh`` merge paths (an MCP
+#: server, the GitHub web UI) are outside this hook entirely — stated as a residual
+#: in ``docs/CI_GATES.md`` rather than claimed closed.
+_MERGE_API = re.compile(
+    _CMD_POS + _GH + r"\s+api\b"
+    r"(?=" + _SEG + r"pulls/\d+/merge)"
+    r"(?=" + _SEG + r"(?:-X|--method)(?:=|\s*)(?:PUT|PATCH|POST)\b)"
+    r"(?P<rest>" + _SEG + ")",
     re.MULTILINE,
 )
 _GIT_PUSH = re.compile(_CMD_POS + r"git\s+push\b", re.MULTILINE)
@@ -202,8 +238,18 @@ VERDICT_LINE = re.compile(
 )
 #: Env allowlist of GitHub logins whose records count. Unset ⇒ nothing counts.
 PANEL_AUTHORS_ENV = "SIBYL_PANEL_AUTHORS"
-#: Timestamp fields a record may carry; the record's order key is their MAX.
-_RECORD_TS_KEYS = ("createdAt", "updatedAt", "submittedAt", "lastEditedAt", "publishedAt")
+#: The ONE timestamp field the oracle actually returns, measured against the live
+#: payload (round 3, T10): ``gh pr view <N> --json comments --jq '.comments[0]|keys'``
+#: → ``author authorAssociation body createdAt id includesCreatedEdit isMinimized
+#: minimizedReason reactionGroups url viewerDidAuthor``, and ``--json lastEditedAt``
+#: → ``Unknown JSON field``. ``updatedAt``/``lastEditedAt``/``publishedAt`` were dead
+#: keys, so the "an EDITED record cannot lose to a newer forgery" contract they were
+#: there to honour never existed. Not restated — replaced: see ``_EDIT_FLAG``.
+_RECORD_TS_KEYS = ("createdAt",)
+#: What gh DOES return about an edit. It is a boolean, not a timestamp, so an edited
+#: record can be DISTRUSTED even though it cannot be ORDERED — the safe direction, and
+#: the only claim the payload supports.
+_EDIT_FLAG = "includesCreatedEdit"
 #: A fenced block in a record body — a marker inside one is an EXAMPLE, not a record.
 _RECORD_FENCE = re.compile(r"```.*?```", re.DOTALL)
 #: ``--match-head-commit`` in any form; the value is captured for the equality check.
@@ -229,8 +275,22 @@ _SHELL_C = re.compile(
 _EVAL = re.compile(_CMD_POS + r"eval\b", re.MULTILINE)
 #: Offset-preserving normalisation, applied BEFORE any matcher (R4).
 _CONTINUATION = re.compile(r"\\\r?\n")
-#: ``<<TAG`` / ``<<-TAG`` / ``<<'TAG'`` — the body that follows is DATA, not commands (R7).
-_HEREDOC = re.compile(r"<<-?\s*(?P<q>['\"]?)(?P<tag>[A-Za-z_][A-Za-z0-9_]*)(?P=q)")
+#: ``<<TAG`` / ``<<-TAG`` / ``<<'TAG'`` / ``<<\TAG`` — the body that follows is DATA,
+#: not commands (R7). Round 3 closed two mis-parses:
+#:
+#: * the lookbehind/lookahead are LOAD-BEARING (T3). ``<<(?!<)`` alone still matches
+#:   at index 1 of a HERESTRING ``<<<Z``, so ``: <<<Z`` blanked the rest of the
+#:   command and everything after it went ungated with no row.
+#: * ``<<\EOF`` (backslash-quoted tag, as ordinary as ``<<'EOF'``) matched NOTHING,
+#:   so its body stayed live and false-BLOCKED — the very class R7 exists to close (T8).
+#:
+#: ``dash`` is captured because only ``<<-`` may have an indented terminator, and
+#: bash strips TABS there only (see :func:`strip_heredocs`).
+_HEREDOC = re.compile(
+    r"(?<!<)<<(?P<dash>-?)(?!<)\s*"
+    r"(?:(?P<q>['\"])(?P<qtag>[A-Za-z_][A-Za-z0-9_]*)(?P=q)"
+    r"|\\?(?P<tag>[A-Za-z_][A-Za-z0-9_]*))"
+)
 
 _MUT_VERBS = (
     "reload-or-restart|try-restart|restart|reload|stop|start|enable|disable|unmask|mask|kill"
@@ -240,11 +300,15 @@ _READ_VERBS = "status|is-active|is-enabled|is-failed|show|cat"
 _UNIT_TYPES = frozenset(
     "service socket device mount automount swap target path timer slice scope".split()
 )
-#: Matches up to the verb and its flags; the UNIT is read from the unmasked text after
-#: this match (see :func:`_systemctl_calls`) because a quoted unit is blanked in ``masked``.
+#: A ``-H``/``--host``/``-M``/``--machine`` VALUE, which may be quoted (T5).
+_HOST_VALUE = r"(?:\"[^\"]*\"|'[^']*'|\S+)"
+#: Matches up to the verb and its flags; the UNIT *and the OPTS* are read from the
+#: unmasked text after this match (see :func:`_systemctl_calls`) because a quoted unit
+#: — and a quoted HOST — are blanked in ``masked``.
 _SYSTEMCTL = re.compile(
     _CMD_POS + r"(?P<cmd>systemctl)\b"
-    r"(?P<opts>(?:\s+(?:-H\s*\S+|--host(?:=|\s+)\S+|-M\s+\S+|--machine(?:=|\s+)\S+|"
+    r"(?P<opts>(?:\s+(?:-H\s*" + _HOST_VALUE + r"|--host(?:=|\s+)" + _HOST_VALUE + r"|"
+    r"-M\s+" + _HOST_VALUE + r"|--machine(?:=|\s+)" + _HOST_VALUE + r"|"
     r"--?[\w-]+(?:=\S+)?))*)"
     r"\s+(?P<verb>" + _MUT_VERBS + "|" + _READ_VERBS + r")\b"
     r"(?P<vopts>(?:\s+--?[\w-]+(?:=\S+)?)*)",
@@ -297,9 +361,16 @@ def strip_heredocs(command: str) -> str:
     EOF`` was a false BLOCK. The terminator line itself is left in place (a bare
     word matches nothing).
 
+    THE TERMINATOR IS BASH'S, NOT ``.strip()``'s (round 3, T8). ``line.strip()``
+    accepted an INDENTED ``  EOF`` as the end of the body — bash does not, except
+    after ``<<-``, and even there it strips TABS only. A ``  EOF`` line therefore
+    ended the blanking early and left the real body live, false-BLOCKING.
+
     RESIDUAL: an UNTERMINATED heredoc blanks to end-of-string — which is what a
     shell does with it too, but it means a real command written after an
-    unterminated heredoc is invisible to every predicate.
+    unterminated heredoc is invisible to every predicate. A TERMINATED heredoc
+    whose body is itself a program (``ssh gmk bash <<EOF … EOF``) is the same
+    residual by a different route (T13) — see ``docs/CI_GATES.md``.
     """
     out = list(command)
     for m in _HEREDOC.finditer(command):
@@ -307,13 +378,14 @@ def strip_heredocs(command: str) -> str:
         if nl < 0:
             continue
         body_start = nl + 1
-        tag = m.group("tag")
+        tag = m.group("qtag") or m.group("tag")
+        tabs_ok = bool(m.group("dash"))  # ONLY `<<-` may indent its terminator, and only with TABS
         end = len(command)
         pos = body_start
         while pos <= len(command):
             line_end = command.find("\n", pos)
             line = command[pos : line_end if line_end >= 0 else len(command)]
-            if line.strip() == tag:
+            if (line.lstrip("\t") if tabs_ok else line) == tag:
                 end = pos
                 break
             if line_end < 0:
@@ -510,12 +582,14 @@ class SystemctlCall:
 
 def _systemctl_calls(region: Region, require_host: bool) -> list[SystemctlCall]:
     """Every ``systemctl <verb> <unit>`` in ``region``. The verb is matched on the
-    MASKED text (so a quoted mention is not a call); the UNIT is read from the
-    unmasked text, because ``systemctl -H gmk stop 'foo.service'`` puts the unit
-    inside quotes (R9)."""
+    MASKED text (so a quoted mention is not a call); the UNIT — and the HOST —
+    are read from the unmasked text, because ``systemctl -H gmk stop 'foo.service'``
+    puts the unit inside quotes (R9) and ``systemctl -H "gmk" stop foo.service``
+    puts the HOST inside quotes, where masking blanks it to ``"   "`` and the
+    call went entirely ungated (round 3, T5)."""
     calls: list[SystemctlCall] = []
     for m in _SYSTEMCTL.finditer(region.masked):
-        if require_host and not _H_GMK.search(m.group("opts")):
+        if require_host and not _H_GMK.search(region.text[m.start("opts") : m.end("opts")]):
             continue
         seg_end = _segment_end(region.masked, m.end())
         unit = ""
@@ -704,12 +778,18 @@ def panel_authors() -> frozenset[str]:
 
 
 def _record_ts(obj: dict[str, Any]) -> str:
-    """The record's order key: the MAX of whatever timestamps it carries.
+    """The record's order key: ``createdAt``. ISO-8601 from ``gh``, so lexical order
+    is chronological order; an absent field coerces to ``""``.
 
-    An EDITED comment moves ``updatedAt`` while ``createdAt`` stays put, so
-    ordering on ``createdAt`` alone would let a newer forgery outrank a
-    MERGEABLE the reviewer had since edited down to HOLD. ISO-8601 from ``gh``,
-    so lexical order is chronological order; absent fields coerce to ``""``.
+    It used to be ``max(createdAt, updatedAt, submittedAt, lastEditedAt,
+    publishedAt)`` and the docs sold that as "an EDITED MERGEABLE→HOLD cannot lose
+    to a newer forgery". The oracle returns NONE of those extra keys (see
+    :data:`_RECORD_TS_KEYS`), so the ordering was ``createdAt`` all along and the
+    guarantee was fiction. Edits are handled by :data:`_EDIT_FLAG` instead.
+
+    RESIDUAL: a review body carries ``submittedAt``, not ``createdAt``, and no PR in
+    this repo has a review to measure against — so a review sorts with an EMPTY key,
+    i.e. as the earliest record. Post the coordinator's record as a COMMENT.
     """
     return max((str(obj.get(k) or "") for k in _RECORD_TS_KEYS), default="")
 
@@ -728,8 +808,17 @@ def record_verdict(body: str) -> tuple[str, str] | None:
     every ``` fence. A marker quoted inside a fenced example is documentation
     (this repo's own runbooks show the line); two markers in one record void
     that record rather than letting the LAST one win.
+
+    An UNMATCHED opening fence blanks to the end of the body (round 3, T9).
+    ``_RECORD_FENCE`` pairs its fences, so text after an unterminated ``` was
+    "outside every fence" by the regex and inside one by any reader — a marker
+    there counted. LOW severity (it needs an allowlisted author, i.e. someone
+    already trusted), but "outside every fence" now means what it says.
     """
     defenced = _RECORD_FENCE.sub(lambda m: " " * len(m.group(0)), body)
+    unclosed = defenced.find("```")
+    if unclosed >= 0:
+        defenced = defenced[:unclosed] + " " * (len(defenced) - unclosed)
     matches = list(VERDICT_LINE.finditer(defenced))
     if len(matches) != 1:
         return None
@@ -764,22 +853,36 @@ def panel_verdict_for_head(
             "every record is refused (fail CLOSED). Set it to the reviewer's "
             "GitHub login(s), comma-separated.",
         )
-    records: list[tuple[str, str, str]] = []
+    records: list[tuple[str, str, str, bool]] = []
     for group in ("comments", "reviews"):
         for obj in data.get(group) or []:
             if isinstance(obj, dict):
-                records.append((_record_ts(obj), _record_author(obj), str(obj.get("body") or "")))
+                records.append(
+                    (
+                        _record_ts(obj),
+                        _record_author(obj),
+                        str(obj.get("body") or ""),
+                        obj.get(_EDIT_FLAG) is True,
+                    )
+                )
     records.sort(key=lambda t: t[0])  # stable: equal/empty timestamps keep input order
     latest: str | None = None
     n_markers = 0
     n_foreign = 0
-    for _, login, body in records:
+    n_edited = 0
+    for _, login, body, edited in records:
         marker = record_verdict(body)
         if marker is None:
             continue
         n_markers += 1
         if login not in authors:
             n_foreign += 1
+            continue
+        if edited:
+            # gh cannot tell us WHEN it was edited, only THAT it was, so this record
+            # cannot be ordered against a later one — it is distrusted, not counted.
+            n_edited += 1
+            _note(f"record by {login} carries {_EDIT_FLAG}=true — edited, so it does not count")
             continue
         if marker[1] == head:
             latest = marker[0]
@@ -791,7 +894,8 @@ def panel_verdict_for_head(
             short,
             f"no allowlisted PANEL-VERDICT record names head {head} "
             f"({n_markers} marker(s) across {len(records)} record(s); "
-            f"{n_foreign} from an author outside {PANEL_AUTHORS_ENV})",
+            f"{n_foreign} from an author outside {PANEL_AUTHORS_ENV}; "
+            f"{n_edited} skipped as edited)",
         )
     return False, short, f"the latest PANEL-VERDICT for head {short} is {latest}"
 
@@ -825,8 +929,16 @@ def _contract_lines(sha: str) -> list[str]:
         "the review must be of the bytes that will merge. The record contract",
         "is in docs/CI_GATES.md, 'How a PR becomes mergeable under the action",
         "predicate'; it is deliberately not reproduced here.",
+        f"${PANEL_AUTHORS_ENV} is read from THIS hook's environment. Set it in",
+        '.claude/settings.json under the top-level "env" key (Claude Code writes',
+        "each entry into the process environment of every session and its",
+        "subprocesses), or export it from the shell that launches `claude`. It",
+        "ships UNSET, which refuses every record — see the same doc section.",
         "#2112 was merged against a recorded do-not-merge verdict; this",
-        "predicate makes that impossible. Then merge pinned to that head:",
+        "predicate blocks the CLI path to that (gh pr merge / safe-merge, and",
+        "a gh api write to pulls/N/merge). It does NOT reach a merge made",
+        "through an MCP server or the GitHub web UI — stated, not closed.",
+        "Then merge pinned to that head:",
         f"    gh pr merge <N> --match-head-commit {sha}",
     ]
 
@@ -840,11 +952,20 @@ def _check_match_head(
     pin a push landing in between moves the bytes out from under the verdict, and
     ``gh`` merges them anyway. This narrows the race to the RECORD (a HOLD posted
     mid-flight is still unseeable) — the residual is stated, not closed.
+
+    The flag is COUNTED and located on the quote-MASKED arguments, and only its
+    VALUE is read from the unmasked text (round 3, T6). Counting on the raw text
+    let a mention of ``--match-head-commit`` inside a quoted ``-b``/``--subject``
+    body count as a second flag, so a correctly-pinned merge whose PR body happens
+    to describe the flag was blocked with "carries 2 --match-head-commit flags".
     """
     if not head:
         return 0  # panel_verdict_for_head reports the missing headRefOid
-    n = len(_MATCH_HEAD_ANY.findall(rest))
-    values = [m.group("sha").lower() for m in _MATCH_HEAD.finditer(rest)]
+    masked_rest = mask_quoted(rest)
+    n = len(_MATCH_HEAD_ANY.findall(masked_rest))
+    values = [
+        rest[m.start("sha") : m.end("sha")].lower() for m in _MATCH_HEAD.finditer(masked_rest)
+    ]
     full = [v for v in values if _FULL_SHA.fullmatch(v)]
     if n == 1 and len(full) == 1 and full[0] == head.lower():
         return 0
@@ -881,18 +1002,44 @@ def _merge_matches(regions: list[Region]) -> list[tuple[int, str]]:
     merge can surface in two regions (``$(gh pr merge 5)`` is both the top level
     and the substitution's inside), so the absolute start of the argument run is
     the identity — otherwise the oracle would be called twice for one merge.
+
+    ``_MERGE_API`` is in the tuple as a BACKSTOP: :func:`check_merge` blocks the
+    REST surface earlier and with a reason that fits it, so this arm is only
+    reached if that check is ever removed — and then the api call still lands in
+    the gated set (as a merge with no nameable PR target) instead of going silent.
     """
     out: dict[int, str] = {}
     for region in regions:
-        for pattern in (_MERGE_GH, _MERGE_SAFE):
+        for pattern in (_MERGE_GH, _MERGE_SAFE, _MERGE_API):
             for m in pattern.finditer(region.masked):
                 start = region.offset + m.start("rest")
                 out.setdefault(start, region.text[m.start("rest") : m.end("rest")])
     return sorted(out.items())
 
 
+def _api_merge_offsets(regions: list[Region]) -> list[int]:
+    """Absolute offsets of every ``gh api`` WRITE to a ``pulls/<N>/merge`` path."""
+    return sorted({r.offset + m.start() for r in regions for m in _MERGE_API.finditer(r.masked)})
+
+
 def check_merge(command: str, payload: dict[str, Any], regions: list[Region] | None = None) -> int:
     regions = scan_regions(command) if regions is None else regions
+    if _api_merge_offsets(regions):
+        return _merge_block(
+            "merge:rest_api",
+            command,
+            payload,
+            "merge predicate failed: the REST surface cannot be pinned to a verdict",
+            [
+                "`gh api -X PUT …/pulls/N/merge` performs the same irreversible",
+                "action as `gh pr merge`, but carries no --match-head-commit, so",
+                "the bytes it merges cannot be tied to the record that reviewed",
+                "them. Merge through the checked path instead:",
+                "    gh pr merge <N> --match-head-commit <full sha>",
+                "(A bare `gh api …/merge` GET — no -X PUT/PATCH/POST — only ASKS",
+                "whether a PR is merged and is not blocked.)",
+            ],
+        )
     matches = _merge_matches(regions)
     if not matches:
         return 0
@@ -1022,11 +1169,25 @@ def _read_before_in_same_command(
     finished, let alone been looked at); and a ``|`` makes the pipeline's exit
     status the LAST command's, so ``is-active x | tee log && stop x`` proceeds
     on ``tee``'s success (R10). Round 1's "a single ``|`` is allowed" is reversed.
+
+    THE SLICE MUST COME FROM THE SAME STRING THE OFFSETS DID (round 3, T1). The
+    offsets in ``calls`` are into ``normalize(strip_heredocs(command))``; this read
+    the RAW ``command``, so the backslash-newline in the hook's OWN prescribed
+    remedy —
+
+        ssh gmk 'systemctl is-active foo.service && \\
+            systemctl stop foo.service'
+
+    — left ``' && \\\\\\n '`` in the slice, which ``_JOIN_AND`` rejects, and the
+    hook false-BLOCKED the exact command its banner tells the agent to run. Reading
+    the NORMALISED text also blanks a heredoc that sits between the read and the
+    mutation.
     """
+    text = normalize(strip_heredocs(command))
     for c in calls:
         if c.mutating or c.unit_id != mut.unit_id or c.end > mut.start:
             continue
-        if _JOIN_AND.match(command[c.end : mut.start]):
+        if _JOIN_AND.match(text[c.end : mut.start]):
             return True
     return False
 
