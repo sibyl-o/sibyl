@@ -121,6 +121,23 @@ rstrat-roster:
 rstrat-roster-fix:
     uv run python scripts/sync_rstrat_roster.py --apply
 
+# Step 5 of the 2026-09-09 dev-process proposal. Per ISO week: sessions /
+# operator-minutes / compactions / [UNVERIFIED] tags / citation-lint fires /
+# action-hook blocks / gmk fact probes / panel KB per merged PR / memory
+# writes / agents spawned. Reads the Claude project-state dir (transcripts,
+# hook logs, memory/) READ-ONLY; `n/a` = input absent, never 0. No daemon,
+# no timer — the operator runs it. Extra flags pass through, e.g.
+# `just telemetry --since 2026-09-01 --no-gh`.
+# Weekly context-telemetry table for the last 4 ISO weeks (markdown, stdout).
+telemetry *ARGS:
+    uv run python scripts/context_telemetry.py {{ARGS}}
+
+# Idempotent per (week, computed_through): a re-run on the same day replaces,
+# a later day adds a new observation of the same week.
+# Same table + append rows to ~/.claude/projects/<slug>/context_telemetry.jsonl.
+telemetry-append *ARGS:
+    uv run python scripts/context_telemetry.py --append {{ARGS}}
+
 # Local mirror of CI gates — run before `git push` to catch reds in ~2 min
 # instead of waiting ~25 min for ci.yml + test.yml. Composes `check` (ruff)
 # with mypy/pytest scoped to the branch's diff vs origin/main, plus the

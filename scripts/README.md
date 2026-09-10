@@ -232,6 +232,12 @@ library modules are experiment internals documented in
 |--------|---------|---------|
 | `incident_digest.py` | Oneshot: builds + posts the daily 9am-ET Slack rollup (`monitoring/incident_digest.py`'s `load_snapshot`/`build_digest`) — the compensating surface for `incident_ingress.py`'s transition-gated recurrence branch, which now stays silent between an incident's opening ping and its next severity escalation, and since #1620 also carries the ADR-026 release-clock watchdog (six accrual clocks; passes the repo root explicitly so a stray cwd can't read the wrong tree) | `sibyl-incident-digest.timer` (daily 09:00 America/New_York, `Persistent=true`) |
 
+### Context telemetry (Step 5 of the 2026-09-09 dev-process proposal)
+
+| Script | Purpose | Used by |
+|--------|---------|---------|
+| `context_telemetry.py` | Weekly harvester that makes the effect of the process fixes OBSERVABLE (every number in `.claude/handoff/2026-09-09/transcript_forensics_12_claims.md` came from one artisanal pass). Per ISO week, from the Claude project-state dir READ-ONLY: `sessions`, `operator_minutes` (a labelled proxy: per local day, last operator message − first), `compactions` (`compact_boundary` records = memory-eviction events), `unverified_tags` (the model pricing its own uncertainty), `lint_fires`/`lint_flagged` (`citation_lint.log`, PR #2169 H3), `hook_blocks` by predicate family + `overrides` (`hook_blocks.log` H4; overrides come from Bash commands carrying `SIBYL_ACTION_PREDICATES_DISABLE=`), `gmk_fact_probes` (`ssh gmk` + systemctl / `/etc/sibyl/env` / `count_dl_experts` / `alpha_event_ledger` — should trend to 0 once `sibyl doctor state` exists), `panel_calls`/`panel_input_kb`/`panel_kb_per_merged_pr` (`mcp__expert-panel__panel_*` tool_use incl. subagent transcripts; merged PRs via ONE cached `gh pr list`), `memory_files`/`memory_feedback`/`memory_new` (creation time — birthtime where the platform has it), `agents_spawned`. **`n/a` is never `0`**: an absent input, or a week that predates a fires-only log's first row, renders `n/a` (the `Severity.ERROR`-above-`CRITICAL` rule in `doctor/probe.py`). `--append` writes one JSON line per week to `<state>/context_telemetry.jsonl`, idempotent per `(week, computed_through)`. No daemon, no timer, no cron. | `just telemetry` (last 4 weeks) / `just telemetry-append`; `uv run python scripts/context_telemetry.py --since 2026-09-01 --no-gh --json` |
+
 ### `scripts/lib/` — sourced shell libraries (not executables)
 
 Sourced with `.` by other scripts; running them directly does nothing. They
