@@ -15,7 +15,10 @@ sys.path.insert(0, str(_SCRIPTS))
 import citation_lint as cl  # noqa: E402
 
 VOCAB = cl.load_vocab()
-FILLER = "Nothing in this filler names a unit or a flag or a count of anything. " * 8
+#: Long enough to clear the ±800-character evidence window (R13 widened it from 400).
+FILLER = "Nothing in this filler names a unit or a flag or a count of anything. " * 16
+#: Deliberately INSIDE the widened window.
+NEAR_FILLER = "Nothing in this filler names a unit or a flag or a count of anything. " * 6
 
 
 def _run(payload: dict | str, log: Path) -> subprocess.CompletedProcess:
@@ -44,15 +47,31 @@ def test_self_test_passes():
 # A6 / A24 — the vocabulary and its loader
 
 
-def test_vocab_is_the_pruned_starter_set():
+def test_vocab_is_the_pruned_starter_set_plus_the_subject_bound_lines():
     srcs = {p.pattern for p in VOCAB}
     assert "SIBYL_[A-Z0-9_]+=" in srcs
     assert r"\b(merged|closed|reverted)\b" in srcs
     assert r"#\d{3,5}\b" not in srcs  # "see #2169" is a reference
-    assert not any("enabled" in s for s in srcs)  # "dark mode is enabled"
     assert not any("scope" in s for s in srcs)  # "out of scope"
     assert r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b" in srcs
-    assert len(VOCAB) == 6
+    # R12: the BARE state words stay out ("dark mode is enabled"); the two
+    # SUBJECT-BOUND lines are in.
+    assert not any(s.startswith("(enabled|") or s == r"\b(enabled|disabled)\b" for s in srcs)
+    assert any(s.startswith(r"\b(service|unit|timer|flag|feature|hook|daemon)") for s in srcs)
+    assert r"\bSIBYL_[A-Z0-9_]+\s+is\s+(set|unset)\b" in srcs
+    assert len(VOCAB) == 8
+
+
+def test_subject_bound_state_claims_now_flag():
+    """The prune left these silent: they name a unit/flag and assert its live state."""
+    for msg in (
+        "The sshd service is enabled on gmk.",
+        "The timer is active after the deploy.",
+        "SIBYL_CRYPTO_V18_DENSITY is set on gmk.",
+        "SIBYL_DEEP_HEDGER_BYPASS_GATE is unset.",
+        "The dispatch daemon is running again.",
+    ):
+        assert cl.lint_message(msg, VOCAB).n_flagged == 1, msg
 
 
 def test_vocab_loader_treats_only_double_hash_as_comment(tmp_path: Path):
@@ -106,9 +125,49 @@ def test_quote_in_paragraph_one_does_not_excuse_a_claim_in_paragraph_three():
     assert cl.lint_message(near, VOCAB).n_flagged == 0
 
 
-def test_fenced_key_value_block_in_the_same_paragraph_cites():
-    msg = "gmk's env:\n```\nSIBYL_CRYPTO_V18_DENSITY=1\n```\nso SIBYL_CRYPTO_V18_DENSITY=1 is set."
-    assert cl.lint_message(msg, VOCAB).n_flagged == 0
+def test_a_fenced_name_value_alone_is_no_longer_evidence():
+    """R13: a fenced `count_dl_experts = 4` both MASKED the claim word out of the
+    prose and then counted as the evidence for it."""
+    bare = "gmk's env:\n```\nSIBYL_CRYPTO_V18_DENSITY=1\n```\nso SIBYL_CRYPTO_V18_DENSITY=1 is set."
+    assert cl.lint_message(bare, VOCAB).n_flagged == 1
+    # The same block with the COMMAND that produced it does cite.
+    with_cmd = (
+        "gmk's env:\n```\n$ ssh gmk env | grep SIBYL_CRYPTO\nSIBYL_CRYPTO_V18_DENSITY=1\n```\n"
+        "so SIBYL_CRYPTO_V18_DENSITY=1 is set."
+    )
+    assert cl.lint_message(with_cmd, VOCAB).n_flagged == 0
+    # So does the oracle brief's own shape, which carries no `$` lines at all.
+    brief = (
+        "The brief:\n```\nLIVE STATE 2026-09-10\nSIBYL_CRYPTO_V18_DENSITY=1\n```\n"
+        "so SIBYL_CRYPTO_V18_DENSITY=1 is set."
+    )
+    assert cl.lint_message(brief, VOCAB).n_flagged == 0
+
+
+def test_a_dollar_span_must_share_a_token_with_the_claim_it_excuses():
+    """R13: `$ echo hello` next to a claim about a unit it never names is a decorative
+    command echo, not that claim's oracle."""
+    unrelated = "Per `$ git status --short` the tree is clean, so sibyl-foo.timer is active."
+    assert cl.lint_message(unrelated, VOCAB).n_flagged == 1
+    related = "Per `$ systemctl is-active sibyl-foo.timer` → active, sibyl-foo.timer is active."
+    assert cl.lint_message(related, VOCAB).n_flagged == 0
+
+
+def test_the_evidence_window_is_800_characters():
+    """A REAL quote a paragraph away used to be flagged — the false positive R13 was
+    raised against — while a quote three paragraphs away must still not excuse."""
+    near = (
+        '#2147 oracle:\n\n```\n$ gh pr view 2147 --json state\n{"state":"MERGED"}\n```\n\n'
+        f"{NEAR_FILLER}\n\nSo #2147 is merged."
+    )
+    assert 400 < len(NEAR_FILLER) < 800
+    assert cl.lint_message(near, VOCAB).n_flagged == 0
+    far = (
+        '#2147 oracle:\n\n```\n$ gh pr view 2147 --json state\n{"state":"MERGED"}\n```\n\n'
+        f"{FILLER}\n\nSo #2147 is merged."
+    )
+    assert len(FILLER) > 800
+    assert cl.lint_message(far, VOCAB).n_flagged == 1
 
 
 def test_inline_spans_need_a_dollar_prefix_or_file_line():

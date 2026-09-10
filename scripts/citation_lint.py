@@ -21,20 +21,25 @@ ALGORITHM
      silently vacuous.
   2. Code regions = fenced ``` blocks + inline `spans`. A FENCED block is a
      quoted tool result when it contains a ``$``-prefixed command line, a
-     ``name=value`` assignment, a ``file:line`` reference, or a ``| a | b |``
-     table row. An INLINE span qualifies only with a ``$ `` prefix or a
-     ``file.ext:N`` reference — `` `timeout=30` `` and `` `x=1` `` are
-     decoration, not evidence (the oracle brief's lines ARE key=value, so the
-     shape is right for fenced quotes and wrong for inline spans).
+     ``file:line`` reference, or a ``LIVE STATE`` / ``sha256=`` line. A bare
+     ``name=value`` no longer qualifies (round 2, R13): a fenced
+     ``count_dl_experts = 4`` both MASKED the claim word and then counted as
+     the evidence for it. An INLINE span qualifies only with a ``$ `` prefix or
+     a ``file.ext:N`` reference — `` `timeout=30` `` and `` `x=1` `` are
+     decoration — and a ``$ `` span must additionally share at least one
+     vocab-matched token with the claim it is excusing, so ``$ echo hello``
+     cannot cite a claim about a unit it never names.
   3. Prose = the message with code regions masked (offsets preserved). Split
      into sentences. A sentence is an ASSERTION when it matches any regex in
      ``citation_lint_vocab.txt``.
   4. An assertion is CITED when (a) the word ``UNVERIFIED`` (word-bounded;
      ``[UNVERIFIED]`` or bare) occurs in the SAME sentence — put the tag
      before the full stop — OR (b) a tool-output region's span lies within the
-     assertion's PARAGRAPH (blank-line delimited) or within ±400 characters of
+     assertion's PARAGRAPH (blank-line delimited) or within ±800 characters of
      the match. Evidence is attached to the claim, never to the message: a
-     quote in paragraph 1 does not excuse a claim in paragraph 3.
+     quote in paragraph 1 does not excuse a claim in paragraph 3. The window
+     was ±400 and flagged a REAL quote a paragraph away from its claim
+     (OpenAI); 800 is one screen of prose, still far short of "anywhere".
 
 Exit: always 0. Bypass: ``SIBYL_CITATION_LINT_DISABLE=1``.
 ``--self-test`` runs the canned messages below (clean and must-flag) and
@@ -60,7 +65,7 @@ import _claude_hook_common as common  # noqa: E402
 
 HOOK = "citation_lint"
 VOCAB_PATH = Path(__file__).resolve().parent / "citation_lint_vocab.txt"
-EVIDENCE_WINDOW = 400
+EVIDENCE_WINDOW = 800
 MAX_SAMPLES = 5
 SAMPLE_LEN = 120
 
@@ -71,17 +76,20 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 _PARAGRAPH_SPLIT = re.compile(r"\n[ \t]*\n")
 
 #: Shapes that mark a FENCED region as a QUOTED TOOL RESULT rather than decoration.
+#: A bare ``name=value`` is deliberately NOT one of them: a fenced
+#: ``count_dl_experts = 4`` masked the claim word out of the prose AND then
+#: counted as the evidence for it (round 2, R13, Kimi). ``LIVE STATE`` and
+#: ``sha256=`` are the oracle brief's own shapes, which carry no ``$`` lines.
 _FENCED_SHAPES = (
     re.compile(r"(^|\n)\s*\$\s+\S"),  # $-prefixed command
-    re.compile(r"\b[A-Za-z_][A-Za-z0-9_.-]*\s?=\s?\S"),  # name=value / name = value
     re.compile(r"\S+\.[A-Za-z0-9]+:\d+"),  # file.ext:line
-    re.compile(r"(^|\n)\s*\|[^\n]*\|"),  # | table | row |
+    re.compile(r"LIVE STATE|sha256="),  # the oracle brief
 )
 #: An INLINE span qualifies only as a command echo or a file:line reference.
-_INLINE_SHAPES = (
-    re.compile(r"\A\s*\$\s+\S"),
-    re.compile(r"\S+\.[A-Za-z0-9]+:\d+"),
-)
+_INLINE_COMMAND = re.compile(r"\A\s*\$\s+\S")
+_FILE_LINE = re.compile(r"\S+\.[A-Za-z0-9]+:\d+")
+#: Words inside a span / a vocab match, for the token-sharing rule.
+_EVIDENCE_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@/-]*")
 
 
 def load_vocab(path: Path = VOCAB_PATH) -> list[re.Pattern[str]]:
@@ -101,17 +109,38 @@ def _is_comment(line: str) -> bool:
     return line.startswith("##")
 
 
+@dataclass(frozen=True)
+class Evidence:
+    """A quoted tool-output region and how far it is trusted.
+
+    ``token_bound`` marks a region that only cites a claim it SHARES A TOKEN
+    with. An inline ``$ `` span is the case: ``$ echo hello`` next to "the timer
+    is active" is a decorative command echo, not that claim's oracle. A fenced
+    block and a ``file:line`` reference cite their neighbourhood outright.
+    """
+
+    start: int
+    end: int
+    text: str
+    token_bound: bool
+
+
+def _evidence_tokens(text: str) -> set[str]:
+    return {t.lower() for t in _EVIDENCE_TOKEN.findall(text) if len(t) >= 3}
+
+
 def looks_like_tool_output(region: str, fenced: bool) -> bool:
     inner = region.strip("`")
-    shapes = _FENCED_SHAPES if fenced else _INLINE_SHAPES
-    return any(p.search(inner) for p in shapes)
+    if fenced:
+        return any(p.search(inner) for p in _FENCED_SHAPES)
+    return bool(_INLINE_COMMAND.search(inner) or _FILE_LINE.search(inner))
 
 
 @dataclass
 class LintResult:
     n_assertions: int = 0
     flagged: list[str] = field(default_factory=list)
-    tool_regions: list[tuple[int, int]] = field(default_factory=list)
+    tool_regions: list[Evidence] = field(default_factory=list)
 
     @property
     def n_flagged(self) -> int:
@@ -122,14 +151,17 @@ class LintResult:
         return bool(self.tool_regions)
 
 
-def _mask(text: str, pattern: re.Pattern[str], fenced: bool) -> tuple[str, list[tuple[int, int]]]:
-    """Blank every match (offset-preserving); return the spans that looked like tool output."""
-    spans: list[tuple[int, int]] = []
+def _mask(text: str, pattern: re.Pattern[str], fenced: bool) -> tuple[str, list[Evidence]]:
+    """Blank every match (offset-preserving); return the regions that looked like tool output."""
+    spans: list[Evidence] = []
 
     def _sub(m: re.Match[str]) -> str:
-        if looks_like_tool_output(m.group(0), fenced):
-            spans.append((m.start(), m.end()))
-        return " " * len(m.group(0))
+        raw = m.group(0)
+        if looks_like_tool_output(raw, fenced):
+            inner = raw.strip("`")
+            token_bound = not fenced and not _FILE_LINE.search(inner)
+            spans.append(Evidence(m.start(), m.end(), inner, token_bound))
+        return " " * len(raw)
 
     return pattern.sub(_sub, text), spans
 
@@ -146,13 +178,19 @@ def _spans(text: str, splitter: re.Pattern[str]) -> list[tuple[int, int]]:
     return spans
 
 
-def _evidence_near(hit: int, paragraph: tuple[int, int], regions: list[tuple[int, int]]) -> bool:
+def _evidence_near(
+    hit: int, paragraph: tuple[int, int], regions: list[Evidence], claim_tokens: set[str]
+) -> bool:
     ps, pe = paragraph
-    for rs, re_ in regions:
-        if rs < pe and re_ > ps:  # overlaps the assertion's paragraph
-            return True
-        if rs <= hit + EVIDENCE_WINDOW and re_ >= hit - EVIDENCE_WINDOW:
-            return True
+    for region in regions:
+        near = (region.start < pe and region.end > ps) or (
+            region.start <= hit + EVIDENCE_WINDOW and region.end >= hit - EVIDENCE_WINDOW
+        )
+        if not near:
+            continue
+        if region.token_bound and not (claim_tokens & _evidence_tokens(region.text)):
+            continue
+        return True
     return False
 
 
@@ -162,7 +200,7 @@ def lint_message(message: str, vocab: list[re.Pattern[str]]) -> LintResult:
         return res
     prose, fenced_regions = _mask(message, _FENCE, fenced=True)
     prose, inline_regions = _mask(prose, _INLINE, fenced=False)
-    res.tool_regions = sorted(fenced_regions + inline_regions)
+    res.tool_regions = sorted(fenced_regions + inline_regions, key=lambda r: (r.start, r.end))
     paragraphs = _spans(message, _PARAGRAPH_SPLIT)
 
     for start, end in _spans(prose, _SENTENCE_SPLIT):
@@ -170,10 +208,12 @@ def lint_message(message: str, vocab: list[re.Pattern[str]]) -> LintResult:
         if not sentence.strip():
             continue
         hit = None
+        matched: list[str] = []
         for pat in vocab:
-            hit = pat.search(sentence)
-            if hit:
-                break
+            for m in pat.finditer(sentence):
+                matched.append(m.group(0))
+                if hit is None:
+                    hit = m
         if not hit:
             continue
         res.n_assertions += 1
@@ -181,7 +221,8 @@ def lint_message(message: str, vocab: list[re.Pattern[str]]) -> LintResult:
             continue
         abs_pos = start + hit.start()
         paragraph = next((p for p in paragraphs if p[0] <= abs_pos < p[1]), (start, end))
-        if _evidence_near(abs_pos, paragraph, res.tool_regions):
+        claim_tokens = _evidence_tokens(" ".join(matched))
+        if _evidence_near(abs_pos, paragraph, res.tool_regions, claim_tokens):
             continue
         clean = " ".join(sentence.split())
         res.flagged.append(clean[:SAMPLE_LEN] + ("…" if len(clean) > SAMPLE_LEN else ""))
@@ -235,7 +276,11 @@ def run_hook() -> int:
 
 # ── self-test ───────────────────────────────────────────────────────
 
-_FILLER = "The deploy notes follow in the runbook and nothing here names a unit. " * 8
+#: Long enough to clear the ±800-character window (round 2, R13 widened it from 400).
+_FILLER = "The deploy notes follow in the runbook and nothing here names a unit. " * 16
+#: Deliberately INSIDE the widened window: a real quote a paragraph away used to
+#: be flagged, which is the false positive R13 was raised against.
+_NEAR_FILLER = "The deploy notes follow in the runbook and nothing here names a unit. " * 6
 
 SELF_TEST_CASES: list[tuple[str, str, int]] = [
     (
@@ -283,6 +328,28 @@ SELF_TEST_CASES: list[tuple[str, str, int]] = [
         "flag: inline x=1 span does not excuse",
         "The env carries `x=1`, so sibyl-foo.service is active on gmk.",
         1,
+    ),
+    (
+        "clean: a real quote a paragraph away is INSIDE the 800-char window",
+        'The oracle:\n\n```\n$ gh pr view 2147 --json state\n{"state":"MERGED"}\n```'
+        f"\n\n{_NEAR_FILLER}\n\nSo #2147 is merged.",
+        0,
+    ),
+    (
+        "flag: a $ span that names nothing in the claim does not cite it",
+        "Per `$ git status --short` the tree is clean, so sibyl-foo.timer is active.",
+        1,
+    ),
+    (
+        "flag: a fenced name=value alone is not a quoted tool result",
+        "gmk's env:\n```\ncount_dl_experts = 4\n```\nso 12,400 rows are settled.",
+        1,
+    ),
+    (
+        "clean: a fenced LIVE STATE block is the oracle brief's own shape",
+        "The brief:\n```\nLIVE STATE 2026-09-10\ncount_dl_experts = 4\n```\n"
+        "so 12,400 rows are settled.",
+        0,
     ),
 ]
 

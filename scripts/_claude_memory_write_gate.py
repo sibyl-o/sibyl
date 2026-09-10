@@ -14,24 +14,35 @@ memory/``, ``~/.claude`` by default, or ``$SIBYL_MEMORY_DIR``). ``MEMORY.md``
 (the index) is exempt. Edits are never gated — Edit IS the sanctioned path.
 
 RULES
-  0. Empty rule — an empty/whitespace Write to a NEW file in a memory dir is
-     BLOCKED ("a lesson is never empty"): it is the bypass that creates the
-     file so the real lesson can arrive through an ungated Edit.
-  1. Signature rule — compute the new content's signature (recipe in
-     ``memory_signature_index.py``); if a DIFFERENT existing file carries the
-     same signature AND the Jaccard overlap of the two files' FULL content-word
-     sets is ≥ 0.5 → BLOCK, naming that file. Same signature below 0.5 →
-     allow with a stderr "near-duplicate of X — consider a section there"
-     note. Same filename → allow (an overwrite of itself). Otherwise allow
-     and record the signature in ``<memory dir>/.signatures.json``. The index
-     is built lazily under a 6 s budget (``SIBYL_MEMORY_INDEX_BUDGET_S``);
-     over budget ⇒ this rule is skipped with a note — build it offline with
-     ``just memory-index``. The CLASS rule below is the real gate; this one
-     catches the re-written sibling.
-  2. Class rule — a NEW ``feedback_*`` file whose ``description:`` contains one
-     of the CLASS_PHRASES is blocked unless the target IS that phrase's
-     canonical file (a lesson of class A written under class B's canonical
-     name is still a misfile). The reason names the canonical file to Edit.
+  0. Empty rule — an empty/whitespace Write to ANY file in a memory dir is
+     BLOCKED ("a lesson is never empty"): it is the bypass that leaves a file
+     the real lesson can arrive into through an ungated Edit. Emptying an
+     EXISTING file is the same bypass with one more step, so it is refused too
+     (round 2, R16).
+  1. Duplicate rule — Jaccard overlap of the new content's FULL content-word
+     set against EVERY other file in the dir; ≥ 0.5 → BLOCK, naming the closest
+     file. (It used to compute Jaccard only after an exact SIGNATURE hit, so a
+     paraphrase that changed the opening paragraph's top-12 words skipped the
+     check entirely — R14.) The signature index is still maintained, and a
+     same-signature file below the threshold gets a stderr "near-duplicate of X
+     — consider a section there" note. Same filename → skipped (an overwrite of
+     itself). The scan runs under a 6 s budget
+     (``SIBYL_MEMORY_INDEX_BUDGET_S``); over budget ⇒ the rule is skipped with a
+     note — build the index offline with ``just memory-index``.
+
+     WHAT THIS GATE DOES AND DOES NOT CATCH, said plainly so nobody reads it as
+     a duplicate DETECTOR: it catches a RE-WRITE (the same lesson typed again in
+     different words but with the same vocabulary). It does NOT catch a genuine
+     paraphrase that changes the words. And it CAN fire on a polarity flip — two
+     lessons that say opposite things about the same subject share a word set,
+     so "X is safe" and "X is never safe" collide. The block names the file and
+     the bypass; a false positive costs one env var.
+  2. Class rule — a ``feedback_*`` file whose ``description:`` contains one of
+     the CLASS_PHRASES is blocked unless the target IS that phrase's canonical
+     file (a lesson of class A written under class B's canonical name is still
+     a misfile). It runs on EVERY such Write, not only new files: gating only
+     new ones left "create, then overwrite" as a two-step evasion (R16). The
+     reason names the canonical file to Edit.
 
 Input: PreToolUse JSON on stdin (``.tool_name``, ``.tool_input.file_path``,
 ``.tool_input.content``). Exit 0 allow, exit 2 block (reason on stderr).
@@ -135,32 +146,30 @@ def decide(payload: dict) -> int:
     if memory_dir is None or file_path.name in msi.EXEMPT_FILES:
         return 0
     content = str(tool_input.get("content") or "")
-    is_new = not file_path.exists()
 
-    # ── Rule 0: an empty NEW file is the Edit-bypass, not a lesson ──
+    # ── Rule 0: an empty Write to ANY memory file is the Edit-bypass ──
     if not content.strip():
-        if is_new:
-            _log_block("empty_new_file", file_path, "", payload)
-            return common.block(
-                "MEMORY WRITE-GATE BLOCK: a lesson is never empty",
-                [
-                    f"New file:  {file_path.name}",
-                    "",
-                    "An empty Write creates the file so the real text can arrive by an",
-                    "ungated Edit — the class and signature rules only see NEW files.",
-                    "Write the lesson in one Write, or Edit the canonical file instead.",
-                    "",
-                    "Bypass (deliberate): SIBYL_MEMORY_GATE_DISABLE=1",
-                ],
-            )
-        return 0
+        _log_block("empty_write", file_path, "", payload)
+        return common.block(
+            "MEMORY WRITE-GATE BLOCK: a lesson is never empty",
+            [
+                f"File:  {file_path.name}",
+                "",
+                "An empty Write leaves a file the real text can arrive into by an",
+                "ungated Edit. Emptying an EXISTING file is that same bypass,",
+                "one step longer — so it is refused too (round 2, R16).",
+                "Write the lesson in one Write, or Edit the canonical file instead.",
+                "",
+                "Bypass (deliberate): SIBYL_MEMORY_GATE_DISABLE=1",
+            ],
+        )
 
     with msi.index_lock(memory_dir, timeout_s=_lock_timeout_s()) as locked:
-        return _decide_locked(payload, file_path, memory_dir, content, is_new, locked)
+        return _decide_locked(payload, file_path, memory_dir, content, locked)
 
 
 def _decide_locked(
-    payload: dict, file_path: Path, memory_dir: Path, content: str, is_new: bool, locked: bool
+    payload: dict, file_path: Path, memory_dir: Path, content: str, locked: bool
 ) -> int:
     """Rules 1 and 2 with the index READ, MODIFIED and WRITTEN under one lock.
 
@@ -180,42 +189,52 @@ def _decide_locked(
                 f"signature index build exceeded {_index_budget_s():g}s — signature rule "
                 "skipped this write; build it offline with `just memory-index`"
             )
-    existing = (index or {}).get(sig)
-    if index is not None and existing and existing != file_path.name:
-        existing_path = memory_dir / existing
-        # Re-verify against disk: Edits bypass this hook, so the index can be
-        # stale. A stale entry is dropped, never enforced.
-        if existing_path.is_file() and msi.signature_of_file(existing_path) == sig:
-            overlap = msi.jaccard(
-                msi.content_tokens(content),
-                msi.content_tokens(existing_path.read_bytes().decode("utf-8", errors="replace")),
-            )
-            if overlap >= NEAR_DUPLICATE_JACCARD:
-                _log_block("duplicate_signature", file_path, existing, payload)
-                return common.block(
-                    "MEMORY WRITE-GATE BLOCK: this lesson already exists",
-                    [
-                        f"New file:       {file_path.name}",
-                        f"Existing file:  {existing}",
-                        f"Signature:      {sig[:16]}…  (same top-12 content words; "
-                        f"content overlap J={overlap:.2f} ≥ {NEAR_DUPLICATE_JACCARD})",
-                        "",
-                        f"Edit that file instead ({existing_path}); a lesson that already",
-                        "exists gets a sequel section, not a sibling. 21 names for one",
-                        "lesson is how zero of them fired on 2026-09-08.",
-                        "",
-                        "Bypass (deliberate): SIBYL_MEMORY_GATE_DISABLE=1",
-                    ],
-                )
+    overlaps = None
+    if memory_dir.is_dir():
+        overlaps = msi.content_overlaps(
+            memory_dir,
+            msi.content_tokens(content),
+            exclude=file_path.name,
+            budget_s=_index_budget_s(),
+        )
+        if overlaps is None:
             _note(
-                f"near-duplicate of {existing} (same signature, content overlap "
-                f"J={overlap:.2f} < {NEAR_DUPLICATE_JACCARD}) — consider a section there"
+                f"content-overlap scan exceeded {_index_budget_s():g}s — duplicate rule "
+                "skipped this write; build the index offline with `just memory-index`"
+            )
+    if overlaps:
+        overlap, existing = overlaps[0]
+        if overlap >= NEAR_DUPLICATE_JACCARD:
+            _log_block("duplicate_signature", file_path, existing, payload)
+            return common.block(
+                "MEMORY WRITE-GATE BLOCK: this lesson already exists",
+                [
+                    f"New file:       {file_path.name}",
+                    f"Existing file:  {existing}",
+                    f"Overlap:        J={overlap:.2f} ≥ {NEAR_DUPLICATE_JACCARD} of the two "
+                    "files' full content-word sets",
+                    "",
+                    f"Edit that file instead ({memory_dir / existing}); a lesson that",
+                    "already exists gets a sequel section, not a sibling. 21 names for",
+                    "one lesson is how zero of them fired on 2026-09-08.",
+                    "",
+                    "Bypass (deliberate): SIBYL_MEMORY_GATE_DISABLE=1",
+                ],
+            )
+    # A same-SIGNATURE file below the block threshold is still worth naming.
+    existing_sig = (index or {}).get(sig)
+    if index is not None and existing_sig and existing_sig != file_path.name:
+        if (memory_dir / existing_sig).is_file():
+            j = next((o for o, name in (overlaps or []) if name == existing_sig), 0.0)
+            _note(
+                f"near-duplicate of {existing_sig} (same signature, content overlap "
+                f"J={j:.2f} < {NEAR_DUPLICATE_JACCARD}) — consider a section there"
             )
         else:
             index.pop(sig, None)
 
-    # ── Rule 2: lesson class (new feedback_* files only) ────────────
-    if file_path.name.startswith("feedback_") and is_new:
+    # ── Rule 2: lesson class (EVERY feedback_* write) ───────────────
+    if file_path.name.startswith("feedback_"):
         desc = msi.description_of(content)
         for phrase, canonical in CLASS_PHRASES.items():
             if phrase in desc and file_path.name != canonical:

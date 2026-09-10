@@ -157,6 +157,35 @@ def content_tokens(text: str) -> set[str]:
     return set(_tokens(text))
 
 
+def content_overlaps(
+    memory_dir: Path,
+    tokens: set[str],
+    exclude: str | None = None,
+    budget_s: float | None = None,
+) -> list[tuple[float, str]] | None:
+    """``(jaccard, filename)`` for EVERY memory file, best first — None over budget.
+
+    The write-gate used to compute Jaccard only after an exact SIGNATURE hit, so
+    a paraphrase that changed the opening paragraph's top-12 words skipped the
+    confirmation entirely (round 2, R14). ~380 token sets is cheap; comparing
+    against all of them is the whole gate.
+    """
+    t0 = time.monotonic()
+    out: list[tuple[float, str]] = []
+    for p in memory_files(memory_dir):
+        if budget_s is not None and time.monotonic() - t0 > budget_s:
+            return None
+        if exclude is not None and p.name == exclude:
+            continue
+        try:
+            other = content_tokens(p.read_bytes().decode("utf-8", errors="replace"))
+        except OSError:
+            continue
+        out.append((jaccard(tokens, other), p.name))
+    out.sort(key=lambda t: (-t[0], t[1]))
+    return out
+
+
 def jaccard(a: set[str], b: set[str]) -> float:
     if not a and not b:
         return 1.0

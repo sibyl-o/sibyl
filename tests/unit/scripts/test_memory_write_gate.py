@@ -138,14 +138,57 @@ def test_overwrite_of_itself_is_allowed(memory_dir: Path):
 
 
 def test_new_distinct_lesson_is_allowed_and_recorded(memory_dir: Path):
-    new = LESSON_B.replace("Kalshi rounds fees", "Polymarket rounds fees").replace(
-        "micro-dollar", "half-cent"
-    )
-    payload = _write_payload(memory_dir, "feedback_polymarket_fee_rounding.md", new)
+    new = """---
+name: feedback_ci_log_tails_hide_the_first_failure
+description: "A CI log tail shows the LAST failure; the first one scrolled off the top."
+---
+
+Reading only the tail of a job log meant every diagnosis chased the final
+cascade error instead of the assertion that started it.
+"""
+    payload = _write_payload(memory_dir, "feedback_ci_log_tails.md", new)
     res = _run(payload, memory_dir)
     assert res.returncode == 0, res.stderr
     index = json.loads((memory_dir / msi.INDEX_NAME).read_text())
-    assert index[msi.signature_of_text(new)] == "feedback_polymarket_fee_rounding.md"
+    assert index[msi.signature_of_text(new)] == "feedback_ci_log_tails.md"
+
+
+# R14 — Jaccard runs against ALL files, not only after an exact signature hit
+
+
+def test_a_rewrite_with_a_DIFFERENT_signature_is_still_caught(memory_dir: Path):
+    """The signature is the top-12 words of the description + opening paragraph.
+    Reordering that paragraph changes the signature, and the old gate then never
+    computed Jaccard at all — the rewrite sailed through."""
+    body = LESSON_A.split("---\n\n", 1)[1]
+    reordered = (
+        "---\nname: feedback_push_verify_again\n"
+        'description: "Verify the remote head after every push; a tail-piped push hid '
+        'two hung SSH pushes."\n---\n\n' + body
+    )
+    assert msi.signature_of_text(reordered) != msi.signature_of_text(LESSON_A)
+    res = _run(_write_payload(memory_dir, "feedback_push_verify_again.md", reordered), memory_dir)
+    assert res.returncode == 2, res.stderr
+    assert "feedback_verify_remote_head_after_every_push.md" in res.stderr
+    assert (
+        json.loads((memory_dir / "hook_blocks.log").read_text().splitlines()[-1])["predicate"]
+        == "duplicate_signature"
+    )
+
+
+def test_class_rule_runs_on_an_OVERWRITE_not_only_a_new_file(memory_dir: Path):
+    """R16: gating only NEW files left 'create an innocuous file, then overwrite it
+    with the misfiled lesson' as a two-step evasion."""
+    innocuous = _feedback("feedback_two_step", "A lesson about pager cadence and nothing else.")
+    assert (
+        _run(_write_payload(memory_dir, "feedback_two_step.md", innocuous), memory_dir).returncode
+        == 0
+    )
+    (memory_dir / "feedback_two_step.md").write_text(innocuous)
+    misfiled = _feedback("feedback_two_step", "Quote the oracle in the same message.")
+    res = _run(_write_payload(memory_dir, "feedback_two_step.md", misfiled), memory_dir)
+    assert res.returncode == 2, res.stderr
+    assert "feedback_provenance_or_flag_no_third_state.md" in res.stderr
 
 
 # A13 — a signature collision is confirmed by Jaccard over the FULL content-word sets
@@ -167,7 +210,8 @@ def test_same_signature_but_different_body_is_allowed_with_a_near_duplicate_note
 def test_block_message_reports_the_content_overlap(memory_dir: Path):
     res = _run(_write_payload(memory_dir, "feedback_twin.md", LESSON_A_SIBLING), memory_dir)
     assert res.returncode == 2
-    assert "content overlap J=" in res.stderr
+    assert "Overlap:" in res.stderr and "J=" in res.stderr
+    assert "full content-word sets" in res.stderr
 
 
 # A14 — index build budget + atomic write
@@ -197,16 +241,18 @@ def test_build_index_returns_none_when_over_budget_and_save_is_atomic(memory_dir
 # A15 — an empty Write to a NEW memory file is the Edit-bypass
 
 
-def test_empty_write_to_a_new_memory_file_is_blocked(memory_dir: Path):
+def test_empty_write_to_any_memory_file_is_blocked(memory_dir: Path):
     for content in ("", "\n", "   \n\t"):
         res = _run(_write_payload(memory_dir, "feedback_placeholder.md", content), memory_dir)
         assert res.returncode == 2, (repr(content), res.stderr)
         assert "a lesson is never empty" in res.stderr
     rec = json.loads((memory_dir / "hook_blocks.log").read_text().strip().splitlines()[-1])
-    assert rec["predicate"] == "empty_new_file" and rec["outcome"] == "blocked"
-    # An empty overwrite of an EXISTING file is not this bypass.
+    assert rec["predicate"] == "empty_write" and rec["outcome"] == "blocked"
+    # R16: emptying an EXISTING file is the same bypass with one more step.
     existing = _write_payload(memory_dir, "feedback_kalshi_fee_rounding.md", "")
-    assert _run(existing, memory_dir).returncode == 0
+    res = _run(existing, memory_dir)
+    assert res.returncode == 2, res.stderr
+    assert "one step longer" in res.stderr
 
 
 # A16 — scope derives from CLAUDE_CONFIG_DIR, not a hardcoded ~/.claude
@@ -385,16 +431,16 @@ def test_bypass_env(memory_dir: Path):
     assert _run(payload, memory_dir, {"SIBYL_MEMORY_GATE_DISABLE": "1"}).returncode == 0
 
 
-def test_stale_index_entry_is_dropped_not_enforced(memory_dir: Path):
-    # Index claims LESSON_A's signature belongs to a file whose content has since changed.
+def test_a_stale_index_entry_never_names_the_wrong_file(memory_dir: Path):
+    """The index can be stale (Edits bypass this hook), so it must not be the thing
+    that decides. Under R14 the verdict comes from the content scan: the block names
+    the REAL twin, never the file a stale pointer happened to name."""
     sig = msi.signature_of_text(LESSON_A)
     msi.save_index(memory_dir, {sig: "feedback_kalshi_fee_rounding.md"})
-    payload = _write_payload(memory_dir, "feedback_brand_new.md", LESSON_A_SIBLING)
-    res = _run(payload, memory_dir)
-    # LESSON_A itself still exists under its own name but is NOT in the index;
-    # the stale pointer to the fee file must not block, and the real twin is
-    # only found once the index is rebuilt.
-    assert res.returncode == 0, res.stderr
+    res = _run(_write_payload(memory_dir, "feedback_brand_new.md", LESSON_A_SIBLING), memory_dir)
+    assert res.returncode == 2, res.stderr
+    assert "feedback_verify_remote_head_after_every_push.md" in res.stderr
+    assert "feedback_kalshi_fee_rounding.md" not in res.stderr
 
 
 # R21 — the index update is read-modify-write, so it needs a LOCK, not just an

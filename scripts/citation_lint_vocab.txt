@@ -19,6 +19,13 @@
 ##   such a line; the rule is "quote it or tag it", not "never mention it"),
 ##   unit names, merged|closed|reverted, comma-grouped counts.
 ## Warn-only; #2170's `lint_flagged` measures the residual rate.
+## Round 2 (A6 follow-up, R12): the prune left the vocabulary too quiet — "sshd
+## is enabled on gmk", "the timer is active", "SIBYL_X is set to 1" tripped
+## nothing. The bare state words stay OUT (they flagged "dark mode is enabled");
+## these two lines are SUBJECT-BOUND, so they fire only when the thing said to
+## be enabled/active/set is a unit, a flag or a daemon.
+\b(service|unit|timer|flag|feature|hook|daemon)\s+(?:is\s+)?(enabled|disabled|active|inactive|running|stopped)\b
+\bSIBYL_[A-Z0-9_]+\s+is\s+(set|unset)\b
 SIBYL_[A-Z0-9_]+=
 sibyl-[a-z0-9@.-]+\.(service|timer)
 \b(merged|closed|reverted)\b
