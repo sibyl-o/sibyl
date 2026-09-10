@@ -1,0 +1,18 @@
+# citation_lint vocabulary — one Python regex per line.
+# A COMMENT is a line whose first char is '#' followed by a space (or another
+# '#'); a bare '#\d…' pattern is a regex, not a comment. Blank lines ignored.
+#
+# A sentence containing a match is an ASSERTION ABOUT SYSTEM STATE and must be
+# accompanied, in the SAME assistant message, by a quoted tool result (a fenced
+# block or backtick span that looks like tool output) or an UNVERIFIED tag
+# within 200 characters. Matches INSIDE code spans/blocks are the quotes
+# themselves and are never flagged. Starter set from the 2026-09-09 proposal §3
+# (SIBYL_ flag names widened to [A-Z0-9_] — real flags carry digits, e.g. V18).
+SIBYL_[A-Z0-9_]+=
+sibyl-[a-z0-9@.-]+\.(service|timer)
+\b(merged|closed|reverted)\b
+\b(enabled|disabled|active|inactive)\b
+\b(scope|settled|unsettled|min_n|count_dl_experts|occurrence_count)\b
+\b\d{1,3}(,\d{3})+\b
+\b[0-9a-f]{7,40}\b
+#\d{3,5}\b
