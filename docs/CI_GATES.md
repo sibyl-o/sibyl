@@ -60,24 +60,53 @@ Rules the hook applies (`panel_verdict_for_head`):
 
 - Verdicts are `MERGEABLE` | `HOLD` | `BLOCK`; the sha must be the FULL
   40-hex `headRefOid` of the PR at merge time. A 7-char sha does not match.
-- Only lines naming the CURRENT head are considered; among those the LATEST
-  record (by `createdAt`/`submittedAt`) decides — a later `HOLD`/`BLOCK` for
-  the same head retracts an earlier `MERGEABLE`. Verdicts for older heads are
-  ignored, so every push needs a fresh record.
+- **The record's author must be in `SIBYL_PANEL_AUTHORS`** — a comma-separated
+  allowlist of GitHub logins, checked against the record's `author.login`.
+  **Unset ⇒ every record is refused** (fail CLOSED). Syntax is not identity:
+  without this, any collaborator — or the very agent the hook is guarding —
+  could post the line and then merge.
+- **Exactly one marker per record**, as the record's FINAL non-blank line,
+  OUTSIDE every ``` fence. A marker quoted inside a fenced example (this
+  section has one) does not count, and two markers in one record void that
+  record rather than letting the last one win.
+- Records are ordered by `max(createdAt, updatedAt, submittedAt)`, so a record
+  EDITED from `MERGEABLE` down to `HOLD` cannot lose to a newer forgery. Only
+  records naming the CURRENT head are considered; among those the LATEST
+  decides — a later `HOLD`/`BLOCK` retracts an earlier `MERGEABLE`. Verdicts
+  for older heads are ignored, so every push needs a fresh record.
 - Verdict and sha must be in the SAME record.
 - The target must be an explicit PR number or `/pull/N` URL (a branch name or
   a bare `gh pr merge` is blocked: `gh` would resolve a different PR than the
   one checked). `--auto` is blocked (it merges a future head). `git push … &&
   gh pr merge …` in one command is blocked (the check would run on the
   pre-push head). Every merge in a chained command is checked.
+- **The merge must carry exactly one `--match-head-commit <the current head>`**
+  (`merge:missing_match_head`). The hook reads the head at check time and the
+  merge runs later; without the pin a push in between moves the bytes out from
+  under the verdict and `gh` merges them anyway. `safe-merge` takes it after
+  `--`: `just safe-merge <N> -- --match-head-commit H`.
 - `gh` missing / erroring / non-JSON ⇒ **BLOCK** (`merge:gh_unavailable`).
   The merge predicate is the one predicate that fails closed on its oracle.
+- A BLOCK banner never prints a postable `PANEL-VERDICT:` line — that would
+  hand the blocked agent the forgery recipe. It points here instead.
 
-Workflow: the coordinator runs the panel round on head `H`, posts the record,
-and the session merges with `gh pr merge <N> --match-head-commit H` so a
-concurrent push cannot slip a different head under the verdict. Blocks are
-appended to `~/.claude/projects/<slug>/hook_blocks.log`; bypass (deliberate,
-per-command) is `SIBYL_ACTION_PREDICATES_DISABLE=1`.
+Workflow: the coordinator runs the panel round on head `H`, posts the record
+from an allowlisted account, and the session merges with
+`gh pr merge <N> --match-head-commit H`. Blocks are appended to
+`~/.claude/projects/<slug>/hook_blocks.log`; bypass (deliberate, per-command)
+is `SIBYL_ACTION_PREDICATES_DISABLE=1`.
+
+**Residuals — stated, not closed.**
+
+- The check→merge race is narrowed to the RECORD, not eliminated: a `HOLD`
+  posted while `gh pr merge` is already in flight cannot be seen by a check
+  that has already run. `--match-head-commit` pins the bytes, not the verdict;
+  polling would not close it either.
+- If the reviewer and the guarded agent share ONE GitHub account, author
+  binding proves nothing. A separate reviewer account is the real fix;
+  `SIBYL_PANEL_AUTHORS` only narrows *who can vouch*.
+- `gh pr view --json comments` returns only the most recent ~100 comments; an
+  older record is invisible and must be re-posted.
 
 ## Baselines (retrofit lints — gate only *new* findings)
 - bandit: no longer a gate (see "Relaxed 2026-08-06" below). The dependency and

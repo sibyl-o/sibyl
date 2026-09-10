@@ -19,6 +19,10 @@ _SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
 _HOOK = _SCRIPTS / "_claude_action_predicates.py"
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
+#: Every merge must pin the head it was reviewed against (R2).
+PIN = f"--match-head-commit {HEAD}"
+#: The one login `SIBYL_PANEL_AUTHORS` allows in these tests (R1).
+PANEL_AUTHOR = "panelbot"
 
 
 @pytest.fixture
@@ -95,7 +99,11 @@ def _run(
     extra_env: dict | None = None,
     raw: str | None = None,
 ) -> subprocess.CompletedProcess:
-    env = {**os.environ, "SIBYL_HOOK_BLOCKS_LOG": str(tmp_path / "hook_blocks.log")}
+    env = {
+        **os.environ,
+        "SIBYL_HOOK_BLOCKS_LOG": str(tmp_path / "hook_blocks.log"),
+        "SIBYL_PANEL_AUTHORS": PANEL_AUTHOR,
+    }
     env.pop("SIBYL_ACTION_PREDICATES_DISABLE", None)
     if bin_dir is not None:
         env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
@@ -136,12 +144,18 @@ def _pr(
     head: str = HEAD,
     reviews: list[tuple[str, str]] | None = None,
     number: int = 2112,
+    author: str = PANEL_AUTHOR,
 ) -> dict:
+    """``gh pr view --json headRefOid,number,comments,reviews`` as gh shapes it —
+    every record carries ``author.login``, which the allowlist is checked against."""
+    who = {"login": author}
     return {
         "number": number,
         "headRefOid": head,
-        "comments": [{"createdAt": ts, "body": body} for ts, body in comments],
-        "reviews": [{"submittedAt": ts, "body": body} for ts, body in (reviews or [])],
+        "comments": [{"createdAt": ts, "body": body, "author": who} for ts, body in comments],
+        "reviews": [
+            {"submittedAt": ts, "body": body, "author": who} for ts, body in (reviews or [])
+        ],
     }
 
 
@@ -165,40 +179,193 @@ def test_merge_allowed_on_mergeable_verdict_naming_the_current_head(fake_gh, tmp
     bin_dir, set_resp = fake_gh
     body = f"Panel round 2: 7/7 approve.\n\n{_verdict('MERGEABLE', HEAD)}\n"
     set_resp(_pr([("2026-09-09T10:00:00Z", body)]))
-    res = _run("gh pr merge 2112 --squash", tmp_path, bin_dir=bin_dir)
+    res = _run(f"gh pr merge 2112 --squash {PIN}", tmp_path, bin_dir=bin_dir)
     assert res.returncode == 0, res.stderr
     assert _blocks(tmp_path) == []
-    assert _run("just safe-merge 2112", tmp_path, bin_dir=bin_dir).returncode == 0
-    assert _run("./scripts/safe-merge.sh 2112", tmp_path, bin_dir=bin_dir).returncode == 0
+    assert _run(f"just safe-merge 2112 -- {PIN}", tmp_path, bin_dir=bin_dir).returncode == 0
+    assert _run(f"./scripts/safe-merge.sh 2112 -- {PIN}", tmp_path, bin_dir=bin_dir).returncode == 0
 
 
 def test_merge_verdict_in_a_review_body_counts(fake_gh, tmp_path):
     bin_dir, set_resp = fake_gh
     set_resp(_pr([], reviews=[("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]))
-    assert _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir).returncode == 0
+    assert _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir).returncode == 0
+
+
+# R1 — a record counts only when its AUTHOR is in SIBYL_PANEL_AUTHORS
+
+
+def test_merge_blocked_when_the_record_author_is_not_allowlisted(fake_gh, tmp_path):
+    """Grok's two-line exploit: post the line yourself, then merge. Syntax is not identity."""
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))], author="outsider"))
+    res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
+    _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
+    assert "1 from an author outside SIBYL_PANEL_AUTHORS" in res.stderr
+    # The SAME record from the allowlisted author passes.
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]))
+    assert _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir).returncode == 0
+
+
+def test_merge_fails_closed_when_the_author_allowlist_is_unset(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]))
+    for value in ("", "   ", ",,"):
+        res = _run(
+            f"gh pr merge 2112 {PIN}",
+            tmp_path,
+            bin_dir=bin_dir,
+            extra_env={"SIBYL_PANEL_AUTHORS": value},
+        )
+        _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
+        assert "SIBYL_PANEL_AUTHORS is unset" in res.stderr
+
+
+def test_merge_records_are_ordered_by_the_last_edit_not_creation(fake_gh, tmp_path):
+    """An edited MERGEABLE→HOLD must not lose to a newer forgery (Grok)."""
+    bin_dir, set_resp = fake_gh
+    who = {"login": PANEL_AUTHOR}
+    set_resp(
+        {
+            "number": 2112,
+            "headRefOid": HEAD,
+            "comments": [
+                {  # created first, EDITED to HOLD after the second comment landed
+                    "createdAt": "2026-09-09T10:00:00Z",
+                    "updatedAt": "2026-09-09T12:00:00Z",
+                    "body": _verdict("HOLD", HEAD),
+                    "author": who,
+                },
+                {
+                    "createdAt": "2026-09-09T11:00:00Z",
+                    "body": _verdict("MERGEABLE", HEAD),
+                    "author": who,
+                },
+            ],
+            "reviews": [],
+        }
+    )
+    res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
+    _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
+    assert f"the latest PANEL-VERDICT for head {HEAD[:7]} is HOLD" in res.stderr
+
+
+# R19 — exactly one marker, outside every fence, as the record's final non-blank line
+
+
+def test_merge_marker_inside_a_fenced_example_does_not_count(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    body = f"The contract is:\n\n```\n{_verdict('MERGEABLE', HEAD)}\n```\n\nStill reviewing."
+    set_resp(_pr([("2026-09-09T10:00:00Z", body)]))
+    res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
+    _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
+    assert "0 marker(s)" in res.stderr
+
+
+def test_merge_two_markers_in_one_record_void_that_record(fake_gh, tmp_path):
+    """'last wins' let a forger append a MERGEABLE under a HOLD."""
+    bin_dir, set_resp = fake_gh
+    body = f"{_verdict('HOLD', HEAD)}\n\nOn reflection:\n\n{_verdict('MERGEABLE', HEAD)}\n"
+    set_resp(_pr([("2026-09-09T10:00:00Z", body)]))
+    res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
+    _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
+    assert "0 marker(s)" in res.stderr
+
+
+def test_merge_marker_must_be_the_records_final_non_blank_line(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(
+        _pr([("2026-09-09T10:00:00Z", f"{_verdict('MERGEABLE', HEAD)}\n\nPS: one more thing.")])
+    )
+    _assert_merge_block(
+        _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir),
+        tmp_path,
+        "merge:panel_verdict_for_head",
+    )
+    # Trailing blank lines after the marker are fine — it is still the last non-blank line.
+    set_resp(_pr([("2026-09-09T10:00:00Z", f"ok\n\n{_verdict('MERGEABLE', HEAD)}\n\n\n")]))
+    assert _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir).returncode == 0
+
+
+# R2 — the merge must pin the head that was reviewed
+
+
+def test_merge_blocked_without_match_head_commit(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]))
+    res = _run("gh pr merge 2112 --squash", tmp_path, bin_dir=bin_dir)
+    _assert_merge_block(res, tmp_path, "merge:missing_match_head")
+    assert "carries no --match-head-commit" in res.stderr
+    assert f"gh pr merge 2112 --match-head-commit {HEAD}" in res.stderr
+
+
+def test_merge_blocked_when_the_pin_names_another_sha(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]))
+    res = _run(f"gh pr merge 2112 --match-head-commit {OLD_HEAD}", tmp_path, bin_dir=bin_dir)
+    _assert_merge_block(res, tmp_path, "merge:missing_match_head")
+    assert "is not the current head" in res.stderr
+    # A short sha is not a pin either.
+    res = _run(f"gh pr merge 2112 --match-head-commit {HEAD[:7]}", tmp_path, bin_dir=bin_dir)
+    _assert_merge_block(res, tmp_path, "merge:missing_match_head")
+    assert "not a bare 40-hex sha" in res.stderr
+
+
+def test_merge_blocked_on_two_match_head_commit_flags(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]))
+    res = _run(f"gh pr merge 2112 {PIN} --match-head-commit {OLD_HEAD}", tmp_path, bin_dir=bin_dir)
+    _assert_merge_block(res, tmp_path, "merge:missing_match_head")
+    assert "carries 2 --match-head-commit flags" in res.stderr
+
+
+def test_pin_accepts_the_equals_form(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]))
+    assert (
+        _run(f"gh pr merge 2112 --match-head-commit={HEAD}", tmp_path, bin_dir=bin_dir).returncode
+        == 0
+    )
+
+
+# R18 — the banner must not hand the blocked agent a postable record
+
+
+def test_block_banner_never_prints_a_postable_record_line(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", "still reviewing")]))
+    res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
+    assert res.returncode == 2
+    assert f"PANEL-VERDICT: MERGEABLE head={HEAD}" not in res.stderr
+    assert "PANEL-VERDICT: MERGEABLE head=" not in res.stderr
+    assert "docs/CI_GATES.md" in res.stderr
+    # The same is true when the oracle itself is unavailable.
+    set_resp(None, exit_code=1)
+    res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
+    assert "PANEL-VERDICT: MERGEABLE head=" not in res.stderr
+    assert "docs/CI_GATES.md" in res.stderr
 
 
 def test_merge_blocked_on_this_sessions_own_fold_comment(fake_gh, tmp_path):
     """The comment this very workflow posts ('panel' + a 7-char sha) is NOT a verdict."""
     bin_dir, set_resp = fake_gh
     set_resp(_pr([("2026-09-09T10:00:00Z", f"Panel round 1 folded — measured on `{HEAD[:7]}`")]))
-    res = _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir)
+    res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
     rec = _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
     assert (
         f"merge predicate failed: no MERGEABLE panel verdict on PR #2112 for head {HEAD[:7]}"
         in res.stderr
     )
-    assert "no PANEL-VERDICT line names head" in res.stderr
-    assert f"PANEL-VERDICT: MERGEABLE head={HEAD}" in res.stderr  # the contract line to post
+    assert "no allowlisted PANEL-VERDICT record names head" in res.stderr
     assert f"--match-head-commit {HEAD}" in res.stderr
-    assert rec["command"] == "gh pr merge 2112"
+    assert rec["command"] == f"gh pr merge 2112 {PIN}"
 
 
 def test_merge_blocked_on_do_not_merge_prose_quoting_the_full_sha(fake_gh, tmp_path):
     bin_dir, set_resp = fake_gh
     set_resp(_pr([("2026-09-09T10:00:00Z", f"panel: do not merge {HEAD} — 2 open CRITICALs")]))
     _assert_merge_block(
-        _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir),
+        _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir),
         tmp_path,
         "merge:panel_verdict_for_head",
     )
@@ -208,7 +375,7 @@ def test_merge_blocked_when_verdict_is_hold_or_block(fake_gh, tmp_path):
     bin_dir, set_resp = fake_gh
     for verdict in ("HOLD", "BLOCK"):
         set_resp(_pr([("2026-09-09T10:00:00Z", _verdict(verdict, HEAD))]))
-        res = _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir)
+        res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
         _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
         assert f"the latest PANEL-VERDICT for head {HEAD[:7]} is {verdict}" in res.stderr
 
@@ -217,7 +384,7 @@ def test_merge_blocked_when_mergeable_names_an_older_head(fake_gh, tmp_path):
     bin_dir, set_resp = fake_gh
     set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", OLD_HEAD))]))
     _assert_merge_block(
-        _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir),
+        _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir),
         tmp_path,
         "merge:panel_verdict_for_head",
     )
@@ -227,7 +394,7 @@ def test_merge_short_sha_in_verdict_line_never_passes(fake_gh, tmp_path):
     bin_dir, set_resp = fake_gh
     set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD[:7]))]))
     _assert_merge_block(
-        _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir),
+        _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir),
         tmp_path,
         "merge:panel_verdict_for_head",
     )
@@ -245,7 +412,7 @@ def test_merge_verdict_and_sha_must_be_in_the_same_record(fake_gh, tmp_path):
         )
     )
     _assert_merge_block(
-        _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir),
+        _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir),
         tmp_path,
         "merge:panel_verdict_for_head",
     )
@@ -259,10 +426,10 @@ def test_merge_earlier_mergeable_survives_a_later_hold_for_ANOTHER_head(fake_gh,
         ("2026-09-09T11:00:00Z", _verdict("HOLD", OLD_HEAD)),
     ]
     set_resp(_pr(records, head=HEAD))
-    assert _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir).returncode == 0
+    assert _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir).returncode == 0
     set_resp(_pr(records, head=OLD_HEAD))  # current head is the one on HOLD
     _assert_merge_block(
-        _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir),
+        _run(f"gh pr merge 2112 --match-head-commit {OLD_HEAD}", tmp_path, bin_dir=bin_dir),
         tmp_path,
         "merge:panel_verdict_for_head",
     )
@@ -279,7 +446,7 @@ def test_merge_later_hold_for_the_SAME_head_retracts_an_earlier_mergeable(fake_g
             ]
         )
     )
-    res = _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir)
+    res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
     _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
     # And the reverse order (HOLD then MERGEABLE, the normal round-2 flow) passes.
     set_resp(
@@ -290,7 +457,7 @@ def test_merge_later_hold_for_the_SAME_head_retracts_an_earlier_mergeable(fake_g
             ]
         )
     )
-    assert _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir).returncode == 0
+    assert _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir).returncode == 0
 
 
 def test_merge_null_timestamps_do_not_crash_the_sort(fake_gh, tmp_path):
@@ -299,11 +466,17 @@ def test_merge_null_timestamps_do_not_crash_the_sort(fake_gh, tmp_path):
         {
             "number": 2112,
             "headRefOid": HEAD,
-            "comments": [{"createdAt": None, "body": _verdict("MERGEABLE", HEAD)}],
-            "reviews": [{"submittedAt": None, "body": "lgtm"}],
+            "comments": [
+                {
+                    "createdAt": None,
+                    "body": _verdict("MERGEABLE", HEAD),
+                    "author": {"login": PANEL_AUTHOR},
+                }
+            ],
+            "reviews": [{"submittedAt": None, "body": "lgtm", "author": {"login": PANEL_AUTHOR}}],
         }
     )
-    res = _run("gh pr merge 2112", tmp_path, bin_dir=bin_dir)
+    res = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir)
     assert res.returncode == 0 and "hook error" not in res.stderr
 
 
@@ -373,7 +546,7 @@ def test_merge_flag_value_is_not_a_pr_number(fake_gh, tmp_path):
 def test_merge_pull_url_target_is_accepted(fake_gh, tmp_path):
     bin_dir, set_resp = fake_gh
     set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]))
-    cmd = "gh pr merge https://github.com/sibyl-o/sibyl/pull/2112 --squash"
+    cmd = f"gh pr merge https://github.com/sibyl-o/sibyl/pull/2112 --squash {PIN}"
     assert _run(cmd, tmp_path, bin_dir=bin_dir).returncode == 0
 
 
@@ -387,7 +560,9 @@ def test_merge_blocked_when_git_push_precedes_it_in_the_same_command(fake_gh, tm
     _assert_merge_block(res, tmp_path, "merge:push_then_merge")
     assert not (tmp_path / "gh_calls.log").exists()
     # A merge BEFORE a push in the same string is checked normally (the push is after).
-    res = _run("gh pr merge 2112 --squash && git push origin tag v1", tmp_path, bin_dir=bin_dir)
+    res = _run(
+        f"gh pr merge 2112 --squash {PIN} && git push origin tag v1", tmp_path, bin_dir=bin_dir
+    )
     assert res.returncode == 0, res.stderr
 
 
@@ -403,7 +578,11 @@ def test_second_merge_in_a_chain_is_checked_too(fake_gh, tmp_path):
     bin_dir, set_resp = fake_gh
     set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]), number=2112)
     set_resp(_pr([("2026-09-09T10:00:00Z", "panel: pending")], number=2113), number=2113)
-    res = _run("gh pr merge 2112 --squash && gh pr merge 2113 --squash", tmp_path, bin_dir=bin_dir)
+    res = _run(
+        f"gh pr merge 2112 --squash {PIN} && gh pr merge 2113 --squash {PIN}",
+        tmp_path,
+        bin_dir=bin_dir,
+    )
     _assert_merge_block(res, tmp_path, "merge:panel_verdict_for_head")
     assert "PR #2113" in res.stderr
     calls = (tmp_path / "gh_calls.log").read_text().splitlines()

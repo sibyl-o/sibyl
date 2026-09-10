@@ -8,25 +8,38 @@ TRUE before the action runs — never "did you Read file X" (the panel's
 
   1. ``gh pr merge <N>`` / ``just safe-merge <N>`` / ``safe-merge.sh <N>``
      PASS iff ``gh pr view <N> --json comments,reviews,headRefOid`` holds a
-     PANEL-VERDICT record (contract below) whose verdict is ``MERGEABLE`` and
-     whose FULL sha equals the PR's CURRENT ``headRefOid`` — i.e. the review
-     is of the bytes that will merge. Forensics row 10: #2112 was merged
-     against a recorded do-not-merge verdict three turns after that verdict
-     was on screen. Reason: ``merge predicate failed: no MERGEABLE panel
-     verdict on PR #N for head <sha7>``.
+     PANEL-VERDICT record (contract below) written by an ALLOWLISTED author,
+     whose verdict is ``MERGEABLE`` and whose FULL sha equals the PR's CURRENT
+     ``headRefOid`` — i.e. the review is of the bytes that will merge — AND
+     the merge command pins that same head with ``--match-head-commit``.
+     Forensics row 10: #2112 was merged against a recorded do-not-merge
+     verdict three turns after that verdict was on screen. Reason: ``merge
+     predicate failed: no MERGEABLE panel verdict on PR #N for head <sha7>``.
 
      THE RECORD CONTRACT (what the coordinator posts, as a PR comment or a
-     review body — one line, on its own line, full 40-hex sha)::
+     review body). Full contract + worked example: ``docs/CI_GATES.md``,
+     "How a PR becomes mergeable under the action predicate". This module
+     deliberately never prints a postable record line in a BLOCK banner — that
+     would hand the blocked agent the forgery recipe.
 
-         PANEL-VERDICT: MERGEABLE head=<full 40-char sha>
-
-     Verdicts: ``MERGEABLE`` | ``HOLD`` | ``BLOCK``. Matched with
-     ``^PANEL-VERDICT:\\s*(MERGEABLE|HOLD|BLOCK)\\s+head=([0-9a-f]{40})\\s*$``
-     (multiline). Only lines naming the CURRENT head count; among those the
-     LATEST record decides (a later HOLD/BLOCK for the same head retracts an
-     earlier MERGEABLE — the safe direction). A 7-char sha, prose that merely
-     contains "panel", a sha quoted in a different record than its verdict,
-     or a verdict for an older head never passes.
+     * ONE marker line per record, matched with
+       ``^PANEL-VERDICT:\\s*(MERGEABLE|HOLD|BLOCK)\\s+head=([0-9a-f]{40})\\s*$``
+       (multiline), and it must be the record's FINAL non-blank line, OUTSIDE
+       every ``` fence. A marker inside a fenced example does not count; two
+       markers in one record void that record (no "last wins").
+     * The record's AUTHOR (``author.login``) must be in the comma-separated
+       ``SIBYL_PANEL_AUTHORS`` env allowlist. UNSET ⇒ every record is refused
+       (fail CLOSED) — syntax alone is not identity: any collaborator, or the
+       guarded agent itself, can post the line.
+       RESIDUAL, stated plainly: if the reviewer and the agent share ONE
+       GitHub account, author binding proves nothing. A separate reviewer
+       account is the real fix; this allowlist only narrows who can vouch.
+     * Records are ordered by ``max(createdAt, updatedAt, submittedAt)`` so an
+       EDITED ``MERGEABLE``→``HOLD`` cannot lose to a newer forgery; among the
+       records naming the CURRENT head the LATEST decides (a later HOLD/BLOCK
+       retracts an earlier MERGEABLE — the safe direction). A 7-char sha,
+       prose that merely contains "panel", a sha quoted in a different record
+       than its verdict, or a verdict for an older head never passes.
 
      The merge predicate is the ONE predicate that fails CLOSED when its
      oracle is unavailable: ``gh`` missing / erroring / non-JSON / no
@@ -35,9 +48,18 @@ TRUE before the action runs — never "did you Read file X" (the panel's
      blocked: a merge with no explicit numeric or ``/pull/N`` target (merge by
      branch name resolves a DIFFERENT PR than the one ``gh pr view`` checks;
      ``merge:explicit_target``), ``--auto`` (merges a future head;
-     ``merge:auto_flag``), and ``git push … && gh pr merge …`` in one string
-     (the predicate would validate the PRE-push head; ``merge:push_then_merge``).
+     ``merge:auto_flag``), ``git push … && gh pr merge …`` in one string
+     (the predicate would validate the PRE-push head;
+     ``merge:push_then_merge``), and a merge that does not carry EXACTLY ONE
+     ``--match-head-commit <the fetched head>`` (``merge:missing_match_head``
+     — without it a push landing between this check and the merge moves the
+     bytes out from under the verdict; ``safe-merge`` takes it after ``--``).
      EVERY merge in a chained command is checked (``finditer``).
+
+     RESIDUAL: ``--match-head-commit`` closes the check→merge race for the
+     HEAD, not for the RECORD — a HOLD posted while ``gh pr merge`` is in
+     flight cannot be seen by a check that already ran. Polling cannot close
+     it either.
 
      ``gh pr view --json comments`` returns only the most recent ~100
      comments; a verdict older than that is invisible and the coordinator
@@ -145,6 +167,16 @@ VERDICT_LINE = re.compile(
     r"^PANEL-VERDICT:\s*(?P<verdict>MERGEABLE|HOLD|BLOCK)\s+head=(?P<sha>[0-9a-f]{40})\s*$",
     re.MULTILINE,
 )
+#: Env allowlist of GitHub logins whose records count. Unset ⇒ nothing counts.
+PANEL_AUTHORS_ENV = "SIBYL_PANEL_AUTHORS"
+#: Timestamp fields a record may carry; the record's order key is their MAX.
+_RECORD_TS_KEYS = ("createdAt", "updatedAt", "submittedAt", "lastEditedAt", "publishedAt")
+#: A fenced block in a record body — a marker inside one is an EXAMPLE, not a record.
+_RECORD_FENCE = re.compile(r"```.*?```", re.DOTALL)
+#: ``--match-head-commit`` in any form; the value is captured for the equality check.
+_MATCH_HEAD = re.compile(r"--match-head-commit(?:=|\s+)(?P<sha>[^\s\"']+)")
+_MATCH_HEAD_ANY = re.compile(r"--match-head-commit\b")
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 _ISSUE_CREATE = re.compile(_CMD_POS + r"gh\s+issue\s+create\b", re.MULTILINE)
 _ISSUE_SEARCH = re.compile(
     _CMD_POS + r"gh\s+issue\s+list\b" + _SEG + r"?(?:--search\b|-S\b)|"
@@ -386,42 +418,103 @@ def _gh_pr_view(number: str, cwd: str | None) -> tuple[dict[str, Any] | None, st
     return data, "ok"
 
 
-def panel_verdict_for_head(data: dict[str, Any]) -> tuple[bool, str, str]:
+def panel_authors() -> frozenset[str]:
+    """The ``SIBYL_PANEL_AUTHORS`` allowlist, lowercased. EMPTY when unset — and an
+    empty allowlist refuses every record (fail CLOSED), because a record's syntax
+    is not its identity."""
+    raw = os.environ.get(PANEL_AUTHORS_ENV, "")
+    return frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
+
+
+def _record_ts(obj: dict[str, Any]) -> str:
+    """The record's order key: the MAX of whatever timestamps it carries.
+
+    An EDITED comment moves ``updatedAt`` while ``createdAt`` stays put, so
+    ordering on ``createdAt`` alone would let a newer forgery outrank a
+    MERGEABLE the reviewer had since edited down to HOLD. ISO-8601 from ``gh``,
+    so lexical order is chronological order; absent fields coerce to ``""``.
+    """
+    return max((str(obj.get(k) or "") for k in _RECORD_TS_KEYS), default="")
+
+
+def _record_author(obj: dict[str, Any]) -> str:
+    author = obj.get("author")
+    if isinstance(author, dict):
+        return str(author.get("login") or "").lower()
+    return ""
+
+
+def record_verdict(body: str) -> tuple[str, str] | None:
+    """``(verdict, sha)`` of the record's ONE marker, or None when it has no valid one.
+
+    The marker must be the record's FINAL non-blank line and must sit OUTSIDE
+    every ``` fence. A marker quoted inside a fenced example is documentation
+    (this repo's own runbooks show the line); two markers in one record void
+    that record rather than letting the LAST one win.
+    """
+    defenced = _RECORD_FENCE.sub(lambda m: " " * len(m.group(0)), body)
+    matches = list(VERDICT_LINE.finditer(defenced))
+    if len(matches) != 1:
+        return None
+    marker = matches[0]
+    tail = body.rstrip()
+    if not tail:
+        return None
+    if tail.rsplit("\n", 1)[-1].strip() != marker.group(0).strip():
+        return None
+    return marker.group("verdict"), marker.group("sha")
+
+
+def panel_verdict_for_head(
+    data: dict[str, Any], authors: frozenset[str] | None = None
+) -> tuple[bool, str, str]:
     """``(passes, head_sha7, why)`` under the PANEL-VERDICT record contract.
 
-    Records (comments + reviews) are ordered by timestamp (missing timestamps
-    coerce to ``""`` and keep input order). Only verdict lines whose FULL sha
-    equals the current ``headRefOid`` are considered; the LATEST such line
-    decides. Timestamps are ISO-8601 strings from ``gh`` so lexical order is
-    chronological order.
+    Records (comments + reviews) are ordered by :func:`_record_ts`; only those
+    written by an allowlisted author AND naming the CURRENT ``headRefOid``
+    count, and among those the LATEST decides.
     """
+    authors = panel_authors() if authors is None else authors
     head = str(data.get("headRefOid") or "")
     short = head[:7]
     if not head:
         return False, short, "headRefOid missing from gh output"
-    records: list[tuple[str, str]] = []
-    for c in data.get("comments") or []:
-        if isinstance(c, dict):
-            records.append((str(c.get("createdAt") or ""), str(c.get("body") or "")))
-    for r in data.get("reviews") or []:
-        if isinstance(r, dict):
-            records.append((str(r.get("submittedAt") or ""), str(r.get("body") or "")))
+    if not authors:
+        return (
+            False,
+            short,
+            f"{PANEL_AUTHORS_ENV} is unset, so no author can vouch for a record — "
+            "every record is refused (fail CLOSED). Set it to the reviewer's "
+            "GitHub login(s), comma-separated.",
+        )
+    records: list[tuple[str, str, str]] = []
+    for group in ("comments", "reviews"):
+        for obj in data.get(group) or []:
+            if isinstance(obj, dict):
+                records.append((_record_ts(obj), _record_author(obj), str(obj.get("body") or "")))
     records.sort(key=lambda t: t[0])  # stable: equal/empty timestamps keep input order
     latest: str | None = None
-    n_lines = 0
-    for _, body in records:
-        for m in VERDICT_LINE.finditer(body):
-            n_lines += 1
-            if m.group("sha") == head:
-                latest = m.group("verdict")
+    n_markers = 0
+    n_foreign = 0
+    for _, login, body in records:
+        marker = record_verdict(body)
+        if marker is None:
+            continue
+        n_markers += 1
+        if login not in authors:
+            n_foreign += 1
+            continue
+        if marker[1] == head:
+            latest = marker[0]
     if latest == "MERGEABLE":
         return True, short, "ok"
     if latest is None:
         return (
             False,
             short,
-            f"no PANEL-VERDICT line names head {head} "
-            f"({n_lines} verdict line(s) across {len(records)} record(s))",
+            f"no allowlisted PANEL-VERDICT record names head {head} "
+            f"({n_markers} marker(s) across {len(records)} record(s); "
+            f"{n_foreign} from an author outside {PANEL_AUTHORS_ENV})",
         )
     return False, short, f"the latest PANEL-VERDICT for head {short} is {latest}"
 
@@ -442,14 +535,66 @@ def _merge_block(
 
 
 def _contract_lines(sha: str) -> list[str]:
+    """The remedy, WITHOUT a postable record line.
+
+    This banner is printed to the agent that was just blocked. Printing the
+    exact line it would need to post is handing over the forgery recipe, so the
+    contract lives in the docs and the record must be written by an author in
+    ``$SIBYL_PANEL_AUTHORS`` — which the blocked agent is not.
+    """
     return [
-        "A passing record is ONE PR comment (or review body) carrying the line",
-        f"    PANEL-VERDICT: MERGEABLE head={sha}",
-        "for the CURRENT head — the review must be of the bytes that will merge.",
+        "A passing record is ONE PR comment (or review body) written by an",
+        f"author in ${PANEL_AUTHORS_ENV}, whose marker names the CURRENT head —",
+        "the review must be of the bytes that will merge. The record contract",
+        "is in docs/CI_GATES.md, 'How a PR becomes mergeable under the action",
+        "predicate'; it is deliberately not reproduced here.",
         "#2112 was merged against a recorded do-not-merge verdict; this",
         "predicate makes that impossible. Then merge pinned to that head:",
         f"    gh pr merge <N> --match-head-commit {sha}",
     ]
+
+
+def _check_match_head(
+    command: str, payload: dict[str, Any], rest: str, head: str, number: str
+) -> int:
+    """BLOCK unless the merge pins EXACTLY ONE ``--match-head-commit <the fetched head>``.
+
+    The predicate reads the head at CHECK time; the merge runs later. Without the
+    pin a push landing in between moves the bytes out from under the verdict, and
+    ``gh`` merges them anyway. This narrows the race to the RECORD (a HOLD posted
+    mid-flight is still unseeable) — the residual is stated, not closed.
+    """
+    if not head:
+        return 0  # panel_verdict_for_head reports the missing headRefOid
+    n = len(_MATCH_HEAD_ANY.findall(rest))
+    values = [m.group("sha").lower() for m in _MATCH_HEAD.finditer(rest)]
+    full = [v for v in values if _FULL_SHA.fullmatch(v)]
+    if n == 1 and len(full) == 1 and full[0] == head.lower():
+        return 0
+    if n == 0:
+        detail = "the merge carries no --match-head-commit"
+    elif n > 1:
+        detail = f"the merge carries {n} --match-head-commit flags; exactly one is required"
+    elif not full:
+        got = values[0] if values else "<empty>"
+        detail = f"--match-head-commit {got} is not a bare 40-hex sha"
+    else:
+        detail = f"--match-head-commit {full[0]} is not the current head"
+    return _merge_block(
+        "merge:missing_match_head",
+        command,
+        payload,
+        f"merge predicate failed: PR #{number} is not pinned to head {head[:7]}",
+        [
+            f"Detail:   {detail}",
+            "",
+            "Pin the merge to the head the record reviewed, so a push between",
+            "this check and the merge cannot slip different bytes underneath:",
+            f"    gh pr merge {number} --match-head-commit {head}",
+            "(safe-merge takes it after --:",
+            f"    just safe-merge {number} -- --match-head-commit {head})",
+        ],
+    )
 
 
 def check_merge(command: str, payload: dict[str, Any]) -> int:
@@ -512,15 +657,19 @@ def check_merge(command: str, payload: dict[str, Any]) -> int:
                 [
                     "The oracle did not answer, so the verdict record cannot be",
                     "checked. 'Cannot verify' is a BLOCK for a merge, not a pass —",
-                    "fix gh (auth, network, PATH) and retry; the record itself is:",
-                    "    PANEL-VERDICT: MERGEABLE head=<full 40-char sha>",
+                    "fix gh (auth, network, PATH) and retry. The record contract is",
+                    "in docs/CI_GATES.md.",
                 ],
             )
-        passes, sha7, why = panel_verdict_for_head(data)
         number = str(data.get("number") or number)
+        head = str(data.get("headRefOid") or "")
+        rc = _check_match_head(command, payload, rest, head, number)
+        if rc:
+            return rc
+        passes, sha7, why = panel_verdict_for_head(data)
         if passes:
             continue
-        head = str(data.get("headRefOid") or "<full 40-char sha>")
+        head = head or "<full 40-char sha>"
         return _merge_block(
             "merge:panel_verdict_for_head",
             command,
