@@ -15,7 +15,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -410,8 +410,9 @@ def test_fixture_week_counts(
 
     assert row["memory_files"] == 4
     assert row["memory_feedback"] == 2
-    assert row["memory_new"] == 1
-    assert row["sources"]["memory_time_basis"] == "mtime"
+    assert row["memory_new"] == 0, "R3: everything present at the seed run is the seed cohort"
+    assert row["sources"]["memory_seed_basis"] == "mtime"
+    assert row["sources"]["memory_seeded"] == 4
     assert row["sources"]["memory_seen"]["seeded_this_run"] is True
     assert (state / "context_telemetry_seen.json").is_file(), "the first-seen sidecar was seeded"
     assert row["computed_through"] == "2026-09-10"
@@ -421,9 +422,10 @@ def test_fixture_week_counts(
 def test_memory_time_basis_default_is_recorded(
     ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``auto`` picks birthtime where the platform has it and SAYS which it used;
-    the fixture files were all created just now, so on either basis they are
-    'new' in a week containing today."""
+    """``auto`` picks birthtime where the platform has it and SAYS which it used
+    — as provenance for the seed cohort. Whichever it picks, mem_new is 0 on the
+    seed run: the basis no longer decides a counted number (that platform
+    dependence — 1 on macOS/APFS, 4 on Linux — was the tell)."""
     state = _full_state_dir(tmp_path)
     today = datetime.now(UTC).date()
     rows = _run_json(
@@ -433,11 +435,8 @@ def test_memory_time_basis_default_is_recorded(
          "--since", today.isoformat(), "--through", today.isoformat()],
     )  # fmt: skip
     row = rows[0]
-    assert row["sources"]["memory_time_basis"] in {"birthtime", "mtime"}
-    # feedback_new.md is new this week on EITHER basis. The other three were
-    # utime'd back to August: on Linux their birthtime stays "now" (4 new); on
-    # macOS/APFS the kernel pulls birthtime back to the earlier mtime (1 new).
-    assert row["memory_new"] in (1, 4), row["memory_new"]
+    assert row["sources"]["memory_seed_basis"] in {"birthtime", "mtime"}
+    assert row["memory_new"] == 0, row["sources"]["memory_seed_basis"]
     assert row["memory_files"] == 4
 
 
@@ -820,24 +819,56 @@ def test_typed_prose_containing_tool_result_counts(
     assert rows[0]["unverified_tags"] == 0, "UNVERIFIED is counted in ASSISTANT text only"
 
 
-def test_engaged_minutes_idle_cap(ct: ModuleType) -> None:
+def test_gap_minutes_idle_cap(ct: ModuleType) -> None:
     from datetime import UTC as _utc
+    from zoneinfo import ZoneInfo
 
-    def at(h: int, m: int) -> datetime:
-        return datetime(2026, 9, 8, h, m, tzinfo=_utc)
+    utc = ZoneInfo("UTC")
 
-    assert ct.engaged_minutes([]) == 0
-    assert ct.engaged_minutes([at(9, 0)]) == 0, "a single message counts 0"
-    assert ct.engaged_minutes([at(9, 40), at(9, 0)]) == 30, "40-min pair → 30 (and order-free)"
-    assert ct.engaged_minutes([at(9, 0), at(9, 10), at(23, 0)]) == 40, "10 + min(830, 30)"
-    assert ct.engaged_minutes([at(9, 0), at(9, 10), at(9, 20)]) == 20
+    def at(h: int, m: int, day: int = 8) -> datetime:
+        return datetime(2026, 9, day, h, m, tzinfo=_utc)
+
+    def total(stamps: list[datetime], tz: Any = utc) -> float:
+        return sum(ct.gap_minutes_by_day(stamps, tz).values())
+
+    assert ct.gap_minutes_by_day([], utc) == {}
+    assert total([at(9, 0)]) == 0, "a single message counts 0"
+    assert total([at(9, 40), at(9, 0)]) == 30, "40-min pair → 30 (and order-free)"
+    assert total([at(9, 0), at(9, 10), at(23, 0)]) == 40, "10 + min(830, 30)"
+    assert total([at(9, 0), at(9, 10), at(9, 20)]) == 20
+    assert list(ct.gap_minutes_by_day([at(9, 0)], utc)) == [date(2026, 9, 8)], (
+        "a day with stamps but no outgoing gap is present with 0"
+    )
+
+
+def test_a_gap_across_local_midnight_is_counted_once_on_the_earlier_day(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R6: bucketing by day BEFORE gapping dropped every gap that crossed local
+    midnight — up to 30 min per active midnight, silently, while op_min_basis
+    went on claiming the full formula."""
+    state = tmp_path / "state"
+    _write_jsonl(
+        state / f"{SESSION}.jsonl",
+        [
+            _user("2026-09-08T23:50:00.000Z", "before midnight"),
+            _user("2026-09-09T00:05:00.000Z", "after midnight, same sitting"),
+            _user("2026-09-09T00:20:00.000Z", "still going"),
+        ],
+    )
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["operator_minutes_by_day"] == {"2026-09-08": 15, "2026-09-09": 15}, (
+        "the 23:50 → 00:05 gap is attributed to the day of the EARLIER stamp"
+    )
+    assert row["operator_minutes"] == 30, "per-day gapping read 15"
 
 
 def test_operator_minutes_by_day_is_engaged_sorted_and_stamped(
     ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Records written OUT of chronological order (a fork, a resumed session);
-    by_day is sorted by date and each day is the engaged sum."""
+    by_day is sorted by date, and each day carries the gaps that START in it —
+    including the two that cross midnight (R6)."""
     state = tmp_path / "state"
     _write_jsonl(
         state / f"{SESSION}.jsonl",
@@ -853,8 +884,12 @@ def test_operator_minutes_by_day_is_engaged_sorted_and_stamped(
     rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
     row = rows[0]
     assert list(row["operator_minutes_by_day"]) == ["2026-09-08", "2026-09-09", "2026-09-10"]
-    assert row["operator_minutes_by_day"] == {"2026-09-08": 30, "2026-09-09": 40, "2026-09-10": 0}
-    assert row["operator_minutes"] == 70
+    assert row["operator_minutes_by_day"] == {
+        "2026-09-08": 60,  # 14:00→14:40 (30, capped) + 14:40→next day 09:00 (30, capped)
+        "2026-09-09": 70,  # 09:00→09:10 (10) + 09:10→23:00 (30) + 23:00→next day 08:00 (30)
+        "2026-09-10": 0,  # a lone stamp has no outgoing gap
+    }
+    assert row["operator_minutes"] == 130, "per-day gapping lost 60 across two midnights"
     assert row["op_min_basis"] == ct.OP_MIN_BASIS == "engaged-30"
 
 
@@ -1051,7 +1086,10 @@ def test_session_starts_vs_active_transcripts(
             _user("2026-09-16T14:00:00.000Z", "week 3"),
         ],
     )
-    _write_jsonl(state / f"{fresh}.jsonl", [_user("2026-09-10T09:00:00.000Z", "new session")])
+    _write_jsonl(
+        state / f"{fresh}.jsonl",
+        [_user("2026-09-10T09:00:00.000Z", "new session", sessionId=fresh)],
+    )
     rows = _run_json(
         ct,
         capsys,
@@ -1068,23 +1106,21 @@ def test_session_starts_vs_active_transcripts(
 def test_memory_new_is_first_seen_not_a_filesystem_stamp(
     ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Run 1 seeds the sidecar from the creation stamp. Between runs: one file
-    is EDITED (mtime moves — and on this Mac an Edit mints a new inode with a
-    new birthtime, M2), one is DELETED, one is NEW. Run 2 counts exactly the
-    new name; the edit is not a creation; the deleted name stays tracked."""
+    """Run 1 seeds. Between runs: one file is EDITED (mtime moves — and on this
+    Mac an Edit mints a new inode with a new birthtime, M2), one is DELETED, one
+    is NEW. Run 2 counts exactly the new name; the edit is not a creation; the
+    deleted name stays tracked; the seed cohort is never new (R3)."""
     state = _full_state_dir(tmp_path)
     today = datetime.now(UTC).date()
     week_argv = ["--state-dir", str(state), "--no-gh", "--tz", "UTC",
                  "--since", today.isoformat(), "--through", today.isoformat()]  # fmt: skip
     first = _run_json(ct, capsys, [*week_argv, "--memory-time", "mtime"])[0]
     assert first["sources"]["memory_seen"]["seeded_this_run"] is True
-    # The seed reads each file's mtime (Aug/Sep fixtures) — whether the 09-08
-    # file falls in "this week" depends on the calendar, so the invariant
-    # pinned below is the DELTA between runs, not the seed-run level.
-    base = first["memory_new"]
+    assert first["memory_new"] == 0, "the seed run measures nothing — it only records the cohort"
     sidecar = state / "context_telemetry_seen.json"
     seeded = json.loads(sidecar.read_text())
-    assert seeded["seed_basis"] == "mtime" and set(seeded["files"]) == {
+    assert seeded["version"] == 2 and seeded["files"] == {}
+    assert seeded["seed_basis"] == "mtime" and set(seeded["seed"]) == {
         "MEMORY.md", "feedback_old.md", "feedback_new.md", "project_x.md"
     }  # fmt: skip
 
@@ -1093,18 +1129,79 @@ def test_memory_new_is_first_seen_not_a_filesystem_stamp(
     (mem / "project_x.md").unlink()
     (mem / "feedback_brand_new.md").write_text("- a new lesson\n")
     second = _run_json(ct, capsys, week_argv)[0]
-    assert second["memory_new"] == base + 1, "only the never-seen name is new; the edit is not"
+    assert second["memory_new"] == 1, "only the never-seen name is new; the edit is not"
     assert second["memory_files"] == 4 and second["memory_feedback"] == 3, "4 − 1 deleted + 1 new"
     seen = second["sources"]["memory_seen"]
     assert seen["seeded_this_run"] is False
     assert seen["first_seen_this_run"] == ["feedback_brand_new.md"]
     assert seen["names_tracked"] == 5, "the deleted name stays in the map"
-    stored = json.loads(sidecar.read_text())["files"]
-    assert "project_x.md" in stored and stored["feedback_brand_new.md"].endswith("Z")
+    stored = json.loads(sidecar.read_text())
+    assert "project_x.md" in stored["seed"], "a deleted seed name is still not new later"
+    assert stored["files"]["feedback_brand_new.md"].endswith("Z")
+    assert second["sources"]["memory_seeded"] == 4, "the cohort does not grow"
 
     third = _run_json(ct, capsys, week_argv)[0]
-    assert third["memory_new"] == base + 1, "a third run does not re-mint: first-seen is stable"
+    assert third["memory_new"] == 1, "a third run does not re-mint: first-seen is stable"
     assert third["sources"]["memory_seen"]["first_seen_this_run"] == []
+
+
+def test_seeded_at_is_written_once_and_preserved(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R15: ``seeded_at`` dates the SEED, so a later run that merely records a
+    new name must not restamp it — otherwise the one field that says how old the
+    baseline is always reads 'now'."""
+    state = _full_state_dir(tmp_path)
+    sidecar = state / "context_telemetry_seen.json"
+    original = "2026-06-01T09:30:00Z"  # a seed from months ago, not "a second ago"
+    sidecar.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "seeded_at": original,
+                "seed_basis": "mtime",
+                "seed": {"MEMORY.md": "2026-06-01T09:30:00Z"},
+                "files": {},
+            }
+        )
+    )
+    (state / "memory" / "feedback_later.md").write_text("- later\n")
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["sources"]["memory_seen"]["first_seen_this_run"] == [
+        "feedback_later.md", "feedback_new.md", "feedback_old.md", "project_x.md"
+    ], "the sidecar is rewritten this run — which is exactly when a restamp would happen"  # fmt: skip
+    assert json.loads(sidecar.read_text())["seeded_at"] == original, "rewritten, not restamped"
+    assert row["sources"]["memory_seen"]["seeded_at"] == original
+
+
+def test_legacy_v1_sidecar_becomes_the_seed_cohort(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R3 migration: a v1 sidecar dated its whole cohort from a filesystem stamp
+    and put it in ``files``, so those names would keep re-appearing as mem_new in
+    the week of their seed stamp (on a fresh clone, the entire memory dir in one
+    week). Read as v1, that map IS the seed cohort."""
+    state = _full_state_dir(tmp_path)
+    (state / "context_telemetry_seen.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seeded_at": "2026-09-01T00:00:00Z",
+                "seed_basis": "mtime",
+                "files": {
+                    "MEMORY.md": "2026-08-01T12:00:00Z",
+                    "feedback_old.md": "2026-08-01T12:00:00Z",
+                    "feedback_new.md": "2026-09-08T12:00:00Z",  # inside the reported week
+                    "project_x.md": "2026-08-15T12:00:00Z",
+                },
+            }
+        )
+    )
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["memory_new"] == 0, "a v1-dated name is a seed, not an observation"
+    assert row["sources"]["memory_seeded"] == 4
+    assert row["sources"]["memory_seen"]["seeded_this_run"] is False, "not a reseed — a migration"
+    assert row["sources"]["memory_seen"]["seeded_at"] == "2026-09-01T00:00:00Z"
 
 
 def test_memory_counts_now_only_on_the_current_week(
@@ -1122,8 +1219,10 @@ def test_memory_counts_now_only_on_the_current_week(
     assert by_week["2026-09-07"]["memory_feedback"] == 2
     for wk in ("2026-08-24", "2026-08-31"):
         assert by_week[wk]["memory_files"] is None and by_week[wk]["memory_feedback"] is None, wk
-    assert by_week["2026-09-07"]["memory_new"] == 1, "feedback_new.md, seeded from its mtime"
-    assert by_week["2026-08-24"]["memory_new"] == 0, "per-week history is still emitted"
+    for wk in ("2026-08-24", "2026-08-31", "2026-09-07"):
+        assert by_week[wk]["memory_new"] == 0, (
+            f"{wk}: a measured 0 — the seed cohort is never new, and nothing new was observed"
+        )
 
 
 def test_corrupt_sidecar_reseeds_and_says_so(
@@ -1133,7 +1232,7 @@ def test_corrupt_sidecar_reseeds_and_says_so(
     (state / "context_telemetry_seen.json").write_text("{not json")
     rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
     assert rows[0]["sources"]["memory_seen"]["seeded_this_run"] is True
-    assert json.loads((state / "context_telemetry_seen.json").read_text())["version"] == 1
+    assert json.loads((state / "context_telemetry_seen.json").read_text())["version"] == 2
     assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
     capsys.readouterr()
     assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
@@ -1361,7 +1460,9 @@ def test_fork_duplicate_uuids_count_once(
     _write_jsonl(state / f"{parent}.jsonl", shared)
     _write_jsonl(
         state / f"{fork}.jsonl",
-        [*shared, _user("2026-09-08T15:00:00.000Z", "post-fork", uuid="u5")],
+        # the copies keep the parent's sessionId; the post-fork record carries
+        # the fork's own, which is what makes it the fork's to count (R7)
+        [*shared, _user("2026-09-08T15:00:00.000Z", "post-fork", uuid="u5", sessionId=fork)],
     )
     rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
     row = rows[0]
@@ -1370,6 +1471,41 @@ def test_fork_duplicate_uuids_count_once(
     assert row["operator_minutes"] == 30, "14:00 and 15:00 once each: min(60, 30)"
     assert row["sources"]["duplicate_records"] == 4
     assert row["active_transcripts"] == 2, "the fork is a transcript of its own"
+
+
+def test_fork_ownership_follows_session_id_not_file_order(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R7: a copied record belongs to the transcript its ``sessionId`` names, not
+    to whichever file sorted first. Under first-file-wins the SAME tree read
+    active/starts = 1 or 2 depending on the fork's random uuid name."""
+    parent = "55555555-2222-4333-8444-555555555555"
+
+    def _tree(fork: str) -> dict[str, Any]:
+        state = tmp_path / f"state-{fork[:4]}"
+        shared = [
+            _user("2026-09-08T14:00:00.000Z", "pre-fork", uuid="u1", sessionId=parent),
+            _compact("2026-09-08T14:03:00.000Z") | {"uuid": "u2", "sessionId": parent},
+        ]
+        _write_jsonl(state / f"{parent}.jsonl", shared)
+        _write_jsonl(
+            state / f"{fork}.jsonl",
+            [*shared, _user("2026-09-08T16:00:00.000Z", "post-fork", uuid="u3", sessionId=fork)],
+        )
+        return _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+
+    sorts_first = _tree("00000000-2222-4333-8444-555555555555")
+    sorts_last = _tree("99999999-2222-4333-8444-555555555555")
+    for label, row in (("fork sorts first", sorts_first), ("fork sorts last", sorts_last)):
+        assert row["active_transcripts"] == 2, label
+        assert row["session_starts"] == 2, f"{label}: each file's own first message"
+        assert row["compactions"] == 1, f"{label}: the copied boundary counts once"
+        assert row["sources"]["duplicate_records"] == 2, label
+        assert row["sources"]["foreign_session_records"] == 2, f"{label}: visible, not silent"
+        assert row["sources"]["unclassified_transcripts"] == [], label
+    assert {k: sorts_first[k] for k in ct.METRIC_KEYS} == {
+        k: sorts_last[k] for k in ct.METRIC_KEYS
+    }, "every metric is independent of which name sorted first"
 
 
 def test_a_file_of_only_duplicates_is_still_classified(
@@ -1439,7 +1575,9 @@ def test_all_unparsed_transcript_is_na_not_zero(
     assert "NO classifiable record" in capsys.readouterr().out
 
     good = "22222222-2222-4333-8444-555555555555"
-    _write_jsonl(state / f"{good}.jsonl", [_user("2026-09-08T14:00:00.000Z", "real")])
+    _write_jsonl(
+        state / f"{good}.jsonl", [_user("2026-09-08T14:00:00.000Z", "real", sessionId=good)]
+    )
     rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
     assert rows[0]["active_transcripts"] == 1 and rows[0]["sources"]["transcripts"] == 1
     assert rows[0]["sources"]["unclassified_transcripts"] == [str(bad)]

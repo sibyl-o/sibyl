@@ -30,7 +30,8 @@ INPUTS (all read-only — this script never writes to any of them):
 * ``<state>/memory/`` — the auto-memory directory (file count and ``feedback_*``
   count NOW — stamped on the current week's row only — and ``memory_new`` =
   files FIRST SEEN in the week, per the ``<state>/context_telemetry_seen.json``
-  sidecar; see ``memory_stats`` for why no filesystem stamp can measure it).
+  sidecar; see ``memory_stats`` for why no filesystem stamp can measure it, and
+  why the cohort already present when that sidecar was created is NEVER new).
 * ``gh pr list --state merged`` — one call, cached to a file; ``--no-gh`` skips.
 
 The only files this script writes are its own, next to the output: the
@@ -104,7 +105,7 @@ import os
 import re
 import subprocess
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
@@ -328,9 +329,14 @@ class TranscriptStats:
     #: records of a counted type with a valid timestamp — 0 ⇒ the file is
     #: unclassifiable and its columns must not read 0 (A17)
     classified: int = 0
-    #: records skipped because their ``uuid`` was already seen in another
-    #: file — a fork, or a sidechain embedded in the parent (A14)
+    #: records counted in ANOTHER file — same ``uuid`` (a fork, or a sidechain
+    #: embedded in the parent, A14), or a ``sessionId`` naming the transcript
+    #: that owns them (R7)
     duplicates: int = 0
+    #: the R7 subset of ``duplicates``: skipped because another top-level
+    #: transcript is named by their ``sessionId``. Surfaced on its own so a
+    #: mis-attribution is countable instead of invisible.
+    foreign_session: int = 0
 
 
 def _block_text(content: Any) -> str:
@@ -404,25 +410,43 @@ def _is_operator_message(rec: dict[str, Any]) -> bool:
     return not stripped.startswith(_HARNESS_PREFIXES)
 
 
-def engaged_minutes(stamps: list[datetime], cap_min: float = IDLE_CAP_MIN) -> float:
-    """Sum of consecutive gaps between sorted stamps, each capped at ``cap_min``.
+def gap_minutes_by_day(
+    stamps: list[datetime], tz: tzinfo, cap_min: float = IDLE_CAP_MIN
+) -> dict[date, float]:
+    """Consecutive-gap minutes over the WHOLE sorted list, each gap capped at
+    ``cap_min`` and attributed to the local day of the EARLIER stamp.
+
+    Bucketing by day FIRST and gapping inside each bucket silently dropped every
+    gap that crossed local midnight — up to ``cap_min`` per active midnight —
+    while ``op_min_basis`` went on claiming the full formula. A day with stamps
+    but no outgoing gap is present with 0 (a one-prompt day reads 0).
 
     One stamp → 0. Two stamps 40 min apart → 30. 09:00 / 09:10 / 23:00 → 40
     (10 + the 830-minute gap capped to 30).
     """
     ordered = sorted(stamps)
-    return sum(
-        min((b - a).total_seconds() / 60, cap_min)
-        for a, b in zip(ordered, ordered[1:], strict=False)
-    )
+    by_day: dict[date, float] = {local_date(t, tz): 0.0 for t in ordered}
+    for a, b in zip(ordered, ordered[1:], strict=False):
+        by_day[local_date(a, tz)] += min((b - a).total_seconds() / 60, cap_min)
+    return dict(sorted(by_day.items()))
 
 
 def parse_transcript(
-    path: Path, sidechain: bool, seen_uuids: set[str] | None = None
+    path: Path,
+    sidechain: bool,
+    seen_uuids: set[str] | None = None,
+    known_sessions: frozenset[str] = frozenset(),
 ) -> TranscriptStats:
     """One pass over one file. ``seen_uuids`` is shared across files: a record
-    whose ``uuid`` was already seen is counted once, in the first file that
-    carried it (``--fork-session`` / ``/branch`` copies pre-fork history)."""
+    whose ``uuid`` was already seen is counted once (a ``--fork-session`` /
+    ``/branch`` copy repeats pre-fork history verbatim, ``sessionId`` included).
+
+    ``known_sessions`` is the set of top-level session ids in the tree. A
+    top-level record whose ``sessionId`` names a DIFFERENT file that exists here
+    belongs to that file, so ownership no longer depends on which name sorted
+    first — the copy's own post-fork records (their ``sessionId`` is the fork's)
+    still count, in the fork.
+    """
     stats = TranscriptStats(path=path, sidechain=sidechain)
     seen = seen_uuids if seen_uuids is not None else set()
     with path.open("rb") as fh:
@@ -445,6 +469,15 @@ def parse_transcript(
             # after the dedupe left a fork's parent at ``classified == 0`` when
             # the copy happened to sort first, and A17 then blanked the week.
             stats.classified += 1
+            sid = _session_id(rec)
+            if not sidechain and sid is not None and sid != path.stem and sid in known_sessions:
+                # its own transcript is in the tree (R7). Counted SEPARATELY as
+                # well: if this rule ever fires on a record no other file
+                # carries, the record is dropped, and a silent drop in a metric
+                # is the failure mode this script exists to refuse.
+                stats.duplicates += 1
+                stats.foreign_session += 1
+                continue
             uid = rec.get("uuid")
             if isinstance(uid, str) and uid:
                 if uid in seen:
@@ -684,8 +717,15 @@ class MemoryTimeUnavailable(OSError):
 class MemoryStats:
     files: int  # present NOW
     feedback: int  # ``feedback_*`` present NOW
-    first_seen: dict[str, datetime]  # every name EVER seen → when (the sidecar)
-    seed_basis: str  # "birthtime" | "mtime" | "mixed" — the stamp the sidecar was seeded from
+    #: names first OBSERVED after the sidecar existed → when. The ONLY source of
+    #: ``memory_new``.
+    first_seen: dict[str, datetime]
+    #: the cohort that was already there when the sidecar was created, with the
+    #: creation stamp it was seeded from kept for provenance. NEVER counted as
+    #: new: a name this script has never NOT seen was not written this week.
+    seed: dict[str, datetime]
+    seed_basis: str  # "birthtime" | "mtime" | "mixed" — the stamp the seed carries
+    seeded_at: str  # written ONCE, at the seed run; preserved by every rewrite
     seeded_this_run: bool
     first_seen_this_run: list[str]
     sidecar: Path
@@ -710,8 +750,14 @@ def _creation_stamp(p: Path, time_basis: str) -> tuple[datetime, str] | None:
 
 
 def _load_seen(sidecar: Path) -> dict[str, Any] | None:
-    """The sidecar's ``{seed_basis, files: {name: first_seen}}``; ``None`` when
-    absent or unreadable (the caller re-seeds and says so)."""
+    """The sidecar's ``{seeded_at, seed_basis, seed: {…}, files: {…}}``; ``None``
+    when absent or unreadable (the caller re-seeds and says so).
+
+    A version-1 sidecar has no ``seed`` map and put the seed cohort straight into
+    ``files``. Reading one, the WHOLE of ``files`` is the seed cohort — those
+    names were dated from a filesystem stamp, never observed, and re-counting
+    them as new is exactly the bug this migration exists to end.
+    """
     if not sidecar.is_file():
         return None
     try:
@@ -720,20 +766,41 @@ def _load_seen(sidecar: Path) -> dict[str, Any] | None:
         return None
     if not isinstance(data, dict) or not isinstance(data.get("files"), dict):
         return None
-    files: dict[str, datetime] = {}
-    for name, raw in data["files"].items():
-        ts = parse_ts(raw)
-        if ts is not None:
-            files[str(name)] = ts
-    return {"seed_basis": str(data.get("seed_basis") or "?"), "files": files}
+
+    def _stamps(raw: Any) -> dict[str, datetime]:
+        out: dict[str, datetime] = {}
+        if isinstance(raw, dict):
+            for name, value in raw.items():
+                ts = parse_ts(value)
+                if ts is not None:
+                    out[str(name)] = ts
+        return out
+
+    legacy = not isinstance(data.get("seed"), dict)
+    return {
+        "seed_basis": str(data.get("seed_basis") or "?"),
+        "seeded_at": str(data.get("seeded_at") or ""),
+        "seed": _stamps(data["files"] if legacy else data["seed"]),
+        "files": {} if legacy else _stamps(data["files"]),
+    }
 
 
-def _write_seen(sidecar: Path, seed_basis: str, seeded_at: str, files: dict[str, datetime]) -> bool:
+def _write_seen(
+    sidecar: Path,
+    seed_basis: str,
+    seeded_at: str,
+    seed: dict[str, datetime],
+    files: dict[str, datetime],
+) -> bool:
+    def _iso(stamps: dict[str, datetime]) -> dict[str, str]:
+        return {k: v.isoformat().replace("+00:00", "Z") for k, v in sorted(stamps.items())}
+
     payload = {
-        "version": 1,
+        "version": 2,
         "seeded_at": seeded_at,
         "seed_basis": seed_basis,
-        "files": {k: v.isoformat().replace("+00:00", "Z") for k, v in sorted(files.items())},
+        "seed": _iso(seed),
+        "files": _iso(files),
     }
     try:
         sidecar.parent.mkdir(parents=True, exist_ok=True)
@@ -755,45 +822,60 @@ def memory_stats(
     lesson"). No filesystem stamp measures that: on this Mac (M2, 2026-09-10)
     a Claude Code Edit, ``cp``, temp+rename, ``git checkout`` and BSD ``sed -i``
     all mint a NEW inode and a new ``st_birthtime``; only an in-place write and
-    ``git mv`` keep it. So creation is what THIS SCRIPT first saw: the sidecar
-    ``<state>/context_telemetry_seen.json`` is seeded from the creation stamp
-    (birthtime where the platform has it, else mtime — ``--memory-time`` only
-    matters on that first run) and afterwards every name never seen before is
-    stamped ``now()``. A name never seen is new by construction; an edit,
-    rename-in-place or re-save of a known name is not. Names that vanish stay
-    in the map — a lesson written then offloaded was still written that week.
+    ``git mv`` keep it. So creation is what THIS SCRIPT first saw: after the
+    sidecar ``<state>/context_telemetry_seen.json`` exists, every name never
+    seen before is stamped ``now()``. A name never seen is new by construction;
+    an edit, rename-in-place or re-save of a known name is not. Names that
+    vanish stay in the map — a lesson written then offloaded was still written.
+
+    THE SEED COHORT IS NEVER NEW (R3). The files already present on the seed run
+    were never observed being written; dating them from a filesystem stamp and
+    week-bucketing that is the OLD metric under a new name, and on a fresh clone
+    it reads ``mem_new = <the whole memory dir>`` in one week. They go in their
+    own ``seed`` map — kept, with the stamp they were seeded from, for
+    provenance and for ``memory_seeded``/``memory_seed_basis`` — and are excluded
+    from ``memory_new`` for every week. So a seed run reports ``mem_new = 0``
+    everywhere, and the metric starts measuring on the run after it.
     """
     if not mem_dir.is_dir():
         return None
     now = now or datetime.now(UTC)
+    stamp_now = now.isoformat(timespec="seconds").replace("+00:00", "Z")
     names = sorted(p.name for p in mem_dir.iterdir() if p.is_file())
-    seen = _load_seen(sidecar)
-    seeded = seen is None
+    saved = _load_seen(sidecar)
+    seeded = saved is None
     first_seen: dict[str, datetime] = {}
+    seed: dict[str, datetime] = {}
     new_this_run: list[str] = []
-    if seen is None:
+    if saved is None:
         bases: set[str] = set()
         for name in names:
             stamp = _creation_stamp(mem_dir / name, time_basis)
-            if stamp is not None:
-                first_seen[name], basis = stamp
-                bases.add(basis)
+            if stamp is None:  # unreadable: still the seed cohort, still not new
+                seed[name] = now
+                continue
+            seed[name], basis = stamp
+            bases.add(basis)
         seed_basis = bases.pop() if len(bases) == 1 else ("mixed" if bases else "mtime")
+        seeded_at = stamp_now
     else:
-        first_seen = dict(seen["files"])
-        seed_basis = seen["seed_basis"]
-        new_this_run = [n for n in names if n not in first_seen]
+        seed = saved["seed"]
+        first_seen = dict(saved["files"])
+        seed_basis = saved["seed_basis"]
+        seeded_at = saved["seeded_at"] or stamp_now  # written once, preserved (R15)
+        new_this_run = [n for n in names if n not in first_seen and n not in seed]
         for name in new_this_run:
             first_seen[name] = now
     written = False
     if seeded or new_this_run:
-        seeded_at = now.isoformat(timespec="seconds").replace("+00:00", "Z")
-        written = _write_seen(sidecar, seed_basis, seeded_at, first_seen)
+        written = _write_seen(sidecar, seed_basis, seeded_at, seed, first_seen)
     return MemoryStats(
         files=len(names),
         feedback=sum(1 for n in names if n.startswith("feedback_")),
         first_seen=first_seen,
+        seed=seed,
         seed_basis=seed_basis,
+        seeded_at=seeded_at,
         seeded_this_run=seeded,
         first_seen_this_run=new_this_run,
         sidecar=sidecar,
@@ -975,7 +1057,7 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
     have_transcripts = bool(inputs.transcripts)
     if have_transcripts:
         active = starts = 0
-        by_day: dict[date, list[datetime]] = defaultdict(list)
+        week_stamps: list[datetime] = []
         compactions = unverified = unverified_msgs = gmk = oracle = overrides = 0
         agents = panel_calls = panel_in = panel_out = panel_unresolved = 0
         for t in inputs.transcripts:
@@ -984,8 +1066,7 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
                 active += 1
             if t.user_ts and _in_week(local_date(min(t.user_ts), tz), monday, through):
                 starts += 1
-            for u in week_user:
-                by_day[local_date(u, tz)].append(u)
+            week_stamps.extend(week_user)
             compactions += _count_in_week(t.compactions, monday, tz, through)
             unverified += _count_in_week(t.unverified, monday, tz, through)
             unverified_msgs += _count_in_week(t.unverified_msgs, monday, tz, through)
@@ -1001,7 +1082,7 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
                         panel_unresolved += 1
                     else:
                         panel_out += call.out_bytes
-        by_day_minutes = {d: engaged_minutes(stamps) for d, stamps in sorted(by_day.items())}
+        by_day_minutes = gap_minutes_by_day(week_stamps, tz)
         row.update(
             active_transcripts=active,
             session_starts=starts,
@@ -1081,17 +1162,23 @@ def sources_summary(inputs: Inputs, state_dir: Path) -> dict[str, Any]:
         ),
         "unclassified_transcripts": [str(t.path) for t in inputs.unclassified],
         "duplicate_records": sum(t.duplicates for t in inputs.transcripts),
+        "foreign_session_records": sum(t.foreign_session for t in inputs.transcripts),
         "caveats": list(CAVEATS),
         "lint_log": _log(inputs.lint_log, LINT_LOG_NAME),
         "hook_log": _log(inputs.hook_log, HOOK_LOG_NAME),
         "memory_dir": inputs.memory is not None,
-        "memory_time_basis": inputs.memory.seed_basis if inputs.memory else None,
+        #: the stamp the SEED cohort carries — it dates nothing that is counted
+        "memory_seed_basis": inputs.memory.seed_basis if inputs.memory else None,
+        #: how many names were already there when the sidecar was created; those
+        #: are excluded from memory_new forever (R3)
+        "memory_seeded": len(inputs.memory.seed) if inputs.memory else None,
         "memory_seen": (
             {
                 "sidecar": str(inputs.memory.sidecar),
+                "seeded_at": inputs.memory.seeded_at,
                 "seeded_this_run": inputs.memory.seeded_this_run,
                 "sidecar_written": inputs.memory.sidecar_written,
-                "names_tracked": len(inputs.memory.first_seen),
+                "names_tracked": len(inputs.memory.seed) + len(inputs.memory.first_seen),
                 "first_seen_this_run": inputs.memory.first_seen_this_run,
             }
             if inputs.memory
@@ -1181,7 +1268,9 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
         f"op_min = engaged time ({OP_MIN_BASIS}): per local day, consecutive operator-message "
         f"gaps summed, each capped at {IDLE_CAP_MIN} min; harness turns excluded. "
         "mem_files/mem_fb = counts NOW (current week's row only); mem_new = memory files FIRST "
-        f"SEEN in the week (sidecar seeded from {src['memory_time_basis'] or 'n/a'}). "
+        f"SEEN in the week, EXCLUDING the {src['memory_seeded'] or 0}-name seed cohort that was "
+        f"already there when the sidecar was created (seed stamp basis "
+        f"{src['memory_seed_basis'] or 'n/a'}, dates nothing counted). "
         "overrides = Bash commands carrying SIBYL_ACTION_PREDICATES_DISABLE= (the H4 log records "
         "blocks only); ovr_rate = overrides / (blocks + overrides), n/a with no gated event. "
         "unverif = UNVERIFIED tokens in assistant text; unverif_msgs = assistant messages "
@@ -1191,8 +1280,9 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
     seen = src.get("memory_seen")
     if seen and seen["seeded_this_run"]:
         lines.append(
-            f"memory first-seen sidecar SEEDED this run ({seen['sidecar']}): mem_new for past "
-            "weeks reads the seed stamp, not an observation."
+            f"memory first-seen sidecar SEEDED this run ({seen['sidecar']}): its "
+            f"{src['memory_seeded']} name(s) are the seed cohort and are never counted as new, so "
+            "mem_new reads 0 for EVERY week here — the metric starts on the next run."
         )
     lines.append(
         "panel = panel_review + panel_consult tool_use (panel_status excluded); panel_in_kb = the "
@@ -1227,6 +1317,12 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
         lines.append(
             f"records counted once across files (same uuid — forks/sidechains): "
             f"{src['duplicate_records']}"
+            + (
+                f", of which {src['foreign_session_records']} were attributed by sessionId to the "
+                "transcript that owns them"
+                if src.get("foreign_session_records")
+                else ""
+            )
         )
     for log_name, key in ((LINT_LOG_NAME, "lint_log"), (HOOK_LOG_NAME, "hook_log")):
         log = src[key]
@@ -1378,8 +1474,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("auto", "birthtime", "mtime"),
         default="auto",
         help=(
-            "stamp the first-seen sidecar is SEEDED from (first run only): auto = birthtime "
-            "where available, else mtime"
+            "stamp recorded for the seed cohort (first run only; provenance, never counted): "
+            "auto = birthtime where available, else mtime"
         ),
     )
     return ap
@@ -1387,10 +1483,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def load_inputs(args: argparse.Namespace, state_dir: Path, since: date) -> Inputs:
     seen_uuids: set[str] = set()
-    parsed = [
-        parse_transcript(p, side, seen_uuids)
-        for p, side in find_transcripts(state_dir, not args.no_subagents)
-    ]
+    found = find_transcripts(state_dir, not args.no_subagents)
+    known_sessions = frozenset(p.stem for p, side in found if not side)
+    parsed = [parse_transcript(p, side, seen_uuids, known_sessions) for p, side in found]
     unclassified = [t for t in parsed if t.classified == 0]
     transcripts = [t for t in parsed if t.classified > 0]
     resolve_panel_results(transcripts, state_dir)
