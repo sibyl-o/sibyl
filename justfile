@@ -109,6 +109,25 @@ stats:
 stats-fix:
     uv run python scripts/sync_stats.py --apply
 
+# Show whether docs/MODULE_MAP.md (the GENERATED module map — a derived view
+# over src/sibyl/ + deploy/systemd*/, never an authority) drifts from the
+# tree. Exit 1 on drift. Runs in `just pre-push` + CI test.yml `lint`.
+module-map:
+    uv run python scripts/gen_module_map.py --check
+
+# Regenerate docs/MODULE_MAP.md. Run on /sync + whenever a package under
+# src/sibyl/ is added/removed or a unit's ExecStart changes.
+module-map-fix:
+    uv run python scripts/gen_module_map.py --apply
+
+# Rebuild the auto-memory signature index (<memory dir>/.signatures.json)
+# offline. The PreToolUse write-gate builds it lazily under a 6 s budget and
+# skips its signature rule when that budget is exceeded — run this after a
+# bulk memory edit so the gate never has to. `--report-duplicates --near 0.5`
+# on the same script is the human pass over the 21-name lesson family.
+memory-index:
+    uv run python scripts/memory_signature_index.py --rebuild
+
 # Show whether r_strategies/README.md's theme-grouped sleeve tables drift
 # from roster.toml (the single source of truth for edge/specialist-package
 # text). Exit 1 on drift.
@@ -150,6 +169,7 @@ pre-push: check
     uv run python scripts/audit_wiring.py --check
     uv run python scripts/producer_census.py --check
     uv run python scripts/audit_docs_coverage.py --check
+    uv run python scripts/gen_module_map.py --check
     # --- workflow + deploy gates (ci.yml workflow-lint job) ---
     bash scripts/check-cache-keys.sh .github/workflows
     bash scripts/check-action-pins.sh .github/workflows
