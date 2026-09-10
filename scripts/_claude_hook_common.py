@@ -191,10 +191,15 @@ def tail_lines(path: Path, max_bytes: int = 4_000_000) -> list[str]:
     return lines
 
 
-def recent_tool_uses(path: Path, n: int, max_bytes: int = 4_000_000) -> list[dict[str, Any]]:
+def recent_tool_uses(
+    path: Path, n: int, max_bytes: int = 4_000_000, tool_name: str | None = None
+) -> list[dict[str, Any]]:
     """The last ``n`` ``tool_use`` blocks in transcript order (oldest first).
 
     Each item: ``{"name": <tool>, "input": <dict>, "ts": <timestamp or "">}``.
+    With ``tool_name`` the FILTER runs first and the window second, so "the last
+    10 Bash calls" means ten Bash calls — not ten tool calls of which two or
+    three happen to be Bash.
     """
     found: list[dict[str, Any]] = []
     for line in tail_lines(path, max_bytes):
@@ -211,9 +216,12 @@ def recent_tool_uses(path: Path, n: int, max_bytes: int = 4_000_000) -> list[dic
             continue
         for blk in content:
             if isinstance(blk, dict) and blk.get("type") == "tool_use":
+                name = str(blk.get("name", ""))
+                if tool_name is not None and name != tool_name:
+                    continue
                 found.append(
                     {
-                        "name": str(blk.get("name", "")),
+                        "name": name,
                         "input": blk.get("input") if isinstance(blk.get("input"), dict) else {},
                         "ts": str(entry.get("timestamp", "")),
                     }

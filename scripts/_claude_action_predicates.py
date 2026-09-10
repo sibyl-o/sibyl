@@ -45,16 +45,33 @@ TRUE before the action runs — never "did you Read file X" (the panel's
 
   2. ``gh issue create``
      PASS iff a duplicate search (``gh issue list … --search|-S`` or
-     ``gh search issues``) appears earlier in the SAME command string or in
-     the last 40 tool calls of this session's transcript. The #2154/#2155
-     duplicate-filing incident. Reason: ``issue predicate failed: no duplicate
-     search in this session``.
+     ``gh search issues``) appears in one of the last 40 BASH calls of this
+     session's transcript — a PRIOR tool call, never the same command string
+     (``gh issue list -S x; gh issue create`` has not run the search when the
+     hook fires). The #2154/#2155 duplicate-filing incident. Reason: ``issue
+     predicate failed: no duplicate search in this session``.
 
-  3. ``systemctl (stop|disable|start|enable) <unit>`` inside an ``ssh …gmk…``
-     PASS iff the unit's state was READ first: ``systemctl status|is-active|
-     is-enabled|show <unit>`` earlier in the same command string, or in the
-     last 10 tool calls. Reason: ``systemctl predicate failed: unit state not
-     read before mutation``.
+  3. ``systemctl <mutating verb> <unit>`` ON GMK — inside an ``ssh …gmk…``
+     remote command (``ssh gmk '…'``, ``ssh -i key gmk …``, ``ssh -p N gmk``,
+     ``ssh -o … user@gmk-ts``) or via ``systemctl -H gmk`` / ``--host=gmk``.
+     Mutating verbs: stop disable start enable restart reload try-restart
+     reload-or-restart mask unmask kill. Quoted units and templated instances
+     (``sibyl-strat@foo``) are parsed; a read of ``@foo`` says nothing about
+     ``@bar``. PASS iff the SAME unit's state was READ ON GMK first —
+     ``systemctl status|is-active|is-enabled|is-failed|show|cat <unit>`` —
+     either earlier in the same command joined by ``&&`` (``is-active X &&
+     systemctl stop X``; a ``;`` or ``||`` join does not count), or in one of
+     the last 10 Bash calls, itself on gmk. A laptop ``systemctl status X``
+     never licenses a gmk mutation. Reason: ``systemctl predicate failed:
+     unit state not read before mutation``.
+
+MATCHING. Every matcher is anchored to COMMAND POSITION — start of line,
+after ``; & | (``, or after ``sudo``/``then``/``do`` (env assignments allowed
+in between) — and runs over the command with quoted regions blanked
+(offsets preserved). So ``grep -rn "gh pr merge" scripts/`` and
+``printf '… ssh gmk systemctl stop …'`` are not gated; ``echo x; gh pr merge
+5`` is. The remote command of an ``ssh gmk`` is un-quoted ONE level and
+scanned on its own.
 
 Every block appends ``{ts, hook, predicate, command, outcome}`` to
 ``<project state>/hook_blocks.log``. Input: PreToolUse JSON on stdin. Exit 0
@@ -75,6 +92,7 @@ import re
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -88,9 +106,18 @@ SYSTEMCTL_LOOKBACK = 10
 GH_TIMEOUT_S = 20
 
 _SEG = r"[^;&|\n]*"
-_MERGE_GH = re.compile(r"\bgh\s+pr\s+merge\b(?P<rest>" + _SEG + ")")
-_MERGE_SAFE = re.compile(r"(?:\bjust\s+safe-merge|safe-merge\.sh)(?P<rest>" + _SEG + ")")
-_GIT_PUSH = re.compile(r"\bgit\s+push\b")
+#: Command position: line start / after a separator / after sudo|then|do, then optional
+#: ``VAR=value`` prefixes. Applied to the quote-MASKED command (see :func:`mask_quoted`).
+_CMD_POS = (
+    r"(?:^\s*(?:--\s+)?|[;&|(]\s*|\bsudo\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*|\bthen\s+|\bdo\s+)"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+)
+_MERGE_GH = re.compile(_CMD_POS + r"gh\s+pr\s+merge\b(?P<rest>" + _SEG + ")", re.MULTILINE)
+_MERGE_SAFE = re.compile(
+    _CMD_POS + r"(?:just\s+safe-merge|(?:\S*/)?safe-merge\.sh)\b(?P<rest>" + _SEG + ")",
+    re.MULTILINE,
+)
+_GIT_PUSH = re.compile(_CMD_POS + r"git\s+push\b", re.MULTILINE)
 _AUTO_FLAG = re.compile(r"(?:^|\s)--auto(?:\s|=|$)")
 _PR_URL = re.compile(r"/pull/(\d+)")
 #: ``gh pr merge`` flags that take a VALUE in the next token (the value is never a target).
@@ -114,26 +141,162 @@ VERDICT_LINE = re.compile(
     r"^PANEL-VERDICT:\s*(?P<verdict>MERGEABLE|HOLD|BLOCK)\s+head=(?P<sha>[0-9a-f]{40})\s*$",
     re.MULTILINE,
 )
-_ISSUE_CREATE = re.compile(r"\bgh\s+issue\s+create\b")
+_ISSUE_CREATE = re.compile(_CMD_POS + r"gh\s+issue\s+create\b", re.MULTILINE)
 _ISSUE_SEARCH = re.compile(
-    r"\bgh\s+issue\s+list\b" + _SEG + r"?(?:--search\b|-S\b)|\bgh\s+search\s+issues\b"
+    _CMD_POS + r"gh\s+issue\s+list\b" + _SEG + r"?(?:--search\b|-S\b)|"
+    r"(?:" + _CMD_POS + r")gh\s+search\s+issues\b",
+    re.MULTILINE,
 )
-_SSH_GMK = re.compile(r"\bssh\s+(?:-\S+\s+)*(?:\S+@)?\S*gmk\S*")
-_SYSTEMCTL_MUT = re.compile(
-    r"\bsystemctl\b(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?P<verb>stop|disable|start|enable)\s+"
-    r"(?:--now\s+)?(?P<unit>[A-Za-z0-9@._:+-]+)"
+_SSH_CMD = re.compile(_CMD_POS + r"ssh\b", re.MULTILINE)
+#: ssh options that take a value in the NEXT token (``-p 2222``); attached forms (``-p2222``)
+#: are single tokens and need no skip.
+_SSH_VALUE_OPTS = frozenset("-i -p -o -l -F -J -L -R -D -W -e -c -m -b -E -I -S -Q -B -w".split())
+_SEP = re.compile(r"[;&|\n]")
+
+_MUT_VERBS = (
+    "reload-or-restart|try-restart|restart|reload|stop|start|enable|disable|unmask|mask|kill"
 )
-_READ_VERBS = r"(?:status|is-active|is-enabled|is-failed|show|cat)"
+_READ_VERBS = "status|is-active|is-enabled|is-failed|show|cat"
+_SYSTEMCTL = re.compile(
+    _CMD_POS + r"systemctl\b"
+    r"(?P<opts>(?:\s+(?:-H\s+\S+|--host(?:=|\s+)\S+|-M\s+\S+|--machine(?:=|\s+)\S+|"
+    r"--?[\w-]+(?:=\S+)?))*)"
+    r"\s+(?P<verb>" + _MUT_VERBS + "|" + _READ_VERBS + r")\b"
+    r"(?P<vopts>(?:\s+--?[\w-]+(?:=\S+)?)*)"
+    r"\s+[\"']?(?P<unit>[A-Za-z0-9@._:+*-]+)[\"']?",
+    re.MULTILINE,
+)
+_MUT_SET = frozenset(_MUT_VERBS.split("|"))
+_H_GMK = re.compile(r"(?:^|\s)(?:-H\s+|--host(?:=|\s+))\S*gmk")
+
+
+# ── shell-shape helpers ────────────────────────────────────────────
+
+
+def mask_quoted(command: str) -> str:
+    """The command with the CONTENT of every quoted region blanked, offsets preserved.
+
+    Quote characters themselves stay; ``\\x`` outside quotes skips ``x``; ``\\"``
+    inside double quotes does not close; an unbalanced quote blanks to the end.
+    """
+    out = list(command)
+    n = len(command)
+    i = 0
+    q: str | None = None
+    while i < n:
+        ch = command[i]
+        if q is None:
+            if ch in "'\"":
+                q = ch
+            elif ch == "\\" and i + 1 < n:
+                i += 1
+        elif ch == q:
+            q = None
+        elif q == '"' and ch == "\\" and i + 1 < n:
+            out[i] = " "
+            out[i + 1] = " "
+            i += 1
+        else:
+            out[i] = " "
+        i += 1
+    return "".join(out)
+
+
+def _segment_end(masked: str, start: int) -> int:
+    m = _SEP.search(masked, start)
+    return m.start() if m else len(masked)
 
 
 def _unit_stem(unit: str) -> str:
-    return re.sub(r"\.(service|timer|socket|path|target)\Z", "", unit)
+    return re.sub(r"\.(service|timer|socket|path|target)\Z", "", unit.strip("\"'"))
 
 
-def _read_pattern(stem: str) -> re.Pattern[str]:
-    return re.compile(
-        r"\bsystemctl\b" + _SEG + r"?\b" + _READ_VERBS + r"\b" + _SEG + r"?" + re.escape(stem)
-    )
+@dataclass(frozen=True)
+class SystemctlCall:
+    verb: str
+    unit: str
+    start: int  # absolute offset into the ORIGINAL command
+    end: int
+
+    @property
+    def mutating(self) -> bool:
+        return self.verb in _MUT_SET
+
+    @property
+    def stem(self) -> str:
+        return _unit_stem(self.unit)
+
+
+def _systemctl_calls(text: str, offset: int, require_host: bool) -> list[SystemctlCall]:
+    calls: list[SystemctlCall] = []
+    for m in _SYSTEMCTL.finditer(text):
+        if require_host and not _H_GMK.search(m.group("opts")):
+            continue
+        calls.append(
+            SystemctlCall(
+                m.group("verb"), m.group("unit"), offset + m.start("verb"), offset + m.end()
+            )
+        )
+    return calls
+
+
+def ssh_remote_regions(command: str, masked: str | None = None) -> list[tuple[int, str]]:
+    """``(offset, text)`` of every ``ssh …gmk…`` remote command in ``command``.
+
+    The host is the first non-option token after ``ssh`` (option values skipped);
+    only hosts containing ``gmk`` count. The remote command is un-quoted one level
+    when it is a single quoted argument; otherwise it runs to the segment end.
+    """
+    masked = mask_quoted(command) if masked is None else masked
+    regions: list[tuple[int, str]] = []
+    for m in _SSH_CMD.finditer(masked):
+        seg_end = _segment_end(masked, m.end())
+        toks = [
+            (t.start() + m.end(), t.group()) for t in re.finditer(r"\S+", masked[m.end() : seg_end])
+        ]
+        host_end: int | None = None
+        i = 0
+        while i < len(toks):
+            pos, tok = toks[i]
+            if tok.startswith("-"):
+                i += 2 if tok in _SSH_VALUE_OPTS else 1
+                continue
+            if "gmk" in tok:
+                host_end = pos + len(tok)
+            break
+        if host_end is None:
+            continue
+        rest = command[host_end:]
+        stripped = rest.lstrip()
+        lead = len(rest) - len(stripped)
+        if stripped[:1] in ("'", '"'):
+            q = stripped[0]
+            j = 1
+            while j < len(stripped):
+                if stripped[j] == q:
+                    break
+                if q == '"' and stripped[j] == "\\":
+                    j += 1
+                j += 1
+            regions.append((host_end + lead + 1, stripped[1:j]))
+        else:
+            end = _segment_end(masked, host_end)
+            regions.append((host_end + lead, command[host_end + lead : end]))
+    return regions
+
+
+def gmk_systemctl_calls(command: str) -> list[SystemctlCall]:
+    """Every systemctl invocation in ``command`` that executes ON GMK, in offset order."""
+    masked = mask_quoted(command)
+    calls: list[SystemctlCall] = []
+    for offset, text in ssh_remote_regions(command, masked):
+        calls.extend(_systemctl_calls(text, offset, require_host=False))
+    calls.extend(_systemctl_calls(masked, 0, require_host=True))
+    calls.sort(key=lambda c: c.start)
+    return calls
+
+
+# ── logging ────────────────────────────────────────────────────────
 
 
 def _log(predicate: str, command: str, outcome: str = "block") -> None:
@@ -158,15 +321,14 @@ def _note(msg: str) -> None:
 
 
 def _recent_bash_commands(payload: dict[str, Any], n: int) -> list[str] | None:
-    """Last ``n`` tool calls' Bash command strings ("" for non-Bash), or None if no transcript."""
+    """The last ``n`` Bash command strings of this session, or None if no transcript."""
     tp = common.transcript_path(payload)
     if tp is None:
         return None
-    out: list[str] = []
-    for tu in common.recent_tool_uses(tp, n):
-        cmd = tu["input"].get("command") if tu["name"] == "Bash" else ""
-        out.append(str(cmd or ""))
-    return out
+    return [
+        str(tu["input"].get("command") or "")
+        for tu in common.recent_tool_uses(tp, n, tool_name="Bash")
+    ]
 
 
 # ── predicate 1: merge ─────────────────────────────────────────────
@@ -285,12 +447,13 @@ def _contract_lines(sha: str) -> list[str]:
 
 
 def check_merge(command: str, payload: dict[str, Any]) -> int:
+    masked = mask_quoted(command)
     matches = sorted(
-        [*_MERGE_GH.finditer(command), *_MERGE_SAFE.finditer(command)], key=lambda m: m.start()
+        [*_MERGE_GH.finditer(masked), *_MERGE_SAFE.finditer(masked)], key=lambda m: m.start()
     )
     if not matches:
         return 0
-    push = _GIT_PUSH.search(command)
+    push = _GIT_PUSH.search(masked)
     cwd = str(payload.get("cwd") or "") or None
     for m in matches:
         rest = m.group("rest")
@@ -361,17 +524,13 @@ def check_merge(command: str, payload: dict[str, Any]) -> int:
 
 
 def check_issue(command: str, payload: dict[str, Any]) -> int:
-    m = _ISSUE_CREATE.search(command)
-    if not m:
-        return 0
-    before = command[: m.start()]
-    if _ISSUE_SEARCH.search(before):
+    if not _ISSUE_CREATE.search(mask_quoted(command)):
         return 0
     recent = _recent_bash_commands(payload, ISSUE_LOOKBACK)
     if recent is None:
         _note("no transcript found — issue predicate cannot run; failing OPEN")
         return 0
-    if any(_ISSUE_SEARCH.search(c) for c in recent):
+    if any(_ISSUE_SEARCH.search(mask_quoted(c)) for c in recent):
         return 0
     reason = "issue predicate failed: no duplicate search in this session"
     _log_block("issue:duplicate_search", command)
@@ -379,9 +538,10 @@ def check_issue(command: str, payload: dict[str, Any]) -> int:
         f"ACTION PREDICATE BLOCK: {reason}",
         [
             f"Command:  {command}",
-            f"Checked:  the last {ISSUE_LOOKBACK} tool calls + this command's own prefix",
+            f"Checked:  the last {ISSUE_LOOKBACK} Bash calls (a search in THIS command",
+            "          has not run yet when the hook fires, so it does not count)",
             "",
-            "Search first, in the same session, then file:",
+            "Search first, as its own call, read the result, then file:",
             '    gh issue list --state all --search "<key words>" --limit 20',
             "(#2154/#2155 were duplicates of an issue already open.)",
             "",
@@ -390,22 +550,34 @@ def check_issue(command: str, payload: dict[str, Any]) -> int:
     )
 
 
-# ── predicate 3: systemctl over ssh gmk ────────────────────────────
+# ── predicate 3: systemctl on gmk ──────────────────────────────────
+
+
+def _read_before_in_same_command(
+    command: str, calls: list[SystemctlCall], mut: SystemctlCall
+) -> bool:
+    """A gmk read of the same unit earlier in ``command``, joined to the mutation by ``&&``
+    only — a ``;`` / ``||`` / newline between them means the mutation runs regardless
+    of what the read said."""
+    for c in calls:
+        if c.mutating or c.stem != mut.stem or c.end > mut.start:
+            continue
+        between = command[c.end : mut.start]
+        if ";" in between or "||" in between or "\n" in between:
+            continue
+        return True
+    return False
 
 
 def check_systemctl(command: str, payload: dict[str, Any]) -> int:
-    if not _SSH_GMK.search(command):
-        return 0
-    mutations = list(_SYSTEMCTL_MUT.finditer(command))
+    calls = gmk_systemctl_calls(command)
+    mutations = [c for c in calls if c.mutating]
     if not mutations:
         return 0
     recent: list[str] | None = None
     recent_loaded = False
     for mut in mutations:
-        unit = mut.group("unit")
-        stem = _unit_stem(unit)
-        read_pat = _read_pattern(stem)
-        if read_pat.search(command[: mut.start()]):
+        if _read_before_in_same_command(command, calls, mut):
             continue
         if not recent_loaded:
             recent = _recent_bash_commands(payload, SYSTEMCTL_LOOKBACK)
@@ -413,19 +585,24 @@ def check_systemctl(command: str, payload: dict[str, Any]) -> int:
         if recent is None:
             _note("no transcript found — systemctl predicate cannot run; failing OPEN")
             return 0
-        if any(read_pat.search(c) for c in recent):
+        if any(
+            (not c.mutating and c.stem == mut.stem)
+            for prior in recent
+            for c in gmk_systemctl_calls(prior)
+        ):
             continue
         reason = "systemctl predicate failed: unit state not read before mutation"
-        _log_block(f"systemctl:{mut.group('verb')}:{unit}", command)
+        _log_block(f"systemctl:{mut.verb}:{mut.unit}", command)
         return common.block(
             f"ACTION PREDICATE BLOCK: {reason}",
             [
                 f"Command:  {command}",
-                f"Unit:     {unit}  (verb: {mut.group('verb')})",
-                f"Checked:  this command's prefix + the last {SYSTEMCTL_LOOKBACK} tool calls",
+                f"Unit:     {mut.unit}  (verb: {mut.verb})",
+                f"Checked:  this command's prefix + the last {SYSTEMCTL_LOOKBACK} Bash calls,",
+                "          gmk-side reads only (a laptop `systemctl status` is not evidence)",
                 "",
-                "Read the live state FIRST, then mutate — in one invocation:",
-                f"    ssh gmk 'systemctl is-active {unit}; systemctl {mut.group('verb')} {unit}'",
+                "Read the live state FIRST, then mutate — in one invocation, joined by &&:",
+                f"    ssh gmk 'systemctl is-active {mut.unit} && systemctl {mut.verb} {mut.unit}'",
                 "or run `ssh gmk systemctl status <unit>` as its own call just before.",
                 "",
                 "Bypass (deliberate): SIBYL_ACTION_PREDICATES_DISABLE=1",

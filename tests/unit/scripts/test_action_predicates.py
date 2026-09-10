@@ -50,23 +50,25 @@ def fake_gh(tmp_path: Path):
     os.environ.pop("FAKE_GH_EXIT", None)
 
 
-def _transcript(tmp_path: Path, commands: list[str]) -> Path:
-    """A transcript whose tool calls are exactly `commands` (oldest first), all Bash."""
-    p = tmp_path / "transcript.jsonl"
+def _transcript(tmp_path: Path, commands: list, name: str = "transcript.jsonl") -> Path:
+    """A transcript whose tool calls are exactly `commands` (oldest first). A str item is
+    a Bash command; a ``(tool_name, input_dict)`` tuple is any other tool call."""
+    p = tmp_path / name
     lines = []
-    for i, cmd in enumerate(commands):
+    for i, item in enumerate(commands):
+        tool, tool_input = ("Bash", {"command": item}) if isinstance(item, str) else item
         lines.append(
             {
                 "type": "assistant",
-                "timestamp": f"2026-09-09T00:00:{i:02d}Z",
+                "timestamp": f"2026-09-09T00:{i // 60:02d}:{i % 60:02d}Z",
                 "message": {
                     "role": "assistant",
                     "content": [
                         {
                             "type": "tool_use",
                             "id": f"t{i}",
-                            "name": "Bash",
-                            "input": {"command": cmd},
+                            "name": tool,
+                            "input": tool_input,
                         }
                     ],
                 },
@@ -430,10 +432,31 @@ def test_issue_create_allowed_after_search_in_transcript(tmp_path):
     assert _run('gh issue create --title "x"', tmp_path, transcript=t).returncode == 0
 
 
-def test_issue_create_allowed_with_search_in_same_command(tmp_path):
+def test_issue_search_in_the_SAME_command_does_not_count(tmp_path):
+    """A11: when the hook fires the search in this string has not run yet."""
     t = _transcript(tmp_path, ["git status"])
-    cmd = 'gh issue list -S "dead producer" && gh issue create --title "x"'
-    assert _run(cmd, tmp_path, transcript=t).returncode == 0
+    for cmd in (
+        'gh issue list -S "dead producer" && gh issue create --title "x"',
+        'gh issue list --search "dead producer"; gh issue create --title "x"',
+    ):
+        res = _run(cmd, tmp_path, transcript=t)
+        assert res.returncode == 2, res.stderr
+        assert "has not run yet" in res.stderr
+    assert _blocks(tmp_path)[-1]["predicate"] == "issue:duplicate_search"
+
+
+def test_issue_create_inside_a_quoted_string_is_not_gated(tmp_path):
+    t = _transcript(tmp_path, ["git status"])
+    assert _run('echo "gh issue create"', tmp_path, transcript=t).returncode == 0
+    assert _run("grep -rn 'gh issue create' scripts/", tmp_path, transcript=t).returncode == 0
+    assert _blocks(tmp_path) == []
+
+
+def test_issue_lookback_counts_bash_calls_not_all_tool_calls(tmp_path):
+    """A22: 45 Read calls after the search must not push it out of a 40-BASH-call window."""
+    reads = [("Read", {"file_path": f"/x/{i}.py"}) for i in range(45)]
+    t = _transcript(tmp_path, ['gh issue list --search "old"', *reads, "git status"])
+    assert _run("gh issue create --title x", tmp_path, transcript=t).returncode == 0
 
 
 def test_issue_search_older_than_lookback_does_not_count(tmp_path):
@@ -501,16 +524,207 @@ def test_systemctl_without_ssh_gmk_is_out_of_scope(tmp_path):
     t = _transcript(tmp_path, ["git status"])
     assert _run("systemctl --user restart sibyl-dashboard", tmp_path, transcript=t).returncode == 0
     assert _run("systemctl --user stop sibyl-dashboard", tmp_path, transcript=t).returncode == 0
+    assert _run("ssh otherhost 'systemctl stop x'", tmp_path, transcript=t).returncode == 0
+    assert _run("systemctl -H otherhost stop x", tmp_path, transcript=t).returncode == 0
 
 
-def test_systemctl_restart_is_not_gated(tmp_path):
+# A9 — verbs, ssh forms, -H gmk, quoted units, host-bound evidence, templated instances
+
+
+@pytest.mark.parametrize(
+    "verb",
+    [
+        "restart",
+        "reload",
+        "try-restart",
+        "reload-or-restart",
+        "mask",
+        "unmask",
+        "kill",
+        "stop",
+        "start",
+        "enable",
+        "disable",
+    ],
+)
+def test_every_mutating_verb_is_gated_over_ssh_gmk(tmp_path, verb):
     t = _transcript(tmp_path, ["git status"])
+    res = _run(f"ssh gmk 'systemctl --user {verb} sibyl-dashboard'", tmp_path, transcript=t)
+    assert res.returncode == 2, (verb, res.stderr)
+    assert _blocks(tmp_path)[-1]["predicate"] == f"systemctl:{verb}:sibyl-dashboard"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "ssh -i ~/.ssh/k gmk 'systemctl restart x'",
+        "ssh -p 2222 gmk 'systemctl stop x'",
+        "ssh -o StrictHostKeyChecking=no dro@gmk-ts 'sudo systemctl mask x'",
+        "ssh -i ~/.ssh/gmk_key -t gmk sudo systemctl stop x",
+        "ssh gmk-ts systemctl stop x",
+        "ssh gmk -- systemctl stop x",
+        "systemctl -H gmk stop x",
+        "systemctl --host=gmk reload x",
+        "systemctl --host gmk-ts --user stop x",
+        "sudo systemctl -H dro@gmk stop x",
+        "true && ssh gmk systemctl stop x",
+        "echo pre; ssh gmk 'systemctl stop x'",
+    ],
+)
+def test_ssh_option_forms_and_dash_H_gmk_are_gated(tmp_path, cmd):
+    t = _transcript(tmp_path, ["git status"])
+    res = _run(cmd, tmp_path, transcript=t)
+    assert res.returncode == 2, (cmd, res.stderr)
+    assert "systemctl predicate failed" in res.stderr
+
+
+def test_quoted_unit_inside_the_remote_command_is_parsed(tmp_path):
+    t = _transcript(tmp_path, ["git status"])
+    cmd = "ssh gmk \"systemctl --user stop 'sibyl-dashboard.service'\""
+    res = _run(cmd, tmp_path, transcript=t)
+    assert res.returncode == 2, res.stderr
+    assert _blocks(tmp_path)[-1]["predicate"] == "systemctl:stop:sibyl-dashboard.service"
+    # And the quoted unit is matched by a prior read of the same unit.
+    t2 = _transcript(tmp_path, ["ssh gmk systemctl status sibyl-dashboard"], name="t2.jsonl")
+    assert _run(cmd, tmp_path, transcript=t2).returncode == 0
+
+
+def test_laptop_read_does_not_license_a_gmk_mutation(tmp_path):
+    t = _transcript(tmp_path, ["systemctl status sibyl-dashboard", "systemctl is-active x"])
+    res = _run("ssh gmk systemctl stop sibyl-dashboard", tmp_path, transcript=t)
+    assert res.returncode == 2, res.stderr
+    assert "laptop" in res.stderr
+    res = _run("systemctl -H gmk stop x", tmp_path, transcript=t)
+    assert res.returncode == 2, res.stderr
+    # The same reads ON gmk do license it — in either gmk form.
+    t2 = _transcript(
+        tmp_path,
+        ["systemctl -H gmk status sibyl-dashboard", "ssh gmk 'systemctl is-active x'"],
+        name="t2.jsonl",
+    )
+    assert _run("ssh gmk systemctl stop sibyl-dashboard", tmp_path, transcript=t2).returncode == 0
+    assert _run("systemctl -H gmk stop x", tmp_path, transcript=t2).returncode == 0
+
+
+def test_same_command_read_must_be_on_gmk_too(tmp_path):
+    t = _transcript(tmp_path, ["git status"])
+    # A laptop read joined by && to a gmk mutation is not evidence.
+    res = _run("systemctl status x && ssh gmk systemctl stop x", tmp_path, transcript=t)
+    assert res.returncode == 2, res.stderr
+    res = _run("systemctl status x && systemctl -H gmk stop x", tmp_path, transcript=t)
+    assert res.returncode == 2, res.stderr
     assert (
         _run(
-            "ssh gmk 'systemctl --user restart sibyl-dashboard'", tmp_path, transcript=t
+            "systemctl -H gmk is-active x && systemctl -H gmk stop x", tmp_path, transcript=t
         ).returncode
         == 0
     )
+
+
+def test_templated_unit_read_is_instance_specific(tmp_path):
+    t = _transcript(tmp_path, ["ssh gmk systemctl status sibyl-strat@foo.service"])
+    assert _run("ssh gmk 'systemctl stop sibyl-strat@foo'", tmp_path, transcript=t).returncode == 0
+    res = _run("ssh gmk 'systemctl stop sibyl-strat@bar'", tmp_path, transcript=t)
+    assert res.returncode == 2, res.stderr
+    t2 = _transcript(tmp_path, ["ssh gmk systemctl status sibyl-strat@"], name="t2.jsonl")
+    assert _run("ssh gmk 'systemctl stop sibyl-strat@foo'", tmp_path, transcript=t2).returncode == 2
+
+
+def test_unit_prefix_read_does_not_license_a_longer_unit_name(tmp_path):
+    t = _transcript(tmp_path, ["ssh gmk systemctl status sibyl-dashboard"])
+    res = _run("ssh gmk 'systemctl stop sibyl-dashboard-extra'", tmp_path, transcript=t)
+    assert res.returncode == 2, res.stderr
+    assert _run("ssh gmk 'systemctl stop sibyl-dashboard'", tmp_path, transcript=t).returncode == 0
+
+
+# A11 — same-string read counts only when joined by &&
+
+
+def test_same_command_read_joined_by_semicolon_or_or_does_not_count(tmp_path):
+    t = _transcript(tmp_path, ["git status"])
+    for cmd in (
+        "ssh gmk 'systemctl is-active x; systemctl stop x'",
+        "ssh gmk 'systemctl is-active x || systemctl stop x'",
+        "ssh gmk 'systemctl is-active x && echo ok; systemctl stop x'",
+    ):
+        res = _run(cmd, tmp_path, transcript=t)
+        assert res.returncode == 2, (cmd, res.stderr)
+    assert (
+        _run(
+            "ssh gmk 'systemctl is-active x | grep -q active && systemctl stop x'",
+            tmp_path,
+            transcript=t,
+        ).returncode
+        == 0
+    )
+
+
+def test_systemctl_lookback_counts_bash_calls_only(tmp_path):
+    reads = [("Read", {"file_path": f"/x/{i}.py"}) for i in range(30)]
+    t = _transcript(
+        tmp_path,
+        ["ssh gmk systemctl status sibyl-dashboard", *reads, *[f"echo {i}" for i in range(8)]],
+    )
+    assert _run("ssh gmk 'systemctl stop sibyl-dashboard'", tmp_path, transcript=t).returncode == 0
+
+
+# A10 — command-position anchoring; quoted strings never match
+
+
+def test_matchers_ignore_quoted_strings(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
+    t = _transcript(tmp_path, ["git status"])
+    for cmd in (
+        'grep -rn "gh pr merge" scripts/',
+        "printf '%s\\n' 'ssh gmk systemctl stop sibyl-dashboard'",
+        'echo "just safe-merge 2112"',
+        "git commit -m 'gh pr merge 2112 --auto'",
+    ):
+        res = _run(cmd, tmp_path, transcript=t, bin_dir=bin_dir)
+        assert res.returncode == 0, (cmd, res.stderr)
+    assert _blocks(tmp_path) == []
+    assert not (tmp_path / "gh_calls.log").exists()
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo x; gh pr merge 2112",
+        "true && gh pr merge 2112 --squash",
+        "echo $(gh pr merge 2112)",
+        "GH_TOKEN=x gh pr merge 2112",
+        "sudo -u dro gh pr merge 2112",
+        "if true; then gh pr merge 2112; fi",
+        "cd /tmp\ngh pr merge 2112",
+    ],
+)
+def test_merge_at_command_position_is_matched(fake_gh, tmp_path, cmd):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
+    res = _run(cmd, tmp_path, bin_dir=bin_dir)
+    assert res.returncode == 2, (cmd, res.stderr)
+
+
+def test_mask_quoted_and_ssh_regions_helpers():
+    sys.path.insert(0, str(_SCRIPTS))
+    import _claude_action_predicates as ap
+
+    assert ap.mask_quoted('a \'b c\' "d\\"e" f') == "a '   ' \"    \" f"
+    assert ap.mask_quoted("x 'unbalanced") == "x '          "
+    regions = ap.ssh_remote_regions("ssh -i ~/.ssh/gmk_key gmk 'systemctl stop x' && echo 'done'")
+    assert regions == [(27, "systemctl stop x")]
+    assert (
+        ap.ssh_remote_regions("ssh gmk systemctl stop x && echo done")[0][1] == "systemctl stop x "
+    )
+    assert ap.ssh_remote_regions("ssh other 'systemctl stop x'") == []
+    calls = ap.gmk_systemctl_calls(
+        "ssh gmk 'systemctl is-active a && sudo systemctl stop a.service'"
+    )
+    assert [(c.verb, c.stem, c.mutating) for c in calls] == [
+        ("is-active", "a", False),
+        ("stop", "a", True),
+    ]
 
 
 # ── hook plumbing ───────────────────────────────────────────────────
