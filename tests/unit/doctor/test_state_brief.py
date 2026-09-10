@@ -78,15 +78,20 @@ class TestShape:
             if line.startswith("## "):
                 assert " observed=2026-09-10T12:00:00" in line, line
 
-    def test_keys_are_sorted_within_sections(self):
+    def test_domains_are_sorted_and_flags_are_ordered_by_interestingness(self):
+        """R2. Flags are NOT alphabetical: the order IS the truncation policy.
+
+        `file=unset` first (the claim-1 case), then fewest carrying units, then
+        name — so a squeeze keeps the odd flags and drops the uniform tail.
+        """
         files = {
             ENV_FILE: "SIBYL_Z=1\nSIBYL_A=1\nSIBYL_M=1\n",
-            f"{PROC}/7/environ": environ("SIBYL_M=1"),
+            f"{PROC}/7/environ": environ("SIBYL_M=1", "SIBYL_ONLY_IN_UNIT=1"),
         }
         probe, _, _ = build(system=[running("sibyl-a.service", 7)], files=files)
         text = brief_for(probe)
         flag_lines = [ln.split()[0] for ln in text.splitlines() if ln.startswith("SIBYL_")]
-        assert flag_lines == sorted(flag_lines) == ["SIBYL_A", "SIBYL_M", "SIBYL_Z"]
+        assert flag_lines == ["SIBYL_ONLY_IN_UNIT", "SIBYL_A", "SIBYL_Z", "SIBYL_M"]
         domain_lines = [
             ln.split()[0] for ln in text.splitlines() if ln.split(" ", 1)[-1].startswith("rows=")
         ]
@@ -99,17 +104,57 @@ class TestShape:
         }
         probe, _, _ = build(system=[running("sibyl-a.service", 7)], files=files)
         text = brief_for(probe)
-        assert "SIBYL_A file=set units=1/1[sibyl-a]" in text
-        assert "SIBYL_UNIT_ONLY file=unset units=1/1[sibyl-a]" in text
+        assert "SIBYL_A file=set units=1/1{sibyl-a[system]}" in text
+        assert "SIBYL_UNIT_ONLY file=unset units=1/1{sibyl-a[system]}" in text
         assert "hunter2" not in text
+
+    def test_a_secret_named_flag_never_reaches_the_brief(self):
+        """R3. The brief goes to external providers; `--json` stays local."""
+        files = {ENV_FILE: "SIBYL_DASHBOARD_TOKEN=x\nSIBYL_RISK_OVERRIDE=1\n"}
+        probe, _, _ = build(files=files)
+        text = brief_for(probe)
+        assert "SIBYL_DASHBOARD_TOKEN" not in text
+        assert "SIBYL_RISK_OVERRIDE file=set" in text
+        assert "secret_named_omitted=1" in text
+        # ...but the probe still carries it, for the local operator view.
+        assert "SIBYL_DASHBOARD_TOKEN" in probe.run()[0].measured["flags"]
 
     def test_unmeasurable_section_renders_as_unmeasurable_not_empty(self):
         probe, _, _ = build(absent=True)
         text = brief_for(probe)
         units_block = text.split("## units")[1].split("## registry")[0]
         assert "ERROR" in units_block
-        assert "UNMEASURABLE system:" in units_block and "UNMEASURABLE user:" in units_block
-        assert "not found on PATH" in units_block
+        # R9: the classified token, not the raw stderr the section captured.
+        assert "UNMEASURABLE system: not_found" in units_block
+        assert "UNMEASURABLE user: not_found" in units_block
+        assert "PATH" not in units_block
+
+    def test_a_non_pg_registry_carries_its_locality_caveat_in_the_brief(self):
+        """R11. The caveat lived only in `inferred`, which the brief never
+        carries — so a Mac run injected production=None for 8 domains under OK."""
+        from unit.doctor.test_state import FakeRegistry
+
+        probe, _, _ = build(registry=FakeRegistry(backend="json"))
+        registry_block = brief_for(probe).split("## registry")[1].split("## ledger")[0]
+        assert "CAVEAT backend=json: THIS process's local registry, NOT gmk" in registry_block
+        assert "production=None below is not a gmk fact" in registry_block
+
+    def test_a_pg_registry_carries_no_caveat(self):
+        probe, _, _ = build()
+        registry_block = brief_for(probe).split("## registry")[1].split("## ledger")[0]
+        assert "CAVEAT" not in registry_block
+
+    def test_a_local_database_is_marked_in_the_ledger_and_calendar_lines(self):
+        """R11. `db=localhost:5433/sibyl_test` reads exactly like a gmk read."""
+        db = FakeDb(identity=("localhost", 5433, "sibyl_test"))
+        probe, _, _ = build(db=db)
+        text = brief_for(probe)
+        assert "db=localhost:5433/sibyl_test (local docker, NOT gmk)" in text
+        assert text.count("(local docker, NOT gmk)") == 2, "ledger AND the nfl calendar line"
+
+    def test_a_remote_database_is_not_marked(self):
+        probe, _, _ = build()
+        assert "(local docker" not in brief_for(probe)
 
     def test_calendar_lines_name_the_retrain_timers(self):
         probe, _, _ = build(
@@ -140,13 +185,79 @@ class TestCap:
         probe, _, _ = build(system=system, user=user)
         text = brief_for(probe)
         assert nbytes(text) <= BRIEF_CAP_BYTES
-        assert "[truncated: " in text and "more units not shown; full table in --json]" in text
+        assert "[truncated: " in text and "more units not shown (omitted sha256=" in text
         # Count is honest: shown + dropped == units the section had.
         units_block = text.split("## units")[1].split("## registry")[0]
         shown = sum(1 for ln in units_block.splitlines() if ln.startswith(("running ", "timer ")))
         dropped = int(units_block.split("[truncated: ")[1].split(" ")[0])
         assert shown + dropped == 120 + 200
         assert text.rstrip().splitlines()[-1].startswith("sha256=")
+
+    def test_running_and_failed_units_survive_truncation_over_waiting_timers(self):
+        """R2. The cut was a prefix cut: on gmk it showed 32 of 39 running
+        services and hid every `sibyl-settle-*` — the settle-path liveness this
+        probe exists to make quotable. A session could not tell omitted from
+        absent. Rank 0 (FAILED, running) survives; waiting timers go first.
+
+        40 running / 300 timers is gmk's own shape on 2026-09-10."""
+        system, user = fleet(40, 300)
+        system.append(unit("sibyl-broken.service", active="failed", sub="failed"))
+        probe, _, _ = build(system=system, user=user)
+        units_block = brief_for(probe).split("## units")[1].split("## registry")[0]
+        assert units_block.count("\nrunning sibyl-svc-") == 40, "every running service"
+        assert "FAILED sibyl-broken.service[system]" in units_block
+        assert "[truncated: " in units_block
+        shown_timers = units_block.count("\ntimer sibyl-timer-")
+        assert 0 < shown_timers < 300, "timers are what gets cut"
+
+    def test_odd_flags_survive_truncation_over_uniform_ones(self):
+        """R2. An alphabetical prefix cut kept `SIBYL_AAA...` and dropped the one
+        flag that was carried by a unit and absent from the env file."""
+        uniform = "".join(f"SIBYL_AAA_{i:03d}=1\n" for i in range(120))
+        files = {
+            ENV_FILE: uniform,
+            f"{PROC}/7/environ": environ(
+                "SIBYL_ZZZ_ODD_ONE=1", *[f"SIBYL_AAA_{i:03d}=1" for i in range(120)]
+            ),
+        }
+        probe, _, _ = build(system=[running("sibyl-a.service", 7)], files=files)
+        flags_block = brief_for(probe).split("## flags")[1].split("## units")[0]
+        assert "SIBYL_ZZZ_ODD_ONE file=unset" in flags_block
+        assert "[truncated: " in flags_block
+        assert flags_block.count("SIBYL_AAA_") < 120
+
+    def test_a_truncation_notice_carries_a_digest_of_what_it_omitted(self):
+        """R2/OpenAI. Without it the footer hash is blind below the cut: a unit
+        that failed in the omitted tail would leave the brief byte-identical."""
+        system, user = fleet(60, 300)
+        probe_a, _, _ = build(system=system, user=user)
+        changed = [*user[:-1], timer("sibyl-timer-299.timer", unit_file_state="disabled")]
+        probe_b, _, _ = build(system=system, user=changed)
+        text_a, text_b = brief_for(probe_a), brief_for(probe_b)
+        assert "sibyl-timer-299" not in text_a, "the changed unit is inside the omitted tail"
+        assert parse_stamp(text_a)[1] != parse_stamp(text_b)[1]
+
+    def test_fit_continues_past_an_oversized_line(self):
+        """`_fit` used to `break` on the first line too big for the remaining
+        budget, blanking everything after it."""
+        probe, _, _ = build(
+            system=[running("sibyl-a.service", 1)],
+            files={ENV_FILE: "SIBYL_" + "X" * 1500 + "=1\nSIBYL_SHORT=1\n"},
+        )
+        flags_block = brief_for(probe).split("## flags")[1].split("## units")[0]
+        assert "SIBYL_SHORT file=set" in flags_block
+        assert "X" * 1500 not in flags_block
+
+    def test_the_global_guard_drops_timers_before_the_calendar(self):
+        """R2. The guard popped from the END of the document, so CALENDAR — the
+        section that dates every other number — was the first thing cut."""
+        system, user = fleet(10, 40)
+        probe, _, _ = build(system=system, user=user)
+        text = brief_for(probe, budgets=None, cap=3000)
+        assert "[brief truncated: " in text
+        assert "## calendar" in text
+        assert "civil " in text and "fomc next=" in text
+        assert text.count("\ntimer sibyl-timer-") < 40
 
     def test_section_budget_bounds_its_block(self):
         system, user = fleet(120, 200)
@@ -289,6 +400,15 @@ class TestContentHash:
         assert measured == MEASURED_AT
         assert len(sha) == 64 and text.rstrip().endswith(sha)
         assert parse_stamp("not a brief") == ("unknown", "unknown")
+
+    @pytest.mark.parametrize(
+        "footer",
+        ["sha256=oops", "sha256=" + "a" * 63, "sha256=" + "A" * 64, "sha256="],
+    )
+    def test_parse_stamp_requires_64_hex_like_the_bridge(self, footer):
+        """R17. The bridge validates 64 hex; if this did not, the two disagreed
+        about what counts as stamped."""
+        assert parse_stamp(f"LIVE STATE host=h measured=t\nbody\n{footer}\n")[1] == "unknown"
 
 
 # ---------------------------------------------------------------------------

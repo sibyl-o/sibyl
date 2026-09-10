@@ -368,6 +368,24 @@ class TestPureHelpers:
             ("SIBYL_CLIENT_SECRET", True),
             ("SIBYL_REGISTRY_BACKEND", False),
             ("SIBYL_RISK_OVERRIDE", False),
+            # R3: the families a substring `KEY|TOKEN|SECRET|PASS` list missed.
+            ("SENTRY_DSN", True),
+            ("SIBYL_BASIC_AUTH", True),
+            ("SIBYL_GH_CREDENTIAL", True),
+            ("SIBYL_PRIVATE_PEM", True),
+            ("SIBYL_SIGNING_ALG", True),
+            ("SIBYL_BEARER", True),
+            ("SIBYL_CA_CERT", True),
+            ("SIBYL_SESSION_COOKIE", True),
+            ("SIBYL_DB_PWD", True),
+            ("SIBYL_WEBHOOK_URL", True),
+            ("SIBYL_DB_PASSWD", True),
+            ("SIBYL_SIGNING_KEY", True),
+            ("SIBYL_APIKEY", True),
+            # ...and the two the fix must NOT over-redact. A gate bypass and a
+            # keyword list are exactly the flags a reader needs to SEE.
+            ("SIBYL_DEEP_HEDGER_BYPASS_GATE", False),
+            ("SIBYL_SCOUT_KEYWORDS", False),
         ],
     )
     def test_secret_named(self, name, secret):
@@ -490,7 +508,12 @@ class TestSectionsAndContract:
 
 
 class TestFlags:
-    def test_secret_named_flag_is_omitted_and_counted(self):
+    def test_secret_named_flag_is_marked_and_counted(self):
+        """R3. `--json` is local and KEEPS the names; the brief omits them.
+
+        The probe therefore marks rather than deletes — the renderer is what
+        drops them, and only from the form that leaves the machine.
+        """
         files = {
             ENV_FILE: "SIBYL_DASHBOARD_TOKEN=abc\nSIBYL_RISK_OVERRIDE=1\nSIBYL_APNS_KEY_ID=k\n",
             f"{PROC}/7/environ": environ("SIBYL_INCIDENTS_GH_TOKEN=t", "SIBYL_RISK_OVERRIDE=1"),
@@ -498,13 +521,16 @@ class TestFlags:
         probe, _, _ = build(system=[running("sibyl-a.service", 7)], files=files)
         flags = by_section(probe)["flags"]
         assert flags.severity is Severity.OK
-        assert set(flags.measured["flags"]) == {"SIBYL_RISK_OVERRIDE"}
+        table = flags.measured["flags"]
+        assert table["SIBYL_RISK_OVERRIDE"]["secret_named"] is False
+        assert [n for n, r in table.items() if r["secret_named"]] == [
+            "SIBYL_APNS_KEY_ID",
+            "SIBYL_DASHBOARD_TOKEN",
+            "SIBYL_INCIDENTS_GH_TOKEN",
+        ]
         assert flags.measured["secret_named_omitted"] == 3
-        rendered = repr(flags.measured)
-        for leaked in ("TOKEN", "KEY_ID", "abc"):
-            assert leaked not in rendered.replace("secret_name_markers", "").replace(
-                "'KEY', 'TOKEN', 'SECRET', 'PASS'", ""
-            ), leaked
+        # Values never appear anywhere, secret-named or not.
+        assert "abc" not in repr(flags.measured)
 
     def test_values_never_appear(self):
         files = {
@@ -529,12 +555,20 @@ class TestFlags:
         )
         flags = by_section(probe)["flags"]
         table = flags.measured["flags"]
+        # R5: keyed by (scope, name) — ~200 sibyl unit FILES exist in both scopes
+        # on gmk, so a bare name cannot say which twin carried the flag.
         assert table["SIBYL_ONLY_IN_UNIT"] == {
             "env_file": "unset",
-            "units": ["sibyl-a.service", "sibyl-b.service"],
+            "secret_named": False,
+            "units": ["sibyl-a.service[system]", "sibyl-b.service[user]"],
         }
-        assert table["SIBYL_A"] == {"env_file": "set", "units": ["sibyl-a.service"]}
+        assert table["SIBYL_A"] == {
+            "env_file": "set",
+            "secret_named": False,
+            "units": ["sibyl-a.service[system]"],
+        }
         assert flags.measured["units_examined"] == 2, "timers have no environ to read"
+        assert flags.measured["units_running"] == 2
         assert "absent from the env file" in (flags.inferred or "")
 
     def test_env_file_permission_denied_falls_back_to_sudo(self):
@@ -558,7 +592,10 @@ class TestFlags:
         assert flags.severity is Severity.ERROR
         assert flags.measured["env_file_readable"] is False
         assert flags.measured["unmeasurable_count"] == 1
-        assert "sudo -n cat" in flags.measured["unmeasurable"][0]
+        # R9: the brief-facing reason is a CLASSIFIED token — an exception string
+        # here carries paths, hosts and users into an external provider's prompt.
+        assert flags.measured["unmeasurable"] == {"env_file": "auth_failed"}
+        assert "sudo -n cat" in flags.measured["unmeasurable_detail"]["env_file"]
         # What COULD be read is still reported, labelled honestly.
         assert flags.measured["flags"]["SIBYL_FROM_UNIT"]["env_file"] == "unknown"
 
@@ -566,9 +603,33 @@ class TestFlags:
         probe, _, _ = build(absent=True, files={ENV_FILE: "SIBYL_A=1\n"})
         flags = by_section(probe)["flags"]
         assert flags.severity is Severity.ERROR
-        assert flags.measured["flags"]["SIBYL_A"] == {"env_file": "set", "units": []}
+        assert flags.measured["flags"]["SIBYL_A"] == {
+            "env_file": "set",
+            "secret_named": False,
+            "units": [],
+        }
         assert flags.measured["units_examined"] == 0
-        assert "running units unknown" in flags.measured["unmeasurable"][0]
+        assert flags.measured["units_running"] == 0
+        assert flags.measured["unmeasurable"] == {
+            "units_system": "not_found",
+            "units_user": "not_found",
+        }
+
+    def test_one_unreadable_scope_makes_flags_an_error_naming_that_scope(self):
+        """R5. `snap.measurable` is 'at least one scope answered', so a whole
+        unreadable scope rendered OK with unmeasurable_count=0 — its units'
+        flags looked absent and the denominator silently shrank."""
+        files = {ENV_FILE: "SIBYL_A=1\n", f"{PROC}/7/environ": environ("SIBYL_A=1")}
+        probe, _, _ = build(
+            system=[running("sibyl-a.service", 7)],
+            fail_scopes=frozenset({"user"}),
+            files=files,
+        )
+        flags = by_section(probe)["flags"]
+        assert flags.severity is Severity.ERROR
+        assert flags.measured["unmeasurable"] == {"units_user": "connection_refused"}
+        assert "user scope" in flags.measured["unmeasurable_detail"]["units_user"]
+        assert "units_user" in flags.headline
 
     def test_unreadable_environ_is_named_not_folded_in_as_empty(self):
         files = {ENV_FILE: "SIBYL_A=1\n", f"{PROC}/7/environ": environ("SIBYL_A=1")}
@@ -577,8 +638,24 @@ class TestFlags:
         )
         flags = by_section(probe)["flags"]
         assert flags.severity is Severity.OK
+        assert flags.measured["units_running"] == 2, "the DENOMINATOR is what was running"
         assert flags.measured["units_examined"] == 1
-        assert list(flags.measured["units_unreadable"]) == ["sibyl-b.service"]
+        assert flags.measured["units_unreadable"] == {"sibyl-b.service[system]": "not_found"}
+
+    def test_a_running_unit_without_a_pid_is_not_counted_as_examinable(self):
+        """R17. `main_pid is None or is_timer` also selected a DEAD service with a
+        stale pid; the denominator must be running services that have a process."""
+        probe, _, _ = build(
+            system=[
+                unit("sibyl-dead.service", active="inactive", sub="dead", main_pid=7),
+                timer("sibyl-t.timer"),
+            ],
+            files={ENV_FILE: "SIBYL_A=1\n", f"{PROC}/7/environ": environ("SIBYL_X=1")},
+        )
+        flags = by_section(probe)["flags"]
+        assert flags.measured["units_running"] == 0
+        assert flags.measured["units_examined"] == 0
+        assert "SIBYL_X" not in flags.measured["flags"]
 
 
 # ---------------------------------------------------------------------------
@@ -629,7 +706,8 @@ class TestUnits:
         )
         units = by_section(probe)["units"]
         assert units.severity is Severity.ERROR
-        assert "user" in units.measured["unmeasurable"]
+        assert units.measured["unmeasurable"] == {"user": "connection_refused"}
+        assert "No medium found" in units.measured["unmeasurable_detail"]["user"]
         assert units.measured["system_units"] == 1
         assert "absent below, not inactive" in (units.inferred or "")
 
@@ -639,6 +717,8 @@ class TestUnits:
         assert units.severity is Severity.ERROR
         assert units.measured["units"] == []
         assert units.measured["unmeasurable_count"] == 2
+        assert units.measured["unmeasurable"] == {"system": "not_found", "user": "not_found"}
+        assert "not found on PATH" in units.measured["unmeasurable_detail"]["system"]
         assert "UNMEASURABLE" in units.headline
         assert "macOS" in (units.inferred or "")
 
@@ -697,7 +777,22 @@ class TestRegistry:
         reg = by_section(probe)["registry"]
         assert reg.severity is Severity.ERROR
         assert "production" not in reg.measured, "an unreadable registry must not render None rows"
-        assert reg.measured["unmeasurable"] == ["ConnectionError: pg down"]
+        assert reg.measured["unmeasurable"] == ["connection_refused"]
+        assert reg.measured["unmeasurable_detail"] == ["ConnectionError: pg down"]
+
+    def test_an_unreadable_backend_is_unknown_not_json(self):
+        """R17. Falling back to 'json' ASSERTS the very thing this section settles."""
+
+        class NoBackend:
+            def get_production(self, domain):
+                return None
+
+            def list_all(self):
+                return []
+
+        probe, _, _ = build(registry=NoBackend())
+        reg = by_section(probe)["registry"]
+        assert reg.measured["backend"] == "unknown"
 
 
 # ---------------------------------------------------------------------------
@@ -758,14 +853,27 @@ class TestLedger:
         assert ledger.severity is Severity.ERROR
         assert ledger.measured["rows_examined"] == 0
         assert "domains" in ledger.measured and isinstance(ledger.measured["domains"], list)
-        assert "connection refused" in ledger.measured["unmeasurable"][0]
+        # R9: the DB host/port/user must not ride an exception string into the brief.
+        assert ledger.measured["unmeasurable"] == ["connection_refused"]
+        assert "connection refused" in ledger.measured["unmeasurable_detail"][0]
         assert "must not infer zero rows" in (ledger.inferred or "")
 
     def test_missing_table_is_error(self):
         probe, _, _ = build(db=FakeDb(table_present=False))
         ledger = by_section(probe)["ledger"]
         assert ledger.severity is Severity.ERROR
-        assert "does not exist" in ledger.measured["unmeasurable"][0]
+        assert ledger.measured["unmeasurable"] == ["no_table"]
+        assert "does not exist" in ledger.measured["unmeasurable_detail"][0]
+
+    def test_every_db_read_carries_the_probe_timeout(self):
+        """R17. `timeout_seconds` bounded systemctl and nothing else — a
+        lock-blocked query could hang the probe past the hook's own watchdog."""
+        db = FakeDb()
+        probe, _, _ = build(db=db, sections=["ledger", "calendar"])
+        probe.run()
+        assert db.queries, "no query was issued"
+        for query in db.queries:
+            assert query.startswith("SET LOCAL statement_timeout = 5000;"), query
 
     def test_query_is_aggregate_only_and_excludes_backtests(self):
         db = FakeDb()
@@ -849,7 +957,8 @@ class TestCalendar:
         probe, _, _ = build(absent=True)
         cal = by_section(probe)["calendar"]
         assert cal.severity is Severity.ERROR
-        assert "retrain_timers" in cal.measured["unmeasurable"]
+        assert cal.measured["unmeasurable"] == {"retrain_timers": "not_found"}
+        assert "units section unmeasurable" in cal.measured["unmeasurable_detail"]["retrain_timers"]
         assert cal.measured["unmeasurable_count"] == 1
         # The parts that COULD be read are real, not blanked.
         assert cal.measured["civil_day"]["utc"] == "2026-09-10"

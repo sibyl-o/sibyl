@@ -198,6 +198,87 @@ def test_state_human_view_exits_zero_and_shows_the_sha():
     assert "sha256=" in result.output
 
 
+def _big_units_findings() -> list[Finding]:
+    """A fleet large enough that the budgeted brief truncates and the full one does not."""
+    rows = [
+        {
+            "name": f"sibyl-t-{i:03d}.timer",
+            "scope": "system",
+            "unit_file_state": "enabled",
+            "active_state": "active",
+            "sub_state": "waiting",
+            "main_pid": None,
+            "exec_main_start": "",
+            "next_elapse": "Sat 2026-09-12 12:00:14 EDT",
+            "last_trigger": "Sat 2026-09-05 12:08:07 EDT",
+        }
+        for i in range(300)
+    ]
+    return [
+        Finding(
+            probe="state",
+            severity=Severity.OK,
+            headline="units: synthetic fleet",
+            measured={
+                "section": "units",
+                "observed_at": "2026-09-10T12:00:00+00:00",
+                "system_units": len(rows),
+                "user_units": 0,
+                "timers_active": len(rows),
+                "units": rows,
+                "unmeasurable": {},
+                "unmeasurable_count": 0,
+            },
+        )
+    ]
+
+
+def test_state_human_view_prints_the_briefs_own_hash_not_a_second_one():
+    """R10. The human view rendered every section in full and then printed a sha
+    OF THAT full rendering — a hash of bytes nobody was shown, and a different
+    hash from the one `--brief` injects. One run, one quotable hash."""
+    human = _invoke_state(_big_units_findings())
+    brief = _invoke_state(_big_units_findings(), ["--brief"])
+    assert human.exit_code == 0 and brief.exit_code == 0
+    brief_sha = brief.output.rstrip().splitlines()[-1]
+    assert brief_sha.startswith("sha256=")
+    assert brief_sha in human.output
+    # The human view still shows what the brief had to cut.
+    assert "[truncated: " in brief.output
+    assert human.output.count("sibyl-t-299.timer") == 1
+
+
+def test_state_measured_at_is_stamped_after_the_read_not_before():
+    """R17. `measured=` is when the facts were taken; stamping first back-dates
+    the answer by however long the probe ran."""
+    import sibyl.cli.doctor_cli as mod
+    import sibyl.doctor as doctor_pkg
+
+    order: list[str] = []
+
+    class Recording(_FakeStateProbe):
+        findings = _state_findings(Severity.OK)
+
+        def run(self):
+            order.append("run")
+            return list(self.findings)
+
+    def stamp() -> str:
+        order.append("stamp")
+        return "2026-09-10T12:00:00+00:00"
+
+    monkey = pytest.MonkeyPatch()
+    try:
+        monkey.setattr(doctor_pkg, "StateProbe", Recording)
+        monkey.setattr(mod, "_utc_now_iso", stamp)
+        result = CliRunner().invoke(root_app, ["doctor", "state", "--brief"])
+    finally:
+        monkey.undo()
+    assert result.exit_code == 0, result.output
+    assert order == ["run", "stamp"]
+    assert "measured=2026-09-10T12:00:00+00:00" in result.output
+
+
 def test_state_crash_exits_one_and_says_so_in_brief_mode():
     result = _invoke_state([], ["--brief"], crash=RuntimeError("instrument broke"))
     assert result.exit_code == 1

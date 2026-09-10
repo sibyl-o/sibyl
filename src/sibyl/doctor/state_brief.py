@@ -32,11 +32,14 @@ from sibyl.doctor.probe import Finding
 #: Hard cap on the rendered brief, in bytes (UTF-8).
 BRIEF_CAP_BYTES = 8192
 
-#: Per-section budgets. They sum to 7,300 so header + footer + notices fit under
-#: the cap without the global guard ever engaging in normal operation.
+#: Per-section budgets. They sum to 7,700 so header + footer + notices fit under
+#: the cap without the global guard ever engaging in normal operation. ``units``
+#: is the largest because its rank-0 lines (every FAILED and every running
+#: service) are the ones a session most often quotes, and on gmk that is ~40
+#: lines before a single timer is rendered.
 SECTION_BUDGET_BYTES: Mapping[str, int] = {
     "flags": 1400,
-    "units": 3300,
+    "units": 3700,
     "registry": 500,
     "ledger": 1100,
     "calendar": 1000,
@@ -45,9 +48,28 @@ SECTION_BUDGET_BYTES: Mapping[str, int] = {
 #: Names shown inline for a long list (the rest is a count; the full list is in --json).
 _INLINE_NAMES = 5
 
-_TRUNCATION_RESERVE = 64  # bytes kept back in each section for its own notice
+#: Body-line ranks WITHIN a section. ``_fit`` drops the highest rank first, so a
+#: budget squeeze eats waiting timers before it touches a FAILED or a running
+#: unit. It was a plain prefix cut: on gmk that hid 7 of 39 running services and
+#: every ``sibyl-settle-*`` — the settle-path liveness this probe exists for —
+#: and a reader could not tell "omitted" from "absent".
+RANK_KEEP = 0
+RANK_DROP_FIRST = 1
+
+#: Notice worst case: 5-digit count + noun + a 64-hex digest of the omitted lines.
+_TRUNCATION_RESERVE = 160
 _SHA_LINE_BYTES = len("sha256=") + 64 + 1
 _ORDER = ("flags", "units", "registry", "ledger", "calendar")
+
+#: Drop order for the GLOBAL guard, highest first. Ledger and calendar bodies
+#: outrank flags/units/registry bodies, and section headers are the last resort
+#: — the guard used to pop from the end of the document, which made CALENDAR
+#: (the section that dates everything else) the first casualty.
+_GLOBAL_RANK_HEADER = 0
+_GLOBAL_RANK_DATED = 1  # ledger, calendar
+_GLOBAL_RANK_BODY = 2
+_GLOBAL_RANK_LOW = 3  # a section's own drop-first lines
+_DATED_SECTIONS = ("ledger", "calendar")
 
 
 @dataclass
@@ -56,6 +78,7 @@ class _Line:
 
     shown: str
     hashed: str
+    rank: int = _GLOBAL_RANK_HEADER
 
 
 @dataclass
@@ -69,12 +92,21 @@ class SectionText:
     observed: str
     header: str  # static header tail, hashed
     lines: list[str] = field(default_factory=list)
-    unit_noun: str = "lines"
+    unit_noun: str = "line"  # SINGULAR; the notice pluralises on the count
+    ranks: list[int] = field(default_factory=list)
+
+    def add(self, text: str, rank: int = RANK_KEEP) -> None:
+        self.lines.append(text)
+        self.ranks.append(rank)
+
+    def rank_at(self, index: int) -> int:
+        """Rank of a body line. Lines appended straight to ``lines`` are rank 0."""
+        return self.ranks[index] if index < len(self.ranks) else RANK_KEEP
 
     def header_line(self) -> _Line:
         shown = f"## {self.section} observed={self.observed} {self.header}".rstrip()
         hashed = f"## {self.section} {self.header}".rstrip()
-        return _Line(shown, hashed)
+        return _Line(shown, hashed, _GLOBAL_RANK_HEADER)
 
 
 # ---------------------------------------------------------------------------
@@ -92,6 +124,9 @@ def short_systemd_ts(raw: Any) -> str:
         return f"{parts[1]} {parts[2][:5]} {parts[3]}"
     return text
 
+
+#: The footer contract, mirrored by the panel bridge and the injection script.
+_SHA_FOOTER = re.compile(r"^sha256=[0-9a-f]{64}\s*$")
 
 _ISO_MINUTE = re.compile(
     r"^(?P<minute>\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(?P<zone>Z|[+-]\d{2}:?\d{2})?$"
@@ -118,7 +153,24 @@ def short_iso(raw: Any) -> str:
 
 
 def _unit_short(name: str) -> str:
-    return name.removesuffix(".service")
+    """``sibyl-a.service[system]`` -> ``sibyl-a[system]``; the scope stays."""
+    base, sep, scope = name.partition("[")
+    return base.removesuffix(".service") + (sep + scope if sep else "")
+
+
+#: A DB identity whose host is one of these is THIS box's database, not gmk's.
+_LOCAL_DB_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+
+
+def db_locality(identity: Any) -> str:
+    """`` (local docker, NOT gmk)`` when the handle points at this box.
+
+    A Mac run reads the local ``sibyl_test`` on 5433 and renders its counts
+    under an ``OK`` header, which is indistinguishable from a gmk read unless
+    the caveat travels WITH the number.
+    """
+    host = str(identity or "").split(":", 1)[0].strip().lower()
+    return " (local docker, NOT gmk)" if host in _LOCAL_DB_HOSTS else ""
 
 
 # ---------------------------------------------------------------------------
@@ -133,26 +185,45 @@ def _unmeasurable_lines(measured: Mapping[str, Any]) -> list[str]:
     return [f"UNMEASURABLE: {p}" for p in problems]
 
 
+def _flag_sort_key(item: tuple[str, Mapping[str, Any]]) -> tuple[int, int, str]:
+    """Interestingness, so a truncation keeps the ODD flags, not the alphabetical head.
+
+    A flag set in a unit but not in the env file is the claim-1 case the probe
+    exists for; a flag carried by 2 of 39 units is odder than one carried by all
+    39. Both survive a squeeze; the uniform tail is what goes.
+    """
+    name, row = item
+    return (0 if row.get("env_file") == "unset" else 1, len(row.get("units") or []), name)
+
+
 def _render_flags(m: Mapping[str, Any]) -> SectionText:
     flags: Mapping[str, Mapping[str, Any]] = m.get("flags") or {}
     examined = int(m.get("units_examined") or 0)
+    running = int(m.get("units_running") or 0)
+    unreadable = m.get("units_unreadable") or {}
     header = (
         f"env_file={m.get('env_file')} readable={str(m.get('env_file_readable')).lower()} "
-        f"units_examined={examined} secret_named_omitted={m.get('secret_named_omitted', 0)}"
+        f"units_running={running} units_examined={examined} "
+        f"units_unreadable={len(unreadable)} "
+        f"secret_named_omitted={m.get('secret_named_omitted', 0)}"
     )
-    lines = _unmeasurable_lines(m)
-    for name in sorted(flags):
-        row = flags[name]
+    text = SectionText("flags", str(m.get("observed_at", "")), header, unit_noun="flag")
+    for line in _unmeasurable_lines(m):
+        text.add(line)
+    # Secret-NAMED flags never reach the brief: this text is injected into
+    # external providers' prompts, where "SIBYL_DASHBOARD_TOKEN is set" is
+    # itself a security-posture fact. `--json` is local and keeps them.
+    visible = [(n, r) for n, r in flags.items() if not r.get("secret_named")]
+    for name, row in sorted(visible, key=_flag_sort_key):
         units = list(row.get("units") or [])
         carried = f"units={len(units)}/{examined}"
         if 0 < len(units) <= 3:
-            carried += "[" + ",".join(_unit_short(u) for u in units) + "]"
-        lines.append(f"{name} file={row.get('env_file')} {carried}")
-    unreadable = m.get("units_unreadable") or {}
+            carried += "{" + ",".join(_unit_short(u) for u in units) + "}"
+        text.add(f"{name} file={row.get('env_file')} {carried}")
     if unreadable:
-        names = ",".join(sorted(unreadable))
-        lines.append(f"environ unreadable for {len(unreadable)} unit(s): {names}")
-    return SectionText("flags", str(m.get("observed_at", "")), header, lines, "flags")
+        names = ",".join(f"{u}={why}" for u, why in sorted(unreadable.items()))
+        text.add(f"environ unreadable for {len(unreadable)} unit(s): {names}")
+    return text
 
 
 def _is_timer(row: Mapping[str, Any]) -> bool:
@@ -176,16 +247,18 @@ def _render_units(m: Mapping[str, Any]) -> SectionText:
         f"running={m.get('running_services', 0)} failed={m.get('failed_units', 0)} "
         f"timers_active={m.get('timers_active', 0)} both_scopes={len(m.get('both_scopes') or [])}"
     )
-    lines = _unmeasurable_lines(m)
+    text = SectionText("units", str(m.get("observed_at", "")), header, unit_noun="unit")
+    for line in _unmeasurable_lines(m):
+        text.add(line)
     both = list(m.get("both_scopes") or [])
     if both:
         # gmk 2026-09-10: 200 unit files exist in both scopes. Listed in full this
         # one line is ~5 KB and would blank the whole section; the count is the
         # fact, the names are in --json.
-        lines.append(f"both-scopes: {len(both)} ({_inline_names(both)})")
-    # Summary lines FIRST, then one line per unit, grouped so the truncation —
-    # when it comes — eats whole unit lines from the least decisive group
-    # (active timers) and the "[truncated: N more units]" count stays exact.
+        text.add(f"both-scopes: {len(both)} ({_inline_names(both)})")
+    # Summary lines first, then one line per unit. Every FAILED and every running
+    # service is RANK_KEEP: those are the settle-path liveness facts, and a
+    # prefix cut hid seven of them on gmk. Waiting timers go first instead.
     failed = [r for r in rows if r.get("active_state") == "failed"]
     running = [r for r in rows if _is_running(r)]
     timers_active = [r for r in rows if _is_timer(r) and r.get("active_state") == "active"]
@@ -194,26 +267,27 @@ def _render_units(m: Mapping[str, Any]) -> SectionText:
     ]
     timers_other = [r for r in rows if _is_timer(r) and r not in timers_active and r not in failed]
     if services_other:
-        lines.append("services not running: " + _state_census(services_other))
+        text.add("services not running: " + _state_census(services_other))
     if timers_other:
-        lines.append("timers not active: " + _state_census(timers_other))
+        text.add("timers not active: " + _state_census(timers_other))
     for r in failed:
-        lines.append(
+        text.add(
             f"FAILED {r['name']}[{r['scope']}] {r.get('unit_file_state')} "
             f"since={short_systemd_ts(r.get('exec_main_start'))}"
         )
     for r in running:
-        lines.append(
+        text.add(
             f"running {_unit_short(str(r['name']))}[{r['scope']}] {r.get('unit_file_state')} "
             f"since={short_systemd_ts(r.get('exec_main_start'))}"
         )
     for r in timers_active:
         nxt = short_systemd_ts(r.get("next_elapse"))
         last = short_systemd_ts(r.get("last_trigger"))
-        lines.append(
-            f"timer {r['name']}[{r['scope']}] {r.get('unit_file_state')} next={nxt} last={last}"
+        text.add(
+            f"timer {r['name']}[{r['scope']}] {r.get('unit_file_state')} next={nxt} last={last}",
+            RANK_DROP_FIRST,
         )
-    return SectionText("units", str(m.get("observed_at", "")), header, lines, "units")
+    return text
 
 
 def _inline_names(names: Sequence[str]) -> str:
@@ -231,19 +305,30 @@ def _state_census(rows: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _render_registry(m: Mapping[str, Any]) -> SectionText:
+    backend = str(m.get("backend", "?"))
     header = (
-        f"backend={m.get('backend', '?')} dl_expert_tagged={m.get('dl_expert_tagged', '?')} "
+        f"backend={backend} dl_expert_tagged={m.get('dl_expert_tagged', '?')} "
         f"dl_expert_gate_count={m.get('dl_expert_gate_count', '?')}"
     )
-    lines = _unmeasurable_lines(m)
+    text = SectionText("registry", str(m.get("observed_at", "")), header, unit_noun="domain")
+    for line in _unmeasurable_lines(m):
+        text.add(line)
+    if backend != "pg":
+        # The caveat lived only in `inferred`, which the brief never carries — so
+        # a Mac run injected `production=None` for eight domains under an OK
+        # header, which reads as a gmk fact and is not one.
+        text.add(
+            f"CAVEAT backend={backend}: THIS process's local registry, NOT gmk — "
+            "production=None below is not a gmk fact"
+        )
     production: Mapping[str, Any] = m.get("production") or {}
     for domain in sorted(production):
         entry = production[domain]
         if entry:
-            lines.append(f"{domain} production={entry.get('model_id')} v{entry.get('version')}")
+            text.add(f"{domain} production={entry.get('model_id')} v{entry.get('version')}")
         else:
-            lines.append(f"{domain} production=None")
-    return SectionText("registry", str(m.get("observed_at", "")), header, lines, "domains")
+            text.add(f"{domain} production=None")
+    return text
 
 
 def _render_ledger(m: Mapping[str, Any]) -> SectionText:
@@ -252,11 +337,14 @@ def _render_ledger(m: Mapping[str, Any]) -> SectionText:
     # db_now is a CLOCK, not a value: it rides in the observed slot so a ledger
     # that has not changed hashes the same across two reads a day apart.
     observed = f"{m.get('observed_at', '')} db_now={short_iso(m.get('db_now'))}"
-    header = f"db={m.get('database', '?')} non_backtest zero_row_domains={len(zero)}"
-    lines = _unmeasurable_lines(m)
+    identity = m.get("database", "?")
+    header = f"db={identity}{db_locality(identity)} non_backtest zero_row_domains={len(zero)}"
+    text = SectionText("ledger", observed, header, unit_noun="domain")
+    for line in _unmeasurable_lines(m):
+        text.add(line)
     for domain in sorted(domains):
         t = domains[domain]
-        lines.append(
+        text.add(
             f"{domain} rows={t.get('rows', 0)} settled={t.get('settled', 0)} "
             f"open={t.get('unsettled', 0)} "
             f"oldest_open={short_iso(t.get('oldest_unsettled_predicted_at'))} "
@@ -264,30 +352,33 @@ def _render_ledger(m: Mapping[str, Any]) -> SectionText:
             f"newest_settled={short_iso(t.get('newest_settled_at'))}"
         )
     if m.get("truncated"):
-        lines.append("[domain rows hit the query LIMIT — junk domains present]")
-    return SectionText("ledger", observed, header, lines, "domains")
+        text.add("[domain rows hit the query LIMIT — junk domains present]")
+    return text
 
 
 def _render_calendar(m: Mapping[str, Any]) -> SectionText:
     # now_utc is the clock the civil days were derived from — a stamp, not a value.
     observed = f"{m.get('observed_at', '')} now_utc={short_iso(m.get('now_utc'))}"
-    header = ""
-    lines = _unmeasurable_lines(m)
+    text = SectionText("calendar", observed, "", unit_noun="line")
+    for line in _unmeasurable_lines(m):
+        text.add(line)
     civil: Mapping[str, str] = m.get("civil_day") or {}
     if civil:
-        lines.append("civil " + " ".join(f"{k}={v}" for k, v in sorted(civil.items())))
+        text.add("civil " + " ".join(f"{k}={v}" for k, v in sorted(civil.items())))
     nfl: Mapping[str, Any] = m.get("nfl") or {}
     if nfl:
         extra = ""
         if nfl.get("season") is not None:
             extra = f" season={nfl.get('season')} week={nfl.get('week')} game={nfl.get('game_id')}"
-        lines.append(
+        identity = nfl.get("database", "?")
+        text.add(
             f"nfl next_kickoff={short_iso(nfl.get('next_kickoff'))} "
-            f"future_games={nfl.get('future_games', 0)}{extra} db={nfl.get('database', '?')}"
+            f"future_games={nfl.get('future_games', 0)}{extra} "
+            f"db={identity}{db_locality(identity)}"
         )
     fomc: Mapping[str, Any] = m.get("fomc") or {}
     if fomc:
-        lines.append(
+        text.add(
             f"fomc next={short_iso(fomc.get('next'))} "
             f"calendar_ends={short_iso(fomc.get('calendar_last_entry'))}"
         )
@@ -295,16 +386,16 @@ def _render_calendar(m: Mapping[str, Any]) -> SectionText:
     for name in sorted(timers):
         rows = timers[name]
         if not rows:
-            lines.append(f"timer {name} ABSENT in both scopes")
+            text.add(f"timer {name} ABSENT in both scopes")
             continue
         for r in rows:
             nxt = short_systemd_ts(r.get("next_elapse"))
             last = short_systemd_ts(r.get("last_trigger"))
-            lines.append(
+            text.add(
                 f"timer {name}[{r.get('scope')}] {r.get('unit_file_state')} "
                 f"{r.get('active_state')}/{r.get('sub_state')} next={nxt} last={last}"
             )
-    return SectionText("calendar", observed, header, lines, "lines")
+    return text
 
 
 _RENDERERS = {
@@ -336,25 +427,54 @@ def _nbytes(text: str) -> int:
     return len(text.encode("utf-8"))
 
 
+def _plural(noun: str, count: int) -> str:
+    return noun if count == 1 else f"{noun}s"
+
+
+def omitted_digest(lines: Iterable[str]) -> str:
+    """sha256 over the lines a truncation dropped.
+
+    Without it the footer hash is blind to everything below the cut: a unit that
+    failed inside the omitted tail would leave the brief byte-identical, and the
+    hash is documented as "the rendered facts changed". The digest rides IN the
+    notice, so it is itself hashed.
+    """
+    digest = hashlib.sha256()
+    for line in lines:
+        digest.update(line.encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
 def _fit(section: SectionText, budget: int | None) -> list[str]:
-    """Body lines that fit the budget, plus a truncation notice if any were cut."""
+    """Body lines that fit the budget, plus a truncation notice if any were cut.
+
+    Lines are chosen by RANK, not position: rank-0 lines are taken first (in
+    order), then rank-1, so a squeeze eats waiting timers rather than the
+    running services above them. An oversized line is SKIPPED, not treated as
+    the end of the section — one 5 KB `both-scopes` line used to blank
+    everything after it.
+    """
     if budget is None:
         return list(section.lines)
     header_cost = _nbytes(section.header_line().shown) + 1
     remaining = budget - header_cost - _TRUNCATION_RESERVE
-    kept: list[str] = []
-    for line in section.lines:
-        cost = _nbytes(line) + 1
+    order = sorted(range(len(section.lines)), key=lambda i: (section.rank_at(i), i))
+    kept: set[int] = set()
+    for index in order:
+        cost = _nbytes(section.lines[index]) + 1
         if cost > remaining:
-            break
-        kept.append(line)
+            continue
+        kept.add(index)
         remaining -= cost
-    dropped = len(section.lines) - len(kept)
-    if dropped:
-        kept.append(
-            f"[truncated: {dropped} more {section.unit_noun} not shown; full table in --json]"
-        )
-    return kept
+    if len(kept) == len(section.lines):
+        return list(section.lines)
+    omitted = [line for i, line in enumerate(section.lines) if i not in kept]
+    notice = (
+        f"[truncated: {len(omitted)} more {_plural(section.unit_noun, len(omitted))} not shown "
+        f"(omitted sha256={omitted_digest(omitted)}); full table in --json]"
+    )
+    return [section.lines[i] for i in sorted(kept)] + [notice]
 
 
 def content_sha256(lines: Iterable[_Line]) -> str:
@@ -392,26 +512,39 @@ def render_brief(
     for section in sections:
         lines.append(section.header_line())
         budget = budgets.get(section.section) if budgets is not None else None
-        lines.extend(_Line(body, body) for body in _fit(section, budget))
+        base = _GLOBAL_RANK_DATED if section.section in _DATED_SECTIONS else _GLOBAL_RANK_BODY
+        by_text = {text: section.rank_at(i) for i, text in enumerate(section.lines)}
+        for body in _fit(section, budget):
+            rank = _GLOBAL_RANK_LOW if by_text.get(body, RANK_KEEP) else base
+            lines.append(_Line(body, body, rank))
 
     # Global guard. The budgets keep this from engaging in practice, but the cap
     # is a promise to the prompt, not to the budgets table, so it is enforced
-    # here regardless — and the notice itself is counted.
+    # here regardless — and the notice itself is counted. Victims come off the
+    # HIGHEST rank first (a section's own drop-first lines, then ordinary bodies,
+    # then ledger/calendar, and only last a header): popping from the end of the
+    # document made calendar — which dates every other section — go first.
     limit = cap - _SHA_LINE_BYTES
     total = sum(_nbytes(line.shown) + 1 for line in lines)
     if total > limit:
         limit -= _nbytes("[brief truncated: 99999 lines dropped to fit 99999 bytes]") + 1
-        dropped = 0
-        while total > limit and len(lines) > 1:
-            victim = lines.pop()
-            total -= _nbytes(victim.shown) + 1
-            dropped += 1
-        notice = f"[brief truncated: {dropped} lines dropped to fit {cap} bytes]"
-        lines.append(_Line(notice, notice))
+        order = sorted(range(len(lines)), key=lambda i: (-lines[i].rank, -i))
+        doomed: set[int] = set()
+        for index in order:
+            if total <= limit or index == 0:
+                break
+            doomed.add(index)
+            total -= _nbytes(lines[index].shown) + 1
+        notice = f"[brief truncated: {len(doomed)} lines dropped to fit {cap} bytes]"
+        lines = [line for i, line in enumerate(lines) if i not in doomed]
+        lines.append(_Line(notice, notice, _GLOBAL_RANK_HEADER))
 
     sha = content_sha256(lines)
     rendered = "\n".join(line.shown for line in lines) + f"\nsha256={sha}\n"
-    assert _nbytes(rendered) <= cap, (_nbytes(rendered), cap)
+    if _nbytes(rendered) > cap:
+        # A raise, not an assert: `python -O` strips asserts, and the cap is a
+        # promise to the prompt, not a debugging aid.
+        raise ValueError(f"rendered brief is {_nbytes(rendered)} bytes, over the {cap} cap")
     return rendered
 
 
@@ -427,17 +560,22 @@ def parse_stamp(brief: str) -> tuple[str, str]:
         for token in stripped[0].split():
             if token.startswith("measured="):
                 measured = token.removeprefix("measured=")
-        last = stripped[-1]
-        if last.startswith("sha256="):
-            sha = last.removeprefix("sha256=").strip()
+        # The bridge validates 64 hex; so does this, or the two disagree about
+        # what counts as stamped and `sha256=oops` reads as a real stamp here.
+        if _SHA_FOOTER.match(stripped[-1]):
+            sha = stripped[-1].removeprefix("sha256=").strip()
     return measured, sha
 
 
 __all__ = [
     "BRIEF_CAP_BYTES",
+    "RANK_DROP_FIRST",
+    "RANK_KEEP",
     "SECTION_BUDGET_BYTES",
     "SectionText",
     "content_sha256",
+    "db_locality",
+    "omitted_digest",
     "parse_stamp",
     "render_brief",
     "section_text",

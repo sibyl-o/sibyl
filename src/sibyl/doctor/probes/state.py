@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -67,10 +67,36 @@ DOMAINS: tuple[str, ...] = (
     "weather",
 )
 
-#: A flag whose NAME carries one of these is omitted from the name list entirely
-#: and only counted. Presence of ``SIBYL_DASHBOARD_TOKEN`` is itself a fact worth
-#: not broadcasting into a prompt that leaves the machine.
-SECRET_NAME_MARKERS: tuple[str, ...] = ("KEY", "TOKEN", "SECRET", "PASS")
+#: A flag whose NAME carries one of these is omitted from the ``--brief`` (the
+#: form that LEAVES the machine, into an external provider's prompt) and only
+#: counted; ``--json`` is local and keeps it. Presence of
+#: ``SIBYL_DASHBOARD_TOKEN`` is itself a security-posture fact worth not
+#: broadcasting.
+#:
+#: Substring markers. ``PASS`` was one of these and hid every ``*_BYPASS_*``
+#: flag — a gate bypass is exactly the kind of flag a reader must see — so the
+#: password family is spelled out instead.
+SECRET_NAME_MARKERS: tuple[str, ...] = (
+    "PASSWORD",
+    "PASSWD",
+    "PWD",
+    "SECRET",
+    "TOKEN",
+    "DSN",
+    "AUTH",
+    "CREDENTIAL",
+    "PRIVATE",
+    "SIGNING",
+    "BEARER",
+    "CERT",
+    "COOKIE",
+    "URL",
+)
+
+#: ``KEY`` cannot be a substring marker (it would hide ``SIBYL_KEYWORDS``), so it
+#: matches only as an underscore-delimited token — ``_KEY``, ``KEY_``, or a name
+#: that ends in ``KEY``.
+_SECRET_KEY_TOKEN = "KEY"
 
 #: The two weekly-retrain timers the calendar section always names, so that
 #: "when does the next retrain fire?" survives the units section's truncation.
@@ -166,7 +192,62 @@ ReadText = Callable[[str], str]
 
 def is_secret_named(name: str) -> bool:
     upper = name.upper()
-    return any(marker in upper for marker in SECRET_NAME_MARKERS)
+    if any(marker in upper for marker in SECRET_NAME_MARKERS):
+        return True
+    return _SECRET_KEY_TOKEN in upper.split("_") or upper.endswith(_SECRET_KEY_TOKEN)
+
+
+#: Classified, non-leaking reasons. An exception string carries the DB host,
+#: port and user; the brief goes to external providers, so only the token below
+#: is rendered there and the full text stays in ``--json`` (which is local).
+REASON_TOKENS: tuple[str, ...] = (
+    "timeout",
+    "connection_refused",
+    "auth_failed",
+    "no_table",
+    "not_found",
+    "other",
+)
+
+_REASON_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("timeout", ("timed out", "timeout")),
+    ("no_table", ("does not exist", "no such table", "undefinedtable")),
+    (
+        "auth_failed",
+        ("password", "authentication", "permission denied", "not permitted", "unauthor"),
+    ),
+    (
+        "connection_refused",
+        ("connection refused", "could not connect", "failed to connect", "econnrefused"),
+    ),
+    ("not_found", ("not found", "no such file")),
+)
+
+
+#: An exception whose MESSAGE says nothing (``ConnectionError("pg down")``) still
+#: has a type that does. Consulted only after the message patterns, so a specific
+#: message always wins over a generic class.
+_REASON_BY_EXC_TYPE: Mapping[str, str] = {
+    "TimeoutError": "timeout",
+    "ConnectionRefusedError": "connection_refused",
+    "ConnectionError": "connection_refused",
+    "PermissionError": "auth_failed",
+    "FileNotFoundError": "not_found",
+}
+
+
+def classify_reason(detail: Any) -> str:
+    """One of :data:`REASON_TOKENS` for a failure detail. Never echoes the detail."""
+    text = str(detail).lower()
+    for token, needles in _REASON_PATTERNS:
+        if any(needle in text for needle in needles):
+            return token
+    if isinstance(detail, BaseException):
+        for cls in type(detail).__mro__:
+            by_type = _REASON_BY_EXC_TYPE.get(cls.__name__)
+            if by_type is not None:
+                return by_type
+    return "other"
 
 
 def flag_names_from_env_file(text: str) -> set[str]:
@@ -309,6 +390,16 @@ def parse_show(stdout: str, scope: str) -> list[UnitState]:
             )
         )
     return units
+
+
+def _unit_key(scope: str, name: str) -> str:
+    """``name[scope]`` — the identity a unit actually has.
+
+    ~200 sibyl unit FILES exist in both scopes on gmk, and a drop-in on one is a
+    silent no-op on its twin, so a bare name is ambiguous wherever it is used as
+    a key.
+    """
+    return f"{name}[{scope}]"
 
 
 def _stamp(value: Any) -> Any:
@@ -482,6 +573,22 @@ class StateProbe:
             self._db = self._db_factory()
         return self._db
 
+    def _db_fetch(self, query: str, params: tuple[Any, ...] | None = None) -> list[dict[str, Any]]:
+        """Every DB read the probe makes, under the SAME deadline as its subprocesses.
+
+        ``timeout_seconds`` bounded ``systemctl`` and nothing else: a wedged or
+        lock-blocked database could hang the whole probe indefinitely, and the
+        injection hook's watchdog would then be the only thing that ended it —
+        turning a slow query into "no live state this session". ``SET LOCAL``
+        scopes the deadline to this statement's transaction, so it cannot leak
+        onto a pooled connection a trading daemon reuses.
+        """
+        ms = max(1, int(self._timeout_seconds * 1000))
+        rows: list[dict[str, Any]] = self._resolve_db().fetch_all_dicts(
+            f"SET LOCAL statement_timeout = {ms};\n{query}", params
+        )
+        return rows
+
     def _db_identity(self) -> str:
         """``host:port/dbname`` of the handle in use — never the password.
 
@@ -556,41 +663,58 @@ class StateProbe:
 
     def _flags(self) -> Finding:
         observed = self._observed()
-        problems: list[str] = []
+        problems: dict[str, str] = {}  # part -> classified token
+        detail: dict[str, str] = {}  # part -> full text (--json only)
 
         env_names: set[str] | None
         try:
             env_names = flag_names_from_env_file(self._read_file(self._env_file))
         except OSError as exc:
             env_names = None
-            problems.append(f"{self._env_file}: {exc}")
+            problems["env_file"] = classify_reason(exc)
+            detail["env_file"] = f"{self._env_file}: {exc}"
 
         snap = self._units_snapshot()
-        unit_names: dict[str, set[str]] = {}
+        # A scope that did not answer shrinks the DENOMINATOR silently: the flags
+        # it carries look absent and `units_examined` still reads as a clean
+        # total. Any unreadable scope makes this section an ERROR, named.
+        for scope, why in sorted(snap.problems.items()):
+            problems[f"units_{scope}"] = classify_reason(why)
+            detail[f"units_{scope}"] = f"{scope} scope: {why}"
+
+        # Keyed by (scope, name): ~200 sibyl unit FILES exist in both scopes on
+        # gmk, so a name alone cannot say which twin carried the flag.
+        unit_names: dict[tuple[str, str], set[str]] = {}
         unreadable: dict[str, str] = {}
-        if snap.measurable:
-            for unit in snap.units:
-                if unit.main_pid is None or unit.is_timer:
-                    continue
-                path = f"{self._proc_root}/{unit.main_pid}/environ"
-                try:
-                    unit_names[unit.name] = flag_names_from_environ(self._read_file(path))
-                except OSError as exc:
-                    unreadable[unit.name] = str(exc)
-        else:
-            problems.append("running units unknown: " + "; ".join(snap.problems.values()))
+        unreadable_detail: dict[str, str] = {}
+        running_with_pid = [u for u in snap.units if u.is_running and u.main_pid is not None]
+        for unit in running_with_pid:
+            path = f"{self._proc_root}/{unit.main_pid}/environ"
+            try:
+                unit_names[(unit.scope, unit.name)] = flag_names_from_environ(self._read_file(path))
+            except OSError as exc:
+                unreadable[_unit_key(unit.scope, unit.name)] = classify_reason(exc)
+                unreadable_detail[_unit_key(unit.scope, unit.name)] = str(exc)
 
         seen: set[str] = set(env_names or set())
         for names in unit_names.values():
             seen |= names
-        secret = {n for n in seen if is_secret_named(n)}
         table: dict[str, dict[str, Any]] = {}
-        for flag in sorted(seen - secret):
+        for flag in sorted(seen):
             in_file = "unknown" if env_names is None else ("set" if flag in env_names else "unset")
             table[flag] = {
                 "env_file": in_file,
-                "units": sorted(u for u, names in unit_names.items() if flag in names),
+                # --brief omits these rows and counts them; --json is local and
+                # keeps them, so an operator can still see WHICH secret is set.
+                "secret_named": is_secret_named(flag),
+                "units": sorted(
+                    _unit_key(scope, name)
+                    for (scope, name), names in unit_names.items()
+                    if flag in names
+                ),
             }
+        secret_count = sum(1 for row in table.values() if row["secret_named"])
+        visible = {f: row for f, row in table.items() if not row["secret_named"]}
 
         severity = Severity.ERROR if problems else Severity.OK
         measured: dict[str, Any] = {
@@ -599,24 +723,28 @@ class StateProbe:
             "env_file": self._env_file,
             "env_file_readable": env_names is not None,
             "flags": table,
+            "units_running": len(running_with_pid),
             "units_examined": len(unit_names),
             "units_unreadable": unreadable,
-            "secret_named_omitted": len(secret),
+            "units_unreadable_detail": unreadable_detail,
+            "secret_named_omitted": secret_count,
             "secret_name_markers": list(SECRET_NAME_MARKERS),
             "unmeasurable": problems,
+            "unmeasurable_detail": detail,
             "unmeasurable_count": len(problems),
         }
         if problems:
-            headline = f"flags: UNMEASURABLE in part ({len(problems)} source(s) unreadable)"
+            headline = f"flags: UNMEASURABLE in part ({', '.join(sorted(problems))})"
             inferred = (
-                "Presence of a flag cannot be asserted or denied from this run — "
-                + "; ".join(problems)
+                "Presence of a flag cannot be asserted or denied from this run: "
+                + ", ".join(f"{part}={token}" for part, token in sorted(problems.items()))
+                + ". A scope that did not answer removes its units from the denominator."
             )
         else:
-            only_units = sorted(f for f, row in table.items() if row["env_file"] == "unset")
+            only_units = sorted(f for f, row in visible.items() if row["env_file"] == "unset")
             headline = (
-                f"{len(table)} SIBYL_* flags visible ({len(secret)} secret-named omitted), "
-                f"{len(unit_names)} running units examined"
+                f"{len(visible)} SIBYL_* flags visible ({secret_count} secret-named omitted "
+                f"from --brief), {len(unit_names)}/{len(running_with_pid)} running units read"
             )
             if only_units:
                 inferred = (
@@ -647,6 +775,7 @@ class StateProbe:
         running = [u for u in snap.units if u.is_running]
         failed = [u for u in snap.units if u.active_state == "failed"]
         timers_waiting = [u for u in snap.units if u.is_timer and u.active_state == "active"]
+        classified = {scope: classify_reason(why) for scope, why in snap.problems.items()}
         measured: dict[str, Any] = {
             "section": "units",
             "observed_at": observed,
@@ -657,7 +786,8 @@ class StateProbe:
             "timers_active": len(timers_waiting),
             "both_scopes": snap.both_scopes,
             "units": [u.as_row() for u in snap.units],
-            "unmeasurable": snap.problems,
+            "unmeasurable": classified,
+            "unmeasurable_detail": dict(snap.problems),
             "unmeasurable_count": len(snap.problems),
         }
         if not snap.measurable:
@@ -667,8 +797,8 @@ class StateProbe:
                 headline="units: UNMEASURABLE (no systemd manager answered in either scope)",
                 measured=measured,
                 inferred=(
-                    "No unit state was read; nothing here means 'all clear'. "
-                    + "; ".join(f"{scope}: {why}" for scope, why in sorted(snap.problems.items()))
+                    "No unit state was read; nothing here means 'all clear' — "
+                    + ", ".join(f"{scope}={why}" for scope, why in sorted(classified.items()))
                     + ". Expected on a macOS dev box; on gmk it is a fault."
                 ),
             )
@@ -682,7 +812,7 @@ class StateProbe:
                 inferred=(
                     f"{len(snap.units)} units read from the other scope; the {missing} scope "
                     "could not be read, so its units are absent below, not inactive — "
-                    + "; ".join(f"{s}: {why}" for s, why in sorted(snap.problems.items()))
+                    + ", ".join(f"{s}={why}" for s, why in sorted(classified.items()))
                 ),
             )
         collision = (
@@ -709,7 +839,9 @@ class StateProbe:
         process_backend = os.getenv("SIBYL_REGISTRY_BACKEND")
         try:
             registry = self._registry_factory()
-            backend = str(getattr(registry, "_backend", process_backend or "json"))
+            # Never guess 'json': a wrong backend label is exactly the claim this
+            # section exists to settle, so an unreadable one says so.
+            backend = str(getattr(registry, "_backend", None) or process_backend or "unknown")
             production: dict[str, dict[str, Any] | None] = {}
             for domain in DOMAINS:
                 entry = registry.get_production(domain)
@@ -730,7 +862,8 @@ class StateProbe:
                     "observed_at": observed,
                     "process_registry_backend": process_backend,
                     "domains": list(DOMAINS),
-                    "unmeasurable": [f"{type(exc).__name__}: {exc}"],
+                    "unmeasurable": [classify_reason(exc)],
+                    "unmeasurable_detail": [f"{type(exc).__name__}: {exc}"],
                     "unmeasurable_count": 1,
                 },
                 inferred=(
@@ -747,6 +880,7 @@ class StateProbe:
             "dl_expert_tagged": tagged,
             "dl_expert_gate_count": gate_count,
             "unmeasurable": [],
+            "unmeasurable_detail": [],
             "unmeasurable_count": 0,
         }
         with_prod = sorted(d for d, e in production.items() if e is not None)
@@ -783,11 +917,10 @@ class StateProbe:
         unmeasurable = self._ledger_unmeasurable()
         if unmeasurable is not None:
             return unmeasurable
-        db = self._resolve_db()
-        rows = db.fetch_all_dicts(_LEDGER_SQL)
+        rows = self._db_fetch(_LEDGER_SQL)
         db_now = rows[0].get("db_now") if rows else None
         if db_now is None:
-            probe_now = db.fetch_all_dicts(_DB_NOW_SQL)
+            probe_now = self._db_fetch(_DB_NOW_SQL)
             db_now = probe_now[0].get("db_now") if probe_now else None
 
         by_domain: dict[str, dict[str, Any]] = {}
@@ -839,6 +972,7 @@ class StateProbe:
                 "domains_with_rows_but_no_settlement": never_settled,
                 "truncated": len(rows) >= _MAX_LEDGER_DOMAIN_ROWS,
                 "unmeasurable": [],
+                "unmeasurable_detail": [],
                 "unmeasurable_count": 0,
             },
             inferred=(
@@ -853,14 +987,14 @@ class StateProbe:
         observed = self._observed()
         reason: str | None = None
         try:
-            db = self._resolve_db()
-            present = db.fetch_all_dicts(_TABLE_PRESENT_SQL, (_LEDGER_TABLE,))
+            present = self._db_fetch(_TABLE_PRESENT_SQL, (_LEDGER_TABLE,))
             if not present or not present[0].get("table_present"):
                 reason = f"{_LEDGER_TABLE} does not exist in this database"
         except Exception as exc:  # noqa: BLE001 - unreachable is a location
             reason = f"database unreachable ({type(exc).__name__}: {exc})"
         if reason is None:
             return None
+        token = classify_reason(reason)
         return Finding(
             probe=self.name,
             severity=Severity.ERROR,
@@ -871,12 +1005,15 @@ class StateProbe:
                 "database": self._db_identity(),
                 "domains": list(DOMAINS),
                 "rows_examined": 0,
-                "unmeasurable": [reason],
+                # The token, never the detail: an exception string here carries
+                # the DB host, port and user into a prompt that leaves the box.
+                "unmeasurable": [token],
+                "unmeasurable_detail": [reason],
                 "unmeasurable_count": 1,
             },
             inferred=(
                 "No per-domain counts were read. A reader must not infer zero rows from "
-                f"this — {reason}."
+                f"this — the read failed with {token} (full text in --json)."
             ),
         )
 
@@ -885,8 +1022,15 @@ class StateProbe:
     def _calendar(self) -> Finding:
         observed = self._observed()
         now = self._now()
-        problems: dict[str, str] = {}
+        problems: dict[str, str] = {}  # part -> classified token
+        detail: dict[str, str] = {}  # part -> full text (--json only)
         measured: dict[str, Any] = {"section": "calendar", "observed_at": observed}
+
+        def fail(part: str, exc: Any) -> None:
+            problems[part] = classify_reason(exc)
+            detail[part] = (
+                f"{type(exc).__name__}: {exc}" if isinstance(exc, BaseException) else (str(exc))
+            )
 
         civil: dict[str, str] = {}
         try:
@@ -895,14 +1039,13 @@ class StateProbe:
             for key, zone in _CIVIL_ZONES:
                 civil[key] = now.astimezone(ZoneInfo(zone)).date().isoformat()
         except Exception as exc:  # noqa: BLE001 - missing tzdata is a host fact
-            problems["civil_day"] = f"{type(exc).__name__}: {exc}"
+            fail("civil_day", exc)
         measured["now_utc"] = now.astimezone(UTC).isoformat(timespec="seconds")
         measured["civil_day"] = civil
 
         nfl: dict[str, Any] = {}
         try:
-            db = self._resolve_db()
-            agg = db.fetch_all_dicts(_NFL_FUTURE_SQL)
+            agg = self._db_fetch(_NFL_FUTURE_SQL)
             head = agg[0] if agg else {}
             nfl = {
                 "database": self._db_identity(),
@@ -911,13 +1054,13 @@ class StateProbe:
                 "next_kickoff": _stamp(head.get("next_kickoff")),
             }
             if nfl["future_games"]:
-                detail = db.fetch_all_dicts(_NFL_NEXT_SQL)
-                if detail:
-                    nfl["season"] = detail[0].get("season")
-                    nfl["week"] = detail[0].get("week")
-                    nfl["game_id"] = detail[0].get("game_id")
+                rows = self._db_fetch(_NFL_NEXT_SQL)
+                if rows:
+                    nfl["season"] = rows[0].get("season")
+                    nfl["week"] = rows[0].get("week")
+                    nfl["game_id"] = rows[0].get("game_id")
         except Exception as exc:  # noqa: BLE001 - no DB here is a location
-            problems["nfl_kickoff"] = f"{type(exc).__name__}: {exc}"
+            fail("nfl_kickoff", exc)
         measured["nfl"] = nfl
 
         fomc: dict[str, Any] = {}
@@ -930,7 +1073,7 @@ class StateProbe:
                 "source": "sibyl.domains.shared.calendar.FOMC_DATES",
             }
         except Exception as exc:  # noqa: BLE001
-            problems["fomc"] = f"{type(exc).__name__}: {exc}"
+            fail("fomc", exc)
         measured["fomc"] = fomc
 
         snap = self._units_snapshot()
@@ -939,11 +1082,13 @@ class StateProbe:
             for name in RETRAIN_TIMERS:
                 timers[name] = [u.as_row() for u in snap.units if u.name == name]
         else:
-            problems["retrain_timers"] = "units section unmeasurable: " + "; ".join(
+            problems["retrain_timers"] = classify_reason("; ".join(snap.problems.values()))
+            detail["retrain_timers"] = "units section unmeasurable: " + "; ".join(
                 snap.problems.values()
             )
         measured["retrain_timers"] = timers
         measured["unmeasurable"] = problems
+        measured["unmeasurable_detail"] = detail
         measured["unmeasurable_count"] = len(problems)
 
         if problems:

@@ -190,8 +190,10 @@ def state(
         raise typer.BadParameter(f"unknown section(s) {unknown}; valid: {', '.join(SECTIONS)}")
 
     probe = StateProbe(sections=wanted)
-    measured_at = _utc_now_iso()
     (result,) = run_probes([probe])
+    # Stamped AFTER the read, not before: `measured=` is when the facts were
+    # taken, and a slow probe would otherwise back-date its own answer.
+    measured_at = _utc_now_iso()
 
     if result.error:
         # The instrument broke. Say so on stderr in every mode and exit 1 — an
@@ -238,7 +240,7 @@ def state(
             )
         )
     else:
-        _render_state(result.findings, probe.hostname, measured_at)
+        _render_state(result.findings, text)
     raise typer.Exit(_STATE_EXIT_OK)
 
 
@@ -248,14 +250,20 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _render_state(findings: list, host: str, measured_at: str) -> None:
-    """Human view: every section in full (no budgets), severity-marked, sha footer."""
+def _render_state(findings: list, brief: str) -> None:
+    """Human view: every section in full, severity-marked, and the BRIEF's own footer.
+
+    ``brief`` is the exact text ``--brief`` would inject. The human view used to
+    print a sha of a full-budget rendering nobody had seen — two different hashes
+    for one run, and the one a reader could quote was the one not displayed.
+    There is exactly one hash, and it is the injectable form's.
+    """
     from rich.console import Console
 
-    from sibyl.doctor.state_brief import render_brief, section_text
+    from sibyl.doctor.state_brief import section_text
 
     console = Console()
-    console.print(f"[bold]— state[/bold]  host={host}  measured={measured_at}")
+    console.print(f"[bold]— state[/bold]  {brief.splitlines()[0]}")
     for f in findings:
         text = section_text(f)
         console.print(f"\n  {_MARK[f.severity]}  {f.headline}", highlight=False)
@@ -263,5 +271,7 @@ def _render_state(findings: list, host: str, measured_at: str) -> None:
             console.print(f"      {line}", highlight=False, markup=False)
         if f.inferred:
             console.print(f"      [dim]inferred[/dim]  {f.inferred}", highlight=False)
-    full = render_brief(findings, host=host, measured_at=measured_at, budgets=None)
-    console.print(f"\n  {full.rstrip().splitlines()[-1]}", highlight=False)
+    console.print(
+        f"\n  {brief.rstrip().splitlines()[-1]}  [dim](of the --brief form)[/dim]",
+        highlight=False,
+    )
