@@ -25,6 +25,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/scripts/_claude_compact_reinject.sh",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
