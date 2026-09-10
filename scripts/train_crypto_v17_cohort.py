@@ -1,7 +1,7 @@
 """Train the v17 crypto cohort end-to-end.
 
 Phase 1b of the v17 cohort training plan (
-``.serena/memories/plans/2026-05-17_v17-cohort-training.md``).
+``.serena/memories/_archive/plans/2026-05-17_v17-cohort-training.md``).
 
 Loads crypto training samples via the standard pipeline
 (``sibyl.domains.crypto.data.store.CryptoDataStore`` +

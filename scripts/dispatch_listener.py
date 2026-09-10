@@ -29,6 +29,10 @@ logger = logging.getLogger("dispatch_listener")
 FALLBACK_S = float(os.environ.get("SIBYL_DISPATCH_FALLBACK_S", "300"))
 # Safety cap on a single drain pass — a runaway requeue can't spin forever.
 MAX_DRAIN = int(os.environ.get("SIBYL_DISPATCH_MAX_DRAIN", "100"))
+# The claim path's DB dependency is missing (or unverifiable). Distinct from
+# 1 (LISTEN failed) so the journal says which, and NOT in the unit's
+# SuccessExitStatus — this is a real failure that must stay visible.
+EXIT_SCHEMA = 4
 
 
 def _should_wake(event: dict[str, Any]) -> bool:
@@ -73,6 +77,19 @@ def main(argv: list[str] | None = None) -> int:
     if os.environ.get("SIBYL_DISPATCH_WORKER") != "1":
         print("dispatch-listener disabled (set SIBYL_DISPATCH_WORKER=1 to enable)")
         return 3
+
+    # Fail CLOSED on a pre-migration schema (panel round 2, O6). This unit is
+    # `Restart=always` and `WantedBy=default.target`, so a reboot or a crash
+    # between `git pull` and `sibyl db migrate` re-execs the NEW code against
+    # the OLD schema and every claim raises 42883. Probe before the first
+    # claim and refuse with one actionable line rather than flapping
+    # tracebacks — in the shipped paused state nothing else would page.
+    from sibyl.dispatch.queue import claim_schema_error
+
+    schema_error = claim_schema_error()
+    if schema_error:
+        logger.error("dispatch-listener: %s", schema_error)
+        return EXIT_SCHEMA
 
     from sibyl.db import SibylDatabaseConfig
     from sibyl.dispatch.notify_listener import DispatchTasksListener
