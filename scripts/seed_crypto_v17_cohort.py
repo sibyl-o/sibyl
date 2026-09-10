@@ -67,7 +67,7 @@ COHORT_VERSION: Final[str] = "v17"
 # wiring required. Lets operators answer "does any cohort member beat
 # production?" directly from a single Tournament.compute_leaderboard
 # call. Plan item E11 from
-# .serena/memories/plans/2026-05-18_v17-stack-comprehensive-fix-plan.md.
+# .serena/memories/_archive/plans/2026-05-18_v17-stack-comprehensive-fix-plan.md.
 BASELINE_NAME: Final[str] = "crypto_v16b_baseline"
 BASELINE_MODEL_ID: Final[str] = "crypto_v16b"
 

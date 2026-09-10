@@ -1,7 +1,7 @@
 """CLI entrypoint for the v17 cohort shadow daemon.
 
 Phase 3b of the v17 cohort training plan
-(``.serena/memories/plans/2026-05-17_v17-cohort-training.md``).
+(``.serena/memories/_archive/plans/2026-05-17_v17-cohort-training.md``).
 
 Constructs the production data + extractor stack against a TOML config
 (``configs/paper_crypto_v17_cohort.toml`` by default), loads the 5

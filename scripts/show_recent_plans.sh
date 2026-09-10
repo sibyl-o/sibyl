@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Print recent archived plans from .serena/memories/plans/.
+# Print recent archived plans from .serena/memories/_archive/plans/
+# (the legacy pre-SDD plan archive; moved under Serena's ignored
+# `_archive/` pattern 2026-09-09 so it never auto-loads — live
+# implementation plans are docs/superpowers/plans/).
 #
-# Reads `.serena/memories/plans/_index.md` (maintained by the global
+# Reads `.serena/memories/_archive/plans/_index.md` (maintained by the global
 # `~/.claude/hooks/archive-plan.sh` hook on PostToolUse(ExitPlanMode))
 # and surfaces the rolling history that's otherwise invisible to a
 # fresh Claude Code session.
@@ -25,7 +28,7 @@ set -uo pipefail
 
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 repo_root=$(cd "$script_dir/.." && pwd -P)
-plans_dir="$repo_root/.serena/memories/plans"
+plans_dir="$repo_root/.serena/memories/_archive/plans"
 index="$plans_dir/_index.md"
 
 n=5
@@ -105,7 +108,7 @@ case "$mode" in
     full)
         # Human-readable: each entry as a small block — date, slug, title,
         # file path. Operator can copy-paste a slug into `/plans --body`.
-        echo "Recent Sibyl plans (.serena/memories/plans/, most recent first):"
+        echo "Recent Sibyl plans (.serena/memories/_archive/plans/, legacy archive, most recent first):"
         echo
         tail -n "$n" "$index" | tac 2>/dev/null || tail -n "$n" "$index" | tail -r
         echo

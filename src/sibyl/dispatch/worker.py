@@ -618,6 +618,9 @@ def _maybe_review_pr(task: DispatchTask, pr_url: str, *, worktree: Path, branch:
     except (OSError, subprocess.SubprocessError):
         head_sha = None
 
+    # TODO(pilot, proposal 2026-09-09 step 6): pass the doctor oracle dump as
+    # `state_brief` once branch claude/doctor-state-2026-09-09 adds that argument
+    # to the panel bridge — "one panel round with the oracle dump in the prompt".
     result = pr_review.review_pr(
         pr_url,
         diff_text,
