@@ -4,13 +4,17 @@
 #
 # TWO JOBS, deliberately in one hook.
 #
-# 1. HEARTBEAT (every SessionStart source). One row
-#    {hook: session_guards, event: loaded, outcome: ok} written by the bash-only
-#    appender, BEFORE anything else this script does. Without it the telemetry
-#    cannot tell "the hooks fired and nothing tripped" from "the hooks were
-#    never installed in this session" — every other row is a failure, so silence
-#    is ambiguous. It is deliberately NOT outcome "blocked", so #2170's
-#    block-only fold ignores it (panel round 2, R20).
+# 1. HEARTBEAT (startup|resume only). One row
+#    {ts, hook: session_guards, predicate: session:loaded, command: "",
+#    outcome: ok, source: startup|resume} written by the bash-only appender.
+#    Without it the telemetry cannot tell "the hooks fired and nothing tripped"
+#    from "the hooks were never installed in this session" — every other row is
+#    a failure, so silence is ambiguous. It is deliberately NOT outcome
+#    "blocked", so #2170's block-only fold ignores it (panel round 2, R20).
+#    Round 3 (T15/O1) pinned two things: it carries the SAME schema as every
+#    enforcement row (it used to emit an `event` key and no `predicate`, a second
+#    schema in one file), and it does NOT fire on a compaction — a compaction is
+#    not a new session, and the re-injection below is its own evidence.
 # 2. RE-INJECTION (source == compact only), below.
 #
 # WHY (transcript forensics 2026-09-08/09): one auto-compaction at 15:28:57Z
@@ -116,8 +120,15 @@ payload_cwd=$(json_field cwd)
 proj="${payload_cwd:-${CLAUDE_PROJECT_DIR:-$(pwd -P)}}"
 config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
-# ── 1. the heartbeat, before anything else and whatever the source ──
-HOOK_LOG_PROJECT_DIR="$proj" hook_log_event session_guards loaded "$HOOK_OUTCOME_OK" "${src:-unknown}"
+# ── 1. the heartbeat: a SESSION began or resumed ────────────────────
+# One row per startup|resume, and deliberately NOT on a compaction: a compaction
+# is not a new session, and the re-injection below is its own evidence. It is one
+# row per EVENT, not per session — a session resumed five times writes five rows,
+# so anything counting rows as sessions over-counts (round 3, T15).
+if [[ "$src" == "startup" || "$src" == "resume" ]]; then
+    HOOK_LOG_PROJECT_DIR="$proj" \
+        hook_log_event session_guards session:loaded "$HOOK_OUTCOME_OK" "$src"
+fi
 
 # Defensive: if the payload names a source and it is not the compaction event,
 # emit nothing (the matcher now admits startup|resume|compact; only a compaction

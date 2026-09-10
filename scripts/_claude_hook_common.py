@@ -359,13 +359,25 @@ def recent_tool_uses(
 def is_subagent_transcript(path: Path, max_bytes: int = 1_000_000) -> bool:
     """True when ``path`` is a SUBAGENT's (sidechain) transcript.
 
-    Every transcript entry carries ``isSidechain``; it is ``false`` for a
-    main-loop session and ``true`` for a Task subagent's own history. That
-    matters because a subagent resolves ITS transcript, not its parent's — so a
+    Keyed on ``isSidechain``, UNVERIFIED against a real capture. What IS measured:
+    every entry of every main-loop transcript on this machine carries the field,
+    and carries it as ``false`` — 20 of 20 files under ``~/.claude/projects/``,
+    17,979 occurrences and zero ``true`` in the largest. So the FIELD is real and
+    the detector has never fired here; no sidechain transcript exists to sample,
+    and the fixture beside this repo's tests is a RECONSTRUCTION, not a capture
+    (round 3, T14 / O2 — a real payload is still owed).
+
+    It matters because a subagent resolves ITS transcript, not its parent's — so a
     precondition the coordinator satisfied before delegating (the duplicate
     search, the gmk read) is simply absent, and a predicate that treats absence
     as "never happened" hard-BLOCKS a delegation workflow this repo uses. A
     subagent therefore fails OPEN with a row, never a block (R17).
+
+    Because this detector is unverified, it is NOT the only thing standing between
+    a subagent and a false block: an empty transcript fails open on its own
+    (``_claude_action_predicates._recent_bash_commands``, reason
+    ``empty_transcript``), so a world where the marker is absent degrades to a
+    fail-open rather than to a hard block.
     """
     try:
         for line in tail_lines(path, max_bytes):

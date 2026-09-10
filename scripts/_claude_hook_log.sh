@@ -65,8 +65,19 @@ hook_log_row() {  # <hook> <predicate> <command> <outcome>
         "$(hook_log_escape "$4")" "$(hook_log_escape "$2")")"
 }
 
-hook_log_event() {  # <hook> <event> <outcome> [source]
-    hook_log_write "$(printf '"event":"%s","hook":"%s","outcome":"%s","source":"%s"' \
-        "$(hook_log_escape "$2")" "$(hook_log_escape "$1")" \
-        "$(hook_log_escape "$3")" "$(hook_log_escape "${4:-}")")"
+# A session-lifecycle row. It uses the SAME SCHEMA as every enforcement row —
+# {ts, hook, predicate, command, outcome} — plus one extra `source` field (panel
+# round 3, T15/O1). It used to emit {ts, event, hook, outcome, source}, i.e. a
+# SECOND schema in one log file: a reader that requires `predicate` would have
+# choked on it, and no test on either side would have caught that, because each
+# side only ever read its own shape. `command` is deliberately the empty string
+# rather than omitted, so the key is always present.
+#
+# The outcome is "ok", never "blocked" — #2170's harvester allowlists
+# outcome == "blocked", so a heartbeat is already classified as not-a-block by
+# the reader it shares the file with.
+hook_log_event() {  # <hook> <predicate> <outcome> [source]
+    hook_log_write "$(printf '"command":"","hook":"%s","outcome":"%s","predicate":"%s","source":"%s"' \
+        "$(hook_log_escape "$1")" "$(hook_log_escape "$3")" \
+        "$(hook_log_escape "$2")" "$(hook_log_escape "${4:-}")")"
 }

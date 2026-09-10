@@ -55,6 +55,14 @@ FIXTURES = [
     "hook_payload_subagent_pretooluse.json",
 ]
 
+#: NOT a capture. Zero sidechain transcripts exist on this machine to sample — all
+#: 20 files under ``~/.claude/projects/`` carry ``isSidechain: false`` — so this
+#: payload and ``subagent_transcript.jsonl`` are a RECONSTRUCTION built from the
+#: captured PreToolUse shape plus the marker. A real capture during a Task run is
+#: still owed (round 3, T14/O2); until then the detector it pins is unverified,
+#: and the fail-open it guards is backstopped by ``empty_transcript``.
+RECONSTRUCTED_FIXTURES = ["hook_payload_subagent_pretooluse.json", "subagent_transcript.jsonl"]
+
 
 def _payload(name: str) -> str:
     return (_FIXTURES / name).read_text(encoding="utf-8")
@@ -115,7 +123,15 @@ def test_fixture_is_a_single_line_json_object(fixture: str) -> None:
     data = json.loads(raw)
     assert isinstance(data, dict)
     assert data["hook_event_name"] in {"PreToolUse", "Stop"}
-    assert data["cwd"].startswith("~"), "home paths must stay redacted"
+    if fixture in RECONSTRUCTED_FIXTURES:
+        # A reconstruction buys no fidelity from redaction, and `~` cost it real
+        # coverage: `Path('~/…').is_file()` is always False, so the primary
+        # `transcript_path` branch every consumer takes first was never exercised
+        # from this fixture (round 3, T14). Its paths are absolute and usable; the
+        # sibling `subagent_transcript.jsonl` already spells them out in full.
+        assert Path(data["cwd"]).is_absolute(), "a reconstruction must be usable as written"
+    else:
+        assert data["cwd"].startswith("~"), "home paths must stay redacted in a CAPTURE"
 
 
 # ── every entry point survives a real payload ───────────────────────
@@ -303,16 +319,27 @@ def test_outcome_enum_is_pinned_and_shared_with_the_shell_appender() -> None:
 @pytest.mark.parametrize("source", ["startup", "resume", "compact"])
 def test_session_start_writes_a_loaded_heartbeat_row(source: str, tmp_path: Path) -> None:
     """Every other row is a failure, so silence could mean 'nothing tripped' OR 'the
-    hooks were never installed'. The heartbeat separates them — and it is written
-    FIRST, before the compact-only branch can exit."""
+    hooks were never installed'. The heartbeat separates them.
+
+    ROUND 3 (T15/O1) pinned the SHAPE and the CADENCE. The row carries the same
+    five keys every enforcement row carries — it used to emit an ``event`` key and
+    NO ``predicate``, a second schema in one log file that any reader requiring
+    ``predicate`` would have choked on. And it fires on startup|resume only: a
+    compaction is not a new session, and the re-injection is its own evidence.
+    """
     payload = json.dumps({"hook_event_name": "SessionStart", "source": source})
     proc = _run("_claude_compact_reinject.sh", payload, tmp_path)
     assert proc.returncode == 0, proc.stderr[-500:]
-    beats = [r for r in _rows(tmp_path) if r.get("event") == "loaded"]
-    assert len(beats) == 1, _rows(tmp_path)
-    assert beats[0]["hook"] == "session_guards"
-    assert beats[0]["outcome"] == "ok"
-    assert beats[0]["source"] == source
+    beats = [r for r in _rows(tmp_path) if r.get("predicate") == "session:loaded"]
+    assert len(beats) == (0 if source == "compact" else 1), _rows(tmp_path)
+    if beats:
+        # the enforcement-row schema, key for key, plus `source`
+        assert set(beats[0]) == {"ts", "hook", "predicate", "command", "outcome", "source"}
+        assert beats[0]["hook"] == "session_guards"
+        assert beats[0]["command"] == ""
+        assert beats[0]["outcome"] == "ok"  # #2170 allowlists "blocked": not-a-block
+        assert beats[0]["source"] == source
+    assert not [r for r in _rows(tmp_path) if "event" in r], "the second schema is retired"
     assert not _hook_errors(tmp_path)
     # Only a compaction re-injects.
     assert ("RE-INJECTED" in proc.stdout) == (source == "compact")
@@ -326,3 +353,81 @@ def test_settings_registers_the_reinject_hook_for_all_three_sources() -> None:
         if any(h["command"].endswith("_claude_compact_reinject.sh") for h in grp["hooks"])
     ]
     assert matchers == ["startup|resume|compact"]
+
+
+# ── round 3, T14/O2: the reconstruction, and the fail-open behind it ─
+
+
+def test_the_reconstructed_subagent_payload_carries_usable_absolute_paths() -> None:
+    """``Path('~/…').is_file()`` is ALWAYS False — pathlib does not expand ``~``.
+
+    The two REAL captures have their home paths rewritten to ``~`` deliberately
+    (see the module docstring); this fixture is a reconstruction, so a ``~`` in it
+    bought no fidelity and silently skipped the primary ``transcript_path`` branch
+    every consumer takes first.
+    """
+    payload = json.loads(_payload("hook_payload_subagent_pretooluse.json"))
+    for key in ("transcript_path", "cwd"):
+        assert Path(payload[key]).is_absolute(), key
+        assert not payload[key].startswith("~"), key
+
+
+def test_an_empty_transcript_fails_open_rather_than_hard_blocking(tmp_path: Path) -> None:
+    """A transcript that records NOTHING cannot testify either way (T14).
+
+    ``subagent_context`` is keyed on ``isSidechain``, which has never been observed
+    true on this machine — so if a real subagent ever resolves a transcript without
+    the marker, the traced path was a hard BLOCK on a delegation this repo uses.
+    An empty transcript is now an instrument failure like the other two.
+    """
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("", encoding="utf-8")
+    payload = json.dumps(
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "gh issue create --title x"},
+            "transcript_path": str(empty),
+        }
+    )
+    proc = _run("_claude_action_predicates.py", payload, tmp_path)
+    assert proc.returncode == 0, proc.stderr[-500:]
+    assert "empty_transcript" in proc.stderr and "failing OPEN" in proc.stderr
+    rows = [r for r in _rows(tmp_path) if r.get("predicate") == "issue:empty_transcript"]
+    assert len(rows) == 1 and rows[0]["outcome"] == "fail_open", _rows(tmp_path)
+
+
+def test_a_transcript_with_history_but_no_search_still_blocks(tmp_path: Path) -> None:
+    """The contrast that keeps the fail-open honest: ONE tool call in the history
+    and ``empty_transcript`` cannot fire, so the predicate applies as before."""
+    t = tmp_path / "has_history.jsonl"
+    t.write_text(
+        json.dumps(
+            {
+                "type": "assistant",
+                "timestamp": "2026-09-10T00:00:00Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "t0",
+                            "name": "Read",
+                            "input": {"file_path": "x"},
+                        }
+                    ],
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    payload = json.dumps(
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "gh issue create --title x"},
+            "transcript_path": str(t),
+        }
+    )
+    assert _run("_claude_action_predicates.py", payload, tmp_path).returncode == 2

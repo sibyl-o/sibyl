@@ -695,11 +695,27 @@ def _recent_bash_commands(payload: dict[str, Any], n: int) -> tuple[list[str] | 
     """``(commands, why)`` — the last ``n`` Bash commands of THIS session.
 
     ``commands`` is None when the transcript cannot be used as evidence, and
-    ``why`` says which instrument failed: ``no_transcript`` (none resolvable) or
-    ``subagent_context`` (a sidechain transcript — the precondition the parent
-    satisfied lives in the PARENT's history, so absence here is not evidence of
-    absence). Both fail OPEN with a row. The CURRENT call is excluded by
+    ``why`` says which instrument failed:
+
+    * ``no_transcript`` — none resolvable;
+    * ``subagent_context`` — a sidechain transcript, so the precondition the
+      parent satisfied lives in the PARENT's history and absence here is not
+      evidence of absence;
+    * ``empty_transcript`` — the file resolved but holds NO tool calls at all.
+
+    All three fail OPEN with a row. The CURRENT call is excluded by
     ``tool_use_id``, so a command can never satisfy itself as its own prior.
+
+    WHY THE THIRD ONE EXISTS (round 3, T14). ``subagent_context`` is keyed on
+    ``isSidechain``, and that marker has never been observed true on this machine
+    — all 20 transcripts under ``~/.claude/projects/`` carry it as ``false``, so
+    the fail-open it guards has never actually fired. If a real subagent ever
+    resolves a transcript WITHOUT the marker, the traced path was
+    ``is_subagent_transcript`` False → ``[]`` → ``any([]) is False`` → a hard
+    BLOCK. A transcript that records nothing cannot testify either way, so it is
+    now an instrument failure like the other two rather than a verdict of
+    "never happened". It does NOT weaken the predicate for a session that has run
+    tool calls: one Bash call in the history and this reason cannot fire.
     """
     tp = common.transcript_path(payload)
     if tp is None:
@@ -707,9 +723,12 @@ def _recent_bash_commands(payload: dict[str, Any], n: int) -> tuple[list[str] | 
     if common.is_subagent_transcript(tp):
         return None, "subagent_context"
     current = str(payload.get("tool_use_id") or "")
+    uses = common.recent_tool_uses(tp, n, tool_name="Bash")
+    if not uses and not common.recent_tool_uses(tp, 1):
+        return None, "empty_transcript"
     return [
         str(tu["input"].get("command") or "")
-        for tu in common.recent_tool_uses(tp, n, tool_name="Bash")
+        for tu in uses
         if not (current and tu.get("id") == current)
     ], "ok"
 

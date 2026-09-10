@@ -1484,11 +1484,14 @@ def test_t1_the_and_join_survives_a_line_continuation(tmp_path):
     calls = ap.gmk_systemctl_calls(cmd)
     mut = next(c for c in calls if c.mutating)
     assert ap._read_before_in_same_command(cmd, calls, mut) is True
-    # end to end: no transcript at all, so ONLY the same-command read can license it
-    assert _run(cmd, tmp_path, transcript=_transcript(tmp_path, [])).returncode == 0
+    # End to end. The transcript holds one UNRELATED call — enough that the T14
+    # `empty_transcript` fail-open cannot fire, so ONLY the same-command read can
+    # license this mutation.
+    t = _transcript(tmp_path, ["git status --short"])
+    assert _run(cmd, tmp_path, transcript=t).returncode == 0
     # and the guard still holds — a `;` join is not a read-then-mutate
     semi = "ssh gmk 'systemctl is-active foo.service ; \\\n systemctl stop foo.service'"
-    assert _run(semi, tmp_path, transcript=_transcript(tmp_path, [])).returncode == 2
+    assert _run(semi, tmp_path, transcript=t).returncode == 2
 
 
 # T2 — a JSON-escaped TAB is a word separator under bash's default IFS, and the

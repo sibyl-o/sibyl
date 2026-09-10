@@ -65,15 +65,54 @@ Rules the hook applies (`panel_verdict_for_head`):
   **Unset ⇒ every record is refused** (fail CLOSED). Syntax is not identity:
   without this, any collaborator — or the very agent the hook is guarding —
   could post the line and then merge.
+
+  **Where to set it.** The hook is spawned by the Claude Code harness, not by a
+  login shell, so it reads whatever environment the harness hands it. Two places
+  work:
+
+  1. `.claude/settings.json`, under the **top-level `"env"` key** — the settings
+     reference describes `env` as "Set environment variables for every session
+     and its subprocesses", and the env-vars page adds "Claude Code writes each
+     `env` entry into the process environment, replacing the value inherited from
+     the shell". Confirmed against Claude Code 2.1.265.
+
+     ```json
+     { "env": { "SIBYL_PANEL_AUTHORS": "<reviewer-github-login>" } }
+     ```
+
+  2. Otherwise export it from the shell profile that launches `claude`.
+
+  **This repo ships it UNSET, deliberately** — a value committed here would vouch
+  for whoever it named on every machine that checks the repo out, and the whole
+  point of the allowlist is that the guarded agent cannot widen it. So the first
+  merge on a fresh clone blocks until an operator sets it. That is the intended
+  failure mode, not a bug; the block banner names the variable and points here.
 - **Exactly one marker per record**, as the record's FINAL non-blank line,
   OUTSIDE every ``` fence. A marker quoted inside a fenced example (this
   section has one) does not count, and two markers in one record void that
   record rather than letting the last one win.
-- Records are ordered by `max(createdAt, updatedAt, submittedAt)`, so a record
-  EDITED from `MERGEABLE` down to `HOLD` cannot lose to a newer forgery. Only
-  records naming the CURRENT head are considered; among those the LATEST
-  decides — a later `HOLD`/`BLOCK` retracts an earlier `MERGEABLE`. Verdicts
-  for older heads are ignored, so every push needs a fresh record.
+- Records are ordered by **`createdAt`**. Only records naming the CURRENT head
+  are considered; among those the LATEST decides — a later `HOLD`/`BLOCK`
+  retracts an earlier `MERGEABLE`. Verdicts for older heads are ignored, so every
+  push needs a fresh record.
+- **A record `gh` reports as EDITED does not count.** This used to read
+  "ordered by `max(createdAt, updatedAt, submittedAt)`, so a record EDITED from
+  `MERGEABLE` down to `HOLD` cannot lose to a newer forgery". The oracle returns
+  none of those extra keys — `gh pr view <N> --json comments --jq
+  '.comments[0]|keys'` gives `author authorAssociation body createdAt id
+  includesCreatedEdit isMinimized minimizedReason reactionGroups url
+  viewerDidAuthor`, and `--json lastEditedAt` errors `Unknown JSON field:
+  "lastEditedAt"`. So the ordering was `createdAt` all along and the guarantee
+  was unbacked. What gh DOES return is `includesCreatedEdit`, a boolean: an
+  edited record can be **distrusted** even though it cannot be **ordered**, so it
+  is skipped (and the block reason counts it as `N skipped as edited`).
+  Consequence for the coordinator: **do not edit a verdict record — post a new
+  one.** An edit makes it stop counting, in the safe direction.
+- Post the record as a **comment**, not a review. `gh` gives a review body
+  `submittedAt` and no `createdAt`, so a review sorts with an empty key, i.e. as
+  the earliest record. (No PR in this repo has a review to measure against, so
+  that key list is unverified — which is exactly why the comment path is the
+  documented one.)
 - Verdict and sha must be in the SAME record.
 - The target must be an explicit PR number or `/pull/N` URL (a branch name or
   a bare `gh pr merge` is blocked: `gh` would resolve a different PR than the
@@ -85,10 +124,22 @@ Rules the hook applies (`panel_verdict_for_head`):
   merge runs later; without the pin a push in between moves the bytes out from
   under the verdict and `gh` merges them anyway. `safe-merge` takes it after
   `--`: `just safe-merge <N> -- --match-head-commit H`.
+- A `gh api` **write** to a `pulls/<N>/merge` path (`-X`/`--method`
+  `PUT`/`PATCH`/`POST`) is blocked as `merge:rest_api` — the same irreversible
+  action by another route, and one that carries no head to pin. A bare
+  `gh api …/merge` **GET** only asks whether a PR is merged and is not blocked.
 - `gh` missing / erroring / non-JSON ⇒ **BLOCK** (`merge:gh_unavailable`).
   The merge predicate is the one predicate that fails closed on its oracle.
 - A BLOCK banner never prints a postable `PANEL-VERDICT:` line — that would
   hand the blocked agent the forgery recipe. It points here instead.
+
+**Scope: this gate covers the CLI path, and says so.** The banner used to tell
+the blocked agent "#2112 was merged against a recorded do-not-merge verdict;
+this predicate makes that impossible" — printed at the exact moment the agent is
+motivated to look for another route, and false. It now reads "blocks the CLI
+path". A merge performed through an **MCP server** or the **GitHub web UI** never
+reaches a PreToolUse(Bash) hook and is **not blocked**. Those surfaces are an
+accepted residual, listed below with the others.
 
 Workflow: the coordinator runs the panel round on head `H`, posts the record
 from an allowlisted account, and the session merges with
@@ -107,6 +158,38 @@ is `SIBYL_ACTION_PREDICATES_DISABLE=1`.
   `SIBYL_PANEL_AUTHORS` only narrows *who can vouch*.
 - `gh pr view --json comments` returns only the most recent ~100 comments; an
   older record is invisible and must be re-posted.
+- **Non-`gh` merge surfaces are outside this hook.** A merge issued through an
+  MCP server, or clicked in the GitHub web UI, is not a Bash tool call and no
+  PreToolUse hook sees it. The predicate blocks `gh pr merge`, `just safe-merge`,
+  `safe-merge.sh`, and a `gh api` write to `pulls/<N>/merge` — that is the whole
+  of its reach.
+- **A heredoc whose body is the program is ungated.** `ssh gmk bash <<EOF …
+  systemctl stop x … EOF` blanks as data, because heredoc bodies are blanked
+  before matching (a rule that exists to stop `cat <<EOF … gh pr merge …` from
+  false-blocking). Terminated or not, the body is invisible to every predicate.
+  Write the remote command as an argument (`ssh gmk 'systemctl …'`) to keep it
+  gated.
+- **The subagent fail-open is keyed on `isSidechain`, unverified against a real
+  capture.** The field is real and is `false` on every main-loop transcript on
+  this machine (20 of 20 files), but no sidechain transcript exists here to
+  sample, so the fixture is a *reconstruction* and the detector has never fired.
+  A real capture during a `Task` run is still owed. Meanwhile a transcript that
+  holds no tool calls at all fails OPEN on its own (`empty_transcript`), so a
+  world where the marker is absent degrades to a fail-open rather than to a hard
+  block on a delegation.
+
+### The hook telemetry log
+
+Every hook row in `~/.claude/projects/<slug>/hook_blocks.log` is one JSON object
+with the SAME five keys — `ts`, `hook`, `predicate`, `command`, `outcome` —
+where `outcome` is one of `blocked` / `fail_open` / `ok`. The SessionStart
+heartbeat carries those five (with `command: ""`) plus a sixth, `source`; it is
+`{hook: "session_guards", predicate: "session:loaded", outcome: "ok"}` and it
+fires on `startup|resume`, **not** on a compaction — a compaction is not a new
+session, and the re-injection it triggers is its own evidence. It is one row per
+EVENT, not per session: a session resumed five times writes five rows, so
+anything counting rows as sessions over-counts. `#2170`'s harvester allowlists
+`outcome == "blocked"`, so a heartbeat is classified as not-a-block.
 
 ## Baselines (retrofit lints — gate only *new* findings)
 - bandit: no longer a gate (see "Relaxed 2026-08-06" below). The dependency and
