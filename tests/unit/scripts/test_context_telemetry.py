@@ -383,7 +383,7 @@ def test_fixture_week_counts(
     assert row["session_starts"] == 1, "its first operator message is in this week"
     assert row["operator_prompt_gap_minutes"] == 50, "10 + min(40, 30) + 10 (the Esc at 15:00)"
     assert row["operator_prompt_gap_minutes_by_day"] == {"2026-09-08": 50}
-    assert row["op_min_basis"] == "engaged-30"
+    assert row["op_min_basis"] == "prompt-gap-30", "N1: the basis field says what is measured"
     assert row["compactions"] == 1
     assert row["unverified_tags"] == 1
     assert row["unverified_msgs"] == 1
@@ -391,11 +391,11 @@ def test_fixture_week_counts(
     assert row["oracle_calls"] == 0, "measured 0: no `sibyl doctor state` in the fixture"
     assert row["agents_spawned"] == 1
     assert row["overrides"] == 1
-    assert row["override_rate"] == pytest.approx(1 / 3, abs=0.001), "1 override / (2 blocks + 1)"
+    assert "override_rate" not in row, "O2: the two terms have no join key; no rate is published"
     assert row["subagents"] is True and row["tz"] == "UTC"
     assert row["sources"]["duplicate_records"] == 0
     assert row["sources"]["unclassified_transcripts"] == []
-    assert len(row["sources"]["caveats"]) == 3
+    assert len(row["sources"]["caveats"]) == 4
 
     assert row["panel_calls"] == 2, "parent panel_review + subagent panel_consult; not panel_status"
     expected_kb = len(json.dumps(PANEL_INPUT)) / 1024 + len(json.dumps(SUB_PANEL_INPUT)) / 1024
@@ -418,7 +418,9 @@ def test_fixture_week_counts(
 
     assert row["memory_files"] == 4
     assert row["memory_feedback"] == 2
-    assert row["memory_new"] == 0, "R3: everything present at the seed run is the seed cohort"
+    assert row["memory_new"] is None, (
+        "O4: the week ends on or before the seed date — the quantity was unobservable, not 0"
+    )
     assert row["sources"]["memory_seed_basis"] == "mtime"
     assert row["sources"]["memory_seeded"] == 4
     assert row["sources"]["memory_seen"]["seeded_this_run"] is True
@@ -431,8 +433,8 @@ def test_memory_time_basis_default_is_recorded(
     ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """``auto`` picks birthtime where the platform has it and SAYS which it used
-    — as provenance for the seed cohort. Whichever it picks, mem_new is 0 on the
-    seed run: the basis no longer decides a counted number (that platform
+    — as provenance for the seed cohort. Whichever it picks, mem_new is n/a on
+    the seed run: the basis no longer decides a counted number (that platform
     dependence — 1 on macOS/APFS, 4 on Linux — was the tell)."""
     state = _full_state_dir(tmp_path)
     today = datetime.now(UTC).date()
@@ -444,7 +446,7 @@ def test_memory_time_basis_default_is_recorded(
     )  # fmt: skip
     row = rows[0]
     assert row["sources"]["memory_seed_basis"] in {"birthtime", "mtime"}
-    assert row["memory_new"] == 0, row["sources"]["memory_seed_basis"]
+    assert row["memory_new"] is None, row["sources"]["memory_seed_basis"]
     assert row["memory_files"] == 4
 
 
@@ -474,7 +476,8 @@ def test_markdown_table_renders_every_column(
     assert by_header["active"] == "1" and by_header["starts"] == "1"
     assert by_header["op_min"] == "50", "the header stays op_min; the JSON key says what it is"
     assert by_header["by_pred"] == "merge=1 systemctl=1"
-    assert by_header["ovr_rate"] == "0.33"
+    assert "ovr_rate" not in by_header, "O2: the column is gone from the table, not just from JSON"
+    assert by_header["overrides"] == "1" and by_header["blocks"] == "2", "both counts stand alone"
     assert by_header["unverif_msgs"] == "1" and by_header["oracle"] == "0"
     assert by_header["panel_in_kb"] != "n/a" and by_header["panel_out_kb"] != "n/a"
     assert by_header["merged"] == "n/a" and by_header["kb/pr"] == "n/a", "--no-gh renders n/a"
@@ -908,7 +911,7 @@ def test_operator_minutes_by_day_is_engaged_sorted_and_stamped(
         "2026-09-10": 0,  # a lone stamp has no outgoing gap
     }
     assert row["operator_prompt_gap_minutes"] == 130, "per-day gapping lost 60 across two midnights"
-    assert row["op_min_basis"] == ct.OP_MIN_BASIS == "engaged-30"
+    assert row["op_min_basis"] == ct.OP_MIN_BASIS == "prompt-gap-30"
 
 
 def test_want_prefilter_is_gone(ct: ModuleType) -> None:
@@ -1235,13 +1238,21 @@ def test_memory_new_is_first_seen_not_a_filesystem_stamp(
                  "--since", today.isoformat(), "--through", today.isoformat()]  # fmt: skip
     first = _run_json(ct, capsys, [*week_argv, "--memory-time", "mtime"])[0]
     assert first["sources"]["memory_seen"]["seeded_this_run"] is True
-    assert first["memory_new"] == 0, "the seed run measures nothing — it only records the cohort"
+    assert first["memory_new"] is None, (
+        "O4: the seed run measures nothing — it only records the cohort, so n/a, not 0"
+    )
     sidecar = state / "context_telemetry_seen.json"
     seeded = json.loads(sidecar.read_text())
     assert seeded["version"] == 2 and seeded["files"] == {}
     assert seeded["seed_basis"] == "mtime" and set(seeded["seed"]) == {
         "MEMORY.md", "feedback_old.md", "feedback_new.md", "project_x.md"
     }  # fmt: skip
+
+    # Back-date the seed so the runs below sit AFTER it — which is what the run
+    # after a seed really looks like, and the only state in which mem_new is
+    # observable at all (O4). ``seeded_at`` is preserved by later runs (R15).
+    seeded["seeded_at"] = "2026-01-01T00:00:00Z"
+    sidecar.write_text(json.dumps(seeded), encoding="utf-8")
 
     mem = state / "memory"
     (mem / "feedback_old.md").write_text("- lesson, edited\n")  # an Edit: new inode + mtime now
@@ -1339,8 +1350,9 @@ def test_memory_counts_now_only_on_the_current_week(
     for wk in ("2026-08-24", "2026-08-31"):
         assert by_week[wk]["memory_files"] is None and by_week[wk]["memory_feedback"] is None, wk
     for wk in ("2026-08-24", "2026-08-31", "2026-09-07"):
-        assert by_week[wk]["memory_new"] == 0, (
-            f"{wk}: a measured 0 — the seed cohort is never new, and nothing new was observed"
+        assert by_week[wk]["memory_new"] is None, (
+            f"{wk}: O4 — the sidecar was seeded on this run, so every week here ends at or "
+            "before the seed and the quantity was never observable"
         )
 
 
@@ -1460,31 +1472,32 @@ def test_unverified_msgs_counts_messages_not_tokens(
     assert rows[0]["unverified_msgs"] == 2
 
 
-def test_override_rate_needs_a_denominator(
+def test_no_override_rate_is_published(
     ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A16: hook_blocks present + overrides measured → a rate among gated
-    events; no hook log → n/a; hook log present, zero gated events → n/a."""
+    """O2 (amends A16): the numerator comes from the TRANSCRIPTS and the
+    denominator's ``hook_blocks`` from the HOOK LOG — two populations with no
+    join key. A16 gave the ratio a guard against 0/0, but no guard makes two
+    unjoined populations a rate: ``ovr_rate = 1.00`` with zero blocks was a
+    construction artifact, and either term can be rotated away on its own.
+
+    Both counts stay, separately, and the reason they are not a ratio is
+    published in CAVEATS rather than left for a reader to re-derive.
+    """
     state = tmp_path / "state"
     _write_jsonl(state / f"{SESSION}.jsonl", _fixture_transcript())  # 1 override
-    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
-    assert rows[0]["overrides"] == 1 and rows[0]["override_rate"] is None, "no hook log"
-
     _write_jsonl(state / "hook_blocks.log", _fixture_hook_log())  # 2 blocks
     rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
-    assert rows[0]["override_rate"] == pytest.approx(1 / 3, abs=0.001)
+    row = rows[0]
+    assert row["overrides"] == 1 and row["hook_blocks"] == 2, "both counts, on their own bases"
+    assert "override_rate" not in row and "override_rate" not in ct.METRIC_KEYS
+    assert not any("ovr_rate" == h for _, h in ct.COLUMNS)
+    joined = " ".join(row["sources"]["caveats"])
+    assert "no join key" in joined, "the reason is disclosed, not left to be re-derived"
 
-    quiet = tmp_path / "quiet"
-    _write_jsonl(
-        quiet / f"{SESSION}.jsonl",
-        [_assistant("2026-09-08T14:01:00.000Z", [_tool_use("Bash", {"command": "ls"})])],
-    )
-    _write_jsonl(
-        quiet / "hook_blocks.log", [{"ts": "2026-09-01T16:00:00Z", "predicate": "merge:x"}]
-    )
-    rows = _run_json(ct, capsys, ["--state-dir", str(quiet), "--no-gh", *COMMON])
-    assert rows[0]["hook_blocks"] == 0 and rows[0]["overrides"] == 0
-    assert rows[0]["override_rate"] is None, "0 / 0 is undefined, not a clean 0.0"
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    out = capsys.readouterr().out
+    assert "ovr_rate" not in out and "overrides / (blocks" not in out
 
 
 def test_hook_error_rows_are_not_blocks(
@@ -1513,7 +1526,6 @@ def test_hook_error_rows_are_not_blocks(
     row = rows[0]
     assert row["hook_blocks"] == 2 and row["hook_errors"] == 2
     assert row["hook_blocks_by_predicate"] == {"merge": 1, "systemctl": 1}, "no hook_error family"
-    assert row["override_rate"] == pytest.approx(1 / 3, abs=0.001), "crashes are not gated events"
     assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
     out = capsys.readouterr().out
     assert "hook FAILURES" in out and "excluded from blocks: 2" in out
@@ -1545,9 +1557,10 @@ def test_hook_blocks_is_an_allowlist_on_the_outcome(
     row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
     assert row["hook_blocks"] == 2, "the heartbeat and the outcome-less row are not blocks"
     assert row["hook_errors"] == 1
-    assert row["sources"]["hook_rows_unknown"] == 2
+    assert row["hook_rows_unknown"] == 2, "per-week"
+    assert row["sources"]["hook_rows_unknown_all_time"] == 2, "N4: whole-log, and NAMED whole-log"
+    assert "hook_rows_unknown" not in row["sources"], "the ambiguous shared name is gone"
     assert row["hook_blocks_by_predicate"] == {"merge": 1, "systemctl": 1}
-    assert row["override_rate"] == pytest.approx(1 / 3, abs=0.001), "1 / (2 blocks + 1 override)"
     assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
     assert "neither `outcome: blocked` nor a hook failure: 2" in capsys.readouterr().out
 
@@ -1813,3 +1826,367 @@ def test_stale_gh_cache_is_not_reused(ct: ModuleType, tmp_path: Path) -> None:
     assert ct._load_gh_cache(fresh, "sibyl-o/sibyl", date(2026, 9, 1), 24.0) is None, (
         "a cache fetched for a LATER since cannot answer an earlier one"
     )
+
+
+# ── panel round 3: the honesty folds ────────────────────────────────
+
+
+def test_op_min_basis_says_prompt_gap_not_engaged(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """N1: R14 retired the word "engaged" from the column name, the by-day key
+    and the prose — and left it in ``op_min_basis``, the one field a machine
+    reader parses, and interpolated into the footnote beside the correction.
+    The basis string is the claim; it must not outlive the retraction."""
+    state = _full_state_dir(tmp_path)
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["op_min_basis"] == f"prompt-gap-{ct.IDLE_CAP_MIN}"
+    assert "engaged" not in json.dumps(row), "not in the row, not in its footnotes, not anywhere"
+
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    assert "engaged" not in capsys.readouterr().out, "the rendered footnote too"
+
+
+def test_oracle_is_matched_at_command_position(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """N3: quote-blanking alone left a bare ``re.search``, so every UNQUOTED
+    MENTION counted — a heredoc body, a ``cat >>`` payload, a PR comment being
+    composed. On the live transcripts 2026-09-10 that was 6 of 8 "oracle calls".
+
+    The anchor must not swing the other way: the only two real invocations this
+    machine has ever run are path-qualified and behind wrappers
+    (``&& time .venv/bin/sibyl doctor state``, ``; do /usr/bin/time -p
+    .venv/bin/sibyl doctor state``), so those are the cases that decide the
+    wrapper set — an anchor that drops them measures nothing.
+    """
+    calls = [
+        "uv run sibyl doctor state --json",
+        "cd /repo && time .venv/bin/sibyl doctor state --brief 2>&1 | tee /tmp/o.txt",
+        "for s in flags units; do /usr/bin/time -p .venv/bin/sibyl doctor state --section $s; done",
+        "SIBYL_DEBUG=1 sudo -u sibyl timeout 300 sibyl doctor state",
+    ]
+    mentions = [
+        "cat >> notes.md <<'EOF'\nRun sibyl doctor state after the deploy.\nEOF",
+        "echo the next step is sibyl doctor state",
+        "rg -n sibyl.doctor.state scripts/",
+        "git commit -m fixup && echo wire sibyl doctor state into the runbook",
+    ]
+    for cmd in calls:
+        assert ct.oracle_call(cmd), cmd
+    for cmd in mentions:
+        assert not ct.oracle_call(cmd), cmd
+
+    state = tmp_path / "state"
+    _write_jsonl(
+        state / f"{SESSION}.jsonl",
+        [
+            _assistant(f"2026-09-08T14:0{i}:00.000Z", [_tool_use("Bash", {"command": c}, f"t{i}")])
+            for i, c in enumerate([*calls, *mentions])
+        ],
+    )
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["oracle_calls"] == len(calls), "every call, and only the calls"
+
+
+def test_override_counts_only_a_leading_env_assignment(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """N3: an override disables the hook only as a LEADING env assignment of the
+    command it prefixes. ``echo SIBYL_ACTION_PREDICATES_DISABLE=1`` and a grep
+    for the name are talk about an override, not one."""
+    overrides = [
+        "SIBYL_ACTION_PREDICATES_DISABLE=1 gh pr merge 1",
+        "cd /repo && SIBYL_ACTION_PREDICATES_DISABLE=1 git commit -m x",
+        "env SIBYL_ACTION_PREDICATES_DISABLE=1 sudo systemctl stop sibyl-x.service",
+        "TERM=dumb SIBYL_ACTION_PREDICATES_DISABLE=true just deploy",
+    ]
+    mentions = [
+        "echo SIBYL_ACTION_PREDICATES_DISABLE=1",
+        "rg -n SIBYL_ACTION_PREDICATES_DISABLE= scripts/",
+        "gh pr merge 1 SIBYL_ACTION_PREDICATES_DISABLE=1",
+        "git commit -m 'never set SIBYL_ACTION_PREDICATES_DISABLE=1'",
+    ]
+    for cmd in overrides:
+        assert ct.override_command(cmd), cmd
+    for cmd in mentions:
+        assert not ct.override_command(cmd), cmd
+
+    state = tmp_path / "state"
+    _write_jsonl(
+        state / f"{SESSION}.jsonl",
+        [
+            _assistant(f"2026-09-08T14:0{i}:00.000Z", [_tool_use("Bash", {"command": c}, f"t{i}")])
+            for i, c in enumerate([*overrides, *mentions])
+        ],
+    )
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["overrides"] == len(overrides)
+    joined = " ".join(row["sources"]["caveats"])
+    assert "UNDER-count" in joined and "OVER-count" in joined, (
+        "N3: the residual is TWO-SIDED and both directions are disclosed — the anchored "
+        "matcher still misses a quoted override and still counts an unquoted heredoc line"
+    )
+    assert "overrides has the same two-sided residual" in joined, "overrides is named, not just ssh"
+
+
+def test_unknown_hook_row_footnote_is_week_scoped(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """N4: the per-row ``hook_rows_unknown`` is week-scoped and the ``sources``
+    one counts the WHOLE log — and the footnote to a week-scoped table printed
+    the whole-log number under the week-scoped name. Both are published now,
+    each labelled with its own basis."""
+    state = tmp_path / "state"
+    _write_jsonl(state / f"{SESSION}.jsonl", _fixture_transcript())
+    unknown = {"hook": "action_predicates", "outcome": "loaded"}
+    _write_jsonl(
+        state / "hook_blocks.log",
+        [
+            {"ts": "2026-08-20T08:00:00Z", **unknown},  # 3 weeks BEFORE the window
+            {"ts": "2026-08-21T08:00:00Z", **unknown},
+            {"ts": "2026-08-22T08:00:00Z", **unknown},
+            {"ts": "2026-09-08T08:00:00Z", **unknown},  # 1 inside it
+        ],
+    )
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["hook_rows_unknown"] == 1, "the week"
+    assert row["sources"]["hook_rows_unknown_all_time"] == 4, "the whole log"
+
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    out = capsys.readouterr().out
+    assert "in the weeks above that are neither" in out
+    assert "hook failure: 1 " in out, "the WEEK's count leads the footnote to a week-scoped table"
+    assert "4 in the whole log" in out, "the other basis is still published, and named"
+
+
+def test_suspect_turn_tripwire_is_deduped_and_capped(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """N5: one stderr line per suspect TURN meant a new harness shape at 500
+    rows paged 500 times — the tripwire becoming the noise it exists to prevent.
+    One line per distinct prefix, capped, with the counts and the remainder."""
+    state = tmp_path / "state"
+    records = []
+    ts = iter(f"2026-09-08T{h:02d}:{m:02d}:00.000Z" for h in range(8, 20) for m in (0, 20, 40))
+    for kind in range(ct.SUSPECT_REPORT_MAX + 3):  # more distinct shapes than the cap
+        for _ in range(4):  # each one repeated, so dedupe has something to do
+            records.append(_user(next(ts), f"<new-harness-{kind}>a turn the denylist has not seen"))
+    _write_jsonl(state / f"{SESSION}.jsonl", records)
+
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    err = capsys.readouterr().err
+    tripwire = [ln for ln in err.splitlines() if "opens like harness markup" in ln]
+    assert len(tripwire) == ct.SUSPECT_REPORT_MAX, f"capped, not {len(records)} lines"
+    assert all("(×4)" in ln for ln in tripwire), "each line carries how many turns it stands for"
+    assert "and 3 more distinct suspect prefix(es) (12 turn(s))" in err, "the remainder is stated"
+
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["sources"]["suspect_operator_turns"] == len(records)
+    assert len(row["sources"]["suspect_operator_prefixes"]) == ct.SUSPECT_REPORT_MAX
+
+
+def _forked_tree(state: Path, owner: str, other: str, foreign_uuid: str) -> None:
+    """``other`` carries a record whose ``sessionId`` names ``owner`` — the R7
+    drop. Whether ``owner`` really carries it is the point of the test."""
+    _write_jsonl(
+        state / f"{owner}.jsonl",
+        [
+            _user("2026-09-08T14:00:00.000Z", "pre-fork", uuid="u1", sessionId=owner),
+            _compact("2026-09-08T14:03:00.000Z") | {"uuid": "u2", "sessionId": owner},
+        ],
+    )
+    _write_jsonl(
+        state / f"{other}.jsonl",
+        [
+            _user("2026-09-08T15:00:00.000Z", "copied", uuid=foreign_uuid, sessionId=owner),
+            _user("2026-09-08T16:00:00.000Z", "own", uuid="u3", sessionId=other),
+        ],
+    )
+
+
+def test_foreign_session_drop_is_verified_against_the_named_owner(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """N6: R7 skips a record because ANOTHER transcript's sessionId names it, on
+    the theory that the named file counts it instead. The footnote asserted that
+    theory ("were attributed by sessionId to the transcript that owns them") and
+    nothing ever checked it. If it is wrong the record is dropped from every
+    column — the silent loss this whole script exists to refuse. It is checked
+    now, against the owner's own uuid set, and per-path counts are published."""
+    owner = "11111111-2222-4333-8444-555555555555"
+    other = "99999999-2222-4333-8444-555555555555"
+
+    good = tmp_path / "verified"
+    _forked_tree(good, owner, other, foreign_uuid="u1")  # u1 IS in the owner
+    row = _run_json(ct, capsys, ["--state-dir", str(good), "--no-gh", *COMMON])[0]
+    src = row["sources"]
+    assert src["foreign_session_records"] == 1
+    assert src["foreign_session_verified"] == 1 and src["foreign_session_orphans"] == 0
+    assert src["foreign_session_by_path"] == {str(good / f"{other}.jsonl"): 1}, "WHERE it fired"
+    assert ct.main(["--state-dir", str(good), "--no-gh", *COMMON]) == 0
+    assert "1 VERIFIED present in that named owner" in capsys.readouterr().out
+
+    orphaned = tmp_path / "orphan"
+    _forked_tree(orphaned, owner, other, foreign_uuid="u404")  # u404 is NOWHERE else
+    row = _run_json(ct, capsys, ["--state-dir", str(orphaned), "--no-gh", *COMMON])[0]
+    src = row["sources"]
+    assert src["foreign_session_verified"] == 0 and src["foreign_session_orphans"] == 1
+    assert src["foreign_session_orphan_owners"] == {owner: 1}
+    assert ct.main(["--state-dir", str(orphaned), "--no-gh", *COMMON]) == 0
+    captured = capsys.readouterr()
+    assert "ORPHANED" in captured.out and "dropped from every column above" in captured.out
+    assert "SILENT DROPS" in captured.err, "and it says so on stderr, not only in a footnote"
+
+
+def _cross_session_panel_tree(state: Path, notifier_sessions: list[str]) -> None:
+    """A panel call in one session; its ``<task-notification>`` in another (or,
+    for the ambiguous case, in two others under the same short task id)."""
+    caller = "11111111-2222-4333-8444-555555555555"
+    _write_jsonl(
+        state / f"{caller}.jsonl",
+        [
+            _assistant("2026-09-08T14:00:00.000Z", [], sidechain=False)
+            | {"sessionId": caller, "uuid": "a0"},
+            _assistant(
+                "2026-09-08T14:05:00.000Z",
+                [_tool_use("mcp__expert-panel__panel_review", {"q": 1}, "toolu_p")],
+            )
+            | {"sessionId": caller, "uuid": "a1"},
+            _tool_result("2026-09-08T14:07:00.000Z", "toolu_p", _bg_stub("panel_review", "k6k0z"))
+            | {"sessionId": caller, "uuid": "a2"},
+        ],
+    )
+    for i, sid in enumerate(notifier_sessions):
+        _write_jsonl(
+            state / f"{sid}.jsonl",
+            [
+                _user(
+                    "2026-09-08T14:30:00.000Z",
+                    _notification("k6k0z", "panel_review", "r" * (1024 * (i + 1))),
+                    sessionId=sid,
+                    uuid=f"n{i}",
+                )
+            ],
+        )
+
+
+def test_panel_join_falls_back_to_a_task_id_that_is_unique(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """O1: R9's exact ``(session_id, task_id)`` key takes the RECORD's session on
+    both sides, so a call recorded in session A whose notification landed in
+    session B never joins — and that week's panel_out_kb goes n/a permanently.
+    Falling back to the task id alone is safe exactly when it is unique."""
+    state = tmp_path / "unique"
+    _cross_session_panel_tree(state, ["22222222-2222-4333-8444-555555555555"])
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["panel_calls"] == 1 and row["panel_out_unresolved"] == 0
+    assert row["panel_out_kb"] == pytest.approx(1.0, abs=0.01), "the other session's body, joined"
+    assert row["sources"]["panel_out_cross_session"] == 1
+    assert row["sources"]["panel_out_task_id_ambiguous"] == 0
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    assert "joined on the task id alone: 1" in capsys.readouterr().out
+
+
+def test_panel_join_refuses_a_task_id_two_sessions_share(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """O1's other half: a task id is short and per-session, so two sessions can
+    hold the same one. Attaching one of them at random is worse than n/a."""
+    state = tmp_path / "ambiguous"
+    _cross_session_panel_tree(
+        state,
+        ["22222222-2222-4333-8444-555555555555", "33333333-2222-4333-8444-555555555555"],
+    )
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["panel_out_unresolved"] == 1 and row["panel_out_kb"] is None
+    assert row["sources"]["panel_out_cross_session"] == 0
+    assert row["sources"]["panel_out_task_id_ambiguous"] == 1
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    assert "two sessions share a task id: 1" in capsys.readouterr().out
+
+
+def test_panel_out_kb_resolved_is_json_only(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """O3: R2 blanks ``panel_out_kb`` when any call is unresolved, because a sum
+    missing an unknown number of results is a lower bound, not a measurement.
+    The partial sum is still worth having — in ``--json``, where a reader is
+    reading keys, never in the table, where a number is taken at face value."""
+    state = tmp_path / "state"
+    caller = SESSION
+    _write_jsonl(
+        state / f"{caller}.jsonl",
+        [
+            _assistant(
+                "2026-09-08T14:05:00.000Z",
+                [_tool_use("mcp__expert-panel__panel_review", {"q": 1}, "toolu_ok")],
+            ),
+            _tool_result("2026-09-08T14:06:00.000Z", "toolu_ok", "r" * 2048),
+            _assistant(
+                "2026-09-08T14:08:00.000Z",
+                [_tool_use("mcp__expert-panel__panel_consult", {"q": 2}, "toolu_lost")],
+            ),
+            _tool_result(
+                "2026-09-08T14:09:00.000Z", "toolu_lost", _bg_stub("panel_consult", "gone7")
+            ),
+        ],
+    )
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["panel_calls"] == 2 and row["panel_out_unresolved"] == 1
+    assert row["panel_out_kb"] is None, "R2 stands: no lower bound published as a number"
+    assert row["panel_out_kb_resolved"] == pytest.approx(2.0, abs=0.01), "the partial sum, labelled"
+    assert "panel_out_kb_resolved" not in [k for k, _ in ct.COLUMNS]
+
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    out = capsys.readouterr().out
+    table = out.split("\n\n")[0]
+    assert "panel_out_kb_resolved" not in table.splitlines()[0], "not a table column"
+    assert "panel_out_kb_resolved in --json" in out, "but the footnote says where to find it"
+
+
+def test_memory_new_is_na_for_weeks_that_ended_before_the_seed(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """O4: before the sidecar existed this script observed nothing, so
+    ``memory_new`` for a week that ended at or before the seed date is
+    UNOBSERVABLE — exactly what R2 fixed for ``panel_out_kb`` in this same PR,
+    and it read 0 (which a reader takes as "no lesson was written")."""
+    state = _full_state_dir(tmp_path)
+    sidecar = state / "context_telemetry_seen.json"
+    sidecar.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "seeded_at": "2026-09-02T12:00:00Z",  # a Wednesday, mid-window
+                "seed_basis": "mtime",
+                "seed": {
+                    "MEMORY.md": "2026-08-01T12:00:00Z",
+                    "feedback_old.md": "2026-08-01T12:00:00Z",
+                    "project_x.md": "2026-08-15T12:00:00Z",
+                },
+                "files": {"feedback_new.md": "2026-09-09T12:00:00Z"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rows = _run_json(
+        ct,
+        capsys,
+        ["--state-dir", str(state), "--no-gh", "--tz", "UTC", "--memory-time", "mtime",
+         "--since", "2026-08-24", "--through", "2026-09-10"],
+    )  # fmt: skip
+    by_week = {r["week"]: r for r in rows}
+    assert by_week["2026-08-24"]["memory_new"] is None, "ended 08-30, before the 09-02 seed"
+    assert by_week["2026-08-31"]["memory_new"] == 0, (
+        "ends 09-06, after the seed: observable, and a measured 0 — the week the seed "
+        "happened is where the metric starts, not where it is blank"
+    )
+    assert by_week["2026-09-07"]["memory_new"] == 1, "the one first-seen name"
+
+    assert ct.main(
+        ["--state-dir", str(state), "--no-gh", "--tz", "UTC", "--memory-time", "mtime",
+         "--since", "2026-08-24", "--through", "2026-09-10"]
+    ) == 0  # fmt: skip
+    assert "a week ENDING on or before that seed date reads n/a" in capsys.readouterr().out
