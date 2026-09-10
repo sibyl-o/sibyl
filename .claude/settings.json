@@ -45,6 +45,11 @@
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/scripts/_claude_git_pretool.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/scripts/_claude_action_predicates.py",
+            "timeout": 30
           }
         ]
       },
