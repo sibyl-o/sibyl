@@ -918,13 +918,53 @@ def test_panel_out_bytes_every_live_delivery_path(
     assert row["panel_calls"] == 5, "panel_status is not a round"
     in_bytes = sum(len(json.dumps(v)) for v in inputs.values())
     assert row["panel_input_kb"] == pytest.approx(in_bytes / 1024, abs=0.01)
-    assert row["panel_out_kb"] == pytest.approx((2000 + 5000 + 3000 + 7000) / 1024, abs=0.01)
     assert row["panel_out_unresolved"] == 1
+    assert row["panel_out_kb"] is None, (
+        "R2: one unresolved result makes the sum a lower bound — n/a, not a number"
+    )
     assert row["operator_minutes"] == 0, "notifications are not the operator"
 
     assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
     out = capsys.readouterr().out
     assert "panel calls whose result bytes could not be found: 1" in out
+    assert "panel_out_kb and kb/pr render n/a" in out
+
+    # deliver the missing notification: now every call resolves, so the sum IS
+    # published — and it is the sum of the four bodies plus this one.
+    recs.append(_notification_user("2026-09-08T14:22:00.000Z", "kccccccc3", "panel_consult", "c" * 900))
+    _write_jsonl(state / f"{SESSION}.jsonl", recs)  # fmt: skip
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["panel_out_unresolved"] == 0
+    assert row["panel_out_kb"] == pytest.approx((2000 + 5000 + 3000 + 7000 + 900) / 1024, abs=0.01)
+
+
+def test_task_notifications_are_keyed_by_session_and_task_id(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R9: task ids are short and per-session. Two transcripts each run a panel
+    call backgrounded as task ``k6k02myd2``; joining on the task id alone
+    attaches whichever notification sorted first to BOTH calls."""
+    state = tmp_path / "state"
+    other = "33333333-2222-4333-8444-555555555555"
+    task = "k6k02myd2"
+    consult = "mcp__expert-panel__panel_consult"
+
+    def _session(sid: str, tid: str, body_len: int) -> list[dict[str, Any]]:
+        recs = [
+            _assistant("2026-09-08T14:00:00.000Z", [_tool_use(consult, {"q": sid}, tid)]),
+            _tool_result("2026-09-08T14:02:00.000Z", tid, _bg_stub("panel_consult", task)),
+            _notification_user("2026-09-08T14:20:00.000Z", task, "panel_consult", "n" * body_len),
+        ]
+        return [{**r, "sessionId": sid, "uuid": f"{sid}-{i}"} for i, r in enumerate(recs)]
+
+    _write_jsonl(state / f"{SESSION}.jsonl", _session(SESSION, "toolu_a", 1024))
+    _write_jsonl(state / f"{other}.jsonl", _session(other, "toolu_b", 3072))
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["panel_calls"] == 2
+    assert row["panel_out_unresolved"] == 0
+    assert row["panel_out_kb"] == pytest.approx((1024 + 3072) / 1024, abs=0.01), (
+        "each call got ITS OWN session's notification, not the first one keyed on the task id"
+    )
 
 
 def test_spilled_result_resolves_by_basename_when_the_state_dir_moved(
@@ -940,19 +980,37 @@ def test_spilled_result_resolves_by_basename_when_the_state_dir_moved(
         / "tool-results"
         / "toolu_moved.txt"
     )
-    recs = [
+    moved = [
         _assistant("2026-09-08T14:01:00.000Z", [_tool_use("mcp__expert-panel__panel_review", {"q": 1}, "toolu_moved")]),
         _tool_result("2026-09-08T14:02:00.000Z", "toolu_moved", _persisted_stub(stale_path, 4.0)),
-        _assistant("2026-09-08T14:03:00.000Z", [_tool_use("mcp__expert-panel__panel_review", {"q": 2}, "toolu_gone")]),
-        _tool_result("2026-09-08T14:04:00.000Z", "toolu_gone", _persisted_stub(stale_path.with_name("toolu_gone.txt"), 9.0)),
     ]  # fmt: skip
-    _write_jsonl(state / f"{SESSION}.jsonl", recs)
+    _write_jsonl(state / f"{SESSION}.jsonl", moved)
     rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
-    stub_bytes = len(_persisted_stub(stale_path.with_name("toolu_gone.txt"), 9.0).encode())
-    assert rows[0]["panel_out_kb"] == pytest.approx((4096 + stub_bytes) / 1024, abs=0.01), (
-        "relocated spill found by basename; a vanished spill falls back to the stub's own bytes"
+    assert rows[0]["panel_out_kb"] == pytest.approx(4096 / 1024, abs=0.01), (
+        "a relocated spill is found by basename under <state>/<session>/tool-results/"
     )
     assert rows[0]["panel_out_unresolved"] == 0
+
+
+def test_named_but_missing_spill_is_unresolved_not_the_stub(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R1: the old fallback published the ``<persisted-output>`` stub's own
+    ~300 bytes as the panel's output — a false LOW that drifts DOWNWARD as
+    ``tool-results/`` ages out, which is the worst direction for a cost metric."""
+    state = tmp_path / "state"
+    gone = Path("/Users/someone-else/.claude/projects/-x/") / SESSION / "tool-results" / "g.txt"
+    _write_jsonl(
+        state / f"{SESSION}.jsonl",
+        [
+            _assistant("2026-09-08T14:01:00.000Z", [_tool_use("mcp__expert-panel__panel_review", {"q": 1}, "toolu_gone")]),
+            _tool_result("2026-09-08T14:02:00.000Z", "toolu_gone", _persisted_stub(gone, 900.0)),
+        ],
+    )  # fmt: skip
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["panel_calls"] == 1
+    assert row["panel_out_unresolved"] == 1
+    assert row["panel_out_kb"] is None, "n/a, not the stub's own bytes"
 
 
 def test_panel_kb_per_pr_is_in_plus_out(
@@ -1312,6 +1370,30 @@ def test_fork_duplicate_uuids_count_once(
     assert row["operator_minutes"] == 30, "14:00 and 15:00 once each: min(60, 30)"
     assert row["sources"]["duplicate_records"] == 4
     assert row["active_transcripts"] == 2, "the fork is a transcript of its own"
+
+
+def test_a_file_of_only_duplicates_is_still_classified(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R5: ``classified`` counts records this file CARRIED, not records this file
+    won the dedupe for. Counting it after the ``duplicates`` ``continue`` left
+    whichever file sorted second at ``classified == 0``, and A17 then reported it
+    as having no classifiable record — for a full copy of both files, blank."""
+    state = tmp_path / "state"
+    first = "00000000-2222-4333-8444-555555555555"  # the copy sorts first
+    parent = "11111111-2222-4333-8444-555555555555"
+    shared = [
+        _user("2026-09-08T14:00:00.000Z", "start", uuid="u1"),
+        _compact("2026-09-08T14:03:00.000Z") | {"uuid": "u2"},
+    ]
+    _write_jsonl(state / f"{parent}.jsonl", shared)
+    _write_jsonl(state / f"{first}.jsonl", shared)
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["sources"]["unclassified_transcripts"] == [], (
+        "a file whose every record was counted elsewhere still classified them"
+    )
+    assert row["sources"]["duplicate_records"] == 2
+    assert row["compactions"] == 1 and row["active_transcripts"] == 1
 
 
 def test_nested_subagent_transcripts_are_found(

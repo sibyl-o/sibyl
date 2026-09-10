@@ -63,10 +63,14 @@ PANEL BYTES (A3). ``panel_calls`` counts ``panel_review`` + ``panel_consult``
 ``tool_use`` blocks exactly (``panel_status`` is a config probe). ``panel_input_kb``
 is the input the model wrote; ``panel_out_kb`` is the RESULT, joined by
 ``tool_use.id`` → ``tool_result`` and, when the call was backgrounded, on to the
-``<task-notification>`` that delivered the body (see ``_BG_TASK`` for the three
-delivery shapes); spilled bodies are ``stat``-ed on disk. A call whose bytes
-cannot be found is counted in ``panel_out_unresolved`` (``--json``), never as
-0. ``panel_kb_per_merged_pr`` = (in + out) / merged.
+``<task-notification>`` that delivered the body — keyed ``(session_id,
+task_id)``, because a task id is short and per-session (see ``_BG_TASK`` for the
+three delivery shapes); spilled bodies are ``stat``-ed on disk, and a spill file
+that is NAMED but missing is unresolved, never the ~100-336-byte stub's own
+bytes. A call whose bytes cannot be found is counted in ``panel_out_unresolved``
+(``--json``) and makes ``panel_out_kb``/``kb/pr`` render n/a for that week —
+never a silent 0, never a lower bound published as a number.
+``panel_kb_per_merged_pr`` = (in + out) / merged.
 
 WHICH ``type: user`` RECORDS ARE THE OPERATOR. Claude Code writes harness
 turns as ``type: user`` too. ``_is_operator_message`` excludes them by the
@@ -315,8 +319,11 @@ class TranscriptStats:
     agents: list[datetime] = field(default_factory=list)
     #: ``tool_use_id`` → its ``tool_result`` (every tool, joined for panel calls)
     tool_results: dict[str, ResultRef] = field(default_factory=dict)
-    #: background ``task-id`` → the notification that delivered its body
-    notifications: dict[str, ResultRef] = field(default_factory=dict)
+    #: ``(session_id, task-id)`` → the notification that delivered its body. The
+    #: session is part of the key because ``task-id`` is short and per-session:
+    #: two transcripts can each hold a task ``k6k02myd2`` and joining on the id
+    #: alone attaches ANOTHER session's output to this call's bytes.
+    notifications: dict[tuple[str | None, str], ResultRef] = field(default_factory=dict)
     parse_errors: int = 0
     #: records of a counted type with a valid timestamp — 0 ⇒ the file is
     #: unclassifiable and its columns must not read 0 (A17)
@@ -350,14 +357,17 @@ def _result_ref(text: str, session_id: str | None) -> ResultRef:
     )
 
 
-def _notification_ref(text: str, session_id: str | None) -> tuple[str, ResultRef] | None:
-    """``(task_id, ref)`` for a ``<task-notification>`` body; the bytes are the
-    ``<result>`` body's (or the whole text's when there is no result tag)."""
+def _notification_ref(
+    text: str, session_id: str | None
+) -> tuple[tuple[str | None, str], ResultRef] | None:
+    """``((session_id, task_id), ref)`` for a ``<task-notification>`` body; the
+    bytes are the ``<result>`` body's (or the whole text's when there is no
+    result tag)."""
     m = _TASK_ID.search(text)
     if m is None:
         return None
     body = _RESULT_BODY.search(text)
-    return m.group(1), _result_ref(body.group(1) if body else text, session_id)
+    return (session_id, m.group(1)), _result_ref(body.group(1) if body else text, session_id)
 
 
 def _content(rec: dict[str, Any]) -> Any:
@@ -430,13 +440,17 @@ def parse_transcript(
             ts = parse_ts(rec.get("timestamp"))
             if ts is None:
                 continue
+            # CLASSIFIED FIRST, then deduped: a record this file carried IS a
+            # classifiable record even when another file counted it. Counting it
+            # after the dedupe left a fork's parent at ``classified == 0`` when
+            # the copy happened to sort first, and A17 then blanked the week.
+            stats.classified += 1
             uid = rec.get("uuid")
             if isinstance(uid, str) and uid:
                 if uid in seen:
                     stats.duplicates += 1
                     continue
                 seen.add(uid)
-            stats.classified += 1
             if kind == "system":
                 if rec.get("subtype") == "compact_boundary":
                     stats.compactions.append(ts)
@@ -510,22 +524,28 @@ def resolve_panel_results(transcripts: list[TranscriptStats], state_dir: Path) -
     transcripts. A call whose bytes cannot be found stays ``None`` and is
     counted as ``panel_out_unresolved`` — never silently 0."""
     results: dict[str, ResultRef] = {}
-    notifs: dict[str, ResultRef] = {}
+    notifs: dict[tuple[str | None, str], ResultRef] = {}
     for t in transcripts:
         for k, v in t.tool_results.items():
             results.setdefault(k, v)
-        for k, v in t.notifications.items():
-            notifs.setdefault(k, v)
+        for key, v in t.notifications.items():
+            notifs.setdefault(key, v)
 
     def _bytes(ref: ResultRef) -> int | None:
         if ref.bg_task is not None:
-            n = notifs.get(ref.bg_task)
+            n = notifs.get((ref.session_id, ref.bg_task))
             return None if n is None else _bytes_of(n)
         return _bytes_of(ref)
 
-    def _bytes_of(ref: ResultRef) -> int:
-        spilled = _spill_size(ref, state_dir)
-        return ref.text_bytes if spilled is None else spilled
+    def _bytes_of(ref: ResultRef) -> int | None:
+        """A spill file that is NAMED but missing is unresolved, never the stub's
+        own bytes: the ``<persisted-output>`` stub is ~100-336 bytes, so falling
+        back to it publishes a false LOW that drifts further down as the session's
+        ``tool-results/`` directory ages out."""
+        if ref.spill is not None:
+            spilled = _spill_size(ref, state_dir)
+            return None if spilled is None else spilled
+        return ref.text_bytes
 
     for t in transcripts:
         for call in t.panel:
@@ -995,7 +1015,11 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
             oracle_calls=oracle,
             panel_calls=panel_calls,
             panel_input_kb=round(panel_in / 1024, 2),
-            panel_out_kb=round(panel_out / 1024, 2),
+            # A published number is a MEASUREMENT: with even one call's result
+            # bytes unfound, the sum is a lower bound of unknown depth, so it
+            # renders n/a (and takes kb/pr with it) rather than a low number
+            # nobody re-checks. panel_out_unresolved says how many.
+            panel_out_kb=round(panel_out / 1024, 2) if panel_unresolved == 0 else None,
             panel_out_unresolved=panel_unresolved,
             agents_spawned=agents,
         )
@@ -1028,7 +1052,7 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
     if inputs.prs is not None and not inputs.prs.truncated:
         merged = _count_in_week(inputs.prs.merged_at, monday, tz, through)
         row["merged_prs"] = merged
-        if merged > 0 and row["panel_input_kb"] is not None:
+        if merged > 0 and row["panel_input_kb"] is not None and row["panel_out_kb"] is not None:
             total_kb = float(row["panel_input_kb"]) + float(row["panel_out_kb"])
             row["panel_kb_per_merged_pr"] = round(total_kb / merged, 2)
     return row
@@ -1179,8 +1203,9 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
     unresolved = sum(int(r.get("panel_out_unresolved") or 0) for r in rows)
     if unresolved:
         lines.append(
-            f"panel calls whose result bytes could not be found: {unresolved} "
-            "(panel_out_kb is a lower bound for those weeks; see panel_out_unresolved in --json)"
+            f"panel calls whose result bytes could not be found: {unresolved} — panel_out_kb and "
+            "kb/pr render n/a for those weeks (a sum missing an unknown number of results is a "
+            "lower bound, not a measurement); see panel_out_unresolved in --json"
         )
     hook_errors = sum(int(r.get("hook_errors") or 0) for r in rows)
     if hook_errors:
