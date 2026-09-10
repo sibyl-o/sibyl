@@ -17,7 +17,13 @@ of the form `.claude/handoff/2026-09-09/<file>` refer to the sibling file in THI
 | `step1_record.md` | PR #2168: what shipped, verification, the self-caught transcription defect, the machine-local hook change. |
 | `panel_raw_pr2168.md` / `panel_adjudication_pr2168.md` | #2168 review: raw legs; 17 findings adjudicated against source. |
 | `panel_raw_pr2169.md` / `panel_extract_pr2169.md` / `panel_adjudication_pr2169.md` | #2169 review: raw legs (98 KB); 65-finding verbatim extraction; 25 accept / 13 decline with the deciding source line each. |
-| `gmk_state_brief_2026-09-10T0919Z.txt` | The first live output of `sibyl doctor state --brief` on gmk (PR #2171): 6,898 bytes, exit 0. |
+| `panel_raw_pr2168_r2.md` / `panel_adjudication_pr2168_r2.md` | #2168 round 2: raw legs; 14 accept / 9 decline, each decline with the command that decided it. |
+| `gmk_state_brief_2026-09-10T0919Z.txt` | The first live output of `sibyl doctor state --brief` on gmk (PR #2171): exit 0; a historical SNAPSHOT (flag names only, never values), not current state. |
 
 The running status table (`progress.md`) is deliberately NOT committed: it is a live
 operational record and would be stale the moment it merged.
+
+**Scope and a warning.** This directory records ONE event; it is not a template for committing
+future panel raws. The raw legs contain claims that were DECLINED in the adjudications (wrong
+section numbers, wrong regex readings, a wrong `gh` flag) — read the adjudication first, and never
+cite a raw leg as a source. The decision itself is `docs/adr/030-claude-md-as-pointer-file.md`.

@@ -1,4 +1,3 @@
-wt HEAD=fbd338845
 LIVE STATE host=gmk measured=2026-09-10T09:19:04+00:00 sections=5 cap_bytes=8192
 ## flags observed=2026-09-10T09:19:04+00:00 OK env_file=/etc/sibyl/env readable=true units_examined=40 secret_named_omitted=7
 SIBYL_AUTH_DISABLED file=unset units=2/40[sibyl-dashboard,sibyl-ibkr-connectivity]
@@ -94,5 +93,3 @@ timer sibyl-retrain-dl-experts.timer[user] disabled inactive/dead next=- last=-
 timer sibyl-retrain-equities.timer[system] enabled active/waiting next=2026-09-12 12:00 EDT last=2026-09-05 12:08 EDT
 timer sibyl-retrain-equities.timer[user] disabled inactive/dead next=- last=-
 sha256=3fba96eff6884727c4e3ff8128e47eaf7e0eb8522069c88d33e8921e3c41b0cd
-PROBE_EXIT=0
-worktree removed

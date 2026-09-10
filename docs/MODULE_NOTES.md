@@ -77,8 +77,8 @@
 
 ---
 
-**Deliberate post-extraction edits (everything else is byte-identical to `origin/main` `CLAUDE.md` lines 49–115):**
+**Deliberate post-extraction edits (everything else is byte-identical to `CLAUDE.md` lines 49–115 at `7f315a455`):**
 
 1. `src/sibyl/db.py` row — pool size corrected from the stale "max 5" to the measured `max_connections = 16` + the `from_env()` second-pool fact.
-2. The `deploy/` row no longer carries the unit count. Old line 115 read `498 systemd units (237 system + 261 user)` — a second hand copy of a number `scripts/sync_stats.py` regenerates only in `CLAUDE.md`. While this file was an "interim copy the generator would replace" that residual had an expiry; once it became the permanent hand-maintained notes file it had none, so the row now points at the generated line instead. (Panel round 1: OpenAI and Mistral asked for exactly this; Kimi's inline marker was the interim.)
+2. The `deploy/` row no longer carries the unit count. Old line 114 read `498 systemd units (237 system + 261 user)` — a second hand copy of a number `scripts/sync_stats.py` regenerates only in `CLAUDE.md`. While this file was an "interim copy the generator would replace" that residual had an expiry; once it became the permanent hand-maintained notes file it had none, so the row now points at the generated line instead. (Panel round 1: OpenAI and Mistral asked for exactly this; Kimi's inline marker was the interim.)
 
