@@ -177,14 +177,55 @@ let test_of_name_exn_refuses_an_unknown_basis () =
        (Sibyl_risk.Civil.of_name_exn "CME_TRADE_DATE"))
 ;;
 
-let test_the_live_engine_actually_resolves_its_configured_basis () =
-  (* A structural pin on bin/main.ml, which is an executable and so cannot be
-     called from here.
+let test_of_declared_resolves_what_the_config_says () =
+  (* The behavioural half of the wiring pin. [of_declared] is the function the
+     engine hands its [risk.day_basis] to; its RETURN VALUE is what a test can
+     assert, where the previous pin could only grep the executable's source. *)
+  List.iter
+    [ "KALSHI_ET", Sibyl_risk.Civil.Kalshi_et
+    ; "NYSE_SESSION", Nyse_session
+    ; "CME_TRADE_DATE", Cme_trade_date
+    ; "VENUE_UTC", Venue_utc
+    ; "INTERNAL_UTC", Internal_utc
+    ]
+    ~f:(fun (declared, expected) ->
+      Alcotest.(check bool)
+        (Printf.sprintf "%s resolves to itself" declared)
+        true
+        (Sibyl_risk.Civil.equal expected (Sibyl_risk.Civil.of_declared declared)))
+;;
 
-     Everything else in this file would stay green if the engine ignored the
-     config and took the default: the config would still declare a basis, the
-     basis would still resolve, and the book would still run on UTC. This asserts
-     the one line that connects them. *)
+let test_of_declared_empty_is_utc_and_a_typo_stops_the_book () =
+  (* Empty = a config that predates the field: the book starts, on UTC, and
+     says so. Anything else that does not resolve raises -- falling back to UTC
+     on a typo is the silencing direction. *)
+  Alcotest.(check bool)
+    "an empty declaration seats the book on INTERNAL_UTC"
+    true
+    (Sibyl_risk.Civil.equal Sibyl_risk.Civil.Internal_utc (Sibyl_risk.Civil.of_declared ""));
+  Alcotest.check_raises
+    "a typo'd declaration raises rather than defaulting"
+    (Failure
+       "unknown civil-day basis \"KALSHI_EST\" -- expected one of KALSHI_ET, \
+        NYSE_SESSION, CME_TRADE_DATE, VENUE_UTC, INTERNAL_UTC")
+    (fun () -> ignore (Sibyl_risk.Civil.of_declared "KALSHI_EST" : Sibyl_risk.Civil.t))
+;;
+
+let test_the_live_engine_actually_resolves_its_configured_basis () =
+  (* The textual half. bin/main.ml is an executable and cannot be called from
+     here, so what remains to pin is the WIRE: that the engine hands its
+     [risk.day_basis] to [of_declared] and the result to the constructor in one
+     expression.
+
+     Panel round 2 (Kimi re-run): the previous version of this test pinned three
+     substrings of an inlined resolution, and a one-line shadow --
+     [let basis = Sibyl_risk.Civil.Internal_utc in] after the real binding --
+     kept all three present and seated every dx book on UTC with 1,535 tests
+     green. The resolution now lives in the library (tested above by value), the
+     call site has NO local binding between resolution and use, and this test
+     asserts that shape: the single-expression wire is present and no [let basis]
+     exists in the file to be shadowed. A textual pin cannot see every
+     rebinding (one of [config] itself would still pass); it can see this one. *)
   let path =
     let candidates = [ "../../../bin/main.ml"; "../bin/main.ml"; "bin/main.ml"; "ocaml/bin/main.ml" ] in
     match List.find candidates ~f:Sys_unix.file_exists_exn with
@@ -193,17 +234,15 @@ let test_the_live_engine_actually_resolves_its_configured_basis () =
   in
   let src = In_channel.read_all path in
   Alcotest.(check bool)
-    "the engine reads risk.day_basis"
+    "the engine resolves risk.day_basis through Civil.of_declared, straight into the constructor"
     true
-    (String.is_substring src ~substring:"Civil.of_name_exn config.risk.day_basis");
+    (String.is_substring
+       src
+       ~substring:"~basis:(Sibyl_risk.Civil.of_declared config.risk.day_basis)");
   Alcotest.(check bool)
-    "and an undeclared basis is announced rather than assumed"
-    true
-    (String.is_substring src ~substring:"String.is_empty config.risk.day_basis");
-  Alcotest.(check bool)
-    "and passes it to the kill switch"
-    true
-    (String.is_substring src ~substring:"~config:ks_config ~basis ()")
+    "and binds no local named basis that a later line could shadow"
+    false
+    (String.is_substring src ~substring:"let basis")
 ;;
 
 let () =
@@ -220,6 +259,10 @@ let () =
     ; ( "resolution"
       , [ Alcotest.test_case "of_name_exn refuses an unknown basis" `Quick
             test_of_name_exn_refuses_an_unknown_basis
+        ; Alcotest.test_case "of_declared resolves what the config says" `Quick
+            test_of_declared_resolves_what_the_config_says
+        ; Alcotest.test_case "of_declared: empty is UTC, a typo stops the book" `Quick
+            test_of_declared_empty_is_utc_and_a_typo_stops_the_book
         ; Alcotest.test_case "the engine resolves its configured basis" `Quick
             test_the_live_engine_actually_resolves_its_configured_basis
         ] )

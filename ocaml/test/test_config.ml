@@ -289,9 +289,17 @@ let test_the_shipped_dx_configs_all_declare_a_basis () =
       (Printf.sprintf "%s declares its venue calendar" name)
       basis
       config.risk.day_basis;
-    (* A declared name that does not resolve would crash the book at startup,
-       so check every shipped value against the resolver too. *)
-    ignore (Sibyl_risk.Civil.of_name_exn config.risk.day_basis : Sibyl_risk.Civil.t))
+    (* Resolve the shipped value through the SAME function the engine hands it
+       to ([Civil.of_declared], bin/main.ml), and pin the variant it returns --
+       not merely that it resolves. A declared name that does not resolve would
+       crash the book at startup; one that resolved to the wrong calendar would
+       run the wrong daily-loss day and look healthy. *)
+    Alcotest.(check bool)
+      (Printf.sprintf "%s is seated on %s by the engine's own resolver" name basis)
+      true
+      (Sibyl_risk.Civil.equal
+         (Sibyl_risk.Civil.of_name_exn basis)
+         (Sibyl_risk.Civil.of_declared config.risk.day_basis)))
 
 let () =
   Alcotest.run

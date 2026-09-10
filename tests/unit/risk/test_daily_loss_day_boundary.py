@@ -686,6 +686,28 @@ class TestAStaleAnchorDoesNotSurviveTheMigration:
         assert ks.snapshot_state()["day_start_equity_cents"] == 990_000
         assert ks.snapshot_state()["current_day"].endswith("@KALSHI_ET")
 
+    def test_and_the_roll_happens_once_not_on_every_poll(self):
+        """Panel round 2, Kimi re-run: delete `self._current_day = today` from the
+        roll branch and this file stayed green (1008 passed in tests/unit/risk).
+        The first update re-anchors either way; what no test asked is whether the
+        SECOND one leaves the anchor alone. With the key never advancing,
+        `today != self._current_day` holds on every poll, the budget re-anchors to
+        the last reported balance, and "loss since day-start" degenerates to "loss
+        since the last poll" — a limit that cannot bind, the worst state this
+        switch has. The test above ends one call too early to see it.
+        """
+        old = (self._today() - dt.timedelta(days=2)).isoformat()
+        ks = self._restored(old, equity=990_000)
+        ks.update_equity(990_000)
+        assert ks.snapshot_state()["day_start_equity_cents"] == 990_000, "the roll itself"
+        ks.update_equity(980_000)
+        assert ks.snapshot_state()["day_start_equity_cents"] == 990_000, (
+            "the second poll re-anchored the budget: the roll branch re-fired"
+        )
+        assert ks.snapshot_state()["current_day"] == f"{self._today().isoformat()}@KALSHI_ET", (
+            "after a roll the key must be TODAY's, or every later poll reads a roll"
+        )
+
     def test_an_untagged_key_from_yesterday_adopts_todays_key(self):
         """Inside the +/-1 ambiguity a UTC-derived key could still describe the
         session in progress, so no roll is invited."""

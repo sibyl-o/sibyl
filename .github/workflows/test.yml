@@ -64,6 +64,12 @@ jobs:
       - name: Risk percent-vs-fraction unit lint
         run: uv run python scripts/check_risk_pct_units.py
 
+      # ADR-029: a civil day derived without naming its calendar. The baseline
+      # (scripts/civil_baseline.txt) is a ratchet, not an allowlist — a NEW
+      # unnamed derivation fails here exactly as it does in `just pre-push`.
+      - name: Civil-day basis lint
+        run: uv run python scripts/check_civil_day_basis.py
+
       # PREREG-FU-1 (2026-09-05): two parallel sessions signed same-numbered
       # A9 amendments 4.5 minutes apart with contradictory estimands. One
       # active registration per amendment number, enforced mechanically.

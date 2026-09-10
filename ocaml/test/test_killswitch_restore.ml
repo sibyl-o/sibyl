@@ -200,6 +200,26 @@ let test_the_ordinary_roll_then_re_anchors_it () =
   Alcotest.(check int) "the roll re-anchored the budget" 990_000
     ks.Sibyl_risk.Kill_switch.day_start_equity_cents
 
+let test_and_the_roll_happens_once_not_on_every_poll () =
+  (* Panel round 2, Kimi re-run: delete [t.current_day <- today] from the roll
+     branch of [update_equity] and all 117 suites (1,535 tests) stayed green.
+     The first update re-anchors either way; no test asked whether the SECOND
+     one leaves the anchor alone. With the key never advancing,
+     [today <> current_day] holds on every poll, the budget re-anchors to the
+     last reported balance, and "loss since day-start" degenerates to "loss
+     since the last poll" -- a limit that cannot bind. The test above stops one
+     call too early to see it. *)
+  let ks = restored_with (days_ago 2) in
+  let _ = Sibyl_risk.Kill_switch.update_equity ks ~current_equity_cents:990_000 in
+  Alcotest.(check int) "the roll itself" 990_000
+    ks.Sibyl_risk.Kill_switch.day_start_equity_cents;
+  let _ = Sibyl_risk.Kill_switch.update_equity ks ~current_equity_cents:980_000 in
+  Alcotest.(check int) "the second poll must NOT re-anchor: the roll branch re-fired"
+    990_000 ks.Sibyl_risk.Kill_switch.day_start_equity_cents;
+  Alcotest.(check string) "after a roll the key is TODAY's, or every later poll reads a roll"
+    (Sibyl_risk.Civil.day_key Sibyl_risk.Civil.Kalshi_et (Time_float_unix.now ()))
+    ks.Sibyl_risk.Kill_switch.current_day
+
 let test_an_untagged_key_from_yesterday_adopts_todays_key () =
   let ks = restored_with (days_ago 1) in
   Alcotest.(check string) "inside the +/-1 ambiguity we take today's key"
@@ -298,6 +318,8 @@ let () =
             test_an_untagged_key_two_days_old_keeps_its_date
         ; Alcotest.test_case "the ordinary roll then re-anchors" `Quick
             test_the_ordinary_roll_then_re_anchors_it
+        ; Alcotest.test_case "and the roll happens once, not on every poll" `Quick
+            test_and_the_roll_happens_once_not_on_every_poll
         ; Alcotest.test_case "untagged yesterday adopts today's key" `Quick
             test_an_untagged_key_from_yesterday_adopts_todays_key
         ; Alcotest.test_case "malformed key holds the anchor" `Quick

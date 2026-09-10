@@ -64,6 +64,36 @@ let of_name_exn s =
       ()
 ;;
 
+(** The basis a book's config DECLARES ([risk.day_basis]), resolved for the one
+    call that seats its kill switch on a calendar.
+
+    This lives in the library rather than in [bin/main.ml] so that a test can
+    call it. Panel round 2 (Kimi re-run): with the resolution inlined in the
+    executable, the only pin on it was a substring grep of the source text, and
+    a one-line shadow binding after the real one -- [let basis = Internal_utc in]
+    -- kept every substring present and seated every dx book on UTC with 1,535
+    tests green. A function has a return value a test can assert on; a source
+    file does not.
+
+    An EMPTY declaration is a config that predates the field. Such a book still
+    starts -- refusing would break every older config -- but on a calendar it did
+    not choose, and it says so, once, on stderr: UTC rolls the daily-loss budget
+    at 20:00 America/New_York, mid-session for any US venue. A non-empty name
+    that does not resolve raises (via [of_name_exn]), so a typo stops the book at
+    startup instead of quietly seating it on a default. A book running the wrong
+    daily-loss day looks completely healthy. *)
+let of_declared declared =
+  if String.is_empty declared
+  then (
+    eprintf
+      "kill_switch: this book declares no risk.day_basis, so its daily-loss \
+       budget runs on UTC -- which rolls at 20:00 America/New_York, mid-session \
+       for any US venue. Declare one of KALSHI_ET, NYSE_SESSION, \
+       CME_TRADE_DATE, VENUE_UTC or INTERNAL_UTC in the [risk] section.\n";
+    Internal_utc)
+  else of_name_exn declared
+;;
+
 (* Loading a named zone needs core_unix; plain core returns a [`Use_Time_unix]
    sentinel rather than a function. Memoised because [of_string] reads the tz
    database from disk. *)

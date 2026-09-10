@@ -238,6 +238,29 @@ class TestCreateRiskManager:
         assert mgr_cfg.soft_block_utilization_pct == 0.65
         assert mgr_cfg.kill_switch_utilization_pct == 0.80
 
+    def test_a_declared_day_basis_reaches_the_kill_switch(self):
+        """Panel round 2, Kimi re-run: deleting `day_basis=risk.day_basis` from
+        the `RiskManager(...)` construction here left 1693 tests green. This is the
+        one paper/live construction that carries `[risk] day_basis`, so without
+        the wire an operator could declare a calendar, watch the config load under
+        --strict, and have the book run on the domain default. The declared basis
+        is one the nfl table would NOT pick by itself, so the table cannot mask a
+        severed wire."""
+        from sibyl.civil import Basis
+
+        cfg = _cfg(risk=RiskConfig(day_basis="CME_TRADE_DATE"))
+        rm, _vpin = create_risk_manager(cfg, domain="nfl")
+        assert rm.kill_switch._basis is Basis.CME_TRADE_DATE
+
+    def test_a_paper_domain_with_nothing_declared_sits_on_its_venues_day(self):
+        """The other half of the same wire: with no `day_basis` declared, the
+        domain the factory was built for decides — a paper nfl book is on the
+        Kalshi Eastern day, not on INTERNAL_UTC (which rolls at 20:00 ET)."""
+        from sibyl.civil import Basis
+
+        rm, _vpin = create_risk_manager(_cfg(), domain="nfl")
+        assert rm.kill_switch._basis is Basis.KALSHI_ET
+
 
 class TestCreateLiveTrader:
     def test_paper_trader(self):
