@@ -32,17 +32,19 @@ from sibyl.doctor.probe import Finding
 #: Hard cap on the rendered brief, in bytes (UTF-8).
 BRIEF_CAP_BYTES = 8192
 
-#: Per-section budgets. They sum to 7,700 so header + footer + notices fit under
-#: the cap without the global guard ever engaging in normal operation. ``units``
-#: is the largest because its rank-0 lines (every FAILED and every running
-#: service) are the ones a session most often quotes, and on gmk that is ~40
-#: lines before a single timer is rendered.
+#: Per-section budgets, SIZED AGAINST THE LIVE FLEET (gmk, 2026-09-10), not
+#: guessed: at 3,700 the units section still cut 3 of 39 running services, and
+#: registry and ledger each dropped `weather` — the last domain alphabetically —
+#: which is exactly the "omitted or absent?" ambiguity R2 exists to end. They now
+#: sum to 8,000, which with the 81-byte header and 72-byte footer leaves the
+#: global guard idle at the 8,192 cap. flags is deliberately the tight one: its
+#: uniform `file=set units=38/39` tail is the one thing here designed to be cut.
 SECTION_BUDGET_BYTES: Mapping[str, int] = {
-    "flags": 1200,
-    "units": 3700,
-    "registry": 500,
-    "ledger": 1300,
-    "calendar": 1000,
+    "flags": 950,
+    "units": 3950,
+    "registry": 650,
+    "ledger": 1400,
+    "calendar": 1050,
 }
 
 #: Names shown inline for a long list (the rest is a count; the full list is in --json).
@@ -162,15 +164,23 @@ def _unit_short(name: str) -> str:
 _LOCAL_DB_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
 
 
-def db_locality(identity: Any) -> str:
-    """`` (local docker, NOT gmk)`` when the handle points at this box.
+def db_locality(identity: Any, host: Any = "") -> str:
+    """The caveat a loopback DB handle needs, naming the host it is local TO.
 
     A Mac run reads the local ``sibyl_test`` on 5433 and renders its counts
     under an ``OK`` header, which is indistinguishable from a gmk read unless
     the caveat travels WITH the number.
+
+    It names ``host`` rather than saying "NOT gmk" because the first live run of
+    this probe WAS on gmk, where 127.0.0.1:5432 is the production database and
+    "NOT gmk" would have been a false statement stamped onto every ledger line —
+    the exact failure mode this whole probe exists to prevent.
     """
-    host = str(identity or "").split(":", 1)[0].strip().lower()
-    return " (local docker, NOT gmk)" if host in _LOCAL_DB_HOSTS else ""
+    db_host = str(identity or "").split(":", 1)[0].strip().lower()
+    if db_host not in _LOCAL_DB_HOSTS:
+        return ""
+    where = str(host).strip() or "this host"
+    return f" (loopback: the DB on {where}, NOT another machine's)"
 
 
 # ---------------------------------------------------------------------------
@@ -338,7 +348,8 @@ def _render_ledger(m: Mapping[str, Any]) -> SectionText:
     # that has not changed hashes the same across two reads a day apart.
     observed = f"{m.get('observed_at', '')} db_now={short_iso(m.get('db_now'))}"
     identity = m.get("database", "?")
-    header = f"db={identity}{db_locality(identity)} non_backtest zero_row_domains={len(zero)}"
+    locality = db_locality(identity, m.get("host"))
+    header = f"db={identity}{locality} non_backtest zero_row_domains={len(zero)}"
     text = SectionText("ledger", observed, header, unit_noun="domain")
     for line in _unmeasurable_lines(m):
         text.add(line)
@@ -382,7 +393,7 @@ def _render_calendar(m: Mapping[str, Any]) -> SectionText:
         text.add(
             f"nfl next_kickoff={short_iso(nfl.get('next_kickoff'))} "
             f"future_games={nfl.get('future_games', 0)}{extra} "
-            f"db={identity}{db_locality(identity)}"
+            f"db={identity}{db_locality(identity, m.get('host'))}"
         )
         # Without these two, a schedule table nobody has re-ingested since June
         # is indistinguishable from an offseason.

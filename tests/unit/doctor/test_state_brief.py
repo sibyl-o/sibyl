@@ -144,17 +144,24 @@ class TestShape:
         registry_block = brief_for(probe).split("## registry")[1].split("## ledger")[0]
         assert "CAVEAT" not in registry_block
 
-    def test_a_local_database_is_marked_in_the_ledger_and_calendar_lines(self):
-        """R11. `db=localhost:5433/sibyl_test` reads exactly like a gmk read."""
+    def test_a_loopback_database_is_marked_with_the_host_it_is_local_to(self):
+        """R11. `db=localhost:5433/sibyl_test` reads exactly like a gmk read.
+
+        The caveat NAMES the host rather than saying "NOT gmk": the first live
+        run of this probe was ON gmk, where 127.0.0.1:5432 IS production, and a
+        blanket "NOT gmk" would have stamped a false claim onto every ledger
+        line — the failure mode the whole probe exists to prevent.
+        """
         db = FakeDb(identity=("localhost", 5433, "sibyl_test"))
         probe, _, _ = build(db=db)
         text = brief_for(probe)
-        assert "db=localhost:5433/sibyl_test (local docker, NOT gmk)" in text
-        assert text.count("(local docker, NOT gmk)") == 2, "ledger AND the nfl calendar line"
+        caveat = " (loopback: the DB on testhost, NOT another machine's)"
+        assert f"db=localhost:5433/sibyl_test{caveat}" in text
+        assert text.count(caveat) == 2, "ledger AND the nfl calendar line"
 
     def test_a_remote_database_is_not_marked(self):
         probe, _, _ = build()
-        assert "(local docker" not in brief_for(probe)
+        assert "loopback" not in brief_for(probe)
 
     def test_calendar_lines_name_the_retrain_timers(self):
         probe, _, _ = build(
@@ -255,12 +262,15 @@ class TestCap:
         probe exists to make quotable. A session could not tell omitted from
         absent. Rank 0 (FAILED, running) survives; waiting timers go first.
 
-        40 running / 300 timers is gmk's own shape on 2026-09-10."""
-        system, user = fleet(40, 300)
+        39 running / 199 active timers / 200 both-scope twins is gmk's own shape
+        on 2026-09-10, and the first live run is what caught the budget being 3
+        running services too small.
+        """
+        system, user = fleet(39, 300)
         system.append(unit("sibyl-broken.service", active="failed", sub="failed"))
         probe, _, _ = build(system=system, user=user)
         units_block = brief_for(probe).split("## units")[1].split("## registry")[0]
-        assert units_block.count("\nrunning sibyl-svc-") == 40, "every running service"
+        assert units_block.count("\nrunning sibyl-svc-") == 39, "every running service"
         assert "FAILED sibyl-broken.service[system]" in units_block
         assert "[truncated: " in units_block
         shown_timers = units_block.count("\ntimer sibyl-timer-")

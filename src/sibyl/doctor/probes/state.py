@@ -1019,6 +1019,7 @@ class StateProbe:
             measured={
                 "section": "ledger",
                 "observed_at": observed,
+                "host": self.hostname,
                 "database": self._db_identity(),
                 "db_now": _stamp(db_now),
                 "population_filter": _LEDGER_POPULATION,
@@ -1064,6 +1065,7 @@ class StateProbe:
             measured={
                 "section": "ledger",
                 "observed_at": observed,
+                "host": self.hostname,
                 "database": self._db_identity(),
                 "domains": list(DOMAINS),
                 "rows_examined": 0,
@@ -1086,7 +1088,12 @@ class StateProbe:
         now = self._now()
         problems: dict[str, str] = {}  # part -> classified token
         detail: dict[str, str] = {}  # part -> full text (--json only)
-        measured: dict[str, Any] = {"section": "calendar", "observed_at": observed}
+        measured: dict[str, Any] = {
+            "section": "calendar",
+            "observed_at": observed,
+            # The brief's DB caveat names the host a loopback handle is local TO.
+            "host": self.hostname,
+        }
 
         def fail(part: str, exc: Any) -> None:
             problems[part] = classify_reason(exc)
