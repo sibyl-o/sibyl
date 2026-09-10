@@ -9,18 +9,26 @@ stamped with the pilot ``class`` the operator chose on the command line.
 
 Contract
 --------
-* **Committed only.** The file must be tracked AND identical to ``HEAD``
-  (``git diff --quiet HEAD -- <path>``); a dirty or untracked plan is refused
-  (exit 2 at the CLI). The queue row records the plan's git BLOB sha at HEAD
-  (``source_sha``), so a row is traceable to the exact bytes it came from.
-* **Idempotent on** ``(source, source_sha, task_index)``. Re-running seeds
-  nothing new. Editing the plan changes its blob sha, so the next run seeds
-  fresh rows for the new bytes and CANCELS the still-QUEUED rows of the old
-  sha with reason ``plan_superseded`` — a worker never claims a task line
-  the reviewed plan no longer contains. Rows already ``claimed``/
-  ``in_progress`` are LEFT ALONE and reported as ``in_flight``: a running
-  worker has no cancellation channel, so cancelling one only guarantees its
-  eventual ``complete()`` raises and orphans the PR it opened.
+* **Merged only.** The file must be tracked, identical to ``HEAD``
+  (``git diff --quiet HEAD -- <path>``), AND the same blob must be the one
+  ``origin/main`` carries at that path; anything else is refused (exit 2 at
+  the CLI). "Committed" alone is not an authorization boundary (panel R12):
+  an agent can write a plan in its own worktree, commit it, and seed itself
+  work no human ever saw. The operator's MERGE is the authorization, so the
+  gate is merged-ness, not committed-ness. The queue row records the plan's
+  git BLOB sha (``source_sha``), so a row is traceable to exact bytes.
+* **Idempotent on** ``(source, sha256(normalized task line))``. Keying on
+  ``task_index`` was positional: ticking ONE box renumbers every line below
+  it, so completed work re-ran and failed lines silently retried under a new
+  index (panel R10). A line is remembered by its CONTENT, in whatever status
+  its row reached; editing a line makes it a genuinely new task.
+* Re-seeding after an edit CANCELS the still-QUEUED rows whose task line is
+  no longer in the plan, with reason ``plan_superseded`` — a worker never
+  claims a task line the reviewed plan no longer contains. Rows already
+  ``claimed``/``in_progress`` are LEFT ALONE and reported as ``in_flight``:
+  a running worker has no cancellation channel, so cancelling one only
+  guarantees its eventual ``complete()`` raises and orphans the PR it
+  opened.
 * **One row per task line.** ``subtask_brief`` = a pointer to the plan +
   the task line + the plan's ``## Global Constraints`` block (if present).
   The worker's claude turn is told where the plan is; the brief does not try
@@ -32,6 +40,7 @@ Contract
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import subprocess
@@ -55,6 +64,35 @@ PLAN_ROOTS = ("docs/superpowers/plans/",)
 PLAN_MASTER_RE = re.compile(r"^\.claude/handoff/[^/]+/master_plan\.md$")
 
 SUPERSEDED_REASON = "plan_superseded"
+
+# The branch whose content is the authorization boundary (panel R12).
+AUTHORIZED_REF = "origin/main"
+
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def normalize_task_text(text: str) -> str:
+    """The canonical form a task line is hashed in.
+
+    Interior whitespace is collapsed and the ends stripped, so re-wrapping a
+    plan or fixing indentation does not manufacture a "new" task. Anything
+    else — a word, a path, a flag — is a real edit and SHOULD produce a new
+    task, so nothing else is normalized away.
+    """
+    return _WHITESPACE_RE.sub(" ", text).strip()
+
+
+def task_hash(text: str) -> str:
+    """Stable identity of one task LINE (panel R10).
+
+    ``(source_sha, task_index)`` was positional, and a plan is a checklist:
+    ticking one box removes an unchecked line and renumbers every line below
+    it, so a completed task's index lands on a different line and re-runs,
+    while a failed line silently retries under its new number. Content is
+    what the operator actually reviewed, so content is the key.
+    """
+    return hashlib.sha256(normalize_task_text(text).encode("utf-8")).hexdigest()
+
 
 _TASK_RE = re.compile(r"^\s*[-*]\s+\[ \]\s+(?P<text>.*\S)\s*$")
 _HEADING_RE = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<title>.*\S)\s*$")
@@ -146,7 +184,8 @@ def build_brief(source: str, task: PlanTask, global_constraints: str | None) -> 
 
 
 class NotCommittedError(RuntimeError):
-    """The plan file is untracked or differs from HEAD — refuse to seed."""
+    """The plan file is untracked, differs from HEAD, or is not the blob
+    ``origin/main`` carries — refuse to seed."""
 
 
 def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -182,6 +221,39 @@ def require_committed(repo_root: Path, rel_path: str) -> str:
     if blob.returncode != 0 or not blob.stdout.strip():
         raise NotCommittedError(f"{rel_path} is not in HEAD")
     return blob.stdout.strip()
+
+
+def require_merged(repo_root: Path, rel_path: str, blob_sha: str) -> None:
+    """Refuse unless ``origin/main`` carries EXACTLY these bytes at this path.
+
+    Panel R12: "committed artifact" is not an authorization boundary. Any
+    agent can write a plan in its own worktree, commit it, and seed itself
+    work no human ever reviewed — the commit is the agent's own act. What
+    makes a plan authorized is that the OPERATOR merged it, so the gate has
+    to read the merged branch, not the local one.
+
+    The check is blob EQUALITY at ``origin/main:<path>``, which is the
+    operative form of "the plan's bytes are reachable from origin/main"
+    (``git merge-base --is-ancestor`` compares commits, not blobs, and would
+    still pass for a branch whose merged ancestor never contained this file).
+    So a plan edited-and-committed locally after its merge is refused too,
+    which is correct: those bytes have not been reviewed either.
+
+    A missing ``origin/main`` is a refusal, never a pass — an unfetched or
+    misconfigured remote must not read as authorization.
+    """
+    proc = _git(repo_root, "rev-parse", f"{AUTHORIZED_REF}:{rel_path}")
+    merged = proc.stdout.strip()
+    if proc.returncode != 0 or not merged:
+        raise NotCommittedError(
+            f"{rel_path} is not on {AUTHORIZED_REF} (a committed plan is not an authorized "
+            f"one — merge it, then `git fetch origin main`, then seed)"
+        )
+    if merged != blob_sha:
+        raise NotCommittedError(
+            f"{rel_path} at HEAD ({blob_sha[:12]}) is not the blob {AUTHORIZED_REF} carries "
+            f"({merged[:12]}) — only merged bytes may be seeded"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -245,18 +317,18 @@ def seed_plan(
         dry_run=dry_run,
     )
 
+    current_hashes = {task_hash(t.text) for t in parsed.tasks}
     existing = queue.list_by_source(source)
-    same_sha_indexes: set[int] = set()
-    for row in existing:
-        payload = row.payload if isinstance(row.payload, dict) else {}
-        if payload.get("source_sha") == source_sha:
-            idx = payload.get("task_index")
-            if isinstance(idx, int):
-                same_sha_indexes.add(idx)
-        elif row.status == "queued":
-            # An UNCLAIMED row from an older version of this plan: the
-            # reviewed plan no longer contains those bytes → cancel, with
-            # the reason on the row.
+    # Task lines already represented by a row, in ANY status: a completed or
+    # failed line is REMEMBERED and never re-seeded (panel R10).
+    seen_hashes: set[str] = set()
+    # Rows seeded before content hashing existed still key on (sha, index).
+    legacy_same_sha_indexes: set[int] = set()
+
+    def _retire(row: Any) -> None:
+        """The row's task line is not in the reviewed plan any more."""
+        if row.status == "queued":
+            # UNCLAIMED → cancel, with the reason on the row.
             if not dry_run:
                 queue.cancel(row.dispatch_id, reason=SUPERSEDED_REASON)
             result.superseded.append(row.dispatch_id)
@@ -269,13 +341,39 @@ def seed_plan(
             # operator decides whether that in-flight work still matters.
             result.in_flight.append(row.dispatch_id)
 
+    for row in existing:
+        payload = row.payload if isinstance(row.payload, dict) else {}
+        row_hash = payload.get("task_hash")
+        if isinstance(row_hash, str) and row_hash:
+            if row_hash in current_hashes:
+                seen_hashes.add(row_hash)
+            else:
+                _retire(row)
+            continue
+        # Legacy row: fall back to the positional key it was written with.
+        if payload.get("source_sha") == source_sha:
+            idx = payload.get("task_index")
+            if isinstance(idx, int):
+                legacy_same_sha_indexes.add(idx)
+        else:
+            _retire(row)
+
     for task in parsed.tasks:
-        if task.index in same_sha_indexes:
+        digest = task_hash(task.text)
+        # `seen_hashes` also absorbs a line the CURRENT plan repeats: two
+        # identical task lines are indistinguishable under a content key, so
+        # they seed one row, not two.
+        if digest in seen_hashes or task.index in legacy_same_sha_indexes:
             result.skipped_existing.append(task.index)
             continue
+        seen_hashes.add(digest)
         payload = {
             "source": source,
             "source_sha": source_sha,
+            "task_hash": digest,
+            # Positional fields are PROVENANCE now, not identity: they say
+            # where the line was when it was seeded, and are not consulted
+            # for idempotency or supersession.
             "task_index": task.index,
             "line_no": task.line_no,
             "class": task_class,
@@ -345,6 +443,7 @@ def seed_plan_file(
             ".claude/handoff/<date>/master_plan.md)"
         )
     source_sha = require_committed(root, rel)
+    require_merged(root, rel, source_sha)
     parsed = parse_plan(path.read_text(encoding="utf-8"))
     return seed_plan(
         source=rel,
@@ -359,6 +458,7 @@ def seed_plan_file(
 
 
 __all__ = [
+    "AUTHORIZED_REF",
     "GLOBAL_CONSTRAINTS_TITLE",
     "PILOT_CLASS_CHOICES",
     "PLAN_ROOTS",
@@ -369,9 +469,12 @@ __all__ = [
     "SeedResult",
     "build_brief",
     "is_plan_path",
+    "normalize_task_text",
     "parse_plan",
     "repo_root_of",
     "require_committed",
+    "require_merged",
     "seed_plan",
     "seed_plan_file",
+    "task_hash",
 ]

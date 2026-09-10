@@ -1,9 +1,10 @@
-"""``sibyl dispatch seed`` — committed plan file → pilot-classed queue rows.
+"""``sibyl dispatch seed`` — merged plan file → pilot-classed queue rows.
 
 Parse is pure and tested on an inline plan; seeding is tested against an
-in-memory fake queue (idempotency on ``(source_sha, task_index)``, the
-``plan_superseded`` cancel, dry-run); the committed-artifact contract is
-tested against a REAL throwaway git repository (dirty / staged / untracked /
+in-memory fake queue (content-hash idempotency, the ``plan_superseded``
+cancel, in-flight rows, legacy positional rows, dry-run); the
+merged-artifact contract is tested against a REAL throwaway git repository
+with a real ``origin/main`` ref (dirty / staged / untracked / unmerged /
 wrong-path refusals); and the CLI is driven through Typer's runner.
 """
 
@@ -20,16 +21,20 @@ import pytest
 from typer.testing import CliRunner
 
 from sibyl.dispatch.plan_seed import (
+    AUTHORIZED_REF,
     PILOT_CLASS_CHOICES,
     SUPERSEDED_REASON,
     NotCommittedError,
     PlanTask,
     build_brief,
     is_plan_path,
+    normalize_task_text,
     parse_plan,
     require_committed,
+    require_merged,
     seed_plan,
     seed_plan_file,
+    task_hash,
 )
 
 PLAN = """\
@@ -173,6 +178,7 @@ class TestSeedPlan:
         assert p0 == {
             "source": SRC,
             "source_sha": "aaa",
+            "task_hash": task_hash("**Task 1: write the failing test**"),
             "task_index": 0,
             "line_no": 17,
             "class": "docs",
@@ -192,7 +198,7 @@ class TestSeedPlan:
         assert res.superseded == [] and fq.cancelled == []
         assert len(fq.rows) == 5
 
-    def test_completed_rows_of_same_sha_are_not_reseeded(self) -> None:
+    def test_completed_rows_are_not_reseeded(self) -> None:
         fq = FakeQueue()
         parsed = parse_plan(PLAN)
         seed_plan(source=SRC, source_sha="aaa", parsed=parsed, task_class="docs", queue=fq)
@@ -200,17 +206,69 @@ class TestSeedPlan:
         res = seed_plan(source=SRC, source_sha="aaa", parsed=parsed, task_class="docs", queue=fq)
         assert res.enqueued == [] and 0 in res.skipped_existing
 
-    def test_new_sha_supersedes_queued_rows_only(self) -> None:
+    def test_a_new_sha_alone_supersedes_nothing(self) -> None:
+        """Panel R10: identity is CONTENT. Any commit touching the plan used
+        to invalidate every row of the previous sha, so a whitespace fix
+        cancelled and re-seeded the entire plan."""
         fq = FakeQueue()
         parsed = parse_plan(PLAN)
         seed_plan(source=SRC, source_sha="aaa", parsed=parsed, task_class="docs", queue=fq)
-        ids = [r.dispatch_id for r in fq.rows]
-        fq.rows[1].status = "completed"  # terminal — left alone
         res = seed_plan(source=SRC, source_sha="bbb", parsed=parsed, task_class="docs", queue=fq)
-        assert len(res.enqueued) == 5
-        assert sorted(res.superseded) == sorted(i for i in ids if i != ids[1])
+        assert res.enqueued == [] and res.superseded == [] and fq.cancelled == []
+        assert res.skipped_existing == [0, 1, 2, 3, 4]
+
+    def test_only_the_edited_line_is_superseded_and_reseeded(self) -> None:
+        fq = FakeQueue()
+        seed_plan(
+            source=SRC, source_sha="aaa", parsed=parse_plan(PLAN), task_class="docs", queue=fq
+        )
+        ids = [r.dispatch_id for r in fq.rows]
+        edited = parse_plan(PLAN.replace("star bullets count too", "STAR bullets count too"))
+        res = seed_plan(source=SRC, source_sha="bbb", parsed=edited, task_class="docs", queue=fq)
+        assert res.superseded == [ids[2]]
+        assert len(res.enqueued) == 1
+        assert sorted(res.skipped_existing) == [0, 1, 3, 4]
         assert all(reason == SUPERSEDED_REASON for _, reason in fq.cancelled)
-        assert fq.rows[1].status == "completed"
+
+    def test_terminal_rows_of_a_dropped_line_are_left_alone(self) -> None:
+        fq = FakeQueue()
+        seed_plan(
+            source=SRC, source_sha="aaa", parsed=parse_plan(PLAN), task_class="docs", queue=fq
+        )
+        fq.rows[2].status = "completed"
+        edited = parse_plan(PLAN.replace("star bullets count too", "STAR bullets count too"))
+        res = seed_plan(source=SRC, source_sha="bbb", parsed=edited, task_class="docs", queue=fq)
+        assert res.superseded == [] and fq.cancelled == []
+        assert fq.rows[2].status == "completed"
+
+    def test_ticking_one_box_reseeds_nothing_for_the_untouched_lines(self) -> None:
+        """The R10 scenario, end to end: the operator completes task 1 and
+        ticks its box. Every line below shifts up one index. Under the old
+        positional key that renumbering re-ran completed work and silently
+        retried failed lines; under a content key nothing moves."""
+        fq = FakeQueue()
+        first = seed_plan(
+            source=SRC, source_sha="aaa", parsed=parse_plan(PLAN), task_class="docs", queue=fq
+        )
+        assert len(first.enqueued) == 5
+        by_id = {r.dispatch_id: r for r in fq.rows}
+        by_id[first.enqueued[0]].status = "completed"  # task 0 shipped
+        by_id[first.enqueued[1]].status = "failed"  # task 1 died
+        ticked = PLAN.replace(
+            "- [ ] **Task 1: write the failing test**", "- [x] **Task 1: write the failing test**"
+        )
+        parsed = parse_plan(ticked)
+        assert len(parsed.tasks) == 4  # the ticked line is no longer a task
+        assert [t.index for t in parsed.tasks] == [0, 1, 2, 3]  # EVERYTHING renumbered
+
+        res = seed_plan(source=SRC, source_sha="bbb", parsed=parsed, task_class="docs", queue=fq)
+        assert res.enqueued == []  # zero new rows for the untouched lines
+        assert sorted(res.skipped_existing) == [0, 1, 2, 3]
+        assert len(fq.rows) == 5
+        # The ticked line's own row is now unreferenced by the plan, but it is
+        # COMPLETED — terminal rows are never touched.
+        assert fq.cancelled == [] and res.superseded == []
+        assert by_id[first.enqueued[1]].status == "failed"  # not retried
 
     @pytest.mark.parametrize("status", ["claimed", "in_progress"])
     def test_in_flight_row_survives_supersession_and_is_listed(self, status) -> None:
@@ -218,28 +276,80 @@ class TestSeedPlan:
         it is running only guarantees its `complete()` raises and orphans the
         PR — so the row is LEFT ALONE and reported instead."""
         fq = FakeQueue()
-        parsed = parse_plan(PLAN)
-        seed_plan(source=SRC, source_sha="aaa", parsed=parsed, task_class="docs", queue=fq)
+        seed_plan(
+            source=SRC, source_sha="aaa", parsed=parse_plan(PLAN), task_class="docs", queue=fq
+        )
         ids = [r.dispatch_id for r in fq.rows]
         fq.rows[2].status = status
-        res = seed_plan(source=SRC, source_sha="bbb", parsed=parsed, task_class="docs", queue=fq)
+        edited = parse_plan(PLAN.replace("star bullets count too", "STAR bullets count too"))
+        res = seed_plan(source=SRC, source_sha="bbb", parsed=edited, task_class="docs", queue=fq)
         assert res.in_flight == [ids[2]]
-        assert ids[2] not in res.superseded
+        assert res.superseded == []
         assert ids[2] not in [cid for cid, _ in fq.cancelled]
         assert fq.rows[2].status == status  # untouched
-        assert sorted(res.superseded) == sorted(i for i in ids if i != ids[2])
         assert res.as_dict()["in_flight"] == [ids[2]]
+
+    def test_legacy_rows_without_a_task_hash_still_key_positionally(self) -> None:
+        """Rows seeded before content hashing keep working: same sha = the
+        line is present, different sha = superseded, as they were written."""
+        legacy = [
+            SimpleNamespace(
+                dispatch_id=10 + i,
+                payload={"source": SRC, "source_sha": "aaa", "task_index": i},
+                status="queued",
+            )
+            for i in range(5)
+        ]
+        fq = FakeQueue(legacy)
+        parsed = parse_plan(PLAN)
+        same = seed_plan(source=SRC, source_sha="aaa", parsed=parsed, task_class="docs", queue=fq)
+        assert same.enqueued == [] and sorted(same.skipped_existing) == [0, 1, 2, 3, 4]
+
+        fq2 = FakeQueue(
+            [
+                SimpleNamespace(
+                    dispatch_id=10 + i,
+                    payload={"source": SRC, "source_sha": "aaa", "task_index": i},
+                    status="queued",
+                )
+                for i in range(5)
+            ]
+        )
+        other = seed_plan(source=SRC, source_sha="bbb", parsed=parsed, task_class="docs", queue=fq2)
+        assert sorted(other.superseded) == [10, 11, 12, 13, 14]
+        assert len(other.enqueued) == 5
 
     def test_dry_run_writes_nothing(self) -> None:
         fq = FakeQueue()
-        parsed = parse_plan(PLAN)
-        seed_plan(source=SRC, source_sha="aaa", parsed=parsed, task_class="docs", queue=fq)
-        res = seed_plan(
-            source=SRC, source_sha="bbb", parsed=parsed, task_class="docs", queue=fq, dry_run=True
+        seed_plan(
+            source=SRC, source_sha="aaa", parsed=parse_plan(PLAN), task_class="docs", queue=fq
         )
-        assert res.dry_run and res.enqueued == [-1] * 5
-        assert len(res.superseded) == 5 and fq.cancelled == []  # reported, not done
+        edited = parse_plan(PLAN.replace("star bullets count too", "STAR bullets count too"))
+        res = seed_plan(
+            source=SRC, source_sha="bbb", parsed=edited, task_class="docs", queue=fq, dry_run=True
+        )
+        assert res.dry_run and res.enqueued == [-1]
+        assert len(res.superseded) == 1 and fq.cancelled == []  # reported, not done
         assert len(fq.rows) == 5
+
+
+class TestTaskHash:
+    def test_whitespace_only_differences_are_the_same_task(self) -> None:
+        assert task_hash("  run   the tests  ") == task_hash("run the tests")
+        assert normalize_task_text(" a \t b\n") == "a b"
+
+    def test_any_real_edit_is_a_new_task(self) -> None:
+        assert task_hash("run the tests") != task_hash("run the test")
+        assert task_hash("run the tests") != task_hash("Run the tests")
+
+    def test_a_repeated_line_seeds_one_row(self) -> None:
+        """Two identical task lines are indistinguishable under a content
+        key; seeding two rows would guarantee a duplicate PR."""
+        fq = FakeQueue()
+        parsed = parse_plan("# p\n\n- [ ] do the thing\n- [ ] do the thing\n")
+        res = seed_plan(source=SRC, source_sha="aaa", parsed=parsed, task_class="docs", queue=fq)
+        assert res.n_tasks == 2 and len(res.enqueued) == 1
+        assert res.skipped_existing == [1]
 
     def test_invalid_class_rejected(self) -> None:
         with pytest.raises(ValueError, match="class must be one of"):
@@ -265,6 +375,11 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def _publish(root: Path) -> None:
+    """Point `origin/main` at HEAD — i.e. "the operator merged it"."""
+    _git(root, "update-ref", f"refs/remotes/{AUTHORIZED_REF}", "HEAD")
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
@@ -278,6 +393,7 @@ def repo(tmp_path: Path) -> Path:
     (root / "docs/notes.md").write_text("- [ ] not a plan path\n", encoding="utf-8")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "plan")
+    _publish(root)
     return root
 
 
@@ -304,6 +420,44 @@ class TestRequireCommitted:
             require_committed(repo, "docs/superpowers/plans/new.md")
 
 
+class TestRequireMerged:
+    """Panel R12 — a committed artifact is not an AUTHORIZED one."""
+
+    def test_merged_blob_passes(self, repo: Path) -> None:
+        require_merged(repo, SRC, require_committed(repo, SRC))
+
+    def test_committed_but_unmerged_is_refused(self, repo: Path) -> None:
+        """The attack the rule closes: an agent writes a plan in its own
+        worktree, commits it, and seeds itself work no human ever saw."""
+        (repo / SRC).write_text(PLAN + "\n- [ ] ship my own idea\n", encoding="utf-8")
+        _git(repo, "commit", "-q", "-am", "agent edits the plan")
+        with pytest.raises(NotCommittedError, match="not the blob"):
+            require_merged(repo, SRC, require_committed(repo, SRC))
+
+    def test_a_file_absent_from_origin_main_is_refused(self, repo: Path) -> None:
+        new = "docs/superpowers/plans/mine.md"
+        (repo / new).write_text("- [ ] ship my own idea\n", encoding="utf-8")
+        _git(repo, "add", new)
+        _git(repo, "commit", "-q", "-m", "new plan, never merged")
+        with pytest.raises(NotCommittedError, match=f"not on {AUTHORIZED_REF}"):
+            require_merged(repo, new, require_committed(repo, new))
+
+    def test_a_missing_origin_main_is_a_refusal_not_a_pass(self, tmp_path: Path) -> None:
+        """An unfetched or misconfigured remote must never read as
+        authorization."""
+        root = tmp_path / "lonely"
+        (root / "docs/superpowers/plans").mkdir(parents=True)
+        subprocess.run(["git", "-C", str(root), "init", "-q", "-b", "main"], check=True)
+        _git(root, "config", "user.email", "t@example.com")
+        _git(root, "config", "user.name", "t")
+        _git(root, "config", "commit.gpgsign", "false")
+        (root / SRC).write_text(PLAN, encoding="utf-8")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", "plan")
+        with pytest.raises(NotCommittedError, match=f"not on {AUTHORIZED_REF}"):
+            require_merged(root, SRC, require_committed(root, SRC))
+
+
 class TestSeedPlanFile:
     def test_end_to_end_records_blob_sha(self, repo: Path) -> None:
         fq = FakeQueue()
@@ -313,15 +467,24 @@ class TestSeedPlanFile:
         assert len(res.enqueued) == 5
         assert all(r.payload["class"] == "tests" for r in fq.rows)
 
-    def test_edit_then_commit_supersedes(self, repo: Path) -> None:
+    def test_edit_merge_then_reseed_supersedes_only_the_edited_line(self, repo: Path) -> None:
         fq = FakeQueue()
         first = seed_plan_file(repo / SRC, task_class="docs", queue=fq)
         (repo / SRC).write_text(PLAN.replace("star bullets", "STAR bullets"), encoding="utf-8")
         _git(repo, "commit", "-q", "-am", "edit plan")
+        _publish(repo)  # the operator merges the edit
         second = seed_plan_file(repo / SRC, task_class="docs", queue=fq)
         assert second.source_sha != first.source_sha
-        assert sorted(second.superseded) == sorted(first.enqueued)
-        assert len(second.enqueued) == 5
+        assert second.superseded == [first.enqueued[2]]
+        assert len(second.enqueued) == 1
+
+    def test_unmerged_plan_refused(self, repo: Path) -> None:
+        fq = FakeQueue()
+        (repo / SRC).write_text(PLAN + "\n- [ ] ship my own idea\n", encoding="utf-8")
+        _git(repo, "commit", "-q", "-am", "agent edits the plan")  # committed, NOT merged
+        with pytest.raises(NotCommittedError, match="not the blob"):
+            seed_plan_file(repo / SRC, task_class="docs", queue=fq)
+        assert fq.enqueued == []
 
     def test_wrong_path_refused(self, repo: Path) -> None:
         with pytest.raises(ValueError, match="not a seedable plan path"):
@@ -360,6 +523,14 @@ class TestSeedCli:
         second = self._invoke(["--plan", str(repo / SRC), "--class", "lint"], fq)
         assert second.exit_code == 0
         assert "0 enqueued, 5 already present" in second.output
+
+    def test_unmerged_plan_exits_2(self, repo: Path) -> None:
+        (repo / SRC).write_text(PLAN + "\n- [ ] ship my own idea\n", encoding="utf-8")
+        _git(repo, "commit", "-q", "-am", "agent edits the plan")
+        fq = FakeQueue()
+        res = self._invoke(["--plan", str(repo / SRC), "--class", "docs"], fq)
+        assert res.exit_code == 2
+        assert "refused" in res.output and fq.enqueued == []
 
     def test_dirty_plan_exits_2(self, repo: Path) -> None:
         (repo / SRC).write_text(PLAN + "\n- [ ] new\n", encoding="utf-8")
