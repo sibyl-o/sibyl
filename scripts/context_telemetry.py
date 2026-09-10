@@ -16,7 +16,7 @@ INPUTS (all read-only — this script never writes to any of them):
   ``<state>/<session>/subagents/agent-*.jsonl`` — the subagent transcripts,
   because "five parallel agents each dispatching seven-leg panels" is the exact
   cost pattern the proposal names and those calls are NOT in the parent file.
-  Sidechain records never count toward ``sessions``/``operator_minutes``
+  Sidechain records never count toward ``active_transcripts``/``operator_minutes``
   (their "user" turns are the parent's prompts, not the operator's).
   ``--no-subagents`` gives the spec-literal top-level-only numbers.
 * ``<state>/citation_lint.log`` — one JSON line ``{ts, n_flagged, samples,…}``
@@ -25,10 +25,19 @@ INPUTS (all read-only — this script never writes to any of them):
   (PR #2169 H4). Blocks only — an override is not logged there, so
   ``overrides`` is harvested from the transcripts instead: Bash commands
   carrying ``SIBYL_ACTION_PREDICATES_DISABLE=…``.
-* ``<state>/memory/`` — the auto-memory directory (file count, ``feedback_*``
-  count, files CREATED in the week — ``st_birthtime`` where the platform has
-  it, else mtime; the basis used is stamped into ``sources``).
+* ``<state>/memory/`` — the auto-memory directory (file count and ``feedback_*``
+  count NOW — stamped on the current week's row only — and ``memory_new`` =
+  files FIRST SEEN in the week, per the ``<state>/context_telemetry_seen.json``
+  sidecar; see ``memory_stats`` for why no filesystem stamp can measure it).
 * ``gh pr list --state merged`` — one call, cached to a file; ``--no-gh`` skips.
+
+The only files this script writes are its own, next to the output: the
+``--append`` ledger, the gh cache and the first-seen sidecar. Never an input.
+
+``active_transcripts`` = top-level transcripts with ≥1 operator message in
+the week (a multi-day file is active in every week it spans);
+``session_starts`` = transcripts whose FIRST operator message falls in the
+week — "how many times did I start Claude" (A7).
 
 ``n/a`` IS NOT ``0``. A missing input renders ``n/a`` (JSON ``null``), never
 ``0`` — absence must not read as "clean" (the ``Severity.ERROR``-above-
@@ -93,6 +102,7 @@ DEFAULT_REPO = "sibyl-o/sibyl"
 DEFAULT_WEEKS = 4
 OUTPUT_NAME = "context_telemetry.jsonl"
 GH_CACHE_NAME = "context_telemetry_gh_cache.json"
+SEEN_NAME = "context_telemetry_seen.json"
 GH_CACHE_MAX_AGE_HOURS = 24.0
 GH_LIMIT = 500
 LINT_LOG_NAME = "citation_lint.log"
@@ -162,7 +172,8 @@ _HARNESS_PREFIXES = (
 
 #: Metric keys in table order, with their short table headers.
 COLUMNS: tuple[tuple[str, str], ...] = (
-    ("sessions", "sessions"),
+    ("active_transcripts", "active"),
+    ("session_starts", "starts"),
     ("operator_minutes", "op_min"),
     ("compactions", "compact"),
     ("unverified_tags", "unverif"),
@@ -546,46 +557,129 @@ def _predicate_family(predicate: Any) -> str:
 # ── memory dir ──────────────────────────────────────────────────────
 
 
+class MemoryTimeUnavailable(OSError):
+    """``--memory-time birthtime`` on a platform/filesystem without ``st_birthtime``."""
+
+
 @dataclass
 class MemoryStats:
-    files: int
-    feedback: int
-    created: list[datetime]
-    time_basis: str  # "birthtime" | "mtime" | "mixed"
+    files: int  # present NOW
+    feedback: int  # ``feedback_*`` present NOW
+    first_seen: dict[str, datetime]  # every name EVER seen → when (the sidecar)
+    seed_basis: str  # "birthtime" | "mtime" | "mixed" — the stamp the sidecar was seeded from
+    seeded_this_run: bool
+    first_seen_this_run: list[str]
+    sidecar: Path
+    sidecar_written: bool
 
 
-def memory_stats(mem_dir: Path, time_basis: str = "auto") -> MemoryStats | None:
-    """Counts NOW plus one creation stamp per file.
+def _creation_stamp(p: Path, time_basis: str) -> tuple[datetime, str] | None:
+    """``(stamp, basis)`` — ``st_birthtime`` where the platform has it (unless
+    ``mtime`` is forced), else mtime. ``birthtime`` forced but absent → raises."""
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    birth = None if time_basis == "mtime" else getattr(st, "st_birthtime", None)
+    if time_basis == "birthtime" and birth is None:
+        raise MemoryTimeUnavailable(
+            f"{p}: platform has no st_birthtime; use --memory-time auto|mtime"
+        )
+    if birth:
+        return datetime.fromtimestamp(birth, tz=UTC), "birthtime"
+    return datetime.fromtimestamp(st.st_mtime, tz=UTC), "mtime"
+
+
+def _load_seen(sidecar: Path) -> dict[str, Any] | None:
+    """The sidecar's ``{seed_basis, files: {name: first_seen}}``; ``None`` when
+    absent or unreadable (the caller re-seeds and says so)."""
+    if not sidecar.is_file():
+        return None
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("files"), dict):
+        return None
+    files: dict[str, datetime] = {}
+    for name, raw in data["files"].items():
+        ts = parse_ts(raw)
+        if ts is not None:
+            files[str(name)] = ts
+    return {"seed_basis": str(data.get("seed_basis") or "?"), "files": files}
+
+
+def _write_seen(sidecar: Path, seed_basis: str, seeded_at: str, files: dict[str, datetime]) -> bool:
+    payload = {
+        "version": 1,
+        "seeded_at": seeded_at,
+        "seed_basis": seed_basis,
+        "files": {k: v.isoformat().replace("+00:00", "Z") for k, v in sorted(files.items())},
+    }
+    try:
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        tmp = sidecar.with_suffix(sidecar.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, indent=1, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, sidecar)
+    except OSError as exc:
+        _note(f"could not write {sidecar}: {exc} — first-seen state not persisted this run")
+        return False
+    return True
+
+
+def memory_stats(
+    mem_dir: Path, sidecar: Path, time_basis: str = "auto", now: datetime | None = None
+) -> MemoryStats | None:
+    """Counts NOW plus the FIRST-SEEN map (A5).
 
     ``memory_new`` wants CREATION (the write-gate signal is "no new sibling
-    lesson"), and mtime moves on every Edit — so ``auto`` uses ``st_birthtime``
-    where the platform has it (macOS; Linux ≥ 3.12 on statx filesystems) and
-    falls back to mtime, recording which basis was used. ``mtime`` forces the
-    fallback (birthtime cannot be set after the fact, so tests pin it).
+    lesson"). No filesystem stamp measures that: on this Mac (M2, 2026-09-10)
+    a Claude Code Edit, ``cp``, temp+rename, ``git checkout`` and BSD ``sed -i``
+    all mint a NEW inode and a new ``st_birthtime``; only an in-place write and
+    ``git mv`` keep it. So creation is what THIS SCRIPT first saw: the sidecar
+    ``<state>/context_telemetry_seen.json`` is seeded from the creation stamp
+    (birthtime where the platform has it, else mtime — ``--memory-time`` only
+    matters on that first run) and afterwards every name never seen before is
+    stamped ``now()``. A name never seen is new by construction; an edit,
+    rename-in-place or re-save of a known name is not. Names that vanish stay
+    in the map — a lesson written then offloaded was still written that week.
     """
     if not mem_dir.is_dir():
         return None
-    files = 0
-    feedback = 0
-    created: list[datetime] = []
-    bases: set[str] = set()
-    for p in mem_dir.iterdir():
-        if not p.is_file():
-            continue
-        files += 1
-        if p.name.startswith("feedback_"):
-            feedback += 1
-        try:
-            st = p.stat()
-        except OSError:
-            continue
-        birth = None if time_basis == "mtime" else getattr(st, "st_birthtime", None)
-        if time_basis == "birthtime" and birth is None:
-            raise OSError(f"{p}: platform has no st_birthtime; use --memory-time auto|mtime")
-        bases.add("birthtime" if birth else "mtime")
-        created.append(datetime.fromtimestamp(birth or st.st_mtime, tz=UTC))
-    basis = bases.pop() if len(bases) == 1 else ("mixed" if bases else "mtime")
-    return MemoryStats(files=files, feedback=feedback, created=created, time_basis=basis)
+    now = now or datetime.now(UTC)
+    names = sorted(p.name for p in mem_dir.iterdir() if p.is_file())
+    seen = _load_seen(sidecar)
+    seeded = seen is None
+    first_seen: dict[str, datetime] = {}
+    new_this_run: list[str] = []
+    if seen is None:
+        bases: set[str] = set()
+        for name in names:
+            stamp = _creation_stamp(mem_dir / name, time_basis)
+            if stamp is not None:
+                first_seen[name], basis = stamp
+                bases.add(basis)
+        seed_basis = bases.pop() if len(bases) == 1 else ("mixed" if bases else "mtime")
+    else:
+        first_seen = dict(seen["files"])
+        seed_basis = seen["seed_basis"]
+        new_this_run = [n for n in names if n not in first_seen]
+        for name in new_this_run:
+            first_seen[name] = now
+    written = False
+    if seeded or new_this_run:
+        seeded_at = now.isoformat(timespec="seconds").replace("+00:00", "Z")
+        written = _write_seen(sidecar, seed_basis, seeded_at, first_seen)
+    return MemoryStats(
+        files=len(names),
+        feedback=sum(1 for n in names if n.startswith("feedback_")),
+        first_seen=first_seen,
+        seed_basis=seed_basis,
+        seeded_this_run=seeded,
+        first_seen_this_run=new_this_run,
+        sidecar=sidecar,
+        sidecar_written=written,
+    )
 
 
 # ── merged PRs via gh (one call, cached) ────────────────────────────
@@ -727,14 +821,16 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
 
     have_transcripts = bool(inputs.transcripts)
     if have_transcripts:
-        sessions = 0
+        active = starts = 0
         by_day: dict[date, list[datetime]] = defaultdict(list)
         compactions = unverified = gmk = overrides = agents = panel_calls = 0
         panel_in = panel_out = panel_unresolved = 0
         for t in inputs.transcripts:
             week_user = [u for u in t.user_ts if _in_week(local_date(u, tz), monday, through)]
             if week_user and not t.sidechain:
-                sessions += 1
+                active += 1
+            if t.user_ts and _in_week(local_date(min(t.user_ts), tz), monday, through):
+                starts += 1
             for u in week_user:
                 by_day[local_date(u, tz)].append(u)
             compactions += _count_in_week(t.compactions, monday, tz, through)
@@ -752,7 +848,8 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
                         panel_out += call.out_bytes
         by_day_minutes = {d: engaged_minutes(stamps) for d, stamps in sorted(by_day.items())}
         row.update(
-            sessions=sessions,
+            active_transcripts=active,
+            session_starts=starts,
             operator_minutes=round(sum(by_day_minutes.values())),
             operator_minutes_by_day={d.isoformat(): round(m) for d, m in by_day_minutes.items()},
             compactions=compactions,
@@ -778,9 +875,12 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
         row["hook_blocks_by_predicate"] = dict(sorted(fam.items()))
 
     if inputs.memory is not None:
-        row["memory_files"] = inputs.memory.files
-        row["memory_feedback"] = inputs.memory.feedback
-        row["memory_new"] = _count_in_week(inputs.memory.created, monday, tz, through)
+        if week_start(through) == monday:  # counts NOW belong to the current week only (A6)
+            row["memory_files"] = inputs.memory.files
+            row["memory_feedback"] = inputs.memory.feedback
+        row["memory_new"] = _count_in_week(
+            list(inputs.memory.first_seen.values()), monday, tz, through
+        )
 
     if inputs.prs is not None:
         merged = _count_in_week(inputs.prs.merged_at, monday, tz, through)
@@ -813,7 +913,18 @@ def sources_summary(inputs: Inputs, state_dir: Path) -> dict[str, Any]:
         "lint_log": _log(inputs.lint_log, LINT_LOG_NAME),
         "hook_log": _log(inputs.hook_log, HOOK_LOG_NAME),
         "memory_dir": inputs.memory is not None,
-        "memory_time_basis": inputs.memory.time_basis if inputs.memory else None,
+        "memory_time_basis": inputs.memory.seed_basis if inputs.memory else None,
+        "memory_seen": (
+            {
+                "sidecar": str(inputs.memory.sidecar),
+                "seeded_this_run": inputs.memory.seeded_this_run,
+                "sidecar_written": inputs.memory.sidecar_written,
+                "names_tracked": len(inputs.memory.first_seen),
+                "first_seen_this_run": inputs.memory.first_seen_this_run,
+            }
+            if inputs.memory
+            else None
+        ),
         "gh": {
             "mode": inputs.gh_mode,
             "fetched_at": inputs.prs.fetched_at if inputs.prs else None,
@@ -887,12 +998,21 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
             else " (subagents excluded)"
         ),
         "n/a = input absent (or the week predates a fires-only log's first row) — never a 0.",
+        "active = transcripts with an operator message in the week; starts = transcripts whose "
+        "FIRST operator message is in the week. "
         f"op_min = engaged time ({OP_MIN_BASIS}): per local day, consecutive operator-message "
         f"gaps summed, each capped at {IDLE_CAP_MIN} min; harness turns excluded. "
-        "mem_files/mem_fb = counts NOW, not per week; mem_new = files created in the week "
-        f"({src['memory_time_basis'] or 'n/a'}). overrides = Bash commands carrying "
-        "SIBYL_ACTION_PREDICATES_DISABLE= (the H4 log records blocks only).",
+        "mem_files/mem_fb = counts NOW (current week's row only); mem_new = memory files FIRST "
+        f"SEEN in the week (sidecar seeded from {src['memory_time_basis'] or 'n/a'}). "
+        "overrides = Bash commands carrying SIBYL_ACTION_PREDICATES_DISABLE= (the H4 log records "
+        "blocks only).",
     ]
+    seen = src.get("memory_seen")
+    if seen and seen["seeded_this_run"]:
+        lines.append(
+            f"memory first-seen sidecar SEEDED this run ({seen['sidecar']}): mem_new for past "
+            "weeks reads the seed stamp, not an observation."
+        )
     lines.append(
         "panel = panel_review + panel_consult tool_use (panel_status excluded); panel_in_kb = the "
         "tool_use input; panel_out_kb = the result bytes joined by tool_use id (inline, spilled "
@@ -1041,7 +1161,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--memory-time",
         choices=("auto", "birthtime", "mtime"),
         default="auto",
-        help="creation stamp for memory_new: auto = birthtime where available, else mtime",
+        help=(
+            "stamp the first-seen sidecar is SEEDED from (first run only): auto = birthtime "
+            "where available, else mtime"
+        ),
     )
     return ap
 
@@ -1053,7 +1176,7 @@ def load_inputs(args: argparse.Namespace, state_dir: Path, since: date) -> Input
     resolve_panel_results(transcripts, state_dir)
     lint_log = read_jsonl_log(state_dir / LINT_LOG_NAME)
     hook_log = read_jsonl_log(state_dir / HOOK_LOG_NAME)
-    memory = memory_stats(state_dir / MEMORY_DIR_NAME, args.memory_time)
+    memory = memory_stats(state_dir / MEMORY_DIR_NAME, state_dir / SEEN_NAME, args.memory_time)
     prs: MergedPrs | None = None
     gh_mode = "off"
     if not args.no_gh:
