@@ -279,6 +279,18 @@ def record_authors(gh_runner: GhRunner | None = None) -> frozenset[str]:
     whose merge is the authorization anyway. If neither resolves the set is
     EMPTY, which makes every panel record untrusted and every row hold: the
     failure mode of an unreadable allowlist must never be "trust everyone".
+
+    **The fallback assumes records are posted as the ``gh``-authenticated
+    account** (panel round 2, O5). ``gh api user`` answers "who am I", not
+    "who writes records", and the two coincide only because the operator
+    posts records by hand and the in-loop reviewer (``pr_review.py``, off by
+    default) shells the same ``gh``. If a record is ever posted under a bot
+    login — a GitHub App token, ``github-actions[bot]``, a PAT belonging to a
+    service account — the fallback set will not contain it and EVERY marker
+    from it reads ``untrusted_author``. That is fail-closed and
+    distinguishable from ``absent``, so it holds rather than merges, but the
+    fix is to name the bot explicitly in ``SIBYL_PANEL_RECORD_AUTHORS``, not
+    to widen the fallback.
     """
     raw = os.environ.get(PANEL_RECORD_AUTHORS_ENV)
     if raw is not None:
@@ -303,7 +315,7 @@ def panel_state(comments: list[PRComment] | None, head_sha: str, *, authors: fro
     ``None`` (comments unreadable) or a full 100-comment page (the record may
     be off-page) → ``unknown``; never read as posted.
 
-    Two accepted record shapes, newest wins, both author-gated (panel R11):
+    Two accepted record shapes, both author-gated (panel R11):
 
     1. The ``PANEL-VERDICT: MERGEABLE head=<40-char sha>`` contract line —
        compared to the head sha by EQUALITY. This is how a human posts a
@@ -315,6 +327,18 @@ def panel_state(comments: list[PRComment] | None, head_sha: str, *, authors: fro
        ``"abc".startswith("")`` is True — a marker whose sha field was empty
        or ``unknown`` vouched for every commit.
 
+    **The NEWEST trusted comment decides, across both shapes** (panel round
+    2, S3). The docstring already claimed "newest wins" and the code did not
+    do it: any record line, however old, short-circuited before the marker
+    was ever consulted. So once a single ``PANEL-VERDICT`` line existed on a
+    PR, a later push made it ``stale`` and NOTHING — not even a fresh,
+    valid, allowlisted in-loop marker on the current head — could clear that
+    PR again; the operator saw a bare ``panel:stale`` with no way to act on
+    it. The direction is safe (it only ever held) but it made the
+    ``SIBYL_AUTODEV_PR_REVIEW=1`` path unusable on any PR a human had ever
+    vouched for. Within ONE comment carrying both shapes the record wins: it
+    is the explicit contract line, deliberately written.
+
     A record written by anyone outside the allowlist yields
     ``untrusted_author``, not ``absent``: "nobody reviewed this" and
     "somebody who is not a reviewer said it was fine" are different facts.
@@ -322,8 +346,9 @@ def panel_state(comments: list[PRComment] | None, head_sha: str, *, authors: fro
     if comments is None or len(comments) >= 100:
         return PANEL_UNKNOWN
     head = (head_sha or "").strip().lower()
-    record_sha: str | None = None
-    marker: dict[str, str] | None = None
+    # ("record", <sha>) | ("marker", <fields>) — whichever the newest trusted
+    # comment carried. `comments` arrives in posting order from `gh pr view`.
+    latest: tuple[str, Any] | None = None
     saw_untrusted = False
     for comment in comments:
         body = comment.body or ""
@@ -335,15 +360,18 @@ def panel_state(comments: list[PRComment] | None, head_sha: str, *, authors: fro
             saw_untrusted = True
             continue
         if parsed_record is not None:
-            record_sha = parsed_record
-        if parsed_marker is not None:
-            marker = parsed_marker
-    if record_sha is not None:
+            latest = ("record", parsed_record)
+        else:
+            latest = ("marker", parsed_marker)
+    if latest is None:
+        return PANEL_UNTRUSTED if saw_untrusted else PANEL_ABSENT
+    kind, value = latest
+    if kind == "record":
+        record_sha: str = value
         if not head or record_sha != head:
             return PANEL_STALE
         return PANEL_POSTED
-    if marker is None:
-        return PANEL_UNTRUSTED if saw_untrusted else PANEL_ABSENT
+    marker: dict[str, str] = value
     status = marker.get("status")
     if status is None:
         return "degraded:legacy_marker"

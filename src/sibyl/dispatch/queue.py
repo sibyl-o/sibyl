@@ -57,7 +57,7 @@ TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 #    a fresh ``acked_at``. ``0`` or a negative value disables the gate.
 #
 # Both predicates are applied INSIDE the ``FOR UPDATE SKIP LOCKED`` claim query
-# as SQL ``WHERE`` terms (the payload column is JSONB; migration 066 adds the
+# as SQL ``WHERE`` terms (the payload column is JSONB; migration 067 adds the
 # ``(payload->>'class')`` expression index the class predicate needs to be
 # sargable), NOT as a Python post-filter: a Python filter would take the row
 # lock on a non-claimable row and hold it while deciding, and would have to
@@ -70,6 +70,12 @@ TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 PILOT_CLASSES_ENV = "SIBYL_AUTODEV_PILOT_CLASSES"
 MAX_TASK_AGE_ENV = "SIBYL_AUTODEV_MAX_TASK_AGE_DAYS"
 DEFAULT_MAX_TASK_AGE_DAYS = 14.0
+
+# The database object `claim_next`'s WHERE depends on, and the migration that
+# creates it. Both drivers probe for the function at startup — see
+# :func:`claim_schema_error`.
+CLAIM_SCHEMA_FUNCTION = "safe_timestamptz(text)"
+CLAIM_SCHEMA_MIGRATION = "067_safe_timestamptz_and_dispatch_class_index"
 
 # Skip reasons (stable strings — they land in the journal and in tests).
 SKIP_UNCLASSIFIED = "unclassified"
@@ -86,7 +92,7 @@ SKIP_STALE_NEEDS_ACK = "stale_needs_ack"
 # The old guard was a regex on the date PREFIX, which is not a parse:
 # ``2026-99-99T99:99:99+00:00`` and ``2024-02-30T00:00:00+00:00`` both match
 # ``^\d{4}-\d{2}-\d{2}`` and both raise on the cast (panel R5). The parse now
-# happens inside ``safe_timestamptz`` (migration 066), whose body is that cast
+# happens inside ``safe_timestamptz`` (migration 067), whose body is that cast
 # wrapped in ``EXCEPTION WHEN others THEN RETURN NULL`` — Postgres' own parser
 # decides, and anything it rejects is NULL. NULL then falls back through the
 # ``COALESCE`` to ``created_at``: an unparseable stamp reads as NEVER
@@ -100,6 +106,20 @@ _ACKED_AT_SQL = "COALESCE(safe_timestamptz(payload->>'acked_at'), created_at)"
 # is logged again.
 _SKIP_LOG_INTERVAL_S = 3600.0
 _SKIP_LOG_STAMPS: dict[tuple[int, str], float] = {}
+# The per-REASON summary line is deduped on the same clock (panel round 2,
+# S4). Round 1's only output was the per-row line, so the hourly dedup was
+# the whole story; the aggregate summary that replaced it fires
+# unconditionally per reason per pass, and `_log_skipped` runs on EVERY
+# `claim_next` whenever the filter is on — which the shipped paused state
+# (`classes = frozenset()`, which is not None) guarantees. At the listener's
+# 300s fallback poll that is ~860 warnings/day at three reasons, forever, on
+# a box where the journal is the only failure channel.
+#
+# A count is state, not an event, so the dedup is on the VALUE too: the line
+# is emitted whenever the count CHANGES, however recently it was last
+# logged. Silence therefore means "nothing moved", not "recently logged".
+# reason -> (monotonic stamp of the last emit, the count it reported).
+_SKIP_SUMMARY_STATE: dict[str, tuple[float, int]] = {}
 # How many of the OLDEST skipped ids per reason the visibility pass names.
 # The COUNTS are exact and unbounded; only the id sample is capped, so a
 # flooded queue cannot turn the log into the flood (panel R4).
@@ -209,6 +229,36 @@ def _should_log_skip(dispatch_id: int, reason: str, *, now_mono: float | None = 
     if last is not None and (now_mono - last) < _SKIP_LOG_INTERVAL_S:
         return False
     _SKIP_LOG_STAMPS[key] = now_mono
+    return True
+
+
+def _should_log_summary(reason: str, count: int, *, now_mono: float | None = None) -> bool:
+    """True once per reason per :data:`_SKIP_LOG_INTERVAL_S` — **or** as soon
+    as ``count`` differs from the one last logged for that reason (panel
+    round 2, S4).
+
+    The count is the state the operator is being told about, so a change is
+    news and must not wait out the window. An unchanged count inside the
+    window is the same sentence again, and the driver would otherwise repeat
+    it every fallback poll for the life of the process.
+    """
+    now_mono = time.monotonic() if now_mono is None else now_mono
+    # GC on the same window as `_prune_skip_stamps`, and for the same reason:
+    # the listener is `Restart=always` with `MemoryMax=4G`, and the reason set
+    # is not bounded a priori (`class_not_in_pilot:<class>` carries whatever
+    # string a payload holds). An entry older than the window can no longer
+    # suppress anything, so it is garbage.
+    cutoff = now_mono - _SKIP_LOG_INTERVAL_S
+    for stale in [r for r, (stamped, _) in _SKIP_SUMMARY_STATE.items() if stamped < cutoff]:
+        del _SKIP_SUMMARY_STATE[stale]
+    previous = _SKIP_SUMMARY_STATE.get(reason)
+    if previous is not None:
+        stamped, previous_count = previous
+        # Same boundary as `_should_log_skip`: exactly one window elapsed
+        # re-emits.
+        if previous_count == count and (now_mono - stamped) < _SKIP_LOG_INTERVAL_S:
+            return False
+    _SKIP_SUMMARY_STATE[reason] = (now_mono, count)
     return True
 
 
@@ -463,16 +513,21 @@ class DispatchQueue:
             reason, count, sample = row[0], row[1], row[2]
             class_sample = row[3] if len(row) > 3 else None
             ids = [int(i) for i in (sample or [])]
-            classes = [str(c) for c in (class_sample or [])]
-            logger.warning(
-                "pilot filter: %s — %d queued row(s) not claimable (oldest: %s)",
-                reason,
-                int(count),
-                ", ".join(str(i) for i in ids) or "-",
-            )
+            # NOT `classes` — that name is the parameter, and shadowing it
+            # here is how a filter set silently becomes a list of samples.
+            sampled_classes = [str(c) for c in (class_sample or [])]
+            if _should_log_summary(str(reason), int(count)):
+                logger.warning(
+                    "pilot filter: %s — %d queued row(s) not claimable (oldest: %s)",
+                    reason,
+                    int(count),
+                    ", ".join(str(i) for i in ids) or "-",
+                )
             for position, dispatch_id in enumerate(ids):
                 if _should_log_skip(dispatch_id, str(reason)):
-                    task_class = classes[position] if position < len(classes) else ""
+                    task_class = (
+                        sampled_classes[position] if position < len(sampled_classes) else ""
+                    )
                     logger.warning(
                         "pilot filter skipped dispatch %d: %s (class=%s)",
                         dispatch_id,
@@ -740,6 +795,46 @@ class DispatchQueue:
                 (window_hours,),
             )
             return {status: int(count) for status, count in cur.fetchall()}
+
+
+def claim_schema_error() -> str | None:
+    """``None`` when the claim path's database dependency is present; one
+    actionable line when it is not (panel round 2, O6).
+
+    ``claim_next``'s ``WHERE`` calls ``safe_timestamptz(text)``, which
+    migration :data:`CLAIM_SCHEMA_MIGRATION` creates. Both drivers are
+    started by systemd — the listener with ``Restart=always`` and
+    ``WantedBy=default.target`` — so a crash or a reboot between ``git pull``
+    and ``sibyl db migrate`` re-execs the NEW code against the OLD schema and
+    every claim raises ``42883``. That is pre-existing for every migration in
+    this repo, but this is the first one on the CLAIM path, and in the
+    shipped paused state a dead driver and a healthy one look identical from
+    outside: nothing pages either way.
+
+    So the drivers probe once at startup, BEFORE the first claim, and refuse
+    to run rather than flapping tracebacks. A probe that cannot reach the
+    database at all is also a refusal — a driver that cannot read the queue
+    cannot work, and guessing "probably fine" is the one answer that could
+    let it claim against a schema it never verified.
+    """
+    try:
+        db = get_db()
+        with db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT to_regprocedure('{CLAIM_SCHEMA_FUNCTION}') IS NOT NULL")
+            (present,) = cur.fetchone()
+    except Exception as exc:  # noqa: BLE001 — refuse to claim, never guess
+        return (
+            f"could not verify the dispatch claim schema ({CLAIM_SCHEMA_FUNCTION}): {exc} — "
+            "refusing to claim"
+        )
+    if present:
+        return None
+    return (
+        f"{CLAIM_SCHEMA_FUNCTION} is missing: migration {CLAIM_SCHEMA_MIGRATION} has not been "
+        "applied to this database (a colliding revision id can stamp alembic_version without "
+        "running it). Run `sibyl db migrate` and check `alembic_version`; refusing to claim "
+        "until then, because every claim would raise 42883."
+    )
 
 
 def _default_worker_id() -> str:

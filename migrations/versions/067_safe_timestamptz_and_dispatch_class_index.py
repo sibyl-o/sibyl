@@ -1,11 +1,29 @@
 """safe_timestamptz() + the dispatch pilot's queued-class expression index.
 
-Revision ID: 066
+Revision ID: 067
 Revises: 065
 Create Date: 2026-09-10
 
 Two things the dispatch pilot's claim path needs from the database, both
 found by the PR #2173 panel (R5, R9).
+
+**Why 067 and not 066 (panel round 2, S2).** A sibling branch also declares
+``revision="066"`` / ``down_revision="065"``. Alembic keys
+``alembic_version`` on the revision STRING, so whichever of the two stamped
+first would make ``alembic upgrade head`` treat the OTHER as already
+applied: its ``upgrade()`` never runs, ``safe_timestamptz`` never exists,
+and every ``claim_next`` raises ``42883`` fleet-wide **while migrations
+report success**. Nothing in the tree detects stamped-but-missing —
+``scripts/check_migration_safety.py``'s ``check_heads`` shells ``alembic
+heads`` against the LOCAL tree, which only ever holds one ``066``. So the
+rule is: whichever lands second renumbers. If
+``066_alpha_ledger_approval_counter`` lands first, this file's
+``down_revision`` becomes ``"066"``; if this lands first, that file becomes
+``068`` with ``down_revision="067"``. Either way there is exactly one head,
+which ``check_migration_safety.py`` refuses to let a merge break. As a
+belt-and-braces backstop, ``sibyl.dispatch.queue.claim_schema_error`` probes
+for this function at driver startup, so a stamped-but-missing state is a
+refusal to claim with one actionable line rather than a traceback flap.
 
 **safe_timestamptz(text) -> timestamptz.** The claim query gates a
 ``::timestamptz`` cast of ``payload->>'acked_at'`` on a regex, and a regex
@@ -35,7 +53,7 @@ from __future__ import annotations
 
 from alembic import op
 
-revision: str = "066"
+revision: str = "067"
 down_revision: str | None = "065"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None

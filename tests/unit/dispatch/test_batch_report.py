@@ -309,6 +309,37 @@ class TestPanelRecordContract:
     def test_record_line_outranks_a_stale_marker(self) -> None:
         assert _panel([_marker(sha="deadbeefcafe"), _record()]) == PANEL_POSTED
 
+    def test_a_fresh_marker_beats_an_older_stale_record(self) -> None:
+        """Panel round 2, S3 — the mirror of the case above, which nothing
+        tested and which the code got wrong.
+
+        The docstring said "newest wins"; the code short-circuited on ANY
+        record line before the marker was ever read. So a `PANEL-VERDICT`
+        line, then a push that moved the head, then a fresh valid in-loop
+        review left the PR permanently `panel:stale`: no comment of any kind
+        could clear it again, and the operator saw a bare reason with nothing
+        to act on. The newest TRUSTED comment decides, whichever shape it is.
+        """
+        comments = _cs([_record(OTHER_HEAD), _marker(sha=HEAD[:12])])
+        assert panel_state(comments, HEAD, authors=TRUSTED) == PANEL_POSTED
+
+    def test_an_older_marker_does_not_rescue_a_newer_stale_record(self) -> None:
+        """Newest wins in BOTH directions — a stale record posted after a
+        good marker still holds. Fail-closed is the direction that stays."""
+        comments = _cs([_marker(sha=HEAD[:12]), _record(OTHER_HEAD)])
+        assert panel_state(comments, HEAD, authors=TRUSTED) == PANEL_STALE
+
+    def test_a_record_and_a_marker_in_one_comment_take_the_record(self) -> None:
+        """Within a single comment the explicit contract line wins — it is
+        the one a human deliberately wrote."""
+        assert _panel([_record() + "\n" + _marker(sha="deadbeefcafe")]) == PANEL_POSTED
+
+    def test_an_untrusted_newer_comment_does_not_displace_a_trusted_one(self) -> None:
+        """`Newest` means newest TRUSTED: a stranger cannot invalidate a
+        record by pasting a stale marker after it."""
+        comments = [_c(_record(), OWNER), _c(_marker(sha="deadbeefcafe"), "stranger")]
+        assert panel_state(comments, HEAD, authors=TRUSTED) == PANEL_POSTED
+
     def test_empty_author_allowlist_trusts_nobody(self) -> None:
         assert panel_state(_cs([_record()]), HEAD, authors=frozenset()) == PANEL_UNTRUSTED
 

@@ -217,14 +217,14 @@ What holds, and where:
 - **Claim-time filter** (`queue.claim_next`, the ONLY hot-path change) — two
   env predicates read at call time and applied as SQL `WHERE` terms of the
   `FOR UPDATE SKIP LOCKED` claim (JSONB payload; a rejected row is never
-  locked; migration 066 adds the `(payload->>'class')` expression index that
+  locked; migration 067 adds the `(payload->>'class')` expression index that
   makes the class predicate sargable): `SIBYL_AUTODEV_PILOT_CLASSES` (comma
   list; unset = filter off; set = only rows whose `payload.class` is in the
   set — an unclassified row is NOT claimable) and
   `SIBYL_AUTODEV_MAX_TASK_AGE_DAYS` (default 14; a row whose
   `payload.acked_at` — else `created_at` — is older is `stale_needs_ack`
   until `sibyl dispatch ack <id>`; that stamp is parsed by `safe_timestamptz`,
-  also migration 066, so a hand-edited value reads as never-acked instead of
+  also migration 067, so a hand-edited value reads as never-acked instead of
   raising inside the claim and halting every worker on the fleet). Skipped
   rows are summarised every pass by a read-only aggregate: **exact per-reason
   counts over the whole queued set, plus the 5 oldest `dispatch_id`s per
@@ -239,8 +239,11 @@ What holds, and where:
   these files, the files will be read in the order they are specified and the
   later setting will override the earlier setting."* `/etc/sibyl/env` already
   defines `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL`, so an `Environment=` line
-  in the unit would be a silent no-op on gmk — only a later
-  `EnvironmentFile=` wins. The reference carries no leading `-`: a missing
+  for THAT key in the unit would be a silent no-op on gmk — only a later
+  `EnvironmentFile=` wins. (Scoped to that key: `SIBYL_AUTODEV_PILOT_CLASSES`
+  is new in this PR, so `/etc/sibyl/env` cannot define it and an
+  `Environment=` line WOULD have worked for it — panel round 2, S6. The file
+  carries both so the flip is one edit in one place.) The reference carries no leading `-`: a missing
   file must fail the unit, because a silently-skipped file leaves
   `SIBYL_AUTODEV_PILOT_CLASSES` UNSET, which is the filter OFF.
 - **The pilot ships PAUSED.** `SIBYL_AUTODEV_PILOT_CLASSES=` (present but

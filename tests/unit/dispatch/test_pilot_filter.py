@@ -9,7 +9,7 @@ once-per-hour per-row log dedup, and the ``ack`` / ``cancel(reason=)`` /
 
 The SQL's SEMANTICS need a real database, and one of them — that an
 unparseable ``acked_at`` yields NULL instead of raising inside the claim —
-is the whole point of migration 066. That lives in
+is the whole point of migration 067. That lives in
 ``tests/integration/test_safe_timestamptz.py``, where Postgres' own parser
 answers; a string-matching unit test could only re-assert the mistake.
 """
@@ -162,18 +162,18 @@ class TestClaimFilterSql:
         not a parse — `2026-99-99T…` and `2024-02-30T…` both match it and
         both raise on the cast, inside the WHERE of a FOR UPDATE SKIP LOCKED,
         halting EVERY claim. Postgres' own parser decides now (migration
-        066), and what it rejects is NULL → COALESCE → never acknowledged."""
+        067), and what it rejects is NULL → COALESCE → never acknowledged."""
         assert _ACKED_AT_SQL == "COALESCE(safe_timestamptz(payload->>'acked_at'), created_at)"
         assert "~ '^[0-9]{4}" not in _ACKED_AT_SQL  # the prefix regex is gone
         assert "::timestamptz" not in _ACKED_AT_SQL  # no bare cast in the claim
 
-    def test_migration_066_defines_the_function_and_the_index(self) -> None:
+    def test_migration_067_defines_the_function_and_the_index(self) -> None:
         """The claim SQL is only safe if the function it names EXISTS."""
         from pathlib import Path
 
         mig = (
             Path(__file__).resolve().parents[3]
-            / "migrations/versions/066_safe_timestamptz_and_dispatch_class_index.py"
+            / "migrations/versions/067_safe_timestamptz_and_dispatch_class_index.py"
         ).read_text(encoding="utf-8")
         assert "CREATE OR REPLACE FUNCTION safe_timestamptz(txt text)" in mig
         assert "EXCEPTION WHEN others THEN" in mig and "RETURN NULL" in mig
@@ -270,9 +270,14 @@ class TestSkipLogDedup:
 
 @pytest.fixture(autouse=True)
 def _clear_stamps():
+    # BOTH dedup stores: the per-row stamps and (S4) the per-reason summary
+    # state. Module-level dicts leak across tests otherwise, and under random
+    # ordering that turns a real regression into a flake.
     q._SKIP_LOG_STAMPS.clear()
+    q._SKIP_SUMMARY_STATE.clear()
     yield
     q._SKIP_LOG_STAMPS.clear()
+    q._SKIP_SUMMARY_STATE.clear()
 
 
 def _claim_sql_and_params(mock_cursor):
@@ -400,12 +405,12 @@ class TestClaimNextFilter:
         assert "payload->>'class' AS task_class" in enum_sql
 
     def test_skip_log_is_deduped_across_claims(self, fake_db, monkeypatch, caplog) -> None:
-        """The COUNT line repeats every pass (it is the current state); the
-        per-row detail line does not."""
+        """Both lines are deduped — the per-row detail AND (panel round 2,
+        S4) the per-reason COUNT summary."""
         monkeypatch.setenv(PILOT_CLASSES_ENV, "docs")
         mock_db, mock_cursor = fake_db
         mock_cursor.fetchone.return_value = None
-        mock_cursor.fetchall.return_value = [("unclassified", 1, [3])]
+        mock_cursor.fetchall.return_value = [("unclassified", 1, [3], [""])]
         with (
             patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
             patch.object(DispatchQueue, "reclaim_stale"),
@@ -416,7 +421,55 @@ class TestClaimNextFilter:
             dq.claim_next()
         msgs = [r.getMessage() for r in caplog.records]
         assert sum("dispatch 3: unclassified" in m for m in msgs) == 1
-        assert sum("unclassified — 1 queued row(s)" in m for m in msgs) == 2
+        # The summary used to fire unconditionally per reason per pass, and
+        # `_log_skipped` runs on EVERY `claim_next` while the filter is on —
+        # which the shipped paused state guarantees. At the listener's 300s
+        # fallback poll that was ~860 warnings/day at three reasons, forever.
+        assert sum("unclassified — 1 queued row(s)" in m for m in msgs) == 1
+
+    def test_a_changed_count_re_emits_the_summary_immediately(
+        self, fake_db, monkeypatch, caplog
+    ) -> None:
+        """A count is STATE, not an event: a change is news and must not have
+        to wait out the dedup window. Silence means "nothing moved"."""
+        monkeypatch.setenv(PILOT_CLASSES_ENV, "docs")
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = None
+        passes = iter(
+            [
+                [("unclassified", 1, [3], [""])],
+                [("unclassified", 1, [3], [""])],  # unchanged → suppressed
+                [("unclassified", 2, [3, 9], ["", ""])],  # changed → emitted
+            ]
+        )
+        mock_cursor.fetchall.side_effect = lambda: next(passes)
+        with (
+            patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
+            patch.object(DispatchQueue, "reclaim_stale"),
+            caplog.at_level(logging.WARNING, logger="sibyl.dispatch.queue"),
+        ):
+            dq = DispatchQueue()
+            for _ in range(3):
+                dq.claim_next()
+        msgs = [r.getMessage() for r in caplog.records]
+        assert sum("unclassified — 1 queued row(s)" in m for m in msgs) == 1
+        assert sum("unclassified — 2 queued row(s)" in m for m in msgs) == 1
+
+    def test_the_summary_repeats_once_the_window_lapses(self) -> None:
+        """The dedup is a window, not a mute: an unchanged count is said again
+        every hour, so a long-stuck queue never goes permanently silent."""
+        q._SKIP_SUMMARY_STATE.clear()
+        try:
+            assert q._should_log_summary("unclassified", 3, now_mono=1000.0)
+            assert not q._should_log_summary("unclassified", 3, now_mono=1000.0 + 3599.0)
+            assert q._should_log_summary("unclassified", 3, now_mono=1000.0 + 3600.0)
+            # A different reason is tracked independently.
+            assert q._should_log_summary("stale_needs_ack", 3, now_mono=1000.0 + 3600.0)
+            # Lapsed entries are dropped rather than accumulating per reason.
+            q._should_log_summary("unclassified", 3, now_mono=1000.0 + 7300.0)
+            assert "stale_needs_ack" not in q._SKIP_SUMMARY_STATE
+        finally:
+            q._SKIP_SUMMARY_STATE.clear()
 
     def test_enumeration_failure_never_breaks_a_claim(self, fake_db, monkeypatch) -> None:
         monkeypatch.setenv(PILOT_CLASSES_ENV, "docs")
@@ -555,3 +608,42 @@ class TestListBySource:
         with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
             with pytest.raises(ValueError, match="source"):
                 DispatchQueue().list_by_source("")
+
+
+# ---------- the pre-migration startup probe (panel round 2, O6) -------
+
+
+class TestClaimSchemaProbe:
+    """`claim_next`'s WHERE calls `safe_timestamptz(text)`, created by
+    migration 067. Both drivers are systemd-started — the listener with
+    `Restart=always` and `WantedBy=default.target` — so a crash or a reboot
+    between `git pull` and `sibyl db migrate` re-execs the NEW code against
+    the OLD schema and every claim raises 42883. In the shipped paused state
+    a dead driver and a healthy one are externally identical, so this probe
+    is the only thing that says which."""
+
+    def test_present_function_is_no_error(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = (True,)
+        with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
+            assert q.claim_schema_error() is None
+        sql = mock_cursor.execute.call_args[0][0]
+        assert f"to_regprocedure('{q.CLAIM_SCHEMA_FUNCTION}')" in sql
+
+    def test_missing_function_names_the_migration(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = (False,)
+        with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
+            err = q.claim_schema_error()
+        assert err is not None
+        assert q.CLAIM_SCHEMA_MIGRATION in err
+        assert "sibyl db migrate" in err
+        # The S2 failure mode the probe exists to catch, said out loud.
+        assert "alembic_version" in err
+
+    def test_an_unreachable_database_also_refuses(self) -> None:
+        """Fail CLOSED: a driver that cannot verify the schema must not go on
+        to claim against it."""
+        with patch("sibyl.dispatch.queue.get_db", side_effect=RuntimeError("no pg")):
+            err = q.claim_schema_error()
+        assert err is not None and "no pg" in err and "refusing to claim" in err

@@ -17,8 +17,13 @@ If the same variable is set twice from these files, the files will be read in
 the order they are specified and the later setting will override the earlier
 setting."* ``/etc/sibyl/env`` already defines
 ``SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL``, so the ``Environment=`` line this
-PR originally shipped would have been a no-op on gmk (panel R3 — measured
-against the man page, not voted on).
+PR originally shipped for THAT key would have been a no-op on gmk (panel R3
+— measured against the man page, not voted on). It also shipped one for
+``SIBYL_AUTODEV_PILOT_CLASSES``, which this PR introduces and
+``/etc/sibyl/env`` therefore cannot define; that one WOULD have taken effect
+(panel round 2, S6). Both knobs live in the file regardless, so the flip is
+one edit in one place and stays correct if the key is ever added to
+``/etc/sibyl/env``.
 """
 
 from __future__ import annotations
