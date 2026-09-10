@@ -4,7 +4,8 @@ Proposal 2026-09-09 step 6: *"No auto-merge. You merge from a daily batch:
 one paragraph, the verdict."* Automerge is suspended in code
 (:data:`sibyl.dispatch.automerge.AUTOMERGE_SUSPENDED`) and off in every unit
 (``SIBYL_AUTODEV_AUTOMERGE=0``); with ``SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0``
-the worker stops emitting per-PR Telegram taps too, so autodev PRs simply
+(set in ``deploy/env/dispatch-pilot.env``, the pilot's flip channel) the
+worker stops emitting per-PR Telegram taps too, so autodev PRs simply
 accumulate on GitHub. This module is the review surface for that pile: one
 row per open autodev PR, and a verdict the tool COMPUTES but never ACTS on.
 

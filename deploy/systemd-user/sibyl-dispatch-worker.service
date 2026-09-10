@@ -6,6 +6,17 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
+# Pilot knobs (proposal 2026-09-09 step 6). MUST come AFTER /etc/sibyl/env:
+# systemd.exec(5) — "Settings from these files override settings made with
+# Environment=. If the same variable is set twice from these files, the files
+# will be read in the order they are specified and the later setting will
+# override the earlier setting." /etc/sibyl/env already defines
+# SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL, so an Environment= line here would be
+# a silent no-op; only a later EnvironmentFile= wins. Ships PAUSED
+# (SIBYL_AUTODEV_PILOT_CLASSES empty = nothing claims) — read that file to
+# turn the pilot on. No leading "-": a missing file must fail the unit, not
+# silently unset the filter (unset = every queued row claimable).
+EnvironmentFile=/home/sibyl/sibyl/deploy/env/dispatch-pilot.env
 # Opt-in: flip to "1" once you want the worker live. Default 0 so a stray
 # daemon-reload doesn't quietly start creating PRs. On gmk it's flipped via
 # a local drop-in (systemctl --user edit) rather than committing "1".
@@ -15,15 +26,6 @@ Environment=SIBYL_DISPATCH_WORKER=0
 # unattended auto-merge. Flip to =1 to re-enable complement-mode safe-path
 # auto-merge (safe-path + full-CI-green PRs squash-merge silently).
 Environment=SIBYL_AUTODEV_AUTOMERGE=0
-# Pilot (proposal 2026-09-09 step 6 — minimal autonomy). Batch review instead
-# of per-PR taps: the PR opens and waits on GitHub; `sibyl dispatch
-# batch-report` is the daily review surface. No merge nudge, no auto-merge.
-Environment=SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0
-# Pilot claim filter (dispatch/queue.py): only rows whose payload.class is in
-# this set are claimable (seeded via `sibyl dispatch seed --class …`). Rows
-# without a class — and ops-ticket rows, which carry class=ops — are skipped
-# and logged with a reason, never claimed. Must match the listener unit.
-Environment=SIBYL_AUTODEV_PILOT_CLASSES=docs,tests,lint
 # Reasoning-effort tier for each headless claude turn (claude_resilient.py).
 # "max" = deepest reasoning, no token-spend cap — affordable here because the
 # dispatch queue (TODOS.md) bounds how many tasks ever run. Dial back with

@@ -10,6 +10,18 @@ Wants=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=/etc/sibyl/env
+# Pilot knobs (proposal 2026-09-09 step 6). MUST come AFTER /etc/sibyl/env:
+# systemd.exec(5) — "Settings from these files override settings made with
+# Environment=. If the same variable is set twice from these files, the files
+# will be read in the order they are specified and the later setting will
+# override the earlier setting." /etc/sibyl/env already defines
+# SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL, so an Environment= line here would be
+# a silent no-op; only a later EnvironmentFile= wins. Ships PAUSED
+# (SIBYL_AUTODEV_PILOT_CLASSES empty = nothing claims) — read that file to
+# turn the pilot on. This is the LIVE driver on gmk. No leading "-": a
+# missing file must fail the unit, not silently unset the filter (unset =
+# every queued row claimable).
+EnvironmentFile=/home/sibyl/sibyl/deploy/env/dispatch-pilot.env
 # Opt-in: default 0 so a stray daemon-reload can't start draining/merging.
 # Flipped on the host via a drop-in (systemctl --user edit), not committed.
 Environment=SIBYL_DISPATCH_WORKER=0
@@ -18,15 +30,6 @@ Environment=SIBYL_DISPATCH_WORKER=0
 # unattended auto-merge. Flip to =1 to re-enable complement-mode safe-path
 # auto-merge (safe-path + green PRs squash-merge silently).
 Environment=SIBYL_AUTODEV_AUTOMERGE=0
-# Pilot (proposal 2026-09-09 step 6 — minimal autonomy). Batch review instead
-# of per-PR taps: the PR opens and waits on GitHub; `sibyl dispatch
-# batch-report` is the daily review surface. No merge nudge, no auto-merge.
-Environment=SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0
-# Pilot claim filter (dispatch/queue.py): only rows whose payload.class is in
-# this set are claimable (seeded via `sibyl dispatch seed --class …`). Rows
-# without a class — and ops-ticket rows, which carry class=ops — are skipped
-# and logged with a reason, never claimed. Must match the worker unit.
-Environment=SIBYL_AUTODEV_PILOT_CLASSES=docs,tests,lint
 Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/sibyl/.venv/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/dispatch_listener.py

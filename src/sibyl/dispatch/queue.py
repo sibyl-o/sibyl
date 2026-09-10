@@ -34,8 +34,16 @@ TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 #
 # Two claim-time predicates, both read from the environment AT CALL TIME (the
 # same shape as ``worker._merge_approval_requests_enabled``) so an operator
-# flips them via the unit file / ``/etc/sibyl/env`` without a code change and
-# tests monkeypatch them without reloading the module.
+# flips them without a code change and tests monkeypatch them without
+# reloading the module.
+#
+# THE FLIP CHANNEL IS ``deploy/env/dispatch-pilot.env`` (panel R3), referenced
+# by an ``EnvironmentFile=`` line placed AFTER ``EnvironmentFile=/etc/sibyl/env``
+# in both driver units. It is NOT the unit's ``Environment=`` lines:
+# ``systemd.exec(5)`` says "Settings from these files override settings made
+# with Environment=", so an ``Environment=`` line loses to ``/etc/sibyl/env``
+# no matter where in the unit it sits. Only a LATER ``EnvironmentFile=`` wins.
+# That file ships with ``SIBYL_AUTODEV_PILOT_CLASSES=`` (empty = paused).
 #
 # 1. ``SIBYL_AUTODEV_PILOT_CLASSES`` — comma list of ``payload.class`` values
 #    that are claimable. UNSET = filter OFF = the pre-pilot behaviour (every

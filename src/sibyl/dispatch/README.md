@@ -59,8 +59,8 @@ Cross-process status changes fan out to the ops dashboard in real time via
 | `reconcile.py` | **Idle-time PR self-healing.** When the worker has no task to claim, scans its own still-open PRs: reruns unrelated-shard CI **flakes** once (`gh run rerun --failed`), merges any that went green (safe-path + automerge), and escalates **genuine** failures. Pure `classify_failure`/`decide`; merge gate is independent of the flake classifier (never merges while any check is red). Closes the gap where a flake left a green-able PR stuck red until a human reran it. |
 | `pr_merge_consumer.py` | Applies operator-confirmed/denied `PR` chat-actions via `gh` (merge on ✅, close on ❌). Runs every 60s via `sibyl chatops consume`. |
 | `notify_listener.py` | `DispatchTasksListener` — daemon thread that LISTENs on `dispatch_tasks_changed` and forwards to the dashboard's in-process event bus. |
-| `plan_seed.py` | **Committed-plan intake** (pilot, proposal 2026-09-09 step 6). `sibyl dispatch seed --plan <path> --class <docs\|tests\|lint\|code>` turns the unchecked `- [ ]` lines of a plan under `docs/superpowers/plans/*.md` or `.claude/handoff/<date>/master_plan.md` into queue rows stamped `{source, source_sha (git blob at HEAD), task_index, class, seeded_at, acked_at}`; `subtask_brief` = pointer to the plan + the task line + the plan's `## Global Constraints` block. Refuses (exit 2) a dirty/untracked/off-path file — input is committed artifacts, not a working tree. Idempotent on `(source_sha, task_index)`; a re-committed plan gets fresh rows and its still-open old-sha rows are cancelled `plan_superseded`. |
-| `batch_report.py` | **The daily batch the operator merges from** (pilot). `sibyl dispatch batch-report [--since-hours 24] [--json] [--post]`: one row per open autodev PR (head `claude/dispatch-*` OR label `auto-dev`) — age, `classify_diff` over the COMPLETE paginated file list, CI state (fail-closed like `reconcile.decide`), whether `pr_review.py` left a posted+consistent+head-bound+APPROVE attestation, and the queue row's `class`/`source`. Verdict `merge` ONLY IF safe ∧ CI green ∧ that attestation, else `hold` with every failing leg named. PRs quiet for longer than the window are still listed by number. **Never merges, readies, comments or closes**; `--post` sends the plain-text rendering through the verdict-shepherd `TelegramTransport` (no new channel). No timer ships — see "Pilot mode". |
+| `plan_seed.py` | **Merged-plan intake** (pilot, proposal 2026-09-09 step 6). `sibyl dispatch seed --plan <path> --class <docs\|tests\|lint\|code>` turns the unchecked `- [ ]` lines of a plan under `docs/superpowers/plans/*.md` or `.claude/handoff/<date>/master_plan.md` into queue rows stamped `{source, source_sha, task_hash, task_index, line_no, class, seeded_at, acked_at}`; `subtask_brief` = pointer to the plan + the task line + the plan's `## Global Constraints` block. Refuses (exit 2) a dirty/untracked/off-path file **and one whose blob `origin/main` does not carry** — a commit is the agent's own act, so the operator's merge is the authorization. Idempotent on `(source, sha256(normalized task line))`, so ticking a box does not renumber and re-run the rest; a dropped line's still-QUEUED row is cancelled `plan_superseded`, an in-flight one is reported instead. |
+| `batch_report.py` | **The daily batch the operator merges from** (pilot). `sibyl dispatch batch-report [--since-hours 24] [--json] [--post]`: one row per open autodev PR (head `claude/dispatch-<id>-*` OR label `auto-dev`) — age, `classify_diff` over the COMPLETE paginated path list (destinations **and** rename sources), CI state (fail-closed like `reconcile.decide`), whether an allowlisted author left a head-bound panel record, and the queue row's `class`/`source`. Verdict `merge` ONLY IF safe ∧ CI green ∧ that record ∧ a listing proven exhaustive, else `hold` with every failing leg named. EVERY open autodev PR is evaluated; `--since-hours` only annotates which are new. **Never merges, readies, comments or closes**; `--post` sends the plain-text rendering through the verdict-shepherd `TelegramTransport` (no new channel). No timer ships — see "Pilot mode". |
 | `draft_sweep.py` | **Draft-rot escalation** (observe-only, ADR-005). DRAFT PRs are invisible to both `automerge` and `reconcile`, so a fix needing a human decision has no aging alarm — the 2026-07-09 audit found the same incident ticketed twice (OPS #2146→#2160) while its fix (#1204) rotted as a draft. Daily `sibyl dispatch sweep-drafts` (`sibyl-dispatch-draft-sweep.timer`, 13:10 UTC) flags dispatch drafts older than `SIBYL_DRAFT_SWEEP_STALE_HOURS` (48h) and any pair of open drafts with overlapping changed files (likely re-ticketed duplicates): WARNING logs + one webhook summary + ONE marker-deduped PR comment (fail-closed — comment-lookup failure means no comment, never spam). Artifact `data/dispatch_draft_sweep.json`. One opt-in actuation, `SIBYL_DRAFT_SWEEP_AUTOREADY=1` (default OFF): a stale, NON-overlapping draft whose *remote* CI is fully green and whose diff is safe-path per `automerge.classify_diff` has outlived its needs-human reason (drafts exist because the LOCAL gate was red; green remote CI means the redness didn't reproduce) — it's flipped to ready and the existing reconcile/automerge gates own the merge. The sweep itself never merges/closes. |
 
 ## Lifecycle and status arc
@@ -204,28 +204,75 @@ What holds, and where:
 - **No auto-merge** — twice over: `automerge.AUTOMERGE_SUSPENDED = True` in
   code and `SIBYL_AUTODEV_AUTOMERGE=0` in both driver units. Nothing in the
   pilot adds a third switch or weakens either.
-- **Input from committed artifacts** — `sibyl dispatch seed` (above). Rows
-  carry the plan's blob sha; a plan edited after seeding supersedes its rows.
+- **Input from MERGED artifacts** — `sibyl dispatch seed` (above).
+  "Committed" is not an authorization boundary: an agent can commit a plan in
+  its own worktree and seed itself work. The gate is that `origin/main`
+  carries exactly the plan's HEAD blob at that path, so the operator's MERGE
+  is the authorization. Rows key on `(source, sha256(normalized task line))`,
+  so ticking one box does not renumber — and therefore re-run — everything
+  below it; a line the reviewed plan no longer contains has its still-QUEUED
+  row cancelled `plan_superseded`, while a `claimed`/`in_progress` row is
+  left alone and reported as `in_flight` (a running worker has no
+  cancellation channel, so cancelling it only orphans the PR it opens).
 - **Claim-time filter** (`queue.claim_next`, the ONLY hot-path change) — two
   env predicates read at call time and applied as SQL `WHERE` terms of the
   `FOR UPDATE SKIP LOCKED` claim (JSONB payload; a rejected row is never
-  locked): `SIBYL_AUTODEV_PILOT_CLASSES` (comma list; unset = filter off;
-  set = only rows whose `payload.class` is in the set — an unclassified row
-  is NOT claimable) and `SIBYL_AUTODEV_MAX_TASK_AGE_DAYS` (default 14; a row
-  whose `payload.acked_at` — else `created_at` — is older is `stale_needs_ack`
-  until `sibyl dispatch ack <id>`). Skipped rows are enumerated by a
-  read-only SELECT and logged once per row per reason per hour, never
-  silently. `scripts/ops_tickets_to_dispatch.py` stamps `class=ops` on every
-  row it routes, so the auto-filed channel is excluded from a pilot set by
-  name, not by an absent key.
-- **Daily batch, not piecemeal taps** — both driver units set
-  `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0` (no per-PR Telegram nudge; PRs
-  accumulate on GitHub) and the operator reviews from
-  `sibyl dispatch batch-report`. No timer ships with the pilot; to get the
-  batch at 09:00 ET add a user-scope oneshot pair mirroring
+  locked; migration 066 adds the `(payload->>'class')` expression index that
+  makes the class predicate sargable): `SIBYL_AUTODEV_PILOT_CLASSES` (comma
+  list; unset = filter off; set = only rows whose `payload.class` is in the
+  set — an unclassified row is NOT claimable) and
+  `SIBYL_AUTODEV_MAX_TASK_AGE_DAYS` (default 14; a row whose
+  `payload.acked_at` — else `created_at` — is older is `stale_needs_ack`
+  until `sibyl dispatch ack <id>`; that stamp is parsed by `safe_timestamptz`,
+  also migration 066, so a hand-edited value reads as never-acked instead of
+  raising inside the claim and halting every worker on the fleet). Skipped
+  rows are summarised every pass by a read-only aggregate: **exact per-reason
+  counts over the whole queued set, plus the 5 oldest `dispatch_id`s per
+  reason** — bounded output, unbounded coverage, so a pilot row behind 200
+  `ops` rows is still counted. `scripts/ops_tickets_to_dispatch.py` stamps
+  `class=ops` on every row it routes, so the auto-filed channel is excluded
+  from a pilot set by name, not by an absent key.
+- **The flip channel is `deploy/env/dispatch-pilot.env`**, referenced by an
+  `EnvironmentFile=` line placed AFTER `EnvironmentFile=/etc/sibyl/env` in
+  BOTH driver units. `systemd.exec(5)`: *"Settings from these files override
+  settings made with `Environment=`. If the same variable is set twice from
+  these files, the files will be read in the order they are specified and the
+  later setting will override the earlier setting."* `/etc/sibyl/env` already
+  defines `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL`, so an `Environment=` line
+  in the unit would be a silent no-op on gmk — only a later
+  `EnvironmentFile=` wins. The reference carries no leading `-`: a missing
+  file must fail the unit, because a silently-skipped file leaves
+  `SIBYL_AUTODEV_PILOT_CLASSES` UNSET, which is the filter OFF.
+- **The pilot ships PAUSED.** `SIBYL_AUTODEV_PILOT_CLASSES=` (present but
+  empty) is the filter ON with an empty set: nothing claims. Shipping the
+  active `docs,tests,lint` set would make every pre-existing queued row of
+  those classes claimable the moment the always-on listener restarts, and a
+  `git pull` is not a decision. To start the pilot: edit
+  `deploy/env/dispatch-pilot.env` (or a drop-in `EnvironmentFile=` read after
+  it), set `SIBYL_AUTODEV_PILOT_CLASSES=docs,tests,lint`, then
+  `systemctl --user restart sibyl-dispatch-listener`.
+- **Daily batch, not piecemeal taps** —
+  `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0` (from that env file) means no
+  per-PR Telegram nudge; PRs accumulate on GitHub and the operator reviews
+  from `sibyl dispatch batch-report`. No timer ships with the pilot; to get
+  the batch at 09:00 ET add a user-scope oneshot pair mirroring
   `sibyl-dispatch-draft-sweep.{service,timer}` with
   `ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl dispatch batch-report --post`
   and `OnCalendar=*-*-* 13:00 UTC` (14:00 UTC once EST returns).
+- **A batch row can only read `merge` if a PANEL RECORD vouches for its
+  head.** There are exactly two ways one appears; with neither, every row
+  holds on `panel:absent` — which is the expected steady state until you pick
+  one:
+  1. set `SIBYL_AUTODEV_PR_REVIEW=1` so `worker._maybe_review_pr` runs the
+     in-loop review and leaves its `<!-- review: … -->` marker (default OFF,
+     so this does not happen on its own); **or**
+  2. a human posts, on its own line in a PR comment,
+     `PANEL-VERDICT: MERGEABLE head=<full 40-char sha>`.
+
+  Either way the comment's author must be in `SIBYL_PANEL_RECORD_AUTHORS`
+  (comma list, case insensitive; unset ⇒ the authenticated `gh` account). An
+  unresolvable allowlist trusts nobody and everything holds; a record written
+  by anyone else reads `untrusted_author`, not `absent`.
 - **One panel round with the oracle dump** — that is `SIBYL_AUTODEV_PR_REVIEW=1`
   (`worker._maybe_review_pr`) plus the `state_brief` argument being added to
   the panel bridge on branch `claude/doctor-state-2026-09-09`; the pilot does
@@ -238,8 +285,9 @@ What holds, and where:
 | Var | Default | Effect |
 |-----|---------|--------|
 | `SIBYL_DISPATCH_WORKER` | `0` | Must be `1` to enable the worker (or pass `--force`); guards against a stray `daemon-reload`. |
-| `SIBYL_AUTODEV_PILOT_CLASSES` | unset | Pilot claim filter (`queue.claim_next`). Unset = off. Set = comma list of claimable `payload.class` values; rows without a class are not claimable; set-but-empty = pause (nothing claims). Both driver units ship `docs,tests,lint`. |
-| `SIBYL_AUTODEV_MAX_TASK_AGE_DAYS` | `14` | Rows not acknowledged (`payload.acked_at`, else `created_at`) within this many days are skipped `stale_needs_ack` until `sibyl dispatch ack <id>`. `0`/negative disables. Applies whether or not the class filter is on. |
+| `SIBYL_AUTODEV_PILOT_CLASSES` | unset | Pilot claim filter (`queue.claim_next`). Unset = off. Set = comma list of claimable `payload.class` values; rows without a class are not claimable; set-but-empty = PAUSE (nothing claims). Both driver units read it from `deploy/env/dispatch-pilot.env`, which **ships empty** — set it to `docs,tests,lint` there to start the pilot. |
+| `SIBYL_AUTODEV_MAX_TASK_AGE_DAYS` | `14` | Rows not acknowledged (`payload.acked_at`, else `created_at`) within this many days are skipped `stale_needs_ack` until `sibyl dispatch ack <id>`. `0`/negative disables; a malformed value — `nan` and `inf` included — falls back to the default. Applies whether or not the class filter is on. |
+| `SIBYL_PANEL_RECORD_AUTHORS` | the authenticated `gh` account | Comma list (case insensitive) of logins whose panel record `batch-report` will trust. Unresolvable ⇒ empty ⇒ nothing is trusted and every row holds. |
 | `SIBYL_AUTODEV_MAX_ITERS` | `4` | Iterate-to-green fix-up turns before handing off a `[needs-human]` draft PR. |
 | `SIBYL_AUTODEV_AUTOMERGE` | `0` | `1` enables conditional *silent* auto-merge (safe-path + green CI). The supervisor exports `1`; the gmk oneshot worker leaves it off. |
 | `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL` | `1` | `0` makes autodev purely PR-opening: the PR opens and waits on GitHub as the review queue, but no `PR` chat-action / Telegram tap-to-approve nudge is emitted (nothing prompts a one-tap `chatops resolve --confirm` merge). PRs accumulate for batch review. Use during a release freeze. Independent of `AUTOMERGE`. |
@@ -287,9 +335,10 @@ the gate.
 - **Worker** — `scripts/dispatch_worker.py`: oneshot CLI/systemd wrapper
   around `worker.run_once()`. Exit codes: `0` processed a task, `42` queue
   empty, `3` disabled. Flags: `--max-tasks`, `--dry-run`, `--force`.
-- **Committed-plan seeder** — `sibyl dispatch seed --plan <path> --class
+- **Merged-plan seeder** — `sibyl dispatch seed --plan <path> --class
   <docs|tests|lint|code> [--dry-run] [--json]` (`plan_seed.py`); exit 2 on a
-  dirty/untracked/off-path plan.
+  dirty/untracked/off-path plan, or one whose blob `origin/main` does not
+  carry (`git fetch origin main` after the merge, then seed).
 - **Daily batch** — `sibyl dispatch batch-report [--since-hours 24] [--json]
   [--post]` (`batch_report.py`); exit 1 if `gh pr list` failed or a `--post`
   was not confirmed. **Never merges.**
