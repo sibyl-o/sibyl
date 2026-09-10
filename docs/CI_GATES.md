@@ -67,20 +67,28 @@ Rules the hook applies (`panel_verdict_for_head`):
   could post the line and then merge.
 
   **Where to set it.** The hook is spawned by the Claude Code harness, not by a
-  login shell, so it reads whatever environment the harness hands it. Two places
-  work:
+  login shell, so it reads whatever environment the harness hands it. Three
+  places work, and the first is the one to use:
 
-  1. `.claude/settings.json`, under the **top-level `"env"` key** — the settings
-     reference describes `env` as "Set environment variables for every session
-     and its subprocesses", and the env-vars page adds "Claude Code writes each
-     `env` entry into the process environment, replacing the value inherited from
-     the shell". Confirmed against Claude Code 2.1.265.
+  1. **`.claude/settings.local.json`, under the top-level `"env"` key** — same
+     harness merge as `settings.json` below, but the file is gitignored
+     (`.gitignore` line 11), so the value stays on the machine whose operator
+     vouches and the repo keeps shipping the allowlist unset. This is where this
+     machine sets it.
 
      ```json
      { "env": { "SIBYL_PANEL_AUTHORS": "<reviewer-github-login>" } }
      ```
 
-  2. Otherwise export it from the shell profile that launches `claude`.
+  2. `.claude/settings.json`, under the **top-level `"env"` key** — the settings
+     reference describes `env` as "Set environment variables for every session
+     and its subprocesses", and the env-vars page adds "Claude Code writes each
+     `env` entry into the process environment, replacing the value inherited from
+     the shell". Confirmed against Claude Code 2.1.265. **Committing a value here
+     is the wrong move** — see the next paragraph, and note that
+     `test_t11_the_repo_ships_the_allowlist_unset` fails when you do.
+
+  3. Otherwise export it from the shell profile that launches `claude`.
 
   **This repo ships it UNSET, deliberately** — a value committed here would vouch
   for whoever it named on every machine that checks the repo out, and the whole
