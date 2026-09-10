@@ -122,10 +122,13 @@ rstrat-roster-fix:
     uv run python scripts/sync_rstrat_roster.py --apply
 
 # Step 5 of the 2026-09-09 dev-process proposal. Per ISO week: active
-# transcripts + session starts / engaged operator-minutes (30-min idle cap) /
+# transcripts + session starts / operator_prompt_gap_minutes (a lower-bound
+# interaction proxy: consecutive prompt gaps, each capped at 30 min) /
 # compactions / [UNVERIFIED] tags + messages / citation-lint fires /
-# action-hook blocks + override rate / gmk fact probes beside oracle calls /
-# panel calls + in/out KB per merged PR / memory first-seen / agents spawned.
+# action-hook blocks (allowlisted on `outcome: blocked`) + override rate / gmk
+# fact probes beside oracle calls / panel calls + in/out KB per merged PR (n/a
+# when a result's bytes are unresolved) / memory first-seen, excluding the seed
+# cohort / agents spawned.
 # Reads the Claude project-state dir (transcripts, hook logs, memory/); writes
 # only its own sidecars next to the output; `n/a` = input absent, never 0. No
 # daemon, no timer — the operator runs it. Extra flags pass through, e.g.

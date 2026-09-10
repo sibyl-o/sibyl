@@ -158,14 +158,16 @@ GMK_PROBE = "ssh gmk 'systemctl is-active sibyl-dashboard.service'"
 
 def _fixture_transcript() -> list[dict[str, Any]]:
     """Operator at 14:00, a typed slash command at 14:10 (counts), operator at
-    14:50; 1 compaction, 1 gmk probe, 1 panel call (~3 KB), 1 Agent call, one
-    [UNVERIFIED] — plus the records that must NOT count: a tool_result, isMeta
-    turns, a compact summary, a slash-command echo, a task notification, an
-    interrupt, empty content, and a Bash call that is ssh-gmk but not a probe.
+    14:50, Esc at 15:00 (counts, R13); 1 compaction, 1 gmk probe, 1 panel call
+    (~3 KB), 1 Agent call, one [UNVERIFIED] — plus the records that must NOT
+    count: a tool_result, isMeta turns, a compact summary, a slash-command echo,
+    a task notification, empty content, and a Bash call that is ssh-gmk but not
+    a probe.
 
-    op_min = 40 is the only value consistent with all three rules at once:
-    engaged gaps 10 + min(40, 30) = 40; a plain span would read 50; dropping the
-    slash command would read 30; counting any harness turn would exceed 40.
+    op_min = 50 is the only value consistent with all four rules at once: gaps
+    10 + min(40, 30) + 10 = 50; a plain span would read 100 (14:00 → 15:40);
+    dropping the slash command would read 40; dropping the Esc would read 40;
+    counting any of the harness turns after it would exceed 50.
     """
     return [
         _user("2026-09-08T14:00:00.000Z", "Build the harvester."),
@@ -217,12 +219,14 @@ def _fixture_transcript() -> list[dict[str, Any]]:
             "2026-09-08T14:51:00.000Z",
             [_tool_use("Bash", {"command": "SIBYL_ACTION_PREDICATES_DISABLE=1 gh pr merge 1"})],
         ),
-        # Harness turns AFTER the last operator message — real shapes from the
-        # live transcripts (M1). If any counted, operator_minutes would exceed 40.
+        # Harness turns AFTER the last operator action — real shapes from the
+        # live transcripts (M1). If any counted, op_min would exceed 50.
         _user("2026-09-08T14:55:00.000Z", "<local-command-stdout>Compacted</local-command-stdout>"),
         _user(
             "2026-09-08T14:58:00.000Z", "<system-reminder>late meta</system-reminder>", isMeta=True
         ),
+        # the operator pressing Esc IS operator activity (R13) — 15:00, the last
+        # thing they did; every record below it is the harness talking
         _user(
             "2026-09-08T15:00:00.000Z",
             [{"type": "text", "text": "[Request interrupted by user for tool use]"}],
@@ -280,17 +284,21 @@ def _fixture_lint_log() -> list[dict[str, Any]]:
 
 
 def _fixture_hook_log() -> list[dict[str, Any]]:
+    """#2169's ``_log_block`` stamps ``outcome: "blocked"`` on every enforcement
+    row; that field is what makes a row a block (R8)."""
     return [
         {
             "ts": "2026-09-08T16:00:00Z",
             "hook": "action_predicates",
             "predicate": "merge:panel_record_for_head",
+            "outcome": "blocked",
             "command": "gh pr merge 1",
         },
         {
             "ts": "2026-09-09T16:00:00Z",
             "hook": "action_predicates",
             "predicate": "systemctl:stop:sibyl-x.service",
+            "outcome": "blocked",
             "command": "ssh gmk systemctl stop sibyl-x.service",
         },
     ]
@@ -373,8 +381,8 @@ def test_fixture_week_counts(
 
     assert row["active_transcripts"] == 1
     assert row["session_starts"] == 1, "its first operator message is in this week"
-    assert row["operator_minutes"] == 40, "engaged 10 + min(40, 30); slash command counts"
-    assert row["operator_minutes_by_day"] == {"2026-09-08": 40}
+    assert row["operator_prompt_gap_minutes"] == 50, "10 + min(40, 30) + 10 (the Esc at 15:00)"
+    assert row["operator_prompt_gap_minutes_by_day"] == {"2026-09-08": 50}
     assert row["op_min_basis"] == "engaged-30"
     assert row["compactions"] == 1
     assert row["unverified_tags"] == 1
@@ -464,7 +472,7 @@ def test_markdown_table_renders_every_column(
     assert cells[0] == "2026-09-07"
     by_header = dict(zip([h.strip() for h in header.strip("|").split("|")], cells, strict=True))
     assert by_header["active"] == "1" and by_header["starts"] == "1"
-    assert by_header["op_min"] == "40"
+    assert by_header["op_min"] == "50", "the header stays op_min; the JSON key says what it is"
     assert by_header["by_pred"] == "merge=1 systemctl=1"
     assert by_header["ovr_rate"] == "0.33"
     assert by_header["unverif_msgs"] == "1" and by_header["oracle"] == "0"
@@ -615,8 +623,8 @@ def test_iso_week_boundary_sunday_2359_vs_monday_0001(
     assert by_week["2026-09-14"]["active_transcripts"] == 1
     assert by_week["2026-09-07"]["session_starts"] == 1, "the file's FIRST message is Sunday"
     assert by_week["2026-09-14"]["session_starts"] == 0, "active in week 2, but not started there"
-    assert by_week["2026-09-07"]["operator_minutes"] == 0
-    assert by_week["2026-09-14"]["operator_minutes"] == 0
+    assert by_week["2026-09-07"]["operator_prompt_gap_minutes"] == 0
+    assert by_week["2026-09-14"]["operator_prompt_gap_minutes"] == 0
 
 
 def test_week_bucketing_follows_tz(
@@ -641,7 +649,7 @@ def test_week_bucketing_follows_tz(
     by_week = {r["week"]: r for r in rows}
     assert by_week["2026-09-07"]["active_transcripts"] == 1
     assert by_week["2026-09-07"]["session_starts"] == 1
-    assert by_week["2026-09-07"]["operator_minutes"] == 2
+    assert by_week["2026-09-07"]["operator_prompt_gap_minutes"] == 2
     assert by_week["2026-09-14"]["active_transcripts"] == 0
     assert by_week["2026-09-14"]["session_starts"] == 0
 
@@ -701,7 +709,7 @@ def test_runs_as_a_subprocess(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.startswith("| week |")
-    assert "| 2026-09-07 | 1 | 1 | 40 | 1 | 1 |" in proc.stdout, "active, starts, op_min, …"
+    assert "| 2026-09-07 | 1 | 1 | 50 | 1 | 1 |" in proc.stdout, "active, starts, op_min, …"
 
 
 # ── operator vs harness turns (A2) and engaged minutes (A1) ──────────
@@ -716,10 +724,6 @@ HARNESS_TURNS: list[tuple[str, dict[str, Any]]] = [
     (
         "local-command-stdout (no flag)",
         _user("2026-09-08T14:02:00.000Z", "<local-command-stdout>Set model to X</local-command-stdout>"),
-    ),
-    (
-        "request-interrupted (list text, no flag)",
-        _user("2026-09-08T14:03:00.000Z", [{"type": "text", "text": "[Request interrupted by user]"}]),
     ),
     (
         "local-command-caveat (isMeta)",
@@ -769,6 +773,16 @@ OPERATOR_TURNS: list[tuple[str, dict[str, Any]]] = [
     ),
     ("list-of-text prompt", _user("2026-09-08T14:00:00.000Z", [{"type": "text", "text": "go b7 next"}])),
     ("checklist paste", _user("2026-09-08T14:00:00.000Z", "◻ Panel-review the rewritten spec on PR #1970")),
+    # R13: the harness writes the row, but Esc is a timestamped operator act —
+    # often the only evidence of a person at the keyboard during a long tool turn
+    (
+        "esc / request-interrupted (list text, no flag)",
+        _user("2026-09-08T14:00:00.000Z", [{"type": "text", "text": "[Request interrupted by user]"}]),
+    ),
+    (
+        "esc during a tool call",
+        _user("2026-09-08T14:00:00.000Z", "[Request interrupted by user for tool use]"),
+    ),
 ]  # fmt: skip
 
 
@@ -794,8 +808,8 @@ def test_harness_turns_do_not_move_operator_minutes(
         [_user("2026-09-08T14:00:00.000Z", "only real message"), *[r for _, r in HARNESS_TURNS]],
     )
     rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
-    assert rows[0]["operator_minutes"] == 0
-    assert rows[0]["operator_minutes_by_day"] == {"2026-09-08": 0}
+    assert rows[0]["operator_prompt_gap_minutes"] == 0
+    assert rows[0]["operator_prompt_gap_minutes_by_day"] == {"2026-09-08": 0}
 
 
 def test_typed_prose_containing_tool_result_counts(
@@ -815,7 +829,7 @@ def test_typed_prose_containing_tool_result_counts(
         ],
     )
     rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
-    assert rows[0]["operator_minutes"] == 20
+    assert rows[0]["operator_prompt_gap_minutes"] == 20
     assert rows[0]["unverified_tags"] == 0, "UNVERIFIED is counted in ASSISTANT text only"
 
 
@@ -857,10 +871,10 @@ def test_a_gap_across_local_midnight_is_counted_once_on_the_earlier_day(
         ],
     )
     row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
-    assert row["operator_minutes_by_day"] == {"2026-09-08": 15, "2026-09-09": 15}, (
+    assert row["operator_prompt_gap_minutes_by_day"] == {"2026-09-08": 15, "2026-09-09": 15}, (
         "the 23:50 → 00:05 gap is attributed to the day of the EARLIER stamp"
     )
-    assert row["operator_minutes"] == 30, "per-day gapping read 15"
+    assert row["operator_prompt_gap_minutes"] == 30, "per-day gapping read 15"
 
 
 def test_operator_minutes_by_day_is_engaged_sorted_and_stamped(
@@ -883,18 +897,121 @@ def test_operator_minutes_by_day_is_engaged_sorted_and_stamped(
     )
     rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
     row = rows[0]
-    assert list(row["operator_minutes_by_day"]) == ["2026-09-08", "2026-09-09", "2026-09-10"]
-    assert row["operator_minutes_by_day"] == {
+    assert list(row["operator_prompt_gap_minutes_by_day"]) == [
+        "2026-09-08",
+        "2026-09-09",
+        "2026-09-10",
+    ]
+    assert row["operator_prompt_gap_minutes_by_day"] == {
         "2026-09-08": 60,  # 14:00→14:40 (30, capped) + 14:40→next day 09:00 (30, capped)
         "2026-09-09": 70,  # 09:00→09:10 (10) + 09:10→23:00 (30) + 23:00→next day 08:00 (30)
         "2026-09-10": 0,  # a lone stamp has no outgoing gap
     }
-    assert row["operator_minutes"] == 130, "per-day gapping lost 60 across two midnights"
+    assert row["operator_prompt_gap_minutes"] == 130, "per-day gapping lost 60 across two midnights"
     assert row["op_min_basis"] == ct.OP_MIN_BASIS == "engaged-30"
 
 
 def test_want_prefilter_is_gone(ct: ModuleType) -> None:
     assert not hasattr(ct, "_want"), "structure decides, never a substring (A4)"
+
+
+def test_esc_is_operator_activity(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R13: `[Request interrupted` is the operator pressing Esc. The harness
+    writes the row, but the act is theirs and it is timestamped — during a long
+    tool turn it is often the ONLY evidence of a person at the keyboard, and
+    excluding it made a session where someone sat and interrupted read as idle."""
+    state = tmp_path / "state"
+    _write_jsonl(
+        state / f"{SESSION}.jsonl",
+        [
+            _user("2026-09-08T14:00:00.000Z", "run the long thing"),
+            _user("2026-09-08T14:15:00.000Z", "[Request interrupted by user for tool use]"),
+        ],
+    )
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["active_transcripts"] == 1
+    assert row["operator_prompt_gap_minutes"] == 15, "the prompt → Esc gap is interaction"
+
+
+def test_a_new_harness_shape_trips_the_wire(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R4: the prefix list is a DENYLIST read off today's records, so the NEXT
+    harness shape counts as the operator silently — which is how the ⏺ family
+    got in. A counted turn that opens like markup is reported on stderr; the
+    excluded turns are counted in sources so contamination has a denominator."""
+    state = tmp_path / "state"
+    _write_jsonl(
+        state / f"{SESSION}.jsonl",
+        [
+            _user("2026-09-08T14:00:00.000Z", "a real prompt"),
+            _user("2026-09-08T14:05:00.000Z", "<command-name>/sync</command-name>"),
+            _user("2026-09-08T14:06:00.000Z", "[Request interrupted by user]"),
+            # tomorrow's harness shape: not in _HARNESS_PREFIXES, so it COUNTS
+            _user("2026-09-08T14:10:00.000Z", "<turn-summary>the model spent 4m 2s on…"),
+            _user("2026-09-08T14:12:00.000Z", "<system-reminder>meta</system-reminder>", isMeta=True),
+            _user("2026-09-08T14:13:00.000Z", "<task-notification>\n<task-id>x</task-id>"),
+        ],
+    )  # fmt: skip
+    assert ct.main(["--state-dir", str(state), "--no-gh", "--json", *COMMON]) == 0
+    captured = capsys.readouterr()
+    row = json.loads(captured.out)[0]
+    assert row["sources"]["harness_turns_excluded"] == 2, "the system-reminder and the notification"
+    lines = [ln for ln in captured.err.splitlines() if "opens like harness markup" in ln]
+    assert len(lines) == 1, captured.err
+    assert "<turn-summary>the model spent" in lines[0]
+    assert "/sync" not in captured.err and "Request interrupted" not in captured.err, (
+        "the two shapes that legitimately open with markup are exempt, not news"
+    )
+
+
+def test_ts_errors_are_counted_not_silent(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R10: a naive stamp on a COUNTED record was dropped silently. Total
+    contamination is caught by A17 (classified == 0 → n/a); partial
+    contamination — one record type going naive — just lowers every column."""
+    state = tmp_path / "state"
+    _write_jsonl(
+        state / f"{SESSION}.jsonl",
+        [
+            _user("2026-09-08T14:00:00.000Z", "counted"),
+            _user("2026-09-08T14:20:00", "naive — dropped"),
+            _assistant("2026-09-08T14:30:00", [{"type": "text", "text": "[UNVERIFIED] dropped"}]),
+        ],
+    )
+    assert ct.main(["--state-dir", str(state), "--no-gh", "--json", *COMMON]) == 0
+    row = json.loads(capsys.readouterr().out)[0]
+    assert row["sources"]["transcript_ts_errors"] == 2
+    assert row["sources"]["transcript_parse_errors"] == 0, "separate from JSON decode failures"
+    assert row["unverified_tags"] == 0 and row["operator_prompt_gap_minutes"] == 0
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    assert "unparseable timestamp: 2" in capsys.readouterr().out
+
+
+def test_same_uuid_different_payload_is_counted(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R11: the dedupe keeps whichever record came first, so two records sharing
+    a uuid but not a payload were resolved by FILE ORDER with nothing said. The
+    digest does not change who wins — it makes the choice countable."""
+    state = tmp_path / "state"
+    original = _user("2026-09-08T14:00:00.000Z", "one", uuid="u1")
+    _write_jsonl(
+        state / f"{SESSION}.jsonl",
+        [
+            original,
+            dict(original),  # a verbatim copy — the fork case, no choice to make
+            _user("2026-09-08T15:00:00.000Z", "DIFFERENT", uuid="u1"),  # same uuid, other payload
+        ],
+    )
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["sources"]["duplicate_records"] == 2
+    assert row["sources"]["uuid_conflicts"] == 1, "a verbatim copy is not a conflict; this one is"
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    assert "sharing a uuid with a DIFFERENT payload: 1" in capsys.readouterr().out
 
 
 # ── panel result bytes: the tool_use → tool_result join (A3) ─────────
@@ -957,7 +1074,7 @@ def test_panel_out_bytes_every_live_delivery_path(
     assert row["panel_out_kb"] is None, (
         "R2: one unresolved result makes the sum a lower bound — n/a, not a number"
     )
-    assert row["operator_minutes"] == 0, "notifications are not the operator"
+    assert row["operator_prompt_gap_minutes"] == 0, "notifications are not the operator"
 
     assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
     out = capsys.readouterr().out
@@ -966,7 +1083,9 @@ def test_panel_out_bytes_every_live_delivery_path(
 
     # deliver the missing notification: now every call resolves, so the sum IS
     # published — and it is the sum of the four bodies plus this one.
-    recs.append(_notification_user("2026-09-08T14:22:00.000Z", "kccccccc3", "panel_consult", "c" * 900))
+    recs.append(
+        _notification_user("2026-09-08T14:22:00.000Z", "kccccccc3", "panel_consult", "c" * 900)
+    )
     _write_jsonl(state / f"{SESSION}.jsonl", recs)  # fmt: skip
     row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
     assert row["panel_out_unresolved"] == 0
@@ -1259,6 +1378,8 @@ def test_ssh_gmk_at_command_position(ct: ModuleType) -> None:
         "x=$(ssh gmk 'cat /etc/sibyl/env')",
         "sudo -u dro ssh gmk systemctl status x",
         "TERM=dumb LANG=C ssh gmk systemctl status x",
+        "env FOO=bar ssh gmk systemctl status x",  # R12: an assignment AFTER a wrapper
+        "sudo TERM=dumb ssh gmk systemctl status x",
         "timeout 30 ssh gmk 'systemctl status x'",
         "ssh gmk bash <<'EOF'\nsystemctl status x\nEOF",
     ]
@@ -1286,13 +1407,22 @@ def test_oracle_calls_are_a_separate_column_from_probes(
     ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A12: the legacy probes' fall to 0 is the migration signal only if the
-    oracle's rise is visible beside it."""
+    oracle's rise is visible beside it.
+
+    R12: the oracle matcher reads the QUOTE-BLANKED command, so a mention inside
+    quotes is not a call. The accepted cost of that rule is its mirror image —
+    an oracle call written inside a quoted remote command is not counted either
+    (an under-count, stated in CAVEATS). ``_GMK_FACT`` is deliberately NOT
+    blanked: the fact class IS the payload of ``ssh gmk '…'``.
+    """
     state = tmp_path / "state"
     cmds = [
         "ssh gmk systemctl status sibyl-dashboard.service",  # probe
-        "ssh gmk 'sudo cat /etc/sibyl/env'",  # probe
+        "ssh gmk 'sudo cat /etc/sibyl/env'",  # probe (fact class inside quotes)
         "uv run sibyl doctor state --json",  # oracle
-        "ssh gmk 'cd ~/rice/sibyl && uv run sibyl doctor state'",  # oracle, NOT a probe
+        "echo 'run sibyl doctor state next time'",  # NOT an oracle: a mention
+        'git commit -m "wire sibyl doctor state into the runbook"',  # NOT an oracle
+        "ssh gmk 'cd ~/rice/sibyl && uv run sibyl doctor state'",  # NOT counted: quoted (R12)
         "uv run sibyl doctor --help",  # neither
     ]
     _write_jsonl(
@@ -1304,7 +1434,7 @@ def test_oracle_calls_are_a_separate_column_from_probes(
     )
     rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
     assert rows[0]["gmk_fact_probes"] == 2
-    assert rows[0]["oracle_calls"] == 2
+    assert rows[0]["oracle_calls"] == 1, "the two quoted mentions and the quoted call are all out"
 
 
 def test_unverified_msgs_counts_messages_not_tokens(
@@ -1389,6 +1519,39 @@ def test_hook_error_rows_are_not_blocks(
     assert "hook FAILURES" in out and "excluded from blocks: 2" in out
 
 
+def test_hook_blocks_is_an_allowlist_on_the_outcome(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R8: `blocks = everything that is not an error` made every FUTURE row type
+    a block — including the `loaded` heartbeat row #2169 was asked for (D6),
+    which would have read as enforcement that never happened. A row is a block
+    only if it says `outcome: blocked`; anything else unrecognised is counted."""
+    state = tmp_path / "state"
+    _write_jsonl(state / f"{SESSION}.jsonl", _fixture_transcript())  # 1 override
+    _write_jsonl(
+        state / "hook_blocks.log",
+        [
+            *_fixture_hook_log(),  # 2 real blocks
+            {"ts": "2026-09-09T08:00:00Z", "hook": "action_predicates", "outcome": "loaded"},
+            {"ts": "2026-09-09T08:30:00Z", "hook": "citation_lint", "predicate": "merge:x"},
+            {
+                "ts": "2026-09-09T09:00:00Z",
+                "hook": "citation_lint",
+                "predicate": "hook_error",
+                "outcome": "fail_open",
+            },
+        ],
+    )
+    row = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])[0]
+    assert row["hook_blocks"] == 2, "the heartbeat and the outcome-less row are not blocks"
+    assert row["hook_errors"] == 1
+    assert row["sources"]["hook_rows_unknown"] == 2
+    assert row["hook_blocks_by_predicate"] == {"merge": 1, "systemctl": 1}
+    assert row["override_rate"] == pytest.approx(1 / 3, abs=0.001), "1 / (2 blocks + 1 override)"
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    assert "neither `outcome: blocked` nor a hook failure: 2" in capsys.readouterr().out
+
+
 def test_append_key_includes_tz_and_subagents(
     ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1468,7 +1631,7 @@ def test_fork_duplicate_uuids_count_once(
     row = rows[0]
     assert row["panel_calls"] == 1 and row["compactions"] == 1
     assert row["panel_out_kb"] == pytest.approx(1.0, abs=0.01)
-    assert row["operator_minutes"] == 30, "14:00 and 15:00 once each: min(60, 30)"
+    assert row["operator_prompt_gap_minutes"] == 30, "14:00 and 15:00 once each: min(60, 30)"
     assert row["sources"]["duplicate_records"] == 4
     assert row["active_transcripts"] == 2, "the fork is a transcript of its own"
 

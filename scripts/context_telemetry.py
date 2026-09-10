@@ -16,7 +16,7 @@ INPUTS (all read-only — this script never writes to any of them):
   ``<state>/<session>/subagents/agent-*.jsonl`` — the subagent transcripts,
   because "five parallel agents each dispatching seven-leg panels" is the exact
   cost pattern the proposal names and those calls are NOT in the parent file.
-  Sidechain records never count toward ``active_transcripts``/``operator_minutes``
+  Sidechain records never count toward ``active_transcripts``/``op_min``
   (their "user" turns are the parent's prompts, not the operator's).
   ``--no-subagents`` gives the spec-literal top-level-only numbers.
 * ``<state>/citation_lint.log`` — one JSON line ``{ts, n_flagged, samples,…}``
@@ -51,12 +51,16 @@ that ends before a log's first row is indistinguishable from "hook not yet
 installed" and renders ``n/a``; a week at or after the first row with no rows
 is a measured ``0``.
 
-``operator_minutes`` IS ENGAGED TIME, NOT A SPAN (panel round 1, A1): per
-local day, operator messages are sorted and the consecutive gaps summed, each
-gap capped at ``IDLE_CAP_MIN`` (30) minutes — a 09:00 message followed by one
-at 23:00 contributes 30, not 840; a single message contributes 0. The basis is
-stamped into every row as ``op_min_basis`` and the per-day figures ride the
-``--json`` rows as ``operator_minutes_by_day`` (sorted). Days and ISO weeks are
+``operator_prompt_gap_minutes`` (table header ``op_min``) IS NOT ATTENTION and
+is not a span. It is a LOWER-BOUND INTERACTION PROXY: the week's operator
+messages are sorted and the consecutive gaps summed, each gap capped at
+``IDLE_CAP_MIN`` (30) minutes and attributed to the local day of the earlier
+stamp — a 09:00 message followed by one at 23:00 contributes 30, not 840; a
+one-prompt day reads 0. The name says what is measured (the gaps between
+prompts), because "operator minutes per day" is a claim the arithmetic cannot
+support. The basis is stamped into every row as ``op_min_basis`` and the
+per-day figures ride the ``--json`` rows as
+``operator_prompt_gap_minutes_by_day`` (sorted). Days and ISO weeks are
 bucketed in ``--tz`` (default ``America/New_York`` — the operator's day, not
 the transcripts' UTC; ADR-029 "today is three different days").
 
@@ -78,7 +82,11 @@ turns as ``type: user`` too. ``_is_operator_message`` excludes them by the
 flags (``isMeta``/``isCompactSummary``/``isSidechain``), by structure (a
 ``tool_result`` block, empty text) and by the prefixes of the shapes READ FROM
 THE LIVE TRANSCRIPTS on 2026-09-10 (``_HARNESS_PREFIXES``); structure decides,
-never a substring — there is no pre-filter.
+never a substring — there is no pre-filter. That prefix list is a DENYLIST, so
+every counted turn that opens like markup is also reported on stderr
+(``_SUSPECT_PREFIXES``) and the excluded turns are counted
+(``harness_turns_excluded``): the next harness shape announces itself instead
+of quietly inflating the operator's week, which is how the ``⏺`` family got in.
 
 OUTPUT. A markdown table on stdout (``--json`` for the raw rows). ``--append``
 also writes one JSON line per week to ``<state>/context_telemetry.jsonl``,
@@ -100,6 +108,7 @@ No daemon, no timer, no cron — the operator runs ``just telemetry`` or wires i
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -158,9 +167,12 @@ _UUID_STEM = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 _SSH_GMK = re.compile(r"^ssh(?=\s)[^;&|\n]*\bgmk")
 _QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 _SEGMENT = re.compile(r";|&&|\|\||\||\n|\$\(|`|\(")
+#: assignments are INSIDE the loop, not only in front of it: ``env FOO=bar ssh
+#: gmk`` puts one after a wrapper, and a front-only pass then stopped at ``FOO=``
+#: and never saw the ``ssh``.
 _LEADING = re.compile(
-    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
-    r"(?:(?:sudo(?:\s+(?:-u\s+\S+|-\S+))*|time|nohup|env|command|exec|timeout\s+\S+)\s+)*"
+    r"^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*"
+    r"|sudo(?:\s+(?:-u\s+\S+|-\S+))*|time|nohup|env|command|exec|timeout\s+\S+)\s+)*"
 )
 #: The gmk-resident fact classes the proposal's Step 2 gives a home to.
 _GMK_FACT = re.compile(r"systemctl|/etc/sibyl/env|count_dl_experts|alpha_event_ledger")
@@ -192,10 +204,11 @@ OP_MIN_BASIS = f"engaged-{IDLE_CAP_MIN}"
 #: * ``<task-notification>``   533 rows, carries NO ``isMeta`` flag — a
 #:   background task's result delivered as a user turn (the biggest contaminant)
 #: * ``<local-command-stdout>``  13 rows, no flag — a slash command's echo
-#: * ``[Request interrupted``    10 rows, no flag, list-of-text content
 #: * ``<local-command-caveat>``  14 rows, ``isMeta`` — the flag catches it; kept
 #: * ``<system-reminder>``        1 row,  ``isMeta`` — same
-#: * ``<local-command-stderr>``   0 rows live; the sibling of ``-stdout``
+#: * ``<local-command-stderr>``   0 rows live; an INFERRED sibling of
+#:   ``-stdout`` (never read from a record — listing a shape that never appears
+#:   costs nothing, missing one costs a false operator turn)
 #: * ``⏺ ``                       8 rows, no flag — Claude Code's own notices
 #:   rendered as a user turn: ``⏺ API Error: Connection lost mid-response`` (6),
 #:   ``⏺ Background command "…" finished`` (1), ``⏺ Agent "…" finished ·
@@ -205,24 +218,35 @@ OP_MIN_BASIS = f"engaged-{IDLE_CAP_MIN}"
 #: NOT excluded by prefix: ``<command-name>``/``<command-message>`` (20 rows) are
 #: the operator's own slash commands (``/model``, ``/sync``) and count as
 #: activity — the harness-loaded skill that shares those tags carries
-#: ``isMeta`` and is excluded by the flag. Empty content (Grok's case), "The
-#: user hasn't heard from you" and ``<user-prompt-submit-hook>`` were NOT found
-#: live; empty text is still refused by structure.
+#: ``isMeta`` and is excluded by the flag. ``[Request interrupted`` (10 rows) is
+#: the operator PRESSING ESC — the harness writes the row, but the timestamped
+#: act is the operator's, and during a long tool turn it is often the only
+#: evidence of a person at the keyboard, so it COUNTS (R13). Empty content
+#: (Grok's case), "The user hasn't heard from you" and
+#: ``<user-prompt-submit-hook>`` were NOT found live; empty text is still
+#: refused by structure.
 _HARNESS_PREFIXES = (
     "<task-notification>",
     "<local-command-stdout>",
     "<local-command-stderr>",
     "<local-command-caveat>",
     "<system-reminder>",
-    "[Request interrupted",
     "⏺ ",
 )
+#: THE TRIPWIRE (R4). ``_HARNESS_PREFIXES`` is a DENYLIST read off today's live
+#: records, so the next harness shape counts as the operator until a human
+#: notices — which is exactly how the ``⏺`` family got in. Every COUNTED
+#: operator turn that opens like markup is reported on stderr (one line, first
+#: 60 chars); the two shapes below open that way and are deliberately counted,
+#: so they are the only exemptions. Anything else bracketed is news.
+_SUSPECT_PREFIXES = ("<", "[", "⏺")
+_KNOWN_OPERATOR_PREFIXES = ("<command-name>", "<command-message>", "[Request interrupted")
 
 #: Metric keys in table order, with their short table headers.
 COLUMNS: tuple[tuple[str, str], ...] = (
     ("active_transcripts", "active"),
     ("session_starts", "starts"),
-    ("operator_minutes", "op_min"),
+    ("operator_prompt_gap_minutes", "op_min"),
     ("compactions", "compact"),
     ("unverified_tags", "unverif"),
     ("unverified_msgs", "unverif_msgs"),
@@ -326,6 +350,18 @@ class TranscriptStats:
     #: alone attaches ANOTHER session's output to this call's bytes.
     notifications: dict[tuple[str | None, str], ResultRef] = field(default_factory=dict)
     parse_errors: int = 0
+    #: records of a counted type whose ``timestamp`` did not parse (naive or
+    #: malformed). Skipped — but COUNTED, because partial contamination lowers
+    #: every metric silently while A17's ``classified == 0`` still passes (R10)
+    ts_errors: int = 0
+    #: same ``uuid``, DIFFERENT payload: the dedupe keeps whichever came first,
+    #: so this is the number of times that choice was not a free one (R11)
+    uuid_conflicts: int = 0
+    #: ``type: user`` records with real text that the flags/prefixes rejected —
+    #: the denominator that makes a new harness shape visible (R4)
+    harness_turns: int = 0
+    #: first 60 chars of each COUNTED operator turn opening like markup (R4)
+    suspect_turns: list[str] = field(default_factory=list)
     #: records of a counted type with a valid timestamp — 0 ⇒ the file is
     #: unclassifiable and its columns must not read 0 (A17)
     classified: int = 0
@@ -396,6 +432,13 @@ def _text_of(content: Any) -> str | None:
     return None
 
 
+def _has_text(rec: dict[str, Any]) -> bool:
+    """The record carries real text — so being excluded is a FLAG/PREFIX
+    decision, not the structural refusal of a tool_result or an empty turn."""
+    text = _text_of(_content(rec))
+    return bool(text and text.strip())
+
+
 def _is_operator_message(rec: dict[str, Any]) -> bool:
     """A ``type: user`` record the OPERATOR typed — flags, then structure, then
     the live harness prefixes (``_HARNESS_PREFIXES``). Non-empty text required."""
@@ -434,7 +477,7 @@ def gap_minutes_by_day(
 def parse_transcript(
     path: Path,
     sidechain: bool,
-    seen_uuids: set[str] | None = None,
+    seen_uuids: dict[str, str] | None = None,
     known_sessions: frozenset[str] = frozenset(),
 ) -> TranscriptStats:
     """One pass over one file. ``seen_uuids`` is shared across files: a record
@@ -448,7 +491,7 @@ def parse_transcript(
     still count, in the fork.
     """
     stats = TranscriptStats(path=path, sidechain=sidechain)
-    seen = seen_uuids if seen_uuids is not None else set()
+    seen = seen_uuids if seen_uuids is not None else {}
     with path.open("rb") as fh:
         for line in fh:
             try:
@@ -463,6 +506,7 @@ def parse_transcript(
                 continue
             ts = parse_ts(rec.get("timestamp"))
             if ts is None:
+                stats.ts_errors += 1
                 continue
             # CLASSIFIED FIRST, then deduped: a record this file carried IS a
             # classifiable record even when another file counted it. Counting it
@@ -480,10 +524,14 @@ def parse_transcript(
                 continue
             uid = rec.get("uuid")
             if isinstance(uid, str) and uid:
-                if uid in seen:
+                digest = _record_digest(rec)
+                prior = seen.get(uid)
+                if prior is not None:
                     stats.duplicates += 1
+                    if prior != digest:
+                        stats.uuid_conflicts += 1
                     continue
-                seen.add(uid)
+                seen[uid] = digest
             if kind == "system":
                 if rec.get("subtype") == "compact_boundary":
                     stats.compactions.append(ts)
@@ -494,6 +542,15 @@ def parse_transcript(
             else:
                 _harvest_attachment(rec, stats)
     return stats
+
+
+def _record_digest(rec: dict[str, Any]) -> str:
+    """Content hash of a record, so "already seen this uuid" can tell a verbatim
+    copy from a COLLISION. Without it, two records sharing a uuid but not a
+    payload were silently resolved by file order — the surviving one decided by
+    a filename. The digest changes nothing about which one wins; it makes the
+    fact that a choice happened countable (``uuid_conflicts``)."""
+    return hashlib.sha256(json.dumps(rec, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
 def _session_id(rec: dict[str, Any]) -> str | None:
@@ -517,8 +574,17 @@ def _harvest_user(
         found = _notification_ref(content, _session_id(rec))
         if found and found[0] not in stats.notifications:
             stats.notifications[found[0]] = found[1]
-    if not sidechain and _is_operator_message(rec):
+    if sidechain:
+        return
+    if _is_operator_message(rec):
         stats.user_ts.append(ts)
+        stripped = (_text_of(_content(rec)) or "").strip()
+        if stripped.startswith(_SUSPECT_PREFIXES) and not stripped.startswith(
+            _KNOWN_OPERATOR_PREFIXES
+        ):
+            stats.suspect_turns.append(stripped[:60])
+    elif _has_text(rec):
+        stats.harness_turns += 1
 
 
 def _harvest_attachment(rec: dict[str, Any], stats: TranscriptStats) -> None:
@@ -617,11 +683,20 @@ def _harvest_assistant(rec: dict[str, Any], ts: datetime, stats: TranscriptStats
                 )
             elif name == "Bash":
                 cmd = str(inp.get("command") or "")
+                # ``_ORACLE``/``_OVERRIDE`` identify the command BEING RUN, so
+                # they read the quote-blanked text — the same discipline A11 gave
+                # ssh: `echo "sibyl doctor state"` is a mention, not a call. The
+                # accepted cost is the mirror case (a call written inside a
+                # quoted remote command goes uncounted); see CAVEATS.
+                # ``_GMK_FACT`` is deliberately NOT blanked: the fact class is
+                # the PAYLOAD of `ssh gmk '…'`, and blanking it would zero the
+                # very column the migration is measured by.
+                unquoted = _QUOTED.sub(" ", cmd)
                 if ssh_gmk_command(cmd) and _GMK_FACT.search(cmd):
                     stats.gmk_probes.append(ts)
-                if _ORACLE.search(cmd):
+                if _ORACLE.search(unquoted):
                     stats.oracle.append(ts)
-                if _OVERRIDE.search(cmd):
+                if _OVERRIDE.search(unquoted):
                     stats.overrides.append(ts)
     stats.unverified.extend([ts] * n_tags)
     if n_tags:
@@ -695,15 +770,23 @@ def _predicate_family(predicate: Any) -> str:
     return str(predicate or "?").split(":", 1)[0] or "?"
 
 
-def _is_hook_error(row: dict[str, Any]) -> bool:
-    """A row #2169's ``run_fail_open`` wrote when a hook CRASHED — ``{predicate:
-    "hook_error", outcome: "fail_open", command: <the exception>}`` — shares the
-    file with ``_log_block``'s rows but is a hook failure, not a block. Found on
-    the live re-run of this fold: 12 such rows read as ``blocks=12`` with zero
-    enforcement having happened."""
-    return (
-        row.get("outcome") == "fail_open" or _predicate_family(row.get("predicate")) == "hook_error"
-    )
+def _hook_row_kind(row: dict[str, Any]) -> str:
+    """``block`` | ``error`` | ``unknown`` — an ALLOWLIST on ``outcome``.
+
+    ``hook_blocks.log`` is a shared file: ``_log_block`` writes enforcement rows
+    (``outcome: "blocked"``), ``run_fail_open`` writes crash rows (``predicate:
+    "hook_error", outcome: "fail_open"``) — 12 of those on 2026-09-10 read as
+    ``blocks=12`` with zero enforcement having happened — and #2169 was asked for
+    a ``loaded`` heartbeat row as well. Counting "everything that is not an
+    error" as a block makes every FUTURE row type a false block, so a row is a
+    block only if it says so. Unknown kinds are counted, not guessed at.
+    """
+    outcome = row.get("outcome")
+    if outcome == "blocked":
+        return "block"
+    if outcome == "fail_open" or _predicate_family(row.get("predicate")) == "hook_error":
+        return "error"
+    return "unknown"
 
 
 # ── memory dir ──────────────────────────────────────────────────────
@@ -1018,7 +1101,8 @@ CAVEATS: tuple[str, ...] = (
     "the hook logs are append-only files: a rotation rewrites history, and rotated-away weeks "
     "fall back to n/a (pre-first-row), not to 0",
     "oracle_calls counts the assistant's own Bash invocations only; a hook-launched ssh is not "
-    "a tool_use and is invisible here",
+    "a tool_use and is invisible here, and quoted regions are blanked before matching so a call "
+    "written inside quotes (ssh gmk 'sibyl doctor state') is an UNDER-count, not a false one",
 )
 
 
@@ -1050,9 +1134,10 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
     row["week"] = monday.isoformat()
     row["week_end"] = (monday + timedelta(days=6)).isoformat()
     row["op_min_basis"] = OP_MIN_BASIS
-    row["operator_minutes_by_day"] = None
+    row["operator_prompt_gap_minutes_by_day"] = None
     row["panel_out_unresolved"] = None
     row["hook_errors"] = None
+    row["hook_rows_unknown"] = None
 
     have_transcripts = bool(inputs.transcripts)
     if have_transcripts:
@@ -1086,8 +1171,10 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
         row.update(
             active_transcripts=active,
             session_starts=starts,
-            operator_minutes=round(sum(by_day_minutes.values())),
-            operator_minutes_by_day={d.isoformat(): round(m) for d, m in by_day_minutes.items()},
+            operator_prompt_gap_minutes=round(sum(by_day_minutes.values())),
+            operator_prompt_gap_minutes_by_day={
+                d.isoformat(): round(m) for d, m in by_day_minutes.items()
+            },
             compactions=compactions,
             unverified_tags=unverified,
             unverified_msgs=unverified_msgs,
@@ -1112,9 +1199,11 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
 
     hook_rows = _log_week_rows(inputs.hook_log, monday, tz, through)
     if hook_rows is not None:
-        blocks = [r for r in hook_rows if not _is_hook_error(r)]
+        kinds = [_hook_row_kind(r) for r in hook_rows]
+        blocks = [r for r, k in zip(hook_rows, kinds, strict=True) if k == "block"]
         row["hook_blocks"] = len(blocks)
-        row["hook_errors"] = len(hook_rows) - len(blocks)
+        row["hook_errors"] = sum(1 for k in kinds if k == "error")
+        row["hook_rows_unknown"] = sum(1 for k in kinds if k == "unknown")
         fam = Counter(_predicate_family(r.get("predicate")) for r in blocks)
         row["hook_blocks_by_predicate"] = dict(sorted(fam.items()))
         # A16: a rate AMONG GATED EVENTS — both terms measured, and at least one
@@ -1159,6 +1248,18 @@ def sources_summary(inputs: Inputs, state_dir: Path) -> dict[str, Any]:
         "subagent_transcripts": len(sub) if inputs.include_subagents else None,
         "transcript_parse_errors": sum(
             t.parse_errors for t in (*inputs.transcripts, *inputs.unclassified)
+        ),
+        #: the ``ts_errors`` counter (R10) — records of a counted type dropped
+        #: for an unparseable timestamp, kept separate from JSON decode errors
+        "transcript_ts_errors": sum(
+            t.ts_errors for t in (*inputs.transcripts, *inputs.unclassified)
+        ),
+        "uuid_conflicts": sum(t.uuid_conflicts for t in inputs.transcripts),
+        "harness_turns_excluded": sum(t.harness_turns for t in inputs.transcripts),
+        "hook_rows_unknown": (
+            sum(1 for r in inputs.hook_log.rows if _hook_row_kind(r) == "unknown")
+            if inputs.hook_log
+            else None
         ),
         "unclassified_transcripts": [str(t.path) for t in inputs.unclassified],
         "duplicate_records": sum(t.duplicates for t in inputs.transcripts),
@@ -1265,8 +1366,10 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
         "n/a = input absent (or the week predates a fires-only log's first row) — never a 0.",
         "active = transcripts with an operator message in the week; starts = transcripts whose "
         "FIRST operator message is in the week. "
-        f"op_min = engaged time ({OP_MIN_BASIS}): per local day, consecutive operator-message "
-        f"gaps summed, each capped at {IDLE_CAP_MIN} min; harness turns excluded. "
+        f"op_min = operator_prompt_gap_minutes ({OP_MIN_BASIS}), a LOWER-BOUND INTERACTION PROXY, "
+        f"not attention: consecutive prompt gaps, each capped at {IDLE_CAP_MIN} min and charged to "
+        "the day of the earlier prompt; a one-prompt day reads 0; harness turns excluded, Esc "
+        "(a [Request interrupted row) counted. "
         "mem_files/mem_fb = counts NOW (current week's row only); mem_new = memory files FIRST "
         f"SEEN in the week, EXCLUDING the {src['memory_seeded'] or 0}-name seed cohort that was "
         f"already there when the sidecar was created (seed stamp basis "
@@ -1304,10 +1407,27 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
             f"fail_open), excluded from blocks: {hook_errors} — the #2169 hooks are installed and "
             "crashing; see hook_errors in --json"
         )
+    unknown_hook_rows = src.get("hook_rows_unknown")
+    if unknown_hook_rows:
+        lines.append(
+            f"hook_blocks.log rows that are neither `outcome: blocked` nor a hook failure: "
+            f"{unknown_hook_rows} — NOT counted as blocks (a new row type must opt in); see "
+            "hook_rows_unknown in --json"
+        )
     if absent:
         lines.append("absent inputs: " + ", ".join(absent))
     if src["transcript_parse_errors"]:
         lines.append(f"transcript lines that failed to parse: {src['transcript_parse_errors']}")
+    if src.get("transcript_ts_errors"):
+        lines.append(
+            f"records of a counted type dropped for an unparseable timestamp: "
+            f"{src['transcript_ts_errors']} — every column above is short by that much"
+        )
+    if src.get("uuid_conflicts"):
+        lines.append(
+            f"records sharing a uuid with a DIFFERENT payload: {src['uuid_conflicts']} — the "
+            "first one seen was kept; the choice was not free"
+        )
     if src.get("unclassified_transcripts"):
         lines.append(
             "transcripts with NO classifiable record (excluded; their columns are not 0): "
@@ -1482,10 +1602,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def load_inputs(args: argparse.Namespace, state_dir: Path, since: date) -> Inputs:
-    seen_uuids: set[str] = set()
+    seen_uuids: dict[str, str] = {}
     found = find_transcripts(state_dir, not args.no_subagents)
     known_sessions = frozenset(p.stem for p, side in found if not side)
     parsed = [parse_transcript(p, side, seen_uuids, known_sessions) for p, side in found]
+    for t in parsed:  # the R4 tripwire: a new harness shape says so, loudly
+        for text in t.suspect_turns:
+            _note(f"counted as an OPERATOR turn but opens like harness markup: {text!r}")
     unclassified = [t for t in parsed if t.classified == 0]
     transcripts = [t for t in parsed if t.classified > 0]
     resolve_panel_results(transcripts, state_dir)
