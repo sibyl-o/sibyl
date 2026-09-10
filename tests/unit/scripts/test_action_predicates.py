@@ -465,13 +465,164 @@ def test_issue_search_older_than_lookback_does_not_count(tmp_path):
     assert _run("gh issue create --title x", tmp_path, transcript=t).returncode == 2
 
 
-def test_issue_create_fails_open_without_a_transcript(tmp_path, monkeypatch):
-    # Point project-state discovery at an empty dir so no transcript is found.
+def test_issue_create_fails_open_without_a_transcript_and_logs_the_instrument_failure(
+    tmp_path, monkeypatch
+):
+    """A7: no transcript_path and no session_id ⇒ fail OPEN + a `no_transcript` row."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-config"))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
     res = _run("gh issue create --title x", tmp_path)
     assert res.returncode == 0
-    assert "failing OPEN" in res.stderr
+    assert "failing OPEN" in res.stderr and "no transcript" in res.stderr
+    rec = _blocks(tmp_path)[-1]
+    assert rec["predicate"] == "issue:no_transcript" and rec["outcome"] == "fail_open"
+    res = _run("ssh gmk 'systemctl stop x'", tmp_path)
+    assert res.returncode == 0
+    assert _blocks(tmp_path)[-1]["predicate"] == "systemctl:no_transcript"
+
+
+# A7 — the transcript is THIS session's (by session_id), never the newest by mtime
+
+
+def _state_dir_for(config: Path, project: Path) -> Path:
+    import re
+
+    return config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(project))
+
+
+def test_transcript_is_resolved_by_session_id_not_mtime(tmp_path):
+    config = tmp_path / "cfg"
+    project = tmp_path / "proj"  # not a git repo: one slug only
+    project.mkdir()
+    state = _state_dir_for(config, project)
+    state.mkdir(parents=True)
+    # Session A searched; session B did not. B's transcript is the NEWER file.
+    a = _transcript(state, ['gh issue list --search "dup"', "git status"], name="sess-a.jsonl")
+    b = _transcript(state, ["git status"], name="sess-b.jsonl")
+    os.utime(a, (1_700_000_000, 1_700_000_000))
+    os.utime(b, (1_800_000_000, 1_800_000_000))
+    env = {"CLAUDE_CONFIG_DIR": str(config)}
+    payload_a = {"tool_name": "Bash", "tool_input": {"command": "gh issue create -t x"}}
+    payload_a.update({"session_id": "sess-a", "cwd": str(project)})
+    payload_b = {**payload_a, "session_id": "sess-b"}
+    res_a = _run("", tmp_path, extra_env=env, raw=json.dumps(payload_a))
+    assert res_a.returncode == 0, res_a.stderr
+    res_b = _run("", tmp_path, extra_env=env, raw=json.dumps(payload_b))
+    assert res_b.returncode == 2, res_b.stderr
+    # The NEWEST file is A's-neighbour B; with no ids at all it must not be picked either.
+    payload_none = {k: v for k, v in payload_a.items() if k != "session_id"}
+    res_none = _run("", tmp_path, extra_env=env, raw=json.dumps(payload_none))
+    assert res_none.returncode == 0 and "no transcript" in res_none.stderr
+    assert _blocks(tmp_path)[-1]["predicate"] == "issue:no_transcript"
+
+
+def test_session_id_transcript_is_found_under_the_main_checkouts_slug_too(tmp_path):
+    """Launched in a worktree, the transcript may sit under either slug; both are tried."""
+    config = tmp_path / "cfg"
+    main = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(main)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "commit.gpgsign=false",
+            "-C",
+            str(main),
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+        check=True,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@t",
+        },
+    )
+    wt = tmp_path / "wt"
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt)], check=True)
+    main_state = _state_dir_for(config, main.resolve())
+    main_state.mkdir(parents=True)
+    _transcript(main_state, ['gh issue list -S "dup"'], name="sess-x.jsonl")
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": "gh issue create -t x"},
+        "session_id": "sess-x",
+        "cwd": str(wt),
+    }
+    res = _run("", tmp_path, extra_env={"CLAUDE_CONFIG_DIR": str(config)}, raw=json.dumps(payload))
+    assert res.returncode == 0, res.stderr
+
+
+# A19 — payload cwd wins; state files always land under the MAIN checkout's slug
+
+
+def test_state_files_land_in_the_main_checkouts_slug_from_a_worktree(tmp_path):
+    config = tmp_path / "cfg"
+    main = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(main)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "commit.gpgsign=false",
+            "-C",
+            str(main),
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+        check=True,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@t",
+        },
+    )
+    wt = tmp_path / "wt"
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt)], check=True)
+    t = _transcript(tmp_path, ["git status"])
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": "gh issue create -t x"},
+        "transcript_path": str(t),
+        "cwd": str(wt),
+    }
+    env = {
+        **os.environ,
+        "CLAUDE_CONFIG_DIR": str(config),
+        "CLAUDE_PROJECT_DIR": str(tmp_path / "elsewhere"),
+    }
+    env.pop("SIBYL_HOOK_BLOCKS_LOG", None)
+    env.pop("SIBYL_ACTION_PREDICATES_DISABLE", None)
+    res = subprocess.run(
+        [sys.executable, str(_HOOK)],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert res.returncode == 2, res.stderr
+    main_log = _state_dir_for(config, main.resolve()) / "hook_blocks.log"
+    assert main_log.is_file(), sorted(p.name for p in (config / "projects").iterdir())
+    assert not (_state_dir_for(config, wt) / "hook_blocks.log").exists()
+    assert not (_state_dir_for(config, tmp_path / "elsewhere") / "hook_blocks.log").exists()
+
+
+def test_hook_crash_is_logged_as_an_instrument_failure(tmp_path):
+    res = _run("", tmp_path, raw="{not json")
+    assert res.returncode == 0 and "failing OPEN" in res.stderr
+    rec = _blocks(tmp_path)[-1]
+    assert rec["predicate"] == "hook_error" and rec["outcome"] == "fail_open"
+    assert rec["hook"] == "action_predicates" and "JSONDecodeError" in rec["command"]
 
 
 # ── systemctl over ssh gmk ──────────────────────────────────────────

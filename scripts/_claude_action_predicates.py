@@ -74,10 +74,14 @@ in between) — and runs over the command with quoted regions blanked
 scanned on its own.
 
 Every block appends ``{ts, hook, predicate, command, outcome}`` to
-``<project state>/hook_blocks.log``. Input: PreToolUse JSON on stdin. Exit 0
-allow, 2 block (reason on stderr). Fails OPEN on any internal error, and the
-issue/systemctl predicates fail OPEN on a missing transcript (a note goes to
-stderr). Bypass: ``SIBYL_ACTION_PREDICATES_DISABLE=1``.
+``<main checkout's project state>/hook_blocks.log``. Input: PreToolUse JSON
+on stdin. Exit 0 allow, 2 block (reason on stderr). Fails OPEN on any
+internal error (row ``hook_error``). The issue/systemctl predicates need THIS
+session's transcript (payload ``transcript_path`` or ``<state>/<session_id>
+.jsonl`` — never the newest file, which is the other session's); without one
+they fail OPEN with a stderr note AND a row ``<predicate>:no_transcript``,
+``outcome=fail_open`` — an empty parse is an instrument failure, not "no
+search found". Bypass: ``SIBYL_ACTION_PREDICATES_DISABLE=1``.
 
 Hooks registered for one event run in PARALLEL, not in settings order — this
 hook cannot assume ``_claude_git_pretool.sh`` ran first (or at all), and vice
@@ -299,9 +303,9 @@ def gmk_systemctl_calls(command: str) -> list[SystemctlCall]:
 # ── logging ────────────────────────────────────────────────────────
 
 
-def _log(predicate: str, command: str, outcome: str = "block") -> None:
+def _log(predicate: str, command: str, payload: dict[str, Any], outcome: str = "block") -> None:
     common.append_jsonl(
-        common.state_file("hook_blocks.log", env_var="SIBYL_HOOK_BLOCKS_LOG"),
+        common.state_file("hook_blocks.log", payload, env_var="SIBYL_HOOK_BLOCKS_LOG"),
         {
             "ts": common.now_iso(),
             "hook": HOOK,
@@ -312,8 +316,8 @@ def _log(predicate: str, command: str, outcome: str = "block") -> None:
     )
 
 
-def _log_block(predicate: str, command: str) -> None:
-    _log(predicate, command, "block")
+def _log_block(predicate: str, command: str, payload: dict[str, Any]) -> None:
+    _log(predicate, command, payload, "block")
 
 
 def _note(msg: str) -> None:
@@ -422,8 +426,10 @@ def panel_verdict_for_head(data: dict[str, Any]) -> tuple[bool, str, str]:
     return False, short, f"the latest PANEL-VERDICT for head {short} is {latest}"
 
 
-def _merge_block(predicate: str, command: str, reason: str, detail: list[str]) -> int:
-    _log_block(predicate, command)
+def _merge_block(
+    predicate: str, command: str, payload: dict[str, Any], reason: str, detail: list[str]
+) -> int:
+    _log_block(predicate, command, payload)
     return common.block(
         f"ACTION PREDICATE BLOCK: {reason}",
         [
@@ -461,6 +467,7 @@ def check_merge(command: str, payload: dict[str, Any]) -> int:
             return _merge_block(
                 "merge:push_then_merge",
                 command,
+                payload,
                 "merge predicate failed: git push and merge in one command",
                 [
                     "The predicate would validate the PRE-push head; the bytes that",
@@ -473,6 +480,7 @@ def check_merge(command: str, payload: dict[str, Any]) -> int:
             return _merge_block(
                 "merge:auto_flag",
                 command,
+                payload,
                 "merge predicate failed: --auto merges a future head",
                 [
                     "--auto enqueues a merge that fires after later pushes, which the",
@@ -485,6 +493,7 @@ def check_merge(command: str, payload: dict[str, Any]) -> int:
             return _merge_block(
                 "merge:explicit_target",
                 command,
+                payload,
                 "merge predicate failed: name the PR number",
                 [
                     "Only an explicit numeric target (or a /pull/N URL) is accepted:",
@@ -498,6 +507,7 @@ def check_merge(command: str, payload: dict[str, Any]) -> int:
             return _merge_block(
                 "merge:gh_unavailable",
                 command,
+                payload,
                 f"merge predicate failed: cannot verify PR #{number} ({why})",
                 [
                     "The oracle did not answer, so the verdict record cannot be",
@@ -514,6 +524,7 @@ def check_merge(command: str, payload: dict[str, Any]) -> int:
         return _merge_block(
             "merge:panel_verdict_for_head",
             command,
+            payload,
             f"merge predicate failed: no MERGEABLE panel verdict on PR #{number} for head {sha7}",
             [f"Detail:   {why}", "", *_contract_lines(head)],
         )
@@ -528,12 +539,13 @@ def check_issue(command: str, payload: dict[str, Any]) -> int:
         return 0
     recent = _recent_bash_commands(payload, ISSUE_LOOKBACK)
     if recent is None:
-        _note("no transcript found — issue predicate cannot run; failing OPEN")
+        _note("no transcript for this session — issue predicate cannot run; failing OPEN")
+        _log("issue:no_transcript", command, payload, "fail_open")
         return 0
     if any(_ISSUE_SEARCH.search(mask_quoted(c)) for c in recent):
         return 0
     reason = "issue predicate failed: no duplicate search in this session"
-    _log_block("issue:duplicate_search", command)
+    _log_block("issue:duplicate_search", command, payload)
     return common.block(
         f"ACTION PREDICATE BLOCK: {reason}",
         [
@@ -583,7 +595,8 @@ def check_systemctl(command: str, payload: dict[str, Any]) -> int:
             recent = _recent_bash_commands(payload, SYSTEMCTL_LOOKBACK)
             recent_loaded = True
         if recent is None:
-            _note("no transcript found — systemctl predicate cannot run; failing OPEN")
+            _note("no transcript for this session — systemctl predicate cannot run; failing OPEN")
+            _log("systemctl:no_transcript", command, payload, "fail_open")
             return 0
         if any(
             (not c.mutating and c.stem == mut.stem)
@@ -592,7 +605,7 @@ def check_systemctl(command: str, payload: dict[str, Any]) -> int:
         ):
             continue
         reason = "systemctl predicate failed: unit state not read before mutation"
-        _log_block(f"systemctl:{mut.verb}:{mut.unit}", command)
+        _log_block(f"systemctl:{mut.verb}:{mut.unit}", command, payload)
         return common.block(
             f"ACTION PREDICATE BLOCK: {reason}",
             [

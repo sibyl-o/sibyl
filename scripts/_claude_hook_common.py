@@ -13,10 +13,25 @@ Every hook here follows the same contract as the shell guards
 Path resolution is deliberately derived, never hardcoded: Claude Code keys its
 per-project state on a *slug* of the project directory (``/`` and every other
 non-alphanumeric character become ``-``), so ``/Users/x/rice/sibyl`` lives under
-``~/.claude/projects/-Users-x-rice-sibyl/``. A git worktree has its own slug,
-but the auto-memory directory and the transcript that matter are the MAIN
-checkout's, so :func:`project_state_dirs` yields the worktree's slug first and
-the main checkout's slug second; callers take the first that exists.
+``$CLAUDE_CONFIG_DIR/projects/-Users-x-rice-sibyl/`` (``~/.claude`` by default).
+The project directory is the payload's ``cwd`` first (the harness tells us
+where the session runs), ``$CLAUDE_PROJECT_DIR`` second, the process cwd last.
+
+Two kinds of per-project file, two resolutions:
+
+* The session TRANSCRIPT lives under the slug of the directory the session was
+  launched in — a worktree's own slug when launched there — so
+  :func:`transcript_path` takes the payload's ``transcript_path``, else
+  ``<slug dir>/<session_id>.jsonl`` over the worktree's slug then the main
+  checkout's, else NONE. It never guesses "the newest ``*.jsonl``": with two
+  sessions open that is the OTHER session's transcript, and a predicate fed
+  the wrong transcript is worse than one that admits it has none. Callers
+  treat NONE as an instrument failure (fail open + a ``no_transcript`` row),
+  not as "no evidence found".
+* STATE files the hooks own (``hook_blocks.log``, ``citation_lint.log``)
+  ALWAYS resolve to the MAIN checkout's slug — the one the auto-memory dir
+  lives under — so every worktree session writes one shared log
+  (:func:`state_file`).
 
 Not a package import target — hooks do ``sys.path.insert(0, <scripts dir>)``
 and ``import _claude_hook_common`` because ``scripts/`` is not a package.
@@ -79,19 +94,24 @@ def main_checkout_of(path: Path) -> Path | None:
     return common.parent.resolve()
 
 
+def config_dir() -> Path:
+    """``$CLAUDE_CONFIG_DIR`` else ``~/.claude``."""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude"))
+
+
 def project_dir(payload: dict[str, Any] | None = None) -> Path:
-    """``$CLAUDE_PROJECT_DIR`` → payload ``cwd`` → process cwd."""
+    """Payload ``cwd`` → ``$CLAUDE_PROJECT_DIR`` → process cwd."""
+    if payload and payload.get("cwd"):
+        return Path(str(payload["cwd"]))
     env = os.environ.get("CLAUDE_PROJECT_DIR")
     if env:
         return Path(env)
-    if payload and payload.get("cwd"):
-        return Path(str(payload["cwd"]))
     return Path.cwd()
 
 
 def project_state_dirs(payload: dict[str, Any] | None = None) -> Iterator[Path]:
-    """Candidate ``~/.claude/projects/<slug>`` dirs: this checkout's, then the main checkout's."""
-    base = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))) / "projects"
+    """Candidate ``<config>/projects/<slug>`` dirs: this checkout's, then the main checkout's."""
+    base = config_dir() / "projects"
     proj = project_dir(payload)
     seen: set[str] = set()
     for candidate in (proj, main_checkout_of(proj)):
@@ -111,16 +131,21 @@ def first_existing(paths: Iterable[Path]) -> Path | None:
     return None
 
 
+def state_dir(payload: dict[str, Any] | None = None) -> Path:
+    """The MAIN checkout's ``<config>/projects/<slug>`` dir — where the auto-memory dir
+    lives and where every worktree session's hook logs converge."""
+    proj = project_dir(payload)
+    return config_dir() / "projects" / slug_for(main_checkout_of(proj) or proj)
+
+
 def state_file(
     name: str, payload: dict[str, Any] | None = None, env_var: str | None = None
 ) -> Path:
-    """Resolve a per-project state file (log, index). Env override wins; else the first
-    existing project-state dir; else the first candidate (created on write)."""
+    """Resolve a hook-owned state file (log). Env override wins; else ALWAYS the main
+    checkout's slug dir (created on write) — never the worktree's."""
     if env_var and os.environ.get(env_var):
         return Path(os.environ[env_var])
-    dirs = list(project_state_dirs(payload))
-    chosen = first_existing(dirs) or (dirs[0] if dirs else Path.home() / ".claude")
-    return chosen / name
+    return state_dir(payload) / name
 
 
 def append_jsonl(path: Path, record: dict[str, Any]) -> None:
@@ -153,27 +178,28 @@ def block(title: str, lines: Iterable[str]) -> int:
 # ── transcript access ───────────────────────────────────────────────
 
 
+_SESSION_ID = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
+
+
 def transcript_path(payload: dict[str, Any] | None = None) -> Path | None:
-    """The session transcript: payload ``transcript_path`` else the newest ``*.jsonl``
-    under the project-state dirs (worktree slug first, then the main checkout's)."""
+    """THIS session's transcript, or None.
+
+    Order: payload ``transcript_path`` → ``<state dir>/<session_id>.jsonl`` over the
+    project-state dirs (worktree slug first, then the main checkout's) → None.
+    Never an mtime glob: the newest file is the OTHER session's when two are open.
+    """
     if payload and payload.get("transcript_path"):
         p = Path(str(payload["transcript_path"]))
         if p.is_file():
             return p
-    newest: tuple[float, Path] | None = None
+    sid = str((payload or {}).get("session_id") or "")
+    if not _SESSION_ID.match(sid):
+        return None
     for d in project_state_dirs(payload):
-        if not d.is_dir():
-            continue
-        for cand in d.glob("*.jsonl"):
-            try:
-                mtime = cand.stat().st_mtime
-            except OSError:
-                continue
-            if newest is None or mtime > newest[0]:
-                newest = (mtime, cand)
-        if newest is not None:
-            break
-    return newest[1] if newest else None
+        cand = d / f"{sid}.jsonl"
+        if cand.is_file():
+            return cand
+    return None
 
 
 def tail_lines(path: Path, max_bytes: int = 4_000_000) -> list[str]:
@@ -265,10 +291,25 @@ def last_assistant_text(path: Path, max_bytes: int = 2_000_000) -> str:
 
 
 def run_fail_open(main: Callable[[], int], hook_name: str) -> int:
-    """Run ``main``; on ANY internal error log to stderr and return 0 (allow)."""
+    """Run ``main``; on ANY internal error log to stderr and return 0 (allow).
+
+    The crash is also written to ``hook_blocks.log`` as ``predicate=hook_error,
+    outcome=fail_open`` — an instrument failure is a row, not just a stderr line
+    nobody counts.
+    """
     try:
         return int(main())
-    except Exception:  # noqa: BLE001 — fail-OPEN is the contract: a crashed hook must never wedge a session
+    except Exception as exc:  # noqa: BLE001 — fail-OPEN is the contract: a crashed hook must never wedge a session
         print(f"[{hook_name}] hook error — failing OPEN:", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
+        append_jsonl(
+            state_file("hook_blocks.log", env_var="SIBYL_HOOK_BLOCKS_LOG"),
+            {
+                "ts": now_iso(),
+                "hook": hook_name,
+                "predicate": "hook_error",
+                "command": f"{type(exc).__name__}: {exc}"[:300],
+                "outcome": "fail_open",
+            },
+        )
         return 0
