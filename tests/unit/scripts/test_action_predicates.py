@@ -839,10 +839,15 @@ def test_prefilter_does_not_start_python_for_unrelated_commands(tmp_path):
     [
         "gh pr merge 5",
         "gh  pr   merge 5",
+        "gh pr \\\nmerge 5",  # R4: the continuation is \\ + \n in the JSON payload
+        "gh pr merge$(echo 5)",
+        "env X=1 gh pr merge 5",
         "just safe-merge 5",
         "gh issue create -t x",
+        "gh\nissue\ncreate -t x",
         "ssh gmk systemctl stop x",
     ],
+    ids=lambda c: c.replace("\n", "<LF>"),
 )
 def test_prefilter_starts_python_when_a_predicate_token_is_present(tmp_path, cmd):
     bin_dir, marker = _fake_python3(tmp_path, "cat >/dev/null; exit 0")
@@ -940,7 +945,7 @@ def test_systemctl_read_AFTER_mutation_in_same_command_does_not_count(tmp_path):
 def test_systemctl_allowed_when_read_in_last_10_calls(tmp_path):
     t = _transcript(
         tmp_path,
-        ["ssh gmk systemctl status sibyl-dashboard.service"] + [f"echo {i}" for i in range(8)],
+        ["ssh gmk systemctl status sibyl-dashboard.timer"] + [f"echo {i}" for i in range(8)],
     )
     assert (
         _run(
@@ -948,6 +953,37 @@ def test_systemctl_allowed_when_read_in_last_10_calls(tmp_path):
         ).returncode
         == 0
     )
+
+
+# R9 — the unit TYPE is part of the identity
+
+
+def test_reading_a_service_does_not_license_mutating_the_timer(tmp_path):
+    """`_unit_stem` stripped every type suffix, so `status foo.service` licensed
+    `stop foo.timer` — two different units."""
+    t = _transcript(tmp_path, ["ssh gmk systemctl status sibyl-dashboard.service"])
+    res = _run("ssh gmk 'systemctl stop sibyl-dashboard.timer'", tmp_path, transcript=t)
+    assert res.returncode == 2, res.stderr
+    assert _blocks(tmp_path)[-1]["predicate"] == "systemctl:stop:sibyl-dashboard.timer"
+    # The same TYPE is licensed, and a bare name is systemd's own `.service`.
+    assert (
+        _run("ssh gmk 'systemctl stop sibyl-dashboard.service'", tmp_path, transcript=t).returncode
+        == 0
+    )
+    assert _run("ssh gmk 'systemctl stop sibyl-dashboard'", tmp_path, transcript=t).returncode == 0
+
+
+def test_quoted_unit_after_dash_H_gmk_is_read_from_the_unmasked_command(tmp_path):
+    """`_systemctl_calls` ran on MASKED text, so a quoted unit was blanked away."""
+    t = _transcript(tmp_path, ["git status"])
+    res = _run("systemctl -H gmk stop 'sibyl-dashboard.service'", tmp_path, transcript=t)
+    assert res.returncode == 2, res.stderr
+    assert _blocks(tmp_path)[-1]["predicate"] == "systemctl:stop:sibyl-dashboard.service"
+
+
+def test_attached_dash_H_host_form_is_gated(tmp_path):
+    t = _transcript(tmp_path, ["git status"])
+    assert _run("systemctl -Hgmk stop sibyl-dashboard", tmp_path, transcript=t).returncode == 2
 
 
 def test_systemctl_read_older_than_10_calls_does_not_count(tmp_path):
@@ -1079,23 +1115,27 @@ def test_unit_prefix_read_does_not_license_a_longer_unit_name(tmp_path):
 # A11 — same-string read counts only when joined by &&
 
 
-def test_same_command_read_joined_by_semicolon_or_or_does_not_count(tmp_path):
+def test_same_command_read_joined_by_anything_but_and_and_does_not_count(tmp_path):
+    """R10 reverses round 1's 'a single | is allowed': the read must be a full simple
+    command joined DIRECTLY by &&. A `|` makes the exit status the pipeline's last
+    command, and a single `&` backgrounds the read — neither is 'I looked at it'."""
     t = _transcript(tmp_path, ["git status"])
     for cmd in (
         "ssh gmk 'systemctl is-active x; systemctl stop x'",
         "ssh gmk 'systemctl is-active x || systemctl stop x'",
         "ssh gmk 'systemctl is-active x && echo ok; systemctl stop x'",
+        "ssh gmk 'systemctl is-active x | grep -q active && systemctl stop x'",
+        "ssh gmk 'systemctl is-active x | tee /tmp/log && systemctl stop x'",
+        "ssh gmk 'systemctl is-active x & systemctl stop x'",
     ):
         res = _run(cmd, tmp_path, transcript=t)
         assert res.returncode == 2, (cmd, res.stderr)
-    assert (
-        _run(
-            "ssh gmk 'systemctl is-active x | grep -q active && systemctl stop x'",
-            tmp_path,
-            transcript=t,
-        ).returncode
-        == 0
-    )
+    # && directly, and && through a transparent wrapper, both count.
+    for cmd in (
+        "ssh gmk 'systemctl is-active x && systemctl stop x'",
+        "ssh gmk 'systemctl is-active x && sudo systemctl stop x'",
+    ):
+        assert _run(cmd, tmp_path, transcript=t).returncode == 0, cmd
 
 
 def test_systemctl_lookback_counts_bash_calls_only(tmp_path):
@@ -1145,6 +1185,111 @@ def test_merge_at_command_position_is_matched(fake_gh, tmp_path, cmd):
     assert res.returncode == 2, (cmd, res.stderr)
 
 
+# R4/R5/R6/R21 — normalisation, transparent wrappers, unmasked inner text
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "gh pr \\\nmerge 2112",  # line continuation between the words
+        "gh pr merge$(echo 2112)",  # glued substitution — no space before the target
+        "env X=1 gh pr merge 2112",
+        "env -i PATH=/bin gh pr merge 2112",
+        "command -- gh pr merge 2112",
+        "xargs gh pr merge 2112",
+        "nohup gh pr merge 2112",
+        "time gh pr merge 2112",
+        "timeout 30 gh pr merge 2112",
+        "/usr/bin/gh pr merge 2112",
+        "./bin/gh pr merge 2112",
+        'bash -c "$(gh pr merge 2112)"',
+        "bash -c 'gh pr merge 2112'",
+        "eval 'gh pr merge 2112'",
+        "sh -lc 'gh pr merge 2112'",
+        "echo x && `gh pr merge 2112`",
+    ],
+    ids=lambda c: c.replace("\n", "<LF>"),
+)
+def test_merge_evasions_are_all_gated(fake_gh, tmp_path, cmd):
+    """Each of these reached `gh pr merge` while defeating one or both layers."""
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
+    res = _run(cmd, tmp_path, bin_dir=bin_dir)
+    assert res.returncode == 2, (cmd, res.stdout, res.stderr)
+    assert "merge predicate failed" in res.stderr
+
+
+def test_a_quoted_pr_target_resolves_instead_of_being_rejected(fake_gh, tmp_path):
+    """R21: the target was masked to blanks and then read as 'no explicit target'."""
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]))
+    res = _run(f'gh pr merge "2112" {PIN}', tmp_path, bin_dir=bin_dir)
+    assert res.returncode == 0, res.stderr
+    assert (tmp_path / "gh_calls.log").read_text().splitlines()[-1].startswith("pr view 2112 ")
+
+
+def test_one_merge_seen_in_two_regions_calls_the_oracle_once(fake_gh, tmp_path):
+    """`$(gh pr merge 5)` is both the top level and the substitution's inside."""
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("MERGEABLE", HEAD))]))
+    res = _run(f"$(gh pr merge 2112 {PIN})", tmp_path, bin_dir=bin_dir)
+    assert res.returncode == 0, res.stderr
+    assert len((tmp_path / "gh_calls.log").read_text().splitlines()) == 1
+
+
+# R7 — a heredoc body is DATA
+
+
+def test_heredoc_body_is_not_a_command(fake_gh, tmp_path):
+    bin_dir, set_resp = fake_gh
+    set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
+    t = _transcript(tmp_path, ["git status"])
+    for cmd in (
+        "cat > /tmp/notes.md <<'EOF'\nRun gh pr merge 2112 when the panel returns.\nEOF",
+        "cat <<EOF\ngh issue create --title x\nssh gmk systemctl stop sibyl-dashboard\nEOF",
+        "cat <<-EOF\n\tgh pr merge 2112\n\tEOF",
+    ):
+        res = _run(cmd, tmp_path, transcript=t, bin_dir=bin_dir)
+        assert res.returncode == 0, (cmd, res.stderr)
+    assert _blocks(tmp_path) == []
+    assert not (tmp_path / "gh_calls.log").exists()
+    # A real command BEFORE the heredoc is still gated.
+    res = _run("gh pr merge 2112 && cat <<'EOF'\ngh pr merge 9999\nEOF", tmp_path, bin_dir=bin_dir)
+    assert res.returncode == 2, res.stderr
+
+
+# R8 — ssh option values that are QUOTED
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "ssh -o \"BatchMode=yes\" gmk 'systemctl stop sibyl-dashboard'",
+        "ssh -o 'StrictHostKeyChecking=no' gmk 'systemctl stop sibyl-dashboard'",
+        "ssh -i \"/path with space/key\" gmk 'systemctl stop sibyl-dashboard'",
+        'ssh -p "2222" -o "BatchMode=yes" gmk "systemctl stop sibyl-dashboard"',
+    ],
+)
+def test_quoted_ssh_option_values_do_not_drop_the_remote_region(tmp_path, cmd):
+    """The `\\S+` split saw a masked quoted value as three tokens, so the `i += 2`
+    option skip landed on the closing quote and the whole region was dropped."""
+    t = _transcript(tmp_path, ["git status"])
+    res = _run(cmd, tmp_path, transcript=t)
+    assert res.returncode == 2, (cmd, res.stderr)
+    assert _blocks(tmp_path)[-1]["predicate"] == "systemctl:stop:sibyl-dashboard"
+
+
+def test_wrapped_and_nested_gmk_mutations_are_gated(tmp_path):
+    t = _transcript(tmp_path, ["git status"])
+    for cmd in (
+        "bash -c 'ssh gmk systemctl stop sibyl-dashboard'",
+        "timeout 60 ssh gmk 'systemctl stop sibyl-dashboard'",
+        "nohup ssh gmk systemctl stop sibyl-dashboard",
+    ):
+        res = _run(cmd, tmp_path, transcript=t)
+        assert res.returncode == 2, (cmd, res.stderr)
+
+
 def test_mask_quoted_and_ssh_regions_helpers():
     sys.path.insert(0, str(_SCRIPTS))
     import _claude_action_predicates as ap
@@ -1160,10 +1305,12 @@ def test_mask_quoted_and_ssh_regions_helpers():
     calls = ap.gmk_systemctl_calls(
         "ssh gmk 'systemctl is-active a && sudo systemctl stop a.service'"
     )
-    assert [(c.verb, c.stem, c.mutating) for c in calls] == [
-        ("is-active", "a", False),
-        ("stop", "a", True),
+    assert [(c.verb, c.unit_id, c.mutating) for c in calls] == [
+        ("is-active", "a.service", False),
+        ("stop", "a.service", True),
     ]
+    assert ap.canonical_unit("sibyl-strat@foo") == "sibyl-strat@foo.service"
+    assert ap.canonical_unit("'sibyl-dashboard.timer'") == "sibyl-dashboard.timer"
 
 
 # ── hook plumbing ───────────────────────────────────────────────────

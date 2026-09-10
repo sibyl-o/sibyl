@@ -79,21 +79,32 @@ TRUE before the action runs — never "did you Read file X" (the panel's
      Mutating verbs: stop disable start enable restart reload try-restart
      reload-or-restart mask unmask kill. Quoted units and templated instances
      (``sibyl-strat@foo``) are parsed; a read of ``@foo`` says nothing about
-     ``@bar``. PASS iff the SAME unit's state was READ ON GMK first —
+     ``@bar``. Units compare EXACTLY, type included (:func:`canonical_unit`
+     gives a bare name systemd's own ``.service`` default) — reading
+     ``foo.service`` does NOT license mutating ``foo.timer``. PASS iff the SAME
+     unit's state was READ ON GMK first —
      ``systemctl status|is-active|is-enabled|is-failed|show|cat <unit>`` —
-     either earlier in the same command joined by ``&&`` (``is-active X &&
-     systemctl stop X``; a ``;`` or ``||`` join does not count), or in one of
-     the last 10 Bash calls, itself on gmk. A laptop ``systemctl status X``
-     never licenses a gmk mutation. Reason: ``systemctl predicate failed:
-     unit state not read before mutation``.
+     either earlier in the same command joined to the mutation by ``&&`` and
+     nothing else, or in one of the last 10 Bash calls, itself on gmk. A laptop
+     ``systemctl status X`` never licenses a gmk mutation. Reason: ``systemctl
+     predicate failed: unit state not read before mutation``.
 
-MATCHING. Every matcher is anchored to COMMAND POSITION — start of line,
-after ``; & | (``, or after ``sudo``/``then``/``do`` (env assignments allowed
-in between) — and runs over the command with quoted regions blanked
-(offsets preserved). So ``grep -rn "gh pr merge" scripts/`` and
-``printf '… ssh gmk systemctl stop …'`` are not gated; ``echo x; gh pr merge
-5`` is. The remote command of an ``ssh gmk`` is un-quoted ONE level and
-scanned on its own.
+MATCHING. The command is first NORMALISED (:func:`strip_heredocs`,
+:func:`normalize`): heredoc BODIES are blanked because they are data, line
+continuations fold to whitespace, and ``$(``/``${``/backtick become
+whitespace so nothing can be glued onto a verb. It is then split into REGIONS
+(:func:`scan_regions`) — the top level, plus every place quote-masking would
+hide a command: the argument of ``bash|sh|zsh -c`` and of ``eval``, and the
+inside of ``$( … )`` / backticks. Within each region every matcher is anchored
+to COMMAND POSITION — start of line, after ``; & | (``, after ``then``/``do``,
+through any number of TRANSPARENT WRAPPERS (``sudo``, ``env``, ``command``,
+``xargs``, ``nohup``, ``time``, ``timeout <n>``) and ``VAR=value`` prefixes —
+and runs over that region with quoted regions blanked (offsets preserved),
+while VALUES (the PR target, the unit) are read from the unmasked text. So
+``grep -rn "gh pr merge" scripts/``, ``printf '… ssh gmk systemctl stop …'``
+and a heredoc body are not gated; ``echo x; gh pr merge 5``,
+``env X=1 gh pr merge 5`` and ``bash -c "$(gh pr merge 5)"`` are. The remote
+command of an ``ssh gmk`` is un-quoted ONE level and scanned on its own.
 
 Every block appends ``{ts, hook, predicate, command, outcome}`` to
 ``<main checkout's project state>/hook_blocks.log``. Input: PreToolUse JSON
@@ -115,6 +126,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -132,13 +144,34 @@ SYSTEMCTL_LOOKBACK = 10
 GH_TIMEOUT_S = 20
 
 _SEG = r"[^;&|\n]*"
-#: Command position: line start / after a separator / after sudo|then|do, then optional
-#: ``VAR=value`` prefixes. Applied to the quote-MASKED command (see :func:`mask_quoted`).
-_CMD_POS = (
-    r"(?:^\s*(?:--\s+)?|[;&|(]\s*|\bsudo\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*|\bthen\s+|\bdo\s+)"
-    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+#: TRANSPARENT WRAPPERS: a command run through one of these is still that command.
+#: ``env X=1 gh …``, ``command -- gh …``, ``xargs gh …``, ``nohup``, ``time``,
+#: ``timeout 30 …`` all defeated a matcher anchored only to ``sudo`` (round 2, R5).
+#: Each clause consumes the wrapper's own flags — and, where the flag takes one
+#: (``sudo -u dro``), its value — but never a bare word, which would swallow the
+#: wrapped command itself.
+_WRAPPERS = (
+    r"(?:"
+    r"\bsudo\b(?:\s+(?:--|-\S+(?:\s+[^-\s]\S*)?))*\s+"
+    r"|\benv\b(?:\s+(?:--|-\S+|[A-Za-z_][A-Za-z0-9_]*=\S*))*\s+"
+    r"|\bcommand\b(?:\s+(?:--|-\S+))*\s+"
+    r"|\bxargs\b(?:\s+(?:--|-\S+(?:\s+[^-\s]\S*)?))*\s+"
+    r"|\bnohup\b\s+"
+    r"|\btime\b(?:\s+(?:--|-\S+))*\s+"
+    r"|\btimeout\b(?:\s+(?:--|-\S+|\d+(?:\.\d+)?[smhd]?))*\s+"
+    r")*"
 )
-_MERGE_GH = re.compile(_CMD_POS + r"gh\s+pr\s+merge\b(?P<rest>" + _SEG + ")", re.MULTILINE)
+#: Command position: line start / after a separator / after then|do, then any number of
+#: transparent wrappers, then optional ``VAR=value`` prefixes. Applied to the quote-MASKED
+#: text of a scan region (see :func:`mask_quoted`, :func:`scan_regions`).
+_CMD_POS = (
+    r"(?:^\s*(?:--\s+)?|[;&|(]\s*|\bthen\s+|\bdo\s+)"
+    + _WRAPPERS
+    + r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+)
+#: ``gh`` may be invoked by path (``/usr/bin/gh``, ``./bin/gh``) — R21, Grok.
+_GH = r"(?:\S*/)?gh"
+_MERGE_GH = re.compile(_CMD_POS + _GH + r"\s+pr\s+merge\b(?P<rest>" + _SEG + ")", re.MULTILINE)
 _MERGE_SAFE = re.compile(
     _CMD_POS + r"(?:just\s+safe-merge|(?:\S*/)?safe-merge\.sh)\b(?P<rest>" + _SEG + ")",
     re.MULTILINE,
@@ -177,33 +210,52 @@ _RECORD_FENCE = re.compile(r"```.*?```", re.DOTALL)
 _MATCH_HEAD = re.compile(r"--match-head-commit(?:=|\s+)(?P<sha>[^\s\"']+)")
 _MATCH_HEAD_ANY = re.compile(r"--match-head-commit\b")
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
-_ISSUE_CREATE = re.compile(_CMD_POS + r"gh\s+issue\s+create\b", re.MULTILINE)
+_ISSUE_CREATE = re.compile(_CMD_POS + _GH + r"\s+issue\s+create\b", re.MULTILINE)
 _ISSUE_SEARCH = re.compile(
-    _CMD_POS + r"gh\s+issue\s+list\b" + _SEG + r"?(?:--search\b|-S\b)|"
-    r"(?:" + _CMD_POS + r")gh\s+search\s+issues\b",
+    _CMD_POS + _GH + r"\s+issue\s+list\b" + _SEG + r"?(?:--search\b|-S\b)|"
+    r"(?:" + _CMD_POS + r")" + _GH + r"\s+search\s+issues\b",
     re.MULTILINE,
 )
-_SSH_CMD = re.compile(_CMD_POS + r"ssh\b", re.MULTILINE)
+_SSH_CMD = re.compile(_CMD_POS + r"(?:\S*/)?ssh\b", re.MULTILINE)
 #: ssh options that take a value in the NEXT token (``-p 2222``); attached forms (``-p2222``)
 #: are single tokens and need no skip.
 _SSH_VALUE_OPTS = frozenset("-i -p -o -l -F -J -L -R -D -W -e -c -m -b -E -I -S -Q -B -w".split())
 _SEP = re.compile(r"[;&|\n]")
+#: A shell that takes its script as an ARGUMENT — the argument is code, not data.
+_SHELL_C = re.compile(
+    _CMD_POS + r"(?:\S*/)?(?:bash|sh|zsh|dash|ksh)\b(?:\s+-[a-zA-Z]*)*\s+-[a-zA-Z]*c\b",
+    re.MULTILINE,
+)
+_EVAL = re.compile(_CMD_POS + r"eval\b", re.MULTILINE)
+#: Offset-preserving normalisation, applied BEFORE any matcher (R4).
+_CONTINUATION = re.compile(r"\\\r?\n")
+#: ``<<TAG`` / ``<<-TAG`` / ``<<'TAG'`` — the body that follows is DATA, not commands (R7).
+_HEREDOC = re.compile(r"<<-?\s*(?P<q>['\"]?)(?P<tag>[A-Za-z_][A-Za-z0-9_]*)(?P=q)")
 
 _MUT_VERBS = (
     "reload-or-restart|try-restart|restart|reload|stop|start|enable|disable|unmask|mask|kill"
 )
 _READ_VERBS = "status|is-active|is-enabled|is-failed|show|cat"
+#: The unit is matched EXACTLY, type included — the type is part of the identity.
+_UNIT_TYPES = frozenset(
+    "service socket device mount automount swap target path timer slice scope".split()
+)
+#: Matches up to the verb and its flags; the UNIT is read from the unmasked text after
+#: this match (see :func:`_systemctl_calls`) because a quoted unit is blanked in ``masked``.
 _SYSTEMCTL = re.compile(
-    _CMD_POS + r"systemctl\b"
-    r"(?P<opts>(?:\s+(?:-H\s+\S+|--host(?:=|\s+)\S+|-M\s+\S+|--machine(?:=|\s+)\S+|"
+    _CMD_POS + r"(?P<cmd>systemctl)\b"
+    r"(?P<opts>(?:\s+(?:-H\s*\S+|--host(?:=|\s+)\S+|-M\s+\S+|--machine(?:=|\s+)\S+|"
     r"--?[\w-]+(?:=\S+)?))*)"
     r"\s+(?P<verb>" + _MUT_VERBS + "|" + _READ_VERBS + r")\b"
-    r"(?P<vopts>(?:\s+--?[\w-]+(?:=\S+)?)*)"
-    r"\s+[\"']?(?P<unit>[A-Za-z0-9@._:+*-]+)[\"']?",
+    r"(?P<vopts>(?:\s+--?[\w-]+(?:=\S+)?)*)",
     re.MULTILINE,
 )
 _MUT_SET = frozenset(_MUT_VERBS.split("|"))
-_H_GMK = re.compile(r"(?:^|\s)(?:-H\s+|--host(?:=|\s+))\S*gmk")
+#: The ONLY join that makes a same-string read count: ``&&``, optionally through a
+#: transparent wrapper (``… && sudo systemctl stop x``). Nothing else may sit between.
+_JOIN_AND = re.compile(r"\A\s*&&\s*" + _WRAPPERS + r"\Z")
+#: ``-H gmk``, ``-Hgmk`` (attached — R21, Kimi), ``--host=gmk``, ``--host gmk-ts``.
+_H_GMK = re.compile(r"(?:^|\s)(?:-H\s*|--host(?:=|\s+))\S*gmk")
 
 
 # ── shell-shape helpers ────────────────────────────────────────────
@@ -238,39 +290,250 @@ def mask_quoted(command: str) -> str:
     return "".join(out)
 
 
+def strip_heredocs(command: str) -> str:
+    """Blank every heredoc BODY, offsets preserved. A heredoc body is DATA.
+
+    ``re.MULTILINE`` ``^`` matches inside one, so ``cat <<'EOF' … gh pr merge …
+    EOF`` was a false BLOCK. The terminator line itself is left in place (a bare
+    word matches nothing).
+
+    RESIDUAL: an UNTERMINATED heredoc blanks to end-of-string — which is what a
+    shell does with it too, but it means a real command written after an
+    unterminated heredoc is invisible to every predicate.
+    """
+    out = list(command)
+    for m in _HEREDOC.finditer(command):
+        nl = command.find("\n", m.end())
+        if nl < 0:
+            continue
+        body_start = nl + 1
+        tag = m.group("tag")
+        end = len(command)
+        pos = body_start
+        while pos <= len(command):
+            line_end = command.find("\n", pos)
+            line = command[pos : line_end if line_end >= 0 else len(command)]
+            if line.strip() == tag:
+                end = pos
+                break
+            if line_end < 0:
+                break
+            pos = line_end + 1
+        for i in range(body_start, min(end, len(command))):
+            if out[i] != "\n":
+                out[i] = " "
+    return "".join(out)
+
+
+def normalize(command: str) -> str:
+    """Offset-preserving normalisation every matcher runs on top of (R4).
+
+    * a backslash-newline line continuation becomes whitespace, so ``gh pr \\<LF>
+      merge 2169`` is one command again (it defeated BOTH layers);
+    * ``$(``, ``${`` and a backtick become whitespace — with their matching
+      closer — so ``gh pr merge$(echo 2169)`` cannot glue the target onto the
+      verb and hide it from ``\\b``, and the trailing ``)`` cannot glue itself
+      onto the last argument (``--match-head-commit <sha>)``).
+    """
+    text = _CONTINUATION.sub(lambda m: " " * len(m.group(0)), command)
+    out = list(text)
+    stack: list[str] = []
+    i = 0
+    while i < len(text):
+        if text[i] == "$" and i + 1 < len(text) and text[i + 1] in "({":
+            out[i] = out[i + 1] = " "
+            stack.append(")" if text[i + 1] == "(" else "}")
+            i += 2
+            continue
+        if text[i] == "`":
+            out[i] = " "
+        elif stack and text[i] == stack[-1]:
+            out[i] = " "
+            stack.pop()
+        i += 1
+    return "".join(out)
+
+
+def shell_tokens(text: str) -> list[tuple[int, int, str]]:
+    """``(start, end, value)`` per whitespace-separated token, quotes honoured.
+
+    Positions come from a quote-aware walk (``shlex`` does not report them); the
+    VALUE is ``shlex.split``'s, so ``-o "BatchMode=yes"`` is ONE token whose value
+    is ``BatchMode=yes``. The old ``\\S+`` split saw a masked quoted value as
+    three tokens, so the ``i += 2`` option skip landed on the closing quote and
+    the whole ``ssh`` region was dropped — no gating at all (R8, Kimi).
+    """
+    toks: list[tuple[int, int, str]] = []
+    i, n = 0, len(text)
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        start = i
+        q: str | None = None
+        while i < n:
+            ch = text[i]
+            if q is None:
+                if ch.isspace():
+                    break
+                if ch in "'\"":
+                    q = ch
+                elif ch == "\\" and i + 1 < n:
+                    i += 1
+            elif ch == q:
+                q = None
+            elif q == '"' and ch == "\\" and i + 1 < n:
+                i += 1
+            i += 1
+        raw = text[start:i]
+        try:
+            parts = shlex.split(raw, posix=True)
+        except ValueError:  # an unbalanced quote — take it literally
+            parts = [raw.strip("\"'")]
+        toks.append((start, i, parts[0] if parts else ""))
+    return toks
+
+
+@dataclass(frozen=True)
+class Region:
+    """A stretch of the command that is CODE, with its absolute offset.
+
+    ``text`` is the code as written (quotes resolved one level for a nested
+    region); ``masked`` is that text with quoted CONTENT blanked, offsets
+    preserved — matchers anchor on ``masked``, values are read from ``text``.
+    """
+
+    offset: int
+    text: str
+    masked: str
+
+
+def _unquote_one_level(text: str, start: int) -> tuple[int, str]:
+    """``(offset, inner)`` of the argument at ``start``: one quoted token unwrapped,
+    else the run to the segment end."""
+    rest = text[start:]
+    stripped = rest.lstrip()
+    lead = len(rest) - len(stripped)
+    if stripped[:1] in ("'", '"'):
+        q = stripped[0]
+        j = 1
+        while j < len(stripped):
+            if stripped[j] == q:
+                break
+            if q == '"' and stripped[j] == "\\":
+                j += 1
+            j += 1
+        return start + lead + 1, stripped[1:j]
+    end = _segment_end(mask_quoted(text), start)
+    return start + lead, text[start + lead : end]
+
+
+def _substitution_regions(text: str) -> list[tuple[int, str]]:
+    """``(offset, inner)`` for every ``$( … )`` and `` ` … ` `` span — the inner text
+    is a command, and quote-masking hid it (R6)."""
+    regions: list[tuple[int, str]] = []
+    for m in re.finditer(r"\$\(", text):
+        depth = 1
+        i = m.end()
+        while i < len(text) and depth:
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+            i += 1
+        regions.append((m.end(), text[m.end() : i - 1 if depth == 0 else len(text)]))
+    for m in re.finditer(r"`([^`]*)`", text):
+        regions.append((m.start(1), m.group(1)))
+    return regions
+
+
+def scan_regions(command: str) -> list[Region]:
+    """Every region of ``command`` that is CODE, outermost first.
+
+    The top level is the command with heredoc bodies blanked and
+    :func:`normalize` applied. Nested regions are the places quote-masking would
+    otherwise hide a command: the argument of ``bash|sh|zsh -c`` and of ``eval``,
+    and the inside of ``$( … )`` / backticks. ONE level of nesting (plus ``ssh``'s
+    own, handled separately) — enough for every observed evasion, and bounded.
+    """
+    base = normalize(strip_heredocs(command))
+    regions = [Region(0, base, mask_quoted(base))]
+    nested: list[tuple[int, str]] = []
+    stripped = strip_heredocs(command)
+    masked_raw = mask_quoted(normalize(stripped))
+    for pattern in (_SHELL_C, _EVAL):
+        for m in pattern.finditer(masked_raw):
+            nested.append(_unquote_one_level(stripped, m.end()))
+    nested.extend(_substitution_regions(stripped))
+    for offset, inner in nested:
+        if not inner.strip():
+            continue
+        text = normalize(inner)
+        regions.append(Region(offset, text, mask_quoted(text)))
+    return regions
+
+
 def _segment_end(masked: str, start: int) -> int:
     m = _SEP.search(masked, start)
     return m.start() if m else len(masked)
 
 
-def _unit_stem(unit: str) -> str:
-    return re.sub(r"\.(service|timer|socket|path|target)\Z", "", unit.strip("\"'"))
+def canonical_unit(unit: str) -> str:
+    """A systemd unit name with its type made explicit — the comparison key.
+
+    ``_unit_stem`` used to STRIP the type, so reading ``foo.service`` licensed
+    mutating ``foo.timer`` (R9, OpenAI). A bare name is ``.service`` (systemd's
+    own default); anything already typed keeps its type and must match EXACTLY.
+    """
+    u = unit.strip().strip("\"'")
+    if "." in u and u.rsplit(".", 1)[1] in _UNIT_TYPES:
+        return u
+    return f"{u}.service"
 
 
 @dataclass(frozen=True)
 class SystemctlCall:
     verb: str
     unit: str
-    start: int  # absolute offset into the ORIGINAL command
-    end: int
+    start: int  # absolute offset of the literal `systemctl` word in the ORIGINAL command
+    end: int  # absolute offset just past the unit
 
     @property
     def mutating(self) -> bool:
         return self.verb in _MUT_SET
 
     @property
-    def stem(self) -> str:
-        return _unit_stem(self.unit)
+    def unit_id(self) -> str:
+        return canonical_unit(self.unit)
 
 
-def _systemctl_calls(text: str, offset: int, require_host: bool) -> list[SystemctlCall]:
+def _systemctl_calls(region: Region, require_host: bool) -> list[SystemctlCall]:
+    """Every ``systemctl <verb> <unit>`` in ``region``. The verb is matched on the
+    MASKED text (so a quoted mention is not a call); the UNIT is read from the
+    unmasked text, because ``systemctl -H gmk stop 'foo.service'`` puts the unit
+    inside quotes (R9)."""
     calls: list[SystemctlCall] = []
-    for m in _SYSTEMCTL.finditer(text):
+    for m in _SYSTEMCTL.finditer(region.masked):
         if require_host and not _H_GMK.search(m.group("opts")):
+            continue
+        seg_end = _segment_end(region.masked, m.end())
+        unit = ""
+        unit_end = m.end()
+        for _, end, value in shell_tokens(region.text[m.end() : seg_end]):
+            if value.startswith("-"):
+                continue
+            unit = value
+            unit_end = m.end() + end
+            break
+        if not unit:
             continue
         calls.append(
             SystemctlCall(
-                m.group("verb"), m.group("unit"), offset + m.start("verb"), offset + m.end()
+                m.group("verb"),
+                unit,
+                region.offset + m.start("cmd"),
+                region.offset + unit_end,
             )
         )
     return calls
@@ -279,57 +542,50 @@ def _systemctl_calls(text: str, offset: int, require_host: bool) -> list[Systemc
 def ssh_remote_regions(command: str, masked: str | None = None) -> list[tuple[int, str]]:
     """``(offset, text)`` of every ``ssh …gmk…`` remote command in ``command``.
 
-    The host is the first non-option token after ``ssh`` (option values skipped);
-    only hosts containing ``gmk`` count. The remote command is un-quoted one level
-    when it is a single quoted argument; otherwise it runs to the segment end.
+    The host is the first non-option token after ``ssh`` (option values skipped,
+    quoted values included — see :func:`shell_tokens`); only hosts containing
+    ``gmk`` count. The remote command is un-quoted one level when it is a single
+    quoted argument; otherwise it runs to the segment end.
     """
-    masked = mask_quoted(command) if masked is None else masked
+    text = normalize(strip_heredocs(command))
+    masked = mask_quoted(text) if masked is None else masked
     regions: list[tuple[int, str]] = []
     for m in _SSH_CMD.finditer(masked):
         seg_end = _segment_end(masked, m.end())
-        toks = [
-            (t.start() + m.end(), t.group()) for t in re.finditer(r"\S+", masked[m.end() : seg_end])
-        ]
+        toks = shell_tokens(text[m.end() : seg_end])
         host_end: int | None = None
         i = 0
         while i < len(toks):
-            pos, tok = toks[i]
-            if tok.startswith("-"):
-                i += 2 if tok in _SSH_VALUE_OPTS else 1
+            _, end, value = toks[i]
+            if value.startswith("-"):
+                i += 2 if value in _SSH_VALUE_OPTS else 1
                 continue
-            if "gmk" in tok:
-                host_end = pos + len(tok)
+            if "gmk" in value:
+                host_end = m.end() + end
             break
         if host_end is None:
             continue
-        rest = command[host_end:]
-        stripped = rest.lstrip()
-        lead = len(rest) - len(stripped)
-        if stripped[:1] in ("'", '"'):
-            q = stripped[0]
-            j = 1
-            while j < len(stripped):
-                if stripped[j] == q:
-                    break
-                if q == '"' and stripped[j] == "\\":
-                    j += 1
-                j += 1
-            regions.append((host_end + lead + 1, stripped[1:j]))
-        else:
-            end = _segment_end(masked, host_end)
-            regions.append((host_end + lead, command[host_end + lead : end]))
+        regions.append(_unquote_one_level(text, host_end))
     return regions
 
 
 def gmk_systemctl_calls(command: str) -> list[SystemctlCall]:
     """Every systemctl invocation in ``command`` that executes ON GMK, in offset order."""
-    masked = mask_quoted(command)
     calls: list[SystemctlCall] = []
-    for offset, text in ssh_remote_regions(command, masked):
-        calls.extend(_systemctl_calls(text, offset, require_host=False))
-    calls.extend(_systemctl_calls(masked, 0, require_host=True))
-    calls.sort(key=lambda c: c.start)
-    return calls
+    seen: set[tuple[int, str, str]] = set()
+    for region in scan_regions(command):
+        for offset, text in ssh_remote_regions(region.text):
+            inner = Region(region.offset + offset, text, mask_quoted(text))
+            calls.extend(_systemctl_calls(inner, require_host=False))
+        calls.extend(_systemctl_calls(region, require_host=True))
+    unique: list[SystemctlCall] = []
+    for c in sorted(calls, key=lambda c: c.start):
+        key = (c.start, c.verb, c.unit)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(c)
+    return unique
 
 
 # ── logging ────────────────────────────────────────────────────────
@@ -378,8 +634,12 @@ def _pr_target_from(rest: str) -> str | None:
     or anything else is None — the caller BLOCKS, because ``gh pr merge
     <branch>`` merges a different PR than the one ``gh pr view`` (which resolves
     the CURRENT branch) would have checked.
+
+    Tokens come from :func:`shell_tokens`, so ``gh pr merge "2169"`` resolves to
+    2169 rather than reading as an unnamed target (R21) — the quoted form used
+    to be masked to blanks and then rejected.
     """
-    toks = rest.split()
+    toks = [value for _, _, value in shell_tokens(rest)]
     i = 0
     while i < len(toks):
         tok = toks[i]
@@ -597,18 +857,34 @@ def _check_match_head(
     )
 
 
-def check_merge(command: str, payload: dict[str, Any]) -> int:
-    masked = mask_quoted(command)
-    matches = sorted(
-        [*_MERGE_GH.finditer(masked), *_MERGE_SAFE.finditer(masked)], key=lambda m: m.start()
-    )
+def _merge_matches(regions: list[Region]) -> list[tuple[int, str]]:
+    """``(absolute offset of the arguments, arguments as written)`` per merge, deduped.
+
+    The arguments are read UNMASKED so a quoted target/flag value survives. One
+    merge can surface in two regions (``$(gh pr merge 5)`` is both the top level
+    and the substitution's inside), so the absolute start of the argument run is
+    the identity — otherwise the oracle would be called twice for one merge.
+    """
+    out: dict[int, str] = {}
+    for region in regions:
+        for pattern in (_MERGE_GH, _MERGE_SAFE):
+            for m in pattern.finditer(region.masked):
+                start = region.offset + m.start("rest")
+                out.setdefault(start, region.text[m.start("rest") : m.end("rest")])
+    return sorted(out.items())
+
+
+def check_merge(command: str, payload: dict[str, Any], regions: list[Region] | None = None) -> int:
+    regions = scan_regions(command) if regions is None else regions
+    matches = _merge_matches(regions)
     if not matches:
         return 0
-    push = _GIT_PUSH.search(masked)
+    push = next(
+        (r.offset + m.start() for r in regions for m in [_GIT_PUSH.search(r.masked)] if m), None
+    )
     cwd = str(payload.get("cwd") or "") or None
-    for m in matches:
-        rest = m.group("rest")
-        if push is not None and push.start() < m.start():
+    for start, rest in matches:
+        if push is not None and push < start:
             return _merge_block(
                 "merge:push_then_merge",
                 command,
@@ -683,15 +959,20 @@ def check_merge(command: str, payload: dict[str, Any]) -> int:
 # ── predicate 2: issue create ──────────────────────────────────────
 
 
-def check_issue(command: str, payload: dict[str, Any]) -> int:
-    if not _ISSUE_CREATE.search(mask_quoted(command)):
+def _matches_any_region(command: str, pattern: re.Pattern[str]) -> bool:
+    return any(pattern.search(r.masked) for r in scan_regions(command))
+
+
+def check_issue(command: str, payload: dict[str, Any], regions: list[Region] | None = None) -> int:
+    regions = scan_regions(command) if regions is None else regions
+    if not any(_ISSUE_CREATE.search(r.masked) for r in regions):
         return 0
     recent = _recent_bash_commands(payload, ISSUE_LOOKBACK)
     if recent is None:
         _note("no transcript for this session — issue predicate cannot run; failing OPEN")
         _log("issue:no_transcript", command, payload, "fail_open")
         return 0
-    if any(_ISSUE_SEARCH.search(mask_quoted(c)) for c in recent):
+    if any(_matches_any_region(c, _ISSUE_SEARCH) for c in recent):
         return 0
     reason = "issue predicate failed: no duplicate search in this session"
     _log_block("issue:duplicate_search", command, payload)
@@ -717,16 +998,19 @@ def check_issue(command: str, payload: dict[str, Any]) -> int:
 def _read_before_in_same_command(
     command: str, calls: list[SystemctlCall], mut: SystemctlCall
 ) -> bool:
-    """A gmk read of the same unit earlier in ``command``, joined to the mutation by ``&&``
-    only — a ``;`` / ``||`` / newline between them means the mutation runs regardless
-    of what the read said."""
+    """A gmk read of the same unit joined to the mutation by ``&&`` and NOTHING else.
+
+    The join must be exactly ``&&``: a ``;``/``||``/newline means the mutation runs
+    whatever the read said; a single ``&`` BACKGROUNDS the read (it has not
+    finished, let alone been looked at); and a ``|`` makes the pipeline's exit
+    status the LAST command's, so ``is-active x | tee log && stop x`` proceeds
+    on ``tee``'s success (R10). Round 1's "a single ``|`` is allowed" is reversed.
+    """
     for c in calls:
-        if c.mutating or c.stem != mut.stem or c.end > mut.start:
+        if c.mutating or c.unit_id != mut.unit_id or c.end > mut.start:
             continue
-        between = command[c.end : mut.start]
-        if ";" in between or "||" in between or "\n" in between:
-            continue
-        return True
+        if _JOIN_AND.match(command[c.end : mut.start]):
+            return True
     return False
 
 
@@ -748,7 +1032,7 @@ def check_systemctl(command: str, payload: dict[str, Any]) -> int:
             _log("systemctl:no_transcript", command, payload, "fail_open")
             return 0
         if any(
-            (not c.mutating and c.stem == mut.stem)
+            (not c.mutating and c.unit_id == mut.unit_id)
             for prior in recent
             for c in gmk_systemctl_calls(prior)
         ):
@@ -781,11 +1065,12 @@ def decide(payload: dict[str, Any]) -> int:
     command = str((payload.get("tool_input") or {}).get("command") or "")
     if not command.strip():
         return 0
-    for check in (check_merge, check_issue, check_systemctl):
-        rc = check(command, payload)
+    regions = scan_regions(command)  # parsed ONCE, shared by all three predicates
+    for check in (check_merge, check_issue):
+        rc = check(command, payload, regions)
         if rc:
             return rc
-    return 0
+    return check_systemctl(command, payload)
 
 
 def main() -> int:

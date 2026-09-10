@@ -30,9 +30,19 @@ if [[ -z "${payload//[[:space:]]/}" ]]; then
     exit 0
 fi
 
-# Tolerant of extra whitespace between words (the Python side matches \s+).
+# SEPARATOR CLASS: whitespace, a backslash, or the letter n.
+#
+# `gh pr \<LF>merge 2169` defeated a plain [[:space:]]+ class — the line
+# continuation puts a BACKSLASH between the words (panel round 2, R4). And this
+# grep reads the RAW JSON payload, where that continuation is ENCODED: the
+# backslash is "\\" and the newline is "\n", so the four characters between
+# "pr" and "merge" are \ \ \ n. Hence the letter n in the class.
+#
+# A pre-filter may over-match (it costs one Python start-up) but must never
+# under-match (that is a silent hole), so the loose class is the right trade.
+_SEP='[[:space:]\\n]'
 if ! printf '%s' "$payload" | grep -qE \
-    'gh[[:space:]]+pr[[:space:]]+merge|safe-merge|gh[[:space:]]+issue[[:space:]]+create|systemctl'; then
+    "gh${_SEP}+pr${_SEP}+merge|safe-merge|gh${_SEP}+issue${_SEP}+create|systemctl"; then
     exit 0
 fi
 
