@@ -109,6 +109,45 @@ class TestExtractCauseHint:
         assert "borg create failed" in hint
         assert "ReadWritePaths" not in hint
 
+    def test_validation_set_empty_nfl(self) -> None:
+        # OPS #3228 / #3173: NFL Sep 1–14 retrain passed val_season=2026 before
+        # Week 1 games existed → "Validation set is empty" → exit 1. The generic
+        # Traceback pattern would give only "Unhandled exception: ValueError";
+        # this pattern surfaces the domain + season so the hint is actionable.
+        lines = [
+            "Traceback (most recent call last):",
+            "  File 'trainer.py' line 275",
+            "ValueError: Validation set is empty — no games found for season >= 2026. "
+            "Check that val_season=2026 is included in the seasons list",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "empty validation split" in hint
+        assert "2026" in hint
+        assert "NFL" in hint
+        assert "Unhandled exception" not in hint
+
+    def test_validation_set_empty_mlb_double_dash(self) -> None:
+        # MLB and NHL use a double-dash variant of the same message.
+        lines = [
+            "ValueError: Validation set is empty -- no games found for season >= 2025. "
+            "Check that val_season=2025 is included in the seasons list",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "empty validation split" in hint
+        assert "2025" in hint
+        assert "MLB" in hint
+
+    def test_validation_set_empty_beats_generic_valueerror(self) -> None:
+        # Verify ordering: this specific pattern wins over "Unhandled exception: ValueError".
+        lines = [
+            "Traceback (most recent call last):",
+            "  File 'trainer.py' line 1",
+            "ValueError: Validation set is empty — no games found for season >= 2026.",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "empty validation split" in hint
+        assert "Unhandled exception" not in hint
+
     def test_unhandled_exception_class(self) -> None:
         lines = [
             "Traceback (most recent call last):",

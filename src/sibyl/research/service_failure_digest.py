@@ -298,6 +298,21 @@ _CAUSE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "if the model is missing, run `ollama pull llama3.1:8b`",
     ),
     (
+        # Sports-trainer empty-validation-split (OPS #3228 / #3173 class).
+        # NFL, MLB, and NHL trainers all raise ValueError("Validation set is
+        # empty — no games found for season >= <year>") when the requested
+        # val_season has no completed games (NFL Sep 1–14, MLB Jan–Mar,
+        # NHL mid-Apr through early Oct). The generic Traceback pattern below
+        # would give only "Unhandled exception: ValueError" — this gives the
+        # actionable domain + season. Placed before the generic pattern so it
+        # wins on these specific lines.
+        re.compile(r"Validation set is empty.*?(?:season >=? (\d{4})|$)"),
+        "Sports trainer: empty validation split — val_season {0} has no "
+        "completed games yet (NFL: Sep 1–14 pre-Week-1 gap; MLB: Jan–late-Mar "
+        "pre-Opening-Day; NHL: May–Oct). Check val_season passed to "
+        "`sibyl train` or let the seasonal clamp self-correct on the next run.",
+    ),
+    (
         re.compile(
             r"Traceback \(most recent call last\):"
             r"[\s\S]*?\n([A-Za-z][A-Za-z0-9_.]+(?:Error|Exception))"
