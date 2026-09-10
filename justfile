@@ -121,19 +121,22 @@ rstrat-roster:
 rstrat-roster-fix:
     uv run python scripts/sync_rstrat_roster.py --apply
 
-# Step 5 of the 2026-09-09 dev-process proposal. Per ISO week: sessions /
-# operator-minutes / compactions / [UNVERIFIED] tags / citation-lint fires /
-# action-hook blocks / gmk fact probes / panel KB per merged PR / memory
-# writes / agents spawned. Reads the Claude project-state dir (transcripts,
-# hook logs, memory/) READ-ONLY; `n/a` = input absent, never 0. No daemon,
-# no timer — the operator runs it. Extra flags pass through, e.g.
+# Step 5 of the 2026-09-09 dev-process proposal. Per ISO week: active
+# transcripts + session starts / engaged operator-minutes (30-min idle cap) /
+# compactions / [UNVERIFIED] tags + messages / citation-lint fires /
+# action-hook blocks + override rate / gmk fact probes beside oracle calls /
+# panel calls + in/out KB per merged PR / memory first-seen / agents spawned.
+# Reads the Claude project-state dir (transcripts, hook logs, memory/); writes
+# only its own sidecars next to the output; `n/a` = input absent, never 0. No
+# daemon, no timer — the operator runs it. Extra flags pass through, e.g.
 # `just telemetry --since 2026-09-01 --no-gh`.
 # Weekly context-telemetry table for the last 4 ISO weeks (markdown, stdout).
 telemetry *ARGS:
     uv run python scripts/context_telemetry.py {{ARGS}}
 
-# Idempotent per (week, computed_through): a re-run on the same day replaces,
-# a later day adds a new observation of the same week.
+# Idempotent per (week, tz, subagents, computed_through): a re-run on the same
+# day replaces (latest wins), a later day adds a new observation of the same
+# week, a different --tz / --no-subagents never overwrites the other.
 # Same table + append rows to ~/.claude/projects/<slug>/context_telemetry.jsonl.
 telemetry-append *ARGS:
     uv run python scripts/context_telemetry.py --append {{ARGS}}

@@ -322,7 +322,9 @@ def _full_state_dir(tmp_path: Path) -> Path:
     return state
 
 
-def _gh_cache(path: Path, merged: list[str], since: str = "2026-09-07") -> Path:
+def _gh_cache(path: Path, merged: list[str], since: str = "2026-09-06") -> Path:
+    """A cache the harvester will accept for --since 2026-09-07: the query is
+    padded one day back (A10), so the cached ``since`` must be ≤ 2026-09-06."""
     path.write_text(
         json.dumps(
             {
@@ -376,9 +378,16 @@ def test_fixture_week_counts(
     assert row["op_min_basis"] == "engaged-30"
     assert row["compactions"] == 1
     assert row["unverified_tags"] == 1
+    assert row["unverified_msgs"] == 1
     assert row["gmk_fact_probes"] == 1, "the bare `ssh gmk ls` is not a fact probe"
+    assert row["oracle_calls"] == 0, "measured 0: no `sibyl doctor state` in the fixture"
     assert row["agents_spawned"] == 1
     assert row["overrides"] == 1
+    assert row["override_rate"] == pytest.approx(1 / 3, abs=0.001), "1 override / (2 blocks + 1)"
+    assert row["subagents"] is True and row["tz"] == "UTC"
+    assert row["sources"]["duplicate_records"] == 0
+    assert row["sources"]["unclassified_transcripts"] == []
+    assert len(row["sources"]["caveats"]) == 3
 
     assert row["panel_calls"] == 2, "parent panel_review + subagent panel_consult; not panel_status"
     expected_kb = len(json.dumps(PANEL_INPUT)) / 1024 + len(json.dumps(SUB_PANEL_INPUT)) / 1024
@@ -458,8 +467,12 @@ def test_markdown_table_renders_every_column(
     assert by_header["active"] == "1" and by_header["starts"] == "1"
     assert by_header["op_min"] == "40"
     assert by_header["by_pred"] == "merge=1 systemctl=1"
+    assert by_header["ovr_rate"] == "0.33"
+    assert by_header["unverif_msgs"] == "1" and by_header["oracle"] == "0"
+    assert by_header["panel_in_kb"] != "n/a" and by_header["panel_out_kb"] != "n/a"
     assert by_header["merged"] == "n/a" and by_header["kb/pr"] == "n/a", "--no-gh renders n/a"
     assert "absent inputs: gh (off)" in out
+    assert "caveats: tool names" in out
 
 
 # ── absence is n/a, never 0 ─────────────────────────────────────────
@@ -1069,15 +1082,299 @@ def test_corrupt_sidecar_reseeds_and_says_so(
 # ── helpers with load-bearing edge cases ────────────────────────────
 
 
-def test_gmk_fact_probe_regex(ct: ModuleType) -> None:
-    hit = ["ssh gmk systemctl status x", "ssh -A gmk-ts 'sudo cat /etc/sibyl/env'",
-           "ssh dro@gmk 'psql -c \"select count(*) from alpha_event_ledger\"'",
-           "ssh gmk 'uv run python scripts/count_dl_experts.py'"]  # fmt: skip
-    miss = ["ssh gmk 'ls'", "systemctl status x", "rg alpha_event_ledger src/"]
-    for cmd in hit:
-        assert ct._SSH_GMK.search(cmd) and ct._GMK_FACT.search(cmd), cmd
-    for cmd in miss:
-        assert not (ct._SSH_GMK.search(cmd) and ct._GMK_FACT.search(cmd)), cmd
+def test_ssh_gmk_at_command_position(ct: ModuleType) -> None:
+    """A11: ``ssh … gmk`` must be the command itself — flags, ports, jump hosts
+    and users between them are fine; ``ssh gmk`` inside an echo, a grep pattern
+    or a commit message is not."""
+    ssh = [
+        "ssh gmk systemctl status x",
+        "ssh -A gmk-ts 'sudo cat /etc/sibyl/env'",
+        "ssh dro@gmk 'psql -c \"select count(*) from alpha_event_ledger\"'",
+        "ssh -i ~/.ssh/id_gmk gmk systemctl status x",
+        "ssh -p 2222 dro@gmk systemctl status x",
+        "ssh -o ConnectTimeout=5 -o BatchMode=yes gmk 'systemctl is-active x'",
+        "ssh -J bastion gmk systemctl status x",
+        "cd /Users/dro/rice/sibyl && ssh gmk 'systemctl status x' | head",
+        "x=$(ssh gmk 'cat /etc/sibyl/env')",
+        "sudo -u dro ssh gmk systemctl status x",
+        "TERM=dumb LANG=C ssh gmk systemctl status x",
+        "timeout 30 ssh gmk 'systemctl status x'",
+        "ssh gmk bash <<'EOF'\nsystemctl status x\nEOF",
+    ]
+    not_ssh = [
+        "echo ssh gmk systemctl status x",
+        'rg "ssh gmk systemctl" scripts/',
+        "# ssh gmk systemctl status x",
+        'git commit -m "fix: ssh gmk systemctl probe"',
+        "systemctl status x",
+        "sshfs gmk:/data /mnt",
+        "ssh-keygen -R gmk",
+    ]
+    for cmd in ssh:
+        assert ct.ssh_gmk_command(cmd), cmd
+    for cmd in not_ssh:
+        assert not ct.ssh_gmk_command(cmd), cmd
+    # the probe classification composes ssh-at-command-position with a fact class
+    assert ct.ssh_gmk_command("ssh gmk 'ls'") and not ct._GMK_FACT.search("ssh gmk 'ls'")
+    assert ct._GMK_FACT.search("rg alpha_event_ledger src/") and not ct.ssh_gmk_command(
+        "rg alpha_event_ledger src/"
+    )
+
+
+def test_oracle_calls_are_a_separate_column_from_probes(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A12: the legacy probes' fall to 0 is the migration signal only if the
+    oracle's rise is visible beside it."""
+    state = tmp_path / "state"
+    cmds = [
+        "ssh gmk systemctl status sibyl-dashboard.service",  # probe
+        "ssh gmk 'sudo cat /etc/sibyl/env'",  # probe
+        "uv run sibyl doctor state --json",  # oracle
+        "ssh gmk 'cd ~/rice/sibyl && uv run sibyl doctor state'",  # oracle, NOT a probe
+        "uv run sibyl doctor --help",  # neither
+    ]
+    _write_jsonl(
+        state / f"{SESSION}.jsonl",
+        [
+            _assistant(f"2026-09-08T14:0{i}:00.000Z", [_tool_use("Bash", {"command": c}, f"t{i}")])
+            for i, c in enumerate(cmds)
+        ],
+    )
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    assert rows[0]["gmk_fact_probes"] == 2
+    assert rows[0]["oracle_calls"] == 2
+
+
+def test_unverified_msgs_counts_messages_not_tokens(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = tmp_path / "state"
+    _write_jsonl(
+        state / f"{SESSION}.jsonl",
+        [
+            _assistant(
+                "2026-09-08T14:01:00.000Z",
+                [
+                    {"type": "text", "text": "[UNVERIFIED] a; and again [UNVERIFIED] b"},
+                    {"type": "text", "text": 'the placeholder "UNVERIFIED" quoted from CLAUDE.md'},
+                ],
+            ),
+            _assistant("2026-09-08T14:02:00.000Z", [{"type": "text", "text": "one [UNVERIFIED]"}]),
+            _assistant("2026-09-08T14:03:00.000Z", [{"type": "text", "text": "verified, cited"}]),
+        ],
+    )
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    assert rows[0]["unverified_tags"] == 4
+    assert rows[0]["unverified_msgs"] == 2
+
+
+def test_override_rate_needs_a_denominator(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A16: hook_blocks present + overrides measured → a rate among gated
+    events; no hook log → n/a; hook log present, zero gated events → n/a."""
+    state = tmp_path / "state"
+    _write_jsonl(state / f"{SESSION}.jsonl", _fixture_transcript())  # 1 override
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    assert rows[0]["overrides"] == 1 and rows[0]["override_rate"] is None, "no hook log"
+
+    _write_jsonl(state / "hook_blocks.log", _fixture_hook_log())  # 2 blocks
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    assert rows[0]["override_rate"] == pytest.approx(1 / 3, abs=0.001)
+
+    quiet = tmp_path / "quiet"
+    _write_jsonl(
+        quiet / f"{SESSION}.jsonl",
+        [_assistant("2026-09-08T14:01:00.000Z", [_tool_use("Bash", {"command": "ls"})])],
+    )
+    _write_jsonl(
+        quiet / "hook_blocks.log", [{"ts": "2026-09-01T16:00:00Z", "predicate": "merge:x"}]
+    )
+    rows = _run_json(ct, capsys, ["--state-dir", str(quiet), "--no-gh", *COMMON])
+    assert rows[0]["hook_blocks"] == 0 and rows[0]["overrides"] == 0
+    assert rows[0]["override_rate"] is None, "0 / 0 is undefined, not a clean 0.0"
+
+
+def test_append_key_includes_tz_and_subagents(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A8: the same week under a different --tz or --no-subagents is a different
+    observation and must not overwrite the other."""
+    state = _full_state_dir(tmp_path)
+    out = tmp_path / "telemetry.jsonl"
+    base = ["--state-dir", str(state), "--no-gh", "--append", "--out", str(out),
+            "--since", "2026-09-07", "--through", "2026-09-10", "--memory-time", "mtime"]  # fmt: skip
+    assert ct.main([*base, "--tz", "UTC"]) == 0
+    assert ct.main([*base, "--tz", "America/New_York"]) == 0
+    assert ct.main([*base, "--tz", "UTC", "--no-subagents"]) == 0
+    assert ct.main([*base, "--tz", "UTC"]) == 0  # same key as the first → replaced
+    lines = [json.loads(line) for line in out.read_text().splitlines() if line.strip()]
+    keys = [(r["week"], r["tz"], r["subagents"], r["computed_through"]) for r in lines]
+    assert keys == [
+        ("2026-09-07", "America/New_York", True, "2026-09-10"),
+        ("2026-09-07", "UTC", False, "2026-09-10"),
+        ("2026-09-07", "UTC", True, "2026-09-10"),
+    ], "three distinct observations; the re-run replaced its own row (latest wins)"
+
+
+def test_gh_at_the_cap_is_na_and_the_query_is_padded(
+    ct: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A10: a list that hit --limit is a SHORT count → merged_prs and kb/pr n/a
+    (live and from the cache it wrote); the merged:>= qualifier is one day
+    before the first Monday."""
+    state = _full_state_dir(tmp_path)
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        prs = [{"number": i, "mergedAt": "2026-09-08T10:00:00Z"} for i in range(ct.GH_LIMIT)]
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(prs), stderr="")
+
+    monkeypatch.setattr(ct.subprocess, "run", fake_run)
+    cache = tmp_path / "gh.json"
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--gh-cache", str(cache), *COMMON])
+    assert len(calls) == 1 and "merged:>=2026-09-06" in calls[0], calls
+    assert rows[0]["merged_prs"] is None and rows[0]["panel_kb_per_merged_pr"] is None
+    assert rows[0]["sources"]["gh"] == {"mode": "live", "fetched_at": rows[0]["sources"]["gh"]["fetched_at"], "truncated": True}  # fmt: skip
+    assert json.loads(cache.read_text())["truncated"] is True
+
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--gh-cache", str(cache), *COMMON])
+    assert len(calls) == 1, "served from the cache"
+    assert rows[0]["merged_prs"] is None and rows[0]["sources"]["gh"]["mode"] == "cache"
+    assert ct.main(["--state-dir", str(state), "--gh-cache", str(cache), *COMMON]) == 0
+    assert f"hit --limit {ct.GH_LIMIT}" in capsys.readouterr().out
+
+
+def test_fork_duplicate_uuids_count_once(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A14: a --fork-session / /branch file repeats the parent's pre-fork
+    records with the same uuids; every counted record has one uuid."""
+    state = tmp_path / "state"
+    parent = "11111111-2222-4333-8444-555555555555"
+    fork = "99999999-2222-4333-8444-555555555555"
+    shared = [
+        _user("2026-09-08T14:00:00.000Z", "start", uuid="u1"),
+        _assistant("2026-09-08T14:01:00.000Z", [_tool_use("mcp__expert-panel__panel_review", {"q": 1}, "t1")]) | {"uuid": "u2"},
+        _tool_result("2026-09-08T14:02:00.000Z", "t1", "r" * 1024) | {"uuid": "u3"},
+        _compact("2026-09-08T14:03:00.000Z") | {"uuid": "u4"},
+    ]  # fmt: skip
+    _write_jsonl(state / f"{parent}.jsonl", shared)
+    _write_jsonl(
+        state / f"{fork}.jsonl",
+        [*shared, _user("2026-09-08T15:00:00.000Z", "post-fork", uuid="u5")],
+    )
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    row = rows[0]
+    assert row["panel_calls"] == 1 and row["compactions"] == 1
+    assert row["panel_out_kb"] == pytest.approx(1.0, abs=0.01)
+    assert row["operator_minutes"] == 30, "14:00 and 15:00 once each: min(60, 30)"
+    assert row["sources"]["duplicate_records"] == 4
+    assert row["active_transcripts"] == 2, "the fork is a transcript of its own"
+
+
+def test_nested_subagent_transcripts_are_found(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A15: the live tree holds <session>/subagents/workflows/<run>/agent-*.jsonl
+    (291 files on 2026-09-10) that a one-level glob never saw."""
+    state = tmp_path / "state"
+    _write_jsonl(state / f"{SESSION}.jsonl", [_user("2026-09-08T14:00:00.000Z", "go")])
+    _write_jsonl(state / SESSION / "subagents" / "agent-a1.jsonl", _fixture_subagent())
+    nested = state / SESSION / "subagents" / "workflows" / "wf_a02c67db-b05" / "agent-a2.jsonl"
+    _write_jsonl(nested, _fixture_subagent())
+    _write_jsonl(
+        state / SESSION / "tool-results" / "agent-not-a-transcript.jsonl", []
+    )  # no subagents/ part
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    assert rows[0]["sources"]["subagent_transcripts"] == 2
+    assert rows[0]["panel_calls"] == 2
+    found = ct.find_transcripts(state, include_subagents=True)
+    assert [p.name for p, side in found if side] == ["agent-a1.jsonl", "agent-a2.jsonl"]
+
+
+def test_all_unparsed_transcript_is_na_not_zero(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A17: a uuid-named file whose records ALL fail classification (garbage
+    lines, metadata-only records, naive timestamps) must not read as a quiet
+    week of zeros."""
+    state = tmp_path / "state"
+    bad = state / f"{SESSION}.jsonl"
+    bad.parent.mkdir()
+    bad.write_text(
+        "not json\n"
+        + json.dumps({"type": "last-prompt", "timestamp": "2026-09-08T14:00:00.000Z"}) + "\n"
+        + json.dumps(_user("2026-09-08T14:00:00", "naive stamp")) + "\n",
+        encoding="utf-8",
+    )  # fmt: skip
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    assert all(rows[0][k] is None for k in ct.METRIC_KEYS), "no classified record → n/a"
+    assert rows[0]["sources"]["unclassified_transcripts"] == [str(bad)]
+    assert rows[0]["sources"]["transcript_parse_errors"] == 1
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    assert "NO classifiable record" in capsys.readouterr().out
+
+    good = "22222222-2222-4333-8444-555555555555"
+    _write_jsonl(state / f"{good}.jsonl", [_user("2026-09-08T14:00:00.000Z", "real")])
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    assert rows[0]["active_transcripts"] == 1 and rows[0]["sources"]["transcripts"] == 1
+    assert rows[0]["sources"]["unclassified_transcripts"] == [str(bad)]
+
+
+def test_naive_timestamp_is_a_parse_error(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A18: a hook-log row without an offset is NOT assumed UTC — it would land
+    4-5 h off in ET; the #2169 hooks emit Z by construction."""
+    assert ct.parse_ts("2026-09-08T15:00:00") is None
+    assert ct.parse_ts("2026-09-08T15:00:00Z") is not None
+    assert ct.parse_ts("2026-09-08T11:00:00-04:00") == ct.parse_ts("2026-09-08T15:00:00Z")
+    state = tmp_path / "state"
+    state.mkdir()
+    _write_jsonl(
+        state / "citation_lint.log",
+        [{"ts": "2026-09-08T15:00:00", "n_flagged": 5}, {"ts": "2026-09-08T16:00:00Z", "n_flagged": 1}],
+    )  # fmt: skip
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    assert rows[0]["lint_fires"] == 1 and rows[0]["lint_flagged"] == 1
+    assert rows[0]["sources"]["lint_log"]["parse_errors"] == 1
+
+    only_naive = tmp_path / "naive"
+    only_naive.mkdir()
+    _write_jsonl(
+        only_naive / "hook_blocks.log", [{"ts": "2026-09-08T16:00:00", "predicate": "merge:x"}]
+    )
+    rows = _run_json(ct, capsys, ["--state-dir", str(only_naive), "--no-gh", *COMMON])
+    assert rows[0]["hook_blocks"] is None, "present, but no row parsed → n/a"
+    assert ct.main(["--state-dir", str(only_naive), "--no-gh", *COMMON]) == 0
+    assert "none of its 1 row(s) parsed" in capsys.readouterr().out
+
+
+def test_memory_time_birthtime_unavailable_exits_2(
+    ct: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A19: not a bare OSError traceback — exit 2 with the remedy."""
+    state = _full_state_dir(tmp_path)
+
+    def no_birthtime(p: Path, basis: str) -> tuple[datetime, str] | None:
+        raise ct.MemoryTimeUnavailable(
+            f"{p}: platform has no st_birthtime; use --memory-time auto|mtime"
+        )
+
+    monkeypatch.setattr(ct, "_creation_stamp", no_birthtime)
+    rc = ct.main(["--state-dir", str(state), "--no-gh", "--memory-time", "birthtime", *COMMON[:6]])
+    assert rc == 2
+    assert "use --memory-time auto|mtime" in capsys.readouterr().err
+    assert not (state / "context_telemetry_seen.json").exists(), "nothing was seeded"
 
 
 def test_stale_gh_cache_is_not_reused(ct: ModuleType, tmp_path: Path) -> None:

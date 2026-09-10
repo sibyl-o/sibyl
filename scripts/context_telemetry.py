@@ -75,9 +75,17 @@ never a substring — there is no pre-filter.
 
 OUTPUT. A markdown table on stdout (``--json`` for the raw rows). ``--append``
 also writes one JSON line per week to ``<state>/context_telemetry.jsonl``,
-idempotently: a row for the same ``(week, computed_through)`` is REPLACED, not
-duplicated, so re-running on the same day is safe and a later day adds a new
-observation of the same week rather than overwriting the earlier one.
+idempotently: a row for the same ``(week, tz, subagents, computed_through)``
+is REPLACED (latest wins), not duplicated, so re-running on the same day is
+safe, a later day adds a new observation of the same week, and a different
+``--tz`` or ``--no-subagents`` never overwrites the other (A8).
+
+RECORD IDENTITY. Every counted record is deduplicated by its ``uuid`` across
+ALL files (A14): a ``--fork-session`` / ``/branch`` copy of pre-fork history,
+or a sidechain embedded in the parent file AND in ``agent-*.jsonl``, counts
+once. Live check 2026-09-10: ``grep -c '"isSidechain":true'`` = 0 in all four
+top-level transcripts and 0 duplicate uuids across 521 files — the guard is
+for the day that changes.
 
 No daemon, no timer, no cron — the operator runs ``just telemetry`` or wires it.
 """
@@ -131,12 +139,39 @@ _RESULT_BODY = re.compile(r"<result>\n?(.*?)\n?</result>", re.DOTALL)
 _TASK_NOTIFICATION = "<task-notification>"
 
 _UUID_STEM = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-#: Same shape as ``scripts/_claude_action_predicates.py::_SSH_GMK`` (PR #2169).
-_SSH_GMK = re.compile(r"\bssh\s+(?:-\S+\s+)*(?:\S+@)?\S*gmk\S*")
+#: ``ssh … gmk`` at COMMAND POSITION (A11 — the shape PR #2169's fix takes):
+#: quoted regions are blanked first, the command is split into simple-command
+#: segments, leading ``VAR=val`` assignments and wrappers (``sudo``, ``time``,
+#: ``nohup``, ``env``, ``timeout N``) are stripped, and the segment must START
+#: with ``ssh`` and name ``gmk`` before the next separator. So ``ssh -i key
+#: gmk``, ``ssh -p 2222 dro@gmk``, ``ssh -o X=Y gmk-ts``, ``ssh -J bastion gmk``
+#: all match; ``echo ssh gmk …`` and ``rg "ssh gmk"`` do not.
+#: ``(?=\s)`` rather than ``\b`` after ``ssh``: a word boundary accepts the
+#: hyphen in ``ssh-keygen -R gmk`` / ``ssh-copy-id gmk``, which are not sessions.
+_SSH_GMK = re.compile(r"^ssh(?=\s)[^;&|\n]*\bgmk")
+_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+_SEGMENT = re.compile(r";|&&|\|\||\||\n|\$\(|`|\(")
+_LEADING = re.compile(
+    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+    r"(?:(?:sudo(?:\s+(?:-u\s+\S+|-\S+))*|time|nohup|env|command|exec|timeout\s+\S+)\s+)*"
+)
 #: The gmk-resident fact classes the proposal's Step 2 gives a home to.
 _GMK_FACT = re.compile(r"systemctl|/etc/sibyl/env|count_dl_experts|alpha_event_ledger")
+#: The oracle those probes migrate to (A12): counted SEPARATELY so the probes'
+#: fall to 0 stays a migration signal, not a false success. Counts the
+#: assistant's own Bash invocations only — a hook-launched ssh is not a
+#: ``tool_use`` and is invisible here.
+_ORACLE = re.compile(r"\bsibyl\s+doctor\s+state\b")
 _UNVERIFIED = re.compile(r"\bUNVERIFIED\b")
 _OVERRIDE = re.compile(r"SIBYL_ACTION_PREDICATES_DISABLE=")
+
+
+def ssh_gmk_command(command: str) -> bool:
+    """True when some simple command in ``command`` is ``ssh … gmk`` itself."""
+    blanked = _QUOTED.sub(" ", command)
+    return any(_SSH_GMK.search(_LEADING.sub("", seg)) for seg in _SEGMENT.split(blanked))
+
+
 #: A gap between two operator messages longer than this is idle, and counts
 #: exactly this much (the 4-leg majority on 30; OpenAI's formula verbatim:
 #: ``sum(min(next_ts - ts, timedelta(minutes=30)) …)``).
@@ -177,12 +212,15 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("operator_minutes", "op_min"),
     ("compactions", "compact"),
     ("unverified_tags", "unverif"),
+    ("unverified_msgs", "unverif_msgs"),
     ("lint_fires", "lint_fires"),
     ("lint_flagged", "lint_flag"),
     ("hook_blocks", "blocks"),
     ("hook_blocks_by_predicate", "by_pred"),
     ("overrides", "overrides"),
+    ("override_rate", "ovr_rate"),
     ("gmk_fact_probes", "gmk_probes"),
+    ("oracle_calls", "oracle"),
     ("panel_calls", "panel"),
     ("panel_input_kb", "panel_in_kb"),
     ("panel_out_kb", "panel_out_kb"),
@@ -200,7 +238,12 @@ METRIC_KEYS: tuple[str, ...] = tuple(k for k, _ in COLUMNS)
 
 
 def parse_ts(raw: Any) -> datetime | None:
-    """ISO-8601 → aware UTC datetime; ``None`` for anything unparseable."""
+    """ISO-8601 with an offset → aware UTC datetime; ``None`` for anything else.
+
+    A NAIVE stamp is a parse error, not "probably UTC" (A18): Claude Code and
+    the #2169 hooks emit ``Z`` by construction, and silently assuming UTC would
+    shift a local-time stamp by 4-5 h into the wrong day and week.
+    """
     if not isinstance(raw, str) or not raw:
         return None
     try:
@@ -208,7 +251,7 @@ def parse_ts(raw: Any) -> datetime | None:
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
+        return None
     return dt.astimezone(UTC)
 
 
@@ -255,8 +298,10 @@ class TranscriptStats:
     sidechain: bool
     user_ts: list[datetime] = field(default_factory=list)
     compactions: list[datetime] = field(default_factory=list)
-    unverified: list[datetime] = field(default_factory=list)
+    unverified: list[datetime] = field(default_factory=list)  # one per TAG
+    unverified_msgs: list[datetime] = field(default_factory=list)  # one per MESSAGE with ≥1 tag
     gmk_probes: list[datetime] = field(default_factory=list)
+    oracle: list[datetime] = field(default_factory=list)
     overrides: list[datetime] = field(default_factory=list)
     panel: list[PanelCall] = field(default_factory=list)
     agents: list[datetime] = field(default_factory=list)
@@ -265,6 +310,12 @@ class TranscriptStats:
     #: background ``task-id`` → the notification that delivered its body
     notifications: dict[str, ResultRef] = field(default_factory=dict)
     parse_errors: int = 0
+    #: records of a counted type with a valid timestamp — 0 ⇒ the file is
+    #: unclassifiable and its columns must not read 0 (A17)
+    classified: int = 0
+    #: records skipped because their ``uuid`` was already seen in another
+    #: file — a fork, or a sidechain embedded in the parent (A14)
+    duplicates: int = 0
 
 
 def _block_text(content: Any) -> str:
@@ -348,8 +399,14 @@ def engaged_minutes(stamps: list[datetime], cap_min: float = IDLE_CAP_MIN) -> fl
     )
 
 
-def parse_transcript(path: Path, sidechain: bool) -> TranscriptStats:
+def parse_transcript(
+    path: Path, sidechain: bool, seen_uuids: set[str] | None = None
+) -> TranscriptStats:
+    """One pass over one file. ``seen_uuids`` is shared across files: a record
+    whose ``uuid`` was already seen is counted once, in the first file that
+    carried it (``--fork-session`` / ``/branch`` copies pre-fork history)."""
     stats = TranscriptStats(path=path, sidechain=sidechain)
+    seen = seen_uuids if seen_uuids is not None else set()
     with path.open("rb") as fh:
         for line in fh:
             try:
@@ -359,10 +416,19 @@ def parse_transcript(path: Path, sidechain: bool) -> TranscriptStats:
                 continue
             if not isinstance(rec, dict):
                 continue
+            kind = rec.get("type")
+            if kind not in ("system", "user", "assistant", "attachment"):
+                continue
             ts = parse_ts(rec.get("timestamp"))
             if ts is None:
                 continue
-            kind = rec.get("type")
+            uid = rec.get("uuid")
+            if isinstance(uid, str) and uid:
+                if uid in seen:
+                    stats.duplicates += 1
+                    continue
+                seen.add(uid)
+            stats.classified += 1
             if kind == "system":
                 if rec.get("subtype") == "compact_boundary":
                     stats.compactions.append(ts)
@@ -370,7 +436,7 @@ def parse_transcript(path: Path, sidechain: bool) -> TranscriptStats:
                 _harvest_user(rec, ts, stats, sidechain)
             elif kind == "assistant":
                 _harvest_assistant(rec, ts, stats)
-            elif kind == "attachment":
+            else:
                 _harvest_attachment(rec, stats)
     return stats
 
@@ -462,16 +528,20 @@ def resolve_panel_results(transcripts: list[TranscriptStats], state_dir: Path) -
 def _harvest_assistant(rec: dict[str, Any], ts: datetime, stats: TranscriptStats) -> None:
     content = _content(rec)
     if isinstance(content, str):
-        stats.unverified.extend([ts] * len(_UNVERIFIED.findall(content)))
+        n_tags = len(_UNVERIFIED.findall(content))
+        stats.unverified.extend([ts] * n_tags)
+        if n_tags:
+            stats.unverified_msgs.append(ts)
         return
     if not isinstance(content, list):
         return
+    n_tags = 0
     for blk in content:
         if not isinstance(blk, dict):
             continue
         btype = blk.get("type")
         if btype == "text":
-            stats.unverified.extend([ts] * len(_UNVERIFIED.findall(str(blk.get("text", "")))))
+            n_tags += len(_UNVERIFIED.findall(str(blk.get("text", ""))))
         elif btype == "tool_use":
             name = str(blk.get("name", ""))
             raw_input = blk.get("input")
@@ -486,17 +556,26 @@ def _harvest_assistant(rec: dict[str, Any], ts: datetime, stats: TranscriptStats
                 )
             elif name == "Bash":
                 cmd = str(inp.get("command") or "")
-                if _SSH_GMK.search(cmd) and _GMK_FACT.search(cmd):
+                if ssh_gmk_command(cmd) and _GMK_FACT.search(cmd):
                     stats.gmk_probes.append(ts)
+                if _ORACLE.search(cmd):
+                    stats.oracle.append(ts)
                 if _OVERRIDE.search(cmd):
                     stats.overrides.append(ts)
+    stats.unverified.extend([ts] * n_tags)
+    if n_tags:
+        stats.unverified_msgs.append(ts)
 
 
 def find_transcripts(state_dir: Path, include_subagents: bool) -> list[tuple[Path, bool]]:
     """``(path, is_sidechain)`` for every transcript under the state dir.
 
     Top-level transcripts are ``<uuid>.jsonl`` — the UUID test is what keeps this
-    script's own ``context_telemetry.jsonl`` output out of its inputs.
+    script's own ``context_telemetry.jsonl`` output out of its inputs. Subagent
+    transcripts are ``agent-*.jsonl`` ANYWHERE under a ``subagents/`` directory
+    (A15): the live tree holds both ``<session>/subagents/agent-*.jsonl`` and
+    ``<session>/subagents/workflows/<run>/agent-*.jsonl`` (226 + 291 files on
+    2026-09-10; the one-level glob saw only the first kind).
     """
     if not state_dir.is_dir():
         return []
@@ -505,8 +584,9 @@ def find_transcripts(state_dir: Path, include_subagents: bool) -> list[tuple[Pat
         if _UUID_STEM.match(p.stem):
             found.append((p, False))
     if include_subagents:
-        for p in sorted(state_dir.glob("*/subagents/agent-*.jsonl")):
-            found.append((p, True))
+        for p in sorted(state_dir.rglob("agent-*.jsonl")):
+            if "subagents" in p.parts and p.is_file():
+                found.append((p, True))
     return found
 
 
@@ -690,6 +770,8 @@ class MergedPrs:
     merged_at: list[datetime]
     mode: str  # "cache" | "live"
     fetched_at: str
+    #: the list hit ``--limit``: a short count, so ``merged_prs`` renders n/a (A10)
+    truncated: bool = False
 
 
 def _load_gh_cache(
@@ -712,17 +794,24 @@ def _load_gh_cache(
         return None
     if datetime.now(UTC) - fetched > timedelta(hours=max_age_hours):
         return None
-    merged = [t for t in (parse_ts(p.get("mergedAt")) for p in data.get("prs") or []) if t]
-    return MergedPrs(merged_at=merged, mode="cache", fetched_at=str(data.get("fetched_at")))
+    prs = data.get("prs") or []
+    merged = [t for t in (parse_ts(p.get("mergedAt")) for p in prs) if t]
+    truncated = bool(data.get("truncated")) or len(prs) >= GH_LIMIT
+    return MergedPrs(
+        merged_at=merged, mode="cache", fetched_at=str(data.get("fetched_at")), truncated=truncated
+    )
 
 
 def merged_prs(repo: str, since: date, cache_path: Path, max_age_hours: float) -> MergedPrs | None:
     """Merged-PR timestamps since ``since`` — from a fresh cache, else ONE ``gh`` call.
 
     ``None`` means the instrument failed (no ``gh``, non-zero exit, bad JSON);
-    the caller renders ``n/a``. The cache is written next to the output, never
-    into any input.
+    the caller renders ``n/a``. The query is padded by ONE DAY before ``since``
+    (A10): GitHub's ``merged:`` qualifier is a UTC date, and a ``--tz`` east of
+    UTC starts its Monday on Sunday UTC. The cache is written next to the
+    output, never into any input.
     """
+    since = since - timedelta(days=1)
     cached = _load_gh_cache(cache_path, repo, since, max_age_hours)
     if cached is not None:
         return cached
@@ -756,14 +845,24 @@ def merged_prs(repo: str, since: date, cache_path: Path, max_age_hours: float) -
         return None
     if not isinstance(prs, list):
         return None
-    if len(prs) >= GH_LIMIT:
-        _note(f"gh returned {len(prs)} PRs (== --limit {GH_LIMIT}); merged_prs may be truncated")
+    truncated = len(prs) >= GH_LIMIT
+    if truncated:
+        _note(
+            f"gh returned {len(prs)} PRs (== --limit {GH_LIMIT}): the list is truncated, so "
+            "merged_prs and kb/pr render n/a — narrow --since or raise GH_LIMIT"
+        )
     fetched_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(
             json.dumps(
-                {"repo": repo, "since": since.isoformat(), "fetched_at": fetched_at, "prs": prs},
+                {
+                    "repo": repo,
+                    "since": since.isoformat(),
+                    "fetched_at": fetched_at,
+                    "truncated": truncated,
+                    "prs": prs,
+                },
                 indent=1,
             ),
             encoding="utf-8",
@@ -771,7 +870,7 @@ def merged_prs(repo: str, since: date, cache_path: Path, max_age_hours: float) -
     except OSError as exc:
         _note(f"could not write gh cache {cache_path}: {exc}")
     merged = [t for t in (parse_ts(p.get("mergedAt")) for p in prs if isinstance(p, dict)) if t]
-    return MergedPrs(merged_at=merged, mode="live", fetched_at=fetched_at)
+    return MergedPrs(merged_at=merged, mode="live", fetched_at=fetched_at, truncated=truncated)
 
 
 # ── aggregation ─────────────────────────────────────────────────────
@@ -786,6 +885,20 @@ class Inputs:
     prs: MergedPrs | None
     gh_mode: str  # "off" | "failed" | "cache" | "live"
     include_subagents: bool
+    #: transcript files with zero classifiable records — excluded from every
+    #: column, reported (with their parse errors) in ``sources`` (A17)
+    unclassified: list[TranscriptStats] = field(default_factory=list)
+
+
+#: Read-only footnotes every row carries (A19): what this instrument cannot see.
+CAVEATS: tuple[str, ...] = (
+    "tool names (Agent, mcp__expert-panel__panel_*) and record shapes are Claude Code "
+    "version-coupled: a rename reads as a fall to 0, not as n/a",
+    "the hook logs are append-only files: a rotation rewrites history, and rotated-away weeks "
+    "fall back to n/a (pre-first-row), not to 0",
+    "oracle_calls counts the assistant's own Bash invocations only; a hook-launched ssh is not "
+    "a tool_use and is invisible here",
+)
 
 
 def _in_week(d: date, monday: date, through: date) -> bool:
@@ -823,8 +936,8 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
     if have_transcripts:
         active = starts = 0
         by_day: dict[date, list[datetime]] = defaultdict(list)
-        compactions = unverified = gmk = overrides = agents = panel_calls = 0
-        panel_in = panel_out = panel_unresolved = 0
+        compactions = unverified = unverified_msgs = gmk = oracle = overrides = 0
+        agents = panel_calls = panel_in = panel_out = panel_unresolved = 0
         for t in inputs.transcripts:
             week_user = [u for u in t.user_ts if _in_week(local_date(u, tz), monday, through)]
             if week_user and not t.sidechain:
@@ -835,7 +948,9 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
                 by_day[local_date(u, tz)].append(u)
             compactions += _count_in_week(t.compactions, monday, tz, through)
             unverified += _count_in_week(t.unverified, monday, tz, through)
+            unverified_msgs += _count_in_week(t.unverified_msgs, monday, tz, through)
             gmk += _count_in_week(t.gmk_probes, monday, tz, through)
+            oracle += _count_in_week(t.oracle, monday, tz, through)
             overrides += _count_in_week(t.overrides, monday, tz, through)
             agents += _count_in_week(t.agents, monday, tz, through)
             for call in t.panel:
@@ -854,8 +969,10 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
             operator_minutes_by_day={d.isoformat(): round(m) for d, m in by_day_minutes.items()},
             compactions=compactions,
             unverified_tags=unverified,
+            unverified_msgs=unverified_msgs,
             overrides=overrides,
             gmk_fact_probes=gmk,
+            oracle_calls=oracle,
             panel_calls=panel_calls,
             panel_input_kb=round(panel_in / 1024, 2),
             panel_out_kb=round(panel_out / 1024, 2),
@@ -873,6 +990,10 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
         row["hook_blocks"] = len(hook_rows)
         fam = Counter(_predicate_family(r.get("predicate")) for r in hook_rows)
         row["hook_blocks_by_predicate"] = dict(sorted(fam.items()))
+        # A16: a rate AMONG GATED EVENTS — both terms measured, and at least one
+        # such event; 0 gated events is an undefined rate, never a clean 0.0.
+        if row["overrides"] is not None and (gated := len(hook_rows) + int(row["overrides"])):
+            row["override_rate"] = round(int(row["overrides"]) / gated, 3)
 
     if inputs.memory is not None:
         if week_start(through) == monday:  # counts NOW belong to the current week only (A6)
@@ -882,7 +1003,7 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
             list(inputs.memory.first_seen.values()), monday, tz, through
         )
 
-    if inputs.prs is not None:
+    if inputs.prs is not None and not inputs.prs.truncated:
         merged = _count_in_week(inputs.prs.merged_at, monday, tz, through)
         row["merged_prs"] = merged
         if merged > 0 and row["panel_input_kb"] is not None:
@@ -909,7 +1030,12 @@ def sources_summary(inputs: Inputs, state_dir: Path) -> dict[str, Any]:
         "state_dir": str(state_dir),
         "transcripts": len(top),
         "subagent_transcripts": len(sub) if inputs.include_subagents else None,
-        "transcript_parse_errors": sum(t.parse_errors for t in inputs.transcripts),
+        "transcript_parse_errors": sum(
+            t.parse_errors for t in (*inputs.transcripts, *inputs.unclassified)
+        ),
+        "unclassified_transcripts": [str(t.path) for t in inputs.unclassified],
+        "duplicate_records": sum(t.duplicates for t in inputs.transcripts),
+        "caveats": list(CAVEATS),
         "lint_log": _log(inputs.lint_log, LINT_LOG_NAME),
         "hook_log": _log(inputs.hook_log, HOOK_LOG_NAME),
         "memory_dir": inputs.memory is not None,
@@ -928,6 +1054,7 @@ def sources_summary(inputs: Inputs, state_dir: Path) -> dict[str, Any]:
         "gh": {
             "mode": inputs.gh_mode,
             "fetched_at": inputs.prs.fetched_at if inputs.prs else None,
+            "truncated": inputs.prs.truncated if inputs.prs else None,
         },
     }
 
@@ -945,6 +1072,7 @@ def compute_rows(
         row["computed_through"] = through.isoformat()
         row["computed_at"] = computed_at
         row["tz"] = str(tz)
+        row["subagents"] = inputs.include_subagents
         row["sources"] = sources
         rows.append(row)
         monday += timedelta(days=7)
@@ -959,6 +1087,8 @@ def _cell(key: str, value: Any) -> str:
         return "n/a"
     if key == "hook_blocks_by_predicate":
         return " ".join(f"{k}={v}" for k, v in value.items()) if value else "0"
+    if key == "override_rate":
+        return f"{value:.2f}"
     if isinstance(value, float):
         return f"{value:.1f}"
     return str(value)
@@ -988,6 +1118,8 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
         absent.append("memory/")
     if src["gh"]["mode"] in ("off", "failed"):
         absent.append(f"gh ({src['gh']['mode']})")
+    elif src["gh"].get("truncated"):
+        absent.append(f"gh (list hit --limit {GH_LIMIT}: merged/kb-per-pr withheld)")
     lines = [
         "",
         f"computed_through={rows[0]['computed_through']}  tz={rows[0]['tz']}  "
@@ -1005,7 +1137,10 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
         "mem_files/mem_fb = counts NOW (current week's row only); mem_new = memory files FIRST "
         f"SEEN in the week (sidecar seeded from {src['memory_time_basis'] or 'n/a'}). "
         "overrides = Bash commands carrying SIBYL_ACTION_PREDICATES_DISABLE= (the H4 log records "
-        "blocks only).",
+        "blocks only); ovr_rate = overrides / (blocks + overrides), n/a with no gated event. "
+        "unverif = UNVERIFIED tokens in assistant text; unverif_msgs = assistant messages "
+        "carrying ≥1. gmk_probes = ssh…gmk at command position ∧ a gmk-resident fact class "
+        "(should fall to 0 as oracle = `sibyl doctor state` calls rises).",
     ]
     seen = src.get("memory_seen")
     if seen and seen["seeded_this_run"]:
@@ -1029,18 +1164,45 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
         lines.append("absent inputs: " + ", ".join(absent))
     if src["transcript_parse_errors"]:
         lines.append(f"transcript lines that failed to parse: {src['transcript_parse_errors']}")
+    if src.get("unclassified_transcripts"):
+        lines.append(
+            "transcripts with NO classifiable record (excluded; their columns are not 0): "
+            + ", ".join(src["unclassified_transcripts"])
+        )
+    if src.get("duplicate_records"):
+        lines.append(
+            f"records counted once across files (same uuid — forks/sidechains): "
+            f"{src['duplicate_records']}"
+        )
+    for log_name, key in ((LINT_LOG_NAME, "lint_log"), (HOOK_LOG_NAME, "hook_log")):
+        log = src[key]
+        if log["present"] and not log.get("rows") and log.get("parse_errors"):
+            lines.append(
+                f"{log_name} is present but none of its {log['parse_errors']} row(s) parsed "
+                "(naive timestamps are a parse error) — its columns read n/a"
+            )
+    lines.append("caveats: " + "; ".join(src.get("caveats", ())) + ".")
     return "\n".join(lines)
 
 
 # ── append (idempotent) ─────────────────────────────────────────────
 
 
-def append_rows(out_path: Path, rows: list[dict[str, Any]]) -> tuple[int, int]:
-    """Replace rows sharing ``(week, computed_through)``; keep everything else.
+def _append_key(row: dict[str, Any]) -> tuple[Any, Any, Any, Any]:
+    return (row.get("week"), row.get("tz"), row.get("subagents"), row.get("computed_through"))
 
-    Returns ``(replaced, total_after)``. Atomic: temp file + ``os.replace``.
+
+def append_rows(out_path: Path, rows: list[dict[str, Any]]) -> tuple[int, int]:
+    """Replace rows sharing ``(week, tz, subagents, computed_through)`` (A8);
+    keep everything else.
+
+    A different ``--tz`` or ``--no-subagents`` is a different observation and
+    must not overwrite. Same-key re-runs replace: LATEST WINS, which is right
+    for the counts-now columns (memory_files/feedback) and harmless for the
+    per-week ones. Returns ``(replaced, total_after)``. Atomic: temp file +
+    ``os.replace``.
     """
-    new_keys = {(r["week"], r["computed_through"]) for r in rows}
+    new_keys = {_append_key(r) for r in rows}
     kept: list[str] = []
     replaced = 0
     if out_path.is_file():
@@ -1052,7 +1214,7 @@ def append_rows(out_path: Path, rows: list[dict[str, Any]]) -> tuple[int, int]:
             except json.JSONDecodeError:
                 kept.append(line)
                 continue
-            if isinstance(old, dict) and (old.get("week"), old.get("computed_through")) in new_keys:
+            if isinstance(old, dict) and _append_key(old) in new_keys:
                 replaced += 1
                 continue
             kept.append(line)
@@ -1170,9 +1332,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def load_inputs(args: argparse.Namespace, state_dir: Path, since: date) -> Inputs:
-    transcripts = [
-        parse_transcript(p, side) for p, side in find_transcripts(state_dir, not args.no_subagents)
+    seen_uuids: set[str] = set()
+    parsed = [
+        parse_transcript(p, side, seen_uuids)
+        for p, side in find_transcripts(state_dir, not args.no_subagents)
     ]
+    unclassified = [t for t in parsed if t.classified == 0]
+    transcripts = [t for t in parsed if t.classified > 0]
     resolve_panel_results(transcripts, state_dir)
     lint_log = read_jsonl_log(state_dir / LINT_LOG_NAME)
     hook_log = read_jsonl_log(state_dir / HOOK_LOG_NAME)
@@ -1191,6 +1357,7 @@ def load_inputs(args: argparse.Namespace, state_dir: Path, since: date) -> Input
         prs=prs,
         gh_mode=gh_mode,
         include_subagents=not args.no_subagents,
+        unclassified=unclassified,
     )
 
 
@@ -1210,7 +1377,11 @@ def main(argv: list[str] | None = None) -> int:
     if not state_dir.is_dir():
         _note(f"state dir {state_dir} does not exist — every column renders n/a")
 
-    inputs = load_inputs(args, state_dir, since)
+    try:
+        inputs = load_inputs(args, state_dir, since)
+    except MemoryTimeUnavailable as exc:
+        print(f"--memory-time birthtime is not available here: {exc}", file=sys.stderr)
+        return 2
     rows = compute_rows(inputs, since, through, tz, state_dir)
 
     if args.append:
