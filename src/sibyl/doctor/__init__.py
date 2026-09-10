@@ -18,6 +18,7 @@ from sibyl.doctor.probe import (
 from sibyl.doctor.probes.capacity import CapacityProbe
 from sibyl.doctor.probes.ledger import LedgerProbe
 from sibyl.doctor.probes.parity import ParityProbe
+from sibyl.doctor.probes.state import StateProbe
 from sibyl.doctor.probes.units import UnitsProbe
 
 # Order matters for output: cheapest and most-often-decisive first. During an
@@ -31,6 +32,12 @@ from sibyl.doctor.probes.units import UnitsProbe
 # so nothing breaks; but a diagnostic must never become a startup dependency of
 # the trading daemon, and that property should hold by construction rather than
 # by everyone remembering it when they add the next probe.
+#
+# `StateProbe` is deliberately NOT in this tuple. It renders FACTS, not verdicts,
+# and its only non-OK severity is ERROR (a section it could not read) — on a
+# laptop with no systemd that would put every `sibyl doctor run` at exit 3, and
+# on gmk it would push a fact table into the daily digest. Its surface is
+# `sibyl doctor state`, which has its own exit contract (0 = read completed).
 _PROBE_TYPES: tuple[type[Probe], ...] = (UnitsProbe, CapacityProbe, LedgerProbe, ParityProbe)
 
 
@@ -60,6 +67,7 @@ __all__ = [
     "Probe",
     "ProbeResult",
     "Severity",
+    "StateProbe",
     "all_probes",
     "SkipProbe",
     "UnitsProbe",

@@ -60,6 +60,16 @@ cd "$root" 2>/dev/null || exit 0
 [[ -f pyproject.toml ]] || exit 0
 grep -q '^name = "sibyl"' pyproject.toml 2>/dev/null || exit 0
 
+# Legacy Serena plans/ guard (PR #2168): instant, machine-local, fails CLOSED on a
+# real finding, fails OPEN if the script itself is missing (infra, not a finding).
+if [[ -f scripts/check_legacy_plans_dir.sh ]]; then
+    bash scripts/check_legacy_plans_dir.sh >/dev/null || {
+        bash scripts/check_legacy_plans_dir.sh >&2 || true
+        echo "pre-push: blocked by check_legacy_plans_dir.sh (see above); bypass: SIBYL_SKIP_LEGACY_PLANS_CHECK=1 git push" >&2
+        exit 1
+    }
+fi
+
 # Prefer the worktree venv's ruff (no uv cold-start); else a PATH ruff; else
 # fail open (CI catches it — don't block a push because ruff isn't installed).
 if [[ -x .venv/bin/ruff ]]; then

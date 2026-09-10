@@ -33,6 +33,7 @@ Documentation and planning artifacts for Sibyl.
 | `patches/` | Standalone patch artifacts / handoff diffs |
 | `plans/` | Session design + implementation plans (date-prefixed) |
 | `postmortems/` | Incident postmortems (date-prefixed) |
+| `process/` | Dated development-process proposals, forensics, and immutable execution/review records (e.g. `2026-09-09-context-proposal/`, the evidence behind ADR-030) |
 | `references/` | Long-form reference text (e.g. strategy text dumps) |
 | `research/` | Design docs for in-flight research initiatives |
 | `runbooks/` | Operational runbooks (Polymarket, Deribit, JupyterHub, R, GPU, Cloudflare, Slack) |

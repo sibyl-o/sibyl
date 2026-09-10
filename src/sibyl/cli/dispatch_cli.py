@@ -188,6 +188,106 @@ def dispatch_stats_impl(window_hours: int, json_out: bool) -> None:
     console.print(table)
 
 
+def dispatch_ack_impl(dispatch_id: int) -> None:
+    """sibyl dispatch ack <id>.
+
+    Stamps ``payload.acked_at = now`` so a row older than
+    ``SIBYL_AUTODEV_MAX_TASK_AGE_DAYS`` becomes claimable again. Exit 1 when
+    no non-terminal row has that id.
+    """
+    from sibyl.dispatch.queue import DispatchQueue
+
+    if not DispatchQueue().ack(dispatch_id):
+        console.print(f"[red]no non-terminal dispatch {dispatch_id} to ack[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]acked dispatch {dispatch_id}[/] (re-acknowledgement clock reset)")
+
+
+def dispatch_seed_impl(
+    plan: str,
+    task_class: str,
+    priority: int,
+    dry_run: bool,
+    json_out: bool,
+) -> None:
+    """sibyl dispatch seed --plan <path> --class <docs|tests|lint|code> [--dry-run].
+
+    Exit 2 on refusal: not a plan path, untracked, or uncommitted changes —
+    input comes from committed artifacts, not a working tree.
+    """
+    from pathlib import Path
+
+    from sibyl.dispatch.plan_seed import PILOT_CLASS_CHOICES, NotCommittedError, seed_plan_file
+    from sibyl.dispatch.queue import DispatchQueue
+
+    if task_class not in PILOT_CLASS_CHOICES:
+        console.print(f"[red]--class must be one of {', '.join(PILOT_CLASS_CHOICES)}[/]")
+        raise typer.Exit(2)
+    try:
+        result = seed_plan_file(
+            Path(plan),
+            task_class=task_class,
+            queue=DispatchQueue(),
+            priority=priority,
+            dry_run=dry_run,
+        )
+    except (NotCommittedError, ValueError) as exc:
+        console.print(f"[red]refused:[/] {exc}")
+        raise typer.Exit(2)
+    if json_out:
+        print(json.dumps(result.as_dict()))
+        return
+    tag = " (dry-run — nothing written)" if dry_run else ""
+    # soft_wrap: the summary is grep/assert material; never let the terminal
+    # width split "5 enqueued" across two lines.
+    console.print(
+        f"[green]seed {result.source}@{result.source_sha[:12]}[/] class={result.task_class}: "
+        f"{result.n_tasks} task(s) → {len(result.enqueued)} enqueued, "
+        f"{len(result.skipped_existing)} already present, "
+        f"{len(result.superseded)} superseded, "
+        f"{len(result.in_flight)} in flight{tag}",
+        soft_wrap=True,
+    )
+    if result.superseded:
+        console.print(f"  cancelled (plan_superseded): {result.superseded}", soft_wrap=True)
+    if result.in_flight:
+        console.print(
+            f"  [yellow]in flight under a superseded plan (NOT cancelled — a running "
+            f"worker has no cancellation channel): {result.in_flight}[/]",
+            soft_wrap=True,
+        )
+
+
+def dispatch_batch_report_impl(since_hours: float, json_out: bool, post: bool) -> None:
+    """sibyl dispatch batch-report [--since-hours 24] [--json] [--post].
+
+    Never merges. Exit 1 if the PR listing failed or a requested ``--post``
+    was not confirmed delivered — both must be visible, not a quiet zero.
+    """
+    from sibyl.dispatch.batch_report import build_report, post_report, render_markdown
+    from sibyl.dispatch.queue import DispatchQueue
+    from sibyl.dispatch.reconcile import _default_gh_runner
+
+    tasks = None
+    try:
+        tasks = DispatchQueue().list_tasks(limit=300)
+    except Exception as exc:  # noqa: BLE001 — the report still stands without the join
+        console.print(f"[yellow]queue unavailable ({exc}); task mapping omitted[/]")
+    report = build_report(gh_runner=_default_gh_runner(), tasks=tasks, since_hours=since_hours)
+    if report is None:
+        console.print("[red]gh pr list failed — no report[/]")
+        raise typer.Exit(1)
+    if json_out:
+        print(json.dumps(report.as_dict()))
+    else:
+        print(render_markdown(report))
+    if post:
+        if not post_report(report):
+            console.print("[red]telegram delivery not confirmed[/]")
+            raise typer.Exit(1)
+        console.print("[green]posted to Telegram[/]")
+
+
 def dispatch_sweep_drafts_impl(stale_hours: float | None, no_comment: bool, json_out: bool) -> None:
     """sibyl dispatch sweep-drafts [--stale-hours N] [--no-comment] [--json].
 

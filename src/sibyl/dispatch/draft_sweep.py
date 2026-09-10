@@ -63,8 +63,14 @@ COMMENT_MARKER = "<!-- sibyl-dispatch-draft-sweep -->"
 # Observe-only artifact (gitignored runtime state; see data/ rules).
 DEFAULT_ARTIFACT_PATH = Path("data/dispatch_draft_sweep.json")
 
+# ``hours_since`` and ``full_changed_files`` are PUBLIC (panel R17): they are
+# imported by ``batch_report`` as part of a real cross-module contract, and a
+# leading underscore told every reader — and every refactor — the opposite.
+# The underscore names are kept as aliases at the bottom of this module so an
+# in-flight branch importing them still works.
 
-def _hours_since(ts: str, *, now: datetime) -> float | None:
+
+def hours_since(ts: str, *, now: datetime) -> float | None:
     """Hours since an ISO timestamp; ``None`` when unparseable.
 
     Callers choose the fail direction per use: staleness treats ``None`` as
@@ -96,7 +102,7 @@ class DraftPR:
 
     def age_hours(self, *, now: datetime) -> float | None:
         """Hours since the PR was OPENED (rot clock). None = unparseable."""
-        return _hours_since(self.created_at, now=now)
+        return hours_since(self.created_at, now=now)
 
     def quiet_hours(self, *, now: datetime) -> float | None:
         """Hours since ANY activity (pushes, comments). None = unparseable.
@@ -106,7 +112,7 @@ class DraftPR:
         operator a full quiet window after the escalation before any
         actuation).
         """
-        return _hours_since(self.updated_at, now=now)
+        return hours_since(self.updated_at, now=now)
 
 
 def _stale_hours() -> float:
@@ -232,13 +238,20 @@ def _ci_fully_green(gh_runner: GhRunner, pr_number: int) -> bool:
     return all(c.is_ok for c in checks) and any(c.is_pass for c in checks)
 
 
-def _full_changed_files(gh_runner: GhRunner, pr_number: int) -> list[str] | None:
-    """COMPLETE changed-file list via the paginated REST endpoint.
+def full_changed_files(gh_runner: GhRunner, pr_number: int) -> list[str] | None:
+    """COMPLETE changed-path list via the paginated REST endpoint.
 
     ``gh pr list --json files`` truncates the nested file connection (~100),
     so a large PR could hide an unsafe file past the window and read as
     safe-path (panel finding, 2026-07-09). Actuation classifies ONLY this
     paginated list; ``None`` on any failure (caller refuses).
+
+    Emits the UNION of ``filename`` (the destination) and, for a rename, the
+    ``previous_filename`` (the source) — panel R2, 2026-09-10. GitHub reports
+    a rename as ONE entry whose ``filename`` is the new path, so classifying
+    destinations alone reads ``git mv src/sibyl/risk/limits.py docs/x.md`` as
+    a safe docs edit: the file that LEFT the risk tree is invisible. The
+    default-deny classifier only helps if it is shown both ends of the move.
     """
     code, out, _err = gh_runner(
         [
@@ -246,12 +259,17 @@ def _full_changed_files(gh_runner: GhRunner, pr_number: int) -> list[str] | None
             f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/files",
             "--paginate",
             "--jq",
-            ".[].filename",
+            ".[] | .filename, (.previous_filename // empty)",
         ]
     )
     if code != 0:
         return None
-    return [line.strip() for line in out.splitlines() if line.strip()]
+    seen: dict[str, None] = {}
+    for line in out.splitlines():
+        path = line.strip()
+        if path:
+            seen.setdefault(path, None)
+    return list(seen)
 
 
 def _maybe_autoready(
@@ -277,7 +295,7 @@ def _maybe_autoready(
         return False
     # Classify the COMPLETE paginated file list, never the (possibly
     # truncated) one from `pr list`.
-    full_files = _full_changed_files(gh_runner, draft.number)
+    full_files = full_changed_files(gh_runner, draft.number)
     if full_files is None:
         return False
     if classify_diff(full_files) != SAFE:
@@ -450,3 +468,23 @@ def sweep_drafts(
     else:
         logger.info("draft-sweep: %d open dispatch draft(s), none stale, no overlaps", len(drafts))
     return record
+
+
+# Back-compat aliases for the pre-R17 private names (see the note by
+# DEFAULT_ARTIFACT_PATH). New code should import the public names.
+_hours_since = hours_since
+_full_changed_files = full_changed_files
+
+
+__all__ = [
+    "COMMENT_MARKER",
+    "DEFAULT_ARTIFACT_PATH",
+    "DEFAULT_STALE_HOURS",
+    "DISPATCH_HEAD_PREFIX",
+    "DraftPR",
+    "find_overlaps",
+    "full_changed_files",
+    "hours_since",
+    "list_dispatch_drafts",
+    "sweep_drafts",
+]

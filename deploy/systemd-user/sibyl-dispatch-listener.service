@@ -10,6 +10,22 @@ Wants=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=/etc/sibyl/env
+# Pilot knobs (proposal 2026-09-09 step 6). MUST come AFTER /etc/sibyl/env:
+# systemd.exec(5) — "Settings from these files override settings made with
+# Environment=. If the same variable is set twice from these files, the files
+# will be read in the order they are specified and the later setting will
+# override the earlier setting." /etc/sibyl/env already defines
+# SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL, so an Environment= line for THAT key
+# here would be a silent no-op; only a later EnvironmentFile= wins. (Scoped to
+# that key, not to both — panel round 2 S6: SIBYL_AUTODEV_PILOT_CLASSES is new
+# in this PR, so /etc/sibyl/env cannot define it and an Environment= line WOULD
+# have worked for it. Both knobs still live in the file, so the flip is one
+# edit in one place.) Ships PAUSED
+# (SIBYL_AUTODEV_PILOT_CLASSES empty = nothing claims) — read that file to
+# turn the pilot on. This is the LIVE driver on gmk. No leading "-": a
+# missing file must fail the unit, not silently unset the filter (unset =
+# every queued row claimable).
+EnvironmentFile=/home/sibyl/sibyl/deploy/env/dispatch-pilot.env
 # Opt-in: default 0 so a stray daemon-reload can't start draining/merging.
 # Flipped on the host via a drop-in (systemctl --user edit), not committed.
 Environment=SIBYL_DISPATCH_WORKER=0
