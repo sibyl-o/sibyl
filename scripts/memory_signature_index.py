@@ -23,10 +23,11 @@ SIGNATURE RECIPE (deterministic; change it here and ONLY here)
      alphabetically, joined with single spaces, sha256-hexed.
 
 Two files share a signature only when their description + opening paragraph
-say the same twelve content words. That catches a re-written sibling of an
-existing lesson; it does NOT catch a paraphrase — ``--report-duplicates
---near J`` adds a Jaccard-overlap report over the same token sets for the
-human pass.
+say the same twelve content words. Two different lessons CAN collide there
+("cache allows reads; db denies writes" ↔ the swap), so the gate confirms a
+collision with :func:`jaccard` over :func:`content_tokens` — the FULL
+content-word set of each file — and blocks only at overlap ≥ 0.5. A
+paraphrase evades both; ``--report-duplicates --near J`` is the human pass.
 
 CLI::
 
@@ -35,8 +36,14 @@ CLI::
     memory_signature_index.py --report-duplicates --near 0.5   # + Jaccard ≥ 0.5 pairs
     memory_signature_index.py --memory-dir <dir> …      # override the target dir
 
-Index file: ``<memory dir>/.signatures.json`` = ``{signature: filename}``.
-When several files share a signature at rebuild time the alphabetically-first
+``just memory-index`` runs ``--rebuild`` against the derived memory dir. The
+write-gate builds the index lazily under a time budget and skips its
+signature rule when the budget is exceeded — a full rebuild belongs offline.
+
+Index file: ``<memory dir>/.signatures.json`` = ``{signature: filename}``,
+written atomically (a uniquely-named temp file in the same dir + ``os.replace``,
+so two concurrent first Writes cannot tear or clobber each other's temp). When
+several files share a signature at rebuild time the alphabetically-first
 filename is kept (the report shows every member).
 """
 
@@ -49,6 +56,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -122,17 +131,32 @@ def first_paragraph(body: str) -> str:
     return " ".join(para)
 
 
+def _tokens(text: str) -> list[str]:
+    cleaned = _NON_WORD.sub(" ", _MD_PUNCT.sub(" ", text.lower()))
+    return [t for t in _TOKEN.findall(cleaned) if t not in STOPWORDS]
+
+
 def signature_tokens(text: str) -> list[str]:
     """The sorted top-``TOP_N`` content tokens of ``text`` (see the recipe above)."""
     lowered = text.lower()
     desc = description_of(lowered)
     _, body = split_frontmatter(lowered)
     para = first_paragraph(body)
-    combined = _MD_PUNCT.sub(" ", f"{desc} {para}")
-    combined = _NON_WORD.sub(" ", combined)
-    counts = Counter(t for t in _TOKEN.findall(combined) if t not in STOPWORDS)
+    counts = Counter(_tokens(f"{desc} {para}"))
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_N]
     return sorted(tok for tok, _ in ranked)
+
+
+def content_tokens(text: str) -> set[str]:
+    """The FULL content-word set of a file (frontmatter + body, stopwords removed) —
+    the basis for the Jaccard confirmation of a signature collision."""
+    return set(_tokens(text))
+
+
+def jaccard(a: set[str], b: set[str]) -> float:
+    if not a and not b:
+        return 1.0
+    return len(a & b) / len(a | b)
 
 
 def signature_of_text(text: str) -> str:
@@ -147,10 +171,17 @@ def memory_files(memory_dir: Path) -> list[Path]:
     return sorted(p for p in memory_dir.glob("*.md") if p.is_file() and p.name not in EXEMPT_FILES)
 
 
-def build_index(memory_dir: Path) -> dict[str, str]:
-    """``{signature: filename}`` over every memory ``.md`` (first name wins on a tie)."""
+def build_index(memory_dir: Path, budget_s: float | None = None) -> dict[str, str] | None:
+    """``{signature: filename}`` over every memory ``.md`` (first name wins on a tie).
+
+    With ``budget_s`` the build is abandoned — returning None, never a partial
+    index — once ``time.monotonic()`` has advanced past the budget.
+    """
+    t0 = time.monotonic()
     index: dict[str, str] = {}
     for p in memory_files(memory_dir):
+        if budget_s is not None and time.monotonic() - t0 > budget_s:
+            return None
         try:
             sig = signature_of_file(p)
         except OSError:
@@ -173,18 +204,30 @@ def load_index(memory_dir: Path) -> dict[str, str] | None:
 
 
 def save_index(memory_dir: Path, index: dict[str, str]) -> None:
-    """Atomic write (tmp + rename) so a crashed hook never leaves a torn index."""
+    """Atomic write: a uniquely-named temp file in the same dir + ``os.replace``, so a
+    crashed hook never leaves a torn index and two concurrent writers never share
+    a temp path."""
     path = memory_dir / INDEX_NAME
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(index, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(prefix=".signatures.", suffix=".tmp", dir=str(memory_dir))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(index, indent=1, sort_keys=True) + "\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
-def load_or_build_index(memory_dir: Path) -> dict[str, str]:
+def load_or_build_index(memory_dir: Path, budget_s: float | None = None) -> dict[str, str] | None:
+    """The on-disk index, else a fresh build (saved) — None when the build ran out of budget."""
     index = load_index(memory_dir)
     if index is None:
-        index = build_index(memory_dir)
-        save_index(memory_dir, index)
+        index = build_index(memory_dir, budget_s=budget_s)
+        if index is not None:
+            save_index(memory_dir, index)
     return index
 
 
@@ -217,7 +260,7 @@ def near_duplicate_pairs(memory_dir: Path, threshold: float) -> list[tuple[float
             sb = toks[b]
             if not sb:
                 continue
-            j = len(sa & sb) / len(sa | sb)
+            j = jaccard(sa, sb)
             if j >= threshold:
                 pairs.append((round(j, 3), a, b))
     pairs.sort(key=lambda t: (-t[0], t[1], t[2]))
@@ -225,7 +268,7 @@ def near_duplicate_pairs(memory_dir: Path, threshold: float) -> list[tuple[float
 
 
 def default_memory_dir() -> Path:
-    """``$SIBYL_MEMORY_DIR`` else ``~/.claude/projects/<slug of main checkout>/memory``."""
+    """``$SIBYL_MEMORY_DIR`` else ``$CLAUDE_CONFIG_DIR/projects/<slug of main checkout>/memory``."""
     env = os.environ.get("SIBYL_MEMORY_DIR")
     if env:
         return Path(env)
@@ -245,7 +288,7 @@ def default_memory_dir() -> Path:
     except (OSError, subprocess.SubprocessError):
         pass
     slug = re.sub(r"[^A-Za-z0-9]", "-", str(root))
-    base = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")))
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude"))
     return base / "projects" / slug / "memory"
 
 
@@ -277,6 +320,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.rebuild:
         index = build_index(memory_dir)
+        assert index is not None  # no budget ⇒ never None
         save_index(memory_dir, index)
         n_files = len(memory_files(memory_dir))
         print(f"rebuilt {memory_dir / INDEX_NAME}: {len(index)} signatures over {n_files} files")

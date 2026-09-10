@@ -148,6 +148,168 @@ def test_new_distinct_lesson_is_allowed_and_recorded(memory_dir: Path):
     assert index[msi.signature_of_text(new)] == "feedback_polymarket_fee_rounding.md"
 
 
+# A13 — a signature collision is confirmed by Jaccard over the FULL content-word sets
+
+
+def test_same_signature_but_different_body_is_allowed_with_a_near_duplicate_note(
+    memory_dir: Path,
+):
+    tail = " ".join(f"unrelatedword{i} otherterm{i}" for i in range(120))
+    different = LESSON_A + "\n## Long unrelated tail\n" + tail + "\n"
+    assert msi.signature_of_text(different) == msi.signature_of_text(LESSON_A)
+    assert msi.jaccard(msi.content_tokens(different), msi.content_tokens(LESSON_A)) < 0.5
+    res = _run(_write_payload(memory_dir, "feedback_something_else.md", different), memory_dir)
+    assert res.returncode == 0, res.stderr
+    assert "near-duplicate of feedback_verify_remote_head_after_every_push.md" in res.stderr
+    assert "consider a section there" in res.stderr
+
+
+def test_block_message_reports_the_content_overlap(memory_dir: Path):
+    res = _run(_write_payload(memory_dir, "feedback_twin.md", LESSON_A_SIBLING), memory_dir)
+    assert res.returncode == 2
+    assert "content overlap J=" in res.stderr
+
+
+# A14 — index build budget + atomic write
+
+
+def test_index_build_over_budget_skips_the_signature_rule_with_a_note(memory_dir: Path):
+    payload = _write_payload(memory_dir, "feedback_push_verify_remote_again.md", LESSON_A_SIBLING)
+    res = _run(payload, memory_dir, {"SIBYL_MEMORY_INDEX_BUDGET_S": "0"})
+    assert res.returncode == 0, res.stderr
+    assert "signature index build exceeded 0s" in res.stderr
+    assert "just memory-index" in res.stderr
+    assert not (memory_dir / msi.INDEX_NAME).exists()  # never a partial index
+    assert not list(memory_dir.glob(".signatures.*.tmp"))
+    # With the budget back to normal the same write is blocked.
+    assert _run(payload, memory_dir).returncode == 2
+
+
+def test_build_index_returns_none_when_over_budget_and_save_is_atomic(memory_dir: Path):
+    assert msi.build_index(memory_dir, budget_s=-1.0) is None
+    index = msi.build_index(memory_dir)
+    assert index is not None
+    msi.save_index(memory_dir, index)
+    assert json.loads((memory_dir / msi.INDEX_NAME).read_text()) == index
+    assert not list(memory_dir.glob(".signatures.*.tmp"))
+
+
+# A15 — an empty Write to a NEW memory file is the Edit-bypass
+
+
+def test_empty_write_to_a_new_memory_file_is_blocked(memory_dir: Path):
+    for content in ("", "\n", "   \n\t"):
+        res = _run(_write_payload(memory_dir, "feedback_placeholder.md", content), memory_dir)
+        assert res.returncode == 2, (repr(content), res.stderr)
+        assert "a lesson is never empty" in res.stderr
+    rec = json.loads((memory_dir / "hook_blocks.log").read_text().strip().splitlines()[-1])
+    assert rec["predicate"] == "empty_new_file" and rec["outcome"] == "block"
+    # An empty overwrite of an EXISTING file is not this bypass.
+    existing = _write_payload(memory_dir, "feedback_kalshi_fee_rounding.md", "")
+    assert _run(existing, memory_dir).returncode == 0
+
+
+# A16 — scope derives from CLAUDE_CONFIG_DIR, not a hardcoded ~/.claude
+
+
+def test_scope_follows_claude_config_dir(tmp_path: Path):
+    config = tmp_path / "cfg"
+    mem = config / "projects" / "-Users-x-rice-sibyl" / "memory"
+    mem.mkdir(parents=True)
+    content = """---
+name: feedback_quote_the_oracle_again
+description: "Quote the oracle in the same message or tag UNVERIFIED."
+---
+
+Body.
+"""
+    payload = {
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": str(mem / "feedback_quote_the_oracle_again.md"),
+            "content": content,
+        },
+    }
+    env = {
+        **os.environ,
+        "CLAUDE_CONFIG_DIR": str(config),
+        "SIBYL_HOOK_BLOCKS_LOG": str(tmp_path / "b.log"),
+    }
+    env.pop("SIBYL_MEMORY_DIR", None)
+    env.pop("SIBYL_MEMORY_GATE_DISABLE", None)
+    res = subprocess.run(
+        [sys.executable, str(_GATE)],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert res.returncode == 2, res.stderr
+    assert "feedback_provenance_or_flag_no_third_state.md" in res.stderr
+    # The same path under a DIFFERENT config dir is out of scope.
+    env["CLAUDE_CONFIG_DIR"] = str(tmp_path / "other-cfg")
+    res = subprocess.run(
+        [sys.executable, str(_GATE)],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert res.returncode == 0, res.stderr
+
+
+# A8 — class phrases are anchored to the lesson; the canonical must be THAT class's file
+
+
+def _feedback(name: str, description: str) -> str:
+    return f'---\nname: {name}\ndescription: "{description}"\n---\n\nBody unique to {name}.\n'
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Verify before deploying: run the smoke test on gmk first.",
+        "The ledger provenance stamp rides every alpha-event row.",
+        "Check the artifact provenance before re-scoring a model.",
+    ],
+)
+def test_class_rule_does_not_fire_on_bare_words(memory_dir: Path, description: str):
+    payload = _write_payload(
+        memory_dir, "feedback_new_thing.md", _feedback("feedback_new_thing", description)
+    )
+    res = _run(payload, memory_dir)
+    assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Provenance or flag — there is no third state for a claim.",
+        "Quote the oracle in the same message.",
+        "A claim is not a measurement; verify before asserting.",
+    ],
+)
+def test_class_rule_fires_on_anchored_phrases(memory_dir: Path, description: str):
+    payload = _write_payload(
+        memory_dir, "feedback_new_thing.md", _feedback("feedback_new_thing", description)
+    )
+    res = _run(payload, memory_dir)
+    assert res.returncode == 2, res.stderr
+    assert "feedback_provenance_or_flag_no_third_state.md" in res.stderr
+
+
+def test_class_rule_blocks_a_lesson_written_under_the_OTHER_canonical_name(memory_dir: Path):
+    """A provenance-class lesson filed as the config-SoT canonical is still a misfile."""
+    name = "feedback_config_file_is_the_sot_not_the_doc"
+    content = _feedback(name, "Quote the oracle in the same message or tag UNVERIFIED.")
+    res = _run(_write_payload(memory_dir, f"{name}.md", content), memory_dir)
+    assert res.returncode == 2, res.stderr
+    assert "Canonical file:  feedback_provenance_or_flag_no_third_state.md" in res.stderr
+    # And the config-SoT phrase under its OWN canonical name is fine.
+    ok = _feedback(name, "systemctl cat is not the system of record; the config file is.")
+    assert _run(_write_payload(memory_dir, f"{name}.md", ok), memory_dir).returncode == 0
+
+
 def test_class_rule_blocks_new_verify_before_sibling(memory_dir: Path):
     content = """---
 name: feedback_verify_before_you_say_merged

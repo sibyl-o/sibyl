@@ -120,6 +120,14 @@ module-map:
 module-map-fix:
     uv run python scripts/gen_module_map.py --apply
 
+# Rebuild the auto-memory signature index (<memory dir>/.signatures.json)
+# offline. The PreToolUse write-gate builds it lazily under a 6 s budget and
+# skips its signature rule when that budget is exceeded — run this after a
+# bulk memory edit so the gate never has to. `--report-duplicates --near 0.5`
+# on the same script is the human pass over the 21-name lesson family.
+memory-index:
+    uv run python scripts/memory_signature_index.py --rebuild
+
 # Show whether r_strategies/README.md's theme-grouped sleeve tables drift
 # from roster.toml (the single source of truth for edge/specialist-package
 # text). Exit 1 on drift.
