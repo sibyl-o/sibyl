@@ -148,3 +148,117 @@ def run(
         # sees the WARN either way.
         raise typer.Exit(0)
     raise typer.Exit(_EXIT_FOR[worst])
+
+
+# `sibyl doctor state` — the live-state ORACLE, distinct from `run`.
+#
+# `run` renders verdicts and its exit code pages. `state` renders facts (which
+# SIBYL_* flags are present, which units are enabled/active, which model is
+# production, what the ledger holds per domain, what today's date is in three
+# zones) so a session can QUOTE them instead of re-deriving them from a cheaper
+# proxy — the failure the 2026-09-08/09 transcript forensics measured in 8 of 12
+# wrong claims. Exit 0 whenever the read completed, even if a section came back
+# UNMEASURABLE (that is a fact about where you ran it, rendered as such); exit 1
+# only if the probe itself crashed, because then there is nothing to quote.
+_STATE_EXIT_OK = 0
+_STATE_EXIT_CRASHED = 1
+
+
+@doctor_app.command("state")
+def state(
+    section: list[str] = typer.Option(  # noqa: B008 - typer idiom
+        None,
+        "--section",
+        "-s",
+        help="Only these sections (repeatable): flags, units, registry, ledger, calendar.",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Full tables, machine-readable."),
+    brief: bool = typer.Option(
+        False,
+        "--brief",
+        help="The <=8 KB injectable text form (stable ordering, content sha256 footer).",
+    ),
+) -> None:
+    """Live-state oracle: what is measurably true on this host right now (values redacted)."""
+    from sibyl.doctor import StateProbe
+    from sibyl.doctor.probes.state import SECTIONS
+    from sibyl.doctor.state_brief import render_brief
+
+    wanted = list(section) if section else list(SECTIONS)
+    unknown = sorted(set(wanted) - set(SECTIONS))
+    if unknown:
+        raise typer.BadParameter(f"unknown section(s) {unknown}; valid: {', '.join(SECTIONS)}")
+
+    probe = StateProbe(sections=wanted)
+    measured_at = _utc_now_iso()
+    (result,) = run_probes([probe])
+
+    if result.error:
+        # The instrument broke. Say so on stderr in every mode and exit 1 — an
+        # injected brief that silently omitted the crash would read as "nothing
+        # to report", which is the exact failure this command exists to end.
+        typer.echo(f"sibyl doctor state: probe crashed — {result.error}", err=True)
+        if as_json:
+            typer.echo(_json.dumps({"probe": "state", "error": result.error}, indent=2))
+        elif brief:
+            typer.echo(
+                f"LIVE STATE host={probe.hostname} measured={measured_at} UNAVAILABLE: "
+                f"probe crashed ({result.error})"
+            )
+        raise typer.Exit(_STATE_EXIT_CRASHED)
+
+    text = render_brief(result.findings, host=probe.hostname, measured_at=measured_at)
+    if brief:
+        typer.echo(text, nl=False)
+    elif as_json:
+        typer.echo(
+            _json.dumps(
+                {
+                    "probe": "state",
+                    "host": probe.hostname,
+                    "measured_at": measured_at,
+                    "content_sha256": text.rstrip().rsplit("sha256=", 1)[-1],
+                    "brief_bytes": len(text.encode("utf-8")),
+                    "findings": [
+                        {
+                            "section": f.measured.get("section"),
+                            "severity": f.severity.label,
+                            "headline": f.headline,
+                            "measured": f.measured,
+                            "inferred": f.inferred,
+                        }
+                        for f in result.findings
+                    ],
+                },
+                indent=2,
+                default=str,
+            )
+        )
+    else:
+        _render_state(result.findings, probe.hostname, measured_at)
+    raise typer.Exit(_STATE_EXIT_OK)
+
+
+def _utc_now_iso() -> str:
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _render_state(findings: list, host: str, measured_at: str) -> None:
+    """Human view: every section in full (no budgets), severity-marked, sha footer."""
+    from rich.console import Console
+
+    from sibyl.doctor.state_brief import render_brief, section_text
+
+    console = Console()
+    console.print(f"[bold]— state[/bold]  host={host}  measured={measured_at}")
+    for f in findings:
+        text = section_text(f)
+        console.print(f"\n  {_MARK[f.severity]}  {f.headline}", highlight=False)
+        for line in text.lines:
+            console.print(f"      {line}", highlight=False, markup=False)
+        if f.inferred:
+            console.print(f"      [dim]inferred[/dim]  {f.inferred}", highlight=False)
+    full = render_brief(findings, host=host, measured_at=measured_at, budgets=None)
+    console.print(f"\n  {full.rstrip().splitlines()[-1]}", highlight=False)

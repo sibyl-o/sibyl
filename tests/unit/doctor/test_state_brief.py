@@ -1,0 +1,338 @@
+"""The injectable brief: bounded, stable, stamped.
+
+Three promises, each pinned: it never exceeds the cap (and says what it cut), a
+re-observation with no value change leaves the content hash alone while any
+value change moves it, and an unmeasurable section renders as UNMEASURABLE
+rather than as an empty table that reads like a clean pass.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from sibyl.doctor.probe import Finding, Severity
+from sibyl.doctor.state_brief import (
+    BRIEF_CAP_BYTES,
+    SECTION_BUDGET_BYTES,
+    parse_stamp,
+    render_brief,
+    section_text,
+    short_iso,
+    short_systemd_ts,
+)
+from unit.doctor.test_state import (
+    ENV_FILE,
+    NOW,
+    PROC,
+    FakeDb,
+    build,
+    environ,
+    running,
+    timer,
+    unit,
+)
+
+MEASURED_AT = "2026-09-10T12:00:00+00:00"
+
+
+def brief_for(probe, **kw) -> str:
+    return render_brief(probe.run(), host="testhost", measured_at=MEASURED_AT, **kw)
+
+
+def nbytes(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def fleet(n_services: int, n_timers: int) -> tuple[list[dict], list[dict]]:
+    system = [running(f"sibyl-svc-{i:03d}.service", 100 + i) for i in range(n_services)]
+    user = [timer(f"sibyl-timer-{i:03d}.timer") for i in range(n_timers)]
+    return system, user
+
+
+# ---------------------------------------------------------------------------
+# Shape
+# ---------------------------------------------------------------------------
+
+
+class TestShape:
+    def test_header_sections_and_sha_footer(self):
+        probe, _, _ = build(system=[running("sibyl-a.service", 7)])
+        text = brief_for(probe)
+        lines = text.rstrip("\n").splitlines()
+        assert lines[0].startswith("LIVE STATE host=testhost measured=2026-09-10T12:00:00+00:00 ")
+        assert [ln.split()[1] for ln in lines if ln.startswith("## ")] == [
+            "flags",
+            "units",
+            "registry",
+            "ledger",
+            "calendar",
+        ]
+        assert lines[-1].startswith("sha256=") and len(lines[-1]) == len("sha256=") + 64
+        assert text.endswith("\n")
+
+    def test_every_section_header_carries_its_own_observation_stamp(self):
+        probe, _, _ = build()
+        for line in brief_for(probe).splitlines():
+            if line.startswith("## "):
+                assert " observed=2026-09-10T12:00:00" in line, line
+
+    def test_keys_are_sorted_within_sections(self):
+        files = {
+            ENV_FILE: "SIBYL_Z=1\nSIBYL_A=1\nSIBYL_M=1\n",
+            f"{PROC}/7/environ": environ("SIBYL_M=1"),
+        }
+        probe, _, _ = build(system=[running("sibyl-a.service", 7)], files=files)
+        text = brief_for(probe)
+        flag_lines = [ln.split()[0] for ln in text.splitlines() if ln.startswith("SIBYL_")]
+        assert flag_lines == sorted(flag_lines) == ["SIBYL_A", "SIBYL_M", "SIBYL_Z"]
+        domain_lines = [
+            ln.split()[0] for ln in text.splitlines() if ln.split(" ", 1)[-1].startswith("rows=")
+        ]
+        assert domain_lines == sorted(domain_lines)
+
+    def test_flag_line_shows_presence_and_source_never_value(self):
+        files = {
+            ENV_FILE: "SIBYL_A=hunter2\n",
+            f"{PROC}/7/environ": environ("SIBYL_A=hunter2", "SIBYL_UNIT_ONLY=1"),
+        }
+        probe, _, _ = build(system=[running("sibyl-a.service", 7)], files=files)
+        text = brief_for(probe)
+        assert "SIBYL_A file=set units=1/1[sibyl-a]" in text
+        assert "SIBYL_UNIT_ONLY file=unset units=1/1[sibyl-a]" in text
+        assert "hunter2" not in text
+
+    def test_unmeasurable_section_renders_as_unmeasurable_not_empty(self):
+        probe, _, _ = build(absent=True)
+        text = brief_for(probe)
+        units_block = text.split("## units")[1].split("## registry")[0]
+        assert "ERROR" in units_block
+        assert "UNMEASURABLE system:" in units_block and "UNMEASURABLE user:" in units_block
+        assert "not found on PATH" in units_block
+
+    def test_calendar_lines_name_the_retrain_timers(self):
+        probe, _, _ = build(
+            system=[timer("sibyl-retrain-equities.timer")],
+            user=[timer("sibyl-retrain-dl-experts.timer", active=False)],
+        )
+        text = brief_for(probe)
+        assert (
+            "timer sibyl-retrain-equities.timer[system] enabled active/waiting "
+            "next=2026-09-12 12:00 EDT last=2026-09-05 12:08 EDT"
+        ) in text
+        assert (
+            "timer sibyl-retrain-dl-experts.timer[user] disabled inactive/dead next=- last=-"
+            in text
+        )
+        assert "fomc next=2026-09-16T18:00Z" in text
+        assert "civil america_chicago=2026-09-10 america_new_york=2026-09-10 utc=2026-09-10" in text
+
+
+# ---------------------------------------------------------------------------
+# Cap
+# ---------------------------------------------------------------------------
+
+
+class TestCap:
+    def test_never_exceeds_the_cap_and_says_what_it_cut(self):
+        system, user = fleet(120, 200)
+        probe, _, _ = build(system=system, user=user)
+        text = brief_for(probe)
+        assert nbytes(text) <= BRIEF_CAP_BYTES
+        assert "[truncated: " in text and "more units not shown; full table in --json]" in text
+        # Count is honest: shown + dropped == units the section had.
+        units_block = text.split("## units")[1].split("## registry")[0]
+        shown = sum(1 for ln in units_block.splitlines() if ln.startswith(("running ", "timer ")))
+        dropped = int(units_block.split("[truncated: ")[1].split(" ")[0])
+        assert shown + dropped == 120 + 200
+        assert text.rstrip().splitlines()[-1].startswith("sha256=")
+
+    def test_section_budget_bounds_its_block(self):
+        system, user = fleet(120, 200)
+        probe, _, _ = build(system=system, user=user)
+        text = brief_for(probe)
+        units_block = "## units" + text.split("## units")[1].split("## registry")[0]
+        assert nbytes(units_block) <= SECTION_BUDGET_BYTES["units"]
+
+    def test_small_fleet_is_not_truncated(self):
+        probe, _, _ = build(system=[running("sibyl-a.service", 1)], user=[timer("sibyl-t.timer")])
+        assert "[truncated" not in brief_for(probe)
+
+    def test_two_hundred_both_scope_twins_do_not_blank_the_units_section(self):
+        """gmk 2026-09-10: 200 unit files exist in both scopes. Rendered as one
+        line of names that alone exceeded the budget, the section showed NOTHING
+        but a truncation notice — the count is the fact, the names are in --json."""
+        twins = [running(f"sibyl-twin-{i:03d}.service", 1000 + i) for i in range(200)]
+        system = [*twins, running("sibyl-only.service", 5)]
+        user = [unit(t["name"], unit_file_state="disabled") for t in twins]
+        probe, _, _ = build(system=system, user=user)
+        text = brief_for(probe)
+        units_block = text.split("## units")[1].split("## registry")[0]
+        (both_line,) = [ln for ln in units_block.splitlines() if ln.startswith("both-scopes: ")]
+        assert both_line.startswith("both-scopes: 200 (sibyl-twin-000.service, ")
+        assert both_line.endswith(", +195 more)")
+        assert nbytes(both_line) < 200
+        assert "running sibyl-only[system]" in units_block
+        assert "services not running: 200 (disabled/inactive=200)" in units_block
+
+    def test_summary_lines_survive_truncation_and_the_count_is_exact(self):
+        system, user = fleet(120, 200)
+        system.append({**running("sibyl-dead.service", 0), "active": "inactive", "sub": "dead"})
+        probe, _, _ = build(system=system, user=user)
+        text = brief_for(probe)
+        units_block = text.split("## units")[1].split("## registry")[0]
+        assert "services not running: 1 (enabled/inactive=1)" in units_block
+        shown = sum(1 for ln in units_block.splitlines() if ln.startswith(("running ", "timer ")))
+        dropped = int(units_block.split("[truncated: ")[1].split(" ")[0])
+        assert shown + dropped == 320
+
+    def test_calendar_with_four_timer_rows_is_not_truncated(self):
+        """gmk 2026-09-10: both retrain timers exist in both scopes (4 rows) and
+        the 700-byte budget cut the fourth — the one that carried the next fire."""
+        from datetime import UTC as _UTC
+
+        from unit.doctor.test_state import FakeDb
+
+        kickoff = datetime(2026, 9, 11, 0, 35, tzinfo=_UTC)
+        db = FakeDb(
+            nfl_future={"db_now": NOW, "future_games": 271, "next_kickoff": kickoff},
+            nfl_next={"game_id": "2026_01_SF_LA", "season": 2026, "week": 1, "kickoff": kickoff},
+        )
+        probe, _, _ = build(
+            system=[
+                timer("sibyl-retrain-equities.timer"),
+                timer("sibyl-retrain-dl-experts.timer", active=False),
+            ],
+            user=[
+                timer("sibyl-retrain-equities.timer", active=False),
+                timer("sibyl-retrain-dl-experts.timer", active=False),
+            ],
+            db=db,
+        )
+        text = brief_for(probe)
+        calendar_block = text.split("## calendar")[1]
+        assert "[truncated" not in calendar_block
+        assert calendar_block.count("\ntimer sibyl-retrain-") == 4
+
+    def test_global_guard_engages_on_a_tiny_cap(self):
+        probe, _, _ = build(system=[running("sibyl-a.service", 1)])
+        text = brief_for(probe, cap=700)
+        assert nbytes(text) <= 700
+        assert "[brief truncated: " in text
+        assert text.rstrip().splitlines()[-1].startswith("sha256=")
+
+    def test_no_budgets_renders_every_unit(self):
+        system, user = fleet(120, 200)
+        probe, _, _ = build(system=system, user=user)
+        text = brief_for(probe, budgets=None, cap=10**6)
+        assert "[truncated" not in text
+        assert text.count("\nrunning sibyl-svc-") == 120
+        assert text.count("\ntimer sibyl-timer-") == 200
+
+
+# ---------------------------------------------------------------------------
+# Content hash
+# ---------------------------------------------------------------------------
+
+
+class TestContentHash:
+    def _sha(self, text: str) -> str:
+        return parse_stamp(text)[1]
+
+    def test_reobservation_without_value_change_keeps_the_hash(self):
+        a, _, _ = build(now=NOW, system=[running("sibyl-a.service", 7)])
+        b, _, _ = build(now=NOW + timedelta(hours=3), system=[running("sibyl-a.service", 7)])
+        text_a = render_brief(a.run(), host="h", measured_at="2026-09-10T12:00:00+00:00")
+        text_b = render_brief(b.run(), host="h", measured_at="2026-09-10T15:00:00+00:00")
+        assert text_a != text_b, "the observation stamps must differ"
+        assert self._sha(text_a) == self._sha(text_b)
+
+    def test_a_value_change_moves_the_hash(self):
+        a, _, _ = build(system=[running("sibyl-a.service", 7)])
+        b, _, _ = build(system=[running("sibyl-a.service", 7, unit_file_state="disabled")])
+        assert self._sha(brief_for(a)) != self._sha(brief_for(b))
+
+    def test_a_flag_appearing_moves_the_hash(self):
+        a, _, _ = build(files={ENV_FILE: "SIBYL_A=1\n"})
+        b, _, _ = build(files={ENV_FILE: "SIBYL_A=1\nSIBYL_B=1\n"})
+        assert self._sha(brief_for(a)) != self._sha(brief_for(b))
+
+    def test_db_clock_alone_does_not_move_the_hash(self):
+        """``db_now`` is a timestamp, rendered in the header, excluded from the hash."""
+        # Two probes, one row set, but different db_now on the ledger rows.
+        rows_a = [{"domain": "crypto", "db_now": NOW, "rows": 1, "settled": 1, "unsettled": 0}]
+        rows_b = [
+            {
+                "domain": "crypto",
+                "db_now": NOW + timedelta(days=1),
+                "rows": 1,
+                "settled": 1,
+                "unsettled": 0,
+            }
+        ]
+        a, _, _ = build(db=FakeDb(ledger_rows=rows_a))
+        b, _, _ = build(db=FakeDb(ledger_rows=rows_b))
+        assert self._sha(brief_for(a)) == self._sha(brief_for(b))
+
+    def test_hash_covers_what_was_actually_rendered_after_truncation(self):
+        system, user = fleet(120, 200)
+        probe, _, _ = build(system=system, user=user)
+        text = brief_for(probe)
+        # Re-rendering the same findings reproduces the same bytes and hash.
+        assert brief_for(probe) == text
+
+    def test_parse_stamp_roundtrip_and_unknown(self):
+        probe, _, _ = build()
+        text = brief_for(probe)
+        measured, sha = parse_stamp(text)
+        assert measured == MEASURED_AT
+        assert len(sha) == 64 and text.rstrip().endswith(sha)
+        assert parse_stamp("not a brief") == ("unknown", "unknown")
+
+
+# ---------------------------------------------------------------------------
+# Value compaction
+# ---------------------------------------------------------------------------
+
+
+class TestCompaction:
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("Mon 2026-09-07 15:51:46 EDT", "2026-09-07 15:51 EDT"),
+            ("", "-"),
+            (None, "-"),
+            ("weird", "weird"),
+        ],
+    )
+    def test_short_systemd_ts(self, raw, expected):
+        assert short_systemd_ts(raw) == expected
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("2026-08-01T12:34:56.789+00:00", "2026-08-01T12:34Z"),
+            ("2026-08-01T12:34:56+00:00", "2026-08-01T12:34Z"),
+            ("2026-09-12T16:00:14-04:00", "2026-09-12T16:00-04:00"),
+            ("2026-08-01T12:34:56", "2026-08-01T12:34"),
+            ("2026-08-01", "2026-08-01"),
+            (None, "-"),
+        ],
+    )
+    def test_short_iso(self, raw, expected):
+        assert short_iso(raw) == expected
+
+    def test_unknown_section_falls_back_to_the_headline(self):
+        f = Finding(
+            probe="state",
+            severity=Severity.OK,
+            headline="something new",
+            measured={"section": "novel", "observed_at": "t", "n": 1},
+        )
+        text = section_text(f)
+        assert text.section == "novel" and text.header == "something new" and text.lines == []
+
+
+def test_now_fixture_is_aware():
+    assert NOW.tzinfo is UTC and isinstance(NOW, datetime)

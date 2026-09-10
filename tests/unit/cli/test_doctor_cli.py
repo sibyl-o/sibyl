@@ -106,3 +106,136 @@ def test_json_reports_the_severity_the_exit_code_hid():
     (payload,) = json.loads(result.output)
     assert payload["severity"] == "WARN"
     assert payload["findings"][0]["measured"] == {"n": 1}
+
+
+# ---------------------------------------------------------------------------
+# `sibyl doctor state` — the oracle has its own exit contract
+# ---------------------------------------------------------------------------
+#
+# `run` pages on severity. `state` exists to be QUOTED, so an UNMEASURABLE
+# section (an ERROR finding) is a completed read and exits 0 — the brief says
+# which sections are gmk-only. Only a crashed probe exits 1, because then there
+# is nothing to quote.
+
+
+class _FakeStateProbe:
+    name = "state"
+    summary = "test double"
+    hostname = "testhost"
+    findings: list = []
+    crash: Exception | None = None
+
+    def __init__(self, *, sections=None):
+        self.sections = sections
+
+    def run(self):
+        if self.crash is not None:
+            raise self.crash
+        return list(self.findings)
+
+
+def _state_findings(severity: Severity) -> list[Finding]:
+    return [
+        Finding(
+            probe="state",
+            severity=severity,
+            headline="units: synthetic",
+            measured={
+                "section": "units",
+                "observed_at": "2026-09-10T12:00:00+00:00",
+                "system_units": 1,
+                "user_units": 0,
+                "units": [],
+                "unmeasurable": {},
+                "unmeasurable_count": 0,
+            },
+            inferred="synthetic",
+        )
+    ]
+
+
+def _invoke_state(findings, args=(), crash=None):
+    import sibyl.doctor as doctor_pkg
+
+    runner = CliRunner()
+    monkey = pytest.MonkeyPatch()
+    try:
+        fake = type("Fake", (_FakeStateProbe,), {"findings": findings, "crash": crash})
+        monkey.setattr(doctor_pkg, "StateProbe", fake)
+        return runner.invoke(root_app, ["doctor", "state", *args])
+    finally:
+        monkey.undo()
+
+
+def test_state_brief_exits_zero_even_when_a_section_is_unmeasurable():
+    result = _invoke_state(_state_findings(Severity.ERROR), ["--brief"])
+    assert result.exit_code == 0, result.output
+    lines = result.output.rstrip("\n").splitlines()
+    assert lines[0].startswith("LIVE STATE host=testhost measured=")
+    assert lines[-1].startswith("sha256=")
+    assert "## units observed=2026-09-10T12:00:00+00:00 ERROR" in result.output
+
+
+def test_state_brief_is_under_the_cap():
+    result = _invoke_state(_state_findings(Severity.OK), ["--brief"])
+    assert len(result.output.encode("utf-8")) <= 8192
+
+
+def test_state_json_carries_sections_and_content_sha():
+    result = _invoke_state(_state_findings(Severity.OK), ["--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["probe"] == "state" and payload["host"] == "testhost"
+    assert len(payload["content_sha256"]) == 64
+    assert payload["findings"][0]["section"] == "units"
+    assert payload["findings"][0]["severity"] == "OK"
+    assert payload["findings"][0]["measured"]["system_units"] == 1
+
+
+def test_state_human_view_exits_zero_and_shows_the_sha():
+    result = _invoke_state(_state_findings(Severity.OK))
+    assert result.exit_code == 0, result.output
+    assert "sha256=" in result.output
+
+
+def test_state_crash_exits_one_and_says_so_in_brief_mode():
+    result = _invoke_state([], ["--brief"], crash=RuntimeError("instrument broke"))
+    assert result.exit_code == 1
+    assert "UNAVAILABLE: probe crashed (RuntimeError: instrument broke)" in result.output
+
+
+def test_state_crash_exits_one_in_json_mode():
+    result = _invoke_state([], ["--json"], crash=RuntimeError("boom"))
+    assert result.exit_code == 1
+    # The crash notice goes to stderr; stdout stays parseable JSON.
+    assert json.loads(result.stdout)["error"] == "RuntimeError: boom"
+    assert "probe crashed" in result.stderr
+
+
+def test_state_rejects_an_unknown_section():
+    result = _invoke_state(_state_findings(Severity.OK), ["--section", "nope"])
+    assert result.exit_code == 2
+    assert "unknown section" in result.output
+
+
+def test_state_passes_requested_sections_to_the_probe():
+    seen = {}
+
+    class Spy(_FakeStateProbe):
+        findings = _state_findings(Severity.OK)
+
+        def __init__(self, *, sections=None):
+            seen["sections"] = sections
+
+    import sibyl.doctor as doctor_pkg
+
+    monkey = pytest.MonkeyPatch()
+    try:
+        monkey.setattr(doctor_pkg, "StateProbe", Spy)
+        result = CliRunner().invoke(
+            root_app, ["doctor", "state", "--section", "units", "-s", "flags", "--json"]
+        )
+    finally:
+        monkey.undo()
+    assert result.exit_code == 0, result.output
+    assert seen["sections"] == ["units", "flags"]
