@@ -15,21 +15,34 @@ summary to stdout only when something is flagged, and appends one JSON line
 Step-5 telemetry harvester.
 
 ALGORITHM
-  1. message = payload ``last_assistant_message`` (Stop carries it), else the
-     final assistant turn reconstructed from ``transcript_path``.
-  2. Code regions = fenced ``` blocks + inline `spans`. A region "looks like
-     tool output" when it contains a ``$``-prefixed command, a ``name=value``
-     assignment, a ``file:line`` reference, or a ``| a | b |`` table row.
+  1. message = payload ``last_assistant_message`` (or ``lastAssistantMessage``),
+     else the final assistant turn reconstructed from ``transcript_path``. No
+     message at all ⇒ one stderr note and exit 0 — the lint is SKIPPED, never
+     silently vacuous.
+  2. Code regions = fenced ``` blocks + inline `spans`. A FENCED block is a
+     quoted tool result when it contains a ``$``-prefixed command line, a
+     ``name=value`` assignment, a ``file:line`` reference, or a ``| a | b |``
+     table row. An INLINE span qualifies only with a ``$ `` prefix or a
+     ``file.ext:N`` reference — `` `timeout=30` `` and `` `x=1` `` are
+     decoration, not evidence (the oracle brief's lines ARE key=value, so the
+     shape is right for fenced quotes and wrong for inline spans).
   3. Prose = the message with code regions masked (offsets preserved). Split
      into sentences. A sentence is an ASSERTION when it matches any regex in
      ``citation_lint_vocab.txt``.
-  4. An assertion is CITED when (a) the token ``UNVERIFIED`` (bracketed or
-     bare) occurs within 200 chars of the match, OR (b) the SAME message holds
-     a tool-output-looking code region. Everything else is flagged.
+  4. An assertion is CITED when (a) the word ``UNVERIFIED`` (word-bounded;
+     ``[UNVERIFIED]`` or bare) occurs in the SAME sentence — put the tag
+     before the full stop — OR (b) a tool-output region's span lies within the
+     assertion's PARAGRAPH (blank-line delimited) or within ±400 characters of
+     the match. Evidence is attached to the claim, never to the message: a
+     quote in paragraph 1 does not excuse a claim in paragraph 3.
 
 Exit: always 0. Bypass: ``SIBYL_CITATION_LINT_DISABLE=1``.
-``--self-test`` runs five canned messages (two clean, three that must flag)
-and exits 1 on any mismatch.
+``--self-test`` runs the canned messages below (clean and must-flag) and
+exits 1 on any mismatch.
+
+Hooks registered for one event run in PARALLEL, not in settings order; this
+one shares Stop with ``sync_stats.py --check`` and ``persist_nudge.sh`` and
+depends on neither.
 """
 
 from __future__ import annotations
@@ -47,21 +60,27 @@ import _claude_hook_common as common  # noqa: E402
 
 HOOK = "citation_lint"
 VOCAB_PATH = Path(__file__).resolve().parent / "citation_lint_vocab.txt"
-UNVERIFIED_WINDOW = 200
+EVIDENCE_WINDOW = 400
 MAX_SAMPLES = 5
 SAMPLE_LEN = 120
 
 _FENCE = re.compile(r"```.*?```", re.DOTALL)
 _INLINE = re.compile(r"`[^`\n]+`")
-_UNVERIFIED = re.compile(r"\[?UNVERIFIED\]?")
+_UNVERIFIED = re.compile(r"\bUNVERIFIED\b")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+_PARAGRAPH_SPLIT = re.compile(r"\n[ \t]*\n")
 
-#: Shapes that mark a code region as a QUOTED TOOL RESULT rather than decoration.
-_TOOL_OUTPUT_SHAPES = (
+#: Shapes that mark a FENCED region as a QUOTED TOOL RESULT rather than decoration.
+_FENCED_SHAPES = (
     re.compile(r"(^|\n)\s*\$\s+\S"),  # $-prefixed command
     re.compile(r"\b[A-Za-z_][A-Za-z0-9_.-]*\s?=\s?\S"),  # name=value / name = value
     re.compile(r"\S+\.[A-Za-z0-9]+:\d+"),  # file.ext:line
     re.compile(r"(^|\n)\s*\|[^\n]*\|"),  # | table | row |
+)
+#: An INLINE span qualifies only as a command echo or a file:line reference.
+_INLINE_SHAPES = (
+    re.compile(r"\A\s*\$\s+\S"),
+    re.compile(r"\S+\.[A-Za-z0-9]+:\d+"),
 )
 
 
@@ -76,58 +95,77 @@ def load_vocab(path: Path = VOCAB_PATH) -> list[re.Pattern[str]]:
 
 
 def _is_comment(line: str) -> bool:
-    """``# text`` / ``##`` / bare ``#`` are comments; ``#\\d{3,5}\\b`` is a regex."""
-    return line == "#" or line.startswith("# ") or line.startswith("##")
+    """Only a ``##``-prefixed line is a comment; ANY other non-blank line is a regex
+    (so a pattern starting with a single ``#`` is never swallowed, and a ``#TODO``
+    typo is a loud regex-compile error rather than a silent no-op)."""
+    return line.startswith("##")
 
 
-def looks_like_tool_output(region: str) -> bool:
+def looks_like_tool_output(region: str, fenced: bool) -> bool:
     inner = region.strip("`")
-    return any(p.search(inner) for p in _TOOL_OUTPUT_SHAPES)
+    shapes = _FENCED_SHAPES if fenced else _INLINE_SHAPES
+    return any(p.search(inner) for p in shapes)
 
 
 @dataclass
 class LintResult:
     n_assertions: int = 0
     flagged: list[str] = field(default_factory=list)
-    has_tool_output_region: bool = False
+    tool_regions: list[tuple[int, int]] = field(default_factory=list)
 
     @property
     def n_flagged(self) -> int:
         return len(self.flagged)
 
+    @property
+    def has_tool_output_region(self) -> bool:
+        return bool(self.tool_regions)
 
-def _mask(text: str, pattern: re.Pattern[str]) -> tuple[str, bool]:
-    """Blank every match (offset-preserving); report whether any looked like tool output."""
-    any_tool = False
+
+def _mask(text: str, pattern: re.Pattern[str], fenced: bool) -> tuple[str, list[tuple[int, int]]]:
+    """Blank every match (offset-preserving); return the spans that looked like tool output."""
+    spans: list[tuple[int, int]] = []
 
     def _sub(m: re.Match[str]) -> str:
-        nonlocal any_tool
-        if looks_like_tool_output(m.group(0)):
-            any_tool = True
+        if looks_like_tool_output(m.group(0), fenced):
+            spans.append((m.start(), m.end()))
         return " " * len(m.group(0))
 
-    return pattern.sub(_sub, text), any_tool
+    return pattern.sub(_sub, text), spans
+
+
+def _spans(text: str, splitter: re.Pattern[str]) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    for m in splitter.finditer(text):
+        if m.start() > pos:
+            spans.append((pos, m.start()))
+        pos = m.end()
+    if pos < len(text):
+        spans.append((pos, len(text)))
+    return spans
+
+
+def _evidence_near(hit: int, paragraph: tuple[int, int], regions: list[tuple[int, int]]) -> bool:
+    ps, pe = paragraph
+    for rs, re_ in regions:
+        if rs < pe and re_ > ps:  # overlaps the assertion's paragraph
+            return True
+        if rs <= hit + EVIDENCE_WINDOW and re_ >= hit - EVIDENCE_WINDOW:
+            return True
+    return False
 
 
 def lint_message(message: str, vocab: list[re.Pattern[str]]) -> LintResult:
     res = LintResult()
     if not message.strip():
         return res
-    prose, tool_a = _mask(message, _FENCE)
-    prose, tool_b = _mask(prose, _INLINE)
-    res.has_tool_output_region = tool_a or tool_b
+    prose, fenced_regions = _mask(message, _FENCE, fenced=True)
+    prose, inline_regions = _mask(prose, _INLINE, fenced=False)
+    res.tool_regions = sorted(fenced_regions + inline_regions)
+    paragraphs = _spans(message, _PARAGRAPH_SPLIT)
 
-    # Sentence spans over the masked prose (offsets == original offsets).
-    spans: list[tuple[int, int]] = []
-    pos = 0
-    for m in _SENTENCE_SPLIT.finditer(prose):
-        if m.start() > pos:
-            spans.append((pos, m.start()))
-        pos = m.end()
-    if pos < len(prose):
-        spans.append((pos, len(prose)))
-
-    for start, end in spans:
+    for start, end in _spans(prose, _SENTENCE_SPLIT):
         sentence = prose[start:end]
         if not sentence.strip():
             continue
@@ -139,11 +177,11 @@ def lint_message(message: str, vocab: list[re.Pattern[str]]) -> LintResult:
         if not hit:
             continue
         res.n_assertions += 1
-        abs_pos = start + hit.start()
-        lo, hi = max(0, abs_pos - UNVERIFIED_WINDOW), abs_pos + UNVERIFIED_WINDOW
-        if _UNVERIFIED.search(message[lo:hi]):
+        if _UNVERIFIED.search(sentence):
             continue
-        if res.has_tool_output_region:
+        abs_pos = start + hit.start()
+        paragraph = next((p for p in paragraphs if p[0] <= abs_pos < p[1]), (start, end))
+        if _evidence_near(abs_pos, paragraph, res.tool_regions):
             continue
         clean = " ".join(sentence.split())
         res.flagged.append(clean[:SAMPLE_LEN] + ("…" if len(clean) > SAMPLE_LEN else ""))
@@ -160,9 +198,10 @@ def summary_line(res: LintResult) -> str:
 
 
 def message_from_payload(payload: dict) -> str:
-    msg = payload.get("last_assistant_message")
-    if isinstance(msg, str) and msg.strip():
-        return msg
+    for key in ("last_assistant_message", "lastAssistantMessage"):
+        msg = payload.get(key)
+        if isinstance(msg, str) and msg.strip():
+            return msg
     tp = common.transcript_path(payload)
     if tp is None:
         return ""
@@ -175,6 +214,7 @@ def run_hook() -> int:
     payload = common.read_payload()
     message = message_from_payload(payload)
     if not message:
+        print(f"[{HOOK}] no message in payload/transcript — lint skipped", file=sys.stderr)
         return 0
     res = lint_message(message, load_vocab())
     if res.n_flagged == 0:
@@ -195,6 +235,8 @@ def run_hook() -> int:
 
 # ── self-test ───────────────────────────────────────────────────────
 
+_FILLER = "The deploy notes follow in the runbook and nothing here names a unit. " * 8
+
 SELF_TEST_CASES: list[tuple[str, str, int]] = [
     (
         "clean: quoted oracle",
@@ -207,6 +249,11 @@ SELF_TEST_CASES: list[tuple[str, str, int]] = [
         "I believe sibyl-dispatch-listener.service is active on gmk [UNVERIFIED] — "
         "I have not run systemctl this session. The flag SIBYL_CRYPTO_V18_DENSITY= is "
         "probably unset [UNVERIFIED].",
+        0,
+    ),
+    (
+        "clean: $-prefixed inline span cites its own sentence",
+        "Per `$ systemctl is-active sibyl-foo.service` → active, sibyl-foo.service is up.",
         0,
     ),
     (
@@ -226,6 +273,17 @@ SELF_TEST_CASES: list[tuple[str, str, int]] = [
         "since #1858.",
         1,
     ),
+    (
+        "flag: quote in paragraph 1 does not excuse a claim in paragraph 3",
+        'The oracle for #2147:\n\n```\n$ gh pr view 2147 --json state\n{"state":"MERGED"}\n```'
+        f"\n\n{_FILLER}\n\nSo #2112 is merged too and the survey is stale.",
+        1,
+    ),
+    (
+        "flag: inline x=1 span does not excuse",
+        "The env carries `x=1`, so sibyl-foo.service is active on gmk.",
+        1,
+    ),
 ]
 
 
@@ -237,7 +295,7 @@ def self_test() -> int:
         res = lint_message(msg, vocab)
         status = "PASS" if res.n_flagged == expected else "FAIL"
         ok &= status == "PASS"
-        print(f"  {status}  {name:<48} expected={expected} got={res.n_flagged}")
+        print(f"  {status}  {name:<64} expected={expected} got={res.n_flagged}")
         for s in res.flagged:
             print(f"          ↳ {s}")
     print("RESULT:", "all self-test cases pass" if ok else "MISMATCH")
