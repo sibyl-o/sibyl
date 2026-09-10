@@ -39,11 +39,21 @@ that ends before a log's first row is indistinguishable from "hook not yet
 installed" and renders ``n/a``; a week at or after the first row with no rows
 is a measured ``0``.
 
-``operator_minutes`` IS A PROXY: per local day, last operator message minus
-first operator message, summed over the days in the week. It ignores gaps
-inside a day and splits a session that crosses local midnight. Days and ISO
-weeks are bucketed in ``--tz`` (default ``America/New_York`` — the operator's
-day, not the transcripts' UTC; ADR-029 "today is three different days").
+``operator_minutes`` IS ENGAGED TIME, NOT A SPAN (panel round 1, A1): per
+local day, operator messages are sorted and the consecutive gaps summed, each
+gap capped at ``IDLE_CAP_MIN`` (30) minutes — a 09:00 message followed by one
+at 23:00 contributes 30, not 840; a single message contributes 0. The basis is
+stamped into every row as ``op_min_basis`` and the per-day figures ride the
+``--json`` rows as ``operator_minutes_by_day`` (sorted). Days and ISO weeks are
+bucketed in ``--tz`` (default ``America/New_York`` — the operator's day, not
+the transcripts' UTC; ADR-029 "today is three different days").
+
+WHICH ``type: user`` RECORDS ARE THE OPERATOR. Claude Code writes harness
+turns as ``type: user`` too. ``_is_operator_message`` excludes them by the
+flags (``isMeta``/``isCompactSummary``/``isSidechain``), by structure (a
+``tool_result`` block, empty text) and by the prefixes of the shapes READ FROM
+THE LIVE TRANSCRIPTS on 2026-09-10 (``_HARNESS_PREFIXES``); structure decides,
+never a substring — there is no pre-filter.
 
 OUTPUT. A markdown table on stdout (``--json`` for the raw rows). ``--append``
 also writes one JSON line per week to ``<state>/context_telemetry.jsonl``,
@@ -89,8 +99,38 @@ _SSH_GMK = re.compile(r"\bssh\s+(?:-\S+\s+)*(?:\S+@)?\S*gmk\S*")
 _GMK_FACT = re.compile(r"systemctl|/etc/sibyl/env|count_dl_experts|alpha_event_ledger")
 _UNVERIFIED = re.compile(r"\bUNVERIFIED\b")
 _OVERRIDE = re.compile(r"SIBYL_ACTION_PREDICATES_DISABLE=")
-#: Harness-generated "user" turns that are not the operator typing.
-_PSEUDO_USER_PREFIXES = ("<command-name>", "<local-command-stdout>", "<local-command-stderr>")
+#: A gap between two operator messages longer than this is idle, and counts
+#: exactly this much (the 4-leg majority on 30; OpenAI's formula verbatim:
+#: ``sum(min(next_ts - ts, timedelta(minutes=30)) …)``).
+IDLE_CAP_MIN = 30
+OP_MIN_BASIS = f"engaged-{IDLE_CAP_MIN}"
+#: Harness-generated ``type: user`` records that are NOT the operator typing.
+#: Every prefix was read from a REAL record in the live state dir
+#: (``~/.claude/projects/-Users-dro-rice-sibyl``, 4 top-level transcripts,
+#: 2026-09-10 — the M1 measurement in PR #2170's panel fold):
+#:
+#: * ``<task-notification>``   533 rows, carries NO ``isMeta`` flag — a
+#:   background task's result delivered as a user turn (the biggest contaminant)
+#: * ``<local-command-stdout>``  13 rows, no flag — a slash command's echo
+#: * ``[Request interrupted``    10 rows, no flag, list-of-text content
+#: * ``<local-command-caveat>``  14 rows, ``isMeta`` — the flag catches it; kept
+#: * ``<system-reminder>``        1 row,  ``isMeta`` — same
+#: * ``<local-command-stderr>``   0 rows live; the sibling of ``-stdout``
+#:
+#: NOT excluded by prefix: ``<command-name>``/``<command-message>`` (20 rows) are
+#: the operator's own slash commands (``/model``, ``/sync``) and count as
+#: activity — the harness-loaded skill that shares those tags carries
+#: ``isMeta`` and is excluded by the flag. Empty content (Grok's case), "The
+#: user hasn't heard from you" and ``<user-prompt-submit-hook>`` were NOT found
+#: live; empty text is still refused by structure.
+_HARNESS_PREFIXES = (
+    "<task-notification>",
+    "<local-command-stdout>",
+    "<local-command-stderr>",
+    "<local-command-caveat>",
+    "<system-reminder>",
+    "[Request interrupted",
+)
 
 #: Metric keys in table order, with their short table headers.
 COLUMNS: tuple[tuple[str, str], ...] = (
@@ -164,47 +204,57 @@ class TranscriptStats:
     parse_errors: int = 0
 
 
-def _want(line: bytes) -> bool:
-    """Cheap pre-filter: skip tool_result lines that carry nothing we count.
-
-    Purely an optimisation — every line that survives is parsed and classified
-    by structure, so a false positive costs time, never correctness.
-    """
-    if b"compact_boundary" in line or b"tool_use" in line or b"UNVERIFIED" in line:
-        return True
-    return b"tool_result" not in line
-
-
 def _content(rec: dict[str, Any]) -> Any:
     msg = rec.get("message")
     return msg.get("content") if isinstance(msg, dict) else None
 
 
-def _is_operator_message(rec: dict[str, Any]) -> bool:
-    if rec.get("isMeta") or rec.get("isCompactSummary") or rec.get("isSidechain"):
-        return False
-    content = _content(rec)
+def _text_of(content: Any) -> str | None:
+    """The text of a message body; ``None`` when it is (or carries) a tool_result."""
     if isinstance(content, str):
-        text = content
-    elif isinstance(content, list):
+        return content
+    if isinstance(content, list):
         if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
-            return False
-        text = "".join(
+            return None
+        return "".join(
             str(b.get("text", ""))
             for b in content
             if isinstance(b, dict) and b.get("type") == "text"
         )
-    else:
+    return None
+
+
+def _is_operator_message(rec: dict[str, Any]) -> bool:
+    """A ``type: user`` record the OPERATOR typed — flags, then structure, then
+    the live harness prefixes (``_HARNESS_PREFIXES``). Non-empty text required."""
+    if rec.get("isMeta") or rec.get("isCompactSummary") or rec.get("isSidechain"):
         return False
-    return not text.lstrip().startswith(_PSEUDO_USER_PREFIXES)
+    text = _text_of(_content(rec))
+    if text is None:
+        return False
+    stripped = text.strip()
+    if not stripped:
+        return False
+    return not stripped.startswith(_HARNESS_PREFIXES)
+
+
+def engaged_minutes(stamps: list[datetime], cap_min: float = IDLE_CAP_MIN) -> float:
+    """Sum of consecutive gaps between sorted stamps, each capped at ``cap_min``.
+
+    One stamp → 0. Two stamps 40 min apart → 30. 09:00 / 09:10 / 23:00 → 40
+    (10 + the 830-minute gap capped to 30).
+    """
+    ordered = sorted(stamps)
+    return sum(
+        min((b - a).total_seconds() / 60, cap_min)
+        for a, b in zip(ordered, ordered[1:], strict=False)
+    )
 
 
 def parse_transcript(path: Path, sidechain: bool) -> TranscriptStats:
     stats = TranscriptStats(path=path, sidechain=sidechain)
     with path.open("rb") as fh:
         for line in fh:
-            if not _want(line):
-                continue
             try:
                 rec = json.loads(line)
             except (json.JSONDecodeError, UnicodeDecodeError):
@@ -496,6 +546,8 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
     row: dict[str, Any] = {key: None for key in METRIC_KEYS}
     row["week"] = monday.isoformat()
     row["week_end"] = (monday + timedelta(days=6)).isoformat()
+    row["op_min_basis"] = OP_MIN_BASIS
+    row["operator_minutes_by_day"] = None
 
     have_transcripts = bool(inputs.transcripts)
     if have_transcripts:
@@ -518,12 +570,11 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
                 if _in_week(local_date(ts, tz), monday, through):
                     panel_calls += 1
                     panel_kb += kb
-        minutes = 0.0
-        for stamps in by_day.values():
-            minutes += (max(stamps) - min(stamps)).total_seconds() / 60
+        by_day_minutes = {d: engaged_minutes(stamps) for d, stamps in sorted(by_day.items())}
         row.update(
             sessions=sessions,
-            operator_minutes=round(minutes),
+            operator_minutes=round(sum(by_day_minutes.values())),
+            operator_minutes_by_day={d.isoformat(): round(m) for d, m in by_day_minutes.items()},
             compactions=compactions,
             unverified_tags=unverified,
             overrides=overrides,
@@ -653,7 +704,8 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
             else " (subagents excluded)"
         ),
         "n/a = input absent (or the week predates a fires-only log's first row) — never a 0.",
-        "op_min = proxy: per local day, last operator message − first, summed. "
+        f"op_min = engaged time ({OP_MIN_BASIS}): per local day, consecutive operator-message "
+        f"gaps summed, each capped at {IDLE_CAP_MIN} min; harness turns excluded. "
         "mem_files/mem_fb = counts NOW, not per week; mem_new = files created in the week "
         f"({src['memory_time_basis'] or 'n/a'}). overrides = Bash commands carrying "
         "SIBYL_ACTION_PREDICATES_DISABLE= (the H4 log records blocks only).",
