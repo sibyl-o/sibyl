@@ -11,14 +11,33 @@
 #
 # Emits (plain-text stdout → added to Claude's context by SessionStart):
 #   1. one RE-INJECTED line, first, so it survives even if the rest is skimmed;
-#   2. the FULL MEMORY.md (first 25 KB + a truncation line if larger);
-#   3. the newest .md under <project>/.claude/handoff/<today>/ (first 4 KB).
+#   2. the head of MEMORY.md (first 6 KB + a truncation line if larger). This
+#      project's index is newest-first at the top, so the head IS the live part;
+#   3. ONE handoff file from <project>/.claude/handoff/<today>/ (first 2.5 KB),
+#      chosen by a STABLE preference, not by mtime — after a panel round the
+#      newest file is the 70 KB raw dump: progress.md → newest *_record.md →
+#      newest .md of at most 10 KB.
+#   Total output ≤ 9,500 characters (TOTAL_CAP, enforced with a final head -c).
+#   Panel round 1 (A12): one leg reports Claude Code caps plain hook stdout at
+#   ~10,000 characters and spills the rest to a file — UNVERIFIED against the
+#   docs at fold time; the budget is designed to it regardless, because a
+#   25 KB emission that arrives as a file path is not a Read.
 #
 # Resolution (derived, never hardcoded): MEMORY.md lives at
-# ~/.claude/projects/<slug>/memory/MEMORY.md where <slug> is the project dir
-# with every non-alphanumeric byte → "-". A worktree's slug is tried first,
-# then the MAIN checkout's (that is where auto-memory actually lives).
-# Overrides for tests: SIBYL_MEMORY_DIR, SIBYL_HANDOFF_ROOT, SIBYL_TODAY.
+# $CLAUDE_CONFIG_DIR/projects/<slug>/memory/MEMORY.md (~/.claude by default)
+# where <slug> is the project dir with every non-alphanumeric byte → "-". A
+# worktree's slug is tried first, then the MAIN checkout's (that is where
+# auto-memory actually lives). Overrides for tests: SIBYL_MEMORY_DIR,
+# SIBYL_HANDOFF_ROOT, SIBYL_TODAY.
+#
+# The source guard (skip unless the payload's "source" is "compact") is jq-free:
+# jq when present, else a grep over the raw JSON — the matcher already scopes
+# this hook; the guard only survives a misregistration.
+#
+# Hooks registered for one event run in PARALLEL, not in settings order: the
+# two unmatched SessionStart hooks (session_start_assert, show_recent_plans)
+# run alongside this one on a compaction and none of the three may depend on
+# another's output.
 #
 # Fails OPEN: any error → exit 0 with a one-line stderr note. Never blocks.
 # Bypass: SIBYL_COMPACT_REINJECT_DISABLE=1.
@@ -28,8 +47,10 @@ if [[ -n "${SIBYL_COMPACT_REINJECT_DISABLE:-}" ]]; then
     exit 0
 fi
 
-MEMORY_CAP=25600     # 25 KB
-HANDOFF_CAP=4096     # 4 KB
+MEMORY_CAP=6144        # 6 KB — the newest-first head of the index
+HANDOFF_CAP=2560       # 2.5 KB
+HANDOFF_MAX_BYTES=10240  # a "newest .md" candidate larger than this is a raw dump, skip it
+TOTAL_CAP=9500         # hard ceiling on everything this hook emits
 
 payload=""
 if [[ ! -t 0 ]]; then
@@ -37,9 +58,18 @@ if [[ ! -t 0 ]]; then
 fi
 # Defensive: if the payload names a source and it is not the compaction
 # event, do nothing (the matcher already scopes us; this survives a
-# misregistration without a matcher).
-if [[ -n "$payload" ]] && command -v jq >/dev/null 2>&1; then
-    src=$(printf '%s' "$payload" | jq -r '.source // empty' 2>/dev/null || true)
+# misregistration without a matcher). jq first, grep when jq is absent/broken.
+src=""
+if [[ -n "$payload" ]]; then
+    if command -v jq >/dev/null 2>&1; then
+        src=$(printf '%s' "$payload" | jq -r '.source // empty' 2>/dev/null || true)
+    fi
+    if [[ -z "$src" ]]; then
+        src=$(printf '%s' "$payload" \
+            | grep -oE '"source"[[:space:]]*:[[:space:]]*"[^"]*"' 2>/dev/null \
+            | head -n 1 \
+            | sed -E 's/.*:[[:space:]]*"([^"]*)"$/\1/' || true)
+    fi
     if [[ -n "$src" && "$src" != "compact" ]]; then
         exit 0
     fi
@@ -71,24 +101,7 @@ else
     done
 fi
 
-now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)
-echo "RE-INJECTED AFTER COMPACTION at ${now_iso} — the harness's \"file state is current\" claim after an Edit is FALSE for files whose Read was evicted; Read before Edit."
-echo ""
-
-if [[ -n "$memory_file" && -f "$memory_file" ]]; then
-    size=$(wc -c < "$memory_file" 2>/dev/null | tr -d ' ' || echo 0)
-    echo "--- MEMORY.md (${memory_file}, ${size} bytes) ---"
-    head -c "$MEMORY_CAP" "$memory_file" 2>/dev/null || true
-    echo ""
-    if [[ "${size:-0}" -gt "$MEMORY_CAP" ]]; then
-        echo "[TRUNCATED: showed the first ${MEMORY_CAP} of ${size} bytes — Read the file for the rest]"
-    fi
-    echo "--- end MEMORY.md ---"
-else
-    echo "[compact-reinject] MEMORY.md not found (looked under $config_dir/projects/<slug>/memory/)" >&2
-fi
-
-# ── today's newest handoff record ──────────────────────────────────
+# ── today's handoff file: stable preference, never "newest by mtime" ──
 today="${SIBYL_TODAY:-$(date +%F)}"
 handoff_dir=""
 if [[ -n "${SIBYL_HANDOFF_ROOT:-}" ]]; then
@@ -100,17 +113,54 @@ else
     done
 fi
 
-if [[ -n "$handoff_dir" && -d "$handoff_dir" ]]; then
-    # Newest .md by mtime (ls -t is portable across BSD/GNU; names have no newlines here).
-    newest=$(ls -t "$handoff_dir"/*.md 2>/dev/null | head -n 1 || true)
-    if [[ -n "$newest" && -f "$newest" ]]; then
-        hsize=$(wc -c < "$newest" 2>/dev/null | tr -d ' ' || echo 0)
+file_size() { wc -c < "$1" 2>/dev/null | tr -d ' ' || echo 0; }
+
+pick_handoff() {
+    # 1. progress.md   2. newest *_record.md   3. newest .md ≤ HANDOFF_MAX_BYTES
+    local dir="$1" f
+    if [[ -f "$dir/progress.md" ]]; then printf '%s\n' "$dir/progress.md"; return 0; fi
+    f=$(ls -t "$dir"/*_record.md 2>/dev/null | head -n 1 || true)
+    if [[ -n "$f" && -f "$f" ]]; then printf '%s\n' "$f"; return 0; fi
+    # ls -t is portable across BSD/GNU; names have no newlines here.
+    while IFS= read -r f; do
+        [[ -f "$f" ]] || continue
+        if [[ "$(file_size "$f")" -le "$HANDOFF_MAX_BYTES" ]]; then printf '%s\n' "$f"; return 0; fi
+    done < <(ls -t "$dir"/*.md 2>/dev/null || true)
+    return 1
+}
+
+emit() {
+    local now_iso size chosen hsize
+    now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)
+    echo "RE-INJECTED AFTER COMPACTION at ${now_iso} — the harness's \"file state is current\" claim after an Edit is FALSE for files whose Read was evicted; Read before Edit."
+    echo ""
+
+    if [[ -n "$memory_file" && -f "$memory_file" ]]; then
+        size=$(file_size "$memory_file")
+        echo "--- MEMORY.md (${memory_file}, ${size} bytes; newest-first, head shown) ---"
+        head -c "$MEMORY_CAP" "$memory_file" 2>/dev/null || true
         echo ""
-        echo "--- newest handoff: ${newest} (first ${HANDOFF_CAP} of ${hsize} bytes) ---"
-        head -c "$HANDOFF_CAP" "$newest" 2>/dev/null || true
-        echo ""
-        echo "--- end handoff ---"
+        if [[ "${size:-0}" -gt "$MEMORY_CAP" ]]; then
+            echo "[TRUNCATED: showed the first ${MEMORY_CAP} of ${size} bytes — Read the file for the rest]"
+        fi
+        echo "--- end MEMORY.md ---"
+    else
+        echo "[compact-reinject] MEMORY.md not found (looked under $config_dir/projects/<slug>/memory/)" >&2
     fi
-fi
+
+    if [[ -n "$handoff_dir" && -d "$handoff_dir" ]]; then
+        chosen=$(pick_handoff "$handoff_dir" || true)
+        if [[ -n "$chosen" && -f "$chosen" ]]; then
+            hsize=$(file_size "$chosen")
+            echo ""
+            echo "--- handoff: ${chosen} (first ${HANDOFF_CAP} of ${hsize} bytes) ---"
+            head -c "$HANDOFF_CAP" "$chosen" 2>/dev/null || true
+            echo ""
+            echo "--- end handoff ---"
+        fi
+    fi
+}
+
+emit | head -c "$TOTAL_CAP"
 
 exit 0
