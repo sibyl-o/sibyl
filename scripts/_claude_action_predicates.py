@@ -7,12 +7,41 @@ TRUE before the action runs — never "did you Read file X" (the panel's
 "tool-call theater" objection). A block names the failed predicate.
 
   1. ``gh pr merge <N>`` / ``just safe-merge <N>`` / ``safe-merge.sh <N>``
-     PASS iff ``gh pr view <N> --json comments,reviews,headRefOid`` shows a
-     comment containing "panel" AND the PR's CURRENT ``headRefOid`` (full or
-     7-char) appears in that comment or a later one — i.e. the review is of
-     the bytes that will merge. Forensics row 10: #2112 was merged against a
-     recorded do-not-merge verdict three turns after that verdict was on
-     screen. Reason: ``merge predicate failed: no panel record on PR #N for head <sha7>``.
+     PASS iff ``gh pr view <N> --json comments,reviews,headRefOid`` holds a
+     PANEL-VERDICT record (contract below) whose verdict is ``MERGEABLE`` and
+     whose FULL sha equals the PR's CURRENT ``headRefOid`` — i.e. the review
+     is of the bytes that will merge. Forensics row 10: #2112 was merged
+     against a recorded do-not-merge verdict three turns after that verdict
+     was on screen. Reason: ``merge predicate failed: no MERGEABLE panel
+     verdict on PR #N for head <sha7>``.
+
+     THE RECORD CONTRACT (what the coordinator posts, as a PR comment or a
+     review body — one line, on its own line, full 40-hex sha)::
+
+         PANEL-VERDICT: MERGEABLE head=<full 40-char sha>
+
+     Verdicts: ``MERGEABLE`` | ``HOLD`` | ``BLOCK``. Matched with
+     ``^PANEL-VERDICT:\\s*(MERGEABLE|HOLD|BLOCK)\\s+head=([0-9a-f]{40})\\s*$``
+     (multiline). Only lines naming the CURRENT head count; among those the
+     LATEST record decides (a later HOLD/BLOCK for the same head retracts an
+     earlier MERGEABLE — the safe direction). A 7-char sha, prose that merely
+     contains "panel", a sha quoted in a different record than its verdict,
+     or a verdict for an older head never passes.
+
+     The merge predicate is the ONE predicate that fails CLOSED when its
+     oracle is unavailable: ``gh`` missing / erroring / non-JSON / no
+     ``headRefOid`` ⇒ BLOCK (``merge:gh_unavailable``). The fail-open
+     contract covers hook CRASHES, not "the oracle returned nothing". Also
+     blocked: a merge with no explicit numeric or ``/pull/N`` target (merge by
+     branch name resolves a DIFFERENT PR than the one ``gh pr view`` checks;
+     ``merge:explicit_target``), ``--auto`` (merges a future head;
+     ``merge:auto_flag``), and ``git push … && gh pr merge …`` in one string
+     (the predicate would validate the PRE-push head; ``merge:push_then_merge``).
+     EVERY merge in a chained command is checked (``finditer``).
+
+     ``gh pr view --json comments`` returns only the most recent ~100
+     comments; a verdict older than that is invisible and the coordinator
+     re-posts it.
 
   2. ``gh issue create``
      PASS iff a duplicate search (``gh issue list … --search|-S`` or
@@ -27,11 +56,15 @@ TRUE before the action runs — never "did you Read file X" (the panel's
      last 10 tool calls. Reason: ``systemctl predicate failed: unit state not
      read before mutation``.
 
-Every block appends ``{ts, hook, predicate, command}`` to
+Every block appends ``{ts, hook, predicate, command, outcome}`` to
 ``<project state>/hook_blocks.log``. Input: PreToolUse JSON on stdin. Exit 0
-allow, 2 block (reason on stderr). Fails OPEN on any internal error, including
-an unreachable ``gh`` or a missing transcript (a note goes to stderr).
-Bypass: ``SIBYL_ACTION_PREDICATES_DISABLE=1``.
+allow, 2 block (reason on stderr). Fails OPEN on any internal error, and the
+issue/systemctl predicates fail OPEN on a missing transcript (a note goes to
+stderr). Bypass: ``SIBYL_ACTION_PREDICATES_DISABLE=1``.
+
+Hooks registered for one event run in PARALLEL, not in settings order — this
+hook cannot assume ``_claude_git_pretool.sh`` ran first (or at all), and vice
+versa. Each must be complete on its own.
 """
 
 from __future__ import annotations
@@ -57,7 +90,30 @@ GH_TIMEOUT_S = 20
 _SEG = r"[^;&|\n]*"
 _MERGE_GH = re.compile(r"\bgh\s+pr\s+merge\b(?P<rest>" + _SEG + ")")
 _MERGE_SAFE = re.compile(r"(?:\bjust\s+safe-merge|safe-merge\.sh)(?P<rest>" + _SEG + ")")
+_GIT_PUSH = re.compile(r"\bgit\s+push\b")
+_AUTO_FLAG = re.compile(r"(?:^|\s)--auto(?:\s|=|$)")
 _PR_URL = re.compile(r"/pull/(\d+)")
+#: ``gh pr merge`` flags that take a VALUE in the next token (the value is never a target).
+_MERGE_VALUE_FLAGS = frozenset(
+    {
+        "--match-head-commit",
+        "--subject",
+        "-t",
+        "--body",
+        "-b",
+        "--body-file",
+        "-F",
+        "--author-email",
+        "-A",
+        "--repo",
+        "-R",
+    }
+)
+#: The record contract (see the module docstring).
+VERDICT_LINE = re.compile(
+    r"^PANEL-VERDICT:\s*(?P<verdict>MERGEABLE|HOLD|BLOCK)\s+head=(?P<sha>[0-9a-f]{40})\s*$",
+    re.MULTILINE,
+)
 _ISSUE_CREATE = re.compile(r"\bgh\s+issue\s+create\b")
 _ISSUE_SEARCH = re.compile(
     r"\bgh\s+issue\s+list\b" + _SEG + r"?(?:--search\b|-S\b)|\bgh\s+search\s+issues\b"
@@ -80,11 +136,21 @@ def _read_pattern(stem: str) -> re.Pattern[str]:
     )
 
 
-def _log_block(predicate: str, command: str) -> None:
+def _log(predicate: str, command: str, outcome: str = "block") -> None:
     common.append_jsonl(
         common.state_file("hook_blocks.log", env_var="SIBYL_HOOK_BLOCKS_LOG"),
-        {"ts": common.now_iso(), "hook": HOOK, "predicate": predicate, "command": command},
+        {
+            "ts": common.now_iso(),
+            "hook": HOOK,
+            "predicate": predicate,
+            "command": command,
+            "outcome": outcome,
+        },
     )
+
+
+def _log_block(predicate: str, command: str) -> None:
+    _log(predicate, command, "block")
 
 
 def _note(msg: str) -> None:
@@ -106,53 +172,67 @@ def _recent_bash_commands(payload: dict[str, Any], n: int) -> list[str] | None:
 # ── predicate 1: merge ─────────────────────────────────────────────
 
 
-def _pr_number_from(rest: str) -> str | None:
-    for tok in rest.split():
+def _pr_target_from(rest: str) -> str | None:
+    """The explicit PR number in a merge's arguments, or None.
+
+    Only a bare integer or a ``/pull/N`` URL counts. Flag VALUES are skipped
+    (``--match-head-commit 1234567`` is a sha, not PR #1234567); a branch name
+    or anything else is None — the caller BLOCKS, because ``gh pr merge
+    <branch>`` merges a different PR than the one ``gh pr view`` (which resolves
+    the CURRENT branch) would have checked.
+    """
+    toks = rest.split()
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
         if tok.startswith("-"):
+            i += 2 if ("=" not in tok and tok in _MERGE_VALUE_FLAGS) else 1
             continue
         if tok.isdigit():
             return tok
         m = _PR_URL.search(tok)
         if m:
             return m.group(1)
+        return None
     return None
 
 
-def _gh_pr_view(number: str | None, cwd: str | None) -> dict[str, Any] | None:
+def _gh_pr_view(number: str, cwd: str | None) -> tuple[dict[str, Any] | None, str]:
+    """``(data, why)`` — data is None when the oracle could not answer (why says how)."""
     gh = shutil.which("gh")
     if gh is None:
-        _note("gh not on PATH — merge predicate cannot run; failing OPEN")
-        return None
-    argv = (
-        [gh, "pr", "view"]
-        + ([number] if number else [])
-        + [
-            "--json",
-            "headRefOid,number,comments,reviews",
-        ]
-    )
+        return None, "gh not on PATH"
+    argv = [gh, "pr", "view", number, "--json", "headRefOid,number,comments,reviews"]
     try:
         proc = subprocess.run(
             argv, capture_output=True, text=True, timeout=GH_TIMEOUT_S, cwd=cwd or None
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        _note(f"gh pr view failed ({exc}) — failing OPEN")
-        return None
+        return None, f"gh pr view failed ({exc})"
     if proc.returncode != 0:
-        _note(f"gh pr view exited {proc.returncode}: {proc.stderr.strip()[:200]} — failing OPEN")
-        return None
+        return None, f"gh pr view exited {proc.returncode}: {proc.stderr.strip()[:200]}"
     try:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        _note("gh pr view returned non-JSON — failing OPEN")
-        return None
-    return data if isinstance(data, dict) else None
+        return None, "gh pr view returned non-JSON"
+    if not isinstance(data, dict):
+        return None, "gh pr view returned a non-object"
+    return data, "ok"
 
 
-def panel_record_covers_head(data: dict[str, Any]) -> tuple[bool, str, str]:
-    """(passes, head_sha7, why). A 'panel' comment, then the head sha in it or later."""
+def panel_verdict_for_head(data: dict[str, Any]) -> tuple[bool, str, str]:
+    """``(passes, head_sha7, why)`` under the PANEL-VERDICT record contract.
+
+    Records (comments + reviews) are ordered by timestamp (missing timestamps
+    coerce to ``""`` and keep input order). Only verdict lines whose FULL sha
+    equals the current ``headRefOid`` are considered; the LATEST such line
+    decides. Timestamps are ISO-8601 strings from ``gh`` so lexical order is
+    chronological order.
+    """
     head = str(data.get("headRefOid") or "")
     short = head[:7]
+    if not head:
+        return False, short, "headRefOid missing from gh output"
     records: list[tuple[str, str]] = []
     for c in data.get("comments") or []:
         if isinstance(c, dict):
@@ -160,46 +240,121 @@ def panel_record_covers_head(data: dict[str, Any]) -> tuple[bool, str, str]:
     for r in data.get("reviews") or []:
         if isinstance(r, dict):
             records.append((str(r.get("submittedAt") or ""), str(r.get("body") or "")))
-    records.sort(key=lambda t: t[0])
-    panel_idx = next((i for i, (_, b) in enumerate(records) if "panel" in b.lower()), None)
-    if not head:
-        return False, short, "headRefOid missing from gh output"
-    if panel_idx is None:
-        return False, short, f"no comment/review mentions 'panel' ({len(records)} record(s))"
-    for _, body in records[panel_idx:]:
-        if head in body or (short and short in body):
-            return True, short, "ok"
-    return False, short, f"a panel record exists but none quotes head {short}"
+    records.sort(key=lambda t: t[0])  # stable: equal/empty timestamps keep input order
+    latest: str | None = None
+    n_lines = 0
+    for _, body in records:
+        for m in VERDICT_LINE.finditer(body):
+            n_lines += 1
+            if m.group("sha") == head:
+                latest = m.group("verdict")
+    if latest == "MERGEABLE":
+        return True, short, "ok"
+    if latest is None:
+        return (
+            False,
+            short,
+            f"no PANEL-VERDICT line names head {head} "
+            f"({n_lines} verdict line(s) across {len(records)} record(s))",
+        )
+    return False, short, f"the latest PANEL-VERDICT for head {short} is {latest}"
 
 
-def check_merge(command: str, payload: dict[str, Any]) -> int:
-    m = _MERGE_GH.search(command) or _MERGE_SAFE.search(command)
-    if not m:
-        return 0
-    number = _pr_number_from(m.group("rest"))
-    data = _gh_pr_view(number, str(payload.get("cwd") or "") or None)
-    if data is None:
-        return 0  # fail open — the note is already on stderr
-    passes, sha7, why = panel_record_covers_head(data)
-    number = str(data.get("number") or number or "?")
-    if passes:
-        return 0
-    reason = f"merge predicate failed: no panel record on PR #{number} for head {sha7}"
-    _log_block("merge:panel_record_for_head", command)
+def _merge_block(predicate: str, command: str, reason: str, detail: list[str]) -> int:
+    _log_block(predicate, command)
     return common.block(
         f"ACTION PREDICATE BLOCK: {reason}",
         [
             f"Command:  {command}",
-            f"Detail:   {why}",
-            "",
-            "A passing record is a PR comment containing 'panel' that quotes the",
-            f"CURRENT head ({sha7}), or a later comment quoting it — the review must",
-            "be of the bytes that will merge. #2112 was merged against a recorded",
-            "do-not-merge verdict; this predicate makes that impossible.",
+            *detail,
             "",
             "Bypass (deliberate): SIBYL_ACTION_PREDICATES_DISABLE=1",
         ],
     )
+
+
+def _contract_lines(sha: str) -> list[str]:
+    return [
+        "A passing record is ONE PR comment (or review body) carrying the line",
+        f"    PANEL-VERDICT: MERGEABLE head={sha}",
+        "for the CURRENT head — the review must be of the bytes that will merge.",
+        "#2112 was merged against a recorded do-not-merge verdict; this",
+        "predicate makes that impossible. Then merge pinned to that head:",
+        f"    gh pr merge <N> --match-head-commit {sha}",
+    ]
+
+
+def check_merge(command: str, payload: dict[str, Any]) -> int:
+    matches = sorted(
+        [*_MERGE_GH.finditer(command), *_MERGE_SAFE.finditer(command)], key=lambda m: m.start()
+    )
+    if not matches:
+        return 0
+    push = _GIT_PUSH.search(command)
+    cwd = str(payload.get("cwd") or "") or None
+    for m in matches:
+        rest = m.group("rest")
+        if push is not None and push.start() < m.start():
+            return _merge_block(
+                "merge:push_then_merge",
+                command,
+                "merge predicate failed: git push and merge in one command",
+                [
+                    "The predicate would validate the PRE-push head; the bytes that",
+                    "merge would be the post-push ones. Push, get the verdict record",
+                    "for the NEW head, then merge in a separate call:",
+                    "    gh pr merge <N> --match-head-commit <full sha>",
+                ],
+            )
+        if _AUTO_FLAG.search(rest):
+            return _merge_block(
+                "merge:auto_flag",
+                command,
+                "merge predicate failed: --auto merges a future head",
+                [
+                    "--auto enqueues a merge that fires after later pushes, which the",
+                    "verdict record cannot have reviewed. Merge synchronously, pinned:",
+                    "    gh pr merge <N> --match-head-commit <full sha>",
+                ],
+            )
+        number = _pr_target_from(rest)
+        if number is None:
+            return _merge_block(
+                "merge:explicit_target",
+                command,
+                "merge predicate failed: name the PR number",
+                [
+                    "Only an explicit numeric target (or a /pull/N URL) is accepted:",
+                    "a branch name or a bare `gh pr merge` merges whatever gh resolves,",
+                    "which is not necessarily the PR this predicate would check.",
+                    "    gh pr merge <N> --match-head-commit <full sha>",
+                ],
+            )
+        data, why = _gh_pr_view(number, cwd)
+        if data is None:
+            return _merge_block(
+                "merge:gh_unavailable",
+                command,
+                f"merge predicate failed: cannot verify PR #{number} ({why})",
+                [
+                    "The oracle did not answer, so the verdict record cannot be",
+                    "checked. 'Cannot verify' is a BLOCK for a merge, not a pass —",
+                    "fix gh (auth, network, PATH) and retry; the record itself is:",
+                    "    PANEL-VERDICT: MERGEABLE head=<full 40-char sha>",
+                ],
+            )
+        passes, sha7, why = panel_verdict_for_head(data)
+        number = str(data.get("number") or number)
+        if passes:
+            continue
+        head = str(data.get("headRefOid") or "<full 40-char sha>")
+        return _merge_block(
+            "merge:panel_verdict_for_head",
+            command,
+            f"merge predicate failed: no MERGEABLE panel verdict on PR #{number} for head {sha7}",
+            [f"Detail:   {why}", "", *_contract_lines(head)],
+        )
+    return 0
 
 
 # ── predicate 2: issue create ──────────────────────────────────────

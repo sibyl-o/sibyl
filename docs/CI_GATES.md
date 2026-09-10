@@ -40,6 +40,45 @@ Nightly-only (advisory, not a merge gate): full unit suite, coverage, integratio
 (`pytest-cov`, GAP-5), `pip-audit` (COR-8), runner roll-call, stale-TODO,
 cache GC (`gh_cache_gc.sh`, PERF-1).
 
+## How a PR becomes mergeable under the action predicate
+
+`scripts/_claude_action_predicates.py` (a PreToolUse(Bash) hook, wired via
+`.claude/settings.json`) blocks `gh pr merge <N>` / `just safe-merge <N>` /
+`safe-merge.sh <N>` from a Claude Code session unless the PR carries a
+**structured verdict record for the exact bytes that will merge**. Prose
+("panel says ok", "measured on `abc1234`") never counts — #2112 was merged
+against a recorded do-not-merge verdict, and a text match on "panel" + a
+7-char sha would have passed on this workflow's own fold comments.
+
+The record is ONE PR comment (or review body) containing, on its own line:
+
+```
+PANEL-VERDICT: MERGEABLE head=<full 40-char sha>
+```
+
+Rules the hook applies (`panel_verdict_for_head`):
+
+- Verdicts are `MERGEABLE` | `HOLD` | `BLOCK`; the sha must be the FULL
+  40-hex `headRefOid` of the PR at merge time. A 7-char sha does not match.
+- Only lines naming the CURRENT head are considered; among those the LATEST
+  record (by `createdAt`/`submittedAt`) decides — a later `HOLD`/`BLOCK` for
+  the same head retracts an earlier `MERGEABLE`. Verdicts for older heads are
+  ignored, so every push needs a fresh record.
+- Verdict and sha must be in the SAME record.
+- The target must be an explicit PR number or `/pull/N` URL (a branch name or
+  a bare `gh pr merge` is blocked: `gh` would resolve a different PR than the
+  one checked). `--auto` is blocked (it merges a future head). `git push … &&
+  gh pr merge …` in one command is blocked (the check would run on the
+  pre-push head). Every merge in a chained command is checked.
+- `gh` missing / erroring / non-JSON ⇒ **BLOCK** (`merge:gh_unavailable`).
+  The merge predicate is the one predicate that fails closed on its oracle.
+
+Workflow: the coordinator runs the panel round on head `H`, posts the record,
+and the session merges with `gh pr merge <N> --match-head-commit H` so a
+concurrent push cannot slip a different head under the verdict. Blocks are
+appended to `~/.claude/projects/<slug>/hook_blocks.log`; bypass (deliberate,
+per-command) is `SIBYL_ACTION_PREDICATES_DISABLE=1`.
+
 ## Baselines (retrofit lints — gate only *new* findings)
 - bandit: no longer a gate (see "Relaxed 2026-08-06" below). The dependency and
   `[tool.bandit]` config are retained for ad-hoc runs. The 60 pre-existing src/
