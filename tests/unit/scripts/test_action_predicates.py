@@ -617,6 +617,106 @@ def test_state_files_land_in_the_main_checkouts_slug_from_a_worktree(tmp_path):
     assert not (_state_dir_for(config, tmp_path / "elsewhere") / "hook_blocks.log").exists()
 
 
+# A18 — the shell pre-filter registered in settings.json
+
+
+_PREFILTER = _SCRIPTS / "_claude_action_predicates.sh"
+
+
+def _run_prefilter(payload: dict | None, env: dict, raw: str = "") -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["/bin/bash", str(_PREFILTER)],
+        input=json.dumps(payload) if payload is not None else raw,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+
+
+def _fake_python3(tmp_path: Path, body: str) -> tuple[Path, Path]:
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    marker = tmp_path / "python_ran"
+    fake = bin_dir / "python3"
+    fake.write_text(f"#!/bin/bash\ntouch '{marker}'\n{body}\n")
+    fake.chmod(0o755)
+    return bin_dir, marker
+
+
+def test_prefilter_does_not_start_python_for_unrelated_commands(tmp_path):
+    bin_dir, marker = _fake_python3(tmp_path, "exit 0")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    for cmd in ("git status", "ls -la", "uv run pytest tests/ -q", "echo systemd"):
+        res = _run_prefilter({"tool_name": "Bash", "tool_input": {"command": cmd}}, env)
+        assert res.returncode == 0 and res.stderr == "", (cmd, res.stderr)
+        assert not marker.exists(), cmd
+    assert _run_prefilter(None, env, raw="").returncode == 0 and not marker.exists()
+    assert _run_prefilter(None, env, raw="{}").returncode == 0 and not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "gh pr merge 5",
+        "gh  pr   merge 5",
+        "just safe-merge 5",
+        "gh issue create -t x",
+        "ssh gmk systemctl stop x",
+    ],
+)
+def test_prefilter_starts_python_when_a_predicate_token_is_present(tmp_path, cmd):
+    bin_dir, marker = _fake_python3(tmp_path, "cat >/dev/null; exit 0")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    res = _run_prefilter({"tool_name": "Bash", "tool_input": {"command": cmd}}, env)
+    assert res.returncode == 0, res.stderr
+    assert marker.exists(), cmd
+
+
+def test_prefilter_execs_the_predicate_with_the_payload_on_stdin(tmp_path):
+    t = _transcript(tmp_path, ["git status"])
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": "ssh gmk 'systemctl stop sibyl-dashboard'"},
+        "transcript_path": str(t),
+    }
+    env = {**os.environ, "SIBYL_HOOK_BLOCKS_LOG": str(tmp_path / "hook_blocks.log")}
+    env.pop("SIBYL_ACTION_PREDICATES_DISABLE", None)
+    res = _run_prefilter(payload, env)
+    assert res.returncode == 2, res.stderr
+    assert "systemctl predicate failed: unit state not read before mutation" in res.stderr
+    assert _blocks(tmp_path)[-1]["predicate"] == "systemctl:stop:sibyl-dashboard"
+    # The $CLAUDE_TOOL_INPUT fallback when stdin carries nothing.
+    res = _run_prefilter(None, {**env, "CLAUDE_TOOL_INPUT": json.dumps(payload)}, raw="")
+    assert res.returncode == 2, res.stderr
+    # And a passing payload through the same path is exit 0.
+    t2 = _transcript(tmp_path, ["ssh gmk systemctl status sibyl-dashboard"], name="t2.jsonl")
+    payload["transcript_path"] = str(t2)
+    assert _run_prefilter(payload, env).returncode == 0
+
+
+def test_prefilter_passes_through_a_broken_interpreters_exit_and_stderr(tmp_path):
+    """exec, not a wrapper: a hook that cannot start exits non-2 with its error VISIBLE
+    (Claude Code shows a non-blocking error) rather than a silent 0."""
+    bin_dir, marker = _fake_python3(tmp_path, "echo boom >&2; exit 1")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    res = _run_prefilter({"tool_name": "Bash", "tool_input": {"command": "gh pr merge 5"}}, env)
+    assert res.returncode == 1 and "boom" in res.stderr and marker.exists()
+
+
+def test_settings_registers_the_prefilter_not_the_python_hook():
+    settings = json.loads((_SCRIPTS.parent / ".claude" / "settings.json").read_text())
+    bash_cmds = [
+        h["command"]
+        for grp in settings["hooks"]["PreToolUse"]
+        if grp.get("matcher") == "Bash"
+        for h in grp["hooks"]
+    ]
+    assert any(c.endswith("/scripts/_claude_action_predicates.sh") for c in bash_cmds)
+    assert not any(c.endswith("_claude_action_predicates.py") for c in bash_cmds)
+    assert os.access(_PREFILTER, os.X_OK)
+
+
 def test_hook_crash_is_logged_as_an_instrument_failure(tmp_path):
     res = _run("", tmp_path, raw="{not json")
     assert res.returncode == 0 and "failing OPEN" in res.stderr

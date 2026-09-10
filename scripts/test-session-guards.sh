@@ -193,6 +193,21 @@ git -C "$TMP" checkout -q cicd-audit-fixes-2026-05-29
 ck "main/feat      session-start   WARN(2)" 2 "$(ss "$TMP")"
 git -C "$TMP" checkout -q main
 
+echo "== Claude Code hook entry points — exec bit, shebang, {} smoke (panel #2169 A17) =="
+# settings.json invokes these scripts DIRECTLY, and a hook that cannot start
+# exits non-2, which Claude Code reads as "allow". A lost exec bit or shebang
+# therefore makes every predicate silently vacuous forever. Assert the TRACKED
+# mode (what a fresh clone gets), the shebang, and that an empty payload runs
+# to exit 0 through each entry point.
+REPO_ROOT="$(cd "$GH/.." && pwd -P)"
+for hook in _claude_action_predicates.sh _claude_action_predicates.py \
+            _claude_memory_write_gate.py _claude_compact_reinject.sh citation_lint.py; do
+    mode=$(git -C "$REPO_ROOT" ls-files -s -- "scripts/$hook" 2>/dev/null | awk '{print $1}')
+    ck "hook  $hook  tracked mode 100755" 100755 "${mode:-missing}"
+    ck "hook  $hook  shebang present     " 0 "$(head -c 2 "$GH/$hook" 2>/dev/null | grep -q '^#!' && echo 0 || echo 1)"
+    ck "hook  $hook  {} smoke exit 0     " 0 "$( cd "$REPO_ROOT" && echo '{}' | SIBYL_HOOK_BLOCKS_LOG=/dev/null SIBYL_CITATION_LINT_LOG=/dev/null "$GH/$hook" >/dev/null 2>&1; echo $? )"
+done
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 git -C "$TMP" worktree remove --force "$WT" 2>/dev/null || true
