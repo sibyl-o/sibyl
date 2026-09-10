@@ -236,6 +236,36 @@ def dispatch_seed_impl(
         console.print(f"  cancelled (plan_superseded): {result.superseded}", soft_wrap=True)
 
 
+def dispatch_batch_report_impl(since_hours: float, json_out: bool, post: bool) -> None:
+    """sibyl dispatch batch-report [--since-hours 24] [--json] [--post].
+
+    Never merges. Exit 1 if the PR listing failed or a requested ``--post``
+    was not confirmed delivered — both must be visible, not a quiet zero.
+    """
+    from sibyl.dispatch.batch_report import build_report, post_report, render_markdown
+    from sibyl.dispatch.queue import DispatchQueue
+    from sibyl.dispatch.reconcile import _default_gh_runner
+
+    tasks = None
+    try:
+        tasks = DispatchQueue().list_tasks(limit=300)
+    except Exception as exc:  # noqa: BLE001 — the report still stands without the join
+        console.print(f"[yellow]queue unavailable ({exc}); task mapping omitted[/]")
+    report = build_report(gh_runner=_default_gh_runner(), tasks=tasks, since_hours=since_hours)
+    if report is None:
+        console.print("[red]gh pr list failed — no report[/]")
+        raise typer.Exit(1)
+    if json_out:
+        print(json.dumps(report.as_dict()))
+    else:
+        print(render_markdown(report))
+    if post:
+        if not post_report(report):
+            console.print("[red]telegram delivery not confirmed[/]")
+            raise typer.Exit(1)
+        console.print("[green]posted to Telegram[/]")
+
+
 def dispatch_sweep_drafts_impl(stale_hours: float | None, no_comment: bool, json_out: bool) -> None:
     """sibyl dispatch sweep-drafts [--stale-hours N] [--no-comment] [--json].
 

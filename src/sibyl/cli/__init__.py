@@ -2396,6 +2396,22 @@ def dispatch_seed(
     dispatch_seed_impl(plan, task_class, priority, dry_run, json_out)
 
 
+@dispatch_app.command("batch-report")
+def dispatch_batch_report(
+    since_hours: float = typer.Option(
+        24.0, "--since-hours", help="Activity window in hours (0 = every open autodev PR)"
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Output the report as JSON"),
+    post: bool = typer.Option(
+        False, "--post", help="Also send the plain-text rendering to the operator's Telegram"
+    ),
+) -> None:
+    """The daily autodev batch: one row + a merge/hold verdict per open autodev PR. Never merges."""
+    from sibyl.cli.dispatch_cli import dispatch_batch_report_impl
+
+    dispatch_batch_report_impl(since_hours, json_out, post)
+
+
 intake_app = typer.Typer(help="Voice / photo intake: classify and queue research tickets.")
 research_app.add_typer(intake_app, name="intake")
 
