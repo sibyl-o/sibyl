@@ -717,12 +717,21 @@ def test_settings_registers_the_prefilter_not_the_python_hook():
     assert os.access(_PREFILTER, os.X_OK)
 
 
-def test_hook_crash_is_logged_as_an_instrument_failure(tmp_path):
+def test_unparseable_payload_is_logged_as_an_instrument_failure(tmp_path):
+    """A malformed payload is ABSENT, not fatal — a row, and no traceback.
+
+    It used to raise out of ``read_payload`` into ``run_fail_open``, which
+    recorded the exception's message and DISCARDED the input; the row now names
+    the channel and carries an excerpt, so the sender can be identified.
+    """
     res = _run("", tmp_path, raw="{not json")
-    assert res.returncode == 0 and "failing OPEN" in res.stderr
+    assert res.returncode == 0
+    assert "Traceback" not in res.stderr
     rec = _blocks(tmp_path)[-1]
     assert rec["predicate"] == "hook_error" and rec["outcome"] == "fail_open"
-    assert rec["hook"] == "action_predicates" and "JSONDecodeError" in rec["command"]
+    assert rec["hook"] == "action_predicates"
+    assert "unparseable payload on stdin" in rec["command"]
+    assert "{not json" in rec["command"]
 
 
 # ── systemctl over ssh gmk ──────────────────────────────────────────
@@ -994,7 +1003,8 @@ def test_bypass_env(tmp_path):
 
 def test_garbage_payload_fails_open(tmp_path):
     res = _run("", tmp_path, raw="{not json")
-    assert res.returncode == 0 and "failing OPEN" in res.stderr
+    assert res.returncode == 0
+    assert "Traceback" not in res.stderr
 
 
 def test_other_tools_ignored(tmp_path):

@@ -193,19 +193,35 @@ git -C "$TMP" checkout -q cicd-audit-fixes-2026-05-29
 ck "main/feat      session-start   WARN(2)" 2 "$(ss "$TMP")"
 git -C "$TMP" checkout -q main
 
-echo "== Claude Code hook entry points — exec bit, shebang, {} smoke (panel #2169 A17) =="
+echo "== Claude Code hook entry points — exec bit, shebang, real-payload smoke (panel #2169 A17) =="
 # settings.json invokes these scripts DIRECTLY, and a hook that cannot start
 # exits non-2, which Claude Code reads as "allow". A lost exec bit or shebang
 # therefore makes every predicate silently vacuous forever. Assert the TRACKED
-# mode (what a fresh clone gets), the shebang, and that an empty payload runs
-# to exit 0 through each entry point.
+# mode (what a fresh clone gets), the shebang, and that each entry point runs to
+# exit 0 on THREE inputs:
+#
+#   {}          — starts at all;
+#   the FIXTURE — a verbatim capture of what the harness really sends
+#                 (tests/unit/scripts/fixtures/). '{}' exercises not one field
+#                 the hooks actually read, so it cannot catch a payload-shape
+#                 bug; the capture can. It must also leave NO hook_error row —
+#                 a real payload that records an instrument failure IS the bug.
+#   '{'         — malformed. read_payload treats non-JSON as ABSENT, so this
+#                 must allow quietly instead of raising (the 2026-09-10
+#                 regression: json.loads raised straight out of read_payload).
 REPO_ROOT="$(cd "$GH/.." && pwd -P)"
+FIXTURE="$REPO_ROOT/tests/unit/scripts/fixtures/hook_payload_write.json"
+ck "hook  real-payload fixture present  " 0 "$([ -s "$FIXTURE" ] && echo 0 || echo 1)"
 for hook in _claude_action_predicates.sh _claude_action_predicates.py \
             _claude_memory_write_gate.py _claude_compact_reinject.sh citation_lint.py; do
     mode=$(git -C "$REPO_ROOT" ls-files -s -- "scripts/$hook" 2>/dev/null | awk '{print $1}')
     ck "hook  $hook  tracked mode 100755" 100755 "${mode:-missing}"
     ck "hook  $hook  shebang present     " 0 "$(head -c 2 "$GH/$hook" 2>/dev/null | grep -q '^#!' && echo 0 || echo 1)"
     ck "hook  $hook  {} smoke exit 0     " 0 "$( cd "$REPO_ROOT" && echo '{}' | SIBYL_HOOK_BLOCKS_LOG=/dev/null SIBYL_CITATION_LINT_LOG=/dev/null "$GH/$hook" >/dev/null 2>&1; echo $? )"
+    blocks="$TMP/hook_blocks_$hook.log"; : > "$blocks"
+    ck "hook  $hook  real payload exit 0 " 0 "$( cd "$REPO_ROOT" && SIBYL_HOOK_BLOCKS_LOG="$blocks" SIBYL_CITATION_LINT_LOG=/dev/null SIBYL_MEMORY_DIR="$TMP/memory" "$GH/$hook" < "$FIXTURE" >/dev/null 2>&1; echo $? )"
+    ck "hook  $hook  real payload 0 errs " 0 "$(grep -c 'hook_error' "$blocks" 2>/dev/null || true)"
+    ck "hook  $hook  malformed exit 0    " 0 "$( cd "$REPO_ROOT" && printf '{' | SIBYL_HOOK_BLOCKS_LOG=/dev/null SIBYL_CITATION_LINT_LOG=/dev/null "$GH/$hook" >/dev/null 2>&1; echo $? )"
 done
 
 echo

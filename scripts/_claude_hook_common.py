@@ -4,7 +4,9 @@
 Every hook here follows the same contract as the shell guards
 (``_claude_git_pretool.sh``, ``_claude_frozen_model_guard.sh``):
 
-* the hook JSON arrives on stdin (fallback ``$CLAUDE_TOOL_INPUT``);
+* the hook JSON arrives on stdin (fallback ``$CLAUDE_TOOL_INPUT``, which the
+  real harness leaves UNSET); text that is not JSON is treated as ABSENT, never
+  as fatal — :func:`read_payload` never raises;
 * a BLOCK is exit 2 with the reason on stderr (stdout is ignored on exit 2);
 * an ALLOW is exit 0 with no output;
 * any failure INSIDE the hook fails OPEN — a hook that crashes must never
@@ -53,20 +55,69 @@ from typing import Any
 BLOCK_EXIT = 2
 
 
-def read_payload() -> dict[str, Any]:
-    """Return the hook JSON from stdin (or ``$CLAUDE_TOOL_INPUT``), ``{}`` if absent."""
+PAYLOAD_EXCERPT_CHARS = 80
+
+
+def _parse_payload(raw: str) -> dict[str, Any] | None:
+    """``raw`` decoded as a JSON object, or None when it is not one. Never raises.
+
+    A non-object (list, bare string, number) decodes cleanly but is not a payload;
+    it comes back as ``{}`` — "no fields", the same as absent — while genuinely
+    undecodable text comes back as None so the caller can record it.
+    """
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):  # ValueError covers JSONDecodeError
+        return None
+    return data if isinstance(data, dict) else {}
+
+
+def read_payload(hook: str = "read_payload") -> dict[str, Any]:
+    """Return the hook JSON from stdin (or ``$CLAUDE_TOOL_INPUT``), ``{}`` if absent.
+
+    NEVER raises. stdin is authoritative and is parsed FIRST; ``$CLAUDE_TOOL_INPUT``
+    is consulted only when stdin is empty (the real harness leaves it unset —
+    verified against a captured payload, ``tests/unit/scripts/fixtures/``). Text
+    that is not JSON is treated as ABSENT rather than fatal: a hook handed junk
+    must fail open quietly, so it returns ``{}`` after recording ONE
+    ``hook_error`` row carrying the first :data:`PAYLOAD_EXCERPT_CHARS`
+    characters — enough to identify the sender without copying a whole payload
+    (which can hold an entire file's ``content``) into a log.
+
+    Before this, ``json.loads`` raised straight out of here into
+    :func:`run_fail_open`, which recorded the exception's *message* and nothing
+    about the input — so a malformed payload was indistinguishable from a hook
+    that had crashed on its own logic, and the offending bytes were lost.
+    """
     raw = ""
     try:
         if not sys.stdin.isatty():
             raw = sys.stdin.read()
     except (OSError, ValueError):
         raw = ""
+    source = "stdin"
     if not raw.strip():
         raw = os.environ.get("CLAUDE_TOOL_INPUT", "")
+        source = "CLAUDE_TOOL_INPUT"
     if not raw.strip():
         return {}
-    data = json.loads(raw)
-    return data if isinstance(data, dict) else {}
+    parsed = _parse_payload(raw)
+    if parsed is not None:
+        return parsed
+    try:
+        append_jsonl(
+            state_file("hook_blocks.log", env_var="SIBYL_HOOK_BLOCKS_LOG"),
+            {
+                "ts": now_iso(),
+                "hook": hook,
+                "predicate": "hook_error",
+                "command": (f"unparseable payload on {source}: {raw[:PAYLOAD_EXCERPT_CHARS]!r}"),
+                "outcome": "fail_open",
+            },
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never defeat the fail-open contract
+        pass
+    return {}
 
 
 def slug_for(path: Path | str) -> str:

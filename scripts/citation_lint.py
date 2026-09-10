@@ -211,7 +211,7 @@ def message_from_payload(payload: dict) -> str:
 def run_hook() -> int:
     if os.environ.get("SIBYL_CITATION_LINT_DISABLE"):
         return 0
-    payload = common.read_payload()
+    payload = common.read_payload(HOOK)
     message = message_from_payload(payload)
     if not message:
         print(f"[{HOOK}] no message in payload/transcript — lint skipped", file=sys.stderr)

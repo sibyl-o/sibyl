@@ -203,6 +203,16 @@ def test_hook_notes_when_there_is_no_message_at_all(tmp_path: Path, monkeypatch)
 
 
 def test_hook_fails_open_on_garbage(tmp_path: Path):
+    """Garbage in ⇒ allow, quietly — and the row lands in tmp, not the live log.
+
+    ``_run`` set only ``SIBYL_CITATION_LINT_LOG``, so before 2026-09-10 the
+    ``hook_error`` this provokes was written to the operator's real
+    ``hook_blocks.log`` (#2169). ``conftest._isolate_hook_logs`` closes that.
+    """
     res = _run("{not json", tmp_path / "log")
     assert res.returncode == 0
-    assert "failing OPEN" in res.stderr
+    assert "Traceback" not in res.stderr
+    blocks = Path(os.environ["SIBYL_HOOK_BLOCKS_LOG"])
+    rec = json.loads(blocks.read_text().splitlines()[-1])
+    assert rec["hook"] == "citation_lint" and rec["predicate"] == "hook_error"
+    assert "unparseable payload on stdin" in rec["command"]

@@ -355,13 +355,29 @@ def test_edit_tool_is_never_gated(memory_dir: Path):
     assert _run(payload, memory_dir).returncode == 0
 
 
-def test_fails_open_on_garbage_payload(memory_dir: Path):
-    env = {**os.environ, "SIBYL_MEMORY_DIR": str(memory_dir)}
+def test_fails_open_on_garbage_payload(memory_dir: Path, tmp_path: Path):
+    """Garbage in ⇒ allow, quietly. The blocks log is redirected DELIBERATELY.
+
+    Until 2026-09-10 this test passed no ``SIBYL_HOOK_BLOCKS_LOG``, so the
+    ``hook_error`` row it provokes landed in the operator's live
+    ``~/.claude/projects/<slug>/hook_blocks.log`` and read there as a harness
+    incompatibility (#2169). ``conftest._isolate_hook_logs`` now makes that
+    impossible suite-wide; this call is explicit because it reads the row back.
+    """
+    blocks = tmp_path / "hook_blocks.log"
+    env = {
+        **os.environ,
+        "SIBYL_MEMORY_DIR": str(memory_dir),
+        "SIBYL_HOOK_BLOCKS_LOG": str(blocks),
+    }
     res = subprocess.run(
         [sys.executable, str(_GATE)], input="{not json", capture_output=True, text=True, env=env
     )
     assert res.returncode == 0
-    assert "failing OPEN" in res.stderr
+    assert "Traceback" not in res.stderr
+    rec = json.loads(blocks.read_text().splitlines()[-1])
+    assert rec["hook"] == "memory_write_gate" and rec["predicate"] == "hook_error"
+    assert "unparseable payload on stdin" in rec["command"]
 
 
 def test_bypass_env(memory_dir: Path):

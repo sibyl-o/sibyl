@@ -222,7 +222,7 @@ def decide(payload: dict) -> int:
 
 
 def main() -> int:
-    return decide(common.read_payload())
+    return decide(common.read_payload(HOOK))
 
 
 if __name__ == "__main__":
