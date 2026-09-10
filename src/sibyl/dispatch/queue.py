@@ -103,6 +103,15 @@ _SKIP_LOG_STAMPS: dict[tuple[int, str], float] = {}
 # How many of the OLDEST skipped ids per reason the visibility pass names.
 # The COUNTS are exact and unbounded; only the id sample is capped, so a
 # flooded queue cannot turn the log into the flood (panel R4).
+#
+# OLDEST, deliberately — not highest-priority (panel round 2, O3, declined).
+# Priority orders what gets CLAIMED; it says nothing about what is stuck. The
+# signal this line exists to carry is staleness: a row that has been
+# unclaimable for weeks is the one the operator has to act on (classify it,
+# ack it, or cancel it), and a high-priority row filed this morning is not a
+# problem yet. Ordering by priority would let one perpetually-oldest row be
+# hidden forever behind newer high-priority arrivals — the exact invisibility
+# R4 closed. The counts are exact for every reason either way.
 _SKIP_SAMPLE_LIMIT = 5
 
 
@@ -413,8 +422,11 @@ class DispatchQueue:
         every pass — bounded output, unbounded coverage — plus the
         :data:`_SKIP_SAMPLE_LIMIT` OLDEST ``dispatch_id``s per reason as the
         actionable handle. Those sampled ids also get an individual line,
-        deduped once per row per reason per hour. Read-only, no ``FOR
-        UPDATE``.
+        deduped once per row per reason per hour, carrying the row's ``class``
+        (panel round 2, O4): the class rides the reason string for
+        ``class_not_in_pilot:<class>`` but NOT for ``stale_needs_ack``, where
+        it is what tells the operator whether an ``ack`` would even help.
+        Read-only, no ``FOR UPDATE``.
         """
         stale_sql = (
             f"{_ACKED_AT_SQL} < now() - (%s * interval '1 day')"
@@ -435,24 +447,38 @@ class DispatchQueue:
             cur.execute(
                 "SELECT reason, COUNT(*), "
                 "(ARRAY_AGG(dispatch_id ORDER BY created_at ASC, dispatch_id ASC))"
+                f"[1:{_SKIP_SAMPLE_LIMIT}], "
+                # Same ORDER BY as the id sample, so the two arrays line up
+                # element-for-element and zip into (id, class) pairs.
+                "(ARRAY_AGG(COALESCE(task_class, '') ORDER BY created_at ASC, dispatch_id ASC))"
                 f"[1:{_SKIP_SAMPLE_LIMIT}] "
-                f"FROM (SELECT dispatch_id, created_at, {reason_sql} AS reason "
+                "FROM (SELECT dispatch_id, created_at, payload->>'class' AS task_class, "
+                f"{reason_sql} AS reason "
                 "FROM dispatch_tasks WHERE status = 'queued') s "
                 "WHERE reason IS NOT NULL GROUP BY reason ORDER BY reason",
                 tuple(params),
             )
             rows = cur.fetchall()
-        for reason, count, sample in rows:
+        for row in rows:
+            reason, count, sample = row[0], row[1], row[2]
+            class_sample = row[3] if len(row) > 3 else None
             ids = [int(i) for i in (sample or [])]
+            classes = [str(c) for c in (class_sample or [])]
             logger.warning(
                 "pilot filter: %s — %d queued row(s) not claimable (oldest: %s)",
                 reason,
                 int(count),
                 ", ".join(str(i) for i in ids) or "-",
             )
-            for dispatch_id in ids:
+            for position, dispatch_id in enumerate(ids):
                 if _should_log_skip(dispatch_id, str(reason)):
-                    logger.warning("pilot filter skipped dispatch %d: %s", dispatch_id, reason)
+                    task_class = classes[position] if position < len(classes) else ""
+                    logger.warning(
+                        "pilot filter skipped dispatch %d: %s (class=%s)",
+                        dispatch_id,
+                        reason,
+                        task_class or "-",
+                    )
 
     def ack(self, dispatch_id: int, *, now: datetime | None = None) -> bool:
         """Stamp ``payload.acked_at`` so a stale row becomes claimable again.

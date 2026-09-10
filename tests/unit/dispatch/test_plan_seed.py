@@ -150,16 +150,23 @@ class FakeQueue:
             payload=dict(payload or {}),
             status="queued",
             priority=priority,
+            error_message=None,
         )
         self.rows.append(row)
         self.enqueued.append({"id": self._next, "payload": row.payload, "brief": subtask_brief})
         return self._next
 
     def cancel(self, dispatch_id, *, reason=None):
+        # Models `DispatchQueue.cancel`: the reason lands in `error_message`.
+        # That field is the ONLY thing distinguishing a plan-supersession
+        # tombstone from an operator's bare cancel (S1), so a fake that
+        # dropped it could not tell the two apart — and could not catch the
+        # bug.
         self.cancelled.append((dispatch_id, reason))
         for r in self.rows:
             if r.dispatch_id == dispatch_id:
                 r.status = "cancelled"
+                r.error_message = reason
 
 
 SRC = "docs/superpowers/plans/p.md"
@@ -229,6 +236,65 @@ class TestSeedPlan:
         assert len(res.enqueued) == 1
         assert sorted(res.skipped_existing) == [0, 1, 3, 4]
         assert all(reason == SUPERSEDED_REASON for _, reason in fq.cancelled)
+
+    def test_a_superseded_then_restored_line_reseeds(self) -> None:
+        """Panel round 2, S1: a `plan_superseded` tombstone is a decision
+        about the PLAN, and the plan just reversed it.
+
+        Sequence: seed the plan → drop one task line and re-seed (its queued
+        row is cancelled `plan_superseded`) → put the line back VERBATIM and
+        re-seed. Before the fix the tombstone still occupied the line's
+        content key, so the third seed enqueued nothing and reported the line
+        as `skipped_existing` — a reviewed plan asking for a task the queue
+        would never run again, with no error anywhere.
+        """
+        fq = FakeQueue()
+        dropped_line = "* [ ] star bullets count too"
+        assert dropped_line in PLAN
+        without = PLAN.replace(dropped_line + "\n", "")
+
+        first = seed_plan(
+            source=SRC, source_sha="aaa", parsed=parse_plan(PLAN), task_class="docs", queue=fq
+        )
+        assert len(first.enqueued) == 5
+        dropped_id = first.enqueued[2]
+
+        second = seed_plan(
+            source=SRC, source_sha="bbb", parsed=parse_plan(without), task_class="docs", queue=fq
+        )
+        assert second.superseded == [dropped_id]
+        assert fq.cancelled == [(dropped_id, SUPERSEDED_REASON)]
+
+        # The operator puts the line back, byte for byte.
+        third = seed_plan(
+            source=SRC, source_sha="ccc", parsed=parse_plan(PLAN), task_class="docs", queue=fq
+        )
+        assert len(third.enqueued) == 1, "the restored line must be queued again"
+        restored = fq.enqueued[-1]["payload"]
+        assert restored["task_hash"] == task_hash("star bullets count too")
+        assert restored["source_sha"] == "ccc"
+        # …and the tombstone itself is untouched: it is not "in the plan"
+        # again, a NEW row is.
+        tomb = next(r for r in fq.rows if r.dispatch_id == dropped_id)
+        assert tomb.status == "cancelled" and tomb.error_message == SUPERSEDED_REASON
+
+    def test_a_bare_cancel_is_still_remembered(self) -> None:
+        """The exception is narrow: only THIS command's `plan_superseded`
+        tombstone yields the key. An operator who cancelled a row on purpose
+        (no reason, or a different one) has made a decision about the WORK,
+        and re-seeding must not undo it."""
+        for reason in (None, "operator: not now"):
+            fq = FakeQueue()
+            seed_plan(
+                source=SRC, source_sha="aaa", parsed=parse_plan(PLAN), task_class="docs", queue=fq
+            )
+            fq.rows[2].status = "cancelled"
+            fq.rows[2].error_message = reason
+            res = seed_plan(
+                source=SRC, source_sha="bbb", parsed=parse_plan(PLAN), task_class="docs", queue=fq
+            )
+            assert res.enqueued == [], f"reason={reason!r} should stay remembered"
+            assert sorted(res.skipped_existing) == [0, 1, 2, 3, 4]
 
     def test_terminal_rows_of_a_dropped_line_are_left_alone(self) -> None:
         fq = FakeQueue()

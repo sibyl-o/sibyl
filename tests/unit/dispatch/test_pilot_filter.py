@@ -347,9 +347,9 @@ class TestClaimNextFilter:
         mock_cursor.fetchone.return_value = None  # nothing claimable
         # enumeration: (reason, count, oldest-id sample)
         mock_cursor.fetchall.return_value = [
-            ("class_not_in_pilot:ops", 431, [4, 5, 6, 7, 8]),
-            ("stale_needs_ack", 2, [2, 11]),
-            ("unclassified", 1, [3]),
+            ("class_not_in_pilot:ops", 431, [4, 5, 6, 7, 8], ["ops"] * 5),
+            ("stale_needs_ack", 2, [2, 11], ["docs", "tests"]),
+            ("unclassified", 1, [3], [""]),
         ]
         with (
             patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
@@ -370,6 +370,34 @@ class TestClaimNextFilter:
         assert "COUNT(*)" in enum_sql and "GROUP BY reason" in enum_sql
         assert f"[1:{q._SKIP_SAMPLE_LIMIT}]" in enum_sql
         assert "LIMIT" not in enum_sql.upper()
+
+    def test_the_per_row_skip_line_names_the_class(self, fake_db, monkeypatch, caplog) -> None:
+        """Panel round 2, O4: the class rides the reason string for
+        `class_not_in_pilot:<class>`, but NOT for `stale_needs_ack` — where it
+        is exactly what says whether an `ack` would help. The class sample is
+        aggregated with the SAME ordering as the id sample, so the two zip."""
+        monkeypatch.setenv(PILOT_CLASSES_ENV, "docs,tests,lint")
+        monkeypatch.setenv(MAX_TASK_AGE_ENV, "14")
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = None
+        mock_cursor.fetchall.return_value = [
+            ("stale_needs_ack", 2, [2, 11], ["docs", "tests"]),
+            ("unclassified", 1, [3], [""]),
+        ]
+        with (
+            patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
+            patch.object(DispatchQueue, "reclaim_stale"),
+            caplog.at_level(logging.WARNING, logger="sibyl.dispatch.queue"),
+        ):
+            assert DispatchQueue().claim_next() is None
+        msgs = [r.getMessage() for r in caplog.records]
+        assert any("dispatch 2: stale_needs_ack (class=docs)" in m for m in msgs)
+        assert any("dispatch 11: stale_needs_ack (class=tests)" in m for m in msgs)
+        # An unclassified row has no class to name — say so, don't say "None".
+        assert any("dispatch 3: unclassified (class=-)" in m for m in msgs)
+        enum_sql = mock_cursor.execute.call_args_list[-1][0][0]
+        assert enum_sql.count("ORDER BY created_at ASC, dispatch_id ASC") == 2
+        assert "payload->>'class' AS task_class" in enum_sql
 
     def test_skip_log_is_deduped_across_claims(self, fake_db, monkeypatch, caplog) -> None:
         """The COUNT line repeats every pass (it is the current state); the

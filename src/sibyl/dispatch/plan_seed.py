@@ -20,8 +20,18 @@ Contract
 * **Idempotent on** ``(source, sha256(normalized task line))``. Keying on
   ``task_index`` was positional: ticking ONE box renumbers every line below
   it, so completed work re-ran and failed lines silently retried under a new
-  index (panel R10). A line is remembered by its CONTENT, in whatever status
-  its row reached; editing a line makes it a genuinely new task.
+  index (panel R10). A line is remembered by its CONTENT; editing a line
+  makes it a genuinely new task.
+
+  One status is the exception, and it is the difference between a memory and
+  a TOMBSTONE (panel round 2, S1): a row this command itself cancelled
+  ``plan_superseded`` does NOT occupy its content key. ``completed`` and
+  ``failed`` are evidence about the WORK — that line ran, so do not run it
+  again. ``cancelled(plan_superseded)`` is evidence about the PLAN — the
+  reviewed plan had dropped the line — and if the line is back in the plan,
+  the plan is asking for it again. Without the exception, deleting a task
+  line, re-seeding, and then restoring the line VERBATIM left it permanently
+  unrunnable, reported only as a ``skipped_existing`` count.
 * Re-seeding after an edit CANCELS the still-QUEUED rows whose task line is
   no longer in the plan, with reason ``plan_superseded`` — a worker never
   claims a task line the reviewed plan no longer contains. Rows already
@@ -261,6 +271,22 @@ def require_merged(repo_root: Path, rel_path: str, blob_sha: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def is_superseded_tombstone(row: Any) -> bool:
+    """Is ``row`` a plan-supersession tombstone rather than work history?
+
+    ``seed`` cancels a still-queued row with ``error_message`` =
+    :data:`SUPERSEDED_REASON` when the reviewed plan no longer contains its
+    task line. That row records a decision about the PLAN, not about the
+    work, so it must not keep the line's content key occupied if the plan
+    later asks for the line again (panel round 2, S1). Every other status —
+    ``completed``, ``failed``, an operator's bare ``cancel`` — is history the
+    seed keeps honouring.
+    """
+    return getattr(row, "status", None) == "cancelled" and (
+        getattr(row, "error_message", None) == SUPERSEDED_REASON
+    )
+
+
 @dataclass
 class SeedResult:
     source: str
@@ -319,8 +345,10 @@ def seed_plan(
 
     current_hashes = {task_hash(t.text) for t in parsed.tasks}
     existing = queue.list_by_source(source)
-    # Task lines already represented by a row, in ANY status: a completed or
-    # failed line is REMEMBERED and never re-seeded (panel R10).
+    # Task lines already represented by a row: a completed or failed line is
+    # REMEMBERED and never re-seeded (panel R10) — except a row THIS command
+    # cancelled ``plan_superseded``, which is a tombstone for a plan decision
+    # the plan has since reversed (S1). See the module docstring.
     seen_hashes: set[str] = set()
     # Rows seeded before content hashing existed still key on (sha, index).
     legacy_same_sha_indexes: set[int] = set()
@@ -345,10 +373,10 @@ def seed_plan(
         payload = row.payload if isinstance(row.payload, dict) else {}
         row_hash = payload.get("task_hash")
         if isinstance(row_hash, str) and row_hash:
-            if row_hash in current_hashes:
-                seen_hashes.add(row_hash)
-            else:
+            if row_hash not in current_hashes:
                 _retire(row)
+            elif not is_superseded_tombstone(row):
+                seen_hashes.add(row_hash)
             continue
         # Legacy row: fall back to the positional key it was written with.
         if payload.get("source_sha") == source_sha:
@@ -469,6 +497,7 @@ __all__ = [
     "SeedResult",
     "build_brief",
     "is_plan_path",
+    "is_superseded_tombstone",
     "normalize_task_text",
     "parse_plan",
     "repo_root_of",
