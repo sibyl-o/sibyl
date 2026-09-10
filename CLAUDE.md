@@ -3,7 +3,7 @@
 > Cut to pointers + rules-that-must-fire on 2026-09-09 (was 332 lines / 75 KB). Everything
 > removed lives in `docs/OPERATING_CONTEXT.md` and `docs/MODULE_NOTES.md` as byte-identical extracts
 > of the old file (the five deliberate post-extraction edits are footer-declared there) — read on
-> demand, never auto-loaded. Rationale: `.claude/handoff/2026-09-09/proposal_bootstrap_out_of_dev_hell.md`.
+> demand, never auto-loaded. Rationale: `docs/process/2026-09-09-context-proposal/proposal_bootstrap_out_of_dev_hell.md`.
 
 ## Serena
 
@@ -38,7 +38,7 @@ A domain-agnostic prediction-market trading system, 7 domains (NFL, Crypto, Econ
 
 ## Provenance or flag — no third state
 
-Every assertion of the form *"X is merged / closed / enabled / = N / verified"* either quotes the tool output it rests on **in the same message** or carries the tag `[UNVERIFIED]`. Eight of twelve wrong claims in the 2026-09-08 forensic had the correcting fact already on screen; the model re-derived from a cheaper proxy. A panel majority is a prior, not a source. Measured record: `.claude/handoff/2026-09-09/transcript_forensics_12_claims.md`.
+Every assertion of the form *"X is merged / closed / enabled / = N / verified"* either quotes the tool output it rests on **in the same message** or carries the tag `[UNVERIFIED]`. Eight of twelve wrong claims in the 2026-09-08 forensic had the correcting fact already on screen; the model re-derived from a cheaper proxy. A panel majority is a prior, not a source. Measured record: `docs/process/2026-09-09-context-proposal/transcript_forensics_12_claims.md`.
 
 ## Enforced orderings and fail-closed gates (contracts, not inheritance)
 

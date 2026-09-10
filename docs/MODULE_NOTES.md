@@ -2,7 +2,7 @@
 
 > **Provenance.** Extracted MECHANICALLY (by header range, byte-for-byte) from `CLAUDE.md`'s Module
 > Map at `origin/main` 7f315a455 on 2026-09-09 — step 1 of
-> `.claude/handoff/2026-09-09/proposal_bootstrap_out_of_dev_hell.md`. This file is NOT generated and
+> `docs/process/2026-09-09-context-proposal/proposal_bootstrap_out_of_dev_hell.md`. This file is NOT generated and
 > never will be: it holds what a generator cannot know — gotchas, invariants, incident history, the
 > "why" behind a module's shape. The package INDEX (path, docstring purpose, `.py` count, systemd
 > units) is the GENERATED `docs/MODULE_MAP.md` from `scripts/gen_module_map.py` (PR #2169); keep

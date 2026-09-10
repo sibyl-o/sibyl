@@ -3,7 +3,7 @@
 > **Provenance.** This is `CLAUDE.md` as it stood at `origin/main`
 > 7f315a455 on 2026-09-09, MINUS the Module Map table (now `docs/MODULE_NOTES.md`),
 > extracted MECHANICALLY by header range so every line is byte-identical to the original. Step 1 of
-> `.claude/handoff/2026-09-09/proposal_bootstrap_out_of_dev_hell.md`: `CLAUDE.md` was 332 lines / 75 KB
+> `docs/process/2026-09-09-context-proposal/proposal_bootstrap_out_of_dev_hell.md`: `CLAUDE.md` was 332 lines / 75 KB
 > against the documented <200-line target. This file is READ ON DEMAND — pointed at from `CLAUDE.md`,
 > never auto-loaded. Nothing was deleted; the few deliberate post-extraction edits are listed at the
 > bottom. If a fact here goes stale, fix it here (or in its ADR) and keep `CLAUDE.md` a pointer.
