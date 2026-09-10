@@ -2373,6 +2373,29 @@ def dispatch_sweep_drafts(
     dispatch_sweep_drafts_impl(stale_hours, no_comment, json_out)
 
 
+@dispatch_app.command("seed")
+def dispatch_seed(
+    plan: str = typer.Option(
+        ...,
+        "--plan",
+        help=(
+            "COMMITTED plan file: docs/superpowers/plans/*.md or "
+            ".claude/handoff/<date>/master_plan.md"
+        ),
+    ),
+    task_class: str = typer.Option(
+        ..., "--class", help="Pilot class stamped on every row: docs | tests | lint | code"
+    ),
+    priority: int = typer.Option(5, help="Priority (higher = sooner; default 5)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Plan only — enqueue/cancel nothing"),
+    json_out: bool = typer.Option(False, "--json", help="Output the seed result as JSON"),
+) -> None:
+    """Seed a plan's unchecked `- [ ]` lines as pilot-classed queue rows (exit 2 if dirty)."""
+    from sibyl.cli.dispatch_cli import dispatch_seed_impl
+
+    dispatch_seed_impl(plan, task_class, priority, dry_run, json_out)
+
+
 intake_app = typer.Typer(help="Voice / photo intake: classify and queue research tickets.")
 research_app.add_typer(intake_app, name="intake")
 

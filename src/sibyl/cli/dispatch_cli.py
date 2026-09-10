@@ -188,6 +188,54 @@ def dispatch_stats_impl(window_hours: int, json_out: bool) -> None:
     console.print(table)
 
 
+def dispatch_seed_impl(
+    plan: str,
+    task_class: str,
+    priority: int,
+    dry_run: bool,
+    json_out: bool,
+) -> None:
+    """sibyl dispatch seed --plan <path> --class <docs|tests|lint|code> [--dry-run].
+
+    Exit 2 on refusal: not a plan path, untracked, or uncommitted changes —
+    input comes from committed artifacts, not a working tree.
+    """
+    from pathlib import Path
+
+    from sibyl.dispatch.plan_seed import PILOT_CLASS_CHOICES, NotCommittedError, seed_plan_file
+    from sibyl.dispatch.queue import DispatchQueue
+
+    if task_class not in PILOT_CLASS_CHOICES:
+        console.print(f"[red]--class must be one of {', '.join(PILOT_CLASS_CHOICES)}[/]")
+        raise typer.Exit(2)
+    try:
+        result = seed_plan_file(
+            Path(plan),
+            task_class=task_class,
+            queue=DispatchQueue(),
+            priority=priority,
+            dry_run=dry_run,
+        )
+    except (NotCommittedError, ValueError) as exc:
+        console.print(f"[red]refused:[/] {exc}")
+        raise typer.Exit(2)
+    if json_out:
+        print(json.dumps(result.as_dict()))
+        return
+    tag = " (dry-run — nothing written)" if dry_run else ""
+    # soft_wrap: the summary is grep/assert material; never let the terminal
+    # width split "5 enqueued" across two lines.
+    console.print(
+        f"[green]seed {result.source}@{result.source_sha[:12]}[/] class={result.task_class}: "
+        f"{result.n_tasks} task(s) → {len(result.enqueued)} enqueued, "
+        f"{len(result.skipped_existing)} already present, "
+        f"{len(result.superseded)} superseded{tag}",
+        soft_wrap=True,
+    )
+    if result.superseded:
+        console.print(f"  cancelled (plan_superseded): {result.superseded}", soft_wrap=True)
+
+
 def dispatch_sweep_drafts_impl(stale_hours: float | None, no_comment: bool, json_out: bool) -> None:
     """sibyl dispatch sweep-drafts [--stale-hours N] [--no-comment] [--json].
 
