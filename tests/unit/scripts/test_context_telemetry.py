@@ -58,15 +58,58 @@ def _user(ts: str, text: str, **extra: Any) -> dict[str, Any]:
     return rec
 
 
-def _tool_result(ts: str) -> dict[str, Any]:
+def _tool_result(ts: str, tid: str = "toolu_x", content: Any = "ok") -> dict[str, Any]:
     return {
         "parentUuid": "p",
         "isSidechain": False,
         "type": "user",
         "message": {
             "role": "user",
-            "content": [{"tool_use_id": "toolu_x", "type": "tool_result", "content": "ok"}],
+            "content": [{"tool_use_id": tid, "type": "tool_result", "content": content}],
         },
+        "timestamp": ts,
+        "sessionId": SESSION,
+        "toolUseResult": content,
+    }
+
+
+def _bg_stub(tool: str, task: str) -> list[dict[str, Any]]:
+    """The live 336-byte tool_result of a panel call that outlived 120 s."""
+    return [
+        {
+            "type": "text",
+            "text": f'MCP tool "expert-panel/{tool}" is still running after 120s. It was moved to '
+            f"the background as task {task} and keeps running; you'll receive a notification "
+            f'with the result when it completes. To stop it, use TaskStop with task_id "{task}".',
+        }
+    ]
+
+
+def _notification(task: str, tool: str, result: str) -> str:
+    return (
+        f"<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>\n"
+        f"<summary>MCP task {task[:-1]} (expert-panel/{tool}) completed.</summary>\n"
+        f"<result>\n{result}\n</result>\n</task-notification>"
+    )
+
+
+def _notification_user(ts: str, task: str, tool: str, result: str) -> dict[str, Any]:
+    return _user(ts, _notification(task, tool, result))
+
+
+def _notification_attachment(ts: str, task: str, tool: str, result: str) -> dict[str, Any]:
+    """The other live delivery: queued while the model was mid-turn."""
+    return {
+        "parentUuid": "p",
+        "isSidechain": False,
+        "attachment": {
+            "type": "queued_command",
+            "prompt": _notification(task, tool, result),
+            "commandMode": "prompt",
+            "timestamp": 1789000000000,
+        },
+        "type": "attachment",
+        "uuid": f"att-{task}",
         "timestamp": ts,
         "sessionId": SESSION,
     }
@@ -83,8 +126,8 @@ def _assistant(ts: str, blocks: list[dict[str, Any]], sidechain: bool = False) -
     }
 
 
-def _tool_use(name: str, inp: dict[str, Any]) -> dict[str, Any]:
-    return {"type": "tool_use", "id": "toolu_x", "name": name, "input": inp}
+def _tool_use(name: str, inp: dict[str, Any], tid: str = "toolu_x") -> dict[str, Any]:
+    return {"type": "tool_use", "id": tid, "name": name, "input": inp}
 
 
 def _compact(ts: str) -> dict[str, Any]:
@@ -107,6 +150,9 @@ def _write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
 
 
 PANEL_INPUT = {"pr_number": 1, "diff": "x" * 3000, "question": "review this"}  # ~3 KB
+PANEL_RESULT = "## External Code Reviews\n" + "r" * 2000  # the parent call's result body
+SUB_PANEL_INPUT = {"question": "q"}
+SUB_PANEL_RESULT = "## External Consultation\n" + "s" * 1000
 GMK_PROBE = "ssh gmk 'systemctl is-active sibyl-dashboard.service'"
 
 
@@ -136,9 +182,16 @@ def _fixture_transcript() -> list[dict[str, Any]]:
         _tool_result("2026-09-08T14:02:05.000Z"),
         _assistant(
             "2026-09-08T14:05:00.000Z",
-            [_tool_use("mcp__expert-panel__panel_review", PANEL_INPUT)],
+            [_tool_use("mcp__expert-panel__panel_review", PANEL_INPUT, tid="toolu_panel")],
         ),
-        _tool_result("2026-09-08T14:06:00.000Z"),
+        _tool_result(
+            "2026-09-08T14:06:00.000Z", "toolu_panel", [{"type": "text", "text": PANEL_RESULT}]
+        ),
+        _assistant(
+            "2026-09-08T14:07:00.000Z",
+            [_tool_use("mcp__expert-panel__panel_status", {}, tid="toolu_status")],
+        ),
+        _tool_result("2026-09-08T14:07:05.000Z", "toolu_status", "providers: 7 configured"),
         _assistant(
             "2026-09-08T14:10:00.000Z",
             [_tool_use("Agent", {"description": "explore", "prompt": "look around"})],
@@ -205,9 +258,17 @@ def _fixture_subagent() -> list[dict[str, Any]]:
         },
         _assistant(
             "2026-09-08T14:13:00.000Z",
-            [_tool_use("mcp__expert-panel__panel_consult", {"question": "q"})],
+            [_tool_use("mcp__expert-panel__panel_consult", SUB_PANEL_INPUT, tid="toolu_sub")],
             sidechain=True,
         ),
+        {
+            **_tool_result(
+                "2026-09-08T14:15:00.000Z",
+                "toolu_sub",
+                [{"type": "text", "text": SUB_PANEL_RESULT}],
+            ),
+            "isSidechain": True,
+        },
     ]
 
 
@@ -318,10 +379,13 @@ def test_fixture_week_counts(
     assert row["agents_spawned"] == 1
     assert row["overrides"] == 1
 
-    assert row["panel_calls"] == 2, "parent panel_review + subagent panel_consult"
-    expected_kb = len(json.dumps(PANEL_INPUT)) / 1024 + len(json.dumps({"question": "q"})) / 1024
+    assert row["panel_calls"] == 2, "parent panel_review + subagent panel_consult; not panel_status"
+    expected_kb = len(json.dumps(PANEL_INPUT)) / 1024 + len(json.dumps(SUB_PANEL_INPUT)) / 1024
     assert row["panel_input_kb"] == pytest.approx(expected_kb, abs=0.01)
     assert 2.9 < row["panel_input_kb"] < 3.2
+    expected_out_kb = (len(PANEL_RESULT) + len(SUB_PANEL_RESULT)) / 1024
+    assert row["panel_out_kb"] == pytest.approx(expected_out_kb, abs=0.01)
+    assert row["panel_out_unresolved"] == 0
 
     assert row["lint_fires"] == 2
     assert row["lint_flagged"] == 5
@@ -329,7 +393,9 @@ def test_fixture_week_counts(
     assert row["hook_blocks_by_predicate"] == {"merge": 1, "systemctl": 1}
 
     assert row["merged_prs"] == 2
-    assert row["panel_kb_per_merged_pr"] == pytest.approx(expected_kb / 2, abs=0.01)
+    assert row["panel_kb_per_merged_pr"] == pytest.approx(
+        (expected_kb + expected_out_kb) / 2, abs=0.01
+    )
     assert row["sources"]["gh"]["mode"] == "cache", "a fresh cache means gh is never called"
 
     assert row["memory_files"] == 4
@@ -769,6 +835,118 @@ def test_operator_minutes_by_day_is_engaged_sorted_and_stamped(
 
 def test_want_prefilter_is_gone(ct: ModuleType) -> None:
     assert not hasattr(ct, "_want"), "structure decides, never a substring (A4)"
+
+
+# ── panel result bytes: the tool_use → tool_result join (A3) ─────────
+
+
+def _persisted_stub(path: Path, size_kb: float) -> str:
+    return (
+        f"<persisted-output>\nOutput too large ({size_kb:.1f}KB). Full output saved to: {path}\n\n"
+        'Preview (first 2KB):\n{"result":"## External Code Reviews …'
+    )
+
+
+def test_panel_out_bytes_every_live_delivery_path(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Six panel tool_use blocks, one per shape read from the live transcripts:
+    inline; <persisted-output> spilled to tool-results/<toolu>.txt; backgrounded
+    → user <task-notification>; backgrounded → attachment/queued_command whose
+    notification is itself spilled; backgrounded with NO notification (stays
+    unresolved, never 0); and panel_status, which is not a round."""
+    state = tmp_path / "state"
+    results_dir = state / SESSION / "tool-results"
+    results_dir.mkdir(parents=True)
+    (results_dir / "toolu_spill.txt").write_bytes(b"x" * 5000)
+    (results_dir / "mcp-expert-panel-panel_consult-1787520209459.txt").write_bytes(b"y" * 7000)
+    review = "mcp__expert-panel__panel_review"
+    consult = "mcp__expert-panel__panel_consult"
+    inputs = {k: {"q": k} for k in ("inline", "spill", "bg_user", "bg_att", "bg_lost")}
+    recs = [
+        _user("2026-09-08T14:00:00.000Z", "review it"),
+        _assistant("2026-09-08T14:01:00.000Z", [_tool_use(review, inputs["inline"], "toolu_inline")]),
+        _tool_result("2026-09-08T14:02:00.000Z", "toolu_inline", [{"type": "text", "text": "a" * 2000}]),
+        _assistant("2026-09-08T14:03:00.000Z", [_tool_use(review, inputs["spill"], "toolu_spill")]),
+        _tool_result(
+            "2026-09-08T14:04:00.000Z", "toolu_spill", _persisted_stub(results_dir / "toolu_spill.txt", 4.9)
+        ),
+        _assistant("2026-09-08T14:05:00.000Z", [_tool_use(consult, inputs["bg_user"], "toolu_bg1")]),
+        _tool_result("2026-09-08T14:07:00.000Z", "toolu_bg1", _bg_stub("panel_consult", "kaaaaaaa1")),
+        _assistant("2026-09-08T14:08:00.000Z", [_tool_use(consult, inputs["bg_att"], "toolu_bg2")]),
+        _tool_result("2026-09-08T14:10:00.000Z", "toolu_bg2", _bg_stub("panel_consult", "kbbbbbbb2")),
+        _assistant("2026-09-08T14:11:00.000Z", [_tool_use(consult, inputs["bg_lost"], "toolu_bg3")]),
+        _tool_result("2026-09-08T14:13:00.000Z", "toolu_bg3", _bg_stub("panel_consult", "kccccccc3")),
+        _assistant("2026-09-08T14:14:00.000Z", [_tool_use("mcp__expert-panel__panel_status", {}, "toolu_st")]),
+        _tool_result("2026-09-08T14:14:05.000Z", "toolu_st", "z" * 1500),
+        # the two notifications arrive later, out of order, by both live routes
+        _notification_attachment(
+            "2026-09-08T14:20:00.000Z", "kbbbbbbb2", "panel_consult",
+            "Error: result (65,722 characters) exceeds maximum allowed tokens. Output has been saved to "
+            f"{results_dir / 'mcp-expert-panel-panel_consult-1787520209459.txt'}.\nFormat: JSON",
+        ),
+        _notification_user("2026-09-08T14:21:00.000Z", "kaaaaaaa1", "panel_consult", "b" * 3000),
+    ]  # fmt: skip
+    _write_jsonl(state / f"{SESSION}.jsonl", recs)
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    row = rows[0]
+    assert row["panel_calls"] == 5, "panel_status is not a round"
+    in_bytes = sum(len(json.dumps(v)) for v in inputs.values())
+    assert row["panel_input_kb"] == pytest.approx(in_bytes / 1024, abs=0.01)
+    assert row["panel_out_kb"] == pytest.approx((2000 + 5000 + 3000 + 7000) / 1024, abs=0.01)
+    assert row["panel_out_unresolved"] == 1
+    assert row["operator_minutes"] == 0, "notifications are not the operator"
+
+    assert ct.main(["--state-dir", str(state), "--no-gh", *COMMON]) == 0
+    out = capsys.readouterr().out
+    assert "panel calls whose result bytes could not be found: 1" in out
+
+
+def test_spilled_result_resolves_by_basename_when_the_state_dir_moved(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = tmp_path / "state"
+    results_dir = state / SESSION / "tool-results"
+    results_dir.mkdir(parents=True)
+    (results_dir / "toolu_moved.txt").write_bytes(b"m" * 4096)
+    stale_path = (
+        Path("/Users/someone-else/.claude/projects/-x/")
+        / SESSION
+        / "tool-results"
+        / "toolu_moved.txt"
+    )
+    recs = [
+        _assistant("2026-09-08T14:01:00.000Z", [_tool_use("mcp__expert-panel__panel_review", {"q": 1}, "toolu_moved")]),
+        _tool_result("2026-09-08T14:02:00.000Z", "toolu_moved", _persisted_stub(stale_path, 4.0)),
+        _assistant("2026-09-08T14:03:00.000Z", [_tool_use("mcp__expert-panel__panel_review", {"q": 2}, "toolu_gone")]),
+        _tool_result("2026-09-08T14:04:00.000Z", "toolu_gone", _persisted_stub(stale_path.with_name("toolu_gone.txt"), 9.0)),
+    ]  # fmt: skip
+    _write_jsonl(state / f"{SESSION}.jsonl", recs)
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--no-gh", *COMMON])
+    stub_bytes = len(_persisted_stub(stale_path.with_name("toolu_gone.txt"), 9.0).encode())
+    assert rows[0]["panel_out_kb"] == pytest.approx((4096 + stub_bytes) / 1024, abs=0.01), (
+        "relocated spill found by basename; a vanished spill falls back to the stub's own bytes"
+    )
+    assert rows[0]["panel_out_unresolved"] == 0
+
+
+def test_panel_kb_per_pr_is_in_plus_out(
+    ct: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = tmp_path / "state"
+    _write_jsonl(
+        state / f"{SESSION}.jsonl",
+        [
+            _assistant("2026-09-08T14:01:00.000Z", [_tool_use("mcp__expert-panel__panel_review", {"d": "i" * 1015}, "t1")]),
+            _tool_result("2026-09-08T14:02:00.000Z", "t1", "o" * 3072),
+        ],
+    )  # fmt: skip
+    cache = _gh_cache(tmp_path / "gh.json", ["2026-09-08T10:00:00Z", "2026-09-09T10:00:00Z"])
+    rows = _run_json(ct, capsys, ["--state-dir", str(state), "--gh-cache", str(cache), *COMMON])
+    assert len(json.dumps({"d": "i" * 1015})) == 1024
+    assert rows[0]["panel_input_kb"] == pytest.approx(1.0, abs=0.001)
+    assert rows[0]["panel_out_kb"] == pytest.approx(3.0, abs=0.01)
+    assert rows[0]["panel_kb_per_merged_pr"] == pytest.approx(2.0, abs=0.01), "(1 + 3) / 2 merged"
 
 
 # ── helpers with load-bearing edge cases ────────────────────────────

@@ -48,6 +48,15 @@ stamped into every row as ``op_min_basis`` and the per-day figures ride the
 bucketed in ``--tz`` (default ``America/New_York`` — the operator's day, not
 the transcripts' UTC; ADR-029 "today is three different days").
 
+PANEL BYTES (A3). ``panel_calls`` counts ``panel_review`` + ``panel_consult``
+``tool_use`` blocks exactly (``panel_status`` is a config probe). ``panel_input_kb``
+is the input the model wrote; ``panel_out_kb`` is the RESULT, joined by
+``tool_use.id`` → ``tool_result`` and, when the call was backgrounded, on to the
+``<task-notification>`` that delivered the body (see ``_BG_TASK`` for the three
+delivery shapes); spilled bodies are ``stat``-ed on disk. A call whose bytes
+cannot be found is counted in ``panel_out_unresolved`` (``--json``), never as
+0. ``panel_kb_per_merged_pr`` = (in + out) / merged.
+
 WHICH ``type: user`` RECORDS ARE THE OPERATOR. Claude Code writes harness
 turns as ``type: user`` too. ``_is_operator_message`` excludes them by the
 flags (``isMeta``/``isCompactSummary``/``isSidechain``), by structure (a
@@ -89,8 +98,27 @@ GH_LIMIT = 500
 LINT_LOG_NAME = "citation_lint.log"
 HOOK_LOG_NAME = "hook_blocks.log"
 MEMORY_DIR_NAME = "memory"
-PANEL_TOOL_PREFIX = "mcp__expert-panel__panel_"
+TOOL_RESULTS_DIR = "tool-results"
+#: EXACT allowlist (A3): ``panel_status`` is a config probe, not a round.
+PANEL_TOOLS = frozenset({"mcp__expert-panel__panel_review", "mcp__expert-panel__panel_consult"})
 AGENT_TOOL_NAME = "Agent"
+
+#: The three ways a panel result reaches the transcript (all read from live
+#: records, 2026-09-10: 195 panel calls = 157 backgrounded / 32 inline / 6
+#: spilled). (1) The ``tool_result`` for the ``tool_use.id`` carries the body
+#: inline. (2) The body was too large: the ``tool_result`` is a
+#: ``<persisted-output>`` stub naming ``<session>/tool-results/<toolu_id>.txt``.
+#: (3) The call outlived the 120-s foreground budget: the ``tool_result`` is
+#: the stub "moved to the background as task <id>" and the body arrives LATER
+#: as a ``<task-notification>`` — either a ``type: user`` turn (79 live) or a
+#: ``type: attachment`` / ``queued_command`` whose ``prompt`` is that
+#: notification (78 live), itself spilled when large ("Output has been saved
+#: to <path>", ``tool-results/mcp-expert-panel-panel_*-<ms>.txt``).
+_BG_TASK = re.compile(r"moved to the background as task ([A-Za-z0-9_-]+)")
+_SPILL = re.compile(r"saved to:?\s+(\S+?\.txt)")
+_TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
+_RESULT_BODY = re.compile(r"<result>\n?(.*?)\n?</result>", re.DOTALL)
+_TASK_NOTIFICATION = "<task-notification>"
 
 _UUID_STEM = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 #: Same shape as ``scripts/_claude_action_predicates.py::_SSH_GMK`` (PR #2169).
@@ -145,7 +173,8 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("overrides", "overrides"),
     ("gmk_fact_probes", "gmk_probes"),
     ("panel_calls", "panel"),
-    ("panel_input_kb", "panel_kb"),
+    ("panel_input_kb", "panel_in_kb"),
+    ("panel_out_kb", "panel_out_kb"),
     ("merged_prs", "merged"),
     ("panel_kb_per_merged_pr", "kb/pr"),
     ("memory_files", "mem_files"),
@@ -189,6 +218,25 @@ def _note(msg: str) -> None:
 
 
 @dataclass
+class ResultRef:
+    """Where one tool result's bytes live: inline text, a spilled file, or a
+    background task whose notification carries them."""
+
+    text_bytes: int
+    spill: str | None = None  # path named in the text ("saved to …")
+    bg_task: str | None = None  # "moved to the background as task <id>"
+    session_id: str | None = None  # for resolving a relocated spill path
+
+
+@dataclass
+class PanelCall:
+    ts: datetime
+    tool_use_id: str
+    in_bytes: int
+    out_bytes: int | None = None  # resolved in ``resolve_panel_results``
+
+
+@dataclass
 class TranscriptStats:
     """Everything the harvester needs from one transcript file, as timestamps."""
 
@@ -199,9 +247,47 @@ class TranscriptStats:
     unverified: list[datetime] = field(default_factory=list)
     gmk_probes: list[datetime] = field(default_factory=list)
     overrides: list[datetime] = field(default_factory=list)
-    panel: list[tuple[datetime, float]] = field(default_factory=list)
+    panel: list[PanelCall] = field(default_factory=list)
     agents: list[datetime] = field(default_factory=list)
+    #: ``tool_use_id`` → its ``tool_result`` (every tool, joined for panel calls)
+    tool_results: dict[str, ResultRef] = field(default_factory=dict)
+    #: background ``task-id`` → the notification that delivered its body
+    notifications: dict[str, ResultRef] = field(default_factory=dict)
     parse_errors: int = 0
+
+
+def _block_text(content: Any) -> str:
+    """Text of a ``tool_result`` block's ``content`` (str or list of text blocks)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(b.get("text", ""))
+            for b in content
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
+    return ""
+
+
+def _result_ref(text: str, session_id: str | None) -> ResultRef:
+    bg = _BG_TASK.search(text)
+    spill = _SPILL.search(text)
+    return ResultRef(
+        text_bytes=len(text.encode("utf-8")),
+        spill=spill.group(1) if spill else None,
+        bg_task=bg.group(1) if bg else None,
+        session_id=session_id,
+    )
+
+
+def _notification_ref(text: str, session_id: str | None) -> tuple[str, ResultRef] | None:
+    """``(task_id, ref)`` for a ``<task-notification>`` body; the bytes are the
+    ``<result>`` body's (or the whole text's when there is no result tag)."""
+    m = _TASK_ID.search(text)
+    if m is None:
+        return None
+    body = _RESULT_BODY.search(text)
+    return m.group(1), _result_ref(body.group(1) if body else text, session_id)
 
 
 def _content(rec: dict[str, Any]) -> Any:
@@ -270,11 +356,96 @@ def parse_transcript(path: Path, sidechain: bool) -> TranscriptStats:
                 if rec.get("subtype") == "compact_boundary":
                     stats.compactions.append(ts)
             elif kind == "user":
-                if not sidechain and _is_operator_message(rec):
-                    stats.user_ts.append(ts)
+                _harvest_user(rec, ts, stats, sidechain)
             elif kind == "assistant":
                 _harvest_assistant(rec, ts, stats)
+            elif kind == "attachment":
+                _harvest_attachment(rec, stats)
     return stats
+
+
+def _session_id(rec: dict[str, Any]) -> str | None:
+    sid = rec.get("sessionId")
+    return sid if isinstance(sid, str) and sid else None
+
+
+def _harvest_user(
+    rec: dict[str, Any], ts: datetime, stats: TranscriptStats, sidechain: bool
+) -> None:
+    content = _content(rec)
+    if isinstance(content, list):
+        for blk in content:
+            if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                tid = blk.get("tool_use_id")
+                if isinstance(tid, str) and tid not in stats.tool_results:
+                    stats.tool_results[tid] = _result_ref(
+                        _block_text(blk.get("content")), _session_id(rec)
+                    )
+    elif isinstance(content, str) and content.lstrip().startswith(_TASK_NOTIFICATION):
+        found = _notification_ref(content, _session_id(rec))
+        if found and found[0] not in stats.notifications:
+            stats.notifications[found[0]] = found[1]
+    if not sidechain and _is_operator_message(rec):
+        stats.user_ts.append(ts)
+
+
+def _harvest_attachment(rec: dict[str, Any], stats: TranscriptStats) -> None:
+    """A backgrounded result queued while the model was mid-turn is recorded as
+    ``attachment.type == "queued_command"`` with the notification as ``prompt``."""
+    att = rec.get("attachment")
+    if not isinstance(att, dict) or att.get("type") != "queued_command":
+        return
+    prompt = att.get("prompt")
+    if not isinstance(prompt, str) or not prompt.lstrip().startswith(_TASK_NOTIFICATION):
+        return
+    found = _notification_ref(prompt, _session_id(rec))
+    if found and found[0] not in stats.notifications:
+        stats.notifications[found[0]] = found[1]
+
+
+def _spill_size(ref: ResultRef, state_dir: Path) -> int | None:
+    """Bytes of a spilled result file — the path as written, else the same
+    basename under ``<state>/<session>/tool-results/`` (a relocated state dir)."""
+    if ref.spill is None:
+        return None
+    candidates = [Path(ref.spill)]
+    if ref.session_id:
+        candidates.append(state_dir / ref.session_id / TOOL_RESULTS_DIR / Path(ref.spill).name)
+    for p in candidates:
+        try:
+            return p.stat().st_size
+        except OSError:
+            continue
+    return None
+
+
+def resolve_panel_results(transcripts: list[TranscriptStats], state_dir: Path) -> None:
+    """Fill ``PanelCall.out_bytes`` by joining ``tool_use.id`` → ``tool_result``
+    → (when backgrounded) the ``<task-notification>`` for its task, across ALL
+    transcripts. A call whose bytes cannot be found stays ``None`` and is
+    counted as ``panel_out_unresolved`` — never silently 0."""
+    results: dict[str, ResultRef] = {}
+    notifs: dict[str, ResultRef] = {}
+    for t in transcripts:
+        for k, v in t.tool_results.items():
+            results.setdefault(k, v)
+        for k, v in t.notifications.items():
+            notifs.setdefault(k, v)
+
+    def _bytes(ref: ResultRef) -> int | None:
+        if ref.bg_task is not None:
+            n = notifs.get(ref.bg_task)
+            return None if n is None else _bytes_of(n)
+        return _bytes_of(ref)
+
+    def _bytes_of(ref: ResultRef) -> int:
+        spilled = _spill_size(ref, state_dir)
+        return ref.text_bytes if spilled is None else spilled
+
+    for t in transcripts:
+        for call in t.panel:
+            ref = results.get(call.tool_use_id)
+            call.out_bytes = None if ref is None else _bytes(ref)
 
 
 def _harvest_assistant(rec: dict[str, Any], ts: datetime, stats: TranscriptStats) -> None:
@@ -296,8 +467,12 @@ def _harvest_assistant(rec: dict[str, Any], ts: datetime, stats: TranscriptStats
             inp: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
             if name == AGENT_TOOL_NAME:
                 stats.agents.append(ts)
-            elif name.startswith(PANEL_TOOL_PREFIX):
-                stats.panel.append((ts, len(json.dumps(inp)) / 1024))
+            elif name in PANEL_TOOLS:
+                stats.panel.append(
+                    PanelCall(
+                        ts=ts, tool_use_id=str(blk.get("id") or ""), in_bytes=len(json.dumps(inp))
+                    )
+                )
             elif name == "Bash":
                 cmd = str(inp.get("command") or "")
                 if _SSH_GMK.search(cmd) and _GMK_FACT.search(cmd):
@@ -548,13 +723,14 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
     row["week_end"] = (monday + timedelta(days=6)).isoformat()
     row["op_min_basis"] = OP_MIN_BASIS
     row["operator_minutes_by_day"] = None
+    row["panel_out_unresolved"] = None
 
     have_transcripts = bool(inputs.transcripts)
     if have_transcripts:
         sessions = 0
         by_day: dict[date, list[datetime]] = defaultdict(list)
         compactions = unverified = gmk = overrides = agents = panel_calls = 0
-        panel_kb = 0.0
+        panel_in = panel_out = panel_unresolved = 0
         for t in inputs.transcripts:
             week_user = [u for u in t.user_ts if _in_week(local_date(u, tz), monday, through)]
             if week_user and not t.sidechain:
@@ -566,10 +742,14 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
             gmk += _count_in_week(t.gmk_probes, monday, tz, through)
             overrides += _count_in_week(t.overrides, monday, tz, through)
             agents += _count_in_week(t.agents, monday, tz, through)
-            for ts, kb in t.panel:
-                if _in_week(local_date(ts, tz), monday, through):
+            for call in t.panel:
+                if _in_week(local_date(call.ts, tz), monday, through):
                     panel_calls += 1
-                    panel_kb += kb
+                    panel_in += call.in_bytes
+                    if call.out_bytes is None:
+                        panel_unresolved += 1
+                    else:
+                        panel_out += call.out_bytes
         by_day_minutes = {d: engaged_minutes(stamps) for d, stamps in sorted(by_day.items())}
         row.update(
             sessions=sessions,
@@ -580,7 +760,9 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
             overrides=overrides,
             gmk_fact_probes=gmk,
             panel_calls=panel_calls,
-            panel_input_kb=round(panel_kb, 2),
+            panel_input_kb=round(panel_in / 1024, 2),
+            panel_out_kb=round(panel_out / 1024, 2),
+            panel_out_unresolved=panel_unresolved,
             agents_spawned=agents,
         )
 
@@ -604,7 +786,8 @@ def compute_week(inputs: Inputs, monday: date, tz: tzinfo, through: date) -> dic
         merged = _count_in_week(inputs.prs.merged_at, monday, tz, through)
         row["merged_prs"] = merged
         if merged > 0 and row["panel_input_kb"] is not None:
-            row["panel_kb_per_merged_pr"] = round(float(row["panel_input_kb"]) / merged, 2)
+            total_kb = float(row["panel_input_kb"]) + float(row["panel_out_kb"])
+            row["panel_kb_per_merged_pr"] = round(total_kb / merged, 2)
     return row
 
 
@@ -710,6 +893,18 @@ def render_footnotes(rows: list[dict[str, Any]]) -> str:
         f"({src['memory_time_basis'] or 'n/a'}). overrides = Bash commands carrying "
         "SIBYL_ACTION_PREDICATES_DISABLE= (the H4 log records blocks only).",
     ]
+    lines.append(
+        "panel = panel_review + panel_consult tool_use (panel_status excluded); panel_in_kb = the "
+        "tool_use input; panel_out_kb = the result bytes joined by tool_use id (inline, spilled "
+        "tool-results file, or the task-notification of a backgrounded call); "
+        "kb/pr = (in+out)/merged."
+    )
+    unresolved = sum(int(r.get("panel_out_unresolved") or 0) for r in rows)
+    if unresolved:
+        lines.append(
+            f"panel calls whose result bytes could not be found: {unresolved} "
+            "(panel_out_kb is a lower bound for those weeks; see panel_out_unresolved in --json)"
+        )
     if absent:
         lines.append("absent inputs: " + ", ".join(absent))
     if src["transcript_parse_errors"]:
@@ -855,6 +1050,7 @@ def load_inputs(args: argparse.Namespace, state_dir: Path, since: date) -> Input
     transcripts = [
         parse_transcript(p, side) for p, side in find_transcripts(state_dir, not args.no_subagents)
     ]
+    resolve_panel_results(transcripts, state_dir)
     lint_log = read_jsonl_log(state_dir / LINT_LOG_NAME)
     hook_log = read_jsonl_log(state_dir / HOOK_LOG_NAME)
     memory = memory_stats(state_dir / MEMORY_DIR_NAME, args.memory_time)
