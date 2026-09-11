@@ -207,6 +207,55 @@ class TestDayHasClosed:
         )
 
 
+class TestDayBoundsOnASessionDay:
+    """``day_bounds`` on the one basis whose day does not start at local midnight.
+
+    Every other ``day_bounds`` / ``day_has_closed`` test uses ``KALSHI_ET``, whose
+    offset is zero — so the line that applies the offset to the END bound could
+    be deleted outright and the suite would stay green (panel review, round 2).
+    Under that deletion a CME trade date would run from 17:00 CT to the NEXT
+    local midnight: 31 hours, and ``day_has_closed`` seven hours late.
+    """
+
+    def test_a_cme_trade_date_runs_from_17_00_ct_to_17_00_ct(self):
+        # Monday 2026-09-07's trade date opens Sunday 17:00 CDT = 22:00Z.
+        start, end = day_bounds(dt.date(2026, 9, 7), Basis.CME_TRADE_DATE)
+        assert start == dt.datetime(2026, 9, 6, 22, 0, tzinfo=UTC)
+        assert end == dt.datetime(2026, 9, 7, 22, 0, tzinfo=UTC)
+        assert end - start == dt.timedelta(hours=24)
+
+    def test_the_end_bound_carries_the_offset_too(self):
+        """The specific mutation: drop ``end_local += offset`` and the end becomes
+        local midnight, 05:00Z on the 8th."""
+        _, end = day_bounds(dt.date(2026, 9, 7), Basis.CME_TRADE_DATE)
+        assert end != dt.datetime(2026, 9, 8, 5, 0, tzinfo=UTC), (
+            "the end bound is local midnight — the session offset was applied to the "
+            "start only, so the trade date is 31 hours long"
+        )
+
+    def test_a_fall_back_trade_date_is_25_hours(self):
+        """2026-11-01 opens Saturday 17:00 CDT (22:00Z) and closes Sunday 17:00 CST
+        (23:00Z): the transition sits inside the session."""
+        start, end = day_bounds(dt.date(2026, 11, 1), Basis.CME_TRADE_DATE)
+        assert start == dt.datetime(2026, 10, 31, 22, 0, tzinfo=UTC)
+        assert end == dt.datetime(2026, 11, 1, 23, 0, tzinfo=UTC)
+        assert end - start == dt.timedelta(hours=25)
+
+    def test_day_has_closed_answers_at_17_00_ct_not_midnight(self):
+        day = dt.date(2026, 9, 7)
+        just_before = dt.datetime(2026, 9, 7, 21, 59, 59, tzinfo=UTC)
+        at_close = dt.datetime(2026, 9, 7, 22, 0, tzinfo=UTC)
+        assert day_has_closed(day, Basis.CME_TRADE_DATE, now=just_before) is False
+        assert day_has_closed(day, Basis.CME_TRADE_DATE, now=at_close) is True
+
+    def test_bounds_round_trip_with_civil_day_on_the_session_basis(self):
+        for day in (dt.date(2026, 9, 7), dt.date(2026, 11, 1), dt.date(2026, 3, 9)):
+            start, end = day_bounds(day, Basis.CME_TRADE_DATE)
+            assert civil_day(start, Basis.CME_TRADE_DATE) == day
+            assert civil_day(end - dt.timedelta(microseconds=1), Basis.CME_TRADE_DATE) == day
+            assert civil_day(end, Basis.CME_TRADE_DATE) == day + dt.timedelta(days=1)
+
+
 class TestBusinessDaysMustSayWhichCalendar:
     def test_count_is_required(self):
         with pytest.raises(TypeError):
