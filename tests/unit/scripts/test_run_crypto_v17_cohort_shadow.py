@@ -156,3 +156,60 @@ def test_build_daemon_keeps_all_predictors_when_all_load(script_module, tmp_path
         assert len(daemon_kwargs["predictors"]) == 2
         loaded_ids = sorted(p.model_id for p in daemon_kwargs["predictors"])
         assert loaded_ids == ["crypto_kan_v17", "crypto_tft_v17"]
+
+
+def test_build_daemon_torn_checkpoint_degrades_loudly(script_module, tmp_path, caplog):
+    """CKPT-FU-3: a CheckpointIntegrityError (torn weights/config pair, the
+    #2101 mixed-write window made loud) on ONE arch must not take the other
+    four down — skip it, keep the survivors, and log at ERROR with the
+    stable "TORN CHECKPOINT" signature so log review pages it."""
+    import logging
+
+    from sibyl.atomic_io import CheckpointIntegrityError
+
+    predictors_spec = [
+        {"model_id": "crypto_tft_v17", "architecture": "tft"},
+        {"model_id": "crypto_kan_v17", "architecture": "kan"},
+    ]
+
+    def _selective_predictor(*, model_id, architecture, **kwargs):
+        if architecture == "kan":
+            p = MagicMock()
+            p.model_id = model_id
+            return p
+        raise CheckpointIntegrityError(
+            f"{architecture} checkpoint: weights_sha256 mismatch (mixed-write window)"
+        )
+
+    with (
+        patch("sibyl.domains.crypto.cohort_shadow_daemon.CohortShadowConfig") as MockCfg,
+        patch("sibyl.domains.crypto.cohort_shadow_daemon.CohortShadowDaemon") as MockDaemon,
+        patch("sibyl.domains.crypto.data.price_service.CryptoPriceService"),
+        patch("sibyl.domains.crypto.data.store.CryptoDataStore"),
+        patch("sibyl.domains.crypto.features.extractor.CryptoFeatureExtractor"),
+        patch("sibyl.domains.crypto.parser.CryptoContractParser"),
+        patch(
+            "sibyl.domains.crypto.single_expert_predictor.SingleExpertPredictor",
+            side_effect=_selective_predictor,
+        ),
+        caplog.at_level(
+            logging.WARNING
+        ),  # WARNING too — the no-duplicate-WARNING assertion must be falsifiable
+    ):
+        MockCfg.from_toml.return_value = _stub_config(tmp_path, predictors_spec)
+
+        daemon, _cfg = script_module._build_daemon(Path(tmp_path / "config.toml"), tmp_path)
+
+        assert daemon is not None
+        _, daemon_kwargs = MockDaemon.call_args
+        survivors = [p.model_id for p in daemon_kwargs["predictors"]]
+        assert survivors == ["crypto_kan_v17"]
+        torn = [r for r in caplog.records if "TORN CHECKPOINT" in r.getMessage()]
+        assert len(torn) == 1 and torn[0].levelno == logging.ERROR
+        # Severity contract (panel): the torn path pages via ERROR and must
+        # never ALSO take the generic WARNING skip path (double-log = double
+        # page rules; WARNING-only = no page at all).
+        tft_warnings = [
+            r for r in caplog.records if r.levelno == logging.WARNING and "tft" in r.getMessage()
+        ]
+        assert tft_warnings == []

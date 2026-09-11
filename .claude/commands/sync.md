@@ -149,7 +149,7 @@ Beyond Serena + MEMORY.md + SESSION_LOG, this project scatters context across se
 | System | Path | Check |
 |--------|------|-------|
 | `remember` skill buffers | `.remember/` (now/today/recent/archive/core-memories) | stale "now"? roll today→recent→archive? |
-| Plan history | `.serena/memories/plans/` (+ `_index.md`) | `_index.md` lists the latest plans? |
+| Plan history | `.serena/memories/_archive/plans/` (+ `_index.md`) — legacy pre-SDD archive, moved under the ignored `_archive/` pattern 2026-09-09; live plans are `docs/superpowers/plans/` | nothing new should land in the legacy folder; if it does, the `archive-plan.sh` hook path is stale |
 | Session handoffs | `.claude/handoff/<date>/` | any open handoff already landed → archive it? |
 
 For anything duplicated across systems, **consolidate toward Serena** rather than maintaining

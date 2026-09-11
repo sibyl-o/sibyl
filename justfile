@@ -109,6 +109,25 @@ stats:
 stats-fix:
     uv run python scripts/sync_stats.py --apply
 
+# Show whether docs/MODULE_MAP.md (the GENERATED module map — a derived view
+# over src/sibyl/ + deploy/systemd*/, never an authority) drifts from the
+# tree. Exit 1 on drift. Runs in `just pre-push` + CI test.yml `lint`.
+module-map:
+    uv run python scripts/gen_module_map.py --check
+
+# Regenerate docs/MODULE_MAP.md. Run on /sync + whenever a package under
+# src/sibyl/ is added/removed or a unit's ExecStart changes.
+module-map-fix:
+    uv run python scripts/gen_module_map.py --apply
+
+# Rebuild the auto-memory signature index (<memory dir>/.signatures.json)
+# offline. The PreToolUse write-gate builds it lazily under a 6 s budget and
+# skips its signature rule when that budget is exceeded — run this after a
+# bulk memory edit so the gate never has to. `--report-duplicates --near 0.5`
+# on the same script is the human pass over the 21-name lesson family.
+memory-index:
+    uv run python scripts/memory_signature_index.py --rebuild
+
 # Show whether r_strategies/README.md's theme-grouped sleeve tables drift
 # from roster.toml (the single source of truth for edge/specialist-package
 # text). Exit 1 on drift.
@@ -120,6 +139,29 @@ rstrat-roster:
 # generated block. Run on /sync + whenever roster.toml changes.
 rstrat-roster-fix:
     uv run python scripts/sync_rstrat_roster.py --apply
+
+# Step 5 of the 2026-09-09 dev-process proposal. Per ISO week: active
+# transcripts + session starts / operator_prompt_gap_minutes (a lower-bound
+# interaction proxy: consecutive prompt gaps, each capped at 30 min) /
+# compactions / [UNVERIFIED] tags + messages / citation-lint fires /
+# action-hook blocks (allowlisted on `outcome: blocked`) + override rate / gmk
+# fact probes beside oracle calls / panel calls + in/out KB per merged PR (n/a
+# when a result's bytes are unresolved) / memory first-seen, excluding the seed
+# cohort / agents spawned.
+# Reads the Claude project-state dir (transcripts, hook logs, memory/); writes
+# only its own sidecars next to the output; `n/a` = input absent, never 0. No
+# daemon, no timer — the operator runs it. Extra flags pass through, e.g.
+# `just telemetry --since 2026-09-01 --no-gh`.
+# Weekly context-telemetry table for the last 4 ISO weeks (markdown, stdout).
+telemetry *ARGS:
+    uv run python scripts/context_telemetry.py {{ARGS}}
+
+# Idempotent per (week, tz, subagents, computed_through): a re-run on the same
+# day replaces (latest wins), a later day adds a new observation of the same
+# week, a different --tz / --no-subagents never overwrites the other.
+# Same table + append rows to ~/.claude/projects/<slug>/context_telemetry.jsonl.
+telemetry-append *ARGS:
+    uv run python scripts/context_telemetry.py --append {{ARGS}}
 
 # Local mirror of CI gates — run before `git push` to catch reds in ~2 min
 # instead of waiting ~25 min for ci.yml + test.yml. Composes `check` (ruff)
@@ -141,6 +183,8 @@ pre-push: check
     uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
     uv run python scripts/check_observability_pairs.py
     uv run python scripts/check_risk_pct_units.py
+    uv run python scripts/check_civil_day_basis.py
+    uv run python scripts/check_prereg_collisions.py
     uv run python scripts/check_test_api_drift.py
     uv run python scripts/check_innerhtml_escapes.py
     uv run python scripts/check_panes_against_routes.py
@@ -149,11 +193,13 @@ pre-push: check
     uv run python scripts/audit_wiring.py --check
     uv run python scripts/producer_census.py --check
     uv run python scripts/audit_docs_coverage.py --check
+    uv run python scripts/gen_module_map.py --check
     # --- workflow + deploy gates (ci.yml workflow-lint job) ---
     bash scripts/check-cache-keys.sh .github/workflows
     bash scripts/check-action-pins.sh .github/workflows
     bash scripts/test-session-guards.sh   # session-guard regression (26 cases)
     bash scripts/check_smoke_paths.sh
+    bash scripts/check_legacy_plans_dir.sh   # legacy Serena plans/ must stay archived (PR #2168)
     # --- OCaml build+test (GAP-4): only when dune is installed locally ---
     @if command -v dune >/dev/null 2>&1; then \
         echo "── ocaml dune build+test ──"; \

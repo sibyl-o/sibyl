@@ -1,7 +1,7 @@
 """CLI entrypoint for the v17 cohort shadow daemon.
 
 Phase 3b of the v17 cohort training plan
-(``.serena/memories/plans/2026-05-17_v17-cohort-training.md``).
+(``.serena/memories/_archive/plans/2026-05-17_v17-cohort-training.md``).
 
 Constructs the production data + extractor stack against a TOML config
 (``configs/paper_crypto_v17_cohort.toml`` by default), loads the 5
@@ -75,6 +75,7 @@ def _build_daemon(config_path: Path, data_dir: Path):
     Kept in a helper so tests can intercept the construction order
     without re-implementing main(). Returns a (daemon, config) tuple.
     """
+    from sibyl.atomic_io import CheckpointIntegrityError
     from sibyl.domains.crypto.cohort_shadow_daemon import (
         CohortShadowConfig,
         CohortShadowDaemon,
@@ -168,6 +169,19 @@ def _build_daemon(config_path: Path, data_dir: Path):
                     models_root=config.models_root,
                     architecture=architecture,
                 )
+            )
+        except CheckpointIntegrityError as exc:
+            # A TORN checkpoint (weights/config from different save() calls —
+            # the #2101 mixed-write window, now loud). One torn arch must not
+            # take the other four down: skip it and keep serving. ERROR (not
+            # warning) with a stable signature so log review pages it — the
+            # artifact stays broken until the next weekly retrain re-saves it
+            # (or an operator runs train_crypto_v17_cohort.py --arch now).
+            logger.error(
+                "v17 cohort: TORN CHECKPOINT — skipping %s/%s until re-saved: %s",
+                model_id,
+                architecture,
+                exc,
             )
         except (FileNotFoundError, ValueError, RuntimeError) as exc:
             logger.warning(

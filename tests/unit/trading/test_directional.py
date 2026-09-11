@@ -3726,3 +3726,151 @@ class TestDirectionalDriftDeLever:
             full_output={"prob_lower": 0.68, "prob_upper": 0.72, "drift_scale": "oops"},
         )
         assert q == self._qty(None)
+
+
+class TestTouchableQuotesRefuseAnInventedBook:
+    """Touchable edge must never be computed against a price nobody quoted.
+
+    `_get_touchable_quotes` accepts any two-sided book that passes
+    `two_sided_quote_ok`. A paper book always looks two-sided: when no fresh
+    quote is installed it substitutes a synthetic `mid +- half_spread`, and
+    `to_orderbook` is explicitly "a synthetic order book snapshot" built from
+    those same numbers. So (45, 55) derived from an untouched mid of 50 passes
+    the sanity check exactly like a real venue touch would.
+
+    That matters twice over. The edge would be computed against a price neither
+    side can trade, and `directional` stamps `quote_bid_cents`/`quote_ask_cents`
+    into the alpha ledger from precisely these values -- writing invented numbers
+    into columns whose whole contract is "this decision priced against a real
+    market". Today the blast radius is zero because `use_touchable_edge` defaults
+    False fleet-wide; the guard has to land BEFORE that flag is turned on.
+    """
+
+    def _strat(self):
+        return DirectionalStrategy(
+            config=DirectionalConfig(use_touchable_edge=True), model=MagicMock()
+        )
+
+    def _md(self, *, fresh, bid=45, ask=55):
+        return MarketData(
+            contract_id="C-1",
+            last_price_cents=50,
+            yes_bid_cents=bid,
+            yes_ask_cents=ask,
+            volume_24h=10,
+            open_interest=10,
+            quote_fresh=fresh,
+        )
+
+    def test_a_book_declared_not_fresh_yields_no_touch(self):
+        got = self._strat()._get_touchable_quotes(self._md(fresh=False), None)
+        assert got == (None, None)
+
+    def test_a_synthetic_orderbook_cannot_smuggle_the_stale_book_back_in(self):
+        """The orderbook branch is checked FIRST, and the paper client's
+        orderbook is generated from the same synthetic touch -- so a guard
+        placed only on the market-data branch would be bypassed entirely."""
+        ob = OrderBook(
+            contract_id="C-1",
+            yes_bids=[OrderBookLevel(price_cents=45, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=55, quantity=50)],
+        )
+        got = self._strat()._get_touchable_quotes(self._md(fresh=False), ob)
+        assert got == (None, None)
+
+    def test_a_fresh_book_still_yields_its_touch(self):
+        got = self._strat()._get_touchable_quotes(self._md(fresh=True, bid=40, ask=44), None)
+        assert got == (40, 44)
+
+    def test_a_producer_that_asserts_NOTHING_is_not_treated_as_stale(self):
+        """The mirror-image trap, and the one that would be silent.
+
+        Nine of the ten `MarketData` construction sites are real-exchange
+        adapters with no notion of quote freshness to report, so they leave the
+        field unasserted. Requiring a positive `True` here would disable
+        touchable edge for every live venue at once -- and it would fail the same
+        way the defect it replaced did: quietly, with all tests green, because
+        the paper book (which does assert) would keep working.
+
+        Only a POSITIVE claim of staleness refuses. Silence proceeds.
+        """
+        got = self._strat()._get_touchable_quotes(self._md(fresh=None, bid=40, ask=44), None)
+        assert got == (40, 44)
+
+
+class TestAnInventedBookEmitsNoSignal:
+    """Refusing the touch is not enough — the mid is invented too, and worse.
+
+    Returning `(None, None)` routes the caller to
+    `model_prob_cents - market_price_cents`, and on a stale paper book that mid
+    IS the synthetic number the fabricated bid/ask were derived from. Because the
+    touchable path has to clear the spread and the mid path does not, the
+    fallback is strictly MORE optimistic:
+
+        book (45, 55), mid 50, model 65
+          touchable edge = 65 - 55 = 10     <- must cross the spread
+          mid edge       = 65 - 50 = 15     <- clears more thresholds
+
+    So a guard that only refuses the touch would INCREASE trading on invented
+    prices, and swap a visibly-synthetic ledger row (45/55 recorded) for one with
+    NULL quote columns that is indistinguishable from a genuine legacy row.
+    Detectable corruption traded for invisible corruption.
+
+    The refusal therefore belongs at signal emission, alongside the existing
+    "no market price -> return []" precedent, not in the quote helper.
+    """
+
+    def _strategy(self, *, touchable: bool):
+        config = DirectionalConfig(
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.25,
+            use_touchable_edge=touchable,
+        )
+        strat = DirectionalStrategy(
+            config=config, model=_mock_model(home_spread=10.0, home_win_prob=0.70)
+        )
+        strat.set_week(2026, 5)
+        return strat
+
+    def _md(self, *, fresh):
+        return MarketData(
+            contract_id="KXNFL-26-SPREAD-KC-BUF-3.5",
+            last_price_cents=55,
+            yes_bid_cents=54,
+            yes_ask_cents=56,
+            volume_24h=100,
+            open_interest=0,
+            quote_fresh=fresh,
+        )
+
+    async def test_a_declared_invented_book_produces_nothing(self):
+        got = await self._strategy(touchable=True).on_market_data(
+            "KXNFL-26-SPREAD-KC-BUF-3.5", self._md(fresh=False), None
+        )
+        assert got == [], "a book the producer called invented must not be traded"
+
+    async def test_a_fresh_book_still_produces_a_signal(self):
+        """The control. Without it, a refusal that fired on everything would pass."""
+        got = await self._strategy(touchable=True).on_market_data(
+            "KXNFL-26-SPREAD-KC-BUF-3.5", self._md(fresh=True), None
+        )
+        assert len(got) == 1
+
+    async def test_an_unasserted_book_still_produces_a_signal(self):
+        """Real-exchange adapters leave the field unset; they must keep trading."""
+        got = await self._strategy(touchable=True).on_market_data(
+            "KXNFL-26-SPREAD-KC-BUF-3.5", self._md(fresh=None), None
+        )
+        assert len(got) == 1
+
+    async def test_the_legacy_mid_path_is_left_exactly_as_it_was(self):
+        """`use_touchable_edge` is False for every domain except crypto, and all
+        27,582 existing directional rows took that path. This PR must not change
+        what any of them do -- it is a prerequisite for turning the flag ON, not
+        a change to the behaviour of books running with it off."""
+        got = await self._strategy(touchable=False).on_market_data(
+            "KXNFL-26-SPREAD-KC-BUF-3.5", self._md(fresh=False), None
+        )
+        assert len(got) == 1

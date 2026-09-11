@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from sibyl.civil import Basis
 from sibyl.monitoring.decision_support import _REASON_TO_LAYER, list_active_halts
 from sibyl.risk.kill_switch import KillSwitch, KillSwitchConfig
 
@@ -137,6 +138,11 @@ def test_trip_writes_audit_row() -> None:
         event_bus=bus,
         audit_trail=audit,
         domain="testdomain",
+        # "testdomain" has no venue, so there is no calendar to derive. A domain
+        # that is not in the basis table is now a hard error rather than a silent
+        # UTC default, and declaring the basis explicitly is what that contract
+        # asks of a caller who genuinely means UTC.
+        basis=Basis.INTERNAL_UTC,
     )
     ks.update_equity(100_000)
     # 15% daily loss > 10% threshold → daily_loss trip

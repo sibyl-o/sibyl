@@ -872,8 +872,26 @@ let build_trading_context
     }
   in
   let kill_switch =
+    (* The declared calendar is resolved by [Civil.of_declared], in the library,
+       and handed straight to the constructor. No local binding sits between the
+       resolution and its use, so there is nothing for a later rebinding to
+       shadow -- panel round 2 (Kimi re-run) showed that a one-line rebinding of
+       the resolved value to [Internal_utc], placed after an inlined resolution,
+       kept every textual pin green while seating every dx book on UTC.
+       test_civil_day.ml asserts this file binds no such local, so do not
+       introduce one here -- not even in a comment.
+
+       A typo in [risk.day_basis] raises inside [of_declared] and stops the book
+       at startup rather than quietly seating it on a default calendar; an EMPTY
+       declaration starts the book on UTC and says so on stderr, because UTC rolls
+       the daily-loss budget at 20:00 America/New_York and a book running the
+       wrong day looks completely healthy. Both behaviours are pinned in
+       test_civil_day.ml against the function, not against this text. *)
     Sibyl_risk.Kill_switch.create
-      ~initial_equity_cents ~config:ks_config ()
+      ~initial_equity_cents
+      ~config:ks_config
+      ~basis:(Sibyl_risk.Civil.of_declared config.risk.day_basis)
+      ()
   in
   let bridge = Sibyl_ipc.Bridge.create () in
   let position_limits : Sibyl_risk.Position_limits.config =

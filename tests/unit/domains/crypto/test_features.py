@@ -1061,59 +1061,68 @@ class TestBackwardCompat:
 
 
 class TestCalendarModule:
+    """These pin the INSTANT contract, which is what crypto's own model was
+    trained on — its trainer builds features through the same extractor these
+    functions serve. The economics posterior was trained in R on civil dates and
+    uses ``ET_CIVIL_DAY`` instead; that contract is exercised in
+    ``tests/unit/domains/shared/test_fomc_train_serve_parity.py``. Naming the
+    contract here is the point: the argument is required precisely so a test
+    cannot silently assert one model's semantics while another model's path
+    changes underneath it."""
+
     def test_days_until_fomc_on_fomc_day(self):
-        from sibyl.domains.shared.calendar import days_until_next_fomc
+        from sibyl.domains.shared.calendar import CalendarContract, days_until_next_fomc
 
         # Jan 31, 2024 FOMC at 19:00 UTC — before the announcement
         dt = datetime(2024, 1, 31, 12, 0, tzinfo=UTC)
-        days = days_until_next_fomc(dt)
+        days = days_until_next_fomc(dt, contract=CalendarContract.INSTANT)
         assert days == 0
 
     def test_days_until_fomc_between_meetings(self):
-        from sibyl.domains.shared.calendar import days_until_next_fomc
+        from sibyl.domains.shared.calendar import CalendarContract, days_until_next_fomc
 
         # Feb 15, 2024 — between Jan 31 and Mar 20
         dt = datetime(2024, 2, 15, 12, 0, tzinfo=UTC)
-        days = days_until_next_fomc(dt)
+        days = days_until_next_fomc(dt, contract=CalendarContract.INSTANT)
         # Should be about 34 days to Mar 20
         assert 30 <= days <= 30  # Capped at 30
 
     def test_hours_since_last_fomc(self):
-        from sibyl.domains.shared.calendar import hours_since_last_fomc
+        from sibyl.domains.shared.calendar import CalendarContract, hours_since_last_fomc
 
         # 3 hours after Jan 31 announcement (19:00 UTC)
         dt = datetime(2024, 1, 31, 22, 0, tzinfo=UTC)
-        hours = hours_since_last_fomc(dt)
+        hours = hours_since_last_fomc(dt, contract=CalendarContract.INSTANT)
         assert hours == pytest.approx(3.0, abs=0.1)
 
     def test_is_fomc_week_true(self):
-        from sibyl.domains.shared.calendar import is_fomc_week
+        from sibyl.domains.shared.calendar import CalendarContract, is_fomc_week
 
         # Jan 31, 2024 (Wed) — FOMC week
         dt = datetime(2024, 1, 29, 12, 0, tzinfo=UTC)  # Monday of that week
-        assert is_fomc_week(dt)
+        assert is_fomc_week(dt, contract=CalendarContract.INSTANT)
 
     def test_is_fomc_week_false(self):
-        from sibyl.domains.shared.calendar import is_fomc_week
+        from sibyl.domains.shared.calendar import CalendarContract, is_fomc_week
 
         # Feb 5, 2024 — NOT an FOMC week
         dt = datetime(2024, 2, 5, 12, 0, tzinfo=UTC)
-        assert not is_fomc_week(dt)
+        assert not is_fomc_week(dt, contract=CalendarContract.INSTANT)
 
     def test_days_until_cpi(self):
-        from sibyl.domains.shared.calendar import days_until_next_cpi
+        from sibyl.domains.shared.calendar import CalendarContract, days_until_next_cpi
 
         # Jan 10, 2024 — day before CPI (Jan 11)
         dt = datetime(2024, 1, 10, 10, 0, tzinfo=UTC)
-        days = days_until_next_cpi(dt)
+        days = days_until_next_cpi(dt, contract=CalendarContract.INSTANT)
         assert days <= 1
 
     def test_far_future_caps_at_30(self):
-        from sibyl.domains.shared.calendar import days_until_next_fomc
+        from sibyl.domains.shared.calendar import CalendarContract, days_until_next_fomc
 
         # Way past all known dates
         dt = datetime(2030, 1, 1, tzinfo=UTC)
-        assert days_until_next_fomc(dt) == 30
+        assert days_until_next_fomc(dt, contract=CalendarContract.INSTANT) == 30
 
 
 class TestCUSUMFeatures:

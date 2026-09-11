@@ -1,0 +1,34 @@
+## citation_lint vocabulary — one Python regex per line.
+## A COMMENT is a line starting with '##' (two hashes). ANY other non-blank
+## line is a regex — a line starting with a single '#' is a pattern, and a
+## '#TODO' typo is a compile error, not a silently ignored rule.
+##
+## A sentence containing a match is an ASSERTION ABOUT SYSTEM STATE and must be
+## accompanied by a quoted tool result attached to THAT claim — a tool-output
+## region (fenced block, or an inline span with a `$ ` prefix / file:line) in
+## the same paragraph or within 400 characters — or by the word UNVERIFIED in
+## the same sentence. Matches INSIDE code spans/blocks are the quotes
+## themselves and are never flagged.
+##
+## Starter set from the 2026-09-09 proposal §3, pruned per panel round 1 (A6):
+##   - `#\d{3,5}\b` removed — "see #2169" is a reference, not a claim
+##   - `enabled|disabled|active|inactive` removed — "dark mode is enabled"
+##   - `scope` removed from the state-word line — "out of scope"
+##   - bare hex tightened to require a digit AND a letter — "defaced"/"effaced"
+##   KEPT: `SIBYL_*=` (the actual forensic case — claims 1-3 were about exactly
+##   such a line; the rule is "quote it or tag it", not "never mention it"),
+##   unit names, merged|closed|reverted, comma-grouped counts.
+## Warn-only; #2170's `lint_flagged` measures the residual rate.
+## Round 2 (A6 follow-up, R12): the prune left the vocabulary too quiet — "sshd
+## is enabled on gmk", "the timer is active", "SIBYL_X is set to 1" tripped
+## nothing. The bare state words stay OUT (they flagged "dark mode is enabled");
+## these two lines are SUBJECT-BOUND, so they fire only when the thing said to
+## be enabled/active/set is a unit, a flag or a daemon.
+\b(service|unit|timer|flag|feature|hook|daemon)\s+(?:is\s+)?(enabled|disabled|active|inactive|running|stopped)\b
+\bSIBYL_[A-Z0-9_]+\s+is\s+(set|unset)\b
+SIBYL_[A-Z0-9_]+=
+sibyl-[a-z0-9@.-]+\.(service|timer)
+\b(merged|closed|reverted)\b
+\b(settled|unsettled|min_n|count_dl_experts|occurrence_count)\b
+\b\d{1,3}(,\d{3})+\b
+\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b

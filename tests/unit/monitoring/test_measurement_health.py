@@ -101,6 +101,8 @@ class FakeDb:
             for r in self._ledger:
                 if r.get("is_backtest"):
                     continue
+                if r["domain"] == "weather" and r.get("record_only"):
+                    continue  # PR #2014: weather observation rows are not gate population
                 et = r.get("event_ticker")
                 if et is None:
                     continue

@@ -307,3 +307,66 @@ class TestSaveLoad:
         tok = DiscreteTokenizer()
         with pytest.raises(RuntimeError, match="not fitted"):
             tok.save(str(tmp_path))
+
+
+class TestVQVAECheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the vqvae save()/load()
+    branch — the only DiscreteTokenizer method backed by torch weights."""
+
+    def _make_fitted_tokenizer(self) -> DiscreteTokenizer:
+        pytest.importorskip("torch")
+        tok = DiscreteTokenizer(
+            TokenizerConfig(vocab_size=8, method="vqvae", n_epochs=3, embedding_dim=8)
+        )
+        tok.fit(_make_data(100))
+        return tok
+
+    def test_save_load_records_matching_hash(self, tmp_path: object) -> None:
+        import hashlib
+        import json
+
+        tok = self._make_fitted_tokenizer()
+        path = str(tmp_path)
+        tok.save(path)
+
+        config = json.loads((tmp_path / "meta.json").read_text())
+        assert "weights_sha256" in config
+
+        actual = hashlib.sha256((tmp_path / "vqvae.pt").read_bytes()).hexdigest()
+        assert config["weights_sha256"] == actual
+
+        loaded = DiscreteTokenizer.load(path)
+        assert loaded._fitted
+
+    def test_torn_pair_raises_checkpoint_integrity_error(self, tmp_path: object) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+
+        tok = self._make_fitted_tokenizer()
+        other = self._make_fitted_tokenizer()
+
+        save_dir = tmp_path / "tok"
+        save_dir.mkdir()
+        tok.save(str(save_dir))
+        other_dir = tmp_path / "tok_other"
+        other_dir.mkdir()
+        other.save(str(other_dir))
+
+        (save_dir / "vqvae.pt").write_bytes((other_dir / "vqvae.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            DiscreteTokenizer.load(str(save_dir))
+
+    def test_legacy_artifact_without_hash_still_loads(self, tmp_path: object) -> None:
+        import json
+
+        tok = self._make_fitted_tokenizer()
+        path = str(tmp_path)
+        tok.save(path)
+
+        config_path = tmp_path / "meta.json"
+        config = json.loads(config_path.read_text())
+        del config["weights_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = DiscreteTokenizer.load(path)
+        assert loaded._fitted

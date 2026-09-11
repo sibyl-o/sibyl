@@ -78,7 +78,7 @@
   <!-- 3 · WHAT DID THE COMPOSITE DECIDE? — verdict distribution (gem) + IC trend -->
   <div>
     <div class="pu-eyebrow">3 · What did the composite decide?
-      <span class="note">— latest run verdicts · composite IC vs the ADR-002 0.08 trigger</span>
+      <span class="note">— latest run verdicts · composite IC vs the collapse-only interim &minus;0.02 <abbr title="Was the ADR-002 0.08 trigger. That number is retired-basis (v7's pre-ADR-028 0.139) and paged EVERY week on normal live readings, so festina_ic_alert.sh was recalibrated to a collapse-only interim of -0.02 on 2026-09-02 (panel F20). The strategic decay trigger itself is pending restatement on the artifact basis and is advisory until then.">(F20 interim)</abbr></span>
     </div>
     <div class="grid cols-12">
       <div class="span-5">
@@ -157,7 +157,7 @@
         <div class="widget" data-widget-id="festina-revalidations">
           <div class="widget-header">
             <span class="title">Equities revalidation gate — latest verdicts</span>
-            <span class="muted">PASS &ge; 0.111 · WARN [0.08, 0.111) · HALT &lt; 0.08</span>
+            <span class="muted">PASS &ge; 0.111 · WARN [0.08, 0.111) · HALT &lt; 0.08 (advisory) <abbr title="RETIRED BASIS. These bands derive from v7's pre-ADR-028 rank IC of 0.139, which ADR-028 invalidated. Every corrected-basis reading — including the deployed model's own 0.0474 — falls below them, so HALT here means UNCALIBRATED, not decayed. A restatement onto the corrected reference was written and withdrawn: it requires TODOS VS-20 plus an operator-signed pre-registration ID. HALT is ADVISORY — it writes no halt sentinel and stops no trading.">(retired basis — VS-20)</abbr></span>
           </div>
           <div class="widget-body" id="festina-revalidations-mount"></div>
         </div>
@@ -601,7 +601,13 @@
         text: "festina_composite_stats has no rows yet. Populated by the Festina IC backtest job once cohorts mature past 90d — empty by design on a fresh book." }));
       return;
     }
-    // IC line chart with the ADR-002 kill-trigger threshold at 0.08.
+    // IC line chart with the threshold the weekly alert ACTUALLY pages on.
+    // This used to draw the ADR-002 kill trigger at 0.08 — the retired-basis
+    // number that paged every week on normal live readings (−0.003…+0.017) and
+    // that `scripts/festina_ic_alert.sh` abandoned on 2026-09-02 (panel F20) for
+    // a collapse-only interim of −0.02. Drawing a line no alert honors makes the
+    // chart lie about where the operator's attention will be summoned. The
+    // strategic decay trigger stays pending restatement on the artifact basis.
     const chartDiv = el("div", { style: "margin-bottom:8px" });
     root.replaceChildren(chartDiv);
     const icPoints = trend
@@ -610,7 +616,7 @@
     if (icPoints.length >= 2) {
       W.LineChart.render(chartDiv, {
         series: [{ points: icPoints, color: "#3DD9C6", label: "Composite IC" }],
-        threshold: { value: 0.08, color: "#E5534B", label: "ADR-002 trigger 0.08" },
+        threshold: { value: -0.02, color: "#E5534B", label: "collapse-only interim -0.02 (F20)" },
         height: 140,
         formatY: v => v.toFixed(3),
       });

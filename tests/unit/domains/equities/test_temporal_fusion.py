@@ -358,3 +358,60 @@ class TestEquitiesTFTModel:
         history = model.fit(s, t, y)
         assert model.is_fitted
         assert len(history["train_loss"]) > 0
+
+
+class TestEquitiesTFTCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load()."""
+
+    def _make_model(self) -> EquitiesTFTModel:
+        cfg = EquitiesTFTConfig(
+            static_dim=5, temporal_dim=8, hidden_dim=16, n_heads=2, n_temporal_layers=1
+        )
+        model = EquitiesTFTModel(config=cfg)
+        model._fitted = True
+        return model
+
+    def test_save_load_records_matching_hash(self, tmp_path: Path) -> None:
+        import hashlib
+
+        model = self._make_model()
+        save_dir = tmp_path / "tft_model"
+        model.save(str(save_dir))
+
+        config = json.loads((save_dir / "config.json").read_text())
+        assert "weights_sha256" in config
+
+        actual = hashlib.sha256((save_dir / "equities_tft.pt").read_bytes()).hexdigest()
+        assert config["weights_sha256"] == actual
+
+        loaded = EquitiesTFTModel.load(str(save_dir))
+        assert loaded.is_fitted
+
+    def test_torn_pair_raises_checkpoint_integrity_error(self, tmp_path: Path) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+
+        model = self._make_model()
+        other = self._make_model()
+
+        save_dir = tmp_path / "tft_model"
+        model.save(str(save_dir))
+        other_dir = tmp_path / "tft_model_other"
+        other.save(str(other_dir))
+
+        (save_dir / "equities_tft.pt").write_bytes((other_dir / "equities_tft.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            EquitiesTFTModel.load(str(save_dir))
+
+    def test_legacy_artifact_without_hash_still_loads(self, tmp_path: Path) -> None:
+        model = self._make_model()
+        save_dir = tmp_path / "tft_model"
+        model.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["weights_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = EquitiesTFTModel.load(str(save_dir))
+        assert loaded.is_fitted

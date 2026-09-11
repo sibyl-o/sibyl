@@ -1,6 +1,6 @@
 # Deploy
 
-Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 497 systemd unit files (239 system-scope under `deploy/systemd/` + 258 user-scope under `deploy/systemd-user/` — 496 `.service`/`.timer` plus the long-uncounted `sibyl-ci.slice` (user-scope — the +1 vs the old 257; the sync_stats-generated "496 deploy units" lines count `.service`/`.timer` only), including the previously gmk-only `ibgateway.service` checked in after the 2026-06-09 audit). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14), Festina stack, fill reconciler, freshness alerter, IBKR Gateway + connectivity probe, file-ownership drift sweep, `sibyl-options-sleeves.{service,timer}` (per-strategy options sleeve-NAV attribution, #1199/#1201), the Phase-4/5 strategy-sleeve family — templated `sibyl-strat@.service` (10 OCaml options arms), `sibyl-strat-returns.{service,timer}`, `sibyl-benchmark-putwrite.{service,timer}` (#1223/#1224/#1225), and the wave-3 pair `sibyl-fill-calibration.{service,timer}` (Fri 23:05 UTC, protocol §6) + `sibyl-dispatch-draft-sweep.{service,timer}` (daily 13:10 UTC) (#1239/#1241), plus the paper-only always-on `sibyl-crypto-rv-soak.service` (crypto RV-overlay Phase-C shadow-proof soak daemon, #1422) and its daily scorer `sibyl-crypto-rv-soak-score.{service,timer}` (STOP/GO threshold alerter — Telegram at milestone/verdict-flip decision points, #1443), plus the daily broker-oracle audit pair `sibyl-account-binding-audit.{service,timer}` (08:30 ET, `Persistent=true`, #1582), the repo-checked-in `sibyl-paper-mlb.service` (#1615), the weekly `sibyl-price-cache-seam-audit.{service,timer}` (Sun 02:00 UTC, split-vs-crash scale-seam signature, #1635), the daily `sibyl-playbook-resolver.{service,timer}` (16:15 UTC, pending → succeeded/failed ahead of Sunday's playbook synthesis, #1704), and the NFL player-prop observer pair (Phase 0, record-only, spec 2026-08-29): hourly `sibyl-nfl-props-capture.{service,timer}` (real bid/ask into `nfl_prop_ladder_snapshots`, exit 2 on an empty write) and weekly `sibyl-nfl-props-backfill.{service,timer}` (Tue 10:00 UTC, `--resume` required — without it a fully-caught-up re-run trips the same exit-2 detection every time), and the RSI verdict-shepherd stack (design doc `docs/superpowers/specs/2026-08-31-verdict-shepherd-design.md`, M1): `sibyl-research.slice` (`CPUWeight=500` — RSI compute outranks CI, bootstrap B-6) now holds both `sibyl-verdict-collect.service` (joined via `Slice=` + a new `OnFailure=sibyl-alert@%N.service`, B-9 — the collector's own failure now pages, the one gap nothing downstream would otherwise notice) and the new `sibyl-verdict-shepherd.{service,timer}` pair (15-min cadence, `--allowlist a7,a8` — M1's live scope is effectively RSI-A7 only, A8 has no verdict-ledger row on gmk yet; `SuccessExitStatus=42` blessed detection — a PR staged, a confirmed page, or a parse-error row — deliberately distinct from a clean `0` per the A7 board-#2010 lesson; `TimeoutStartSec=1500`; `MemoryMax=768M`, sized from the first live tick's measured 345 MiB peak (#2068; n=1 floor, re-pin after a week)). All user-scope units installed via `scripts/sync_user_units.sh` after `git pull`. PostgreSQL tuning + git-based deploy pipeline with atomic symlink swaps + rollback. `deploy.conf` references only `--extra prod` (single source of truth in `pyproject.toml`); validate with `scripts/check-deploy-extras.sh`.
+Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 502 systemd unit files (239 system-scope under `deploy/systemd/` + 263 user-scope under `deploy/systemd-user/` — 500 `.service`/`.timer` plus 2 slice files, `sibyl-ci.slice` and `sibyl-research.slice`), including the previously gmk-only `ibgateway.service` checked in after the 2026-06-09 audit). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14), Festina stack, fill reconciler, freshness alerter, IBKR Gateway + connectivity probe, file-ownership drift sweep, `sibyl-options-sleeves.{service,timer}` (per-strategy options sleeve-NAV attribution, #1199/#1201), the Phase-4/5 strategy-sleeve family — templated `sibyl-strat@.service` (10 OCaml options arms), `sibyl-strat-returns.{service,timer}`, `sibyl-benchmark-putwrite.{service,timer}` (#1223/#1224/#1225), and the wave-3 pair `sibyl-fill-calibration.{service,timer}` (Fri 23:05 UTC, protocol §6) + `sibyl-dispatch-draft-sweep.{service,timer}` (daily 13:10 UTC) (#1239/#1241), plus the paper-only always-on `sibyl-crypto-rv-soak.service` (crypto RV-overlay Phase-C shadow-proof soak daemon, #1422) and its daily scorer `sibyl-crypto-rv-soak-score.{service,timer}` (STOP/GO threshold alerter — Telegram at milestone/verdict-flip decision points, #1443), plus the daily broker-oracle audit pair `sibyl-account-binding-audit.{service,timer}` (08:30 ET, `Persistent=true`, #1582), the repo-checked-in `sibyl-paper-mlb.service` (#1615), the weekly `sibyl-price-cache-seam-audit.{service,timer}` (Sun 02:00 UTC, split-vs-crash scale-seam signature, #1635), the daily `sibyl-playbook-resolver.{service,timer}` (16:15 UTC, pending → succeeded/failed ahead of Sunday's playbook synthesis, #1704), and the NFL player-prop observer pair (Phase 0, record-only, spec 2026-08-29): hourly `sibyl-nfl-props-capture.{service,timer}` (real bid/ask into `nfl_prop_ladder_snapshots`, exit 2 on an empty write) and weekly `sibyl-nfl-props-backfill.{service,timer}` (Tue 10:00 UTC, `--resume` required — without it a fully-caught-up re-run trips the same exit-2 detection every time), and the RSI verdict-shepherd stack (design doc `docs/superpowers/specs/2026-08-31-verdict-shepherd-design.md`, M1): `sibyl-research.slice` (`CPUWeight=500` — RSI compute outranks CI, bootstrap B-6) now holds both `sibyl-verdict-collect.service` (joined via `Slice=` + a new `OnFailure=sibyl-alert@%N.service`, B-9 — the collector's own failure now pages, the one gap nothing downstream would otherwise notice) and the new `sibyl-verdict-shepherd.{service,timer}` pair (15-min cadence, `--allowlist a7,a8` — M1's live scope is effectively RSI-A7 only, A8 has no verdict-ledger row on gmk yet; `SuccessExitStatus=42` blessed detection — a PR staged, a confirmed page, or a parse-error row — deliberately distinct from a clean `0` per the A7 board-#2010 lesson; `TimeoutStartSec=1500`; `MemoryMax=768M`, sized from the first live tick's measured 345 MiB peak (#2068; n=1 floor, re-pin after a week)). All user-scope units installed via `scripts/sync_user_units.sh` after `git pull`. PostgreSQL tuning + git-based deploy pipeline with atomic symlink swaps + rollback. `deploy.conf` references only `--extra prod` (single source of truth in `pyproject.toml`); validate with `scripts/check-deploy-extras.sh`.
 
 ## Actual deploy path (gmk) — START HERE
 
@@ -137,6 +137,8 @@ All bootstraps:
 | **Config Templates** | |
 | `config.prod.toml` | Production live trading config (NFL + crypto, Kalshi + Polymarket) |
 | `config.paper-crypto.toml` | Production paper trading config (crypto-only on mini PC) |
+| **Unit EnvironmentFiles** | |
+| `env/dispatch-pilot.env` | Dispatch-pilot knobs, read by BOTH dispatch driver units via an `EnvironmentFile=` line placed AFTER `/etc/sibyl/env` — `systemd.exec(5)`: *"Settings from these files override settings made with `Environment=`"*, so a unit `Environment=` line could not have flipped `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL` (already set in `/etc/sibyl/env`). Ships PAUSED (`SIBYL_AUTODEV_PILOT_CLASSES=`); the operator edits it and restarts the listener to start the pilot. See `src/sibyl/dispatch/README.md` § Pilot mode. |
 | **Database Tuning** | |
 | `postgresql-sibyl.conf` | PG config: 16GB shared_buffers, NVMe-tuned, aggressive autovacuum |
 | `sysctl-postgresql.conf` | Kernel sysctl: 8448 huge pages for 16GB shared_buffers |
@@ -147,7 +149,7 @@ All bootstraps:
 
 ## Systemd Units
 
-A curated, representative subset (54 units across 12 categories below) — **not exhaustive**: the fleet has grown to 486 units total (239 system-scope + 247 user-scope, see the summary at the top of this file); newer additions (per-domain flywheel timers, options sleeves, the R-strategy suite, dispatch/reconcile daemons, etc.) are tracked in their owning subsystem's docs, not restated here.
+A curated, representative subset (54 units across 12 categories below) — **not exhaustive**: the fleet has grown to 502 unit files total (239 system-scope + 263 user-scope, see the summary at the top of this file); newer additions (per-domain flywheel timers, options sleeves, the R-strategy suite, dispatch/reconcile daemons, etc.) are tracked in their owning subsystem's docs, not restated here.
 
 | Unit | Type | Schedule | Purpose |
 |------|------|----------|---------|
@@ -228,6 +230,44 @@ A curated, representative subset (54 units across 12 categories below) — **not
 > ```
 >
 > (accumulation/analyst/fundamentals were wired into `festina-run` in PR #726 — before that their 0.35 combined weight was redistributed away every run.)
+
+### Every `OnCalendar=` names its zone (#2129)
+
+systemd evaluates a **bare** `OnCalendar=` in the **host's** zone. gmk is
+`America/New_York`, so a unit documented as UTC fires four or five hours from
+where its own comment says — and moves by an hour twice a year, in a system
+whose settlement and session boundaries are the thing being scheduled around.
+
+Measured 2026-09-05: of 189 units with `OnCalendar=`, **93 carried no zone
+token**, and 32 of those named a zone in their own text that the schedule did
+not. Exactly one unit did it correctly.
+
+Rules for authoring a timer:
+
+* A market/session rule takes the **IANA zone**, never a UTC approximation —
+  `09:30 ET ≈ 14:30 UTC` is true for part of the year only.
+* A venue-anchored instant takes `UTC` (e.g. `funding-harvest`: Bybit settles
+  funding at 00:00/08:00/16:00 UTC, so the venue's clock is the anchor).
+* Re-zoning an existing unit converts the **INSTANT**, never the wall-clock
+  digits. Keeping "09:45" and swapping `America/Chicago` → `America/New_York`
+  moves the job an hour, silently.
+* Cannot resolve one yet? Use an **expiring** waiver, not prose:
+  `# TZ-DEFERRED(2026-10-15): upstream feed timing unmeasured`. It suppresses
+  the finding until that date and then stops, so a hold cannot be forgotten.
+
+Enforced by `scripts/check_timer_timezones.py` in `just pre-push`.
+
+**Two traps recorded here because both cost real time:**
+
+1. **A unit can be accidentally correct.** `sibyl-futures-continuous` was
+   "corrected" from a bare `22:00` to its documented `22:00 UTC` — but its
+   comment also promised yfinance "~6 hours to ingest the day's settle", and
+   CME pit close is ~21:00 UTC. Only the accidental host-local reading (22:00 ET
+   = 02:00 UTC) satisfies that. The fix was reverted. When a comment contradicts
+   itself, the **functional invariant** outranks the literal time.
+2. **A stale `Description=` is a live lie.** PR #305 moved `Timezone=` inline for
+   31 units and updated the comments but not the Descriptions, so `put-write`
+   said "Monday 10:00 ET" while firing 11:00 ET for months.
 
 ### OnFailure instant-alert pattern
 
