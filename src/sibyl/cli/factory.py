@@ -5662,14 +5662,46 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
     settler leaves unresolved for ``_FORECAST_DEAD_LETTER_MISSES`` (3)
     CONSECUTIVE sweeps — "excluded from settler calls until restart" — and
     ``open_forecast_rows_for_domain`` returns EVERY open row, not a window near
-    expiry, so a contract recorded for a target date still ahead is unresolvable
-    for hours while the 300-second weather poll burns three sweeps in fifteen
-    minutes. A plain list would spend those declines as misses. Naming them
-    PENDING is what ``SettlementBatch`` exists for (PR #2162, which found the
-    identical shape in the Fed settler: "'settled wrong' had become 'never
-    settled'"), and it matters more after this change than before it, because
-    the station-local gate holds each contract |station offset| + margin LONGER
-    than the UTC one did.
+    expiry. A contract is therefore attempted from the moment it is recorded,
+    which for a target date a week out means it is unresolvable for a week, and
+    at ``paper_weather.toml``'s 300-second poll (that value as of this writing)
+    three sweeps is fifteen minutes. A plain list spends every one of those
+    declines as a miss. Naming them PENDING is what ``SettlementBatch`` exists
+    for — PR #2162 added it after the identical shape in the Fed settler, and
+    ``live_trader.SettlementBatch``'s own docstring records the outcome:
+    "'Settled wrong' had become 'never settled'".
+
+    The honest causality, since an earlier draft of this paragraph got it wrong:
+    the hazard PREDATES the station-local gate and is not meaningfully deepened
+    by it. The cliff is at sweep three — fifteen minutes after a row enters the
+    open set — and both the old UTC gate and the new one decline for far longer
+    than that, so adding |station offset| + margin to the wait cannot deepen a
+    cliff already hit. What the station-local gate changes is which thin cohort
+    survives it: under the UTC gate, rows recorded within fifteen minutes of UTC
+    midnight; under this one, rows recorded within fifteen minutes of local
+    midnight + margin. The fix stands on its own merits, and this PR is the
+    occasion for it rather than the cause.
+
+    Which declines are PENDING, and which are not — the list is exhaustive on
+    purpose, because "declines are covered" would overstate it:
+
+      * ``closed is False`` (day still running) — PENDING. The truth arrives on
+        a schedule nothing can stop.
+      * ``closed is None`` (station zone unresolvable) — NOT pending, therefore
+        a miss. It is not "not yet", and ``city_timezone`` is ``@cache``d so the
+        None persists for the process lifetime. Consequence, stated rather than
+        left to be discovered: after three sweeps those ids are dead-lettered,
+        which removes them from ``attempted``, which means the warning below
+        STOPS FIRING and a whole-domain tzdata failure reads as a quiet empty
+        window. That is a known, recorded trade-off, not an oversight — a
+        construction-time probe over ``CITY_STATIONS`` is the real fix and is a
+        follow-up.
+      * unparseable id / unsupported type / unknown city / unparseable date —
+        NOT pending, and correctly so: the settler will never resolve them.
+      * a CLOSED day whose observation fetch yields nothing — NOT pending, which
+        is unchanged from before this PR and is the one entry in this list that
+        arguably should change. It needs the fetcher to distinguish "outage"
+        from "no such observation" first; follow-up.
 
     ``now_fn`` exists so the settlement gate's TIME LOGIC can be verified. Its
     clock was ``datetime.now(UTC)`` read inline, which meant no test could place
@@ -5785,11 +5817,10 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
             # Gate on the STATION-LOCAL day, not the UTC one.
             #
             # This was `if td >= today` against `datetime.now(UTC).date()`, which
-            # opened the station's own UTC offset EARLY — measured on the live
-            # ledger 2026-09-11, the maximum hours-early per series is that
-            # station's offset to the minute: NY 3.986h and MIA 3.989h (EDT), CHI
-            # 4.989h (CDT), DEN 5.999h (MDT), LAX 6.986h (PDT); Phoenix is 7h
-            # year-round because it never shifts. `_local_day_features` then
+            # opened the station's own UTC offset EARLY. The measured per-series
+            # figures live in ONE place — `station_tz.local_day_has_closed`'s
+            # docstring — rather than being restated here to drift.
+            # `_local_day_features` then
             # aggregated a TRUNCATED day, and truncation can only shrink an
             # observed range and a precipitation SUM, so a late-evening storm
             # recorded as not-having-happened. The wrong value went into

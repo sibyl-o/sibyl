@@ -117,10 +117,13 @@ def local_day_has_closed(
     instead. Kalshi weather settles on the OBSERVING STATION's local civil day —
     this module's opening docstring says exactly that — so a UTC rule opens the
     gate by that station's own UTC offset: 4h Eastern under EDT, 5h Central under
-    CDT, 7h Pacific under PDT, 7h year-round for Phoenix (an hour more for each
-    in winter, except Phoenix). Measured on the live ledger 2026-09-11, the
-    maximum hours-early per series matches those offsets to the minute — NY
-    3.986h, MIA 3.989h, CHI 4.989h, DEN 5.999h, LAX 6.986h.
+    CDT, 6h Mountain under MDT, 7h Pacific under PDT, 7h year-round for Phoenix
+    (an hour more for each in winter, except Phoenix). **This is the one place
+    the measured figures live**; other files reference it rather than restating
+    it. On the live ledger, 2026-09-11, the maximum hours-early per series lands
+    WITHIN A MINUTE of that station's offset — NY 3.986h, MIA 3.989h, CHI
+    4.989h, DEN 5.999h, LAX 6.986h — i.e. ten to fifty seconds short of the
+    round number, not exactly on it.
     `_local_day_features` then aggregates a truncated day, and truncation can
     only shrink an observed range and a precipitation SUM, so a late-evening
     storm records as not-having-happened. That value becomes CRPS ground truth in
@@ -176,11 +179,12 @@ def local_day_has_closed(
         return None
 
     # Midnight starting the NEXT local day == the instant this one ends. Under
-    # CURRENT tzdata every zone in CITY_TIMEZONES transitions at 02:00 local, so
-    # local midnight is never the ambiguous or the non-existent wall time and
-    # `fold` never has to be chosen — that is a property of today's US rules, not
-    # of this function. A zone that ever transitioned AT midnight (America/Havana
-    # does) would silently take `fold=0` here.
+    # CURRENT tzdata every zone in CITY_TIMEZONES that transitions at all does so
+    # at 02:00 local (America/Phoenix does not transition), so local midnight is
+    # never the ambiguous or the non-existent wall time and `fold` never has to
+    # be chosen — that is a property of today's US rules, not of this function.
+    # A zone that ever transitioned AT midnight (America/Havana does) would
+    # silently take `fold=0` here.
     closes_at = datetime.combine(target_date + timedelta(days=1), time.min, tzinfo=tz)
     # Both sides are tz-AWARE, so this compares INSTANTS rather than wall clocks
     # — the comparison the old gate could not make, having reduced both sides to

@@ -10,11 +10,12 @@
 That is the UTC civil day. Kalshi weather contracts settle on the OBSERVING
 STATION's local civil day — `station_tz.py` says so in its own docstring, and
 warns that "a caller that cannot resolve a timezone must not aggregate a day at
-all". The gate therefore opened by each station's own UTC offset: 4h for the
-Eastern cities under EDT, 5h for Central under CDT, 7h for Pacific under PDT, and
-7h year-round for Phoenix. Measured on the live ledger 2026-09-11, the maximum
-hours-early per series matches those offsets to the minute: NY 3.986h, MIA
-3.989h, CHI 4.989h, DEN 5.999h, LAX 6.986h.
+all". The gate therefore opened by each station's own UTC offset — 4h for the
+Eastern cities under EDT, 5h for Central under CDT, 7h for Pacific under PDT, 7h
+year-round for Phoenix. The measured per-series confirmation lives in
+`station_tz.local_day_has_closed`'s docstring and is deliberately not restated
+here, because the same five numbers copied into four files are five numbers that
+will drift.
 
 `_local_day_features` then aggregated a TRUNCATED day, and `_settle` wrote the
 outcome with no completeness check. Truncation can only shrink an observed range
@@ -304,6 +305,14 @@ class TestOneSweepSplitsTwoCities:
             f"Any rule that answers both alike is the defect. fetched={fetched}"
         )
         assert out == []
+        # A MIXED book is the only one that reaches the FINAL return with a
+        # non-empty `pending` — the single-contract pending tests below all exit
+        # through `if not grouped`. Three panel legs independently named the same
+        # green mutation: drop `pending=pending` from that final return and every
+        # other test stays green while every real sweep that settles anything
+        # silently spends its still-running days as dead-letter misses. This
+        # assertion is what makes that mutation red.
+        assert out.pending == frozenset({"KXHIGH-26AUG14-DEN-T50"})
 
     def test_the_old_utc_rule_would_have_settled_both(self):
         """Pins that the discriminating instant really does discriminate.
@@ -518,6 +527,43 @@ class TestTheNoneBranchIsReachable:
         assert len(warnings) == 1, (
             "one line per (city, target_date) per sweep, not per contract — two "
             f"strikes of one city-day must not log twice. got {len(warnings)}"
+        )
+
+    def test_two_different_city_days_get_two_warnings(self, monkeypatch, caplog):
+        """The dedup key is (city, target_date), and that is the claim under test.
+
+        Both legs of the test above share one city-day, so narrowing the key to
+        `(city,)` would leave them green while collapsing every date a broken
+        city has open into a single line — a pure log-suppression mutation the
+        suite would otherwise bless.
+        """
+        import logging
+
+        settle, _ = self._settler_with_unresolvable_zone(
+            monkeypatch, datetime(2026, 8, 20, 12, 0, tzinfo=UTC)
+        )
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            settle(["KXHIGH-26AUG14-DEN-T50", "KXHIGH-26AUG15-DEN-T50"])
+        warnings = [r for r in caplog.records if "no station timezone" in r.getMessage()]
+        assert len(warnings) == 2, f"one line per city-DAY, not per city. got {len(warnings)}"
+
+    def test_the_dedup_is_per_sweep_not_per_process(self, monkeypatch, caplog):
+        """`warned_unresolvable` is rebuilt inside `_settle`, so a second sweep
+        warns again. Hoisting it to factory scope would mute every sweep after
+        the first — the silencing direction, and green without this test."""
+        import logging
+
+        settle, _ = self._settler_with_unresolvable_zone(
+            monkeypatch, datetime(2026, 8, 20, 12, 0, tzinfo=UTC)
+        )
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            settle(["KXHIGH-26AUG14-DEN-T50"])
+            first = len([r for r in caplog.records if "no station timezone" in r.getMessage()])
+            settle(["KXHIGH-26AUG14-DEN-T50"])
+            second = len([r for r in caplog.records if "no station timezone" in r.getMessage()])
+        assert (first, second) == (1, 2), (
+            "the second sweep must warn again — a broken zone that logs once per "
+            f"process is invisible by the time anyone looks. got {(first, second)}"
         )
 
     def test_an_unresolvable_zone_is_NOT_reported_pending(self, monkeypatch):
