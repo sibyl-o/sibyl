@@ -12,6 +12,7 @@ Never prints keys. Read-only. Exit 0 always (advisory).
 
 from __future__ import annotations
 
+import datetime
 import json
 import pathlib
 import re
@@ -31,7 +32,7 @@ _PROVIDERS = [
         r"^deepseek",
         "deepseek-v4-pro",
     ),
-    ("glm", "ZAI_API_KEY", "https://api.z.ai/api/paas/v4/models", "bearer", r"^glm-\d", "glm-5.2"),
+    ("glm", "ZAI_API_KEY", "https://api.z.ai/api/paas/v4/models", "bearer", r"^glm-\d", "glm-5.3"),
     (
         "kimi",
         "MOONSHOT_API_KEY",
@@ -77,7 +78,8 @@ def _load_env() -> dict[str, str]:
     return keys
 
 
-def _fetch_models(url: str, key: str, auth: str) -> list[str]:
+def _fetch_models(url: str, key: str, auth: str) -> list[dict]:
+    """Return [{id, created, aliases}] — `created` is the release oracle, aliases collapse twins."""
     if auth == "query":
         req = urllib.request.Request(f"{url}?key={key}")
     else:
@@ -86,15 +88,41 @@ def _fetch_models(url: str, key: str, auth: str) -> list[str]:
         data = json.loads(r.read())
     # OpenAI-compatible: {"data":[{"id":...}]}; Gemini: {"models":[{"name":"models/..."}]}
     if "data" in data:
-        return [m.get("id", "") for m in data["data"]]
+        return [
+            {
+                "id": m.get("id", ""),
+                "created": m.get("created"),
+                "aliases": list(m.get("aliases") or []),
+            }
+            for m in data["data"]
+        ]
     if "models" in data:
-        return [m.get("name", "").removeprefix("models/") for m in data["models"]]
+        # Gemini's catalog carries no release timestamp — that family falls back to versions.
+        return [
+            {"id": m.get("name", "").removeprefix("models/"), "created": None, "aliases": []}
+            for m in data["models"]
+        ]
     return []
 
 
 def _version_key(mid: str) -> tuple[float, ...]:
     nums = re.findall(r"\d+(?:\.\d+)?", mid)
     return tuple(float(n) for n in nums) if nums else (0.0,)
+
+
+def _released(rec: dict) -> float | None:
+    c = rec.get("created")
+    return float(c) if isinstance(c, (int, float)) else None
+
+
+def _day(rec: dict) -> str:
+    ts = _released(rec)
+    return datetime.date.fromtimestamp(ts).isoformat() if ts else "?"
+
+
+def _same_model(rec: dict, other_id: str) -> bool:
+    """True when `other_id` is this record under another name (provider-declared alias)."""
+    return other_id == rec["id"] or other_id in rec["aliases"]
 
 
 def main() -> int:
@@ -111,16 +139,53 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"{name:10} {default:24} ERROR: {str(exc)[:30]:24} ?")
             continue
-        fam = sorted((m for m in models if re.search(fam_re, m)), key=_version_key)
-        newest = fam[-1] if fam else "(none matched)"
-        drift = "⚠️ NEWER" if fam and _version_key(newest) > _version_key(default) else "ok"
-        print(f"{name:10} {default:24} {newest:24} {drift}")
-        if fam:
-            print(f"           family: {', '.join(fam)}")
+        fam = [m for m in models if re.search(fam_re, m["id"])]
+        if not fam:
+            print(f"{name:10} {default:24} {'(none matched)':24} ?")
+            continue
+        # Rank by RELEASE DATE when the provider dates its catalog; version numbers are a
+        # decoy (x.ai's grok-4.20-* is a March build, five months OLDER than grok-4.6, and
+        # sorts above it on any numeric heuristic).
+        dated = all(_released(m) is not None for m in fam)
+        # Tertiary -len(id): on a date+version tie the BASE id outranks its decorated
+        # siblings, so a same-day cheap tier (glm-5.3-flash) is never nominated over the
+        # flagship it shadows. Ascending sort, newest is last.
+        if dated:
+
+            def rank(m: dict) -> tuple:
+                return (_released(m), _version_key(m["id"]), -len(m["id"]))
+        else:
+
+            def rank(m: dict) -> tuple:
+                return (_version_key(m["id"]), -len(m["id"]))
+
+        fam.sort(key=rank)
+        cur = next((m for m in fam if _same_model(m, default)), None)
+        newest = fam[-1]
+        # A tie is not drift. z.ai ships glm-5.3 and its cheap glm-5.3-flash on the same day,
+        # and every mistral-medium-* id shares one release stamp — without this the report
+        # would nominate the cheap sibling as "newest" and invite a downgrade.
+        if cur is not None and rank(cur) == rank(newest):
+            newest = cur
+        if newest["id"] == default:
+            drift = "ok"
+        elif cur is not None and _same_model(newest, default):
+            drift = "ok (alias)"  # one model wearing two names
+        elif cur is None:
+            drift = "⚠️ default not in catalog"
+        elif dated:
+            drift = "⚠️ NEWER" if _released(newest) > _released(cur) else "ok"
+        else:
+            drift = "⚠️ NEWER" if _version_key(newest["id"]) > _version_key(default) else "ok"
+        basis = f"released {_day(newest)}" if dated else "version heuristic"
+        print(f"{name:10} {default:24} {newest['id']:24} {drift}  [{basis}]")
+        listing = ", ".join("{}({})".format(m["id"], _day(m)) for m in fam)
+        print(f"           family: {listing}")
     print(
-        "\nNote: 'newest in family' is a version-number heuristic over the flagship regex — "
-        "eyeball it (a *-mini/*-fast/preview can sort high). Bump the *_DEFAULT in server.py, "
-        "then /mcp reconnect."
+        "\nRanking is by the provider's own release date where the catalog has one, so a "
+        "higher-looking version number no longer wins. 'ok (alias)' means the newest entry IS "
+        "the configured model under another name. Bump the *_DEFAULT in server.py — and its "
+        "reasoning gate — then /mcp reconnect."
     )
     return 0
 

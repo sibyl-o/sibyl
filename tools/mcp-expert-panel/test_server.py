@@ -154,6 +154,35 @@ def test_mistral_extra_non_medium_and_off_send_nothing():
     assert server._mistral_extra("mistral-medium-2604", "off") is None
 
 
+def test_glm_extra_probed_models_get_effort_and_thinking():
+    # Both params are required together: top-level reasoning_effort takes effect only with
+    # thinking enabled. glm-5.3 probed live 2026-09-11 (2695 reasoning tokens at max vs 1769
+    # with the params omitted, on one fixed prompt) — honored, not merely tolerated.
+    for model in ("glm-5.2", "glm-5.3"):
+        assert server._glm_extra(model, "max") == {
+            "reasoning_effort": "max",
+            "thinking": {"type": "enabled"},
+        }
+
+
+def test_glm_extra_passes_semantic_effort_through_and_maps_xhigh_to_max():
+    # xhigh is a panel-level name; z.ai's dial tops out at "max".
+    assert server._glm_extra("glm-5.3", "xhigh")["reasoning_effort"] == "max"
+    assert server._glm_extra("glm-5.3", "medium")["reasoning_effort"] == "medium"
+
+
+def test_glm_extra_off_and_unprobed_models_send_nothing():
+    # An unprobed ID sends nothing rather than risk a 400 that would kill the leg mid-panel.
+    assert server._glm_extra("glm-5.3", "off") is None
+    assert server._glm_extra("glm-4.6", "max") is None
+
+
+def test_glm_extra_matches_the_flash_sibling_which_was_probed_too():
+    # The substring match also catches glm-5.3-flash; probed 2026-09-11, it accepts both
+    # params. Pinned so a future tightening of the match is a deliberate, visible choice.
+    assert server._glm_extra("glm-5.3-flash", "max") is not None
+
+
 # ---------------------------------------------------------------------------
 # _chat_compat_respond — real client code over a fake SSE wire
 # ---------------------------------------------------------------------------
@@ -309,6 +338,9 @@ def test_default_models_pass_reasoning_gates():
     # at the moment of the bump instead.
     assert server._grok_extra(server.GROK_DEFAULT, "max") is not None
     assert server._mistral_extra(server.MISTRAL_DEFAULT, "max") is not None
+    # GLM was the hole this guard did not cover: its gate was an inline "glm-5.2" in model,
+    # unreachable from a test, so the 5.2 -> 5.3 bump would have degraded the leg in silence.
+    assert server._glm_extra(server.GLM_DEFAULT, "max") is not None
 
 
 def test_delta_text_null_text_block_is_safe():

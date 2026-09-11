@@ -13,7 +13,7 @@ roster for convergence/dissent signal, priced accordingly:
     OpenAI    gpt-5.6-sol (codex CLI)     model_reasoning_effort=max  (SUBSCRIPTION, no API)
     Grok      grok-4.6                    reasoning_effort=high (the /chat/completions ceiling)
     DeepSeek  deepseek-v4-pro             CAPPED low  (fabrication risk under uncertainty)
-    GLM       glm-5.2                     reasoning_effort=max + thinking enabled
+    GLM       glm-5.3                     reasoning_effort=max + thinking enabled
     Kimi      kimi-k3                     forced full thinking  (no dial to raise)
     Mistral   mistral-medium-3.5          CAPPED low  (lowest scored hit rate)
 
@@ -123,7 +123,11 @@ GROK_API_BASE = "https://api.x.ai/v1"
 DEEPSEEK_DEFAULT = "deepseek-v4-pro"  # deepseek-v4-flash is cheaper
 DEEPSEEK_API_BASE = "https://api.deepseek.com"
 
-GLM_DEFAULT = "glm-5.2"  # z.ai flagship coder; glm-4.7 / glm-4.6 are cheaper
+# glm-5.3 (created 2026-08-13 per z.ai's /models catalog) supersedes glm-5.2 (2026-06-16).
+# The -flash sibling shares that date and is the CHEAP tier, not a newer flagship — bumping to
+# it would quietly downgrade the leg. Keep this ID inside _GLM_REASONING_MODELS or the leg
+# loses its thinking dial silently (see that tuple).
+GLM_DEFAULT = "glm-5.3"  # z.ai flagship coder; glm-5.3-flash / glm-4.7 are cheaper
 GLM_API_BASE = "https://api.z.ai/api/paas/v4"  # coding-plan quota base is /api/coding/paas/v4
 
 KIMI_DEFAULT = "kimi-k3"  # Moonshot frontier (2026-07-22; was kimi-k2.7-code — k3 is newer gen)
@@ -642,6 +646,34 @@ def _grok_extra(model: str, effort: str) -> dict | None:
     return {"reasoning_effort": _GROK_EFFORT.get(effort, "high")}
 
 
+# GLM models live-probed to accept top-level reasoning_effort WITH thinking enabled. Same
+# discipline as _GROK_REASONING_MODELS: extend only after a probe confirms no 400, because a
+# default bumped past this tuple drops the dial silently (the #1431 shape). Probed live
+# 2026-09-11 on one fixed hard prompt, reasoning tokens billed by z.ai:
+#     effort=max + thinking  -> 2695     effort=low + thinking -> 0     params omitted -> 1769
+# So the param is HONORED, not merely tolerated, and a stale gate is not a no-op: it costs
+# ~34% of the leg's thinking while still looking like it works. "low" disables thinking
+# outright, which is why _EFFORT_CAP'd legs must not be pointed at this dial by accident.
+# glm-5.3-flash (the cheap sibling, matched by the substring test below) was probed the same
+# day and also accepts both params, echoing its own model ID back — so the loose match is safe.
+_GLM_REASONING_MODELS = ("glm-5.2", "glm-5.3")
+
+
+def _glm_extra(model: str, effort: str) -> dict | None:
+    """reasoning_effort + thinking extra_body for GLM, or None when gated off/unsupported.
+
+    Top-level reasoning_effort takes effect only with thinking enabled, and omitting it does
+    NOT guarantee max (the default is disputed), so send both explicitly. Gated to probed
+    models: an unknown ID gets nothing rather than a 400 mid-panel.
+    """
+    if not (_reasoning_on(effort) and any(v in model for v in _GLM_REASONING_MODELS)):
+        return None
+    return {
+        "reasoning_effort": "max" if effort in ("max", "xhigh") else effort,
+        "thinking": {"type": "enabled"},
+    }
+
+
 def _mistral_extra(model: str, effort: str) -> dict | None:
     """reasoning_effort extra_body for Mistral, or None when gated off/unsupported.
 
@@ -700,16 +732,7 @@ async def _deepseek_respond(
 async def _glm_respond(
     system, prompt, model=GLM_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    # glm-5.2 ONLY: top-level reasoning_effort takes effect only with thinking enabled.
-    # Omitting it does NOT guarantee max (default disputed), so send it explicitly. Gate to glm-5.2.
-    extra = (
-        {
-            "reasoning_effort": "max" if effort in ("max", "xhigh") else effort,
-            "thinking": {"type": "enabled"},
-        }
-        if (_reasoning_on(effort) and "glm-5.2" in model)
-        else None
-    )
+    extra = _glm_extra(model, effort)
     return await _chat_compat_respond(
         "GLM", GLM_API_BASE, "ZAI_API_KEY", system, prompt, model, max_tokens, extra
     )
