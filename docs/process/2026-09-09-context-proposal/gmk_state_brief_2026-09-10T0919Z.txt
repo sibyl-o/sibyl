@@ -1,0 +1,95 @@
+LIVE STATE host=gmk measured=2026-09-10T09:19:04+00:00 sections=5 cap_bytes=8192
+## flags observed=2026-09-10T09:19:04+00:00 OK env_file=/etc/sibyl/env readable=true units_examined=40 secret_named_omitted=7
+SIBYL_AUTH_DISABLED file=unset units=2/40[sibyl-dashboard,sibyl-ibkr-connectivity]
+SIBYL_AUTODEV_AUTOMERGE file=unset units=1/40[sibyl-dispatch-listener]
+SIBYL_AUTODEV_EFFORT file=set units=39/40
+SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL file=set units=39/40
+SIBYL_BUILD_SHA file=unset units=2/40[sibyl-dx-paper,sibyl-options-proxy]
+SIBYL_CRYPTO_LLM_SIGNALS file=set units=39/40
+SIBYL_CRYPTO_STACKER_ENABLED file=set units=39/40
+SIBYL_CRYPTO_V18_PARAMS_DIR file=unset units=1/40[sibyl-crypto-rv-soak]
+SIBYL_DASHBOARD_AUTH file=set units=39/40
+SIBYL_DISPATCH_WORKER file=unset units=1/40[sibyl-dispatch-listener]
+SIBYL_DX_KERNEL_SOCK file=unset units=1/40[sibyl-dx-kernel]
+SIBYL_EQUITIES_FORMULA_CHALLENGERS file=set units=39/40
+SIBYL_EQUITY_PRICE_FEED file=set units=39/40
+SIBYL_GRAFANA_PUBLIC_URL file=set units=39/40
+SIBYL_INCIDENTS_ENABLED file=set units=39/40
+SIBYL_INCIDENTS_GITHUB file=set units=39/40
+SIBYL_INCIDENTS_SLACK file=set units=39/40
+SIBYL_LLM_BACKEND file=set units=39/40
+SIBYL_PAPER_LEDGER_SHADOW file=set units=39/40
+SIBYL_REGISTRY_BACKEND file=set units=39/40
+SIBYL_RELEASE_LOOK_DEFECT_PRS file=set units=39/40
+SIBYL_RISK_OVERRIDE file=set units=39/40
+SIBYL_SWEEP_CONFIG file=set units=39/40
+[truncated: 1 more flags not shown; full table in --json]
+## units observed=2026-09-10T09:19:08+00:00 OK system=258 user=468 running=39 failed=5 timers_active=199 both_scopes=200
+both-scopes: 200 (sibyl-active-learner.service, sibyl-active-learner.timer, sibyl-alpha-decay-watcher.service, sibyl-alpha-decay-watcher.timer, sibyl-altdata-equities.service, +195 more)
+services not running: 380 (disabled/activating=1, disabled/inactive=235, enabled/active=1, enabled/inactive=34, static/activating=1, static/inactive=108)
+timers not active: 103 (disabled/inactive=101, static/inactive=2)
+FAILED sibyl-a9-c4-r2.service[user] transient since=2026-09-06 11:15 EDT
+FAILED sibyl-a9-c4.service[user] transient since=2026-09-06 03:01 EDT
+FAILED sibyl-paper-ledger-soak.service[user] static since=2026-09-09 06:30 EDT
+FAILED sibyl-pipeline-audit.service[user] static since=2026-09-07 06:00 EDT
+FAILED sibyl-retrain-nfl.service[system] disabled since=2026-09-06 02:30 EDT
+running sibyl-apns-notifier[user] enabled since=2026-09-07 15:49 EDT
+running sibyl-crypto-rv-soak[user] enabled since=2026-09-07 15:49 EDT
+running sibyl-dashboard[user] enabled since=2026-09-07 15:49 EDT
+running sibyl-dispatch-listener[user] enabled since=2026-09-07 15:49 EDT
+running sibyl-dx-kernel[user] enabled since=2026-09-07 15:49 EDT
+running sibyl-dx-paper[user] enabled since=2026-09-07 15:49 EDT
+running sibyl-equities-paper[system] enabled since=2026-09-07 15:51 EDT
+running sibyl-equities-v8c-paper[system] enabled since=2026-09-07 15:51 EDT
+running sibyl-ibkr-connectivity[user] enabled since=2026-09-07 15:49 EDT
+running sibyl-killswitch-investigator[user] enabled since=2026-09-10 04:05 EDT
+running sibyl-lob-capture[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-memory-pressure[user] disabled since=2026-09-07 15:50 EDT
+running sibyl-options-chain[system] enabled since=2026-09-07 15:53 EDT
+running sibyl-options-data[system] enabled since=2026-09-07 15:55 EDT
+running sibyl-options-proxy[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-paper-copy-trader[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-paper-econ-mm[system] enabled since=2026-09-10 04:03 EDT
+running sibyl-paper-equities-120d[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-paper-equities-250d[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-paper-equities-30d[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-paper-equities-60d[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-paper-equities-90d[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-paper-equities[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-paper-futures-commodity[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-paper-futures[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-paper-mlb-cohort[user] enabled since=2026-09-07 15:50 EDT
+running sibyl-paper-mlb[user] enabled since=2026-09-09 20:06 EDT
+running sibyl-paper-nfl-cohort[user] enabled since=2026-09-07 15:51 EDT
+running sibyl-paper-nfl[user] enabled since=2026-09-07 15:51 EDT
+running sibyl-paper-nhl-cohort[user] enabled since=2026-09-07 15:51 EDT
+running sibyl-paper-nhl[user] enabled since=2026-09-07 15:51 EDT
+running sibyl-paper-vrp[system] enabled since=2026-09-07 15:55 EDT
+[truncated: 206 more units not shown; full table in --json]
+## registry observed=2026-09-10T09:19:08+00:00 OK backend=pg dl_expert_tagged=5 dl_expert_gate_count=5
+crypto production=crypto_v16b v0
+economics production=economics_bayesian_v3 v3
+equities production=equities_v7 v7
+futures production=None
+mlb production=None
+nfl production=nfl_lf4_20260711 v0
+nhl production=nhl_honest_20260711 v0
+weather production=weather_v2 v2
+## ledger observed=2026-09-10T09:19:09+00:00 db_now=2026-09-10T09:19Z OK db=127.0.0.1:5432/sibyl non_backtest zero_row_domains=2
+crypto rows=1875551 settled=1872369 open=3182 oldest_open=2026-06-29T00:16Z newest_pred=2026-08-29T12:40Z newest_settled=2026-08-29T12:59Z
+economics rows=4410 settled=820 open=3590 oldest_open=2026-06-29T22:49Z newest_pred=2026-09-07T19:51Z newest_settled=2026-08-08T13:50Z
+equities rows=1816 settled=0 open=1816 oldest_open=2026-08-04T00:00Z newest_pred=2026-09-08T00:00Z newest_settled=-
+futures rows=0 settled=0 open=0 oldest_open=- newest_pred=- newest_settled=-
+mlb rows=1283 settled=1283 open=0 oldest_open=- newest_pred=2026-08-08T12:23Z newest_settled=2026-08-11T02:12Z
+nfl rows=6657 settled=0 open=6657 oldest_open=2026-07-07T00:16Z newest_pred=2026-09-08T14:46Z newest_settled=-
+nhl rows=0 settled=0 open=0 oldest_open=- newest_pred=- newest_settled=-
+weather rows=5868 settled=5464 open=404 oldest_open=2026-09-06T14:04Z newest_pred=2026-09-10T07:12Z newest_settled=2026-09-10T00:09Z
+## calendar observed=2026-09-10T09:19:09+00:00 now_utc=2026-09-10T09:19Z OK
+civil america_chicago=2026-09-10 america_new_york=2026-09-10 utc=2026-09-10
+nfl next_kickoff=2026-09-11T00:35Z future_games=271 season=2026 week=1 game=2026_01_SF_LA db=127.0.0.1:5432/sibyl
+fomc next=2026-09-16T18:00Z calendar_ends=2027-12-15T19:00Z
+timer sibyl-retrain-dl-experts.timer[system] disabled inactive/dead next=- last=-
+timer sibyl-retrain-dl-experts.timer[user] disabled inactive/dead next=- last=-
+timer sibyl-retrain-equities.timer[system] enabled active/waiting next=2026-09-12 12:00 EDT last=2026-09-05 12:08 EDT
+timer sibyl-retrain-equities.timer[user] disabled inactive/dead next=- last=-
+sha256=3fba96eff6884727c4e3ff8128e47eaf7e0eb8522069c88d33e8921e3c41b0cd

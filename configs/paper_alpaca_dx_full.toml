@@ -45,6 +45,9 @@ name = "csp"
 # Gates: IV rank >= 50, conviction >= 0.60, delta ~0.25, DTE 21-60.
 
 [risk]
+# Which civil day the daily-loss budget runs on.
+# US equity options, so the book's day is an NYSE session.
+day_basis = "NYSE_SESSION"
 initial_balance_cents = 10000000  # $100k post-reset
 max_abs_delta = 0.50
 max_abs_gamma = 0.10
