@@ -35,6 +35,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "startup|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "SIBYL_STATE_HOST=gmk $CLAUDE_PROJECT_DIR/scripts/session_start_state.sh",
+            "timeout": 25
+          }
+        ]
       }
     ],
     "PreToolUse": [

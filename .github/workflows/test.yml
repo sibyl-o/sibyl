@@ -64,10 +64,14 @@ jobs:
       - name: Risk percent-vs-fraction unit lint
         run: uv run python scripts/check_risk_pct_units.py
 
-      # ADR-029: a civil day derived without naming its calendar. The baseline
-      # (scripts/civil_baseline.txt) is a ratchet, not an allowlist — a NEW
-      # unnamed derivation fails here exactly as it does in `just pre-push`.
-      - name: Civil-day basis lint
+      # ADR-029: a civil day is (instant, calendar), and Python's `date` keeps
+      # only the result. On this deployment the host is ET, Postgres is UTC and
+      # CI is UTC, so one expression means three different days in three places.
+      # Ratchet over `scripts/civil_baseline.txt`: a NEW unnamed derivation
+      # fails, a retired one is only reported. This step is what makes the gate
+      # real — `just pre-push` is the LOCAL mirror and CI never runs it, so
+      # without a step here the ratchet binds only developers who opt in.
+      - name: Civil-day basis ratchet (ADR-029)
         run: uv run python scripts/check_civil_day_basis.py
 
       # PREREG-FU-1 (2026-09-05): two parallel sessions signed same-numbered

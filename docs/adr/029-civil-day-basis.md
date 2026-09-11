@@ -14,8 +14,12 @@ they answer different questions.
 
 A twelve-agent cross-domain audit on 2026-09-05 filed ten issues and reported one
 conclusion: **none of the confirmed seams is a precision failure — every one is a
-basis mismatch.** A whole-tree inventory two days later found 507 places where a
-civil day is derived without naming its calendar.
+basis mismatch.** A whole-tree inventory two days later found ~500 places where a
+civil day is derived without naming its calendar. The live figure is generated,
+not prose: it is the `# count:` header of `scripts/civil_baseline.txt`, which
+reads **516 sites across 10 rules** as of the gate's last emit. Quote that file,
+never this sentence — four different totals appeared across this ADR, the PR body
+and two docstrings before the generated header was made the single source.
 
 "Today" is measurably three different days on this deployment:
 
@@ -58,8 +62,12 @@ by the storage layer, not by convenience.
 | an internal accounting window with no venue | `INTERNAL_UTC`, declared |
 | a weather station's settlement day | that station's zone, via `weather/station_tz.py` |
 
-This is deliberately **not** "Eastern everywhere". Three of the six rows are not
-Eastern, and a single-zone rule would have been a regression for each of them.
+This is deliberately **not** "Eastern everywhere". Three of the five `Basis`
+members are not Eastern, and a single-zone rule would have been a regression for
+each of them. The sixth row above is deliberately **not** a `Basis` member: a
+weather station's zone is data, not one of a fixed set of rules, so it resolves
+through `weather/station_tz.py`. `Basis` has **five** members, and a test pins
+that count — see the aliasing note under Enforcement.
 
 **R4 — A basis is a rule, not a timezone.** CME trade dates roll at 17:00
 `America/Chicago` on the *previous* calendar day, so a Sunday-evening instant is
@@ -76,19 +84,39 @@ business day.
 
 ## Enforcement
 
-`scripts/check_civil_day_basis.py`, wired into `just pre-push` and CI, alongside
-`scripts/check_timer_timezones.py` (the deploy-side twin, merged in #2129).
+`scripts/check_civil_day_basis.py`, run by the `lint` job of
+`.github/workflows/test.yml` (step: "Civil-day basis ratchet (ADR-029)") and
+mirrored in `just pre-push`, alongside `scripts/check_timer_timezones.py` (the
+deploy-side twin, merged in #2129). The CI step is the enforcement; `just
+pre-push` is the local mirror and CI does not run it. An earlier draft of this
+ADR claimed CI without the step existing, which would have let a new unnamed
+derivation merge with Actions green — see `docs/CI_GATES.md` for the row.
 
-The gate is a **ratchet, not an allowlist**. The first run found 507 sites;
-individually waiving 507 would be theatre. `scripts/civil_baseline.txt` records one
-content fingerprint per line and a NEW fingerprint fails. Identity is a hash of the
-rule plus the offending text, never `path:line`, so adding a docstring above a
-recorded site does not disturb it while *changing* a site produces a new
-fingerprint that fails as new. A site cannot be reworded out of the baseline.
+The gate is a **ratchet, not an allowlist**. Individually waiving five hundred
+sites would be theatre. `scripts/civil_baseline.txt` records one content
+fingerprint per line and a NEW fingerprint fails. Identity is a hash of the rule,
+the **file** and the offending text, never `path:line`, so adding a docstring
+above a recorded site does not disturb it while *changing* a site produces a new
+fingerprint that fails as new. The file is in the hash because without it,
+pasting an already-recorded line verbatim into a new file reproduced an existing
+fingerprint and the gate stayed green — the smallest change that adds an unnamed
+derivation was a copy-paste. Two identical lines in ONE file still share a
+fingerprint; the per-rule `# count:` header is what bounds those.
 
-Per-rule deadlines live in the baseline header: after the date, that rule's count
-must be below what is recorded. A schedule for a class of 226 sites is one someone
-can meet; a deadline on each of 226 is prose nobody reads.
+Per-rule deadlines are supported in the baseline header as
+`# until:<rule>=<date>`, and **none is currently set**. When one is set the gate
+fails after that date while any site of that rule remains. Nothing in the ratchet
+forces the inventory to shrink until a human writes such a line: it bounds
+growth, and that is the whole of its guarantee.
+
+`Basis` members are kept distinct by `eq=False` on the underlying `_Rule`.
+`ZoneInfo` caches instances, so with value equality `Enum` ALIASES any member
+whose value compares equal to an earlier one: the first draft declared five bases
+and produced three, with `Basis.NYSE_SESSION.name` returning `"KALSHI_ET"`. In a
+contract whose purpose is naming the calendar, two of five names did not exist.
+`tests/unit/test_civil.py::TestEveryDeclaredBasisExists` pins the count and the
+identity of every member, because the fix shipped once with no test and reverting
+it left the suite green.
 
 The gate has a null corpus. Every shape it claims to catch is a fixture that must
 produce a finding, because a gate that cannot be shown to fire reports clean for
@@ -100,12 +128,13 @@ its own PR created.
 Stated so a green run is not mistaken for a clean tree. Out of reach for a linter:
 interprocedural provenance, dynamically concatenated SQL, ORM-generated
 expressions, `resample("D")` / `floor("D")` / `normalize()` (correct if and only if
-the index's zone is right, a runtime property), and arithmetic like
+the index's zone is right, a runtime property), `date.fromtimestamp()`, naive
+`pd.Timestamp.today()` / `.now()`, and arithmetic like
 `d - timedelta(days=1)` that inherits an already-wrong basis. Those need a value
 type that carries its basis, which is the escalation path if a cross-basis defect
 recurs somewhere the gate cannot see.
 
-The 507 recorded sites are not fixed by this ADR. They are made visible and
+The recorded sites are not fixed by this ADR. They are made visible and
 prevented from growing.
 
 ## Consequences

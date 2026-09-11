@@ -2,12 +2,17 @@
 # One content fingerprint per line, sorted. A NEW fingerprint fails the
 # gate; a retired one is reported only. See check_civil_day_basis.py.
 #
-# Per-rule deadlines. After the date, the rule's count must be BELOW the
-# number recorded here, or the gate fails — a class-level schedule someone
-# can actually meet.
+# The per-rule counts below are what bounds two IDENTICAL lines in one
+# file, which share a fingerprint. The gate fails when a rule's live
+# count exceeds the number recorded here.
+#
+# Deadlines are OPTIONAL and none is set. Add `# until:<rule>=<date>` by
+# hand to put a rule on a clock; after that date the gate fails while ANY
+# site of that rule remains. This generator never invents one, so nothing
+# here forces the inventory to shrink until a human writes that line.
 # count:.date()=230
 # count:.dt.date=45
-# count:date-only strftime=124
+# count:date-only strftime=136
 # count:date.today=29
 # count:isoformat()[:10]=1
 # count:sql ::date=39
@@ -119,6 +124,7 @@
 3c966e0cc9996120
 3d003f1ab31491bb
 3d3a4670afd3efad
+3d6ce5f96a604f86
 3d8fb5d48141a87b
 3db6e34d937022de
 3dbb2e99e72f9864
@@ -132,6 +138,7 @@
 40a9c3f138ea0d77
 41d3b9de1a8e04b9
 42222ff606b50e8e
+426dec6a780d3169
 4281eb6e0820451f
 429a419f4f6b9eb6
 437bb9731442d60b
@@ -193,6 +200,7 @@
 62430ed27de18dd0
 63687076c72afeb4
 643aca57931e0c72
+651a3f55618145c5
 65f97303945bac55
 663dff2a54af1f99
 66499b788c932b1d
@@ -212,6 +220,7 @@
 6f17180e93c0448d
 6f47ca3892cb75b6
 6fd2d537bf2181c3
+7013d8f9e7383949
 708938828753b547
 71347dd75db03e12
 71c4ef59fab680bb
@@ -236,8 +245,10 @@
 7e081df72a5d0aa5
 7e9aad6f4c038cf3
 7ebeead765cebb73
+7f1f6359bd00fc3a
 7f5527a8186666b6
 7ff9397a47c269e5
+808857072420a932
 815c80a225b5c3ff
 83744d78d3fa7de8
 840633fa84e33d04
@@ -274,6 +285,7 @@
 994204c600a46c42
 994a043e8b47bde4
 99d0bacc4bd07976
+9a33d399389431f3
 9a688e7cea6c7b04
 9bd5863696a78fad
 9c40c98e86171814
@@ -298,6 +310,7 @@ a51c6c8242ab6187
 a5607e2fbdeb5154
 a5743e7707b0713c
 a69981e79c60f3ba
+a7f36ba5edeae4e6
 a8919322cff0929f
 a8a70fd204ce6a1f
 a8d733c8bb3f9e1e
@@ -449,6 +462,7 @@ f6e8f5ac3bf61112
 f715d40ac7e64162
 f749599136ddbfef
 f83250a3188a1163
+f8344f6b0f087028
 f874d52f8a03d63d
 f977fc72af41e529
 f9b9fd1da6b8ac56
