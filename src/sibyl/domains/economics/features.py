@@ -396,17 +396,25 @@ class EconomicsFeatureExtractor:
         Reuses the shared calendar module.
         """
         from sibyl.domains.shared.calendar import (
+            CalendarContract,
             days_until_next_cpi,
             days_until_next_fomc,
             hours_since_last_fomc,
             is_fomc_week,
         )
 
+        # `bayesian/train_economics_v3.R` computes these on R `Date` objects with
+        # no timezone anywhere, compared INCLUSIVELY — so the meeting day is 0 for
+        # its whole civil day. The deployed posterior lists `days_to_fomc` and
+        # `is_fomc_week` among its feature_names, so serving them on the instant
+        # contract fed values that never occurred at that point in training.
+        c = CalendarContract.ET_CIVIL_DAY
+
         return {
-            "days_to_fomc": float(days_until_next_fomc(as_of)),
-            "is_fomc_week": 1.0 if is_fomc_week(as_of) else 0.0,
-            "days_to_cpi": float(days_until_next_cpi(as_of)),
-            "post_fomc_hours": hours_since_last_fomc(as_of),
+            "days_to_fomc": float(days_until_next_fomc(as_of, contract=c)),
+            "is_fomc_week": 1.0 if is_fomc_week(as_of, contract=c) else 0.0,
+            "days_to_cpi": float(days_until_next_cpi(as_of, contract=c)),
+            "post_fomc_hours": hours_since_last_fomc(as_of, contract=c),
         }
 
     def _trend_features(
