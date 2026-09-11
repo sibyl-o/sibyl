@@ -29,15 +29,21 @@ import datetime as dt
 import logging
 from typing import Any
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
 
+from sibyl.civil import Basis
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.nfl.model import NFLPredictionModel
 from sibyl.domains.nfl.season_week import (
+    _BASIS,
+    _EXACT_SQL,
+    _WINDOW_SQL,
     ScheduleAddress,
     Unresolved,
+    _as_date,
     nfl_season_for,
     resolve_season_week,
 )
@@ -196,6 +202,90 @@ class TestTheNamedInput:
         m, _ex = _model(_rows((2026, 2, "HOU", "CIN")))
         m.predict_full(WEEK2_CONTRACT, _meta(game_date=naive))
         assert m._db.fetch_all.call_args[0][1][2] == naive.date() == dt.date(2026, 9, 20)
+
+
+class TestTheBasisIsNamedOnce:
+    """ADR-029: the Python half and the SQL half must name the SAME calendar.
+
+    The module routes every reduction through ``civil_day(value, _BASIS)``, while
+    the statements carry a hardcoded zone literal — they cannot interpolate
+    ``_BASIS.zone.key``, because ``scripts/check_civil_day_basis.py`` reads string
+    LITERALS and an f-string would split ``(kickoff AT TIME ZONE `` away from
+    ``)::date``, making the compliant zoned form read to the gate as a bare
+    session-timezone cast. That is the seam these tests close: two spellings of one
+    calendar, with nothing structural holding them together.
+    """
+
+    def test_the_sql_zone_literal_is_the_zone_the_python_half_reduces_in(self):
+        """A mutation that retimes either half alone goes red here.
+
+        The existing ET tests check each half separately — one greps the SQL, one
+        asserts the bound day — so a mutation that moved BOTH halves to Chicago
+        together would keep them consistent and this assertion would still hold,
+        which is correct: that mutation is a change of basis, not a drift. What
+        this catches is the asymmetric one.
+        """
+        for sql in (_EXACT_SQL, _WINDOW_SQL):
+            assert f"AT TIME ZONE '{_BASIS.zone.key}'" in sql, (
+                f"statement converts in a zone the Python half does not name; "
+                f"_BASIS is {_BASIS.name} ({_BASIS.zone.key}) and the statement is {sql}"
+            )
+
+    def test_the_basis_is_the_eastern_contract_day_and_starts_at_midnight(self):
+        """``Basis`` members are identity-compared, so swapping ``_BASIS`` for
+        another Eastern-zoned member (``NYSE_SESSION``) or for a member whose day
+        opens the previous evening (``CME_TRADE_DATE``, 17:00 CT) both go red —
+        the second because a Sunday-evening kickoff would land on Monday.
+        """
+        assert _BASIS is Basis.KALSHI_ET
+        assert _BASIS.value.day_start == dt.timedelta(0)
+
+    def test_a_naive_datetime_keeps_its_fields_under_the_named_basis(self):
+        """The naive branch states the zone rather than passing the value through:
+        ``civil_day`` REFUSES a naive instant. Stating ``_BASIS.zone`` and reducing
+        under ``_BASIS`` returns the caller's own fields, which is what the old
+        bare ``.date()`` did — with the calendar named instead of inherited.
+        """
+        for naive in (
+            dt.datetime(2026, 9, 20, 20, 20),
+            dt.datetime(2026, 9, 20, 0, 0),
+            dt.datetime(2026, 9, 20, 23, 59, 59),
+            dt.datetime(2026, 11, 1, 1, 30, fold=1),  # ambiguous ET local time
+            dt.datetime(2026, 3, 8, 2, 30),  # nonexistent ET local time
+        ):
+            assert _as_date(naive) == naive.date(), naive
+
+    def test_an_aware_datetime_reduces_to_the_eastern_day_not_its_own(self):
+        """The instant an ET reduction and an own-zone reduction disagree about.
+
+        2026-09-21 00:20 UTC is 2026-09-20 20:20 in New York. ``value.date()`` on
+        the value as given answers the 21st; the statement compares against the
+        20th. Both directions are covered: the Pacific case is the mirror, where
+        the Eastern day is the LATER one.
+        """
+        utc_evening = dt.datetime(2026, 9, 21, 0, 20, tzinfo=dt.UTC)
+        assert utc_evening.date() == dt.date(2026, 9, 21), "premise"
+        assert _as_date(utc_evening) == dt.date(2026, 9, 20)
+
+        pacific_late = dt.datetime(2026, 9, 19, 21, 30, tzinfo=ZoneInfo("America/Los_Angeles"))
+        assert pacific_late.date() == dt.date(2026, 9, 19), "premise"
+        assert _as_date(pacific_late) == dt.date(2026, 9, 20), (
+            "2026-09-19 21:30 Pacific is 2026-09-20 00:30 Eastern; reducing in the "
+            "value's own zone answers the 19th"
+        )
+
+    def test_civil_day_still_refuses_a_naive_instant_through_this_module(self):
+        """The contract's refusal must not have been neutralised by the wrapper.
+
+        ``_as_date`` handles naive by STATING a zone, so the refusal is invisible
+        from outside. This pins that the module did not, say, default the basis or
+        catch the raise — a naive value reaching ``civil_day`` unstated still
+        raises, which is what makes the explicit ``.replace`` load-bearing.
+        """
+        from sibyl.civil import civil_day
+
+        with pytest.raises(ValueError, match="needs an aware instant"):
+            civil_day(dt.datetime(2026, 9, 20, 20, 20), _BASIS)
 
 
 class TestRefusesRatherThanGuessing:

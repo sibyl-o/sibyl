@@ -34,8 +34,9 @@ than UTC day. The conversion must precede the cast,
 ``(kickoff AT TIME ZONE 'America/New_York')::date``, never follow it, because
 casting first has already discarded the instant. The bound parameter is
 normalized to a ``datetime.date`` in Python for the same reason: a tz-aware
-``datetime`` bound to ``%s::date`` would be cast in the **session** timezone,
-which is UTC on this deployment, silently reproducing the very defect.
+``datetime`` bound against a comparand the statement itself cast to a date would
+be cast in the **session** timezone, which is UTC on this deployment, silently
+reproducing the very defect.
 
 **The schedule moves; the ticker does not.** A ticker is minted with the date the
 game was scheduled for at the time. Flex scheduling (from Week 5) and
@@ -46,10 +47,12 @@ permanently. So an exact match is tried first, and only if it misses is a
 game. Two NFL teams never meet twice within that window, so the window cannot
 introduce the ambiguity it is designed to survive.
 
-A ``datetime`` reaching :func:`_as_date` is reduced in ET for the same reason the
-statement converts in ET: an instant has no civil day until a zone is named, and
-naming a different one in each half would put them one day apart for exactly the
-evening games this module exists to place correctly.
+A ``datetime`` reaching :func:`_as_date` is reduced through
+``civil_day(value, Basis.KALSHI_ET)`` for the same reason the statement converts
+in Eastern: an instant has no civil day until a calendar is named, and naming a
+different one in each half would put them one day apart for exactly the evening
+games this module exists to place correctly. ADR-029 is the contract; the basis
+is named once here and the statement's zone literal is pinned to it by test.
 
 Every failure is a distinct, named reason rather than a bare ``None``, because a
 refusal the operator cannot tell apart from feature starvation is itself a
@@ -65,16 +68,24 @@ import logging
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from sibyl.civil import Basis, civil_day
 from sibyl.domains.nfl.teams import team_for_db
 
 logger = logging.getLogger(__name__)
 
-# The one zone in this module. The statement resolves `kickoff` in it, so every
-# reduction of an instant to a civil day must use it too, or the Python half and
-# the SQL half are on different bases.
-_ET = ZoneInfo("America/New_York")
+# The one basis in this module (ADR-029, `sibyl.civil`). The statement resolves
+# `kickoff` in this basis's zone, so every reduction of an instant to a civil day
+# names the same basis — otherwise the Python half and the SQL half answer on
+# different calendars for exactly the evening games this module exists to place.
+#
+# The statements below spell the zone out rather than interpolating
+# `_BASIS.zone.key`. That is deliberate: `scripts/check_civil_day_basis.py` reads
+# string LITERALS, so an f-string would split `(kickoff AT TIME ZONE ` away from
+# `)::date` and the compliant, zoned form would read to the gate as a bare
+# session-timezone cast. `TestTheBasisIsNamedOnce` couples the two spellings
+# instead, so the zone cannot drift out from under the Python half.
+_BASIS = Basis.KALSHI_ET
 
 # Flex scheduling moves a Sunday game to Thursday or Monday; a postponement can
 # push it a day or two. Three days spans those without ever spanning two meetings
@@ -140,18 +151,25 @@ def _as_date(value: Any) -> _dt.date | None:
     ``timestamptz`` and resolved in the session zone — UTC here — which is exactly
     the basis error this module exists to prevent.
 
-    An *instant* has no civil day until a zone is named, and the statement names
-    ``America/New_York``. Reducing an aware ``datetime`` with a bare ``.date()``
-    would name the value's OWN zone instead — the UTC day for a UTC-aware
-    kickoff, which is the NEXT day for every evening game (55 of the 272 ingested
-    2026 games). That is the same one-day error as ``kickoff::date``, committed in
-    Python instead of in SQL, so the reduction happens in ET here too.
+    An *instant* has no civil day until a calendar is named, and the statement
+    names ``America/New_York``. Reducing an aware ``datetime`` with a bare
+    ``.date()`` would name the value's OWN zone instead — the UTC day for a
+    UTC-aware kickoff, which is the NEXT day for every evening game (55 of the 272
+    ingested 2026 games). That is the same one-day error the statement avoids by
+    converting before it casts, committed in Python instead of in SQL, so the
+    reduction names :data:`_BASIS` here too.
     """
     if isinstance(value, _dt.datetime):
         if value.tzinfo is not None:
-            return value.astimezone(_ET).date()
-        # Naive: no instant to place, so its own fields are the civil day.
-        return value.date()
+            return civil_day(value, _BASIS)
+        # Naive: no instant to place, so its own fields ARE the civil day. Reading
+        # them as `_BASIS` wall clock and reducing under `_BASIS` returns exactly
+        # those fields — `civil_day` converts INTO the basis zone and a value
+        # already in it does not move — so this is the former bare `.date()` with
+        # the calendar named instead of inherited from whatever host runs it.
+        # `civil_day` refuses a naive instant outright, which is why the zone is
+        # stated here rather than the naive value being passed straight through.
+        return civil_day(value.replace(tzinfo=_BASIS.zone), _BASIS)
     if isinstance(value, _dt.date):
         return value
     if isinstance(value, str):
