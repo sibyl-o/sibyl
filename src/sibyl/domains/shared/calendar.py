@@ -134,11 +134,12 @@ _CPI_DATES: list[datetime] = [
 # Cap for "days until" features — events further away have negligible impact
 _MAX_DAYS = 30
 
-# The bare `_ET = ZoneInfo("America/New_York")` that used to sit here is gone on
-# purpose. A loose zone constant is the raw material for the next unnamed civil
-# day: `something.astimezone(_ET).date()` is one line away and reads as correct.
-# The zone now arrives only as part of `_FOMC_BASIS`, where it is inseparable
-# from the statement of which calendar is being asked about.
+# The bare `_ET = ZoneInfo("America/New_York")` that used to sit here is gone
+# with it: a loose zone constant is the shortest path to the next unnamed civil
+# day, since `something.astimezone(_ET).date()` is then one line away and reads
+# as correct. It is only the shortest path, not the only one — `Basis` exposes
+# `.zone`, so the zone remains reachable by anyone who wants it. The enforcement
+# is the ratchet; deleting the alias just removes the easy accident.
 
 
 class CalendarContract(Enum):
@@ -191,17 +192,30 @@ def _is_civil_day(contract: CalendarContract) -> bool:
 #: Eastern civil day — not an NYSE trading session, which is what `NYSE_SESSION`
 #: is for. The two share a rule, so no value distinguishes them and only the name
 #: records which question was asked.
-_FOMC_BASIS: Final = Basis.KALSHI_ET
+#:
+#: Not `_FOMC_BASIS`: `_et_day` serves the CPI releases too, and a name narrower
+#: than its users is how the next caller talks itself into a second constant.
+_CALENDAR_BASIS: Final = Basis.KALSHI_ET
 
 
 def _et_day(dt: datetime) -> date:
-    """The Eastern civil day ``dt`` falls on, under :data:`_FOMC_BASIS`.
+    """The Eastern civil day ``dt`` falls on, under :data:`_CALENDAR_BASIS`.
 
     The guard stays local because its message is domain-specific — a served
     feature must not depend on which host the daemon runs on — which makes
-    ``civil_day``'s own naive check unreachable from here. That is fine while the
-    two refuse the SAME inputs, and a test pins that in both directions rather
-    than leaving it to inspection.
+    ``civil_day``'s own naive check unreachable from here. For any plain
+    ``datetime`` the two are the same predicate: ``dt.utcoffset()`` is defined as
+    ``dt.tzinfo.utcoffset(dt)``, so each reduces to the other.
+
+    They part company on one constructible input, and the asymmetry is recorded
+    rather than removed: a ``datetime`` SUBCLASS that overrides ``utcoffset()``
+    to disagree with its own ``tzinfo`` satisfies this guard and is then refused
+    by ``civil_day``. Panel review raised this as a divergence; it is, and it
+    runs in the safe direction — the old code answered such an input with a
+    host-dependent date, and the contract refuses it. Nothing in this system
+    constructs one (``pandas.Timestamp``, the subclass that actually reaches
+    here, agrees with its ``tzinfo`` and is unaffected), and a test pins both
+    halves so the claim cannot quietly become false.
     """
     if dt.tzinfo is None or dt.utcoffset() is None:
         raise ValueError(
@@ -209,7 +223,7 @@ def _et_day(dt: datetime) -> date:
             "in the host's timezone, making the served feature depend on where the "
             "daemon runs. The INSTANT contract has always raised on naive input."
         )
-    return civil_day(dt, _FOMC_BASIS)
+    return civil_day(dt, _CALENDAR_BASIS)
 
 
 def _meeting_days(instants: list[datetime]) -> list[date]:
