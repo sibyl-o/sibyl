@@ -670,10 +670,24 @@ _GLM_REASONING_MODELS = ("glm-5.2", "glm-5.3", "glm-5.3-flash")
 #     400 body: {"code":"1210","message":"This model always engages in thinking and cannot be
 #                disabled; please use low, high, or max"}
 # glm-5.2 answers 200 on "medium", so the pass-through that was correct for 5.2 turns into a
-# DEAD LEG on 5.3 — the model bump, not the gate, is what breaks it. Mapped like
-# _DEEPSEEK_EFFORT (its provider also lacks a "medium"): medium floors UP to high rather than
-# down, so an economy request loses cost, never the leg. Unknown strings resolve to "max",
-# which is always accepted — garbage input must not reach the wire verbatim.
+# DEAD LEG on 5.3 — the model bump, not the gate, is what breaks it.
+#
+# medium floors UP to high. Do NOT read that as "same as _DEEPSEEK_EFFORT": DeepSeek is in
+# _EFFORT_CAP, so _cap_effort clamps its effort to "low" BEFORE that dict is consulted and its
+# medium->high entry never reaches the wire. GLM is uncapped, so this one does. The choice is
+# therefore a real standing surcharge on every medium request, taken deliberately: #1431 is
+# the house injury (a leg silently running weaker than asked), and "low" is still available as
+# the economy path for a caller who wants it.
+#
+# Unknown strings resolve to "max" for the same reason — an unrecognised effort must not reach
+# the wire verbatim, and of the accepted values the expensive one is the one that cannot make
+# the panel quieter. _cap_effort's "unknown ranks as max" comment is NOT the precedent here:
+# that ranking is safe because a cap then clips it, and GLM has no cap.
+#
+# glm-5.2 is mapped by the same table, so an explicit glm-5.2 override now sends "high" where
+# it used to send "medium" — dearer on a model that accepted the cheaper value. Accepted
+# deliberately: one table per leg beats a per-version branch for a model that is no longer the
+# default, and every value here is one glm-5.2 accepts.
 _GLM_EFFORT = {
     "max": "max",
     "xhigh": "max",
@@ -682,6 +696,10 @@ _GLM_EFFORT = {
     "low": "low",
     "minimal": "low",
 }
+# The probed codomain (2026-09-11). Kept beside the table so the invariant
+# `set(_GLM_EFFORT.values()) <= _GLM_ACCEPTED_EFFORTS` has one place to read, rather than a
+# second copy of the value set living in a test.
+_GLM_ACCEPTED_EFFORTS = frozenset({"low", "high", "max"})
 
 
 def _glm_extra(model: str, effort: str) -> dict | None:
@@ -690,13 +708,25 @@ def _glm_extra(model: str, effort: str) -> dict | None:
     Top-level reasoning_effort takes effect only with thinking enabled, and omitting it does
     NOT guarantee max (the default is disputed), so send both explicitly. Gated to probed
     models: an unknown ID gets nothing rather than a 400 mid-panel.
+
+    `effort` is normalised here because this is the one leg with nothing downstream to clean
+    it up: _cap_effort does the same `.strip().lower()` but only runs for CAPPED providers,
+    and GLM is not one. Without it `_reasoning_on` — an exact `!= "off"` test — reads "OFF"
+    as reasoning-on and the table miss sends "max", turning a request to switch thinking OFF
+    into the most expensive setting on offer.
     """
+    effort = (effort or "").strip().lower()
     if not (_reasoning_on(effort) and model in _GLM_REASONING_MODELS):
         return None
     return {
         "reasoning_effort": _GLM_EFFORT.get(effort, "max"),
         "thinking": {"type": "enabled"},
     }
+
+
+def _glm_effort_codomain_is_probed() -> bool:
+    """Every value the table can emit was probed against z.ai. Asserted by the suite."""
+    return set(_GLM_EFFORT.values()) <= _GLM_ACCEPTED_EFFORTS
 
 
 def _mistral_extra(model: str, effort: str) -> dict | None:

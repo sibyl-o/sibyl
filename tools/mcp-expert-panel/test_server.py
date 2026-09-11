@@ -165,25 +165,57 @@ def test_glm_extra_probed_models_get_effort_and_thinking():
         }
 
 
-def test_glm_extra_maps_semantic_effort_onto_the_values_zai_accepts():
-    # xhigh and medium are panel-level names that glm-5.3 REJECTS (HTTP 400, code 1210 —
-    # probed 2026-09-11). medium floors UP to high like _DEEPSEEK_EFFORT: an economy request
-    # should cost more, never kill the leg.
-    assert server._glm_extra("glm-5.3", "xhigh")["reasoning_effort"] == "max"
-    assert server._glm_extra("glm-5.3", "medium")["reasoning_effort"] == "high"
-    assert server._glm_extra("glm-5.3", "low")["reasoning_effort"] == "low"
+@pytest.mark.parametrize("model", ["glm-5.3", "glm-5.2", "glm-5.3-flash"])
+@pytest.mark.parametrize(
+    ("effort", "wire"),
+    [
+        ("max", "max"),
+        ("xhigh", "max"),  # not an accepted z.ai value; 400s if passed through
+        ("high", "high"),
+        ("medium", "high"),  # ditto — and the standing surcharge is deliberate
+        ("low", "low"),
+        ("minimal", "low"),
+    ],
+)
+def test_glm_extra_pins_every_semantic_effort_on_every_gated_model(model, effort, wire):
+    # EVERY key, not a sample: a membership-only check lets a one-key rewrite (say max->low)
+    # stay green while the leg silently runs weaker than asked — the #1431 shape this whole
+    # class of test exists to prevent. glm-5.2 is included because the same table maps it.
+    assert server._glm_extra(model, effort) == {
+        "reasoning_effort": wire,
+        "thinking": {"type": "enabled"},
+    }
+
+
+def test_glm_effort_table_can_only_emit_values_that_were_probed():
+    # The codomain invariant, read from the module rather than re-typed here — a second copy
+    # of the accepted set in this file would go stale in the direction that looks green.
+    assert server._glm_effort_codomain_is_probed()
+    assert server._GLM_ACCEPTED_EFFORTS == {"low", "high", "max"}
+
+
+@pytest.mark.parametrize("effort", ["OFF", "Off", " off ", ""])
+def test_glm_extra_honours_a_request_to_turn_thinking_off_however_it_is_written(effort):
+    # _reasoning_on is an exact `!= "off"` test and GLM never runs _cap_effort, so without
+    # normalisation "OFF" reads as reasoning-ON and misses the table — sending "max", the
+    # most expensive setting, in answer to a request to switch thinking off.
+    assert server._glm_extra("glm-5.3", effort) is None
+
+
+@pytest.mark.parametrize("effort", [" medium ", "MEDIUM", "Max", "LOW"])
+def test_glm_extra_reads_case_and_whitespace_variants_as_the_effort_they_name(effort):
+    expected = {"medium": "high", "max": "max", "low": "low"}[effort.strip().lower()]
+    assert server._glm_extra("glm-5.3", effort)["reasoning_effort"] == expected
 
 
 def test_glm_extra_never_sends_an_effort_zai_rejects():
-    # The general guard, not a list of cases: glm-5.3 accepts ONLY low/high/max, so no panel
-    # effort — including an unknown string — may reach the wire as anything else. Passing the
-    # panel's "medium" through verbatim (correct for glm-5.2) is a 400 on glm-5.3, i.e. the
-    # whole leg lost for the round.
-    accepted = {"low", "high", "max"}
-    for effort in ("max", "xhigh", "high", "medium", "low", "minimal", "off", "", "BOGUS"):
+    # The general guard: no input, recognised or not, may reach the wire as anything outside
+    # the probed set. Passing the panel's "medium" through verbatim (correct for glm-5.2) is
+    # a 400 on glm-5.3 — the whole leg lost for that round.
+    for effort in ("max", "xhigh", "high", "medium", "low", "minimal", "off", "", "BOGUS", "  "):
         extra = server._glm_extra("glm-5.3", effort)
         if extra is not None:
-            assert extra["reasoning_effort"] in accepted, effort
+            assert extra["reasoning_effort"] in server._GLM_ACCEPTED_EFFORTS, effort
 
 
 def test_glm_extra_off_and_unprobed_models_send_nothing():
