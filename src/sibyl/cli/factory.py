@@ -5220,12 +5220,32 @@ def _make_mlb_settler(db=None):
                         kalshi_fallback.append(cid)
                     continue
 
-                # Exact-date match: KXMLBGAME tickers encode the game start
-                # in UTC (parser docstring) and mlb_games.game_date is the
-                # UTC calendar date — identical by construction. A date
-                # WINDOW here would import wrong-game vectors from
-                # consecutive-day series (panel round 2026-07-12; verified
-                # empirically: a 20:40 ticker settled exact-date pre-freeze).
+                # Exact-date match on the LOCAL day. Both sides are the game's
+                # local calendar day: KXMLBGAME tickers encode first pitch in ET
+                # (parser.py:38, :96 — "ET, NOT UTC"; the UTC instant is the
+                # separate extra["game_start_utc"]), and mlb_games.game_date is
+                # statsapi's officialDate, written by both the R ingest and
+                # fetcher.py. Measured over 40,278 statsapi records 2010-2026,
+                # officialDate equals the ET civil date of first pitch for 40,229
+                # (99.88%); the 49 exceptions are suspended games resumed on a
+                # later date, whose ticker still carries the original ET day.
+                #
+                # This comment previously read "tickers encode the game start in
+                # UTC ... identical by construction". BOTH halves were wrong: the
+                # parser has always been ET, and mlb_games.game_date was the UTC
+                # day until #2159. They were not identical — they differed by one
+                # day for every game starting at or after 20:00 ET, which is how
+                # 12,294 of 39,855 rows came to sit under the wrong day and how a
+                # shifted row settled against the PREVIOUS night's game.
+                #
+                # A date WINDOW here would import wrong-game vectors from
+                # consecutive-day series (panel round 2026-07-12), so the match
+                # stays exact.
+                #
+                # NOTE (#2159): the nightly ingest rewrites the CURRENT season
+                # only, so rows for seasons <= 2025 still hold the UTC day until
+                # an explicit backfill. This join is unaffected — it settles
+                # current-season contracts — but a multi-season reader is not.
                 rows = database.fetch_all(
                     "SELECT home_score, away_score, status FROM mlb_games "
                     "WHERE game_date = %s AND home_team = %s AND away_team = %s",

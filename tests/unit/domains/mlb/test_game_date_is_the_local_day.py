@@ -38,6 +38,8 @@ becomes the ground truth a correct model is then scored against.
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -82,6 +84,43 @@ class TestTheStoredDayIsTheLocalDay:
             '"2026-09-06T00:10:00Z" to 2026-09-06 for a game played on 2026-09-05'
         )
 
+    def test_the_stored_day_never_falls_back_to_the_instant(self, r_source):
+        """The `coalesce` mutation, pinned.
+
+        Panel review 2026-09-11 named this as the mutation the original suite could
+        not catch, and it is the one the R comment itself calls "the defect this
+        guard exists to prevent": `as.Date(coalesce(official_date, game_date))`
+        contains "official_date" and is not a fullmatch of `as.Date(game_date)`, so
+        both tests above stayed green while the UTC-day defect was reinstated —
+        preferentially on postponed rows, whose dates matter most. The runtime
+        guard cannot see it either, because the fallback produces no NAs.
+
+        So: the stored-day expression must not mention `game_date` AT ALL.
+        """
+        rhs = _stored_day_expr(r_source)
+        residue = rhs.replace("official_date", "")
+        assert "game_date" not in residue, (
+            f"stored game_date expression {rhs!r} still references the UTC instant. "
+            "Any fallback to `game_date` silently reinstates the defect on exactly "
+            "the rows most likely to need the fallback."
+        )
+
+    def test_the_predelete_guard_is_present(self, r_source):
+        """`game_date` is NOT NULL, so an NA aborts the INSERT *after* the season
+        has been DELETEd; Postgres rolls back but the table survives STALE, and it
+        would go stale again every night. Deleting this guard was a second mutation
+        the original suite could not catch."""
+        assert "n_bad <- sum(is.na(games_df$game_date))" in r_source, (
+            "the pre-DELETE NA guard is gone — an unparseable official_date would "
+            "leave mlb_games stale nightly with no loud failure"
+        )
+        guard = r_source.index("n_bad <- sum(")
+        delete = r_source.index("DELETE FROM mlb_games")
+        assert guard < delete, "the guard must run BEFORE the DELETE, not after"
+        assert "if (n_bad > 0)" in r_source, (
+            "the guard must trip on ANY bad row; a threshold above 0 lets wrong days ship"
+        )
+
 
 class TestTheDedupStillOrdersOnTheInstant:
     """Ordering is the ONE place the UTC instant is the right field: it decides
@@ -90,21 +129,69 @@ class TestTheDedupStillOrdersOnTheInstant:
     and would tie. A future reader 'fixing' this for consistency would break the
     postponement rule, so it is pinned."""
 
-    def test_arrange_orders_on_a_PARSED_instant(self, r_source):
-        """It must order on `game_date`, and it must PARSE it first.
+    def test_arrange_parses_game_date_with_an_EXPLICIT_format(self, r_source):
+        """It must order on `game_date`, parsed with an explicit `format=`.
 
-        Panel review: `desc()` on the raw character column is a byte-lexicographic
-        sort, which equals chronological order only if every value is the same
-        fixed-width Zulu form. A date-only value, a millisecond form or a `+00:00`
-        offset each sort against `Z` differently, so a placeholder row could
-        outrank the played one. That mattered less before this change, because
-        both rows produced the same stored day; it matters now, because the
-        surviving row's `official_date` is what gets written."""
-        assert re.search(
-            r"arrange\(\s*game_pk\s*,\s*desc\(\s*as\.POSIXct\(\s*game_date", r_source
-        ), "the dedup must order on a PARSED instant, not the raw character column"
-        assert "official_date" not in r_source.split("arrange(")[1].split("|>")[0], (
+        The explicit format is the whole point, and a bare `as.POSIXct` is a trap
+        this file previously walked into. Base R's format probe contains only
+        SPACE-separated forms, so the `T` in an ISO-8601 instant blocks every
+        datetime format, the probe falls through to "%Y-%m-%d", and `strptime`
+        discards the rest of the string. The measured result on this repo's R:
+
+            as.POSIXct(c("2026-09-06T00:10:00Z","2026-09-06T23:05:00Z"), tz="UTC")
+            #> [1] "2026-09-06 UTC" "2026-09-06 UTC"
+
+        Both midnight, both tied — day resolution, which is the very property the
+        class docstring says `official_date` has and the instant avoids.
+        """
+        arrange_block = r_source.split("arrange(")[1].split("|>")[0]
+        assert "as.POSIXct" in arrange_block, (
+            "the dedup must order on a PARSED instant, not the raw character column"
+        )
+        assert 'format = "%Y-%m-%dT%H:%M:%OSZ"' in arrange_block, (
+            "as.POSIXct without an explicit format= does NOT parse ISO-8601: it "
+            "falls through to %Y-%m-%d and silently discards the time-of-day, "
+            "collapsing this ordering to the UTC day"
+        )
+        assert "official_date" not in arrange_block, (
             "ordering must still use the instant; official_date is day-resolution and ties"
+        )
+
+    @pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript not installed")
+    def test_the_ordering_expression_actually_orders_two_same_day_instants(self):
+        """Execute the real expression instead of grepping for it.
+
+        A source regex is green whether or not the parse works — that is exactly
+        how the bare-`as.POSIXct` version shipped review. This drives the ordering
+        key over two instants on the SAME UTC day and asserts the later one sorts
+        first under `desc()`. Under the unparsed form both collapse to midnight and
+        the assertion fails, which is the behaviour we want pinned.
+        """
+        arrange_block = R_INGEST.read_text().split("arrange(")[1].split("|>")[0]
+        m = re.search(r"desc\((?P<key>.+)\)\s*\)\s*$", arrange_block.strip(), re.S)
+        assert m, f"could not isolate the ordering key from:\n{arrange_block}"
+        key = m.group("key").strip()
+
+        # Base-R stand-in for dplyr::coalesce (first non-NA, element-wise) so the
+        # test needs only Rscript — a test that can only run where the full ingest
+        # stack is installed would skip everywhere that matters.
+        script = (
+            "coalesce <- function(...) { a <- list(...); r <- a[[1]]; "
+            "for (b in a[-1]) r[is.na(r)] <- b[is.na(r)]; r }\n"
+            'game_date <- c("2026-09-06T00:10:00Z", "2026-09-06T23:05:00Z")\n'
+            f"k <- {key}\n"
+            "cat(order(k, decreasing = TRUE), sep=',')\n"
+        )
+        proc = subprocess.run(
+            ["Rscript", "-e", script], capture_output=True, text=True, timeout=120
+        )
+        assert proc.returncode == 0, f"Rscript failed:\n{proc.stderr}"
+        order = proc.stdout.strip().splitlines()[-1]
+        assert order == "2,1", (
+            f"ordering key {key!r} put the EARLIER instant first (order={order!r}). "
+            "Two instants on the same UTC day must not tie — if they do, the parse "
+            "silently degraded to date resolution and the surviving row (whose "
+            "official_date becomes the stored day) is decided by frame order."
         )
 
 

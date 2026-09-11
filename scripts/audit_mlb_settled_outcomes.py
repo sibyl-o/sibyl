@@ -39,6 +39,20 @@ Usage::
     python scripts/audit_mlb_settled_outcomes.py            # summary
     python scripts/audit_mlb_settled_outcomes.py --json out.json
     python scripts/audit_mlb_settled_outcomes.py --model mlb_20260712
+    python scripts/audit_mlb_settled_outcomes.py --strict    # unreadable ticker => BROKEN
+
+Exit codes — stated here because nothing else states them, and a caller that guesses
+will read this backwards::
+
+    0  the audit ran and every checked outcome agreed
+    2  the audit ran and found disagreements  (a SUCCESSFUL measurement, not a crash)
+    1  BROKEN — the audit could not measure: the ledger was unreadable, no settled
+       rows matched, a statsapi lookup failed, nothing was verified, or --strict was
+       given and a ticker could not be read
+
+Note the asymmetry on purpose: 2 means "we looked and the ledger is wrong", 1 means
+"we could not look". A `set -e` caller sees both as failure, which is right; a caller
+that wants to distinguish "no findings" from "no measurement" must test for 1.
 """
 
 from __future__ import annotations
@@ -99,7 +113,9 @@ TEAM_BY_ID = {
 }
 # Kalshi's code for a team is not always the DB abbreviation. Every gap here is a
 # franchise whose games leave the denominator without ever being counted wrong, so
-# `--strict` fails on any unmapped code rather than letting one drop out quietly.
+# `--strict` turns any unreadable ticker into a BROKEN exit rather than letting one
+# drop out quietly. (That flag is defined in `main`; panel review 2026-09-11 caught
+# this comment describing it while it did not yet exist.)
 #
 # `AZ` was missing on the first run and panel review predicted exactly that: 10 of
 # the 149 distinct settled tickers were Arizona games, all silently unresolvable.
@@ -115,8 +131,10 @@ _TICKER_ALIAS = {
 }
 
 # Not team games. The All-Star Game uses league codes in the same ticker grammar,
-# so it parses structurally and then fails every lookup. Naming it keeps it out of
-# "unparsed", where a real vocabulary gap would hide next to it.
+# so it parses structurally and then fails every lookup. It gets its OWN counter
+# (`non_team`), because "we know what this is and it has no box score" and "our
+# team vocabulary has a hole" are different facts and must not share a bucket —
+# `--strict` keys off the second one.
 _NON_TEAM_BLOBS = {"ALNL", "NLAL"}
 
 _KNOWN = set(TEAM_BY_ID.values())
@@ -159,12 +177,25 @@ def _split_blob(blob: str, side: str) -> tuple[str, str] | None:
     return hits[0] if len(hits) == 1 else None
 
 
+def is_non_team_ticker(contract_id: str) -> bool:
+    """True for a structurally valid ticker that names no team (the All-Star Game).
+
+    Separate from ``parse_ticker`` returning ``None`` on purpose. Both mean "no box
+    score to check", but only one of them means our team vocabulary has a hole, and
+    the whole point of the ``unparsed`` bucket is to make that hole visible.
+    """
+    m = _TICKER.match(contract_id)
+    if m is None:
+        return False
+    return m.group("blob") in _NON_TEAM_BLOBS
+
+
 def parse_ticker(contract_id: str) -> dict[str, Any] | None:
     m = _TICKER.match(contract_id)
     if not m:
         return None
     if m.group("blob") in _NON_TEAM_BLOBS:
-        return None  # All-Star Game — reported separately, see _NON_TEAM_BLOBS
+        return None  # see is_non_team_ticker — callers must test that FIRST
     mon = _MONTHS.get(m.group("mon"))
     if mon is None:
         return None
@@ -187,6 +218,12 @@ class _Schedule:
     def __init__(self, pause: float = 0.12) -> None:
         self._cache: dict[str, list[dict[str, Any]]] = {}
         self._pause = pause
+        # Days whose lookup FAILED, kept apart from days that legitimately held no
+        # matching game. Without this the two are indistinguishable downstream: a
+        # total statsapi outage makes every row `not_found`, `checked` stays 0, and
+        # the script reports "wrong: 0" and exits clean having verified nothing.
+        self.failed_days: set[str] = set()
+        self.ok_days: set[str] = set()
 
     def games_on(self, day: str) -> list[dict[str, Any]]:
         if day in self._cache:
@@ -198,15 +235,23 @@ class _Schedule:
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             print(f"  WARN {day}: {type(exc).__name__}: {exc}", file=sys.stderr)
             self._cache[day] = []
+            self.failed_days.add(day)
             return []
         out = [g for d in payload.get("dates", []) for g in d.get("games", [])]
         self._cache[day] = out
+        self.ok_days.add(day)
         time.sleep(self._pause)
         return out
 
     def find(self, day: str, away: str, home: str) -> tuple[str, dict[str, Any] | None]:
+        games = self.games_on(day)
+        if day in self.failed_days:
+            # Distinct from `not_found`: we did not learn that the game is absent,
+            # we failed to ask. Counting this as "not found" would let an outage
+            # masquerade as a measurement.
+            return "lookup_failed", None
         hits = []
-        for g in self.games_on(day):
+        for g in games:
             if g.get("officialDate") != day:
                 continue
             t = g.get("teams", {})
@@ -220,8 +265,18 @@ class _Schedule:
             return "ambiguous_doubleheader", None
         g = hits[0]
         t = g["teams"]
+        # Only a COMPLETED game can decide a settlement. A live or suspended game
+        # exposes a partial score, and scoring it would mint a false DISAGREE
+        # against a contract that settled correctly.
+        state = str((g.get("status") or {}).get("abstractGameState", ""))
+        if state != "Final":
+            return "not_final", None
         if t["home"].get("score") is None or t["away"].get("score") is None:
             return "no_score", None
+        # A tie decides nothing. `home if home > away else away` would silently
+        # score equal scores as an away win and report a DISAGREE for it.
+        if t["home"]["score"] == t["away"]["score"]:
+            return "tied", None
         return "ok", g
 
 
@@ -230,6 +285,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default=None, help="restrict to one model_id")
     ap.add_argument("--json", dest="json_out", default=None)
     ap.add_argument("--limit", type=int, default=0, help="stop after N rows (smoke test)")
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit BROKEN (1) if any ticker could not be read at all — a team-code "
+        "gap silently shrinks the denominator instead of being counted wrong",
+    )
     args = ap.parse_args(argv)
 
     try:
@@ -261,6 +322,11 @@ def main(argv: list[str] | None = None) -> int:
     for model_id, model_version, contract_id, outcome in rows:
         key = f"{model_id} v{model_version}"
         per_model[key]["settled"] += 1
+        if is_non_team_ticker(contract_id):
+            # Known, named, and box-score-less. Its own bucket so it cannot pad
+            # `unparsed`, which exists to expose vocabulary gaps.
+            per_model[key]["non_team"] += 1
+            continue
         p = parse_ticker(contract_id)
         if p is None:
             per_model[key]["unparsed"] += 1
@@ -300,23 +366,39 @@ def main(argv: list[str] | None = None) -> int:
 
     header = (
         f"{'model':<28} {'settled':>8} {'checked':>8} {'agree':>7} "
-        f"{'WRONG':>7} {'late':>6} {'unresolved':>11}"
+        f"{'WRONG':>7} {'WRONG@late':>11} {'late':>6} {'unresolved':>11}"
     )
     print(header)
     print("-" * len(header))
     for key in sorted(per_model):
         s = per_model[key]
-        unresolved = s["settled"] - s["checked"] - s["unparsed"]
+        unresolved = s["settled"] - s["checked"]
         print(
             f"{key:<28} {s['settled']:>8} {s['checked']:>8} {s['agree']:>7} "
-            f"{s['DISAGREE']:>7} {s['late_start']:>6} {unresolved:>11}"
+            f"{s['DISAGREE']:>7} {s['DISAGREE_late']:>11} {s['late_start']:>6} "
+            f"{unresolved:>11}"
         )
     total_wrong = sum(s["DISAGREE"] for s in per_model.values())
     total_checked = sum(s["checked"] for s in per_model.values())
     total_settled = sum(s["settled"] for s in per_model.values())
+    total_unparsed = sum(s["unparsed"] for s in per_model.values())
+    lookups_failed = sum(s["lookup_failed"] for s in per_model.values())
 
+    # `WRONG@late` is the defect's own signature: the shifted row can only be wrong
+    # for a game starting at/after 20:00 ET. It was accumulated but never printed
+    # before (panel review 2026-09-11) — the single most diagnostic number in the
+    # run was reachable only through --json.
     print("\nwhy rows could not be verified:")
-    for reason in ("not_found", "ambiguous_doubleheader", "no_score", "unparsed"):
+    for reason in (
+        "lookup_failed",
+        "not_found",
+        "ambiguous_doubleheader",
+        "not_final",
+        "tied",
+        "no_score",
+        "non_team",
+        "unparsed",
+    ):
         n = sum(s[reason] for s in per_model.values())
         if n:
             print(f"  {reason:<24} {n}")
@@ -351,6 +433,39 @@ def main(argv: list[str] | None = None) -> int:
                 indent=2,
             )
         print(f"wrote {args.json_out}")
+
+    # ─── refuse to report a measurement that did not happen ───
+    #
+    # Every branch below is the same failure in a different costume: the script
+    # finished, printed a number, and exited 0 having verified nothing. A statsapi
+    # outage is the sharp case — `games_on` caches [] per failed day, every row
+    # would have become `not_found`, `checked` would be 0, and the summary would
+    # read "wrong: 0 of 1283 settled" with a clean exit. An audit that cannot read
+    # its source is BROKEN, exactly as a DB it cannot read already is.
+    if lookups_failed:
+        print(
+            f"BROKEN: {lookups_failed} row(s) could not be looked up at all "
+            f"({len(sched.failed_days)} statsapi day request(s) failed). The audit is "
+            "INCOMPLETE — the numbers above are not a measurement of the ledger. "
+            "Re-run when statsapi is reachable.",
+            file=sys.stderr,
+        )
+        return 1
+    if not total_checked:
+        print(
+            "BROKEN: zero rows were verified against statsapi — refusing to report a "
+            "clean audit on an empty denominator",
+            file=sys.stderr,
+        )
+        return 1
+    if args.strict and total_unparsed:
+        print(
+            f"BROKEN (--strict): {total_unparsed} ticker(s) could not be read. A team "
+            "code we do not know drops that franchise out of the denominator without "
+            "ever being counted wrong; fix _TICKER_ALIAS before trusting the rate.",
+            file=sys.stderr,
+        )
+        return 1
     return 2 if total_wrong else 0
 
 

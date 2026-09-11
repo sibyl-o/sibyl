@@ -111,14 +111,38 @@ for (yr in seasons) {
     # `official_date` is day-resolution and would tie. Ordering is the one place
     # the UTC instant is the right field; the stored day is not.
     #
-    # PARSED first, deliberately. `desc()` on the raw character column is a
-    # BYTE-lexicographic sort, which equals chronological order only if every value
-    # is the same fixed-width Zulu form — an invariant nothing enforces. A date-only
-    # value, a millisecond form, or a `+00:00` offset each sort against `Z`
-    # differently, so a placeholder row could outrank the played one. That mattered
-    # less before: both rows produced the same stored day. It matters now, because
-    # the surviving row's `official_date` is what gets written.
-    arrange(game_pk, desc(as.POSIXct(game_date, tz = "UTC"))) |>
+    # PARSED WITH AN EXPLICIT FORMAT, and that is not a style preference.
+    # `as.POSIXct(x, tz = "UTC")` with no `format=` does NOT parse ISO-8601: base R
+    # probes a fixed `tryFormats` list that contains only SPACE-separated forms, so
+    # the `T` blocks every datetime format, the probe falls through to "%Y-%m-%d",
+    # and `strptime` then discards the unconsumed tail. Measured, R 4.x:
+    #
+    #   as.POSIXct(c("2026-09-06T00:10:00Z","2026-09-06T23:05:00Z"), tz="UTC")
+    #   #> [1] "2026-09-06 UTC" "2026-09-06 UTC"     <- both midnight; times GONE
+    #
+    # That silently degrades this arrange to day resolution and TIES the two rows,
+    # which is strictly weaker than the `desc(game_date)` byte sort it replaced
+    # (byte order IS chronological for the fixed-width Zulu form baseballr emits).
+    # The format probe is also chosen ONCE FOR THE WHOLE COLUMN from the values
+    # present, so a single date-only row would strip the times off every other row,
+    # and a value matching no format raises rather than yielding NA.
+    #
+    # So parse each shape explicitly and coalesce, which is per-element and cannot
+    # be poisoned by a neighbour: Zulu first (what baseballr emits, millisecond form
+    # included via %OS), then a numeric `+0000` offset, then a bare day as the last
+    # resort. A colon-bearing `+00:00` offset is not matched by %z and degrades to
+    # its day — day resolution, not NA. Only a value with no leading ISO day at all
+    # ends up NA, and `arrange` sorts NA LAST regardless of `desc()`, so such a row
+    # loses the "latest instant" contest outright. That is the direction we want:
+    # a row we cannot place in time must never outrank one we can.
+    arrange(
+      game_pk,
+      desc(coalesce(
+        as.POSIXct(game_date, format = "%Y-%m-%dT%H:%M:%OSZ", tz = "UTC"),
+        as.POSIXct(game_date, format = "%Y-%m-%dT%H:%M:%OS%z", tz = "UTC"),
+        as.POSIXct(game_date, format = "%Y-%m-%d", tz = "UTC")
+      ))
+    ) |>
     distinct(game_pk, .keep_all = TRUE) |>
     transmute(
       game_id       = as.integer(game_pk),
@@ -267,10 +291,13 @@ for (yr in seasons) {
   if (n_bad > 0) {
     stop(sprintf(
       paste0("ingest_games: %d of %d rows have an unparseable official_date for ",
-             "season %d. Refusing to DELETE the season. Inspect the source rows; do ",
+             "season %d. Refusing to DELETE the season, and ABORTING THE RUN — any ",
+             "season listed after %d is not processed and keeps last night's rows, ",
+             "while seasons already committed earlier in this run stay committed ",
+             "(each season is its own transaction). Inspect the source rows; do ",
              "NOT fall back to the UTC game_date instant, which is the defect this ",
              "guard exists to prevent."),
-      n_bad, nrow(games_df), yr))
+      n_bad, nrow(games_df), yr, yr))
   }
 
   dbBegin(con)
