@@ -363,6 +363,20 @@ class TestTheSettlerWaitsForTheEffectiveDayRow:
             for r in caplog.records
         ), "a print still missing 17 days after the FOMC must escalate past INFO"
 
+    def test_it_does_NOT_escalate_while_the_wait_is_still_normal(self, build, monkeypatch, caplog):
+        """The other side of the threshold. Without this, "escalate immediately"
+        is a surviving mutation and the WARNING stops meaning "something is wrong"
+        (round 3: Kimi). FRED's measured lag is 5 days; `_FED_SETTLE_STALE_DAYS`
+        is 10, so day 5 must stay quiet."""
+        _pin_today(monkeypatch, 2026, 8, 3)  # 5 days after the 07-29 meeting
+        settle, _ = build([("2026-07-28", 3.63)])
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            result = settle({H0})
+        assert H0 in result.pending
+        assert not any("STILL pending" in r.getMessage() for r in caplog.records), (
+            "a normal publication lag must not page anyone"
+        )
+
     def test_the_sign_of_the_move_is_settled_not_only_its_magnitude(self, build):
         """Kimi's surviving mutation: swapping pre and post negates the delta and
         H0 alone (``delta == 0``) cannot see it. C25 and H25 can."""
@@ -516,21 +530,23 @@ class TestRateCutCountUsesTheSameGate:
         a horizon. Without it the contract settles from the meetings BEFORE the
         hole and silently drops the rest.
 
-        Here September's effective-day print is missing and the next row is six
-        weeks on, so that meeting is a hole. March's cut is already counted; the
-        contract must settle NEITHER a count of 1 NOR pending.
+        Only September's effective-day print is dropped, so the next row is six
+        weeks on and that meeting is a hole. October still RESOLVES and December is
+        still PENDING after it — which is what makes the test discriminate: with
+        `break` the FIRST non-resolved status wins (unresolvable → refuse), with
+        `continue` the LAST one would (pending → retried forever, never
+        dead-lettered), so a permanent hole would masquerade as a recoverable
+        wait. Round 3 (Kimi) found the earlier fixture could not tell those apart
+        because it had no resolved meeting after the hole.
         """
         _pin_today(monkeypatch, 2027, 1, 5)
-        rows = [
-            (d, v)
-            for d, v in self.ROWS_LAGGING_AT_DEC
-            if d not in ("2026-09-17", "2026-10-27", "2026-10-29")
-        ]
+        rows = [(d, v) for d, v in self.ROWS_LAGGING_AT_DEC if d != "2026-09-17"]
         settle, _ = build(rows)
         result = settle({self.T3})
         assert list(result) == [], "a count computed across a hole must not settle"
         assert self.T3 not in result.pending, (
-            "a hole is a data-quality fact, not a timing one — it is unresolvable, not pending"
+            "a hole is a data-quality fact, not a timing one — it is unresolvable, not "
+            "pending; a later pending meeting must not downgrade it to a wait"
         )
 
     def test_a_year_with_no_FOMC_CALENDAR_never_settles_a_count_of_zero(
@@ -557,6 +573,36 @@ class TestRateCutCountUsesTheSameGate:
         # (`_FOMC_WARNED_YEARS`), so under xdist it may already have fired.
         assert any("NO FOMC meetings on record" in r.getMessage() for r in caplog.records), (
             "refusing an absent calendar must say so"
+        )
+
+    def test_a_horizon_BEFORE_the_years_first_meeting_still_settles_zero(
+        self, build, monkeypatch, caplog
+    ):
+        """An empty FILTERED list is not an absent calendar.
+
+        The first version of the guard above tested `if not meetings:` — the
+        horizon-FILTERED list — which is also empty for a POPULATED year whose
+        first meeting falls after the horizon. `KXRATECUTCOUNT-26JAN15-T1` is
+        exactly that: 2026 is in `_FOMC_MEETINGS` and its first meeting is Jan 28,
+        so no meeting is on/before Jan 15 and the count is provably ZERO — the
+        calendar's own presence is the evidence, and no macro data is even needed.
+
+        The guard refused it instead, and deterministically: three misses, then
+        dead-lettered, re-dead-lettered after every restart, never settled. Round 3
+        caught it (Gemini, Grok, DeepSeek, GLM, Kimi, Mistral) — the mirror image,
+        in the fail-safe direction, of the bug this PR exists to fix. The predicate
+        is now on the YEAR MAP.
+        """
+        _pin_today(monkeypatch, 2026, 2, 1)  # the Jan-15 horizon has passed
+        cid = "KXRATECUTCOUNT-26JAN15-T1"
+        settle, _ = build(self.ROWS_LAGGING_AT_DEC)
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            result = settle({cid})
+        assert list(result) == [(cid, False, 0.0)], (
+            "zero cuts by Jan 15 is a real answer from a real calendar, not a refusal"
+        )
+        assert not any("NO FOMC meetings on record" in r.getMessage() for r in caplog.records), (
+            "a populated year must not be reported as an absent calendar"
         )
 
 
@@ -594,6 +640,31 @@ class TestATransientStoreFailureIsNotAContractFact:
         assert settle({H25}).pending == {H25}
         store.break_ingest(None)
         assert settle({H25}) == [(H25, True, 25.0)]
+
+    @pytest.mark.parametrize(
+        ("cid", "today"),
+        [
+            pytest.param(H0, (2026, 8, 20), id="KXFEDDECISION"),
+            pytest.param("KXRATECUTCOUNT-26DEC31-T3", (2027, 1, 5), id="KXRATECUTCOUNT"),
+            pytest.param("KXCPI-26JUL-T0.3", (2026, 8, 20), id="KXCPI"),
+        ],
+    )
+    def test_every_load_site_reports_pending(self, build, monkeypatch, cid, today):
+        """The fold changed THREE `provider.load()` sites — the KXFEDDECISION
+        branch, the KXRATECUTCOUNT branch and the CPI/PAYROLLS branch. Round 3
+        (Kimi) noted the store-failure tests drove only the first, so reverting
+        any ONE of the other two to the old partial-batch return would survive.
+        Each contract family reaches its own load site here.
+        """
+        _pin_today(monkeypatch, *today)
+        settle, store = build([("2026-07-28", 3.63), ("2026-07-30", 3.88)])
+        store.break_ingest(OSError("parquet is being replaced"))
+        result = settle({cid})
+        assert list(result) == []
+        assert cid in result.pending, (
+            f"the load site reached by {cid} still returns a partial batch — that id "
+            "is a miss, and three misses dead-letter it until a daemon restart"
+        )
 
 
 class TestCalendarGatesReportPending:

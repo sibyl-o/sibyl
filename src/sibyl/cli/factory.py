@@ -4685,6 +4685,10 @@ def _make_economics_settler():
     # (spam when it does not matter, and the one line that does matter — the
     # store never catching up — buried in it).
     _fed_log_stamp: dict[tuple[Any, str], Any] = {}
+    # Absent-calendar refusals, once per (contract, year) per settler. The forecast
+    # sweep self-silences via dead-letter after 3 misses, but the traded path has no
+    # miss accounting and would otherwise warn every 60s forever (round 3: Kimi).
+    _calendar_refusals: set[tuple[str, int]] = set()
 
     def _log_fed_read(cid: str, meeting: Any, status: str, detail: str, today: Any) -> None:
         from datetime import timedelta
@@ -4881,26 +4885,36 @@ def _make_economics_settler():
                 # is already populated). Returns a single meeting or None.
                 _fomc_meeting_for(year, month)
                 _populate_fomc_meetings()
-                meetings = [d for d in _FOMC_MEETINGS.get(year, []) if d <= horizon]
-                # An EMPTY meeting list is an absent calendar, not a year in which
-                # the Fed held no meetings. `_FOMC_MEETINGS` is populated only
-                # through `_FOMC_HORIZON_YEAR`, so a contract for a later year used
-                # to skip the loop entirely, leave `blocked` None, and settle
-                # `cut_count = 0` — a fabricated "fewer than N cuts" computed from
-                # no data at all, written into the append-only ledger (round 2:
-                # Kimi). Refuse: waiting cannot fix a calendar, so this is
-                # unresolvable, and `_fomc_meeting_for` above has already named the
+                # Predicate on the YEAR MAP, never on the horizon-filtered list.
+                # `_FOMC_MEETINGS` is populated only through `_FOMC_HORIZON_YEAR`, so
+                # a contract for a later year used to skip the meeting loop entirely,
+                # leave `blocked` None, and settle `cut_count = 0` — a fabricated
+                # "fewer than N cuts" computed from no data at all, into the
+                # append-only ledger (round 2: Kimi). Refuse that: waiting cannot fix
+                # a static table, and `_fomc_meeting_for` above has already named the
                 # file to edit.
-                if not meetings:
-                    logger.warning(
-                        "economics_settler: %s has NO FOMC meetings on record for %d "
-                        "on/before %s — refusing to settle a cut count of 0 from an "
-                        "absent calendar; extend _FOMC_MEETINGS in cli/factory.py",
-                        cid,
-                        year,
-                        horizon,
-                    )
+                #
+                # But an empty FILTERED list is a different thing and must still
+                # settle: a populated year whose first meeting falls after the
+                # horizon (`KXRATECUTCOUNT-26JAN15-*` — the first 2026 meeting is
+                # Jan 28) has provably had zero cuts by then, and the calendar's own
+                # presence is the evidence. Round 3 caught this fold refusing it —
+                # a deterministic refusal, so it would re-dead-letter after every
+                # restart and the row would never settle (Gemini, Grok, DeepSeek,
+                # GLM, Kimi, Mistral).
+                if not _FOMC_MEETINGS.get(year):
+                    if (cid, year) not in _calendar_refusals:
+                        _calendar_refusals.add((cid, year))
+                        logger.warning(
+                            "economics_settler: %s — NO FOMC meetings on record for %d "
+                            "at all; refusing to settle a cut count from an absent "
+                            "calendar. Extend _FOMC_MEETINGS in cli/factory.py from "
+                            "federalreserve.gov/monetarypolicy/fomccalendars.htm",
+                            cid,
+                            year,
+                        )
                     continue
+                meetings = [d for d in _FOMC_MEETINGS.get(year, []) if d <= horizon]
 
                 if macro is None:
                     try:
