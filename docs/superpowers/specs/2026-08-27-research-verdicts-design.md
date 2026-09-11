@@ -727,7 +727,8 @@ compared on the order aggregate at integer-cent prices**, `kalshi_fee_cents` is
 direct member by up to ~7.1× at cheap tails.** The domain is part of the claim:
 maker/rebate legs, sell-side alignment, off-grid prices and multi-fill orders
 were not checked. Which tier we are is unrecorded. Fixing the function is
-therefore conditional on an answer we do not have — and under the non-direct answer "fixing" it would *introduce*
+therefore conditional on an answer we do not have — and under the non-direct
+answer "fixing" it would *introduce*
 the error rather than remove it. Either way it is a materially wider change than
 the RV gate and is not attempted here. Its blast radius is the same set of call
 sites under either tier:
