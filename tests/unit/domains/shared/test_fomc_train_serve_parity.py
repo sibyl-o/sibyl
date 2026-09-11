@@ -511,3 +511,204 @@ class TestTheConsumersActuallyUseTheirOwnContract:
             CryptoFeatureExtractor.__new__(CryptoFeatureExtractor), self.STATEMENT_EVENING
         )
         assert econ["days_to_fomc"] != crypto["days_to_fomc"]
+
+
+class _Unanswerable(dt.tzinfo):
+    """A tzinfo that declines to place its datetime on a timeline.
+
+    ``datetime.tzinfo is not None`` is therefore TRUE while ``utcoffset()`` is
+    ``None`` — the input a guard written as ``if dt.tzinfo is None`` admits and a
+    guard written as ``or dt.utcoffset() is None`` rejects. It exists to prove the
+    two guards below agree on the awkward input rather than only the easy one.
+    """
+
+    def utcoffset(self, _dt: dt.datetime | None) -> dt.timedelta | None:
+        return None
+
+    def tzname(self, _dt: dt.datetime | None) -> str | None:
+        return None
+
+    def dst(self, _dt: dt.datetime | None) -> dt.timedelta | None:
+        return None
+
+
+class TestTheEasternDayNamesItsBasis:
+    """ADR-029: a civil day names the calendar it belongs to, at the point of
+    decision. ``_et_day`` derived one with a bare ``astimezone(_ET).date()`` — a
+    correct value carrying no statement of which calendar produced it, which is
+    precisely the shape ``scripts/check_civil_day_basis.py`` ratchets against. It
+    now routes through ``civil_day(dt, Basis.KALSHI_ET)``.
+
+    The honest thing to say about this change is that it moves NO value. There is
+    no instant at which the old and new derivations differ, and that is provable
+    rather than merely unobserved: ``KALSHI_ET`` is ``_Rule(America/New_York,
+    timedelta(0))``, so ``civil_day`` reduces to ``(local - 0).date()`` — the
+    expression it replaced, term for term. The sweeps below are the empirical half
+    of that argument; the reduction is the reason they can be trusted between
+    their sample points.
+
+    What DOES discriminate is the basis, and that is what these tests are for. A
+    wrong member changes real values (``VENUE_UTC``, ``CME_TRADE_DATE``), and one
+    wrong member — ``NYSE_SESSION`` — shares ``KALSHI_ET``'s rule exactly and so
+    changes nothing any value test could see. That one is pinned by identity.
+    """
+
+    # 21:00 ET on the meeting day: the UTC clock has already rolled to the 17th
+    # while Eastern is still on the 16th. Every basis disagreement this module
+    # could suffer is visible here, and `STATEMENT_EVENING` (22:00 UTC = 18:00 ET)
+    # is NOT — both bases read the 16th there.
+    ROLLED_OVER = dt.datetime(2026, 9, 17, 1, 0, tzinfo=UTC)
+
+    def test_the_basis_is_the_eastern_civil_day_member(self):
+        """The naming, pinned as naming.
+
+        ``NYSE_SESSION`` is ``_Rule(_ET)`` too, so swapping it in changes no value
+        anywhere and every other test in this file stays green. Only identity
+        catches it. Per ADR-029 R3 the basis follows the SUBJECT: these features
+        feed a Kalshi economics contract, not an NYSE trading session.
+        """
+        from sibyl.civil import Basis
+        from sibyl.domains.shared.calendar import _FOMC_BASIS
+
+        assert _FOMC_BASIS is Basis.KALSHI_ET
+
+    def test_the_routed_derivation_equals_the_one_it_replaced(self):
+        """Four years, hourly. The pre-change expression is transcribed here, so
+        this compares the contract against the code it replaced rather than
+        against itself."""
+        from zoneinfo import ZoneInfo
+
+        from sibyl.domains.shared.calendar import _et_day as production
+
+        et = ZoneInfo(ET)
+        i, end, n, bad = (
+            dt.datetime(2024, 1, 1, tzinfo=UTC),
+            dt.datetime(2028, 1, 1, tzinfo=UTC),
+            0,
+            [],
+        )
+        while i < end:
+            n += 1
+            if production(i) != i.astimezone(et).date():  # the pre-change expression
+                bad.append(i)
+            i += dt.timedelta(hours=1)
+        assert n > 35_000, f"sweep degenerated to {n} instants"
+        assert not bad, f"{len(bad)} instant(s) moved, first {bad[:3]}"
+
+    @pytest.mark.parametrize(
+        ("label", "around"),
+        [
+            ("spring forward", dt.datetime(2026, 3, 8, tzinfo=UTC)),
+            ("fall back", dt.datetime(2026, 11, 1, tzinfo=UTC)),
+        ],
+    )
+    def test_the_dst_transitions_move_no_day_either(self, label, around):
+        """Minute resolution across both 2026 transitions. An hourly sweep can
+        step over a 23-hour day's missing hour; this cannot."""
+        from zoneinfo import ZoneInfo
+
+        from sibyl.domains.shared.calendar import _et_day as production
+
+        et = ZoneInfo(ET)
+        i, end, bad = around - dt.timedelta(days=1), around + dt.timedelta(days=2), []
+        while i < end:
+            if production(i) != i.astimezone(et).date():
+                bad.append(i)
+            i += dt.timedelta(minutes=1)
+        assert not bad, f"{label}: {len(bad)} instant(s) moved, first {bad[:3]}"
+
+    def test_a_different_basis_would_genuinely_change_the_day(self):
+        """Without this the basis argument could be anything and nothing would
+        notice. Three of the five members answer differently at this instant."""
+        from sibyl.civil import Basis, civil_day
+        from sibyl.domains.shared.calendar import _et_day
+
+        assert _et_day(self.ROLLED_OVER) == dt.date(2026, 9, 16)
+        assert civil_day(self.ROLLED_OVER, Basis.VENUE_UTC) == dt.date(2026, 9, 17)
+        assert civil_day(self.ROLLED_OVER, Basis.INTERNAL_UTC) == dt.date(2026, 9, 17)
+        assert civil_day(self.ROLLED_OVER, Basis.CME_TRADE_DATE) == dt.date(2026, 9, 17)
+
+    def test_the_wrong_basis_would_reach_the_served_feature(self):
+        """And the damage is not confined to a helper: on the meeting day itself a
+        UTC basis reads 21:00 ET as the 17th, so ``days_to_fomc`` serves 30 — the
+        cap, meaning 'a month away' — during the hours the statement is newest.
+        That is the same wrong number this PR exists to remove, arriving by a
+        different route."""
+        from sibyl.civil import Basis, civil_day
+        from sibyl.domains.shared import calendar as cal
+
+        assert days_until_next_fomc(self.ROLLED_OVER, contract=ECON) == 0
+        utc_day = civil_day(self.ROLLED_OVER, Basis.VENUE_UTC)
+        meetings = sorted({_et_day(f) for f in FOMC_DATES})
+        future = [m for m in meetings if m >= utc_day]
+        under_utc = min(30, (future[0] - utc_day).days) if future else 30
+        assert under_utc == 30, "the wrong basis must be visible in the served value"
+        assert cal._FOMC_BASIS is not Basis.VENUE_UTC
+
+    NAIVE_INPUTS = [
+        dt.datetime(2026, 9, 16, 22, 0),
+        dt.datetime(2026, 9, 17, 1, 0),
+        dt.datetime(2026, 3, 8, 2, 30),  # inside the spring-forward gap
+        dt.datetime(2026, 9, 16, 22, 0, tzinfo=_Unanswerable()),
+    ]
+
+    @pytest.mark.parametrize("naive", NAIVE_INPUTS, ids=lambda d: d.isoformat())
+    def test_the_local_guard_and_the_contract_refuse_the_same_inputs(self, naive):
+        """``_et_day`` keeps its own guard because its message is domain-specific
+        — a served feature must not depend on which host the daemon runs on — and
+        that makes ``civil_day``'s guard unreachable from here. Unreachable is
+        fine; DIVERGENT would not be. This pins that the two refuse the same set,
+        so dropping either one later is a no-op rather than a silent widening.
+        """
+        from sibyl.civil import Basis, civil_day
+        from sibyl.domains.shared.calendar import _et_day
+
+        with pytest.raises(ValueError):
+            _et_day(naive)
+        with pytest.raises(ValueError):
+            civil_day(naive, Basis.KALSHI_ET)
+
+    @pytest.mark.parametrize(
+        "aware",
+        [
+            dt.datetime(2026, 9, 17, 1, 0, tzinfo=UTC),
+            dt.datetime(2026, 9, 16, 18, 0, tzinfo=UTC),
+            dt.datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+        ],
+        ids=lambda d: d.isoformat(),
+    )
+    def test_and_they_accept_the_same_inputs_too(self, aware):
+        """The other direction. A guard pair can agree on what to reject and still
+        disagree on what to accept; only both halves make them the same predicate.
+        """
+        from sibyl.civil import Basis, civil_day
+        from sibyl.domains.shared.calendar import _et_day
+
+        assert _et_day(aware) == civil_day(aware, Basis.KALSHI_ET)
+
+    def test_the_ratchet_records_no_unnamed_derivation_in_this_module(self):
+        """The gate this fold answers to, run on the real file.
+
+        ``check_civil_day_basis.py`` reported
+        ``NEW src/sibyl/domains/shared/calendar.py:189 [.date()]`` for the
+        expression this test class is about. Asserting on the module's findings
+        directly means the fold cannot be reverted while the suite stays green.
+        """
+        import sys
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[4]
+        sys.path.insert(0, str(root / "scripts"))
+        try:
+            from check_civil_day_basis import scan
+        finally:
+            sys.path.pop(0)
+
+        findings, broken = scan(root)
+        assert not broken, broken
+        here = [
+            f
+            for f in findings
+            if f.path == "src/sibyl/domains/shared/calendar.py" and f.rule == ".date()"
+        ]
+        assert not here, f"unnamed civil-day derivation(s) back in calendar.py: {here}"

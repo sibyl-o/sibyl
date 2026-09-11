@@ -28,7 +28,9 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from enum import Enum
-from zoneinfo import ZoneInfo
+from typing import Final
+
+from sibyl.civil import Basis, civil_day
 
 # FOMC announcement dates (statement release, typically ~2:00 PM ET).
 # Two-day meetings end on these dates.  Only the announcement date matters.
@@ -132,7 +134,11 @@ _CPI_DATES: list[datetime] = [
 # Cap for "days until" features — events further away have negligible impact
 _MAX_DAYS = 30
 
-_ET = ZoneInfo("America/New_York")
+# The bare `_ET = ZoneInfo("America/New_York")` that used to sit here is gone on
+# purpose. A loose zone constant is the raw material for the next unnamed civil
+# day: `something.astimezone(_ET).date()` is one line away and reads as correct.
+# The zone now arrives only as part of `_FOMC_BASIS`, where it is inseparable
+# from the statement of which calendar is being asked about.
 
 
 class CalendarContract(Enum):
@@ -179,14 +185,31 @@ def _is_civil_day(contract: CalendarContract) -> bool:
     raise TypeError(f"contract must be a CalendarContract member, got {contract!r}")
 
 
+#: The calendar these features belong to, named rather than assumed (ADR-029 R2).
+#: R3 picks the basis by the SUBJECT of the decision: these values feed the
+#: economics posterior serving Kalshi economics contracts, which settle on the US
+#: Eastern civil day — not an NYSE trading session, which is what `NYSE_SESSION`
+#: is for. The two share a rule, so no value distinguishes them and only the name
+#: records which question was asked.
+_FOMC_BASIS: Final = Basis.KALSHI_ET
+
+
 def _et_day(dt: datetime) -> date:
+    """The Eastern civil day ``dt`` falls on, under :data:`_FOMC_BASIS`.
+
+    The guard stays local because its message is domain-specific — a served
+    feature must not depend on which host the daemon runs on — which makes
+    ``civil_day``'s own naive check unreachable from here. That is fine while the
+    two refuse the SAME inputs, and a test pins that in both directions rather
+    than leaving it to inspection.
+    """
     if dt.tzinfo is None or dt.utcoffset() is None:
         raise ValueError(
             "calendar features require an aware datetime; a naive one would be read "
             "in the host's timezone, making the served feature depend on where the "
             "daemon runs. The INSTANT contract has always raised on naive input."
         )
-    return dt.astimezone(_ET).date()
+    return civil_day(dt, _FOMC_BASIS)
 
 
 def _meeting_days(instants: list[datetime]) -> list[date]:
