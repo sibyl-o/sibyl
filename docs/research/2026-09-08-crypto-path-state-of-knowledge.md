@@ -34,7 +34,8 @@ producer had died, with the shadow forecaster masking it. It then drew three
 consequences from that.
 
 It is a **recording-mode change misread as a death.**
-`src/sibyl/execution/live_trader.py:6616` states the rule:
+`src/sibyl/execution/live_trader.py:6709` (the `record_prediction` docstring;
+`:6616` before the 2026-09-11 merge of `main`) states the rule:
 
 > Every crypto ledger row is `record_only=True`: crypto paper is observe-only
 > ($0 live), so every row is a forecast, not a trade — no traded/non-traded
@@ -325,7 +326,9 @@ on which, but do not quote a sample size for it until one is.
 paired comparator measures floating-point noise. **There is nothing to promote:**
 an order-path consumer for the `shadow_production` label would select between
 identical formulas. And the crypto scoreboard series measure a formula's RPS,
-not a model's. This is the `#35` vacuity caveat already in `CLAUDE.md`, now
+not a model's. This is the `#35` vacuity caveat already recorded at
+`docs/OPERATING_CONTEXT.md` §Strategic Direction, ADR-023 row (it lived in
+`CLAUDE.md` until the 2026-09-09 cut extracted it), now
 confirmed end-to-end with its mechanism.
 
 ---
@@ -474,8 +477,11 @@ to `kalshi_fee_cents`** ever since. Therefore:
 * **Not fixed, and not this document's scope:** six private re-implementations
   of `kalshi_fee_cents` with different signatures, in
   `paper_economics_live.py`, `paper_mm_kalshi.py`, `paper_vrp.py`,
-  `paper_edge_harvester.py` and `crypto_edge_scan.py` — catalogued in the
-  verdicts design spec §10.1.
+  `paper_edge_harvester.py`, `crypto_edge_scan.py` and `economics_edge_scan.py`,
+  all under `scripts/` — catalogued in the verdicts design spec §10.1, whose
+  table names only the first five (`rg -c "def kalshi_fee_cents" -g '*.py'`
+  returns six under `scripts/` plus the canonical one in
+  `learning/alpha_event_ledger.py`).
 
 ### 4-C. The freshness gap, re-argued without the death claim
 
@@ -680,7 +686,7 @@ branch names will stop resolving once the branches are pruned, but GitHub keeps
 | `d296a1358` (PR #1353) | 2026-07-14 | P1b full-ladder partition recording — every crypto ledger row becomes `record_only` |
 | `abeba5a41` (PR #1635) | 2026-08-01 | `KalshiCostModel.fee_cents` stops rounding per contract, delegates to `kalshi_fee_cents` |
 | `e893c1c3e` (PR #1998) | 2026-08-29 | `LedgerProbe` splits `record_only` from real in the freshness check |
-| `live_trader.py:6616` | — | the `record_only=True`-by-design rule |
+| `live_trader.py:6709` | — | the `record_only=True`-by-design rule (line as of 2026-09-11; cite the `record_prediction` docstring, not the number) |
 | `paper_client.py:809`, `factory.py:432` | — | the paper book's fee write path |
 | `doctor/probes/ledger.py:52,580` | — | `_SHADOW_GAP_DAYS = 1.0` and the `stalled` test |
 
