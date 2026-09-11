@@ -342,7 +342,7 @@ class TestTheBasisIsNamedOnce:
                 f"{pseudo!r} must answer its written day on every host, like any other naive value"
             )
 
-    def test_both_branches_pass_the_module_basis_to_the_contract(self):
+    def test_both_branches_pass_the_module_basis_to_the_contract(self, monkeypatch):
         """Panel round 4 (OpenAI, Kimi, Grok): the mutation the other tests miss.
 
         ``civil_day(value, Basis.NYSE_SESSION)`` at a call site, with ``_BASIS``
@@ -351,6 +351,12 @@ class TestTheBasisIsNamedOnce:
         assertion and the SQL coupling all stay green while the "one basis, named
         once" contract is broken. Only observing the argument catches it, and it
         must be observed on BOTH arms: a split basis is the drift that matters.
+
+        ``_as_date`` looks ``civil_day`` up in the module globals at call time, so
+        patching the module attribute interposes on both arms. ``monkeypatch``
+        rather than a hand-rolled ``try/finally`` (panel round 5): a leaked spy
+        here delegates to the real function, so it would poison later tests
+        INVISIBLY rather than failing them.
         """
         import sibyl.domains.nfl.season_week as mod
 
@@ -361,12 +367,9 @@ class TestTheBasisIsNamedOnce:
             seen.append(basis)
             return real(instant, basis)
 
-        original, mod.civil_day = mod.civil_day, _spy
-        try:
-            assert _as_date(dt.datetime(2026, 9, 21, 0, 20, tzinfo=dt.UTC)) == dt.date(2026, 9, 20)
-            assert _as_date(dt.datetime(2026, 9, 20, 20, 20)) == dt.date(2026, 9, 20)
-        finally:
-            mod.civil_day = original
+        monkeypatch.setattr(mod, "civil_day", _spy)
+        assert _as_date(dt.datetime(2026, 9, 21, 0, 20, tzinfo=dt.UTC)) == dt.date(2026, 9, 20)
+        assert _as_date(dt.datetime(2026, 9, 20, 20, 20)) == dt.date(2026, 9, 20)
 
         assert len(seen) == 2, f"expected the aware and naive arms to reduce once each; got {seen}"
         for basis in seen:
@@ -374,6 +377,50 @@ class TestTheBasisIsNamedOnce:
                 f"a reduction named {getattr(basis, 'name', basis)} while the module's "
                 f"basis is {_BASIS.name}; equal-valued members are still different calendars"
             )
+
+    def test_a_misbehaving_tzinfo_is_refused_not_raised(self):
+        """Panel round 5, unanimous: the new guard CALLS caller-supplied code.
+
+        ``tzinfo is not None`` was an attribute read and could not raise.
+        ``utcoffset()`` executes the caller's method, and ``datetime`` validates
+        what it returns, so four distinct escapes exist where there were none at
+        the guard itself. ``_as_date`` runs OUTSIDE ``_query``'s try/except, so
+        each one propagated out of ``resolve_season_week``, which documents that
+        it never raises.
+
+        This is not a regression the basis work introduced — the pre-contract body
+        reached ``astimezone`` and raised on the same inputs — but the comment
+        added in round 4 claimed the hole was closed, so now it is. A datetime
+        whose zone cannot be interrogated is an unusable game date, which is
+        exactly what ``NO_DATE`` means.
+        """
+
+        class _Raises(dt.tzinfo):
+            def utcoffset(self, value):
+                raise RuntimeError("boom from caller code")
+
+        class _WrongType(dt.tzinfo):
+            def utcoffset(self, value):
+                return "UTC"  # datetime raises TypeError on a non-timedelta
+
+        class _OutOfRange(dt.tzinfo):
+            def utcoffset(self, value):
+                return dt.timedelta(hours=25)  # datetime raises ValueError
+
+        broken = [
+            dt.datetime(2026, 9, 20, 20, 20, tzinfo=_Raises()),
+            dt.datetime(2026, 9, 20, 20, 20, tzinfo=_WrongType()),
+            dt.datetime(2026, 9, 20, 20, 20, tzinfo=_OutOfRange()),
+            dt.datetime.min.replace(tzinfo=dt.UTC),  # astimezone underflows
+        ]
+        db = MagicMock()
+        db.fetch_all.return_value = []
+        for value in broken:
+            assert _as_date(value) is None, f"{value!r} must answer None, not raise"
+            assert (
+                resolve_season_week(db, home_team="HOU", away_team="CIN", game_date=value)
+                is Unresolved.NO_DATE
+            ), f"{value!r} escaped the caller's never-raises contract"
 
 
 class TestRefusesRatherThanGuessing:

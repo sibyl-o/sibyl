@@ -171,8 +171,10 @@ def _as_date(value: Any) -> _dt.date | None:
     instant; a caller that stringifies one first has already discarded the basis,
     and no arm here can recover it.
 
-    Never raises: ``resolve_season_week`` promises the caller an ``Unresolved``
-    reason rather than an exception, and this runs outside its ``try``.
+    This function never raises; an unusable value answers ``None``, which the
+    caller turns into ``Unresolved.NO_DATE``. That matters because it is called
+    OUTSIDE ``resolve_season_week``'s ``try``, so anything escaping here escapes
+    the caller too.
     """
     if isinstance(value, _dt.datetime):
         # Awareness is `utcoffset() is not None`, NOT `tzinfo is not None`. A
@@ -180,18 +182,29 @@ def _as_date(value: Any) -> _dt.date | None:
         # definition, and guarding on the attribute sent it down the aware arm:
         # the pre-contract code let `astimezone` assume the HOST zone there (ET in
         # production, UTC in CI — a different day per machine), and `civil_day`
-        # refuses it outright, which would escape this function.
-        if value.utcoffset() is not None:
-            return civil_day(value, _BASIS)
-        # Naive: no instant to place, so its own fields ARE the civil day. Stating
-        # them as `_BASIS` wall clock is what lets `civil_day` accept the value at
-        # all, and it returns those same fields back: `day_start` is zero for this
-        # basis, and no `America/New_York` transition crosses midnight, so the DATE
-        # survives the round trip even for an ambiguous or nonexistent local time.
-        # Both of those are load-bearing — a basis whose day opens the previous
-        # evening (`CME_TRADE_DATE`) would shift this arm a day, which is why
-        # `TestTheBasisIsNamedOnce` pins `day_start == 0`.
-        return civil_day(value.replace(tzinfo=_BASIS.zone), _BASIS)
+        # refuses it outright.
+        #
+        # The cost of that correctness is that the guard CALLS the caller's code
+        # where an attribute read could not: `utcoffset()` may raise, may return a
+        # non-timedelta (TypeError), or an offset of a day or more (ValueError),
+        # and `astimezone` overflows near `datetime.min`. A zone that cannot be
+        # interrogated is an unusable game date, so it is refused, not raised.
+        try:
+            if value.utcoffset() is not None:
+                return civil_day(value, _BASIS)
+            # Naive: no instant to place, so its own fields ARE the civil day.
+            # Stating them as `_BASIS.zone` is what lets `civil_day` accept the
+            # value at all, and it hands the same fields back: `civil_day` converts
+            # into the basis zone, CPython's `astimezone` short-circuits when the
+            # value already carries that exact zone object, and `day_start` is zero
+            # — so nothing moves, not even for an ambiguous or nonexistent local
+            # time. `day_start == 0` is the load-bearing half (a basis whose day
+            # opens the previous evening, like `CME_TRADE_DATE`, would shift this
+            # arm by a day), which is why `TestTheBasisIsNamedOnce` pins it.
+            return civil_day(value.replace(tzinfo=_BASIS.zone), _BASIS)
+        except Exception:
+            logger.warning("unusable tzinfo on game date %r — refusing to score", value)
+            return None
     if isinstance(value, _dt.date):
         return value
     if isinstance(value, str):
