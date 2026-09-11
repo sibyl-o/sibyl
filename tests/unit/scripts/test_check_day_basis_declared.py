@@ -309,16 +309,18 @@ def test_double_dash_config_never_wins_the_config_argument() -> None:
     assert gate.config_argument(mixed) == "configs/b.toml"
 
 
-def test_a_wrapper_invocation_is_not_judged_as_a_book(tmp_path: Path, monkeypatch) -> None:
-    """`/usr/bin/env --config W main.exe paper -config B` is NOT a DX book here.
+def test_a_wrapper_invocation_is_a_violation_not_a_skip(tmp_path: Path, monkeypatch) -> None:
+    """A wrapper runs the book while argv[0] is the wrapper — that must be LOUD.
 
-    This test used to assert the end-to-end shape "judge B, never W". After the
-    panel-round fold, `runs_ocaml_engine` reads argv[0] rather than searching the
-    whole command, so argv[0] is `env` and the unit is skipped outright — the
-    stricter answer, and the one that stops `/bin/echo main.exe -config x` from
-    being judged. The `-config` vs `--config` pin now lives entirely in
-    `test_double_dash_config_never_wins_the_config_argument`, which exercises the
-    regex directly rather than behind this skip.
+    The history of this one test is the whole lesson. Round 1's gate matched
+    `"main.exe" in exec_text`, which judged `/bin/echo main.exe -config x`.
+    The round-1 fold fixed that by reading argv[0] — and this test was written to
+    assert the unit is "skipped outright", which four round-2 legs independently
+    identified as a NEW fail-open: every `env` / `nice` / `sh -c` wrapper now
+    vanished with no judgement, in a gate whose docstring promises that what it
+    cannot read gets a status. Neither extreme is right: the command is not a
+    book (so it is not judged against a config) and it is not nothing (so it is
+    not silent). It is `indirect_invocation`, a violation.
     """
     monkeypatch.setitem(gate.EXPECTED_BASIS, "configs/b.toml", "NYSE_SESSION")
     root = _tree(
@@ -330,7 +332,26 @@ def test_a_wrapper_invocation_is_not_judged_as_a_book(tmp_path: Path, monkeypatc
         },
         {"configs/b.toml": _DECLARED},
     )
+    (j,) = gate.build_report(root).judgements
+    assert j.status == "indirect_invocation"
+    assert j.config_read is None
+    assert not j.ok
+
+
+def test_a_non_engine_command_with_no_engine_token_stays_silent(tmp_path: Path) -> None:
+    """`indirect_invocation` must not fire on units that have nothing to do with DX.
+
+    The other direction of the same guard: ~200 non-DX units exist, and turning
+    every one of them into a row would bury the finding this gate is for.
+    """
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-p.service": _unit("/usr/bin/python run.py --config configs/b.toml")},
+        {"configs/b.toml": _UNDECLARED},
+    )
     assert gate.build_report(root).judgements == []
+    assert not gate.mentions_engine("/usr/bin/python run.py --config configs/b.toml")
+    assert gate.mentions_engine(f"/usr/bin/env {_ENGINE} paper")
 
 
 def test_engine_subcommand_with_no_config_is_skipped(tmp_path: Path) -> None:
@@ -593,8 +614,11 @@ def test_every_repo_config_judged_has_an_expected_basis() -> None:
 def test_the_engine_must_be_the_executable_not_a_mentioned_word(tmp_path: Path) -> None:
     """`/bin/echo main.exe -config x.toml` runs echo, not a book.
 
-    The first version tested `"main.exe" in exec_text`, so it would have judged a
-    config no engine ever reads.
+    `runs_ocaml_engine` must be False for it — but the UNIT still gets a
+    judgement (`indirect_invocation`), because a command naming the engine
+    somewhere other than argv[0] is one this gate cannot attribute to a config.
+    Round 2 caught the first version of this fix skipping that whole class in
+    silence.
     """
     assert gate.runs_ocaml_engine(f"{_ENGINE} paper -config x.toml")
     assert not gate.runs_ocaml_engine("/bin/echo main.exe -config x.toml")
@@ -603,7 +627,9 @@ def test_the_engine_must_be_the_executable_not_a_mentioned_word(tmp_path: Path) 
         {"systemd/sibyl-e.service": _unit(f"/bin/echo {_OCAML_BASENAME} -config configs/b.toml")},
         {"configs/b.toml": _UNDECLARED},
     )
-    assert gate.build_report(root).judgements == []
+    (j,) = gate.build_report(root).judgements
+    assert j.status == "indirect_invocation"
+    assert not j.ok
 
 
 @pytest.mark.parametrize("prefix", ["-", "@", "+", "!", "-@"])
@@ -706,3 +732,90 @@ def test_a_tab_separated_config_flag_is_matched() -> None:
 def test_escaped_percent_is_not_an_instance_specifier(tmp_path: Path) -> None:
     """systemd resolves `%%` to a literal `%`, so `%%i` is not an instance."""
     assert gate.expand_template("configs/p_%%i.toml", tmp_path) == []
+
+
+# ── folded from panel round 2 ───────────────────────────────────────
+
+
+def test_escaped_percent_renders_to_one_literal_percent(tmp_path: Path) -> None:
+    """systemd renders `%%` as ONE `%`, so `p_%%i.toml` names `p_%i.toml`.
+
+    The round-1 fold restored the placeholder as `%%`, so the gate looked for a
+    file named `p_%%i.toml` while the engine reads `p_%i.toml`. Usually that only
+    reports unresolvable — but with a `%%`-named twin on disk it reads the wrong
+    file, which is this gate's own defect class rebuilt inside the gate. Asserted
+    against a file that actually exists, because the round-1 test used an empty
+    directory and passed under every variant of the line it was pinning.
+    """
+    assert gate.render_specifiers("configs/p_%%i.toml") == ("literal", "configs/p_%i.toml")
+    assert gate.render_specifiers("configs/p_%i.toml") == ("glob", "configs/p_*.toml")
+    assert gate.render_specifiers("configs/p_%h.toml") is None
+
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "p_%i.toml").write_text(_DECLARED)
+    (tmp_path / "configs" / "p_%%i.toml").write_text(_UNDECLARED)  # the twin
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-pc.service": _unit(f"{_ENGINE} paper -config configs/p_%%i.toml")},
+        {},
+    )
+    (j,) = gate.build_report(root).judgements
+    assert j.config_read == str(root / "configs" / "p_%i.toml"), "read the twin, not the file"
+
+
+def test_an_absolute_path_inside_the_repo_is_judged_not_waived(tmp_path: Path) -> None:
+    """`/home/sibyl/sibyl/configs/x.toml` IS a repo file, spelled the long way.
+
+    Round 2 (GLM): routing it to the off-repo branch let a contributor follow
+    that branch's own remediation — "read it on the host and record it" — and so
+    convert a fully checkable config into an expiry-gated pass, bypassing
+    EXPECTED_BASIS. The bypass is the finding; the current fail-closed status
+    would have hidden it.
+    """
+    root = _tree(
+        tmp_path,
+        {
+            "systemd/sibyl-abs.service": _unit(
+                f"{_ENGINE} paper -config {gate._DEPLOY_ROOT}/configs/b.toml"
+            )
+        },
+        {"configs/b.toml": '[risk]\nday_basis = "INTERNAL_UTC"\n'},
+    )
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(gate.EXPECTED_BASIS, "configs/b.toml", "NYSE_SESSION")
+        report = gate.build_report(root)
+    assert report.off_repo == [], "an in-repo path must not reach the off-repo waiver"
+    (j,) = report.judgements
+    assert j.status == "wrong_basis"
+    assert j.config_read == str(root / "configs" / "b.toml")
+
+
+def test_the_last_working_directory_wins(tmp_path: Path) -> None:
+    """systemd is last-assignment-wins for a scalar setting.
+
+    First-wins would judge `<repo>/configs/x` for a unit whose engine actually
+    resolves the relative path under `ocaml/` — reading the wrong file while
+    printing the right-looking path.
+    """
+    unit = (
+        "[Service]\n"
+        f"WorkingDirectory={gate._DEPLOY_ROOT}\n"
+        f"WorkingDirectory={gate._DEPLOY_ROOT}/ocaml\n"
+        f"ExecStart={_ENGINE} paper -config configs/b.toml\n"
+    )
+    assert gate.working_directory(unit) == f"{gate._DEPLOY_ROOT}/ocaml"
+    root = _tree(tmp_path, {"systemd/sibyl-wd.service": unit}, {"configs/b.toml": _DECLARED})
+    (j,) = gate.build_report(root).judgements
+    assert j.status == "cwd_not_repo_root"
+
+
+def test_a_template_matching_nothing_is_reported(tmp_path: Path) -> None:
+    """An instance template that renders to a glob with no files read no config."""
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-t.service": _unit(f"{_ENGINE} paper -config configs/none_%i.toml")},
+        {"configs/other.toml": _DECLARED},
+    )
+    (j,) = gate.build_report(root).judgements
+    assert j.status == "template_matched_nothing"
+    assert not j.ok

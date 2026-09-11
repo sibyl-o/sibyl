@@ -364,6 +364,21 @@ def runs_ocaml_engine(exec_text: str) -> bool:
     return bool(argv0) and Path(argv0).name == _OCAML_ENGINE
 
 
+def mentions_engine(exec_text: str) -> bool:
+    """True when the engine appears as a token that is NOT argv[0].
+
+    A wrapper — ``/usr/bin/env``, ``nice``, ``sh -c`` — runs the book while
+    argv[0] is the wrapper. Round 1 fixed a false positive (``/bin/echo
+    main.exe``) by matching argv[0]; round 2 (Grok, DeepSeek, GLM, Kimi, all
+    independently) showed that trade made the whole wrapper class vanish with NO
+    judgement at all — the same silent pass in a new costume, and a direct
+    contradiction of this module's promise that what it cannot read gets a
+    status. Such a command is now a violation rather than a skip.
+    """
+    tokens = exec_text.split()
+    return any(Path(t.strip("\"'")).name == _OCAML_ENGINE for t in tokens[1:])
+
+
 def config_argument(exec_text: str) -> str | None:
     """The ``-config`` path a single ExecStart command names, quoting stripped.
 
@@ -406,8 +421,31 @@ def declared_basis(path: Path) -> tuple[str | None, str | None]:
     return value, None
 
 
-def expand_template(named: str, root: Path) -> list[str]:
-    """Config paths a ``%i`` template can name, as repo-relative strings.
+def render_specifiers(named: str) -> tuple[str, str] | None:
+    """``(kind, path)`` for a ``-config`` argument, or ``None`` if unresolvable.
+
+    ``kind`` is ``"glob"`` when the argument carries an instance specifier and
+    ``"literal"`` otherwise. ``None`` means a specifier this cannot expand to
+    real bytes (``%h``, ``%t``, …), which the caller reports rather than skips.
+
+    ``%%`` is systemd's escape for ONE literal percent, so it is neutralised
+    before the ``%i`` substitution and restored as a single ``%`` — not as
+    ``%%``. Round 2 (GLM, DeepSeek): restoring two characters made the gate look
+    for a file named ``p_%%i.toml`` while systemd hands the engine
+    ``p_%i.toml``. Usually that merely reports unresolvable, but with a
+    ``%%``-named twin on disk it reads the wrong file — this gate's own defect
+    class, rebuilt inside the gate.
+    """
+    neutral = named.replace("%%", _ESCAPED_PERCENT)
+    is_template = bool(_INSTANCE_SPECIFIER.search(neutral))
+    pattern = _INSTANCE_SPECIFIER.sub("*", neutral)
+    if _ANY_SPECIFIER.search(pattern):
+        return None
+    return ("glob" if is_template else "literal", pattern.replace(_ESCAPED_PERCENT, "%"))
+
+
+def expand_template(pattern: str, root: Path) -> list[str]:
+    """Repo-relative config paths a rendered ``%i`` glob matches.
 
     ``sibyl-strat@.service`` names ``configs/paper_alpaca_%i.toml``. Each file the
     glob matches is a book an operator can start with one ``systemctl --user
@@ -415,14 +453,9 @@ def expand_template(named: str, root: Path) -> list[str]:
     makes this gate cover the class rather than the one unit that happened to be
     running when the defect was found.
 
-    ``%%`` is neutralised before the ``%i`` substitution: systemd resolves ``%%``
-    to a literal percent, so ``%%i`` is not an instance specifier.
+    Takes an already-rendered pattern from :func:`render_specifiers`, so the
+    ``%%`` rule lives in exactly one place.
     """
-    neutral = named.replace("%%", _ESCAPED_PERCENT)
-    pattern = _INSTANCE_SPECIFIER.sub("*", neutral)
-    if _ANY_SPECIFIER.search(pattern):
-        return []
-    pattern = pattern.replace(_ESCAPED_PERCENT, "%%")
     try:
         matches = sorted(root.glob(pattern))
     except (OSError, ValueError):
@@ -553,7 +586,32 @@ def build_report(root: Path = ROOT, today: dt.date | None = None) -> Report:
         cwd = working_directory(text)
 
         for command in exec_start_lines(text):
+
+            def flag(status: str, detail: str, named: str = "") -> None:
+                report.judgements.append(
+                    Judgement(
+                        unit=unit,
+                        scope=scope,
+                        config_named=named,
+                        config_read=None,
+                        status=status,
+                        detail=detail,
+                    )
+                )
+
             if not runs_ocaml_engine(command):
+                if mentions_engine(command):
+                    # A wrapper runs the book while argv[0] is the wrapper. Not a
+                    # skip: an engine this cannot attribute to a config is the
+                    # silent pass this gate exists to refuse.
+                    flag(
+                        "indirect_invocation",
+                        f"argv[0] is {command.split()[0]!r}, not the DX engine, but the "
+                        "command runs the engine through it. This gate cannot tell which "
+                        "config that book loads. Invoke the engine directly, or teach this "
+                        "check the wrapper.",
+                        config_argument(command) or "",
+                    )
                 continue
             named = config_argument(command)
             if named is None:
@@ -561,46 +619,48 @@ def build_report(root: Path = ROOT, today: dt.date | None = None) -> Report:
                 # (`serve`, `festina-write`). No book, no basis to assert.
                 continue
 
-            if named.startswith("/"):
-                report.off_repo.append(_judge_off_repo(unit, scope, named, today))
+            rendered = render_specifiers(named)
+            if rendered is None:
+                flag(
+                    "unresolved_specifier",
+                    "ExecStart carries a systemd specifier this check cannot expand to "
+                    "real files, so no config was read.",
+                    named,
+                )
                 continue
+            kind, resolved = rendered
 
+            # An absolute path INSIDE the deploy checkout is a repo file with a
+            # long name, and must be judged like one. Round 2 (GLM): routing it
+            # to the off-repo branch let a contributor follow that branch's own
+            # remediation and convert a fully checkable config into an
+            # expiry-gated pass, bypassing EXPECTED_BASIS entirely.
+            if resolved.startswith(_DEPLOY_ROOT + "/"):
+                resolved = resolved[len(_DEPLOY_ROOT) + 1 :]
+            elif resolved.startswith("/"):
+                report.off_repo.append(_judge_off_repo(unit, scope, resolved, today))
+                continue
             # A relative path is resolved by the engine against the unit's own
             # working directory. Reading it against the repo is only the same
             # file when that cwd IS the repo checkout.
-            if cwd != _DEPLOY_ROOT:
-                report.judgements.append(
-                    Judgement(
-                        unit=unit,
-                        scope=scope,
-                        config_named=named,
-                        config_read=None,
-                        status="cwd_not_repo_root",
-                        detail=(
-                            f"names a RELATIVE config but the unit's WorkingDirectory is "
-                            f"{cwd!r}, not {_DEPLOY_ROOT!r}. The engine would resolve it "
-                            "against that directory, so no file here is known to be the "
-                            "one it reads."
-                        ),
-                    )
+            elif cwd != _DEPLOY_ROOT:
+                flag(
+                    "cwd_not_repo_root",
+                    f"names a RELATIVE config but the unit's WorkingDirectory is {cwd!r}, "
+                    f"not {_DEPLOY_ROOT!r}. The engine would resolve it against that "
+                    "directory, so no file here is known to be the one it reads.",
+                    named,
                 )
                 continue
 
-            if _ANY_SPECIFIER.search(named):
-                expanded = expand_template(named, root)
+            if kind == "glob":
+                expanded = expand_template(resolved, root)
                 if not expanded:
-                    report.judgements.append(
-                        Judgement(
-                            unit=unit,
-                            scope=scope,
-                            config_named=named,
-                            config_read=None,
-                            status="unresolved_specifier",
-                            detail=(
-                                "ExecStart carries a systemd specifier this check cannot "
-                                "expand to real files, so no config was read."
-                            ),
-                        )
+                    flag(
+                        "template_matched_nothing",
+                        f"the instance template renders to {resolved!r}, which matches no "
+                        "file in the repo, so no config was read.",
+                        named,
                     )
                     continue
                 for rel in expanded:
@@ -609,13 +669,13 @@ def build_report(root: Path = ROOT, today: dt.date | None = None) -> Report:
                     )
                 continue
 
-            if not (root / named).is_file():
+            if not (root / resolved).is_file():
                 report.judgements.append(
                     Judgement(
                         unit=unit,
                         scope=scope,
                         config_named=named,
-                        config_read=str(root / named),
+                        config_read=str(root / resolved),
                         status="missing",
                         detail="ExecStart names a config that does not exist in the repo",
                     )
@@ -623,7 +683,7 @@ def build_report(root: Path = ROOT, today: dt.date | None = None) -> Report:
                 continue
 
             report.judgements.append(
-                _judge_config(unit, scope, named, named, root, via_template=False)
+                _judge_config(unit, scope, named, resolved, root, via_template=False)
             )
     return report
 
