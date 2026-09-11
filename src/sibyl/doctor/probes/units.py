@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from sibyl.doctor.probe import Finding, Severity, SkipProbe
 
@@ -81,20 +82,53 @@ class CommandResult:
 Runner = Callable[[list[str], float], CommandResult]
 
 
-def split_show_records(stdout: str) -> tuple[list[dict[str, str]], int]:
+class ShowAnomalies(NamedTuple):
+    """What a ``systemctl show`` answer contained that could not be trusted.
+
+    Two DIFFERENT failures, kept apart because they mislead in opposite ways:
+    an unattributable block is a unit missing from the census, while an
+    ``Id``-split block is a census whose per-unit ATTRIBUTION is unreliable.
+    Both are counts, never silence — the whole of issue #2172 is that a reading
+    the parser could not place simply disappeared.
+    """
+
+    #: Blocks that produced no record carrying a usable ``Id``: no ``Id`` line,
+    #: an empty ``Id=``, or no ``key=value`` line at all. Each is at least one
+    #: unit this parser is not reporting on.
+    unattributable: int = 0
+    #: Blocks that had to be cut at an ``Id`` because the blank-line separator
+    #: was absent. The cut lands AFTER the leading properties of the following
+    #: unit unless ``Id`` happens to be printed first, so per-unit attribution
+    #: from such a block is best-effort — see :func:`split_show_records`.
+    id_split_blocks: int = 0
+
+    @property
+    def is_clean(self) -> bool:
+        return not (self.unattributable or self.id_split_blocks)
+
+
+class ShowRecords(NamedTuple):
+    """Named property maps, plus what the same answer could not yield."""
+
+    records: list[dict[str, str]]
+    anomalies: ShowAnomalies
+
+
+def split_show_records(stdout: str) -> ShowRecords:
     """Split a multi-unit ``systemctl show`` answer into one property map per unit.
 
-    Returns ``(records, without_id)``: the records that carry an ``Id``, and a
-    COUNT of the blocks that carried properties but no ``Id``. The count is
-    returned rather than dropped because a block the parser cannot name is a
-    unit the caller is not measuring, and an unmeasured unit that vanishes
-    reads as a healthy one.
+    Returns the records that carry a usable ``Id`` and a :class:`ShowAnomalies`
+    describing what the same answer could not yield. The anomalies are returned
+    rather than dropped because a block the parser cannot place is a unit the
+    caller is not measuring, and an unmeasured unit that vanishes reads as a
+    healthy one.
 
     WHY NOT SPLIT ON ``Id``. systemd prints each unit's properties in ITS
     order, not the order they were requested, and omits properties the unit
     type has no value for — so ``Id`` lands mid-block, AFTER a service's
     ``MainPID``/``MemoryCurrent`` or a timer's ``NextElapseUSecRealtime``.
-    Verbatim from gmk (systemd 257), 2026-09-10::
+    Verbatim from gmk (systemd 257.13-1~deb13u1), 2026-09-10 — ``Id`` is the
+    5th of 7 lines, ``SubState`` is last::
 
         MainPID=9942
         MemoryCurrent=9812504576
@@ -105,33 +139,51 @@ def split_show_records(stdout: str) -> tuple[list[dict[str, str]], int]:
         SubState=running
 
     Closing a record at "the next ``Id``" therefore hands each unit's LEADING
-    properties to the unit BEFORE it and leaves the last unit with none: on gmk
-    that gave ``sibyl-dashboard`` the next daemon's pid and RSS, and the final
-    unit in every dump read as unmeasurable (issue #2172; the same bug was
-    caught and fixed in the ``state`` probe during PR #2171). Units are
-    separated by a blank line (systemd >= 209), which is the boundary used
-    here. The ``Id`` boundary survives only as the fallback for an output with
-    no blank lines at all — where, if ``Id`` is not first, the split is
-    genuinely ambiguous and this function is best-effort.
+    properties to the unit BEFORE it: on this dump it gave ``sibyl-dashboard``
+    the next daemon's pid and RSS and made the 9.8 GB reading disappear
+    entirely (issue #2172; the same bug was caught and fixed in the ``state``
+    probe during PR #2171). Units are separated by a blank line, which is the
+    boundary used here.
+
+    THE ``Id`` BOUNDARY IS STILL IN HERE, and it fires PER BLOCK — whenever one
+    blank-line-delimited block carries two ``Id`` lines, not only when the whole
+    answer has no blank lines. That is the only way to get anything at all out
+    of an answer whose separators are missing, and it is correct when ``Id`` is
+    printed first; on gmk's order it is the #2172 misattribution. The parser
+    cannot tell which, so it does not guess: every such block is counted in
+    ``anomalies.id_split_blocks`` and the callers report it rather than serving
+    the result as a measurement.
     """
     blocks = [b for b in re.split(r"\n\s*\n", stdout.strip()) if b.strip()]
     records: list[dict[str, str]] = []
+    unattributable = 0
+    id_split_blocks = 0
     for block in blocks:
+        in_block: list[dict[str, str]] = []
         current: dict[str, str] = {}
         for line in block.splitlines():
             if "=" not in line:
                 continue
             key, _, value = line.partition("=")
             if key == "Id" and "Id" in current:
-                # No blank-line separators in this output: fall back to the Id
-                # boundary, accepting that leading properties may be misfiled.
-                records.append(current)
+                # This block carries more than one Id, so the blank-line
+                # separator is missing here. Cut at the Id and flag it below.
+                in_block.append(current)
                 current = {}
             current[key] = value
         if current:
-            records.append(current)
-    identified = [r for r in records if "Id" in r]
-    return identified, len(records) - len(identified)
+            in_block.append(current)
+        if len(in_block) > 1:
+            id_split_blocks += 1
+        named = [record for record in in_block if record.get("Id", "")]
+        if in_block:
+            unattributable += len(in_block) - len(named)
+        else:
+            # No `key=value` line at all. It still counts: it is output this
+            # parser threw away, and #2172 is what throwing output away costs.
+            unattributable += 1
+        records.extend(named)
+    return ShowRecords(records, ShowAnomalies(unattributable, id_split_blocks))
 
 
 def _default_runner(argv: list[str], timeout_seconds: float) -> CommandResult:
@@ -264,7 +316,9 @@ class UnitsProbe:
         # only property that NAMES the unit a block belongs to — it is not the
         # record boundary (systemd prints it mid-block; see
         # :func:`split_show_records`), and asking for it does not fix its
-        # position.
+        # position. This `-p` list is the one recorded in
+        # tests/unit/doctor/fixtures/README.md as the fixture's capture command;
+        # a test asserts the two still agree.
         return self._run(
             [
                 "systemctl",
@@ -311,9 +365,9 @@ class UnitsProbe:
                 names.append(token)
         return names, total
 
-    def _parse_show(self, stdout: str) -> tuple[list[_UnitMemory], int]:
-        """Per-unit readings, plus the number of blocks that carried no ``Id``."""
-        records, without_id = split_show_records(stdout)
+    def _parse_show(self, stdout: str) -> tuple[list[_UnitMemory], ShowAnomalies]:
+        """Per-unit readings, plus what the same answer could not be read for."""
+        records, anomalies = split_show_records(stdout)
 
         parsed: list[_UnitMemory] = []
         for record in records:
@@ -335,7 +389,7 @@ class UnitsProbe:
                     high_bytes=_parse_bytes(high_raw),
                 )
             )
-        return parsed, without_id
+        return parsed, anomalies
 
     def _read_meminfo(self) -> dict[str, int]:
         """Read MemTotal/MemAvailable in the kB the kernel actually prints.
@@ -454,10 +508,8 @@ class UnitsProbe:
                 )
             ]
 
-        units, records_without_id = self._parse_show(shown.stdout)
-        return self._assess(
-            units, mem_total_kb, mem_available_kb, services_listed, records_without_id
-        )
+        units, anomalies = self._parse_show(shown.stdout)
+        return self._assess(units, mem_total_kb, mem_available_kb, services_listed, anomalies)
 
     # ------------------------------------------------------------------
     # Assessment
@@ -469,7 +521,7 @@ class UnitsProbe:
         mem_total_kb: int | None,
         mem_available_kb: int | None,
         services_listed: int,
-        records_without_id: int = 0,
+        anomalies: ShowAnomalies,
     ) -> list[Finding]:
         mem_total_bytes = mem_total_kb * 1024 if mem_total_kb else None
         running = [u for u in units if u.is_running]
@@ -481,11 +533,11 @@ class UnitsProbe:
                 services_listed,
                 len(units),
                 len(running),
-                records_without_id,
+                anomalies,
             )
         ]
-        if records_without_id:
-            findings.append(self._unnamed_records_finding(records_without_id, len(units)))
+        if not anomalies.is_clean:
+            findings.append(self._unreadable_show_finding(anomalies, len(units)))
 
         unmeasurable = [u for u in running if u.current_bytes is None]
         measurable = [u for u in running if u.current_bytes is not None]
@@ -574,7 +626,7 @@ class UnitsProbe:
         services_listed: int,
         units_matching: int,
         units_running: int,
-        records_without_id: int = 0,
+        anomalies: ShowAnomalies,
     ) -> Finding:
         measured: dict[str, object] = {
             "mem_total_kb": mem_total_kb,
@@ -584,9 +636,11 @@ class UnitsProbe:
             "units_matching_prefix": units_matching,
             "units_running": units_running,
             "low_headroom_share_threshold": _LOW_HEADROOM_SHARE,
-            # Rides on the host finding so the denominator can be checked: the
-            # counts above are over the units the parser could NAME.
-            "show_records_without_id": records_without_id,
+            # Ride on the host finding so the two UNIT counts above can be
+            # checked for holes. `services_listed` is from `list-units` and
+            # `mem_*` are host facts, so those three are NOT affected by them.
+            "show_records_unattributable": anomalies.unattributable,
+            "show_blocks_split_on_id": anomalies.id_split_blocks,
         }
         if mem_total_kb and mem_available_kb is not None:
             share = mem_available_kb / mem_total_kb
@@ -715,33 +769,50 @@ class UnitsProbe:
             ),
         )
 
-    def _unnamed_records_finding(self, records_without_id: int, units_named: int) -> Finding:
-        """A ``show`` block the parser could not name is a hole in the census.
+    def _unreadable_show_finding(self, anomalies: ShowAnomalies, units_matching: int) -> Finding:
+        """Output this parser could not place. ERROR, because the instrument is blind here.
 
-        Never a silent skip: every count in this probe is over the units that
-        WERE named, so a dropped block quietly shrinks the denominator and the
-        missing daemon reads as absent rather than unmeasured.
+        Deliberately not WARN. `cli/doctor_cli.py` sets
+        ``_UNATTENDED_FAIL_FROM = Severity.CRITICAL``, so a WARN exits 0 and
+        pages nobody — and the condition here is precisely "some daemon is
+        missing from, or misfiled in, every memory count on this page". Per
+        :class:`~sibyl.doctor.probe.Severity`, that is the thermometer breaking,
+        not the system being on fire, which is what ERROR means.
         """
+        parts = []
+        if anomalies.unattributable:
+            parts.append(
+                f"{_count(anomalies.unattributable, 'block')} could not be attributed to a unit"
+            )
+        if anomalies.id_split_blocks:
+            parts.append(
+                f"{_count(anomalies.id_split_blocks, 'block')} had to be cut at an Id "
+                "because the blank-line separator was missing"
+            )
         return Finding(
             probe=self.name,
-            severity=Severity.WARN,
-            headline=(
-                f"{_count(records_without_id, 'systemctl show record')} carried no Id "
-                "and could not be attributed to a unit"
-            ),
+            severity=Severity.ERROR,
+            headline="systemctl show output could not be read per unit: " + "; ".join(parts),
             measured={
-                "records_without_id": records_without_id,
-                "units_named": units_named,
+                "show_records_unattributable": anomalies.unattributable,
+                "show_blocks_split_on_id": anomalies.id_split_blocks,
+                "units_matching_prefix": units_matching,
             },
             inferred=(
-                "records_without_id blocks of `systemctl show` output had properties "
-                "but no Id, so they belong to units this probe did not measure. Every "
-                "count in the other findings is over units_named only."
+                "units_matching_prefix counts only the units this parser could NAME. "
+                "show_records_unattributable blocks name no unit, so at least that many "
+                "daemons are absent from every per-unit count below — absent, not idle. "
+                "show_blocks_split_on_id blocks were split at an Id rather than at a "
+                "blank line; where systemd prints Id after MainPID/MemoryCurrent that "
+                "split files a unit's readings under the unit before it, so per-unit "
+                "attribution below cannot be trusted either."
             ),
             remedy=(
-                "Re-run `systemctl --user show <units> -p Id -p MemoryCurrent ...` by hand: "
-                "a truncated or interleaved answer means the manager is under stress, "
-                "which is itself the diagnosis."
+                "Re-run the same read by hand and compare: `systemctl --user show "
+                "$(systemctl --user list-units 'sibyl-*' --no-legend --plain | cut -d' ' -f1) "
+                "-p Id -p MemoryCurrent -p MemoryMax -p MemoryHigh -p ActiveState -p SubState "
+                "-p MainPID`. This probe reports the shape it got; it does not diagnose why "
+                "the manager produced it."
             ),
         )
 

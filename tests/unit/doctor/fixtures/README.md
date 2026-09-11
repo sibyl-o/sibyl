@@ -17,6 +17,13 @@ properties under the unit before it. The dump deliberately includes a failed
 unit (`MainPID=0`, `MemoryCurrent=[not set]`) so the "no process" and "not
 accounted" renderings are covered by real bytes rather than by a guess.
 
+The `-p` list in the command above is not decoration: it is the one
+`UnitsProbe._show_units` builds, and
+`TestRealGmkShowOutput.test_the_fixture_is_the_argv_the_probe_actually_issues`
+fails if the probe starts asking for a property this command did not capture.
+Otherwise a "verbatim" dump silently stops modelling the probe's real input,
+which is the failure this directory exists to prevent.
+
 Re-capturing: run the command above over `ssh gmk` and replace the file whole.
 Do not edit it in place, and do not add a header comment — the tests assert on
 its shape (`TestRealGmkShowOutput.test_fixture_is_the_shape_the_parser_must_survive`).
