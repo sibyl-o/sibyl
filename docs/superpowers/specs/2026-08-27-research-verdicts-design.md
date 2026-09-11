@@ -733,11 +733,26 @@ draft of this sentence said "up to ~7.1× at cheap tails", which is the value at
       1  0.000693    0.0007             0.01      14.2857x
       2  0.001372    0.0014             0.01      7.1429x
      99  0.000693    0.0007             0.01      14.2857x
-    MAX residual: $0.0099 at p=99c C=2482
+    MAX residual: $0.0099, attained at 2258 of the 247500 grid cells
+                  (every cell with 7*C*p*(100-p) mod 10000 in [1,100]),
+                  e.g. (1c, C=29) and (99c, C=29); 118 of those cells are
+                  orderable under max_leg_cents=2500, and (99c, C=2482) --
+                  a $2457.18 leg -- is NOT one of them
+
+The ratio argmax is exactly two cells, `(1¢, C=1)` and `(99¢, C=1)`; the
+residual maximum is a **set**, not a point, so it is stated above as a value
+plus its condition rather than as a location. An earlier draft named
+`(99¢, C=2482)` as if it were the argmax: that cell does attain `$0.0099`, but
+it is one of 2258 that do, its symmetric partner `(1¢, C=2482)` was dropped by
+the same omission this fold corrects for the ratio, and at 99¢ it is an order
+the `$25/leg` cap forbids — the grid runs to `C=2500` because that cap permits
+2500 contracts **at 1¢**, not at any price.
 
 "At cheap tails" was also wrong on its face: `p·(100−p)` is symmetric, so the
 **expensive** tail is taxed identically in ratio terms — 99¢ is as bad as 1¢.
-The domain is part of the claim:
+That symmetry is in the over-charge *ratio* only; fee as a share of stake is
+`0.0007·(100−p)`, which is steeply asymmetric and still heaviest at the cheap
+tail. The domain is part of the claim:
 maker/rebate legs, sell-side alignment, off-grid prices and multi-fill orders
 were not checked. Which tier we are is unrecorded. Fixing the function is
 therefore conditional on an answer we do not have — and under the non-direct
@@ -760,8 +775,12 @@ Two reasons to keep it separate rather than fold it in:
 
 1. **It needs the membership-tier answer first.** For a non-direct member the
    current behaviour is exact at integer-cent prices, not approximately correct,
-   and there is nothing to fix; for a direct member it over-charges, worst at
-   cheap tails. Changing a money path before that is settled would be guessing —
+   and there is nothing to fix; for a direct member it over-charges, and the
+   over-charge *ratio* is symmetric — 14.29× at 1¢ and at 99¢ alike, both at
+   C=1. (This reason read "worst at cheap tails" until 2026-09-11; that is the
+   phrase the top of this section retracts, and leaving it here would have made
+   the section contradict itself. Only as a share of *stake* does the cheap tail
+   dominate.) Changing a money path before that is settled would be guessing —
    and it would be guessing in a direction that is wrong half the time.
 2. **It touches net-PnL history.** Any correction changes previously recorded
    costs, which is a measurement-continuity decision (restate? forward-only?),

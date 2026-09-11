@@ -459,10 +459,15 @@ account cost exactly; for a direct member (balance aligned to `$0.0001`) it
 over-charges — **7.14×** at (2¢, n=1), 1.59× at 10¢, 1.14× at 50¢, ~1.02× at
 (2¢, n=50), each measured against that member's *aligned* net fee rather than the
 unrounded rate no tier pays. **The worst case is not 2¢:** the argmax over
-`p=1..99 × C=1..2500` is **14.29× at 1¢ — and identically at 99¢**, because
-`p·(100−p)` is symmetric, so the expensive tail is taxed the same in ratio terms
-as the cheap one. The largest absolute residual is `$0.0099`, at (99¢, C=2482).
-**The tier is unrecorded and is the open question.**
+`p=1..99 × C=1..2500` is **14.29×, at exactly two cells — `(1¢, C=1)` and
+`(99¢, C=1)`** — because `p·(100−p)` is symmetric, so the expensive tail is
+taxed the same in ratio terms as the cheap one. **The `C=1` is load-bearing:**
+the ratio is a one-lot effect, already down to 7.14× at `(1¢, C=2)`, so 14.29×
+is not a property of 1¢ fills. The largest absolute residual is `$0.0099`, but
+that is a **value with a condition, not a location**: it is attained at 2258 of
+the 247,500 cells — every cell where `7·C·p·(100−p) mod 10000 ∈ [1,100]` — of
+which 118 are orderable under `max_leg_cents = 2_500`. A feasible witness is
+`(1¢, C=29)`, a 29¢ leg. **The tier is unrecorded and is the open question.**
 
 **Tier-independent — the schedule's own gradient.** Raw fee as a fraction of
 stake is `0.0007 · (100 − p)` — i.e. `0.07 · (100 − p)` **percent**: 6.86% at 2¢,
@@ -575,8 +580,11 @@ to `kalshi_fee_cents`** ever since. Therefore:
   **1.75¢** per contract — **2¢ at one lot after the `ceil`** — against this
   constant's 1¢, and the constant does not vary with price or size at all.
   (Both figures are given because the constant is size-invariant, so the raw
-  rate is the like-for-like comparison, while 2¢ is what a one-lot order
-  actually pays.) It **was not** in §10.1's blast-radius table, which
+  rate is the like-for-like comparison, while 2¢ is what the *function* books
+  at one lot — and what a **non-direct** member's aligned net fee is. A direct
+  member's is the raw `1.75¢`; "what a one-lot order actually pays" is the tier
+  question this document says is unrecorded, not a number.) It **was not** in
+  §10.1's blast-radius table, which
   catalogued *callers* of `kalshi_fee_cents` — and this file never calls it,
   which is exactly why a grep-driven inventory missed it; **this PR adds it**,
   so that table is no longer a caller list. Recorded and catalogued, not fixed.
