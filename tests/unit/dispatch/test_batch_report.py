@@ -10,7 +10,9 @@ computes a verdict and never issues ``gh pr merge`` / ``ready`` / ``comment``.
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -62,6 +64,17 @@ OTHER_HEAD = "fedcba9876543210fedcba9876543210fedcba98"
 # the only login whose panel record counts unless the env names others.
 OWNER = "raold"
 TRUSTED = frozenset({OWNER})
+_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+
+
+def _predicates():
+    """The merge-predicate hook module — the OTHER reader of the panel-author
+    allowlist. Imported by path (it is a hook script, not a package module),
+    the way ``tests/unit/scripts/test_action_predicates.py`` does it."""
+    sys.path.insert(0, str(_SCRIPTS))
+    import _claude_action_predicates as ap
+
+    return ap
 
 
 def _record(sha: str = HEAD, *, verdict: str = "MERGEABLE") -> str:
@@ -349,26 +362,51 @@ class TestPanelRecordContract:
 
 class TestRecordAuthors:
     def test_env_allowlist_wins(self, monkeypatch) -> None:
-        monkeypatch.setenv("SIBYL_PANEL_RECORD_AUTHORS", " Alice , bob ,")
+        monkeypatch.setenv("SIBYL_PANEL_AUTHORS", " Alice , bob ,")
         assert record_authors(_FakeGh([])) == frozenset({"alice", "bob"})
 
     def test_falls_back_to_the_authenticated_gh_account(self, monkeypatch) -> None:
-        monkeypatch.delenv("SIBYL_PANEL_RECORD_AUTHORS", raising=False)
+        monkeypatch.delenv("SIBYL_PANEL_AUTHORS", raising=False)
         assert record_authors(_FakeGh([], login="RaOlD")) == frozenset({"raold"})
 
     def test_unresolvable_allowlist_trusts_nobody(self, monkeypatch) -> None:
         """Fail-closed in the direction that never merges."""
-        monkeypatch.delenv("SIBYL_PANEL_RECORD_AUTHORS", raising=False)
+        monkeypatch.delenv("SIBYL_PANEL_AUTHORS", raising=False)
         assert record_authors(_FakeGh([], login=None)) == frozenset()
         assert record_authors(None) == frozenset()
 
     def test_a_raising_gh_runner_still_trusts_nobody(self, monkeypatch) -> None:
-        monkeypatch.delenv("SIBYL_PANEL_RECORD_AUTHORS", raising=False)
+        monkeypatch.delenv("SIBYL_PANEL_AUTHORS", raising=False)
 
         def _boom(_args):
             raise OSError("gh missing")
 
         assert record_authors(_boom) == frozenset()
+
+    def test_the_env_var_is_the_one_the_merge_predicate_reads(self) -> None:
+        """ONE allowlist, ONE name.
+
+        The name is the whole contract: `docs/CI_GATES.md` tells the operator
+        to set `SIBYL_PANEL_AUTHORS`, and a reader under any other name is
+        unset on a correctly-configured fleet — which for this report means
+        every row holds on `panel:absent` forever. Asserted against the
+        predicate module's own constant, not a literal, so the two cannot
+        drift apart again silently.
+        """
+        assert br.PANEL_AUTHORS_ENV == _predicates().PANEL_AUTHORS_ENV == "SIBYL_PANEL_AUTHORS"
+
+    def test_both_readers_parse_one_value_identically(self, monkeypatch) -> None:
+        """Same string in ⇒ same author set out.
+
+        Surrounding whitespace, inner case and a trailing empty part are the
+        three ways a hand-written allowlist differs from its canonical form;
+        an operator who sets the variable once must not get a login trusted
+        by one reader and not the other.
+        """
+        monkeypatch.setenv("SIBYL_PANEL_AUTHORS", " raold , Other ,")
+        expected = frozenset({"raold", "other"})
+        assert record_authors(_FakeGh([], login="someone-else")) == expected
+        assert _predicates().panel_authors() == expected
 
 
 class TestDecide:

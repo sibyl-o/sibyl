@@ -90,7 +90,18 @@ _HEX_RE = re.compile(r"^[0-9a-f]+$")
 # insensitive; unset falls back to the authenticated gh account (the repo
 # owner), resolved once per report. Unresolvable ⇒ EMPTY ⇒ nothing is
 # trusted ⇒ every row holds. Fail-closed in the direction that never merges.
-PANEL_RECORD_AUTHORS_ENV = "SIBYL_PANEL_RECORD_AUTHORS"
+#
+# ONE name for ONE allowlist: the same variable the merge predicate reads
+# (``scripts/_claude_action_predicates.PANEL_AUTHORS_ENV``) and the same one
+# ``docs/CI_GATES.md`` tells the operator to set. This module shipped reading
+# ``SIBYL_PANEL_RECORD_AUTHORS`` (#2173) while the predicate and the contract
+# document used ``SIBYL_PANEL_AUTHORS`` (#2169), so an operator following the
+# contract set one name and left this reader unset — every row holding on
+# `panel:absent` forever. The value is parsed identically by both readers
+# (comma split, strip, lowercase, empty parts dropped); only the UNSET
+# default differs, deliberately: the predicate refuses every record, this
+# report falls back to the authenticated gh account.
+PANEL_AUTHORS_ENV = "SIBYL_PANEL_AUTHORS"
 
 # `gh pr list --limit N` pages internally up to N. A full page cannot be
 # proven exhaustive, so it is reported as truncated rather than believed.
@@ -274,7 +285,9 @@ def parse_panel_record(body: str) -> str | None:
 def record_authors(gh_runner: GhRunner | None = None) -> frozenset[str]:
     """Logins whose panel record counts, lowercased.
 
-    ``SIBYL_PANEL_RECORD_AUTHORS`` (comma list) wins. Unset falls back to the
+    ``SIBYL_PANEL_AUTHORS`` (comma list) wins — the SAME variable the merge
+    predicate reads, parsed the same way: split on ``,``, strip surrounding
+    whitespace, lowercase, drop empty parts. Unset falls back to the
     authenticated gh account — on this fleet the repo owner, i.e. the person
     whose merge is the authorization anyway. If neither resolves the set is
     EMPTY, which makes every panel record untrusted and every row hold: the
@@ -289,10 +302,10 @@ def record_authors(gh_runner: GhRunner | None = None) -> frozenset[str]:
     service account — the fallback set will not contain it and EVERY marker
     from it reads ``untrusted_author``. That is fail-closed and
     distinguishable from ``absent``, so it holds rather than merges, but the
-    fix is to name the bot explicitly in ``SIBYL_PANEL_RECORD_AUTHORS``, not
+    fix is to name the bot explicitly in ``SIBYL_PANEL_AUTHORS``, not
     to widen the fallback.
     """
-    raw = os.environ.get(PANEL_RECORD_AUTHORS_ENV)
+    raw = os.environ.get(PANEL_AUTHORS_ENV)
     if raw is not None:
         return frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
     if gh_runner is None:
@@ -685,7 +698,7 @@ __all__ = [
     "AUTODEV_LABEL",
     "DEFAULT_SINCE_HOURS",
     "MIN_MARKER_SHA_LEN",
-    "PANEL_RECORD_AUTHORS_ENV",
+    "PANEL_AUTHORS_ENV",
     "PANEL_VERDICT_RE",
     "PR_LIST_LIMIT",
     "REASON_LIST_TRUNCATED",
