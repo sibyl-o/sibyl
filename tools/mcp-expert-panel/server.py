@@ -13,7 +13,7 @@ roster for convergence/dissent signal, priced accordingly:
     OpenAI    gpt-5.6-sol (codex CLI)     model_reasoning_effort=max  (SUBSCRIPTION, no API)
     Grok      grok-4.6                    reasoning_effort=high (the /chat/completions ceiling)
     DeepSeek  deepseek-v4-pro             CAPPED low  (fabrication risk under uncertainty)
-    GLM       glm-5.2                     reasoning_effort=max + thinking enabled
+    GLM       glm-5.3                     reasoning_effort=max + thinking enabled
     Kimi      kimi-k3                     forced full thinking  (no dial to raise)
     Mistral   mistral-medium-3.5          CAPPED low  (lowest scored hit rate)
 
@@ -123,7 +123,11 @@ GROK_API_BASE = "https://api.x.ai/v1"
 DEEPSEEK_DEFAULT = "deepseek-v4-pro"  # deepseek-v4-flash is cheaper
 DEEPSEEK_API_BASE = "https://api.deepseek.com"
 
-GLM_DEFAULT = "glm-5.2"  # z.ai flagship coder; glm-4.7 / glm-4.6 are cheaper
+# glm-5.3 (created 2026-08-13 per z.ai's /models catalog) supersedes glm-5.2 (2026-06-16).
+# The -flash sibling shares that date and is the CHEAP tier, not a newer flagship — bumping to
+# it would quietly downgrade the leg. Keep this ID inside _GLM_REASONING_MODELS or the leg
+# loses its thinking dial silently (see that tuple).
+GLM_DEFAULT = "glm-5.3"  # z.ai flagship coder; glm-5.3-flash / glm-4.7 are cheaper
 GLM_API_BASE = "https://api.z.ai/api/paas/v4"  # coding-plan quota base is /api/coding/paas/v4
 
 KIMI_DEFAULT = "kimi-k3"  # Moonshot frontier (2026-07-22; was kimi-k2.7-code — k3 is newer gen)
@@ -642,6 +646,99 @@ def _grok_extra(model: str, effort: str) -> dict | None:
     return {"reasoning_effort": _GROK_EFFORT.get(effort, "high")}
 
 
+# GLM models live-probed to accept top-level reasoning_effort WITH thinking enabled. Same
+# discipline as _GROK_REASONING_MODELS: extend only after a probe confirms no 400, because a
+# default bumped past this tuple drops the dial silently (the #1431 shape). Probed live
+# 2026-09-11 on one fixed hard prompt, reasoning tokens billed by z.ai:
+#     effort=max + thinking  -> 2695     effort=low + thinking -> 0     params omitted -> 1769
+# So the param is HONORED, not merely tolerated, and a stale gate is not a no-op: it costs
+# ~34% of the leg's thinking while still looking like it works. "low" disables thinking
+# outright, which is why _EFFORT_CAP'd legs must not be pointed at this dial by accident.
+# glm-5.3-flash (the cheap sibling) was probed the same day, accepts both params and echoes
+# its own model ID back, so it is listed explicitly rather than caught by a loose match.
+# EXACT membership, not a substring test. A substring gate answers True for ids that were
+# never probed and are not in this tuple — "glm-5.30" contains "glm-5.3" — so the bump guard
+# in test_default_models_pass_reasoning_gates could pass for a default nobody ever called.
+# Exact match makes an unprobed id fall through to None: the leg keeps answering without its
+# dial instead of taking a 400 (the leg lost outright for the round). Be honest about the
+# trade: the None path is the QUIETER of the two, not the louder one — a 400 prints
+# "[ERROR] GLM raised: ..." while a withheld dial prints nothing anywhere and only shows up
+# as a weaker answer, which is the #1431 shape. It is chosen because it costs less, and the
+# loud guard that covers the case that matters is test_default_models_pass_reasoning_gates
+# (in test_server.py, not below), which reddens the moment a DEFAULT moves off this list. An
+# explicit override to an unlisted id gets no such warning.
+_GLM_REASONING_MODELS = ("glm-5.2", "glm-5.3", "glm-5.3-flash")
+
+# glm-5.3 accepts a NARROWER set than glm-5.2 — the panel's semantic effort cannot be passed
+# through raw. Probed live 2026-09-11 against glm-5.3, one request per value:
+#     max -> 200 | high -> 200 | low -> 200 | medium -> 400 | xhigh -> 400
+#     400 body: {"code":"1210","message":"This model always engages in thinking and cannot be
+#                disabled; please use low, high, or max"}
+# glm-5.2 answers 200 on "medium", so the pass-through that was correct for 5.2 turns into a
+# DEAD LEG on 5.3 — the model bump, not the gate, is what breaks it.
+#
+# medium floors UP to high. Do NOT read that as "same as _DEEPSEEK_EFFORT": DeepSeek is in
+# _EFFORT_CAP, so _cap_effort clamps its effort to "low" BEFORE that dict is consulted and its
+# medium->high entry never reaches the wire. GLM is uncapped, so this one does. The choice is
+# therefore a real standing surcharge on every medium request, taken deliberately: #1431 is
+# the house injury (a leg silently running weaker than asked), and "low" is still available as
+# the economy path for a caller who wants it.
+#
+# Unknown strings resolve to "max" for the same reason — an unrecognised effort must not reach
+# the wire verbatim, and of the accepted values the expensive one is the one that cannot make
+# the panel quieter. _cap_effort's "unknown ranks as max" comment is NOT the precedent here:
+# that ranking is safe because a cap then clips it, and GLM has no cap.
+#
+# glm-5.2 is mapped by the same table, so an explicit glm-5.2 override now sends "high" where
+# it used to send "medium" — dearer on a model that accepted the cheaper value. Accepted
+# deliberately: one table per leg beats a per-version branch for a model that is no longer the
+# default, and every value here is one glm-5.2 accepts.
+_GLM_EFFORT = {
+    "max": "max",
+    "xhigh": "max",
+    "high": "high",
+    "medium": "high",
+    "low": "low",
+    "minimal": "low",
+}
+# The probed codomain (2026-09-11). Kept beside the table so the invariant
+# `set(_GLM_EFFORT.values()) <= _GLM_ACCEPTED_EFFORTS` has one place to read, rather than a
+# second copy of the value set living in a test.
+_GLM_ACCEPTED_EFFORTS = frozenset({"low", "high", "max"})
+
+
+def _glm_extra(model: str, effort: str) -> dict | None:
+    """reasoning_effort + thinking extra_body for GLM, or None when gated off/unsupported.
+
+    Top-level reasoning_effort takes effect only with thinking enabled, and omitting it does
+    NOT guarantee max (the default is disputed), so send both explicitly. Gated to probed
+    models: an unknown ID gets nothing rather than a 400 mid-panel.
+
+    `effort` is normalised here because nothing downstream of this leg cleans it up:
+    _cap_effort does the same `.strip().lower()`, but it is only CALLED from the capped
+    providers' respond functions (DeepSeek, Mistral) and GLM is not one of them. Without it
+    `_reasoning_on` — an exact `!= "off"` test — reads "OFF" as reasoning-on and the table
+    miss sends "max", turning a request to switch thinking OFF into the most expensive
+    setting on offer.
+
+    GLM is NOT the only leg in that position, and this docstring is not a claim that it was:
+    _grok_extra is uncapped and un-normalised too, so `_grok_extra("grok-4.6", "OFF")` still
+    returns {"reasoning_effort": "high"} today. Pre-existing, out of scope for this change.
+    """
+    effort = (effort or "").strip().lower()
+    if not (_reasoning_on(effort) and model in _GLM_REASONING_MODELS):
+        return None
+    return {
+        "reasoning_effort": _GLM_EFFORT.get(effort, "max"),
+        "thinking": {"type": "enabled"},
+    }
+
+
+def _glm_effort_codomain_is_probed() -> bool:
+    """Every value the table can emit was probed against z.ai. Asserted by the suite."""
+    return set(_GLM_EFFORT.values()) <= _GLM_ACCEPTED_EFFORTS
+
+
 def _mistral_extra(model: str, effort: str) -> dict | None:
     """reasoning_effort extra_body for Mistral, or None when gated off/unsupported.
 
@@ -700,16 +797,7 @@ async def _deepseek_respond(
 async def _glm_respond(
     system, prompt, model=GLM_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    # glm-5.2 ONLY: top-level reasoning_effort takes effect only with thinking enabled.
-    # Omitting it does NOT guarantee max (default disputed), so send it explicitly. Gate to glm-5.2.
-    extra = (
-        {
-            "reasoning_effort": "max" if effort in ("max", "xhigh") else effort,
-            "thinking": {"type": "enabled"},
-        }
-        if (_reasoning_on(effort) and "glm-5.2" in model)
-        else None
-    )
+    extra = _glm_extra(model, effort)
     return await _chat_compat_respond(
         "GLM", GLM_API_BASE, "ZAI_API_KEY", system, prompt, model, max_tokens, extra
     )
@@ -1066,7 +1154,7 @@ async def ask_deepseek(
 async def ask_glm(
     prompt: str, system: str = "", model: str = GLM_DEFAULT, max_tokens: int = DEFAULT_MAX_TOKENS
 ) -> str:
-    """Ask z.ai GLM (PAID; OpenAI-compatible; default glm-5.2; glm-4.7/glm-4.6 are cheaper)."""
+    """Ask z.ai GLM (PAID; OpenAI-compatible; default glm-5.3; glm-5.3-flash/glm-4.7 cheaper)."""
     return await _glm_respond(system, prompt, model, max_tokens)
 
 

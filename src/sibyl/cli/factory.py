@@ -1579,6 +1579,7 @@ def create_risk_manager(
     rm = RiskManager(
         bankroll_cents=risk.bankroll_cents,
         config=rm_config,
+        day_basis=risk.day_basis,
         feature_groups=feature_groups,
         drift_gate=drift_gate,
         pca_detector=pca_detector,

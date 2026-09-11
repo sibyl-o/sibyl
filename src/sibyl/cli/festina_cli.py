@@ -18,9 +18,11 @@ from __future__ import annotations
 import logging
 import math
 import os
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as _dt_time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 import typer
 from rich.console import Console
@@ -29,6 +31,7 @@ from rich.table import Table
 if TYPE_CHECKING:
     from sibyl.backtesting.festina_gamma_backtest import GammaBacktestSummary
 
+from sibyl.civil import Basis, civil_day
 from sibyl.domains.equities.festina import (
     AccumulationSource,
     AnalystSource,
@@ -55,6 +58,11 @@ from sibyl.trading.festina.runner import FestinaRunResult, run_pipeline
 from sibyl.trading.festina.sources import SignalSource
 
 logger = logging.getLogger(__name__)
+
+# The equity price store stamps a daily bar at ET midnight of its session, so a
+# naive stamp is read as Eastern rather than UTC. Measured across 60 tickers and
+# 83,384 bars, 2019-2026: every stamp is 04:00 or 05:00 UTC, never 00:00.
+_ET_ZONE = ZoneInfo("America/New_York")
 console = Console()
 
 festina_app = typer.Typer(
@@ -2956,12 +2964,31 @@ class _DecisionPriceResolver:
     The decision-time price is the last daily close AT OR BEFORE the most
     recently COMPLETED NYSE session — ``normalize_to_session_close_utc(as_of)``,
     the same anchor ``trading/festina/forward_returns.py`` uses. Anchoring on
-    the raw ``as_of`` instead would be a LOOKAHEAD leak: bars are labelled at
-    UTC midnight of their session, so a run at 12:00 UTC (08:00 ET, pre-open)
-    would otherwise pick up TODAY's close, which did not exist yet when the
-    decision was made. Recording that as "the market price at decision time" is
-    precisely the contamination the slate ledger's market-relativity gates
-    exist to prevent.
+    the raw ``as_of`` instead would be a LOOKAHEAD leak: a run at 12:00 UTC
+    (08:00 ET, pre-open) would otherwise pick up TODAY's close, which did not
+    exist yet when the decision was made. Recording that as "the market price at
+    decision time" is precisely the contamination the slate ledger's
+    market-relativity gates exist to prevent.
+
+    The comparison is on SESSION DATES, not on instants, because the two sides
+    express the same session on different clocks:
+
+    * the anchor is UTC-midnight-of-session — ``2026-04-17T00:00Z`` *means*
+      session 2026-04-17, it is not an instant during it;
+    * a bar is ET-midnight-of-session — session 2026-04-17 is stamped
+      ``2026-04-17T04:00Z``, or ``05:00Z`` when ET is on standard time.
+
+    An instant compare therefore reads a session's own bar as belonging to the
+    future and walks back one session. Measured on the live store before this was
+    fixed: 11 of 11 sampled post-close decisions recorded the PREVIOUS session's
+    close, and the unit tests were green because the fixture stamped its bars at
+    UTC midnight — a convention the vendor never uses (60 tickers, 83,384 bars,
+    2019-2026: every stamp is 04:00 or 05:00 UTC).
+
+    Both halves are therefore narrowed to a session date before comparing, and
+    the date returned alongside the price is the SESSION, keyed at UTC midnight
+    to match the anchor's convention — never the vendor's raw stamp, which a
+    reader would take for an instant and be wrong by a session all over again.
 
     History is loaded ONCE per ticker and answered from memory, so backfilling
     N historical rebalances costs ``n_tickers`` parquet reads rather than
@@ -2972,15 +2999,22 @@ class _DecisionPriceResolver:
         from sibyl.domains.equities.data.store import EquityDataStore
 
         self._store = EquityDataStore(data_dir=data_dir)
-        self._cache: dict[str, list[tuple[datetime, float]]] = {}
+        # Session dates, not instants — see _history. mypy caught this drifting.
+        self._cache: dict[str, list[tuple[date, float]]] = {}
 
-    def _history(self, ticker: str) -> list[tuple[datetime, float]]:
-        """``[(bar_date_utc, close), ...]`` ascending; ``[]`` when unavailable."""
+    def _history(self, ticker: str) -> list[tuple[date, float]]:
+        """``[(session_date, close), ...]`` ascending; ``[]`` when unavailable.
+
+        The vendor's stamp is resolved to a session HERE, once per ticker, rather
+        than at every comparison: the session is the only thing the caller can
+        legitimately compare against the anchor, and keeping the raw instant
+        around invites the next reader to compare it directly.
+        """
         key = ticker.strip().upper()
         cached = self._cache.get(key)
         if cached is not None:
             return cached
-        bars: list[tuple[datetime, float]] = []
+        bars: list[tuple[date, float]] = []
         try:
             df = self._store.load_prices(key)
             if df is not None and not getattr(df, "empty", True):
@@ -2989,8 +3023,11 @@ class _DecisionPriceResolver:
                     if hasattr(bar_date, "to_pydatetime"):
                         bar_date = bar_date.to_pydatetime()
                     if bar_date.tzinfo is None:
-                        bar_date = bar_date.replace(tzinfo=UTC)
-                    bars.append((bar_date, float(raw_close)))
+                        # A naive stamp from a hand-written parquet. The store's
+                        # own convention is ET midnight, so read it as Eastern
+                        # rather than assuming UTC and shifting the session.
+                        bar_date = bar_date.replace(tzinfo=_ET_ZONE)
+                    bars.append((civil_day(bar_date, Basis.NYSE_SESSION), float(raw_close)))
         except Exception:  # noqa: BLE001 — one unreadable ticker must not cost the slate
             logger.debug("equities slate: price history unavailable for %s", key, exc_info=True)
             bars = []
@@ -3013,20 +3050,59 @@ class _DecisionPriceResolver:
         instead of walking further back: an older bar is a different day's
         price, not this decision's.
         """
-        from sibyl.trading.festina.nyse_calendar import normalize_to_session_close_utc
+        from sibyl.trading.festina.nyse_calendar import (
+            normalize_to_session_close_utc,
+            previous_trading_day,
+            session_close_hour_et,
+        )
 
         try:
             anchor = normalize_to_session_close_utc(as_of)
         except Exception:  # noqa: BLE001 — a naive/undecodable as_of is UNKNOWN, not a guess
             logger.debug("equities slate: could not anchor as_of=%r", as_of, exc_info=True)
             return None, None
-        for bar_date, close in reversed(self._history(ticker)):
-            if bar_date > anchor:
+        # The anchor is a session LABEL keyed at UTC midnight, so reading it on
+        # the UTC calendar recovers the session it names. Spelled with an
+        # explicit basis rather than a bare `.date()`: this is the one place the
+        # UTC reading is correct, and the ADR-029 gate is right to ask why.
+        # Narrowing both sides to a session date is the whole fix.
+        anchor_session = civil_day(anchor, Basis.INTERNAL_UTC)
+
+        # ...and then verifying it, because the normalizer is overloaded on
+        # instants and labels. It returns EARLY for a value that is already UTC
+        # midnight on a trading day, treating it as a session label — but
+        # 2026-04-17T00:00Z is also a real instant, 20:00 ET on the 16th, four
+        # hours after Thursday's close and thirteen before Friday's open. Asked
+        # about that instant it answers "session 2026-04-17", a session that has
+        # not opened.
+        #
+        # The old instant compare skipped that bar by accident: a 04:00Z stamp is
+        # later than a 00:00Z anchor. Comparing sessions removes the accident, so
+        # the guard has to become deliberate. Date-only timestamps coerce to
+        # exactly this value and this resolver serves historical backfills, so the
+        # path is reachable — 0 of 28 stored runs today, which makes it latent
+        # rather than impossible.
+        #
+        # Checked here rather than in the calendar: `forward_returns.py` shares
+        # that normalizer and relies on the idempotency branch to re-normalize
+        # values it has already anchored. This caller is the one that holds a true
+        # instant, so this is where the question can be asked.
+        session_close_utc = datetime.combine(
+            anchor_session,
+            _dt_time(session_close_hour_et(anchor_session)),
+            tzinfo=_ET_ZONE,
+        ).astimezone(UTC)
+        if as_of < session_close_utc:
+            anchor_session = previous_trading_day(anchor_session - timedelta(days=1))
+        for session, close in reversed(self._history(ticker)):
+            if session > anchor_session:
                 continue
             if not math.isfinite(close) or close <= 0:
                 return None, None
             # Money is integer cents project-wide: $185.32 -> 18532.
-            return int(round(close * 100)), bar_date
+            return int(round(close * 100)), datetime(
+                session.year, session.month, session.day, tzinfo=UTC
+            )
         return None, None
 
 

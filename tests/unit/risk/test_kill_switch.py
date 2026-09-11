@@ -631,7 +631,7 @@ class TestTriggerReasonSurvivesRestart:
     def test_rebase_clears_restored_reason(self) -> None:
         ks = KillSwitch(initial_equity_cents=100_000)
         ks.restore_state({"triggered": True, "trigger_reason": "reconciliation_escalation"})
-        ks.rebase_for_paper_reset(100_000, today_utc="2026-06-06")
+        ks.rebase_for_paper_reset(100_000, basis_day="2026-06-06@INTERNAL_UTC")
         assert ks.last_trigger_reason is None
 
     def test_restore_old_checkpoint_without_reason_is_safe(self) -> None:
@@ -703,7 +703,7 @@ class TestRebaseForPaperReset:
         )
         new_ks.restore_state(snap)
         # The fix: single atomic call replaces update_equity + reset.
-        new_ks.rebase_for_paper_reset(8_000, today_utc="2026-05-15")
+        new_ks.rebase_for_paper_reset(8_000, basis_day="2026-05-15@INTERNAL_UTC")
 
         assert len(on_trigger_calls) == 0, "rebase_for_paper_reset must not enter the trigger path"
         assert new_ks.is_triggered is False
@@ -711,14 +711,14 @@ class TestRebaseForPaperReset:
     def test_rebase_clears_state_atomically(self) -> None:
         """All five state fields land on the post-rebase values in one shot."""
         ks = self._make_tripped_ks()
-        ks.rebase_for_paper_reset(12_345, today_utc="2026-05-15")
+        ks.rebase_for_paper_reset(12_345, basis_day="2026-05-15@INTERNAL_UTC")
         snap = ks.snapshot_state()
 
         assert snap["triggered"] is False
         assert snap["peak_equity_cents"] == 12_345
         assert snap["current_equity_cents"] == 12_345
         assert snap["day_start_equity_cents"] == 12_345
-        assert snap["current_day"] == "2026-05-15"
+        assert snap["current_day"] == "2026-05-15@INTERNAL_UTC"
         assert snap["consecutive_errors"] == 0
         # Velocity history must be cleared so slow-bleed detector doesn't
         # fire on stale data after rebase.
@@ -733,7 +733,7 @@ class TestRebaseForPaperReset:
         already tripped; with the fix, peak == current → drawdown 0%,
         no trip from this path either."""
         ks = self._make_tripped_ks()
-        ks.rebase_for_paper_reset(8_000, today_utc="2026-05-15")
+        ks.rebase_for_paper_reset(8_000, basis_day="2026-05-15@INTERNAL_UTC")
         # Simulate the trader's first post-restart poll cycle.
         event = ks.update_equity(8_000)
         assert event is None
@@ -747,14 +747,28 @@ class TestRebaseForPaperReset:
         with pytest.raises(ValueError, match="non-positive equity"):
             ks.rebase_for_paper_reset(-1)
 
-    def test_rebase_default_today_uses_utc_today(self) -> None:
-        """No explicit today_utc → defaults to current UTC date."""
-        ks = self._make_tripped_ks()
-        ks.rebase_for_paper_reset(8_000)
+    def test_rebase_default_day_uses_this_books_own_key(self) -> None:
+        """No explicit day → this book's own key, tagged with its basis.
+
+        These switches are built without a domain, so their basis is
+        ``INTERNAL_UTC`` and the date part is still the UTC date this test
+        originally asserted. What changed is that the key now carries the
+        calendar that produced it. That tag is the whole point: a bare
+        ``"2026-09-08"`` is a valid day under both the old UTC rule and the
+        Eastern one a sports book now runs on, and it means different days.
+        """
         from datetime import UTC, datetime
 
-        expected = datetime.now(UTC).strftime("%Y-%m-%d")
-        assert ks.snapshot_state()["current_day"] == expected
+        # Bracketed by a read before and after: the rebase reads its own clock, so
+        # a midnight landing between the two would fail a correct implementation.
+        before = datetime.now(UTC).strftime("%Y-%m-%d")
+        ks = self._make_tripped_ks()
+        ks.rebase_for_paper_reset(8_000)
+        after = datetime.now(UTC).strftime("%Y-%m-%d")
+        assert ks.snapshot_state()["current_day"] in {
+            f"{before}@INTERNAL_UTC",
+            f"{after}@INTERNAL_UTC",
+        }
 
 
 # ============================================================

@@ -2064,12 +2064,18 @@ class EquitiesFeatureExtractor:
         try:
             if as_of is not None:
                 from sibyl.domains.shared.calendar import (
+                    CalendarContract,
                     days_until_next_fomc,
                     is_fomc_week,
                 )
 
-                out["macro_days_to_fomc"] = float(days_until_next_fomc(as_of))
-                out["macro_is_fomc_week"] = 1.0 if is_fomc_week(as_of) else 0.0
+                # INSTANT preserves the values these have always produced.
+                # Verified before choosing: neither name appears in
+                # models/equities_v7/feature_names.json, so v7 does not consume
+                # them and no contract is skewed either way.
+                _cc = CalendarContract.INSTANT
+                out["macro_days_to_fomc"] = float(days_until_next_fomc(as_of, contract=_cc))
+                out["macro_is_fomc_week"] = 1.0 if is_fomc_week(as_of, contract=_cc) else 0.0
         except Exception:
             logger.debug("FOMC feature extraction failed", exc_info=True)
 

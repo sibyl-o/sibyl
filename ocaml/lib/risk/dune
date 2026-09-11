@@ -1,6 +1,10 @@
 (library
  (name sibyl_risk)
  (public_name sibyl_dx.risk)
- (libraries core ppx_yojson_conv_lib yojson sibyl_contract sibyl_pricing)
+ ; core_unix.time_float_unix: plain `core` returns a [`Use_Time_unix] sentinel
+ ; for Zone.of_string, so a named zone cannot be loaded without it. Five other
+ ; libs in this tree already depend on core_unix.
+ (libraries core core_unix.time_float_unix ppx_yojson_conv_lib yojson sibyl_contract
+   sibyl_pricing)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))
