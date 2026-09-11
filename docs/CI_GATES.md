@@ -26,6 +26,7 @@ Layers:
 | `check_smoke_paths.sh` | deploy smoke-test path rot (DEP-2) | ✅ | ✅ | ci.yml `workflow-lint` |
 | `check_portal_api_drift.py` | OpenAPI spec ↔ FastAPI route drift | — | ✅ | test.yml `lint` |
 | `check_observability_pairs.py` | write-path-only observability tables | ✅ | ✅ | test.yml `lint` |
+| `check_civil_day_basis.py` | civil days derived without naming a calendar (ADR-029); ratchet over `scripts/civil_baseline.txt` | — | ✅ | test.yml `lint` |
 | `check_test_api_drift.py` | stale `monkeypatch.setattr` targets | ✅ | ✅ | test.yml `lint` |
 | `check_innerhtml_escapes.py` | unescaped `${...}` → innerHTML XSS | — | ✅ | test.yml `lint` |
 | `check_panes_against_routes.py` | portal `/api/...` URLs with no route | ✅ | ✅ | test.yml `lint` |
