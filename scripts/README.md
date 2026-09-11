@@ -6,7 +6,7 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 
 | Script | Purpose | Usage |
 |--------|---------|-------|
-| `session_start_state.sh` | SessionStart-hook candidate (operator wires it): inject the ≤8 KB live-state oracle (`sibyl doctor state --brief`) under a hard timeout; on any failure prints one `LIVE STATE: unavailable (…) — gmk facts are UNVERIFIED this session` line; always exit 0 | `SIBYL_STATE_HOST=gmk scripts/session_start_state.sh` |
+| `session_start_state.sh` | WIRED as a `SessionStart` hook (`startup\|compact`, timeout 25, PR #2175): inject the ≤8 KB live-state oracle (`sibyl doctor state --brief`) under a hard timeout; on any failure prints one `LIVE STATE: unavailable (…) — gmk facts are UNVERIFIED this session` line; always exit 0. The tracked entry hard-codes `SIBYL_STATE_HOST=gmk`, which is what every checkout gets — **on gmk itself, override it to empty in `.claude/settings.local.json` `env`**, or the host ssh's to itself | `SIBYL_STATE_HOST=gmk scripts/session_start_state.sh` |
 | `diagnose_paper.py` | Trace why paper trading produces zero signals | `uv run python scripts/diagnose_paper.py` |
 | `run_diag_trader.py` | Run paper trader for 3 cycles with DEBUG logging | `uv run python scripts/run_diag_trader.py` |
 | `validate_dirichlet.py` | Validate Dirichlet stacking vs ML-only/BS-only baselines | `uv run python scripts/validate_dirichlet.py` |
