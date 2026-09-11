@@ -47,7 +47,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sibyl.doctor.probe import Finding, Severity
-from sibyl.doctor.probes.units import CommandResult, Runner, _default_runner
+from sibyl.doctor.probes.units import (
+    CommandResult,
+    Runner,
+    _default_runner,
+    split_show_records,
+)
 
 #: The five sections, in output order. Fixed: the brief is diffed between runs.
 SECTIONS: tuple[str, ...] = ("flags", "units", "registry", "ledger", "calendar")
@@ -466,41 +471,21 @@ def parse_unit_names(stdout: str) -> list[str]:
     return names
 
 
-def split_show_records(stdout: str) -> list[dict[str, str]]:
-    """Split a multi-unit ``systemctl show`` answer into one property map per unit.
+def parse_show(stdout: str, scope: str) -> tuple[list[UnitState], int]:
+    """Per-unit records from ``systemctl show``, as :class:`UnitState`.
 
-    systemd prints each unit's properties in ITS order, not the requested one,
-    and omits properties the unit type has no value for — so ``Id`` lands
-    mid-block, after a timer's ``NextElapseUSecRealtime`` or a service's
-    ``ExecMainStartTimestamp``. Splitting on "the next ``Id``" therefore hands
-    each unit's LEADING properties to the unit before it: on gmk 2026-09-10 that
-    gave a timer a service's start stamp and stripped 32 running services of
-    their MainPID. Units are separated by a blank line (systemd ≥ 209), which
-    is the boundary used here; the ``Id`` heuristic is only the fallback for an
-    output that carries no blank lines at all.
+    Returns ``(units, records_without_id)``. The splitter itself lives in
+    :func:`sibyl.doctor.probes.units.split_show_records` — ONE parser for both
+    probes, because this module's copy was fixed for gmk's real property order
+    (``Id`` last) while the shipped ``units`` probe kept the broken ``Id``-
+    boundary split for a month (issue #2172). Two copies of a parser is two
+    chances to fix only one of them.
+
+    The second element is a count, not a silence: a block with no ``Id``
+    belongs to a unit this probe is not reporting on, and the caller has to be
+    able to say so.
     """
-    blocks = [b for b in re.split(r"\n\s*\n", stdout.strip()) if b.strip()]
-    records: list[dict[str, str]] = []
-    for block in blocks:
-        current: dict[str, str] = {}
-        for line in block.splitlines():
-            if "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            if key == "Id" and "Id" in current:
-                # No blank-line separators in this output: fall back to the Id
-                # boundary, accepting that leading properties may be misfiled.
-                records.append(current)
-                current = {}
-            current[key] = value
-        if current:
-            records.append(current)
-    return [r for r in records if "Id" in r]
-
-
-def parse_show(stdout: str, scope: str) -> list[UnitState]:
-    """Per-unit records from ``systemctl show``, as :class:`UnitState`."""
-    records = split_show_records(stdout)
+    records, records_without_id = split_show_records(stdout)
 
     units: list[UnitState] = []
     for record in records:
@@ -522,7 +507,7 @@ def parse_show(stdout: str, scope: str) -> list[UnitState]:
                 last_trigger=record.get("LastTriggerUSec", ""),
             )
         )
-    return units
+    return units, records_without_id
 
 
 def _unit_key(scope: str, name: str) -> str:
@@ -592,6 +577,10 @@ class _UnitsSnapshot:
     units: list[UnitState] = field(default_factory=list)
     problems: dict[str, str] = field(default_factory=dict)  # scope -> reason
     file_names: dict[str, set[str]] = field(default_factory=dict)  # scope -> names
+    # scope -> `systemctl show` blocks that carried properties but no Id. Kept
+    # apart from `problems`: the scope ANSWERED, so its units below are real —
+    # what is missing is the units those nameless blocks belonged to.
+    unnamed_records: dict[str, int] = field(default_factory=dict)
 
     @property
     def measurable(self) -> bool:
@@ -769,7 +758,10 @@ class StateProbe:
             if shown.timed_out or shown.returncode != 0:
                 snap.problems[scope] = _command_failure(shown, "show")
                 continue
-            snap.units.extend(parse_show(shown.stdout, scope))
+            shown_units, unnamed = parse_show(shown.stdout, scope)
+            snap.units.extend(shown_units)
+            if unnamed:
+                snap.unnamed_records[scope] = unnamed
         snap.units.sort(key=lambda u: (u.name, u.scope))
         self._units_cache = snap
         return snap
@@ -925,6 +917,7 @@ class StateProbe:
             "unmeasurable": classified,
             "unmeasurable_detail": dict(snap.problems),
             "unmeasurable_count": len(snap.problems),
+            "show_records_without_id": dict(snap.unnamed_records),
         }
         if not snap.measurable:
             return Finding(
@@ -949,6 +942,22 @@ class StateProbe:
                     f"{len(snap.units)} units read from the other scope; the {missing} scope "
                     "could not be read, so its units are absent below, not inactive — "
                     + ", ".join(f"{s}={why}" for s, why in sorted(classified.items()))
+                ),
+            )
+        if snap.unnamed_records:
+            total_unnamed = sum(snap.unnamed_records.values())
+            where = ", ".join(f"{s}={n}" for s, n in sorted(snap.unnamed_records.items()))
+            return Finding(
+                probe=self.name,
+                severity=Severity.ERROR,
+                headline=(
+                    f"units: INCOMPLETE ({total_unnamed} systemctl show record(s) carried no Id)"
+                ),
+                measured=measured,
+                inferred=(
+                    f"{len(snap.units)} units were named and are listed below; {total_unnamed} "
+                    f"`show` block(s) ({where}) had properties but no Id, so the units they "
+                    "describe are MISSING from this table, not inactive."
                 ),
             )
         collision = (

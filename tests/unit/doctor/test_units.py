@@ -12,6 +12,8 @@ at ~12.3 GiB with MemoryMax=infinity on a 58 GB box.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from sibyl.doctor.probe import Finding, Probe, Severity, SkipProbe
@@ -47,15 +49,25 @@ def show_block(
     sub: str = "running",
     pid: str = "4242",
 ) -> str:
-    """One unit's block of `systemctl show` output, in systemd's key=value form."""
+    """One unit's block of `systemctl show` output, in the order systemd prints it.
+
+    THE ORDER IS THE POINT. This helper used to put ``Id`` first, which is the
+    one order gmk never produces: systemd 257 prints properties in ITS order,
+    so ``MainPID``/``Memory*`` come BEFORE ``Id`` and ``ActiveState``/``SubState``
+    after it, with a blank line between units (see
+    ``fixtures/gmk_systemctl_show_user_2026-09-10.txt``). A fixture that led
+    with ``Id`` could not fail against a parser that split records on the next
+    ``Id`` — which is exactly how issue #2172 survived a green suite.
+    """
     return (
-        f"Id={unit}\n"
+        f"MainPID={pid}\n"
         f"MemoryCurrent={current}\n"
-        f"MemoryMax={memory_max}\n"
         f"MemoryHigh={memory_high}\n"
+        f"MemoryMax={memory_max}\n"
+        f"Id={unit}\n"
         f"ActiveState={active}\n"
         f"SubState={sub}\n"
-        f"MainPID={pid}\n"
+        "\n"
     )
 
 
@@ -616,6 +628,26 @@ def test_every_finding_carries_measured_values(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def id_first_block(unit: str, *, current: str, memory_max: str = "infinity") -> str:
+    """A block with ``Id`` FIRST and no trailing blank line.
+
+    The shape systemd < 209 produced, and the only shape in which the ``Id``
+    fallback can split correctly: when a manager both omits the blank line and
+    prints ``Id`` last, the boundary is genuinely ambiguous and the parser is
+    best-effort. Do not use this helper as the general fixture — see
+    ``show_block``.
+    """
+    return (
+        f"Id={unit}\n"
+        f"MemoryCurrent={current}\n"
+        f"MemoryMax={memory_max}\n"
+        f"MemoryHigh=infinity\n"
+        f"ActiveState=active\n"
+        f"SubState=running\n"
+        f"MainPID=4242\n"
+    )
+
+
 def test_show_output_is_split_per_unit_without_relying_on_blank_lines(tmp_path):
     """Some systemd versions omit the blank line between property blocks."""
     probe, _ = make_probe(
@@ -624,8 +656,8 @@ def test_show_output_is_split_per_unit_without_relying_on_blank_lines(tmp_path):
             [list_line("sibyl-paper-crypto.service"), list_line("sibyl-paper-nfl.service")]
         ),
         show=(
-            show_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES))
-            + show_block("sibyl-paper-nfl.service", current="104857600")
+            id_first_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES))
+            + id_first_block("sibyl-paper-nfl.service", current="104857600")
         ),
     )
 
@@ -770,3 +802,113 @@ class TestUnreadableHostRamCannotProduceAnAllClear:
             "the all-clear asserts the cap is below host RAM but does not carry "
             "host RAM in `measured`, so the claim cannot be re-checked"
         )
+
+
+# ---------------------------------------------------------------------------
+# Issue #2172: gmk prints `Id` LAST, so a record cannot end at the next `Id`
+# ---------------------------------------------------------------------------
+
+
+class TestRealGmkShowOutput:
+    """Parsed against a VERBATIM gmk dump, not a hand-written approximation.
+
+    Provenance of ``fixtures/gmk_systemctl_show_user_2026-09-10.txt``: captured
+    2026-09-10 by ``ssh gmk`` as user ``sibyl`` on host ``gmk``
+    (systemd 257.13-1~deb13u1), running exactly the argv
+    ``UnitsProbe._show_units`` builds::
+
+        systemctl --user show sibyl-dashboard.service sibyl-apns-notifier.service \
+            sibyl-daily-digest.service \
+            -p Id -p MemoryCurrent -p MemoryMax -p MemoryHigh \
+            -p ActiveState -p SubState -p MainPID
+
+    Nothing was reordered, reformatted or trimmed. The bug in #2172 IS a
+    property of the byte order, so a fixture that normalised it could not
+    catch it. This host has no systemd (``systemctl: not found``), so the
+    dump is replayed through the injected runner and nothing shells out.
+    """
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "gmk_systemctl_show_user_2026-09-10.txt"
+
+    # What the fixture actually says, keyed by unit — the assertions below are
+    # these bytes, not a re-derivation.
+    DASHBOARD = "sibyl-dashboard.service"
+    APNS = "sibyl-apns-notifier.service"
+    DIGEST = "sibyl-daily-digest.service"
+
+    def dump(self) -> str:
+        return self.FIXTURE.read_text(encoding="utf-8")
+
+    def test_fixture_is_the_shape_the_parser_must_survive(self):
+        """Guard the fixture itself: `Id` last, blank line between units."""
+        text = self.dump()
+        blocks = [b for b in text.strip().split("\n\n") if b.strip()]
+        assert len(blocks) == 3, "gmk separates units with a blank line"
+        for block in blocks:
+            keys = [line.split("=", 1)[0] for line in block.splitlines()]
+            assert keys[0] == "MainPID", f"expected MainPID first, got {keys[0]}"
+            assert keys.index("Id") == 4, f"expected Id at index 4, got {keys.index('Id')}"
+            assert keys[-1] == "SubState", "ActiveState/SubState follow Id on gmk"
+
+    def test_each_unit_keeps_its_own_pid_and_memory(self):
+        """The regression: properties must not slide onto the previous unit.
+
+        Under the `Id`-boundary split, ``sibyl-dashboard.service`` was reported
+        with ``sibyl-apns-notifier``'s 21 MB and pid 7119, and the LAST unit in
+        the dump lost its MainPID/Memory* entirely.
+        """
+        probe = UnitsProbe(runner=lambda argv, timeout: CommandResult(0))
+        units = {u.unit: u for u in probe._parse_show(self.dump())[0]}
+
+        assert list(units) == [self.DASHBOARD, self.APNS, self.DIGEST]
+
+        assert units[self.DASHBOARD].main_pid == 9942
+        assert units[self.DASHBOARD].current_raw == "9812504576"
+        assert units[self.DASHBOARD].max_raw == "infinity"
+        assert units[self.DASHBOARD].active_state == "active"
+        assert units[self.DASHBOARD].sub_state == "running"
+
+        assert units[self.APNS].main_pid == 7119
+        assert units[self.APNS].current_raw == "21778432"
+        assert units[self.APNS].max_raw == "536870912"
+
+        assert units[self.DIGEST].main_pid is None, "MainPID=0 is 'no process', not pid 0"
+        assert units[self.DIGEST].current_raw == "[not set]"
+        assert units[self.DIGEST].active_state == "failed"
+
+    def test_probe_attributes_the_9_8_gb_reading_to_the_dashboard(self, tmp_path):
+        """End-to-end, not just the helper: the finding must name the right unit."""
+        listing = "\n".join(
+            [
+                list_line(self.DASHBOARD),
+                list_line(self.APNS),
+                list_line(self.DIGEST, active="failed", sub="failed"),
+            ]
+        )
+        probe, _ = make_probe(tmp_path, listing=listing, show=self.dump())
+        findings = probe.run()
+
+        uncapped_large = [f for f in findings if f.measured.get("unit") == self.DASHBOARD]
+        assert uncapped_large, (
+            "the 9.8 GB uncapped reading was not attributed to sibyl-dashboard.service"
+        )
+        assert uncapped_large[0].measured["memory_current_bytes"] == 9812504576
+        assert not any(f.measured.get("unit") == self.APNS for f in findings), (
+            "the 21 MB capped unit must not be escalated"
+        )
+
+    def test_a_record_with_no_id_is_counted_not_dropped(self, tmp_path):
+        """A block systemd truncated is an error row, never a silent skip."""
+        headless = "MainPID=11\nMemoryCurrent=1024\nMemoryMax=infinity\n\n"
+        probe, _ = make_probe(
+            tmp_path,
+            listing=list_line("sibyl-paper-crypto.service"),
+            show=headless + show_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES)),
+        )
+        findings = probe.run()
+
+        host = findings[0]
+        assert host.measured["show_records_without_id"] == 1
+        anomalies = [f for f in findings if f.measured.get("records_without_id")]
+        assert anomalies, "a record with no Id vanished without a finding"
+        assert anomalies[0].severity >= Severity.WARN

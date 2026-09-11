@@ -498,7 +498,8 @@ class TestPureHelpers:
         as pid-less on gmk). Records are blank-line separated; ``Id`` is a key,
         not a boundary.
         """
-        units = parse_show(GMK_SHOW_OUTPUT, "system")
+        units, without_id = parse_show(GMK_SHOW_OUTPUT, "system")
+        assert without_id == 0
         assert [u.name for u in units] == [
             "sibyl-retrain-equities.timer",
             "sibyl-equities-paper.service",
@@ -519,11 +520,23 @@ class TestPureHelpers:
             "Id=sibyl-b.timer\nLoadState=loaded\nUnitFileState=disabled\nActiveState=inactive\n"
             "SubState=dead\nMainPID=0\n"
         )
-        units = parse_show(out, "user")
+        units, without_id = parse_show(out, "user")
+        assert without_id == 0
         assert [u.name for u in units] == ["sibyl-a.service", "sibyl-b.timer"]
         assert units[0].main_pid == 42 and units[0].is_running
         assert units[1].main_pid is None, "MainPID=0 is 'no process', not pid 0"
         assert units[1].is_timer and units[1].scope == "user"
+
+    def test_a_block_with_no_id_is_counted_not_dropped(self):
+        """The units it describes are missing from the table, and that is said."""
+        out = (
+            "MainPID=7\nActiveState=active\nSubState=running\n\n"
+            "MainPID=42\nId=sibyl-a.service\nLoadState=loaded\nUnitFileState=enabled\n"
+            "ActiveState=active\nSubState=running\n"
+        )
+        units, without_id = parse_show(out, "system")
+        assert [u.name for u in units] == ["sibyl-a.service"]
+        assert without_id == 1
 
 
 # ---------------------------------------------------------------------------

@@ -26,6 +26,7 @@ it.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -78,6 +79,59 @@ class CommandResult:
 
 
 Runner = Callable[[list[str], float], CommandResult]
+
+
+def split_show_records(stdout: str) -> tuple[list[dict[str, str]], int]:
+    """Split a multi-unit ``systemctl show`` answer into one property map per unit.
+
+    Returns ``(records, without_id)``: the records that carry an ``Id``, and a
+    COUNT of the blocks that carried properties but no ``Id``. The count is
+    returned rather than dropped because a block the parser cannot name is a
+    unit the caller is not measuring, and an unmeasured unit that vanishes
+    reads as a healthy one.
+
+    WHY NOT SPLIT ON ``Id``. systemd prints each unit's properties in ITS
+    order, not the order they were requested, and omits properties the unit
+    type has no value for — so ``Id`` lands mid-block, AFTER a service's
+    ``MainPID``/``MemoryCurrent`` or a timer's ``NextElapseUSecRealtime``.
+    Verbatim from gmk (systemd 257), 2026-09-10::
+
+        MainPID=9942
+        MemoryCurrent=9812504576
+        MemoryHigh=infinity
+        MemoryMax=infinity
+        Id=sibyl-dashboard.service
+        ActiveState=active
+        SubState=running
+
+    Closing a record at "the next ``Id``" therefore hands each unit's LEADING
+    properties to the unit BEFORE it and leaves the last unit with none: on gmk
+    that gave ``sibyl-dashboard`` the next daemon's pid and RSS, and the final
+    unit in every dump read as unmeasurable (issue #2172; the same bug was
+    caught and fixed in the ``state`` probe during PR #2171). Units are
+    separated by a blank line (systemd >= 209), which is the boundary used
+    here. The ``Id`` boundary survives only as the fallback for an output with
+    no blank lines at all — where, if ``Id`` is not first, the split is
+    genuinely ambiguous and this function is best-effort.
+    """
+    blocks = [b for b in re.split(r"\n\s*\n", stdout.strip()) if b.strip()]
+    records: list[dict[str, str]] = []
+    for block in blocks:
+        current: dict[str, str] = {}
+        for line in block.splitlines():
+            if "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            if key == "Id" and "Id" in current:
+                # No blank-line separators in this output: fall back to the Id
+                # boundary, accepting that leading properties may be misfiled.
+                records.append(current)
+                current = {}
+            current[key] = value
+        if current:
+            records.append(current)
+    identified = [r for r in records if "Id" in r]
+    return identified, len(records) - len(identified)
 
 
 def _default_runner(argv: list[str], timeout_seconds: float) -> CommandResult:
@@ -206,9 +260,11 @@ class UnitsProbe:
 
     def _show_units(self, units: list[str]) -> CommandResult:
         # One call for every unit rather than one call each: fewer chances to
-        # hang, and a single timeout budget. `Id` is requested so the response
-        # can be split back apart per unit without relying on blank-line
-        # separators, which vary by systemd version.
+        # hang, and a single timeout budget. `Id` is requested because it is the
+        # only property that NAMES the unit a block belongs to — it is not the
+        # record boundary (systemd prints it mid-block; see
+        # :func:`split_show_records`), and asking for it does not fix its
+        # position.
         return self._run(
             [
                 "systemctl",
@@ -255,19 +311,9 @@ class UnitsProbe:
                 names.append(token)
         return names, total
 
-    def _parse_show(self, stdout: str) -> list[_UnitMemory]:
-        records: list[dict[str, str]] = []
-        current: dict[str, str] = {}
-        for line in stdout.splitlines():
-            if "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            if key == "Id" and "Id" in current:
-                records.append(current)
-                current = {}
-            current[key] = value
-        if "Id" in current:
-            records.append(current)
+    def _parse_show(self, stdout: str) -> tuple[list[_UnitMemory], int]:
+        """Per-unit readings, plus the number of blocks that carried no ``Id``."""
+        records, without_id = split_show_records(stdout)
 
         parsed: list[_UnitMemory] = []
         for record in records:
@@ -289,7 +335,7 @@ class UnitsProbe:
                     high_bytes=_parse_bytes(high_raw),
                 )
             )
-        return parsed
+        return parsed, without_id
 
     def _read_meminfo(self) -> dict[str, int]:
         """Read MemTotal/MemAvailable in the kB the kernel actually prints.
@@ -408,8 +454,10 @@ class UnitsProbe:
                 )
             ]
 
-        units = self._parse_show(shown.stdout)
-        return self._assess(units, mem_total_kb, mem_available_kb, services_listed)
+        units, records_without_id = self._parse_show(shown.stdout)
+        return self._assess(
+            units, mem_total_kb, mem_available_kb, services_listed, records_without_id
+        )
 
     # ------------------------------------------------------------------
     # Assessment
@@ -421,15 +469,23 @@ class UnitsProbe:
         mem_total_kb: int | None,
         mem_available_kb: int | None,
         services_listed: int,
+        records_without_id: int = 0,
     ) -> list[Finding]:
         mem_total_bytes = mem_total_kb * 1024 if mem_total_kb else None
         running = [u for u in units if u.is_running]
 
         findings: list[Finding] = [
             self._host_finding(
-                mem_total_kb, mem_available_kb, services_listed, len(units), len(running)
+                mem_total_kb,
+                mem_available_kb,
+                services_listed,
+                len(units),
+                len(running),
+                records_without_id,
             )
         ]
+        if records_without_id:
+            findings.append(self._unnamed_records_finding(records_without_id, len(units)))
 
         unmeasurable = [u for u in running if u.current_bytes is None]
         measurable = [u for u in running if u.current_bytes is not None]
@@ -518,6 +574,7 @@ class UnitsProbe:
         services_listed: int,
         units_matching: int,
         units_running: int,
+        records_without_id: int = 0,
     ) -> Finding:
         measured: dict[str, object] = {
             "mem_total_kb": mem_total_kb,
@@ -527,6 +584,9 @@ class UnitsProbe:
             "units_matching_prefix": units_matching,
             "units_running": units_running,
             "low_headroom_share_threshold": _LOW_HEADROOM_SHARE,
+            # Rides on the host finding so the denominator can be checked: the
+            # counts above are over the units the parser could NAME.
+            "show_records_without_id": records_without_id,
         }
         if mem_total_kb and mem_available_kb is not None:
             share = mem_available_kb / mem_total_kb
@@ -652,6 +712,36 @@ class UnitsProbe:
             remedy=(
                 "Cap them from deploy/systemd-user/memorymax-drop-ins/. These are WARN "
                 "rather than CRITICAL only because of their current size."
+            ),
+        )
+
+    def _unnamed_records_finding(self, records_without_id: int, units_named: int) -> Finding:
+        """A ``show`` block the parser could not name is a hole in the census.
+
+        Never a silent skip: every count in this probe is over the units that
+        WERE named, so a dropped block quietly shrinks the denominator and the
+        missing daemon reads as absent rather than unmeasured.
+        """
+        return Finding(
+            probe=self.name,
+            severity=Severity.WARN,
+            headline=(
+                f"{_count(records_without_id, 'systemctl show record')} carried no Id "
+                "and could not be attributed to a unit"
+            ),
+            measured={
+                "records_without_id": records_without_id,
+                "units_named": units_named,
+            },
+            inferred=(
+                "records_without_id blocks of `systemctl show` output had properties "
+                "but no Id, so they belong to units this probe did not measure. Every "
+                "count in the other findings is over units_named only."
+            ),
+            remedy=(
+                "Re-run `systemctl --user show <units> -p Id -p MemoryCurrent ...` by hand: "
+                "a truncated or interleaved answer means the manager is under stress, "
+                "which is itself the diagnosis."
             ),
         )
 
