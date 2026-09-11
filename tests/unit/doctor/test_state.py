@@ -498,7 +498,8 @@ class TestPureHelpers:
         as pid-less on gmk). Records are blank-line separated; ``Id`` is a key,
         not a boundary.
         """
-        units = parse_show(GMK_SHOW_OUTPUT, "system")
+        units, anomalies = parse_show(GMK_SHOW_OUTPUT, "system")
+        assert anomalies.is_clean, "gmk's real output must parse with nothing left over"
         assert [u.name for u in units] == [
             "sibyl-retrain-equities.timer",
             "sibyl-equities-paper.service",
@@ -519,11 +520,28 @@ class TestPureHelpers:
             "Id=sibyl-b.timer\nLoadState=loaded\nUnitFileState=disabled\nActiveState=inactive\n"
             "SubState=dead\nMainPID=0\n"
         )
-        units = parse_show(out, "user")
+        units, anomalies = parse_show(out, "user")
         assert [u.name for u in units] == ["sibyl-a.service", "sibyl-b.timer"]
         assert units[0].main_pid == 42 and units[0].is_running
         assert units[1].main_pid is None, "MainPID=0 is 'no process', not pid 0"
         assert units[1].is_timer and units[1].scope == "user"
+        assert anomalies.unattributable == 0
+        assert anomalies.id_split_blocks == 1, (
+            "the split came from an Id, not a blank line — correct here only because "
+            "Id is printed FIRST, so it must be reported rather than served as measured"
+        )
+
+    def test_a_block_with_no_id_is_counted_not_dropped(self):
+        """The units it describes are missing from the table, and that is said."""
+        out = (
+            "MainPID=7\nActiveState=active\nSubState=running\n\n"
+            "MainPID=42\nId=sibyl-a.service\nLoadState=loaded\nUnitFileState=enabled\n"
+            "ActiveState=active\nSubState=running\n"
+        )
+        units, anomalies = parse_show(out, "system")
+        assert [u.name for u in units] == ["sibyl-a.service"]
+        assert anomalies.unattributable == 1
+        assert anomalies.id_split_blocks == 0
 
 
 # ---------------------------------------------------------------------------
@@ -808,6 +826,80 @@ class TestUnits:
         units = by_section(probe)["units"]
         assert units.severity is Severity.OK
         assert units.measured["user_units"] == 0
+
+    def test_clean_answer_does_not_take_the_incomplete_branch(self):
+        """Negative guard: INCOMPLETE must need an actual anomaly to fire."""
+        probe, _, _ = build(system=[running("sibyl-a.service", 1)], user=[])
+        units = by_section(probe)["units"]
+        assert units.severity is Severity.OK
+        assert units.measured["show_records_unattributable_by_scope"] == {}
+        assert units.measured["show_blocks_split_on_id_by_scope"] == {}
+        assert "INCOMPLETE" not in units.headline
+
+
+class TestUnitsSectionOnMalformedShowOutput:
+    """The SECTION, not just the parser — a consumer never driven is never tested.
+
+    ``parse_show`` returning an anomaly count is worth nothing if the section
+    that consumes it renders the same table as before. These drive
+    ``StateProbe._units`` through the real snapshot path with a fake systemctl
+    whose ``show`` answer is malformed in the two ways the splitter can detect.
+    """
+
+    def _probe(self, *, prefix: str = "", scope: str = "system"):
+        probe, systemd, _ = build(
+            system=[running("sibyl-a.service", 1)] if scope == "system" else [],
+            user=[running("sibyl-a.service", 1)] if scope == "user" else [],
+        )
+        inner = systemd.__call__
+
+        def runner(argv, timeout):
+            result = inner(argv, timeout)
+            if "show" in argv and prefix and ("--user" in argv) == (scope == "user"):
+                return CommandResult(result.returncode, prefix + result.stdout, result.stderr)
+            return result
+
+        probe._runner = runner
+        return probe
+
+    def test_a_block_naming_no_unit_makes_the_section_error_but_keeps_the_table(self):
+        probe = self._probe(prefix="MainPID=7\nActiveState=active\nSubState=running\n\n")
+        units = by_section(probe)["units"]
+
+        assert units.severity is Severity.ERROR
+        assert "INCOMPLETE" in units.headline
+        assert "name no unit" in units.headline
+        assert units.measured["show_records_unattributable_by_scope"] == {"system": 1}
+        assert units.measured["show_blocks_split_on_id_by_scope"] == {"system": 0}
+        assert [r["name"] for r in units.measured["units"]] == ["sibyl-a.service"], (
+            "the units that WERE named must stay in the table — an ERROR here means "
+            "'this table is incomplete', not 'discard this table'"
+        )
+        assert "do not discard them" in (units.inferred or "")
+        assert "MISSING from the table" in (units.inferred or "")
+
+    def test_a_dead_scope_does_not_shadow_the_malformed_one(self):
+        """Correlated failure: the manager that drops a scope also garbles the other."""
+        probe, systemd, _ = build(
+            system=[running("sibyl-a.service", 1)], user=[], fail_scopes=frozenset({"user"})
+        )
+        inner = systemd.__call__
+
+        def runner(argv, timeout):
+            result = inner(argv, timeout)
+            if "show" in argv and "--user" not in argv:
+                return CommandResult(0, "MainPID=7\nActiveState=active\n\n" + result.stdout)
+            return result
+
+        probe._runner = runner
+        units = by_section(probe)["units"]
+
+        assert units.severity is Severity.ERROR
+        assert "UNMEASURABLE in part" in units.headline, "a dead scope still outranks"
+        assert units.measured["show_records_unattributable_by_scope"] == {"system": 1}
+        assert "could not be placed" in (units.inferred or ""), (
+            "the malformed scope must still be named; the higher-ranking branch must not swallow it"
+        )
 
 
 # ---------------------------------------------------------------------------
