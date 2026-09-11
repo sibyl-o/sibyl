@@ -47,7 +47,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sibyl.doctor.probe import Finding, Severity
-from sibyl.doctor.probes.units import CommandResult, Runner, _default_runner
+from sibyl.doctor.probes.units import (
+    CommandResult,
+    Runner,
+    ShowAnomalies,
+    _default_runner,
+    split_show_records,
+)
 
 #: The five sections, in output order. Fixed: the brief is diffed between runs.
 SECTIONS: tuple[str, ...] = ("flags", "units", "registry", "ledger", "calendar")
@@ -466,41 +472,21 @@ def parse_unit_names(stdout: str) -> list[str]:
     return names
 
 
-def split_show_records(stdout: str) -> list[dict[str, str]]:
-    """Split a multi-unit ``systemctl show`` answer into one property map per unit.
+def parse_show(stdout: str, scope: str) -> tuple[list[UnitState], ShowAnomalies]:
+    """Per-unit records from ``systemctl show``, as :class:`UnitState`.
 
-    systemd prints each unit's properties in ITS order, not the requested one,
-    and omits properties the unit type has no value for — so ``Id`` lands
-    mid-block, after a timer's ``NextElapseUSecRealtime`` or a service's
-    ``ExecMainStartTimestamp``. Splitting on "the next ``Id``" therefore hands
-    each unit's LEADING properties to the unit before it: on gmk 2026-09-10 that
-    gave a timer a service's start stamp and stripped 32 running services of
-    their MainPID. Units are separated by a blank line (systemd ≥ 209), which
-    is the boundary used here; the ``Id`` heuristic is only the fallback for an
-    output that carries no blank lines at all.
+    Returns ``(units, anomalies)``. The splitter itself lives in
+    :func:`sibyl.doctor.probes.units.split_show_records` — ONE multi-unit
+    record splitter for both probes, because this module's copy was fixed for
+    gmk's real property order (``Id`` mid-block, after ``MainPID``) while the
+    shipped ``units`` probe kept the broken ``Id``-boundary split for a month
+    (issue #2172). Two copies of a parser is two chances to fix only one.
+
+    The anomalies are counts, not silence: a block the splitter could not place
+    is a unit this section is not reporting on, and the caller has to be able
+    to say so instead of serving a shorter table that reads as complete.
     """
-    blocks = [b for b in re.split(r"\n\s*\n", stdout.strip()) if b.strip()]
-    records: list[dict[str, str]] = []
-    for block in blocks:
-        current: dict[str, str] = {}
-        for line in block.splitlines():
-            if "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            if key == "Id" and "Id" in current:
-                # No blank-line separators in this output: fall back to the Id
-                # boundary, accepting that leading properties may be misfiled.
-                records.append(current)
-                current = {}
-            current[key] = value
-        if current:
-            records.append(current)
-    return [r for r in records if "Id" in r]
-
-
-def parse_show(stdout: str, scope: str) -> list[UnitState]:
-    """Per-unit records from ``systemctl show``, as :class:`UnitState`."""
-    records = split_show_records(stdout)
+    records, anomalies = split_show_records(stdout)
 
     units: list[UnitState] = []
     for record in records:
@@ -522,7 +508,7 @@ def parse_show(stdout: str, scope: str) -> list[UnitState]:
                 last_trigger=record.get("LastTriggerUSec", ""),
             )
         )
-    return units
+    return units, anomalies
 
 
 def _unit_key(scope: str, name: str) -> str:
@@ -585,6 +571,38 @@ def _default_hostname() -> str:
     return socket.gethostname()
 
 
+def _anomaly_headline(anomalies: Mapping[str, ShowAnomalies]) -> str:
+    """The two anomaly counts, summed across scopes, as an operator phrase."""
+    unattributable = sum(a.unattributable for a in anomalies.values())
+    split = sum(a.id_split_blocks for a in anomalies.values())
+    parts = []
+    if unattributable:
+        parts.append(f"{unattributable} show block(s) name no unit")
+    if split:
+        parts.append(f"{split} show block(s) cut at an Id, not a blank line")
+    return "; ".join(parts)
+
+
+def _anomaly_clause(anomalies: Mapping[str, ShowAnomalies]) -> str:
+    """Per-scope anomaly detail, or "" when every scope's answer was clean.
+
+    Appended to whichever branch fires so the fact is never shadowed by a
+    higher-ranking one: a scope that failed and a scope that answered
+    malformed are correlated, not alternatives.
+    """
+    if not anomalies:
+        return ""
+    detail = ", ".join(
+        f"{scope}: {a.unattributable} unattributable, {a.id_split_blocks} split-on-Id"
+        for scope, a in sorted(anomalies.items())
+    )
+    return (
+        f". Separately, part of the `show` answer could not be placed ({detail}) — "
+        "an unattributable block is a unit MISSING from the table below, and a block "
+        "cut at an Id may have filed one unit's properties under another."
+    )
+
+
 @dataclass
 class _UnitsSnapshot:
     """Both scopes' units plus the reasons any scope could not be read."""
@@ -592,6 +610,11 @@ class _UnitsSnapshot:
     units: list[UnitState] = field(default_factory=list)
     problems: dict[str, str] = field(default_factory=dict)  # scope -> reason
     file_names: dict[str, set[str]] = field(default_factory=dict)  # scope -> names
+    # scope -> what that scope's `systemctl show` answer could not yield. Kept
+    # apart from `problems`: the scope ANSWERED, so the units listed from it are
+    # real — what is unreliable is the completeness (unattributable blocks) or
+    # the per-unit attribution (blocks split at an Id) of that answer.
+    anomalies: dict[str, ShowAnomalies] = field(default_factory=dict)
 
     @property
     def measurable(self) -> bool:
@@ -769,7 +792,10 @@ class StateProbe:
             if shown.timed_out or shown.returncode != 0:
                 snap.problems[scope] = _command_failure(shown, "show")
                 continue
-            snap.units.extend(parse_show(shown.stdout, scope))
+            shown_units, anomalies = parse_show(shown.stdout, scope)
+            snap.units.extend(shown_units)
+            if not anomalies.is_clean:
+                snap.anomalies[scope] = anomalies
         snap.units.sort(key=lambda u: (u.name, u.scope))
         self._units_cache = snap
         return snap
@@ -924,6 +950,16 @@ class StateProbe:
             "units": [u.as_row() for u in snap.units],
             "unmeasurable": classified,
             "unmeasurable_detail": dict(snap.problems),
+            # `unmeasurable_*` above is ONLY "scopes that did not answer". These
+            # two are the other way a section is incomplete: the scope answered,
+            # but part of its answer could not be placed. Per scope, because a
+            # unit name alone cannot say which manager reported it.
+            "show_records_unattributable_by_scope": {
+                scope: a.unattributable for scope, a in sorted(snap.anomalies.items())
+            },
+            "show_blocks_split_on_id_by_scope": {
+                scope: a.id_split_blocks for scope, a in sorted(snap.anomalies.items())
+            },
             "unmeasurable_count": len(snap.problems),
         }
         if not snap.measurable:
@@ -938,6 +974,10 @@ class StateProbe:
                     + ". Expected on a macOS dev box; on gmk it is a fault."
                 ),
             )
+        # A scope that did not answer outranks a scope that answered badly, so
+        # this branch comes first — but it must not swallow the other fact: a
+        # manager under enough stress to fail one scope is exactly when the
+        # other scope's answer comes back malformed.
         if snap.problems:
             missing = ", ".join(sorted(snap.problems))
             return Finding(
@@ -946,9 +986,23 @@ class StateProbe:
                 headline=f"units: UNMEASURABLE in part ({missing} scope unreadable)",
                 measured=measured,
                 inferred=(
-                    f"{len(snap.units)} units read from the other scope; the {missing} scope "
-                    "could not be read, so its units are absent below, not inactive — "
+                    f"system_units + user_units = {len(snap.units)} units read from the other "
+                    f"scope; the {missing} scope could not be read, so its units are absent "
+                    "below, not inactive — "
                     + ", ".join(f"{s}={why}" for s, why in sorted(classified.items()))
+                    + _anomaly_clause(snap.anomalies)
+                ),
+            )
+        if snap.anomalies:
+            return Finding(
+                probe=self.name,
+                severity=Severity.ERROR,
+                headline=f"units: INCOMPLETE ({_anomaly_headline(snap.anomalies)})",
+                measured=measured,
+                inferred=(
+                    f"system_units + user_units = {len(snap.units)} units WERE named and are "
+                    "listed below — do not discard them; `LoadState=not-found` units are in "
+                    "neither count." + _anomaly_clause(snap.anomalies)
                 ),
             )
         collision = (

@@ -26,6 +26,7 @@ Layers:
 | `check_smoke_paths.sh` | deploy smoke-test path rot (DEP-2) | ✅ | ✅ | ci.yml `workflow-lint` |
 | `check_portal_api_drift.py` | OpenAPI spec ↔ FastAPI route drift | — | ✅ | test.yml `lint` |
 | `check_observability_pairs.py` | write-path-only observability tables | ✅ | ✅ | test.yml `lint` |
+| `check_civil_day_basis.py` | civil days derived without naming a calendar (ADR-029); ratchet over `scripts/civil_baseline.txt` | — | ✅ | test.yml `lint` |
 | `check_test_api_drift.py` | stale `monkeypatch.setattr` targets | ✅ | ✅ | test.yml `lint` |
 | `check_innerhtml_escapes.py` | unescaped `${...}` → innerHTML XSS | — | ✅ | test.yml `lint` |
 | `check_panes_against_routes.py` | portal `/api/...` URLs with no route | ✅ | ✅ | test.yml `lint` |
@@ -67,20 +68,44 @@ Rules the hook applies (`panel_verdict_for_head`):
   could post the line and then merge.
 
   **Where to set it.** The hook is spawned by the Claude Code harness, not by a
-  login shell, so it reads whatever environment the harness hands it. Two places
-  work:
+  login shell, so it reads whatever environment the harness hands it. Three
+  places work, and they do NOT have the same strength against the agent this
+  gate exists to guard:
 
-  1. `.claude/settings.json`, under the **top-level `"env"` key** — the settings
-     reference describes `env` as "Set environment variables for every session
-     and its subprocesses", and the env-vars page adds "Claude Code writes each
-     `env` entry into the process environment, replacing the value inherited from
-     the shell". Confirmed against Claude Code 2.1.265.
+  1. **Export it from the shell profile that launches `claude`** — the
+     high-assurance path. A child process cannot rewrite its parent's
+     environment, so a guarded agent cannot widen the allowlist it is being
+     judged by. Prefer this whenever the gate is load-bearing.
+
+  2. **`.claude/settings.local.json`, under the top-level `"env"` key** — the
+     operator-convenience path, and where this machine sets it. Same harness
+     merge as `settings.json` below, but the file is gitignored (`.gitignore`
+     line 11), so the value stays on the machine whose operator vouches and the
+     repo keeps shipping the allowlist unset.
 
      ```json
      { "env": { "SIBYL_PANEL_AUTHORS": "<reviewer-github-login>" } }
      ```
 
-  2. Otherwise export it from the shell profile that launches `claude`.
+     Gitignored means `git worktree add` cannot materialise it, so
+     `scripts/new-claude-session.sh` **copies** this file into each new worktree
+     (never over an existing one, and never into a worktree whose own
+     `.gitignore` does not ignore the path) — without that, every
+     one-worktree-per-session merge would block on an unset allowlist.
+
+     **Residual, stated not closed:** this file is writable by the agent and
+     read by no test, so an agent that edits it widens its own allowlist with no
+     tracked diff and no CI signal — weaker than option 1 on exactly the property
+     the allowlist is for. Option 3 is at least visible in a diff and pinned
+     unset by a test. Use option 1 if that matters on your machine.
+
+  3. `.claude/settings.json`, under the **top-level `"env"` key** — the settings
+     reference describes `env` as "Set environment variables for every session
+     and its subprocesses", and the env-vars page adds "Claude Code writes each
+     `env` entry into the process environment, replacing the value inherited from
+     the shell". Confirmed against Claude Code 2.1.265. **Committing a value here
+     is the wrong move** — see the next paragraph, and note that
+     `test_t11_the_repo_ships_the_allowlist_unset` fails when you do.
 
   **This repo ships it UNSET, deliberately** — a value committed here would vouch
   for whoever it named on every machine that checks the repo out, and the whole

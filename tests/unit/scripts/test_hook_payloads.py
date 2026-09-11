@@ -355,6 +355,76 @@ def test_settings_registers_the_reinject_hook_for_all_three_sources() -> None:
     assert matchers == ["startup|resume|compact"]
 
 
+# ── PR #2175: the live-state entry is a CONTRACT, not a preference ──
+#
+# The panel's answer to "name a mutation that survives": flip the new entry's
+# matcher from "startup|compact" to "startup". The JSON stays valid, every other
+# test stays green, `just pre-push` stays green -- and compact-time live-state
+# injection silently disappears, which is the case the hook exists for (a
+# compaction is exactly when the session has lost its state). Nothing read the
+# settings file for this entry, so nothing could notice.
+
+
+def _live_state_group() -> dict:
+    settings = json.loads((_SCRIPTS.parent / ".claude" / "settings.json").read_text())
+    groups = [
+        grp
+        for grp in settings["hooks"]["SessionStart"]
+        if any("session_start_state.sh" in h["command"] for h in grp["hooks"])
+    ]
+    assert len(groups) == 1, f"expected exactly one live-state group, got {len(groups)}"
+    return groups[0]
+
+
+def test_settings_pins_the_live_state_hook_contract() -> None:
+    """Matcher, command and timeout are the wiring PR #2171's body specified."""
+    grp = _live_state_group()
+    assert grp.get("matcher") == "startup|compact"
+    (hook,) = grp["hooks"]
+    assert hook["type"] == "command"
+    assert hook["command"] == (
+        "SIBYL_STATE_HOST=gmk $CLAUDE_PROJECT_DIR/scripts/session_start_state.sh"
+    )
+    # 25 > the script's own 20 s watchdog, so the script's one-line fallback
+    # wins over the harness cutting it off mid-write.
+    assert hook["timeout"] == 25
+
+
+def test_the_live_state_hook_did_not_displace_the_existing_entries() -> None:
+    """Hook arrays are additive. A third element must not cost us the first two."""
+    settings = json.loads((_SCRIPTS.parent / ".claude" / "settings.json").read_text())
+    commands = [h["command"] for grp in settings["hooks"]["SessionStart"] for h in grp["hooks"]]
+    assert any(c.endswith("session_start_assert.sh") for c in commands)
+    assert any("show_recent_plans.sh" in c for c in commands)
+    assert any(c.endswith("_claude_compact_reinject.sh") for c in commands)
+    assert any("session_start_state.sh" in c for c in commands)
+
+
+def test_the_live_state_script_is_executable() -> None:
+    """The hook runs the script by PATH, not `bash <script>`, so the mode is load-bearing.
+
+    The local verification run used `bash scripts/session_start_state.sh`, which
+    bypasses the exec bit entirely -- so the run that "proved" the hook works
+    could not have caught a 126.
+    """
+    assert os.access(_SCRIPTS / "session_start_state.sh", os.X_OK)
+
+
+def test_the_local_settings_file_stays_gitignored() -> None:
+    """docs/CI_GATES.md sends the operator's SIBYL_PANEL_AUTHORS value here.
+
+    The whole reason that is safe is that the file never enters the repo; if it
+    stopped being ignored, the next `git add -A` would commit an allowlist that
+    vouches for one login on every machine that checks the repo out.
+    """
+    proc = subprocess.run(
+        ["git", "check-ignore", "-q", ".claude/settings.local.json"],
+        cwd=_SCRIPTS.parent,
+        capture_output=True,
+    )
+    assert proc.returncode == 0, ".claude/settings.local.json is no longer gitignored"
+
+
 # ── round 3, T14/O2: the reconstruction, and the fail-open behind it ─
 
 

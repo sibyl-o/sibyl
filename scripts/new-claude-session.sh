@@ -129,6 +129,55 @@ git -C "$worktree_dir" config --worktree commit.gpgsign false
 git -C "$worktree_dir" config --worktree tag.gpgsign false
 echo "  ✓ commit signing disabled (claude/* worktree convention — re-sign at merge)"
 
+# Carry the per-machine Claude settings into the worktree.
+#
+# `.claude/settings.local.json` is gitignored (`.gitignore` line 11, added
+# 7f01c847e / 2026-03-08), so `git worktree add` cannot materialise it — a fresh
+# worktree starts with the machine-local `env` block missing. That is
+# load-bearing: the merge predicate (`scripts/_claude_action_predicates.py`,
+# PR #2169) reads `SIBYL_PANEL_AUTHORS` from the harness environment and fails
+# CLOSED when unset, and `docs/CI_GATES.md` names this file as where an operator
+# sets it. Without this copy every worktree session is refused at `gh pr merge`.
+#
+# Source is the checkout that RAN this helper ($main_repo = $0/..), normally the
+# primary. A chained bootstrap from inside a worktree therefore seeds the child
+# from THAT worktree's copy, session-local permission grants included.
+#
+# A COPY, not a symlink: a session may add worktree-specific permissions, and a
+# symlink would write those back into the source checkout (and every other
+# worktree sharing it). `cp` dereferences a symlinked source deliberately — never
+# `cp -a`/`-d` — so the destination is a real file, and its mode is the source's
+# narrowed by umask, never widened.
+#
+# Two guards, each closing a way the copy could do harm:
+#   * `! -e && ! -L` on the destination — never overwrite. `-L` is not idle:
+#     `-e` follows symlinks, so a DANGLING symlink reads as absent and `cp`
+#     writes straight THROUGH it to whatever it points at (reproduced).
+#   * `check-ignore` — the whole "these bytes cannot be committed" argument is the
+#     WORKTREE's own `.gitignore`, and `$base` is caller-supplied. Off a base that
+#     predates 2026-03-08 the path is not ignored and a plain `git add -A` would
+#     sweep the operator's env block into a commit. There, don't copy — say why.
+#
+# The two overlap on purpose. `check-ignore` is INDEX-AWARE (verified, git
+# 2.50.1): a TRACKED path that matches the pattern is reported NOT ignored, which
+# is the right answer to "would a commit from here carry these bytes?" — and
+# since a symlink can only reach a fresh worktree by being tracked in the base,
+# either guard alone already refuses that case. Keep both.
+local_settings_rel=".claude/settings.local.json"
+local_settings_src="$main_repo/$local_settings_rel"
+local_settings_dst="$worktree_dir/$local_settings_rel"
+if [[ -f "$local_settings_src" && ! -e "$local_settings_dst" && ! -L "$local_settings_dst" ]]; then
+    if git -C "$worktree_dir" check-ignore -q -- "$local_settings_rel"; then
+        mkdir -p "$(dirname "$local_settings_dst")"
+        cp "$local_settings_src" "$local_settings_dst"
+        echo "  ✓ $local_settings_rel copied from $main_repo (per-machine, gitignored)"
+    else
+        echo "  ⚠ $local_settings_rel NOT copied: base '$base' does not ignore it," >&2
+        echo "    so a plain 'git add -A' in this worktree would commit your env block." >&2
+        echo "    Export SIBYL_PANEL_AUTHORS in the shell instead — docs/CI_GATES.md." >&2
+    fi
+fi
+
 # Write per-worktree session metadata
 created_at=$(date -Iseconds)
 cat > "$worktree_dir/.claude-session.json" <<EOF
