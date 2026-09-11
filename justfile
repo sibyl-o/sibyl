@@ -184,11 +184,15 @@ pre-push: check
     uv run python scripts/check_observability_pairs.py
     uv run python scripts/check_risk_pct_units.py
     uv run python scripts/check_civil_day_basis.py
-    # ADR-029 second clock: the ci.yml `tz-eastern` job's file selection is
+    # ADR-029 second clock: the ci.yml `tz-utc` job's file selection is
     # grep-derived, so the way it rots is by SHRINKING. This predicate is
-    # sub-second. The leg's pytest run is deliberately NOT mirrored here: this
-    # host is already on America/New_York, so a local run IS the Eastern clock
-    # — the clock a Mac worktree is missing is UTC, not Eastern.
+    # sub-second. The leg's pytest run is deliberately NOT mirrored here — on an
+    # Eastern workstation (gmk, and the operator's Mac) a local run reproduces
+    # the `test` shards' clock, not `tz-utc`'s, so mirroring it would cost
+    # minutes and prove nothing. To reproduce the leg by hand on such a host:
+    #   TZ=UTC uv run pytest $(uv run python scripts/select_tz_sensitive_tests.py) -q
+    # On a workstation that is NOT Eastern, neither CI clock is reproduced
+    # locally and both are worth running by hand.
     uv run python scripts/select_tz_sensitive_tests.py --check
     uv run python scripts/check_prereg_collisions.py
     uv run python scripts/check_test_api_drift.py

@@ -92,10 +92,30 @@ class TestSelection:
         )
         assert sel.selected(root) == []
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            # The alias the repo actually uses: sibyl/risk/kill_switch.py does
+            # `from datetime import date as _date`. `\bdate\.today\(` does NOT
+            # match this — `_` is a word character, so there is no boundary
+            # before `date` — which would have excused the single most likely
+            # spelling of the defect this whole leg exists for. Panel round 1.
+            "d = _date.today()\n",
+            "d = dt.now()\n",
+            "d = dt.date.today()\n",
+            "ts = time.localtime()\n",
+        ],
+    )
+    def test_the_aliased_ambient_spellings_are_selected(self, tmp_path, body):
+        root = _tree(tmp_path, {"test_x.py": body})
+        assert [p.name for p in sel.selected(root)] == ["test_x.py"], (
+            f"aliased ambient spelling escaped the selection: {body!r}"
+        )
+
     def test_reasons_explains_each_match(self, tmp_path):
         root = _tree(tmp_path, {"test_x.py": "d = date.today()\ntz = ZoneInfo('UTC')\n"})
         why = sel.reasons(sel.selected(root)[0])
-        assert "host-zone civil day" in why
+        assert any("host-zone civil day" in w for w in why)
         assert "constructs a zone" in why
 
 

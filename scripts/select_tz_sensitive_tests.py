@@ -5,11 +5,9 @@ WHY THIS EXISTS
 ---------------
 
 ADR-029: a civil day is a function of (instant, calendar), and Python's ``date``
-keeps the result and discards the calendar. On this deployment "today" is three
-different days — Python ``date.today()`` resolves to ``America/New_York`` (the
-host zone), a Postgres day cast to UTC, and CI to UTC because no workflow sets
-``TZ`` (verified 2026-09-11: ``rg -n "TZ" .github/workflows/`` returned no
-matches).
+keeps the result and discards the calendar. On this deployment "today" is two
+different days in Python and Postgres: ``date.today()`` resolves to
+``America/New_York`` and a Postgres day coercion to UTC.
 
 (The two Postgres spellings are named in ``TOKENS`` below rather than here: this
 file is under ``check_civil_day_basis.py``'s scan roots, and writing them in
@@ -18,10 +16,25 @@ baseline. The gate is right to be literal-minded; the docstring can bend.)
 
 Every time-basis defect fixed in the week of 2026-09-05 — the NFL week, the FOMC
 features, the kill-switch day, the Festina decision price — was a disagreement
-between two of those clocks. CI could not have caught any of them, because CI
-only ever ran one clock. The ``tz-eastern`` job in ci.yml runs this selection
-again under ``TZ=America/New_York`` so the *difference* between the two clocks is
-what gets tested, not just one of them.
+between two clocks, and CI could not have caught one of them, because CI only
+ever ran a single calendar.
+
+WHICH calendar took some finding, and the answer inverted this whole file. The
+natural assumption is that CI is UTC, on the grounds that no workflow sets
+``TZ``. That is true of a GitHub-hosted runner and FALSE here: these are
+self-hosted runners on gmk, gmk is ``America/New_York``, and an unset ``TZ``
+inherits it. Verified 2026-09-11 — ``timedatectl show -p Timezone`` on gmk
+returns ``America/New_York``; ``systemctl --user show -p Environment
+gh-runner-2.service`` lists no ``TZ``; and ``/proc/<MainPID>/environ`` for the
+live runner contains no ``TZ`` entry.
+
+So CI, gmk and the operator's Mac are all Eastern, and the calendar nothing runs
+is UTC. The ``tz-utc`` job in ci.yml runs this selection under ``TZ=UTC`` so the
+*difference* between the two calendars is what gets tested, not just one of
+them; the ``test`` shards pin ``TZ=America/New_York`` to declare the clock they
+already had. An Eastern-basis day accidentally taken from the ambient clock is
+what this buys: without the UTC leg every machine in the project agrees with
+that bug.
 
 HOW THE SELECTION IS MADE
 -------------------------
@@ -56,10 +69,13 @@ they fail when it stops being true.
 Run::
 
     python scripts/select_tz_sensitive_tests.py           # print the selection
-    python scripts/select_tz_sensitive_tests.py --check   # exit 1 if it shrank
+    python scripts/select_tz_sensitive_tests.py --check   # exit 1 below FLOOR
+                                                          # or on a lost anchor
+    python scripts/select_tz_sensitive_tests.py --floor   # print FLOOR
 
-Wired into ci.yml's ``tz-eastern`` job (prints the selection, which the job feeds
-to pytest) and its ``workflow-lint`` job (``--check``).
+Wired into ci.yml's ``tz-utc`` job (prints the selection, which the job feeds to
+pytest, and ``--floor``, which that job asserts against before running anything)
+and its ``workflow-lint`` job (``--check``).
 """
 
 from __future__ import annotations
@@ -89,10 +105,19 @@ TOKENS: tuple[tuple[str, str], ...] = (
     (r"\.tz_localize\b", "attaches/strips a pandas zone"),
     (r"\.tz_convert\b", "converts a pandas zone"),
     # --- Ambient-clock spellings: these read the HOST zone directly. ---
-    (r"\bdate\.today\(", "host-zone civil day"),
-    (r"\bdatetime\.now\(\s*\)", "bare now() — naive, host zone"),
+    # NOTE the deliberate absence of a leading \b on the two `.today(`/`.now()`
+    # patterns. `_` is a word character, so `\bdate\.today\(` does NOT match
+    # `_date.today()` — and `_date` is exactly the alias
+    # `sibyl/risk/kill_switch.py` imports (`from datetime import date as _date`).
+    # A word boundary there would have excused the single most likely spelling
+    # of this defect in this repo. Pinned by test_select_tz_sensitive_tests.py.
+    (r"date\.today\(", "host-zone civil day (incl. the _date/dt aliases)"),
+    (r"\.today\(\s*\)", "ambient today() through any alias"),
+    (r"(?:datetime|dt)\.now\(\s*\)", "bare now() — naive, host zone"),
+    (r"\bnow\(\s*\)", "ambient now() through any alias"),
     (r"\butcnow\b", "naive UTC"),
     (r"\bfromtimestamp\(", "host zone unless tz= is passed"),
+    (r"\bmktime\b|\blocaltime\b", "time module, host zone"),
     (r"%Y-%m-%d", "date-only format — a civil day with no .date() call"),
     # --- SQL day coercion: resolves in the session timezone, which nothing pins.
     (r"::date\b", "SQL day coercion in the session zone"),
@@ -123,11 +148,16 @@ ANCHORS: tuple[str, ...] = (
     "tests/unit/test_host_clock_basis.py",
 )
 
-#: Measured 2026-09-11 on e649fd6d5 + this branch: the token scan selects 64
-#: files, which collect 2366 tests (2361 passed, 6 skipped, 0 serial-marked).
+#: Measured 2026-09-11 on e649fd6d5 + this branch: the token scan selects 77
+#: files, which collect 2836 tests (0 of them serial-marked).
+#:
 #: The floor sits well below that so ordinary churn — a test file merged into
 #: another, one token dropped from one file — does not red the gate, while a
-#: collapse, the shape that turns this leg into theatre, does.
+#: collapse, the shape that turns this leg into theatre, does. It is deliberately
+#: NOT a ratchet to the current count: that would red on every legitimate test
+#: deletion and would be edited away within a month. The targeted-hole case (the
+#: count stays healthy but the ONE file that discriminates stops being selected)
+#: is not the floor's job and is covered by ANCHORS above.
 FLOOR = 45
 
 
@@ -172,9 +202,23 @@ def reasons(path: Path) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--check", action="store_true", help="fail if the selection shrank")
+    ap.add_argument(
+        "--check",
+        action="store_true",
+        help="exit 1 if the selection is below FLOOR or has lost an anchor",
+    )
     ap.add_argument("--explain", action="store_true", help="print why each file matched")
+    ap.add_argument(
+        "--floor",
+        action="store_true",
+        help="print FLOOR and exit — so ci.yml asserts against this number "
+        "instead of keeping a second copy of it that can drift",
+    )
     args = ap.parse_args(argv)
+
+    if args.floor:
+        print(FLOOR)
+        return 0
 
     hits = selected()
     rel = [_rel(p) for p in hits]

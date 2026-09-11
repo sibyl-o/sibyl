@@ -5,18 +5,27 @@ WHAT THIS FILE IS FOR
 
 ADR-029 fixed four time-basis defects in the week of 2026-09-05 — the NFL week,
 the FOMC features, the kill-switch day, the Festina decision price. Every one was
-a disagreement between two clocks, and CI could not have caught any of them,
-because CI only ever ran one: no workflow sets ``TZ``, so GitHub Actions resolves
-``date.today()`` to UTC while the production host resolves it to
-``America/New_York``.
+a disagreement between two clocks, and CI could not have caught one of them,
+because CI only ever ran a single calendar.
 
-The fixes removed host-clock dependence by threading explicit instants through
-the code. That worked, and it was measured rather than assumed: on 2026-09-11 at
-``e649fd6d5``, the whole 64-file time-basis selection was run twice, once under
-``TZ=UTC`` and once under ``TZ=America/New_York``. Both reported *2361 passed, 6
-skipped*, and a testcase-by-testcase comparison of the two JUnit reports found
-**0 differing outcomes across 2367 testcases**. So a second-timezone CI leg
-containing only the PRE-EXISTING tests would be defending nothing whatsoever.
+WHICH calendar is the part that is easy to get backwards, and getting it
+backwards makes the whole exercise theatre. No workflow set ``TZ``, which on a
+GitHub-hosted runner would mean UTC. These runners are **self-hosted on gmk**,
+and gmk is ``America/New_York``, so an unset ``TZ`` inherits Eastern. Verified
+2026-09-11: ``timedatectl show -p Timezone`` on gmk returns
+``America/New_York``; ``systemctl --user show -p Environment
+gh-runner-2.service`` lists no ``TZ``; the live runner's
+``/proc/<MainPID>/environ`` contains no ``TZ`` entry. CI, production and the
+operator's laptop are therefore all on the SAME calendar, and the one nothing
+runs is UTC.
+
+The week's fixes removed host-clock dependence by threading explicit instants
+through the code. That worked, and it was measured rather than assumed: on
+2026-09-11 the time-basis selection was run under ``TZ=UTC`` and under
+``TZ=America/New_York``; both reported *2834 passed, 6 skipped*, and a
+testcase-by-testcase comparison of the two JUnit reports found **0 differing
+outcomes across 2840 testcases**. So a second-calendar CI leg containing only the
+PRE-EXISTING tests would be defending nothing whatsoever.
 
 This file is what it defends. It is deliberately the one place in the suite whose
 *inputs* run through the host zone, so that any regression of a day derivation
@@ -24,18 +33,19 @@ back to the ambient clock becomes a red test in exactly one of the two legs —
 and, crucially, in a DIFFERENT one depending on which calendar the derivation was
 supposed to use:
 
-===============================  ==================  ==================
-derivation regressed to the      under ``TZ=UTC``    under ``TZ=ET``
-host clock, with basis ...       (today's CI)        (the new leg)
-===============================  ==================  ==================
-``INTERNAL_UTC`` / ``VENUE_UTC``  GREEN — invisible   RED
-``KALSHI_ET`` / ``NYSE_SESSION``  RED                 GREEN — invisible
-===============================  ==================  ==================
+=================================  ===================  ==================
+derivation regressed to the        under ``TZ=ET``      under ``TZ=UTC``
+host clock, with basis ...         (`test` shards)      (the new `tz-utc`)
+=================================  ===================  ==================
+``KALSHI_ET`` / ``NYSE_SESSION``   GREEN — invisible    RED
+``INTERNAL_UTC`` / ``VENUE_UTC``   RED                  GREEN — invisible
+=================================  ===================  ==================
 
-The top row is why the leg exists: a UTC-basis day silently taken from the host
-clock is *invisible to CI forever* and wrong on gmk for four to five hours of
-every day. The bottom row is why the leg is an ADDITION and not a replacement —
-neither clock alone sees both rows. (Two-sided, always.)
+The top row is why the new leg exists. Every machine in this project — CI, gmk,
+the operator's Mac — is Eastern, so an Eastern-basis day quietly taken from the
+ambient clock agrees with all of them and is invisible *forever*. The bottom row
+is why the leg is an ADDITION and not a replacement: neither calendar alone sees
+both rows. (Two-sided, always.)
 
 WHY THE CLOCK IS FROZEN
 -----------------------
@@ -124,10 +134,11 @@ def _host_day_of(instant: dt.datetime) -> dt.date:
     return instant.astimezone().date()
 
 
-#: The two zones CI actually runs, keyed by their UTC offset at
-#: :data:`DISAGREEMENT`: the existing shards (UTC) and the new ``tz-eastern`` leg
-#: (EDT, since the frozen instant is in September — so this mapping does not move
-#: at the DST seam the way a "current offset" lookup would).
+#: The two calendars CI actually runs, keyed by their UTC offset at
+#: :data:`DISAGREEMENT`: the ``test`` shards (Eastern, hence EDT at a September
+#: instant) and the new ``tz-utc`` leg. Keyed at the FROZEN instant, not "now",
+#: so the mapping does not move at the DST seam the way a current-offset lookup
+#: would — a January run of this file still sees -4 here.
 _CI_LEGS: dict[dt.timedelta, dt.date] = {
     dt.timedelta(0): UTC_DAY,
     dt.timedelta(hours=-4): ET_DAY,
@@ -234,8 +245,10 @@ class TestTheKillSwitchDayIsNotTheHostDay:
     if ``_day_key`` goes back to an ambient derivation."""
 
     def test_a_utc_book_rolls_on_the_utc_day(self, monkeypatch):
-        """Crypto/internal books. A host-clock regression here is INVISIBLE to
-        the UTC leg — which is the entire argument for adding the Eastern one."""
+        """Crypto/internal books. A host-clock regression here is invisible to
+        the new UTC leg and caught by the Eastern `test` shards — so this row is
+        what the EXISTING gate keeps defending, and why the new leg is an
+        addition to it rather than a replacement for it."""
         ks = _frozen_kill_switch(monkeypatch, Basis.INTERNAL_UTC)
         assert ks.snapshot_state()["current_day"] == f"{UTC_DAY.isoformat()}@INTERNAL_UTC"
 
@@ -244,8 +257,10 @@ class TestTheKillSwitchDayIsNotTheHostDay:
         assert ks.snapshot_state()["current_day"] == f"{UTC_DAY.isoformat()}@VENUE_UTC"
 
     def test_an_eastern_book_rolls_on_the_eastern_day(self, monkeypatch):
-        """The mirror. A host-clock regression here is invisible to the EASTERN
-        leg, so this row is what the existing UTC leg keeps defending."""
+        """THE row the new leg exists for. A host-clock regression here is
+        invisible to every Eastern machine in the project — the `test` shards,
+        gmk, the operator's laptop — because all of them agree with the bug.
+        Only the UTC leg disagrees, so only the UTC leg can see it."""
         ks = _frozen_kill_switch(monkeypatch, Basis.KALSHI_ET)
         assert ks.snapshot_state()["current_day"] == f"{ET_DAY.isoformat()}@KALSHI_ET"
 
