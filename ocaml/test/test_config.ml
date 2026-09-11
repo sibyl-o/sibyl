@@ -263,6 +263,16 @@ let test_the_shipped_dx_configs_all_declare_a_basis () =
     ; "paper_alpaca_dx_full", "NYSE_SESSION"
     ; "paper_ibkr_dx", "CME_TRADE_DATE"
     ; "paper_crypto_dx", "VENUE_UTC"
+      (* Added #2182. The four above were the whole list, and they are not the
+         books this engine runs: `sibyl-dx-paper`'s ExecStart names
+         paper_alpaca_delta_hedge.toml, which appeared in no list and ran on UTC
+         for a day after the other four were declared. A per-file list cannot
+         notice the NEXT unnamed file, so the enumerating gate is
+         scripts/check_day_basis_declared.py, which derives the set from each
+         unit's ExecStart. Both are kept: this one pins the exact calendar a book
+         is seated on, through the engine's own resolver. *)
+    ; "paper_alpaca_delta_hedge", "NYSE_SESSION"
+    ; "paper_alpaca_covered_call", "NYSE_SESSION"
     ]
   in
   (* Probe for one of the FILES, not for a directory named configs/.

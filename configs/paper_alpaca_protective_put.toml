@@ -18,6 +18,9 @@ instruments = ["SPY", "QQQ", "IWM"]
 name = "protective_put"
 
 [risk]
+# Which civil day the daily-loss budget runs on.
+# US equity options on Alpaca, so the book's day is an NYSE session.
+day_basis = "NYSE_SESSION"
 initial_balance_cents = 1000000   # $10k Phase-4 micro base (== sleeve CAPITAL_BASE_CENTS)
 # Long puts against long equity: positive vega expected, bounded delta.
 max_abs_delta = 0.50

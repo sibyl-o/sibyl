@@ -184,6 +184,7 @@ pre-push: check
     uv run python scripts/check_observability_pairs.py
     uv run python scripts/check_risk_pct_units.py
     uv run python scripts/check_civil_day_basis.py
+    uv run python scripts/check_day_basis_declared.py --quiet
     uv run python scripts/check_prereg_collisions.py
     uv run python scripts/check_test_api_drift.py
     uv run python scripts/check_innerhtml_escapes.py
