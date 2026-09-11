@@ -879,7 +879,7 @@ let build_trading_context
        the resolved value to [Internal_utc], placed after an inlined resolution,
        kept every textual pin green while seating every dx book on UTC.
        test_civil_day.ml asserts this file binds no such local, so do not
-       introduce one here -- not even in a comment. *)
+       introduce one here -- not even in a comment.
 
        A typo in [risk.day_basis] raises inside [of_declared] and stops the book
        at startup rather than quietly seating it on a default calendar; an EMPTY
