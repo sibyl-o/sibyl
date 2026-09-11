@@ -2,12 +2,17 @@
 # One content fingerprint per line, sorted. A NEW fingerprint fails the
 # gate; a retired one is reported only. See check_civil_day_basis.py.
 #
-# Per-rule deadlines. After the date, the rule's count must be BELOW the
-# number recorded here, or the gate fails — a class-level schedule someone
-# can actually meet.
-# count:.date()=227
+# The per-rule counts below are what bounds two IDENTICAL lines in one
+# file, which share a fingerprint. The gate fails when a rule's live
+# count exceeds the number recorded here.
+#
+# Deadlines are OPTIONAL and none is set. Add `# until:<rule>=<date>` by
+# hand to put a rule on a clock; after that date the gate fails while ANY
+# site of that rule remains. This generator never invents one, so nothing
+# here forces the inventory to shrink until a human writes that line.
+# count:.date()=230
 # count:.dt.date=45
-# count:date-only strftime=129
+# count:date-only strftime=136
 # count:date.today=29
 # count:isoformat()[:10]=1
 # count:sql ::date=39
@@ -15,7 +20,7 @@
 # count:sql date_trunc('day')=1
 # count:tz_convert(None)=1
 # count:tz_localize(None)=30
-# generated: 2026-09-08
+# generated: 2026-09-11
 00b8dd527f6e94bf
 0159af31e12a31f1
 01ca3e99d0f1fca9
@@ -119,6 +124,7 @@
 3c966e0cc9996120
 3d003f1ab31491bb
 3d3a4670afd3efad
+3d6ce5f96a604f86
 3d8fb5d48141a87b
 3db6e34d937022de
 3dbb2e99e72f9864
@@ -214,6 +220,7 @@
 6f17180e93c0448d
 6f47ca3892cb75b6
 6fd2d537bf2181c3
+7013d8f9e7383949
 708938828753b547
 71347dd75db03e12
 71c4ef59fab680bb
@@ -241,6 +248,7 @@
 7f1f6359bd00fc3a
 7f5527a8186666b6
 7ff9397a47c269e5
+808857072420a932
 815c80a225b5c3ff
 83744d78d3fa7de8
 840633fa84e33d04
@@ -304,6 +312,7 @@ a5743e7707b0713c
 a69981e79c60f3ba
 a7f36ba5edeae4e6
 a8919322cff0929f
+a8a70fd204ce6a1f
 a8d733c8bb3f9e1e
 a94360e35ee5f02b
 a98e9cb085edd0f0
@@ -323,6 +332,7 @@ afb2efdebb1372bd
 b01f71ee1e0c7e34
 b0413fa17337f858
 b0a7a2bc88adb423
+b1436bfd64cb707f
 b158b9c02ce610df
 b186334e3accedfd
 b1a38ebc00dec4ab
@@ -399,6 +409,7 @@ db0e93a5184379a3
 db23a4c6c8e4cb59
 dd27ad2ed4a6c1f1
 dd529818e068e46a
+ddcc5965d74d9e0d
 de0ea9da6e6decb8
 de5c38e430e5795e
 deafc60ebe714a1f
@@ -451,6 +462,7 @@ f6e8f5ac3bf61112
 f715d40ac7e64162
 f749599136ddbfef
 f83250a3188a1163
+f8344f6b0f087028
 f874d52f8a03d63d
 f977fc72af41e529
 f9b9fd1da6b8ac56

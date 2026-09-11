@@ -25,6 +25,26 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "startup|resume|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/scripts/_claude_compact_reinject.sh",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "startup|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "SIBYL_STATE_HOST=gmk $CLAUDE_PROJECT_DIR/scripts/session_start_state.sh",
+            "timeout": 25
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -35,6 +55,11 @@
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/scripts/_claude_git_pretool.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/scripts/_claude_action_predicates.sh",
+            "timeout": 30
           }
         ]
       },
@@ -45,6 +70,16 @@
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/scripts/_claude_frozen_model_guard.sh",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/scripts/_claude_memory_write_gate.py",
+            "timeout": 10
           }
         ]
       }
@@ -60,6 +95,11 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/scripts/persist_nudge.sh 2>&1 | head -20 || true",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/scripts/citation_lint.py 2>&1 | head -30 || true",
             "timeout": 10
           }
         ]

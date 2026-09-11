@@ -68,6 +68,12 @@ class TestTheGateFires:
             ),
             ("x = ts.isoformat()[:10]\n", "isoformat()[:10]"),
             ("x = df.ts.dt.tz_localize(None)\n", "tz_localize(None)"),
+            # Both of these are claimed by the module docstring and neither had
+            # a fixture before panel round 2. The baseline records
+            # `count:tz_convert(None)=1`, so the shape is live in the tree —
+            # the null corpus could not have shown either detector still works.
+            ("import datetime as d\nx = d.datetime.today()\n", "datetime.today"),
+            ("x = df.ts.dt.tz_convert(None)\n", "tz_convert(None)"),
             ("x = df.ts.dt.date\n", ".dt.date"),
             ('q = "SELECT created_at::date FROM t"\n', "sql ::date"),
             ('q = "SELECT * FROM t WHERE d = CURRENT_DATE"\n', "sql CURRENT_DATE"),
@@ -85,6 +91,60 @@ class TestTheGateFires:
         loss window comes to reset at 20:00 ET, mid-slate."""
         src = 'import datetime as d\n_day = d.datetime.now(d.UTC).strftime("%Y-%m-%d")\n'
         assert "date-only strftime" in _rules(_tree(tmp_path, src))
+
+
+class TestTheKillSwitchShapeInEverySpelling:
+    """``strftime`` is not the only way to render a day, and it is not the most
+    natural one in new code.
+
+    Panel round 2: the flagship shape — the one the docstring calls "the single
+    most dangerous item in the inventory" — evaded the gate entirely when
+    written as an f-string, because a format spec is an ``ast.JoinedStr`` and
+    there is no ``Call`` node to visit at all. Two sibling spellings evaded for
+    their own reasons: ``str.format`` puts the format string in the RECEIVER
+    rather than an argument, and the builtin ``format`` is an ``ast.Name``
+    rather than an ``ast.Attribute``.
+
+    None of the three was listed under "WHAT IS HONESTLY OUT OF REACH", which
+    claims to enumerate the gaps so a green run is not mistaken for a clean
+    tree. A gate whose headline example is one keystroke from invisible is the
+    failure mode this corpus exists to prevent.
+    """
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            # f-string format spec — no Call node anywhere
+            'x = f"{ts:%Y-%m-%d}"\n',
+            # nested inside a larger f-string, which is how it actually appears
+            'x = f"run {name} on {ts:%Y-%m-%d} done"\n',
+            # str.format — the format string is the receiver, not an argument
+            'x = "{:%Y-%m-%d}".format(ts)\n',
+            'x = "{when:%Y-%m-%d}".format(when=ts)\n',
+            # the builtin — ast.Name, not ast.Attribute
+            'x = format(ts, "%Y-%m-%d")\n',
+        ],
+    )
+    def test_every_day_rendering_spelling_fires(self, tmp_path, source):
+        assert "date-only strftime" in _rules(_tree(tmp_path, source)), (
+            f"{source!r} renders a civil day and the gate did not see it"
+        )
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            # an instant, in the same spellings — must stay quiet
+            'x = f"{ts:%Y-%m-%dT%H:%M:%SZ}"\n',
+            'x = "{:%Y-%m-%d %H:%M}".format(ts)\n',
+            'x = format(ts, "%Y-%m-%d %H:%M:%S")\n',
+            # a format spec with no date field at all
+            'x = f"{value:.2f}"\n',
+            'x = f"{n:>10}"\n',
+            'x = f"{name}"\n',
+        ],
+    )
+    def test_an_instant_or_a_non_date_spec_stays_quiet(self, tmp_path, source):
+        assert _rules(_tree(tmp_path, source)) == [], source
 
 
 class TestTheGateDoesNotCryWolf:
@@ -184,6 +244,61 @@ class TestTheRatchet:
         base = "# until:.date()=2099-01-01\n" + "\n".join(f.fingerprint for f in findings) + "\n"
         (root / "scripts" / "civil_baseline.txt").write_text(base)
         assert gate.main(["--root", str(root), "--today", "2026-09-07"]) == 0
+
+
+class TestTheGateCanActuallyReportWhatItFound:
+    """Every other test in this file produces at most ONE new finding.
+
+    That is what hid a crash in the gate's primary path for a whole review
+    round: ``main()`` sorted the new findings, ``Finding`` is a frozen
+    dataclass without ``order=True``, and ``sorted`` only compares when it has
+    two or more elements. So the gate worked on every fixture and died with an
+    uncaught ``TypeError`` the moment a real tree handed it two violations —
+    exit 1 (BROKEN, "the gate could not run") instead of exit 2 with the NEW
+    lines, and nothing actionable for the author.
+
+    Found on the head that would merge: merging `main` added three new sites
+    and the gate crashed instead of naming them.
+    """
+
+    def test_two_new_findings_report_and_exit_2(self, tmp_path, capsys):
+        root = _tree(tmp_path, "x = a.date()\ny = b.date()\n", baseline="# baseline\n")
+        assert gate.main(["--root", str(root)]) == 2
+        err = capsys.readouterr().err
+        assert err.count("NEW ") == 2, err
+        assert "x = a.date()" in err and "y = b.date()" in err
+
+    def test_many_new_findings_across_files_report_and_exit_2(self, tmp_path, capsys):
+        root = _tree(tmp_path, "a1 = p.date()\na2 = q.date()\na3 = r.date()\n", baseline="# b\n")
+        (root / "src" / "sibyl" / "other.py").write_text("b1 = s.date()\nb2 = t.date()\n")
+        assert gate.main(["--root", str(root)]) == 2
+        assert capsys.readouterr().err.count("NEW ") == 5
+
+    def test_the_report_is_ordered_by_path_then_line(self, tmp_path, capsys):
+        """Sorting is what makes two runs of the gate diff cleanly. It has to be
+        a real ordering, not whatever `sorted` does with one element.
+
+        Asserted on the PARSED `(path, line)` pairs rather than on the rendered
+        strings. Panel round 3: comparing rendered lines only proves lexicographic
+        order, and lexicographic order is not the key — `foo.py:10` sorts before
+        `foo.py:2` as text while the key puts line 2 first. So the two-digit line
+        numbers below are the point of the fixture, not an accident.
+        """
+        root = _tree(
+            tmp_path, "\n".join(f"v{i} = a.date()" for i in range(12)) + "\n", baseline="# b\n"
+        )
+        (root / "src" / "sibyl" / "aaa.py").write_text("y = b.date()\n")
+        assert gate.main(["--root", str(root)]) == 2
+        lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("NEW ")]
+        pairs = []
+        for ln in lines:
+            loc = ln.split(maxsplit=2)[1]
+            path, _, num = loc.rpartition(":")
+            pairs.append((path, int(num)))
+        assert pairs == sorted(pairs), pairs
+        # the ordering the rendered strings would have got WRONG
+        assert [n for p, n in pairs if p.endswith("m.py")] == list(range(1, 13))
+        assert pairs[0][0].endswith("aaa.py")
 
 
 class TestABrokenGateIsNotACleanOne:
@@ -295,6 +410,61 @@ class TestTheSqlSpellingsThatWouldBecomeTheDodge:
         people that baselining is how you handle UTC."""
         src = "q = \"SELECT (created_at AT TIME ZONE 'UTC')::date FROM t\"\n"
         assert _rules(_tree(tmp_path, src)) == []
+
+    @pytest.mark.parametrize(
+        "zone",
+        [
+            "UTC",
+            "America/New_York",
+            # three segments — real IANA names this repo can plausibly reach
+            "America/Argentina/Buenos_Aires",
+            "America/Indiana/Indianapolis",
+            "America/Kentucky/Louisville",
+        ],
+    )
+    def test_every_real_zone_name_counts_as_zoned(self, tmp_path, zone):
+        """The same lesson as the bare `'UTC'` fix, one segment further out.
+
+        `_ZONED` allowed at most ONE slash, so the CORRECT form written with a
+        three-segment IANA name was reported as a violation. The only remedies
+        on offer were to change the zone — wrong — or to baseline a compliant
+        line, which is precisely the "baselining is how you handle correct
+        code" habit the bare-`'UTC'` comment was written to prevent. A gate
+        that fires on the form it recommends is training people to ignore it.
+        """
+        src = f"q = \"SELECT (created_at AT TIME ZONE '{zone}')::date FROM t\"\n"
+        assert _rules(_tree(tmp_path, src)) == [], zone
+
+    def test_a_multi_segment_zone_in_the_WRONG_order_still_fires(self, tmp_path):
+        """Widening the zone pattern must not widen what counts as correct: the
+        zone still has to sit inside the group the cast consumes."""
+        src = (
+            "q = \"SELECT created_at::date AT TIME ZONE 'America/Argentina/Buenos_Aires' FROM t\"\n"
+        )
+        assert "sql ::date" in _rules(_tree(tmp_path, src))
+
+
+class TestThePaddingFlagsRenderTheSameDay:
+    """`%-d` and `%_m` and `%0j` are the same date fields with different padding.
+
+    Panel round 3: the character class matched `%` immediately followed by the
+    directive, so every glibc/macOS padding flag slipped between them and the
+    whole string read as "not a date". `strftime("%-Y-%-m-%-d")` renders a civil
+    day and matched nothing.
+    """
+
+    @pytest.mark.parametrize("fmt", ["%-Y-%-m-%-d", "%_Y%_m%_d", "%0j", "%-j", "%-F"])
+    def test_a_padded_date_directive_still_fires(self, tmp_path, fmt):
+        src = f'import datetime as d\nx = d.datetime.now(d.UTC).strftime("{fmt}")\n'
+        assert "date-only strftime" in _rules(_tree(tmp_path, src)), fmt
+
+    @pytest.mark.parametrize("fmt", ["%Y %-H:%M", "%-Y-%-m-%-dT%-H:%-M", "%F %-I:%M %p"])
+    def test_a_padded_CLOCK_directive_still_excuses_an_instant(self, tmp_path, fmt):
+        """Widening the date pattern without widening the clock pattern would
+        turn a silence into noise on the very same expression: `%Y %-H:%M` is an
+        instant, and a clock pattern blind to `%-H` would call it a civil day."""
+        src = f'import datetime as d\nx = d.datetime.now(d.UTC).strftime("{fmt}")\n'
+        assert _rules(_tree(tmp_path, src)) == [], fmt
 
 
 class TestTheDateOnlyFormatsThatWereMissed:
