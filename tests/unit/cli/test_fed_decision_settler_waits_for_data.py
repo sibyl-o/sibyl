@@ -519,6 +519,61 @@ class TestTheObservationDayNamesItsBasis:
             C26: (False, 25.0),
         }, "a zoneless frame carries the same labels with the zone dropped, not no answer"
 
+    def test_the_zoneless_stamp_is_restored_to_UTC_and_not_to_some_other_zone(self, monkeypatch):
+        """Round 5 (GLM): the test above uses MIDNIGHT stamps, and a midnight stamp
+        restored to ANY zone lands on the same UTC day — so mutating
+        ``replace(tzinfo=UTC)`` to ``replace(tzinfo=ZoneInfo("America/New_York"))``
+        survived all 57 tests. Measured, not reasoned: the mutated tree ran
+        ``57 passed``.
+
+        A non-midnight zoneless stamp on the gate boundary separates them. The post
+        row is 22:00 on 2026-08-02, the last day inside ``_FED_POST_MAX_GAP_DAYS``:
+        restored to UTC it stays 2026-08-02 and resolves; restored to ET it becomes
+        2026-08-03 02:00Z — one day past the gate — and the contract would be
+        refused as a hole. UTC is the restoration the ingest's own convention
+        implies, so RESOLVED is the correct side.
+        """
+        macro = self._zoned([("2026-07-27 12:00", 3.63), ("2026-08-02 22:00", 3.88)], None)
+        result = self._settle(monkeypatch, macro, {H25})
+        assert list(result) == [(H25, True, 25.0)], (
+            "a zoneless 22:00 stamp restored to anything east of UTC crosses into "
+            "the next UTC day and falls outside _FED_POST_MAX_GAP_DAYS"
+        )
+
+    def test_the_PRE_side_is_converted_too_and_it_moves_a_settlement(self, monkeypatch):
+        """Round 5, 7/7 legs: every fixture above pins only the POST site.
+
+        ``_PRE`` is deliberately midday, so reverting ONLY
+        ``pre_day = _observation_day(pre_ts)`` to ``pre_ts.date()`` survived the whole
+        file. Measured, not reasoned: the mutated tree ran ``57 passed``.
+
+        The discriminating pre input is the ``_FED_PRE_MAX_GAP_DAYS`` boundary
+        (OpenAI's case, verified against the real provider). A pre row at
+        2026-07-21 23:30 ET is 2026-07-22 03:30Z:
+
+        * old ``.date()`` → 2026-07-21, gap to the 07-29 meeting is 8 > 7 →
+          UNRESOLVABLE, "a hole in the store";
+        * ``civil_day(..., INTERNAL_UTC)`` → 2026-07-22, gap 7 → RESOLVED, +25bp.
+
+        NOT the other pre gate. Two legs proposed pinning ``pre_day < meeting`` with a
+        23:30 stamp dated ``meeting - 1``; that gate is structurally immune and their
+        fixture is unreachable. ``_series_and_stamp`` localises the naive ``as_of``
+        into the FRAME's zone, so the pre cutoff is ``(meeting-1) 00:00`` frame-local
+        and an evening stamp on ``meeting-1`` is filtered out before any derivation
+        happens — ``latest_observation`` returns None for it, measured. Every row
+        that survives the cutoff has a UTC day of at most ``meeting-1``, so the UTC
+        reading can never push ``pre_day`` up onto the meeting.
+        """
+        macro = self._zoned(
+            [("2026-07-21 23:30", 3.63), ("2026-07-30 12:00", 3.88)], "America/New_York"
+        )
+        result = self._settle(monkeypatch, macro, {H25})
+        assert list(result) == [(H25, True, 25.0)], (
+            "the pre row is 2026-07-22 in UTC — exactly _FED_PRE_MAX_GAP_DAYS before "
+            "the meeting. Read in the frame's own zone it is 2026-07-21, one day too "
+            "far, and the contract is refused as a hole that is not there"
+        )
+
 
 class TestTheQuantizationBoundaryDoesNotSettleWrong:
     """The `.625` boundary — decided, not pinned (PR #2162 panel, 7/7).

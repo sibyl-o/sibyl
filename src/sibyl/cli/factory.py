@@ -17,6 +17,7 @@ Usage:
 
 from __future__ import annotations
 
+import datetime as _dt
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -4518,7 +4519,7 @@ _FED_STATUS_UNRESOLVABLE = "unresolvable"
 _FED_OBS_BASIS = Basis.INTERNAL_UTC
 
 
-def _observation_day(stamp: Any) -> Any:
+def _observation_day(stamp: _dt.datetime) -> _dt.date:
     """The day a DFF store row was observed on, read on ONE named basis.
 
     This replaces two bare ``.date()`` calls. ``.date()`` on an AWARE datetime
@@ -4544,6 +4545,16 @@ def _observation_day(stamp: Any) -> Any:
     45 open September rows until a daemon restart — round 2's transient-store
     defect exactly, through a new door. Restoring preserves the value the old
     ``.date()`` produced on this input; refusing would not.
+
+    The restore names ``UTC`` literally rather than ``_FED_OBS_BASIS.value.zone``,
+    and the two are deliberately independent: UTC is what the INGEST wrote, which
+    stays true whatever basis this settler later chooses to READ on. Re-pointing
+    the constant would then read naive and aware rows on the same basis from
+    different zones — correct, but only as long as this sentence is read with it.
+    (``pd.NaT`` is the one shape that reaches ``civil_day`` still naive —
+    ``NaT.replace(tzinfo=UTC)`` is ``NaT`` — and would raise. It cannot arrive:
+    ``NaT`` compares False against everything, so both provider lookups filter it
+    out before returning. Measured 2026-09-11, panel round 5.)
     """
     from datetime import UTC
 
