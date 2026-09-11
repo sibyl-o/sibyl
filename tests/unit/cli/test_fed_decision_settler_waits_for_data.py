@@ -94,12 +94,20 @@ class _Store:
 
     def __init__(self, rows: list[tuple[str, float]]):
         self.rows = list(rows)
+        self.load_error: Exception | None = None
 
     def arrive(self, *rows: tuple[str, float]) -> None:
         self.rows.extend(rows)
 
     def macro(self) -> dict[str, pd.DataFrame]:
+        if self.load_error is not None:
+            raise self.load_error
         return _series(sorted(self.rows))
+
+    def break_ingest(self, exc: Exception | None) -> None:
+        """Make the next ``provider.load()`` raise — a parquet being replaced by a
+        deploy, an ingest lock, a disk hiccup. Transient, not a contract fact."""
+        self.load_error = exc
 
 
 @pytest.fixture
@@ -312,6 +320,49 @@ class TestTheSettlerWaitsForTheEffectiveDayRow:
         result = settle({H0})
         assert self._only(result, H0) == [] and H0 not in result.pending
 
+    @pytest.mark.parametrize(
+        ("post_date", "expect_resolved"),
+        [
+            ("2026-07-30", True),   # gap 0 — the effective day itself
+            ("2026-07-31", True),   # gap 1 — one skipped '.' row
+            ("2026-08-02", True),   # gap 3 — the documented bound, inclusive
+            ("2026-08-03", False),  # gap 4 — past the bound: a hole
+        ],
+    )  # fmt: skip
+    def test_the_post_gap_bound_is_exactly_three_days(self, build, post_date, expect_resolved):
+        """`_FED_POST_MAX_GAP_DAYS = 3` was pinned only from ONE side: every
+        resolving fixture had its post row ON the effective date (gap 0) and the
+        hole fixture was 21 days out, so tightening the bound to `>= 1` — which
+        rejects a store with a single skipped print — survived the suite (Kimi,
+        Grok, round 2). Both sides of the boundary now have a case.
+        """
+        settle, _ = build([("2026-07-28", 3.63), (post_date, 3.88)])
+        got = [s for s in settle({H25}) if s[0] == H25]
+        assert bool(got) is expect_resolved, (
+            f"a post row at {post_date} must {'resolve' if expect_resolved else 'be a hole'}"
+        )
+
+    def test_still_pending_long_after_the_meeting_escalates_to_a_WARNING(
+        self, build, monkeypatch, caplog
+    ):
+        """`_FED_SETTLE_STALE_DAYS` is the ONLY persistent operator signal for a
+        dead ingest — the condition the production pause record is built around
+        ("check sibyl-macro ingest ... before this becomes 'never settled'"). Round
+        2 (Kimi) found that deleting the escalation branch left the whole suite
+        green: caplog was only ever used on the UNRESOLVABLE line.
+
+        Waiting is not a miss, so nothing else will ever page anyone.
+        """
+        _pin_today(monkeypatch, 2026, 8, 15)  # 17 days after the 07-29 meeting
+        settle, _ = build([("2026-07-28", 3.63)])  # the print never arrived
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            result = settle({H0})
+        assert H0 in result.pending, "a missing print stays pending — it is never a hold"
+        assert any(
+            "STILL pending" in r.getMessage() and "ingest has not caught up" in r.getMessage()
+            for r in caplog.records
+        ), "a print still missing 17 days after the FOMC must escalate past INFO"
+
     def test_the_sign_of_the_move_is_settled_not_only_its_magnitude(self, build):
         """Kimi's surviving mutation: swapping pre and post negates the delta and
         H0 alone (``delta == 0``) cannot see it. C25 and H25 can."""
@@ -427,6 +478,122 @@ class TestRateCutCountUsesTheSameGate:
         settle, _ = build(rows)
         # Sep cut (4.25 → 4.00) + Mar cut = 2; the December wobble is not a third.
         assert settle({self.T3}) == [(self.T3, False, 2.0)]
+
+    # One 25bp cut in March, one FIFTY-bp cut in September, holds elsewhere.
+    # The contract counts 25bp cuts, so the September move is TWO of them: the
+    # correct count is 3, and `cut_count += 1` would make it 2.
+    ROWS_WITH_A_50BP_CUT = [
+        ("2026-01-27", 4.50), ("2026-01-29", 4.50),
+        ("2026-03-17", 4.50), ("2026-03-19", 4.25),   # −25bp
+        ("2026-04-28", 4.25), ("2026-04-30", 4.25),
+        ("2026-06-16", 4.25), ("2026-06-18", 4.25),
+        ("2026-07-28", 4.25), ("2026-07-30", 4.25),
+        ("2026-09-15", 4.25), ("2026-09-17", 3.75),   # −50bp: counts as TWO cuts
+        ("2026-10-27", 3.75), ("2026-10-29", 3.75),
+        ("2026-12-08", 3.75), ("2026-12-10", 3.75),
+    ]  # fmt: skip
+
+    def test_a_50bp_cut_counts_as_two(self, build, monkeypatch):
+        """`cut_count += (-delta) // 25` — the line's own comment promises "50bp
+        counts as 2, 75bp as 3", and round 2 found nothing pinned it: every cut in
+        the other fixtures is exactly 25bp, so `cut_count += 1` gave the same
+        answer and survived all 41 tests (Gemini, Grok, GLM, Kimi).
+
+        Not hypothetical: the Fed cut 50bp in September 2024, and 50bp then 100bp
+        in March 2020. Under the mutation this contract settles NO on a count of 2
+        and writes 2.0 as the realized value into the APPEND-ONLY ledger.
+        """
+        _pin_today(monkeypatch, 2027, 1, 5)
+        settle, _ = build(self.ROWS_WITH_A_50BP_CUT)
+        assert settle({self.T3}) == [(self.T3, True, 3.0)], (
+            "one 25bp cut plus one 50bp cut is THREE 25bp cuts, not two"
+        )
+
+    def test_a_hole_at_one_meeting_never_settles_a_partial_count(self, build, monkeypatch):
+        """A partial count is a wrong count (round 1), and round 2 (GLM) found the
+        guard that enforces it — `if blocked is not None: continue` — was deletable
+        with every test still green: no fixture had an UNRESOLVABLE meeting inside
+        a horizon. Without it the contract settles from the meetings BEFORE the
+        hole and silently drops the rest.
+
+        Here September's effective-day print is missing and the next row is six
+        weeks on, so that meeting is a hole. March's cut is already counted; the
+        contract must settle NEITHER a count of 1 NOR pending.
+        """
+        _pin_today(monkeypatch, 2027, 1, 5)
+        rows = [
+            (d, v)
+            for d, v in self.ROWS_LAGGING_AT_DEC
+            if d not in ("2026-09-17", "2026-10-27", "2026-10-29")
+        ]
+        settle, _ = build(rows)
+        result = settle({self.T3})
+        assert list(result) == [], "a count computed across a hole must not settle"
+        assert self.T3 not in result.pending, (
+            "a hole is a data-quality fact, not a timing one — it is unresolvable, not pending"
+        )
+
+    def test_a_year_with_no_FOMC_CALENDAR_never_settles_a_count_of_zero(
+        self, build, monkeypatch, caplog
+    ):
+        """`meetings = [d for d in _FOMC_MEETINGS.get(year, []) if d <= horizon]` is
+        EMPTY for a year past `_FOMC_HORIZON_YEAR` (verified: only 2026-2028 are
+        populated). The loop then never runs, `blocked` stays None, and the
+        contract settled `cut_count = 0` — a fabricated NO from an absent calendar,
+        not from data (Kimi, round 2).
+
+        An empty calendar is exactly the condition `_fomc_meeting_for` already
+        WARNS about; the settler must refuse, not answer.
+        """
+        _pin_today(monkeypatch, 2030, 1, 5)
+        cid = "KXRATECUTCOUNT-29DEC31-T3"
+        settle, _ = build(self.ROWS_LAGGING_AT_DEC)
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            result = settle({cid})
+        assert list(result) == [], "no FOMC calendar for 2029 — a count of 0 is fabricated"
+        assert cid not in result.pending, "an absent calendar will not fix itself by waiting"
+        # Asserted on the refusal's own line, not on `_fomc_meeting_for`'s
+        # calendar-lapsed warning: that one is stamped once per process per year
+        # (`_FOMC_WARNED_YEARS`), so under xdist it may already have fired.
+        assert any("NO FOMC meetings on record" in r.getMessage() for r in caplog.records), (
+            "refusing an absent calendar must say so"
+        )
+
+
+class TestATransientStoreFailureIsNotAContractFact:
+    """A macro-load failure must not dead-letter the rows it could not read.
+
+    Round 2 (Grok HIGH, Kimi HIGH-blocking, GLM MEDIUM): the load-failure branch
+    returned the batch accumulated SO FAR, so every id the settler had not yet
+    reached was in neither the list nor ``pending`` — a miss. At
+    ``_FORECAST_DEAD_LETTER_MISSES = 3`` and the economics daemon's 60s poll,
+    three consecutive minutes of parquet trouble (a deploy replacing the file, an
+    ingest lock, a disk hiccup) dead-lettered all 45 September rows until someone
+    restarted the daemon. That is round 1's exact outcome — "never settled until
+    restart" — through a side door, triggered by a routine event.
+
+    A store that cannot be read is a fact about the STORE, not about any
+    contract, so no contract may be judged on it.
+    """
+
+    def test_a_load_failure_reports_pending_never_a_miss(self, build, caplog):
+        settle, store = build([("2026-07-28", 3.63), ("2026-07-30", 3.88)])
+        store.break_ingest(OSError("parquet is being replaced"))
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            result = settle(PARTITION)
+        assert list(result) == [], "nothing may settle from a store that did not load"
+        assert result.pending == PARTITION, (
+            "every id the settler was asked about must be PENDING while the store is "
+            "unreadable — anything else is a miss, and three misses dead-letter the row"
+        )
+        assert any("macro load failed" in r.getMessage() for r in caplog.records)
+
+    def test_it_settles_normally_once_the_store_comes_back(self, build):
+        settle, store = build([("2026-07-28", 3.63), ("2026-07-30", 3.88)])
+        store.break_ingest(OSError("parquet is being replaced"))
+        assert settle({H25}).pending == {H25}
+        store.break_ingest(None)
+        assert settle({H25}) == [(H25, True, 25.0)]
 
 
 class TestCalendarGatesReportPending:

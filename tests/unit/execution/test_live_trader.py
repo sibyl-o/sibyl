@@ -3550,6 +3550,69 @@ class TestWeatherForecastSettlement:
         assert [e.contract_id for e in captured] == [cid]
         assert trader._forecast_settle_pending["economics"] == set()
 
+    def test_an_unreadable_macro_store_does_not_dead_letter_the_rows(self, monkeypatch):
+        """A transient parquet failure must not become "never settled" (PR #2162
+        round 2: Grok HIGH, Kimi HIGH-blocking, GLM).
+
+        The settler's macro load sits behind `try/except`, and the except branch
+        used to return the batch accumulated so far — so every id the loop had not
+        reached was in neither the settled list nor `pending`, i.e. a MISS. At
+        `_FORECAST_DEAD_LETTER_MISSES = 3` and the economics daemon's 60-second
+        poll, THREE MINUTES of a parquet being replaced by a deploy dead-lettered
+        all 45 open September rows until someone restarted the daemon — round 1's
+        exact failure through a side door, on a routine event.
+
+        Sweep well past the dead-letter threshold with the store unreadable, then
+        let it come back in the same process and require the row to settle.
+        """
+        import pandas as pd
+
+        from sibyl.cli import factory
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+        from sibyl.execution.live_trader import _FORECAST_DEAD_LETTER_MISSES
+
+        cid = "KXFEDDECISION-26JUL-H0"
+        rows = [
+            {
+                "contract_id": cid,
+                "prediction_id": "p1",
+                "model_id": "economics_bayesian_v3",
+                "model_version": 3,
+                "regime_id": "1",
+                "predicted_prob": 0.5,
+            }
+        ]
+        trader, settled, _ = self._rekey_trader(rows, domain="economics")
+
+        broken = {"yes": True}
+
+        def _macro(_self):
+            if broken["yes"]:
+                raise OSError("parquet is being replaced by a deploy")
+            return {
+                "DFF": pd.DataFrame(
+                    {
+                        "timestamp": pd.to_datetime(["2026-07-28", "2026-07-30"], utc=True),
+                        "value": [3.63, 3.63],
+                    }
+                )
+            }
+
+        monkeypatch.setattr(MacroDataProvider, "load", _macro)
+        trader._contract_settler = factory._make_economics_settler()
+
+        for _ in range(_FORECAST_DEAD_LETTER_MISSES + 3):
+            trader._settle_signal_forecasts()
+        assert settled == [], "nothing may settle from a store that did not load"
+        assert cid not in trader._forecast_dead_letter.get("economics", set()), (
+            "a row the settler could not even READ was dead-lettered — it would "
+            "never be attempted again until a daemon restart"
+        )
+
+        broken["yes"] = False  # the ingest recovers; same process, no restart
+        trader._settle_signal_forecasts()
+        assert settled == [(cid, "economics_bayesian_v3", 3, True)]
+
     def test_full_window_settled_zero_is_counted(self):
         # A sweep that fetched a FULL ledger window yet settled 0 was previously
         # indistinguishable from nothing-due; it now increments a per-domain counter.

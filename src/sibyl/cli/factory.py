@@ -4599,6 +4599,12 @@ def _read_fed_decision(macro: Any, meeting: Any) -> tuple[str, int | None, str]:
             f"{_FED_PRE_MAX_GAP_DAYS}d before the {meeting} meeting — a hole in the store",
         )
     raw_bps = (post_val - pre_val) * 100.0
+    # `round` is banker's rounding, so the tie-break ALTERNATES across the grid
+    # (+12.5 → 0 but +37.5 → +50). Unreachable with real data, and the invariant is
+    # the reason: FRED publishes DFF to 2 decimals, so raw_bps is a whole number of
+    # basis points n, and n/25 = k + 0.5 would need n = 25k + 12.5 — no integer
+    # solution. The closest approach to a tie is 0.02, twelve orders of magnitude
+    # above float noise on these values. If DFF ever gains a third decimal, revisit.
     delta_bps = int(round(raw_bps / 25.0)) * 25
     return (
         _FED_STATUS_RESOLVED,
@@ -4729,6 +4735,28 @@ def _make_economics_settler():
             settlements.pending = frozenset(pending)
             return settlements
 
+        def _abandon_sweep() -> SettlementBatch:
+            """Give up this sweep because the STORE could not be read.
+
+            A macro-load failure is a fact about the parquet — a deploy replacing
+            the file, an ingest lock, a disk hiccup — not about any contract, so
+            no contract may be judged on it. This used to `return _finish()` with
+            whatever had accumulated, leaving every id the loop had not yet
+            reached in neither the list nor `pending`: a MISS. At
+            `_FORECAST_DEAD_LETTER_MISSES = 3` and the economics daemon's 60s
+            poll, three consecutive minutes of parquet trouble dead-lettered all
+            45 open September rows until someone restarted the daemon — PR #2162
+            round 1's outcome ("never settled until restart") through a side
+            door, on a routine event (round 2: Grok, Kimi, GLM).
+
+            Everything not already settled is reported PENDING. That is
+            deliberately over-broad — an unparseable id gets its dead-letter
+            deferred too — but only for as long as the store is unreadable;
+            normal accounting resumes on the first sweep that loads.
+            """
+            pending.update(position_ids - {str(item[0]) for item in settlements})
+            return _finish()
+
         for cid in position_ids:
             # ─── KXFEDDECISION: re-parse directly (parser.basis_points is wrong) ───
             fm = _FED_RE.match(cid)
@@ -4766,7 +4794,7 @@ def _make_economics_settler():
                         macro = provider.load()
                     except Exception:
                         logger.warning("economics_settler: macro load failed", exc_info=True)
-                        return _finish()
+                        return _abandon_sweep()
 
                 # Gate on the DATA, not on a calendar offset.
                 #
@@ -4854,13 +4882,32 @@ def _make_economics_settler():
                 _fomc_meeting_for(year, month)
                 _populate_fomc_meetings()
                 meetings = [d for d in _FOMC_MEETINGS.get(year, []) if d <= horizon]
+                # An EMPTY meeting list is an absent calendar, not a year in which
+                # the Fed held no meetings. `_FOMC_MEETINGS` is populated only
+                # through `_FOMC_HORIZON_YEAR`, so a contract for a later year used
+                # to skip the loop entirely, leave `blocked` None, and settle
+                # `cut_count = 0` — a fabricated "fewer than N cuts" computed from
+                # no data at all, written into the append-only ledger (round 2:
+                # Kimi). Refuse: waiting cannot fix a calendar, so this is
+                # unresolvable, and `_fomc_meeting_for` above has already named the
+                # file to edit.
+                if not meetings:
+                    logger.warning(
+                        "economics_settler: %s has NO FOMC meetings on record for %d "
+                        "on/before %s — refusing to settle a cut count of 0 from an "
+                        "absent calendar; extend _FOMC_MEETINGS in cli/factory.py",
+                        cid,
+                        year,
+                        horizon,
+                    )
+                    continue
 
                 if macro is None:
                     try:
                         macro = provider.load()
                     except Exception:
                         logger.warning("economics_settler: macro load failed", exc_info=True)
-                        return _finish()
+                        return _abandon_sweep()
 
                 # Every meeting inside the horizon is read the SAME way as a
                 # KXFEDDECISION contract (`_read_fed_decision`): the effective-day
@@ -4906,7 +4953,7 @@ def _make_economics_settler():
                     macro = provider.load()
                 except Exception:
                     logger.warning("economics_settler: macro load failed", exc_info=True)
-                    return _finish()
+                    return _abandon_sweep()
 
             # ─── KXGDP: annualized QoQ real GDP growth from GDPC1 levels ───
             if ctype == "gdp":
