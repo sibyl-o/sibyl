@@ -97,13 +97,18 @@ def _restore_copy_realized_cents(state_path: Path) -> int:
     return checkpoint
 
 
+#: Seconds between the copy loop's stats heartbeat — the cadence at which open
+#: positions are re-marked and the mark table is pruned to the live book.
+_STATS_INTERVAL_S = 60.0
+
+
 def _copy_equity_cents(
     *,
     bankroll_cents: int,
     realized_cents: int,
     positions: dict[str, int],
     entries: dict[str, tuple[int, float, str]],
-    marks: dict[str, int],
+    marks: dict[str, tuple[int, int]],
 ) -> int:
     """The copy book's equity right now: bankroll + realized + the open book marked.
 
@@ -112,18 +117,29 @@ def _copy_equity_cents(
     switch's daily-loss and drawdown conditions are evaluated — so an error here
     is an error in whether Layer 1 can trip at all.
 
-    ``positions`` is read at call time, which is the whole point. The first
-    version of this fix added the open book from a cell refreshed only on the
-    60s heartbeat, so at the per-exit sync a just-closed position was counted
-    twice — once inside ``realized_cents`` and again as a stale mark. After a
-    winning exit that OVERSTATES equity and delays a real trip, the fail-open
-    direction. The exit path pops the token before persisting, so reading the
-    live dict excludes it.
+    ``positions`` is read at call time, which is what keeps a just-closed
+    position out of the sum. The first version of this fix added the open book
+    from a cell refreshed only on the 60s heartbeat, so at the per-exit sync a
+    closed position was counted twice — once inside ``realized_cents`` and again
+    as a stale mark. After a winning exit that OVERSTATES equity and delays a
+    real trip, the fail-open direction. The exit path pops the token before
+    persisting, so reading the live dict excludes it.
 
-    A token with no entry or no mark contributes nothing: unmarked is marked at
-    its own entry, the conservative reading of "not yet quoted". Quantities at
-    or below zero are skipped — this book is long-only in units, with direction
-    carried by the ``"BUY"``/``"SELL"`` leg in ``entries``.
+    Reading the live dict is necessary and NOT sufficient, which is why each
+    mark is stored as ``(entry_cents_when_marked, mark_cents)`` and used only
+    when the recorded basis still matches the position's current entry. Marks
+    are sticky — a held token keeps its last quote across cycles that do not
+    re-quote it — and the table is keyed by token id, so a token that is exited
+    and later RE-ENTERED at a different price would otherwise be marked against
+    its previous life's quote. Pairing the mark with the basis it was taken on
+    makes that stale reading unrepresentable rather than merely unlikely: a
+    basis mismatch falls back to the entry price and contributes nothing.
+
+    A token with no entry, no mark, or a mark on a superseded basis therefore
+    contributes nothing — "not yet quoted on this basis" is read as flat, which
+    is the conservative direction. Quantities at or below zero are skipped;
+    open size is a positive unit count on this path and direction is carried by
+    the ``"BUY"``/``"SELL"`` leg in ``entries``, never by a negative quantity.
     """
     total = bankroll_cents + realized_cents
     for token_id, quantity in positions.items():
@@ -133,7 +149,8 @@ def _copy_equity_cents(
         if entry is None:
             continue
         entry_cents, _, side_str = entry
-        mark_cents = marks.get(token_id, entry_cents)
+        marked = marks.get(token_id)
+        mark_cents = marked[1] if marked is not None and marked[0] == entry_cents else entry_cents
         delta = mark_cents - entry_cents if side_str == "BUY" else entry_cents - mark_cents
         total += delta * quantity
     return total
@@ -670,11 +687,17 @@ def copy_run_impl(
         paper_wins: list[int] = [0]
         last_unrealized: list[int] = [0]
 
-        # Latest mid per token, refreshed from the IPC signals each cycle. It
-        # exists so the equity handed to the kill switch and the equity written
-        # to the checkpoint are computed by ONE function instead of two copies of
-        # the same loop.
-        last_marks: dict[str, int] = {}
+        # Latest mid per held token as `(entry_cents_when_marked, mark_cents)`,
+        # refreshed on the 60s heartbeat — NOT every executor cycle. It exists so
+        # the equity handed to the kill switch and the unrealized written to the
+        # checkpoint are computed by ONE function instead of two copies of the
+        # same loop. Marks are sticky between refreshes, which is a deliberate
+        # difference from the loop this replaced: that one recomputed from the
+        # current `raw_signals` and silently fell back to "flat" for any held
+        # token this cycle did not quote. Carrying the last quote forward is the
+        # better estimate; pairing it with the basis it was taken on is what
+        # keeps it honest across a re-entry.
+        last_marks: dict[str, tuple[int, int]] = {}
 
         def _equity_now() -> int:
             """The book's equity at this instant, via the module-level function."""
@@ -734,10 +757,9 @@ def copy_run_impl(
             three are not alike: the per-exit and 60s-heartbeat calls sit inside
             the executor cycle's ``except Exception: log.exception("Executor
             cycle failed")``, so a fault there is logged and the loop continues
-            with the switch's equity one cycle stale; the shutdown call in
-            ``finally`` has NO handler, so a fault there leaves the process
-            non-zero and, if the TaskGroup was already unwinding, becomes the
-            propagating exception with the original kept as ``__context__``.
+            with the switch's equity one cycle stale; the shutdown call sits in
+            a bare ``finally`` with NO handler, so a fault there propagates out
+            of ``copy_run_impl`` and the process exits non-zero.
 
             A trip is not a raise. ``update_equity`` returns an event and latches
             ``is_triggered``; Layer 1 turns that into a block on every later
@@ -750,7 +772,10 @@ def copy_run_impl(
                 _copy_state_path,
                 bankroll_cents=bankroll,
                 realized_cents=paper_realized_cents[0],
-                unrealized_cents=last_unrealized[0],
+                # Marked here, not read from the 60s cell: after an exit that
+                # cell still carries the closed position, so the checkpoint and
+                # the kill switch would disagree about the same instant.
+                unrealized_cents=_unrealized_now(),
                 orders_placed=st["orders_placed"],
                 winning_trades=paper_wins[0],
                 closed_trades=paper_trades[0],
@@ -767,7 +792,9 @@ def copy_run_impl(
         for sig in (_signal.SIGTERM, _signal.SIGINT):
             loop.add_signal_handler(sig, _handle_signal)
 
-        stats_interval = 60.0
+        # Module-level so a test can drive more than one heartbeat: the mark
+        # table's pruning is only observable across two of them.
+        stats_interval = _STATS_INTERVAL_S
         last_stats = 0.0
         import time as _time
 
@@ -900,6 +927,11 @@ def copy_run_impl(
                         # Refresh the shared mark table, then mark through the
                         # SAME function the kill-switch sync uses. Two copies of
                         # this loop is how the stale-mark defect got in.
+                        # Drop marks for anything no longer held first, so the
+                        # table stays bounded by the open book rather than by
+                        # every token ever traded.
+                        for gone in set(last_marks) - set(executor._position_entries):
+                            last_marks.pop(gone, None)
                         if ipc_path.exists():
                             for s in raw_signals:
                                 tid = s.get("token_id")
@@ -908,8 +940,10 @@ def copy_run_impl(
                                     continue
                                 ep = ent[0]
                                 last_marks[tid] = (
-                                    s.get("current_yes_bid", ep) + s.get("current_yes_ask", ep)
-                                ) // 2
+                                    ep,
+                                    (s.get("current_yes_bid", ep) + s.get("current_yes_ask", ep))
+                                    // 2,
+                                )
                         unrealized = _unrealized_now()
                         total_pnl = paper_realized_cents[0] + unrealized
                         wr = (

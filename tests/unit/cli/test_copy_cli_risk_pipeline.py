@@ -408,7 +408,7 @@ def test_the_equity_formula_carries_realized_and_a_signed_live_mark() -> None:
             realized_cents=-700,
             positions={"0xopen": 10},
             entries={"0xopen": (40, 0.0, "BUY")},
-            marks={"0xopen": 55},
+            marks={"0xopen": (40, 55)},
         )
         == 10_000 - 700 + 150
     )
@@ -419,7 +419,7 @@ def test_the_equity_formula_carries_realized_and_a_signed_live_mark() -> None:
             realized_cents=0,
             positions={"0xshort": 10},
             entries={"0xshort": (60, 0.0, "SELL")},
-            marks={"0xshort": 45},
+            marks={"0xshort": (60, 45)},
         )
         == 10_000 + 150
     )
@@ -450,7 +450,7 @@ def test_an_exit_is_not_counted_twice_in_the_equity_that_feeds_layer_one() -> No
     """
     book = {"0xwinner": 10}
     entries = {"0xwinner": (40, 0.0, "BUY")}
-    marks = {"0xwinner": 90}
+    marks = {"0xwinner": (40, 90)}
 
     before = copy_cli._copy_equity_cents(
         bankroll_cents=10_000, realized_cents=0, positions=book, entries=entries, marks=marks
@@ -465,6 +465,139 @@ def test_an_exit_is_not_counted_twice_in_the_equity_that_feeds_layer_one() -> No
     )
     assert after == 10_500, "the closed position is counted as realized AND as an open mark"
     assert after == before, "an exit at the mark must not move equity at all"
+
+
+def test_a_re_entered_token_is_not_marked_against_its_previous_life() -> None:
+    """Round-2 panel finding: marks are sticky and keyed by token id alone.
+
+    Exit a token and re-enter the same `token_id` at a different price and the
+    mark table still holds the previous position's quote. Until the next 60s
+    refresh the new position would be marked against a basis it never had —
+    wrong input to a latching kill switch. Storing each mark as
+    `(entry_cents_when_marked, mark_cents)` makes that unrepresentable: a basis
+    mismatch falls back to the entry price and contributes nothing.
+    """
+    marks = {"0xtok": (40, 90)}  # marked 90c while the entry was 40c
+
+    # Re-entered at 70c. The 90c quote belongs to the old basis.
+    assert (
+        copy_cli._copy_equity_cents(
+            bankroll_cents=10_000,
+            realized_cents=0,
+            positions={"0xtok": 10},
+            entries={"0xtok": (70, 0.0, "BUY")},
+            marks=marks,
+        )
+        == 10_000
+    ), "the new position was marked against the previous life's quote"
+
+    # Re-entered at the same 40c basis: the mark is genuinely about this
+    # position, so it still applies. Sticky marks must survive a quiet cycle.
+    assert (
+        copy_cli._copy_equity_cents(
+            bankroll_cents=10_000,
+            realized_cents=0,
+            positions={"0xtok": 10},
+            entries={"0xtok": (40, 0.0, "BUY")},
+            marks=marks,
+        )
+        == 10_500
+    ), "a mark on the still-current basis must keep applying between refreshes"
+
+
+def test_the_mark_table_is_pruned_to_the_open_book(
+    harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The table is keyed by token and refreshed forever, so it must be bounded.
+
+    Drives two heartbeats: the first marks a held token, the second runs after it
+    has left the book. Nothing outside the open book may survive the refresh.
+    """
+    import asyncio
+    import os
+    import signal as _sig
+
+    seen_tables: list[dict[str, Any]] = []
+
+    real_equity = copy_cli._copy_equity_cents
+
+    def _spy(**kw: Any) -> int:
+        seen_tables.append(dict(kw["marks"]))
+        return real_equity(**kw)
+
+    monkeypatch.setattr(copy_cli, "_copy_equity_cents", _spy)
+    monkeypatch.setattr(copy_cli, "_write_copy_state", lambda p, **kw: None)
+    # Pruning happens at the top of the heartbeat, so it takes two of them: one
+    # to record the mark while the token is held, one after it has left.
+    monkeypatch.setattr(copy_cli, "_STATS_INTERVAL_S", 0.0)
+
+    ipc = tmp_path / "ipc"
+    ipc.mkdir()
+    signals = ipc / "leader_signals.json"
+    signals.write_text(
+        json.dumps(
+            {
+                "signals": [
+                    {"token_id": "0xgone", "current_yes_bid": 58, "current_yes_ask": 62},
+                    {"token_id": "0xkept", "current_yes_bid": 88, "current_yes_ask": 92},
+                ]
+            }
+        )
+    )
+
+    ticks: list[int] = []
+
+    from sibyl.domains.crypto import polymarket_wallet_monitor as pwm
+
+    class _Monitor:
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            pass
+
+        async def run_once(self) -> None:
+            executor = harness.executors[0]
+            ticks.append(1)
+            if len(ticks) == 1:
+                executor._positions["0xgone"] = 5
+                executor._position_entries["0xgone"] = (50, 0.0, "BUY")
+                executor._positions["0xkept"] = 2
+                executor._position_entries["0xkept"] = (80, 0.0, "BUY")
+            elif all(t in (seen_tables[-1] if seen_tables else {}) for t in ("0xgone", "0xkept")):
+                # Both are marked. Now let one leave the book the way an exit
+                # leaves it, and take every quote away, so the next heartbeat
+                # exercises pruning and stickiness at once.
+                executor._positions.pop("0xgone", None)
+                executor._position_entries.pop("0xgone", None)
+                signals.write_text(json.dumps({"signals": []}))
+            elif seen_tables and "0xgone" not in seen_tables[-1] and "0xkept" in seen_tables[-1]:
+                os.kill(os.getpid(), _sig.SIGTERM)
+
+    monkeypatch.setattr(pwm, "PolymarketWalletMonitor", _Monitor)
+    monkeypatch.setattr(asyncio, "run", _REAL_ASYNCIO_RUN, raising=True)
+
+    copy_cli.copy_run_impl(
+        config=_toml(tmp_path, monitor={"priority_poll_interval_s": 0.01}),
+        bankroll=10_000,
+        kelly_cap=0.12,
+        min_convergence=1,
+        top_n=5,
+        poll=0.01,
+        ipc_dir=str(ipc),
+        live=False,
+    )
+
+    assert any("0xgone" in t for t in seen_tables), (
+        "the held token was never marked, so this test proves nothing about pruning"
+    )
+    assert "0xgone" not in seen_tables[-1], (
+        f"a mark outlived the position it belongs to: {seen_tables[-1]}"
+    )
+    # The other half of the same refresh: a token that is STILL held keeps its
+    # last quote even though this cycle has none. Sticky marks are the
+    # deliberate difference from the per-pass loop this replaced; clearing the
+    # table each refresh would silently mark every quiet position flat.
+    assert seen_tables[-1].get("0xkept") == (80, 90), (
+        f"a held token lost its mark when the quote went away: {seen_tables[-1]}"
+    )
 
 
 def test_the_loop_hands_the_switch_the_live_book_not_a_snapshot(
@@ -539,7 +672,8 @@ def test_a_real_exit_through_the_loop_does_not_double_count_into_layer_one(
     import os
     import signal as _sig
 
-    monkeypatch.setattr(copy_cli, "_write_copy_state", lambda p, **kw: None)
+    checkpoints: list[dict[str, Any]] = []
+    monkeypatch.setattr(copy_cli, "_write_copy_state", lambda p, **kw: checkpoints.append(kw))
     monkeypatch.setattr(copy_cli, "_shadow_ledger_copy_realized", lambda *a, **k: None)
 
     ipc = tmp_path / "ipc"
@@ -607,6 +741,14 @@ def test_a_real_exit_through_the_loop_does_not_double_count_into_layer_one(
         "(11_000 means realized and a stale mark are both being added)"
     )
     assert all(v == 10_500 for v in fed), f"equity drifted across syncs: {fed}"
+
+    # The checkpoint is marked by the same function at the same instant. Reading
+    # the 60s cell here would write 500c of unrealized for a book that holds
+    # nothing, so the file and the kill switch would describe different books.
+    assert checkpoints[1]["realized_cents"] == 500
+    assert checkpoints[1]["unrealized_cents"] == 0, (
+        f"the checkpoint still carries the closed position: {checkpoints[1]}"
+    )
 
 
 def test_the_equity_sync_runs_after_the_durable_write(
@@ -788,3 +930,99 @@ def test_the_adapter_maps_sides_the_way_the_executor_emits_them(
     assert [s.side for s in seen] == [Side.YES, Side.SELL]
     assert seen[0].strategy == "copy_trader"
     assert seen[0].domain == "politics"
+
+
+# ---------------------------------------------------------------------------
+# The entrypoint production actually runs
+# ---------------------------------------------------------------------------
+
+
+def test_the_real_cli_command_builds_the_ladder_and_places_every_argument(
+    harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`sibyl copy run` — the command gmk starts — driven through Typer.
+
+    Every other test in this file calls `copy_run_impl` with keywords. The thing
+    that runs in production is one layer above, and it hands those eight values
+    over POSITIONALLY::
+
+        copy_run_impl(config, bankroll, kelly_cap, min_convergence, top_n, poll,
+                      ipc_dir, live)
+
+    Probed 2026-09-11, user unit `sibyl-paper-copy-trader.service` on gmk,
+    `ActiveState=active`, `SubState=running`, started Fri 2026-09-11 11:03:04 EDT::
+
+        ExecStart=... argv[]=/home/sibyl/sibyl/.venv/bin/sibyl copy run
+                            --config /etc/sibyl/paper_copy_trader.toml
+
+    So that untested hop is the whole live path. Three of the eight are `int`
+    and two are `float`; transposing any pair type-checks, passes mypy, and
+    every keyword-calling test in this file stays green. The values below are
+    therefore deliberately distinct — no two are equal, and none equals a
+    default — so a swap lands on an assertion instead of on the book. `live` is
+    pinned in both directions because that is the one whose transposition spends
+    real money.
+    """
+    from typer.testing import CliRunner
+
+    from sibyl.cli import app
+    from sibyl.domains.crypto import polymarket_wallet_monitor as pwm
+
+    seen_monitor_cfg: list[Any] = []
+    real_mon_cfg = pwm.WalletMonitorConfig
+
+    def _record_mon_cfg(**kw: Any) -> Any:
+        cfg = real_mon_cfg(**kw)
+        seen_monitor_cfg.append(cfg)
+        return cfg
+
+    monkeypatch.setattr(pwm, "WalletMonitorConfig", _record_mon_cfg)
+
+    # No `--config`: a TOML's `[executor]`/`[monitor]` tables override the CLI
+    # (that precedence is pinned separately, on the bankroll), and here the
+    # point is the CLI values themselves reaching their destinations.
+    ipc = str(tmp_path / "ipc-from-the-cli")
+    result = CliRunner().invoke(
+        app,
+        [
+            "copy",
+            "run",
+            "--bankroll",
+            "54321",
+            "--kelly-cap",
+            "0.07",
+            "--min-convergence",
+            "3",
+            "--top-n",
+            "11",
+            "--poll",
+            "0.5",
+            "--ipc-dir",
+            ipc,
+        ],
+    )
+
+    assert result.exit_code == 0, f"`sibyl copy run` failed: {result.output}\n{result.exception}"
+
+    # The defect this file exists for, reached through the real entrypoint.
+    assert len(harness.executors) == 1
+    assert harness.executor_kwargs[0]["risk_check_fn"] is not None, (
+        "the production command wired the executor with risk_check_fn=None"
+    )
+    assert harness.risk_manager_kwargs[0]["bankroll_cents"] == 54_321
+
+    # Each argument at its own destination.
+    cfg = harness.executors[0].config
+    assert cfg.bankroll_cents == 54_321
+    assert cfg.kelly_fraction_cap == 0.07
+    assert cfg.min_convergence == 3
+    assert cfg.ipc_dir == ipc
+    assert seen_monitor_cfg[0].track_top_n == 11
+    assert seen_monitor_cfg[0].ipc_dir == ipc
+
+    # `live` defaults to dry run, and `--live` is the only thing that clears it.
+    assert cfg.dry_run is True, "`sibyl copy run` without --live built a LIVE book"
+
+    live_result = CliRunner().invoke(app, ["copy", "run", "--bankroll", "54321", "--live"])
+    assert live_result.exit_code == 0, live_result.output
+    assert harness.executors[1].config.dry_run is False, "--live did not reach the executor"
