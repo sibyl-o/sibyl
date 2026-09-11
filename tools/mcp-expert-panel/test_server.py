@@ -192,10 +192,21 @@ def test_glm_extra_off_and_unprobed_models_send_nothing():
     assert server._glm_extra("glm-4.6", "max") is None
 
 
-def test_glm_extra_matches_the_flash_sibling_which_was_probed_too():
-    # The substring match also catches glm-5.3-flash; probed 2026-09-11, it accepts both
-    # params. Pinned so a future tightening of the match is a deliberate, visible choice.
-    assert server._glm_extra("glm-5.3-flash", "max") is not None
+def test_glm_extra_lists_the_probed_flash_sibling_in_full():
+    # Probed 2026-09-11: glm-5.3-flash accepts both params. Assert the WHOLE dict — an
+    # is-not-None assertion would survive a mutation that flipped thinking to disabled.
+    assert server._glm_extra("glm-5.3-flash", "max") == {
+        "reasoning_effort": "max",
+        "thinking": {"type": "enabled"},
+    }
+
+
+def test_glm_extra_gate_is_exact_not_a_substring_match():
+    # A substring gate answers True for ids nobody probed: "glm-5.30" contains "glm-5.3", so
+    # a future default could satisfy the bump guard while never having been called once.
+    assert "glm-5.30" not in server._GLM_REASONING_MODELS
+    assert server._glm_extra("glm-5.30", "max") is None
+    assert server._glm_extra("glm-5.3-preview", "max") is None
 
 
 # ---------------------------------------------------------------------------

@@ -111,8 +111,23 @@ def _version_key(mid: str) -> tuple[float, ...]:
 
 
 def _released(rec: dict) -> float | None:
+    """Epoch seconds from a catalog record, or None.
+
+    Accepts a numeric STRING as well as a number: OpenAI-compatible gateways serialise
+    `created` both ways, and `dated` below is an all() — so ONE stringy record would drop the
+    whole family back to the version heuristic with nothing printed but a quieter basis note.
+    """
     c = rec.get("created")
-    return float(c) if isinstance(c, (int, float)) else None
+    if isinstance(c, bool):  # bool is an int subclass; a flag here is not a timestamp
+        return None
+    if isinstance(c, (int, float)):
+        return float(c)
+    if isinstance(c, str):
+        try:
+            return float(c.strip())
+        except ValueError:
+            return None
+    return None
 
 
 def _day(rec: dict) -> str:
@@ -143,13 +158,18 @@ def main() -> int:
         if not fam:
             print(f"{name:10} {default:24} {'(none matched)':24} ?")
             continue
-        # Rank by RELEASE DATE when the provider dates its catalog; version numbers are a
-        # decoy (x.ai's grok-4.20-* is a March build, five months OLDER than grok-4.6, and
-        # sorts above it on any numeric heuristic).
+        # Rank by RELEASE DATE when the provider dates its catalog. `created` is the
+        # provider's own authority; a version parsed out of the id is an inference, and
+        # _version_key infers badly — it reads the date fragment in "grok-4.20-0309" as a
+        # version component (4.2, 309.0) and collapses "glm-5.30" onto "glm-5.3" (both
+        # (5.3,)). It happens to order today's grok catalog correctly, so this is a
+        # robustness change, not a repair of a live mis-ranking.
         dated = all(_released(m) is not None for m in fam)
-        # Tertiary -len(id): on a date+version tie the BASE id outranks its decorated
-        # siblings, so a same-day cheap tier (glm-5.3-flash) is never nominated over the
-        # flagship it shadows. Ascending sort, newest is last.
+        # Tertiary -len(id) is a DISPLAY tie-break, not a capability ranking: among ids of
+        # equal date and equal parsed version it shows the shortest, which keeps a same-day
+        # cheap tier (glm-5.3-flash) from being nominated over the flagship it shadows. It
+        # would pick wrong on a pair like deepseek-chat/deepseek-reasoner, so it must never
+        # be read as "this model is better". Ascending sort, newest is last.
         if dated:
 
             def rank(m: dict) -> tuple:

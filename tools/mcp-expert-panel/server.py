@@ -654,9 +654,15 @@ def _grok_extra(model: str, effort: str) -> dict | None:
 # So the param is HONORED, not merely tolerated, and a stale gate is not a no-op: it costs
 # ~34% of the leg's thinking while still looking like it works. "low" disables thinking
 # outright, which is why _EFFORT_CAP'd legs must not be pointed at this dial by accident.
-# glm-5.3-flash (the cheap sibling, matched by the substring test below) was probed the same
-# day and also accepts both params, echoing its own model ID back — so the loose match is safe.
-_GLM_REASONING_MODELS = ("glm-5.2", "glm-5.3")
+# glm-5.3-flash (the cheap sibling) was probed the same day, accepts both params and echoes
+# its own model ID back, so it is listed explicitly rather than caught by a loose match.
+# EXACT membership, not a substring test. A substring gate answers True for ids that were
+# never probed and are not in this tuple — "glm-5.30" contains "glm-5.3" — so the bump guard
+# in test_default_models_pass_reasoning_gates could pass for a default nobody ever called.
+# Exact match makes an unprobed id fall through to None: the leg loses its dial (visible as
+# weaker answers) instead of taking a 400 (the leg lost outright), and the guard reddens the
+# moment a default moves off this list, which is the whole point of the list.
+_GLM_REASONING_MODELS = ("glm-5.2", "glm-5.3", "glm-5.3-flash")
 
 # glm-5.3 accepts a NARROWER set than glm-5.2 — the panel's semantic effort cannot be passed
 # through raw. Probed live 2026-09-11 against glm-5.3, one request per value:
@@ -685,7 +691,7 @@ def _glm_extra(model: str, effort: str) -> dict | None:
     NOT guarantee max (the default is disputed), so send both explicitly. Gated to probed
     models: an unknown ID gets nothing rather than a 400 mid-panel.
     """
-    if not (_reasoning_on(effort) and any(v in model for v in _GLM_REASONING_MODELS)):
+    if not (_reasoning_on(effort) and model in _GLM_REASONING_MODELS):
         return None
     return {
         "reasoning_effort": _GLM_EFFORT.get(effort, "max"),
