@@ -385,6 +385,141 @@ class TestTheSettlerWaitsForTheEffectiveDayRow:
         assert {s[0]: (s[1], s[2]) for s in result} == {C25: (True, -25.0), H25: (False, -25.0)}
 
 
+class TestTheObservationDayNamesItsBasis:
+    """ADR-029: the day a DFF row is observed on must not be a property of the
+    PARQUET's timezone.
+
+    ``post_ts.date()`` / ``pre_ts.date()`` read a tz-aware ``pd.Timestamp`` in
+    **whatever zone the frame happens to carry** — Python returns the LOCAL date of
+    an aware datetime, it does not convert. The production path stamps UTC twice
+    over (``macro_fetcher`` writes ``strptime(obs.date).replace(tzinfo=UTC)``;
+    ``MacroDataProvider._load_uncached`` then forces ``pd.to_datetime(..., utc=True)``),
+    so today both spellings agree — which is exactly why nothing here noticed that
+    the *rule* was "inherit the storage layer's zone", the one basis ADR-029 names
+    as never correct.
+
+    The gap it opens is a real settlement outcome, not a cosmetic one:
+    ``_FED_POST_MAX_GAP_DAYS`` is counted in days from the derived day, so a row one
+    day either side of the boundary is the difference between RESOLVED and
+    "a hole in the store". These tests pin the derivation on one named basis,
+    ``Basis.INTERNAL_UTC`` — the basis the ingest actually writes, declared rather
+    than inherited — and they fail on the previous ``.date()`` spelling.
+    """
+
+    @staticmethod
+    def _zoned(rows: list[tuple[str, float]], tz: str | None) -> dict[str, pd.DataFrame]:
+        """A DFF frame carrying *tz*, or tz-naive when *tz* is ``None``.
+
+        ``_series`` above always forces UTC, so it cannot express the question:
+        the two zones have to disagree for the derivation to be observable at all.
+        """
+        stamps = pd.to_datetime([r[0] for r in rows])
+        if tz is not None:
+            stamps = stamps.tz_localize(tz)
+        return {"DFF": pd.DataFrame({"timestamp": stamps, "value": [r[1] for r in rows]})}
+
+    def _settle(self, monkeypatch, macro: dict[str, pd.DataFrame], ids: set[str]):
+        monkeypatch.setattr(MacroDataProvider, "load", lambda self: macro)
+        return factory._make_economics_settler()(ids)
+
+    # The 2026-07-29 meeting is effective 2026-07-30, and _FED_POST_MAX_GAP_DAYS is
+    # 3 — so 2026-08-02 is the last day a post row may be dated and still resolve,
+    # and 2026-08-03 is the first that is a hole. A stamp at 23:30 ET on 08-02 is
+    # 03:30 UTC on 08-03; a stamp at 00:30 ET the same ET day is 04:30 UTC on 08-02.
+    # One ET day, two UTC days, straddling the gate.
+    _PRE = ("2026-07-27 12:00", 3.63)  # mid-day: the same day in both zones
+
+    @pytest.mark.parametrize(
+        ("clock", "expect_settled", "expect_day"),
+        [
+            pytest.param("00:30", True, "2026-08-02", id="0030-ET-is-still-2026-08-02-in-UTC"),
+            pytest.param("23:30", False, "2026-08-03", id="2330-ET-is-already-2026-08-03-in-UTC"),
+        ],
+    )
+    def test_two_stamps_on_one_ET_day_are_two_UTC_observation_days(
+        self, monkeypatch, clock, expect_settled, expect_day
+    ):
+        """The discriminating pair. Under ``.date()`` on an ET-zoned frame BOTH
+        stamps derive 2026-08-02 and both settle — the 23:30 row's extra day is
+        invisible, because the day was read in the frame's zone.
+        """
+        macro = self._zoned([self._PRE, (f"2026-08-02 {clock}", 3.88)], "America/New_York")
+
+        status, delta, detail = factory._read_fed_decision(macro, MEETING_JUL)
+        assert expect_day in detail, (
+            f"a row stamped {clock} ET on 2026-08-02 is {expect_day} in UTC; the "
+            f"settler reported {detail!r} — it read the day in the frame's zone"
+        )
+
+        result = self._settle(monkeypatch, macro, {H25})
+        if expect_settled:
+            assert list(result) == [(H25, True, 25.0)]
+            assert status == "resolved" and delta == 25
+        else:
+            assert list(result) == [], (
+                "a post row 4 days after the effective date is past "
+                "_FED_POST_MAX_GAP_DAYS — settling it attributes a possibly "
+                "different event's print to this meeting"
+            )
+            assert H25 not in result.pending, "a hole in the store is not a wait"
+            assert status == "unresolvable" and delta is None
+
+    def test_one_instant_settles_the_same_whatever_zone_the_frame_carries(self, monkeypatch):
+        """The rule, stated directly: the answer is a function of the INSTANT, not
+        of how the parquet spells it.
+
+        ``2026-08-03 03:30Z`` and ``2026-08-02 23:30-04:00`` are the same instant.
+        Under ``.date()`` the UTC frame refuses and the ET frame settles — the same
+        row, two answers, decided by a storage detail no caller can see.
+        """
+        answers = {
+            zone: factory._read_fed_decision(
+                self._zoned([self._PRE, (stamp, 3.88)], zone), MEETING_JUL
+            )
+            for zone, stamp in (
+                ("UTC", "2026-08-03 03:30"),
+                ("America/New_York", "2026-08-02 23:30"),
+            )
+        }
+        assert len({(a[0], a[1]) for a in answers.values()}) == 1, (
+            f"one instant, two frames, two settlement outcomes: {answers}"
+        )
+        # And both of them refuse, rather than both resolving: the instant really
+        # is 4 days past the effective date.
+        assert {a[0] for a in answers.values()} == {"unresolvable"}
+
+        # Drives the settler for each zone too — a pure-function assertion cannot
+        # see a gate the dispatch loop applies.
+        for zone, stamp in (("UTC", "2026-08-03 03:30"), ("America/New_York", "2026-08-02 23:30")):
+            result = self._settle(monkeypatch, self._zoned([self._PRE, (stamp, 3.88)], zone), {H25})
+            assert list(result) == [] and H25 not in result.pending, f"frame zone {zone}"
+
+    def test_a_zoneless_frame_settles_rather_than_abandoning_the_whole_sweep(self, monkeypatch):
+        """``civil_day`` raises on a naive instant, and a raise HERE is not a local
+        failure.
+
+        A tz-naive DFF frame is a shape this tree pins as supported —
+        ``TestFirstObservationOnOrAfter.test_it_handles_a_tz_naive_frame`` above, and
+        ``MacroDataProvider._series_and_stamp``'s own ``tz_localize(None)`` branch.
+        Both settler call sites catch ``Exception`` and ``return`` with no batch
+        (``live_trader.py:4432`` and ``:5009``), so one raise inside
+        ``_read_fed_decision`` makes EVERY id in the sweep a miss — three sweeps and
+        all 45 September rows are dead-lettered until a daemon restart. That is
+        round 2's defect (``TestATransientStoreFailureIsNotAContractFact``) through a
+        new door, so the naive stamp is restored to the basis the ingest wrote
+        rather than refused.
+        """
+        macro = self._zoned([("2026-07-27", 3.63), ("2026-07-30", 3.88)], None)
+        result = self._settle(monkeypatch, macro, PARTITION)
+        assert {s[0]: (s[1], s[2]) for s in result} == {
+            H0: (False, 25.0),
+            H25: (True, 25.0),
+            H26: (False, 25.0),
+            C25: (False, 25.0),
+            C26: (False, 25.0),
+        }, "a zoneless frame carries the same labels with the zone dropped, not no answer"
+
+
 class TestTheQuantizationBoundaryDoesNotSettleWrong:
     """The `.625` boundary — decided, not pinned (PR #2162 panel, 7/7).
 

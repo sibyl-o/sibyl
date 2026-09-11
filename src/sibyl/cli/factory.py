@@ -22,6 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
+from sibyl.civil import Basis, civil_day
 from sibyl.config.schema import SibylConfig
 from sibyl.domains.base import DomainPlugin
 from sibyl.domains.registry import DomainRegistry
@@ -4500,6 +4501,56 @@ _FED_STATUS_RESOLVED = "resolved"
 _FED_STATUS_PENDING = "pending"
 _FED_STATUS_UNRESOLVABLE = "unresolvable"
 
+#: The basis a DFF row's observation day is read on, and why it is declared here
+#: rather than inherited (ADR-029).
+#:
+#: FRED publishes ``obs.date`` as a bare label — "2026-09-17", no zone, no clock.
+#: This deployment's ingest chose UTC to carry it: ``macro_fetcher`` stamps
+#: ``strptime(obs.date, "%Y-%m-%d").replace(tzinfo=UTC)``, and
+#: ``MacroDataProvider._load_uncached`` then forces ``pd.to_datetime(..., utc=True)``
+#: over whatever the parquet holds. So UTC is not a property of the venue — FRED
+#: has no publication zone — it is OUR accounting choice at the ingest boundary,
+#: which is precisely what ``INTERNAL_UTC`` means and ``VENUE_UTC`` would misstate.
+#:
+#: (``VENUE_UTC`` is behaviourally identical — both are ``_Rule(ZoneInfo("UTC"))``
+#: — so no test can separate them. The choice is documentary, and this comment is
+#: the documentation.)
+_FED_OBS_BASIS = Basis.INTERNAL_UTC
+
+
+def _observation_day(stamp: Any) -> Any:
+    """The day a DFF store row was observed on, read on ONE named basis.
+
+    This replaces two bare ``.date()`` calls. ``.date()`` on an AWARE datetime
+    returns its LOCAL day and does not convert, so those two lines derived the
+    observation day in *whatever zone the frame happened to carry* — the one basis
+    ADR-029 names as never correct ("never by what the storage layer happens to
+    use"). Today every production frame is UTC-aware, so the two spellings agree
+    and nothing noticed; the rule was still wrong, and it is a settlement outcome
+    and not a cosmetic one, because ``_FED_POST_MAX_GAP_DAYS`` is counted in whole
+    days from this value. A row at 23:30 ET and a row at 00:30 ET on one ET day are
+    two different UTC days, and the gate falls between them.
+
+    A ZONELESS stamp is restored to ``UTC`` rather than refused, and that is a
+    decision, not an oversight. ``civil_day`` raises on a naive instant — correctly,
+    in general, because a naive day is unknowable. Here it is knowable: both
+    producers of this frame write UTC (above), so a tz-naive frame is those same
+    labels with the zone dropped by a lossy read, which is a shape this tree pins
+    as supported (``MacroDataProvider._series_and_stamp``'s ``tz_localize(None)``
+    branch, and ``test_it_handles_a_tz_naive_frame``). And a raise here is not a
+    local failure: BOTH settler call sites catch ``Exception`` and return with no
+    batch (``live_trader._settle_expired`` and ``_settle_open_forecasts``), so one
+    naive row makes every id in the sweep a miss, and three sweeps dead-letter all
+    45 open September rows until a daemon restart — round 2's transient-store
+    defect exactly, through a new door. Restoring preserves the value the old
+    ``.date()`` produced on this input; refusing would not.
+    """
+    from datetime import UTC
+
+    if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    return civil_day(stamp, _FED_OBS_BASIS)
+
 
 def _read_fed_decision(macro: Any, meeting: Any) -> tuple[str, int | None, str]:
     """``(status, delta_bps, detail)`` for the FOMC decision announced on *meeting*.
@@ -4566,7 +4617,7 @@ def _read_fed_decision(macro: Any, meeting: Any) -> tuple[str, int | None, str]:
             "a 'hold' here would be the publication lag, not the Fed",
         )
     post_ts, post_val = post_obs
-    post_day = post_ts.date()
+    post_day = _observation_day(post_ts)
     if (post_day - effective).days > _FED_POST_MAX_GAP_DAYS:
         return (
             _FED_STATUS_UNRESOLVABLE,
@@ -4584,7 +4635,7 @@ def _read_fed_decision(macro: Any, meeting: Any) -> tuple[str, int | None, str]:
             f"{post_day} post-decision row exists — a hole in the store",
         )
     pre_ts, pre_val = pre_obs
-    pre_day = pre_ts.date()
+    pre_day = _observation_day(pre_ts)
     if not (pre_day < meeting):
         return (
             _FED_STATUS_UNRESOLVABLE,
