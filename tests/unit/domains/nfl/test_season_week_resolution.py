@@ -53,6 +53,7 @@ from sibyl.domains.nfl.teams import _TO_DB
 # while Week 1 was still unplayed. Blob "CINHOU" with team CIN -> away CIN, home HOU.
 WEEK2_CONTRACT = "KXNFLGAME-26SEP20CINHOU-CIN"
 WEEK2_DATE = "2026-09-20"
+WEEK2_DAY = dt.date(2026, 9, 20)
 
 # The franchises Kalshi and nflverse spell differently: (ticker code, `games` code).
 # Written out deliberately — see `test_the_map_still_covers_every_known_divergence`.
@@ -421,6 +422,51 @@ class TestTheBasisIsNamedOnce:
                 resolve_season_week(db, home_team="HOU", away_team="CIN", game_date=value)
                 is Unresolved.NO_DATE
             ), f"{value!r} escaped the caller's never-raises contract"
+        db.fetch_all.assert_not_called()
+
+    def test_the_refusal_says_which_value_and_which_failure(self, caplog):
+        """Panel round 6: the handler's diagnostic is its only output, so a test
+        that reads return values only leaves deleting the log a free mutation.
+
+        The message must also not blame the tzinfo, because one input in the case
+        above has a perfectly good one: ``datetime.min`` in UTC fails on
+        ``astimezone`` OVERFLOW, not on an uninterrogable zone. Six of six legs
+        called the original wording misleading for exactly that value, which was
+        sitting in this file's own battery.
+        """
+        with caplog.at_level(logging.WARNING, logger="sibyl.domains.nfl.season_week"):
+            assert _as_date(dt.datetime.min.replace(tzinfo=dt.UTC)) is None
+        assert caplog.records, "the refusal was silent"
+        message = caplog.records[-1].getMessage()
+        assert "OverflowError" in message, (
+            f"the message names no failure, so an operator cannot tell an unusable "
+            f"zone from an out-of-range instant: {message!r}"
+        )
+        # Not a bare "tzinfo" search: the value's own repr contains `tzinfo=utc`,
+        # which is the message quoting the input rather than blaming it.
+        assert "unusable tzinfo" not in message, (
+            f"UTC is a perfectly usable tzinfo here; the message blames it: {message!r}"
+        )
+
+    def test_a_date_at_the_edge_of_the_calendar_refuses_instead_of_overflowing(self):
+        """Panel round 6 (GLM, Kimi, DeepSeek): the last measured escape.
+
+        ``_as_date`` hands a ``date`` straight back, so ``date.max`` never reaches
+        the datetime arm's handler — and the caller then computes
+        ``day + timedelta(days=_RESCHEDULE_WINDOW_DAYS)``, which raises
+        ``OverflowError`` out of a function documented to never raise. Deferring it
+        would have left that docstring false, which is the same shape of defect —
+        an overclaiming comment — that rounds 4 and 5 were spent correcting.
+
+        The clamps bind only outside any representable NFL schedule, so no real
+        lookup changes; ``date.max`` simply searches a window that stops at the end
+        of the calendar instead of running off it.
+        """
+        db = MagicMock()
+        db.fetch_all.return_value = []
+        for edge in (dt.date.max, dt.date.min, dt.datetime.max.replace(tzinfo=dt.UTC)):
+            out = resolve_season_week(db, home_team="HOU", away_team="CIN", game_date=edge)
+            assert isinstance(out, Unresolved), f"{edge!r} did not resolve to a reason: {out!r}"
 
 
 class TestRefusesRatherThanGuessing:
@@ -561,6 +607,30 @@ class TestTheScheduleMovesAndTheTickerDoesNot:
         assert 2 * _RESCHEDULE_WINDOW_DAYS + 1 <= 7, (
             f"window spans {2 * _RESCHEDULE_WINDOW_DAYS + 1} civil days; two meetings "
             "of one pair can be as close as consecutive weeks"
+        )
+
+    def test_the_bound_window_is_the_constant_the_span_test_pins(self):
+        """Panel round 6, found by the mutation battery rather than a leg.
+
+        The test above pins the CONSTANT. Extracting ``_reschedule_window`` to hold
+        the calendar clamps put a second place where the span is written, and
+        widening it there to 4 days left the whole suite green — the constant test
+        cannot see a helper that stopped consulting the constant. Asserting the
+        BOUND parameters closes the seam the refactor opened.
+        """
+        from sibyl.domains.nfl.season_week import _RESCHEDULE_WINDOW_DAYS
+
+        def answer(sql: str, params: tuple[Any, ...]) -> list[tuple[Any, ...]]:
+            return _rows((2026, 5, "HOU", "CIN")) if "BETWEEN" in sql else []
+
+        m, _ex = _model(answer)
+        m.predict_full(WEEK2_CONTRACT, _meta())
+        window_call = [c for c in m._db.fetch_all.call_args_list if "BETWEEN" in c[0][0]]
+        assert window_call, "the window query was never issued"
+        _home, _away, lo, hi = window_call[0][0][1]
+        span = dt.timedelta(days=_RESCHEDULE_WINDOW_DAYS)
+        assert (lo, hi) == (WEEK2_DAY - span, WEEK2_DAY + span), (
+            f"bound window {lo}..{hi}; the constant says {WEEK2_DAY - span}..{WEEK2_DAY + span}"
         )
 
 

@@ -143,6 +143,23 @@ _WINDOW_SQL = """
 """
 
 
+def _reschedule_window(day: _dt.date) -> tuple[_dt.date, _dt.date]:
+    """``day`` widened by the reschedule window, clamped to the calendar.
+
+    The clamps exist so ``resolve_season_week``'s "never raises" is true rather
+    than nearly true: ``date.max + timedelta(days=3)`` is an ``OverflowError``, and
+    a ``date`` reaches here without passing through :func:`_as_date`'s handler
+    because a ``date`` is already a civil day and is handed straight back. They
+    bind only outside any representable schedule, so no real lookup moves — an
+    edge date simply searches a window that stops at the end of the calendar
+    instead of running off it.
+    """
+    span = _dt.timedelta(days=_RESCHEDULE_WINDOW_DAYS)
+    lo = max(_dt.date.min, day - span) if day - _dt.date.min > span else _dt.date.min
+    hi = min(_dt.date.max, day + span) if _dt.date.max - day > span else _dt.date.max
+    return lo, hi
+
+
 def _as_date(value: Any) -> _dt.date | None:
     """Coerce a contract's game date to a ``date``, or ``None`` if it is not one.
 
@@ -187,8 +204,14 @@ def _as_date(value: Any) -> _dt.date | None:
         # The cost of that correctness is that the guard CALLS the caller's code
         # where an attribute read could not: `utcoffset()` may raise, may return a
         # non-timedelta (TypeError), or an offset of a day or more (ValueError),
-        # and `astimezone` overflows near `datetime.min`. A zone that cannot be
-        # interrogated is an unusable game date, so it is refused, not raised.
+        # and `astimezone` overflows near `datetime.min`. A datetime that cannot be
+        # placed on a civil day is an unusable game date, so it is refused, not
+        # raised — `Exception` and not a tuple of the four observed types, because
+        # a `tzinfo` author can raise anything, and not `BaseException`, because
+        # Ctrl-C must still interrupt. The `try` spans BOTH arms: `astimezone`
+        # re-invokes the caller's `utcoffset()` internally, so covering the guard
+        # alone would not be enough, and the naive arm is cheap insurance against a
+        # future basis whose `day_start` is not zero.
         try:
             if value.utcoffset() is not None:
                 return civil_day(value, _BASIS)
@@ -202,8 +225,17 @@ def _as_date(value: Any) -> _dt.date | None:
             # opens the previous evening, like `CME_TRADE_DATE`, would shift this
             # arm by a day), which is why `TestTheBasisIsNamedOnce` pins it.
             return civil_day(value.replace(tzinfo=_BASIS.zone), _BASIS)
-        except Exception:
-            logger.warning("unusable tzinfo on game date %r — refusing to score", value)
+        except Exception as exc:
+            # Name the FAILURE, not a culprit. `datetime.min` in UTC reaches here
+            # with a perfectly good zone — it is the instant that is out of range —
+            # so a message blaming the tzinfo sends the next operator hunting for a
+            # broken zone that does not exist.
+            logger.warning(
+                "cannot place game date %r on a civil day (%s: %s) — refusing to score",
+                value,
+                type(exc).__name__,
+                exc,
+            )
             return None
     if isinstance(value, _dt.date):
         return value
@@ -273,8 +305,7 @@ def resolve_season_week(
     if not rows:
         # The ticker's date is the date the game was scheduled for when it was
         # minted. Flex and postponements move the kickoff; the ticker never moves.
-        lo = day - _dt.timedelta(days=_RESCHEDULE_WINDOW_DAYS)
-        hi = day + _dt.timedelta(days=_RESCHEDULE_WINDOW_DAYS)
+        lo, hi = _reschedule_window(day)
         rows = _query(_WINDOW_SQL, (home_db, away_db, lo, hi))
         if isinstance(rows, Unresolved):
             return rows
@@ -287,15 +318,8 @@ def resolve_season_week(
         # international game. Do NOT silently adopt the reversal: `is_home` comes
         # from the ticker and drives the probability side, so scoring a reversed
         # match would invert home-field terms and half the book with it.
-        reverse = _query(
-            _WINDOW_SQL,
-            (
-                away_db,
-                home_db,
-                day - _dt.timedelta(days=_RESCHEDULE_WINDOW_DAYS),
-                day + _dt.timedelta(days=_RESCHEDULE_WINDOW_DAYS),
-            ),
-        )
+        rev_lo, rev_hi = _reschedule_window(day)
+        reverse = _query(_WINDOW_SQL, (away_db, home_db, rev_lo, rev_hi))
         if isinstance(reverse, Unresolved):
             return reverse
         if reverse:
