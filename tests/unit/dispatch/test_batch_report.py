@@ -9,6 +9,8 @@ computes a verdict and never issues ``gh pr merge`` / ``ready`` / ``comment``.
 
 from __future__ import annotations
 
+import functools
+import importlib.util
 import json
 import sys
 from datetime import UTC, datetime
@@ -67,14 +69,33 @@ TRUSTED = frozenset({OWNER})
 _SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
 
 
+@functools.cache
 def _predicates():
     """The merge-predicate hook module — the OTHER reader of the panel-author
-    allowlist. Imported by path (it is a hook script, not a package module),
-    the way ``tests/unit/scripts/test_action_predicates.py`` does it."""
-    sys.path.insert(0, str(_SCRIPTS))
-    import _claude_action_predicates as ap
+    allowlist.
 
-    return ap
+    It is a hook script, not a package module, so it has to be loaded by path.
+    Loaded through ``spec_from_file_location`` rather than the
+    ``sys.path.insert`` that ``tests/unit/scripts/test_action_predicates.py``
+    uses: that call is never reverted, so it leaves ``scripts/`` on the import
+    path for the rest of the session and every later ``import`` of a
+    same-named module resolves to it. Panel round 1 (4 of 6 legs) — a second
+    site doing it is not made correct by the first one existing.
+    """
+    name = "_claude_action_predicates"
+    cached = sys.modules.get(name)
+    if cached is not None:  # another test already imported it — reuse, never replace
+        return cached
+    spec = importlib.util.spec_from_file_location(name, _SCRIPTS / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # Registered before exec: the module defines dataclasses, and `dataclasses`
+    # resolves annotations through `sys.modules[cls.__module__]`. This is the
+    # one thing a plain import does that we still need; the `sys.path` mutation
+    # is the part we are avoiding.
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def _record(sha: str = HEAD, *, verdict: str = "MERGEABLE") -> str:
@@ -389,24 +410,87 @@ class TestRecordAuthors:
         The name is the whole contract: `docs/CI_GATES.md` tells the operator
         to set `SIBYL_PANEL_AUTHORS`, and a reader under any other name is
         unset on a correctly-configured fleet — which for this report means
-        every row holds on `panel:absent` forever. Asserted against the
-        predicate module's own constant, not a literal, so the two cannot
-        drift apart again silently.
+        the operator's allowlist is silently discarded in favour of the `gh`
+        account. Both halves of the chain are load-bearing: agreement with the
+        predicate module's own constant (so the two cannot drift apart again
+        without reddening), and the literal (so neither can drift away from
+        the value `docs/CI_GATES.md` publishes to operators).
         """
         assert br.PANEL_AUTHORS_ENV == _predicates().PANEL_AUTHORS_ENV == "SIBYL_PANEL_AUTHORS"
 
-    def test_both_readers_parse_one_value_identically(self, monkeypatch) -> None:
-        """Same string in ⇒ same author set out.
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            # The canonical form.
+            ("raold", frozenset({"raold"})),
+            # Surrounding whitespace, inner case, trailing empty part — the
+            # three ways a hand-written allowlist differs from canonical.
+            (" raold , Other ,", frozenset({"raold", "other"})),
+            # A whitespace-only part. Pins `if part.strip()` against `if part`,
+            # which would put a bare "" in one reader's set and not the other's
+            # (panel round 1, DeepSeek).
+            (" , raold ,   , ", frozenset({"raold"})),
+            # Set-but-empty: both readers must land on the same empty set.
+            ("", frozenset()),
+            # Non-ASCII pins the case-fold OPERATION, not a reachable login
+            # (GitHub logins are ASCII): `"ßob".lower()` is `"ßob"` but
+            # `.casefold()` is `"ssob"`, so swapping one reader's `.lower()`
+            # for `.casefold()` diverges here while every ASCII case above
+            # stays green. The panel proposed U+0130 ("İother") for this; it
+            # does NOT work — Python folds it to "i̇other" either way, and the
+            # mutation survived the test until this input replaced it.
+            ("ßob", frozenset({"ßob"})),
+        ],
+    )
+    def test_both_readers_parse_one_value_identically(self, monkeypatch, raw, expected) -> None:
+        """Same string in ⇒ same author set out, for BOTH readers.
 
-        Surrounding whitespace, inner case and a trailing empty part are the
-        three ways a hand-written allowlist differs from its canonical form;
-        an operator who sets the variable once must not get a login trusted
-        by one reader and not the other.
+        An operator who sets the variable once must not get a login trusted by
+        one reader and not the other. Asserted as a property over the shapes a
+        hand-written allowlist actually takes, not for one example — a single
+        example is defeated by a one-character change to either parser.
         """
-        monkeypatch.setenv("SIBYL_PANEL_AUTHORS", " raold , Other ,")
-        expected = frozenset({"raold", "other"})
+        monkeypatch.setenv("SIBYL_PANEL_AUTHORS", raw)
+        # `login=` is deliberately NOT in `expected`: a reader that ignored the
+        # env, or unioned it with the gh fallback, would fail here.
         assert record_authors(_FakeGh([], login="someone-else")) == expected
         assert _predicates().panel_authors() == expected
+
+    def test_set_but_empty_trusts_nobody_and_never_consults_gh(self) -> None:
+        """Set-but-empty is the one value that makes BOTH readers fail closed.
+
+        `os.environ.get(...)` returning `""` must be honoured as a deliberate
+        empty allowlist, not treated as unset. Relaxing the `raw is not None`
+        guard to a truthiness test would fall through to the `gh` account and
+        TRUST the repo owner while the predicate still refused every record —
+        a divergence in the fail-OPEN direction (panel round 1, Kimi).
+        """
+
+        # The runner RECORDS rather than raising: `record_authors` catches
+        # `Exception` broadly (an unreachable gh must hold, not raise), so a
+        # runner that raised would be swallowed and the test could never fail.
+        calls: list[list[str]] = []
+
+        def _watch(args: list[str]) -> tuple[int, str, str]:
+            calls.append(args)
+            return 0, "someone-else", ""
+
+        with patch.dict("os.environ", {"SIBYL_PANEL_AUTHORS": ""}):
+            assert record_authors(_watch) == frozenset()
+            assert _predicates().panel_authors() == frozenset()
+        assert calls == [], "the gh fallback was consulted for a set-but-empty allowlist"
+
+    def test_the_old_name_is_inert(self, monkeypatch) -> None:
+        """`SIBYL_PANEL_RECORD_AUTHORS` is not read, and is not a fallback.
+
+        Three panel legs independently named "quietly re-add the old name as a
+        fallback" as the mutation that survives every other test here — and it
+        would resurrect exactly the two-name drift this module was renamed to
+        delete. Nothing else forbids a second name, so this does.
+        """
+        monkeypatch.delenv("SIBYL_PANEL_AUTHORS", raising=False)
+        monkeypatch.setenv("SIBYL_PANEL_RECORD_AUTHORS", "mallory")
+        assert record_authors(_FakeGh([], login="raold")) == frozenset({"raold"})
 
 
 class TestDecide:

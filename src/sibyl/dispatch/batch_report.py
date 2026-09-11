@@ -96,11 +96,17 @@ _HEX_RE = re.compile(r"^[0-9a-f]+$")
 # ``docs/CI_GATES.md`` tells the operator to set. This module shipped reading
 # ``SIBYL_PANEL_RECORD_AUTHORS`` (#2173) while the predicate and the contract
 # document used ``SIBYL_PANEL_AUTHORS`` (#2169), so an operator following the
-# contract set one name and left this reader unset — every row holding on
-# `panel:absent` forever. The value is parsed identically by both readers
-# (comma split, strip, lowercase, empty parts dropped); only the UNSET
-# default differs, deliberately: the predicate refuses every record, this
-# report falls back to the authenticated gh account.
+# contract set one name and left this reader unset — and an unset reader does
+# not announce itself, it just falls through to the ``gh`` account below. The
+# allowlist the operator actually configured was discarded: a record from the
+# operator's OWN gh login still passed (which is why this went unnoticed),
+# while a record from any OTHER login they had named — a bot, a second
+# reviewer account — read ``untrusted_author`` and held forever. NOT
+# ``absent``: see :func:`panel_state`, where absent means nobody posted a
+# record at all. The value is parsed identically by both readers (comma
+# split, strip, lowercase, empty parts dropped); only the UNSET default
+# differs, deliberately: the predicate refuses every record, this report
+# falls back to the authenticated gh account.
 PANEL_AUTHORS_ENV = "SIBYL_PANEL_AUTHORS"
 
 # `gh pr list --limit N` pages internally up to N. A full page cannot be
