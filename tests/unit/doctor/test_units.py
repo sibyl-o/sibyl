@@ -12,10 +12,12 @@ at ~12.3 GiB with MemoryMax=infinity on a 58 GB box.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from sibyl.doctor.probe import Finding, Probe, Severity, SkipProbe
-from sibyl.doctor.probes.units import CommandResult, UnitsProbe
+from sibyl.doctor.probes.units import CommandResult, UnitsProbe, split_show_records
 
 # The incident's actual reading: 12,888,528 kB as reported at the time.
 CRYPTO_BYTES = 12_888_528 * 1024
@@ -47,15 +49,27 @@ def show_block(
     sub: str = "running",
     pid: str = "4242",
 ) -> str:
-    """One unit's block of `systemctl show` output, in systemd's key=value form."""
+    """One unit's block of `systemctl show` output, in the order systemd prints it.
+
+    THE ORDER IS THE POINT. This helper used to put ``Id`` first, which is the
+    one order gmk never produces: systemd 257 prints properties in ITS order,
+    so ``MainPID``/``Memory*`` come BEFORE ``Id`` and ``ActiveState``/``SubState``
+    after it, with a blank line between units (see
+    ``fixtures/gmk_systemctl_show_user_2026-09-10.txt``). A fixture that led
+    with ``Id`` could not fail against a parser that split records on the next
+    ``Id`` — which is exactly how issue #2172 survived a green suite.
+    ``test_show_block_helper_keeps_modelling_the_real_property_order`` pins this
+    order, because the helper drifting back is how the miss recurs.
+    """
     return (
-        f"Id={unit}\n"
+        f"MainPID={pid}\n"
         f"MemoryCurrent={current}\n"
-        f"MemoryMax={memory_max}\n"
         f"MemoryHigh={memory_high}\n"
+        f"MemoryMax={memory_max}\n"
+        f"Id={unit}\n"
         f"ActiveState={active}\n"
         f"SubState={sub}\n"
-        f"MainPID={pid}\n"
+        "\n"
     )
 
 
@@ -616,22 +630,63 @@ def test_every_finding_carries_measured_values(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def id_first_block(unit: str, *, current: str, memory_max: str = "infinity") -> str:
+    """A block with ``Id`` FIRST and no trailing blank line.
+
+    Not gmk's shape (see ``show_block``): this models an answer whose blank-line
+    separators are missing, which is the only case where the parser has to cut
+    at an ``Id``. Cutting there is correct ONLY because ``Id`` comes first here
+    — with gmk's ordering the same cut is the #2172 misattribution, which is why
+    the parser counts every such cut instead of trusting it.
+    """
+    return (
+        f"Id={unit}\n"
+        f"MemoryCurrent={current}\n"
+        f"MemoryMax={memory_max}\n"
+        f"MemoryHigh=infinity\n"
+        f"ActiveState=active\n"
+        f"SubState=running\n"
+        f"MainPID=4242\n"
+    )
+
+
+def test_show_block_helper_keeps_modelling_the_real_property_order(tmp_path):
+    """Guard the HELPER, not only the on-disk fixture.
+
+    Every non-fixture test in this file feeds `show_block`. #2172 survived a
+    green suite because that helper emitted an order gmk never produces, so a
+    future tidy-up that puts `Id` back on the first line has to fail here.
+    """
+    keys = [line.split("=", 1)[0] for line in show_block("sibyl-x.service").splitlines() if line]
+    assert keys[0] == "MainPID", "Id-first is the one order the real manager never prints"
+    assert keys.index("Id") == 4
+    assert keys[-1] == "SubState"
+    assert show_block("sibyl-x.service").endswith("\n\n"), "units are blank-line separated"
+
+
 def test_show_output_is_split_per_unit_without_relying_on_blank_lines(tmp_path):
-    """Some systemd versions omit the blank line between property blocks."""
+    """Some systemd versions omit the blank line between property blocks.
+
+    The split still happens — and is REPORTED, because the parser cannot know
+    that this particular no-separator output put `Id` first (the only ordering
+    in which that cut is correct).
+    """
     probe, _ = make_probe(
         tmp_path,
         listing="\n".join(
             [list_line("sibyl-paper-crypto.service"), list_line("sibyl-paper-nfl.service")]
         ),
         show=(
-            show_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES))
-            + show_block("sibyl-paper-nfl.service", current="104857600")
+            id_first_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES))
+            + id_first_block("sibyl-paper-nfl.service", current="104857600")
         ),
     )
 
     findings = probe.run()
 
     assert findings[0].measured["units_running"] == 2
+    assert findings[0].measured["show_blocks_split_on_id"] == 1
+    assert findings[0].measured["show_records_unattributable"] == 0
     critical = by_severity(findings, Severity.CRITICAL)
     assert [f.measured["unit"] for f in critical] == ["sibyl-paper-crypto.service"]
 
@@ -770,3 +825,220 @@ class TestUnreadableHostRamCannotProduceAnAllClear:
             "the all-clear asserts the cap is below host RAM but does not carry "
             "host RAM in `measured`, so the claim cannot be re-checked"
         )
+
+
+# ---------------------------------------------------------------------------
+# Issue #2172: gmk prints `Id` LAST, so a record cannot end at the next `Id`
+# ---------------------------------------------------------------------------
+
+
+class TestRealGmkShowOutput:
+    """Parsed against a VERBATIM gmk dump, not a hand-written approximation.
+
+    Provenance of ``fixtures/gmk_systemctl_show_user_2026-09-10.txt``: captured
+    2026-09-10 by ``ssh gmk`` as user ``sibyl`` on host ``gmk``
+    (systemd 257.13-1~deb13u1), running exactly the argv
+    ``UnitsProbe._show_units`` builds::
+
+        systemctl --user show sibyl-dashboard.service sibyl-apns-notifier.service \
+            sibyl-daily-digest.service \
+            -p Id -p MemoryCurrent -p MemoryMax -p MemoryHigh \
+            -p ActiveState -p SubState -p MainPID
+
+    Nothing was reordered, reformatted or trimmed. The bug in #2172 IS a
+    property of the byte order, so a fixture that normalised it could not
+    catch it. This host has no systemd (``systemctl: not found``), so the
+    dump is replayed through the injected runner and nothing shells out.
+    """
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "gmk_systemctl_show_user_2026-09-10.txt"
+
+    # What the fixture actually says, keyed by unit — the assertions below are
+    # these bytes, not a re-derivation.
+    DASHBOARD = "sibyl-dashboard.service"
+    APNS = "sibyl-apns-notifier.service"
+    DIGEST = "sibyl-daily-digest.service"
+
+    def dump(self) -> str:
+        return self.FIXTURE.read_text(encoding="utf-8")
+
+    def test_fixture_is_the_shape_the_parser_must_survive(self):
+        """Guard the fixture itself: `Id` mid-block (index 4 of 7), blank-line separated."""
+        text = self.dump()
+        blocks = [b for b in text.strip().split("\n\n") if b.strip()]
+        assert len(blocks) == 3, "gmk separates units with a blank line"
+        for block in blocks:
+            keys = [line.split("=", 1)[0] for line in block.splitlines()]
+            assert keys[0] == "MainPID", f"expected MainPID first, got {keys[0]}"
+            assert keys.index("Id") == 4, f"expected Id at index 4, got {keys.index('Id')}"
+            assert keys[-1] == "SubState", "ActiveState/SubState follow Id on gmk"
+
+    def test_each_unit_keeps_its_own_pid_and_memory(self):
+        """The regression: properties must not slide onto the previous unit.
+
+        Under the `Id`-boundary split on THIS dump, ``sibyl-dashboard`` was
+        reported with apns-notifier's pid 7119 and 21 MB, apns-notifier
+        inherited the digest's ``[not set]``, the final record kept no memory
+        keys at all, and the 9.8 GB reading appeared nowhere.
+        """
+        probe = UnitsProbe(runner=lambda argv, timeout: CommandResult(0))
+        parsed, anomalies = probe._parse_show(self.dump())
+        units = {u.unit: u for u in parsed}
+
+        assert anomalies.is_clean, "gmk's own output must leave nothing unplaced"
+        assert list(units) == [self.DASHBOARD, self.APNS, self.DIGEST]
+
+        assert units[self.DASHBOARD].main_pid == 9942
+        assert units[self.DASHBOARD].current_raw == "9812504576"
+        assert units[self.DASHBOARD].max_raw == "infinity"
+        assert units[self.DASHBOARD].active_state == "active"
+        assert units[self.DASHBOARD].sub_state == "running"
+
+        assert units[self.APNS].main_pid == 7119
+        assert units[self.APNS].current_raw == "21778432"
+        assert units[self.APNS].max_raw == "536870912"
+
+        assert units[self.DIGEST].main_pid is None, "MainPID=0 is 'no process', not pid 0"
+        assert units[self.DIGEST].current_raw == "[not set]"
+        assert units[self.DIGEST].active_state == "failed"
+
+    def test_probe_attributes_the_9_8_gb_reading_to_the_dashboard(self, tmp_path):
+        """End-to-end, not just the helper: the finding must name the right unit."""
+        listing = "\n".join(
+            [
+                list_line(self.DASHBOARD),
+                list_line(self.APNS),
+                list_line(self.DIGEST, active="failed", sub="failed"),
+            ]
+        )
+        probe, _ = make_probe(tmp_path, listing=listing, show=self.dump())
+        findings = probe.run()
+
+        uncapped_large = [f for f in findings if f.measured.get("unit") == self.DASHBOARD]
+        assert uncapped_large, (
+            "the 9.8 GB uncapped reading was not attributed to sibyl-dashboard.service"
+        )
+        assert uncapped_large[0].measured["memory_current_bytes"] == 9812504576
+        assert not any(f.measured.get("unit") == self.APNS for f in findings), (
+            "the 21 MB capped unit must not be escalated"
+        )
+
+    def test_a_record_with_no_id_is_counted_not_dropped(self, tmp_path):
+        """A block systemd truncated is an error row, never a silent skip."""
+        headless = "MainPID=11\nMemoryCurrent=1024\nMemoryMax=infinity\n\n"
+        probe, _ = make_probe(
+            tmp_path,
+            listing=list_line("sibyl-paper-crypto.service"),
+            show=headless + show_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES)),
+        )
+        findings = probe.run()
+
+        host = findings[0]
+        assert host.measured["show_records_unattributable"] == 1
+        assert host.measured["show_blocks_split_on_id"] == 0
+        flagged = [
+            f
+            for f in findings
+            if f.measured.get("show_records_unattributable") and "mem_total_kb" not in f.measured
+        ]
+        assert flagged, "a record with no Id vanished without a finding of its own"
+        assert flagged[0].severity is Severity.ERROR, (
+            "WARN exits 0 under the unattended default (cli/doctor_cli.py: "
+            "_UNATTENDED_FAIL_FROM = Severity.CRITICAL), so a hole in the census "
+            "would page nobody"
+        )
+        assert "could not be attributed to a unit" in flagged[0].headline
+
+    def test_an_empty_id_names_no_unit(self, tmp_path):
+        """`Id=` with no value is a block that names nothing, not a unit called ''."""
+        empty_id = "MainPID=11\nMemoryCurrent=1024\nId=\nActiveState=active\nSubState=running\n\n"
+        probe, _ = make_probe(
+            tmp_path,
+            listing=list_line("sibyl-paper-crypto.service"),
+            show=empty_id + show_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES)),
+        )
+        findings = probe.run()
+
+        assert findings[0].measured["show_records_unattributable"] == 1
+        assert findings[0].measured["units_matching_prefix"] == 1
+        assert not any(f.measured.get("unit") == "" for f in findings)
+
+    def test_a_block_with_no_key_value_line_is_still_counted(self, tmp_path):
+        """Output the parser throws away is exactly what #2172 cost."""
+        junk = "Failed to get properties: Connection timed out\n\n"
+        probe, _ = make_probe(
+            tmp_path,
+            listing=list_line("sibyl-paper-crypto.service"),
+            show=junk + show_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES)),
+        )
+        findings = probe.run()
+
+        assert findings[0].measured["show_records_unattributable"] == 1
+        assert any(f.severity is Severity.ERROR for f in findings)
+
+    def test_id_mid_block_without_blank_lines_is_flagged_not_served(self, tmp_path):
+        """The one shape where the `Id` fallback silently reproduces #2172.
+
+        No blank-line separators AND `Id` printed after the memory properties:
+        the cut lands after the NEXT unit's leading properties, so attribution
+        is wrong and the parser cannot tell. It must therefore not be served as
+        a measurement — the probe reports the shape instead.
+        """
+        fused = (
+            "MainPID=9942\nMemoryCurrent=9812504576\nMemoryMax=infinity\nMemoryHigh=infinity\n"
+            "Id=sibyl-a.service\nActiveState=active\nSubState=running\n"
+            "MainPID=7119\nMemoryCurrent=21778432\nMemoryMax=infinity\nMemoryHigh=infinity\n"
+            "Id=sibyl-b.service\nActiveState=active\nSubState=running\n"
+        )
+        records, anomalies = split_show_records(fused)
+
+        assert [r["Id"] for r in records] == ["sibyl-a.service", "sibyl-b.service"]
+        assert anomalies.unattributable == 0
+        assert anomalies.id_split_blocks == 1, (
+            "an Id-cut block is the #2172 shape and must be counted, not trusted"
+        )
+
+        probe, _ = make_probe(
+            tmp_path,
+            listing="\n".join([list_line("sibyl-a.service"), list_line("sibyl-b.service")]),
+            show=fused,
+        )
+        findings = probe.run()
+        assert findings[0].measured["show_blocks_split_on_id"] == 1
+        errors = [f for f in findings if f.severity is Severity.ERROR]
+        assert errors, "misattributed output was served with no instrument warning"
+        assert "cut at an Id" in errors[0].headline
+
+    def test_a_whitespace_only_separator_still_separates_units(self, tmp_path):
+        """`\\n \\n` is a blank line to systemd and must be one here.
+
+        Kills the `re.split(r"\\n\\s*\\n", ...)` -> `split("\\n\\n")` mutation:
+        under that mutation this input fuses into one block, the `Id` fallback
+        fires, and gmk's ordering misattributes exactly as #2172 did.
+        """
+        spaced = self.dump().replace("\n\n", "\n \n")
+        records, anomalies = split_show_records(spaced)
+
+        assert [r["Id"] for r in records] == [self.DASHBOARD, self.APNS, self.DIGEST]
+        assert anomalies.is_clean
+        assert records[0]["MainPID"] == "9942" and records[1]["MainPID"] == "7119"
+
+    def test_the_fixture_is_the_argv_the_probe_actually_issues(self, tmp_path):
+        """The fixture must model THIS probe's read, not a read like it.
+
+        `fixtures/README.md` records the capture command. If `_show_units`
+        changes its `-p` list, the "verbatim" dump silently stops modelling the
+        probe's input — the same "fixture doesn't model the source" failure
+        this class was written for.
+        """
+        probe, runner = make_probe(tmp_path, listing=list_line(self.DASHBOARD), show=self.dump())
+        probe.run()
+
+        show_argv = next(argv for argv in runner.calls if "show" in argv)
+        requested = [argv for prev, argv in zip(show_argv, show_argv[1:]) if prev == "-p"]
+        readme = (self.FIXTURE.parent / "README.md").read_text(encoding="utf-8")
+        for prop in requested:
+            assert f"-p {prop}" in readme, (
+                f"the probe asks for {prop} but the recorded capture command does not"
+            )
+        assert "systemctl --user show" in readme
