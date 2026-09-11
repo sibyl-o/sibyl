@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import pathlib
 import re
 import urllib.request
@@ -116,17 +117,24 @@ def _released(rec: dict) -> float | None:
     Accepts a numeric STRING as well as a number: OpenAI-compatible gateways serialise
     `created` both ways, and `dated` below is an all() — so ONE stringy record would drop the
     whole family back to the version heuristic with nothing printed but a quieter basis note.
+
+    Non-finite is rejected on BOTH branches, not just the string one: float("nan"),
+    float("inf") and overflow strings like "1e999" all parse without raising, and Python's own
+    json module decodes a bare NaN/Infinity token to the float. A non-finite value is worse
+    than an unparseable one here — `dated` counts it as dated, `inf` sorts above every real
+    release, a `nan` makes the drift comparison silently False ("ok"), and `_day` raises from
+    the family-listing line, which is outside main()'s only try/except.
     """
     c = rec.get("created")
     if isinstance(c, bool):  # bool is an int subclass; a flag here is not a timestamp
         return None
-    if isinstance(c, (int, float)):
-        return float(c)
     if isinstance(c, str):
         try:
-            return float(c.strip())
+            c = float(c.strip())
         except ValueError:
             return None
+    if isinstance(c, (int, float)):
+        return float(c) if math.isfinite(c) else None
     return None
 
 
@@ -136,8 +144,14 @@ def _day(rec: dict) -> str:
 
 
 def _same_model(rec: dict, other_id: str) -> bool:
-    """True when `other_id` is this record under another name (provider-declared alias)."""
-    return other_id == rec["id"] or other_id in rec["aliases"]
+    """True when `other_id` is this record under another name (provider-declared alias).
+
+    `aliases` is read with .get: _fetch_models always supplies it, but main() calls this
+    against every family member, so a hand-built or future record without the key would
+    KeyError on the first NON-matching id — the matching one short-circuits and never
+    reaches the lookup.
+    """
+    return other_id == rec["id"] or other_id in (rec.get("aliases") or [])
 
 
 def main() -> int:

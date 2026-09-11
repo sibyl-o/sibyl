@@ -659,9 +659,14 @@ def _grok_extra(model: str, effort: str) -> dict | None:
 # EXACT membership, not a substring test. A substring gate answers True for ids that were
 # never probed and are not in this tuple — "glm-5.30" contains "glm-5.3" — so the bump guard
 # in test_default_models_pass_reasoning_gates could pass for a default nobody ever called.
-# Exact match makes an unprobed id fall through to None: the leg loses its dial (visible as
-# weaker answers) instead of taking a 400 (the leg lost outright), and the guard reddens the
-# moment a default moves off this list, which is the whole point of the list.
+# Exact match makes an unprobed id fall through to None: the leg keeps answering without its
+# dial instead of taking a 400 (the leg lost outright for the round). Be honest about the
+# trade: the None path is the QUIETER of the two, not the louder one — a 400 prints
+# "[ERROR] GLM raised: ..." while a withheld dial prints nothing anywhere and only shows up
+# as a weaker answer, which is the #1431 shape. It is chosen because it costs less, and the
+# loud guard that covers the case that matters is the bump guard below, which reddens the
+# moment a DEFAULT moves off this list. An explicit override to an unlisted id gets no such
+# warning.
 _GLM_REASONING_MODELS = ("glm-5.2", "glm-5.3", "glm-5.3-flash")
 
 # glm-5.3 accepts a NARROWER set than glm-5.2 — the panel's semantic effort cannot be passed
@@ -709,11 +714,16 @@ def _glm_extra(model: str, effort: str) -> dict | None:
     NOT guarantee max (the default is disputed), so send both explicitly. Gated to probed
     models: an unknown ID gets nothing rather than a 400 mid-panel.
 
-    `effort` is normalised here because this is the one leg with nothing downstream to clean
-    it up: _cap_effort does the same `.strip().lower()` but only runs for CAPPED providers,
-    and GLM is not one. Without it `_reasoning_on` — an exact `!= "off"` test — reads "OFF"
-    as reasoning-on and the table miss sends "max", turning a request to switch thinking OFF
-    into the most expensive setting on offer.
+    `effort` is normalised here because nothing downstream of this leg cleans it up:
+    _cap_effort does the same `.strip().lower()`, but it is only CALLED from the capped
+    providers' respond functions (DeepSeek, Mistral) and GLM is not one of them. Without it
+    `_reasoning_on` — an exact `!= "off"` test — reads "OFF" as reasoning-on and the table
+    miss sends "max", turning a request to switch thinking OFF into the most expensive
+    setting on offer.
+
+    GLM is NOT the only leg in that position, and this docstring is not a claim that it was:
+    _grok_extra is uncapped and un-normalised too, so `_grok_extra("grok-4.6", "OFF")` still
+    returns {"reasoning_effort": "high"} today. Pre-existing, out of scope for this change.
     """
     effort = (effort or "").strip().lower()
     if not (_reasoning_on(effort) and model in _GLM_REASONING_MODELS):
@@ -1144,7 +1154,7 @@ async def ask_deepseek(
 async def ask_glm(
     prompt: str, system: str = "", model: str = GLM_DEFAULT, max_tokens: int = DEFAULT_MAX_TOKENS
 ) -> str:
-    """Ask z.ai GLM (PAID; OpenAI-compatible; default glm-5.2; glm-4.7/glm-4.6 are cheaper)."""
+    """Ask z.ai GLM (PAID; OpenAI-compatible; default glm-5.3; glm-5.3-flash/glm-4.7 cheaper)."""
     return await _glm_respond(system, prompt, model, max_tokens)
 
 

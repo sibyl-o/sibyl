@@ -116,8 +116,16 @@ def test_a_timestamp_serialised_as_a_string_is_still_a_timestamp(stamp):
     assert cfm._released(_rec("m", stamp)) == 1786924800.0
 
 
-@pytest.mark.parametrize("bad", [None, "", "latest", True, False, {}, []])
+@pytest.mark.parametrize(
+    "bad",
+    [None, "", "latest", True, False, {}, [], "nan", "NaN", "inf", "-inf", "Infinity", "1e999"],
+)
 def test_junk_in_the_created_field_is_not_mistaken_for_a_date(bad):
+    # float() parses "nan"/"inf"/"1e999" without raising, so widening to strings admits
+    # non-timestamps unless finiteness is checked. They are worse than junk here: `dated` is
+    # an all(... is not None) so they count as dated, `inf` sorts above every real release,
+    # and `_day` then raises (ValueError / OverflowError) from the family-listing line, which
+    # sits OUTSIDE main()'s only try/except — the advisory checker dies on a traceback.
     assert cfm._released(_rec("m", bad)) is None
 
 
@@ -135,5 +143,10 @@ def test_an_alias_is_recognised_in_both_directions():
 
 
 def test_a_record_with_no_alias_key_does_not_explode():
-    # _fetch_models always supplies the key; a hand-built or future record may not.
-    assert cfm._same_model({"id": "m", "aliases": []}, "m")
+    # _fetch_models always supplies the key; a hand-built or future record may not. The id
+    # must DIFFER from the one asked about, or `other_id == rec["id"]` short-circuits and the
+    # alias lookup is never reached — which is what made the first version of this test pass
+    # while asserting nothing. main() calls _same_model against every family member, so the
+    # non-matching case is the one that actually runs.
+    assert not cfm._same_model({"id": "m"}, "other")
+    assert cfm._same_model({"id": "m"}, "m")

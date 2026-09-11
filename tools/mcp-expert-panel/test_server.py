@@ -188,8 +188,11 @@ def test_glm_extra_pins_every_semantic_effort_on_every_gated_model(model, effort
 
 
 def test_glm_effort_table_can_only_emit_values_that_were_probed():
-    # The codomain invariant, read from the module rather than re-typed here — a second copy
-    # of the accepted set in this file would go stale in the direction that looks green.
+    # Two different assertions, and the second one IS a second copy of the set — deliberately.
+    # The invariant is read from the module so it cannot go stale against the table; the
+    # literal is a tamper-guard on _GLM_ACCEPTED_EFFORTS itself, since widening that frozenset
+    # is the one edit that would make the invariant vacuously true. It pins nothing about what
+    # z.ai accepts: that lives in the probe record, not in an assertion.
     assert server._glm_effort_codomain_is_probed()
     assert server._GLM_ACCEPTED_EFFORTS == {"low", "high", "max"}
 
@@ -199,6 +202,11 @@ def test_glm_extra_honours_a_request_to_turn_thinking_off_however_it_is_written(
     # _reasoning_on is an exact `!= "off"` test and GLM never runs _cap_effort, so without
     # normalisation "OFF" reads as reasoning-ON and misses the table — sending "max", the
     # most expensive setting, in answer to a request to switch thinking off.
+    #
+    # What "off" buys on THIS leg is that the panel stops ASKING: no reasoning_effort and no
+    # thinking key on the wire. It does not turn glm-5.3's thinking off — the 1210 body says
+    # the model always thinks, and the 2026-09-11 probe billed 1769 reasoning tokens with both
+    # params omitted. Only reasoning_effort="low" measured 0.
     assert server._glm_extra("glm-5.3", effort) is None
 
 
@@ -216,6 +224,17 @@ def test_glm_extra_never_sends_an_effort_zai_rejects():
         extra = server._glm_extra("glm-5.3", effort)
         if extra is not None:
             assert extra["reasoning_effort"] in server._GLM_ACCEPTED_EFFORTS, effort
+
+
+@pytest.mark.parametrize("effort", ["BOGUS", "meduim", "turbo", "9"])
+def test_glm_extra_pins_an_unrecognised_effort_to_the_expensive_end(effort):
+    # Membership in the accepted set is NOT enough here: "high" and "low" are both accepted,
+    # so `.get(effort, "max")` -> `.get(effort, "low")` is a one-word edit that leaves the
+    # whole suite green while every typo'd effort silently runs the leg weaker than asked —
+    # the #1431 injury exactly. The table's own comment calls unknown->max a deliberate
+    # safety choice, so pin the value, not the set. Verified survivor before this test:
+    # flipping the default to "high" passed 156/156.
+    assert server._glm_extra("glm-5.3", effort)["reasoning_effort"] == "max"
 
 
 def test_glm_extra_off_and_unprobed_models_send_nothing():
