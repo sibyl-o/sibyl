@@ -28,6 +28,65 @@ from sibyl.civil import (
 UTC = dt.UTC
 
 
+class TestEveryDeclaredBasisExists:
+    """The names are the contract, so their existence is the first thing to pin.
+
+    An earlier head of this file declared five bases and produced three:
+    `_Rule` had value equality, `ZoneInfo` caches instances, so `Enum` ALIASED
+    `NYSE_SESSION` onto `KALSHI_ET` and `INTERNAL_UTC` onto `VENUE_UTC`. The fix
+    was `eq=False` on `_Rule`.
+
+    Panel round 2, six of six legs: that fix shipped with no regression test.
+    `NYSE_SESSION` and `INTERNAL_UTC` were not referenced anywhere in `tests/`,
+    nothing asserted the member count, and reverting `eq=False` left all 24
+    tests in this file green while two of the five names stopped existing. In a
+    module whose entire purpose is NAMING the calendar, that is the mutation
+    that matters most.
+    """
+
+    EXPECTED = {"KALSHI_ET", "NYSE_SESSION", "CME_TRADE_DATE", "VENUE_UTC", "INTERNAL_UTC"}
+
+    def test_the_member_count_is_pinned(self):
+        assert len(Basis) == 5, (
+            f"expected 5 bases, found {len(Basis)}: {[b.name for b in Basis]}. "
+            "A member that vanishes here has been ALIASED onto an earlier one, "
+            "which is what happens the moment `_Rule` regains value equality."
+        )
+
+    def test_every_declared_name_is_its_own_member(self):
+        assert {b.name for b in Basis} == self.EXPECTED
+
+    @pytest.mark.parametrize("name", sorted(EXPECTED))
+    def test_each_name_reports_itself(self, name):
+        """`Basis.NYSE_SESSION.name` returning `"KALSHI_ET"` is the exact
+        observable of the aliasing bug."""
+        assert Basis[name].name == name
+
+    def test_the_two_eastern_bases_are_distinct_members(self):
+        """`KALSHI_ET` and `NYSE_SESSION` carry the same zone and the same day
+        start. Only identity semantics keep them apart."""
+        assert Basis.NYSE_SESSION is not Basis.KALSHI_ET
+
+    def test_the_two_utc_bases_are_distinct_members(self):
+        assert Basis.INTERNAL_UTC is not Basis.VENUE_UTC
+
+    def test_the_unexercised_bases_actually_derive_a_day(self):
+        """Both members the old suite never called. A basis that exists only as
+        a name is decorative; these assert it answers."""
+        instant = dt.datetime(2026, 9, 15, 0, 20, tzinfo=UTC)
+        assert civil_day(instant, Basis.NYSE_SESSION) == dt.date(2026, 9, 14)
+        assert civil_day(instant, Basis.INTERNAL_UTC) == dt.date(2026, 9, 15)
+
+    def test_day_bounds_answers_for_them_too(self):
+        start, end = day_bounds(dt.date(2026, 1, 15), Basis.NYSE_SESSION)
+        assert start == dt.datetime(2026, 1, 15, 5, 0, tzinfo=UTC)
+        start, end = day_bounds(dt.date(2026, 1, 15), Basis.INTERNAL_UTC)
+        assert (start, end) == (
+            dt.datetime(2026, 1, 15, 0, 0, tzinfo=UTC),
+            dt.datetime(2026, 1, 16, 0, 0, tzinfo=UTC),
+        )
+
+
 class TestANaiveInstantIsRefused:
     def test_civil_day_raises_rather_than_guessing(self):
         with pytest.raises(ValueError, match="naive"):
@@ -199,13 +258,52 @@ class TestTheHolidayCalendarMustActuallyHaveHolidays:
     def test_the_calendar_covers_the_current_year(self):
         """A hardcoded holiday table expires. `festina/nyse_calendar.py` carries
         2024-2027, so this fails in 2028 with a message that says what to do,
-        rather than silently degrading to weekends-only."""
+        rather than silently degrading to weekends-only.
+
+        The current year is derived through the contract rather than through
+        ``date.today()``. The old spelling was a bare host-local derivation
+        inside the test file of the module that exists to ban them, and it sat
+        under a ``# noqa`` where the gate could never see it: ``tests/`` is not
+        a scan root.
+        """
         from sibyl.trading.festina.nyse_calendar import _FULL_HOLIDAYS
 
         years = {d.year for d in _FULL_HOLIDAYS}
-        this_year = dt.date.today().year  # noqa: DTZ011 — the guard is about the table, not an instant
+        this_year = today(Basis.NYSE_SESSION).year
         assert this_year in years, (
             f"the NYSE holiday table covers {min(years)}-{max(years)} and does not "
             f"include {this_year}; DayCount.NYSE has silently become DayCount.WEEKDAY"
         )
         assert this_year + 1 in years, "no holidays known for next year either"
+
+    @pytest.mark.parametrize("year", [2019, 2028])
+    def test_a_year_outside_the_table_raises_rather_than_answering(self, year):
+        """The guard that makes `DayCount.NYSE` fail loudly instead of silently
+        becoming `DayCount.WEEKDAY`.
+
+        Panel round 2, four legs independently: this raise is the module's
+        anti-silencing control and nothing crossed it. Every existing NYSE test
+        sits inside the covered span, so deleting the guard — answering 2019
+        with Christmas counted as a trading day — left the suite green.
+        """
+        with pytest.raises(ValueError, match="no holiday data"):
+            business_days_between(dt.date(year, 12, 24), dt.date(year, 12, 28), count=DayCount.NYSE)
+
+    @pytest.mark.parametrize("year", [2019, 2028])
+    def test_minus_business_days_refuses_outside_the_table_too(self, year):
+        with pytest.raises(ValueError, match="no holiday data"):
+            minus_business_days(dt.date(year, 12, 28), 2, count=DayCount.NYSE)
+
+    def test_the_weekday_calendar_still_answers_outside_the_table(self):
+        """`WEEKDAY` models no holidays, so it has no table to run out of. The
+        refusal must be scoped to `NYSE`, or the guard would break backtests
+        that correctly asked for weekends-only."""
+        # [24, 28) is Tue-Fri 2019: four weekdays, Christmas Day among them.
+        # That is the whole point — WEEKDAY is allowed to count it, NYSE is not
+        # allowed to guess.
+        assert (
+            business_days_between(
+                dt.date(2019, 12, 24), dt.date(2019, 12, 28), count=DayCount.WEEKDAY
+            )
+            == 4
+        )

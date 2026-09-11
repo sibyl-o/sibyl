@@ -54,25 +54,57 @@ index's zone is right, which is a runtime property), and arithmetic like
 ``d - timedelta(days=1)`` that inherits an already-wrong basis. Those need the
 carrying type, not a linter.
 
+Also out of reach, and worth naming because the list above was once read as
+complete: ``date.fromtimestamp()`` and naive ``pd.Timestamp.today()`` /
+``pd.Timestamp.now()`` are host-local civil days with no ``.date()`` call and no
+format string. ``.dt.date`` is caught only through the ``.dt`` accessor, so an
+already-unwrapped Series attribute is not.
+
+A DYNAMIC format spec is out of reach for the same reason dynamically
+concatenated SQL is: ``f"{ts:{fmt}}"`` carries no literal to test, and whether it
+renders a day is a runtime property of ``fmt``. Only the literal segments of a
+spec are examined. Every such site in the tree today is numeric width formatting,
+none is a date — but a date one would be invisible, and that is a hole rather
+than a decision.
+
+A NOTE ON THE SHAPES THAT WERE ADDED LATE
+-----------------------------------------
+
+Three spellings of the flagship shape were invisible until panel round 2, and
+each was invisible for its own structural reason: ``f"{ts:%Y-%m-%d}"`` has no
+``Call`` node at all (the spec is an ``ast.JoinedStr``), ``"{:%Y-%m-%d}".format(ts)``
+puts the format string in the RECEIVER rather than an argument, and the builtin
+``format(ts, "%Y-%m-%d")`` is an ``ast.Name`` rather than an ``ast.Attribute``.
+All three now funnel through ``_Visitor._check_day_format``. The lesson is in
+the shape of the fix: the dangerous thing is the format SPEC, so there is one
+predicate and every spelling routes to it, rather than a rule per call syntax.
+
 THE BASELINE IS A RATCHET, NOT AN ALLOWLIST
 -------------------------------------------
 
-The first run found 505 unnamed derivations. Individually waiving 505 sites would
-be theatre, so the mechanism matches the scale: ``scripts/civil_baseline.txt``
-holds one content fingerprint per line, sorted, and a NEW fingerprint fails the
-gate. Retiring one is reported and does not fail.
+The first run found ~500 unnamed derivations; the exact live number is the
+``# count:`` header of ``scripts/civil_baseline.txt``, which is generated, and is
+the only figure worth quoting. Individually waiving that many sites would be
+theatre, so the mechanism matches the scale: the baseline holds one content
+fingerprint per line, sorted, and a NEW fingerprint fails the gate. Retiring one
+is reported and does not fail.
 
-That asymmetry is deliberate and it does not leak. Identity is a hash of the rule
-plus the offending source text, never ``path:line`` — so adding a docstring above
-a site does not disturb it, and a refactor that *changes* a site produces a new
-fingerprint, which fails as new. A site cannot be quietly reworded out of the
-baseline; it can only be removed by actually removing the derivation.
+That asymmetry is deliberate and it does not leak. Identity is a hash of the
+rule, the FILE and the offending source text, never ``path:line`` — so adding a
+docstring above a site does not disturb it, and a refactor that *changes* a site
+produces a new fingerprint, which fails as new. A site cannot be quietly reworded
+out of the baseline; it can only be removed by actually removing the derivation.
 
-Per-rule deadlines live in ``scripts/civil_baseline.txt``'s header as
-``# until:<rule>=<date>``: after that date the rule's remaining count must be
-below its recorded baseline or the gate fails. A deadline on a class of 226 sites
-is a schedule someone can meet; a deadline on each of 226 sites is a wall of
-prose nobody reads.
+Per-rule deadlines are SUPPORTED in ``scripts/civil_baseline.txt``'s header as
+``# until:<rule>=<date>``; none is currently set, and ``--emit-baseline`` does
+not invent one, so no rule is on a clock today. When one is set, the gate fails
+after that date while **any** site of that rule remains — the predicate is
+``count > 0``, not "below the recorded count". A deadline on a class of a hundred
+sites is a schedule someone can meet; a deadline on each of a hundred sites is a
+wall of prose nobody reads.
+
+This is the ratchet's honest shape: it bounds growth, and nothing in it forces
+shrinkage until a human writes an ``until:`` line.
 
 One line per fingerprint, sorted, is also the shape that survives four parallel
 worktrees: two branches adding lines merge without conflict.
@@ -97,13 +129,20 @@ SQL_ROOTS = ("src/sibyl", "scripts", "migrations")
 BASELINE = Path("scripts/civil_baseline.txt")
 _UNTIL_RE = re.compile(r"^#\s*until:(?P<rule>[^=]+)=(?P<date>\d{4}-\d{2}-\d{2})\s*$")
 
-# A date-only format: has a year, has no clock field. `%Y-%m-%d` is the shape the
-# kill switch uses; `%Y-%m-%dT%H:%M` is an instant and is fine.
+# A date-only format: has a date field, has no clock field. `%Y-%m-%d` is the
+# shape the kill switch uses; `%Y-%m-%dT%H:%M` is an instant and is fine.
 # %F is %Y-%m-%d, %D is %m/%d/%y, %x is the locale date — all civil days that the
 # year-token rule alone would miss entirely. %j is the day of the YEAR, a date
 # field; counting it as a clock token let `strftime("%Y-%j")` pass as an instant.
-_DATE_ONLY_FMT = re.compile(r"%[YyGgFDx]")
-_CLOCK_FMT = re.compile(r"%[HIMSfzZs]")
+#
+# The optional `[-_0]` is the padding flag glibc and macOS accept (`%-d`, `%_m`,
+# `%0j`). Without it `strftime("%-Y-%-m-%-d")` renders exactly the same civil day
+# and matched nothing. It has to widen BOTH patterns, not just the date one: a
+# clock pattern that cannot see `%-H` would read `"%Y %-H:%M"` as date-only and
+# report an instant as a civil day — trading a silence for noise on the same
+# expression.
+_DATE_ONLY_FMT = re.compile(r"%[-_0]?[YyGgFDxj]")
+_CLOCK_FMT = re.compile(r"%[-_0]?[HIMSfzZs]")
 
 _BANNED_CALLS = {
     "date.today": "host-local; names no calendar",
@@ -128,11 +167,16 @@ _SQL_COERCIONS = (
     (re.compile(r"(?i)\bCURRENT_DATE\b"), "CURRENT_DATE"),
     (re.compile(r"(?i)\bdate_trunc\s*\(\s*'day'\s*,([^)]*)\)"), "date_trunc('day')"),
 )
-# A zone literal is either an IANA area/name or a bare name like 'UTC'. Requiring
-# a slash flagged `(x AT TIME ZONE 'UTC')::date` — the compliant form the contract
-# itself recommends for INTERNAL_UTC — which would have taught people that
-# baselining is how you handle UTC.
-_ZONED = re.compile(r"(?i)AT\s+TIME\s+ZONE\s+'[A-Za-z_]+(?:/[A-Za-z_+\-0-9]+)?'")
+# A zone literal is a bare name like 'UTC' or an IANA path of ANY depth.
+# Requiring a slash flagged `(x AT TIME ZONE 'UTC')::date` — the compliant form
+# the contract itself recommends for INTERNAL_UTC — which would have taught
+# people that baselining is how you handle UTC. Allowing exactly ONE slash had
+# the same defect one segment further out: `America/Argentina/Buenos_Aires` and
+# every `America/Indiana/*` zone made the CORRECT form read as a violation, and
+# the only remedies on offer were to change the zone or to baseline a compliant
+# line. `*` rather than `?`; the ordering rule is unaffected, because what makes
+# a cast correct is the zone sitting INSIDE the group the cast consumes.
+_ZONED = re.compile(r"(?i)AT\s+TIME\s+ZONE\s+'[A-Za-z_]+(?:/[A-Za-z_+\-0-9]+)*'")
 
 
 @dataclass(frozen=True)
@@ -216,12 +260,31 @@ class _Visitor(ast.NodeVisitor):
             parts.append(node.id)
         return ".".join(reversed(parts))
 
+    def _check_day_format(self, node: ast.AST, spec: str) -> None:
+        """One place that decides whether a format string renders a DAY.
+
+        Every spelling below funnels through here, because the dangerous thing
+        is the format spec, not the function that consumed it.
+        """
+        if _DATE_ONLY_FMT.search(spec) and not _CLOCK_FMT.search(spec):
+            self._add(
+                node,
+                "date-only strftime",
+                f"{spec!r} renders a day, so it IS a civil-day derivation",
+            )
+
     def visit_Call(self, node: ast.Call) -> None:
         name = self._dotted(node.func)
         tail = name.rsplit(".", 2)[-2:] if "." in name else [name]
         joined = ".".join(tail)
         if joined in _BANNED_CALLS:
             self._add(node, joined, _BANNED_CALLS[joined])
+        # The BUILTIN `format(ts, "%Y-%m-%d")`. Its func is an ast.Name, so the
+        # Attribute branch below never sees it.
+        if isinstance(node.func, ast.Name) and node.func.id == "format" and len(node.args) == 2:
+            spec = node.args[1]
+            if isinstance(spec, ast.Constant) and isinstance(spec.value, str):
+                self._check_day_format(node, spec.value)
         if isinstance(node.func, ast.Attribute):
             attr = node.func.attr
             if attr == "date" and not node.args and not node.keywords:
@@ -231,15 +294,35 @@ class _Visitor(ast.NodeVisitor):
                 if isinstance(a, ast.Constant) and a.value is None:
                     self._add(node, f"{attr}(None)", _BANNED_ATTRS[attr])
             elif attr in ("strftime", "format"):
+                # `str.format` puts the format string in the RECEIVER, not an
+                # argument: `"{:%Y-%m-%d}".format(ts)`. Checking only `args`
+                # left the most compact spelling of the flagship shape invisible.
+                recv = node.func.value
+                if attr == "format" and isinstance(recv, ast.Constant):
+                    if isinstance(recv.value, str):
+                        self._check_day_format(node, recv.value)
                 for a in node.args:
                     if isinstance(a, ast.Constant) and isinstance(a.value, str):
-                        f = a.value
-                        if _DATE_ONLY_FMT.search(f) and not _CLOCK_FMT.search(f):
-                            self._add(
-                                node,
-                                "date-only strftime",
-                                f"{f!r} renders a day, so it IS a civil-day derivation",
-                            )
+                        self._check_day_format(node, a.value)
+        self.generic_visit(node)
+
+    def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
+        """`f"{ts:%Y-%m-%d}"` — a civil day with no Call node anywhere.
+
+        This is the shape the gate was blindest to, and the most likely spelling
+        of the flagship defect in new code: the kill switch's daily-loss day
+        written as an f-string has no `.date()`, no SQL, no `strftime` call, and
+        passes ruff's DTZ rules. The format spec is itself a JoinedStr, so the
+        literal segments are concatenated before the date/clock test.
+        """
+        if node.format_spec is not None:
+            spec = "".join(
+                v.value
+                for v in getattr(node.format_spec, "values", [])
+                if isinstance(v, ast.Constant) and isinstance(v.value, str)
+            )
+            if spec:
+                self._check_day_format(node, spec)
         self.generic_visit(node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
@@ -387,9 +470,14 @@ def main(argv: list[str] | None = None) -> int:
         print("# One content fingerprint per line, sorted. A NEW fingerprint fails the")
         print("# gate; a retired one is reported only. See check_civil_day_basis.py.")
         print("#")
-        print("# Per-rule deadlines. After the date, the rule's count must be BELOW the")
-        print("# number recorded here, or the gate fails — a class-level schedule someone")
-        print("# can actually meet.")
+        print("# The per-rule counts below are what bounds two IDENTICAL lines in one")
+        print("# file, which share a fingerprint. The gate fails when a rule's live")
+        print("# count exceeds the number recorded here.")
+        print("#")
+        print("# Deadlines are OPTIONAL and none is set. Add `# until:<rule>=<date>` by")
+        print("# hand to put a rule on a clock; after that date the gate fails while ANY")
+        print("# site of that rule remains. This generator never invents one, so nothing")
+        print("# here forces the inventory to shrink until a human writes that line.")
         for rule in sorted(by_rule):
             print(f"# count:{rule}={by_rule[rule]}")
         print(f"# generated: {now}")
@@ -404,7 +492,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     current = {f.fingerprint for f in findings}
-    new = sorted(f for f in findings if f.fingerprint not in baseline)
+    # Sort by an EXPLICIT key. `Finding` is frozen but not ordered, so a bare
+    # `sorted(...)` raises TypeError the moment there are TWO new findings — and
+    # never before, because `sorted` does not compare a one-element input. Every
+    # fixture in the suite produces at most one new finding, so the gate passed
+    # its own tests and then died with an uncaught traceback on the first real
+    # tree that had two: exit 1 (BROKEN, "the gate could not run") instead of
+    # exit 2 with the NEW lines, and nothing actionable for the author. Ordering
+    # is also what lets two runs of the gate be diffed.
+    new = [
+        f
+        for f in sorted(findings, key=lambda f: (f.path, f.line, f.rule, f.snippet))
+        if f.fingerprint not in baseline
+    ]
     retired = baseline - current
 
     print(f"civil-day basis: {len(findings)} derivation site(s) across {len(by_rule)} rule(s)")
