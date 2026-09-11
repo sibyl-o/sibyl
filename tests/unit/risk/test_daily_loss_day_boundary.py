@@ -250,6 +250,59 @@ class TestEachBookGetsItsOwnDay:
         ks = KillSwitch(initial_equity_cents=1_000, basis=Basis.INTERNAL_UTC)
         assert ks._day_key(now=self.EVENING) == "2026-09-09@INTERNAL_UTC"
 
+    # Sunday 17:30 CDT — half an hour after the CME open, so the trade date is
+    # already Monday's while every other calendar is still on Sunday.
+    CME_OPEN = dt.datetime(2026, 9, 6, 22, 30, tzinfo=UTC)
+
+    def test_the_futures_key_is_the_TRADE_DATE_not_the_utc_date(self):
+        """`EVENING` does not separate CME from UTC, and it was the only instant.
+
+        Panel review, round 3 (DeepSeek): at `2026-09-09T00:30Z` the CME trade
+        date and the UTC date are BOTH `2026-09-09`, so the `futures` row of the
+        parametrize above cannot tell them apart. A `_day_key` that computed the
+        futures day on `INTERNAL_UTC` while still tagging it `@CME_TRADE_DATE`
+        passed every test in this file — the futures book rolling its daily-loss
+        budget at UTC midnight instead of 17:00 CT, wearing a truthful-looking
+        tag. This instant separates them: the trade date is the 7th, everything
+        else is the 6th.
+        """
+        assert _ks("futures")._day_key(now=self.CME_OPEN) == "2026-09-07@CME_TRADE_DATE"
+        assert _ks("crypto")._day_key(now=self.CME_OPEN) == "2026-09-06@VENUE_UTC"
+        assert _ks("nfl")._day_key(now=self.CME_OPEN) == "2026-09-06@KALSHI_ET"
+
+    def test_the_production_branch_reads_the_clock_in_UTC(self, monkeypatch):
+        """`now=None` is the branch production takes, and it is the one the new
+        tests stopped driving.
+
+        Panel review, round 3 (Grok) predicted that `datetime.now(UTC)` ->
+        `datetime.now()` in the default arm would survive and seat a `VENUE_UTC`
+        book on the host's Eastern date. Executed: it does NOT survive, and not
+        for the reason the prediction gave. `civil_day` refuses a naive instant
+        outright (`civil.py:131`, "the day it belongs to is unknowable"), so the
+        mutation raises `ValueError` inside `KillSwitch.__init__` — every book
+        fails to start, loudly, rather than running on the wrong calendar. The
+        guard is one module down from the mutation and is the thing that closes
+        it; `DTZ` is NOT in this repo's ruff select list, so ruff would not have.
+
+        What remains worth pinning is the branch itself: every OTHER
+        discriminating `_day_key` assertion goes through the injected seam, so
+        nothing executed `now=None` at an instant where the answer could be
+        wrong. The module's `datetime` is replaced with a stub that answers
+        `now(UTC)` and `now()` DIFFERENTLY, the way a real Eastern host does, so
+        this test is deterministic rather than a four-hours-a-day lottery.
+        """
+        real = dt.datetime
+
+        class _EasternHostClock(real):  # type: ignore[misc]
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[override]
+                aware = real(2026, 9, 9, 0, 30, tzinfo=UTC)
+                return aware if tz is not None else aware.astimezone(ET).replace(tzinfo=None)
+
+        monkeypatch.setattr("sibyl.risk.kill_switch.datetime", _EasternHostClock)
+        assert _ks("crypto")._day_key() == "2026-09-09@VENUE_UTC"
+        assert _ks("nfl")._day_key() == "2026-09-08@KALSHI_ET"
+
 
 class TestTheDeployCannotReAnchorMidSession:
     """The migration hazard, and it is live because `current_day` IS persisted —

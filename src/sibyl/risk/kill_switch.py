@@ -214,13 +214,27 @@ class KillSwitch:
         self.config = config or KillSwitchConfig()
         # An explicit basis wins; otherwise derive it from the domain. A domain we
         # do not have a rule for is a hard error rather than a quiet UTC default —
-        # a default is exactly how this defect survived. The two production
-        # constructions pass one or the other: `cli/factory.py` -> `RiskManager` ->
-        # here passes the domain, and the paper reset script passes the basis
-        # (grepped 2026-09-09; `backtesting/walk_forward_live.py` builds a
-        # RiskManager with neither and lands here). A KillSwitch with neither is
-        # an ad-hoc, backtest or test instance and keeps the historical UTC
-        # behaviour — loudly, because UTC is the calendar this defect lived on.
+        # a default is exactly how this defect survived.
+        #
+        # The full construction inventory (re-grepped 2026-09-10; the earlier
+        # "the two production constructions" was wrong, panel round 3 — Kimi):
+        #   * `cli/factory.py:1577` -> `RiskManager` -> here, passing the domain
+        #     and any declared `[risk] day_basis`. This is the paper/live path.
+        #   * `scripts/paper_killswitch_daily_reset.py:200` passes the basis.
+        #   * `backtesting/walk_forward_live.py:852` builds a `RiskManager` with
+        #     neither and lands in the `domain is None` branch below. Backtest.
+        #   * `cli/copy_cli.py:438` ATTEMPTS `RiskManager(config=risk_cfg)` with
+        #     no `bankroll_cents`, which is a required positional — so it dies of
+        #     `TypeError` before reaching this constructor, the surrounding
+        #     `except Exception` prints a yellow warning, and the copy trader
+        #     runs with NO risk pipeline at all. `sibyl-paper-copy-trader.service`
+        #     is active on gmk. That is issue #2167 and is not this PR's to fix;
+        #     it is listed here so the next reader does not re-derive that this
+        #     file's inventory is complete when it was not.
+        #
+        # A KillSwitch with neither is an ad-hoc, backtest or test instance and
+        # keeps the historical UTC behaviour — loudly, because UTC is the
+        # calendar this defect lived on.
         if basis is not None:
             self._basis = basis
         elif domain is None:
