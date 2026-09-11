@@ -1,0 +1,472 @@
+"""The day_basis gate's own null test.
+
+This gate exists because a check that reads the WRONG file is worse than no
+check: it reports a book as guarded while the book runs on UTC. So the shapes
+below are chosen to fail the two cheap implementations this could have been --
+a glob over ``configs/``, and a grep for the string ``day_basis`` -- rather than
+only the shape the real tree happens to have.
+
+The sharpest pins here are the negative ones. ``--config`` (the Python CLI's
+flag) must NOT be matched: Python books derive their basis from ``_DOMAIN_BASIS``
+and omitting the key is correct for them, so a gate that caught them would be
+wrong in the noisy direction and would train readers to ignore it. And a
+``day_basis`` sitting in a COMMENT must not satisfy the gate, because every one
+of these configs carries a comment block naming the key.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "check_day_basis_declared.py"
+_spec = importlib.util.spec_from_file_location("check_day_basis_declared", _SCRIPT)
+assert _spec and _spec.loader
+gate = importlib.util.module_from_spec(_spec)
+# Registered BEFORE exec: `dataclasses` resolves a field's type through
+# `sys.modules[cls.__module__]`, so a module holding a @dataclass and loaded only
+# by spec raises AttributeError on None during class creation.
+sys.modules[_spec.name] = gate
+_spec.loader.exec_module(gate)
+
+
+_ENGINE = "/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe"
+
+_DECLARED = """[general]
+instruments = ["SPY"]
+
+[risk]
+day_basis = "NYSE_SESSION"
+initial_balance_cents = 10000000
+"""
+
+_UNDECLARED = """[general]
+instruments = ["SPY"]
+
+[risk]
+initial_balance_cents = 10000000
+"""
+
+
+def _unit(exec_start: str, *, description: str = "a book") -> str:
+    return f"[Unit]\nDescription={description}\n\n[Service]\nExecStart={exec_start}\n"
+
+
+def _tree(tmp_path: Path, units: dict[str, str], configs: dict[str, str]) -> Path:
+    """A minimal repo: deploy unit files + configs, in a real git index.
+
+    `tracked_unit_files` asks git rather than rglob-ing, deliberately, so the
+    fixture has to be a git tree for the production code path to run at all.
+    Staging is enough -- `git ls-files` reads the index, not HEAD.
+    """
+    root = tmp_path
+    for rel, text in units.items():
+        p = root / "deploy" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    for rel, text in configs.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    return root
+
+
+def _statuses(report) -> dict[str, str]:
+    """``config basename (or ExecStart name) -> status``, for compact assertions."""
+    out: dict[str, str] = {}
+    for j in report.judgements + report.off_repo:
+        key = Path(j.config_read).name if j.config_read else j.config_named
+        out[key] = j.status
+    return out
+
+
+# ── the real tree ───────────────────────────────────────────────────
+
+
+def test_repo_tree_is_clean() -> None:
+    """Every DX book config in THIS repo declares a resolvable basis.
+
+    The live pin. If a new OCaml unit lands naming a config without the key, or
+    an existing config loses it, this goes red in CI before it reaches gmk --
+    which is the whole point, since the defect that prompted this gate was found
+    in a journal AFTER deploy.
+    """
+    report = gate.build_report(gate.ROOT)
+    assert report.violations == [], gate.render(report, quiet=True)
+
+
+def test_repo_tree_actually_judges_the_defect_config() -> None:
+    """The gate reads the file `sibyl-dx-paper`'s ExecStart really names.
+
+    Named explicitly because the twin it must not read --
+    `ocaml/configs/paper_alpaca_delta_hedge.toml` -- has the same basename, and a
+    glob-based gate would have "passed" on whichever it found first.
+    """
+    report = gate.build_report(gate.ROOT)
+    judged = [
+        j for j in report.judgements if j.unit == "sibyl-dx-paper.service" and not j.via_template
+    ]
+    assert len(judged) == 1
+    (j,) = judged
+    assert j.config_named == "configs/paper_alpaca_delta_hedge.toml"
+    assert j.config_read == str(gate.ROOT / "configs" / "paper_alpaca_delta_hedge.toml")
+    assert j.basis == "NYSE_SESSION"
+    assert j.ok
+
+
+# ── must FIRE ───────────────────────────────────────────────────────
+
+
+def test_undeclared_ocaml_book_is_a_violation(tmp_path: Path) -> None:
+    root = _tree(
+        tmp_path,
+        {"systemd-user/sibyl-x.service": _unit(f"{_ENGINE} paper-alpaca -config configs/b.toml")},
+        {"configs/b.toml": _UNDECLARED},
+    )
+    report = gate.build_report(root)
+    assert _statuses(report) == {"b.toml": "undeclared"}
+    assert len(report.violations) == 1
+
+
+def test_missing_risk_section_is_a_violation(tmp_path: Path) -> None:
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-x.service": _unit(f"{_ENGINE} paper -config configs/b.toml")},
+        {"configs/b.toml": '[general]\ninstruments = ["SPY"]\n'},
+    )
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.status == "undeclared"
+    assert j.detail == "no [risk] section"
+
+
+def test_unresolvable_basis_name_is_a_violation(tmp_path: Path) -> None:
+    """A typo raises at book startup (`Civil.of_name_exn`); catch it in CI instead."""
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-x.service": _unit(f"{_ENGINE} paper -config configs/b.toml")},
+        {"configs/b.toml": '[risk]\nday_basis = "NYSE"\n'},
+    )
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.status == "invalid"
+    assert j.basis == "NYSE"
+
+
+def test_day_basis_in_a_comment_does_not_satisfy_the_gate(tmp_path: Path) -> None:
+    """Parsed as TOML, not grepped.
+
+    Every config in the real tree carries a comment block naming `day_basis`, so
+    a grep-based gate would pass on all of them -- including the one that was
+    live on UTC.
+    """
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-x.service": _unit(f"{_ENGINE} paper -config configs/b.toml")},
+        {"configs/b.toml": '[risk]\n# day_basis = "NYSE_SESSION"\ninitial_balance_cents = 1\n'},
+    )
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.status == "undeclared"
+
+
+def test_config_named_but_absent_is_a_violation(tmp_path: Path) -> None:
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-x.service": _unit(f"{_ENGINE} paper -config configs/gone.toml")},
+        {},
+    )
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.status == "missing"
+
+
+def test_off_repo_config_without_a_recorded_reading_is_a_violation(tmp_path: Path) -> None:
+    """A config this gate cannot read must not be a silent pass."""
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-new.service": _unit(f"{_ENGINE} live -config /etc/sibyl/new.toml")},
+        {},
+    )
+    report = gate.build_report(root)
+    (j,) = report.off_repo
+    assert j.status == "off_repo_unrecorded"
+    assert not j.ok
+
+
+def test_off_repo_entry_goes_stale_at_its_expiry(tmp_path: Path, monkeypatch) -> None:
+    """The recorded host reading has an expiry, and the expiry can FAIL.
+
+    "Somebody looked once" is not a guard: the file can gain a book, or gain the
+    wrong basis, long after the reading. Past the date the gate demands a fresh
+    read rather than continuing to vouch for an old one.
+    """
+    monkeypatch.setitem(
+        gate._OFF_REPO_UNITS,
+        "sibyl-old.service",
+        gate.OffRepoUnit(
+            path="/etc/sibyl/old.toml",
+            read_on_host_utc="2026-01-01",
+            finding="absent",
+            expires="2026-06-30",
+        ),
+    )
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-old.service": _unit(f"{_ENGINE} live -config /etc/sibyl/old.toml")},
+        {},
+    )
+    fresh = gate.build_report(root, today=dt.date(2026, 6, 29))
+    assert fresh.off_repo[0].status == "off_repo_recorded"
+    assert fresh.violations == []
+
+    stale = gate.build_report(root, today=dt.date(2026, 7, 1))
+    assert stale.off_repo[0].status == "off_repo_stale"
+    assert len(stale.violations) == 1
+
+
+def test_off_repo_entry_fails_when_the_unit_names_a_different_path(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The waiver is a PREDICATE: the unit must still name the file that was read."""
+    monkeypatch.setitem(
+        gate._OFF_REPO_UNITS,
+        "sibyl-moved.service",
+        gate.OffRepoUnit(
+            path="/etc/sibyl/old.toml",
+            read_on_host_utc="2026-09-11",
+            finding="absent",
+            expires="2027-03-31",
+        ),
+    )
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-moved.service": _unit(f"{_ENGINE} live -config /etc/sibyl/NEW.toml")},
+        {},
+    )
+    report = gate.build_report(root)
+    assert report.off_repo[0].status == "off_repo_moved"
+    assert len(report.violations) == 1
+
+
+# ── must NOT fire ───────────────────────────────────────────────────
+
+
+def test_python_double_dash_config_is_not_matched(tmp_path: Path) -> None:
+    """The scoping pin.
+
+    `sibyl run --config <path> --domain crypto` resolves its basis through
+    `_DOMAIN_BASIS` in src/sibyl/risk/kill_switch.py, where an unknown domain
+    RAISES rather than defaulting to UTC. Omitting `day_basis` is correct for
+    those books, so matching `--config` would drag ~40 configs into a gate whose
+    premise is false for them.
+    """
+    root = _tree(
+        tmp_path,
+        {
+            "systemd-user/sibyl-py.service": _unit(
+                "/home/sibyl/sibyl/.venv/bin/sibyl run --paper "
+                "--config configs/paper_crypto.toml --domain crypto --yes"
+            )
+        },
+        {"configs/paper_crypto.toml": _UNDECLARED},
+    )
+    report = gate.build_report(root)
+    assert report.judgements == []
+    assert report.violations == []
+
+
+def test_double_dash_config_never_wins_the_config_argument() -> None:
+    """`--config` must not satisfy the `-config` search, even beside the engine.
+
+    Split out from the test above after a mutation survived it: that one is
+    decided by `runs_ocaml_engine` before the regex is ever reached, so it pins
+    the SKIP, not the flag. Dropping the negative lookbehind left all 23 tests
+    green while making the gate read a wrapper's config instead of the book's --
+    the wrong-file failure this whole gate exists to prevent.
+    """
+    assert gate.config_argument("/usr/bin/x --config /etc/wrap.toml") is None
+    assert gate.config_argument("--config=/etc/wrap.toml") is None
+
+    mixed = f"/usr/bin/env --config /etc/wrap.toml {_ENGINE} paper -config configs/b.toml"
+    assert gate.config_argument(mixed) == "configs/b.toml"
+
+
+def test_wrapper_double_dash_config_does_not_become_the_judged_file(tmp_path: Path) -> None:
+    """End-to-end form of the same shape: the file READ must be the book's."""
+    root = _tree(
+        tmp_path,
+        {
+            "systemd/sibyl-w.service": _unit(
+                f"/usr/bin/env --config /etc/wrap.toml {_ENGINE} paper -config configs/b.toml"
+            )
+        },
+        {"configs/b.toml": _DECLARED},
+    )
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.config_named == "configs/b.toml"
+    assert j.config_read == str(root / "configs" / "b.toml")
+    assert j.ok
+
+
+def test_engine_subcommand_with_no_config_is_skipped(tmp_path: Path) -> None:
+    """`main.exe serve` / `festina-write` run no book, so there is no basis to assert."""
+    root = _tree(
+        tmp_path,
+        {"systemd-user/sibyl-dx-kernel.service": _unit(f"{_ENGINE} serve -socket /tmp/s.sock")},
+        {},
+    )
+    report = gate.build_report(root)
+    assert report.judgements == []
+
+
+def test_exec_start_pre_naming_the_engine_is_not_a_book(tmp_path: Path) -> None:
+    """`sibyl-dx-kernel.service`'s real shape.
+
+    Its `ExecStartPre=/usr/bin/test -x .../main.exe` mentions the engine without
+    running it. Folding ExecStartPre into the scan would invent a phantom book
+    whose ExecStart carries a `-config` from a different line.
+    """
+    unit = (
+        "[Service]\n"
+        f"ExecStartPre=/usr/bin/test -x {_ENGINE}\n"
+        "ExecStart=/bin/echo not-the-engine -config configs/b.toml\n"
+    )
+    root = _tree(tmp_path, {"systemd/sibyl-k.service": unit}, {"configs/b.toml": _UNDECLARED})
+    report = gate.build_report(root)
+    assert report.judgements == []
+
+
+def test_non_engine_executable_is_skipped(tmp_path: Path) -> None:
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-o.service": _unit("/usr/bin/other -config configs/b.toml")},
+        {"configs/b.toml": _UNDECLARED},
+    )
+    report = gate.build_report(root)
+    assert report.judgements == []
+
+
+def test_declared_book_passes(tmp_path: Path) -> None:
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-x.service": _unit(f"{_ENGINE} paper -config configs/b.toml")},
+        {"configs/b.toml": _DECLARED},
+    )
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.ok and j.basis == "NYSE_SESSION"
+    assert j.config_read == str(root / "configs" / "b.toml")
+
+
+def test_recorded_off_repo_unit_is_not_counted_as_a_violation() -> None:
+    """Regression pin: `ok` was `status == "ok"`, which sorted every recorded
+    off-repo unit into the FAIL list and made the gate red on a clean tree."""
+    j = gate.Judgement(
+        unit="u",
+        scope="system",
+        config_named="/etc/sibyl/x.toml",
+        config_read=None,
+        status="off_repo_recorded",
+        detail="",
+    )
+    assert j.ok
+
+
+# ── parsing shapes ──────────────────────────────────────────────────
+
+
+def test_backslash_continuations_are_joined(tmp_path: Path) -> None:
+    """Every real DX unit writes ExecStart across continuation lines."""
+    unit = f"[Service]\nExecStart={_ENGINE} \\\n    paper-alpaca \\\n    -config configs/b.toml\n"
+    root = _tree(tmp_path, {"systemd-user/sibyl-c.service": unit}, {"configs/b.toml": _UNDECLARED})
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.config_named == "configs/b.toml"
+    assert j.status == "undeclared"
+
+
+def test_quoted_config_path_is_stripped(tmp_path: Path) -> None:
+    """A quoted path yielded `configs/autopilot.toml'` on the real host -- a
+    distinct string from the same file unquoted, reported "unreadable"."""
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-q.service": _unit(f"{_ENGINE} paper -config 'configs/b.toml'")},
+        {"configs/b.toml": _DECLARED},
+    )
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.ok, j.detail
+
+
+@pytest.mark.parametrize("spec", ["%i", "%I"])
+def test_template_expands_over_every_file_its_instance_can_name(tmp_path: Path, spec: str) -> None:
+    """`sibyl-strat@iron_condor` is a book an operator can start with one command.
+
+    Judging only the units that happen to be running is how the original defect
+    survived: four configs were fixed, the fifth was simply not looked at.
+    """
+    root = _tree(
+        tmp_path,
+        {
+            "systemd-user/sibyl-strat@.service": _unit(
+                f"{_ENGINE} paper -config configs/p_{spec}.toml"
+            )
+        },
+        {
+            "configs/p_a.toml": _DECLARED,
+            "configs/p_b.toml": _UNDECLARED,
+            "configs/p_c.toml": _UNDECLARED,
+        },
+    )
+    report = gate.build_report(root)
+    assert _statuses(report) == {
+        "p_a.toml": "ok",
+        "p_b.toml": "undeclared",
+        "p_c.toml": "undeclared",
+    }
+    assert all(j.via_template for j in report.judgements)
+    assert len(report.violations) == 2
+
+
+def test_unexpandable_specifier_is_reported_not_skipped(tmp_path: Path) -> None:
+    """An unresolved path means no config was read -- which must be visible."""
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-h.service": _unit(f"{_ENGINE} paper -config %h/books/b.toml")},
+        {},
+    )
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.status == "unresolved_specifier"
+    assert j.config_read is None
+    assert not j.ok
+
+
+# ── exit code ───────────────────────────────────────────────────────
+
+
+def test_main_exits_zero_on_the_real_tree(capsys) -> None:
+    assert gate.main([]) == 0
+    assert "OK:" in capsys.readouterr().out
+
+
+def test_main_exits_one_and_names_the_file(tmp_path: Path, capsys) -> None:
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-x.service": _unit(f"{_ENGINE} paper -config configs/b.toml")},
+        {"configs/b.toml": _UNDECLARED},
+    )
+    assert gate.main(["--root", str(root)]) == 1
+    out = capsys.readouterr().out
+    # The remediation is useless without the path it actually read.
+    assert str(root / "configs" / "b.toml") in out
+    assert "NYSE_SESSION" in out

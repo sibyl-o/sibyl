@@ -7,6 +7,11 @@ paper_mode = true
 testnet = true
 
 [risk]
+# Which civil day the daily-loss budget runs on.
+# Deribit BTC perps/options -- a crypto venue that publishes on UTC, so UTC is
+# correct here, declared rather than inherited so the next reader can tell it
+# was chosen.
+day_basis = "VENUE_UTC"
 max_abs_delta = 100.0
 max_abs_gamma = 50.0
 max_abs_vega = 10000.0
