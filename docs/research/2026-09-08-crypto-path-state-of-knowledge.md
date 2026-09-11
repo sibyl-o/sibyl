@@ -11,6 +11,12 @@ a claim that it has succeeded everywhere. Where a number does not carry those, i
 is a defect: §1's grain hazards and §6.5 name the ones already known
 (the four P1 counts, the Δ114 / Δ170 drift, the P11 pair counts, and the
 predecessor-published 70.45¢ / 36.54¢ / 0.63¢, none of which has an as-of).
+**Add P8/A7 to that list**, and it is the worst of them: the lifetime paper-book
+totals have no as-of *and* their source `data/paper_crypto_state.json` is a
+gitignored runtime artifact (`.gitignore:71`), so unlike the ledger counts they
+can never be re-measured at the recorded values. Also without provenance at
+their point of use: B2's `corr 0.82` and the `0.348 → 0.437` step, B5's
+`3.108e-06`, §1's `1.34–1.96¢` fee-per-row range, and §4-C's "0.0 days stale".
 
 It exists because its three predecessors could not be read safely. Each was
 written as a lab notebook — a conclusion, then a banner retracting it, then a
@@ -94,27 +100,53 @@ overpayment across fills. Its worked example: `trade fee = ceil_6dp($0.00363825)
 = $0.003639`; `aligned change = floor_cent(−$0.055 − $0.003639) = −$0.060000`;
 `rounding fee = $0.001361`.
 
-**Verified exhaustively on 2026-09-08**, in exact decimal arithmetic over all
-99 integer-cent prices × 1..2000 contracts (198,000 combinations, 0 mismatches):
-for a **non-direct** member, `ceil_cent(raw fee)` equals the venue's net account
-fee **exactly**. The reason is structural — the stake `C·p` is already
-cent-aligned at integer-cent prices and integer quantities, so aligning
-`stake + fee` to the cent is identical to aligning the fee alone.
+**Verified exhaustively**, in exact decimal arithmetic: for a **non-direct**
+member, `ceil_cent(raw fee)` equals the venue's net account fee **exactly**. The
+reason is structural — the stake `C·p` is already cent-aligned at integer-cent
+prices and integer quantities, so aligning `stake + fee` to the cent is
+identical to aligning the fee alone.
+
+Re-run independently on 2026-09-11 (the first run, 2026-09-08, published only
+its conclusion — which is the defect §9 says produced this document, committed
+once more in the sentence announcing the fix). Output:
+
+    checked=247500  (p=1..99 x C=1..2500)
+    NON-DIRECT mismatches vs kalshi_fee_cents: 0
+    DIRECT closed-form check mismatches:       0
+    sub-grid p=1..99 x C=1..2000 = 198000 combinations, mismatches=0
+    (2c,C=1) raw=0.001372 direct_aligned=0.0014 repo=0.01
+             residual=0.0086 ratio=7.1429
+
+The grid is extended to `C=1..2500` because `max_leg_cents = 2_500` permits
+2,500 contracts at 1¢ — outside the 1..2000 originally checked. It is still 0.
 
 **The verified domain, stated so the strength travels with it.** That result is
 exact for **taker fills, compared on the order aggregate, at integer-cent prices
-and integer contract counts 1–2000**. The grid does not vary the maker/rebate leg
+and integer contract counts 1–2500**. The grid does not vary the maker/rebate leg
 (the 7% rate is the taker formula), the sell-side alignment direction (the
-venue's worked example is a buy), or a multi-fill order at mixed prices. Inside
+venue's worked example is a buy), or a multi-fill order — **at mixed prices or at
+one price.** The last exclusion is not pedantry: if the venue aligned per *fill*
+rather than per *order*, two partial fills of a 2-contract order would align to
+`$0.01` each where the aggregate aligns to `$0.01` once. The page's "per-order
+accumulator that carries rounding overpayment across fills" reads as aggregate
+behaviour and is why the comparison is stated on the order aggregate, but the
+page as quoted does not settle it, and the paper write path
+(`paper_client.py:809`) fees a **fill** — `(fill_price, fill_qty)` — which equals
+the order only when the order fills in one go. Inside
 that domain the claim is not "probably"; it is 0 mismatches in exact `Decimal`.
 Outside it, it is untested. The restriction is load-bearing rather than
 decorative: the venue's own worked example prices a fill at `$0.055`, off the
 integer-cent grid, and there `ceil_cent(fee)` is `$0.01` while the aligned net
 fee is `$0.005`.
 
-**So `kalshi_fee_cents` is correct for a non-direct member and over-charges a
-direct member.** Both halves are established; what is *conditional* is only which
-one is us. Consequently: the "structural floor" table is the net account cost
+**So, for taker fills priced on the order aggregate at integer-cent prices,
+`kalshi_fee_cents` is correct for a non-direct member and over-charges a direct
+member.** The domain belongs in the sentence, not after it: this is the form most
+likely to be cited alone, and without those words it blesses the function for
+maker fills, sells, off-grid prices and multi-fill orders, none of which were
+checked. Two things are therefore conditional, not one — **which tier we are**,
+and **whether a fill is in the tested domain.** Inside the domain, both halves
+are established. Consequently: the "structural floor" table is the net account cost
 under the non-direct reading; the "cheap-tail inversion" — the claim that the
 whole-cent `ceil` makes a cheap contract's fee a larger share of its stake than
 the venue's own schedule does — is **not** an artifact for a non-direct member,
@@ -214,8 +246,11 @@ per row — not booked, not measured. Under R2 they are exact if the account is
 non-direct and ceilings if it is direct, so every cent figure below is a **floor
 under the direct-member reading**, and the sign of the correction is known even
 though its size is not. The row and cent totals also do not foot against P2 by
-Δ114 rows / Δ170¢ (A6, ~0.5%), so cite these as magnitudes with their corpus,
-not as exact cents.
+Δ114 rows / Δ170¢ (A6) — **0.30% and 0.29% of P2** (`114/38,219`,
+`170/58,832`), or 0.48% and 0.43% measured against this block's own P3 totals;
+an earlier draft printed a bare "~0.5%", which is the P3 denominator attached to
+a sentence that names P2. Cite these as magnitudes with their corpus, not as
+exact cents.
 
     days                      17
     rows                  23,601
@@ -296,6 +331,17 @@ single-leg inversions (P10, 2026-06-29..08-28; fits are essentially exact
 lognormals, rmse 1.5e-5), tracking realized vol at corr 0.82 and stepping
 0.348 → 0.437 at the Aug 19/21 break. Only 16 of 930 fits sit above 0.60.
 
+**The comparator series is still unnamed, but its candidates are recorded here
+rather than left in a closing PR.** #1997 measured BTC realized vol over
+2026-06-29..08-28 three ways — **0.3692** close-to-close, **0.3643** Parkinson,
+**0.3581** from 5-minute bars (spread 3.1%) — and those are the only named
+realized-vol numbers in the excavation. The `corr 0.82` above does not say which
+series it used, so they are candidates, not its provenance; §8.4 is the item
+that closes this. They are carried because §8.4 commissions exactly the
+measurement they feed, and because their proximity to the inverted σ median
+0.3704 is the honest version of the intuition behind the **struck** "~2%" claim
+— an observation, not a bound, and not a reinstatement of it.
+
 **Split the finding, because only one half is established.** *Live* — yes: the
 inverted σ moves with realized vol and sits nowhere near the 0.65 fallback, and
 that is the whole of what is needed to refute "frozen at 0.65". *Correct* — not
@@ -321,6 +367,24 @@ reports `crypto_20260704_1900 v0` vs `crypto_v16b v0`, `max_abs_delta_prob =
 **Identical to float noise** is the accurate claim. The pair count is P11's
 unreconciled 5,000 (doctor probe) vs 79,996 (file 2); this finding does not turn
 on which, but do not quote a sample size for it until one is.
+
+**B6. The proper scores, carried forward from #1997 rather than dropped.** On the
+same pre-cutover corpus, the formula **beat the market on Brier (0.1996 vs
+0.2558)** while **losing to a constant base-rate predictor (skill −0.0577).**
+Both are predecessor-published, carry no query and **no as-of**, and are
+reproduced here with that defect rather than left behind — an earlier draft of
+this document omitted them, which would have removed the only predecessor
+measurement that cuts *against* §4-D's framing from the record that replaces it.
+
+They do not conflict, and the reconciliation does not depend on the refuted
+frozen-vol story: **99.1% of brackets are NO-side and do not hit**, so confident
+NO is easy and is where the entire Brier advantage comes from — which is exactly
+why a constant does it better. A Brier edge over the market that a constant
+beats is **not evidence of forecast skill**; it is evidence about the base rate.
+Read with §4-D: the Brier is a corpus-wide score dominated by the NO-side
+majority, while §4-D is the 0–10¢ YES bucket, so "the model out-scores the
+market" and "the model is off by 36pp where the market is off by 1.5pp" are
+statements about different populations and neither refutes the other.
 
 **Consequences.** Shadow-vs-production comparison on this path is vacuous — any
 paired comparator measures floating-point noise. **There is nothing to promote:**
@@ -439,7 +503,10 @@ are true about that, and they point different ways:
 * **The `rounded up` is doing all the work in "10–20%".** The "~1¢ on a 5–10¢
   contract" is the whole-cent `ceil` at n=1. On the raw schedule the same
   contracts cost 6.65% (5¢) and 6.30% (10¢) of stake, against 3.50% at 50¢. So
-  the honest gradient is ~2×, not the 3–5× the one-lot numbers imply.
+  the honest gradient is ~2×, not the **2.5–5×** the one-lot numbers imply
+  (10/4 = 2.5 at the 10¢ end, 20/4 = 5 at the 5¢ end; an earlier draft wrote
+  "3–5×", which understates D5's own range at the low end — a magnitude error in
+  the paragraph correcting a magnitude).
 * **The direction survives.** "The schedule taxes cheap tails hardest" is true
   as percent of stake at any tier and any size, and does not depend on R2.
 * **Under the required-edge metric the direction reverses** (previous paragraph):
@@ -479,9 +546,22 @@ to `kalshi_fee_cents`** ever since. Therefore:
   `paper_economics_live.py`, `paper_mm_kalshi.py`, `paper_vrp.py`,
   `paper_edge_harvester.py`, `crypto_edge_scan.py` and `economics_edge_scan.py`,
   all under `scripts/` — catalogued in the verdicts design spec §10.1, whose
-  table names only the first five (`rg -c "def kalshi_fee_cents" -g '*.py'`
-  returns six under `scripts/` plus the canonical one in
-  `learning/alpha_event_ledger.py`).
+  table had named only the first five until this PR added the sixth
+  (`rg -c "def kalshi_fee_cents" -g '*.py'` returns six under `scripts/` plus
+  the canonical one in `learning/alpha_event_ledger.py`).
+* **An eighth fee path, and it is not a re-implementation — it is a flat
+  constant.** `execution/maker_taker.py:6` states *"Kalshi fees are flat 1
+  cent/side (no maker/taker differential)"* and takes `fee_cents: float = 1.0`
+  (`:49`), used as `self._fee` in both `taker_ev` and `maker_ev` (`:74-80`).
+  **Read on today's tree, 2026-09-11 — this is live, not predecessor
+  archaeology.** #1995 file 1 asserted it as one of its "three fee models and
+  two are wrong", and unlike that file's `KalshiCostModel` claim (stale by 27
+  days, §5) this one is still true. It is the whole-cent one-lot assumption R2
+  spends its length on, frozen as a default: at 50¢ the schedule charges 1.75¢
+  per contract against this constant's 1¢, and the constant does not vary with
+  price or size at all. It is **not** in §10.1's blast-radius table, which
+  catalogues callers of `kalshi_fee_cents` — and this file never calls it, which
+  is exactly why a grep-driven inventory misses it. Recorded here, not fixed.
 
 ### 4-C. The freshness gap, re-argued without the death claim
 
@@ -518,10 +598,16 @@ bug, not a measurement:
 On P6 (0–10¢ bucket, n = 7,073): the model says **38.5%**, the market says
 **4.1%**, and **2.6%** realizes. The market is calibrated to within **1.5pp**
 (`4.1 − 2.6`; an earlier draft said 1.4pp) where the model is off by ~36pp
-(`38.5 − 2.6 = 35.9`). The market is not the thing that is wrong here.
+(`38.5 − 2.6 = 35.9`). **In this bucket** the market is not the thing that is
+wrong.
 
 The banner that reported this attributed it to "the 16,151 YES-side rows" (P5).
-It is the 0–10¢ bucket. Correct the denominator when citing it.
+It is the 0–10¢ bucket. Correct the denominator when citing it — and do not
+promote the sentence above into a corpus-wide verdict on model vs market: **B6
+is the corpus-wide score and it runs the other way** (Brier 0.1996 vs the
+market's 0.2558), because that score is dominated by the 99.1% NO-side majority
+this bucket excludes. The two coexist; only the bucketed one is about the model
+being wrong.
 
 **Volatility is live (B2), so "frozen at 0.65" is not the cause.** Whether the
 live estimate is *accurate enough* to be ruled out as a cause is a different
@@ -582,7 +668,15 @@ and a section disagree, the section wins.
    yet it uses `paper_ledger_events` fills from that exact era, and fills carry
    execution prices. Whether those fills join to model probabilities is
    unestablished. If they do, the losing era is partially measurable and that
-   file's central caveat weakens.
+   file's central caveat weakens. **§1's own register is a second reason to
+   doubt that caveat, and this document should have said so:** P4 is defined as
+   the `record_only` subset *of P2*, and P2 requires "both a gross P&L **and a
+   valid market price**" — so by this document's own table there are 14,732
+   post-cutover rows carrying a market price, which is not what "NULL there"
+   describes. Either the caveat is already half-refuted, or P4's window label or
+   P2's filter is wrong. One query settles it: `market_price_cents` nullness by
+   `record_only` and date. Until it is run, treat P4's membership in P2 as the
+   open question, not as evidence.
 5. **The four settled-row counts (P1) and the Δ114 / Δ170 drift (A6).**
    Probably as-of drift between query runs; unreconciled, and no query in the
    record carries an as-of.
