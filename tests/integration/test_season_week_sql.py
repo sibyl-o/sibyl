@@ -48,8 +48,26 @@ class _Db:
             return list(cur.fetchall())
 
 
-@pytest.fixture
-def db() -> Any:
+# The session zones this lane runs every case under. Panel round 4 (Kimi): a lane
+# pinned to a single session zone cannot see a statement that has become
+# session-DEPENDENT again, because the pinned zone is the one under which the
+# defect is value-identical. The named mutant is
+#
+#     ((kickoff AT TIME ZONE 'America/New_York') AT TIME ZONE 'UTC')::date
+#
+# which mentions the right zone, keeps `kickoff::date` out of the text, and is
+# accepted by `scripts/check_civil_day_basis.py` — yet hands the cast a
+# `timestamptz` again, so `::date` resolves in the session. Under `UTC` it returns
+# the same day as the compliant form and nothing here would notice. `Asia/Tokyo` is
+# +9, so it moves the DEN@KC boundary row (2026-09-14 20:15 ET) onto the 15th and
+# the exact-day assertions below fail. Session-independence is the property this
+# module exists to hold; running the same cases at two sessions is what ASSERTS it
+# rather than assuming it.
+_SESSION_ZONES = ("UTC", "Asia/Tokyo")
+
+
+@pytest.fixture(params=_SESSION_ZONES, ids=lambda z: f"session={z}")
+def db(request: Any) -> Any:
     dsn = {
         "host": os.getenv("DB_HOST", "localhost"),
         "port": int(os.getenv("DB_PORT", "5432")),
@@ -65,9 +83,11 @@ def db() -> Any:
 
     conn.autocommit = False
     with conn.cursor() as cur:
-        # Session zone deliberately UTC — the deployment's real setting, and the
-        # one under which a statement that leans on the session gets it wrong.
-        cur.execute("SET TIME ZONE 'UTC'")
+        # UTC is the deployment's real setting, and the one under which a statement
+        # that leans on the session gets the ET day wrong. The second zone is what
+        # keeps a statement that leans on the session from hiding BEHIND that
+        # setting — see `_SESSION_ZONES`.
+        cur.execute(f"SET TIME ZONE '{request.param}'")
         cur.execute(
             """
             CREATE TEMP TABLE games (

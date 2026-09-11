@@ -216,7 +216,7 @@ class TestTheBasisIsNamedOnce:
     calendar, with nothing structural holding them together.
     """
 
-    def test_the_sql_zone_literal_is_the_zone_the_python_half_reduces_in(self):
+    def test_the_sql_comparand_is_the_whole_zoned_cast_not_merely_a_zone_mention(self):
         """A mutation that retimes either half alone goes red here.
 
         The existing ET tests check each half separately — one greps the SQL, one
@@ -224,11 +224,25 @@ class TestTheBasisIsNamedOnce:
         together would keep them consistent and this assertion would still hold,
         which is correct: that mutation is a change of basis, not a drift. What
         this catches is the asymmetric one.
+
+        Panel round 4 (Kimi): asserting the zone SUBSTRING was not enough. This
+        comparand mentions the right zone, keeps ``kickoff::date`` absent, and is
+        accepted by ``scripts/check_civil_day_basis.py`` — its ``_operand_before``
+        finds a balanced group with a zone in it — yet re-introduces exactly the
+        session dependence this module exists to remove::
+
+            ((kickoff AT TIME ZONE 'America/New_York') AT TIME ZONE 'UTC')::date
+
+        The outer conversion hands the cast a ``timestamptz`` again, so ``::date``
+        resolves in the SESSION zone. It is value-identical under the UTC session
+        the integration lane pins, which is why that lane cannot see it either
+        (``TestTheBasisSurvivesRealSql`` now also runs at a non-UTC session). The
+        shape, not the substring, is the invariant.
         """
         for sql in (_EXACT_SQL, _WINDOW_SQL):
-            assert f"AT TIME ZONE '{_BASIS.zone.key}'" in sql, (
-                f"statement converts in a zone the Python half does not name; "
-                f"_BASIS is {_BASIS.name} ({_BASIS.zone.key}) and the statement is {sql}"
+            assert f"(kickoff AT TIME ZONE '{_BASIS.zone.key}')::date" in sql, (
+                f"the comparand is not the whole zoned cast; _BASIS is {_BASIS.name} "
+                f"({_BASIS.zone.key}) and the statement is {sql}"
             )
 
     def test_the_basis_is_the_eastern_contract_day_and_starts_at_midnight(self):
@@ -274,18 +288,92 @@ class TestTheBasisIsNamedOnce:
             "value's own zone answers the 19th"
         )
 
-    def test_civil_day_still_refuses_a_naive_instant_through_this_module(self):
-        """The contract's refusal must not have been neutralised by the wrapper.
+    def test_as_date_absorbs_the_contracts_refusal_instead_of_propagating_it(self):
+        """``civil_day`` refuses a naive instant; ``_as_date`` must not.
 
-        ``_as_date`` handles naive by STATING a zone, so the refusal is invisible
-        from outside. This pins that the module did not, say, default the basis or
-        catch the raise — a naive value reaching ``civil_day`` unstated still
-        raises, which is what makes the explicit ``.replace`` load-bearing.
+        Panel round 4 (Grok, DeepSeek, Kimi): the first version of this test called
+        ``civil_day`` directly, so it pinned ``sibyl.civil`` rather than this
+        module's wrapper — the refusal is exactly what ``_as_date`` is responsible
+        for absorbing, by STATING a zone. Driving the wrapper is the assertion that
+        matters, and ``resolve_season_week`` documents that it never raises.
         """
         from sibyl.civil import civil_day
 
+        naive = dt.datetime(2026, 9, 20, 20, 20)
         with pytest.raises(ValueError, match="needs an aware instant"):
-            civil_day(dt.datetime(2026, 9, 20, 20, 20), _BASIS)
+            civil_day(naive, _BASIS)  # the premise: the contract does refuse
+        assert _as_date(naive) == dt.date(2026, 9, 20)  # the wrapper does not
+
+    def test_a_tzinfo_that_reports_no_offset_is_naive_and_is_not_refused(self):
+        """Panel round 4 — the datetime for which the OLD and NEW derivations differ.
+
+        Python calls a value NAIVE when ``utcoffset()`` returns ``None``, even with
+        a ``tzinfo`` attached. Guarding on ``tzinfo is not None`` therefore sent
+        such a value down the aware branch, where the OLD code let ``astimezone``
+        assume the HOST zone — ET in production, UTC in CI, i.e. a different answer
+        per machine — and where ``civil_day`` raises outright. Neither is right:
+        ``_as_date`` is called OUTSIDE the ``_query`` try/except, so a raise would
+        escape ``resolve_season_week``, which documents that it never raises.
+
+        Guarding on the offset puts the value on the naive arm, which answers its
+        written fields on every host. 00:30 is chosen deliberately: under the old
+        host-dependent path a UTC host answers the PREVIOUS day.
+        """
+
+        class _NoOffset(dt.tzinfo):
+            def utcoffset(self, value):
+                return None
+
+            def dst(self, value):
+                return None
+
+            def tzname(self, value):
+                return None
+
+        for wall in (
+            dt.datetime(2026, 9, 20, 0, 30),
+            dt.datetime(2026, 9, 20, 20, 20),
+            dt.datetime(2026, 9, 20, 23, 59),
+        ):
+            pseudo = wall.replace(tzinfo=_NoOffset())
+            assert pseudo.tzinfo is not None, "premise: a tzinfo IS attached"
+            assert pseudo.utcoffset() is None, "premise: yet Python calls it naive"
+            assert _as_date(pseudo) == wall.date(), (
+                f"{pseudo!r} must answer its written day on every host, like any other naive value"
+            )
+
+    def test_both_branches_pass_the_module_basis_to_the_contract(self):
+        """Panel round 4 (OpenAI, Kimi, Grok): the mutation the other tests miss.
+
+        ``civil_day(value, Basis.NYSE_SESSION)`` at a call site, with ``_BASIS``
+        left as ``KALSHI_ET``, changes no value — ``NYSE_SESSION`` is ``_Rule(_ET)``
+        with the same ``day_start`` — so every value assertion, the identity
+        assertion and the SQL coupling all stay green while the "one basis, named
+        once" contract is broken. Only observing the argument catches it, and it
+        must be observed on BOTH arms: a split basis is the drift that matters.
+        """
+        import sibyl.domains.nfl.season_week as mod
+
+        seen: list[Any] = []
+        real = mod.civil_day
+
+        def _spy(instant, basis):
+            seen.append(basis)
+            return real(instant, basis)
+
+        original, mod.civil_day = mod.civil_day, _spy
+        try:
+            assert _as_date(dt.datetime(2026, 9, 21, 0, 20, tzinfo=dt.UTC)) == dt.date(2026, 9, 20)
+            assert _as_date(dt.datetime(2026, 9, 20, 20, 20)) == dt.date(2026, 9, 20)
+        finally:
+            mod.civil_day = original
+
+        assert len(seen) == 2, f"expected the aware and naive arms to reduce once each; got {seen}"
+        for basis in seen:
+            assert basis is _BASIS, (
+                f"a reduction named {getattr(basis, 'name', basis)} while the module's "
+                f"basis is {_BASIS.name}; equal-valued members are still different calendars"
+            )
 
 
 class TestRefusesRatherThanGuessing:

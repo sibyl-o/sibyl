@@ -158,17 +158,39 @@ def _as_date(value: Any) -> _dt.date | None:
     ingested 2026 games). That is the same one-day error the statement avoids by
     converting before it casts, committed in Python instead of in SQL, so the
     reduction names :data:`_BASIS` here too.
+
+    **The four arms are not four spellings of one thing.** Only an aware
+    ``datetime`` is an *instant*, and only it is reduced under :data:`_BASIS`. A
+    ``date``, a naive ``datetime`` and a ``str`` are *lexical* civil days — labels
+    that already name a day and are taken at their word. The consequence is worth
+    stating because it is invisible at the call site: a stamped ISO string is NOT
+    routed through the basis, so ``"2026-09-21T00:20:00+00:00"`` answers the 21st
+    while the same instant as an aware ``datetime`` answers the 20th. The live
+    Kalshi path passes a date-only ``"YYYY-MM-DD"`` parsed from the ticker, where
+    the two agree by construction. Callers holding an instant must pass it AS an
+    instant; a caller that stringifies one first has already discarded the basis,
+    and no arm here can recover it.
+
+    Never raises: ``resolve_season_week`` promises the caller an ``Unresolved``
+    reason rather than an exception, and this runs outside its ``try``.
     """
     if isinstance(value, _dt.datetime):
-        if value.tzinfo is not None:
+        # Awareness is `utcoffset() is not None`, NOT `tzinfo is not None`. A
+        # `tzinfo` whose `utcoffset()` returns None is NAIVE by Python's own
+        # definition, and guarding on the attribute sent it down the aware arm:
+        # the pre-contract code let `astimezone` assume the HOST zone there (ET in
+        # production, UTC in CI — a different day per machine), and `civil_day`
+        # refuses it outright, which would escape this function.
+        if value.utcoffset() is not None:
             return civil_day(value, _BASIS)
-        # Naive: no instant to place, so its own fields ARE the civil day. Reading
-        # them as `_BASIS` wall clock and reducing under `_BASIS` returns exactly
-        # those fields — `civil_day` converts INTO the basis zone and a value
-        # already in it does not move — so this is the former bare `.date()` with
-        # the calendar named instead of inherited from whatever host runs it.
-        # `civil_day` refuses a naive instant outright, which is why the zone is
-        # stated here rather than the naive value being passed straight through.
+        # Naive: no instant to place, so its own fields ARE the civil day. Stating
+        # them as `_BASIS` wall clock is what lets `civil_day` accept the value at
+        # all, and it returns those same fields back: `day_start` is zero for this
+        # basis, and no `America/New_York` transition crosses midnight, so the DATE
+        # survives the round trip even for an ambiguous or nonexistent local time.
+        # Both of those are load-bearing — a basis whose day opens the previous
+        # evening (`CME_TRADE_DATE`) would shift this arm a day, which is why
+        # `TestTheBasisIsNamedOnce` pins `day_start == 0`.
         return civil_day(value.replace(tzinfo=_BASIS.zone), _BASIS)
     if isinstance(value, _dt.date):
         return value
