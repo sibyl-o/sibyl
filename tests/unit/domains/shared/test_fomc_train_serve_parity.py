@@ -603,9 +603,52 @@ class TestTheEasternDayNamesItsBasis:
         with patch.object(cal, "civil_day", wraps=civil_day) as spy:
             cal._et_day(self.ROLLED_OVER)
         assert spy.call_count == 1
-        (_instant, basis) = spy.call_args.args
+        instant, basis = self._spy_args(spy)
         assert basis is cal._CALENDAR_BASIS
         assert basis is Basis.KALSHI_ET
+        # Round 4: the spy looked only at the basis, so
+        # `civil_day(dt.replace(tzinfo=UTC), ...)` sailed through it. That
+        # mutation moves a served day for any already-localized instant near the
+        # UTC date line, and only one unrelated test happened to catch it.
+        assert instant is self.ROLLED_OVER, "the instant must reach the contract unaltered"
+
+    @staticmethod
+    def _spy_args(spy):
+        """`(instant, basis)` however the call was spelled.
+
+        Round 4 found a FALSE RED: reading `call_args.args[1]` made the
+        behaviour-preserving `civil_day(dt, basis=...)` fail the suite. A test
+        that punishes a no-op refactor gets edited out by the next person who
+        hits it, which costs more than the coupling it was buying.
+        """
+        args, kwargs = spy.call_args.args, spy.call_args.kwargs
+        instant = args[0] if args else kwargs["instant"]
+        basis = args[1] if len(args) > 1 else kwargs["basis"]
+        return instant, basis
+
+    def test_and_the_call_reads_the_named_constant_rather_than_a_literal(self):
+        """`civil_day(dt, Basis.KALSHI_ET)` written literally at the call site is
+        invisible to an `is` assertion — the constant and the member are the same
+        object — so the named constant could become dead code with the suite
+        green. Measured in round 4: that mutation passed 95/95.
+
+        Rebinding the module global and watching the argument follow is what
+        distinguishes "reads the name" from "happens to equal it". ADR-029 R2 is
+        about the name being there, so the name is what gets tested.
+        """
+        from unittest.mock import patch
+
+        from sibyl.civil import Basis, civil_day
+        from sibyl.domains.shared import calendar as cal
+
+        with patch.object(cal, "_CALENDAR_BASIS", Basis.VENUE_UTC):
+            with patch.object(cal, "civil_day", wraps=civil_day) as spy:
+                got = cal._et_day(self.ROLLED_OVER)
+            _instant, basis = self._spy_args(spy)
+            assert basis is Basis.VENUE_UTC, "the call did not read _CALENDAR_BASIS"
+            assert got == dt.date(2026, 9, 17), "and the rebind must reach the answer"
+
+        assert cal._et_day(self.ROLLED_OVER) == dt.date(2026, 9, 16), "restored"
 
     def test_the_routed_derivation_equals_the_one_it_replaced(self):
         """Four years, hourly. The pre-change expression is transcribed here, so
@@ -712,14 +755,61 @@ class TestTheEasternDayNamesItsBasis:
         """The local guard is kept only for its domain-specific message, so the
         message is the thing to pin. Round 3 measured three mutations that a bare
         ``pytest.raises(ValueError)`` let through, all 87/87 green: dropping the
-        guard, weakening ``or`` to ``and``, and rewording the message. ``match=``
-        kills all three, because after any of them the exception that arrives is
-        ``civil_day``'s, whose wording is deliberately different.
+        guard, weakening ``or`` to ``and``, and rewording the message.
+
+        Round 4 found the half that was still missing. ``match=`` says what the
+        message must CONTAIN; it never said what it must not, so a local message
+        that copied the contract's own phrase kept every test green while
+        destroying the property the match was buying. Both halves now.
         """
         from sibyl.domains.shared.calendar import _et_day
 
-        with pytest.raises(ValueError, match="where the daemon runs"):
+        with pytest.raises(ValueError, match="where the daemon runs") as exc:
             _et_day(naive)
+        assert "carries no zone" not in str(exc.value), (
+            "the two layers must stay distinguishable by their words, or the "
+            "match= above stops meaning 'the local guard fired'"
+        )
+
+    @pytest.mark.parametrize("naive", NAIVE_INPUTS, ids=lambda d: d.isoformat())
+    def test_and_the_contract_is_never_reached_for_naive_input(self, naive):
+        """The layer property, pinned as a layer property rather than as copy.
+
+        Round 4's sharpest finding: delete the local predicate, wrap the
+        delegation in ``try/except ValueError`` and re-raise in the local words,
+        and every message assertion above still passes — the local guard is gone
+        and ``civil_day`` ran. Only "the contract was not called" says otherwise,
+        and it keeps saying it after any rewording of either message.
+        """
+        from unittest.mock import patch
+
+        from sibyl.domains.shared import calendar as cal
+
+        with patch.object(cal, "civil_day") as contract:
+            with pytest.raises(ValueError):
+                cal._et_day(naive)
+        assert contract.call_count == 0, "the local guard must refuse before delegating"
+
+    def test_an_ambiguous_fold_instant_is_answered_not_refused(self):
+        """`fold=1` — the repeated hour of a fall-back day. Every other input in
+        this file is `fold=0`, and round 4 measured what that hid: adding
+        ``or dt.fold`` to the local guard turned a servable instant into a
+        ValueError and left all 95 tests green. 2026-11-01 01:30 ET happens
+        twice; both occurrences are the same civil day, and both must be served.
+        """
+        from sibyl.civil import Basis, civil_day
+        from sibyl.domains.shared.calendar import _et_day
+
+        et = ZoneInfo(ET)
+        first = dt.datetime(2026, 11, 1, 1, 30, tzinfo=et, fold=0)
+        second = dt.datetime(2026, 11, 1, 1, 30, tzinfo=et, fold=1)
+        assert first.utcoffset() != second.utcoffset(), (
+            "this instant must actually be ambiguous, or the test proves nothing"
+        )
+        for ambiguous in (first, second):
+            assert _et_day(ambiguous) == dt.date(2026, 11, 1)
+            assert _et_day(ambiguous) == civil_day(ambiguous, Basis.KALSHI_ET)
+            assert _et_day(ambiguous) == ambiguous.astimezone(et).date()
 
     def test_and_the_contract_refuses_the_same_input_in_different_words(self):
         """The guard below the local one. Keeping both is only safe while they
@@ -766,19 +856,17 @@ class TestTheEasternDayNamesItsBasis:
         assert _et_day(aware) == civil_day(aware, Basis.KALSHI_ET)
 
     def test_where_the_two_guards_genuinely_part_company(self):
-        """The claim this replaces said the guards were the SAME predicate. Four
+        """The claim this replaces said the guards were the SAME predicate. Five
         panel legs showed that is false, and they are right: ``_et_day`` calls
         ``dt.utcoffset()`` — which a ``datetime`` subclass can override — while
-        ``civil_day`` calls ``dt.tzinfo.utcoffset(dt)``, which it cannot. A
-        subclass whose override disagrees with its own tzinfo passes the local
-        guard and is refused by the contract.
+        ``civil_day`` calls ``dt.tzinfo.utcoffset(dt)``, which it cannot.
 
-        Pinned rather than repaired, for two reasons. The divergence runs in the
-        SAFE direction: the pre-change code answered such an input with a
-        host-dependent date, and refusing is the behaviour this module wants.
-        And repairing it would mean editing ``civil.py``, a shared contract this
-        PR has no business moving. What must not happen is the claim drifting
-        back to 'identical' — so the difference is a test.
+        The INVARIANT pinned here is refusal, not which layer refuses. An
+        earlier version asserted the contract's wording on ``_et_day``, which
+        quietly made the WEAKER local predicate load-bearing: anyone tightening
+        the local guard to match the contract would have been failed by a test
+        for making the code better. Refusal is the property; the layer is an
+        implementation detail and is recorded in a comment instead.
         """
         from sibyl.civil import Basis, civil_day
         from sibyl.domains.shared.calendar import _et_day
@@ -801,34 +889,88 @@ class TestTheEasternDayNamesItsBasis:
         assert odd.utcoffset() == dt.timedelta(0), "the subclass override answers"
         assert odd.tzinfo.utcoffset(odd) is None, "its tzinfo does not"
 
-        # The local guard admits it, so the pre-change expression produced a date.
-        assert odd.astimezone(ZoneInfo(ET)).date() == dt.date(2026, 9, 17)
-        # The contract refuses it — and `_et_day` now inherits that refusal.
-        with pytest.raises(ValueError, match="carries no zone"):
+        # The pre-change expression ANSWERED this input. `datetime.astimezone`
+        # consults the subclass override, so it produced a date built on a claim
+        # the zone itself denies. The exact value is CPython's business — on
+        # 3.13.12 it is 2026-09-17 — so what is pinned is that a date came back
+        # at all, which is the half that makes refusing an improvement. Pinning
+        # the value would pin an interpreter detail to a trading invariant.
+        assert isinstance(odd.astimezone(ZoneInfo(ET)).date(), dt.date)
+
+        # Both refuse it now. Which one fires is deliberately not asserted.
+        with pytest.raises(ValueError):
             civil_day(odd, Basis.KALSHI_ET)
-        with pytest.raises(ValueError, match="carries no zone"):
+        with pytest.raises(ValueError):
             _et_day(odd)
 
-    def test_but_the_subclass_that_actually_reaches_here_is_unaffected(self):
+    def test_and_the_local_guard_is_the_stricter_one_in_the_other_direction(self):
+        """The inverted subclass, which round 4 named and no test had covered.
+
+        Here the override DENIES an offset its tzinfo would happily give. The
+        local guard refuses; ``civil_day`` alone would have answered. So the two
+        guards are not ordered — each is stricter somewhere — and the local one
+        is doing real work rather than shadowing the contract. That is the
+        strongest argument for keeping it, and it is the one that was missing.
+        """
+        from sibyl.civil import Basis, civil_day
+        from sibyl.domains.shared.calendar import _et_day
+
+        class _Honest(dt.tzinfo):
+            def utcoffset(self, _d):
+                return dt.timedelta(0)
+
+            def tzname(self, _d):
+                return "X"
+
+            def dst(self, _d):
+                return dt.timedelta(0)
+
+        class _Denying(dt.datetime):
+            def utcoffset(self):
+                return None
+
+        odd = _Denying(2026, 9, 17, 1, 0, tzinfo=_Honest())
+        assert odd.utcoffset() is None, "the subclass override denies"
+        assert odd.tzinfo.utcoffset(odd) == dt.timedelta(0), "its tzinfo does not"
+
+        with pytest.raises(ValueError, match="where the daemon runs"):
+            _et_day(odd)
+        # The contract, reached alone, answers it — so dropping the local guard
+        # would START serving a day here rather than merely change a message.
+        assert civil_day(odd, Basis.KALSHI_ET) == dt.date(2026, 9, 16)
+
+    def test_the_subclass_a_caller_would_plausibly_hand_us_is_unaffected(self):
         """`pandas.Timestamp` IS a `datetime` subclass, and one panel leg rated
         the divergence above CRITICAL on the theory that a Timestamp could hit
-        it. Measured here instead of argued: a Timestamp's `utcoffset()` agrees
-        with its `tzinfo`, so both guards accept it and both derivations return
-        the same day."""
-        pd = pytest.importorskip("pandas")
+        it. Measured instead of argued: a Timestamp's `utcoffset()` agrees with
+        its `tzinfo`, so both guards accept it and both derivations agree.
 
-        ts = pd.Timestamp("2026-09-17T01:00:00Z")
-        assert isinstance(ts, dt.datetime)
-        assert ts.utcoffset() == ts.tzinfo.utcoffset(ts)
+        The name says "would plausibly hand us", not "does". No current call
+        site passes one — the economics extractor types `as_of` as `datetime`,
+        and equities, the domain that works in pandas, is on INSTANT and never
+        reaches `_et_day`. An earlier version of this test claimed otherwise.
+
+        `importorskip` because pandas is in the `nfl` extra, not core, so this
+        test is evidence only where that extra is installed — which is why the
+        subclass property above is ALSO tested with hand-built classes that need
+        no dependency at all.
+        """
+        pd = pytest.importorskip("pandas")
 
         from sibyl.civil import Basis, civil_day
         from sibyl.domains.shared.calendar import _et_day
 
-        assert ts.astimezone(ZoneInfo(ET)).date() == dt.date(2026, 9, 16)
-        assert _et_day(ts) == dt.date(2026, 9, 16)
-        assert civil_day(ts, Basis.KALSHI_ET) == dt.date(2026, 9, 16)
+        for ts in (
+            pd.Timestamp("2026-09-17T01:00:00Z"),
+            pd.Timestamp("2026-09-16 23:59:59.999999", tz="America/New_York"),
+        ):
+            assert isinstance(ts, dt.datetime)
+            assert ts.utcoffset() == ts.tzinfo.utcoffset(ts)
+            assert _et_day(ts) == dt.date(2026, 9, 16)
+            assert _et_day(ts) == civil_day(ts, Basis.KALSHI_ET)
+            assert _et_day(ts) == ts.astimezone(ZoneInfo(ET)).date()
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="where the daemon runs"):
             _et_day(pd.Timestamp("2026-09-17T01:00:00"))  # naive
 
     MODULE = "src/sibyl/domains/shared/calendar.py"
@@ -870,10 +1012,47 @@ class TestTheEasternDayNamesItsBasis:
         try:
             spec.loader.exec_module(module)
             findings, broken = module.scan(root)
+            self._assert_the_scanner_can_see_this_file(module, root)
         finally:
             sys.modules.pop(spec.name, None)
+
         assert not [b for b in broken if self.MODULE in str(b)], broken
-        scanned = {f.path for f in findings}
-        assert scanned, "the scan returned nothing at all — it did not run"
         here = [f for f in findings if f.path == self.MODULE and f.rule == ".date()"]
         assert not here, f"unnamed civil-day derivation(s) back in calendar.py: {here}"
+
+    def _assert_the_scanner_can_see_this_file(self, module, root):
+        """The positive control, and the load-bearing half of the test above.
+
+        `findings` holds VIOLATIONS, not scanned files, so "no finding for
+        calendar.py" is what a clean file and a never-scanned file look like
+        alike. Three panel legs called the old non-vacuity check (`findings` is
+        non-empty *somewhere*) inadequate and they were right: it would survive
+        the scanner being pointed away from this path, this rule, or this tree.
+
+        So scan a copy whose calendar.py carries a deliberately planted unnamed
+        `.date()` and require it to be reported, under the same path string and
+        the same rule name the clean assertion uses. The old check also had a
+        latent false failure — it goes red the day the repo has zero findings
+        anywhere, which is the day the ratchet has succeeded. This one does not.
+        """
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            probe_root = Path(tmp)
+            target = probe_root / self.MODULE
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / self.MODULE, target)
+            with target.open("a") as fh:
+                fh.write("\n\ndef _planted(x):\n    return x.astimezone(None).date()\n")
+            (probe_root / "scripts").mkdir(exist_ok=True)
+
+            planted_findings, planted_broken = module.scan(probe_root)
+            assert not planted_broken, planted_broken
+            planted = [f for f in planted_findings if f.path == self.MODULE and f.rule == ".date()"]
+            assert planted, (
+                "the scanner did not report a deliberately planted `.date()` in "
+                f"{self.MODULE}, so it could not report a real one either — the "
+                "clean assertion in the caller would be vacuous"
+            )

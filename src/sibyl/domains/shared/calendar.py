@@ -207,15 +207,22 @@ def _et_day(dt: datetime) -> date:
     ``datetime`` the two are the same predicate: ``dt.utcoffset()`` is defined as
     ``dt.tzinfo.utcoffset(dt)``, so each reduces to the other.
 
-    They part company on one constructible input, and the asymmetry is recorded
-    rather than removed: a ``datetime`` SUBCLASS that overrides ``utcoffset()``
-    to disagree with its own ``tzinfo`` satisfies this guard and is then refused
-    by ``civil_day``. Panel review raised this as a divergence; it is, and it
-    runs in the safe direction — the old code answered such an input with a
-    host-dependent date, and the contract refuses it. Nothing in this system
-    constructs one (``pandas.Timestamp``, the subclass that actually reaches
-    here, agrees with its ``tzinfo`` and is unaffected), and a test pins both
-    halves so the claim cannot quietly become false.
+    They part company on ``datetime`` SUBCLASSES, which can override
+    ``utcoffset()`` and so answer the first form while their ``tzinfo`` answers
+    the second differently. Both directions are constructible and both are
+    tested. An override that CLAIMS an offset its tzinfo denies passes this
+    guard and is refused by ``civil_day`` — the safe direction, since the
+    pre-change expression answered it with a date derived from the override
+    rather than from any real zone. An override that DENIES one its tzinfo would
+    give is refused here and would have been answered by ``civil_day`` — so this
+    guard is the stricter of the two, which is the direction worth keeping.
+
+    No call site in this tree passes a subclass: the economics extractor types
+    ``as_of`` as ``datetime``, and equities — the domain that does work in
+    pandas — is on the INSTANT contract and never reaches this function. A test
+    measures ``pandas.Timestamp`` anyway, because it is the subclass a future
+    caller would most plausibly hand in, and it is unaffected: its
+    ``utcoffset()`` agrees with its ``tzinfo``.
     """
     if dt.tzinfo is None or dt.utcoffset() is None:
         raise ValueError(
