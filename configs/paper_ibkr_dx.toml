@@ -40,6 +40,11 @@ instruments = [
 name = "delta_hedge"
 
 [risk]
+# Which civil day the daily-loss budget runs on.
+# CME trade dates open 17:00 CT on the PREVIOUS calendar day, so a Sunday
+# evening instant belongs to Monday. This is the basis that a timezone
+# alone cannot express.
+day_basis = "CME_TRADE_DATE"
 initial_balance_cents = 2500000    # $25,000 paper — IBKR has leverage so size conservatively
 max_abs_delta = 1.00
 max_abs_gamma = 0.20

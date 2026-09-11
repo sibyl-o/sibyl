@@ -13,6 +13,10 @@
 paper_mode = true
 
 [risk]
+# Which civil day the daily-loss budget runs on.
+# Crypto venues publish on UTC, so UTC is correct here -- declared rather
+# than inherited, so the next reader can tell it was chosen.
+day_basis = "VENUE_UTC"
 bankroll_cents = 1_000_000      # $10,000 paper bankroll
 max_daily_loss_pct = 0.10
 max_drawdown_pct = 0.10

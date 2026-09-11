@@ -2686,17 +2686,40 @@ class _FakeSlateLedger:
 
 
 class _FakePriceStore:
-    """``EquityDataStore`` stand-in honouring the ``end=`` filter the real
-    ``_load_df`` applies — so a test can't accidentally pass while the caller
-    reads a bar it could not have seen at decision time."""
+    """``EquityDataStore`` stand-in that honours the ``end=`` filter the real
+    ``_load_df`` applies, for the callers that pass one.
 
-    #: session date -> close in dollars, per ticker
+    It does NOT protect the resolver: ``_history`` calls ``load_prices(key)``
+    with no ``end`` — it cannot, because the history is cached once per ticker
+    and shared across every ``as_of``. The session comparison in ``resolve`` is
+    the ONLY thing keeping a future bar out of a decision. This docstring used to
+    claim the filter meant "a test can't accidentally pass while the caller reads
+    a bar it could not have seen", which was false comfort on exactly the path
+    where the bug lived.
+
+    Bars are stamped at **ET midnight of their session**, which is 04:00 UTC in
+    EDT and 05:00 UTC in EST. That is the vendor's convention and it is not
+    cosmetic: measured across 60 tickers and 83,384 bars spanning 2019 to 2026,
+    every single stamp is 04:00 or 05:00 UTC, never 00:00.
+
+    This fixture used to stamp them at UTC midnight. Every resolver test passed
+    and production was one session stale on every row, because the session anchor
+    is expressed as UTC-midnight-of-session while a bar is ET-midnight-of-session
+    — the same day wearing two clocks, and a raw instant compare reads the
+    session's own bar as belonging to the future. A fake that does not model the
+    source's timestamp convention cannot catch a bug about that convention.
+    """
+
+    #: session date -> close in dollars, per ticker. The stamps are ET midnight.
     BARS = {
         "AAPL": [
-            (datetime(2026, 4, 16, tzinfo=UTC), 180.00),
-            (datetime(2026, 4, 17, tzinfo=UTC), 185.32),
+            (datetime(2026, 4, 16, 4, 0, tzinfo=UTC), 180.00),
+            (datetime(2026, 4, 17, 4, 0, tzinfo=UTC), 185.32),
         ],
-        "MSFT": [(datetime(2026, 4, 17, tzinfo=UTC), 402.15)],
+        "MSFT": [(datetime(2026, 4, 17, 4, 0, tzinfo=UTC), 402.15)],
+        # A winter session, stamped 05:00 UTC because ET is on standard time.
+        # Pins that the fix reads the session, not a fixed offset.
+        "KO": [(datetime(2026, 1, 15, 5, 0, tzinfo=UTC), 61.00)],
         # XOM deliberately has NO price history → market price UNKNOWN.
     }
 
@@ -2862,11 +2885,245 @@ class TestDecisionPriceResolver:
 
     def test_non_positive_close_is_unknown_not_zero_cents(self):
         class _BrokenStore(_CountingPriceStore):
-            BARS = {"AAPL": [(datetime(2026, 4, 17, tzinfo=UTC), 0.0)]}
+            BARS = {"AAPL": [(datetime(2026, 4, 17, 4, 0, tzinfo=UTC), 0.0)]}
 
         assert self._resolver(_BrokenStore).resolve(
             "AAPL", datetime(2026, 4, 17, 21, 0, tzinfo=UTC)
         ) == (None, None)
+
+    def test_a_winter_session_resolves_correctly(self):
+        """A winter bar, stamped 05:00 UTC because ET is on standard time.
+
+        This test does NOT discriminate between readings, and its docstring used
+        to claim it did — panel review caught the over-claim, and mutation
+        testing confirmed a fixed minus-four-hours survives it. For a 05:00Z
+        stamp the UTC date, the true ET session and a constant -4h all say
+        2026-01-15. What it pins is that the winter path works at all; the
+        discriminating winter case is
+        `test_an_EST_stamp_after_the_ET_day_rolls_belongs_to_the_PREVIOUS_session`.
+        """
+        cents, observed = self._resolver().resolve("KO", datetime(2026, 1, 15, 22, 0, tzinfo=UTC))
+        assert (cents, observed) == (6100, datetime(2026, 1, 15, tzinfo=UTC))
+
+    def test_a_winter_pre_open_run_still_cannot_see_that_session(self):
+        """The lookahead guard has to survive the DST case too. 2026-01-15
+        13:00 UTC is 08:00 ET, before the open, so that session's close does not
+        exist yet and there is no earlier bar for KO."""
+        assert self._resolver().resolve("KO", datetime(2026, 1, 15, 13, 0, tzinfo=UTC)) == (
+            None,
+            None,
+        )
+
+    def test_the_date_returned_is_the_SESSION_not_the_vendors_stamp(self):
+        """The stamp is 04:00 UTC and means "session 2026-04-17". Returning it
+        raw would hand a reader an instant four hours into a day that had not
+        started trading, and the next comparison against a UTC-midnight anchor
+        would be wrong by a session all over again — the bug this fixes."""
+        _cents, observed = self._resolver().resolve(
+            "AAPL", datetime(2026, 4, 17, 21, 0, tzinfo=UTC)
+        )
+        assert observed == datetime(2026, 4, 17, tzinfo=UTC)
+        assert observed.hour == 0, "a session key is UTC midnight, not the vendor stamp"
+
+    def test_a_weekend_decision_uses_fridays_close(self):
+        """2026-04-18 is a Saturday. The most recently completed session is
+        Friday the 17th, and its bar is stamped 04:00 UTC on the 17th."""
+        cents, observed = self._resolver().resolve("AAPL", datetime(2026, 4, 18, 21, 0, tzinfo=UTC))
+        assert (cents, observed) == (18532, datetime(2026, 4, 17, tzinfo=UTC))
+
+    def test_a_naive_stamp_is_read_as_EASTERN_not_UTC(self):
+        """A hand-written or legacy parquet carries a bare date, which parses to
+        naive midnight. The store's convention is ET, so that means session
+        2026-04-17. Read as UTC it is 20:00 ET on the 16th and lands a session
+        early — the same off-by-a-session bug, on the files somebody edited by
+        hand.
+
+        Bare midnight is the discriminating value on purpose: a naive 04:00
+        stamp resolves to the same session either way, so a test using one would
+        pass against both readings and prove nothing."""
+
+        class _NaiveStore(_CountingPriceStore):
+            BARS = {"AAPL": [(datetime(2026, 4, 17), 185.32)]}
+
+        cents, observed = self._resolver(_NaiveStore).resolve(
+            "AAPL", datetime(2026, 4, 17, 21, 0, tzinfo=UTC)
+        )
+        assert (cents, observed) == (18532, datetime(2026, 4, 17, tzinfo=UTC))
+
+    def test_a_bar_belongs_to_the_ET_SESSION_it_falls_in_not_its_UTC_DATE(self):
+        """The contract, stated where the current vendor cannot state it.
+
+        Every real stamp is 04:00 or 05:00 UTC, and for those the UTC calendar
+        date and the ET session date are the same value — so `bar.date()` and
+        `civil_day(bar, NYSE_SESSION)` agree on all 83,384 bars in the store, and
+        a test built only from real-looking data cannot tell them apart. Mutation
+        testing found exactly that: replacing the session derivation with
+        `.date()` restored the original defect and left every other test green.
+
+        A stamp at 21:00 ET is 01:00 UTC the NEXT day. It belongs to the session
+        that was trading, not to tomorrow. This pins that, so a future switch to
+        a close-stamped or intraday feed fails here instead of silently moving
+        every decision price forward a session.
+        """
+
+        class _EveningStampStore(_CountingPriceStore):
+            # 2026-04-18T01:00Z is 2026-04-17 21:00 ET — session 2026-04-17.
+            BARS = {"AAPL": [(datetime(2026, 4, 18, 1, 0, tzinfo=UTC), 185.32)]}
+
+        r = self._resolver(_EveningStampStore)
+        cents, observed = r.resolve("AAPL", datetime(2026, 4, 17, 21, 0, tzinfo=UTC))
+        assert (cents, observed) == (18532, datetime(2026, 4, 17, tzinfo=UTC)), (
+            "a bar stamped in the ET evening belongs to that session, not to the next UTC day"
+        )
+
+    def test_a_gap_returns_the_BARS_session_not_the_anchors(self):
+        """Panel review, four legs independently: no test in this class had a bar
+        whose session is strictly BEFORE the anchor, so returning
+        ``anchor_session`` instead of ``session`` produced byte-identical output
+        everywhere and only diverged on halts, delistings and data gaps — where
+        it would stamp a stale close with a fresh-looking session.
+
+        One test elsewhere did catch it, by accident: it drives the CLI with the
+        real clock, so its anchor is months past the fixture. That kill vanishes
+        the moment somebody freezes that test's clock. This one is deliberate.
+
+        MSFT's newest bar is Friday 2026-04-17. Decided Monday the 20th after the
+        close, the answer is Friday's price stamped with FRIDAY's session.
+        """
+        cents, observed = self._resolver().resolve("MSFT", datetime(2026, 4, 20, 21, 0, tzinfo=UTC))
+        assert (cents, observed) == (40215, datetime(2026, 4, 17, tzinfo=UTC))
+
+    def test_a_bad_close_is_UNKNOWN_and_does_not_fall_back_a_session(self):
+        """`test_non_positive_close_is_unknown_not_zero_cents` has only one bar,
+        so `return None, None` and `continue` are indistinguishable there — the
+        loop runs out either way. With an older good bar underneath, they differ:
+        falling back records a DIFFERENT session's close as this decision's price,
+        which is the exact class of wrong price this whole change exists to stop.
+        """
+
+        class _BadRecentClose(_CountingPriceStore):
+            BARS = {
+                "AAPL": [
+                    (datetime(2026, 4, 16, 4, 0, tzinfo=UTC), 180.00),
+                    (datetime(2026, 4, 17, 4, 0, tzinfo=UTC), 0.0),
+                ]
+            }
+
+        assert self._resolver(_BadRecentClose).resolve(
+            "AAPL", datetime(2026, 4, 17, 21, 0, tzinfo=UTC)
+        ) == (None, None), "a halted print must be UNKNOWN, not yesterday's close"
+
+    def test_an_EST_stamp_after_the_ET_day_rolls_belongs_to_the_PREVIOUS_session(self):
+        """The winter discriminator the other winter test only claimed to be.
+
+        `test_a_winter_session_resolves_on_ET_not_a_fixed_offset` uses a 05:00Z
+        stamp, and for that value the UTC date, the true ET session and a fixed
+        minus-four-hours all agree on 2026-01-15 — so it kills neither wrong
+        reading, contrary to what its docstring said. Panel review caught the
+        over-claim.
+
+        2026-01-16T04:30Z is 23:30 EST on the 15th, so the session is the 15th.
+        The UTC date says the 16th. A constant -4h says 00:30 on the 16th. Only
+        reading the Eastern civil day gets it right.
+        """
+
+        class _LateESTStamp(_CountingPriceStore):
+            BARS = {"KO": [(datetime(2026, 1, 16, 4, 30, tzinfo=UTC), 61.00)]}
+
+        cents, observed = self._resolver(_LateESTStamp).resolve(
+            "KO", datetime(2026, 1, 16, 22, 0, tzinfo=UTC)
+        )
+        assert (cents, observed) == (6100, datetime(2026, 1, 15, tzinfo=UTC))
+
+    def test_a_decision_at_UTC_MIDNIGHT_cannot_see_that_sessions_close(self):
+        """The regression this fix introduced, found by three reviewers.
+
+        `normalize_to_session_close_utc` returns early for a value that is
+        ALREADY UTC midnight on a trading day, treating it as a session label.
+        But 2026-04-17T00:00Z is also a real instant: 20:00 ET on the 16th, four
+        hours after Thursday's close and thirteen before Friday's open.
+
+        The old instant compare skipped Friday's bar by accident, because a
+        04:00Z stamp is later than a 00:00Z anchor. Comparing sessions removed
+        that accident. Date-only timestamps coerce to exactly this value, and
+        this resolver exists to serve historical backfills, so the path is
+        reachable — measured 0 of 28 stored runs today, which makes it latent,
+        not impossible.
+        """
+        cents, observed = self._resolver().resolve("AAPL", datetime(2026, 4, 17, 0, 0, tzinfo=UTC))
+        assert (cents, observed) == (18000, datetime(2026, 4, 16, tzinfo=UTC)), (
+            "20:00 ET on the 16th cannot see the 17th's close"
+        )
+
+    def test_a_decision_before_the_close_still_walks_back(self):
+        """The same guard from the other side: 15:59 ET is before the bell, so
+        that session's close does not exist yet."""
+        cents, observed = self._resolver().resolve(
+            "AAPL", datetime(2026, 4, 17, 19, 59, tzinfo=UTC)
+        )
+        assert (cents, observed) == (18000, datetime(2026, 4, 16, tzinfo=UTC))
+
+    def test_two_bars_claiming_one_session_resolve_deterministically(self):
+        """Collapsing instants to session dates makes a tie possible that the old
+        datetime keys could not produce. Nothing today emits duplicates, but the
+        naive branch exists for hand-edited files and a hand edit is exactly how
+        you get an appended correction. Pinning last-row-wins so the choice is a
+        decision rather than an accident of file order."""
+
+        class _DuplicateSession(_CountingPriceStore):
+            BARS = {
+                "AAPL": [
+                    (datetime(2026, 4, 17, 4, 0, tzinfo=UTC), 180.00),
+                    (datetime(2026, 4, 17, 4, 0, tzinfo=UTC), 185.32),
+                ]
+            }
+
+        cents, _observed = self._resolver(_DuplicateSession).resolve(
+            "AAPL", datetime(2026, 4, 17, 21, 0, tzinfo=UTC)
+        )
+        assert cents == 18532, "the later row in the file wins a session collision"
+
+    def test_a_half_day_session_closes_at_13_00_ET(self):
+        """The session-close check has to ask the calendar, not assume 16:00.
+
+        2026-11-27 is the day after Thanksgiving: NYSE closes at 13:00 ET. A
+        decision at 14:00 ET is AFTER that close, so it sees that session's price.
+        Hardcoding 16:00 makes the guard step back a session and silently record
+        Wednesday's close for a Friday decision — the stale-price bug this change
+        exists to remove, reintroduced by the guard that removes it.
+
+        Mutation testing found this: replacing `session_close_hour_et(...)` with
+        a literal 16 left every other test green.
+        """
+
+        class _HalfDayStore(_CountingPriceStore):
+            BARS = {
+                "AAPL": [
+                    (datetime(2026, 11, 25, 5, 0, tzinfo=UTC), 180.00),  # Wed
+                    (datetime(2026, 11, 27, 5, 0, tzinfo=UTC), 185.32),  # Fri, half day
+                ]
+            }
+
+        r = self._resolver(_HalfDayStore)
+        # 19:00 UTC == 14:00 ET, one hour after the 13:00 ET half-day close.
+        cents, observed = r.resolve("AAPL", datetime(2026, 11, 27, 19, 0, tzinfo=UTC))
+        assert (cents, observed) == (18532, datetime(2026, 11, 27, tzinfo=UTC))
+
+    def test_a_half_day_decision_BEFORE_its_close_still_walks_back(self):
+        """12:30 ET is before the 13:00 ET half-day bell, so that session's close
+        does not exist yet."""
+
+        class _HalfDayStore(_CountingPriceStore):
+            BARS = {
+                "AAPL": [
+                    (datetime(2026, 11, 25, 5, 0, tzinfo=UTC), 180.00),
+                    (datetime(2026, 11, 27, 5, 0, tzinfo=UTC), 185.32),
+                ]
+            }
+
+        r = self._resolver(_HalfDayStore)
+        cents, observed = r.resolve("AAPL", datetime(2026, 11, 27, 17, 30, tzinfo=UTC))
+        assert (cents, observed) == (18000, datetime(2026, 11, 25, tzinfo=UTC))
 
     def test_history_is_loaded_once_per_ticker(self):
         """A multi-year backfill must not re-read the same parquet per run."""
