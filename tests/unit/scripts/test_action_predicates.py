@@ -1744,8 +1744,13 @@ def test_t11_the_banner_names_the_variable_and_where_to_set_it(fake_gh, tmp_path
     set_resp(_pr([("2026-09-09T10:00:00Z", _verdict("HOLD", HEAD))]))
     err = _run(f"gh pr merge 2112 {PIN}", tmp_path, bin_dir=bin_dir).stderr
     assert "SIBYL_PANEL_AUTHORS is read from THIS hook's environment" in err
-    assert '.claude/settings.json under the top-level "env" key' in err
+    assert '.claude/settings.local.json under the top-level "env"' in err
     assert "docs/CI_GATES.md" in err
+    # The banner and docs/CI_GATES.md must name the SAME primary location: the
+    # banner is all a blocked agent sees. When the doc said settings.local.json
+    # and the banner still said settings.json, following the banner did the one
+    # thing the doc calls wrong -- and the suite stayed green either way (#2175).
+    assert "value to the tracked .claude/settings.json" in err
 
 
 def test_t11_the_repo_ships_the_allowlist_unset():
