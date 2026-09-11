@@ -36,6 +36,7 @@ _spec.loader.exec_module(gate)
 
 
 _ENGINE = "/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe"
+_OCAML_BASENAME = "main.exe"
 
 _DECLARED = """[general]
 instruments = ["SPY"]
@@ -53,8 +54,17 @@ initial_balance_cents = 10000000
 """
 
 
-def _unit(exec_start: str, *, description: str = "a book") -> str:
-    return f"[Unit]\nDescription={description}\n\n[Service]\nExecStart={exec_start}\n"
+def _unit(
+    exec_start: str, *, description: str = "a book", cwd: str | None = gate._DEPLOY_ROOT
+) -> str:
+    """A unit file.
+
+    `cwd` defaults to the deploy checkout because a RELATIVE `-config` is only
+    resolvable against the repo when the unit's WorkingDirectory is the repo —
+    see `test_relative_config_under_a_foreign_cwd_is_not_judged`.
+    """
+    wd = f"WorkingDirectory={cwd}\n" if cwd is not None else ""
+    return f"[Unit]\nDescription={description}\n\n[Service]\n{wd}ExecStart={exec_start}\n"
 
 
 def _tree(tmp_path: Path, units: dict[str, str], configs: dict[str, str]) -> Path:
@@ -299,8 +309,18 @@ def test_double_dash_config_never_wins_the_config_argument() -> None:
     assert gate.config_argument(mixed) == "configs/b.toml"
 
 
-def test_wrapper_double_dash_config_does_not_become_the_judged_file(tmp_path: Path) -> None:
-    """End-to-end form of the same shape: the file READ must be the book's."""
+def test_a_wrapper_invocation_is_not_judged_as_a_book(tmp_path: Path, monkeypatch) -> None:
+    """`/usr/bin/env --config W main.exe paper -config B` is NOT a DX book here.
+
+    This test used to assert the end-to-end shape "judge B, never W". After the
+    panel-round fold, `runs_ocaml_engine` reads argv[0] rather than searching the
+    whole command, so argv[0] is `env` and the unit is skipped outright — the
+    stricter answer, and the one that stops `/bin/echo main.exe -config x` from
+    being judged. The `-config` vs `--config` pin now lives entirely in
+    `test_double_dash_config_never_wins_the_config_argument`, which exercises the
+    regex directly rather than behind this skip.
+    """
+    monkeypatch.setitem(gate.EXPECTED_BASIS, "configs/b.toml", "NYSE_SESSION")
     root = _tree(
         tmp_path,
         {
@@ -310,11 +330,7 @@ def test_wrapper_double_dash_config_does_not_become_the_judged_file(tmp_path: Pa
         },
         {"configs/b.toml": _DECLARED},
     )
-    report = gate.build_report(root)
-    (j,) = report.judgements
-    assert j.config_named == "configs/b.toml"
-    assert j.config_read == str(root / "configs" / "b.toml")
-    assert j.ok
+    assert gate.build_report(root).judgements == []
 
 
 def test_engine_subcommand_with_no_config_is_skipped(tmp_path: Path) -> None:
@@ -337,6 +353,7 @@ def test_exec_start_pre_naming_the_engine_is_not_a_book(tmp_path: Path) -> None:
     """
     unit = (
         "[Service]\n"
+        f"WorkingDirectory={gate._DEPLOY_ROOT}\n"
         f"ExecStartPre=/usr/bin/test -x {_ENGINE}\n"
         "ExecStart=/bin/echo not-the-engine -config configs/b.toml\n"
     )
@@ -355,7 +372,8 @@ def test_non_engine_executable_is_skipped(tmp_path: Path) -> None:
     assert report.judgements == []
 
 
-def test_declared_book_passes(tmp_path: Path) -> None:
+def test_declared_book_passes(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setitem(gate.EXPECTED_BASIS, "configs/b.toml", "NYSE_SESSION")
     root = _tree(
         tmp_path,
         {"systemd/sibyl-x.service": _unit(f"{_ENGINE} paper -config configs/b.toml")},
@@ -386,7 +404,10 @@ def test_recorded_off_repo_unit_is_not_counted_as_a_violation() -> None:
 
 def test_backslash_continuations_are_joined(tmp_path: Path) -> None:
     """Every real DX unit writes ExecStart across continuation lines."""
-    unit = f"[Service]\nExecStart={_ENGINE} \\\n    paper-alpaca \\\n    -config configs/b.toml\n"
+    unit = (
+        f"[Service]\nWorkingDirectory={gate._DEPLOY_ROOT}\n"
+        f"ExecStart={_ENGINE} \\\n    paper-alpaca \\\n    -config configs/b.toml\n"
+    )
     root = _tree(tmp_path, {"systemd-user/sibyl-c.service": unit}, {"configs/b.toml": _UNDECLARED})
     report = gate.build_report(root)
     (j,) = report.judgements
@@ -394,9 +415,10 @@ def test_backslash_continuations_are_joined(tmp_path: Path) -> None:
     assert j.status == "undeclared"
 
 
-def test_quoted_config_path_is_stripped(tmp_path: Path) -> None:
+def test_quoted_config_path_is_stripped(tmp_path: Path, monkeypatch) -> None:
     """A quoted path yielded `configs/autopilot.toml'` on the real host -- a
     distinct string from the same file unquoted, reported "unreadable"."""
+    monkeypatch.setitem(gate.EXPECTED_BASIS, "configs/b.toml", "NYSE_SESSION")
     root = _tree(
         tmp_path,
         {"systemd/sibyl-q.service": _unit(f"{_ENGINE} paper -config 'configs/b.toml'")},
@@ -408,12 +430,17 @@ def test_quoted_config_path_is_stripped(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("spec", ["%i", "%I"])
-def test_template_expands_over_every_file_its_instance_can_name(tmp_path: Path, spec: str) -> None:
+def test_template_expands_over_every_file_its_instance_can_name(
+    tmp_path: Path, spec: str, monkeypatch
+) -> None:
     """`sibyl-strat@iron_condor` is a book an operator can start with one command.
 
     Judging only the units that happen to be running is how the original defect
     survived: four configs were fixed, the fifth was simply not looked at.
     """
+    monkeypatch.setitem(gate.EXPECTED_BASIS, "configs/p_a.toml", "NYSE_SESSION")
+    monkeypatch.setitem(gate.EXPECTED_BASIS, "configs/p_b.toml", "NYSE_SESSION")
+    monkeypatch.setitem(gate.EXPECTED_BASIS, "configs/p_c.toml", "NYSE_SESSION")
     root = _tree(
         tmp_path,
         {
@@ -470,3 +497,212 @@ def test_main_exits_one_and_names_the_file(tmp_path: Path, capsys) -> None:
     # The remediation is useless without the path it actually read.
     assert str(root / "configs" / "b.toml") in out
     assert "NYSE_SESSION" in out
+
+
+# ── folded from panel round 1 (PR #2183) ────────────────────────────
+#
+# Every test below pins a finding the first version of this gate did NOT have.
+# The adjudication and the raw legs are in
+# .claude/handoff/2026-09-11/panel_adjudication_pr2183.md.
+
+
+def test_discovery_failure_is_not_a_pass(tmp_path: Path) -> None:
+    """A tree git cannot answer for must not render as OK.
+
+    The first version returned `[]` here. Measured: on a non-git directory it
+    printed `OK: 0 DX book config(s) declare risk.day_basis` and exited 0 — a
+    gate whose whole premise is that an untrustworthy pass is worse than no gate.
+    Raised by 6 of 6 responding panel legs.
+    """
+    with pytest.raises(gate.DiscoveryError):
+        gate.build_report(tmp_path)  # not a git repo
+
+
+def test_zero_units_found_is_not_a_pass(tmp_path: Path) -> None:
+    """A git tree with no unit files is `DiscoveryError`, not a clean bill.
+
+    Distinct from the case above: git answers fine, there is simply nothing under
+    `deploy/systemd*`. A directory rename would produce exactly this and must not
+    read as "all books guarded".
+    """
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "x.toml").write_text(_DECLARED)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    with pytest.raises(gate.DiscoveryError):
+        gate.build_report(tmp_path)
+
+
+def test_main_exits_two_on_discovery_failure(tmp_path: Path, capsys) -> None:
+    """Exit 2, distinct from 1: "could not look" is not "looked and it was fine"."""
+    assert gate.main(["--root", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "DISCOVERY FAILED" in err
+    assert "judged nothing" in err
+
+
+@pytest.mark.parametrize("wrong", ["INTERNAL_UTC", "KALSHI_ET", "VENUE_UTC"])
+def test_a_valid_but_wrong_basis_is_a_violation(tmp_path: Path, monkeypatch, wrong: str) -> None:
+    """Presence is not the property that matters.
+
+    THE panel's Q1 answer, found independently by four legs: `INTERNAL_UTC` is a
+    name `Civil.of_name` resolves AND is the same calendar an empty declaration
+    falls back to, so a presence-only gate would pass a US-equity book that had
+    written down the exact hazard. `EXPECTED_BASIS` is what closes it.
+    """
+    monkeypatch.setitem(gate.EXPECTED_BASIS, "configs/b.toml", "NYSE_SESSION")
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-x.service": _unit(f"{_ENGINE} paper -config configs/b.toml")},
+        {"configs/b.toml": f'[risk]\nday_basis = "{wrong}"\n'},
+    )
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.status == "wrong_basis"
+    assert j.basis == wrong
+    assert not j.ok
+
+
+def test_a_dx_config_with_no_expected_entry_is_a_violation(tmp_path: Path) -> None:
+    """A new DX book must have its calendar chosen by a person, not by a default."""
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-x.service": _unit(f"{_ENGINE} paper -config configs/brand_new.toml")},
+        {"configs/brand_new.toml": _DECLARED},
+    )
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.status == "unexpected_book"
+    assert not j.ok
+
+
+def test_every_repo_config_judged_has_an_expected_basis() -> None:
+    """`EXPECTED_BASIS` must cover the real tree exactly — no stale rows either.
+
+    A row for a file no unit names is dead weight that makes the table look more
+    authoritative than it is.
+    """
+    report = gate.build_report(gate.ROOT)
+    judged = {Path(j.config_read).relative_to(gate.ROOT).as_posix() for j in report.judgements}
+    assert judged == set(gate.EXPECTED_BASIS), (
+        f"judged-but-unrecorded: {sorted(judged - set(gate.EXPECTED_BASIS))}; "
+        f"recorded-but-unjudged: {sorted(set(gate.EXPECTED_BASIS) - judged)}"
+    )
+
+
+def test_the_engine_must_be_the_executable_not_a_mentioned_word(tmp_path: Path) -> None:
+    """`/bin/echo main.exe -config x.toml` runs echo, not a book.
+
+    The first version tested `"main.exe" in exec_text`, so it would have judged a
+    config no engine ever reads.
+    """
+    assert gate.runs_ocaml_engine(f"{_ENGINE} paper -config x.toml")
+    assert not gate.runs_ocaml_engine("/bin/echo main.exe -config x.toml")
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-e.service": _unit(f"/bin/echo {_OCAML_BASENAME} -config configs/b.toml")},
+        {"configs/b.toml": _UNDECLARED},
+    )
+    assert gate.build_report(root).judgements == []
+
+
+@pytest.mark.parametrize("prefix", ["-", "@", "+", "!", "-@"])
+def test_systemd_exec_prefixes_do_not_hide_the_engine(prefix: str) -> None:
+    """`ExecStart=-/path/main.exe` still runs the engine."""
+    assert gate.runs_ocaml_engine(f"{prefix}{_ENGINE} paper -config x.toml")
+
+
+def test_each_exec_start_line_is_judged_separately(tmp_path: Path) -> None:
+    """A declared first command must not vouch for an undeclared second one.
+
+    The first version joined every ExecStart into one blob and took the FIRST
+    `-config` match, so this shape went green over an undeclared book.
+    """
+    unit = (
+        "[Service]\n"
+        f"WorkingDirectory={gate._DEPLOY_ROOT}\n"
+        "Type=oneshot\n"
+        f"ExecStart={_ENGINE} paper -config configs/good.toml\n"
+        f"ExecStart={_ENGINE} paper -config configs/bad.toml\n"
+    )
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-two.service": unit},
+        {"configs/good.toml": _DECLARED, "configs/bad.toml": _UNDECLARED},
+    )
+    report = gate.build_report(root)
+    assert _statuses(report) == {"good.toml": "unexpected_book", "bad.toml": "undeclared"}
+    assert len(report.violations) == 2
+
+
+def test_an_empty_exec_start_resets_the_command_list(tmp_path: Path) -> None:
+    """systemd: `ExecStart=` clears everything assigned before it."""
+    unit = (
+        "[Service]\n"
+        f"WorkingDirectory={gate._DEPLOY_ROOT}\n"
+        f"ExecStart={_ENGINE} paper -config configs/b.toml\n"
+        "ExecStart=\n"
+        "ExecStart=/bin/true\n"
+    )
+    root = _tree(tmp_path, {"systemd/sibyl-r.service": unit}, {"configs/b.toml": _UNDECLARED})
+    assert gate.build_report(root).judgements == []
+    assert gate.exec_start_lines(unit) == ["/bin/true"]
+
+
+def test_a_repeated_config_flag_takes_the_last(tmp_path: Path) -> None:
+    """OCaml `Arg.parse` applies arguments in order, so a repeat is last-wins.
+
+    Taking the first would judge a file the engine overrides — the wrong-file
+    failure in a new costume.
+    """
+    assert gate.config_argument(f"{_ENGINE} paper -config a.toml -config b.toml") == "b.toml"
+
+
+def test_relative_config_under_a_foreign_cwd_is_not_judged(tmp_path: Path) -> None:
+    """A relative path resolves against the unit's WorkingDirectory, not the repo.
+
+    Not hypothetical: `sibyl-dx-festina-writer` and `sibyl-dx-live` already run
+    with `WorkingDirectory=/home/sibyl/sibyl/ocaml`. Reading `<repo>/configs/x`
+    for a unit whose cwd is elsewhere is precisely the wrong-file failure.
+    """
+    root = _tree(
+        tmp_path,
+        {
+            "systemd/sibyl-cwd.service": _unit(
+                f"{_ENGINE} paper -config configs/b.toml", cwd="/home/sibyl/sibyl/ocaml"
+            )
+        },
+        {"configs/b.toml": _DECLARED},
+    )
+    report = gate.build_report(root)
+    (j,) = report.judgements
+    assert j.status == "cwd_not_repo_root"
+    assert j.config_read is None
+    assert not j.ok
+
+
+def test_a_unit_with_no_working_directory_is_not_judged_silently(tmp_path: Path) -> None:
+    """No `WorkingDirectory=` means the cwd is systemd's default, not the repo."""
+    root = _tree(
+        tmp_path,
+        {"systemd/sibyl-nc.service": _unit(f"{_ENGINE} paper -config configs/b.toml", cwd=None)},
+        {"configs/b.toml": _DECLARED},
+    )
+    (j,) = gate.build_report(root).judgements
+    assert j.status == "cwd_not_repo_root"
+
+
+def test_a_longer_option_ending_in_config_is_not_matched() -> None:
+    """`(?<!-)` blocked only an immediately preceding dash, so `--my-config=` matched."""
+    assert gate.config_argument("/usr/bin/x --my-config=/etc/wrap.toml") is None
+    assert gate.config_argument("/usr/bin/x -notconfig /etc/wrap.toml") is None
+
+
+def test_a_tab_separated_config_flag_is_matched() -> None:
+    """systemd allows tab separation; `[= ]` silently skipped the unit as "no book"."""
+    assert gate.config_argument(f"{_ENGINE} paper -config\tconfigs/b.toml") == "configs/b.toml"
+
+
+def test_escaped_percent_is_not_an_instance_specifier(tmp_path: Path) -> None:
+    """systemd resolves `%%` to a literal `%`, so `%%i` is not an instance."""
+    assert gate.expand_template("configs/p_%%i.toml", tmp_path) == []

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every OCaml DX book must DECLARE ``risk.day_basis`` — in the config its unit really names.
+"""Every OCaml DX book must declare the RIGHT ``risk.day_basis`` — in the config its unit names.
 
 ADR-029 companion gate. The failure this exists to stop is a CONFIG TWIN, not a
 code defect: PR #2163 added ``day_basis`` to four DX configs, and
@@ -11,58 +11,69 @@ nobody looked at. Measured on gmk 2026-09-11 11:03:37 EDT, that book's own log::
     runs on UTC -- which rolls at 20:00 America/New_York, mid-session for any US
     venue.
 
-Why this check resolves ``ExecStart`` instead of globbing ``configs/``:
+Presence is not the property that matters. ``INTERNAL_UTC`` is a name
+``Civil.of_name`` resolves, and it is the SAME calendar an empty declaration
+falls back to — so a gate that only asked "is some valid name present" would
+pass a US-equity book that had written down the exact hazard. Every judged config
+therefore has an expected basis recorded in :data:`EXPECTED_BASIS`, chosen from
+what that book trades, and the gate compares against it. A DX config with no
+entry is a violation: a new book must have its calendar chosen by a person, not
+defaulted by a matcher.
+
+Why this resolves ``ExecStart`` instead of globbing ``configs/``:
 
 * ``configs/`` holds twins. ``configs/paper_alpaca_delta_hedge.toml`` and
   ``ocaml/configs/paper_alpaca_delta_hedge.toml`` are two files with one name,
   and only ``ExecStart`` says which one a book loads. A glob-and-assert check
   passes on the file it happened to read, which is worse than no check — it
-  reports a book as guarded while the book runs on UTC. So every judgement this
-  script prints carries the resolved path it read, and ``--json`` emits it too.
-* ``systemctl cat`` is not what runs either, but the unit FILES under
-  ``deploy/`` are what a merge changes, so the repo is the right oracle for a
-  pre-merge gate. The live host is the oracle for drift; see "Not covered".
+  reports a book as guarded while the book runs on UTC. So every config-level
+  judgement prints the path it read; the ones that read nothing say so with a
+  status rather than a path.
+
+What this reads, exactly: git-tracked ``deploy/systemd*/**/*.service`` — the
+unit FILES a merge changes, which is the right oracle for a PRE-MERGE gate. It
+does NOT read the live host, so a drop-in, a hand-edited unit, or a unit that
+was never redeployed can still run undeclared with this green. That drift is a
+host-side question; see "Not covered".
 
 Why only the OCaml books, and not every ``configs/paper_*.toml``:
 
-  The two engines resolve the basis differently, and only one of them can fail
-  open.
+  Python books reach their basis through ``cli/factory.py`` -> ``RiskManager``
+  -> ``KillSwitch`` carrying the book's ``domain``, and an undeclared
+  ``day_basis`` then resolves through ``_DOMAIN_BASIS`` in
+  ``src/sibyl/risk/kill_switch.py`` — where an unknown domain RAISES. For those
+  books, omitting the key is correct, and demanding it of the ~40 configs with a
+  ``[risk]`` section would be noise that teaches readers to skip this gate.
 
-  * Python (``cli/factory.py`` -> ``RiskManager`` -> ``KillSwitch``) passes the
-    book's ``domain``. An undeclared ``day_basis`` falls back to
-    ``_DOMAIN_BASIS`` in ``src/sibyl/risk/kill_switch.py``, and a domain with no
-    entry there RAISES rather than defaulting. A Python book that omits the key
-    is therefore CORRECT, not undeclared — requiring it of the ~45 configs with
-    a ``[risk]`` section would be noise that trains readers to ignore this gate.
-  * OCaml (``ocaml/bin/main.ml`` -> ``Civil.of_declared``) has no domain to
-    derive from: the engine runs four venues off one binary. An empty
-    declaration seats the book on ``INTERNAL_UTC`` and warns on stderr — it
-    starts. That warning is the only signal, it scrolls past in a journal, and a
-    book on the wrong daily-loss day looks completely healthy. This is the
-    fail-open half, so this is the half the gate covers.
+  That is a claim about Python books launched WITH a domain, and it is the only
+  claim made here. ``KillSwitch.__init__`` also has ``elif domain is None:
+  self._basis = Basis.INTERNAL_UTC`` behind a ``logger.warning`` — so a Python
+  unit whose ExecStart omits ``--domain`` fails open exactly the way the OCaml
+  engine does. That hole is real and is NOT covered by this gate (see "Not
+  covered"). The OCaml half is gated first because it has no domain to fall back
+  on at all: ``Civil.of_declared ""`` seats the book on ``INTERNAL_UTC`` and only
+  warns, and a book on the wrong daily-loss day looks completely healthy.
 
-What counts as "a config a unit names": the ``-config`` argument (ONE dash — the
-OCaml flag; the Python CLI's ``--config`` is a different engine and is not
-matched) of any ``ExecStart`` whose executable is the DX engine ``main.exe``.
-Template units are expanded over the glob their ``%i`` can match, because
-``sibyl-strat@iron_condor`` is a book an operator can start today and it would
-start on UTC.
+Not covered, deliberately — named rather than left to be discovered:
 
-Not covered, deliberately, and reported rather than skipped:
-
-  A config outside the repo cannot be read here. Those units are listed in
-  ``_OFF_REPO_UNITS`` with the path they must still name, when a human last read
-  the file on the host, and what was found. The entry is a PREDICATE, not a
-  reason string: the check fails if the unit stops naming that exact path (the
-  file moved, and the recorded reading is now about the wrong file) or if the
-  host reading has gone stale past its recorded expiry. An off-repo unit absent
-  from the table fails too, so the next one cannot arrive silently.
+1. **Live-host drift.** This reads repo unit files. The host-side counterpart
+   (diffing live ``systemctl show -p ExecStart`` against these) is a separate
+   change: ``StateProbe`` (PR #2171) collects units already but does not collect
+   ``ExecStart``.
+2. **Python units with no ``--domain``.** See above.
+3. **Off-repo configs.** A config outside the repo cannot be read here. Those
+   units live in :data:`_OFF_REPO_UNITS` with the path they must still name, when
+   a human last read the file on the host, and what was found. The entry is a
+   PREDICATE: it fails if the unit stops naming that exact path, or once the
+   host reading passes its expiry. An off-repo unit with no entry fails outright.
+   What the entry does NOT do is re-verify its own finding — if that file gains
+   content tomorrow, only the expiry will catch it.
 
 Usage::
 
     python scripts/check_day_basis_declared.py          # exit 1 on any violation
     python scripts/check_day_basis_declared.py --json   # machine-readable
-    python scripts/check_day_basis_declared.py --quiet  # violations only
+    python scripts/check_day_basis_declared.py --quiet  # suppress the per-config OK list
 
 Runs in ``just pre-push`` and CI ``test.yml`` lint.
 """
@@ -79,31 +90,97 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sibyl.civil import Basis
+from sibyl.civil import today as civil_today
+
 ROOT = Path(__file__).resolve().parents[1]
 
 #: The basis names ``Sibyl_risk.Civil.of_name`` resolves (ocaml/lib/risk/civil.ml).
-#: A name outside this set raises at book startup via ``of_name_exn``; catching it
-#: here turns a crash-on-deploy into a red CI line.
+#: Membership is necessary but NOT sufficient — see :data:`EXPECTED_BASIS`.
 VALID_BASES: frozenset[str] = frozenset(
     {"KALSHI_ET", "NYSE_SESSION", "CME_TRADE_DATE", "VENUE_UTC", "INTERNAL_UTC"}
 )
 
-#: The DX engine's executable. A unit whose ExecStart runs this binary gets its
-#: basis from `risk.day_basis` alone — there is no domain fallback behind it.
+#: The calendar each DX book's config must declare, by repo-relative path.
+#:
+#: Explicit rather than derived from the filename or the exchange field, because
+#: deriving the calendar is the move that produced the defect. Each entry is a
+#: decision about what that book trades:
+#:
+#: * ``configs/paper_alpaca_*.toml`` — US equity options on Alpaca. The book's
+#:   risk day is an NYSE session. Agrees with ``_DOMAIN_BASIS["equities"]``
+#:   in ``src/sibyl/risk/kill_switch.py``, reached independently by the Python
+#:   twin for the same underlyings.
+#: * ``configs/paper_ibkr_dx.toml`` — CME futures; the trade date opens 17:00 CT
+#:   on the PREVIOUS calendar day.
+#: * ``configs/paper_kalshi_dx.toml`` — Kalshi settles on the US Eastern civil day.
+#: * ``ocaml/configs/paper_*.toml`` — Deribit BTC perps/options; a crypto venue
+#:   that publishes on UTC, declared as a choice rather than inherited.
+#:
+#: A DX config absent from this table is a violation, not a pass. That is the
+#: point: a new book cannot arrive with its calendar picked by a default.
+EXPECTED_BASIS: dict[str, str] = {
+    "configs/paper_alpaca_butterfly.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_calendar_spread.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_collar.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_covered_call.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_delta_hedge.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_dispersion.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_dx_full.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_earnings_straddle.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_gamma_scalp.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_iron_condor.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_protective_put.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_vol_arb.toml": "NYSE_SESSION",
+    "configs/paper_alpaca_vrp_harvest.toml": "NYSE_SESSION",
+    "configs/paper_ibkr_dx.toml": "CME_TRADE_DATE",
+    "configs/paper_kalshi_dx.toml": "KALSHI_ET",
+    "ocaml/configs/paper_delta_hedge.toml": "VENUE_UTC",
+    "ocaml/configs/paper_market_maker.toml": "VENUE_UTC",
+    "ocaml/configs/paper_vol_arb.toml": "VENUE_UTC",
+}
+
+#: The DX engine's executable, matched as the executable TOKEN rather than as a
+#: substring of the whole command: ``/bin/echo main.exe -config x.toml`` runs
+#: echo, not a book.
 _OCAML_ENGINE = "main.exe"
 
-#: ``-config <path>`` / ``-config=<path>``. The negative lookbehind is the whole
-#: point: ``--config`` is the PYTHON cli's flag, and matching it would drag ~40
-#: Python books into a gate whose premise is false for them.
-_CONFIG_ARG = re.compile(r"(?<!-)-config[= ]+(\S+)")
+#: systemd's ExecStart prefix characters, stripped before reading argv[0].
+_EXEC_PREFIXES = "-@+!:"
+
+#: The repo checkout a deployed unit runs from. A unit that names a RELATIVE
+#: config resolves it against its own ``WorkingDirectory``, so this gate may only
+#: resolve such a path against the repo when the unit's cwd IS the repo. Two DX
+#: units already run with a different cwd (``/home/sibyl/sibyl/ocaml``), so this
+#: is a live distinction, not a hypothetical one.
+_DEPLOY_ROOT = "/home/sibyl/sibyl"
+
+#: ``-config <path>`` / ``-config=<path>``, anchored to an argument boundary so
+#: that neither ``--config`` (the PYTHON cli's flag, a different engine whose
+#: books are correct to omit the key) nor a longer option ending in ``-config``
+#: can satisfy it. Tab counts as a separator; systemd allows it.
+_CONFIG_ARG = re.compile(r"(?:^|\s)-config(?:=|\s+)(\S+)")
 
 _EXEC_LINE = re.compile(r"^\s*ExecStart\s*=")
+_WORKING_DIR = re.compile(r"^\s*WorkingDirectory\s*=\s*(\S+)\s*$")
 
-#: systemd specifiers we can resolve. ``%i`` is the instance name, which for a
-#: template unit is exactly the varying part of the config filename.
+#: ``%i``/``%I`` is the instance name, which for a template unit is exactly the
+#: varying part of the config filename. ``%%`` is systemd's escape for a literal
+#: percent and is neutralised first so ``%%i`` is not read as an instance.
+_ESCAPED_PERCENT = "\x00"
 _INSTANCE_SPECIFIER = re.compile(r"%[iI]")
-#: Any OTHER specifier leaves a path we cannot resolve to real bytes.
+#: Any OTHER specifier leaves a path this cannot resolve to real bytes.
 _ANY_SPECIFIER = re.compile(r"%[a-zA-Z]")
+
+
+class DiscoveryError(RuntimeError):
+    """Unit discovery itself failed, so no judgement can be trusted.
+
+    Separate from "no violations found" on purpose. The first version returned an
+    empty list here, and a tree where ``git ls-files`` failed printed
+    ``OK: 0 DX book config(s) declare risk.day_basis`` and exited 0 — a gate whose
+    own reason to exist is that a pass you cannot trust is worse than no gate.
+    """
 
 
 @dataclass(frozen=True)
@@ -118,6 +195,11 @@ class OffRepoUnit:
     ``expires`` is the second half. A reading of a file on a host is a fact with
     an age; past this date the check fails and asks for a fresh one, because
     "somebody looked once" is not a guard.
+
+    What this cannot do is re-verify its own ``finding``. If the file is created
+    tomorrow with no ``day_basis``, nothing here notices until ``expires``. That
+    is why the expiry is months rather than years, and why the host-side probe is
+    listed as the missing layer in the module docstring.
     """
 
     path: str
@@ -126,7 +208,7 @@ class OffRepoUnit:
     expires: str
 
 
-#: Keyed by unit filename. Every entry here was read over read-only ssh, and the
+#: Keyed by unit filename. Every entry was read over read-only ssh, and the
 #: finding is quoted from that reading.
 _OFF_REPO_UNITS: dict[str, OffRepoUnit] = {
     "sibyl-dx-live.service": OffRepoUnit(
@@ -139,7 +221,7 @@ _OFF_REPO_UNITS: dict[str, OffRepoUnit] = {
             "no live book is running on an undeclared basis through it. It could "
             "not start if enabled: the engine has no config to read."
         ),
-        expires="2027-03-31",
+        expires="2026-12-31",
     ),
 }
 
@@ -197,19 +279,26 @@ def tracked_unit_files(root: Path) -> list[Path]:
     git-tracked rather than rglob, for ``gen_module_map.py``'s reason: an rglob
     makes the answer depend on whether the workspace happens to be clean, so a
     stray unit file in an operator's tree changes the gate's verdict.
+
+    Raises :class:`DiscoveryError` rather than returning ``[]`` when git cannot
+    answer — see that class.
     """
     try:
-        out = subprocess.run(
+        proc = subprocess.run(
             ["git", "-C", str(root), "ls-files", "deploy"],
             capture_output=True,
             text=True,
-            check=True,
             timeout=30,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise DiscoveryError(f"`git ls-files deploy` could not run under {root}: {exc}") from exc
+    if proc.returncode != 0:
+        raise DiscoveryError(
+            f"`git ls-files deploy` exited {proc.returncode} under {root}: "
+            f"{proc.stderr.strip()[:200]}"
+        )
     paths: list[Path] = []
-    for line in out.splitlines():
+    for line in proc.stdout.splitlines():
         rel = Path(line.strip())
         if rel.suffix != ".service" or len(rel.parts) < 2:
             continue
@@ -219,13 +308,18 @@ def tracked_unit_files(root: Path) -> list[Path]:
     return sorted(paths)
 
 
-def exec_start_text(unit_text: str) -> str:
-    """Every ``ExecStart=`` value, backslash continuations joined onto one line.
+def exec_start_lines(unit_text: str) -> list[str]:
+    """Each ``ExecStart=`` value as its own command, with systemd's reset honored.
 
-    ``ExecStartPre``/``ExecStartPost`` are deliberately NOT joined in:
-    ``sibyl-dx-kernel.service`` has an ``ExecStartPre=/usr/bin/test -x .../main.exe``
-    that mentions the engine without running a book, and treating that as a book
-    would put a config-less unit into the report as a phantom violation.
+    One entry per line rather than one joined blob, because systemd treats them
+    as separate commands: a ``Type=oneshot`` unit runs all of them, and an EMPTY
+    ``ExecStart=`` clears everything assigned before it. Joining them let a
+    single ``-config`` search span two commands, so a unit whose first command
+    was declared and second was not went green.
+
+    ``ExecStartPre``/``ExecStartPost`` are excluded: ``sibyl-dx-kernel.service``
+    has ``ExecStartPre=/usr/bin/test -x .../main.exe``, which names the engine
+    without running a book.
     """
     lines = unit_text.splitlines()
     out: list[str] = []
@@ -237,27 +331,54 @@ def exec_start_text(unit_text: str) -> str:
             while buf.rstrip().endswith("\\") and i + 1 < len(lines):
                 i += 1
                 buf = buf.rstrip()[:-1] + " " + lines[i].strip()
-            out.append(buf.strip())
+            value = buf.strip()
+            if not value:
+                out.clear()  # systemd: an empty assignment resets the list
+            else:
+                out.append(value)
         i += 1
-    return "\n".join(out)
+    return out
+
+
+def working_directory(unit_text: str) -> str | None:
+    """The unit's ``WorkingDirectory=``, or ``None`` when it sets none."""
+    found: str | None = None
+    for line in unit_text.splitlines():
+        m = _WORKING_DIR.match(line)
+        if m:
+            found = m.group(1).strip().strip("\"'")
+    return found
 
 
 def runs_ocaml_engine(exec_text: str) -> bool:
-    """True when an ExecStart's executable is the DX engine."""
-    return _OCAML_ENGINE in exec_text
+    """True when this command's EXECUTABLE is the DX engine.
+
+    argv[0] after systemd's prefix characters, compared by basename — not a
+    substring of the whole command. ``/bin/echo main.exe -config x.toml`` runs
+    echo; treating it as a book would judge a config no engine ever reads.
+    """
+    tokens = exec_text.split()
+    if not tokens:
+        return False
+    argv0 = tokens[0].lstrip(_EXEC_PREFIXES).strip("\"'")
+    return bool(argv0) and Path(argv0).name == _OCAML_ENGINE
 
 
 def config_argument(exec_text: str) -> str | None:
-    """The ``-config`` path an ExecStart names, shell quoting stripped.
+    """The ``-config`` path a single ExecStart command names, quoting stripped.
+
+    The LAST match within the command, because OCaml's ``Arg.parse`` applies
+    arguments in order and a repeated flag is last-wins; taking the first would
+    judge a file the engine overrides.
 
     Quote-stripping is not hypothetical: ``auditing/checks/config.py`` records a
     live twin pair produced by a quoted path yielding ``configs/autopilot.toml'``
     — a distinct string from the same file unquoted, reported "unreadable".
     """
-    m = _CONFIG_ARG.search(exec_text)
-    if m is None:
+    matches = _CONFIG_ARG.findall(exec_text)
+    if not matches:
         return None
-    raw = m.group(1).rstrip("\\").strip().strip("\"'")
+    raw = matches[-1].rstrip("\\").strip().strip("\"'")
     return raw or None
 
 
@@ -293,188 +414,217 @@ def expand_template(named: str, root: Path) -> list[str]:
     start sibyl-strat@<name>``, and it would start on UTC. Expanding is what
     makes this gate cover the class rather than the one unit that happened to be
     running when the defect was found.
+
+    ``%%`` is neutralised before the ``%i`` substitution: systemd resolves ``%%``
+    to a literal percent, so ``%%i`` is not an instance specifier.
     """
-    pattern = _INSTANCE_SPECIFIER.sub("*", named)
+    neutral = named.replace("%%", _ESCAPED_PERCENT)
+    pattern = _INSTANCE_SPECIFIER.sub("*", neutral)
     if _ANY_SPECIFIER.search(pattern):
         return []
-    base = root / pattern
+    pattern = pattern.replace(_ESCAPED_PERCENT, "%%")
     try:
-        matches = sorted(root.glob(str(Path(pattern))))
+        matches = sorted(root.glob(pattern))
     except (OSError, ValueError):
         return []
-    if not matches and base.exists():
-        matches = [base]
     return [str(p.relative_to(root)) for p in matches if p.is_file()]
 
 
 def _judge_config(
     unit: str, scope: str, named: str, rel: str, root: Path, *, via_template: bool
 ) -> Judgement:
-    path = root / rel
-    basis, err = declared_basis(path)
-    if err is not None:
+    def verdict(status: str, detail: str, basis: str | None = None) -> Judgement:
         return Judgement(
             unit=unit,
             scope=scope,
             config_named=named,
-            config_read=str(path),
-            status="undeclared",
-            detail=err,
-            via_template=via_template,
-        )
-    assert basis is not None
-    if basis not in VALID_BASES:
-        return Judgement(
-            unit=unit,
-            scope=scope,
-            config_named=named,
-            config_read=str(path),
-            status="invalid",
-            detail=(
-                f"day_basis={basis!r} is not a name Civil.of_name resolves; the "
-                f"book raises at startup. Expected one of {sorted(VALID_BASES)}"
-            ),
+            config_read=str(root / rel),
+            status=status,
+            detail=detail,
             basis=basis,
             via_template=via_template,
         )
-    return Judgement(
-        unit=unit,
-        scope=scope,
-        config_named=named,
-        config_read=str(path),
-        status="ok",
-        detail=f"declares day_basis = {basis!r}",
-        basis=basis,
-        via_template=via_template,
-    )
+
+    basis, err = declared_basis(root / rel)
+    if err is not None:
+        return verdict("undeclared", err)
+    assert basis is not None
+    if basis not in VALID_BASES:
+        return verdict(
+            "invalid",
+            f"day_basis={basis!r} is not a name Civil.of_name resolves; the book "
+            f"raises at startup. Expected one of {sorted(VALID_BASES)}",
+            basis,
+        )
+    expected = EXPECTED_BASIS.get(rel)
+    if expected is None:
+        return verdict(
+            "unexpected_book",
+            f"declares {basis!r}, but this config has no entry in EXPECTED_BASIS. "
+            "Decide the calendar this book takes risk on and record it there — a "
+            "DX book must not inherit a calendar from whatever it happened to say.",
+            basis,
+        )
+    if basis != expected:
+        return verdict(
+            "wrong_basis",
+            f"declares {basis!r} but EXPECTED_BASIS records {expected!r} for this "
+            "book. A valid name is not the right name: INTERNAL_UTC and VENUE_UTC "
+            "are the very calendar that rolls at 20:00 America/New_York.",
+            basis,
+        )
+    return verdict("ok", f"declares day_basis = {basis!r}", basis)
 
 
 def _judge_off_repo(unit: str, scope: str, named: str, today: dt.date) -> Judgement:
+    def verdict(status: str, detail: str) -> Judgement:
+        return Judgement(
+            unit=unit,
+            scope=scope,
+            config_named=named,
+            config_read=None,
+            status=status,
+            detail=detail,
+        )
+
     entry = _OFF_REPO_UNITS.get(unit)
     if entry is None:
-        return Judgement(
-            unit=unit,
-            scope=scope,
-            config_named=named,
-            config_read=None,
-            status="off_repo_unrecorded",
-            detail=(
-                f"names {named}, which is outside the repo, and has no entry in "
-                "_OFF_REPO_UNITS. Read the file on the host over read-only ssh, "
-                "then record the path, the date and what you found — an "
-                "unreadable config must not be a silent pass."
-            ),
+        return verdict(
+            "off_repo_unrecorded",
+            f"names {named}, which is outside the repo, and has no entry in "
+            "_OFF_REPO_UNITS. Read the file on the host over read-only ssh, then "
+            "record the path, the date and what you found — an unreadable config "
+            "must not be a silent pass.",
         )
     if entry.path != named:
-        return Judgement(
-            unit=unit,
-            scope=scope,
-            config_named=named,
-            config_read=None,
-            status="off_repo_moved",
-            detail=(
-                f"_OFF_REPO_UNITS records {entry.path!r} but ExecStart now names "
-                f"{named!r}. The recorded host reading is about a different file; "
-                "re-read the new one and update the entry (if it moved into the "
-                "repo, delete the entry — this gate can judge it directly)."
-            ),
+        return verdict(
+            "off_repo_moved",
+            f"_OFF_REPO_UNITS records {entry.path!r} but ExecStart now names "
+            f"{named!r}. The recorded host reading is about a different file; "
+            "re-read the new one and update the entry (if it moved into the repo, "
+            "delete the entry — this gate can judge it directly).",
         )
     try:
         expires = dt.date.fromisoformat(entry.expires)
     except ValueError:
-        return Judgement(
-            unit=unit,
-            scope=scope,
-            config_named=named,
-            config_read=None,
-            status="off_repo_bad_expiry",
-            detail=f"expires={entry.expires!r} is not an ISO date",
-        )
+        return verdict("off_repo_bad_expiry", f"expires={entry.expires!r} is not an ISO date")
     if today > expires:
-        return Judgement(
-            unit=unit,
-            scope=scope,
-            config_named=named,
-            config_read=None,
-            status="off_repo_stale",
-            detail=(
-                f"host reading from {entry.read_on_host_utc} expired {entry.expires}. "
-                f"Re-read {named} on the host and refresh the entry."
-            ),
+        return verdict(
+            "off_repo_stale",
+            f"host reading from {entry.read_on_host_utc} expired {entry.expires}. "
+            f"Re-read {named} on the host and refresh the entry.",
         )
-    return Judgement(
-        unit=unit,
-        scope=scope,
-        config_named=named,
-        config_read=None,
-        status="off_repo_recorded",
-        detail=(
-            f"NOT checkable from the repo. Read on host {entry.read_on_host_utc}, "
-            f"expires {entry.expires}: {entry.finding}"
-        ),
+    return verdict(
+        "off_repo_recorded",
+        f"NOT checkable from the repo. Read on host {entry.read_on_host_utc}, "
+        f"expires {entry.expires}: {entry.finding}",
     )
 
 
 def build_report(root: Path = ROOT, today: dt.date | None = None) -> Report:
-    today = today or dt.datetime.now(dt.UTC).date()
+    """Judge every DX book a tracked unit file names.
+
+    Raises :class:`DiscoveryError` when unit discovery fails or finds no unit
+    files at all — a report over zero units must never render as a pass.
+    """
+    # ADR-029: name the calendar rather than coercing an instant to a day. This
+    # one is INTERNAL_UTC on purpose — it dates a bookkeeping window (has a
+    # recorded host reading expired?), not a session any book takes risk on, and
+    # `civil.py` documents INTERNAL_UTC as exactly that: "an internal accounting
+    # window, declared as a choice". Caught by `check_civil_day_basis.py` on this
+    # very PR, which is the gate working.
+    today = today or civil_today(Basis.INTERNAL_UTC)
+    unit_paths = tracked_unit_files(root)
+    if not unit_paths:
+        raise DiscoveryError(
+            f"no tracked deploy/systemd*/**/*.service files under {root} — this gate "
+            "judged nothing, which is not the same as finding nothing wrong."
+        )
+
     report = Report()
-    for unit_path in tracked_unit_files(root):
+    for unit_path in unit_paths:
         try:
             text = unit_path.read_text()
-        except OSError:
-            continue
-        exec_text = exec_start_text(text)
-        if not exec_text or not runs_ocaml_engine(exec_text):
-            continue
-        named = config_argument(exec_text)
-        if named is None:
-            # A DX unit with no -config runs a non-book subcommand (`serve`,
-            # `festina-write`). No book, no basis, nothing to assert.
-            continue
+        except OSError as exc:
+            raise DiscoveryError(f"unit file {unit_path} could not be read: {exc}") from exc
+
         scope = "user" if unit_path.parent.name == "systemd-user" else "system"
         unit = unit_path.name
+        cwd = working_directory(text)
 
-        if named.startswith("/"):
-            report.off_repo.append(_judge_off_repo(unit, scope, named, today))
-            continue
+        for command in exec_start_lines(text):
+            if not runs_ocaml_engine(command):
+                continue
+            named = config_argument(command)
+            if named is None:
+                # A DX command with no -config runs a non-book subcommand
+                # (`serve`, `festina-write`). No book, no basis to assert.
+                continue
 
-        if _ANY_SPECIFIER.search(named):
-            expanded = expand_template(named, root)
-            if not expanded:
+            if named.startswith("/"):
+                report.off_repo.append(_judge_off_repo(unit, scope, named, today))
+                continue
+
+            # A relative path is resolved by the engine against the unit's own
+            # working directory. Reading it against the repo is only the same
+            # file when that cwd IS the repo checkout.
+            if cwd != _DEPLOY_ROOT:
                 report.judgements.append(
                     Judgement(
                         unit=unit,
                         scope=scope,
                         config_named=named,
                         config_read=None,
-                        status="unresolved_specifier",
+                        status="cwd_not_repo_root",
                         detail=(
-                            "ExecStart carries a systemd specifier this check "
-                            "cannot expand to real files, so no config was read."
+                            f"names a RELATIVE config but the unit's WorkingDirectory is "
+                            f"{cwd!r}, not {_DEPLOY_ROOT!r}. The engine would resolve it "
+                            "against that directory, so no file here is known to be the "
+                            "one it reads."
                         ),
                     )
                 )
                 continue
-            for rel in expanded:
+
+            if _ANY_SPECIFIER.search(named):
+                expanded = expand_template(named, root)
+                if not expanded:
+                    report.judgements.append(
+                        Judgement(
+                            unit=unit,
+                            scope=scope,
+                            config_named=named,
+                            config_read=None,
+                            status="unresolved_specifier",
+                            detail=(
+                                "ExecStart carries a systemd specifier this check cannot "
+                                "expand to real files, so no config was read."
+                            ),
+                        )
+                    )
+                    continue
+                for rel in expanded:
+                    report.judgements.append(
+                        _judge_config(unit, scope, named, rel, root, via_template=True)
+                    )
+                continue
+
+            if not (root / named).is_file():
                 report.judgements.append(
-                    _judge_config(unit, scope, named, rel, root, via_template=True)
+                    Judgement(
+                        unit=unit,
+                        scope=scope,
+                        config_named=named,
+                        config_read=str(root / named),
+                        status="missing",
+                        detail="ExecStart names a config that does not exist in the repo",
+                    )
                 )
-            continue
+                continue
 
-        if not (root / named).is_file():
             report.judgements.append(
-                Judgement(
-                    unit=unit,
-                    scope=scope,
-                    config_named=named,
-                    config_read=str(root / named),
-                    status="missing",
-                    detail="ExecStart names a config that does not exist in the repo",
-                )
+                _judge_config(unit, scope, named, named, root, via_template=False)
             )
-            continue
-
-        report.judgements.append(_judge_config(unit, scope, named, named, root, via_template=False))
     return report
 
 
@@ -503,7 +653,7 @@ def render(report: Report, *, quiet: bool) -> str:
         lines.append(f"FAIL: {len(bad)} DX book config(s) without a usable risk.day_basis")
         lines.append("")
         for j in sorted(bad, key=lambda j: (j.unit, j.config_read or "")):
-            where = j.config_read or j.config_named
+            where = j.config_read or f"(no file read) {j.config_named}"
             lines.append(f"  {j.status.upper()}  {where}")
             lines.append(f"        named by {j.unit} [{j.scope}] (ExecStart: {j.config_named})")
             lines.append(f"        {j.detail}")
@@ -513,12 +663,12 @@ def render(report: Report, *, quiet: bool) -> str:
             "daily-loss budget at 20:00 America/New_York — mid-session for any US venue."
         )
         lines.append(
-            'Add `day_basis = "<NAME>"` under [risk], choosing from the calendar the '
-            "book actually takes risk on: " + ", ".join(sorted(VALID_BASES)) + "."
+            "Declare the calendar the book actually takes risk on, and record the same "
+            "name in EXPECTED_BASIS. Valid names: " + ", ".join(sorted(VALID_BASES)) + "."
         )
     else:
         lines.append(
-            f"OK: {len(ok)} DX book config(s) declare risk.day_basis; "
+            f"OK: {len(ok)} DX book config(s) declare the basis EXPECTED_BASIS records; "
             f"{len(recorded)} off-repo config(s) recorded from the host."
         )
     return "\n".join(lines)
@@ -528,10 +678,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--json", action="store_true", help="emit the full report as JSON")
-    parser.add_argument("--quiet", action="store_true", help="print violations only")
+    parser.add_argument("--quiet", action="store_true", help="suppress the per-config OK list")
     args = parser.parse_args(argv)
 
-    report = build_report(args.root)
+    try:
+        report = build_report(args.root)
+    except DiscoveryError as exc:
+        # Exit 2, distinct from 1: "I could not look" is not "I looked and it
+        # was fine", and it is not an ordinary violation either.
+        print(f"DISCOVERY FAILED: {exc}", file=sys.stderr)
+        print(
+            "This gate judged nothing. Treat it as RED — it cannot tell you a book is guarded.",
+            file=sys.stderr,
+        )
+        return 2
+
     if args.json:
         print(
             json.dumps(
