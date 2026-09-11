@@ -154,14 +154,38 @@ class CalendarContract(Enum):
 
     The keyword is required and has no default. A default would silently hand one
     model the other's contract, which is exactly the defect this enum exists to
-    make impossible to write by accident.
+    make impossible to write by accident. For the same reason a value that is not
+    a member of this enum — ``None``, the raw string ``"et_civil_day"``, a member
+    added later — raises rather than falling through to one of the two branches.
     """
 
     INSTANT = "instant"
     ET_CIVIL_DAY = "et_civil_day"
 
 
+def _is_civil_day(contract: CalendarContract) -> bool:
+    """True for ``ET_CIVIL_DAY``, False for ``INSTANT``, raise for anything else.
+
+    An implicit ``else`` would hand a stray value — a config string, ``None``, or
+    a member added to the enum later — crypto's contract silently, returning
+    plausible numbers computed for the wrong model. That is the exact defect this
+    enum exists to prevent, so mis-specification fails closed the way omission
+    already does.
+    """
+    if contract is CalendarContract.ET_CIVIL_DAY:
+        return True
+    if contract is CalendarContract.INSTANT:
+        return False
+    raise TypeError(f"contract must be a CalendarContract member, got {contract!r}")
+
+
 def _et_day(dt: datetime) -> date:
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ValueError(
+            "calendar features require an aware datetime; a naive one would be read "
+            "in the host's timezone, making the served feature depend on where the "
+            "daemon runs. The INSTANT contract has always raised on naive input."
+        )
     return dt.astimezone(_ET).date()
 
 
@@ -176,7 +200,7 @@ def days_until_next_fomc(dt: datetime, *, contract: CalendarContract) -> int:
     ``train_economics_v3.R``'s ``min(30, min(FOMC_DATES[FOMC_DATES >= d]) - d)``
     exactly, so the meeting day reads 0 for its whole civil day.
     """
-    if contract is CalendarContract.ET_CIVIL_DAY:
+    if _is_civil_day(contract):
         day = _et_day(dt)
         future = [m for m in _meeting_days(_FOMC_DATES) if m >= day]
         return min((future[0] - day).days, _MAX_DAYS) if future else _MAX_DAYS
@@ -194,7 +218,7 @@ def hours_since_last_fomc(dt: datetime, *, contract: CalendarContract) -> float:
     R's ``difftime`` between two ``Date`` objects always is. The meeting day
     therefore reads 0.0 for its whole civil day, not a rising count from 14:00 ET.
     """
-    if contract is CalendarContract.ET_CIVIL_DAY:
+    if _is_civil_day(contract):
         day = _et_day(dt)
         past = [m for m in _meeting_days(_FOMC_DATES) if m <= day]
         return min((day - past[-1]).days * 24.0, 720.0) if past else 720.0
@@ -218,14 +242,10 @@ def is_fomc_week(dt: datetime, *, contract: CalendarContract) -> bool:
     ``ET_CIVIL_DAY`` it is the week of the Eastern civil date, which is what
     ``format(d, "%G-%V")`` computes in training.
     """
-    ref = (
-        _et_day(dt).isocalendar()[:2]
-        if contract is CalendarContract.ET_CIVIL_DAY
-        else dt.isocalendar()[:2]
-    )
-    days = _meeting_days(_FOMC_DATES) if contract is CalendarContract.ET_CIVIL_DAY else None
-    if days is not None:
-        return any(m.isocalendar()[:2] == ref for m in days)
+    if _is_civil_day(contract):
+        ref = _et_day(dt).isocalendar()[:2]
+        return any(m.isocalendar()[:2] == ref for m in _meeting_days(_FOMC_DATES))
+    ref = dt.isocalendar()[:2]
     for fomc in _FOMC_DATES:
         if fomc.isocalendar()[:2] == ref:
             return True
@@ -234,7 +254,7 @@ def is_fomc_week(dt: datetime, *, contract: CalendarContract) -> bool:
 
 def days_until_next_cpi(dt: datetime, *, contract: CalendarContract) -> int:
     """Days until the next CPI release, capped at 30. See :class:`CalendarContract`."""
-    if contract is CalendarContract.ET_CIVIL_DAY:
+    if _is_civil_day(contract):
         day = _et_day(dt)
         future = [m for m in _meeting_days(_CPI_DATES) if m >= day]
         return min((future[0] - day).days, _MAX_DAYS) if future else _MAX_DAYS
