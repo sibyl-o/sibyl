@@ -87,6 +87,12 @@ Rules the hook applies (`panel_verdict_for_head`):
      { "env": { "SIBYL_PANEL_AUTHORS": "<reviewer-github-login>" } }
      ```
 
+     Gitignored means `git worktree add` cannot materialise it, so
+     `scripts/new-claude-session.sh` **copies** this file into each new worktree
+     (never over an existing one, and never into a worktree whose own
+     `.gitignore` does not ignore the path) — without that, every
+     one-worktree-per-session merge would block on an unset allowlist.
+
      **Residual, stated not closed:** this file is writable by the agent and
      read by no test, so an agent that edits it widens its own allowlist with no
      tracked diff and no CI signal — weaker than option 1 on exactly the property

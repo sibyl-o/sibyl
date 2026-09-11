@@ -62,6 +62,15 @@ $ scripts/new-claude-session.sh dashboard
     scripts/end-claude-session.sh dashboard
 ```
 
+If the checkout you run the helper from has a `.claude/settings.local.json` —
+the gitignored per-machine settings file, where `docs/CI_GATES.md` says to set
+`SIBYL_PANEL_AUTHORS` — it is **copied** into the new worktree (a copy, never a
+symlink, and never over an existing file), because `git worktree add` cannot
+materialise a gitignored path and a session that starts without it is refused at
+`gh pr merge`; the copy is skipped with a warning when the worktree's own
+`.gitignore` does not ignore that path, since a `git add -A` there would commit
+your `env` block.
+
 ### Optional second arg: fork from a different base
 
 ```bash
