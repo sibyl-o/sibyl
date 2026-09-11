@@ -10,8 +10,11 @@
 That is the UTC civil day. Kalshi weather contracts settle on the OBSERVING
 STATION's local civil day — `station_tz.py` says so in its own docstring, and
 warns that "a caller that cannot resolve a timezone must not aggregate a day at
-all". The gate therefore opened |station offset| hours EARLY: 4h for the Eastern
-cities under EDT, 6h for Central, 7h for Pacific, and 7h year-round for Phoenix.
+all". The gate therefore opened by each station's own UTC offset: 4h for the
+Eastern cities under EDT, 5h for Central under CDT, 7h for Pacific under PDT, and
+7h year-round for Phoenix. Measured on the live ledger 2026-09-11, the maximum
+hours-early per series matches those offsets to the minute: NY 3.986h, MIA
+3.989h, CHI 4.989h, DEN 5.999h, LAX 6.986h.
 
 `_local_day_features` then aggregated a TRUNCATED day, and `_settle` wrote the
 outcome with no completeness check. Truncation can only shrink an observed range
@@ -230,13 +233,15 @@ class TestTheGateItselfIsExercised:
             pass  # the spy raises once reached; reaching it is the assertion
         assert calls, "a fully-closed local day must be allowed through to settle"
 
-    # An unresolvable-timezone case is deliberately NOT tested at the gate: the
-    # pre-existing `city not in CITY_STATIONS` check short-circuits first, and
-    # `test_fetcher.py::test_every_station_has_a_timezone` pins that a station
-    # cannot ship without a zone. The None branch is therefore unreachable HERE,
-    # and its semantics are covered at the helper level by
-    # `TestFailClosed::test_an_unknown_city_returns_None_not_False`. Writing a
-    # gate-level test for a state the gate cannot enter would pin a fiction.
+    # A previous version of this file claimed the gate's None branch was
+    # UNREACHABLE, on the grounds that `city not in CITY_STATIONS` short-circuits
+    # first and `test_fetcher.py::test_every_station_has_a_timezone` pins that a
+    # station cannot ship without a zone. That was WRONG, and the panel round of
+    # 2026-09-11 caught it: `CITY_STATIONS` membership and zone RESOLUTION are
+    # different things. `city_timezone` has a second None path —
+    # `except ZoneInfoNotFoundError` — which fires for a fully-registered city on
+    # a host whose tzdata is missing or stripped, which is the exact host the
+    # branch exists for. `TestTheNoneBranchIsReachable` below drives it.
 
 
 class TestOneSweepSplitsTwoCities:
@@ -357,3 +362,243 @@ class TestAgreesWithCivilDayHasClosed:
         ) is day_has_closed(
             day, Basis.KALSHI_ET, now=instant, margin=timedelta(minutes=margin_minutes)
         )
+
+
+class TestTheDefaultMarginIsPinnedToTheMinute:
+    """Measured: without this the default was only pinned within (30, 90].
+
+    Panel round 2026-09-11. Mutating `LOCAL_DAY_CLOSE_MARGIN_MINUTES` to 45 or to
+    90 left all 36 tests green; only 20/30 (too small, caught by CHI at 05:30Z)
+    and 120 (too large) failed. 45 is the direction that matters — it moves the
+    gate 15 minutes TOWARD the :53 METAR race the margin exists to avoid, which
+    is the irreversible-wrong-write direction, and every other test in this file
+    sits far enough from a boundary not to notice.
+
+    So pin it to the minute, from BOTH sides, on a non-Eastern city — and pin it
+    through the DEFAULT, because `TestAgreesWithCivilDayHasClosed` passes
+    `margin_minutes` explicitly and therefore never reads the constant at all.
+    """
+
+    # DEN's 2026-08-14 ends at 2026-08-15 00:00 MDT == 06:00Z.
+    DEN_CLOSES_AT = datetime(2026, 8, 15, 6, 0, tzinfo=UTC)
+
+    def test_one_minute_before_the_default_margin_is_not_open(self):
+        from datetime import timedelta
+
+        from sibyl.domains.weather.station_tz import LOCAL_DAY_CLOSE_MARGIN_MINUTES
+
+        now = self.DEN_CLOSES_AT + timedelta(minutes=LOCAL_DAY_CLOSE_MARGIN_MINUTES - 1)
+        assert local_day_has_closed("DEN", date(2026, 8, 14), now=now) is False
+
+    def test_exactly_at_the_default_margin_is_open(self):
+        from datetime import timedelta
+
+        from sibyl.domains.weather.station_tz import LOCAL_DAY_CLOSE_MARGIN_MINUTES
+
+        now = self.DEN_CLOSES_AT + timedelta(minutes=LOCAL_DAY_CLOSE_MARGIN_MINUTES)
+        assert local_day_has_closed("DEN", date(2026, 8, 14), now=now) is True
+
+    def test_the_default_is_sixty_minutes(self):
+        """The two tests above pin the RELATION to whatever the constant says.
+        This pins the constant, so shortening it is a visible decision."""
+        from sibyl.domains.weather.station_tz import LOCAL_DAY_CLOSE_MARGIN_MINUTES
+
+        assert LOCAL_DAY_CLOSE_MARGIN_MINUTES == 60
+
+
+class TestDSTBeyondTheEasternCities:
+    """`TestDST` covers NYC and PHX only. Chicago and Los Angeles shift too.
+
+    Not hypothetical coverage: an implementation that resolved NYC through tzdata
+    and every other city through a fixed offset would pass every other test in
+    this file. Both fall-back days below are 25 hours, so a fixed-offset table is
+    an hour wrong on each.
+    """
+
+    @pytest.mark.parametrize(
+        ("city", "before_z", "after_z"),
+        [
+            # 2026-11-01 fall-back. CHI ends 2026-11-02 00:00 CST == 06:00Z
+            # (05:00Z under CDT); margin pushes the open to 07:00Z.
+            (
+                "CHI",
+                datetime(2026, 11, 2, 6, 30, tzinfo=UTC),
+                datetime(2026, 11, 2, 7, 30, tzinfo=UTC),
+            ),
+            # LAX ends 2026-11-02 00:00 PST == 08:00Z (07:00Z under PDT);
+            # margin pushes the open to 09:00Z.
+            (
+                "LAX",
+                datetime(2026, 11, 2, 8, 30, tzinfo=UTC),
+                datetime(2026, 11, 2, 9, 30, tzinfo=UTC),
+            ),
+        ],
+    )
+    def test_fall_back_day_is_25_hours_west_of_eastern(self, city, before_z, after_z):
+        assert local_day_has_closed(city, date(2026, 11, 1), now=before_z) is False
+        assert local_day_has_closed(city, date(2026, 11, 1), now=after_z) is True
+
+
+class TestTheNaiveGuardRejectsAFakeOffset:
+    """The `utcoffset() is None` half of the guard was unpinned — measured.
+
+    Deleting `or now.tzinfo.utcoffset(now) is None` left all 36 tests green,
+    because the only naive test passes `tzinfo=None`. A tzinfo that answers None
+    is naive in every way that matters; without the second clause it reaches the
+    comparison and raises `TypeError` from deep inside instead of the message
+    that says what is wrong. This matches `civil.civil_day`'s guard exactly.
+    """
+
+    def test_a_tzinfo_that_answers_no_offset_is_refused(self):
+        from datetime import tzinfo as _tzinfo
+
+        class _NoOffset(_tzinfo):
+            def utcoffset(self, dt):
+                return None
+
+            def dst(self, dt):
+                return None
+
+            def tzname(self, dt):
+                return "NOPE"
+
+        with pytest.raises(ValueError, match="tz-aware"):
+            local_day_has_closed(
+                "DEN", date(2026, 8, 14), now=datetime(2026, 8, 15, 0, 5, tzinfo=_NoOffset())
+            )
+
+
+class TestTheNoneBranchIsReachable:
+    """A live, fully-registered city whose zone stops resolving.
+
+    `city_timezone` returns None on TWO paths: an unknown city, and
+    `ZoneInfoNotFoundError` for a known one on a host without tzdata. Only the
+    first is filtered by `city not in CITY_STATIONS`; the second reaches the gate
+    with a real city, which is why the gate has a None branch at all.
+
+    Measured 2026-09-11: deleting that branch entirely — letting `if not closed`
+    absorb None — left all 895 weather + settler tests green. It is deleted-as-
+    dead-code waiting to happen, so drive it.
+    """
+
+    @staticmethod
+    def _settler_with_unresolvable_zone(monkeypatch, now):
+        import sibyl.cli.factory as fac
+        from sibyl.domains.weather import station_tz
+        from sibyl.domains.weather.data import nws_fetcher as nws
+
+        fetched: list[tuple[str, str]] = []
+
+        class _RecordingFetcher:
+            async def fetch_observation(self, city, target_date):
+                fetched.append((city, target_date))
+                return None
+
+            async def close(self):
+                return None
+
+        monkeypatch.setattr(nws, "NWSFetcher", _RecordingFetcher)
+        # The tzdata-missing shape: a real CITY_STATIONS city whose zone cannot
+        # be constructed. Patched on the module the gate imports it from.
+        monkeypatch.setattr(station_tz, "city_timezone", lambda city: None)
+        return fac._make_weather_settler(now_fn=lambda: now), fetched
+
+    def test_it_declines_loudly_and_never_reaches_the_fetcher(self, monkeypatch, caplog):
+        import logging
+
+        settle, fetched = self._settler_with_unresolvable_zone(
+            monkeypatch, datetime(2026, 8, 20, 12, 0, tzinfo=UTC)
+        )
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            out = settle(["KXHIGH-26AUG14-DEN-T50", "KXHIGH-26AUG14-DEN-T60"])
+
+        assert fetched == [], "a station with no resolvable zone must not be aggregated"
+        assert list(out) == []
+        warnings = [r for r in caplog.records if "no station timezone" in r.getMessage()]
+        assert len(warnings) == 1, (
+            "one line per (city, target_date) per sweep, not per contract — two "
+            f"strikes of one city-day must not log twice. got {len(warnings)}"
+        )
+
+    def test_an_unresolvable_zone_is_NOT_reported_pending(self, monkeypatch):
+        """None is not False. A day that is still running will resolve itself and
+        must be named PENDING; a broken instrument will not, and naming it pending
+        would keep it in the sweep forever with nothing to fix it."""
+        settle, _ = self._settler_with_unresolvable_zone(
+            monkeypatch, datetime(2026, 8, 20, 12, 0, tzinfo=UTC)
+        )
+        out = settle(["KXHIGH-26AUG14-DEN-T50"])
+        assert getattr(out, "pending", frozenset()) == frozenset()
+
+
+class TestAnOpenDayIsPENDINGNotAMiss:
+    """The declines this gate adds must not be spent as dead-letter misses.
+
+    `live_trader._sweep_forecast_domain` dead-letters a contract the settler
+    leaves unresolved for `_FORECAST_DEAD_LETTER_MISSES` (3) CONSECUTIVE sweeps —
+    "excluded from settler calls until restart" — and
+    `open_forecast_rows_for_domain` returns EVERY open row rather than a window
+    near expiry, so a contract whose target date is still ahead is unresolvable
+    for hours while `paper_weather.toml`'s `poll_interval_seconds = 300.0` burns
+    three sweeps in fifteen minutes.
+
+    That hazard predates this PR, but this PR makes every weather contract wait
+    |station offset| + 60 min LONGER than the UTC gate did, so the gate must say
+    which declines are "not yet" rather than "cannot". `SettlementBatch.pending`
+    is the existing mechanism (PR #2162 added it for exactly this, after the Fed
+    settler's refusals were being spent as misses: "'settled wrong' had become
+    'never settled'").
+    """
+
+    def test_a_still_running_local_day_is_reported_pending(self, monkeypatch):
+        import sibyl.cli.factory as fac
+        from sibyl.domains.weather.data import nws_fetcher as nws
+
+        class _NeverCalled:
+            def __getattr__(self, name):
+                raise AssertionError(f"gate let {name} through")
+
+        monkeypatch.setattr(nws, "NWSFetcher", _NeverCalled)
+        settle = fac._make_weather_settler(now_fn=lambda: datetime(2026, 8, 15, 0, 5, tzinfo=UTC))
+        out = settle(["KXHIGH-26AUG14-DEN-T50"])
+
+        assert list(out) == []
+        assert out.pending == frozenset({"KXHIGH-26AUG14-DEN-T50"}), (
+            "a day that is merely still running must be PENDING; a plain list "
+            "spends it as one of the three misses that dead-letter the contract"
+        )
+
+    def test_a_closed_day_is_not_pending(self, monkeypatch):
+        """The other direction: `pending` must not swallow everything, or the
+        dead-letter guard stops working for genuinely unresolvable ids."""
+        import sibyl.cli.factory as fac
+        from sibyl.domains.weather.data import nws_fetcher as nws
+
+        class _RecordingFetcher:
+            async def fetch_observation(self, city, target_date):
+                return None
+
+            async def close(self):
+                return None
+
+        monkeypatch.setattr(nws, "NWSFetcher", _RecordingFetcher)
+        settle = fac._make_weather_settler(now_fn=lambda: datetime(2026, 8, 16, 12, 0, tzinfo=UTC))
+        out = settle(["KXHIGH-26AUG14-DEN-T50"])
+        assert out.pending == frozenset()
+
+    def test_the_composed_settler_carries_weather_pending_through(self, monkeypatch):
+        """`_compose_settlers` unions each settler's pending; without that the
+        weather batch's pending would be dropped on a multi-domain book, which is
+        where this actually runs."""
+        import sibyl.cli.factory as fac
+        from sibyl.domains.weather.data import nws_fetcher as nws
+
+        class _NeverCalled:
+            def __getattr__(self, name):
+                raise AssertionError(f"gate let {name} through")
+
+        monkeypatch.setattr(nws, "NWSFetcher", _NeverCalled)
+        weather = fac._make_weather_settler(now_fn=lambda: datetime(2026, 8, 15, 0, 5, tzinfo=UTC))
+        composed = fac._compose_settlers([weather, lambda ids: []])
+        out = composed({"KXHIGH-26AUG14-DEN-T50"})
+        assert out.pending == frozenset({"KXHIGH-26AUG14-DEN-T50"})

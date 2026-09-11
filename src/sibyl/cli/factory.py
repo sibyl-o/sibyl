@@ -5636,7 +5636,7 @@ def _make_nfl_settler(db=None):
 # Open-Meteo / NWS fetchers are async. The settler runs inside
 # asyncio.to_thread (live_trader.py:_settle_expired), so a worker
 # thread has no running event loop — asyncio.run() is safe per call.
-def _make_weather_settler(now_fn=None):
+def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
     """Settler for expired Kalshi / ForecastEx weather contracts.
 
     Resolves the four mechanically-decidable types against NWS
@@ -5651,10 +5651,25 @@ def _make_weather_settler(now_fn=None):
     wind. Skipping is honest: returning the wrong outcome would
     poison the flywheel.
 
-    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool, float | None]]
-    where the 3rd element is the true observed scalar (NWS value) for CRPS scoring
-    (ADR-021 #52-weather); the generic settler consumer reads it positionally and
-    tolerates the legacy 2-tuple from other domains.
+    Returns a function: (position_ids: set[str]) -> SettlementBatch of
+    (contract_id, outcome, realized_value) where the 3rd element is the true
+    observed scalar (NWS value) for CRPS scoring (ADR-021 #52-weather); the
+    generic settler consumer reads it positionally and tolerates the legacy
+    2-tuple from other domains.
+
+    ``pending`` carries the ids whose STATION-LOCAL day has not closed yet, and
+    it is not decoration. ``_sweep_forecast_domain`` dead-letters a contract the
+    settler leaves unresolved for ``_FORECAST_DEAD_LETTER_MISSES`` (3)
+    CONSECUTIVE sweeps — "excluded from settler calls until restart" — and
+    ``open_forecast_rows_for_domain`` returns EVERY open row, not a window near
+    expiry, so a contract recorded for a target date still ahead is unresolvable
+    for hours while the 300-second weather poll burns three sweeps in fifteen
+    minutes. A plain list would spend those declines as misses. Naming them
+    PENDING is what ``SettlementBatch`` exists for (PR #2162, which found the
+    identical shape in the Fed settler: "'settled wrong' had become 'never
+    settled'"), and it matters more after this change than before it, because
+    the station-local gate holds each contract |station offset| + margin LONGER
+    than the UTC one did.
 
     ``now_fn`` exists so the settlement gate's TIME LOGIC can be verified. Its
     clock was ``datetime.now(UTC)`` read inline, which meant no test could place
@@ -5662,7 +5677,10 @@ def _make_weather_settler(now_fn=None):
     (settling |station offset| hours before the local day ended) is invisible at
     any instant a test does not choose. A time gate that cannot be pinned is a
     time gate whose logic is unverifiable, so the seam is part of the fix.
-    Production passes nothing and gets ``datetime.now(UTC)``.
+    Production passes nothing and gets ``datetime.now(UTC)``. It is KEYWORD-ONLY:
+    the sibling ``_make_nfl_settler(db=None)`` takes a db handle first
+    positionally, so a caller writing ``_make_weather_settler(db)`` by analogy
+    would otherwise bind a database to the clock.
     """
     import asyncio
     from datetime import UTC, datetime
@@ -5714,7 +5732,7 @@ def _make_weather_settler(now_fn=None):
             "snowfall": obs.snowfall_in,
         }.get(ctype)
 
-    def _settle(position_ids: set[str]) -> list[tuple[str, bool, float | None]]:
+    def _settle(position_ids: set[str]) -> SettlementBatch:
         from datetime import date
 
         from sibyl.domains.weather.station_tz import local_day_has_closed
@@ -5724,9 +5742,20 @@ def _make_weather_settler(now_fn=None):
         # opposite sides of the boundary within a single pass and disagree about
         # whether that day had closed — the same shape as the two-different-
         # realized_values defect #2125 reports, arriving by a different route.
-        swept_at = (now_fn or (lambda: datetime.now(UTC)))()
+        # `is not None`, not `or`: a callable is never falsy today, but the `or`
+        # idiom silently swallows any future falsy sentinel.
+        clock = now_fn if now_fn is not None else (lambda: datetime.now(UTC))
+        swept_at = clock()
 
         settlements: list[tuple[str, bool, float | None]] = []
+        # Ids whose station-local day is still running — see the PENDING
+        # paragraph in this factory's docstring. Not a miss, not a settlement.
+        pending: set[str] = set()
+        # One warning per (city, target_date) per sweep, not per contract: a city
+        # whose zone stops resolving has every open strike in `position_ids`, and
+        # a per-contract line turns one broken instrument into hundreds of
+        # identical lines a sweep.
+        warned_unresolvable: set[tuple[str, str]] = set()
 
         # Group contracts by (city, target_date) so each (city, date)
         # incurs at most one NWS round-trip even when multiple strikes
@@ -5756,9 +5785,12 @@ def _make_weather_settler(now_fn=None):
             # Gate on the STATION-LOCAL day, not the UTC one.
             #
             # This was `if td >= today` against `datetime.now(UTC).date()`, which
-            # opened |station offset| hours EARLY — 4h Eastern under EDT, 6h
-            # Central, 7h Pacific, 7h year-round for Phoenix. `_local_day_features`
-            # then aggregated a TRUNCATED day, and truncation can only shrink an
+            # opened the station's own UTC offset EARLY — measured on the live
+            # ledger 2026-09-11, the maximum hours-early per series is that
+            # station's offset to the minute: NY 3.986h and MIA 3.989h (EDT), CHI
+            # 4.989h (CDT), DEN 5.999h (MDT), LAX 6.986h (PDT); Phoenix is 7h
+            # year-round because it never shifts. `_local_day_features` then
+            # aggregated a TRUNCATED day, and truncation can only shrink an
             # observed range and a precipitation SUM, so a late-evening storm
             # recorded as not-having-happened. The wrong value went into
             # `alpha_event_ledger.realized_value` as CRPS ground truth, and that
@@ -5768,23 +5800,31 @@ def _make_weather_settler(now_fn=None):
             # the old gate while KDEN's clock read 18:05 MDT — 5h55m of the
             # settlement day still to come.
             #
-            # None (timezone unresolvable) is NOT False. Both decline to settle,
-            # but only one of them is a broken instrument, and it says so.
+            # None (timezone unresolvable) is NOT False, and neither is PENDING.
+            # False = the day is still running, so the truth does not exist yet:
+            # report it PENDING or the forecast sweep spends it as a dead-letter
+            # miss. None = the instrument is broken; it is genuinely unresolvable
+            # and is NOT named pending, because pretending it will resolve on its
+            # own would keep it in the sweep forever with nothing to fix it.
             closed = local_day_has_closed(city, td, now=swept_at)
             if closed is None:
-                logger.warning(
-                    "weather settle: no station timezone for %s — refusing to settle "
-                    "%s rather than aggregate a day on a guessed boundary",
-                    city,
-                    target_date,
-                )
+                key = (city, target_date)
+                if key not in warned_unresolvable:
+                    warned_unresolvable.add(key)
+                    logger.warning(
+                        "weather settle: no station timezone for %s — refusing to settle "
+                        "%s rather than aggregate a day on a guessed boundary",
+                        city,
+                        target_date,
+                    )
                 continue
             if not closed:
-                continue  # station-local observation window still open
+                pending.add(cid)  # station-local observation window still open
+                continue
             grouped.setdefault((city, target_date), []).append((cid, meta))
 
         if not grouped:
-            return settlements
+            return SettlementBatch(settlements, pending=pending)
 
         fetcher = NWSFetcher()
 
@@ -5813,7 +5853,7 @@ def _make_weather_settler(now_fn=None):
             # No event loop / nested loop. Surface as a warning and skip;
             # the next cycle's worker thread will retry.
             logger.warning("weather_settler: asyncio.run failed", exc_info=True)
-            return settlements
+            return SettlementBatch(settlements, pending=pending)
 
         for (city, target_date), entries in grouped.items():
             obs = observations.get((city, target_date))
@@ -5834,7 +5874,7 @@ def _make_weather_settler(now_fn=None):
                 observed = _observed_value(meta.contract_type, obs)
                 settlements.append((cid, outcome, observed))
 
-        return settlements
+        return SettlementBatch(settlements, pending=pending)
 
     return _settle
 
