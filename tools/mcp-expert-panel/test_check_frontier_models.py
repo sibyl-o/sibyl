@@ -118,14 +118,37 @@ def test_a_timestamp_serialised_as_a_string_is_still_a_timestamp(stamp):
 
 @pytest.mark.parametrize(
     "bad",
-    [None, "", "latest", True, False, {}, [], "nan", "NaN", "inf", "-inf", "Infinity", "1e999"],
+    [
+        None,
+        "",
+        "latest",
+        True,
+        False,
+        {},
+        [],
+        "nan",
+        "NaN",
+        "inf",
+        "-inf",
+        "Infinity",
+        "1e999",
+        # The NATIVE floats, not only their spellings: json.loads decodes a bare NaN /
+        # Infinity token straight to these, so the numeric branch needs its own cases. With
+        # only the strings listed, `if isinstance(c, float): return float(c)` inserted above
+        # the guard passed 166/166 — the string path stayed green while the branch the
+        # docstring claims to cover was reopened.
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+    ],
 )
 def test_junk_in_the_created_field_is_not_mistaken_for_a_date(bad):
     # float() parses "nan"/"inf"/"1e999" without raising, so widening to strings admits
     # non-timestamps unless finiteness is checked. They are worse than junk here: `dated` is
     # an all(... is not None) so they count as dated, `inf` sorts above every real release,
-    # and `_day` then raises (ValueError / OverflowError) from the family-listing line, which
-    # sits OUTSIDE main()'s only try/except — the advisory checker dies on a traceback.
+    # and `_day` then raises (ValueError / OverflowError) — at the `basis` line when the bad
+    # record sorted newest, at the family listing otherwise. Both sit OUTSIDE main()'s only
+    # try/except (it wraps _fetch_models), so the advisory checker dies on a traceback.
     assert cfm._released(_rec("m", bad)) is None
 
 
@@ -142,11 +165,16 @@ def test_an_alias_is_recognised_in_both_directions():
     assert not cfm._same_model(newest, "mistral-large-2")
 
 
-def test_a_record_with_no_alias_key_does_not_explode():
-    # _fetch_models always supplies the key; a hand-built or future record may not. The id
-    # must DIFFER from the one asked about, or `other_id == rec["id"]` short-circuits and the
-    # alias lookup is never reached — which is what made the first version of this test pass
-    # while asserting nothing. main() calls _same_model against every family member, so the
-    # non-matching case is the one that actually runs.
-    assert not cfm._same_model({"id": "m"}, "other")
-    assert cfm._same_model({"id": "m"}, "m")
+@pytest.mark.parametrize("rec", [{"id": "m"}, {"id": "m", "aliases": None}])
+def test_a_record_with_no_usable_alias_list_does_not_explode(rec):
+    # _fetch_models always supplies the key as a list; a hand-built record or a gateway that
+    # serialises the field as JSON null may not. Both shapes are covered: `.get(...) or []`
+    # and `.get(..., [])` agree on a MISSING key, so the missing-key case alone leaves the
+    # null case as a live TypeError (that mutation passed 166/166).
+    #
+    # The id must DIFFER from the one asked about, or `other_id == rec["id"]` short-circuits
+    # and the alias lookup is never reached — which is what made the first version of this
+    # test pass while asserting nothing. main() walks the family with next(), so it calls
+    # _same_model until one matches, and every member when none does.
+    assert not cfm._same_model(rec, "other")
+    assert cfm._same_model(rec, "m")

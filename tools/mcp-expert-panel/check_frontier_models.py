@@ -122,8 +122,13 @@ def _released(rec: dict) -> float | None:
     float("inf") and overflow strings like "1e999" all parse without raising, and Python's own
     json module decodes a bare NaN/Infinity token to the float. A non-finite value is worse
     than an unparseable one here — `dated` counts it as dated, `inf` sorts above every real
-    release, a `nan` makes the drift comparison silently False ("ok"), and `_day` raises from
-    the family-listing line, which is outside main()'s only try/except.
+    release, a `nan` makes the drift comparison silently False ("ok"), and `_day` raises: at
+    the `basis` line when the bad record sorted newest (which `inf` guarantees), at the family
+    listing otherwise. Both sit outside main()'s only try/except, which wraps _fetch_models.
+
+    This rejects non-finite, not every unrepresentable number: a JSON integer too large for a
+    float64 raises OverflowError out of math.isfinite here, exactly as it raised out of
+    float() before. Same outcome, same call, unchanged by the finiteness guard.
     """
     c = rec.get("created")
     if isinstance(c, bool):  # bool is an int subclass; a flag here is not a timestamp
@@ -146,10 +151,12 @@ def _day(rec: dict) -> str:
 def _same_model(rec: dict, other_id: str) -> bool:
     """True when `other_id` is this record under another name (provider-declared alias).
 
-    `aliases` is read with .get: _fetch_models always supplies it, but main() calls this
-    against every family member, so a hand-built or future record without the key would
-    KeyError on the first NON-matching id — the matching one short-circuits and never
-    reaches the lookup.
+    `aliases` is read as `.get(...) or []`, which treats a MISSING key and a present-but-null
+    one alike — the same normalisation _fetch_models applies (`list(m.get("aliases") or [])`).
+    Both matter: main() walks the family with next(), calling this until one record matches
+    and against every member when none does, so a hand-built record or a gateway that
+    serialises the field as JSON null would otherwise KeyError / TypeError on the first
+    NON-matching id. The matching one short-circuits and never reaches the lookup.
     """
     return other_id == rec["id"] or other_id in (rec.get("aliases") or [])
 

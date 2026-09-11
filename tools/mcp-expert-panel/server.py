@@ -664,9 +664,9 @@ def _grok_extra(model: str, effort: str) -> dict | None:
 # trade: the None path is the QUIETER of the two, not the louder one — a 400 prints
 # "[ERROR] GLM raised: ..." while a withheld dial prints nothing anywhere and only shows up
 # as a weaker answer, which is the #1431 shape. It is chosen because it costs less, and the
-# loud guard that covers the case that matters is the bump guard below, which reddens the
-# moment a DEFAULT moves off this list. An explicit override to an unlisted id gets no such
-# warning.
+# loud guard that covers the case that matters is test_default_models_pass_reasoning_gates
+# (in test_server.py, not below), which reddens the moment a DEFAULT moves off this list. An
+# explicit override to an unlisted id gets no such warning.
 _GLM_REASONING_MODELS = ("glm-5.2", "glm-5.3", "glm-5.3-flash")
 
 # glm-5.3 accepts a NARROWER set than glm-5.2 — the panel's semantic effort cannot be passed
