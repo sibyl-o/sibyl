@@ -26,14 +26,36 @@ Static FOMC, CPI, JOBS (non-farm payrolls), and GDP release dates for 2024-2027,
 
 | Function | Returns |
 |----------|---------|
-| `days_until_next_fomc(dt)` | Days to next FOMC announcement |
-| `hours_since_last_fomc(dt)` | Hours since last FOMC (for post-event drift) |
-| `days_until_next_cpi(dt)` | Days to next CPI release |
-| `is_fomc_week(dt)` | Boolean: is this FOMC week? |
+| `days_until_next_fomc(dt, *, contract)` | Days to next FOMC announcement |
+| `hours_since_last_fomc(dt, *, contract)` | Hours since last FOMC (for post-event drift) |
+| `days_until_next_cpi(dt, *, contract)` | Days to next CPI release |
+| `is_fomc_week(dt, *, contract)` | Boolean: is this FOMC week? |
+| `days_until_next_jobs(dt)` | Days to next Jobs Report (no contract -- see below) |
+| `days_until_next_gdp(dt)` | Days to next GDP advance release (no contract -- see below) |
+
+`contract` is a **required keyword with no default**, of type `CalendarContract`.
+Two trainers produce these features and they do not agree, so there is no single
+correct answer -- only the answer each model was trained on:
+
+| Member | Semantics | Who trains on it |
+|--------|-----------|------------------|
+| `CalendarContract.INSTANT` | Elapsed time from the statement instant, strict `>` | crypto (its trainer builds features through the same Python extractor), equities, cross-domain |
+| `CalendarContract.ET_CIVIL_DAY` | The whole Eastern civil day, compared inclusively | economics (`bayesian/train_economics_v3.R` works in timezone-free R `Date` objects) |
+
+Passing the wrong member is a train/serve skew, so the module fails closed in both
+directions: omitting `contract` is a `TypeError`, and a value that is not a member
+of the enum (`None`, the raw string `"et_civil_day"`) is also a `TypeError` rather
+than silently taking one of the branches. `dt` must be timezone-aware.
+
+`days_until_next_jobs` / `days_until_next_gdp` deliberately keep the single-contract
+signature: `train_economics_v3.R` defines no jobs/GDP calendar feature, so there is
+no second contract for them to represent. Give them one when an R-trained model
+first consumes them.
 
 Used by:
-- `CryptoFeatureExtractor` -- 6 event calendar features
-- `EconomicsFeatureExtractor` -- 4 calendar features
+- `CryptoFeatureExtractor` -- 6 event calendar features (`INSTANT`)
+- `EconomicsFeatureExtractor` -- 4 calendar features (`ET_CIVIL_DAY`)
+- `EquitiesFeatureExtractor`, `CrossDomainSignalProvider` (`INSTANT`)
 
 FOMC times are in UTC (announcement ~2:00 PM ET = 18:00-19:00 UTC).
 

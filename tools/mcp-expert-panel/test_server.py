@@ -154,6 +154,112 @@ def test_mistral_extra_non_medium_and_off_send_nothing():
     assert server._mistral_extra("mistral-medium-2604", "off") is None
 
 
+def test_glm_extra_probed_models_get_effort_and_thinking():
+    # Both params are required together: top-level reasoning_effort takes effect only with
+    # thinking enabled. glm-5.3 probed live 2026-09-11 (2695 reasoning tokens at max vs 1769
+    # with the params omitted, on one fixed prompt) — honored, not merely tolerated.
+    for model in ("glm-5.2", "glm-5.3"):
+        assert server._glm_extra(model, "max") == {
+            "reasoning_effort": "max",
+            "thinking": {"type": "enabled"},
+        }
+
+
+@pytest.mark.parametrize("model", ["glm-5.3", "glm-5.2", "glm-5.3-flash"])
+@pytest.mark.parametrize(
+    ("effort", "wire"),
+    [
+        ("max", "max"),
+        ("xhigh", "max"),  # not an accepted z.ai value; 400s if passed through
+        ("high", "high"),
+        ("medium", "high"),  # ditto — and the standing surcharge is deliberate
+        ("low", "low"),
+        ("minimal", "low"),
+    ],
+)
+def test_glm_extra_pins_every_semantic_effort_on_every_gated_model(model, effort, wire):
+    # EVERY key, not a sample: a membership-only check lets a one-key rewrite (say max->low)
+    # stay green while the leg silently runs weaker than asked — the #1431 shape this whole
+    # class of test exists to prevent. glm-5.2 is included because the same table maps it.
+    assert server._glm_extra(model, effort) == {
+        "reasoning_effort": wire,
+        "thinking": {"type": "enabled"},
+    }
+
+
+def test_glm_effort_table_can_only_emit_values_that_were_probed():
+    # Two different assertions, and the second one IS a second copy of the set — deliberately.
+    # The invariant is read from the module so it cannot go stale against the table; the
+    # literal is a tamper-guard on _GLM_ACCEPTED_EFFORTS itself, since widening that frozenset
+    # is the one edit that would make the invariant vacuously true. It pins nothing about what
+    # z.ai accepts: that lives in the probe record, not in an assertion.
+    assert server._glm_effort_codomain_is_probed()
+    assert server._GLM_ACCEPTED_EFFORTS == {"low", "high", "max"}
+
+
+@pytest.mark.parametrize("effort", ["OFF", "Off", " off ", ""])
+def test_glm_extra_honours_a_request_to_turn_thinking_off_however_it_is_written(effort):
+    # _reasoning_on is an exact `!= "off"` test and GLM never runs _cap_effort, so without
+    # normalisation "OFF" reads as reasoning-ON and misses the table — sending "max", the
+    # most expensive setting, in answer to a request to switch thinking off.
+    #
+    # What "off" buys on THIS leg is that the panel stops ASKING: no reasoning_effort and no
+    # thinking key on the wire. It does not turn glm-5.3's thinking off — the 1210 body says
+    # the model always thinks, and the 2026-09-11 probe billed 1769 reasoning tokens with both
+    # params omitted. Only reasoning_effort="low" measured 0.
+    assert server._glm_extra("glm-5.3", effort) is None
+
+
+@pytest.mark.parametrize("effort", [" medium ", "MEDIUM", "Max", "LOW"])
+def test_glm_extra_reads_case_and_whitespace_variants_as_the_effort_they_name(effort):
+    expected = {"medium": "high", "max": "max", "low": "low"}[effort.strip().lower()]
+    assert server._glm_extra("glm-5.3", effort)["reasoning_effort"] == expected
+
+
+def test_glm_extra_never_sends_an_effort_zai_rejects():
+    # The general guard: no input, recognised or not, may reach the wire as anything outside
+    # the probed set. Passing the panel's "medium" through verbatim (correct for glm-5.2) is
+    # a 400 on glm-5.3 — the whole leg lost for that round.
+    for effort in ("max", "xhigh", "high", "medium", "low", "minimal", "off", "", "BOGUS", "  "):
+        extra = server._glm_extra("glm-5.3", effort)
+        if extra is not None:
+            assert extra["reasoning_effort"] in server._GLM_ACCEPTED_EFFORTS, effort
+
+
+@pytest.mark.parametrize("effort", ["BOGUS", "meduim", "turbo", "9"])
+def test_glm_extra_pins_an_unrecognised_effort_to_the_expensive_end(effort):
+    # Membership in the accepted set is NOT enough here: "high" and "low" are both accepted,
+    # so `.get(effort, "max")` -> `.get(effort, "low")` is a one-word edit that leaves the
+    # whole suite green while every typo'd effort silently runs the leg weaker than asked —
+    # the #1431 injury exactly. The table's own comment calls unknown->max a deliberate
+    # safety choice, so pin the value, not the set. Verified survivor before this test:
+    # flipping the default to "high" passed 156/156.
+    assert server._glm_extra("glm-5.3", effort)["reasoning_effort"] == "max"
+
+
+def test_glm_extra_off_and_unprobed_models_send_nothing():
+    # An unprobed ID sends nothing rather than risk a 400 that would kill the leg mid-panel.
+    assert server._glm_extra("glm-5.3", "off") is None
+    assert server._glm_extra("glm-4.6", "max") is None
+
+
+def test_glm_extra_lists_the_probed_flash_sibling_in_full():
+    # Probed 2026-09-11: glm-5.3-flash accepts both params. Assert the WHOLE dict — an
+    # is-not-None assertion would survive a mutation that flipped thinking to disabled.
+    assert server._glm_extra("glm-5.3-flash", "max") == {
+        "reasoning_effort": "max",
+        "thinking": {"type": "enabled"},
+    }
+
+
+def test_glm_extra_gate_is_exact_not_a_substring_match():
+    # A substring gate answers True for ids nobody probed: "glm-5.30" contains "glm-5.3", so
+    # a future default could satisfy the bump guard while never having been called once.
+    assert "glm-5.30" not in server._GLM_REASONING_MODELS
+    assert server._glm_extra("glm-5.30", "max") is None
+    assert server._glm_extra("glm-5.3-preview", "max") is None
+
+
 # ---------------------------------------------------------------------------
 # _chat_compat_respond — real client code over a fake SSE wire
 # ---------------------------------------------------------------------------
@@ -309,6 +415,9 @@ def test_default_models_pass_reasoning_gates():
     # at the moment of the bump instead.
     assert server._grok_extra(server.GROK_DEFAULT, "max") is not None
     assert server._mistral_extra(server.MISTRAL_DEFAULT, "max") is not None
+    # GLM was the hole this guard did not cover: its gate was an inline "glm-5.2" in model,
+    # unreachable from a test, so the 5.2 -> 5.3 bump would have degraded the leg in silence.
+    assert server._glm_extra(server.GLM_DEFAULT, "max") is not None
 
 
 def test_delta_text_null_text_block_is_safe():

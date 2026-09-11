@@ -272,10 +272,12 @@ What holds, and where:
   2. a human posts, on its own line in a PR comment,
      `PANEL-VERDICT: MERGEABLE head=<full 40-char sha>`.
 
-  Either way the comment's author must be in `SIBYL_PANEL_RECORD_AUTHORS`
+  Either way the comment's author must be in `SIBYL_PANEL_AUTHORS`
   (comma list, case insensitive; unset ⇒ the authenticated `gh` account). An
   unresolvable allowlist trusts nobody and everything holds; a record written
-  by anyone else reads `untrusted_author`, not `absent`.
+  by anyone else reads `untrusted_author`, not `absent`. This is the SAME
+  variable the merge predicate reads (`docs/CI_GATES.md`), parsed the same
+  way — set it once and both readers agree.
 - **One panel round with the oracle dump** — that is `SIBYL_AUTODEV_PR_REVIEW=1`
   (`worker._maybe_review_pr`) plus the `state_brief` argument being added to
   the panel bridge on branch `claude/doctor-state-2026-09-09`; the pilot does
@@ -290,7 +292,7 @@ What holds, and where:
 | `SIBYL_DISPATCH_WORKER` | `0` | Must be `1` to enable the worker (or pass `--force`); guards against a stray `daemon-reload`. |
 | `SIBYL_AUTODEV_PILOT_CLASSES` | unset | Pilot claim filter (`queue.claim_next`). Unset = off. Set = comma list of claimable `payload.class` values; rows without a class are not claimable; set-but-empty = PAUSE (nothing claims). Both driver units read it from `deploy/env/dispatch-pilot.env`, which **ships empty** — set it to `docs,tests,lint` there to start the pilot. |
 | `SIBYL_AUTODEV_MAX_TASK_AGE_DAYS` | `14` | Rows not acknowledged (`payload.acked_at`, else `created_at`) within this many days are skipped `stale_needs_ack` until `sibyl dispatch ack <id>`. `0`/negative disables; a malformed value — `nan` and `inf` included — falls back to the default. Applies whether or not the class filter is on. |
-| `SIBYL_PANEL_RECORD_AUTHORS` | the authenticated `gh` account | Comma list (case insensitive) of logins whose panel record `batch-report` will trust. Unresolvable ⇒ empty ⇒ nothing is trusted and every row holds. |
+| `SIBYL_PANEL_AUTHORS` | the authenticated `gh` account | Comma list (case insensitive) of logins whose panel record `batch-report` will trust. Unresolvable ⇒ empty ⇒ nothing is trusted and every row holds. The merge predicate (`scripts/_claude_action_predicates.py`, `docs/CI_GATES.md`) reads the same variable and parses it the same way; there it ships UNSET and unset refuses every record. |
 | `SIBYL_AUTODEV_MAX_ITERS` | `4` | Iterate-to-green fix-up turns before handing off a `[needs-human]` draft PR. |
 | `SIBYL_AUTODEV_AUTOMERGE` | `0` | `1` enables conditional *silent* auto-merge (safe-path + green CI). The supervisor exports `1`; the gmk oneshot worker leaves it off. |
 | `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL` | `1` | `0` makes autodev purely PR-opening: the PR opens and waits on GitHub as the review queue, but no `PR` chat-action / Telegram tap-to-approve nudge is emitted (nothing prompts a one-tap `chatops resolve --confirm` merge). PRs accumulate for batch review. Use during a release freeze. Independent of `AUTOMERGE`. |
