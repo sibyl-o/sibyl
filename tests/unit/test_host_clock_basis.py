@@ -85,6 +85,20 @@ DISAGREEMENT = dt.datetime(2026, 9, 11, 2, 30, tzinfo=UTC)
 UTC_DAY = dt.date(2026, 9, 11)
 ET_DAY = dt.date(2026, 9, 10)
 
+#: The same seam in WINTER. 21:30 EST on 2027-01-14 is 02:30 UTC on 2027-01-15,
+#: and Eastern is -5 here rather than -4.
+#:
+#: Present because every other instant in this file is in September, so a
+#: derivation that hard-coded a fixed -4 offset instead of resolving the zone —
+#: the obvious "simplification" of a ZoneInfo lookup, and a real defect class
+#: this repo has already hit (`_NY_MIDNIGHT_UTC_HOUR = 4`, retired by ADR-029's
+#: day_bounds) — would be CORRECT at every other assertion here and wrong only
+#: from November to March. Neither CI leg would have noticed until it shipped.
+#: Panel round 2 (GLM) named the gap; this closes it.
+WINTER_DISAGREEMENT = dt.datetime(2027, 1, 15, 2, 30, tzinfo=UTC)
+WINTER_UTC_DAY = dt.date(2027, 1, 15)
+WINTER_ET_DAY = dt.date(2027, 1, 14)
+
 
 class _HostClock:
     """A ``datetime`` stand-in frozen at ``instant``, faithful about zones.
@@ -188,6 +202,27 @@ class TestTheTwoCalendarsDisagree:
         assert civil_day(DISAGREEMENT, Basis.INTERNAL_UTC) == UTC_DAY
         assert civil_day(DISAGREEMENT, Basis.KALSHI_ET) == ET_DAY
         assert UTC_DAY != ET_DAY
+
+    def test_the_seam_holds_in_EST_too(self):
+        """The winter mirror: -5, not -4, and still two different days.
+
+        A fixed-offset derivation passes every September assertion in this file
+        and fails here. Zone resolution is not an optimisation to be inlined.
+        """
+        assert civil_day(WINTER_DISAGREEMENT, Basis.INTERNAL_UTC) == WINTER_UTC_DAY
+        assert civil_day(WINTER_DISAGREEMENT, Basis.KALSHI_ET) == WINTER_ET_DAY
+        assert WINTER_DISAGREEMENT.astimezone(ET).utcoffset() == dt.timedelta(hours=-5), (
+            "January must be EST; if this reads -4 the zone is not being resolved"
+        )
+
+    def test_a_kill_switch_book_rolls_on_the_winter_day(self, monkeypatch):
+        """...and the same through the production surface, not just civil_day."""
+        import sibyl.risk.kill_switch as ks_mod
+
+        monkeypatch.setattr(ks_mod, "datetime", _HostClock(WINTER_DISAGREEMENT))
+        monkeypatch.setattr(ks_mod, "_date", _HostDate(WINTER_DISAGREEMENT))
+        ks = KillSwitch(1_000_000, basis=Basis.KALSHI_ET)
+        assert ks.snapshot_state()["current_day"] == f"{WINTER_ET_DAY.isoformat()}@KALSHI_ET"
 
     def test_named_bases_ignore_the_host_zone(self):
         """The assertion above holds in every zone — that is the ADR-029 contract.

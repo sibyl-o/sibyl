@@ -105,12 +105,16 @@ TOKENS: tuple[tuple[str, str], ...] = (
     (r"\.tz_localize\b", "attaches/strips a pandas zone"),
     (r"\.tz_convert\b", "converts a pandas zone"),
     # --- Ambient-clock spellings: these read the HOST zone directly. ---
-    # NOTE the deliberate absence of a leading \b on the two `.today(`/`.now()`
-    # patterns. `_` is a word character, so `\bdate\.today\(` does NOT match
-    # `_date.today()` — and `_date` is exactly the alias
-    # `sibyl/risk/kill_switch.py` imports (`from datetime import date as _date`).
-    # A word boundary there would have excused the single most likely spelling
-    # of this defect in this repo. Pinned by test_select_tz_sensitive_tests.py.
+    # NOTE the deliberate absence of a leading \b on `date\.today\(`. `_` is a
+    # word character, so `\bdate\.today\(` does NOT match `_date.today()` — and
+    # `_date` is exactly the alias `sibyl/risk/kill_switch.py` imports
+    # (`from datetime import date as _date`). A word boundary there would have
+    # excused the single most likely spelling of this defect in this repo.
+    #
+    # The `\b` on `\bnow\(` below is fine and is deliberately kept: an aliased
+    # call is spelled `x.now()`, and `.` is a NON-word character, so the
+    # boundary is satisfied there. It only excludes `foonow()`, which is what
+    # it is for. Pinned by test_select_tz_sensitive_tests.py.
     (r"date\.today\(", "host-zone civil day (incl. the _date/dt aliases)"),
     (r"\.today\(\s*\)", "ambient today() through any alias"),
     (r"(?:datetime|dt)\.now\(\s*\)", "bare now() — naive, host zone"),

@@ -246,8 +246,11 @@ jobs:
       #
       # Pinning it makes the PAIR of clocks explicit: this job is the Eastern
       # one, `tz-utc` below is the UTC one. Without the pin, re-imaging gmk to
-      # UTC would silently turn BOTH jobs into the same clock again and no test
-      # would notice.
+      # UTC would silently turn BOTH jobs into the same clock again and no
+      # PRODUCT test would notice — every one of them would still pass, on one
+      # calendar, exactly as before. tests/unit/ci/test_two_clocks_declared.py
+      # notices the missing declaration here, which is a different thing from
+      # noticing the box: it reads this YAML, never the runner's zone.
       TZ: America/New_York
       SIBYL_TEST_MODE: '1'
       # 8 self-hosted runners share ONE AMD/ROCm GPU. Auto-detecting the GPU in
@@ -425,10 +428,13 @@ jobs:
         # an Eastern host it passes whether TZ is honoured or ignored. That is
         # what makes the direction of this job the whole point.)
         #
-        # Three assertions, because two of them can each be satisfied by an
-        # accident: the env var is what we set, the process zone really is UTC,
-        # and the probe instant lands on a DIFFERENT civil day than it does in
-        # Eastern — the disagreement window IS the gate.
+        # Three assertions, and they are NOT three independent checks — at this
+        # frozen probe, offset 0 already implies the day differs from Eastern's,
+        # so the third can never fail while the second passes. It is kept for
+        # the error message it prints, not for extra discriminating power. The
+        # first is the one that adds something the other two cannot: the env var
+        # being what we set distinguishes "TZ honoured" from "host happened to
+        # be UTC", which is the whole hazard that produced the round-1 mistake.
         run: |
           uv run python - <<'PY'
           import datetime as dt, os, sys, time
@@ -473,20 +479,45 @@ jobs:
         # path arguments falls back to `testpaths = ["tests"]` from
         # pyproject.toml — so the job would run some other, much larger thing
         # and could still report success without having run the SELECTION. The
-        # count assertion below is the predicate that makes that unrepresentable
-        # rather than merely unlikely; it is deliberately independent of the
-        # `--check` in the previous step, which a future edit could delete.
-        # The array form also survives a path containing a space or a glob char.
+        # count assertion below guards that path; it is deliberately independent
+        # of the `--check` in the previous step, which a future edit could
+        # delete. The array form also survives a path containing a space.
+        #
+        # `$floor` is validated as a NUMBER before it is compared, because
+        # `[ 5 -lt "" ]` exits 2 ("integer expected") and a non-zero condition
+        # inside `if` is simply FALSE — `set -e` does not apply to an `if`
+        # condition. So a `--floor` that printed nothing while exiting 0 would
+        # skip the rejection branch and fall through to pytest: the exact
+        # fail-open this block exists to close. (Panel round 2, GLM; confirmed
+        # by execution before fixing.)
         run: |
           mapfile -t tests < "$RUNNER_TEMP/tz-tests.txt"
+          # Drop blank lines, and require every entry to exist — a truncated or
+          # CRLF-mangled file must not be able to satisfy the count check with
+          # entries pytest cannot open.
+          present=()
+          for f in "${tests[@]}"; do
+              [ -n "$f" ] && [ -e "$f" ] && present+=("$f")
+          done
+          if [ "${#present[@]}" -ne "${#tests[@]}" ]; then
+              echo "::error::selection had ${#tests[@]} lines but ${#present[@]} existing files — refusing a mangled list"
+              exit 1
+          fi
           # The floor is READ from the script, never retyped here — a second
           # copy of the number is a copy that can drift away from the one the
           # gate enforces.
-          floor=$(uv run python scripts/select_tz_sensitive_tests.py --floor)
-          if [ "${#tests[@]}" -lt "$floor" ]; then
-              echo "::error::selection is ${#tests[@]} files (floor $floor) — refusing to run a leg that tests nothing"
+          floor=$(uv run python scripts/select_tz_sensitive_tests.py --floor) || exit 1
+          case "$floor" in
+              ''|*[!0-9]*)
+                  echo "::error::--floor did not print a number: '$floor'"
+                  exit 1
+                  ;;
+          esac
+          if [ "${#present[@]}" -lt "$floor" ]; then
+              echo "::error::selection is ${#present[@]} files (floor $floor) — refusing to run a leg that tests nothing"
               exit 1
           fi
+          tests=("${present[@]}")
           echo "running ${#tests[@]} files under TZ=$TZ"
           uv run pytest "${tests[@]}" -q -n 2 -p no:randomly \
             -m 'not integration and not serial'

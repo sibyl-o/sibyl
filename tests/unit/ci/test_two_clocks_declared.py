@@ -44,7 +44,8 @@ REQUIRED_CLOCKS = {
 
 @pytest.fixture(scope="module")
 def jobs() -> dict:
-    return yaml.safe_load(CI_YML.read_text(encoding="utf-8"))["jobs"]
+    parsed: dict = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
+    return parsed["jobs"]  # type: ignore[no-any-return]
 
 
 @pytest.mark.parametrize(("job", "zone"), sorted(REQUIRED_CLOCKS.items()))
@@ -67,18 +68,77 @@ def test_the_two_clocks_actually_differ(jobs):
     )
 
 
+def _tz_utc_run_body(jobs) -> str:
+    steps = jobs["tz-utc"]["steps"]
+    return "\n".join(s.get("run", "") for s in steps if isinstance(s, dict))
+
+
 def test_the_utc_leg_runs_the_selection_and_not_a_bare_pytest(jobs):
     """An empty file list would make ``pytest`` fall back to ``testpaths`` and run
     something else entirely while still being able to report success. The job
     must therefore refuse a short selection rather than expand it."""
-    steps = jobs["tz-utc"]["steps"]
-    body = "\n".join(s.get("run", "") for s in steps if isinstance(s, dict))
+    body = _tz_utc_run_body(jobs)
     assert "mapfile -t tests" in body, "the file list must be read into an array"
     assert '"${tests[@]}"' in body, (
         "the array must be passed QUOTED — unquoted $(cat ...) on an empty "
         "selection expands to nothing and pytest then collects testpaths"
     )
-    assert "--floor" in body, (
-        "the job must assert the selection size against the script's own FLOOR "
-        "rather than against a second copy of the number"
+    assert "$(cat " not in body, (
+        "no command substitution on the file list: that is the fail-open shape "
+        "this job was rewritten to remove"
     )
+
+
+def test_the_floor_is_compared_and_not_merely_fetched(jobs):
+    """Panel round 2: the earlier version of this test accepted the mere string
+    ``--floor``, so deleting the comparison while keeping ``floor=$(... --floor)``
+    for the log line left the test green and the fail-open path reopened. Pin
+    the PREDICATE, not the fetch.
+
+    The numeric validation is pinned too, because ``[ 5 -lt "" ]`` exits 2 and a
+    non-zero ``if`` condition is merely false — ``set -e`` does not fire inside
+    an ``if`` — so an unvalidated floor falls through to pytest.
+    """
+    body = _tz_utc_run_body(jobs)
+    assert "--floor" in body, "the floor must come from the script, not a literal"
+    assert '-lt "$floor"' in body, (
+        "the fetched floor must actually be COMPARED against the selection size"
+    )
+    assert "*[!0-9]*" in body, (
+        "the floor must be validated as numeric before the comparison, or a "
+        "blank floor silently skips the rejection branch"
+    )
+    assert "exit 1" in body, "the rejection branch must fail the step"
+
+
+def test_the_utc_guard_still_asserts_the_offset(jobs):
+    """The guard is what separates "TZ honoured" from "host is already UTC".
+
+    Stripping its offset check while keeping the ``os.environ`` check would pass
+    on an Eastern host that ignored ``TZ`` — the job would then run the whole
+    selection on the SAME calendar as the `test` shards and report green, which
+    is precisely the theatre this leg was rewritten to stop being.
+    """
+    body = _tz_utc_run_body(jobs)
+    assert "dt.timedelta(0)" in body, (
+        "the guard must assert the process offset is really 0, not just that the TZ env var was set"
+    )
+    assert 'os.environ.get("TZ")' in body, (
+        "the guard must assert the env var too — on a host that is already UTC "
+        "the offset check alone cannot tell the two cases apart"
+    )
+
+
+def test_no_step_overrides_the_utc_leg_clock(jobs):
+    """A step-level ``env: TZ:`` beats the job-level one in GitHub Actions, and
+    the guard runs in an EARLIER process, so it would not see the override. That
+    combination would leave every check green with pytest on the wrong calendar.
+    """
+    for step in jobs["tz-utc"]["steps"]:
+        if not isinstance(step, dict):
+            continue
+        step_env = step.get("env") or {}
+        assert "TZ" not in step_env, (
+            f"step {step.get('name')!r} sets TZ at step level, which overrides the "
+            "job-level TZ=UTC that this whole job exists to apply"
+        )
