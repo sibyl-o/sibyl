@@ -418,52 +418,158 @@ def copy_run_impl(
 
     scorer = LeaderScorer(data_path=Path("data/leader_trades.parquet"))
 
-    # Wire the full risk pipeline (Layers 2-6) into the copy executor — the
-    # KillSwitch is checked separately at the top of execute_signal. Pre-fix
-    # the executor only consulted the kill switch and bypassed PositionLimits/
-    # LiquidityGate/FeatureHealth/CVaRGate/DriftGate. Adapter converts the
-    # dict-shaped signal-from-copy-executor into the Signal dataclass that
-    # RiskManager.check_signal() expects.
-    risk_check_fn = None
-    try:
-        from sibyl.config.loader import load_config
-        from sibyl.markets.base import Side
-        from sibyl.risk.risk_manager import RiskManager
-        from sibyl.trading.signal import Signal
+    # Wire the risk ladder into the copy executor. A construction failure here
+    # STOPS the book: it used to be caught by a bare `except Exception`, which
+    # printed a yellow warning and handed the executor `risk_check_fn=None` —
+    # and `RiskManager(config=risk_cfg)` raised `TypeError` on every single
+    # start, because `bankroll_cents` is a required positional. Measured on gmk
+    # 2026-09-11 11:03:05, `sibyl-paper-copy-trader.service`:
+    #   WARN: risk pipeline not wired (TypeError: RiskManager.__init__()
+    #   missing 1 required positional argument: 'bankroll_cents')
+    # so the book had run with NO ladder at all — issue #2167. The warning was
+    # the whole safety mechanism and nothing read it. There is no `try` now: if
+    # the ladder cannot be built the process dies and systemd's restart limit
+    # makes the unit `failed`, which is visible. A risk pipeline that fails to
+    # build must stop the book, not warn and continue.
+    #
+    # What this ladder actually enforces for THIS book — stated because the
+    # replaced banner said "layers 2-6 enforced" and three of those five layers
+    # have no input on this path:
+    #   L1 kill switch    REAL — daily loss / drawdown / consecutive errors, fed
+    #                     by `_sync_risk_equity()` below on every exit and every
+    #                     60s heartbeat. Without that producer the equity never
+    #                     moves and L1 can never trip.
+    #   L2 position limits REAL — per-contract size, total exposure, correlation,
+    #                     evaluated against the executor's live book (passed in).
+    #   L3 liquidity      INERT — the copy path has no order book to hand it, and
+    #                     `check_signal(orderbook=None)` passes through.
+    #   L4 feature health INERT by opt-out — no feature groups are configured
+    #                     because this book has no feature pipeline (leader-driven
+    #                     signals, not model scores).
+    #   L5 CVaR / L6 drift INERT — both gates are `None`, and each layer is
+    #                     guarded by `and self._<gate> is not None`.
+    # `enforce_*` stay True: setting one False trips RiskManager's own
+    # SIBYL_RISK_OVERRIDE refusal, which is the correct fail-closed behaviour.
+    from sibyl.config.loader import load_config
+    from sibyl.markets.base import Position, Side
+    from sibyl.risk.kill_switch import KillSwitchConfig
+    from sibyl.risk.position_limits import LimitConfig
+    from sibyl.risk.risk_manager import RiskManager, RiskManagerConfig
+    from sibyl.trading.signal import Signal
 
-        risk_cfg = load_config(None).risk  # walks the standard cascade
-        # config: RiskConfig is duck-compatible with RiskManagerConfig at
-        # runtime; bankroll_cents default applied via TOML cascade. mypy
-        # can't see this — silence the strict-arg-type check here.
-        risk_manager = RiskManager(config=risk_cfg)  # type: ignore[call-arg,arg-type]
+    risk_cfg = load_config(None).risk  # walks the standard cascade
+    # `RiskConfig` is NOT duck-compatible with `RiskManagerConfig`, whatever the
+    # comment deleted here claimed: passing it through raises
+    # `AttributeError: 'RiskConfig' object has no attribute 'health_config'`
+    # the first time a layer is built. The sub-configs have to be mapped by hand,
+    # the same way `cli/factory.py` does it for the paper/live books.
+    rm_config = RiskManagerConfig(
+        limit_config=LimitConfig(
+            max_exposure_pct=risk_cfg.max_total_exposure_pct,
+            max_correlation_pct=risk_cfg.max_correlation_pct,
+        ),
+        kill_switch_config=KillSwitchConfig(
+            max_daily_loss_pct=risk_cfg.max_daily_loss_pct,
+            max_drawdown_pct=risk_cfg.max_drawdown_pct,
+            max_consecutive_errors=risk_cfg.max_consecutive_errors,
+        ),
+    )
+    # `domain="copy"` is this book's own recorded identity — it is what
+    # `_shadow_ledger_copy_realized` writes into `paper_ledger_events` and what
+    # `reconcile_realized_checkpoint` reads back — so a kill-switch trip is
+    # attributed to the copy book and not to somebody else's domain dashboard.
+    # `"copy"` is deliberately NOT in `_DOMAIN_BASIS`: that table is pinned to an
+    # exact literal, and `paper_killswitch_daily_reset.DOMAINS` is pinned equal to
+    # its key set, so adding a key would also enlist this book in a recovery job
+    # that looks for `data/paper_copy_state.json` — a file this book never writes.
+    # The calendar is therefore DECLARED instead, which is the documented way in
+    # and what the OCaml dx books already do: Polymarket is an on-chain venue that
+    # never closes, so its daily-loss budget rolls on the venue's own UTC day.
+    # Declared, not inherited — drop `day_basis` and `domain="copy"` raises rather
+    # than defaulting, which is the direction we want that mistake to fail.
+    #
+    # Bankroll is `exec_cfg.bankroll_cents`, i.e. AFTER the TOML merge, not the
+    # `bankroll` CLI default — the position limiter has to size off the same
+    # number the executor Kelly-sizes off, or the two disagree silently whenever
+    # `[executor] bankroll_cents` is set.
+    risk_manager = RiskManager(
+        bankroll_cents=exec_cfg.bankroll_cents,
+        config=rm_config,
+        domain="copy",
+        day_basis="VENUE_UTC",
+    )
 
-        def _adapt(d: dict) -> tuple[bool, str]:
-            s = Signal(
-                contract_id=d["contract_id"],
-                side=Side.YES if d["side"] == "BUY" else Side.SELL,
-                quantity=int(d["quantity"]),
-                price_cents=int(d["price_cents"]),
-                edge_cents=0,  # leader-driven, no model edge in cents
-                model_prob=float(d.get("model_prob", 0.5)),
-                confidence=float(d.get("model_prob", 0.5)),
-                strategy=str(d.get("strategy", "copy_trader")),
-                domain=str(d.get("domain", "general")),
+    def _open_positions() -> list[Position]:
+        """The executor's live book, as the ladder's `Position` type.
+
+        Layer 2's exposure and correlation checks are computed over the
+        portfolio they are handed. Handing them nothing (the old adapter passed
+        no positions) leaves only the per-contract size limit doing any work,
+        so the aggregate limits this issue is about were decorative even in the
+        counterfactual where the constructor had worked.
+        """
+        out: list[Position] = []
+        for token_id, qty in executor._positions.items():
+            if qty <= 0:
+                continue
+            entry = executor._position_entries.get(token_id)
+            if entry is None:
+                continue
+            entry_price, _, side = entry
+            out.append(
+                Position(
+                    contract_id=token_id,
+                    side=Side.YES if side == "BUY" else Side.SELL,
+                    quantity=int(qty),
+                    avg_entry_cents=int(entry_price),
+                    domain="copy",
+                    asset_class="prediction_market",
+                )
             )
-            r = risk_manager.check_signal(s)
-            return (r.approved, r.reason or "blocked")
+        return out
 
-        risk_check_fn = _adapt
-        console.print("[dim]Risk pipeline wired (layers 2-6 enforced)[/]")
-    except Exception as e:
-        console.print(
-            f"[yellow]WARN: risk pipeline not wired ({type(e).__name__}: {e}); "
-            "copy executor will rely on KillSwitch only — NOT recommended for live[/]"
+    def _adapt(d: dict) -> tuple[bool, str]:
+        """Dict-shaped copy signal -> `Signal` -> ladder verdict."""
+        s = Signal(
+            contract_id=d["contract_id"],
+            side=Side.YES if d["side"] == "BUY" else Side.SELL,
+            quantity=int(d["quantity"]),
+            price_cents=int(d["price_cents"]),
+            edge_cents=0,  # leader-driven, no model edge in cents
+            model_prob=float(d.get("model_prob", 0.5)),
+            confidence=float(d.get("model_prob", 0.5)),
+            strategy=str(d.get("strategy", "copy_trader")),
+            domain=str(d.get("domain", "general")),
         )
+        r = risk_manager.check_signal(s, positions=_open_positions())
+        if not r.approved:
+            return (False, r.reason or "blocked")
+        # `risk_check_fn` returns `(bool, str)` and has no way to say "reduce
+        # to N", while the ladder reduces quantity in place (position limits,
+        # liquidity scaling) and the executor books its OWN `quantity` after
+        # this returns. Approving a reduction would therefore book the full
+        # size the ladder just refused — fail-open. Block instead.
+        if r.signal.quantity < s.quantity:
+            return (
+                False,
+                f"risk ladder reduced {s.quantity}->{r.signal.quantity} "
+                f"({r.layer or 'unknown layer'}); the copy path cannot resize, blocking",
+            )
+        return (True, r.reason or "approved")
 
+    # `_open_positions` reads `executor`, which is bound on the next statement.
+    # Python resolves a closed-over name at CALL time, and `CopyTradeExecutor`
+    # never invokes `risk_check_fn` from its constructor, so the order is safe —
+    # and it beats reaching into `executor._risk_check_fn` after the fact.
     executor = CopyTradeExecutor(
         config=exec_cfg,
         scorer=scorer,
-        risk_check_fn=risk_check_fn,
+        risk_check_fn=_adapt,
+    )
+    console.print(
+        "[dim]Risk ladder wired: L1 kill switch + L2 position limits enforced; "
+        "L3/L5/L6 inert (no order book, no CVaR/drift gate), "
+        "L4 opted out (no feature groups)[/]"
     )
     mon = PolymarketWalletMonitor(config=mon_cfg)
 
@@ -491,12 +597,49 @@ def copy_run_impl(
         paper_wins: list[int] = [0]
         last_unrealized: list[int] = [0]
 
+        def _sync_risk_equity() -> None:
+            """Feed the book's current equity to the kill switch (Layer 1).
+
+            Layer 1 only reads ``is_triggered``; the daily-loss and drawdown
+            conditions are evaluated inside ``update_equity``. Nothing on this
+            path is a ``LiveTrader``, which is the only other caller, so without
+            this the switch's equity would sit at its construction value forever
+            and no trip could ever fire — a gate wired to a producer that does
+            not exist.
+
+            Equity is the same basis the switch was seated on: the post-TOML
+            bankroll it was constructed with, plus realized, plus the last
+            marked unrealized.
+            """
+            event = risk_manager.update_equity(
+                current_equity_cents=(
+                    exec_cfg.bankroll_cents + paper_realized_cents[0] + last_unrealized[0]
+                ),
+                positions_open=executor.active_position_count,
+            )
+            if event is not None:
+                log.error(
+                    "KILL SWITCH TRIPPED — copy book halted",
+                    reason=event.reason,
+                    trigger_value=event.trigger_value,
+                    threshold=event.threshold,
+                )
+
         def _persist_copy_state() -> None:
-            """Flush the checkpoint from the current in-memory counters.
+            """Flush the checkpoint, then re-mark the kill switch's equity.
 
             Called on the 60s heartbeat, after EVERY exit, and on shutdown, so
             realized_pnl_cents can never drift below the append-only ledger when
             a SIGTERM lands between heartbeats (see ``_write_copy_state``).
+
+            The equity sync rides the same three moments deliberately: one
+            wiring site cannot drift from the checkpoint the way two would, and
+            it runs AFTER the durable write so a fault in the risk layer can
+            never cost an already-earned checkpoint. It is not wrapped in its
+            own ``except`` — the executor cycle's handler is the only thing that
+            would catch it, and it logs a traceback rather than hiding one.
+            Note this is the DETECTION half: a trip is not an exception, it
+            latches ``is_triggered``, and Layer 1 then blocks every later signal.
             """
             st = executor.stats
             _write_copy_state(
@@ -510,6 +653,7 @@ def copy_run_impl(
                 positions=executor._positions,
                 kill_switch_active=st["kill_switch_active"],
             )
+            _sync_risk_equity()
 
         def _handle_signal(*_: Any) -> None:
             log.info("Shutdown signal received")
