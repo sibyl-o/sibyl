@@ -404,7 +404,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     current = {f.fingerprint for f in findings}
-    new = sorted(f for f in findings if f.fingerprint not in baseline)
+    # `Finding` is `@dataclass(frozen=True)` without `order=True`, so a bare
+    # `sorted()` raises as soon as there are TWO new sites to compare — and one
+    # new site is all any test had. Sort by the coordinates the operator needs,
+    # which is also the order they want to read them in.
+    new = sorted(
+        (f for f in findings if f.fingerprint not in baseline),
+        key=lambda f: (f.path, f.line, f.rule),
+    )
     retired = baseline - current
 
     print(f"civil-day basis: {len(findings)} derivation site(s) across {len(by_rule)} rule(s)")

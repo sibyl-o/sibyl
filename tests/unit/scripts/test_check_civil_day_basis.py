@@ -134,6 +134,19 @@ class TestTheRatchet:
         root = _tree(tmp_path, "x = a.date()\n", baseline=self.BASE_HEADER)
         assert gate.main(["--root", str(root)]) == 2
 
+    def test_TWO_new_sites_still_report_rather_than_raise(self, tmp_path):
+        """One new site never compares two `Finding`s, so `sorted(...)` over a
+        one-element list cannot see that the type has no ordering. Merging
+        `origin/main` into this branch brought three new sites at once and the
+        gate died with `TypeError: '<' not supported between instances of
+        'Finding' and 'Finding'` — a fail-closed crash, but one that prints a
+        traceback instead of the file:line an operator has to fix, and exits 1
+        where the contract says a detection is 2. Every test above stops at one.
+        """
+        root = _tree(tmp_path, "x = a.date()\n", baseline=self.BASE_HEADER)
+        (root / "src" / "sibyl" / "n.py").write_text("y = b.date()\n")
+        assert gate.main(["--root", str(root)]) == 2
+
     def test_a_recorded_site_passes(self, tmp_path):
         root = _tree(tmp_path, "x = a.date()\n")
         findings, _ = gate.scan(root)
