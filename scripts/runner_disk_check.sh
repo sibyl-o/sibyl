@@ -29,20 +29,31 @@
 #
 #   2. NO RESOLUTION IN THE LAST MILE. Measured accrual is ~4 GB/day
 #      (three independent derivations, see runner-health.timer), so the
-#      97% -> 100% traverse is only ~5.6 days at the mean and ~3.4 days
+#      97% -> 100% traverse is only ~5.4 days at the mean and ~3.4 days
 #      on the busiest observed CI day. A WEEKLY timer samples that
 #      window zero or one times: the 97% alert on Sun Sep 6 was followed
 #      by silence until Sun Sep 13, two days after the wall.
 #      => the timer is now 6-hourly, with tiered de-duplication here so
 #         28x the sampling rate does not mean 28x the messages.
 #
-# CONTRACT
-#   exit 0  — ran clean (whether or not a mount is over threshold; the
-#             alert is the side effect, the cleanup stays manual because
-#             which consumer to reclaim is a judgement call)
-#   exit 1  — the script itself broke, OR an alert fired and could not be
-#             DELIVERED. An undelivered alert is indistinguishable from
-#             no alert, so it must show red rather than green.
+# CONTRACT — exactly three exit-1 conditions, all of them implemented;
+# everything else is exit 0.
+#   exit 0  — measured at least one filesystem and delivered whatever it
+#             had to say. Being OVER threshold is still exit 0: the alert
+#             is the side effect, and the cleanup stays manual because
+#             which consumer to reclaim is a judgement call.
+#   exit 1  — (a) no writable scratch directory, so nothing can be
+#                 measured at all;
+#             (b) `df` yielded no usable filesystem line, so the probe is
+#                 blind — reporting "all monitored filesystems healthy"
+#                 in that state would be worse than failing;
+#             (c) an alert fired and could NOT be delivered. An
+#                 undelivered alert is indistinguishable from no alert,
+#                 so it must show red rather than green.
+# Note what is deliberately NOT exit 1: an unreachable Docker socket, a
+# du that times out, an unwritable state dir. Those degrade the report
+# without blinding it, and paging because a socket was busy is how a
+# probe gets muted.
 set -uo pipefail
 
 THRESHOLD_PCT="${THRESHOLD_PCT:-80}"
@@ -69,7 +80,39 @@ WEBHOOK_LIB="${RUNNER_DISK_WEBHOOK_LIB:-$(dirname "$0")/lib/telegram_notify.sh}"
 STATE_DIR="${RUNNER_DISK_STATE_DIR:-${STATE_DIRECTORY:-${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/runner-health}}"
 STATE_FILE="$STATE_DIR/alert_tiers"
 
-WORK="$(mktemp -d)"
+state_usable=1
+if ! mkdir -p "$STATE_DIR" 2>/dev/null || ! touch "$STATE_FILE" 2>/dev/null; then
+    state_usable=0
+fi
+
+# SCRATCH. `mktemp -d` lands in $TMPDIR (default /tmp), and under this
+# unit's OWN sandbox — ProtectSystem=strict + ReadOnlyPaths=/ — /tmp is
+# read-only. Measured on gmk with a transient unit carrying exactly those
+# properties:
+#     mktemp: failed to create directory via template
+#             '/tmp/tmp.XXXXXXXXXX': Read-only file system
+# The old script survived that sandbox because it wrote nothing at all.
+# With WORK empty, CONSUMERS would become "/consumers" — every append
+# fails, the ranking is empty, EVERY alert degrades to "no consumer
+# measured", and remember_tier's "$WORK/state.new" fails so tier state
+# never persists and the 6-hourly timer pages on every run. That is both
+# halves of this rewrite dead, silently.
+#
+# So take the scratch from StateDirectory=, which systemd DOES provision
+# read-write inside the namespace (also making remember_tier's tmp+mv
+# same-filesystem, hence atomic). Fall back to $TMPDIR only for a
+# hand-run copy, and if NEITHER is writable exit 1 — a probe that cannot
+# measure must be red, not a green "all filesystems healthy".
+WORK=""
+if [ "$state_usable" = 1 ]; then
+    WORK=$(mktemp -d "${STATE_DIR}/run.XXXXXXXX" 2>/dev/null) || WORK=""
+fi
+[ -n "$WORK" ] || WORK=$(mktemp -d 2>/dev/null) || WORK=""
+if [ -z "$WORK" ]; then
+    echo "ERROR: no writable scratch directory (tried ${STATE_DIR} and \$TMPDIR);" \
+         "the probe cannot measure anything" >&2
+    exit 1
+fi
 trap 'rm -rf "$WORK"' EXIT
 CONSUMERS="$WORK/consumers"   # name \t mount \t size \t reclaimable \t detail \t reclaim_cmd
 : >"$CONSUMERS"
@@ -167,9 +210,14 @@ echo
 
 echo "--- docker ---"
 if command -v docker >/dev/null 2>&1; then
+    # No guessed default. An earlier draft fell back to /var/lib/docker
+    # when `docker info` failed — but gmk's data-root is /home/docker, so
+    # the guess would attribute 383 GB of volumes to the WRONG mount:
+    # either exonerating /home or blaming /var. Not knowing where Docker
+    # lives is UNMEASURED, not an assumption.
     docker_root=$(timeout "$DOCKER_TIMEOUT" docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)
-    [ -n "$docker_root" ] || docker_root="/var/lib/docker"
-    docker_mount=$(mount_of "$docker_root")
+    docker_mount=""
+    [ -n "$docker_root" ] && docker_mount=$(mount_of "$docker_root")
 
     if ! docker_df=$(timeout "$DOCKER_TIMEOUT" docker system df \
             --format '{{.Type}}	{{.Size}}	{{.Reclaimable}}	{{.TotalCount}}	{{.Active}}' 2>/dev/null); then
@@ -190,9 +238,18 @@ if command -v docker >/dev/null 2>&1; then
         # reclaim command this alert prints. `docker volume prune` with
         # `--all`, or a bare `prune` on Docker < 23, would take it.
         anon_reclaim="docker volume ls -q --filter dangling=true --filter label=com.docker.volume.anonymous | xargs -r docker volume rm"
-        anon_count=$(timeout "$DOCKER_TIMEOUT" docker volume ls -q \
-            --filter dangling=true --filter label=com.docker.volume.anonymous 2>/dev/null | grep -c . || true)
-        [ -n "$anon_count" ] || anon_count=0
+        # A FAILED listing reports "?", never "0". "0 dangling anonymous"
+        # printed beside "378.9 GB reclaimable" is a contradiction the
+        # operator would have to resolve at 3am, and "0" is the reading
+        # that argues against the correct action.
+        if anon_list=$(timeout "$DOCKER_TIMEOUT" docker volume ls -q \
+                --filter dangling=true --filter label=com.docker.volume.anonymous 2>/dev/null); then
+            anon_count=$(printf '%s' "$anon_list" | grep -c . || true)
+            [ -n "$anon_count" ] || anon_count=0
+        else
+            anon_count="?"
+            echo "docker dangling-volume count (listing failed)" >>"$UNMEASURED"
+        fi
         echo "  dangling anonymous volumes: ${anon_count}"
 
         while IFS=$'\t' read -r dtype dsize drecl dcount _dactive; do
@@ -284,21 +341,22 @@ tier_of() {  # pct -> 0 | THRESHOLD_PCT | the highest crossed escalation tier
     echo "$best"
 }
 
-state_usable=1
-if ! mkdir -p "$STATE_DIR" 2>/dev/null || ! touch "$STATE_FILE" 2>/dev/null; then
-    state_usable=0
-fi
-
+# The state file is TAB-delimited, not space-delimited: a mount point may
+# legally contain a space (`/mnt/my disk`), and a space-delimited key
+# would never round-trip — `$1 == m` could not match, so de-duplication
+# would be permanently off for exactly that mount while the file filled
+# with unparseable rows.
 last_field() {  # mount field-index -> value (0 when unknown)
     [ "$state_usable" = 1 ] || { echo 0; return; }
-    awk -v m="$1" -v f="$2" '$1 == m {v=$f} END {print (v == "" ? 0 : v)}' "$STATE_FILE" 2>/dev/null || echo 0
+    awk -F'\t' -v m="$1" -v f="$2" '$1 == m {v=$f} END {print (v == "" ? 0 : v)}' \
+        "$STATE_FILE" 2>/dev/null || echo 0
 }
 
 remember_tier() {  # mount tier ts
     [ "$state_usable" = 1 ] || return 0
     local tmp="$WORK/state.new"
-    awk -v m="$1" '$1 != m' "$STATE_FILE" >"$tmp" 2>/dev/null || : >"$tmp"
-    printf '%s %s %s\n' "$1" "$2" "$3" >>"$tmp"
+    awk -F'\t' -v m="$1" '$1 != m' "$STATE_FILE" >"$tmp" 2>/dev/null || : >"$tmp"
+    printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$tmp"
     mv -f "$tmp" "$STATE_FILE" 2>/dev/null || true
 }
 
@@ -309,7 +367,12 @@ deliver() {  # subject body -> 0 delivered, 1 not
     if [ -r "$WEBHOOK_LIB" ]; then
         # shellcheck disable=SC1090
         SIBYL_TELEGRAM_FAST=1 source "$WEBHOOK_LIB"
-        telegram_notify "$subject" "$body"
+        # `< /dev/null`: deliver() is called from inside a `while read`
+        # loop whose stdin is the df stream. Anything in the delivery path
+        # that read stdin would eat mount lines, and the remaining mounts
+        # would never be evaluated — invisibly, since the webhook is
+        # stubbed in tests.
+        telegram_notify "$subject" "$body" </dev/null
         return $?
     fi
     # No library on this host: nothing was delivered. Say so.
@@ -320,6 +383,7 @@ deliver() {  # subject body -> 0 delivered, 1 not
 
 alerted=0
 undelivered=0
+evaluated=0
 now=$(date -u +%s)
 
 while IFS= read -r line; do
@@ -330,6 +394,7 @@ while IFS= read -r line; do
     mount=$(printf '%s\n' "$line" | awk '{for (i=6; i<=NF; i++) printf "%s%s", $i, (i<NF ? " " : "")}')
     [ -n "$pct" ] && [ -n "$mount" ] || continue
     [ "$pct" -eq "$pct" ] 2>/dev/null || continue
+    evaluated=$((evaluated + 1))
 
     tier=$(tier_of "$pct")
     prev=$(last_field "$mount" 2)
@@ -337,10 +402,13 @@ while IFS= read -r line; do
 
     if [ "$tier" -eq 0 ]; then
         if [ "$prev" -gt 0 ] && [ "$pct" -le $((THRESHOLD_PCT - RECOVERY_MARGIN_PCT)) ]; then
-            deliver "gmk runner disk ${mount} recovered (${pct}%)" \
-                "Mount ${mount} is back to ${pct}% ($(human "$avail") free). Previous alert tier was ${prev}%." \
-                || undelivered=$((undelivered + 1))
-            remember_tier "$mount" 0 "$now"
+            if deliver "gmk runner disk ${mount} recovered (${pct}%)" \
+                "Mount ${mount} is back to ${pct}% ($(human "$avail") free). Previous alert tier was ${prev}%."
+            then
+                remember_tier "$mount" 0 "$now"
+            else
+                undelivered=$((undelivered + 1))
+            fi
         fi
         continue
     fi
@@ -366,7 +434,12 @@ while IFS= read -r line; do
         t_recl=$(printf '%s' "$top" | cut -f4)
         t_detail=$(printf '%s' "$top" | cut -f5)
         t_cmd=$(printf '%s' "$top" | cut -f6)
-        body="${body}"$'\n'"Largest consumer: ${t_name} — $(human "$t_size")"
+        # "measured", not "actual". The probe walks Docker, _work, opam
+        # and uv; models/, data/lob and the _diag logs are on /home too
+        # and are NOT measured. Claiming the largest ACTUAL consumer would
+        # be false the day one of those blows up — and an over-claiming
+        # alert is what this whole change exists to stop.
+        body="${body}"$'\n'"Largest measured consumer: ${t_name} — $(human "$t_size")"
         [ "$t_recl" != "$NA" ] && body="${body} ($(human "$t_recl") reclaimable)"
         body="${body} [${t_detail}]"
         body="${body}"$'\n'"Reclaim: ${t_cmd}"
@@ -384,8 +457,17 @@ while IFS= read -r line; do
         body="${body}"$'\n'"UNMEASURED (excluded from the ranking): $(sort -u "$UNMEASURED" | paste -sd, -)"
     fi
 
-    deliver "$subject" "$body" || undelivered=$((undelivered + 1))
-    remember_tier "$mount" "$tier" "$now"
+    # Record the tier ONLY once the alert is actually out. Recording it
+    # regardless would spend the de-duplication budget on a message nobody
+    # received: red for one run, then `tier <= prev` inside the cooldown
+    # suppresses every retry and the unit goes green for 24 h with the
+    # disk still filling. Telegram being down is CORRELATED with the box
+    # being in trouble, so this is not a hypothetical ordering.
+    if deliver "$subject" "$body"; then
+        remember_tier "$mount" "$tier" "$now"
+    else
+        undelivered=$((undelivered + 1))
+    fi
     alerted=$((alerted + 1))
 done < <(df -B1 -P "${MOUNT_LIST[@]}" 2>/dev/null | tail -n +2)
 
@@ -393,10 +475,19 @@ if [ "$state_usable" != 1 ]; then
     echo "NOTE: state dir ${STATE_DIR} unwritable — de-duplication disabled (alerting on every run)"
 fi
 
+# A probe that measured NOTHING must not report health. `df` writes to
+# stderr and we discard it, so a failed df, a bad mount list or a df that
+# changed its output shape would otherwise print "all monitored
+# filesystems healthy" and exit 0 — blind, and green.
+if [ "$evaluated" -eq 0 ]; then
+    echo "ERROR: no filesystem evaluated (df -B1 -P ${MOUNT_LIST[*]} returned nothing usable)" >&2
+    exit 1
+fi
+
 if [ "$alerted" -gt 0 ]; then
-    echo "RESULT: $alerted fs(s) over threshold"
+    echo "RESULT: $alerted fs(s) over threshold ($evaluated evaluated)"
 else
-    echo "RESULT: all monitored filesystems healthy"
+    echo "RESULT: all monitored filesystems healthy ($evaluated evaluated)"
 fi
 
 if [ "$undelivered" -gt 0 ]; then

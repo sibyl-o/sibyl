@@ -21,6 +21,7 @@ suite runs identically on a Mac with no Docker and on the Linux CI runner.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -57,7 +58,12 @@ def _write(path: Path, body: str) -> Path:
 
 
 def _fake_df(
-    bin_dir: Path, *, pct: int, home_root: Path, size_bytes: int = 750_000_000_000
+    bin_dir: Path,
+    *,
+    pct: int,
+    home_root: Path,
+    size_bytes: int = 750_000_000_000,
+    broken: bool = False,
 ) -> None:
     """A `df` stub covering all three shapes the script issues.
 
@@ -67,6 +73,15 @@ def _fake_df(
     """
     used = size_bytes * pct // 100
     avail = size_bytes - used
+    if broken:
+        # df itself failing — stderr only, non-zero. The script discards
+        # df's stderr, so without an explicit guard this is the shape that
+        # produces a confident, blind "all monitored filesystems healthy".
+        _write(
+            bin_dir / "df",
+            '#!/usr/bin/env bash\necho "df: cannot read table of mounted file systems" >&2\nexit 1\n',
+        )
+        return
     _write(
         bin_dir / "df",
         f"""#!/usr/bin/env bash
@@ -78,6 +93,7 @@ resolve() {{
   case "$1" in
     /home*|{_sh_quote(str(home_root))}*) echo /home ;;
     /tmp*) echo /tmp ;;
+    /spacey*) echo "/mnt/my disk" ;;
     *) echo / ;;
   esac
 }}
@@ -90,16 +106,46 @@ fi
 if [ "$1" = "-h" ]; then
   echo "Filesystem Size Used Avail Use% Mounted on"
   shift
-  for m in "$@"; do echo "/dev/fake 790G 385G 365G {pct}% $m"; done
+  for m in "$@"; do echo "/dev/fake 790G 385G 365G {pct}% $(resolve "$m")"; done
   exit 0
 fi
 if [ "$1" = "-B1" ]; then
   echo "Filesystem 1-blocks Used Available Capacity Mounted on"
   shift 2
-  for m in "$@"; do echo "/dev/fake {size_bytes} {used} {avail} {pct}% $m"; done
+  for m in "$@"; do
+    echo "/dev/fake {size_bytes} {used} {avail} {pct}% $(resolve "$m")"
+  done
   exit 0
 fi
 exit 1
+""",
+    )
+
+
+def _fake_mktemp(bin_dir: Path, real: str) -> None:
+    """Reproduces gmk's sandbox: a template-less `mktemp -d` cannot work.
+
+    Under `ProtectSystem=strict` + `ReadOnlyPaths=/` the whole hierarchy —
+    /tmp included — is read-only, and the real host answers verbatim:
+
+        mktemp: failed to create directory via template
+                '/tmp/tmp.XXXXXXXXXX': Read-only file system
+
+    An explicit template under a writable directory (which `StateDirectory=`
+    provides) still works, so the stub forwards those to the real binary.
+    Emulating the failure beats setting $TMPDIR: macOS's BSD mktemp ignores
+    $TMPDIR without -t, so the env-var route would silently not test this.
+    """
+    _write(
+        bin_dir / "mktemp",
+        f"""#!/usr/bin/env bash
+tmpl=""
+for a in "$@"; do case "$a" in -*) ;; *) tmpl="$a" ;; esac; done
+if [ -z "$tmpl" ]; then
+  echo "mktemp: failed to create directory via template '/tmp/tmp.XXXXXXXXXX': Read-only file system" >&2
+  exit 1
+fi
+exec {real} "$@"
 """,
     )
 
@@ -142,21 +188,41 @@ def _fake_du(bin_dir: Path, *, work_bytes: int, opam_bytes: int, uv_bytes: int) 
     # Keyed off the LAST path argument, never the whole command line: a
     # pytest tmp_path is named after the test, so matching `$*` would make
     # a test called ..._work_... silently answer the `_work` branch.
+    #
+    # Each OPERAND gets its own size and `--total` is the real sum, so
+    # dropping `--total` from the caller changes the answer whenever it
+    # passes more than one path (opam does: .opam-* AND opam-tmp-*).
+    # A stub that returned one constant either way made that mutation
+    # invisible — panel finding, PR #2192.
     _write(
         bin_dir / "du",
         f"""#!/usr/bin/env bash
-last=""
-for a in "$@"; do last="$a"; done
-case "$last" in
-  */_work)              n={work_bytes} ;;
-  */.opam-*|*/opam-tmp-*) n={opam_bytes} ;;
-  */uv-*)               n={uv_bytes} ;;
-  *) n=0 ;;
-esac
-case "$*" in
-  *--total*) printf '%s\\t%s\\n%s\\ttotal\\n' "$n" "$last" "$n" ;;
-  *) printf '%s\\t%s\\n' "$n" "$last" ;;
-esac
+size_for() {{
+  case "$1" in
+    */_work)                n={work_bytes} ;;
+    */.opam-*)              n={opam_bytes} ;;
+    */opam-tmp-*)           n={opam_bytes // 2} ;;
+    */uv-*)                 n={uv_bytes} ;;
+    *) n=0 ;;
+  esac
+  echo "$n"
+}}
+total=0
+rows=""
+want_total=0
+for a in "$@"; do
+  case "$a" in
+    --total) want_total=1; continue ;;
+    -*) continue ;;
+  esac
+  s=$(size_for "$a")
+  total=$((total + s))
+  rows="${{rows}}${{s}}	${{a}}
+"
+done
+printf '%s' "$rows"
+[ "$want_total" = 1 ] && printf '%s\\ttotal\\n' "$total"
+exit 0
 """,
     )
 
@@ -199,10 +265,21 @@ telegram_notify() {{
         delivery_fails: bool = False,
         state: bool = True,
         docker_present: bool = True,
+        tmpdir_broken: bool = False,
+        df_broken: bool = False,
+        docker_script: str | None = None,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        _fake_df(bin_dir, pct=pct, home_root=home_root)
+        _fake_df(bin_dir, pct=pct, home_root=home_root, broken=df_broken)
         _fake_docker(bin_dir, df_out=docker_df, dangling=dangling, ok=docker_ok)
+        if docker_script is not None:
+            _write(bin_dir / "docker", docker_script)
+        if tmpdir_broken:
+            import shutil
+
+            _fake_mktemp(bin_dir, shutil.which("mktemp") or "/usr/bin/mktemp")
+        else:
+            (bin_dir / "mktemp").unlink(missing_ok=True)
         _fake_du(bin_dir, work_bytes=work_bytes, opam_bytes=opam_bytes, uv_bytes=uv_bytes)
         if docker_present:
             path = f"{bin_dir}:{os.environ['PATH']}"
@@ -223,8 +300,8 @@ telegram_notify() {{
             RUNNER_DISK_MOUNTS=mounts,
             STUB_DELIVERY_FAILS="1" if delivery_fails else "0",
         )
-        e.pop("STATE_DIRECTORY", None)
         e.update(extra_env or {})
+        e.pop("STATE_DIRECTORY", None)
         return subprocess.run(
             ["bash", str(_SCRIPT)], env=e, capture_output=True, text=True, timeout=120
         )
@@ -279,7 +356,7 @@ def test_over_threshold_alerts_and_names_docker_volumes_as_largest(env) -> None:
     assert len(msgs) == 1, msgs
     body = msgs[0]
     assert "gmk runner disk /home at 97%" in body
-    assert "Largest consumer: docker volumes" in body
+    assert "Largest measured consumer: docker volumes" in body
     assert "383.3 GB" in body, body
     assert "378.9 GB reclaimable" in body, body
     # The count the operator needs to believe the number.
@@ -332,7 +409,7 @@ def test_ranking_follows_the_numbers_not_a_fixed_order(env) -> None:
     """
     env(pct=97, docker_df=_DOCKER_DF_HEALTHY, work_bytes=400_000_000_000)
     body = _messages(env)[0]
-    assert "Largest consumer: runner _work" in body, body
+    assert "Largest measured consumer: runner _work" in body, body
     assert "Reclaim: systemctl --user start runner-work-cleanup" in body, body
 
 
@@ -375,7 +452,7 @@ def test_unreachable_docker_above_threshold_still_alerts_on_what_it_can_see(env)
     r = env(pct=97, docker_ok=False)
     assert r.returncode == 0, r.stderr
     body = _messages(env)[0]
-    assert "Largest consumer: runner _work" in body, body
+    assert "Largest measured consumer: runner _work" in body, body
     assert "UNMEASURED (excluded from the ranking): docker" in body, body
 
 
@@ -398,7 +475,7 @@ def test_unparseable_docker_size_is_declared_not_silently_ranked_zero(env) -> No
     env(pct=97, docker_df=broken)
     body = _messages(env)[0]
     assert "docker Local Volumes (unparseable size 'lots')" in body, body
-    assert "Largest consumer: runner _work" in body, body
+    assert "Largest measured consumer: runner _work" in body, body
 
 
 # ── 5. de-duplication (the price of 28x the sampling rate) ───────────────────
@@ -541,21 +618,341 @@ def test_the_reap_does_not_cost_the_service_log_on_failure() -> None:
     assert log_at < reap_at, "the log dump must precede the reap"
 
 
-def test_disk_sweep_backstop_filters_to_anonymous_dangling_only() -> None:
-    """The backstop runs daily as `sibyl`, which can reach the docker socket.
+# -- 11. panel round 1 (PR #2192) -- defects the first suite could not see -----
 
-    An unfiltered prune there would delete `sibyl_sibyl-pgdata` — the
-    production database — during any window in which `sibyl-db-1` is stopped.
+
+def test_scratch_comes_from_the_state_dir_when_tmp_is_read_only(env) -> None:
+    """The CRITICAL: `mktemp -d` cannot work under this unit's own sandbox.
+
+    `runner-health.service` runs ProtectSystem=strict + ReadOnlyPaths=/, which
+    leaves /tmp read-only. Measured on gmk with a transient unit carrying those
+    exact properties:
+
+        mktemp: failed to create directory via template
+                '/tmp/tmp.XXXXXXXXXX': Read-only file system
+
+    With WORK empty, CONSUMERS became "/consumers": the ranking would be empty
+    and every alert would degrade to "no consumer measured" — the rewrite's
+    whole purpose, dead on the only host that runs it, while this suite (which
+    runs unsandboxed) stayed green.
     """
-    text = (_REPO / "scripts" / "disk_sweep.sh").read_text()
-    # Parse CODE, not raw text: the file's own comment block explains why a
-    # bare `docker volume prune` is unsafe, and a substring check would read
-    # that warning as the thing it warns against. (Caught by this test on its
-    # first run — the same failure mode `test_alert_script_exit_codes.py`
-    # documents for `SuccessExitStatus`.)
+    r = env(pct=97, tmpdir_broken=True)
+    assert r.returncode == 0, r.stderr
+    body = _messages(env)[0]
+    assert "Largest measured consumer: docker volumes" in body, body
+    assert "No consumer measured" not in body, body
+
+
+def test_tier_state_persists_when_tmp_is_read_only(env) -> None:
+    """The other half of the same CRITICAL.
+
+    `remember_tier` wrote its temp file under $WORK, so on the real host the
+    de-duplication would never persist — and the 6-hourly timer would page on
+    every run for a steady mount, which is precisely the alert fatigue the
+    cadence change promised to avoid.
+    """
+    env(pct=97, tmpdir_broken=True)
+    r = env(pct=97, tmpdir_broken=True)
+    assert len(_messages(env)) == 1, "state must survive a read-only /tmp"
+    assert "SUPPRESSED: /home at 97%" in r.stdout
+
+
+def test_no_writable_scratch_anywhere_is_red_not_a_health_report(env) -> None:
+    r = env(pct=97, tmpdir_broken=True, state=False)
+    assert r.returncode == 1, r.stdout
+    assert "no writable scratch directory" in r.stderr
+    assert "healthy" not in r.stdout
+
+
+def test_a_blind_probe_is_red_not_green(env) -> None:
+    """`df` failing must never render as "all monitored filesystems healthy".
+
+    The script discards df's stderr, so the failure is otherwise invisible: the
+    read loop simply sees no lines and the run ends with a confident,
+    measurement-free health report and exit 0.
+    """
+    r = env(pct=97, df_broken=True)
+    assert r.returncode == 1, r.stdout
+    assert "no filesystem evaluated" in r.stderr
+    assert "all monitored filesystems healthy" not in r.stdout
+    assert _messages(env) == []
+
+
+def test_an_undelivered_alert_does_not_spend_the_dedup_budget(env) -> None:
+    """Recording the tier for a message nobody received buys 24h of silence.
+
+    Telegram being down is CORRELATED with the box being in trouble. Before the
+    fix: run 1 fails delivery and exits 1 (red, one incident); run 2 sees
+    `tier <= prev` inside the cooldown, suppresses, and exits 0 — green for a
+    day, with the disk still filling and no human ever told.
+    """
+    r1 = env(pct=97, delivery_fails=True)
+    assert r1.returncode == 1
+    assert _messages(env) == []
+    r2 = env(pct=97)  # delivery works this time
+    assert r2.returncode == 0, r2.stdout
+    assert len(_messages(env)) == 1, "the retry must not be suppressed"
+    assert "SUPPRESSED" not in r2.stdout
+
+
+def test_state_file_round_trips_a_mount_name_containing_a_space(env) -> None:
+    """A space-delimited state key can never match a mount like `/mnt/my disk`.
+
+    The failure is silent and one-directional: `$1 == m` misses, so de-dup is
+    permanently off for that mount and the file fills with unparseable rows.
+    """
+    # The df stub reports operand `/spacey` as mount point `/mnt/my disk`,
+    # which is the layer under test: RUNNER_DISK_MOUNTS is itself a
+    # space-separated list, so the mount NAME has to come from df.
+    env(pct=97, mounts="/spacey")
+    assert len(_messages(env)) == 1
+    assert "/mnt/my disk at 97%" in _messages(env)[0]
+    r = env(pct=97, mounts="/spacey")
+    assert len(_messages(env)) == 1, "de-dup must work for a mount with a space"
+    assert "SUPPRESSED: /mnt/my disk at 97%" in r.stdout
+
+
+def test_docker_system_df_format_pins_its_field_order() -> None:
+    """The stub answers `system df` regardless of argv, so a swap of
+    `{{.Size}}` and `{{.Reclaimable}}` inside the template is invisible to
+    every behavioral test — the alert would report reclaimable-larger-than-size
+    forever. Pin the template itself.
+    """
+    body = _SCRIPT.read_text()
+    fields = re.findall(r"\{\{\.(\w+)\}\}", body)
+    assert fields[:6] == [
+        "DockerRootDir",
+        "Type",
+        "Size",
+        "Reclaimable",
+        "TotalCount",
+        "Active",
+    ], fields
+
+
+def test_opam_size_sums_every_operand(env) -> None:
+    """Pins `du --total`: opam is measured across TWO globs (.opam-* and
+    opam-tmp-*), so dropping `--total` would silently report only the last."""
+    env(pct=97)
+    body = _messages(env)[0]
+    # 6.0 GB (.opam-1) + 3.0 GB (opam-tmp-1) = 9.0 GB.
+    assert "opam switches 9.0 GB" in body, body
+
+
+def test_a_failed_dangling_count_reports_unknown_not_zero(env) -> None:
+    """ "0 dangling anonymous" beside "378.9 GB reclaimable" is a contradiction,
+    and 0 is the reading that argues against the correct action."""
+    r = env(
+        pct=97,
+        docker_script=f"""#!/usr/bin/env bash
+case "$1 $2" in
+  "info --format") echo /home/docker ;;
+  "system df") printf '%s' {_sh_quote(_DOCKER_DF_OUTAGE)} ;;
+  *) exit 1 ;;
+esac
+""",
+    )
+    assert r.returncode == 0, r.stderr
+    assert "dangling anonymous volumes: ?" in r.stdout, r.stdout
+    body = _messages(env)[0]
+    assert "? dangling anonymous" in body, body
+
+
+def test_docker_root_that_cannot_be_determined_is_unmeasured_not_guessed(env) -> None:
+    """Guessing /var/lib/docker would attribute 383 GB to the WRONG mount.
+
+    gmk's data-root is /home/docker. A default of /var/lib/docker either
+    exonerates /home or blames /var — both worse than saying "unmeasured".
+    """
+    r = env(
+        pct=97,
+        docker_script=f"""#!/usr/bin/env bash
+case "$1 $2" in
+  "info --format") exit 1 ;;
+  "system df") printf '%s' {_sh_quote(_DOCKER_DF_OUTAGE)} ;;
+  "volume ls") echo deadbeef ;;
+  *) exit 1 ;;
+esac
+""",
+    )
+    assert "docker unreachable" in r.stdout, r.stdout
+    body = _messages(env)[0]
+    assert "Largest measured consumer: runner _work" in body, body
+    assert "UNMEASURED (excluded from the ranking): docker" in body, body
+
+
+def test_the_headline_says_measured_not_actual(env) -> None:
+    """models/, data/lob and the _diag logs are on /home and are NOT measured.
+
+    An alert that claimed the largest ACTUAL consumer would be false the day one
+    of those blows up — the same over-claim this whole change exists to stop.
+    """
+    env(pct=97)
+    assert "Largest measured consumer:" in _messages(env)[0]
+
+
+def test_unit_bounds_its_own_runtime() -> None:
+    """Each du pass may burn 60 s; the old 120 s ceiling would kill the probe
+    mid-run and render as a failed unit rather than a disk alert."""
+    text = (_REPO / "deploy" / "systemd-user" / "runner-health.service").read_text()
+    directives = [ln.strip() for ln in text.splitlines() if "=" in ln and not ln.startswith("#")]
+    assert "TimeoutStartSec=420" in directives, directives
+
+
+def test_alert_cadence_defaults_are_pinned() -> None:
+    """No behavioral test can see these: the suite never advances wall clock,
+    so the cooldown default could become a week and every timing test would
+    still pass."""
+    body = _SCRIPT.read_text()
+    assert 'COOLDOWN_SEC="${RUNNER_DISK_COOLDOWN_SEC:-86400}"' in body
+    assert 'ESCALATION_TIERS="${RUNNER_DISK_TIERS:-90 95 98}"' in body
+    assert 'THRESHOLD_PCT="${THRESHOLD_PCT:-80}"' in body
+    assert 'RECOVERY_MARGIN_PCT="${RUNNER_DISK_RECOVERY_MARGIN_PCT:-5}"' in body
+
+
+def test_workflow_reap_is_last_and_bounded() -> None:
+    """postgres dies at the reap, so any step after it that touches the
+    database would break; and `|| true` absorbs a failure but not a HANG."""
+    wf = (_REPO / ".github" / "workflows" / "integration.yml").read_text()
+    assert "timeout 60 docker rm --force --volumes" in wf
+    after = wf[wf.index("timeout 60 docker rm --force --volumes") :]
+    assert "- name:" not in after, "the reap must be the last step in the job"
+
+
+def test_service_log_survives_cancellation_and_green_runs() -> None:
+    """`if: failure()` is false for a CANCELLED job, but the reap's `always()`
+    still fires — so the log would be lost on exactly the runs whose container
+    was SIGKILLed. It is also the only copy on green runs, once the container
+    is gone before the runner's own post-job dump."""
+    wf = (_REPO / ".github" / "workflows" / "integration.yml").read_text()
+    log_at = wf.index("Postgres service log")
+    reap_at = wf.index("Reap postgres service container")
+    assert log_at < reap_at
+    assert "if: always()" in wf[log_at:reap_at], wf[log_at:reap_at]
+    assert "if: failure()" not in wf[log_at:reap_at]
+
+
+# -- 12. the destructive path, driven end to end ------------------------------
+#
+# `scripts/reap_anon_docker_volumes.sh` is a separate file so these tests can
+# run it for real against a stubbed docker. Driving `disk_sweep.sh` itself is
+# not an option: it deletes runner `_work/_temp` and rotates `_diag` logs under
+# /home/sibyl, which EXIST on the Linux CI host — a unit test must not do that.
+
+_REAPER = _REPO / "scripts" / "reap_anon_docker_volumes.sh"
+
+_VOLUMES = {
+    # id                     CreatedAt (RFC3339, as `docker volume inspect` emits)
+    "aaaa_old": "2026-09-01T00:24:46-04:00",  # 10 days — a genuine orphan
+    "bbbb_young": "NOW",  # a job that is still starting
+    "cccc_nodate": "",  # inspect answers nothing
+}
+
+_DATE_STUB = """#!/usr/bin/env bash
+# `date -u -d <rfc3339>` is GNU-only; macOS ships BSD date. Stub just that
+# one form so the SCRIPT's logic is what these tests exercise, not the
+# host's coreutils flavour.
+if [ "$1" = "-u" ] && [ "$2" = "-d" ]; then
+  exec python3 -c 'import datetime,sys; print(int(datetime.datetime.fromisoformat(sys.argv[1]).timestamp()))' "$3"
+fi
+exec __REAL_DATE__ "$@"
+"""
+
+
+def _reaper_docker(bin_dir: Path, volumes: dict[str, str], now_iso: str) -> Path:
+    lines = ["#!/usr/bin/env bash", 'case "$1 $2" in', '  "volume ls")']
+    lines.append("    printf '%s\\n' " + " ".join(_sh_quote(v) for v in volumes) + " ;;")
+    lines.append('  "volume inspect")')
+    lines.append('    case "$3" in')
+    for vid, created in volumes.items():
+        shown = now_iso if created == "NOW" else created
+        if shown:
+            lines.append(f"      {vid}) echo {_sh_quote(shown)} ;;")
+        else:
+            lines.append(f"      {vid}) exit 1 ;;")
+    lines.append("      *) exit 1 ;;")
+    lines.append("    esac ;;")
+    lines.append('  "volume rm")')
+    # Record every deletion so the tests assert on what was actually destroyed.
+    lines.append(f'    echo "$3" >> {_sh_quote(str(bin_dir.parent / "deleted.txt"))} ;;')
+    lines.append("  *) exit 1 ;;")
+    lines.append("esac")
+    return _write(bin_dir / "docker", "\n".join(lines) + "\n")
+
+
+def _run_reaper(tmp_path: Path, volumes: dict[str, str], **env_extra: str):
+    import datetime
+    import shutil
+
+    bin_dir = tmp_path / "rbin"
+    bin_dir.mkdir(exist_ok=True)
+    now = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    _reaper_docker(bin_dir, volumes, now)
+    _write(
+        bin_dir / "date", _DATE_STUB.replace("__REAL_DATE__", shutil.which("date") or "/bin/date")
+    )
+    deleted = tmp_path / "deleted.txt"
+    deleted.unlink(missing_ok=True)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", **env_extra}
+    r = subprocess.run(["bash", str(_REAPER)], env=env, capture_output=True, text=True, timeout=120)
+    got = deleted.read_text().split() if deleted.exists() else []
+    return r, got
+
+
+def test_the_reaper_deletes_only_the_genuinely_orphaned_volume(tmp_path: Path) -> None:
+    """The behavioural core of "can this destroy something that is not garbage".
+
+    Three dangling anonymous volumes — one 10 days old, one created just now,
+    one whose creation time cannot be read. Only the first is garbage.
+    """
+    r, deleted = _run_reaper(tmp_path, _VOLUMES)
+    assert r.returncode == 0, r.stderr
+    assert deleted == ["aaaa_old"], (deleted, r.stdout)
+    assert "RESULT seen=3 removed=1 too_young=2" in r.stdout, r.stdout
+
+
+def test_the_reaper_will_not_delete_a_volume_a_starting_job_may_claim(tmp_path: Path) -> None:
+    """`dangling=true` includes a volume whose container has not attached yet.
+
+    On a box taking 27-49 integration jobs a day, deleting a minutes-old volume
+    takes it out from under a starting postgres — the cleanup causing the flake
+    it exists to prevent.
+    """
+    _, deleted = _run_reaper(tmp_path, {"bbbb_young": "NOW"})
+    assert deleted == [], deleted
+
+
+def test_an_unreadable_creation_time_skips_rather_than_deletes(tmp_path: Path) -> None:
+    """On a destructive path, not knowing the age must mean NOT deleting.
+
+    Skipping costs one more day of disk; the opposite costs a database.
+    """
+    _, deleted = _run_reaper(tmp_path, {"cccc_nodate": ""})
+    assert deleted == [], deleted
+
+
+def test_lowering_the_age_gate_is_what_changes_the_outcome(tmp_path: Path) -> None:
+    """Pins the gate as CAUSAL, not merely present: with the threshold at 0 the
+    same young volume IS reaped, so a test that only grepped for the constant
+    would not be measuring anything."""
+    _, deleted = _run_reaper(tmp_path, {"bbbb_young": "NOW"}, DOCKER_VOL_MIN_AGE_MIN="0")
+    assert deleted == ["bbbb_young"], deleted
+
+
+def test_the_reaper_never_widens_past_dangling_anonymous() -> None:
+    """The production database is the NAMED compose volume sibyl_sibyl-pgdata."""
+    text = _REAPER.read_text()
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
     assert "--filter dangling=true" in code
     assert "--filter label=com.docker.volume.anonymous" in code
     assert "docker volume prune" not in code, "prune is never safe here; rm per-id is"
-    assert "docker image prune" not in code, "images are shared with production containers"
-    assert "docker volume rm" in code
+    assert "docker image prune" not in code
+
+
+def test_disk_sweep_delegates_to_the_reaper_rather_than_inlining_it() -> None:
+    """Keeps the destructive path in the file the tests above actually drive."""
+    text = (_REPO / "scripts" / "disk_sweep.sh").read_text()
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    assert "reap_anon_docker_volumes.sh" in code
+    assert "docker volume rm" not in code, "the destructive call must live in the reaper"
+    assert "docker volume prune" not in code

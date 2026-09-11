@@ -83,45 +83,26 @@ fi
 
 # ── dangling ANONYMOUS docker volumes (CI-DISK-1, 2026-09-11) ──
 #
-# `.github/workflows/integration.yml` now reaps its own service-container
-# volume, which is the primary fix. This is the BACKSTOP for the case
-# that step never runs: when the runner process dies mid-job — which is
-# exactly what the 2026-09-11 disk-full outage did to all 8 of them — its
-# post-job steps never execute and the volume is orphaned with the
-# container.
-#
-# SAFETY. Two filters, both load-bearing, neither optional:
-#   dangling=true                          excludes any volume a container
-#                                          references (running or stopped)
-#   label=com.docker.volume.anonymous      excludes every NAMED volume
-# Verified on gmk 2026-09-11: `docker volume ls` listed 8 volumes — 5
-# anonymous, plus the named `sibyl_sibyl-pgdata`, `sibyl-grafana-data` and
-# `sibyl-prometheus-data` — and the two filters together returned 1. A
-# bare `docker volume prune` is NOT equivalent and is never used here: on
-# Docker < 23 it takes unused NAMED volumes too, and `--all` does so on
-# every version. The production database is a named volume.
-# Removal is per-volume rather than one batch `docker volume rm a b c…`:
-# a concurrent CI job can attach a volume between the `ls` and the `rm`,
-# and per-volume means that one refusal ("volume is in use") is skipped
-# instead of aborting the rest of the sweep.
-#
-# Only the COUNT is reported. The volume mountpoints under
-# /home/docker/volumes are root-owned and this unit runs as `sibyl`, so a
-# `du` on them would return nothing and a bytes field would read a
-# constant, false 0.
+# Delegated to scripts/reap_anon_docker_volumes.sh, which carries the two
+# load-bearing filters, the age gate, and its own behavioral tests. It is
+# a separate file precisely BECAUSE it is the destructive path: a test can
+# drive it end-to-end against a stubbed docker without running the rest of
+# this sweep, which deletes real runner state on the CI host.
 docker_volumes_removed=0
 docker_volumes_seen=0
-if command -v docker >/dev/null 2>&1; then
-    while IFS= read -r vol; do
-        [ -n "$vol" ] || continue
-        docker_volumes_seen=$((docker_volumes_seen + 1))
-        if timeout 30 docker volume rm "$vol" >/dev/null 2>&1; then
-            docker_volumes_removed=$((docker_volumes_removed + 1))
-        fi
-    done < <(timeout 60 docker volume ls -q \
-        --filter dangling=true \
-        --filter label=com.docker.volume.anonymous 2>/dev/null || true)
+docker_volumes_too_young=0
+_reaper="$(dirname "$0")/reap_anon_docker_volumes.sh"
+if [ -x "$_reaper" ]; then
+    _reap_out=$(bash "$_reaper" 2>&1) || true
+    printf '%s\n' "$_reap_out" >&2
+    _reap_result=$(printf '%s\n' "$_reap_out" | grep '^RESULT ' | tail -1 || true)
+    if [ -n "$_reap_result" ]; then
+        docker_volumes_seen=$(printf '%s' "$_reap_result" | sed -n 's/.*seen=\([0-9]*\).*/\1/p')
+        docker_volumes_removed=$(printf '%s' "$_reap_result" | sed -n 's/.*removed=\([0-9]*\).*/\1/p')
+        docker_volumes_too_young=$(printf '%s' "$_reap_result" | sed -n 's/.*too_young=\([0-9]*\).*/\1/p')
+    fi
 fi
+: "${docker_volumes_seen:=0}" "${docker_volumes_removed:=0}" "${docker_volumes_too_young:=0}"
 
 # ── /tmp size for the dashboard ──
 tmp_used_pct=$(df --output=pcent /tmp 2>/dev/null | tail -1 | tr -d ' %' || echo "?")
@@ -142,14 +123,15 @@ cat > "$OUTPUT" <<EOF
   },
   "docker_anon_volumes": {
     "seen": $docker_volumes_seen,
-    "removed": $docker_volumes_removed
+    "removed": $docker_volumes_removed,
+    "skipped_too_young": $docker_volumes_too_young
   },
   "tmp_used_pct": "$tmp_used_pct"
 }
 EOF
 
 echo "disk-sweep: $runner_temp_cleaned dirs cleaned, $runner_logs_removed logs removed, $lob_removed parquet pruned" >&2
-echo "  docker anon volumes: $docker_volumes_removed removed of $docker_volumes_seen dangling" >&2
+echo "  docker anon volumes: $docker_volumes_removed removed of $docker_volumes_seen dangling ($docker_volumes_too_young too young)" >&2
 echo "  bytes freed: runner_temp=$((before_runner_temp - after_runner_temp)) lob=$lob_freed" >&2
 echo "  /tmp used: ${tmp_used_pct}%" >&2
 exit 0
