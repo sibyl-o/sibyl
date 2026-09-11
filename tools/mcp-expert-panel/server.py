@@ -658,6 +658,25 @@ def _grok_extra(model: str, effort: str) -> dict | None:
 # day and also accepts both params, echoing its own model ID back — so the loose match is safe.
 _GLM_REASONING_MODELS = ("glm-5.2", "glm-5.3")
 
+# glm-5.3 accepts a NARROWER set than glm-5.2 — the panel's semantic effort cannot be passed
+# through raw. Probed live 2026-09-11 against glm-5.3, one request per value:
+#     max -> 200 | high -> 200 | low -> 200 | medium -> 400 | xhigh -> 400
+#     400 body: {"code":"1210","message":"This model always engages in thinking and cannot be
+#                disabled; please use low, high, or max"}
+# glm-5.2 answers 200 on "medium", so the pass-through that was correct for 5.2 turns into a
+# DEAD LEG on 5.3 — the model bump, not the gate, is what breaks it. Mapped like
+# _DEEPSEEK_EFFORT (its provider also lacks a "medium"): medium floors UP to high rather than
+# down, so an economy request loses cost, never the leg. Unknown strings resolve to "max",
+# which is always accepted — garbage input must not reach the wire verbatim.
+_GLM_EFFORT = {
+    "max": "max",
+    "xhigh": "max",
+    "high": "high",
+    "medium": "high",
+    "low": "low",
+    "minimal": "low",
+}
+
 
 def _glm_extra(model: str, effort: str) -> dict | None:
     """reasoning_effort + thinking extra_body for GLM, or None when gated off/unsupported.
@@ -669,7 +688,7 @@ def _glm_extra(model: str, effort: str) -> dict | None:
     if not (_reasoning_on(effort) and any(v in model for v in _GLM_REASONING_MODELS)):
         return None
     return {
-        "reasoning_effort": "max" if effort in ("max", "xhigh") else effort,
+        "reasoning_effort": _GLM_EFFORT.get(effort, "max"),
         "thinking": {"type": "enabled"},
     }
 

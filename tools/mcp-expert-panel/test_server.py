@@ -165,10 +165,25 @@ def test_glm_extra_probed_models_get_effort_and_thinking():
         }
 
 
-def test_glm_extra_passes_semantic_effort_through_and_maps_xhigh_to_max():
-    # xhigh is a panel-level name; z.ai's dial tops out at "max".
+def test_glm_extra_maps_semantic_effort_onto_the_values_zai_accepts():
+    # xhigh and medium are panel-level names that glm-5.3 REJECTS (HTTP 400, code 1210 —
+    # probed 2026-09-11). medium floors UP to high like _DEEPSEEK_EFFORT: an economy request
+    # should cost more, never kill the leg.
     assert server._glm_extra("glm-5.3", "xhigh")["reasoning_effort"] == "max"
-    assert server._glm_extra("glm-5.3", "medium")["reasoning_effort"] == "medium"
+    assert server._glm_extra("glm-5.3", "medium")["reasoning_effort"] == "high"
+    assert server._glm_extra("glm-5.3", "low")["reasoning_effort"] == "low"
+
+
+def test_glm_extra_never_sends_an_effort_zai_rejects():
+    # The general guard, not a list of cases: glm-5.3 accepts ONLY low/high/max, so no panel
+    # effort — including an unknown string — may reach the wire as anything else. Passing the
+    # panel's "medium" through verbatim (correct for glm-5.2) is a 400 on glm-5.3, i.e. the
+    # whole leg lost for the round.
+    accepted = {"low", "high", "max"}
+    for effort in ("max", "xhigh", "high", "medium", "low", "minimal", "off", "", "BOGUS"):
+        extra = server._glm_extra("glm-5.3", effort)
+        if extra is not None:
+            assert extra["reasoning_effort"] in accepted, effort
 
 
 def test_glm_extra_off_and_unprobed_models_send_nothing():
