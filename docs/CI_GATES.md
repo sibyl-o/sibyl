@@ -16,6 +16,8 @@ Layers:
 | `ruff check` / `ruff format` | lint + format | ✅ | ✅ | test.yml `lint` |
 | `mypy` | type errors | — | ✅ (changed) | ci.yml `typecheck` |
 | `pytest` unit | unit regressions | — | ✅ (changed) | ci.yml `test` (2 shards) |
+| `pytest` (time-basis selection) under `TZ=America/New_York` | a civil day that is right on one clock and wrong on the other. CI is UTC (nothing set `TZ` before 2026-09-11) and gmk is Eastern, so a UTC-basis day taken from the host clock is invisible to a UTC-only gate **forever** — ADR-029 | — | — (this host is already ET) | ci.yml `tz-eastern` |
+| `select_tz_sensitive_tests.py --check` | the `tz-eastern` file selection collapsing (it is grep-derived, so it rots by SHRINKING) or dropping an anchor file | — | ✅ | ci.yml `workflow-lint` |
 | `pytest` integration | DB/schema/migration (postgres + alembic + NFL seed) | — | — | reusable `integration.yml` — ci.yml on PR (fork-gated) + nightly.yml on main tip (COR-9) |
 | OCaml `dune build && dune test` | OCaml DX engine (GAP-4) | — | ✅ (if `dune`) | test.yml `ocaml` |
 | `gitleaks detect` (v8.30.1 binary) | committed secrets | — | — | secret-canary.yml `gitleaks-scan` (weekly, main only, ubuntu-latest) |
