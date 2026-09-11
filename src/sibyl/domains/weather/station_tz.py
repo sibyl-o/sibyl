@@ -126,8 +126,30 @@ def local_day_has_closed(
     spring-forward day correctly ends an hour earlier in UTC and a fall-back day
     an hour later, and Phoenix never shifts at all. A fixed-offset table gets
     each of those wrong.
+
+    Why this is not ``sibyl.civil.day_has_closed(day, Basis.X, ...)``
+    ----------------------------------------------------------------
+    ADR-029 settles it explicitly, and in this module's favour. Its R3 table
+    routes "a weather station's settlement day" to "that station's zone, via
+    ``weather/station_tz.py``", and says the row is deliberately **not** a
+    ``Basis`` member: a station's zone is DATA — fifteen cities across five
+    zones, growing whenever a city ships — while ``Basis`` is a closed
+    enumeration of RULES that a test pins at five members. Adding a member per
+    station would break that test on every new city and would model a zone as a
+    rule, which is the mistake R4 exists to prevent.
+
+    ``civil.day_bounds`` (hence ``civil.day_has_closed``) only accepts a
+    ``Basis``, so it cannot be handed ``America/Phoenix`` at all. This function
+    is therefore the zone-parameterised TWIN of ``civil.day_has_closed`` for the
+    one row ADR-029 assigns here, and the two must not drift:
+    ``tests/unit/domains/weather/test_local_day_closed.py::TestAgreesWithCivilDayHasClosed``
+    pins that they return the same answer for a station whose zone is a
+    ``Basis`` zone. The tri-state return is the part ``civil`` cannot supply and
+    its own docstring says so — "callers that also need 'the instrument cannot
+    answer' ... must model that themselves and must not collapse it into
+    ``False``" names this caller.
     """
-    if now.tzinfo is None:
+    if now.tzinfo is None or now.tzinfo.utcoffset(now) is None:
         raise ValueError(
             "local_day_has_closed requires a tz-aware `now`; a naive timestamp has "
             "no basis, and guessing one is how this class of defect begins"

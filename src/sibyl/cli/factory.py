@@ -5637,16 +5637,6 @@ def _make_nfl_settler(db=None):
 # asyncio.to_thread (live_trader.py:_settle_expired), so a worker
 # thread has no running event loop — asyncio.run() is safe per call.
 def _make_weather_settler(now_fn=None):
-    """`now_fn` exists so the settlement gate's TIME LOGIC can be verified.
-
-    Its clock was `datetime.now(UTC)` read inline, which meant no test could
-    place the sweep at a chosen instant — and the defect this gate exists to fix
-    (settling |station offset| hours before the local day ended) is invisible at
-    any instant a test does not choose. A time gate that cannot be pinned is a
-    time gate whose logic is unverifiable, so the seam is part of the fix.
-
-    Production passes nothing and gets `datetime.now(UTC)`.
-    """
     """Settler for expired Kalshi / ForecastEx weather contracts.
 
     Resolves the four mechanically-decidable types against NWS
@@ -5665,6 +5655,14 @@ def _make_weather_settler(now_fn=None):
     where the 3rd element is the true observed scalar (NWS value) for CRPS scoring
     (ADR-021 #52-weather); the generic settler consumer reads it positionally and
     tolerates the legacy 2-tuple from other domains.
+
+    ``now_fn`` exists so the settlement gate's TIME LOGIC can be verified. Its
+    clock was ``datetime.now(UTC)`` read inline, which meant no test could place
+    the sweep at a chosen instant — and the defect this gate exists to fix
+    (settling |station offset| hours before the local day ended) is invisible at
+    any instant a test does not choose. A time gate that cannot be pinned is a
+    time gate whose logic is unverifiable, so the seam is part of the fix.
+    Production passes nothing and gets ``datetime.now(UTC)``.
     """
     import asyncio
     from datetime import UTC, datetime
@@ -5721,7 +5719,12 @@ def _make_weather_settler(now_fn=None):
 
         from sibyl.domains.weather.station_tz import local_day_has_closed
 
-        _now = now_fn or (lambda: datetime.now(UTC))
+        # ONE instant for the whole sweep, read once. Calling the clock per
+        # contract would let two strikes of the SAME (city, date) land on
+        # opposite sides of the boundary within a single pass and disagree about
+        # whether that day had closed — the same shape as the two-different-
+        # realized_values defect #2125 reports, arriving by a different route.
+        swept_at = (now_fn or (lambda: datetime.now(UTC)))()
 
         settlements: list[tuple[str, bool, float | None]] = []
 
@@ -5767,7 +5770,7 @@ def _make_weather_settler(now_fn=None):
             #
             # None (timezone unresolvable) is NOT False. Both decline to settle,
             # but only one of them is a broken instrument, and it says so.
-            closed = local_day_has_closed(city, td, now=_now())
+            closed = local_day_has_closed(city, td, now=swept_at)
             if closed is None:
                 logger.warning(
                     "weather settle: no station timezone for %s — refusing to settle "

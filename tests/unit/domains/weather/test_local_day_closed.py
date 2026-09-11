@@ -237,3 +237,123 @@ class TestTheGateItselfIsExercised:
     # and its semantics are covered at the helper level by
     # `TestFailClosed::test_an_unknown_city_returns_None_not_False`. Writing a
     # gate-level test for a state the gate cannot enter would pin a fiction.
+
+
+class TestOneSweepSplitsTwoCities:
+    """The test that no UTC derivation can pass, however it is written.
+
+    Every test above this one can, in principle, be satisfied by a gate that is
+    still UTC-based and merely SHIFTED — add seven hours to the old rule and
+    Denver's named incident passes while New York silently waits too long. What
+    no single-offset rule can do is give two cities DIFFERENT answers about the
+    SAME target date at the SAME instant.
+
+    2026-08-15T05:30Z is 01:30 EDT on the 15th (New York's 2026-08-14 ended at
+    04:00Z and the margin expired at 05:00Z) and 23:30 MDT on the 14th (Denver's
+    day has 30 minutes left). The old gate reduced both sides to a civil date and
+    could not express that; it settled both. The fix must settle exactly one.
+
+    The observable is which (city, target_date) pairs reach `fetch_observation`,
+    because a settler that is merely OFFLINE also returns `[]`.
+    """
+
+    @staticmethod
+    def _recording_settler(monkeypatch, now):
+        """Real settler, clock pinned, fetcher recording rather than raising.
+
+        Distinct from `TestTheGateItselfIsExercised._spied_settler`: that spy
+        raises on first contact, which is the right shape for "nothing at all
+        must get through" but cannot report WHICH of several cities did. This one
+        records and returns `None`, so `_settle` skips the observation and the
+        recorded pairs are the whole answer.
+        """
+        import sibyl.cli.factory as fac
+        from sibyl.domains.weather.data import nws_fetcher as nws
+
+        fetched: list[tuple[str, str]] = []
+
+        class _RecordingFetcher:
+            async def fetch_observation(self, city, target_date):
+                fetched.append((city, target_date))
+                return None
+
+            async def close(self):
+                return None
+
+        monkeypatch.setattr(nws, "NWSFetcher", _RecordingFetcher)
+        return fac._make_weather_settler(now_fn=lambda: now), fetched
+
+    def test_new_york_settles_and_denver_waits_at_the_same_instant(self, monkeypatch):
+        settle, fetched = self._recording_settler(
+            monkeypatch, datetime(2026, 8, 15, 5, 30, tzinfo=UTC)
+        )
+        out = settle(
+            [
+                "KXHIGH-26AUG14-NYC-T80",
+                "KXHIGH-26AUG14-DEN-T50",
+            ]
+        )
+
+        assert fetched == [("NYC", "2026-08-14")], (
+            "at 05:30Z New York's 2026-08-14 has closed and Denver's has not. "
+            f"Any rule that answers both alike is the defect. fetched={fetched}"
+        )
+        assert out == []
+
+    def test_the_old_utc_rule_would_have_settled_both(self):
+        """Pins that the discriminating instant really does discriminate.
+
+        Without this, the test above could be passing because the contract ids
+        differ rather than because the boundary does — and the assertion it makes
+        about the OLD rule would be an unchecked claim in a docstring.
+        """
+        now = datetime(2026, 8, 15, 5, 30, tzinfo=UTC)
+        td = date(2026, 8, 14)
+        assert td < now.date(), "the old `td >= datetime.now(UTC).date()` gate opened here"
+        assert local_day_has_closed("NYC", td, now=now) is True
+        assert local_day_has_closed("DEN", td, now=now) is False
+
+
+class TestAgreesWithCivilDayHasClosed:
+    """ADR-029's twin, pinned.
+
+    ADR-029 R3 routes a weather station's settlement day to `station_tz.py` and
+    says the row is deliberately NOT a `Basis` member — a station's zone is data,
+    `Basis` is a closed set of rules whose member count a test pins. So
+    `civil.day_has_closed` cannot be handed `America/Phoenix` and this helper is
+    the zone-parameterised twin of it.
+
+    A twin that is never compared drifts. Where the two CAN be compared — a
+    station whose zone is a `Basis` zone — they must agree, margin included. If
+    someone later changes `civil.day_bounds`'s boundary convention (`>=` to `>`,
+    or the day-start offset), this fails instead of leaving weather quietly on
+    the old convention.
+    """
+
+    @pytest.mark.parametrize("margin_minutes", [0, 60, 180])
+    @pytest.mark.parametrize(
+        "instant",
+        [
+            datetime(2026, 8, 15, 3, 59, tzinfo=UTC),
+            datetime(2026, 8, 15, 4, 0, tzinfo=UTC),
+            datetime(2026, 8, 15, 5, 0, tzinfo=UTC),
+            datetime(2026, 8, 15, 7, 30, tzinfo=UTC),
+            # Fall-back: NYC's 2026-11-01 is 25h and ends 05:00Z, not 04:00Z.
+            datetime(2026, 11, 2, 4, 30, tzinfo=UTC),
+            datetime(2026, 11, 2, 6, 30, tzinfo=UTC),
+        ],
+    )
+    def test_nyc_matches_basis_kalshi_et(self, instant, margin_minutes):
+        from datetime import timedelta
+
+        from sibyl.civil import Basis, day_has_closed
+
+        day = date(2026, 11, 1) if instant.month == 11 else date(2026, 8, 14)
+        assert Basis.KALSHI_ET.zone.key == "America/New_York", (
+            "this test only means something while the two zones are the same one"
+        )
+        assert local_day_has_closed(
+            "NYC", day, now=instant, margin_minutes=margin_minutes
+        ) is day_has_closed(
+            day, Basis.KALSHI_ET, now=instant, margin=timedelta(minutes=margin_minutes)
+        )
