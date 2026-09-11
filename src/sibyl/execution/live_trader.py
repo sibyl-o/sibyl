@@ -536,9 +536,10 @@ _SCALAR_BRACKET_FORECAST_DOMAINS = frozenset({"crypto"})
 # (weather = NWS read, mlb/nfl/nhl = final-score DB read, economics = FRED-parquet read —
 # all pure today.) economics (2026-07-01 cross-domain fan-out) settles here to DRAIN its
 # 3.7k orphaned recordings against ground truth (`_make_economics_settler`: CPI/payrolls/
-# GDP threshold strikes + the Fed 5-way partition via DFF, guarded on FOMC-meeting+2d and
-# FRED-data availability). It stays RECORD_ONLY (unscored) — settling banks the resolved
-# data + clears the `stale_open` starvation FAIL; scoring waits on the mixed-geometry
+# GDP threshold strikes + the Fed 5-way partition via DFF, guarded on the effective-day DFF
+# observation EXISTING — PENDING until it does, PR #2162). It stays RECORD_ONLY (unscored) —
+# settling banks the resolved data + clears the `stale_open` starvation FAIL; scoring waits on
+# the mixed-geometry
 # per-contract shape router (see RECORD_ONLY_DOMAINS). Settle ≠ score (measurement-first).
 _RESULT_RESOLVABLE_DOMAINS = frozenset({"weather", "mlb", "nfl", "nhl", "economics"})
 
@@ -551,6 +552,56 @@ _RESULT_RESOLVABLE_DOMAINS = frozenset({"weather", "mlb", "nfl", "nhl", "economi
 # contracts (legacy strike-less economics forms, voided markets) stop burning the
 # settler's ground-truth lookups every cycle.
 _FORECAST_DEAD_LETTER_MISSES = 3
+
+# One settler result: ``(contract_id, outcome)`` or ``(contract_id, outcome,
+# realized_value)`` — see ``_settle_expired`` for the 3rd element's meaning.
+SettlementItem = tuple[str, bool] | tuple[str, bool, float | None]
+
+
+class SettlementBatch(list[SettlementItem]):
+    """A settler's return: the resolved settlements as list items, plus the
+    contract ids it recognised but could NOT YET resolve — ``pending``.
+
+    Three outcomes per attempted contract id:
+
+    * **resolved** — an item in the list;
+    * **pending** — in ``pending``: the truth does not exist yet (a release date
+      not reached, a horizon not passed, the FRED observation that could show a
+      Fed decision not yet published). Retry later. NOT a miss: the sweep's
+      dead-letter accounting resets on it exactly as it does on a resolve;
+    * **unresolvable** — in neither: the settler cannot act on this id and has
+      no reason to expect that to change (unparseable, unknown type, a series
+      the store lacks). Counts toward ``_FORECAST_DEAD_LETTER_MISSES``.
+
+    A plain ``list`` return means "nothing pending" — every unresolved id is a
+    miss — which is exactly what every settler returned before this type
+    existed, so settlers that never wait need no change.
+
+    Why a list subclass with an attribute rather than a sentinel item: both
+    consumers read outcomes positionally (``_settlement_item[1]``,
+    ``bool(item[1])``), so a ``(cid, None)`` marker in the list would settle NO
+    in any consumer that did not know about it. Here an unaware consumer sees
+    only real settlements; the worst case is the old behaviour, never a
+    fabricated outcome.
+
+    Background (PR #2162 panel, 7/7 legs): the KXFEDDECISION settler learned to
+    REFUSE while FRED's DFF store lags the decision (~5 days) instead of
+    fabricating "the Fed held" from a pre-decision row. But the forecast sweep
+    counted each refusal as a miss, so at a 60-second poll the 45 open September
+    rows would have been dead-lettered within three minutes of deploy — days
+    before the data could exist — and never attempted again until a restart.
+    "Settled wrong" had become "never settled".
+    """
+
+    def __init__(self, items: Any = (), *, pending: Any = ()) -> None:
+        super().__init__(items)
+        self.pending: frozenset[str] = frozenset(str(c) for c in pending)
+
+
+def settlement_pending_ids(settlements: Any) -> frozenset[str]:
+    """The ``pending`` ids of a settler result — empty for a plain list."""
+    return frozenset(str(c) for c in getattr(settlements, "pending", ()))
+
 
 # Stop re-polling Kalshi for a scalar-bracket event that has been expired this long
 # and still isn't settled — it was voided/cancelled or its winning bracket was never
@@ -920,6 +971,14 @@ class LiveTrader:
         self._forecast_settle_misses: dict[str, dict[str, int]] = {}
         self._forecast_dead_letter: dict[str, set[str]] = {}
         self._forecast_dead_letter_total = 0
+        # Pending (not-yet-resolvable) visibility, PR #2162: the per-domain set of
+        # forecast contract ids the settler reported as PENDING on the last sweep
+        # (INFO when it grows, never a miss), and the held-position ids currently
+        # awaiting their truth in `_settle_expired` (INFO on entry, cleared on
+        # resolve). The traded path has no dead-letter and retried silently forever;
+        # a position waiting on data is now visible in the log.
+        self._forecast_settle_pending: dict[str, set[str]] = {}
+        self._position_settle_pending: set[str] = set()
         # Full-window-zero accounting (2026-07-02): a sweep that fetched a FULL
         # ledger window yet settled nothing was previously indistinguishable from
         # nothing-due. Counted per domain; INFO on first occurrence, DEBUG after
@@ -4374,6 +4433,20 @@ class LiveTrader:
             logger.warning("Contract settler error", exc_info=True)
             return
 
+        # Held positions the settler reported PENDING (truth not yet available —
+        # see SettlementBatch): there is deliberately no dead-letter on the traded
+        # path (a position must eventually settle for its P&L), so make the wait
+        # visible instead of retrying in silence: INFO once on entry, cleared when
+        # the contract resolves.
+        pending = settlement_pending_ids(settlements) & set(position_ids)
+        for contract_id in sorted(pending - self._position_settle_pending):
+            logger.info(
+                "settle: position %s awaiting its settlement truth (settler reports "
+                "PENDING) — retrying every cycle, not dead-lettered",
+                contract_id,
+            )
+        self._position_settle_pending = set(pending)
+
         for _settlement_item in settlements:
             # Settlers yield ``(contract_id, outcome)`` or — for a domain that resolves
             # against a continuous truth (weather) — ``(contract_id, outcome,
@@ -4939,10 +5012,30 @@ class LiveTrader:
 
         # Consecutive-miss accounting: resolved contracts reset; unresolved ones
         # count up and dead-letter at the threshold (one INFO log on entry).
+        #
+        # PENDING is not a miss (PR #2162). A settler that returns a
+        # SettlementBatch names the ids whose truth does not exist YET — a FOMC
+        # meeting still ahead, a FRED print not yet published, a release date not
+        # reached. Those reset the count exactly like a resolve: the settler has
+        # positively recognised the contract, so nothing is unresolvable about it.
+        # Before this, a 60-second poll dead-lettered every not-yet-due row within
+        # three sweeps and never asked again until a restart.
         resolved = {str(item[0]) for item in settlements}
+        pending = settlement_pending_ids(settlements) & attempted
+        prev_pending = self._forecast_settle_pending.get(domain, set())
+        if pending - prev_pending:
+            logger.info(
+                "signal settle: %d contract(s) PENDING (domain=%s) — settlement truth "
+                "not yet available; retried every sweep, never counted toward "
+                "dead-letter (newly pending: %s)",
+                len(pending),
+                domain,
+                sorted(pending - prev_pending)[:5],
+            )
+        self._forecast_settle_pending[domain] = set(pending)
         misses = self._forecast_settle_misses.setdefault(domain, {})
         for cid in attempted:
-            if cid in resolved:
+            if cid in resolved or cid in pending:
                 misses.pop(cid, None)
                 continue
             n_miss = misses.get(cid, 0) + 1
