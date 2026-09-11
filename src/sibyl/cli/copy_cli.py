@@ -97,6 +97,48 @@ def _restore_copy_realized_cents(state_path: Path) -> int:
     return checkpoint
 
 
+def _copy_equity_cents(
+    *,
+    bankroll_cents: int,
+    realized_cents: int,
+    positions: dict[str, int],
+    entries: dict[str, tuple[int, float, str]],
+    marks: dict[str, int],
+) -> int:
+    """The copy book's equity right now: bankroll + realized + the open book marked.
+
+    Module level and pure so the arithmetic can be driven directly. It is the
+    number handed to :meth:`RiskManager.update_equity`, which is where the kill
+    switch's daily-loss and drawdown conditions are evaluated — so an error here
+    is an error in whether Layer 1 can trip at all.
+
+    ``positions`` is read at call time, which is the whole point. The first
+    version of this fix added the open book from a cell refreshed only on the
+    60s heartbeat, so at the per-exit sync a just-closed position was counted
+    twice — once inside ``realized_cents`` and again as a stale mark. After a
+    winning exit that OVERSTATES equity and delays a real trip, the fail-open
+    direction. The exit path pops the token before persisting, so reading the
+    live dict excludes it.
+
+    A token with no entry or no mark contributes nothing: unmarked is marked at
+    its own entry, the conservative reading of "not yet quoted". Quantities at
+    or below zero are skipped — this book is long-only in units, with direction
+    carried by the ``"BUY"``/``"SELL"`` leg in ``entries``.
+    """
+    total = bankroll_cents + realized_cents
+    for token_id, quantity in positions.items():
+        if quantity <= 0:
+            continue
+        entry = entries.get(token_id)
+        if entry is None:
+            continue
+        entry_cents, _, side_str = entry
+        mark_cents = marks.get(token_id, entry_cents)
+        delta = mark_cents - entry_cents if side_str == "BUY" else entry_cents - mark_cents
+        total += delta * quantity
+    return total
+
+
 def _write_copy_state(
     state_path: Path,
     *,
@@ -435,14 +477,29 @@ def copy_run_impl(
     # What this ladder actually enforces for THIS book — stated because the
     # replaced banner said "layers 2-6 enforced" and three of those five layers
     # have no input on this path:
-    #   L1 kill switch    REAL — daily loss / drawdown / consecutive errors, fed
-    #                     by `_sync_risk_equity()` below on every exit and every
-    #                     60s heartbeat. Without that producer the equity never
-    #                     moves and L1 can never trip.
-    #   L2 position limits REAL — per-contract size, total exposure, correlation,
-    #                     evaluated against the executor's live book (passed in).
+    #   L1 kill switch    PARTLY REAL — daily loss and drawdown only. Both are
+    #                     evaluated inside `update_equity`, which `_sync_risk_equity()`
+    #                     below calls on every exit and every 60s heartbeat;
+    #                     without that producer the equity never moves and
+    #                     neither can trip. The switch's THIRD condition,
+    #                     consecutive errors, has no producer here — nothing on
+    #                     this path calls `record_error` (`rg -n record_error
+    #                     src/sibyl/cli/copy_cli.py src/sibyl/execution/copy_trade_executor.py`
+    #                     is empty) — so `max_consecutive_errors` is configured
+    #                     and unfed. The latch is also in-process only: it is not
+    #                     checkpointed and a restart clears it.
+    #   L2 position limits REAL — per-contract size and total exposure, evaluated
+    #                     against the executor's live book (passed in). Measured
+    #                     on the production config (bankroll 10_000c): a 10-lot
+    #                     at 50c passes on an empty book and is BLOCKED, not
+    #                     scaled, at the 5_000c exposure ceiling. Correlation is
+    #                     configured but cannot bind here: every `Position` this
+    #                     book holds is tagged `domain="copy"` while each signal
+    #                     carries the Polymarket title classifier's domain.
     #   L3 liquidity      INERT — the copy path has no order book to hand it, and
-    #                     `check_signal(orderbook=None)` passes through.
+    #                     `LiquidityGate.check` returns
+    #                     `LiquidityCheckResult(approved=True, reason="no_orderbook")`
+    #                     when `orderbook is None`.
     #   L4 feature health INERT by opt-out — no feature groups are configured
     #                     because this book has no feature pipeline (leader-driven
     #                     signals, not model scores).
@@ -450,6 +507,14 @@ def copy_run_impl(
     #                     guarded by `and self._<gate> is not None`.
     # `enforce_*` stay True: setting one False trips RiskManager's own
     # SIBYL_RISK_OVERRIDE refusal, which is the correct fail-closed behaviour.
+    #
+    # Thresholds come from `load_config(None)` — the system/user/project cascade,
+    # NOT the `--config` TOML this book is started with. That TOML declares no
+    # `[risk]` section (only `[executor]` and `[monitor]`), so nothing is being
+    # dropped today; routing it through `load_config` would only collide its
+    # `[monitor]` table with an unrelated schema and log "unknown keys ignored".
+    # Said here so the next reader does not assume the book's own file tunes the
+    # ladder: adding a `[risk]` section to it would silently do nothing.
     from sibyl.config.loader import load_config
     from sibyl.markets.base import Position, Side
     from sibyl.risk.kill_switch import KillSwitchConfig
@@ -545,10 +610,18 @@ def copy_run_impl(
         if not r.approved:
             return (False, r.reason or "blocked")
         # `risk_check_fn` returns `(bool, str)` and has no way to say "reduce
-        # to N", while the ladder reduces quantity in place (position limits,
-        # liquidity scaling) and the executor books its OWN `quantity` after
-        # this returns. Approving a reduction would therefore book the full
-        # size the ladder just refused — fail-open. Block instead.
+        # to N", while the ladder can reduce quantity in place and the executor
+        # books its OWN `quantity` after this returns. Approving a reduction
+        # would therefore book the full size the ladder just refused —
+        # fail-open. Block instead.
+        #
+        # Liveness cost, measured rather than assumed: on the production config
+        # the only layer that could reduce here is L2 (L3 is inert, so its
+        # scaling never fires), and L2 BLOCKS at the exposure ceiling instead of
+        # scaling — a 10-lot at 50c against a 10_000c bankroll passes unreduced
+        # on an empty book and is refused outright at 5_000c held. So this branch
+        # is a backstop for paths that do scale, not the thing that gates the
+        # book's normal flow.
         if r.signal.quantity < s.quantity:
             return (
                 False,
@@ -597,29 +670,49 @@ def copy_run_impl(
         paper_wins: list[int] = [0]
         last_unrealized: list[int] = [0]
 
+        # Latest mid per token, refreshed from the IPC signals each cycle. It
+        # exists so the equity handed to the kill switch and the equity written
+        # to the checkpoint are computed by ONE function instead of two copies of
+        # the same loop.
+        last_marks: dict[str, int] = {}
+
+        def _equity_now() -> int:
+            """The book's equity at this instant, via the module-level function."""
+            return _copy_equity_cents(
+                bankroll_cents=exec_cfg.bankroll_cents,
+                realized_cents=paper_realized_cents[0],
+                positions=executor._positions,
+                entries=executor._position_entries,
+                marks=last_marks,
+            )
+
+        def _unrealized_now() -> int:
+            """Just the open-book mark, for the stats line and the checkpoint."""
+            return _equity_now() - exec_cfg.bankroll_cents - paper_realized_cents[0]
+
         def _sync_risk_equity() -> None:
             """Feed the book's current equity to the kill switch (Layer 1).
 
-            Layer 1 only reads ``is_triggered``; the daily-loss and drawdown
-            conditions are evaluated inside ``update_equity``. Nothing on this
-            path is a ``LiveTrader``, which is the only other caller, so without
-            this the switch's equity would sit at its construction value forever
-            and no trip could ever fire — a gate wired to a producer that does
-            not exist.
+            Layer 1 itself only reads ``is_triggered``; the daily-loss and
+            drawdown conditions are evaluated inside ``update_equity``, whose
+            only other callers in this tree are ``execution/live_trader.py`` and
+            ``backtesting/walk_forward_live.py``. The copy loop is neither, so
+            without this call the switch's equity would sit at its construction
+            value forever and neither condition could ever fire.
 
-            Equity is the same basis the switch was seated on: the post-TOML
-            bankroll it was constructed with, plus realized, plus the last
-            marked unrealized.
+            Equity is on the basis the switch was seated on: the post-TOML
+            bankroll it was constructed with, plus cumulative realized, plus the
+            open book marked right now.
             """
             event = risk_manager.update_equity(
-                current_equity_cents=(
-                    exec_cfg.bankroll_cents + paper_realized_cents[0] + last_unrealized[0]
-                ),
+                current_equity_cents=_equity_now(),
                 positions_open=executor.active_position_count,
             )
             if event is not None:
+                # Not a halt at this instant: the switch has LATCHED, and Layer 1
+                # turns that into a block on the next and every later signal.
                 log.error(
-                    "KILL SWITCH TRIPPED — copy book halted",
+                    "KILL SWITCH LATCHED — every later copy signal will be blocked at Layer 1",
                     reason=event.reason,
                     trigger_value=event.trigger_value,
                     threshold=event.threshold,
@@ -635,11 +728,22 @@ def copy_run_impl(
             The equity sync rides the same three moments deliberately: one
             wiring site cannot drift from the checkpoint the way two would, and
             it runs AFTER the durable write so a fault in the risk layer can
-            never cost an already-earned checkpoint. It is not wrapped in its
-            own ``except`` — the executor cycle's handler is the only thing that
-            would catch it, and it logs a traceback rather than hiding one.
-            Note this is the DETECTION half: a trip is not an exception, it
-            latches ``is_triggered``, and Layer 1 then blocks every later signal.
+            never cost an already-earned checkpoint.
+
+            What catches a raise from the sync differs by call site, and the
+            three are not alike: the per-exit and 60s-heartbeat calls sit inside
+            the executor cycle's ``except Exception: log.exception("Executor
+            cycle failed")``, so a fault there is logged and the loop continues
+            with the switch's equity one cycle stale; the shutdown call in
+            ``finally`` has NO handler, so a fault there leaves the process
+            non-zero and, if the TaskGroup was already unwinding, becomes the
+            propagating exception with the original kept as ``__context__``.
+
+            A trip is not a raise. ``update_equity`` returns an event and latches
+            ``is_triggered``; Layer 1 turns that into a block on every later
+            signal. The latch is in-process only — it is not in the checkpoint
+            (``kill_switch_active`` there is the executor's own separate cutout,
+            ``executor.stats``) and nothing restores it, so a restart clears it.
             """
             st = executor.stats
             _write_copy_state(
@@ -793,27 +897,20 @@ def copy_run_impl(
                     if now - last_stats > stats_interval:
                         last_stats = now
                         st = executor.stats
-                        unrealized = 0
-                        for tid, qty in executor._positions.items():
-                            if qty <= 0:
-                                continue
-                            ent = executor._position_entries.get(tid)
-                            if ent is None:
-                                continue
-                            ep, _, sd = ent
-                            cp = ep
-                            if ipc_path.exists():
-                                for s in raw_signals:
-                                    if s.get("token_id") == tid:
-                                        cp = (
-                                            s.get("current_yes_bid", ep)
-                                            + s.get("current_yes_ask", ep)
-                                        ) // 2
-                                        break
-                            if sd == "BUY":
-                                unrealized += (cp - ep) * qty
-                            else:
-                                unrealized += (ep - cp) * qty
+                        # Refresh the shared mark table, then mark through the
+                        # SAME function the kill-switch sync uses. Two copies of
+                        # this loop is how the stale-mark defect got in.
+                        if ipc_path.exists():
+                            for s in raw_signals:
+                                tid = s.get("token_id")
+                                ent = executor._position_entries.get(tid) if tid else None
+                                if tid is None or ent is None:
+                                    continue
+                                ep = ent[0]
+                                last_marks[tid] = (
+                                    s.get("current_yes_bid", ep) + s.get("current_yes_ask", ep)
+                                ) // 2
+                        unrealized = _unrealized_now()
                         total_pnl = paper_realized_cents[0] + unrealized
                         wr = (
                             f"{paper_wins[0] / paper_trades[0] * 100:.0f}%"

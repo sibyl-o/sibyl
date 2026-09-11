@@ -111,12 +111,14 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Captured:
     return cap
 
 
-def _toml(tmp_path: Path, **executor_overrides: Any) -> str:
+def _toml(tmp_path: Path, monitor: dict[str, Any] | None = None, **executor_overrides: Any) -> str:
     """Write a copy-trader TOML and return its path."""
     body = ["[executor]", "dry_run = true"]
     for k, v in executor_overrides.items():
         body.append(f"{k} = {json.dumps(v)}")
     body += ["", "[monitor]", "track_top_n = 5"]
+    for k, v in (monitor or {}).items():
+        body.append(f"{k} = {json.dumps(v)}")
     p = tmp_path / "copy.toml"
     p.write_text("\n".join(body) + "\n")
     return str(p)
@@ -339,12 +341,14 @@ def test_the_kill_switch_equity_is_actually_fed(
 ) -> None:
     """A gate whose producer was never wired is dead on arrival.
 
-    Layer 1 only reads `is_triggered`; the daily-loss and drawdown conditions
-    live in `update_equity`, whose only other callers are `LiveTrader` and the
-    backtester. Nothing on the copy path is either, so without an explicit sync
-    the switch's equity sits at its construction value forever and no trip can
-    fire. This drives the real `_run()` loop for one cycle and asserts the call
-    happened with the right equity.
+    Layer 1 itself only reads `is_triggered`; the daily-loss and drawdown
+    conditions live in `update_equity`, whose only other callers are
+    `execution/live_trader.py` and `backtesting/walk_forward_live.py`. Nothing on
+    the copy path is either, so without an explicit sync the switch's equity sits
+    at its construction value forever and no trip can fire. This drives the real
+    `_run()` loop for one cycle and asserts the call happened at all; the two
+    tests after it pin the VALUE, which this one cannot (nothing has traded, so
+    every addend is zero and the assertion below survives dropping them).
     """
     import asyncio
     import os
@@ -384,6 +388,225 @@ def test_the_kill_switch_equity_is_actually_fed(
     # Nothing traded, so equity is exactly the post-TOML bankroll the switch was
     # seated on. Asserting the literal pins the basis, not just the call.
     assert harness.equity_updates[0]["current_equity_cents"] == 50_000
+    # The position count is a real argument, not a placeholder.
+    assert harness.equity_updates[0]["positions_open"] == 0
+
+
+def test_the_equity_formula_carries_realized_and_a_signed_live_mark() -> None:
+    """Pins the COMPOSITION of the equity number, which the loop test cannot.
+
+    `test_the_kill_switch_equity_is_actually_fed` runs with nothing traded, so
+    every addend is zero and dropping a term from the expression leaves it green
+    — a surviving mutation the panel named. `_copy_equity_cents` is module-level
+    precisely so the arithmetic can be driven with all three terms non-zero and
+    both legs signed.
+    """
+    # A closed loser (-700) plus one open BUY: 10 @ 40c marked 55c -> +150c.
+    assert (
+        copy_cli._copy_equity_cents(
+            bankroll_cents=10_000,
+            realized_cents=-700,
+            positions={"0xopen": 10},
+            entries={"0xopen": (40, 0.0, "BUY")},
+            marks={"0xopen": 55},
+        )
+        == 10_000 - 700 + 150
+    )
+    # A SELL leg marks the other way: 10 @ 60c marked 45c is also +150c.
+    assert (
+        copy_cli._copy_equity_cents(
+            bankroll_cents=10_000,
+            realized_cents=0,
+            positions={"0xshort": 10},
+            entries={"0xshort": (60, 0.0, "SELL")},
+            marks={"0xshort": 45},
+        )
+        == 10_000 + 150
+    )
+    # An unquoted token is marked at its own entry: zero contribution, not a
+    # guess in either direction.
+    assert (
+        copy_cli._copy_equity_cents(
+            bankroll_cents=10_000,
+            realized_cents=0,
+            positions={"0xunquoted": 7},
+            entries={"0xunquoted": (33, 0.0, "BUY")},
+            marks={},
+        )
+        == 10_000
+    )
+
+
+def test_an_exit_is_not_counted_twice_in_the_equity_that_feeds_layer_one() -> None:
+    """The defect the panel found in the first version of this PR.
+
+    The exit path does `paper_realized_cents[0] += pnl`, pops the token from the
+    executor's book, and only then persists. The first version fed the switch a
+    `last_unrealized` cell written solely on the 60s heartbeat, so at that moment
+    the closed position sat in BOTH the realized total and the stale mark. After
+    a winning exit that overstates equity and delays a real daily-loss or
+    drawdown trip — the fail-open direction. Reading the live book at call time
+    is the fix, and this is the test that notices.
+    """
+    book = {"0xwinner": 10}
+    entries = {"0xwinner": (40, 0.0, "BUY")}
+    marks = {"0xwinner": 90}
+
+    before = copy_cli._copy_equity_cents(
+        bankroll_cents=10_000, realized_cents=0, positions=book, entries=entries, marks=marks
+    )
+    assert before == 10_500  # +500c unrealized on an open winner
+
+    # The exit, exactly as the loop performs it: book the realized, drop the token.
+    book.pop("0xwinner")
+    entries.pop("0xwinner")
+    after = copy_cli._copy_equity_cents(
+        bankroll_cents=10_000, realized_cents=500, positions=book, entries=entries, marks=marks
+    )
+    assert after == 10_500, "the closed position is counted as realized AND as an open mark"
+    assert after == before, "an exit at the mark must not move equity at all"
+
+
+def test_the_loop_hands_the_switch_the_live_book_not_a_snapshot(
+    harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The wiring half: the formula above must be fed the CURRENT dicts.
+
+    Seeds restored realized P&L and an open position from inside the running
+    loop, then lets the shutdown sync fire, so the assertion covers both terms
+    arriving from live state rather than from constants.
+    """
+    import asyncio
+    import os
+    import signal as _sig
+
+    monkeypatch.setattr(copy_cli, "_write_copy_state", lambda p, **kw: None)
+    monkeypatch.setattr(copy_cli, "_restore_copy_realized_cents", lambda _p: -700)
+
+    from sibyl.domains.crypto import polymarket_wallet_monitor as pwm
+
+    class _SeedingMonitor:
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            pass
+
+        async def run_once(self) -> None:
+            executor = harness.executors[0]
+            executor._positions["0xheld"] = 4
+            executor._position_entries["0xheld"] = (25, 0.0, "BUY")
+            os.kill(os.getpid(), _sig.SIGTERM)
+
+    monkeypatch.setattr(pwm, "PolymarketWalletMonitor", _SeedingMonitor)
+    monkeypatch.setattr(asyncio, "run", _REAL_ASYNCIO_RUN, raising=True)
+
+    copy_cli.copy_run_impl(
+        config=_toml(tmp_path),
+        bankroll=10_000,
+        kelly_cap=0.12,
+        min_convergence=1,
+        top_n=5,
+        poll=0.01,
+        ipc_dir=str(tmp_path / "ipc"),
+        live=False,
+    )
+
+    last = harness.equity_updates[-1]
+    # 10_000 bankroll - 700 restored realized + 0 (held token has no quote yet).
+    assert last["current_equity_cents"] == 9_300
+    assert last["positions_open"] == 1, "positions_open is a live count, not a constant"
+
+
+def test_a_real_exit_through_the_loop_does_not_double_count_into_layer_one(
+    harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The regression test for the folded defect, driven end to end.
+
+    The unit test above pins the arithmetic; this one pins that the loop cannot
+    reintroduce the stale cell. It runs two real executor cycles:
+
+      cycle 1 — position open and marked at 90c. The heartbeat fires (last_stats
+                starts at 0.0), so any cached-unrealized implementation records
+                +500c here.
+      cycle 2 — the position exits at the mark. Realized becomes +500c and the
+                token is popped, so the book is empty and equity must be 10_500.
+                An implementation that added a cached unrealized would report
+                11_000 — the same +500c counted as realized and as an open mark.
+
+    That divergence is the whole defect, and it only appears at a per-exit sync
+    that follows a heartbeat, which is why neither the pure-function test nor the
+    shutdown-only tests can see it.
+    """
+    import asyncio
+    import os
+    import signal as _sig
+
+    monkeypatch.setattr(copy_cli, "_write_copy_state", lambda p, **kw: None)
+    monkeypatch.setattr(copy_cli, "_shadow_ledger_copy_realized", lambda *a, **k: None)
+
+    ipc = tmp_path / "ipc"
+    ipc.mkdir()
+    # A quote for the held token. It is deliberately NOT a well-formed
+    # LeaderSignal, so `LeaderSignal(**...)` raises and the loop skips execution
+    # — but the raw dict still feeds the mark table, which is what we want.
+    (ipc / "leader_signals.json").write_text(
+        json.dumps(
+            {"signals": [{"token_id": "0xheld", "current_yes_bid": 88, "current_yes_ask": 92}]}
+        )
+    )
+
+    calls: list[int] = []
+
+    def _exit_on_the_second_cycle(token_id: str, price: int, ttr: float) -> dict | None:
+        calls.append(1)
+        if len(calls) == 1:
+            return None  # cycle 1: hold, let the heartbeat mark the book
+        return {"quantity": 10, "exit_price_cents": 90, "reason": "test_exit"}
+
+    from sibyl.domains.crypto import polymarket_wallet_monitor as pwm
+
+    class _SeedingMonitor:
+        """Seeds the book on its first tick, then ends the run once the exit fired.
+
+        Shutdown has to come from here, not from the exit stub: after the exit
+        the token is popped, so the exit-management loop has nothing to iterate
+        and `should_exit_position` is never called again.
+        """
+
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            pass
+
+        async def run_once(self) -> None:
+            executor = harness.executors[0]
+            if not calls and "0xheld" not in executor._positions:
+                executor._positions["0xheld"] = 10
+                executor._position_entries["0xheld"] = (40, 0.0, "BUY")
+                monkeypatch.setattr(executor, "should_exit_position", _exit_on_the_second_cycle)
+            elif len(calls) >= 2 and not executor._positions:
+                os.kill(os.getpid(), _sig.SIGTERM)
+
+    monkeypatch.setattr(pwm, "PolymarketWalletMonitor", _SeedingMonitor)
+    monkeypatch.setattr(asyncio, "run", _REAL_ASYNCIO_RUN, raising=True)
+
+    copy_cli.copy_run_impl(
+        config=_toml(
+            tmp_path, monitor={"priority_poll_interval_s": 0.01}, enable_exit_management=True
+        ),
+        bankroll=10_000,
+        kelly_cap=0.12,
+        min_convergence=1,
+        top_n=5,
+        poll=0.01,
+        ipc_dir=str(ipc),
+        live=False,
+    )
+
+    fed = [u["current_equity_cents"] for u in harness.equity_updates]
+    assert len(fed) >= 2, f"expected a heartbeat sync and a per-exit sync, got {fed}"
+    assert fed[0] == 10_500, f"cycle-1 heartbeat should mark the open winner: {fed}"
+    assert fed[1] == 10_500, (
+        f"cycle-2 per-exit sync double-counted the closed position: {fed} "
+        "(11_000 means realized and a stale mark are both being added)"
+    )
+    assert all(v == 10_500 for v in fed), f"equity drifted across syncs: {fed}"
 
 
 def test_the_equity_sync_runs_after_the_durable_write(
@@ -482,6 +705,65 @@ def test_the_banner_does_not_promise_layers_that_have_no_input(harness: _Capture
     assert rm.config.enforce_position_limits is True
     assert rm.config.enforce_cvar_gate is True
     assert rm.config.enforce_feature_health is True
+
+
+def test_the_printed_banner_says_which_layers_are_inert(
+    harness: _Captured, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The banner string itself, not just the state behind it.
+
+    The test above asserts RiskManager internals and never reads stdout, so
+    restoring the old "layers 2-6 enforced" line stayed green — a surviving
+    mutation the panel named. The operator reads the line, not the internals.
+    """
+    _run_cli()
+    printed = capsys.readouterr().out
+
+    assert "L1 kill switch" in printed
+    assert "L2 position limits" in printed
+    assert "inert" in printed
+    # The specific false promise this PR deleted must not come back.
+    assert "layers 2-6 enforced" not in printed
+
+
+def test_open_positions_carries_each_leg_to_the_side_the_ladder_reads(
+    harness: _Captured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`"BUY"`/`"SELL"` in the executor's tuple -> `Side` on the `Position`.
+
+    `test_position_limits_see_the_executors_open_book` only saturates the book
+    and checks the refusal, so mapping every leg to `Side.YES` survived it. A
+    short leg booked as long is a sign error in whatever the ladder nets.
+    """
+    _run_cli()
+    executor = harness.executors[0]
+    rm = harness.risk_managers[0]
+
+    executor._positions["0xlong"] = 3
+    executor._position_entries["0xlong"] = (30, 0.0, "BUY")
+    executor._positions["0xshort"] = 4
+    executor._position_entries["0xshort"] = (70, 0.0, "SELL")
+    # A zero-quantity token and one with no entry row are both dropped.
+    executor._positions["0xclosed"] = 0
+    executor._position_entries["0xclosed"] = (50, 0.0, "BUY")
+    executor._positions["0xorphan"] = 5
+
+    seen: list[Any] = []
+    real_check = rm.check_signal
+
+    def _spy(signal: Any, *a: Any, **kw: Any) -> Any:
+        seen.append(kw.get("positions"))
+        return real_check(signal, *a, **kw)
+
+    monkeypatch.setattr(rm, "check_signal", _spy)
+    harness.executor_kwargs[0]["risk_check_fn"](_signal_dict())
+
+    passed = {p.contract_id: p for p in seen[0]}
+    assert set(passed) == {"0xlong", "0xshort"}
+    assert passed["0xlong"].side is Side.YES
+    assert passed["0xshort"].side is Side.SELL
+    assert passed["0xshort"].quantity == 4
+    assert passed["0xshort"].avg_entry_cents == 70
 
 
 def test_the_adapter_maps_sides_the_way_the_executor_emits_them(
