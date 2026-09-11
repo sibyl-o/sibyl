@@ -719,19 +719,34 @@ met — v18 is blocked on a gate whose producer does not exist. Same class as
 
 ### 10.1 Out of scope, and why — the canonical fee function
 
-The venue citation above establishes a fee identity, not a bug: for **taker fills
+The venue citation above establishes a fee identity, not a bug: for **taker buys
 compared on the order aggregate at integer-cent prices**, `kalshi_fee_cents` is
 **exactly** the venue's net fee for a **non-direct** member (0 mismatches over
 198,000 price × size pairs, re-run independently 2026-09-11 and extended clean to
 `C=1..2500`, which covers `max_leg_cents = 2_500` at 1¢) and **over-charges a
-direct member by up to ~7.1× at cheap tails.** The domain is part of the claim:
+direct member by up to 14.29× — at 1¢ *and* at 99¢, both at C=1.** An earlier
+draft of this sentence said "up to ~7.1× at cheap tails", which is the value at
+2¢ and is not the maximum; the argmax over the same grid is:
+
+    MAX direct-member over-charge ratio over p=1..99 x C=1..2500: 14.2857x at p=1c C=1
+     p   raw($)      direct_aligned($)  repo($)   ratio
+      1  0.000693    0.0007             0.01      14.2857x
+      2  0.001372    0.0014             0.01      7.1429x
+     99  0.000693    0.0007             0.01      14.2857x
+    MAX residual: $0.0099 at p=99c C=2482
+
+"At cheap tails" was also wrong on its face: `p·(100−p)` is symmetric, so the
+**expensive** tail is taxed identically in ratio terms — 99¢ is as bad as 1¢.
+The domain is part of the claim:
 maker/rebate legs, sell-side alignment, off-grid prices and multi-fill orders
 were not checked. Which tier we are is unrecorded. Fixing the function is
 therefore conditional on an answer we do not have — and under the non-direct
 answer "fixing" it would *introduce*
 the error rather than remove it. Either way it is a materially wider change than
-the RV gate and is not attempted here. Its blast radius is the same set of call
-sites under either tier:
+the RV gate and is not attempted here. Its blast radius is the same under either
+tier — and as of 2026-09-11 this table is no longer a pure *caller* list: the
+last row is a fee path that never calls the function, which is why a
+caller-inventory had missed it:
 
 | Consumer | Site | Why it matters |
 |---|---|---|
@@ -739,7 +754,7 @@ sites under either tier:
 | Execution cost model | `trade_executor.py:233` — and it passes `n=1`, the *same* defect as the RV gate | Every cost estimate on the Kalshi path |
 | RV soak booking | `run_crypto_rv_soak.py:323` | The instrument this spec's §10 fix serves |
 | **Six private re-implementations** | `paper_economics_live.py:44`, `paper_mm_kalshi.py:42`, `paper_vrp.py:54`, `paper_edge_harvester.py:45`, `crypto_edge_scan.py:27`, `economics_edge_scan.py` | Each a separate `def kalshi_fee_cents(price_cents: float)` with a **different signature** — no contract count at all. A money function duplicated six ways. (`economics_edge_scan.py` was missing from this list until 2026-09-11, so the row said "Six" over five paths; `rg -c "def kalshi_fee_cents" -g '*.py'` returns six under `scripts/`.) |
-| **A flat-constant fee path — not a caller, which is why a grep missed it** | `execution/maker_taker.py:6,43,49` | *"Kalshi fees are flat 1 cent/side (no maker/taker differential)"*, `fee_cents: float = 1.0`, used in both `taker_ev` and `maker_ev`. It never calls `kalshi_fee_cents`, so a caller-inventory does not reach it. At 50¢ the schedule is 1.75¢/contract against this 1¢, and the constant does not vary with price or size — the one-lot whole-cent assumption §10 exists to correct, frozen as a default. Added 2026-09-11. |
+| **A flat-constant fee path — not a caller, which is why a grep missed it** | `execution/maker_taker.py:6,43,49` | *"Kalshi fees are flat 1 cent/side (no maker/taker differential)"*, `fee_cents: float = 1.0`, used in both `taker_ev` and `maker_ev`. It never calls `kalshi_fee_cents`, so a caller-inventory does not reach it. At 50¢ the raw schedule is 1.75¢/contract (2¢ at one lot after the `ceil`) against this 1¢, and the constant does not vary with price or size — the one-lot whole-cent assumption §10 exists to correct, frozen as a default. Added 2026-09-11. |
 
 Two reasons to keep it separate rather than fold it in:
 

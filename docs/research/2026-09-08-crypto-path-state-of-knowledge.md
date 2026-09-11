@@ -139,12 +139,14 @@ decorative: the venue's own worked example prices a fill at `$0.055`, off the
 integer-cent grid, and there `ceil_cent(fee)` is `$0.01` while the aligned net
 fee is `$0.005`.
 
-**So, for taker fills priced on the order aggregate at integer-cent prices,
+**So, for taker BUYS priced on the order aggregate at integer-cent prices,
 `kalshi_fee_cents` is correct for a non-direct member and over-charges a direct
 member.** The domain belongs in the sentence, not after it: this is the form most
 likely to be cited alone, and without those words it blesses the function for
 maker fills, sells, off-grid prices and multi-fill orders, none of which were
-checked. Two things are therefore conditional, not one — **which tier we are**,
+checked. *("taker fills" was the first attempt at this sentence and still
+blessed taker **sells** — the venue's worked example is a buy, and the sell-side
+alignment direction was never varied. The word doing the work is "buys".)* Two things are therefore conditional, not one — **which tier we are**,
 and **whether a fill is in the tested domain.** Inside the domain, both halves
 are established. Consequently: the "structural floor" table is the net account cost
 under the non-direct reading; the "cheap-tail inversion" — the claim that the
@@ -377,10 +379,18 @@ this document omitted them, which would have removed the only predecessor
 measurement that cuts *against* §4-D's framing from the record that replaces it.
 
 They do not conflict, and the reconciliation does not depend on the refuted
-frozen-vol story: **99.1% of brackets are NO-side and do not hit**, so confident
-NO is easy and is where the entire Brier advantage comes from — which is exactly
-why a constant does it better. A Brier edge over the market that a constant
-beats is **not evidence of forecast skill**; it is evidence about the base rate.
+frozen-vol story — but the reconciliation is **#1997's own, carried here, not
+re-derived**: *"99.1% of brackets are NO-side and do not hit. Being confidently
+NO on those is easy, and it is where the entire Brier advantage comes from —
+which is exactly why a constant does it better."* Take the strength from that
+provenance: the 99.1% share carries the same no-as-of defect as the two scores,
+and **"the entire Brier advantage" is a decomposition nobody has published** —
+no per-side or per-bucket split of the Brier *difference* exists in the record,
+and the NO-side share dominating the *score* at 99.1% does not by itself
+establish that it dominates the *advantage*. What does hold without any
+decomposition, from `skill = −0.0577` alone: a Brier edge over the market that a
+constant base-rate predictor beats is **not evidence of forecast skill**; it is
+evidence about the base rate.
 Read with §4-D: the Brier is a corpus-wide score dominated by the NO-side
 majority, while §4-D is the 0–10¢ YES bucket, so "the model out-scores the
 market" and "the model is off by 36pp where the market is off by 1.5pp" are
@@ -448,7 +458,11 @@ unsurprising, not an independent proof of it.
 account cost exactly; for a direct member (balance aligned to `$0.0001`) it
 over-charges — **7.14×** at (2¢, n=1), 1.59× at 10¢, 1.14× at 50¢, ~1.02× at
 (2¢, n=50), each measured against that member's *aligned* net fee rather than the
-unrounded rate no tier pays. **The tier is unrecorded and is the open question.**
+unrounded rate no tier pays. **The worst case is not 2¢:** the argmax over
+`p=1..99 × C=1..2500` is **14.29× at 1¢ — and identically at 99¢**, because
+`p·(100−p)` is symmetric, so the expensive tail is taxed the same in ratio terms
+as the cheap one. The largest absolute residual is `$0.0099`, at (99¢, C=2482).
+**The tier is unrecorded and is the open question.**
 
 **Tier-independent — the schedule's own gradient.** Raw fee as a fraction of
 stake is `0.0007 · (100 − p)` — i.e. `0.07 · (100 − p)` **percent**: 6.86% at 2¢,
@@ -557,11 +571,15 @@ to `kalshi_fee_cents`** ever since. Therefore:
   archaeology.** #1995 file 1 asserted it as one of its "three fee models and
   two are wrong", and unlike that file's `KalshiCostModel` claim (stale by 27
   days, §5) this one is still true. It is the whole-cent one-lot assumption R2
-  spends its length on, frozen as a default: at 50¢ the schedule charges 1.75¢
-  per contract against this constant's 1¢, and the constant does not vary with
-  price or size at all. It is **not** in §10.1's blast-radius table, which
-  catalogues callers of `kalshi_fee_cents` — and this file never calls it, which
-  is exactly why a grep-driven inventory misses it. Recorded here, not fixed.
+  spends its length on, frozen as a default: at 50¢ the raw schedule charges
+  **1.75¢** per contract — **2¢ at one lot after the `ceil`** — against this
+  constant's 1¢, and the constant does not vary with price or size at all.
+  (Both figures are given because the constant is size-invariant, so the raw
+  rate is the like-for-like comparison, while 2¢ is what a one-lot order
+  actually pays.) It **was not** in §10.1's blast-radius table, which
+  catalogued *callers* of `kalshi_fee_cents` — and this file never calls it,
+  which is exactly why a grep-driven inventory missed it; **this PR adds it**,
+  so that table is no longer a caller list. Recorded and catalogued, not fixed.
 
 ### 4-C. The freshness gap, re-argued without the death claim
 
