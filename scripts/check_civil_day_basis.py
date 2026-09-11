@@ -195,7 +195,9 @@ def _load_baseline(
 
 class _Visitor(ast.NodeVisitor):
     def __init__(self, path: str, lines: list[str]) -> None:
-        self.path, self.lines, self.found = path, lines, []
+        self.path = path
+        self.lines = lines
+        self.found: list[Finding] = []
 
     def _snip(self, node: ast.AST) -> str:
         i = getattr(node, "lineno", 1) - 1
