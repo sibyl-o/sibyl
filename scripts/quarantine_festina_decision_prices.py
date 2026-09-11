@@ -104,8 +104,9 @@ settlements arrive.
 
 THAT MEASUREMENT DECAYS, so the script RE-TAKES IT rather than restating it.
 ``_COUNT_SETTLED_IN_POPULATION`` counts the settled rows in the population on
-every run and the report prints the number; a non-zero count WARNs that the
-no-purge rationale above no longer holds. This is the panel's highest-agreement
+every FLAGGING run — ``--restore`` returns before the scan — and the report
+prints the number; a non-zero count WARNs that the no-purge rationale above no
+longer holds. This is the panel's highest-agreement
 finding (round 1, four legs independently): the earlier version of this file
 logged "every row in this population has settled_at IS NULL" unconditionally
 after every ``--execute`` — a 2026-09-11 measurement presented as a live
@@ -121,12 +122,23 @@ clause at all.
 OPERATIONAL
 -----------
 Idempotent. ``_COUNT_TO_FLAG`` and ``_FLAG`` each append ``AND NOT
-COALESCE(quarantined, FALSE)`` to ``_POPULATION`` (the clause is NOT part of
-``_POPULATION`` itself — the derived ``_COUNT_PRESERVED_*`` reports deliberately
-do not carry it), so a second pass flags zero. TWO mechanisms give that, not
-one: the ``_FLAG`` guard clause, and the ``if not to_flag: return 0`` early
-return. Mutating either alone leaves the property standing — which is why the
-mutation test kills BOTH at once. (062's note that "a row may legitimately be
+COALESCE(quarantined, FALSE)`` to ``_POPULATION``, so a second pass flags zero.
+The clause is not part of ``_POPULATION`` itself because each derived report
+needs its OWN answer to "does an already-quarantined row belong in this
+number?", and they do not agree: ``_COUNT_PRESERVED_AFTER_CUTOVER`` carries it
+(a row another pass already excluded needs no "assumed correct" assumption),
+while ``_COUNT_SETTLED_IN_POPULATION`` deliberately does not (a row flagged
+today may still have produced a series point yesterday). Each carries the
+reason at its own definition.
+
+TWO mechanisms give idempotency, not one: the ``_FLAG`` guard clause, and the
+``if not to_flag: return 0`` early return. Mutating either ALONE leaves the
+property standing — the early return absorbs a guard-less ``_FLAG``, and the
+guard absorbs a missing early return — so only removing BOTH turns the re-run
+assertion in ``test_quarantine_excludes_from_scoreboard_and_restore_readmits``
+(per-row ``xmin`` unchanged across a second ``--execute``) red. That is a
+property of the hand-run mutation check; no single test in the suite removes
+both. (062's note that "a row may legitimately be
 quarantined more than once across repeated passes" is about that migration's
 quarantine TABLE, which appends a row per reseed. Here the quarantine is a
 BOOLEAN on the row itself, so the second pass is a no-op by construction, not by
@@ -182,8 +194,9 @@ STRATEGY = EQUITIES_SLATE_STRATEGY
 #: unrecoverable-by-script path the script can create). A ``--reason`` override
 #: was DECLINED as the fix: it would let one operator clear another pass's
 #: quarantine, which is exactly what reason-scoping exists to prevent. Instead
-#: the script LOGS this string verbatim on every run, so the operating record
-#: always carries the key a manual recovery would need.
+#: the script LOGS this string verbatim on every run that reaches the database
+#: (a refused ``--cutover`` returns at exit 2 before the log line), so the
+#: operating record always carries the key a manual recovery would need.
 REASON = "decision_price=prior_session_close (festina resolver basis, PR #2164, migration 052)"
 
 #: Merge instant of ``c5b190df0`` ("fix(festina): the decision price is the
@@ -473,10 +486,16 @@ def main(argv: list[str] | None = None) -> int:
             flagged,
         )
     if n_settled:
+        # `n_settled` counts SETTLED ROWS IN THE POPULATION as of the pre-write
+        # scan — it is not gated on `quarantined` and not restricted to the rows
+        # THIS pass flagged, so it can include rows another pass already
+        # excluded. Calling them "flagged row(s)" overstated what was measured
+        # (panel round 2: Grok, GLM F2, DeepSeek — three legs).
         logger.warning(
-            "model_performance_series: %d flagged row(s) were already settled — points "
-            "built from them BEFORE this pass survive it. Quarantine is a forward guard "
-            "on the reads, not a retraction of what they already produced.",
+            "model_performance_series: %d settled row(s) in this population (as counted by "
+            "the pre-write scan, whoever flagged them) — points built from them BEFORE this "
+            "pass survive it. Quarantine is a forward guard on the reads, not a retraction "
+            "of what they already produced.",
             n_settled,
         )
     else:

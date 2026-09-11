@@ -69,6 +69,19 @@ _PRESERVED_COLUMNS = (
     "contract_id",
 )
 
+#: The settled-in-population count, SPELLED OUT independently of the script.
+#: The fixture's baseline must not be measured with the constant the assertion
+#: is testing, or every predicate change moves both sides at once and the test
+#: cannot fail. Keep this in sync BY HAND — the divergence is the signal.
+_INDEPENDENT_SETTLED_COUNT = (
+    "SELECT count(*) FROM alpha_event_ledger "
+    "WHERE domain = %(domain)s AND strategy = %(strategy)s "
+    "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND market_price_cents IS NOT NULL "
+    "AND created_at < %(cutover)s "
+    "AND settled_at IS NOT NULL"
+)
+
 _INSERT = (
     "INSERT INTO alpha_event_ledger ("
     "  prediction_id, model_id, model_version, domain, strategy, contract_id, "
@@ -76,6 +89,35 @@ _INSERT = (
     "  settled_at, outcome, side_known"
     ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE)"
 )
+
+
+def _undo_suite_stamps(db, pre_stamped: list[str]) -> None:
+    """Clear this script's stamp from every row EXCEPT those that already had it.
+
+    The fixture teardown's actual mechanism, factored out so it is testable
+    rather than merely asserted about — see
+    ``test_the_teardown_undo_spares_a_stamp_that_predates_the_suite``.
+
+    ``script.main(["--restore", "--execute"])`` cannot be used for this: it
+    matches on ``quarantine_reason`` alone, and this suite's stamp is the same
+    string as a real operator's by construction, so it would clear theirs too.
+    """
+    db.execute(
+        "UPDATE alpha_event_ledger SET quarantined = FALSE, quarantine_reason = NULL "
+        "WHERE quarantine_reason = %s AND prediction_id <> ALL(%s::uuid[])",
+        (script.REASON, pre_stamped),
+    )
+
+
+def _stamped_ids(db) -> list[str]:
+    """Every prediction_id currently carrying this script's reason stamp."""
+    return [
+        str(r["prediction_id"])
+        for r in db.fetch_all_dicts(
+            "SELECT prediction_id FROM alpha_event_ledger WHERE quarantine_reason = %s",
+            (script.REASON,),
+        )
+    ]
 
 
 @pytest.fixture
@@ -140,17 +182,23 @@ def bystander(db):
     try:
         yield pid
     finally:
+        # Read the evidence, then ALWAYS clean up, then assert. An assert placed
+        # before the deletes would leak this row on failure; one placed after
+        # them without capturing the value first would report a row that no
+        # longer exists (panel round 2, Grok LOW / Kimi LOW 3).
         row = db.fetch_one(
-            "SELECT COALESCE(quarantined, FALSE) FROM alpha_event_ledger "
+            "SELECT COALESCE(quarantined, FALSE), quarantine_reason FROM alpha_event_ledger "
             "WHERE prediction_id = %s::uuid",
             (pid,),
         )
-        db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
-        db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
-        assert row is not None and row[0] is False, (
-            "the test left a row outside its own fixture quarantined — teardown did not "
-            "undo this script's table-global pass"
-        )
+        try:
+            db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
+            db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
+        finally:
+            assert row is not None and row[0] is False, (
+                "the test left a row outside its own fixture quarantined — teardown did not "
+                f"undo this script's table-global pass; observed {row!r}"
+            )
 
 
 @pytest.fixture
@@ -167,9 +215,21 @@ def seeded(db, bystander):
     restore; a failed assertion (or ^C) mid-test left the stamp behind (panel
     round 1, Grok #1 / GLM F2 / Kimi F6 — three legs, independently).
 
-    So teardown runs ``--restore --execute`` UNCONDITIONALLY first — it is
-    reason-scoped, so it clears exactly this script's stamp and cannot touch
-    another pass's quarantine — and only then deletes the seed rows.
+    THE UNDO IS SCOPED TO WHAT THIS SUITE CAUSED, not to the reason stamp.
+    Round 1 fixed the leak by calling ``main(["--restore", "--execute"])`` here.
+    That over-corrected: ``_RESTORE`` matches on ``quarantine_reason`` alone, so
+    on any database where an OPERATOR has genuinely run this script, merely
+    executing this suite would silently un-quarantine their whole pass — the
+    exact failure the script exists to prevent, performed by its own tests
+    (panel round 2: Grok HIGH, GLM F1, Kimi MEDIUM 1, DeepSeek, Gemini R4 —
+    five legs). Reason-scoping cannot separate this suite's stamp from a real
+    one, because they are the same string by construction.
+
+    So the fixture records which rows ALREADY carried the stamp before it ran,
+    and teardown clears the stamp only from rows outside that set. A genuine
+    operator pass survives the suite; everything the suite stamped is undone,
+    including the table-global rows that are not its own. The seed deletes run
+    in a nested ``finally`` so a failure in the restore cannot leak rows.
     """
     model_id = f"__itest_festina_{uuid.uuid4().hex[:10]}"
     version = 7
@@ -213,10 +273,19 @@ def seeded(db, bystander):
             "AND NOT COALESCE(quarantined, FALSE)",
             script._params(CUTOVER),  # noqa: SLF001
         )[0]
+        # Spelled out in full rather than reusing `script._COUNT_SETTLED_IN_POPULATION`.
+        # Measuring the baseline with the very constant under test made the
+        # assertion self-referential: re-adding the `quarantined` gate to that
+        # query (the fail-open its inline comment calls load-bearing) moved both
+        # sides of `== pre_existing_settled + 3` and survived the suite (panel
+        # round 2, Kimi MEDIUM 2 / Gemini R1).
         pre_existing_settled = db.fetch_one(
-            script._COUNT_SETTLED_IN_POPULATION,  # noqa: SLF001
+            _INDEPENDENT_SETTLED_COUNT,
             script._params(CUTOVER),  # noqa: SLF001
         )[0]
+        # Rows that ALREADY carry this script's stamp — a real operator pass, or
+        # a leak from an earlier suite. Teardown must not clear these.
+        pre_stamped = _stamped_ids(db)
         # IN POPULATION — non-backtest, priced, written before the fix.
         for key in ("pop_a", "pop_b", "pop_c"):
             _row(key, strategy=script.STRATEGY, price=61, is_backtest=False, created_at=BEFORE)
@@ -247,11 +316,16 @@ def seeded(db, bystander):
             "pre_existing_settled": int(pre_existing_settled),
         }
     finally:
-        # Reason-scoped and table-global, exactly like the pass it undoes — see
-        # the docstring. Runs whatever the test did or failed to do.
-        script.main(["--restore", "--execute"])
-        db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
-        db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
+        try:
+            # Undo every stamp this suite could have written — table-global, like
+            # the pass it undoes — while preserving rows that carried the stamp
+            # before the fixture started. Runs whatever the test did or failed to
+            # do. NOT `script.main(["--restore", "--execute"])`: that clears a
+            # real operator pass too (see the docstring).
+            _undo_suite_stamps(db, pre_stamped)
+        finally:
+            db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
+            db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
 
 
 def _flags(db, model_id: str) -> dict[str, tuple[bool, str | None]]:
@@ -345,6 +419,14 @@ def test_quarantine_excludes_from_scoreboard_and_restore_readmits(db, seeded, ca
     assert any("deploy" in w for w in warned), (
         "rows sit at/after the cutover and nothing warned about them"
     )
+    # ...and the OVER-inclusive warning must stay SILENT here. The default
+    # cutover IS `FIX_MERGED_AT`, so `cutover > _MERGE_INSTANT` is false by one
+    # boundary. Every other warning assertion in this file is a presence check,
+    # which `>=` would satisfy just as well while making the recommended default
+    # run warn every time (panel round 2, Grok MEDIUM / Kimi LOW 4).
+    assert not any("LATER than the merge" in w for w in warned), (
+        "the default cutover IS the merge instant — the over-inclusive warning must not fire"
+    )
 
     # The settled count is MEASURED each run, not quoted from a dated note. Every
     # seeded in-population row carries `settled_at`, so the warning that the
@@ -383,9 +465,25 @@ def test_quarantine_excludes_from_scoreboard_and_restore_readmits(db, seeded, ca
 
     # ── RE-RUN flags nothing new, and does not even rewrite the flagged rows ──
     before_rerun = _xmins(db, model_id)
-    assert script.main(["--execute"]) == 0
+    with caplog.at_level(logging.INFO, logger="quarantine_festina_prices"):
+        caplog.clear()
+        assert script.main(["--execute"]) == 0
     assert _xmins(db, model_id) == before_rerun, "a re-run rewrote rows it had already flagged"
     assert _flags(db, model_id) == flags
+
+    # The settled count is measured over the POPULATION and is deliberately NOT
+    # gated on `quarantined` — a row flagged today may have produced a series
+    # point yesterday, which is the case the operator must still see. The three
+    # seeded rows are now flagged AND settled, so the count must be unchanged
+    # from the dry-run. Gate that query on `quarantined` and this drops by three:
+    # this pins the semantics with data instead of by quoting the constant
+    # (panel round 2, Kimi MEDIUM 2 / Gemini R1).
+    rerun_settled = [r for r in caplog.records if "settled rows in this population" in str(r.msg)]
+    assert len(rerun_settled) == 1
+    assert int(rerun_settled[0].args[0]) == seeded["pre_existing_settled"] + len(in_population), (
+        "the settled count changed once the rows were flagged — it must not be gated on "
+        "`quarantined`, or a flagged row's existing series points become invisible"
+    )
 
     # ── RESTORE re-admits them; the rows were readable throughout ────────────
     assert script.main(["--restore", "--execute"]) == 0
@@ -484,6 +582,45 @@ def test_a_scan_that_describes_a_different_set_than_the_write_is_loud(
     )
 
 
+def test_a_restore_scan_that_describes_a_different_set_than_the_write_is_loud(
+    db, seeded, caplog, monkeypatch
+):
+    """The restore path has the same scan/write split as the flag path.
+
+    ``restored != n`` was added alongside the flag-path mismatch warning, but
+    nothing asserted it — deleting or inverting it survived the whole suite
+    (panel round 2, Grok LOW / Kimi LOW 1). Induced the same honest way as its
+    sibling: a scan with a predicate the write does not share.
+    """
+    model_id, ids = seeded["model_id"], seeded["ids"]
+    assert script.main(["--execute"]) == 0
+
+    # A row quarantined by a DIFFERENT pass. The broadened scan below counts it;
+    # `_RESTORE` is reason-scoped and correctly refuses to touch it — so the scan
+    # and the write genuinely describe different sets, which is the condition the
+    # warning exists to report.
+    foreign_reason = "predicted_at>=game_start (MLB lookahead, migration 052)"
+    db.execute(
+        "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
+        "WHERE prediction_id = %s::uuid",
+        (foreign_reason, ids["post_fix"]),
+    )
+    monkeypatch.setattr(
+        script,
+        "_COUNT_RESTORABLE",
+        "SELECT count(*) AS n FROM alpha_event_ledger WHERE quarantine_reason IS NOT NULL",
+    )
+    with caplog.at_level(logging.INFO, logger="quarantine_festina_prices"):
+        caplog.clear()
+        assert script.main(["--restore", "--execute"]) == 0
+    warned = [r.msg % r.args for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any(w.startswith("restore: scan counted") for w in warned), (
+        "the restore scan counted rows the write did not un-flag and nothing said so"
+    )
+    # The warning reports; it does not repair. The other pass's row is still out.
+    assert _flags(db, model_id)[ids["post_fix"]] == (True, foreign_reason)
+
+
 def test_the_cutover_bound_is_exclusive_at_the_boundary(db, seeded):
     """A row written at EXACTLY the cutover is on the preserved side.
 
@@ -527,6 +664,66 @@ def test_naive_cutover_is_refused_before_touching_the_database(db, seeded, monke
 
     monkeypatch.undo()
     assert all(not q for q, _ in _flags(db, model_id).values())
+
+
+def test_the_teardown_undo_spares_a_stamp_that_predates_the_suite(db):
+    """The fixture teardown's mechanism, tested directly rather than asserted about.
+
+    Round 1 closed a real leak (a failed test left this script's table-global
+    stamp on a shared DB) by making teardown call
+    ``main(["--restore", "--execute"])``. Round 2's highest-agreement finding was
+    that the cure is worse: ``_RESTORE`` matches on ``quarantine_reason`` alone,
+    and the suite's stamp is the same string as a real operator's, so merely
+    RUNNING this suite would un-quarantine an operator's whole 1,816-row pass —
+    the exact failure the script exists to prevent, performed by its own tests.
+
+    This test is what distinguishes the two mechanisms: under the round-1
+    teardown the operator row below comes back un-quarantined and the last
+    assertion fails.
+    """
+    model_id = f"__itest_festina_teardown_{uuid.uuid4().hex[:8]}"
+    operator_pid, suite_pid = str(uuid.uuid4()), str(uuid.uuid4())
+
+    db.execute(
+        "INSERT INTO model_registry (model_id, domain, version, path, status) "
+        "VALUES (%s, 'equities', 1, '/tmp/festina-quarantine-teardown', 'candidate') "
+        "ON CONFLICT (model_id) DO NOTHING",
+        (model_id,),
+    )
+    for pid in (operator_pid, suite_pid):
+        db.execute(
+            _INSERT,
+            (
+                pid, model_id, 1, script.DOMAIN, script.STRATEGY, f"EQ:teardown:{pid[:8]}",
+                0.5, PREDICTED_AT, 66, False, BEFORE, SETTLED_AT, True,
+            ),
+        )  # fmt: skip
+    # The operator's pass — already on disk before this suite touches anything.
+    db.execute(
+        "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
+        "WHERE prediction_id = %s::uuid",
+        (script.REASON, operator_pid),
+    )
+    pre_stamped = _stamped_ids(db)
+    assert operator_pid in pre_stamped
+
+    try:
+        # The suite runs the script's table-global pass, stamping `suite_pid`.
+        assert script.main(["--execute"]) == 0
+        assert _flags(db, model_id)[suite_pid] == (True, script.REASON)
+
+        # Teardown undoes exactly that, and nothing else.
+        _undo_suite_stamps(db, pre_stamped)
+        flags = _flags(db, model_id)
+        assert flags[suite_pid] == (False, None), "teardown left the suite's own stamp behind"
+        assert flags[operator_pid] == (True, script.REASON), (
+            "teardown cleared a quarantine that predates the suite — an operator's pass "
+            "must survive a test run"
+        )
+    finally:
+        _undo_suite_stamps(db, pre_stamped)
+        db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
+        db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
 
 
 def test_restore_without_execute_re_admits_nothing(db, seeded):
