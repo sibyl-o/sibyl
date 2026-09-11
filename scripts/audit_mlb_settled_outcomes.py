@@ -372,6 +372,13 @@ def main(argv: list[str] | None = None) -> int:
     print("-" * len(header))
     for key in sorted(per_model):
         s = per_model[key]
+        # "unresolved" = no verdict was produced for this row, whatever the reason
+        # — including `unparsed` and `non_team`, which the previous version
+        # subtracted out. Deliberate: this is the same denominator the ceiling
+        # below uses (`settled - checked`), and a column that disagreed with the
+        # ceiling was itself a way to under-read the unmeasured tail. The reason
+        # breakdown immediately below says WHY, which is where the distinction
+        # belongs.
         unresolved = s["settled"] - s["checked"]
         print(
             f"{key:<28} {s['settled']:>8} {s['checked']:>8} {s['agree']:>7} "

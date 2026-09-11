@@ -33,6 +33,9 @@ audit = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = audit
 _spec.loader.exec_module(audit)
 
+# Bound once, before any monkeypatching, so the fake can always build a real one.
+_REAL_SCHEDULE = audit._Schedule
+
 
 def _game(
     away_id: int,
@@ -61,7 +64,9 @@ def _FakeSchedule(days: dict[str, list[dict[str, Any]]], fail: set[str] | None =
     Only the network call is replaced.
     """
     failing = fail or set()
-    sched = audit._Schedule(pause=0.0)
+    # `_REAL_SCHEDULE`, not `audit._Schedule`: the `drive` fixture monkeypatches the
+    # module attribute to this very factory, so reading it back here would recurse.
+    sched = _REAL_SCHEDULE(pause=0.0)
 
     def games_on(day: str) -> list[dict[str, Any]]:
         if day in failing:
@@ -171,3 +176,119 @@ class TestTheExitContractIsDocumented:
         """The comment describing `--strict` shipped review before the flag did."""
         src = _SCRIPT.read_text()
         assert '"--strict"' in src, "--strict is described in a comment but not defined"
+
+
+class _FakeDB:
+    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+        self._rows = rows
+
+    def fetch_all(self, *_a: Any, **_k: Any) -> list[tuple[Any, ...]]:
+        return self._rows
+
+
+# away=DET(116) @ home=SEA(136), home wins 2-1 -> the DET side settles False.
+_DET_AT_SEA = "KXMLBGAME-26AUG052140DETSEA-DET"
+_UNREADABLE = "KXMLBGAME-26AUG052140XXXYYY-XXX"
+
+
+@pytest.fixture
+def drive(monkeypatch):
+    """Run the real `main()` end to end with the DB and the network stubbed.
+
+    The exit codes are the whole contract of this script, and asserting that the
+    docstring *describes* them is not the same as asserting `main` *returns*
+    them — a BROKEN branch placed after an unconditional return would satisfy
+    the prose test and nothing else.
+    """
+
+    def _run(rows, days, *, fail=None, argv=None):
+        import sibyl.db as sdb
+
+        monkeypatch.setattr(
+            sdb.SibylDatabase, "from_env", classmethod(lambda cls: _FakeDB(rows)), raising=False
+        )
+        monkeypatch.setattr(audit, "_Schedule", lambda *a, **k: _FakeSchedule(days, fail))
+        return audit.main(argv or [])
+
+    return _run
+
+
+class TestMainReturnsTheCodesItDocuments:
+    def test_all_outcomes_agree_exits_0(self, drive):
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, "f")],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+        )
+        assert rc == 0
+
+    def test_a_disagreement_exits_2(self, drive):
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, "t")],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+        )
+        assert rc == 2
+
+    def test_a_total_outage_exits_BROKEN_not_clean(self, drive):
+        """The fail-open this fold exists to close.
+
+        Before, a total outage made every row `not_found`, left `checked` at 0
+        and `total_wrong` at 0, printed "wrong: 0 of N settled" and returned 0 —
+        an outage that reads as a clean bill of health. It must be BROKEN.
+        """
+        rc = drive([("mlb_v1", "1", _DET_AT_SEA, "f")], {}, fail={"2026-08-05"})
+        assert rc == 1
+
+    def test_a_PARTIAL_outage_exits_BROKEN_even_though_some_rows_verified(self, drive):
+        """The discriminating case, and the reason the test above is not enough.
+
+        With every lookup failing, `total_checked` is 0 and the empty-denominator
+        branch returns 1 anyway — so a run that deletes the lookup-failure branch
+        entirely still passes that test. Verified: removing the branch left the
+        whole file green until this case existed.
+
+        Here one day resolves and agrees while the other fails. Without the
+        lookup-failure branch the script would see checked=1, wrong=0 and return
+        0 — a clean audit over a ledger half of which was never examined.
+        """
+        rc = drive(
+            [
+                ("mlb_v1", "1", _DET_AT_SEA, "f"),
+                ("mlb_v1", "1", "KXMLBGAME-26AUG062140DETSEA-DET", "f"),
+            ],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+            fail={"2026-08-06"},
+        )
+        assert rc == 1
+
+    def test_an_empty_ledger_exits_BROKEN(self, drive):
+        assert drive([], {}) == 1
+
+    def test_an_unreadable_ticker_is_tolerated_by_default(self, drive):
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, "f"), ("mlb_v1", "1", _UNREADABLE, "f")],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+        )
+        assert rc == 0
+
+    def test_an_unreadable_ticker_exits_BROKEN_under_strict(self, drive):
+        """A team code we do not know drops that franchise out of the
+        denominator without ever being counted wrong — the `AZ` failure."""
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, "f"), ("mlb_v1", "1", _UNREADABLE, "f")],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+            argv=["--strict"],
+        )
+        assert rc == 1
+
+    def test_the_all_star_game_does_not_trip_strict(self, drive):
+        """`non_team` is a classified bucket, not a vocabulary hole; if the two
+        shared a counter the All-Star Game alone would fail every strict run."""
+        rc = drive(
+            [
+                ("mlb_v1", "1", _DET_AT_SEA, "f"),
+                ("mlb_v1", "1", "KXMLBGAME-26JUL142000ALNL-AL", "f"),
+            ],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+            argv=["--strict"],
+        )
+        assert rc == 0

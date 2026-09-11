@@ -5234,9 +5234,12 @@ def _make_mlb_settler(db=None):
                 # UTC ... identical by construction". BOTH halves were wrong: the
                 # parser has always been ET, and mlb_games.game_date was the UTC
                 # day until #2159. They were not identical — they differed by one
-                # day for every game starting at or after 20:00 ET, which is how
-                # 12,294 of 39,855 rows came to sit under the wrong day and how a
-                # shifted row settled against the PREVIOUS night's game.
+                # day for every game starting at or after 20:00 ET, which is how a
+                # shifted row settled against the PREVIOUS night's game. Measured
+                # against statsapi: 12,294 of 39,855 rows disagree with
+                # officialDate, of which 12,151 are exactly this UTC-day artifact;
+                # the other 143 are stale reschedules in seasons the nightly job
+                # no longer touches, a different defect with the same symptom.
                 #
                 # A date WINDOW here would import wrong-game vectors from
                 # consecutive-day series (panel round 2026-07-12), so the match

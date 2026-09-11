@@ -84,25 +84,27 @@ class TestTheStoredDayIsTheLocalDay:
             '"2026-09-06T00:10:00Z" to 2026-09-06 for a game played on 2026-09-05'
         )
 
-    def test_the_stored_day_never_falls_back_to_the_instant(self, r_source):
-        """The `coalesce` mutation, pinned.
+    def test_the_stored_day_is_exactly_as_Date_official_date(self, r_source):
+        """The stored-day expression is pinned EXACTLY, not by token search.
 
-        Panel review 2026-09-11 named this as the mutation the original suite could
-        not catch, and it is the one the R comment itself calls "the defect this
-        guard exists to prevent": `as.Date(coalesce(official_date, game_date))`
-        contains "official_date" and is not a fullmatch of `as.Date(game_date)`, so
-        both tests above stayed green while the UTC-day defect was reinstated —
-        preferentially on postponed rows, whose dates matter most. The runtime
-        guard cannot see it either, because the fallback produces no NAs.
+        Panel round 1 named `as.Date(coalesce(official_date, game_date))` as the
+        mutation the original suite could not catch — it contains "official_date"
+        and is not a fullmatch of `as.Date(game_date)`, so the two tests above
+        stayed green while the UTC-day defect was reinstated, preferentially on
+        postponed rows. The runtime guard cannot see it either, because the
+        fallback produces no NAs.
 
-        So: the stored-day expression must not mention `game_date` AT ALL.
+        Round 2 then pointed out that a "does not mention game_date" check is
+        still a token check: `as.Date(game_start_utc)` would pass it. There is
+        exactly one correct right-hand side, so pin exactly that. Any deliberate
+        change to it should have to edit this line and say why.
         """
         rhs = _stored_day_expr(r_source)
-        residue = rhs.replace("official_date", "")
-        assert "game_date" not in residue, (
-            f"stored game_date expression {rhs!r} still references the UTC instant. "
-            "Any fallback to `game_date` silently reinstates the defect on exactly "
-            "the rows most likely to need the fallback."
+        assert re.fullmatch(r"as\.Date\(\s*official_date\s*\)", rhs), (
+            f"stored game_date expression is {rhs!r}, not `as.Date(official_date)`. "
+            "Any other source — a coalesce fallback, `game_date`, `game_start_utc` "
+            "— reintroduces an instant-derived day on exactly the rows most likely "
+            "to need the fallback."
         )
 
     def test_the_predelete_guard_is_present(self, r_source):
