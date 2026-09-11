@@ -26,6 +26,12 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel, _validate_feature_schema
+from sibyl.domains.nfl.season_week import (
+    Unresolved,
+    nfl_season_for,
+    resolve_season_week,
+)
+from sibyl.domains.nfl.teams import team_for_db
 from sibyl.domains.shared.starvation_guard import STARVED_NAN_RATIO as _STARVED_NAN_RATIO
 from sibyl.domains.shared.starvation_guard import is_starved as _feat_is_starved
 from sibyl.learning.calibration import BayesianCalibrationTracker
@@ -42,8 +48,9 @@ logger = logging.getLogger(__name__)
 # ticker parses to contract_type "win" whether its EVENT is a dated matchup
 # (`KXNFL-26WK10KCBAL`) or the SEASON series (`KXNFL-26-WIN`) — the contract id
 # alone is ambiguous, so only the event ticker can tell them apart (see
-# `contract_generator.py`). The opponent guard in `predict_full` is what stops
-# the season shape here: no away team ⇒ no matchup ⇒ refuse.
+# `contract_generator.py`). No away team ⇒ no matchup ⇒ refuse, which on the live
+# path is the resolver's `NO_MATCHUP` and on a week-supplying caller is the bare
+# opponent guard further down `predict_full`.
 _FUTURES_CONTRACT_TYPES = frozenset(
     {
         "super_bowl",
@@ -293,6 +300,61 @@ class NFLPredictionModel(PredictionModel):
         season = metadata.extra.get("season", self._current_season or 2026)
         week = context.get("week", self._current_week)
 
+        # The trainer extracted on `games.home_team`/`away_team` — the DB
+        # spellings LA, JAX, WAS — while the ticker carries LAR, JAC, WSH, and
+        # nothing else in the feature path normalizes. `team_for_db` is the
+        # identity on a spelling that is already the DB's, so this is a no-op for
+        # the backtester (which reads the names out of `games` itself) and the
+        # correction for anything ticker-derived. Applied BEFORE the week branch
+        # so that supplying a week no longer routes around the vocabulary fix.
+        home_team = team_for_db(home_team) if home_team else home_team
+        away_team = team_for_db(away_team) if away_team else away_team
+
+        # `parser.py` stores the CALENDAR year, and its month map includes JAN/FEB,
+        # so a January playoff game claims a season one greater than the one
+        # `games` keys it under. Correct it from the date whether or not a week was
+        # supplied: the correction is a no-op without a `game_date`, so it changes
+        # nothing for `backtest.py` (whose metadata carries none and whose season
+        # comes from `games`, not from a ticker) and everything for any caller that
+        # supplies BOTH parser-derived extras and an explicit week.
+        season = nfl_season_for(metadata.extra.get("game_date"), default=season)
+
+        # A Kalshi game contract is addressed by a CIVIL DATE; every feature here
+        # is addressed by (season, week) AND by the team vocabulary the trainer
+        # used. When no caller supplied a week — which is every live prediction,
+        # since nothing calls set_week outside the backtester — take all of it from
+        # the schedule rather than defaulting. The old `week or 1` made the Elo cut
+        # `week < 1`, selecting zero current-season games.
+        if week is None:
+            resolved = resolve_season_week(
+                self._db,
+                home_team=home_team,
+                away_team=away_team,
+                game_date=metadata.extra.get("game_date"),
+            )
+            if isinstance(resolved, Unresolved):
+                # Refuse rather than answer — an unscoreable contract answered
+                # confidently is what minted 6,265 phantom season-futures rows.
+                # The reason rides along: a schedule miss and a starved feature
+                # vector share this numeric shape but have opposite runbooks, and
+                # a DB_ERROR is an outage rather than a verdict about the contract.
+                return {
+                    "probability": 0.5,
+                    "confidence": 0.0,
+                    "refusal_reason": resolved.value,
+                }
+            season, week = resolved.season, resolved.week
+            # `team_for_db` above already put these in the trained vocabulary, and
+            # the statement matched on `home_team = %s` against exactly that, so
+            # the row's spelling EQUALS it by the predicate. Adopting the row is
+            # therefore symmetry with season/week rather than an extra safeguard —
+            # it is not a second chance at a franchise the map does not know, since
+            # an unmapped divergence binds the ticker spelling, matches no row, and
+            # refuses `NOT_ON_SCHEDULE` before reaching this line. The map has to
+            # be complete. `is_home` still comes from the ticker, and an
+            # orientation disagreement is refused above rather than inverted here.
+            home_team, away_team = resolved.home_team, resolved.away_team
+
         # EVERY scoreable NFL contract type is a MATCHUP quantity — the model
         # predicts home-vs-away spread / total / win. Without an opponent there
         # is no matchup and the feature vector is one-sided, so refuse.
@@ -457,14 +519,16 @@ class NFLPredictionModel(PredictionModel):
             return {"probability": 0.5, "confidence": 0.0}
 
     def _get_features(
-        self, home_team: str, away_team: str, season: int, week: int | None
+        self, home_team: str, away_team: str, season: int, week: int
     ) -> dict[str, float]:
         """Get features from the orchestrator, creating it lazily."""
         if self._feature_extractor is None:
             from sibyl.domains.nfl.features.extractor import NFLFeatureExtractor
 
             self._feature_extractor = NFLFeatureExtractor(self._db)
-        result = self._feature_extractor.extract(home_team, away_team, season, week or 1)
+        # No `or 1` here. A missing week is refused upstream; a default at this
+        # depth is invisible to the caller and was the whole defect.
+        result = self._feature_extractor.extract(home_team, away_team, season, week)
         return dict(result)
 
     def _contract_probability(

@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from sibyl.risk.tail_risk import CVaRCheckResult, CVaRGate
     from sibyl.risk.vpin_gate import VPINEstimator
 
+from sibyl.civil import Basis
 from sibyl.markets.base import OrderBook, Position
 from sibyl.risk.drift_gate import DriftGate, DriftGateResult
 from sibyl.risk.feature_health import (
@@ -64,6 +65,28 @@ from sibyl.risk.position_limits import LimitCheckResult, LimitConfig, PositionLi
 from sibyl.trading.signal import Signal
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_day_basis(name: str | None) -> Basis | None:
+    """``"KALSHI_ET"`` -> :class:`Basis`; ``None`` when nothing was declared.
+
+    Mirrors OCaml's ``Civil.of_name_exn``, including the message. ``Basis[name]``
+    alone raises a bare ``KeyError: 'KALSHI_EST'``, which is the least helpful
+    thing to read while a book refuses to start. An empty string is a real value
+    to find in TOML and is rejected rather than treated as absent, because
+    "declared as nothing" is a config mistake, not a request for the default.
+    """
+    if name is None:
+        return None
+    try:
+        return Basis[name]
+    except KeyError:
+        valid = ", ".join(b.name for b in Basis)
+        raise ValueError(
+            f"unknown civil-day basis {name!r} in risk.day_basis — expected one of "
+            f"{valid}. Refusing to start rather than seat this book on a default "
+            f"calendar, which would look healthy and be wrong."
+        ) from None
 
 
 @dataclass
@@ -172,6 +195,7 @@ class RiskManager:
         event_bus: Any | None = None,
         audit_trail: Any | None = None,
         domain: str | None = None,
+        day_basis: str | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -233,6 +257,10 @@ class RiskManager:
             event_bus=event_bus,
             audit_trail=audit_trail,
             domain=domain,
+            # An explicitly declared calendar wins over the domain table. A book
+            # seated on the wrong calendar looks completely healthy, so this must
+            # not fall back.
+            basis=_resolve_day_basis(day_basis),
         )
 
         # Layer 2: Position limits
@@ -1128,5 +1156,6 @@ class RiskManager:
                     "contract_id": getattr(signal, "contract_id", None),
                 },
             )
+
         except Exception:  # noqa: BLE001
             logger.debug("flash_crash anomaly publish failed", exc_info=True)

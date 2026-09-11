@@ -1429,19 +1429,29 @@ class CryptoFeatureExtractor:
         different pricing dynamics due to elevated uncertainty.
         """
         from sibyl.domains.shared.calendar import (
+            CalendarContract,
             days_until_next_cpi,
             days_until_next_fomc,
             hours_since_last_fomc,
             is_fomc_week,
         )
 
-        days_to_fomc = days_until_next_fomc(as_of)
+        # Crypto's trainer builds features through THIS extractor, so train and
+        # serve are consistent on the instant contract. `days_to_fomc` is in the
+        # deployed crypto_v16b feature list, so switching this to the civil-day
+        # contract would hand the model a distribution it never saw — CREATING a
+        # skew rather than removing one. It moves at the next crypto retrain, not
+        # before. (Economics is the opposite case: R-trained, so its serving path
+        # was the divergent one.)
+        c = CalendarContract.INSTANT
+
+        days_to_fomc = days_until_next_fomc(as_of, contract=c)
 
         return {
             "days_to_fomc": float(days_to_fomc),
-            "is_fomc_week": 1.0 if is_fomc_week(as_of) else 0.0,
-            "days_to_cpi": float(days_until_next_cpi(as_of)),
-            "post_fomc_hours": hours_since_last_fomc(as_of),
+            "is_fomc_week": 1.0 if is_fomc_week(as_of, contract=c) else 0.0,
+            "days_to_cpi": float(days_until_next_cpi(as_of, contract=c)),
+            "post_fomc_hours": hours_since_last_fomc(as_of, contract=c),
             # Phase 1F: FOMC intraday effect features
             "hours_to_fomc": float(days_to_fomc * 24),
             "is_fomc_day": 1.0 if days_to_fomc == 0 else 0.0,

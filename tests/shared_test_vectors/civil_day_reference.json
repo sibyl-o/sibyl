@@ -1,0 +1,229 @@
+{
+  "_comment": [
+    "Shared civil-day reference vectors. The Python test is",
+    "tests/unit/risk/test_civil_vectors.py; the OCaml test is",
+    "ocaml/test/test_civil_day.ml. Both read THIS file, so the two",
+    "implementations cannot drift apart silently.",
+    "Generated from src/sibyl/civil.py, which is the reference implementation.",
+    "If a vector fails, one of the two languages is wrong -- never edit a",
+    "vector to make a test pass without establishing which."
+  ],
+  "bases": [
+    "KALSHI_ET",
+    "NYSE_SESSION",
+    "CME_TRADE_DATE",
+    "VENUE_UTC",
+    "INTERNAL_UTC"
+  ],
+  "vectors": [
+    {
+      "instant": "2026-09-09T00:30:00Z",
+      "why": "the defect verbatim: 20:30 EDT, mid evening slate. UTC has already rolled; Eastern has not.",
+      "days": {
+        "KALSHI_ET": "2026-09-08",
+        "NYSE_SESSION": "2026-09-08",
+        "CME_TRADE_DATE": "2026-09-09",
+        "VENUE_UTC": "2026-09-09",
+        "INTERNAL_UTC": "2026-09-09"
+      }
+    },
+    {
+      "instant": "2026-09-08T23:59:59Z",
+      "why": "19:59:59 EDT \u2014 one second before the UTC roll, deep inside the slate.",
+      "days": {
+        "KALSHI_ET": "2026-09-08",
+        "NYSE_SESSION": "2026-09-08",
+        "CME_TRADE_DATE": "2026-09-09",
+        "VENUE_UTC": "2026-09-08",
+        "INTERNAL_UTC": "2026-09-08"
+      }
+    },
+    {
+      "instant": "2026-01-15T00:30:00Z",
+      "why": "EST version: the UTC roll lands at 19:30 Eastern, an hour earlier than in EDT.",
+      "days": {
+        "KALSHI_ET": "2026-01-14",
+        "NYSE_SESSION": "2026-01-14",
+        "CME_TRADE_DATE": "2026-01-15",
+        "VENUE_UTC": "2026-01-15",
+        "INTERNAL_UTC": "2026-01-15"
+      }
+    },
+    {
+      "instant": "2026-09-08T04:00:00Z",
+      "why": "midnight Eastern in EDT \u2014 the ET day rolls here, four hours after UTC did.",
+      "days": {
+        "KALSHI_ET": "2026-09-08",
+        "NYSE_SESSION": "2026-09-08",
+        "CME_TRADE_DATE": "2026-09-08",
+        "VENUE_UTC": "2026-09-08",
+        "INTERNAL_UTC": "2026-09-08"
+      }
+    },
+    {
+      "instant": "2026-01-15T05:00:00Z",
+      "why": "midnight Eastern in EST \u2014 five hours after UTC. The hardcoded +4h constant is wrong here.",
+      "days": {
+        "KALSHI_ET": "2026-01-15",
+        "NYSE_SESSION": "2026-01-15",
+        "CME_TRADE_DATE": "2026-01-15",
+        "VENUE_UTC": "2026-01-15",
+        "INTERNAL_UTC": "2026-01-15"
+      }
+    },
+    {
+      "instant": "2026-09-08T00:00:00Z",
+      "why": "UTC midnight exactly: the boundary instant belongs to the NEW UTC day.",
+      "days": {
+        "KALSHI_ET": "2026-09-07",
+        "NYSE_SESSION": "2026-09-07",
+        "CME_TRADE_DATE": "2026-09-08",
+        "VENUE_UTC": "2026-09-08",
+        "INTERNAL_UTC": "2026-09-08"
+      }
+    },
+    {
+      "instant": "2026-06-15T16:00:00Z",
+      "why": "midday: every basis agrees. A vector set of only edge cases cannot catch an inverted rule.",
+      "days": {
+        "KALSHI_ET": "2026-06-15",
+        "NYSE_SESSION": "2026-06-15",
+        "CME_TRADE_DATE": "2026-06-15",
+        "VENUE_UTC": "2026-06-15",
+        "INTERNAL_UTC": "2026-06-15"
+      }
+    },
+    {
+      "instant": "2026-09-06T21:30:00Z",
+      "why": "Sunday 16:30 CT \u2014 thirty minutes BEFORE the CME session opens. Still Sunday's trade date.",
+      "days": {
+        "KALSHI_ET": "2026-09-06",
+        "NYSE_SESSION": "2026-09-06",
+        "CME_TRADE_DATE": "2026-09-06",
+        "VENUE_UTC": "2026-09-06",
+        "INTERNAL_UTC": "2026-09-06"
+      }
+    },
+    {
+      "instant": "2026-09-06T21:59:00Z",
+      "why": "Sunday 16:59 CT \u2014 one minute before the CME open. Still Sunday's trade date. The 16:30 and 17:00 instants bracket the boundary an hour wide; this one pins it to the minute, so a sub-hour drift in the offset (7h01m) cannot pass.",
+      "days": {
+        "KALSHI_ET": "2026-09-06",
+        "NYSE_SESSION": "2026-09-06",
+        "CME_TRADE_DATE": "2026-09-06",
+        "VENUE_UTC": "2026-09-06",
+        "INTERNAL_UTC": "2026-09-06"
+      }
+    },
+    {
+      "instant": "2026-09-06T22:00:00Z",
+      "why": "Sunday 17:00 CT \u2014 the CME open. Civil Sunday in Chicago, Monday's trade date.",
+      "days": {
+        "KALSHI_ET": "2026-09-06",
+        "NYSE_SESSION": "2026-09-06",
+        "CME_TRADE_DATE": "2026-09-07",
+        "VENUE_UTC": "2026-09-06",
+        "INTERNAL_UTC": "2026-09-06"
+      }
+    },
+    {
+      "instant": "2026-09-06T22:30:00Z",
+      "why": "Sunday 17:30 CT \u2014 inside the CME evening session. This is why a basis is a rule, not a zone.",
+      "days": {
+        "KALSHI_ET": "2026-09-06",
+        "NYSE_SESSION": "2026-09-06",
+        "CME_TRADE_DATE": "2026-09-07",
+        "VENUE_UTC": "2026-09-06",
+        "INTERNAL_UTC": "2026-09-06"
+      }
+    },
+    {
+      "instant": "2026-09-04T21:30:00Z",
+      "why": "Friday 16:30 CT \u2014 before the Friday close, so still Friday's trade date.",
+      "days": {
+        "KALSHI_ET": "2026-09-04",
+        "NYSE_SESSION": "2026-09-04",
+        "CME_TRADE_DATE": "2026-09-04",
+        "VENUE_UTC": "2026-09-04",
+        "INTERNAL_UTC": "2026-09-04"
+      }
+    },
+    {
+      "instant": "2026-03-08T07:30:00Z",
+      "why": "US spring-forward morning: 01:30 CST, one hour before the jump to CDT.",
+      "days": {
+        "KALSHI_ET": "2026-03-08",
+        "NYSE_SESSION": "2026-03-08",
+        "CME_TRADE_DATE": "2026-03-08",
+        "VENUE_UTC": "2026-03-08",
+        "INTERNAL_UTC": "2026-03-08"
+      }
+    },
+    {
+      "instant": "2026-03-08T08:30:00Z",
+      "why": "US spring-forward: 03:30 CDT. 02:30 local never existed on this date.",
+      "days": {
+        "KALSHI_ET": "2026-03-08",
+        "NYSE_SESSION": "2026-03-08",
+        "CME_TRADE_DATE": "2026-03-08",
+        "VENUE_UTC": "2026-03-08",
+        "INTERNAL_UTC": "2026-03-08"
+      }
+    },
+    {
+      "instant": "2026-11-01T05:30:00Z",
+      "why": "US fall-back, Eastern: 01:30 EDT, the FIRST pass through New York's repeated hour. Chicago is 00:30 CDT and has not reached its repeated hour yet.",
+      "days": {
+        "KALSHI_ET": "2026-11-01",
+        "NYSE_SESSION": "2026-11-01",
+        "CME_TRADE_DATE": "2026-11-01",
+        "VENUE_UTC": "2026-11-01",
+        "INTERNAL_UTC": "2026-11-01"
+      }
+    },
+    {
+      "instant": "2026-11-01T06:30:00Z",
+      "why": "US fall-back, Eastern: 01:30 EST, the SECOND pass through New York's repeated hour. Chicago is 01:30 CDT, its FIRST pass — Central falls back an hour later, at 07:00Z.",
+      "days": {
+        "KALSHI_ET": "2026-11-01",
+        "NYSE_SESSION": "2026-11-01",
+        "CME_TRADE_DATE": "2026-11-01",
+        "VENUE_UTC": "2026-11-01",
+        "INTERNAL_UTC": "2026-11-01"
+      }
+    },
+    {
+      "instant": "2026-11-01T07:30:00Z",
+      "why": "US fall-back, Central: 01:30 CST, the SECOND pass through Chicago's repeated hour. New York is 02:30 EST, already past its transition.",
+      "days": {
+        "KALSHI_ET": "2026-11-01",
+        "NYSE_SESSION": "2026-11-01",
+        "CME_TRADE_DATE": "2026-11-01",
+        "VENUE_UTC": "2026-11-01",
+        "INTERNAL_UTC": "2026-11-01"
+      }
+    },
+    {
+      "instant": "2026-12-31T23:30:00Z",
+      "why": "year boundary: 18:30 EST on the 31st. Eastern is still 2026; UTC is about to be 2027.",
+      "days": {
+        "KALSHI_ET": "2026-12-31",
+        "NYSE_SESSION": "2026-12-31",
+        "CME_TRADE_DATE": "2027-01-01",
+        "VENUE_UTC": "2026-12-31",
+        "INTERNAL_UTC": "2026-12-31"
+      }
+    },
+    {
+      "instant": "2027-01-01T00:30:00Z",
+      "why": "year boundary: UTC is 2027, Eastern is still 2026-12-31.",
+      "days": {
+        "KALSHI_ET": "2026-12-31",
+        "NYSE_SESSION": "2026-12-31",
+        "CME_TRADE_DATE": "2027-01-01",
+        "VENUE_UTC": "2027-01-01",
+        "INTERNAL_UTC": "2027-01-01"
+      }
+    }
+  ]
+}

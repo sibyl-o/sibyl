@@ -1,0 +1,23 @@
+MainPID=9942
+MemoryCurrent=9812504576
+MemoryHigh=infinity
+MemoryMax=infinity
+Id=sibyl-dashboard.service
+ActiveState=active
+SubState=running
+
+MainPID=7119
+MemoryCurrent=21778432
+MemoryHigh=infinity
+MemoryMax=536870912
+Id=sibyl-apns-notifier.service
+ActiveState=active
+SubState=running
+
+MainPID=0
+MemoryCurrent=[not set]
+MemoryHigh=infinity
+MemoryMax=infinity
+Id=sibyl-daily-digest.service
+ActiveState=failed
+SubState=failed

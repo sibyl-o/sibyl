@@ -1,5 +1,5 @@
 [Unit]
-Description=Reset latched paper-trader kill switches at UTC day boundary
+Description=Reset latched paper-trader kill switches — each on its OWN civil day, not a shared UTC one
 Documentation=file:/home/sibyl/sibyl/scripts/paper_killswitch_daily_reset.py
 After=network-online.target
 

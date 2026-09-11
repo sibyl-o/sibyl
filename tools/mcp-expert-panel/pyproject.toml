@@ -16,4 +16,6 @@ expert-panel = "server:main"
 #   uv run --directory tools/mcp-expert-panel --with pytest python -m pytest -q
 [tool.pytest.ini_options]
 addopts = ""
-testpaths = ["test_server.py"]
+# testpaths is an ALLOWLIST: a new test file that is not listed here is silently not
+# collected, and its "green" run means nothing. Add the file when you add the tests.
+testpaths = ["test_server.py", "test_check_frontier_models.py"]

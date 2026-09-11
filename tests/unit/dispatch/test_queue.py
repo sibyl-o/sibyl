@@ -276,6 +276,7 @@ class TestTerminalTransitions:
 
     def test_fail_terminal(self, fake_db) -> None:
         mock_db, mock_cursor = fake_db
+        mock_cursor.rowcount = 1  # the row WAS claimed/in_progress (fail()'s guard)
         with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
             DispatchQueue().fail(11, "claude exited 1")
         sql = mock_cursor.execute.call_args[0][0]
@@ -283,6 +284,7 @@ class TestTerminalTransitions:
 
     def test_fail_with_retry_requeues(self, fake_db) -> None:
         mock_db, mock_cursor = fake_db
+        mock_cursor.rowcount = 1
         with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
             DispatchQueue().fail(11, "transient", retry=True)
         sql = mock_cursor.execute.call_args[0][0]
