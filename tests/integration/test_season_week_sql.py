@@ -128,11 +128,14 @@ class TestTheBasisSurvivesRealSql:
             "resolving the kickoff in UTC rather than in America/New_York"
         )
 
-    def test_a_tz_aware_datetime_is_reduced_to_its_UTC_calendar_day(self, db):
+    def test_a_tz_aware_datetime_is_reduced_on_the_same_ET_basis_as_the_statement(self, db):
         """psycopg2 would send a raw datetime as timestamptz and let the SESSION
-        zone decide. Normalizing in Python makes the reduction explicit and
-        visible: this instant is the 15th in UTC, so it is a window hit, not an
-        exact-day hit."""
+        zone decide, so the reduction is done in Python. Panel round 2: the first
+        version of this test reduced it in **UTC** and asserted a window hit,
+        which put the Python half of this module one day away from the SQL half
+        for exactly the evening games the SQL half exists to place — and pinned
+        that as intended. This instant IS the DEN@KC kickoff; in ET it is the
+        14th, the day the ticker names, so it must be an **exact-day** hit."""
         got = resolve_season_week(
             db,
             home_team="KC",
@@ -140,7 +143,11 @@ class TestTheBasisSurvivesRealSql:
             game_date=dt.datetime(2026, 9, 15, 0, 15, tzinfo=dt.UTC),
         )
         assert isinstance(got, ScheduleAddress)
-        assert got.resolved_by == "window"
+        assert got.resolved_by == "exact_day", (
+            "the kickoff instant reduced to its UTC day (the 15th) rather than its "
+            "ET day (the 14th), so only the reschedule window caught it"
+        )
+        assert (got.season, got.week) == (2026, 1)
 
 
 class TestTheRulesHoldAgainstRealRows:

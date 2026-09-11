@@ -46,6 +46,11 @@ permanently. So an exact match is tried first, and only if it misses is a
 game. Two NFL teams never meet twice within that window, so the window cannot
 introduce the ambiguity it is designed to survive.
 
+A ``datetime`` reaching :func:`_as_date` is reduced in ET for the same reason the
+statement converts in ET: an instant has no civil day until a zone is named, and
+naming a different one in each half would put them one day apart for exactly the
+evening games this module exists to place correctly.
+
 Every failure is a distinct, named reason rather than a bare ``None``, because a
 refusal the operator cannot tell apart from feature starvation is itself a
 silencing error — and starvation and "this contract is unscoreable" have opposite
@@ -60,10 +65,16 @@ import logging
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sibyl.domains.nfl.teams import team_for_db
 
 logger = logging.getLogger(__name__)
+
+# The one zone in this module. The statement resolves `kickoff` in it, so every
+# reduction of an instant to a civil day must use it too, or the Python half and
+# the SQL half are on different bases.
+_ET = ZoneInfo("America/New_York")
 
 # Flex scheduling moves a Sunday game to Thursday or Monday; a postponement can
 # push it a day or two. Three days spans those without ever spanning two meetings
@@ -76,6 +87,7 @@ class Unresolved(Enum):
 
     NO_DB = "no_db"  # the model was constructed without a database handle
     NO_DATE = "no_date"  # the contract shape carries no game date at all
+    NO_MATCHUP = "no_matchup"  # one side of the matchup is missing from the contract
     NOT_ON_SCHEDULE = "not_on_schedule"  # no such game, even in the window
     AMBIGUOUS = "ambiguous"  # more than one game matched; picking would be a guess
     ORIENTATION_MISMATCH = "orientation_mismatch"  # ticker and schedule disagree on home
@@ -106,7 +118,9 @@ _EXACT_SQL = """
 """
 
 # The reschedule fallback, and the same statement used to probe the reversed
-# orientation. Ordering by distance keeps the nearest game first for diagnostics.
+# orientation. Deliberately unordered: the caller refuses on `len(rows) != 1`
+# rather than picking, so row order is never consumed and an ORDER BY would only
+# suggest a nearest-match rule that does not exist.
 _WINDOW_SQL = """
     SELECT DISTINCT season, week, home_team, away_team
     FROM games
@@ -125,8 +139,18 @@ def _as_date(value: Any) -> _dt.date | None:
     session timezone in play. Bound as a tz-aware ``datetime`` it would be sent as
     ``timestamptz`` and resolved in the session zone — UTC here — which is exactly
     the basis error this module exists to prevent.
+
+    An *instant* has no civil day until a zone is named, and the statement names
+    ``America/New_York``. Reducing an aware ``datetime`` with a bare ``.date()``
+    would name the value's OWN zone instead — the UTC day for a UTC-aware
+    kickoff, which is the NEXT day for every evening game (55 of the 272 ingested
+    2026 games). That is the same one-day error as ``kickoff::date``, committed in
+    Python instead of in SQL, so the reduction happens in ET here too.
     """
     if isinstance(value, _dt.datetime):
+        if value.tzinfo is not None:
+            return value.astimezone(_ET).date()
+        # Naive: no instant to place, so its own fields are the civil day.
         return value.date()
     if isinstance(value, _dt.date):
         return value
@@ -155,7 +179,12 @@ def resolve_season_week(
     if db is None:
         return Unresolved.NO_DB
     if not home_team or not away_team:
-        return Unresolved.NO_DATE
+        # NOT ``NO_DATE``: the legacy ``KXNFL-{YY}-WIN-{TEAM}`` season shape
+        # carries no opponent AND no date, and the two have different runbooks —
+        # "the date did not parse" sends the operator at the ticker grammar,
+        # while "this contract has no opponent" is a contract-shape fact no date
+        # would fix. Naming them apart is the whole point of this enum.
+        return Unresolved.NO_MATCHUP
     day = _as_date(game_date)
     if day is None:
         logger.warning(

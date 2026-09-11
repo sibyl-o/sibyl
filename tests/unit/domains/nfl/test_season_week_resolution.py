@@ -31,6 +31,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.nfl.model import NFLPredictionModel
@@ -40,11 +41,16 @@ from sibyl.domains.nfl.season_week import (
     nfl_season_for,
     resolve_season_week,
 )
+from sibyl.domains.nfl.teams import _TO_DB
 
 # From the live journal, 2026-09-07: a Week-2 game the book placed orders on
 # while Week 1 was still unplayed. Blob "CINHOU" with team CIN -> away CIN, home HOU.
 WEEK2_CONTRACT = "KXNFLGAME-26SEP20CINHOU-CIN"
 WEEK2_DATE = "2026-09-20"
+
+# The franchises Kalshi and nflverse spell differently: (ticker code, `games` code).
+# Written out deliberately — see `test_the_map_still_covers_every_known_divergence`.
+_KNOWN_DIVERGENCES = [("LAR", "LA"), ("JAC", "JAX"), ("WSH", "WAS")]
 
 
 def _meta(**extra: Any) -> ContractMetadata:
@@ -140,14 +146,56 @@ class TestTheNamedInput:
         assert isinstance(params[2], dt.date) and not isinstance(params[2], dt.datetime)
         assert params[2] == dt.date(2026, 9, 20)
 
-    def test_a_datetime_game_date_is_normalized_rather_than_bound_raw(self):
+    def test_a_datetime_game_date_is_reduced_in_ET_like_the_statement_is(self):
+        """Panel round 2: the earlier form of this test used 20:20 **UTC**, which
+        is still Sep 20 in ET, so it could not tell an ET reduction from a UTC one
+        — green was evidence of nothing. This instant is a 20:20 **ET** kickoff:
+        Sep 20 in ET, Sep 21 in UTC. A bare ``.date()`` on the aware datetime
+        binds Sep 21 and the game resolves, if at all, only through the reschedule
+        window — the same one-day error as ``kickoff::date``, committed in Python.
+        """
         m, _ex = _model(_rows((2026, 2, "HOU", "CIN")))
         m.predict_full(
             WEEK2_CONTRACT,
-            _meta(game_date=dt.datetime(2026, 9, 20, 20, 20, tzinfo=dt.UTC)),
+            _meta(game_date=dt.datetime(2026, 9, 21, 0, 20, tzinfo=dt.UTC)),
         )
         params = m._db.fetch_all.call_args[0][1]
-        assert params[2] == dt.date(2026, 9, 20)
+        assert isinstance(params[2], dt.date) and not isinstance(params[2], dt.datetime)
+        assert params[2] == dt.date(2026, 9, 20), (
+            f"bound {params[2]}; that instant is 2026-09-20 20:20 in America/New_York, "
+            "which is the civil day the statement compares against"
+        )
+
+    def test_the_reduction_names_EASTERN_and_not_merely_some_US_zone(self):
+        """Panel round 3: both ET cases used evening kickoffs, which share a civil
+        day with Central and Pacific, so ``_ET = ZoneInfo("America/Chicago")``
+        survived them. The statement names ``America/New_York`` specifically.
+        00:30 ET is the 21st in Eastern and still the 20th in Central.
+        """
+        m, _ex = _model(_rows((2026, 2, "HOU", "CIN")))
+        m.predict_full(
+            WEEK2_CONTRACT,
+            _meta(game_date=dt.datetime(2026, 9, 21, 4, 30, tzinfo=dt.UTC)),
+        )
+        assert m._db.fetch_all.call_args[0][1][2] == dt.date(2026, 9, 21), (
+            "that instant is 2026-09-21 00:30 in America/New_York and 2026-09-20 "
+            "23:30 in America/Chicago — the statement names New York"
+        )
+
+    def test_a_naive_datetime_keeps_its_own_civil_day(self):
+        """No instant to place, so there is no zone to place it in.
+
+        Panel round 3 noted this cannot, on its own, discriminate the
+        ``tzinfo is not None`` guard from its absence: ``.astimezone()`` on a naive
+        value assumes the SYSTEM zone, so the answer would depend on the machine.
+        Asserting equality with ``value.date()`` is the machine-independent form of
+        the invariant — the fields the caller supplied, whatever zone the host is
+        in.
+        """
+        naive = dt.datetime(2026, 9, 20, 20, 20)
+        m, _ex = _model(_rows((2026, 2, "HOU", "CIN")))
+        m.predict_full(WEEK2_CONTRACT, _meta(game_date=naive))
+        assert m._db.fetch_all.call_args[0][1][2] == naive.date() == dt.date(2026, 9, 20)
 
 
 class TestRefusesRatherThanGuessing:
@@ -211,6 +259,33 @@ class TestARefusalMustSayWhy:
         assert out["refusal_reason"] != Unresolved.NOT_ON_SCHEDULE.value
         assert ex.calls == []
 
+    def test_an_opponentless_contract_is_not_reported_as_a_missing_date(self):
+        """Panel round 2. The legacy ``KXNFL-{YY}-WIN-{TEAM}`` season shape carries
+        ``away_team=""`` and no date, and resolution runs BEFORE the opponent
+        guard, so it used to refuse with ``no_date``. Two faults sharing one name
+        is the exact failure this enum exists to prevent: "the date did not parse"
+        sends the operator at the ticker grammar, while "this contract has no
+        opponent" is a shape fact no date would fix.
+        """
+        m, ex = _model(_rows((2026, 2, "HOU", "CIN")))
+        meta = ContractMetadata(
+            domain="nfl",
+            contract_type="win",
+            raw_id="KXNFL-26-WIN-HOU",
+            extra={"team": "HOU", "home_team": "HOU", "away_team": "", "season": 2026},
+        )
+        out = m.predict_full("KXNFL-26-WIN-HOU", meta)
+        assert out["refusal_reason"] == Unresolved.NO_MATCHUP.value
+        assert out["refusal_reason"] != Unresolved.NO_DATE.value
+        assert ex.calls == []
+        m._db.fetch_all.assert_not_called()
+
+    def test_a_dated_contract_missing_only_its_opponent_still_says_no_matchup(self):
+        """The discriminating case: a date IS present, so `no_date` would be
+        flatly false rather than merely unhelpful."""
+        got = resolve_season_week(MagicMock(), home_team="HOU", away_team="", game_date=WEEK2_DATE)
+        assert got is Unresolved.NO_MATCHUP
+
     def test_the_missing_date_refusal_is_logged(self, caplog):
         """It used to return on a bare guard with no log at all, so the most
         common refusal would have been invisible even in journald."""
@@ -253,7 +328,15 @@ class TestTheScheduleMovesAndTheTickerDoesNot:
         enough to span both, or it creates the ambiguity it exists to survive."""
         from sibyl.domains.nfl.season_week import _RESCHEDULE_WINDOW_DAYS
 
-        assert _RESCHEDULE_WINDOW_DAYS < 7
+        # The window is TWO-SIDED, so the span it admits is 2*W+1 civil days, not
+        # W. Asserting `W < 7` passed for 6 — a 13-day span that can reach a
+        # rematch in the adjacent week and manufacture the ambiguity the window
+        # exists to survive. Pin the span, which is the property the docstring
+        # actually claims.
+        assert 2 * _RESCHEDULE_WINDOW_DAYS + 1 <= 7, (
+            f"window spans {2 * _RESCHEDULE_WINDOW_DAYS + 1} civil days; two meetings "
+            "of one pair can be as close as consecutive weeks"
+        )
 
 
 class TestOrientationIsRefusedNotInverted:
@@ -317,6 +400,81 @@ class TestTheTeamVocabularyMustMatchTraining:
         m.predict_full(WEEK2_CONTRACT, _meta())
         assert ex.calls[0][0] == "HOU" and ex.calls[0][1] == "CIN"
 
+    def test_the_map_still_covers_every_known_divergence(self):
+        """The cases below are written out rather than read from ``_TO_DB``,
+        because a parametrization driven by the map cannot see a DELETION from it
+        — the case would vanish with the entry and the suite would stay green,
+        which is precisely the mutation panel round 2 found survives. This
+        assertion is the other half: the map may GAIN entries freely (the next
+        test insists each new one be covered), but it may not quietly lose one.
+        """
+        for ticker_code, db_code in _KNOWN_DIVERGENCES:
+            assert _TO_DB.get(ticker_code) == db_code, (
+                f"{ticker_code} no longer maps to {db_code}; `games` holds {db_code}, so "
+                f"that franchise's contracts would query a spelling no row carries"
+            )
+
+    def test_no_mapping_is_added_without_a_case_below(self):
+        assert set(_TO_DB) == {t for t, _ in _KNOWN_DIVERGENCES}, (
+            "a new ticker->DB mapping was added; add it to _KNOWN_DIVERGENCES so it "
+            "is exercised end to end rather than trusted"
+        )
+
+    @pytest.mark.parametrize("side", ["home", "away"])
+    @pytest.mark.parametrize(("ticker_code", "db_code"), _KNOWN_DIVERGENCES)
+    def test_every_mapped_franchise_reaches_the_extractor_in_the_db_spelling(
+        self, ticker_code: str, db_code: str, side: str
+    ):
+        """Panel round 2: two of the three mapped franchises were pinned and WSH
+        was pinned nowhere, so deleting ``"WSH": "WAS"`` from ``_TO_DB`` left the
+        whole suite green while taking the Commanders' book dark.
+
+        Panel round 3 found the same blind spot one axis over: every case put the
+        diverging code on the HOME side, so deleting the away half of the
+        normalization was a surviving mutation. Orientation is parametrized now —
+        a franchise is no less dark for being the visitor.
+        """
+        home, away = (ticker_code, "CIN") if side == "home" else ("CIN", ticker_code)
+        row_home, row_away = (db_code, "CIN") if side == "home" else ("CIN", db_code)
+        idx = 0 if side == "home" else 1
+
+        m, ex = _model(_rows((2026, 2, row_home, row_away)))
+        m.predict_full(
+            f"KXNFLGAME-26SEP20{away}{home}-{away}",
+            _meta(home_team=home, away_team=away),
+        )
+        bound = m._db.fetch_all.call_args[0][1][idx]
+        assert bound == db_code, (
+            f"queried on {bound!r}; `games` holds {db_code!r}, so the ticker's "
+            f"{ticker_code!r} matches no row and the book goes dark"
+        )
+        assert ex.calls, "the extractor was never reached"
+        assert ex.calls[0][idx] == db_code, (
+            f"extracted on {ex.calls[0][idx]!r}; the trainer extracted on {db_code!r}, so "
+            "EloRatings has no entry under the ticker spelling"
+        )
+
+    @pytest.mark.parametrize("side", ["home", "away"])
+    @pytest.mark.parametrize(("ticker_code", "db_code"), _KNOWN_DIVERGENCES)
+    def test_a_caller_supplied_week_does_not_route_around_the_vocabulary(
+        self, ticker_code: str, db_code: str, side: str
+    ):
+        """The schedule adoption lives inside ``if week is None``, so before the
+        normalization was hoisted, any caller passing BOTH a week and a ticker
+        spelling fed the untrained string straight to ``EloRatings`` — the fixed
+        defect through a side door. Both sides, for the round-3 reason above."""
+        home, away = (ticker_code, "CIN") if side == "home" else ("CIN", ticker_code)
+        idx = 0 if side == "home" else 1
+
+        m, ex = _model(None)
+        m.predict_full(
+            f"KXNFLGAME-26SEP20{away}{home}-{away}",
+            _meta(home_team=home, away_team=away),
+            week=5,
+        )
+        m._db.fetch_all.assert_not_called()
+        assert ex.calls[0][idx] == db_code
+
 
 class TestTheSeasonComesFromTheDateNotTheCalendarYear:
     def test_a_january_playoff_contract_uses_the_prior_seasons_number(self):
@@ -334,9 +492,17 @@ class TestTheSeasonComesFromTheDateNotTheCalendarYear:
         assert week == 19
 
     def test_the_season_is_corrected_even_when_a_week_is_supplied(self):
-        """Panel review: the backtester supplies a week, so it skipped resolution
-        entirely and kept the parser's calendar-year season for every postseason
-        row it evaluated. The correction is now unconditional."""
+        """A supplied week skips resolution, so a season correction that lived
+        inside that branch would never reach a caller that passes one.
+
+        Panel round 2 corrected the rationale this docstring used to give: it named
+        `backtest.py` as the victim, and the source says otherwise — that caller's
+        metadata carries no `game_date` (so the correction is a no-op for it) and
+        its season comes from the `games` row rather than from a parsed ticker, and
+        it selects `game_type = 'REG'` only, so it evaluates no postseason row at
+        all. The invariant worth pinning is the general one: parser-derived extras
+        plus an explicit week must still land on the schedule's season.
+        """
         m, ex = _model(None)
         m.predict_full(
             "KXNFLGAME-27JAN10CINHOU-CIN",
@@ -378,8 +544,9 @@ class TestShapesWithAnOpponentButNoDate:
 
     Deliberate, and recorded so it stays deliberate. Measured on gmk over 72h: the
     book scored 541,890 `KXNFLGAME-` lines and 50 `KXNFL-` lines, all of the latter
-    `-WIN-` season futures that already refused on the missing-opponent guard. No
-    spread or total contract is live, so this path is dormant.
+    `-WIN-` season futures, which refuse for a different reason again
+    (`no_matchup`) because they carry no opponent. No spread or total contract is
+    live, so this path is dormant.
     """
 
     def _spread_meta(self) -> ContractMetadata:

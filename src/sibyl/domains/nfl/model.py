@@ -31,6 +31,7 @@ from sibyl.domains.nfl.season_week import (
     nfl_season_for,
     resolve_season_week,
 )
+from sibyl.domains.nfl.teams import team_for_db
 from sibyl.domains.shared.starvation_guard import STARVED_NAN_RATIO as _STARVED_NAN_RATIO
 from sibyl.domains.shared.starvation_guard import is_starved as _feat_is_starved
 from sibyl.learning.calibration import BayesianCalibrationTracker
@@ -47,8 +48,9 @@ logger = logging.getLogger(__name__)
 # ticker parses to contract_type "win" whether its EVENT is a dated matchup
 # (`KXNFL-26WK10KCBAL`) or the SEASON series (`KXNFL-26-WIN`) — the contract id
 # alone is ambiguous, so only the event ticker can tell them apart (see
-# `contract_generator.py`). The opponent guard in `predict_full` is what stops
-# the season shape here: no away team ⇒ no matchup ⇒ refuse.
+# `contract_generator.py`). No away team ⇒ no matchup ⇒ refuse, which on the live
+# path is the resolver's `NO_MATCHUP` and on a week-supplying caller is the bare
+# opponent guard further down `predict_full`.
 _FUTURES_CONTRACT_TYPES = frozenset(
     {
         "super_bowl",
@@ -298,11 +300,23 @@ class NFLPredictionModel(PredictionModel):
         season = metadata.extra.get("season", self._current_season or 2026)
         week = context.get("week", self._current_week)
 
+        # The trainer extracted on `games.home_team`/`away_team` — the DB
+        # spellings LA, JAX, WAS — while the ticker carries LAR, JAC, WSH, and
+        # nothing else in the feature path normalizes. `team_for_db` is the
+        # identity on a spelling that is already the DB's, so this is a no-op for
+        # the backtester (which reads the names out of `games` itself) and the
+        # correction for anything ticker-derived. Applied BEFORE the week branch
+        # so that supplying a week no longer routes around the vocabulary fix.
+        home_team = team_for_db(home_team) if home_team else home_team
+        away_team = team_for_db(away_team) if away_team else away_team
+
         # `parser.py` stores the CALENDAR year, and its month map includes JAN/FEB,
         # so a January playoff game claims a season one greater than the one
         # `games` keys it under. Correct it from the date whether or not a week was
-        # supplied — the backtester supplies a week, and would otherwise keep the
-        # wrong season for every postseason row it evaluates.
+        # supplied: the correction is a no-op without a `game_date`, so it changes
+        # nothing for `backtest.py` (whose metadata carries none and whose season
+        # comes from `games`, not from a ticker) and everything for any caller that
+        # supplies BOTH parser-derived extras and an explicit week.
         season = nfl_season_for(metadata.extra.get("game_date"), default=season)
 
         # A Kalshi game contract is addressed by a CIVIL DATE; every feature here
@@ -330,12 +344,14 @@ class NFLPredictionModel(PredictionModel):
                     "refusal_reason": resolved.value,
                 }
             season, week = resolved.season, resolved.week
-            # The trainer extracted on `games.home_team`/`away_team` (LA, JAX,
-            # WAS); the ticker carries LAR, JAC, WSH and nothing in the feature
-            # path normalizes. Feeding the ticker spelling asks EloRatings for a
-            # key that was never stored, so those three franchises silently scored
-            # off a default rating. Serve on the schedule's vocabulary so train and
-            # serve agree. `is_home` still comes from the ticker, and an
+            # `team_for_db` above already put these in the trained vocabulary, and
+            # the statement matched on `home_team = %s` against exactly that, so
+            # the row's spelling EQUALS it by the predicate. Adopting the row is
+            # therefore symmetry with season/week rather than an extra safeguard —
+            # it is not a second chance at a franchise the map does not know, since
+            # an unmapped divergence binds the ticker spelling, matches no row, and
+            # refuses `NOT_ON_SCHEDULE` before reaching this line. The map has to
+            # be complete. `is_home` still comes from the ticker, and an
             # orientation disagreement is refused above rather than inverted here.
             home_team, away_team = resolved.home_team, resolved.away_team
 
