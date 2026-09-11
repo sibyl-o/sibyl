@@ -308,7 +308,13 @@ class TestNFLEnsemble:
             extra={"home_team": "KC", "away_team": "SF"},
         )
 
-        result = model.predict_full("KXNFL-TEST", meta)
+        # `week=5` is explicit because the model now resolves (season, week) from
+        # the schedule when a caller supplies neither, and this fixture has no
+        # game_date and no database. That is the same convention every NFL model
+        # test uses. The metadata here is also not one the parser can produce —
+        # contract_type "win" always carries away_team="" — so the week is what
+        # keeps this test about ensemble plumbing rather than about resolution.
+        result = model.predict_full("KXNFL-TEST", meta, week=5)
         assert "probability" in result
         assert "ensemble_std" in result
         assert "ensemble_uncertainty" in result
