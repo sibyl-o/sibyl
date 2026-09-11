@@ -44,11 +44,30 @@ CUTOVER = script.parse_cutover(script.FIX_MERGED_AT)
 BEFORE = CUTOVER - timedelta(days=1)
 AFTER = CUTOVER + timedelta(hours=1)
 
-#: Every seeded row settles here, comfortably after ``_EPOCH_FLOOR`` and before
-#: the cutoff the scoreboard read is given, so settlement/epoch filtering never
-#: confounds the quarantine assertion.
+#: Every seeded row settles here, after BOTH lower bounds ``_LEDGER_SELECT``
+#: takes (``settled_at >= %s`` and ``predicted_at >= %s``; the test passes
+#: ``_EPOCH_FLOOR`` for each). The read has no UPPER bound at all — an earlier
+#: version of this comment said "before the cutoff the scoreboard read is given",
+#: which described a clause that does not exist (panel round 1, Kimi F2.1).
 SETTLED_AT = datetime(2026, 9, 1, 20, 0, tzinfo=UTC)
 PREDICTED_AT = datetime(2026, 8, 20, 14, 0, tzinfo=UTC)
+
+#: Columns a quarantine pass must leave byte-identical. Nothing in the original
+#: suite read any of them, so appending e.g. ``, market_price_cents = NULL`` to
+#: ``_FLAG``'s SET clause passed every test — and that mutation turns a
+#: reversible quarantine into a husk that ``--restore`` happily re-admits (panel
+#: round 1, Kimi Q1/F5: the highest-value "name a mutation that survives").
+_PRESERVED_COLUMNS = (
+    "market_price_cents",
+    "predicted_prob",
+    "edge_cents",
+    "outcome",
+    "settled_at",
+    "predicted_at",
+    "is_backtest",
+    "record_only",
+    "contract_id",
+)
 
 _INSERT = (
     "INSERT INTO alpha_event_ledger ("
@@ -82,8 +101,76 @@ def db():
 
 
 @pytest.fixture
-def seeded(db):
-    """Seed one isolated model's rows and hand back its ids. Cleans up after."""
+def bystander(db):
+    """One in-population row under a DIFFERENT model — the shared DB's stand-in.
+
+    It exists to make the teardown contract testable. Set up BEFORE ``seeded``
+    (which depends on it), so pytest tears it down AFTER — and its teardown
+    asserts the row came back un-quarantined. Several tests deliberately end with
+    the population still flagged, so if ``seeded``'s unconditional restore is
+    ever removed this assertion fails: the property "these tests do not leave a
+    table-global quarantine behind" stops being a comment and becomes a check.
+    """
+    model_id = f"__itest_festina_bystander_{uuid.uuid4().hex[:8]}"
+    pid = str(uuid.uuid4())
+    db.execute(
+        "INSERT INTO model_registry (model_id, domain, version, path, status) "
+        "VALUES (%s, 'equities', 1, '/tmp/festina-quarantine-bystander', 'candidate') "
+        "ON CONFLICT (model_id) DO NOTHING",
+        (model_id,),
+    )
+    db.execute(
+        _INSERT,
+        (
+            pid,
+            model_id,
+            1,
+            script.DOMAIN,
+            script.STRATEGY,
+            f"EQ:bystander:{pid[:8]}",
+            0.5,
+            PREDICTED_AT,
+            71,
+            False,
+            BEFORE,
+            SETTLED_AT,
+            True,
+        ),
+    )
+    try:
+        yield pid
+    finally:
+        row = db.fetch_one(
+            "SELECT COALESCE(quarantined, FALSE) FROM alpha_event_ledger "
+            "WHERE prediction_id = %s::uuid",
+            (pid,),
+        )
+        db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
+        db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
+        assert row is not None and row[0] is False, (
+            "the test left a row outside its own fixture quarantined — teardown did not "
+            "undo this script's table-global pass"
+        )
+
+
+@pytest.fixture
+def seeded(db, bystander):
+    """Seed one isolated model's rows and hand back its ids. Cleans up after.
+
+    TEARDOWN IS TWO-PART, AND THE ORDER MATTERS. The script's writes are
+    TABLE-GLOBAL — ``main(["--execute"])`` takes no model scope — while the seed
+    rows are namespaced by ``model_id``. Deleting only the seed rows therefore
+    does NOT undo the pass: any other equities-slate population row in a shared
+    dev DB stays quarantined with this script's reason, and every later
+    scoreboard/ledger integration test silently reads a smaller ledger. The
+    happy path used to clean up only because each test happened to end with a
+    restore; a failed assertion (or ^C) mid-test left the stamp behind (panel
+    round 1, Grok #1 / GLM F2 / Kimi F6 — three legs, independently).
+
+    So teardown runs ``--restore --execute`` UNCONDITIONALLY first — it is
+    reason-scoped, so it clears exactly this script's stamp and cannot touch
+    another pass's quarantine — and only then deletes the seed rows.
+    """
     model_id = f"__itest_festina_{uuid.uuid4().hex[:10]}"
     version = 7
     ids: dict[str, str] = {}
@@ -117,11 +204,31 @@ def seeded(db):
         (model_id, version),
     )
     try:
+        # How many rows the script would already flag WITHOUT this fixture. The
+        # dry-run assertion is then exact (`== pre_existing + 3`) rather than
+        # `>= 3`, which was satisfiable by a COUNT that had lost every predicate
+        # (panel round 1, Grok #4 / Kimi Q1b).
+        pre_existing = db.fetch_one(
+            f"SELECT count(*) FROM alpha_event_ledger WHERE {script._POPULATION} "  # noqa: SLF001
+            "AND NOT COALESCE(quarantined, FALSE)",
+            script._params(CUTOVER),  # noqa: SLF001
+        )[0]
+        pre_existing_settled = db.fetch_one(
+            script._COUNT_SETTLED_IN_POPULATION,  # noqa: SLF001
+            script._params(CUTOVER),  # noqa: SLF001
+        )[0]
         # IN POPULATION — non-backtest, priced, written before the fix.
         for key in ("pop_a", "pop_b", "pop_c"):
             _row(key, strategy=script.STRATEGY, price=61, is_backtest=False, created_at=BEFORE)
         # OUT — written at/after the cutover, so the fixed resolver produced it.
         _row("post_fix", strategy=script.STRATEGY, price=62, is_backtest=False, created_at=AFTER)
+        # OUT — written EXACTLY at the cutover. The bound is `created_at <`, so
+        # this row is on the preserved side by one microsecond. Without it, `<`
+        # and `<=` are indistinguishable to this suite (panel round 1, DeepSeek
+        # Q1 / GLM Q1 — two legs named this same surviving mutation).
+        _row(
+            "at_cutover", strategy=script.STRATEGY, price=65, is_backtest=False, created_at=CUTOVER
+        )
         # OUT — a different strategy in the same domain never used this resolver.
         _row(
             "other_strategy", strategy="directional", price=63, is_backtest=False, created_at=BEFORE
@@ -132,8 +239,17 @@ def seeded(db):
         )
         # OUT — backtest rows are already outside every measurement read.
         _row("backtest", strategy=script.STRATEGY, price=64, is_backtest=True, created_at=BEFORE)
-        yield {"model_id": model_id, "version": version, "ids": ids}
+        yield {
+            "model_id": model_id,
+            "version": version,
+            "ids": ids,
+            "pre_existing": int(pre_existing),
+            "pre_existing_settled": int(pre_existing_settled),
+        }
     finally:
+        # Reason-scoped and table-global, exactly like the pass it undoes — see
+        # the docstring. Runs whatever the test did or failed to do.
+        script.main(["--restore", "--execute"])
         db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
         db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
 
@@ -154,6 +270,21 @@ def _scoreboard_contracts(db, model_id: str, version: int) -> set[str]:
         (model_id, version, script.DOMAIN, _EPOCH_FLOOR, _EPOCH_FLOOR),
     )
     return {str(r["contract_id"]) for r in rows}
+
+
+def _columns(db, model_id: str) -> dict[str, tuple]:
+    """Every measurement column the quarantine must leave untouched.
+
+    ``_flags`` reads only the two columns the pass is allowed to write, so it
+    cannot see collateral damage; ``xmin`` only catches a REWRITE on a second
+    run, never a wrong ``SET`` on the first.
+    """
+    cols = ", ".join(_PRESERVED_COLUMNS)
+    rows = db.fetch_all_dicts(
+        f"SELECT prediction_id, {cols} FROM alpha_event_ledger WHERE model_id = %s",
+        (model_id,),
+    )
+    return {str(r["prediction_id"]): tuple(r[c] for c in _PRESERVED_COLUMNS) for r in rows}
 
 
 def _xmins(db, model_id: str) -> dict[str, str]:
@@ -181,9 +312,19 @@ def test_quarantine_excludes_from_scoreboard_and_restore_readmits(db, seeded, ca
     # The backtest row is filtered by the scoreboard's own is_backtest clause, so
     # it is not expected here either before or after.
     visible_before = {
-        cid(k) for k in ("pop_a", "pop_b", "pop_c", "post_fix", "other_strategy", "null_price")
+        cid(k)
+        for k in (
+            "pop_a",
+            "pop_b",
+            "pop_c",
+            "post_fix",
+            "at_cutover",
+            "other_strategy",
+            "null_price",
+        )
     }
     assert _scoreboard_contracts(db, model_id, version) == visible_before
+    columns_before = _columns(db, model_id)
 
     # ── DRY-RUN is the default and must write nothing ────────────────────────
     with caplog.at_level(logging.INFO, logger="quarantine_festina_prices"):
@@ -193,12 +334,27 @@ def test_quarantine_excludes_from_scoreboard_and_restore_readmits(db, seeded, ca
     reported = [r for r in caplog.records if str(r.msg).startswith("  TO FLAG:")]
     assert len(reported) == 1
     dry_run_count = int(reported[0].args[0])
+    # EXACT, not `>=`: the count the operator approves must describe this
+    # fixture's three rows plus whatever the database already held, and nothing
+    # else. A COUNT that had silently lost a predicate would fail here.
+    assert dry_run_count == seeded["pre_existing"] + len(in_population)
     # The one way this pass can UNDER-quarantine is a cutover earlier than gmk's
     # actual deploy, leaving contaminated rows in measurement. That has to be a
     # loud line, not an absence: the `post_fix` row exists, so the warning fires.
-    warned = [r for r in caplog.records if r.levelno >= logging.WARNING]
-    assert warned, "rows sit at/after the cutover and nothing warned about them"
-    assert "deploy" in (warned[0].msg % warned[0].args)
+    warned = [r.msg % r.args for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("deploy" in w for w in warned), (
+        "rows sit at/after the cutover and nothing warned about them"
+    )
+
+    # The settled count is MEASURED each run, not quoted from a dated note. Every
+    # seeded in-population row carries `settled_at`, so the warning that the
+    # no-purge rationale has lapsed must fire and must name the right number.
+    settled_line = [r for r in caplog.records if "settled rows in this population" in str(r.msg)]
+    assert len(settled_line) == 1
+    assert int(settled_line[0].args[0]) == seeded["pre_existing_settled"] + len(in_population)
+    assert any("no longer holds" in w for w in warned), (
+        "settled rows in the population and nothing warned that the no-purge rationale lapsed"
+    )
 
     # ── EXECUTE ──────────────────────────────────────────────────────────────
     assert script.main(["--execute"]) == 0
@@ -211,15 +367,19 @@ def test_quarantine_excludes_from_scoreboard_and_restore_readmits(db, seeded, ca
             assert not quarantined, "a row outside the population was flagged"
             assert reason is None
 
-    # The count the operator approved in the dry-run is the count that was
-    # written — the report and the write cannot describe different row sets.
-    assert dry_run_count >= len(in_population)
     assert sum(1 for q, _ in flags.values() if q) == len(in_population)
+
+    # NOT ONE measurement column moved. The pass is only allowed to write the two
+    # columns `_flags` reads; anything else it touched would make the quarantine
+    # irreversible in substance while `--restore` still reported success.
+    assert _columns(db, model_id) == columns_before, "the flag pass changed a measurement column"
 
     # The flagged rows are GONE from the real scoreboard read; every control row
     # is still there.
     after_flag = _scoreboard_contracts(db, model_id, version)
-    assert after_flag == {cid(k) for k in ("post_fix", "other_strategy", "null_price")}
+    assert after_flag == {
+        cid(k) for k in ("post_fix", "at_cutover", "other_strategy", "null_price")
+    }
 
     # ── RE-RUN flags nothing new, and does not even rewrite the flagged rows ──
     before_rerun = _xmins(db, model_id)
@@ -231,6 +391,7 @@ def test_quarantine_excludes_from_scoreboard_and_restore_readmits(db, seeded, ca
     assert script.main(["--restore", "--execute"]) == 0
     assert all(not q and r is None for q, r in _flags(db, model_id).values())
     assert _scoreboard_contracts(db, model_id, version) == visible_before
+    assert _columns(db, model_id) == columns_before, "the restore pass changed a measurement column"
 
 
 def test_another_passes_quarantine_is_not_restamped_or_restored(db, seeded):
@@ -258,12 +419,20 @@ def test_another_passes_quarantine_is_not_restamped_or_restored(db, seeded):
     assert flags[ids["pop_b"]] == (False, None)
 
 
-def test_cutover_override_moves_the_boundary(db, seeded):
+def test_cutover_override_moves_the_boundary(db, seeded, caplog):
     """The post-fix row is only safe because of the cutover, not by accident."""
     model_id, ids = seeded["model_id"], seeded["ids"]
     later = (AFTER + timedelta(hours=1)).isoformat()
 
-    assert script.main(["--execute", "--cutover", later]) == 0
+    with caplog.at_level(logging.INFO, logger="quarantine_festina_prices"):
+        caplog.clear()
+        assert script.main(["--execute", "--cutover", later]) == 0
+    # The OVER-inclusive direction has to warn too. Before panel round 1 only the
+    # under-inclusive one did, while the docstring claimed "neither is silent".
+    warned = [r.msg % r.args for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("LATER than the merge" in w for w in warned), (
+        "a cutover past the merge flagged post-fix rows and nothing warned"
+    )
     flags = _flags(db, model_id)
     # With the boundary moved past it, the previously-preserved row IS in the
     # population — proving the default run spared it by the time bound rather
@@ -278,9 +447,85 @@ def test_cutover_override_moves_the_boundary(db, seeded):
     assert all(not q for q, _ in _flags(db, model_id).values())
 
 
-def test_naive_cutover_is_refused_before_touching_the_database(db, seeded):
+def test_a_scan_that_describes_a_different_set_than_the_write_is_loud(
+    db, seeded, caplog, monkeypatch
+):
+    """The approval model is "the operator reads a count, then runs the write".
+
+    The scan and the write are separate statements on separate connections, so
+    they CAN describe different row sets. That divergence used to be an INFO
+    line nobody checked. Induced here the honest way — by giving the scan a
+    predicate the write does not share, which is exactly what a concurrent
+    change looks like from inside one invocation.
+    """
     model_id = seeded["model_id"]
+    assert script.main(["--execute"]) == 0  # everything in-population now flagged
+
+    # A scan that has lost the idempotency guard: it counts rows the write will
+    # correctly skip. Same shape as "the population changed under us".
+    monkeypatch.setattr(
+        script,
+        "_COUNT_TO_FLAG",
+        "SELECT count(*) AS n, min(created_at), max(created_at) FROM alpha_event_ledger "
+        f"WHERE {script._POPULATION}",  # noqa: SLF001
+    )
+    with caplog.at_level(logging.INFO, logger="quarantine_festina_prices"):
+        caplog.clear()
+        assert script.main(["--execute"]) == 0
+    warned = [r.msg % r.args for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any(w.startswith("MISMATCH:") for w in warned), (
+        "the scan counted rows the write did not flag and nothing said so"
+    )
+    # And the rows themselves are untouched — the warning reports, it does not repair.
+    assert all(
+        r == script.REASON
+        for pid, (_q, r) in _flags(db, model_id).items()
+        if pid in {seeded["ids"][k] for k in ("pop_a", "pop_b", "pop_c")}
+    )
+
+
+def test_the_cutover_bound_is_exclusive_at_the_boundary(db, seeded):
+    """A row written at EXACTLY the cutover is on the preserved side.
+
+    `created_at < cutover`, not `<=`. Without a row sitting on the boundary the
+    two are indistinguishable to every other test in this file, and the docstring
+    that calls the cutover "the EARLIEST instant a corrected row can exist"
+    depends on which one it is.
+    """
+    model_id, ids = seeded["model_id"], seeded["ids"]
+    assert script.main(["--execute"]) == 0
+    flags = _flags(db, model_id)
+    assert flags[ids["at_cutover"]] == (False, None), "a row AT the cutover was flagged"
+    assert flags[ids["pop_a"]] == (True, script.REASON)
+
+    # Move the boundary one microsecond past it and it IS in the population —
+    # so the assertion above is about the `<` and not about some other clause.
+    assert script.main(["--restore", "--execute"]) == 0
+    later = (CUTOVER + timedelta(microseconds=1)).isoformat()
+    assert script.main(["--execute", "--cutover", later]) == 0
+    assert _flags(db, model_id)[ids["at_cutover"]] == (True, script.REASON)
+
+
+def test_naive_cutover_is_refused_before_touching_the_database(db, seeded, monkeypatch):
+    """Refused at parse time — before a connection is ever opened.
+
+    The row-state assertion alone does not test this test's name: a script that
+    connected, counted, and only then refused would leave the same zero rows
+    changed. So `from_env` is made to raise; if the refusal did not precede it,
+    `main()` would propagate that error instead of returning 2.
+    """
+    model_id = seeded["model_id"]
+
+    import sibyl.db as _sibyl_db
+
+    def _explode(*_a, **_k):
+        raise AssertionError("from_env() reached — the naive cutover was not refused first")
+
+    monkeypatch.setattr(_sibyl_db.SibylDatabase, "from_env", staticmethod(_explode))
+
     assert script.main(["--execute", "--cutover", "2026-09-11T12:41:56"]) == 2
+
+    monkeypatch.undo()
     assert all(not q for q, _ in _flags(db, model_id).values())
 
 

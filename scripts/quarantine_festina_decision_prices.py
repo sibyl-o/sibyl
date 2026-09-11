@@ -49,6 +49,18 @@ add no exclusion while destroying the is_backtest partition's own meaning.
 the CODE THAT WROTE the row, and ``predicted_at`` on a backfilled slate can sit
 years before the write. The bound is a write-time bound.
 
+That last sentence is load-bearing, so it carries its source rather than an
+assumption (panel round 1, GLM F5 — the integration fixture proves the column is
+client-suppliable, so "it is write time" needed proving, not asserting).
+``AlphaEventLedger._INSERT_COLUMNS`` does NOT list ``created_at``, so the writer
+never supplies it and the column takes its ``DEFAULT now()``
+(``information_schema``, both gmk and the dev DB: ``created_at | timestamp with
+time zone | NO | now()``). The record object's OWN ``created_at`` attribute is
+mapped onto a different column — ``predicted_at = getattr(signal, "created_at",
+None) or datetime.now(UTC)`` (``learning/alpha_event_ledger.py``). If a future
+writer ever sets ``created_at`` explicitly, this bound stops being a write-time
+bound and this script needs a different signal.
+
 THE CUTOVER IS A DEPLOY FACT, NOT A MERGE FACT
 ----------------------------------------------
 ``FIX_MERGED_AT`` is the merge instant of ``c5b190df0``. That is the EARLIEST
@@ -61,8 +73,22 @@ If gmk deployed the fix later than the default, pass the DEPLOY instant:
     python scripts/quarantine_festina_decision_prices.py --cutover 2026-09-12T14:00:00Z
 
 Getting this wrong in the other direction — a cutover AFTER the deploy — flags
-correct rows out of measurement. Both directions are visible in the report and
-both are reversible; neither is silent.
+correct rows out of measurement. BOTH directions now warn, but they warn on
+different evidence, and the difference matters (panel round 1: the original
+sentence here claimed "neither is silent" when only the under-inclusive
+direction had a warning at all):
+
+* UNDER-inclusive (cutover earlier than the deploy): the script counts the
+  non-backtest priced rows sitting at/after the cutover and warns that it is
+  leaving them in measurement. Evidence from the data.
+* OVER-inclusive (cutover later than the merge): the script warns whenever
+  ``--cutover`` is later than ``FIX_MERGED_AT``, naming the
+  ``[merge, cutover)`` window whose rows may have been written by the FIXED
+  resolver and are being flagged anyway. Evidence from the arguments — the
+  script cannot know the deploy instant, so it can only tell the operator which
+  rows the choice put at risk.
+
+Both are reversible with ``--restore``.
 
 WHAT IT DOES NOT DO: no ``model_performance_series`` purge
 ----------------------------------------------------------
@@ -76,6 +102,16 @@ would destroy points this population did not produce. This quarantine is a
 FORWARD guard: it stops these rows entering measurement if and when equities
 settlements arrive.
 
+THAT MEASUREMENT DECAYS, so the script RE-TAKES IT rather than restating it.
+``_COUNT_SETTLED_IN_POPULATION`` counts the settled rows in the population on
+every run and the report prints the number; a non-zero count WARNs that the
+no-purge rationale above no longer holds. This is the panel's highest-agreement
+finding (round 1, four legs independently): the earlier version of this file
+logged "every row in this population has settled_at IS NULL" unconditionally
+after every ``--execute`` — a 2026-09-11 measurement presented as a live
+guarantee, in a tool whose entire job is measurement integrity. This script is
+hand-run, so the window between the measurement above and the run is open-ended.
+
 ``record_only = TRUE`` is NOT an existing exclusion to hide behind. Migration 054
 defines it as "forecast-skill readers INCLUDE them; count / PnL / execution views
 exclude them", and forecast skill is precisely what a contaminated
@@ -84,11 +120,17 @@ clause at all.
 
 OPERATIONAL
 -----------
-Idempotent. The predicate carries ``AND NOT COALESCE(quarantined, FALSE)``, so a
-second pass flags zero. (062's note that "a row may legitimately be quarantined
-more than once across repeated passes" is about that migration's quarantine
-TABLE, which appends a row per reseed. Here the quarantine is a BOOLEAN on the
-row itself, so the second pass is a no-op by construction, not by convention.)
+Idempotent. ``_COUNT_TO_FLAG`` and ``_FLAG`` each append ``AND NOT
+COALESCE(quarantined, FALSE)`` to ``_POPULATION`` (the clause is NOT part of
+``_POPULATION`` itself — the derived ``_COUNT_PRESERVED_*`` reports deliberately
+do not carry it), so a second pass flags zero. TWO mechanisms give that, not
+one: the ``_FLAG`` guard clause, and the ``if not to_flag: return 0`` early
+return. Mutating either alone leaves the property standing — which is why the
+mutation test kills BOTH at once. (062's note that "a row may legitimately be
+quarantined more than once across repeated passes" is about that migration's
+quarantine TABLE, which appends a row per reseed. Here the quarantine is a
+BOOLEAN on the row itself, so the second pass is a no-op by construction, not by
+convention.)
 
 One statement, no day-partition batching. ``quarantine_fabricated_ledger_prices``
 batches by day because it rewrites ~1.03M rows and a single statement would hold
@@ -131,7 +173,17 @@ STRATEGY = EQUITIES_SLATE_STRATEGY
 
 #: Stamped into ``quarantine_reason`` on every row this script flags, and the
 #: ONLY key ``--restore`` matches on. Flag and restore read this same object, so
-#: the two can never drift into an unreversible quarantine.
+#: within one version of this file the two cannot drift.
+#:
+#: PERMANENT ON-DISK KEY — NEVER EDIT IT. The "cannot drift" property holds per
+#: invocation, not across commits: edit this string after a flag run and the
+#: stamped rows become invisible to ``--restore``, which then reports "nothing to
+#: do" and leaves them excluded (panel round 1, GLM F6 / Kimi Q3 — the one
+#: unrecoverable-by-script path the script can create). A ``--reason`` override
+#: was DECLINED as the fix: it would let one operator clear another pass's
+#: quarantine, which is exactly what reason-scoping exists to prevent. Instead
+#: the script LOGS this string verbatim on every run, so the operating record
+#: always carries the key a manual recovery would need.
 REASON = "decision_price=prior_session_close (festina resolver basis, PR #2164, migration 052)"
 
 #: Merge instant of ``c5b190df0`` ("fix(festina): the decision price is the
@@ -182,7 +234,20 @@ _COUNT_PRESERVED_AFTER_CUTOVER = (
     "WHERE domain = %(domain)s AND strategy = %(strategy)s "
     "AND COALESCE(is_backtest, FALSE) = FALSE "
     "AND market_price_cents IS NOT NULL "
-    "AND created_at >= %(cutover)s"
+    "AND created_at >= %(cutover)s "
+    # A post-cutover row that some OTHER pass already quarantined is not being
+    # "assumed correct" by this one — it is already out of measurement. Counting
+    # it would inflate the under-quarantine warning with rows that need no
+    # assumption at all (panel round 1, Kimi F4).
+    "AND NOT COALESCE(quarantined, FALSE)"
+)
+
+#: The no-purge rationale, re-taken as a live fact instead of quoted from a
+#: 2026-09-11 measurement. Deliberately NOT gated on ``quarantined``: a row this
+#: or another pass already flagged could still have produced a series point
+#: BEFORE it was flagged, which is precisely the case the operator must see.
+_COUNT_SETTLED_IN_POPULATION = (
+    f"SELECT count(*) AS n FROM alpha_event_ledger WHERE {_POPULATION} AND settled_at IS NOT NULL"
 )
 
 _COUNT_PRESERVED_NULL_PRICE = (
@@ -239,6 +304,12 @@ def parse_cutover(text: str) -> datetime:
     return parsed
 
 
+#: ``FIX_MERGED_AT`` as an instant, for the over-inclusive warning. Parsed
+#: through the same function the operator's input goes through, so the default
+#: can never be a form ``parse_cutover`` would refuse.
+_MERGE_INSTANT = parse_cutover(FIX_MERGED_AT)
+
+
 def _params(cutover: datetime) -> dict[str, Any]:
     return {
         "domain": DOMAIN,
@@ -288,6 +359,11 @@ def main(argv: list[str] | None = None) -> int:
     db = SibylDatabase.from_env()
     params = _params(cutover)
 
+    # The reason stamp is a permanent on-disk key and the ONLY thing --restore
+    # matches on. Log it verbatim on every run so the operating record carries
+    # what a manual recovery would need even if this constant is later edited.
+    logger.info("reason stamp: %s", REASON)
+
     if args.restore:
         with db.get_connection() as conn, conn.cursor() as cur:
             (n,) = _scalar(cur, _COUNT_RESTORABLE, params)
@@ -301,7 +377,19 @@ def main(argv: list[str] | None = None) -> int:
         with db.transaction() as conn, conn.cursor() as cur:
             cur.execute(_RESTORE, params)
             restored = cur.rowcount or 0
-        logger.info("restore: un-flagged %d row(s); they re-enter every scoreboard read", restored)
+        if restored != n:
+            logger.warning(
+                "restore: scan counted %d row(s) but %d were un-flagged — the set changed "
+                "between the scan and the write (another pass, or a manual edit?).",
+                n,
+                restored,
+            )
+        logger.info(
+            "restore: un-flagged %d row(s); they re-enter every scoreboard read "
+            "for which they are otherwise eligible (`_LEDGER_SELECT` still requires "
+            "settled_at IS NOT NULL).",
+            restored,
+        )
         return 0
 
     with db.get_connection() as conn, conn.cursor() as cur:
@@ -311,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         (n_backtest,) = _scalar(cur, _COUNT_PRESERVED_BACKTEST, params)
         after_cutover, after_last = _scalar(cur, _COUNT_PRESERVED_AFTER_CUTOVER, params)
         (n_null_price,) = _scalar(cur, _COUNT_PRESERVED_NULL_PRICE, params)
+        (n_settled,) = _scalar(cur, _COUNT_SETTLED_IN_POPULATION, params)
 
     logger.info("quarantine scan — domain=%s strategy=%s", DOMAIN, STRATEGY)
     logger.info("  cutover (created_at <): %s", cutover.isoformat())
@@ -321,10 +410,11 @@ def main(argv: list[str] | None = None) -> int:
     logger.info("    is_backtest rows (already outside every measurement read): %d", n_backtest)
     logger.info("    non-backtest rows with NULL price (no measurement to void): %d", n_null_price)
     logger.info("    non-backtest priced rows at/after the cutover: %d", after_cutover)
+    logger.info("  settled rows in this population (series points may exist): %d", n_settled)
     if after_cutover:
-        # The one way this pass can silently under-quarantine: gmk deployed the
-        # fix LATER than the cutover, so rows written in that gap are
-        # contaminated and are being left in measurement. Say so out loud.
+        # UNDER-inclusive direction: gmk deployed the fix LATER than the cutover,
+        # so rows written in that gap are contaminated and are being left in
+        # measurement. Say so out loud.
         logger.warning(
             "    ^ %d row(s) up to %s are assumed CORRECT because they were written "
             "at/after the cutover. If gmk deployed c5b190df0 after %s, they are NOT — "
@@ -332,6 +422,28 @@ def main(argv: list[str] | None = None) -> int:
             after_cutover,
             after_last,
             cutover.isoformat(),
+        )
+    if cutover > _MERGE_INSTANT:
+        # OVER-inclusive direction, which had NO signal at all before panel round
+        # 1. The script cannot know the deploy instant, so it cannot say these
+        # rows are wrong — only which rows the operator's choice put at risk.
+        logger.warning(
+            "    cutover %s is LATER than the merge of c5b190df0 (%s). Any row written "
+            "in that window by the FIXED resolver is being flagged anyway. Confirm the "
+            "gmk deploy instant; --restore --execute undoes the whole pass.",
+            cutover.isoformat(),
+            _MERGE_INSTANT.isoformat(),
+        )
+    if n_settled:
+        # The no-purge rationale in the module docstring rests on this being 0.
+        # Re-measured every run precisely because it is a decaying fact.
+        logger.warning(
+            "    %d row(s) in this population are SETTLED. The module docstring's "
+            "no-purge rationale (nothing here ever produced a scoreboard point) no "
+            "longer holds: flagging removes them from future reads but leaves any "
+            "model_performance_series point already built from them. Decide on a purge "
+            "— see scripts/quarantine_mlb_lookahead_rows.py, which does one.",
+            n_settled,
         )
 
     if not args.execute:
@@ -346,11 +458,34 @@ def main(argv: list[str] | None = None) -> int:
         cur.execute(_FLAG, params)
         flagged = cur.rowcount or 0
     logger.info("flagged %d row(s) quarantined (expected %d)", flagged, to_flag)
-    logger.info(
-        "No model_performance_series purge: every row in this population has "
-        "settled_at IS NULL, and every scoreboard read requires settled_at IS NOT NULL, "
-        "so none of them has ever produced a series point. This is a forward guard."
-    )
+    if flagged != to_flag:
+        # The entire approval model is "the operator reads a count, then runs the
+        # write". Before panel round 1 a divergence was printed at INFO and
+        # checked by nobody — the operator approved one set and a different one
+        # was written, silently. The scan and the write are deliberately NOT one
+        # transaction: the real flow is two invocations minutes apart, so no
+        # transaction can span the gap that matters. Detection is the honest fix.
+        logger.warning(
+            "MISMATCH: the scan counted %d row(s) but %d were flagged. The population "
+            "changed between the scan and the write. Re-run the dry-run and reconcile "
+            "before treating this pass as the approved one.",
+            to_flag,
+            flagged,
+        )
+    if n_settled:
+        logger.warning(
+            "model_performance_series: %d flagged row(s) were already settled — points "
+            "built from them BEFORE this pass survive it. Quarantine is a forward guard "
+            "on the reads, not a retraction of what they already produced.",
+            n_settled,
+        )
+    else:
+        logger.info(
+            "No model_performance_series purge: this run measured %d settled row(s) in "
+            "the population, and every scoreboard read requires settled_at IS NOT NULL, "
+            "so none of them has produced a series point. This is a forward guard.",
+            n_settled,
+        )
     return 0
 
 
