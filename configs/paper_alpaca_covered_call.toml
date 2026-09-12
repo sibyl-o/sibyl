@@ -45,3 +45,12 @@ name = "covered_call"
 # parameters land in a [strategy.covered_call] section here once a
 # Schema entry exists for them; for now default_config is a sane
 # starting point per Israelov 2014 strike selection.
+
+# This book had no [risk] section at all, so every risk field came from the
+# OCaml Schema defaults. Those are per-key fallbacks (ocaml/lib/config/config.ml
+# reads each field independently), so declaring the calendar alone changes
+# nothing else: the remaining fields keep the defaults they already used.
+[risk]
+# Which civil day the daily-loss budget runs on.
+# US equity options on Alpaca, so the book's day is an NYSE session.
+day_basis = "NYSE_SESSION"
