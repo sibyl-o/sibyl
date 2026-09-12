@@ -195,9 +195,16 @@ def winner_of(game: dict[str, Any], parsed: dict[str, Any]) -> str:
 
     Exported rather than inlined so that every tool deciding "is this ledger row
     wrong" derives the winner the SAME way. `quarantine_mlb_wrong_day_settlements`
-    ACTS on the number this audit prints, so a second copy of this expression
-    there would be free to drift from this one and flag a different set of rows
-    than the audit reports.
+    QUARANTINES the rows this derivation calls wrong, so a second copy of the
+    expression there would be free to drift and flag a different set of rows than
+    this audit reports on the same data.
+
+    It does NOT read this script's output: it runs its own scan and calls these
+    functions directly. (An earlier wording said it "acts on the number this
+    audit prints", which describes a coupling that does not exist — panel round
+    5, Grok R3.) Sharing these functions removes the winner and the coercion as
+    drift surfaces; the agree/disagree comparison itself is still written out in
+    each caller.
 
     Callers must only pass a game this module's `_Schedule.find` returned with
     status `ok` — that is what guarantees both scores are present and unequal.
@@ -379,8 +386,12 @@ def main(argv: list[str] | None = None) -> int:
         recorded = read_recorded_outcome(outcome)
         if recorded is None:
             # A settled row that records no outcome is not a disagreement; it is
-            # a row with nothing to compare. Counting it as `False` would mint a
-            # DISAGREE against a contract whose result was never written.
+            # a row with nothing to compare. Reading it as `False` goes wrong in
+            # BOTH directions, and the second is the worse one for an oracle: a
+            # DISAGREE minted against a contract whose result was never written
+            # when the side won, and a phantom AGREE — a row counted as VERIFIED
+            # — when it lost. (An earlier wording named only the DISAGREE half;
+            # panel round 5, Kimi Finding 2.)
             per_model[key]["no_outcome"] += 1
             continue
         per_model[key]["checked"] += 1

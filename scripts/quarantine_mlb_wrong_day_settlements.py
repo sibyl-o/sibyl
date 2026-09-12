@@ -37,9 +37,14 @@ derivation and the outcome coercion were a SECOND COPY in this file, under this
 same "cannot drift" sentence, with an inline comment conceding it "mirrors the
 audit's own coercion" — a mirror is a copy, and copies drift. ``winner_of`` and
 ``read_recorded_outcome`` were lifted into the audit so the claim is now
-something the code performs rather than something this docstring asserts. What
-is still local: the decision to ACT (flag) on a disagreement, which is this
-script's job and not the audit's.
+something the code performs rather than something this docstring asserts.
+
+Stated exactly, because "cannot drift" is a strong word: the ticker grammar, the
+team vocabulary, the game lookup, the winner derivation and the outcome coercion
+are now single-sourced. The agree/disagree COMPARISON (`truth == recorded`) is
+still written out in each caller, as is the decision to ACT on it — which is this
+script's job and not the audit's. This script does not read the audit's output;
+it runs its own scan and calls the audit's functions.
 
 A row is in the population iff the audit's own classification says ``ok`` (a
 single completed, non-tied game exists on statsapi for the ticker's official date

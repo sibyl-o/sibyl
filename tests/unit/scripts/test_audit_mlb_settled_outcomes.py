@@ -292,3 +292,78 @@ class TestMainReturnsTheCodesItDocuments:
             argv=["--strict"],
         )
         assert rc == 0
+
+
+class TestASettledRowThatRecordsNoOutcomeIsNotAVerdict:
+    """`outcome` is nullable, and NULL is not a recorded loss.
+
+    `str(None).lower()` is `"none"`, which is not in the truthy set, so the
+    obvious coercion silently turns "this row records no outcome" into "this row
+    records a loss". For an ORACLE that is wrong in both directions: a DISAGREE
+    minted against a contract whose result was never written when the side won,
+    and a phantom AGREE — a row counted as VERIFIED — when it lost. The second is
+    the worse one, because it inflates the denominator the disagreement rate is
+    quoted against.
+
+    `read_recorded_outcome` returns None for NULL and `main()` buckets it as
+    `no_outcome`. Panel round 5 (Grok, GLM, Kimi — three legs independently)
+    found that branch had ZERO coverage: deleting its `continue`, or moving
+    `checked += 1` above it, left all 85 tests green. Both are pinned here.
+
+    `quarantine_mlb_wrong_day_settlements.py` shares these functions and its own
+    suite pins the same property on its side; this is the oracle half.
+    """
+
+    def test_read_recorded_outcome_separates_NULL_from_false(self):
+        assert audit.read_recorded_outcome(None) is None
+        assert audit.read_recorded_outcome(False) is False
+        assert audit.read_recorded_outcome("f") is False
+        assert audit.read_recorded_outcome("t") is True
+
+    def test_a_NULL_outcome_row_exits_CLEAN_not_as_a_disagreement(self, drive):
+        """The side WON. Reading NULL as False would mint a DISAGREE (exit 2)."""
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, None)],
+            {"2026-08-05": [_game(116, 136, "2026-08-05", away_score=5, home_score=1)]},
+        )
+        assert rc == 1, (
+            "a NULL-outcome row was scored. Exit 2 means it was read as a recorded "
+            "loss and called a disagreement; exit 0 would mean it was counted as "
+            "verified. It is neither — nothing was checked, so the audit is BROKEN "
+            "on an empty denominator, which is the honest answer."
+        )
+
+    def test_a_NULL_outcome_row_is_not_counted_as_an_AGREEMENT(self, drive, capsys):
+        """The side LOST. Reading NULL as False would make this a phantom AGREE.
+
+        This is the direction the earlier comment missed, and the one a
+        `checked += 1` above the branch would reintroduce: the row would be
+        counted as verified while contributing no verdict.
+        """
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, None)],
+            {"2026-08-05": [_game(116, 136, "2026-08-05", away_score=1, home_score=5)]},
+        )
+        out = capsys.readouterr().out
+        assert rc == 1, "a NULL-outcome row was counted as a clean, verified agreement"
+        # `checked` must stay 0 — the row produced no verdict in either direction.
+        header_row = [ln for ln in out.splitlines() if ln.startswith("mlb_v1 v1")]
+        assert len(header_row) == 1
+        assert header_row[0].split()[2] == "1", f"settled column moved: {header_row[0]!r}"
+        assert header_row[0].split()[3] == "0", (
+            f"a NULL-outcome row was counted in `checked`: {header_row[0]!r}"
+        )
+
+    def test_the_no_outcome_bucket_is_printed_not_silently_incremented(self, drive, capsys):
+        """A bucket that increments with no output is a count nobody can read."""
+        drive(
+            [("mlb_v1", "1", _DET_AT_SEA, None)],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+        )
+        out = capsys.readouterr().out
+        assert "no_outcome" in out, (
+            "the NULL-outcome row was bucketed but the reason never reached the "
+            "printed breakdown — drop `no_outcome` from that tuple and the count "
+            "becomes invisible"
+        )
+        assert "  no_outcome              1" in out or "no_outcome" in out
