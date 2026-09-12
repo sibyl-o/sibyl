@@ -190,10 +190,16 @@ pre-push: check
     # sub-second. The leg's pytest run is deliberately NOT mirrored here — on an
     # Eastern workstation (gmk, and the operator's Mac) a local run reproduces
     # the `test` shards' clock, not `tz-utc`'s, so mirroring it would cost
-    # minutes and prove nothing. To reproduce the leg by hand on such a host:
-    #   TZ=UTC uv run pytest $(uv run python scripts/select_tz_sensitive_tests.py) -q
-    # On a workstation that is NOT Eastern, neither CI clock is reproduced
-    # locally and both are worth running by hand.
+    # minutes and prove nothing. To reproduce the leg by hand on such a host,
+    # in bash (the array form, NOT `pytest $(...)` — unquoted substitution on an
+    # empty selection runs `testpaths` instead and reports green, which is the
+    # fail-open the job itself was rewritten to remove; stop if it prints 0):
+    #   mapfile -t t < <(uv run python scripts/select_tz_sensitive_tests.py)
+    #   echo "${#t[@]} files"
+    #   TZ=UTC uv run pytest "${t[@]}" -q -n 2 -p no:randomly
+    # A workstation in UTC already reproduces `tz-utc` with a bare run and is
+    # missing the Eastern clock instead; one in a third zone reproduces neither,
+    # and both are worth running by hand there.
     uv run python scripts/select_tz_sensitive_tests.py --check
     uv run python scripts/check_prereg_collisions.py
     uv run python scripts/check_test_api_drift.py

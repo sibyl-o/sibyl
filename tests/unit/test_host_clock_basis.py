@@ -85,17 +85,34 @@ DISAGREEMENT = dt.datetime(2026, 9, 11, 2, 30, tzinfo=UTC)
 UTC_DAY = dt.date(2026, 9, 11)
 ET_DAY = dt.date(2026, 9, 10)
 
-#: The same seam in WINTER. 21:30 EST on 2027-01-14 is 02:30 UTC on 2027-01-15,
+#: The same seam in WINTER. 23:30 EST on 2027-01-14 is 04:30 UTC on 2027-01-15,
 #: and Eastern is -5 here rather than -4.
 #:
 #: Present because every other instant in this file is in September, so a
 #: derivation that hard-coded a fixed -4 offset instead of resolving the zone —
 #: the obvious "simplification" of a ZoneInfo lookup, and a real defect class
 #: this repo has already hit (`_NY_MIDNIGHT_UTC_HOUR = 4`, retired by ADR-029's
-#: day_bounds) — would be CORRECT at every other assertion here and wrong only
-#: from November to March. Neither CI leg would have noticed until it shipped.
-#: Panel round 2 (GLM) named the gap; this closes it.
-WINTER_DISAGREEMENT = dt.datetime(2027, 1, 15, 2, 30, tzinfo=UTC)
+#: day_bounds) — is wrong here and correct at every other assertion in the file.
+#:
+#: THE HOUR IS LOAD-BEARING, and an earlier draft got it wrong. This constant was
+#: 02:30 UTC until 2026-09-12, and at 02:30 the fixed-offset defect is INVISIBLE:
+#:
+#:     02:30Z - 5h (true EST)  = 21:30 Jan 14  -> 2027-01-14
+#:     02:30Z - 4h (the defect)= 22:30 Jan 14  -> 2027-01-14   SAME DAY
+#:
+#: A fixed -4 derivation only names a different civil day than true EST when the
+#: instant falls in the [04:00, 05:00) UTC window, so the winter row asserted
+#: nothing about the defect it was written for and the docstring saying it "fails
+#: this one" was false. Measured, not reasoned: with `civil_day`'s New_York zone
+#: replaced by a fixed -4, this whole file was 13 passed under BOTH calendars at
+#: 02:30, and 3 failed under both at 04:30. Panel round 3 (OpenAI, GLM, Kimi
+#: independently, each showing the arithmetic).
+#:
+#:     04:30Z - 5h (true EST)  = 23:30 Jan 14  -> 2027-01-14   <- expected
+#:     04:30Z - 4h (the defect)= 00:30 Jan 15  -> 2027-01-15   <- red
+#:
+#: WINTER_ET_DAY and WINTER_UTC_DAY are unchanged by the move; only the hour is.
+WINTER_DISAGREEMENT = dt.datetime(2027, 1, 15, 4, 30, tzinfo=UTC)
 WINTER_UTC_DAY = dt.date(2027, 1, 15)
 WINTER_ET_DAY = dt.date(2027, 1, 14)
 
@@ -206,8 +223,16 @@ class TestTheTwoCalendarsDisagree:
     def test_the_seam_holds_in_EST_too(self):
         """The winter mirror: -5, not -4, and still two different days.
 
-        A fixed-offset derivation passes every September assertion in this file
-        and fails here. Zone resolution is not an optimisation to be inlined.
+        A fixed -4 derivation passes every September assertion in this file and
+        fails the KALSHI_ET line below. Zone resolution is not an optimisation to
+        be inlined.
+
+        That only works because ``WINTER_DISAGREEMENT`` sits in the [04:00,
+        05:00) UTC window — the ONLY window in winter where a fixed -4 and a
+        true -5 name different civil days. Moving the hour outside it (an
+        earlier draft used 02:30) silently turns this test back into prose: it
+        stays green under the defect. See the constant's comment for the
+        measured before/after.
         """
         assert civil_day(WINTER_DISAGREEMENT, Basis.INTERNAL_UTC) == WINTER_UTC_DAY
         assert civil_day(WINTER_DISAGREEMENT, Basis.KALSHI_ET) == WINTER_ET_DAY
@@ -241,12 +266,19 @@ class TestTheTwoCalendarsDisagree:
         literal date, so it is correct in both legs and in neither's favour.
 
         Scoped to the two CI zones, and skipped outside them, because the host
-        day is NOT a function of "is this UTC". Every zone from UTC-4 through
+        day is NOT a function of "is this UTC". Every zone from UTC-2:30 through
         UTC+14 that merely shares UTC's calendar date at this instant — Berlin,
         Kiritimati — sits on ``UTC_DAY`` without being UTC, so a "host day ==
         UTC day iff the host IS UTC" biconditional reds on a developer laptop in
         most of the world while nothing at all is wrong with the code. That is
         the shape that gets a leg disabled in a week, so it is not written here.
+
+        UTC-2:30 is the real boundary and an earlier draft wrote UTC-4, which is
+        wrong in an instructive way: at this probe UTC-4 is on ``ET_DAY``, not
+        ``UTC_DAY`` — that is precisely why the Eastern leg maps to ``ET_DAY``
+        below. Computed, not estimated: 02:30Z minus 2h30 lands at 00:00 on the
+        11th, so offsets at or above -2:30 share UTC's date and everything below
+        shares Eastern's. (Panel round 3, Grok.)
         """
         offset = DISAGREEMENT.astimezone().utcoffset()
         if offset not in _CI_LEGS:

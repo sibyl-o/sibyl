@@ -28,6 +28,7 @@ A test, not a comment, because a comment cannot fail.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,45 @@ def _tz_utc_run_body(jobs) -> str:
     return "\n".join(s.get("run", "") for s in steps if isinstance(s, dict))
 
 
+def _pytest_step_body(jobs) -> str:
+    """Just the step that actually runs pytest.
+
+    Separate from :func:`_tz_utc_run_body` because the NEGATIVE assertions must
+    not scan the whole job: a future unrelated debug step that happened to use
+    ``$(cat …)`` would red this pair while the pytest invocation stayed
+    perfectly fail-closed. A negative assertion has to be scoped to the thing it
+    forbids, or it becomes a tax on every edit to a neighbouring step.
+    (Panel round 3, Kimi.)
+    """
+    for step in jobs["tz-utc"]["steps"]:
+        if isinstance(step, dict) and "uv run pytest" in (step.get("run") or ""):
+            return str(step["run"])
+    raise AssertionError("no step in the tz-utc job runs pytest — the leg runs nothing")
+
+
+def test_the_pytest_step_does_not_reassign_the_clock_inline(jobs):
+    """A job-level ``TZ`` can be overridden by a plain shell assignment.
+
+    ``TZ=America/New_York uv run pytest …`` inside the run body puts pytest on
+    the SAME calendar as the `test` shards while every other check stays green:
+    the guard ran in an earlier process and saw the job env, there is no
+    step-level ``env:`` for ``test_no_step_overrides_the_utc_leg_clock`` to
+    catch, and the selection still has 79 files. The leg would run, cost its
+    runner minutes, report success, and compare nothing. (Panel round 3,
+    OpenAI.)
+    """
+    body = _pytest_step_body(jobs)
+    # Anchored at the start of a command, NOT anywhere on the line: the step
+    # legitimately contains `echo "... under TZ=$TZ"`, and a bare `\sTZ=` would
+    # red on that log line while catching nothing real. The threat shape is a
+    # command PREFIX — `TZ=America/New_York uv run pytest …`.
+    offenders = [ln for ln in body.splitlines() if re.match(r"\s*TZ=", ln)]
+    assert not offenders, (
+        "the pytest step assigns TZ inline, which overrides the job-level "
+        f"TZ=UTC this job exists to apply: {offenders}"
+    )
+
+
 def test_the_utc_leg_runs_the_selection_and_not_a_bare_pytest(jobs):
     """An empty file list would make ``pytest`` fall back to ``testpaths`` and run
     something else entirely while still being able to report success. The job
@@ -83,7 +123,7 @@ def test_the_utc_leg_runs_the_selection_and_not_a_bare_pytest(jobs):
         "the array must be passed QUOTED — unquoted $(cat ...) on an empty "
         "selection expands to nothing and pytest then collects testpaths"
     )
-    assert "$(cat " not in body, (
+    assert "$(cat " not in _pytest_step_body(jobs), (
         "no command substitution on the file list: that is the fail-open shape "
         "this job was rewritten to remove"
     )

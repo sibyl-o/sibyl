@@ -16,7 +16,7 @@ Layers:
 | `ruff check` / `ruff format` | lint + format | ✅ | ✅ | test.yml `lint` |
 | `mypy` | type errors | — | ✅ (changed) | ci.yml `typecheck` |
 | `pytest` unit | unit regressions | — | ✅ (changed) | ci.yml `test` (2 shards, `TZ=America/New_York` — pinned 2026-09-11 to DECLARE the clock they already inherited from gmk) |
-| `pytest` (time-basis selection) under `TZ=UTC` | a civil day that is right on one calendar and wrong on the other. The self-hosted runners inherit gmk's `America/New_York` (verified 2026-09-11: no `TZ` in the `gh-runner-*` units, none in the live runner's `/proc/<pid>/environ`), so CI, production and the operator's Mac are all Eastern — an **Eastern**-basis day taken from the ambient clock agrees with every machine here and is invisible **forever**. ADR-029 | — | — (this host is already ET, so a local run IS the `test` clock, not this one) | ci.yml `tz-utc` |
+| `pytest` (time-basis selection) under `TZ=UTC` | a civil day that is right on one calendar and wrong on the other. The self-hosted runners inherit gmk's `America/New_York` (verified 2026-09-12 from the live process environment of all eight `gh-runner*` services — `tr '\0' '\n' < /proc/<pid>/environ` shows `LANG` and no `TZ`; `timedatectl` reports `America/New_York (EDT, -0400)`), so CI, production and the operator's Mac are all Eastern — an **Eastern**-basis day taken from the ambient clock agrees with every machine here and is invisible **forever**. ADR-029 | — | — (this host is already ET, so a local run IS the `test` clock, not this one) | ci.yml `tz-utc` — ⚠️ **runs but does NOT gate yet**, see below |
 | `select_tz_sensitive_tests.py --check` | the `tz-utc` file selection collapsing (it is grep-derived, so it rots by SHRINKING) or dropping an anchor file | — | ✅ | ci.yml `workflow-lint` |
 | `pytest` integration | DB/schema/migration (postgres + alembic + NFL seed) | — | — | reusable `integration.yml` — ci.yml on PR (fork-gated) + nightly.yml on main tip (COR-9) |
 | OCaml `dune build && dune test` | OCaml DX engine (GAP-4) | — | ✅ (if `dune`) | test.yml `ocaml` |
@@ -43,6 +43,30 @@ Layers:
 Nightly-only (advisory, not a merge gate): full unit suite, coverage, integration (main tip — COR-9),
 (`pytest-cov`, GAP-5), `pip-audit` (COR-8), runner roll-call, stale-TODO,
 cache GC (`gh_cache_gc.sh`, PERF-1).
+
+### ⚠️ `tz-utc` runs but is not yet a required context — OPERATOR ACTION
+
+Branch protection on `main` requires exactly these six contexts, read
+2026-09-12:
+
+```
+$ gh api repos/sibyl-o/sibyl/branches/main/protection \
+      --jq '.required_status_checks.contexts'
+["lint","typecheck","config-validate","ocaml",
+ "test (domains, tests/unit/domains)",
+ "test (non-domains, tests/unit --ignore=tests/unit/domains)"]
+```
+
+`tz-utc` is not among them, so today a RED `tz-utc` does not block a merge.
+Adding the job to `ci.yml` cannot change that — required contexts live in
+branch-protection settings, which a PR cannot edit. Until an operator adds
+`tz-utc` to that list the second clock is **advisory**: it will show its red on
+the PR page and nothing will stop anyone merging past it, which is the exact
+shape that gets a leg ignored and then deleted.
+
+Deliberately left as an operator action rather than silently assumed: the job
+needs a few runs of observed cost on the shared NucBox before it is made
+blocking. Do not describe this leg as gating until that list contains it.
 
 ## How a PR becomes mergeable under the action predicate
 

@@ -23,10 +23,17 @@ WHICH calendar took some finding, and the answer inverted this whole file. The
 natural assumption is that CI is UTC, on the grounds that no workflow sets
 ``TZ``. That is true of a GitHub-hosted runner and FALSE here: these are
 self-hosted runners on gmk, gmk is ``America/New_York``, and an unset ``TZ``
-inherits it. Verified 2026-09-11 — ``timedatectl show -p Timezone`` on gmk
-returns ``America/New_York``; ``systemctl --user show -p Environment
-gh-runner-2.service`` lists no ``TZ``; and ``/proc/<MainPID>/environ`` for the
-live runner contains no ``TZ`` entry.
+inherits it. Verified on the live host — ``timedatectl`` on gmk reports
+``Time zone: America/New_York (EDT, -0400)``, and the live process environment
+of ALL EIGHT ``gh-runner*`` services (``tr '\0' '\n' < /proc/<MainPID>/environ``)
+contains ``LANG`` and no ``TZ``.
+
+``/proc/<pid>/environ`` is the sound citation and the only one used here. An
+earlier draft also cited ``systemctl --user show -p Environment <unit>``, which
+prints only ``Environment=`` directives declared in the unit file: a ``TZ``
+exported into the user manager (``systemctl --user set-environment``) is
+inherited by every service and is INVISIBLE to that command. It would have been
+the right answer for the wrong reason. (Panel round 3, Kimi.)
 
 So CI, gmk and the operator's Mac are all Eastern, and the calendar nothing runs
 is UTC. The ``tz-utc`` job in ci.yml runs this selection under ``TZ=UTC`` so the
@@ -46,7 +53,7 @@ hand-maintained CI path list silently dropped ~524 tests, and they ran only in
 the non-paging nightly. A grep-derived selection picks up a new time-sensitive
 test the day it lands, with no list to update and no way to forget.
 
-The tokens are the union of three families, each present for its own reason:
+The tokens are the union of FOUR families, each present for its own reason:
 
 * the ADR-029 vocabulary (``civil_day``, ``Basis.``, ``day_bounds``, ...) — a
   test that names a basis is asserting something about *which* calendar;
@@ -54,7 +61,9 @@ The tokens are the union of three families, each present for its own reason:
   — a test that converts between zones can be wrong in only one of them;
 * the ambient-clock spellings (``date.today``, bare ``datetime.now()``,
   ``utcnow``, ``fromtimestamp`` with no tz, a date-only ``strftime``) — these
-  read the HOST zone, so they are literally what a second TZ exercises.
+  read the HOST zone, so they are literally what a second TZ exercises;
+* SQL day coercion, which resolves in the session timezone that nothing pins.
+  Matched case-insensitively, because SQL keywords are.
 
 ANTI-THEATRE
 ------------
@@ -124,9 +133,19 @@ TOKENS: tuple[tuple[str, str], ...] = (
     (r"\bmktime\b|\blocaltime\b", "time module, host zone"),
     (r"%Y-%m-%d", "date-only format — a civil day with no .date() call"),
     # --- SQL day coercion: resolves in the session timezone, which nothing pins.
+    # The inline `(?i)` is deliberate and the rest of this tuple deliberately
+    # lacks it. SQL keywords are case-INSENSITIVE, so `select current_date` and
+    # `DATE_TRUNC('day', …)` are the same query as the upper/lower spellings
+    # written here — a case-sensitive pattern would simply not see them, which
+    # is a hole, not a filter. Measured 2026-09-12: adding `(?i)` pulls in ZERO
+    # extra files today, so it costs nothing now and closes the drift later.
+    # It can over-select in future (a Python local named `current_date` matches)
+    # — that is the intended direction. This list is a SUPERSET by design: a
+    # file that did not need the second clock costs a few seconds, a file that
+    # needed it and was missed is the theatre this whole leg exists to avoid.
     (r"::date\b", "SQL day coercion in the session zone"),
-    (r"\bCURRENT_DATE\b", "SQL session-zone today"),
-    (r"date_trunc\(\s*['\"]day['\"]", "civil_day() written in SQL"),
+    (r"(?i)\bCURRENT_DATE\b", "SQL session-zone today"),
+    (r"(?i)date_trunc\(\s*['\"]day['\"]", "civil_day() written in SQL"),
 )
 
 _COMPILED = tuple((re.compile(pat), why) for pat, why in TOKENS)
@@ -139,11 +158,19 @@ ANCHORS: tuple[str, ...] = (
     # The ADR-029 contract itself.
     "tests/unit/test_civil.py",
     "tests/unit/risk/test_civil_vectors.py",
-    # The four defects of the week of 2026-09-05, one file each.
+    # The FIVE defects of the week of 2026-09-05, one file each.
     "tests/unit/risk/test_daily_loss_day_boundary.py",  # kill-switch day
     "tests/unit/domains/shared/test_fomc_train_serve_parity.py",  # FOMC features
     "tests/unit/domains/nfl/test_season_week_resolution.py",  # NFL week
     "tests/unit/cli/test_festina_cli.py",  # Festina decision price
+    # MLB game_date, landed on main in 233af9fd9 WHILE this branch was open.
+    # The grep picked it up with no edit here — which is the design working, and
+    # exactly why it now needs an anchor: the PR narrative leans on this file
+    # joining automatically, and an automatic arrival can leave just as quietly.
+    # Without this line a rename in an MLB cleanup drops the newest time-basis
+    # regression test out of the leg and nothing notices. (Panel round 3: Grok
+    # and GLM both found the anchor set one defect behind the story.)
+    "tests/unit/domains/mlb/test_game_date_is_the_local_day.py",
     # Day-boundary surfaces that predate ADR-029.
     "tests/unit/trading/sleeves/test_market_session_date.py",
     "tests/unit/monitoring/opportunities/test_et_today.py",
@@ -162,14 +189,22 @@ ANCHORS: tuple[str, ...] = (
 #: selection with no edit to this file. A hand list would have needed one and
 #: would not have got it.
 #:
-#: The floor sits well below that so ordinary churn — a test file merged into
+#: The floor sits below that so ordinary churn — a test file merged into
 #: another, one token dropped from one file — does not red the gate, while a
 #: collapse, the shape that turns this leg into theatre, does. It is deliberately
 #: NOT a ratchet to the current count: that would red on every legitimate test
 #: deletion and would be edited away within a month. The targeted-hole case (the
 #: count stays healthy but the ONE file that discriminates stops being selected)
 #: is not the floor's job and is covered by ANCHORS above.
-FLOOR = 45
+#:
+#: RAISED 45 -> 65 on 2026-09-12. 45 was set against a 77-file selection and
+#: meant 42% of the leg could evaporate silently; four panel legs independently
+#: called that a tripwire set too low to trip. 65 still leaves 14 files of
+#: headroom against today's 79 — more than any single directory's worth of
+#: time-basis tests — so a genuine deletion does not page, while a collapse to
+#: half the suite does. Read it as a TRIPWIRE, never as "healthy": the number
+#: that says the leg is doing its job is ANCHORS, not this.
+FLOOR = 65
 
 
 def selected(root: Path | None = None) -> list[Path]:

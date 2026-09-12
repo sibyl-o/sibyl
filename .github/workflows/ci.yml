@@ -108,8 +108,9 @@ jobs:
         # The twin of check-shard-coverage for the `tz-utc` job: that job's
         # file list is grep-derived, so the way it rots is by SHRINKING rather
         # than by going stale. Fails if the selection collapses below its floor
-        # or if one of the anchor files (the ADR-029 contract, the four defects
-        # of 2026-09-05, the host-clock guard) stops being selected. Runs here
+        # or if one of the anchor files (the ADR-029 contract, the FIVE defects
+        # of 2026-09-05 — NFL week, FOMC, kill-switch day, Festina, MLB
+        # game_date — and the host-clock guard) stops being selected. Runs here
         # as well as inside the job itself so the breakage is visible even when
         # the self-hosted pool is saturated and `tz-utc` never starts.
         run: python3 scripts/select_tz_sensitive_tests.py --check
@@ -434,10 +435,21 @@ jobs:
         # Three assertions, and they are NOT three independent checks — at this
         # frozen probe, offset 0 already implies the day differs from Eastern's,
         # so the third can never fail while the second passes. It is kept for
-        # the error message it prints, not for extra discriminating power. The
-        # first is the one that adds something the other two cannot: the env var
-        # being what we set distinguishes "TZ honoured" from "host happened to
-        # be UTC", which is the whole hazard that produced the round-1 mistake.
+        # the error message it prints, not for extra discriminating power.
+        #
+        # WHICH ASSERTION DOES THE WORK, stated correctly after round 3 got it
+        # backwards. The OFFSET check is the discriminating one: this pool's
+        # host is Eastern, so a `TZ` that was set-but-not-honoured still yields
+        # -4 here and reds. The ENV check cannot distinguish "TZ honoured" from
+        # "host happened to be UTC" — this step sets TZ=UTC itself, so
+        # os.environ reads "UTC" either way; it only proves the variable
+        # survived to this process (a composite action or a `$GITHUB_ENV` write
+        # could have replaced it). Both are worth keeping, for different
+        # reasons. The honest limit: after a re-image of gmk to UTC, NEITHER
+        # check distinguishes any more — the offset is already 0. That case is
+        # caught one layer up, by tests/unit/ci/test_two_clocks_declared.py
+        # asserting the two jobs still declare DIFFERENT zones.
+        # (Panel round 3: DeepSeek, Grok and Kimi independently.)
         run: |
           uv run python - <<'PY'
           import datetime as dt, os, sys, time
@@ -467,6 +479,7 @@ jobs:
         # overwrite each other's selection and one job would test the other's
         # file list). RUNNER_TEMP is per-runner and each runner serves one job
         # at a time. clean-runner-tmp deliberately does not wipe either.
+        shell: bash
         run: |
           uv run python scripts/select_tz_sensitive_tests.py --check
           uv run python scripts/select_tz_sensitive_tests.py > "$RUNNER_TEMP/tz-tests.txt"
@@ -493,11 +506,17 @@ jobs:
         # skip the rejection branch and fall through to pytest: the exact
         # fail-open this block exists to close. (Panel round 2, GLM; confirmed
         # by execution before fixing.)
+        shell: bash
         run: |
           mapfile -t tests < "$RUNNER_TEMP/tz-tests.txt"
-          # Drop blank lines, and require every entry to exist — a truncated or
-          # CRLF-mangled file must not be able to satisfy the count check with
-          # entries pytest cannot open.
+          # REFUSE a list that is not exactly a set of existing files. Note this
+          # does NOT "drop" blank or missing entries, which an earlier version of
+          # this comment claimed: a blank line or a path that does not exist is
+          # simply absent from `present`, the counts then differ, and the step
+          # EXITS. Refusing is the intended behaviour (a truncated or
+          # CRLF-mangled file must not satisfy the count check with entries
+          # pytest cannot open) — but the comment described a filter, and a
+          # filter is the one thing this must not be. (Panel round 3, Kimi.)
           present=()
           for f in "${tests[@]}"; do
               [ -n "$f" ] && [ -e "$f" ] && present+=("$f")
@@ -516,6 +535,16 @@ jobs:
                   exit 1
                   ;;
           esac
+          # A floor of 0 would re-open the exact fail-open this block closes:
+          # `0 -lt 0` is false, so an EMPTY selection would sail past the check,
+          # `"${tests[@]}"` would expand to nothing, and pytest would fall back
+          # to `testpaths` and run some other suite green. The floor is a
+          # tripwire; a tripwire lying on the ground is not one. (Panel round 3,
+          # Gemini — the one finding of its three that survived execution.)
+          if [ "$floor" -lt 1 ]; then
+              echo "::error::--floor returned $floor; a floor below 1 cannot reject an empty selection"
+              exit 1
+          fi
           if [ "${#present[@]}" -lt "$floor" ]; then
               echo "::error::selection is ${#present[@]} files (floor $floor) — refusing to run a leg that tests nothing"
               exit 1
