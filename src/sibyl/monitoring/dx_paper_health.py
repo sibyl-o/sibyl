@@ -46,6 +46,12 @@ class DxPaperHealth:
     # two lifetimes and measure nothing. A third state: neither healthy nor
     # degenerate — UNMEASURABLE (#1864).
     restarted: bool = False
+    # The engine is kill-latched: it cycles, but CANNOT place an order whatever
+    # the counters say. This is a STATE read straight off the checkpoint, not a
+    # delta, so unlike every other field here it is knowable on a bootstrap
+    # check and across a restart — the two intervals where the delta-based
+    # verdict has nothing to say (#1848).
+    latched: bool = False
 
 
 def snapshot_from_checkpoint(checkpoint: Mapping[str, object]) -> DxPaperSnapshot:
@@ -81,6 +87,23 @@ def snapshot_from_checkpoint(checkpoint: Mapping[str, object]) -> DxPaperSnapsho
     )
 
 
+def _with_latch(reason: str, current: DxPaperSnapshot) -> str:
+    """Lead ``reason`` with the kill-latch fact when the engine is latched.
+
+    The latch is prepended rather than substituted because the two facts answer
+    different questions: the latch says the engine *cannot* trade and why, the
+    delta narrative says whether it is otherwise alive and cycling. An operator
+    reading one line needs both, in that order.
+    """
+    if not current.killed:
+        return reason
+    cause = current.kill_reason or "cause not recorded in the checkpoint"
+    return (
+        f"LATCHED ({cause}): dx-paper CANNOT place orders until the latch clears "
+        f"— this is not a strategy decision. | {reason}"
+    )
+
+
 def assess_dx_paper(
     current: DxPaperSnapshot,
     *,
@@ -97,9 +120,32 @@ def assess_dx_paper(
     prior baseline) never alarms; the caller writes the baseline and moves on.
     ``restarted`` is the third state: the counters went backwards, so this interval
     is unmeasurable and no health claim is made either way.
+
+    ``latched`` is orthogonal to all of that. A kill-latched engine cannot place an
+    order at all, so "cycles but no orders" is not a diagnosis of it — it is the
+    latch's definition. The delta verdict is still computed and still reported (the
+    latch does not tell you whether the engine is otherwise alive), but the reason
+    LEADS with the latch and its recorded cause, because that is the fact an
+    operator has to act on. Measured on gmk 2026-09-12: 587 consecutive checks
+    printed "DEGENERATE: +61 cycles but 0 new orders ... dx-paper is selling
+    nothing" about a book whose checkpoint had said ``killed: true, reason:
+    pre-flight: 2 unaccounted startup positions`` since 2026-08-01. The webhook
+    alert did name the latch (``_post_dx_paper_alert`` branches on ``snap.killed``);
+    the console/journal line — the one an operator reads when they go looking,
+    and the only one a muted channel leaves — called it degenerate output, which
+    is a different and wrong diagnosis (#1848).
     """
+    latched = current.killed
     if prior_cycle is None or prior_orders is None:
-        return DxPaperHealth(0, 0, 0, True, False, "bootstrap (baseline written, no alert)")
+        return DxPaperHealth(
+            0,
+            0,
+            0,
+            True,
+            False,
+            _with_latch("bootstrap (baseline written, no alert)", current),
+            latched=latched,
+        )
 
     cyc_adv = current.cycle_count - prior_cycle
     ord_adv = current.total_orders - prior_orders
@@ -125,7 +171,16 @@ def assess_dx_paper(
             f"orders {prior_orders}->{current.total_orders}) — counters reset, no health "
             f"claim; idle streak held at {prior_idle}"
         )
-        return DxPaperHealth(cyc_adv, ord_adv, prior_idle, False, False, reason, restarted=True)
+        return DxPaperHealth(
+            cyc_adv,
+            ord_adv,
+            prior_idle,
+            False,
+            False,
+            _with_latch(reason, current),
+            restarted=True,
+            latched=latched,
+        )
 
     # "idle" = the engine progressed (ran cycles) but submitted no new orders. If
     # cycles did NOT advance either, the engine is stuck/dead — the CLI's checkpoint
@@ -149,4 +204,12 @@ def assess_dx_paper(
         )
     else:
         reason = f"idle ({cyc_adv} cycles, 0 orders) — {consecutive}/{window} before alarm"
-    return DxPaperHealth(cyc_adv, ord_adv, consecutive, False, degenerate, reason)
+    return DxPaperHealth(
+        cyc_adv,
+        ord_adv,
+        consecutive,
+        False,
+        degenerate,
+        _with_latch(reason, current),
+        latched=latched,
+    )

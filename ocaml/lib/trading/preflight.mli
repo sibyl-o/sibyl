@@ -33,3 +33,62 @@ val flattenable_asset_class : string option -> bool
     as unaccounted (fail-closed). See the implementation for the full rationale. *)
 val startup_verdict :
   asset_classes:string option list -> allow_override:bool -> [ `Ok | `Trip of string ]
+
+(** Was [reason] minted by [position_verdict]? Exact shape: the trip message's
+    two bracketing literals with a non-empty run of digits between them.
+
+    This is the sole gate on auto-clearing a persisted trip, so it is
+    deliberately stricter than a prefix test — anything it accepts becomes
+    clearable by a clean position read. *)
+val is_startup_position_trip : string -> bool
+
+(** Should a kill-switch trip RESTORED from the checkpoint be cleared at
+    startup?
+
+    The bug this ends (issue #1848, and the unbuilt item 5 of #1545): the
+    startup pre-flight could only ever TRIP, never clear, and the trip is
+    persisted in the checkpoint and restored on the next boot. So the latch
+    outlived its own cause. Measured on gmk: dx-paper tripped on 2026-08-01
+    with 2 unaccounted AAPL puts; an operator bought both back and they filled
+    on 2026-08-03; the Alpaca account has reported 0 positions ever since; and
+    the engine still restored that trip on every one of its next 8 restarts
+    and placed 0 orders for 42 days. Every one of those startups computed a
+    fresh verdict of [`Ok] and threw it away.
+
+    A latch that cannot clear is a dead book. A latch that clears itself on an
+    unchecked condition is worse, so clearing requires POSITIVE PROOF and
+    nothing less:
+
+    - there is a restored trip to clear;
+    - [is_startup_position_trip] says this module minted its reason (a
+      drawdown, daily-loss or consecutive-error trip is never touched — only
+      the tripper may clear its own latch);
+    - the startup broker read SUCCEEDED — hence [positions] carries evidence
+      rather than a list, because the caller's fail-open coercion of a failed
+      read to [] must not be able to masquerade as an empty account;
+    - the verdict on that read, with [allow_override:false] hard-wired
+      internally, is [`Ok].
+
+    Any one of those failing yields [`Hold reason] and the latch stands. *)
+val stale_latch_decision :
+  restored_reason:string option
+  -> positions:[ `Verified of string option list | `Unavailable of string ]
+  -> [ `Clear of string | `Hold of string ]
+
+(** Apply the whole startup pre-flight to [kill_switch] and return the
+    operator-facing lines, in order, for the caller to print.
+
+    Sequence: read the restored trip (before anything can change it), report a
+    failed broker read, trip on this boot's verdict, then decide the restored
+    latch. The engine's startup used to sequence these itself, which left the
+    ordering and the argument wiring untested even though both are
+    load-bearing — see the implementation.
+
+    A failed read still contributes an empty class list to the TRIP verdict
+    (fail-open, unchanged: the transport already retried, and a venue that
+    cannot be read cannot be traded). It can never justify a CLEAR. *)
+val apply_startup_latch :
+  kill_switch:Sibyl_risk.Kill_switch.t
+  -> positions:[ `Verified of string option list | `Unavailable of string ]
+  -> allow_override:bool
+  -> string list
