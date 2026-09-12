@@ -105,8 +105,10 @@ ET_DAY = dt.date(2026, 9, 10)
 #: nothing about the defect it was written for and the docstring saying it "fails
 #: this one" was false. Measured, not reasoned: with `civil_day`'s New_York zone
 #: replaced by a fixed -4, this whole file was 13 passed under BOTH calendars at
-#: 02:30, and 3 failed under both at 04:30. Panel round 3 (OpenAI, GLM, Kimi
-#: independently, each showing the arithmetic).
+#: 02:30, and 2 failed / 11 passed under both at 04:30 —
+#: `test_the_seam_holds_in_EST_too` and the production-surface
+#: `test_a_kill_switch_book_rolls_on_the_winter_day`. Panel round 3 (OpenAI, GLM,
+#: Kimi independently, each showing the arithmetic).
 #:
 #:     04:30Z - 5h (true EST)  = 23:30 Jan 14  -> 2027-01-14   <- expected
 #:     04:30Z - 4h (the defect)= 00:30 Jan 15  -> 2027-01-15   <- red
