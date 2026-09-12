@@ -13,7 +13,18 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from sibyl.civil import Basis, civil_day_index
+
 logger = logging.getLogger(__name__)
+
+#: The basis every index in this module is expressed on before it is joined
+#: against another (ADR-029 R3: the basis is chosen by the SUBJECT of the
+#: decision). The subject here is a US equity trading session — a daily price
+#: bar and the Kenneth French daily factor row that describes the same session.
+#: `NYSE_SESSION` rather than `KALSHI_ET`, which shares its zone: the two are
+#: separate members precisely so that "a trading day" and "a contract day" stay
+#: distinguishable even while they agree.
+_SESSION_BASIS = Basis.NYSE_SESSION
 
 
 class TargetGenerator:
@@ -104,27 +115,36 @@ class TargetGenerator:
         tickers = result["ticker"].unique()
         n_residualized = 0
 
-        # Pre-sort factor returns, ensure tz-naive index
+        # Pre-sort factor returns onto the session basis. This function has no
+        # Python caller today, but it carries #2108's hazard in the same class
+        # as its live sibling `residualize_with_betas`: a tz-stripped ET-midnight
+        # row date (`2024-07-18 04:00:00`) against a naive factor day
+        # (`2024-07-18 00:00:00`). `.loc` slicing tolerates the mismatch where
+        # `.intersection` does not, so it would never have crashed — it would
+        # have opened the forward slice below one session late for every
+        # tz-aware row date, which is every row the trainer builds. Fixing one
+        # of two copies of a defect is how the next caller reintroduces it.
         factors = factor_returns[factor_cols].sort_index()
-        if hasattr(factors.index, "tz") and factors.index.tz is not None:
-            factors.index = factors.index.tz_localize(None)
+        factors.index = civil_day_index(pd.DatetimeIndex(factors.index), _SESSION_BASIS)
+        # The row dates are the other side of every slice below, so they are
+        # derived on the same basis, once for the whole column. Paired with the
+        # rows POSITIONALLY rather than looked up by label, so a caller passing
+        # a frame with duplicate index labels gets the same answer.
+        row_day = pd.Series(
+            civil_day_index(pd.DatetimeIndex(result["date"]), _SESSION_BASIS),
+            index=result.index,
+        )
 
         for ticker in tickers:
             mask = result["ticker"] == ticker
             ticker_rows = result.loc[mask]
 
-            for idx, row in ticker_rows.iterrows():
-                dt = row["date"]
+            for (idx, row), dt_day in zip(ticker_rows.iterrows(), row_day.loc[mask], strict=True):
                 raw_fwd = row["fwd_return"]
 
                 # Get trailing factor returns for beta estimation
                 # Use factor returns up to this date (point-in-time)
-                if hasattr(dt, "tz") and dt.tz is not None:
-                    dt_naive = dt.tz_localize(None)
-                else:
-                    dt_naive = dt
-
-                trailing = factors.loc[:dt_naive].tail(window)
+                trailing = factors.loc[:dt_day].tail(window)
                 if len(trailing) < max(60, window // 4):
                     # Insufficient history for reliable beta estimation
                     continue
@@ -144,9 +164,9 @@ class TargetGenerator:
                 # The factor forward return over the same horizon:
                 horizon_days = min(
                     252,
-                    max(21, len(factors.loc[dt_naive:]) - 1),
+                    max(21, len(factors.loc[dt_day:]) - 1),
                 )
-                factor_fwd = factors.loc[dt_naive:].head(horizon_days)
+                factor_fwd = factors.loc[dt_day:].head(horizon_days)
                 if factor_fwd.empty:
                     continue
 
@@ -196,9 +216,18 @@ class TargetGenerator:
         """
         factor_cols = [c for c in factor_returns.columns if c != "RF"]
         factors = factor_returns[factor_cols].sort_index()
-        # Ensure factor index is tz-naive
-        if hasattr(factors.index, "tz") and factors.index.tz is not None:
-            factors.index = factors.index.tz_localize(None)
+        # ── ONE BASIS FOR BOTH SIDES OF THE JOIN (ADR-029; issue #2108) ──────
+        # These two indexes describe the SAME NYSE sessions and used to arrive
+        # on different clocks: the French factor file publishes a tz-naive civil
+        # day at 00:00, while a price bar is a tz-aware UTC instant at 04:00Z
+        # (EDT) / 05:00Z (EST) — ET midnight. Stripping the zone off both, which
+        # is what this code did between 2026-04-13 and this change, left
+        # `2024-07-18 00:00:00` beside `2024-07-18 04:00:00`: same session, two
+        # labels, and `.intersection` compares labels. Naming the basis once and
+        # deriving both indexes from it is what makes them comparable; it is
+        # also what makes the `.loc[dt:]` forward slice below start on the right
+        # session instead of the next one.
+        factors.index = civil_day_index(pd.DatetimeIndex(factors.index), _SESSION_BASIS)
 
         # Pre-compute daily returns for each ticker
         ticker_daily_rets: dict[str, pd.Series] = {}
@@ -207,13 +236,23 @@ class TargetGenerator:
                 continue
             s = pdf.sort_values("date").set_index("date")["close"]
             rets = s.pct_change().dropna()
-            # Strip tz for consistent slicing with tz-naive factor index
-            if hasattr(rets.index, "tz") and rets.index.tz is not None:
-                rets.index = rets.index.tz_localize(None)
+            rets.index = civil_day_index(pd.DatetimeIndex(rets.index), _SESSION_BASIS)
             ticker_daily_rets[ticker] = rets
 
         result = fwd_returns.copy()
+        # One conversion for the whole label column rather than one per row, and
+        # paired with the rows POSITIONALLY below rather than looked up by label,
+        # so a frame with duplicate index labels gets the same answer.
+        row_day = pd.Series(
+            civil_day_index(pd.DatetimeIndex(result["date"]), _SESSION_BASIS),
+            index=result.index,
+        )
         n_residualized = 0
+        n_skipped_short = 0
+        n_skipped_disjoint = 0
+        n_skipped_singular = 0
+        n_skipped_no_horizon = 0
+        n_skipped_no_overlap = 0
 
         for ticker in result["ticker"].unique():
             if ticker not in ticker_daily_rets:
@@ -223,20 +262,98 @@ class TargetGenerator:
             mask = result["ticker"] == ticker
             ticker_rows = result.loc[mask]
 
-            for idx, row in ticker_rows.iterrows():
-                dt = row["date"]
+            # ── EMPTY IS NOT SHORT ───────────────────────────────────────────
+            # The per-row `len(common_idx) < 63` guard below cannot tell an
+            # empty intersection from a short one, and that is the whole of
+            # #2108: every row of every ticker took the quiet `continue` for
+            # five months while the caller got its raw returns back under a
+            # residualized name. Checked once per ticker, on the FULL indexes,
+            # so the answer cannot depend on which row asked.
+            #
+            # Two sub-cases, and only one of them is a bug. If the two date
+            # RANGES overlap and yet not one label is shared, the labels are on
+            # different grids — a basis mismatch — and no amount of history
+            # would fix it: raise. If the ranges do not overlap at all, the
+            # histories simply do not meet (a delisted name against a truncated
+            # factor file); that is data, not a defect, so it is loud but not
+            # fatal.
+            if (
+                len(stock_rets)
+                and len(factors)
+                and stock_rets.index.intersection(factors.index).empty
+            ):
+                where = (
+                    f"ticker index: dtype={stock_rets.index.dtype} n={len(stock_rets)} "
+                    f"[{stock_rets.index[0]} .. {stock_rets.index[-1]}]; "
+                    f"factor index: dtype={factors.index.dtype} n={len(factors)} "
+                    f"[{factors.index[0]} .. {factors.index[-1]}]"
+                )
+                try:
+                    ranges_overlap = (
+                        stock_rets.index[0] <= factors.index[-1]
+                        and factors.index[0] <= stock_rets.index[-1]
+                    )
+                except TypeError:
+                    # One side aware, the other naive: pandas refuses to compare
+                    # them, and that refusal is itself the answer. Treat it as
+                    # the basis mismatch it is rather than letting the
+                    # comparison's TypeError surface in place of the diagnosis.
+                    ranges_overlap = True
+                if ranges_overlap:
+                    raise ValueError(
+                        f"residualize_with_betas: {ticker!r} and the factor frame cover "
+                        f"overlapping date ranges and yet share no index label, so every "
+                        f"row would silently skip residualization. Overlapping ranges with "
+                        f"an empty intersection means the two indexes are on different "
+                        f"grids — a basis mismatch — not short of history. {where}. "
+                        f"See issue #2108."
+                    )
+                logger.warning(
+                    "Residualization: %s and the factor frame have no overlapping dates "
+                    "at all, so no beta can be estimated and its rows keep RAW forward "
+                    "returns. %s",
+                    ticker,
+                    where,
+                )
+                n_skipped_no_overlap += len(ticker_rows)
+                continue
+
+            warned_disjoint = False
+            for (idx, row), dt_day in zip(ticker_rows.iterrows(), row_day.loc[mask], strict=True):
                 raw_fwd = row["fwd_return"]
 
-                # Align to tz-naive for factor index lookup
-                dt_naive = dt.tz_localize(None) if hasattr(dt, "tz") and dt.tz is not None else dt
-
                 # Trailing daily returns for beta estimation
-                stock_trail = stock_rets.loc[:dt_naive].tail(window)
-                factor_trail = factors.loc[:dt_naive].tail(window)
+                stock_trail = stock_rets.loc[:dt_day].tail(window)
+                factor_trail = factors.loc[:dt_day].tail(window)
 
                 # Align
                 common_idx = stock_trail.index.intersection(factor_trail.index)
+                if common_idx.empty and len(stock_trail) and len(factor_trail):
+                    # The full indexes share at least one label (asserted just
+                    # above), so this is not a basis bug: it is a name whose
+                    # returns stop long before `dt_day`, leaving two trailing
+                    # windows that happen not to meet. Real, and worth saying
+                    # once per ticker rather than never.
+                    n_skipped_disjoint += 1
+                    if not warned_disjoint:
+                        warned_disjoint = True
+                        logger.warning(
+                            "Residualization: %s has a trailing window disjoint from the "
+                            "factor window at %s — stock [%s .. %s], factors [%s .. %s]. "
+                            "Skipping; this is a stale price history, not a basis "
+                            "mismatch (those raise).",
+                            ticker,
+                            dt_day,
+                            stock_trail.index[0],
+                            stock_trail.index[-1],
+                            factor_trail.index[0],
+                            factor_trail.index[-1],
+                        )
+                    continue
                 if len(common_idx) < max(60, window // 4):
+                    # A genuinely short overlap. Quiet on purpose: a young
+                    # listing has nothing wrong with it.
+                    n_skipped_short += 1
                     continue
 
                 y = stock_trail.loc[common_idx].values
@@ -248,11 +365,15 @@ class TargetGenerator:
                     Xty = X.T @ y
                     betas = np.linalg.solve(XtX, Xty)
                 except np.linalg.LinAlgError:
+                    n_skipped_singular += 1
                     continue
 
-                # Cumulative factor return over forward horizon
-                factor_fwd = factors.loc[dt_naive:].iloc[1 : horizon + 1]
+                # Cumulative factor return over forward horizon. Opens the
+                # session AFTER the decision date: `dt_day` is the row's own
+                # session and its return is not yet knowable there.
+                factor_fwd = factors.loc[dt_day:].iloc[1 : horizon + 1]
                 if len(factor_fwd) < horizon // 2:
+                    n_skipped_no_horizon += 1
                     continue
                 factor_cum = (1 + factor_fwd).prod() - 1
 
@@ -263,12 +384,38 @@ class TargetGenerator:
 
         logger.info(
             "Full-beta residualization: %d / %d returns residualized "
-            "against %d factors (window=%d)",
+            "against %d factors (window=%d); skipped %d short overlap, %d disjoint "
+            "trailing window, %d singular factor matrix, %d short forward horizon, "
+            "%d no overlapping history",
             n_residualized,
             len(result),
             len(factor_cols),
             window,
+            n_skipped_short,
+            n_skipped_disjoint,
+            n_skipped_singular,
+            n_skipped_no_horizon,
+            n_skipped_no_overlap,
         )
+        if n_residualized == 0 and len(result):
+            # A transform that moved nothing is indistinguishable from one that
+            # was never applied, and the caller stamps `residualize_target=True`
+            # into the artifact either way. Say so, with the tally, so the reason
+            # is in the log rather than in someone's reconstruction.
+            logger.warning(
+                "Full-beta residualization changed NOTHING: 0 of %d rows. Every row "
+                "was skipped — %d short overlap, %d disjoint trailing window, %d "
+                "singular factor matrix, %d insufficient forward horizon, %d no "
+                "overlapping history. The returned targets are the RAW forward "
+                "returns; any caller recording this run as residualized is recording "
+                "a claim the data does not support.",
+                len(result),
+                n_skipped_short,
+                n_skipped_disjoint,
+                n_skipped_singular,
+                n_skipped_no_horizon,
+                n_skipped_no_overlap,
+            )
         return result
 
     def compute_cross_sectional_rank(

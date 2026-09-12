@@ -1259,10 +1259,32 @@ class EquitiesModelTrainer:
                         window=252,
                     )
                     df["fwd_return"] = residualized["fwd_return"].values
+                    _n_moved = int(
+                        (
+                            residualized["fwd_return"].to_numpy()
+                            != returns_for_resid["fwd_return"].to_numpy()
+                        ).sum()
+                    )
                     logger.info(
-                        "Target residualized: mean shift %.4f",
+                        "Target residualized: %d/%d rows moved, mean shift %.4f",
+                        _n_moved,
+                        len(returns_for_resid),
                         residualized["fwd_return"].mean() - returns_for_resid["fwd_return"].mean(),
                     )
+                    if _n_moved == 0:
+                        # `train()` stamps `metrics["residualize_target"] =
+                        # cfg.residualize_target` — the CONFIG, not the outcome —
+                        # so an artifact trained on raw returns still reports the
+                        # lever as on, and nothing downstream can tell.
+                        # A mean shift of 0.0000 is what that looks like from the
+                        # log, and it looked like that for five months (#2108).
+                        logger.warning(
+                            "residualize_target=True but residualization moved 0 of %d "
+                            "rows — the target is the RAW forward return. Any ablation "
+                            "against a non-residualized arm is comparing a model with "
+                            "itself; see the tally logged by residualize_with_betas.",
+                            len(returns_for_resid),
+                        )
                 else:
                     logger.warning("Empty factor returns, skipping residualization")
             except Exception:
