@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -277,9 +279,12 @@ telegram_notify() {{
         tmpdir_broken: bool = False,
         df_broken: bool = False,
         docker_script: str | None = None,
+        df_script: str | None = None,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         _fake_df(bin_dir, pct=pct, home_root=home_root, broken=df_broken)
+        if df_script is not None:
+            _write(bin_dir / "df", df_script)
         _fake_docker(bin_dir, df_out=docker_df, dangling=dangling, ok=docker_ok)
         if docker_script is not None:
             _write(bin_dir / "docker", docker_script)
@@ -514,6 +519,71 @@ def test_cooldown_expiry_re_sends_a_reminder(env) -> None:
     assert len(_messages(env)) == 2, r.stdout
 
 
+def test_a_suppressed_mount_is_never_reported_as_healthy(env) -> None:
+    """Suppression is "no NEW page", and the headline used to call it health.
+
+    The cooldown branch `continue`s before `alerted` is incremented, so the
+    RESULT compositor took its else-branch and printed, verbatim, against a
+    mount the previous run had just paged at 97%:
+
+        SUPPRESSED: /home at 97% (tier 95, last notified 0h ago)
+        RESULT: all monitored filesystems healthy (1 evaluated)
+
+    COOLDOWN_SEC=86400 against a 6-hourly timer makes that THREE OF EVERY FOUR
+    RUNS — the steady state after the first delivered page, on exactly the mount
+    that filled to 0 bytes on 2026-09-11. It is the "(webhook fired)" defect in a
+    different string: one asserted a delivery nobody had checked, this asserted a
+    health nobody had checked.
+    """
+    env(pct=97)
+    r = env(pct=97)
+    assert "SUPPRESSED" in r.stdout, r.stdout
+    assert "all monitored filesystems healthy" not in r.stdout, r.stdout
+    assert "healthy" not in r.stdout, r.stdout
+    assert "1 fs(s) over threshold" in r.stdout, r.stdout
+    assert "0 alerted, 1 suppressed" in r.stdout, r.stdout
+    # Still exit 0 — being over threshold is the alert's job, not the unit's.
+    assert r.returncode == 0
+
+
+def test_the_headline_counts_the_mounts_it_could_not_measure(env) -> None:
+    """ "All monitored" is a COVERAGE claim, and nothing checked coverage.
+
+    Only `evaluated -eq 0` was fatal; a df that answered for one mount and failed
+    on another still printed "all monitored filesystems healthy (1 evaluated)"
+    with two mounts monitored. A probe that cannot see /home must not file a
+    clean bill of health for /home.
+    """
+    df_one_of_two = """#!/usr/bin/env bash
+if [ "$1" = "-P" ]; then
+  echo "Filesystem 512-blocks Used Available Capacity Mounted on"
+  echo "/dev/fake 1 1 1 50% /home"
+  exit 0
+fi
+if [ "$1" = "-h" ]; then echo "Filesystem Size Used Avail Use% Mounted on"; exit 0; fi
+if [ "$1" = "-B1" ]; then
+  echo "Filesystem 1-blocks Used Available Capacity Mounted on"
+  echo "/dev/fake 750000000000 375000000000 375000000000 50% /home"
+  echo "df: /data: No such file or directory" >&2
+  exit 1
+fi
+exit 1
+"""
+    r = env(pct=50, mounts="/home /data", df_script=df_one_of_two)
+    assert "all monitored filesystems healthy" not in r.stdout, r.stdout
+    assert "only 1 of 2 monitored mount(s) were measured" in r.stdout, r.stdout
+    assert "NOT a clean bill of health" in r.stdout, r.stdout
+    # A coverage gap degrades the report; it does not blind the probe, so it
+    # stays exit 0 rather than pinning the unit red.
+    assert r.returncode == 0
+
+
+def test_full_coverage_with_nothing_over_threshold_is_still_allowed_to_say_healthy(env) -> None:
+    """The honest case must keep its plain sentence, or the fix is just noise."""
+    r = env(pct=50)
+    assert "RESULT: all monitored filesystems healthy (1 evaluated)" in r.stdout, r.stdout
+
+
 def test_an_unwritable_state_dir_fails_open_and_says_so(env) -> None:
     """Suppression must never be the failure mode of a broken state file."""
     r1 = env(pct=97, state=False)
@@ -644,8 +714,25 @@ def test_a_missing_delivery_library_is_unconfigured_not_a_send_failure(env) -> N
     """
     r = env(pct=97, webhook_lib="/nonexistent/telegram_notify.sh")
     assert r.returncode == 0, r.stderr
-    assert "NO notification channel is configured on this host" in r.stderr, r.stderr
     assert "send FAILED" not in r.stderr
+
+
+def test_a_missing_library_is_not_evidence_about_the_hosts_channels(env) -> None:
+    """rc 3 has three causes and only one of them is about configuration.
+
+    `deliver()` returns 3 from three places: an unreadable `$WEBHOOK_LIB`, a
+    library that defines no `telegram_notify`, and the notifier's own "nothing
+    was attempted". The first two say nothing whatsoever about whether this host
+    has a channel — a box with `TELEGRAM_BOT_TOKEN` set in the unit environment
+    and a mode-stripped checkout hits them — so reporting them as "NO
+    notification channel is configured on this host" told an operator with a
+    working token to go and set one.
+    """
+    r = env(pct=97, webhook_lib="/nonexistent/telegram_notify.sh")
+    assert "the delivery library /nonexistent/telegram_notify.sh is not readable" in r.stderr
+    assert "nothing was attempted" in r.stderr
+    # The claim it must NOT make, since it has established nothing of the kind.
+    assert "NO notification channel is configured on this host" not in r.stderr, r.stderr
 
 
 def test_an_unconfigured_host_re_alerts_every_run_instead_of_going_quiet(env) -> None:
@@ -1189,9 +1276,70 @@ def test_the_scratch_trap_covers_the_signal_systemd_actually_sends() -> None:
     """TimeoutStartSec=420 delivers SIGTERM, and bash runs the EXIT trap only
     for signals it traps — so EXIT alone leaks a run.* dir on every timeout."""
     body = _SCRIPT.read_text()
-    assert "trap 'rm -rf \"$WORK\"' EXIT TERM INT" in body
+    assert "trap 'rm -rf \"$WORK\"' EXIT" in body
+    assert "TERM" in body and "INT" in body
     # And a SIGKILL leaves one no trap can catch, so sweep stale ones too.
     assert "-name 'run.*'" in body
+
+
+def test_a_terminated_probe_exits_instead_of_running_on_without_its_scratch(
+    tmp_path: Path,
+) -> None:
+    """A signal trap cleans up AND exits, or it is worse than no trap.
+
+    Bash runs a trap handler and then RESUMES the interrupted script; it does not
+    exit unless the handler says so. With `trap 'rm -rf "$WORK"' TERM`, systemd's
+    TimeoutStartSec=420 SIGTERM therefore deleted the scratch tree and let the
+    probe keep running on top of the hole until SIGKILL — and with $CONSUMERS
+    gone, every alert it composed after that point read "No consumer measured on
+    this mount", which is false. Measured before the fix:
+
+        RESUMED AFTER SIGNAL — script did not exit; work exists? NO
+
+    So this drives the real signal rather than grepping for the trap line.
+    """
+    bin_dir = tmp_path / "sbin"
+    bin_dir.mkdir()
+    _link_core_utils(bin_dir)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    # A slow-but-not-endless `df`: the probe calls it several times (the human
+    # table, each mount_of, the byte table), so the process stays alive with a
+    # live $WORK long enough to be signalled. It must not be ONE long sleep —
+    # bash defers a trap until the foreground command it is waiting on returns,
+    # so a 30 s stub would measure the sleep, not the handler.
+    _write(bin_dir / "df", "#!/usr/bin/env bash\nsleep 1\nexit 1\n")
+    (bin_dir / "docker").unlink(missing_ok=True)
+
+    e = dict(os.environ)
+    e.update(
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        RUNNER_DISK_STATE_DIR=str(state_dir),
+        RUNNER_DISK_MOUNTS="/home",
+        RUNNER_DISK_WEBHOOK_LIB="/nonexistent/lib.sh",
+    )
+    e.pop("STATE_DIRECTORY", None)
+    proc = subprocess.Popen(
+        ["bash", str(_SCRIPT)], env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    try:
+        deadline = time.time() + 20
+        while not list(state_dir.glob("run.*")) and time.time() < deadline:
+            time.sleep(0.05)
+        assert list(state_dir.glob("run.*")), "scratch never appeared; the test proves nothing"
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=20)
+    finally:
+        if proc.poll() is None:  # pragma: no cover - only on a regression
+            proc.kill()
+            proc.communicate()
+    # 128 + SIGTERM: the status the shell would have reported had the signal
+    # been fatal. Anything else means the handler ran and the script carried on.
+    assert proc.returncode == 143, (proc.returncode, out, err)
+    # It cleaned up on the way out...
+    assert sorted(p.name for p in state_dir.glob("run.*")) == []
+    # ...and it did NOT go on to publish a verdict it could no longer support.
+    assert "RESULT:" not in out, out
 
 
 def test_an_undelivered_recovery_still_rearms_paging(env) -> None:

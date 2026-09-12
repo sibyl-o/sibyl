@@ -152,7 +152,20 @@ fi
 # to live in /tmp, which systemd-tmpfiles eventually collected; it now
 # lives in StateDirectory, which nothing collects. A probe whose whole
 # subject is unbounded accumulation must not accumulate.
-trap 'rm -rf "$WORK"' EXIT TERM INT
+#
+# The signal handlers EXIT; they do not just clean up. Bash runs a trap
+# handler and then RESUMES the interrupted script, so `trap 'rm -rf
+# "$WORK"' TERM` on its own deletes the scratch and lets the probe keep
+# running on top of the hole until systemd's SIGKILL — measured:
+#     $ trap 'rm -rf "$WORK"' EXIT TERM INT; sleep 3; echo …
+#     RESUMED AFTER SIGNAL — script did not exit; work exists? NO
+# With $CONSUMERS gone, any alert composed after that point reads
+# "No consumer measured on this mount", which is false. 128+signo is the
+# conventional status and is what the shell would have reported had the
+# signal been fatal. The EXIT trap still covers the normal path.
+trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "$WORK"; exit 143' TERM
+trap 'rm -rf "$WORK"; exit 130' INT
 # And sweep whatever a SIGKILL or a power loss left behind, which no trap
 # can cover.
 find "$STATE_DIR" -maxdepth 1 -name 'run.*' -type d -mmin +1440 \
@@ -413,6 +426,13 @@ remember_tier() {  # mount tier ts
 # subject body -> 0 delivered | 1 configured channel, send FAILED
 #                 | 3 no channel configured, nothing attempted
 # The caller MUST keep 1 and 3 apart; see the CONTRACT note at the top.
+# Set beside every `return 3` so note_delivery can say WHICH of the three
+# nothing-was-attempted states happened. Only the notifier's own rc 3
+# establishes anything about configuration; the other two are this
+# probe's own machinery being broken, and reporting them as "no channel
+# is configured" tells an operator with a working token to go set one.
+deliver_reason=""
+
 deliver() {
     local subject="$1" body="$2"
     echo "ALERT: $subject"
@@ -420,10 +440,17 @@ deliver() {
     # No delivery library on this host at all: nothing is configured and
     # nothing was attempted, which is the 3 case, not the 1 case. Calling
     # it a send failure would put a dev box into permanent red.
-    [ -r "$WEBHOOK_LIB" ] || return 3
+    if [ ! -r "$WEBHOOK_LIB" ]; then
+        deliver_reason="the delivery library ${WEBHOOK_LIB} is not readable, so nothing was attempted"
+        return 3
+    fi
     # shellcheck disable=SC1090
     source "$WEBHOOK_LIB"
-    command -v telegram_notify >/dev/null 2>&1 || return 3
+    if ! command -v telegram_notify >/dev/null 2>&1; then
+        deliver_reason="${WEBHOOK_LIB} defines no telegram_notify, so nothing was attempted"
+        return 3
+    fi
+    deliver_reason="NO notification channel is configured on this host"
     # SIBYL_TELEGRAM_FAST belongs on the CALL, not on `source`. Bash drops
     # an assignment prefix when the sourced file returns — measured
     # 2026-09-11: `FOO=1 source ./lib.sh; echo "${FOO:-unset}"` prints
@@ -454,8 +481,10 @@ note_delivery() {  # rc kind mount
             delivered=$((delivered + 1))
             ;;
         3)
-            echo "NOT DELIVERED: ${2} for ${3} reached no one — NO notification channel is" \
-                 "configured on this host. It exists only in this journal." >&2
+            # The reason is quoted from deliver(), not assumed here. An
+            # unreadable library is not evidence about the host's channels.
+            echo "NOT DELIVERED: ${2} for ${3} reached no one — ${deliver_reason}." \
+                 "It exists only in this journal." >&2
             unconfigured=$((unconfigured + 1))
             ;;
         *)
@@ -469,10 +498,13 @@ note_delivery() {  # rc kind mount
 # ── evaluate every monitored mount ────────────────────────────────────
 
 alerted=0
+suppressed=0      # over threshold, but inside the de-duplication cooldown
+over=0            # over threshold this run, whether or not it was paged
 delivered=0       # messages a channel accepted
 undeliverable=0   # a channel was configured and the send failed  -> exit 1
 unconfigured=0    # no channel on this host, nothing attempted    -> exit 0
 evaluated=0
+monitored=${#MOUNT_LIST[@]}   # how many mounts we were ASKED to measure
 now=$(date -u +%s)
 
 while IFS= read -r line; do
@@ -508,9 +540,15 @@ while IFS= read -r line; do
         continue
     fi
 
+    # Counted BEFORE the suppression branch: whether this mount gets a
+    # message and whether it is over threshold are two different facts,
+    # and the headline may only ever report the second one as health.
+    over=$((over + 1))
+
     # Escalation re-alerts at once; a steady tier waits out the cooldown.
     if [ "$state_usable" = 1 ] && [ "$tier" -le "$prev" ] && [ $((now - prev_ts)) -lt "$COOLDOWN_SEC" ]; then
         echo "SUPPRESSED: ${mount} at ${pct}% (tier ${tier}, last notified $(( (now - prev_ts) / 3600 ))h ago)"
+        suppressed=$((suppressed + 1))
         continue
     fi
 
@@ -580,8 +618,39 @@ if [ "$evaluated" -eq 0 ]; then
     exit 1
 fi
 
-if [ "$alerted" -gt 0 ]; then
-    result="RESULT: $alerted fs(s) over threshold ($evaluated evaluated)"
+# The headline may only claim what the run ESTABLISHED, and there are two
+# ways the old compositor claimed more than that. Both were printed, not
+# theorised — measured against this script with a stubbed df:
+#
+#   1. SUPPRESSION IS NOT HEALTH. The cooldown branch `continue`s before
+#      `alerted` is incremented, so a mount sitting at 97% inside its 24 h
+#      window produced:
+#          SUPPRESSED: /home at 97% (tier 95, last notified 0h ago)
+#          RESULT: all monitored filesystems healthy (1 evaluated)
+#      With COOLDOWN_SEC=86400 against a 6-hourly timer that is THREE OF
+#      EVERY FOUR RUNS — the steady state after the first delivered page,
+#      on exactly the mount that filled. It is the "(webhook fired)" defect
+#      wearing a different string: that one asserted a delivery nobody had
+#      checked, this one asserts a health nobody had checked.
+#
+#   2. "ALL MONITORED" IS A COVERAGE CLAIM. Nothing compared `evaluated`
+#      against how many mounts were asked for; only `evaluated -eq 0` was
+#      fatal. With df answering for /home and failing on /data:
+#          RESULT: all monitored filesystems healthy (1 evaluated)
+#      Two monitored, one measured, and the word "all" is false.
+#
+# So: over-threshold mounts are reported even when no message went out, and
+# the word "all" survives only when every requested mount was measured.
+# Both stay exit 0 — being over threshold is the alert's job, and a
+# coverage gap is not worth pinning the unit red — but neither may read as
+# health. Counting ROWS (not distinct mount names) is deliberate: df prints
+# exactly one row per operand it can answer, whereas two operands that
+# legitimately share one filesystem (`/` and a `/tmp` that is not its own
+# mount) would make a distinct-name count cry wolf on a healthy host.
+if [ "$over" -gt 0 ]; then
+    result="RESULT: ${over} fs(s) over threshold (${alerted} alerted, ${suppressed} suppressed; ${evaluated} evaluated)"
+elif [ "$evaluated" -lt "$monitored" ]; then
+    result="RESULT: no evaluated filesystem over threshold, but only ${evaluated} of ${monitored} monitored mount(s) were measured — coverage incomplete, NOT a clean bill of health"
 else
     result="RESULT: all monitored filesystems healthy ($evaluated evaluated)"
 fi
@@ -609,10 +678,16 @@ if [ "$unconfigured" -gt 0 ]; then
     # unit red forever and train the operator to ignore it. The stderr
     # shouts above are the signal, and because nothing was recorded in the
     # de-duplication state they repeat at every tick rather than fading.
-    echo "WARNING: ${unconfigured} message(s) reached no one — this host has NO notification" \
-         "channel configured, so the alert(s) above exist only in this journal." \
-         "Set TELEGRAM_BOT_TOKEN in /etc/sibyl/env, or give the host a readable OpenClaw" \
-         "config, or accept that runner-health pages live in the journal alone." >&2
+    # The summary does not re-assert a cause either. `unconfigured` now
+    # aggregates three states — no channel on the host, an unreadable
+    # delivery library, a library that defines no telegram_notify — and
+    # only the first is about configuration. The per-message NOT DELIVERED
+    # lines above name which one applied; this line counts them.
+    echo "WARNING: ${unconfigured} message(s) reached no one — nothing was attempted for them," \
+         "so the alert(s) above exist only in this journal. The NOT DELIVERED line(s) above" \
+         "name the reason for each. Where that reason is that no channel is configured: set" \
+         "TELEGRAM_BOT_TOKEN in /etc/sibyl/env, or give the host a readable OpenClaw config," \
+         "or accept that runner-health pages live in the journal alone." >&2
 fi
 
 exit 0
