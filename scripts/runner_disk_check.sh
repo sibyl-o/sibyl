@@ -17,7 +17,9 @@
 # The probe was NOT silent. `journalctl --user -u runner-health.service`
 # shows it fired on schedule:
 #     Sep 06 01:00:25 gmk bash[3789417]: ALERT: gmk runner disk /home at 97%
-# Two things still let the box hit the wall:
+# and that it claimed the page had gone out:
+#     Sep 06 01:00:38 gmk bash[3789417]: RESULT: 1 fs(s) over threshold (webhook fired)
+# Three things still let the box hit the wall:
 #
 #   1. WRONG OFFENDER. The old alert body advised cleaning `_work/`,
 #      opam and uv — together ~60-70GB. The actual consumer was 383.3GB
@@ -36,24 +38,50 @@
 #      => the timer is now 6-hourly, with tiered de-duplication here so
 #         28x the sampling rate does not mean 28x the messages.
 #
+#   3. THE PROBE ASSERTED A DELIVERY IT HAD DISCARDED THE RESULT OF.
+#      The pre-change script sent with
+#          telegram_notify "$subject" "$body" >/dev/null 2>&1 || true
+#      — stdout, stderr and the exit status all thrown away — and then
+#      printed "RESULT: 1 fs(s) over threshold (webhook fired)". That
+#      parenthesis was not a measurement; it was printed whether or not
+#      anything reached anyone, so the one line an operator would read as
+#      proof of a page proved nothing. Every claim this file prints about
+#      delivery is now a count of what `deliver()` actually returned.
+#
 # CONTRACT — exactly three exit-1 conditions, all of them implemented;
 # everything else is exit 0.
-#   exit 0  — measured at least one filesystem and delivered whatever it
-#             had to say. Being OVER threshold is still exit 0: the alert
-#             is the side effect, and the cleanup stays manual because
-#             which consumer to reclaim is a judgement call.
+#   exit 0  — measured at least one filesystem and reported truthfully
+#             what became of every message. Being OVER threshold is still
+#             exit 0: the alert is the side effect, and the cleanup stays
+#             manual because which consumer to reclaim is a judgement call.
 #   exit 1  — (a) no writable scratch directory, so nothing can be
 #                 measured at all;
 #             (b) `df` yielded no usable filesystem line, so the probe is
 #                 blind — reporting "all monitored filesystems healthy"
 #                 in that state would be worse than failing;
-#             (c) an alert fired and could NOT be delivered. An
-#                 undelivered alert is indistinguishable from no alert,
-#                 so it must show red rather than green.
-# Note what is deliberately NOT exit 1: an unreachable Docker socket, a
-# du that times out, an unwritable state dir. Those degrade the report
-# without blinding it, and paging because a socket was busy is how a
-# probe gets muted.
+#             (c) an alert fired and a CONFIGURED notification channel
+#                 FAILED to deliver it. A broken channel is actionable and
+#                 self-clearing, so red is the right state for it.
+#
+# Deliberately NOT exit 1 — an alert fired and NO channel is configured on
+# this host. That is a legitimate host state, and one the next run cannot
+# fix: gmk carries no TELEGRAM_* name in /etc/sibyl/env at all (measured
+# 2026-09-11, names only:
+#     grep -oE '^SIBYL_TELEGRAM[A-Z_]*=|^TELEGRAM[A-Z_]*=' /etc/sibyl/env
+# is empty; the token the box does deliver with comes from
+# ~/.openclaw/openclaw.json). A condition that can never clear would pin
+# the unit red on every alerting run forever, and a permanently red probe
+# is a muted probe — the exact failure this whole file exists to undo.
+# It is LOUD instead, every single run: the `ALERT:` block, a
+# `NOT DELIVERED:` line on stderr that names WHICH of the two failures it
+# was, and a RESULT line that counts deliveries rather than asserting
+# them. Nothing is recorded in the de-duplication state, so the shout
+# repeats at every tick instead of decaying into silence.
+#
+# Also deliberately not exit 1: an unreachable Docker socket, a du that
+# times out, an unwritable state dir. Those degrade the report without
+# blinding it, and paging because a socket was busy is how a probe gets
+# muted.
 set -uo pipefail
 
 THRESHOLD_PCT="${THRESHOLD_PCT:-80}"
@@ -382,29 +410,68 @@ remember_tier() {  # mount tier ts
     mv -f "$tmp" "$STATE_FILE" 2>/dev/null || rm -f "$tmp"
 }
 
-deliver() {  # subject body -> 0 delivered, 1 not
+# subject body -> 0 delivered | 1 configured channel, send FAILED
+#                 | 3 no channel configured, nothing attempted
+# The caller MUST keep 1 and 3 apart; see the CONTRACT note at the top.
+deliver() {
     local subject="$1" body="$2"
     echo "ALERT: $subject"
     printf '%s\n' "$body" | sed 's/^/  | /'
-    if [ -r "$WEBHOOK_LIB" ]; then
-        # shellcheck disable=SC1090
-        SIBYL_TELEGRAM_FAST=1 source "$WEBHOOK_LIB"
-        # `< /dev/null`: deliver() is called from inside a `while read`
-        # loop whose stdin is the df stream. Anything in the delivery path
-        # that read stdin would eat mount lines, and the remaining mounts
-        # would never be evaluated — invisibly, since the webhook is
-        # stubbed in tests.
-        telegram_notify "$subject" "$body" </dev/null
-        return $?
-    fi
-    # No library on this host: nothing was delivered. Say so.
-    return 1
+    # No delivery library on this host at all: nothing is configured and
+    # nothing was attempted, which is the 3 case, not the 1 case. Calling
+    # it a send failure would put a dev box into permanent red.
+    [ -r "$WEBHOOK_LIB" ] || return 3
+    # shellcheck disable=SC1090
+    source "$WEBHOOK_LIB"
+    command -v telegram_notify >/dev/null 2>&1 || return 3
+    # SIBYL_TELEGRAM_FAST belongs on the CALL, not on `source`. Bash drops
+    # an assignment prefix when the sourced file returns — measured
+    # 2026-09-11: `FOO=1 source ./lib.sh; echo "${FOO:-unset}"` prints
+    # `unset` — so the previous `SIBYL_TELEGRAM_FAST=1 source "$WEBHOOK_LIB"`
+    # set nothing telegram_notify could read at call time, and every disk
+    # alert went down the OpenClaw gateway path (a 1.6 GB Node spawn,
+    # ~28 s of CPU) that the flag exists to skip.
+    #
+    # `< /dev/null`: deliver() is called from inside a `while read`
+    # loop whose stdin is the df stream. Anything in the delivery path
+    # that read stdin would eat mount lines, and the remaining mounts
+    # would never be evaluated — invisibly, since the webhook is
+    # stubbed in tests.
+    SIBYL_TELEGRAM_FAST=1 telegram_notify "$subject" "$body" </dev/null
+    return $?
+}
+
+# Journal exactly one line per message handed to deliver(), naming what
+# became of it. No line here asserts anything deliver() did not return —
+# that is the whole point of the section, and the reason "(webhook fired)"
+# is gone. stderr for the two failures so they carry the journal's error
+# priority; the operator's one working channel on this host is the
+# journal, so the journal must not be tactful about it.
+note_delivery() {  # rc kind mount
+    case "$1" in
+        0)
+            echo "DELIVERED: ${2} for ${3} was accepted by the notification channel"
+            delivered=$((delivered + 1))
+            ;;
+        3)
+            echo "NOT DELIVERED: ${2} for ${3} reached no one — NO notification channel is" \
+                 "configured on this host. It exists only in this journal." >&2
+            unconfigured=$((unconfigured + 1))
+            ;;
+        *)
+            echo "NOT DELIVERED: ${2} for ${3} reached no one — the notification channel IS" \
+                 "configured and the send FAILED (rc=${1}). It exists only in this journal." >&2
+            undeliverable=$((undeliverable + 1))
+            ;;
+    esac
 }
 
 # ── evaluate every monitored mount ────────────────────────────────────
 
 alerted=0
-undelivered=0
+delivered=0       # messages a channel accepted
+undeliverable=0   # a channel was configured and the send failed  -> exit 1
+unconfigured=0    # no channel on this host, nothing attempted    -> exit 0
 evaluated=0
 now=$(date -u +%s)
 
@@ -434,8 +501,8 @@ while IFS= read -r line; do
             # incident, unpaged. Each branch records in the direction that
             # errs toward alerting.
             deliver "gmk runner disk ${mount} recovered (${pct}%)" \
-                "Mount ${mount} is back to ${pct}% ($(human "$avail") free). Previous alert tier was ${prev}%." \
-                || undelivered=$((undelivered + 1))
+                "Mount ${mount} is back to ${pct}% ($(human "$avail") free). Previous alert tier was ${prev}%."
+            note_delivery "$?" "recovery" "$mount"
             remember_tier "$mount" 0 "$now"
         fi
         continue
@@ -491,10 +558,11 @@ while IFS= read -r line; do
     # suppresses every retry and the unit goes green for 24 h with the
     # disk still filling. Telegram being down is CORRELATED with the box
     # being in trouble, so this is not a hypothetical ordering.
-    if deliver "$subject" "$body"; then
+    deliver "$subject" "$body"
+    rc=$?
+    note_delivery "$rc" "alert" "$mount"
+    if [ "$rc" -eq 0 ]; then
         remember_tier "$mount" "$tier" "$now"
-    else
-        undelivered=$((undelivered + 1))
     fi
     alerted=$((alerted + 1))
 done < <(df -B1 -P "${MOUNT_LIST[@]}" 2>/dev/null | tail -n +2)
@@ -513,14 +581,38 @@ if [ "$evaluated" -eq 0 ]; then
 fi
 
 if [ "$alerted" -gt 0 ]; then
-    echo "RESULT: $alerted fs(s) over threshold ($evaluated evaluated)"
+    result="RESULT: $alerted fs(s) over threshold ($evaluated evaluated)"
 else
-    echo "RESULT: all monitored filesystems healthy ($evaluated evaluated)"
+    result="RESULT: all monitored filesystems healthy ($evaluated evaluated)"
+fi
+# NEVER "(webhook fired)". That parenthesis was printed unconditionally
+# beside a send whose exit status had been discarded, so it asserted a
+# delivery the script had taken care not to find out about. A tally of
+# what each message actually returned cannot over-claim, and it is only
+# appended when a message was actually attempted so a quiet run stays
+# quiet.
+messages=$((delivered + undeliverable + unconfigured))
+if [ "$messages" -gt 0 ]; then
+    result="${result} — delivered ${delivered}, send-failed ${undeliverable}, no-channel ${unconfigured}"
+fi
+echo "$result"
+
+if [ "$undeliverable" -gt 0 ]; then
+    echo "ERROR: ${undeliverable} message(s) could not be delivered by a CONFIGURED" \
+         "notification channel" >&2
+    exit 1
 fi
 
-if [ "$undelivered" -gt 0 ]; then
-    echo "ERROR: $undelivered alert(s) could not be delivered" >&2
-    exit 1
+if [ "$unconfigured" -gt 0 ]; then
+    # exit 0 ON PURPOSE — see the CONTRACT note at the top. An unconfigured
+    # host cannot fix itself on the next run, so exit 1 here would hold the
+    # unit red forever and train the operator to ignore it. The stderr
+    # shouts above are the signal, and because nothing was recorded in the
+    # de-duplication state they repeat at every tick rather than fading.
+    echo "WARNING: ${unconfigured} message(s) reached no one — this host has NO notification" \
+         "channel configured, so the alert(s) above exist only in this journal." \
+         "Set TELEGRAM_BOT_TOKEN in /etc/sibyl/env, or give the host a readable OpenClaw" \
+         "config, or accept that runner-health pages live in the journal alone." >&2
 fi
 
 exit 0

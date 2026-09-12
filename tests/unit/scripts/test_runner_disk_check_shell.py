@@ -238,11 +238,18 @@ def env(tmp_path: Path):
     for sub in ("gh-runner/_work", ".opam-1", ".cache/uv-1", "opam-tmp-1"):
         (home_root / sub).mkdir(parents=True, exist_ok=True)
     sent = tmp_path / "sent.txt"
+    fastlog = tmp_path / "fast.txt"
+    # The stub mirrors the real lib's THREE-state exit contract: 0 delivered,
+    # 1 a configured channel whose send failed, 3 no channel configured at
+    # all. A two-state stub cannot tell the probe's two failure branches
+    # apart, which is precisely the distinction under test.
     lib = _write(
         tmp_path / "telegram_stub.sh",
         f"""#!/usr/bin/env bash
 telegram_notify() {{
-  if [ "${{STUB_DELIVERY_FAILS:-0}}" = "1" ]; then return 1; fi
+  echo "FAST=${{SIBYL_TELEGRAM_FAST:-unset}}" >>{_sh_quote(str(fastlog))}
+  rc="${{STUB_DELIVERY_RC:-0}}"
+  if [ "$rc" != "0" ]; then return "$rc"; fi
   {{ echo "SUBJECT: $1"; echo "$2"; echo "---"; }} >>{_sh_quote(str(sent))}
   return 0
 }}
@@ -263,6 +270,8 @@ telegram_notify() {{
         uv_bytes: int = 3_000_000_000,
         mounts: str = "/home",
         delivery_fails: bool = False,
+        delivery_rc: int | None = None,
+        webhook_lib: str | None = None,
         state: bool = True,
         docker_present: bool = True,
         tmpdir_broken: bool = False,
@@ -292,13 +301,14 @@ telegram_notify() {{
             _link_core_utils(bin_dir)
             path = str(bin_dir)
         e = dict(os.environ)
+        rc = delivery_rc if delivery_rc is not None else (1 if delivery_fails else 0)
         e.update(
             PATH=path,
-            RUNNER_DISK_WEBHOOK_LIB=str(lib),
+            RUNNER_DISK_WEBHOOK_LIB=str(lib) if webhook_lib is None else webhook_lib,
             RUNNER_DISK_STATE_DIR=str(state_dir if state else tmp_path / "blocked" / "sub"),
             RUNNER_DISK_HOME_ROOT=str(home_root),
             RUNNER_DISK_MOUNTS=mounts,
-            STUB_DELIVERY_FAILS="1" if delivery_fails else "0",
+            STUB_DELIVERY_RC=str(rc),
         )
         e.update(extra_env or {})
         e.pop("STATE_DIRECTORY", None)
@@ -308,6 +318,7 @@ telegram_notify() {{
 
     run.sent = sent  # type: ignore[attr-defined]
     run.state_dir = state_dir  # type: ignore[attr-defined]
+    run.fastlog = fastlog  # type: ignore[attr-defined]
     return run
 
 
@@ -555,6 +566,118 @@ def test_a_healthy_run_still_exits_zero(env) -> None:
 def test_an_over_threshold_but_delivered_run_exits_zero(env) -> None:
     """The unit must stay green on a detection — the alert IS the signal."""
     assert env(pct=97).returncode == 0
+
+
+# ── 7b. what the journal says about delivery, in all four cases ──────────────
+#
+# The 2026-09-06 run alerted correctly and printed
+#     RESULT: 1 fs(s) over threshold (webhook fired)
+# while the send's stdout, stderr AND exit status had all been discarded
+# (`telegram_notify … >/dev/null 2>&1 || true`). The parenthesis was not a
+# measurement. These four cases pin that every delivery claim is now a count of
+# what `deliver()` returned, and that the two ways of reaching nobody stay
+# distinguishable — because they want opposite responses: a configured channel
+# that failed is red and self-clearing, an unconfigured host is a state no
+# rerun can fix and must never become a permanent red.
+
+
+def test_a_delivered_alert_says_so_and_claims_nothing_more(env) -> None:
+    r = env(pct=97, delivery_rc=0)
+    assert r.returncode == 0, r.stderr
+    assert "DELIVERED: alert for /home was accepted" in r.stdout, r.stdout
+    assert "delivered 1, send-failed 0, no-channel 0" in r.stdout, r.stdout
+    assert "webhook fired" not in r.stdout
+    assert "NOT DELIVERED" not in r.stdout + r.stderr
+    assert len(_messages(env)) == 1
+
+
+def test_a_configured_channel_that_failed_is_red_and_named_as_a_send_failure(env) -> None:
+    r = env(pct=97, delivery_rc=1)
+    assert r.returncode == 1, r.stdout
+    assert "the notification channel IS configured and the send FAILED" in r.stderr, r.stderr
+    assert "delivered 0, send-failed 1, no-channel 0" in r.stdout, r.stdout
+    # The line the operator would have read as proof of a page must not appear
+    # when nothing was sent — that is the 09-06 defect in one assertion.
+    assert "webhook fired" not in r.stdout
+    assert "DELIVERED: alert" not in r.stdout
+    assert _messages(env) == []
+
+
+def test_an_unconfigured_host_is_loud_but_not_a_permanent_red(env) -> None:
+    """No channel configured is a legitimate host state, not a fault.
+
+    gmk carries no TELEGRAM_* name in `/etc/sibyl/env` (verified 2026-09-11,
+    names only). Exit 1 here would hold the unit red on every alerting run
+    forever, and a permanently red probe is a muted probe. So: exit 0, and a
+    shout on stderr that cannot be confused with the send-failure case.
+    """
+    r = env(pct=97, delivery_rc=3)
+    assert r.returncode == 0, r.stderr
+    assert "NO notification channel is configured on this host" in r.stderr, r.stderr
+    assert "WARNING:" in r.stderr
+    assert "delivered 0, send-failed 0, no-channel 1" in r.stdout, r.stdout
+    # Distinguishable from the transient case in BOTH directions.
+    assert "send FAILED" not in r.stderr
+    assert "ERROR:" not in r.stderr
+    assert "webhook fired" not in r.stdout
+    # The alert body itself is still in the journal — that is the channel
+    # that demonstrably works here.
+    assert "ALERT: gmk runner disk /home at 97%" in r.stdout
+    assert "docker volumes" in r.stdout
+    assert _messages(env) == []
+
+
+def test_a_run_with_nothing_to_say_claims_no_delivery_at_all(env) -> None:
+    r = env(pct=50)
+    assert r.returncode == 0, r.stderr
+    assert "RESULT: all monitored filesystems healthy" in r.stdout
+    assert "delivered" not in r.stdout
+    assert "NOT DELIVERED" not in r.stdout + r.stderr
+    assert _messages(env) == []
+
+
+def test_a_missing_delivery_library_is_unconfigured_not_a_send_failure(env) -> None:
+    """A host without the lib attempted nothing, so it is the exit-3 case.
+
+    Calling it a send failure would put every dev box into permanent red for a
+    file it was never expected to have.
+    """
+    r = env(pct=97, webhook_lib="/nonexistent/telegram_notify.sh")
+    assert r.returncode == 0, r.stderr
+    assert "NO notification channel is configured on this host" in r.stderr, r.stderr
+    assert "send FAILED" not in r.stderr
+
+
+def test_an_unconfigured_host_re_alerts_every_run_instead_of_going_quiet(env) -> None:
+    """Loud has to mean loud *repeatedly*, or the shout decays into silence.
+
+    Nothing is recorded in the de-duplication state unless a channel accepted
+    the message, so the second tick shouts again rather than SUPPRESSING.
+    """
+    r1 = env(pct=97, delivery_rc=3)
+    r2 = env(pct=97, delivery_rc=3)
+    for r in (r1, r2):
+        assert r.returncode == 0
+        assert "ALERT: gmk runner disk /home at 97%" in r.stdout
+        assert "NO notification channel is configured" in r.stderr
+    assert "SUPPRESSED" not in r2.stdout, r2.stdout
+
+
+def test_the_fast_path_flag_actually_reaches_the_delivery_function(env) -> None:
+    """`SIBYL_TELEGRAM_FAST=1 source lib` sets nothing the function can read.
+
+    Bash drops an assignment prefix once the sourced file returns:
+
+        $ FOO=1 source ./lib.sh; echo "after source, FOO=${FOO:-unset}"
+        after source, FOO=unset
+
+    so the prefix has to sit on the CALL. With it on `source`, every disk alert
+    took the OpenClaw gateway path — a 1.6 GB Node spawn, ~28 s of CPU per send
+    — that the flag exists to skip.
+    """
+    env(pct=97)
+    seen = (env.fastlog).read_text().split()  # type: ignore[attr-defined]
+    assert seen == ["FAST=1"], seen
 
 
 # ── 8. per-mount attribution ─────────────────────────────────────────────────
@@ -1130,3 +1253,106 @@ def test_an_unusable_state_FILE_does_not_cost_the_writable_state_DIR(env) -> Non
     assert "Largest measured consumer: docker volumes" in body, body
     # ...while de-duplication correctly reports itself disabled.
     assert "de-duplication disabled" in r.stdout, r.stdout
+
+
+# ── 15. the notifier's own exit contract ─────────────────────────────────────
+#
+# The probe's whole delivery story rests on `telegram_notify` distinguishing
+# "a channel was configured and the send failed" (1) from "there is no channel
+# here at all" (3). Driving the REAL lib, not a stub, is the only way that
+# contract is load-bearing — a stub that returns whatever the test asks proves
+# nothing about the file the unit actually sources.
+#
+# Every transport is stubbed on PATH, so these run with no network and no
+# Telegram account.
+
+_LIB = _REPO / "scripts" / "lib" / "telegram_notify.sh"
+
+
+def _notify(
+    tmp_path: Path,
+    *,
+    curl_http: str = "200",
+    curl_health_ok: bool = False,
+    token_env: str | None = None,
+    openclaw_token: str | None = None,
+    fast: str = "1",
+) -> subprocess.CompletedProcess[str]:
+    bin_dir = tmp_path / "nbin"
+    bin_dir.mkdir(exist_ok=True)
+    _link_core_utils(bin_dir)
+    # One stub covers both curl call sites: the health probe (no -w) and the
+    # sendMessage POST (-w '%{http_code}').
+    _write(
+        bin_dir / "curl",
+        f"""#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = "%{{http_code}}" ]; then printf '%s' {_sh_quote(curl_http)}; exit 0; fi
+done
+exit {0 if curl_health_ok else 1}
+""",
+    )
+    cfg = tmp_path / "openclaw.json"
+    if openclaw_token is not None:
+        cfg.write_text("{}\n")
+        _write(
+            bin_dir / "jq",
+            f"#!/usr/bin/env bash\nprintf '%s\\n' {_sh_quote(openclaw_token)}\n",
+        )
+    e = dict(os.environ)
+    e.update(
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        SIBYL_TELEGRAM_FAST=fast,
+        TELEGRAM_NOTIFY_OPENCLAW_CONFIG=str(cfg),
+        TELEGRAM_NOTIFY_OPENCLAW_HEALTH_URL="http://127.0.0.1:1/health",
+    )
+    e.pop("TELEGRAM_BOT_TOKEN", None)
+    if token_env is not None:
+        e["TELEGRAM_BOT_TOKEN"] = token_env
+    return subprocess.run(
+        ["bash", "-c", f'source "{_LIB}"; telegram_notify "subj" "body"'],
+        env=e,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_the_notifier_reports_no_channel_when_nothing_is_configured(tmp_path: Path) -> None:
+    """Exit 3: no token anywhere, gateway unreachable — nothing was attempted."""
+    assert _notify(tmp_path).returncode == 3
+
+
+def test_the_notifier_reports_a_send_failure_when_a_token_exists(tmp_path: Path) -> None:
+    """Exit 1: a channel WAS configured, the API said something other than 200."""
+    assert _notify(tmp_path, token_env="junk", curl_http="401").returncode == 1
+
+
+def test_the_notifier_returns_zero_when_the_api_accepts(tmp_path: Path) -> None:
+    assert _notify(tmp_path, token_env="junk", curl_http="200").returncode == 0
+
+
+def test_the_env_var_is_not_the_only_place_a_token_lives(tmp_path: Path) -> None:
+    """The fact that falsified "gmk has no Telegram credentials".
+
+    `/etc/sibyl/env` carries no TELEGRAM_* name at all, yet gmk delivers: the
+    token comes from the OpenClaw config. Reading configuredness off the env
+    alone would report a working host as unconfigured, and this PR would then
+    have muted a channel that works.
+    """
+    r = _notify(tmp_path, token_env=None, openclaw_token="tok", curl_http="200")
+    assert r.returncode == 0, r.stderr
+
+
+def test_an_unreachable_gateway_alone_is_not_a_configured_channel(tmp_path: Path) -> None:
+    """With the fast path OFF and the gateway down, still nothing was attempted."""
+    assert _notify(tmp_path, fast="0", curl_health_ok=False).returncode == 3
+
+
+def test_a_reachable_gateway_that_fails_to_send_is_a_send_failure(tmp_path: Path) -> None:
+    """A healthy gateway IS a configured channel even with no bot token here.
+
+    `openclaw` is absent from the stubbed PATH, so the send cannot succeed —
+    which is exit 1 (tried, failed), never exit 3 (nothing to try).
+    """
+    assert _notify(tmp_path, fast="0", curl_health_ok=True).returncode == 1
