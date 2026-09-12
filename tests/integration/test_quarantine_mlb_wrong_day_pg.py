@@ -7,10 +7,20 @@ FALSE)`` really makes a second pass a no-op, and that a row another pass already
 owns really keeps its own provenance.
 
 WHAT IS FAKED, AND WHAT IS NOT. Only the statsapi lookup. ``main()`` is driven end
-to end, and the ticker grammar, the team-alias table and the disagreement
-arithmetic are the REAL ``audit_mlb_settled_outcomes`` module — the shared oracle
-whose whole purpose is that this script and the audit cannot disagree about which
-rows are wrong. Faking the oracle would test this file's idea of a ticker.
+to end, and the ticker grammar (``parse_ticker``, ``is_non_team_ticker``), the
+team-alias table, the winner derivation (``winner_of``) and the outcome coercion
+(``read_recorded_outcome``) are the REAL ``audit_mlb_settled_outcomes`` module —
+the shared oracle whose whole purpose is that this script and the audit cannot
+disagree about which rows are wrong. Faking the oracle would test this file's
+idea of a ticker.
+
+That sentence was an OVERCLAIM until panel round 4: the winner derivation and the
+coercion were a second copy inside the quarantine script, so the two tools could
+drift on exactly the question the sentence says they cannot. They were lifted
+into the audit; the list above is now exhaustive, and
+``test_the_winner_and_coercion_come_from_the_audit_not_a_local_copy`` fails if
+either is re-inlined. What remains local to the script, correctly, is the
+decision to ACT on a disagreement.
 """
 
 from __future__ import annotations
@@ -54,6 +64,13 @@ WRONG_KEY = ("2026-07-28", "MIL", "SFG")
 #: OAK 4, BOS 3 on 2026-07-28 — the home side won, so `-ATH` (= OAK) settles TRUE.
 RIGHT_TICKER = "KXMLBGAME-26JUL282140BOSATH-ATH"
 RIGHT_KEY = ("2026-07-28", "BOS", "OAK")
+#: The LOSING side of the same BOS@OAK game — BOS lost 3-4, so `-BOS` settles
+#: FALSE. This is the `truth is False` half of the truth table, which nothing in
+#: either suite covered until panel round 4: `if truth == recorded and recorded:`
+#: left all 34 tests green while flagging every correctly-recorded loss.
+LOSS_TICKER = "KXMLBGAME-26JUL282140BOSATH-BOS"
+#: The losing side of the MIL@SFG game, used for the settled-but-NULL-outcome row.
+NULL_TICKER = "KXMLBGAME-26JUL282145MILSF-SF"
 
 _FOREIGN_REASON = "predicted_at>=game_start (MLB lookahead, migration 052)"
 
@@ -230,6 +247,15 @@ def seeded(db):
         _row("wrong_b", contract_id=WRONG_TICKER, outcome=False)
         # OUT — recorded correctly (OAK won 4-3, `-ATH` is TRUE).
         _row("right", contract_id=RIGHT_TICKER, outcome=True)
+        # OUT — correctly recorded LOSS (BOS lost 3-4, `-BOS` is FALSE). The
+        # `truth is False` control: without it the suite proves "flag exactly the
+        # disagreements" on only half the truth table.
+        _row("correct_loss", contract_id=LOSS_TICKER, outcome=False)
+        # OUT — SETTLED but records NO outcome. `outcome` is nullable
+        # (`information_schema` on gmk: `outcome | boolean | is_nullable YES`).
+        # It must reach the scan and land in `no_outcome`, NOT be filtered out of
+        # the scan and not be read as a recorded loss.
+        _row("null_outcome", contract_id=NULL_TICKER, outcome=None)
         # OUT — never settled, so there is no outcome to be wrong.
         _row("unsettled", contract_id=WRONG_TICKER, outcome=None, settled=None)
         # OUT — the legacy form carries no date and no matchup.
@@ -299,7 +325,9 @@ def test_quarantine_excludes_from_scoreboard_and_restore_readmits(db, seeded, mo
     # predicted_at ASC`, so it shows the EARLIEST row per contract and the two
     # `wrong_*` rows collapse to one entry.
     before = _scoreboard_contracts(db, model_id, version)
-    assert sorted(before) == sorted([WRONG_TICKER, RIGHT_TICKER, "KXMLB-26-WIN-MIL"])
+    assert sorted(before) == sorted(
+        [WRONG_TICKER, RIGHT_TICKER, LOSS_TICKER, NULL_TICKER, "KXMLB-26-WIN-MIL"]
+    )
     columns_before = _columns(db, model_id)
 
     # ── DRY-RUN is the default and must write nothing ────────────────────────
@@ -330,7 +358,7 @@ def test_quarantine_excludes_from_scoreboard_and_restore_readmits(db, seeded, mo
     # scoreboard happened to show would have promoted the OTHER contaminated row
     # into view — `DISTINCT ON` picks a survivor, it does not drop the contract.
     after = _scoreboard_contracts(db, model_id, version)
-    assert sorted(after) == sorted([RIGHT_TICKER, "KXMLB-26-WIN-MIL"])
+    assert sorted(after) == sorted([RIGHT_TICKER, LOSS_TICKER, NULL_TICKER, "KXMLB-26-WIN-MIL"])
 
     # ── RE-RUN flags nothing new and does not even rewrite the flagged rows ──
     before_rerun = _xmins(db, model_id)
@@ -635,3 +663,56 @@ def test_the_pass_discloses_the_series_points_it_does_not_purge(db, seeded, monk
         assert script.main(["--restore", "--execute"]) == 0
     finally:
         db.execute("DELETE FROM model_performance_series WHERE model_id = %s", (model_id,))
+
+
+def test_a_settled_row_with_a_NULL_outcome_reaches_the_scan_and_is_reported(
+    db, seeded, monkeypatch, caplog
+):
+    """It must be SCANNED, bucketed as ``no_outcome``, and never flagged.
+
+    Two distinct failures are pinned here, and they point opposite ways.
+
+    Filtering it out of ``_SCAN`` (adding ``AND outcome IS NOT NULL``) is
+    fail-open and silent: the row leaves the denominator entirely, so a settled
+    row whose outcome was never written is neither flagged nor reported, and the
+    operator's count looks complete (panel round 4, DeepSeek Q1 — that mutation
+    survived the previous suite).
+
+    Reading it as a recorded FALSE is fail-open the other way: `str(None).lower()`
+    is `"none"`, so the row is flagged whenever statsapi says the side won —
+    quarantining an ABSENT measurement as a wrong one.
+    """
+    model_id, ids = seeded["model_id"], seeded["ids"]
+    _install_schedule(monkeypatch, _OK_TABLE)
+
+    with caplog.at_level(logging.INFO, logger="quarantine_mlb_wrong_day"):
+        caplog.clear()
+        assert script.main(["--execute"]) == 0
+
+    assert _flags(db, model_id)[ids["null_outcome"]] == (False, None), (
+        "a settled row that records NO outcome was flagged as wrong"
+    )
+    messages = [r.msg % r.args for r in caplog.records]
+    assert any("no_outcome" in m for m in messages), (
+        "the settled NULL-outcome row never reached the scan, or was not reported — "
+        "it must stay in the denominator and be named"
+    )
+    assert script.main(["--restore", "--execute"]) == 0
+
+
+def test_a_correctly_recorded_loss_is_not_flagged(db, seeded, monkeypatch):
+    """The `truth is False` control, end to end through ``main()``.
+
+    `BOS` lost 3-4 and the ledger correctly says FALSE. Every other seeded row
+    has `truth is True`, so without this one the suite cannot tell "flag the
+    disagreements" from "flag the rows recording FALSE".
+    """
+    model_id, ids = seeded["model_id"], seeded["ids"]
+    _install_schedule(monkeypatch, _OK_TABLE)
+
+    assert script.main(["--execute"]) == 0
+    assert _flags(db, model_id)[ids["correct_loss"]] == (False, None), (
+        "a correctly-recorded LOSS was quarantined"
+    )
+    assert _flags(db, model_id)[ids["wrong_a"]] == (True, script.REASON)
+    assert script.main(["--restore", "--execute"]) == 0

@@ -27,9 +27,19 @@ THE ORACLE IS ``scripts/audit_mlb_settled_outcomes.py``, NOT A RE-DERIVATION
 ---------------------------------------------------------------------------
 That audit is already merged, panel-reviewed and read-only, and it answers
 exactly the question this script acts on. It is IMPORTED here — ``parse_ticker``,
-``is_non_team_ticker`` and ``_Schedule`` are used verbatim — rather than
-reimplemented, so there is ONE definition of "this row's outcome is wrong" and
-the two tools cannot drift into disagreeing about which rows those are.
+``is_non_team_ticker``, ``_Schedule``, ``winner_of`` and ``read_recorded_outcome``
+are used verbatim — rather than reimplemented, so there is ONE definition of
+"this row's outcome is wrong" and the two tools cannot drift into disagreeing
+about which rows those are.
+
+That list is exact, and it was not always. Until panel round 4 the winner
+derivation and the outcome coercion were a SECOND COPY in this file, under this
+same "cannot drift" sentence, with an inline comment conceding it "mirrors the
+audit's own coercion" — a mirror is a copy, and copies drift. ``winner_of`` and
+``read_recorded_outcome`` were lifted into the audit so the claim is now
+something the code performs rather than something this docstring asserts. What
+is still local: the decision to ACT (flag) on a disagreement, which is this
+script's job and not the audit's.
 
 A row is in the population iff the audit's own classification says ``ok`` (a
 single completed, non-tied game exists on statsapi for the ticker's official date
@@ -61,7 +71,16 @@ scoreboard actually reads. So the predicate is the one that can be checked.
 The cost is stated rather than hidden: a row settled from the wrong game that
 COINCIDENTALLY agrees with the right game's result stays in measurement. Its
 recorded outcome is correct, so it corrupts no score; its provenance is still
-contaminated. Rows in that class are reported, never silently folded in.
+contaminated.
+
+Those rows are NOT separately counted, and saying otherwise would be a claim this
+script cannot support (panel round 4, DeepSeek Q3 — an earlier draft of this
+paragraph said they were "reported"). Identifying them requires exactly the
+settlement-time reconstruction rejected above: a row that agrees is
+indistinguishable, from today's data, from a row that was settled correctly. They
+are inside the ``checked`` total and nowhere else. The honest statement is that
+this pass flags the provable harm and makes no claim about the size of that
+class.
 
 FAIL CLOSED ON A STATSAPI OUTAGE
 --------------------------------
@@ -157,11 +176,13 @@ def load_audit() -> Any:
 
 
 # ── SQL ───────────────────────────────────────────────────────────────────────
-#: The rows this pass may examine. The ``quarantined`` guard is part of the
-#: SELECT, not bolted onto the UPDATE, because a row another pass already
-#: excluded must not even be looked up — that would spend a statsapi request to
-#: decide something that changes nothing, and would let this script's reason
-#: overwrite a provenance it does not own.
+#: The rows this pass may examine. The ``quarantined`` guard is here in the
+#: SELECT as well as on the UPDATE — ``_FLAG`` carries it too — because a row
+#: another pass already excluded must not even be looked up: that would spend a
+#: statsapi request to decide something that changes nothing, and would let this
+#: script's reason overwrite a provenance it does not own. (An earlier wording
+#: said the guard was "not bolted onto the UPDATE", which describes a ``_FLAG``
+#: that does not exist — panel round 4, Kimi Q3c.)
 #:
 #: ``settled_at IS NOT NULL`` mirrors the audit's ``_SETTLED_SQL``: an unsettled
 #: row has no outcome to be wrong. ``contract_id LIKE 'KXMLBGAME-%%'`` likewise —
@@ -240,16 +261,25 @@ def classify(rows: list[tuple], audit: Any, sched: Any) -> dict[str, Any]:
             unresolved[status] = unresolved.get(status, 0) + 1
             continue
 
-        teams = game["teams"]
-        winner = (
-            parsed["home"] if teams["home"]["score"] > teams["away"]["score"] else parsed["away"]
-        )
+        # IMPORTED, not mirrored. Both of these used to be a second copy of the
+        # audit's expressions living in this file, under a docstring claiming the
+        # two tools "cannot drift" — which a copy is precisely free to do (panel
+        # round 4: Kimi F3/Q3a and GLM Issue 1, independently). They are now the
+        # audit's own functions, so widening its coercion set or changing its
+        # winner derivation moves this script with it.
+        winner = audit.winner_of(game, parsed)
         truth = winner == parsed["side"]
-        # Mirrors the audit's own coercion. The column is BOOLEAN in Postgres but
-        # arrives as `t`/`f` through some drivers, so the audit accepts both and
-        # so must this — a stricter reading here would silently classify every
-        # row as disagreeing and flag the entire ledger.
-        recorded = str(outcome).lower() in ("t", "true", "1", "yes")
+        recorded = audit.read_recorded_outcome(outcome)
+        if recorded is None:
+            # A settled row that records NO outcome has nothing to disagree with.
+            # `str(None).lower()` is `"none"`, so the obvious coercion reads NULL
+            # as a recorded LOSS and flags the row whenever statsapi says the side
+            # won — quarantining an absent measurement as a wrong one, which is
+            # the opposite of "this pass only flags what it can prove". `outcome`
+            # IS nullable, so this is reachable (panel round 4: Kimi F5, GLM
+            # Issue 4, DeepSeek Q4 — three legs).
+            unresolved["no_outcome"] = unresolved.get("no_outcome", 0) + 1
+            continue
         tally["checked"] += 1
         n_checked += 1
         if truth == recorded:

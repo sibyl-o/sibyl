@@ -190,6 +190,42 @@ def is_non_team_ticker(contract_id: str) -> bool:
     return m.group("blob") in _NON_TEAM_BLOBS
 
 
+def winner_of(game: dict[str, Any], parsed: dict[str, Any]) -> str:
+    """Which side the box score says won, in the ticker's own vocabulary.
+
+    Exported rather than inlined so that every tool deciding "is this ledger row
+    wrong" derives the winner the SAME way. `quarantine_mlb_wrong_day_settlements`
+    ACTS on the number this audit prints, so a second copy of this expression
+    there would be free to drift from this one and flag a different set of rows
+    than the audit reports.
+
+    Callers must only pass a game this module's `_Schedule.find` returned with
+    status `ok` — that is what guarantees both scores are present and unequal.
+    """
+    t = game["teams"]
+    return str(parsed["home"] if t["home"]["score"] > t["away"]["score"] else parsed["away"])
+
+
+def read_recorded_outcome(outcome: Any) -> bool | None:
+    """The ledger's `outcome` as a bool — or None when it states nothing.
+
+    The column is BOOLEAN in Postgres but reaches us as `t`/`f` through some
+    drivers, so both spellings are accepted.
+
+    NULL returns None rather than False. `str(None).lower()` is `"none"`, which
+    is not in the truthy set, so the obvious reading silently turns "this row
+    records no outcome" into "this row records a loss" — and a consumer that
+    quarantines on disagreement would then flag an absent measurement as a wrong
+    one. `outcome` IS nullable (`information_schema`, gmk: `outcome | boolean |
+    is_nullable YES`), so this is reachable, not hypothetical; there are 0 such
+    settled rows today. Callers decide what a None means for them; neither the
+    audit nor the quarantine treats it as a verdict.
+    """
+    if outcome is None:
+        return None
+    return str(outcome).lower() in ("t", "true", "1", "yes")
+
+
 def parse_ticker(contract_id: str) -> dict[str, Any] | None:
     m = _TICKER.match(contract_id)
     if not m:
@@ -338,10 +374,15 @@ def main(argv: list[str] | None = None) -> int:
         if status != "ok" or game is None:
             per_model[key][status] += 1
             continue
-        t = game["teams"]
-        winner = p["home"] if t["home"]["score"] > t["away"]["score"] else p["away"]
+        winner = winner_of(game, p)
         truth = winner == p["side"]
-        recorded = str(outcome).lower() in ("t", "true", "1", "yes")
+        recorded = read_recorded_outcome(outcome)
+        if recorded is None:
+            # A settled row that records no outcome is not a disagreement; it is
+            # a row with nothing to compare. Counting it as `False` would mint a
+            # DISAGREE against a contract whose result was never written.
+            per_model[key]["no_outcome"] += 1
+            continue
         per_model[key]["checked"] += 1
         if truth == recorded:
             per_model[key]["agree"] += 1
@@ -403,6 +444,7 @@ def main(argv: list[str] | None = None) -> int:
         "not_final",
         "tied",
         "no_score",
+        "no_outcome",
         "non_team",
         "unparsed",
     ):

@@ -805,6 +805,104 @@ def test_the_teardown_undo_spares_a_stamp_that_predates_the_suite(db):
             db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
 
 
+def test_the_teardown_reconcile_is_scoped_to_THIS_scripts_reason(db):
+    """Neither statement may touch a row belonging to another quarantine pass.
+
+    Two mutations survived the round-4 suite, both fail-open, both verified by
+    running them (panel round 4: Kimi Q2, DeepSeek Q2):
+
+    * drop ``quarantine_reason = %s`` from the CLEAR — every festina fixture
+      teardown then un-quarantines the MLB lookahead pass's 709 rows on gmk and
+      re-admits them to every scoreboard read, silently and permanently;
+    * drop ``AND quarantine_reason IS NULL`` from the RE-STAMP — a ``pre_stamped``
+      row that has since acquired a DIFFERENT reason gets this script's reason
+      written over it, so this script's ``--restore`` would later clear a pass it
+      does not own.
+
+    Both were invisible because no festina test seeded a row carrying a foreign
+    reason. This one does, in both positions.
+    """
+    model_id = f"__itest_festina_scope_{uuid.uuid4().hex[:8]}"
+    foreign_pid, adopted_pid = str(uuid.uuid4()), str(uuid.uuid4())
+    half_cleared_pid = str(uuid.uuid4())
+    foreign_reason = "predicted_at>=game_start (MLB lookahead, migration 052)"
+
+    pre_stamped = _stamped_ids(db)
+
+    try:
+        db.execute(
+            "INSERT INTO model_registry (model_id, domain, version, path, status) "
+            "VALUES (%s, 'equities', 1, '/tmp/festina-quarantine-scope', 'candidate') "
+            "ON CONFLICT (model_id) DO NOTHING",
+            (model_id,),
+        )
+        for i, pid in enumerate((foreign_pid, adopted_pid, half_cleared_pid)):
+            db.execute(
+                _INSERT,
+                (
+                    pid, model_id, 1, script.DOMAIN, script.STRATEGY, f"EQ:scope:{pid[:8]}",
+                    0.5, PREDICTED_AT + timedelta(minutes=i), 68, False, BEFORE,
+                    SETTLED_AT, True,
+                ),
+            )  # fmt: skip
+        # Both carry THIS script's stamp when the snapshot is taken...
+        for pid in (adopted_pid, half_cleared_pid):
+            db.execute(
+                "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
+                "WHERE prediction_id = %s::uuid",
+                (script.REASON, pid),
+            )
+        pre_stamped = _stamped_ids(db)
+        assert adopted_pid in pre_stamped
+        assert half_cleared_pid in pre_stamped
+
+        # ...and then a DIFFERENT pass takes it over, while `foreign_pid` has
+        # belonged to that other pass all along and is not in the snapshot.
+        for pid in (foreign_pid, adopted_pid):
+            db.execute(
+                "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
+                "WHERE prediction_id = %s::uuid",
+                (foreign_reason, pid),
+            )
+        # `half_cleared_pid` is left in the INCONSISTENT state the re-stamp's
+        # `quarantine_reason IS NULL` clause exists for: not quarantined, but
+        # still carrying a foreign reason. No code path in this repo produces it
+        # — `_RESTORE` always clears both columns together — so it is reachable
+        # only by a partial manual edit, which is exactly the case the script's
+        # own mismatch warnings contemplate ("another pass, or a manual edit?").
+        # Without this row, `AND quarantine_reason IS NULL` is redundant with
+        # `AND NOT COALESCE(quarantined, FALSE)` and dropping it survives the
+        # suite (panel round 4, DeepSeek Q2 — verified by running it).
+        db.execute(
+            "UPDATE alpha_event_ledger SET quarantined = FALSE, quarantine_reason = %s "
+            "WHERE prediction_id = %s::uuid",
+            (foreign_reason, half_cleared_pid),
+        )
+
+        _restore_suite_baseline(db, pre_stamped)
+
+        flags = _flags(db, model_id)
+        assert flags[foreign_pid] == (True, foreign_reason), (
+            "the teardown CLEAR is not scoped to this script's reason — it un-quarantined "
+            "a row belonging to another pass"
+        )
+        assert flags[adopted_pid] == (True, foreign_reason), (
+            "the teardown RE-STAMP overwrote a provenance it does not own — a pre_stamped "
+            "row that another pass has since taken over must be left alone"
+        )
+        assert flags[half_cleared_pid] == (False, foreign_reason), (
+            "the teardown RE-STAMP adopted a row carrying another pass's reason — the "
+            "`quarantine_reason IS NULL` clause is what keeps `NOT COALESCE(quarantined, "
+            "FALSE)` from being the only guard"
+        )
+    finally:
+        try:
+            _restore_suite_baseline(db, pre_stamped)
+        finally:
+            db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
+            db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
+
+
 def test_teardown_re_stamps_an_operator_pass_a_test_body_cleared(db):
     """A test body's own ``--restore --execute`` must not survive the suite either.
 
@@ -820,7 +918,10 @@ def test_teardown_re_stamps_an_operator_pass_a_test_body_cleared(db):
     here goes red while every other test in the file stays green.
     """
     model_id = f"__itest_festina_restamp_{uuid.uuid4().hex[:8]}"
-    operator_pid = str(uuid.uuid4())
+    # TWO rows, not one. A real operator pass is 1,816 rows; with a single seeded
+    # row `= ANY(...)` and a one-id match are indistinguishable, so a re-stamp
+    # that only ever repairs the first id would pass (panel round 4, GLM Issue 3).
+    operator_pids = [str(uuid.uuid4()), str(uuid.uuid4())]
 
     pre_stamped = _stamped_ids(db)
 
@@ -831,35 +932,39 @@ def test_teardown_re_stamps_an_operator_pass_a_test_body_cleared(db):
             "ON CONFLICT (model_id) DO NOTHING",
             (model_id,),
         )
-        db.execute(
-            _INSERT,
-            (
-                operator_pid, model_id, 1, script.DOMAIN, script.STRATEGY,
-                f"EQ:restamp:{operator_pid[:8]}",
-                0.5, PREDICTED_AT, 67, False, BEFORE, SETTLED_AT, True,
-            ),
-        )  # fmt: skip
-        db.execute(
-            "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
-            "WHERE prediction_id = %s::uuid",
-            (script.REASON, operator_pid),
-        )
+        for i, operator_pid in enumerate(operator_pids):
+            db.execute(
+                _INSERT,
+                (
+                    operator_pid, model_id, 1, script.DOMAIN, script.STRATEGY,
+                    f"EQ:restamp:{operator_pid[:8]}",
+                    0.5, PREDICTED_AT + timedelta(minutes=i), 67, False, BEFORE,
+                    SETTLED_AT, True,
+                ),
+            )  # fmt: skip
+            db.execute(
+                "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
+                "WHERE prediction_id = %s::uuid",
+                (script.REASON, operator_pid),
+            )
         pre_stamped = _stamped_ids(db)
-        assert operator_pid in pre_stamped
+        assert all(pid in pre_stamped for pid in operator_pids)
 
         # What six test bodies in this file do. It is the script's real behaviour
-        # and has to be exercised — and it clears the operator's row.
+        # and has to be exercised — and it clears the operator's rows.
         assert script.main(["--restore", "--execute"]) == 0
-        assert _flags(db, model_id)[operator_pid] == (False, None), (
+        flags = _flags(db, model_id)
+        assert all(flags[pid] == (False, None) for pid in operator_pids), (
             "the premise of this test is that a table-global restore DOES clear an "
             "operator row; if that stopped being true, this test proves nothing"
         )
 
-        # Teardown puts it back.
+        # Teardown puts them ALL back.
         _restore_suite_baseline(db, pre_stamped)
-        assert _flags(db, model_id)[operator_pid] == (True, script.REASON), (
+        flags = _flags(db, model_id)
+        assert all(flags[pid] == (True, script.REASON) for pid in operator_pids), (
             "a test body's table-global --restore cleared an operator's pass and teardown "
-            "did not put it back — the suite is not safe to run on a database carrying one"
+            f"did not put every row back — observed {[flags[p] for p in operator_pids]!r}"
         )
     finally:
         try:

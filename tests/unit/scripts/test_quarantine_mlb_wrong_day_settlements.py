@@ -109,6 +109,117 @@ def test_a_recorded_outcome_that_agrees_is_left_alone():
     assert out["per_model"]["mlb_v1 v1"]["WRONG"] == 0
 
 
+#: The SAME game from the LOSING side's contract. Both tickers name the
+#: 2026-07-28 MIL@SFG game; `-MIL` is the winner's side and `-SFG` the loser's.
+_WRONG_LOSER_SIDE = "KXMLBGAME-26JUL282145MILSF-SF"
+
+
+def test_a_correctly_recorded_LOSS_is_left_alone():
+    """The `truth is False` half of the truth table — untested until panel round 4.
+
+    Every other row in these suites has `truth is True` (the ticker's side won),
+    so the whole suite proved "flag exactly the disagreements" on half the input
+    space. Kimi Q1 named the exploit and it was RUN: changing
+
+        if truth == recorded:      ->      if truth == recorded and recorded:
+
+    left all 34 tests green while making every correctly-settled LOSING row fall
+    through to `to_flag`. On the real ledger roughly half the rows record a loss,
+    so that is a maximal over-flag — a pass that quarantines most of a domain and
+    reports a plausible-looking count.
+
+    This row is the discriminator: side SFG lost 2-8, the ledger correctly says
+    FALSE, and it must not be flagged.
+    """
+    sched = _FakeSchedule({_WRONG_KEY: ("ok", _game(home_score=2, away_score=8))})
+    out = script.classify([_row("p1", _WRONG_LOSER_SIDE, False)], audit, sched)
+
+    assert out["to_flag"] == [], "a correctly-recorded LOSS was flagged"
+    assert out["checked"] == 1
+    assert out["per_model"]["mlb_v1 v1"]["WRONG"] == 0
+
+
+def test_a_loss_recorded_as_a_win_IS_flagged():
+    """The fourth quadrant: `truth is False`, `recorded is True` — a disagreement.
+
+    Paired with the test above so that "not flagged" there is about the outcome
+    matching, not about this ticker being unflaggable for some other reason.
+    """
+    sched = _FakeSchedule({_WRONG_KEY: ("ok", _game(home_score=2, away_score=8))})
+    out = script.classify([_row("p1", _WRONG_LOSER_SIDE, True)], audit, sched)
+
+    assert out["to_flag"] == ["p1"]
+    (detail,) = out["detail"]
+    assert detail["true_winner"] == "MIL"
+    assert detail["side"] == "SFG"
+    assert detail["recorded_outcome"] is True
+
+
+#: An EARLY start (14:10 ET). Real, and from the live population: this is the one
+#: contaminated contract in the 20 whose first pitch is before 20:00 ET.
+_WRONG_EARLY = "KXMLBGAME-26JUL021410CINMIL-CIN"
+_WRONG_EARLY_KEY = ("2026-07-02", "CIN", "MIL")
+
+
+def test_an_EARLY_start_disagreement_is_flagged_too():
+    """`late_start` is reported, never a predicate — and the data proves why.
+
+    The UTC-day shift can only mis-file a game starting at/after 20:00 ET, so it
+    is tempting to gate the population on that. Two of the twenty contaminated
+    rows on gmk are this 14:10 ET contract: the shifted PREVIOUS night's game
+    landed on THIS game's day and created a phantom doubleheader, and the harm
+    reached an early game anyway. Gate the flag on `late_start` and those rows
+    stay in measurement (panel round 4, GLM Issue 2).
+    """
+    sched = _FakeSchedule({_WRONG_EARLY_KEY: ("ok", _game(home_score=2, away_score=7))})
+    out = script.classify([_row("p1", _WRONG_EARLY, False)], audit, sched)
+
+    assert out["to_flag"] == ["p1"]
+    (detail,) = out["detail"]
+    assert detail["late_start"] is False, "the fixture no longer models an early start"
+    assert detail["true_winner"] == "CIN"
+
+
+def test_a_settled_row_with_a_NULL_outcome_is_unresolved_not_flagged():
+    """NULL is not a recorded loss. `str(None).lower()` is `"none"`.
+
+    The obvious coercion reads NULL as FALSE and flags the row whenever statsapi
+    says the side won — quarantining an ABSENT measurement as a wrong one, which
+    is the opposite of "this pass only flags what it can prove". `outcome` is
+    nullable (`information_schema` on gmk: `outcome | boolean | is_nullable YES`)
+    with 0 such settled rows today, so it is reachable and currently silent
+    (panel round 4: Kimi F5, GLM Issue 4, DeepSeek Q4 — three legs).
+    """
+    sched = _FakeSchedule({_WRONG_KEY: ("ok", _game(home_score=2, away_score=8))})
+    out = script.classify([_row("p1", _WRONG, None)], audit, sched)
+
+    assert out["to_flag"] == [], "a row recording NO outcome was flagged as wrong"
+    assert out["checked"] == 0, "a row with nothing to compare was counted as verified"
+    assert out["unresolved"] == {"no_outcome": 1}
+
+
+def test_the_winner_and_coercion_come_from_the_audit_not_a_local_copy():
+    """The "one definition" claim, pinned rather than asserted.
+
+    The script docstring says the two tools "cannot drift into disagreeing about
+    which rows those are". That was FALSE until panel round 4 — the winner
+    derivation and the outcome coercion were a second copy in the script. They
+    are now the audit's own functions; this test fails if either is re-inlined.
+    """
+    assert hasattr(audit, "winner_of")
+    assert hasattr(audit, "read_recorded_outcome")
+    src = _SPEC_PATH.read_text()
+    assert "audit.winner_of(" in src, "the winner derivation was re-inlined"
+    assert "audit.read_recorded_outcome(" in src, "the outcome coercion was re-inlined"
+    assert "str(outcome).lower()" not in src, (
+        "the script carries its own copy of the audit's coercion again"
+    )
+    # And the audit's own contract, exercised rather than quoted.
+    assert audit.read_recorded_outcome(None) is None
+    assert audit.read_recorded_outcome("t") is True
+    assert audit.read_recorded_outcome("f") is False
+
+
 @pytest.mark.parametrize("recorded", ["t", "true", "1", "yes", "TRUE", True])
 def test_a_truthy_outcome_in_any_driver_spelling_reads_as_TRUE(recorded):
     """The audit accepts every spelling a driver may return; so must this.
