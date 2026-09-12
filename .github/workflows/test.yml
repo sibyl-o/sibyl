@@ -74,6 +74,15 @@ jobs:
       - name: Civil-day basis ratchet (ADR-029)
         run: uv run python scripts/check_civil_day_basis.py
 
+      # #2182: the ratchet above covers Python derivations. The OCaml DX engine
+      # has no domain to fall back on, so an undeclared `risk.day_basis` seats a
+      # book on UTC and only warns on stderr. #2163 declared it in four DX
+      # configs and missed a fifth — `sibyl-dx-paper`'s ExecStart names a file
+      # none of them was — so this step resolves the config each DX unit ACTUALLY
+      # names and prints the path it read, rather than globbing `configs/`.
+      - name: DX book day_basis declaration gate (ADR-029)
+        run: uv run python scripts/check_day_basis_declared.py
+
       # PREREG-FU-1 (2026-09-05): two parallel sessions signed same-numbered
       # A9 amendments 4.5 minutes apart with contradictory estimands. One
       # active registration per amendment number, enforced mechanically.
