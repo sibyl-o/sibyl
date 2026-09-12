@@ -62,6 +62,14 @@ _LOW_HEADROOM_SHARE = 0.10
 # systemctl verb that changes state, not merely careful not to.
 _READ_ONLY_VERBS = frozenset({"show", "list-units"})
 
+# The two systemd managers. They are SEPARATE instruments with separate unit
+# namespaces, and on gmk they disagree: `sibyl-dashboard.service` is
+# active/running under `--user` and `LoadState=not-found` under system scope,
+# both answered rc=0 (captured 2026-09-12, both fixtures in
+# tests/unit/doctor/fixtures/). So every reading has to carry the scope it came
+# from — a count without one is not a fact about the host.
+_SCOPES = ("system", "user")
+
 
 @dataclass(frozen=True)
 class CommandResult:
@@ -253,6 +261,11 @@ def _parse_bytes(raw: str) -> int | None:
     return parsed
 
 
+def _scope_prefix(scope: str) -> str:
+    """The systemctl invocation for a scope, for quoting a re-runnable command."""
+    return "systemctl --user" if scope == "user" else "systemctl"
+
+
 def _gib(num_bytes: float) -> str:
     return f"{num_bytes / 1024**3:.2f} GiB"
 
@@ -263,7 +276,14 @@ def _count(n: int, noun: str) -> str:
 
 
 class UnitsProbe:
-    """Compare each sibyl user-scope unit's memory with the cap it declares."""
+    """Compare each sibyl unit's memory, in ONE named scope, with the cap it declares.
+
+    ``scope`` defaults to ``"user"`` — where the long-running sibyl daemons
+    live — and every finding carries it. It is a constructor argument rather
+    than a constant because the two managers answer differently for the same
+    unit name and both answer rc=0, so a reading with no scope on it cannot be
+    checked (issue #2178).
+    """
 
     name = "units"
     summary = "systemd unit memory usage versus declared MemoryMax"
@@ -274,19 +294,32 @@ class UnitsProbe:
         prefixes: tuple[str, ...] = ("sibyl-",),
         timeout_seconds: float = 5.0,
         meminfo_path: str = "/proc/meminfo",
+        scope: str = "user",
         runner: Runner | None = None,
     ) -> None:
         # The timeout is short on purpose. An unhealthy box is exactly when
         # systemctl blocks on a busy manager, and a diagnostic that hangs
         # during an incident is worse than one that reports "it hung".
+        if scope not in _SCOPES:
+            raise ValueError(f"scope must be one of {_SCOPES}, got {scope!r}")
         self._prefixes = prefixes
         self._timeout_seconds = timeout_seconds
         self._meminfo_path = meminfo_path
+        self._scope = scope
         self._runner: Runner = runner if runner is not None else _default_runner
 
     # ------------------------------------------------------------------
     # Command plumbing
     # ------------------------------------------------------------------
+
+    @property
+    def _scope_args(self) -> list[str]:
+        """``--user`` for the user manager, nothing for the system one."""
+        return ["--user"] if self._scope == "user" else []
+
+    def _scope_prefix(self) -> str:
+        """How this probe's systemctl invocation reads, for quoting in findings."""
+        return _scope_prefix(self._scope)
 
     def _run(self, argv: list[str]) -> CommandResult:
         verbs = [arg for arg in argv[1:] if not arg.startswith("-")]
@@ -301,7 +334,7 @@ class UnitsProbe:
         return self._run(
             [
                 "systemctl",
-                "--user",
+                *self._scope_args,
                 "list-units",
                 "--type=service",
                 "--all",
@@ -322,7 +355,7 @@ class UnitsProbe:
         return self._run(
             [
                 "systemctl",
-                "--user",
+                *self._scope_args,
                 "show",
                 *units,
                 "-p",
@@ -433,9 +466,10 @@ class UnitsProbe:
                 Finding(
                     probe=self.name,
                     severity=Severity.WARN,
-                    headline="systemctl --user list-units did not answer",
+                    headline=f"{self._scope_prefix()} list-units did not answer",
                     measured={
-                        "command": "systemctl --user list-units --type=service --all",
+                        "scope": self._scope,
+                        "command": f"{self._scope_prefix()} list-units --type=service --all",
                         "timeout_seconds": self._timeout_seconds,
                         "stderr": listing.stderr.strip(),
                     },
@@ -454,7 +488,8 @@ class UnitsProbe:
             reason = listing.stderr.strip().splitlines()
             detail = reason[0] if reason else f"exit status {listing.returncode}"
             raise SkipProbe(
-                f"no systemd user manager reachable here ({detail}) — expected on macOS dev boxes"
+                f"no systemd {self._scope} manager reachable here ({detail}) "
+                "— expected on macOS dev boxes"
             )
 
         unit_names, services_listed = self._matching_unit_names(listing.stdout)
@@ -463,12 +498,15 @@ class UnitsProbe:
         mem_available_kb = meminfo.get("MemAvailable")
 
         if not unit_names:
+            other = next(s for s in _SCOPES if s != self._scope)
             return [
                 Finding(
                     probe=self.name,
                     severity=Severity.NOTE,
-                    headline="no sibyl user units on this host",
+                    headline=f"no sibyl units in the {self._scope} scope of this host",
                     measured={
+                        "scope": self._scope,
+                        "scope_not_read": other,
                         "services_listed": services_listed,
                         "units_matching_prefix": 0,
                         "prefixes": list(self._prefixes),
@@ -476,9 +514,17 @@ class UnitsProbe:
                         "mem_available_kb": mem_available_kb,
                     },
                     inferred=(
-                        "The user manager answered, so this is a real zero rather "
-                        "than an unrunnable probe — this host does not run the "
-                        "sibyl daemons."
+                        f"The {self._scope} manager answered, so this is a real zero "
+                        f"IN THE {self._scope.upper()} SCOPE. It is not a fact about the "
+                        f"host: the {other} manager was not read, and the two have "
+                        "separate unit namespaces — on gmk sibyl-dashboard.service is "
+                        "active/running under --user and LoadState=not-found under "
+                        "system scope, both rc=0. Run the twin scope before concluding "
+                        "the daemons are absent."
+                    ),
+                    remedy=(
+                        f"Read the other manager too: `{_scope_prefix(other)} list-units "
+                        "--type=service --all 'sibyl-*'`."
                     ),
                 )
             ]
@@ -491,9 +537,11 @@ class UnitsProbe:
                     severity=Severity.WARN,
                     headline=(
                         "could not read memory properties for "
-                        f"{_count(len(unit_names), 'sibyl unit')}"
+                        f"{_count(len(unit_names), 'sibyl unit')} "
+                        f"in the {self._scope} scope"
                     ),
                     measured={
+                        "scope": self._scope,
                         "units_matching_prefix": len(unit_names),
                         "units": unit_names,
                         "returncode": shown.returncode,
@@ -509,7 +557,23 @@ class UnitsProbe:
             ]
 
         units, anomalies = self._parse_show(shown.stdout)
-        return self._assess(units, mem_total_kb, mem_available_kb, services_listed, anomalies)
+        # THE `show` ANSWERED rc=0 — WHICH IS NOT THE SAME AS ANSWERING.
+        # A manager can return exit 0 with fewer records than units asked for,
+        # or with none at all (real and reproducible: `systemctl --user show
+        # <unit> --property=NoSuchProperty` on gmk answers rc=0 with zero bytes;
+        # a manager racing `list-units`, or partially hung, does the same for a
+        # real property list). Before this reconciliation those blocks simply
+        # were not there: `units == []` walked into `_assess` and came out as
+        # "units_matching_prefix=0, units_running=0" with no anomaly — "no
+        # running daemon can eat the host", from an instrument that saw no
+        # daemon at all (issue #2178). `anomalies` cannot catch it: the splitter
+        # only counts what it WAS given, and here the bytes never arrived.
+        answered = {u.unit for u in units}
+        unanswered = [name for name in unit_names if name not in answered]
+        findings = self._assess(units, mem_total_kb, mem_available_kb, services_listed, anomalies)
+        if unanswered:
+            findings.insert(0, self._unanswered_finding(unanswered, unit_names))
+        return findings
 
     # ------------------------------------------------------------------
     # Assessment
@@ -605,6 +669,11 @@ class UnitsProbe:
         without reading this file.
         """
         return {
+            # Which manager reported this unit. A per-unit finding is the one an
+            # operator acts on — writes a drop-in for, restarts — and a drop-in
+            # under /etc/systemd/user/ is a silent no-op on the system-scope twin
+            # of the same name. Naming the scope is what makes the remedy correct.
+            "scope": self._scope,
             "unit": unit.unit,
             "memory_current_bytes": unit.current_bytes,
             "memory_max_bytes": unit.max_bytes,
@@ -629,6 +698,10 @@ class UnitsProbe:
         anomalies: ShowAnomalies,
     ) -> Finding:
         measured: dict[str, object] = {
+            # Which manager every unit count below came from. The two scopes are
+            # separate namespaces that disagree on this fleet, so a count
+            # without a scope is not a fact about the host (issue #2178).
+            "scope": self._scope,
             "mem_total_kb": mem_total_kb,
             "mem_available_kb": mem_available_kb,
             "meminfo_path": self._meminfo_path,
@@ -648,7 +721,8 @@ class UnitsProbe:
             inferred = (
                 f"mem_available_kb / mem_total_kb = {share:.1%} free "
                 f"({_gib(mem_available_kb * 1024)} of {_gib(mem_total_kb * 1024)}); "
-                f"{units_running} of {units_matching} sibyl units are running."
+                f"{units_running} of {units_matching} sibyl units are running "
+                f"in the {self._scope} scope."
             )
             headline = (
                 f"host has {_gib(mem_available_kb * 1024)} available of {_gib(mem_total_kb * 1024)}"
@@ -704,10 +778,12 @@ class UnitsProbe:
             measured=measured,
             inferred=inferred,
             remedy=(
-                f"Add a MemoryMax drop-in for {unit.unit} — the pattern is in "
-                "deploy/systemd-user/memorymax-drop-ins/ (write "
-                f"/etc/systemd/user/{unit.unit}.d/MemoryMax.conf, then "
-                "`systemctl --user daemon-reload`). Size it from the observed steady "
+                f"Add a MemoryMax drop-in for {unit.unit} in the {self._scope} scope — the "
+                "pattern is in deploy/systemd-user/memorymax-drop-ins/ (write "
+                f"/etc/systemd/{self._scope}/{unit.unit}.d/MemoryMax.conf, then "
+                f"`{self._scope_prefix()} daemon-reload`). The path and the reload must "
+                "match the scope this reading came from: a drop-in written under the "
+                "other scope is a silent no-op on this unit. Size it from the observed steady "
                 "state, not from this reading, and confirm the growth is real before "
                 "treating it as a leak: two MemoryCurrent samples minutes apart, not "
                 "RSS divided by uptime."
@@ -748,6 +824,7 @@ class UnitsProbe:
             severity=Severity.WARN,
             headline=(f"{_count(len(units), 'running sibyl unit')} with no effective MemoryMax"),
             measured={
+                "scope": self._scope,
                 "uncapped_unit_count": len(units),
                 "memory_current_bytes_by_unit": by_unit,
                 "memory_max_raw_by_unit": {u.unit: u.max_raw for u in units},
@@ -766,6 +843,65 @@ class UnitsProbe:
             remedy=(
                 "Cap them from deploy/systemd-user/memorymax-drop-ins/. These are WARN "
                 "rather than CRITICAL only because of their current size."
+            ),
+        )
+
+    def _unanswered_finding(self, unanswered: list[str], requested: list[str]) -> Finding:
+        """Units asked about that the manager never named back. ERROR, naming the scope.
+
+        Deliberately not WARN, for the reason spelled out in
+        :meth:`_unreadable_show_finding`: the unattended CLI exits 0 below
+        CRITICAL, and the condition here is "this many daemons are absent from
+        every number on this page". An absent unit and an idle one are
+        indistinguishable once they are both rendered as a missing row, which
+        is the whole of issue #2178.
+
+        The scope rides in ``measured`` and in the headline because it is the
+        first thing a reader needs: the same unit name answers differently in
+        the two managers, so "0 of 3 answered" is meaningless without saying
+        which manager was asked.
+        """
+        total = len(requested)
+        vanished_entirely = len(unanswered) == total
+        headline = (
+            f"{self._scope} scope: systemctl show returned NO units for "
+            f"{_count(total, 'unit')} asked about"
+            if vanished_entirely
+            else (
+                f"{self._scope} scope: systemctl show named only "
+                f"{total - len(unanswered)} of {_count(total, 'unit')} asked about"
+            )
+        )
+        return Finding(
+            probe=self.name,
+            severity=Severity.ERROR,
+            headline=headline,
+            measured={
+                "scope": self._scope,
+                "show_units_requested": total,
+                "show_units_answered": total - len(unanswered),
+                "show_units_unanswered": len(unanswered),
+                # Bounded: an incident page is read fast and this list can be
+                # hundreds long. The COUNT above is the complete fact.
+                "unanswered_units": sorted(unanswered)[:20],
+                "unanswered_units_truncated": max(0, len(unanswered) - 20),
+                "command": f"{self._scope_prefix()} show <units> -p Id -p MemoryCurrent ...",
+            },
+            inferred=(
+                f"The {self._scope} manager exited 0, so this is not a command failure "
+                "— it is an answer with holes in it. show_units_unanswered units are "
+                "UNMEASURED: they are absent from units_matching_prefix, from "
+                "units_running and from every per-unit finding below, and an absent "
+                "unit renders exactly like an idle one. Do not read any count on this "
+                "page as a census until this is zero."
+            ),
+            remedy=(
+                f"Re-run the same read by hand — `{self._scope_prefix()} show "
+                "<the unit names> -p Id -p ActiveState -p SubState` — and compare the "
+                "Id lines with the names asked for. If the units answer by hand, the "
+                "manager was mid-transaction or racing list-units during the probe; if "
+                "they answer LoadState=not-found, this scope genuinely does not have "
+                "them and the twin scope is where they live."
             ),
         )
 
@@ -792,8 +928,12 @@ class UnitsProbe:
         return Finding(
             probe=self.name,
             severity=Severity.ERROR,
-            headline="systemctl show output could not be read per unit: " + "; ".join(parts),
+            headline=(
+                f"{self._scope} scope: systemctl show output could not be read per unit: "
+                + "; ".join(parts)
+            ),
             measured={
+                "scope": self._scope,
                 "show_records_unattributable": anomalies.unattributable,
                 "show_blocks_split_on_id": anomalies.id_split_blocks,
                 "units_matching_prefix": units_matching,
@@ -808,8 +948,9 @@ class UnitsProbe:
                 "attribution below cannot be trusted either."
             ),
             remedy=(
-                "Re-run the same read by hand and compare: `systemctl --user show "
-                "$(systemctl --user list-units 'sibyl-*' --no-legend --plain | cut -d' ' -f1) "
+                f"Re-run the same read by hand and compare: `{self._scope_prefix()} show "
+                f"$({self._scope_prefix()} list-units 'sibyl-*' --no-legend --plain "
+                "| cut -d' ' -f1) "
                 "-p Id -p MemoryCurrent -p MemoryMax -p MemoryHigh -p ActiveState -p SubState "
                 "-p MainPID`. This probe reports the shape it got; it does not diagnose why "
                 "the manager produced it."
@@ -822,6 +963,7 @@ class UnitsProbe:
             severity=Severity.WARN,
             headline=f"{_count(len(units), 'running sibyl unit')} reporting no MemoryCurrent",
             measured={
+                "scope": self._scope,
                 "unmeasurable_unit_count": len(units),
                 "units": [u.unit for u in units],
                 "memory_current_raw_by_unit": {u.unit: u.current_raw for u in units},
@@ -856,6 +998,7 @@ class UnitsProbe:
                 f"{_count(len(units), 'running sibyl unit')} capped and well below the ceiling"
             ),
             measured={
+                "scope": self._scope,
                 "capped_ok_unit_count": len(units),
                 "memory_current_bytes_by_unit": {u.unit: u.current_bytes for u in units},
                 "memory_max_bytes_by_unit": {u.unit: u.max_bytes for u in units},

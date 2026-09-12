@@ -1042,3 +1042,235 @@ class TestRealGmkShowOutput:
                 f"the probe asks for {prop} but the recorded capture command does not"
             )
         assert "systemctl --user show" in readme
+
+
+# ---------------------------------------------------------------------------
+# Issue #2178: rc=0 is not the same as "answered", and a count needs a scope
+# ---------------------------------------------------------------------------
+
+
+class TestAnswerWithHoles:
+    """A `systemctl show` that exits 0 having named fewer units than it was asked.
+
+    Provenance of the shape: on gmk, 2026-09-12, `systemctl --user show
+    sibyl-dashboard.service --property=NoSuchProperty` exits 0 and prints ZERO
+    bytes. A manager racing `list-units`, or partially hung, does the same for a
+    real property list. Before the fix that answer walked into `_assess` as an
+    empty unit list and came back out as the NOTE "0 of 0 sibyl units are
+    running" — measured on the same host, verbatim:
+
+        [NOTE] host has 24.67 GiB available of 58.68 GiB
+               units_matching_prefix=0  units_running=0
+
+    from a probe that had just listed two units.
+    """
+
+    LISTING = "\n".join(
+        [list_line("sibyl-dashboard.service"), list_line("sibyl-paper-mlb.service")]
+    )
+
+    def test_empty_but_successful_show_is_an_error_not_a_clean_bill(self, tmp_path):
+        probe, _ = make_probe(tmp_path, listing=self.LISTING, show="")
+
+        findings = probe.run()
+
+        errors = by_severity(findings, Severity.ERROR)
+        assert errors, (
+            "a show that named none of the units asked about produced no ERROR: "
+            "the host finding's units_running=0 then reads as 'no daemon can eat "
+            "the host', from an instrument that saw no daemon at all (#2178)"
+        )
+        err = errors[0]
+        assert err.measured["show_units_requested"] == 2
+        assert err.measured["show_units_answered"] == 0
+        assert err.measured["show_units_unanswered"] == 2
+        assert err.measured["unanswered_units"] == [
+            "sibyl-dashboard.service",
+            "sibyl-paper-mlb.service",
+        ]
+
+    def test_the_error_names_the_scope_it_read(self, tmp_path):
+        """Which manager was asked is the first thing a reader needs.
+
+        The same unit name answers differently in the two scopes (see
+        ``TestScopesDisagree``), so "0 of 2 answered" without a scope is not a
+        checkable statement.
+        """
+        probe, _ = make_probe(tmp_path, listing=self.LISTING, show="")
+        err = by_severity(probe.run(), Severity.ERROR)[0]
+
+        assert err.measured["scope"] == "user"
+        assert "user scope" in err.headline
+
+        runner = FakeSystemctl(
+            list_result=CommandResult(0, stdout=self.LISTING),
+            show_result=CommandResult(0, stdout=""),
+        )
+        system = UnitsProbe(meminfo_path=write_meminfo(tmp_path), scope="system", runner=runner)
+        err = by_severity(system.run(), Severity.ERROR)[0]
+        assert err.measured["scope"] == "system"
+        assert "system scope" in err.headline
+
+    def test_a_partial_answer_is_an_error_too(self, tmp_path):
+        """Two asked, one named back: the other is UNMEASURED, not idle."""
+        probe, _ = make_probe(
+            tmp_path,
+            listing=self.LISTING,
+            show=show_block("sibyl-dashboard.service", current="1048576"),
+        )
+
+        err = by_severity(probe.run(), Severity.ERROR)[0]
+
+        assert err.measured["show_units_requested"] == 2
+        assert err.measured["show_units_answered"] == 1
+        assert err.measured["unanswered_units"] == ["sibyl-paper-mlb.service"]
+        assert "only 1 of 2 units" in err.headline
+
+    def test_error_not_warn_because_warn_exits_zero_unattended(self, tmp_path):
+        """`cli/doctor_cli.py` sets `_UNATTENDED_FAIL_FROM = Severity.CRITICAL`.
+
+        A WARN here would exit 0 and page nobody about a census with a hole in it.
+        """
+        probe, _ = make_probe(tmp_path, listing=self.LISTING, show="")
+        holes = [f for f in probe.run() if "show_units_unanswered" in f.measured]
+
+        assert [f.severity for f in holes] == [Severity.ERROR]
+
+    def test_a_complete_answer_raises_no_hole_finding(self, tmp_path):
+        """The control: the check must not fire on the healthy path.
+
+        Without this, "always ERROR" would pass every other test in this class.
+        """
+        probe, _ = make_probe(
+            tmp_path,
+            listing=self.LISTING,
+            show=(
+                show_block("sibyl-dashboard.service", current="1048576")
+                + show_block("sibyl-paper-mlb.service", current="1048576")
+            ),
+        )
+
+        findings = probe.run()
+
+        assert not [f for f in findings if "show_units_unanswered" in f.measured]
+        assert not by_severity(findings, Severity.ERROR)
+
+    def test_the_hole_is_reported_before_the_numbers_it_undermines(self, tmp_path):
+        """Order matters on an incident page: the caveat must precede the counts."""
+        probe, _ = make_probe(
+            tmp_path,
+            listing=self.LISTING,
+            show=show_block("sibyl-dashboard.service", current="1048576"),
+        )
+
+        findings = probe.run()
+
+        assert "show_units_unanswered" in findings[0].measured, (
+            "the host finding's units_running would otherwise be read first"
+        )
+
+
+class TestEveryFindingNamesItsScope:
+    """A unit count with no scope on it is not a fact about the host.
+
+    gmk runs ~200 unit FILES under both managers and they disagree; the probe
+    reads exactly one of them per run. A per-unit remedy ("write a drop-in") is
+    wrong in the other scope, so the scope has to ride on every finding, not
+    only on the summary.
+    """
+
+    def test_scope_rides_on_every_finding_including_per_unit_ones(self, tmp_path):
+        probe, _ = make_probe(
+            tmp_path,
+            listing="\n".join(
+                [
+                    list_line("sibyl-paper-crypto.service"),
+                    list_line("sibyl-paper-nfl.service"),
+                    list_line("sibyl-paper-equities.service"),
+                    list_line("sibyl-festina-execute.service"),
+                ]
+            ),
+            show="\n".join(
+                [
+                    show_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES)),
+                    show_block("sibyl-paper-nfl.service", current="[not set]"),
+                    show_block(
+                        "sibyl-paper-equities.service",
+                        current=str(int(2 * 1024**3 * 0.95)),
+                        memory_max=str(2 * 1024**3),
+                    ),
+                    show_block(
+                        "sibyl-festina-execute.service",
+                        current="104857600",
+                        memory_max=str(2 * 1024**3),
+                    ),
+                ]
+            ),
+        )
+
+        findings = probe.run()
+
+        assert len(findings) >= 4
+        for finding in findings:
+            assert finding.measured.get("scope") == "user", (
+                f"{finding.headline!r} carries no scope; a reader cannot tell which "
+                "manager it describes, and the drop-in path in its remedy depends on it"
+            )
+
+    def test_the_drop_in_remedy_points_at_the_scope_that_was_read(self, tmp_path):
+        """A drop-in under the wrong scope is a silent no-op on this unit."""
+        runner = FakeSystemctl(
+            list_result=CommandResult(0, stdout=list_line("sibyl-paper-crypto.service")),
+            show_result=CommandResult(
+                0, stdout=show_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES))
+            ),
+        )
+        probe = UnitsProbe(meminfo_path=write_meminfo(tmp_path), scope="system", runner=runner)
+
+        critical = by_severity(probe.run(), Severity.CRITICAL)[0]
+
+        assert "/etc/systemd/system/sibyl-paper-crypto.service.d/" in (critical.remedy or "")
+        assert "/etc/systemd/user/" not in (critical.remedy or "")
+        assert "systemctl daemon-reload" in (critical.remedy or "")
+
+    def test_scope_selects_the_manager_that_is_actually_asked(self, tmp_path):
+        """`--user` must be present for user scope and ABSENT for system scope."""
+        for scope, expect_user_flag in (("user", True), ("system", False)):
+            runner = FakeSystemctl(
+                list_result=CommandResult(0, stdout=list_line("sibyl-paper-crypto.service")),
+                show_result=CommandResult(
+                    0, stdout=show_block("sibyl-paper-crypto.service", current="1048576")
+                ),
+            )
+            UnitsProbe(meminfo_path=write_meminfo(tmp_path), scope=scope, runner=runner).run()
+            assert runner.calls
+            for argv in runner.calls:
+                assert ("--user" in argv) is expect_user_flag, (scope, argv)
+
+    def test_an_unknown_scope_is_refused_at_construction(self):
+        with pytest.raises(ValueError, match="scope must be one of"):
+            UnitsProbe(scope="session")
+
+    def test_zero_units_is_a_zero_for_one_scope_not_for_the_host(self, tmp_path):
+        """The NOTE must not upgrade a scope reading into a host claim.
+
+        On gmk the system manager lists no `sibyl-dashboard*` service at all
+        while the user manager has it active/running — measured 2026-09-12. The
+        old text, "this host does not run the sibyl daemons", was false there.
+        """
+        runner = FakeSystemctl(
+            list_result=CommandResult(0, stdout=list_line("ssh-agent.service")),
+            show_result=CommandResult(0),
+        )
+        probe = UnitsProbe(meminfo_path=write_meminfo(tmp_path), scope="system", runner=runner)
+
+        note = probe.run()[0]
+
+        assert note.severity is Severity.NOTE
+        assert note.measured["scope"] == "system"
+        assert note.measured["scope_not_read"] == "user"
+        assert "system scope" in note.headline
+        assert "does not run the sibyl daemons" not in (note.inferred or ""), (
+            "a zero in one manager is not a fact about the host"
+        )
+        assert "systemctl --user list-units" in (note.remedy or "")

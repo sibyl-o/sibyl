@@ -44,7 +44,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from sibyl.doctor.probe import Finding, Severity
 from sibyl.doctor.probes.units import (
@@ -472,10 +472,33 @@ def parse_unit_names(stdout: str) -> list[str]:
     return names
 
 
-def parse_show(stdout: str, scope: str) -> tuple[list[UnitState], ShowAnomalies]:
+class ShowResult(NamedTuple):
+    """One scope's ``systemctl show`` answer, split three ways.
+
+    ``not_found`` is the third way, and it is the point: a record the manager
+    answered with ``LoadState=not-found`` used to be dropped with a bare
+    ``continue``, so a unit THIS SCOPE HAS NEVER HEARD OF left no trace at all
+    and the section reported one fewer unit with no note saying why. That is
+    indistinguishable from the unit being idle, which is issue #2178.
+
+    It is real and current, not hypothetical: on gmk, 2026-09-12,
+    ``sibyl-tournament-crypto.timer`` is ``LoadState=not-found`` in the USER
+    scope while being ``active/waiting`` in the SYSTEM one, and
+    ``sibyl-dashboard.service`` is the mirror image. Both answers are rc=0.
+    """
+
+    units: list[UnitState]
+    anomalies: ShowAnomalies
+    #: ``Id`` of every record the manager answered ``LoadState=not-found`` for.
+    #: Named, never counted-and-discarded: which unit is a phantom here is the
+    #: fact that tells you to go look in the other scope.
+    not_found: list[str]
+
+
+def parse_show(stdout: str, scope: str) -> ShowResult:
     """Per-unit records from ``systemctl show``, as :class:`UnitState`.
 
-    Returns ``(units, anomalies)``. The splitter itself lives in
+    Returns a :class:`ShowResult`. The splitter itself lives in
     :func:`sibyl.doctor.probes.units.split_show_records` — ONE multi-unit
     record splitter for both probes, because this module's copy was fixed for
     gmk's real property order (``Id`` mid-block, after ``MainPID``) while the
@@ -484,13 +507,21 @@ def parse_show(stdout: str, scope: str) -> tuple[list[UnitState], ShowAnomalies]
 
     The anomalies are counts, not silence: a block the splitter could not place
     is a unit this section is not reporting on, and the caller has to be able
-    to say so instead of serving a shorter table that reads as complete.
+    to say so instead of serving a shorter table that reads as complete. The
+    same rule is why ``not_found`` is returned rather than skipped.
     """
     records, anomalies = split_show_records(stdout)
 
     units: list[UnitState] = []
+    not_found: list[str] = []
     for record in records:
         if record.get("LoadState", "") == "not-found":
+            # NOT a unit of this scope — but also not nothing. Carried out so
+            # the caller can say "this scope does not have it" instead of
+            # serving a table that is silently one row shorter.
+            name = record.get("Id", "")
+            if name:
+                not_found.append(name)
             continue
         pid_raw = record.get("MainPID", "").strip()
         main_pid = int(pid_raw) if pid_raw.isdigit() and int(pid_raw) > 0 else None
@@ -508,7 +539,7 @@ def parse_show(stdout: str, scope: str) -> tuple[list[UnitState], ShowAnomalies]
                 last_trigger=record.get("LastTriggerUSec", ""),
             )
         )
-    return units, anomalies
+    return ShowResult(units, anomalies, not_found)
 
 
 def _unit_key(scope: str, name: str) -> str:
@@ -603,6 +634,59 @@ def _anomaly_clause(anomalies: Mapping[str, ShowAnomalies]) -> str:
     )
 
 
+def _unanswered_headline(unanswered: Mapping[str, list[str]]) -> str:
+    """``"N unit(s) asked about in <scope> scope came back unnamed"``, per scope."""
+    return "; ".join(
+        f"{len(names)} unit(s) asked about in {scope} scope came back unnamed"
+        for scope, names in sorted(unanswered.items())
+    )
+
+
+def _not_found_clause(not_found: Mapping[str, list[str]]) -> str:
+    """Names each scope answered ``LoadState=not-found`` for, or "" when none.
+
+    Appended to the OK branch specifically. The other branches already say the
+    section is incomplete; the OK branch is the one that would otherwise present
+    a short table as a complete one, and nobody re-reads a green line.
+    """
+    if not not_found:
+        return ""
+    detail = "; ".join(
+        f"{scope}: {', '.join(names[:5])}"
+        + (f" (+{len(names) - 5} more)" if len(names) > 5 else "")
+        for scope, names in sorted(not_found.items())
+    )
+    return (
+        f". {sum(len(n) for n in not_found.values())} name(s) were asked about but the "
+        f"manager answered LoadState=not-found — that scope does NOT have them, which is "
+        f"not the same as their being idle in it ({detail}); they are in neither count "
+        "above, and the twin scope is where to look for them"
+    )
+
+
+def _disagreement_clause(disagreements: Mapping[str, Mapping[str, str]]) -> str:
+    """Units whose two scopes gave different answers, named with both answers.
+
+    Never reconciled to one state: both managers answered rc=0 and neither is
+    "the host's". Folding them would invent a reading no manager gave.
+    """
+    if not disagreements:
+        return ""
+    shown = list(disagreements.items())[:5]
+    detail = "; ".join(
+        f"{name} ("
+        + ", ".join(f"{scope}={state}" for scope, state in sorted(by_scope.items()))
+        + ")"
+        for name, by_scope in shown
+    )
+    more = f" (+{len(disagreements) - 5} more)" if len(disagreements) > 5 else ""
+    return (
+        f". {len(disagreements)} unit name(s) were read in BOTH scopes and the two managers "
+        f"DISAGREE — each scope's answer is reported as its own row, never merged or "
+        f"preferred: {detail}{more}"
+    )
+
+
 @dataclass
 class _UnitsSnapshot:
     """Both scopes' units plus the reasons any scope could not be read."""
@@ -615,6 +699,16 @@ class _UnitsSnapshot:
     # real — what is unreliable is the completeness (unattributable blocks) or
     # the per-unit attribution (blocks split at an Id) of that answer.
     anomalies: dict[str, ShowAnomalies] = field(default_factory=dict)
+    # scope -> how many unit names that scope's `show` was asked about. The
+    # DENOMINATOR every count in the units section is implicitly a fraction of.
+    requested: dict[str, int] = field(default_factory=dict)
+    # scope -> names the manager answered `LoadState=not-found` for. This scope
+    # has never heard of them; they are not idle units of it.
+    not_found: dict[str, list[str]] = field(default_factory=dict)
+    # scope -> names asked about that came back with NO record at all, from a
+    # `show` that exited 0. Neither a command failure (that is `problems`) nor
+    # a parse failure (that is `anomalies`): an answer with holes. See #2178.
+    unanswered: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def measurable(self) -> bool:
@@ -626,6 +720,34 @@ class _UnitsSnapshot:
             return []
         common = set.intersection(*self.file_names.values())
         return sorted(common)
+
+    @property
+    def scope_disagreements(self) -> dict[str, dict[str, str]]:
+        """``name -> {scope: state}`` for every name whose scopes DISAGREE.
+
+        The state token is ``"not-found"`` where the scope has no such unit,
+        else ``"<ActiveState>/<SubState>"``. Only names this probe actually read
+        in more than one scope are considered, and only those whose tokens
+        differ — so a unit dead in both scopes says nothing here.
+
+        Why it must be reported rather than resolved: the two managers are
+        equally real and neither is the host's answer. On gmk, 2026-09-12,
+        ``sibyl-paper-mlb.service`` is ``active/running`` under ``--user`` and
+        ``inactive/dead`` under system scope; ``sibyl-tournament-crypto.timer``
+        is the other way round. Preferring either one, or folding them into a
+        single row, invents a reading no manager gave.
+        """
+        seen: dict[str, dict[str, str]] = {}
+        for unit in self.units:
+            seen.setdefault(unit.name, {})[unit.scope] = f"{unit.active_state}/{unit.sub_state}"
+        for scope, names in self.not_found.items():
+            for name in names:
+                seen.setdefault(name, {})[scope] = "not-found"
+        return {
+            name: dict(sorted(by_scope.items()))
+            for name, by_scope in sorted(seen.items())
+            if len(by_scope) > 1 and len(set(by_scope.values())) > 1
+        }
 
 
 class StateProbe:
@@ -792,10 +914,24 @@ class StateProbe:
             if shown.timed_out or shown.returncode != 0:
                 snap.problems[scope] = _command_failure(shown, "show")
                 continue
-            shown_units, anomalies = parse_show(shown.stdout, scope)
-            snap.units.extend(shown_units)
-            if not anomalies.is_clean:
-                snap.anomalies[scope] = anomalies
+            result = parse_show(shown.stdout, scope)
+            snap.units.extend(result.units)
+            snap.requested[scope] = len(names)
+            if result.not_found:
+                snap.not_found[scope] = sorted(result.not_found)
+            if not result.anomalies.is_clean:
+                snap.anomalies[scope] = result.anomalies
+            # rc=0 is not the same as "answered". A manager can exit 0 having
+            # named fewer units than it was asked about — or none at all
+            # (reproducible on gmk: `systemctl --user show <unit>
+            # --property=NoSuchProperty` exits 0 with zero bytes). Before this
+            # line an empty answer produced an empty `units` list, no `problem`
+            # and no anomaly, so the section rendered `0 system + 0 user` as
+            # OK: a clean bill from an instrument that saw nothing (#2178).
+            answered = {u.name for u in result.units} | set(result.not_found)
+            missing = [name for name in names if name not in answered]
+            if missing:
+                snap.unanswered[scope] = missing
         snap.units.sort(key=lambda u: (u.name, u.scope))
         self._units_cache = snap
         return snap
@@ -960,8 +1096,32 @@ class StateProbe:
             "show_blocks_split_on_id_by_scope": {
                 scope: a.id_split_blocks for scope, a in sorted(snap.anomalies.items())
             },
+            # The DENOMINATOR of system_units/user_units, per scope, and the two
+            # ways a scope can answer rc=0 while leaving a hole in it: a unit it
+            # has never heard of (`LoadState=not-found`) and a unit it named
+            # nothing at all for. Both used to vanish, and a vanished unit
+            # renders exactly like an idle one — issue #2178.
+            "show_units_requested_by_scope": dict(sorted(snap.requested.items())),
+            "load_state_not_found_by_scope": {
+                scope: names for scope, names in sorted(snap.not_found.items())
+            },
+            "unanswered_units_by_scope": {
+                scope: names for scope, names in sorted(snap.unanswered.items())
+            },
+            "unanswered_count": sum(len(v) for v in snap.unanswered.values()),
+            # Names this probe read in BOTH scopes that came back DIFFERENT.
+            # Reported per scope, never reconciled: see
+            # `_UnitsSnapshot.scope_disagreements`.
+            "scope_disagreements": snap.scope_disagreements,
             "unmeasurable_count": len(snap.problems),
         }
+        # Units missing from the table below are the same CLASS of fact whichever
+        # branch fires, so — like `_anomaly_clause` — this rides on all of them
+        # rather than being shadowed by a higher-ranking one. `scope_disagreements`
+        # is deliberately NOT in here: it is not a hole in the census (both rows
+        # are present and correct), so it goes in `measured` on every branch and
+        # in prose only on the branch that would otherwise read as complete.
+        missing_clause = _not_found_clause(snap.not_found)
         if not snap.measurable:
             return Finding(
                 probe=self.name,
@@ -991,6 +1151,28 @@ class StateProbe:
                     "below, not inactive — "
                     + ", ".join(f"{s}={why}" for s, why in sorted(classified.items()))
                     + _anomaly_clause(snap.anomalies)
+                    + missing_clause
+                ),
+            )
+        # An answer with holes outranks an answer that was merely hard to parse:
+        # a unit the manager never named is absent from the table, whereas an
+        # `Id`-split block is present but possibly misfiled. Both are reported;
+        # this one decides the headline.
+        if snap.unanswered:
+            return Finding(
+                probe=self.name,
+                severity=Severity.ERROR,
+                headline=f"units: INCOMPLETE ({_unanswered_headline(snap.unanswered)})",
+                measured=measured,
+                inferred=(
+                    f"Every scope's `systemctl show` exited 0, so this is not a command "
+                    f"failure — it is an answer with holes. system_units + user_units = "
+                    f"{len(snap.units)} counts only units that were NAMED BACK; the units "
+                    "in unanswered_units_by_scope are UNMEASURED, and an unmeasured unit "
+                    "renders here exactly like an idle one. Read no count below as a "
+                    "census until unanswered_count is 0."
+                    + _anomaly_clause(snap.anomalies)
+                    + missing_clause
                 ),
             )
         if snap.anomalies:
@@ -1002,7 +1184,9 @@ class StateProbe:
                 inferred=(
                     f"system_units + user_units = {len(snap.units)} units WERE named and are "
                     "listed below — do not discard them; `LoadState=not-found` units are in "
-                    "neither count." + _anomaly_clause(snap.anomalies)
+                    "neither count and are named in load_state_not_found_by_scope."
+                    + _anomaly_clause(snap.anomalies)
+                    + missing_clause
                 ),
             )
         collision = (
@@ -1019,7 +1203,12 @@ class StateProbe:
                 f"{len(running)} running, {len(failed)} failed, {len(timers_waiting)} timers active"
             ),
             measured=measured,
-            inferred=f"Live manager state, not the repo's unit files; {collision}.",
+            inferred=(
+                f"Live manager state, not the repo's unit files; {collision}"
+                + missing_clause
+                + _disagreement_clause(snap.scope_disagreements)
+                + "."
+            ),
         )
 
     # -- registry -------------------------------------------------------

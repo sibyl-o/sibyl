@@ -13,6 +13,7 @@ that stay visible, calendar facts beside the counts they explain, and an
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -31,7 +32,7 @@ from sibyl.doctor.probes.state import (
     parse_unit_names,
     sections_from,
 )
-from sibyl.doctor.probes.units import CommandResult
+from sibyl.doctor.probes.units import CommandResult, split_show_records
 
 NOW = datetime(2026, 9, 10, 12, 0, 0, tzinfo=UTC)
 ENV_FILE = "/etc/sibyl/env"
@@ -498,12 +499,16 @@ class TestPureHelpers:
         as pid-less on gmk). Records are blank-line separated; ``Id`` is a key,
         not a boundary.
         """
-        units, anomalies = parse_show(GMK_SHOW_OUTPUT, "system")
+        units, anomalies, not_found = parse_show(GMK_SHOW_OUTPUT, "system")
         assert anomalies.is_clean, "gmk's real output must parse with nothing left over"
         assert [u.name for u in units] == [
             "sibyl-retrain-equities.timer",
             "sibyl-equities-paper.service",
-        ], "not-found units must be dropped"
+        ], "not-found units are not units OF THIS SCOPE"
+        assert not_found == ["sibyl-nonexistent.service"], (
+            "a not-found record must be NAMED, not dropped: 'this scope has never heard "
+            "of it' and 'it is idle here' render identically once the row is gone (#2178)"
+        )
         timer_, service = units
         assert timer_.next_elapse == "Sat 2026-09-12 12:00:14 EDT"
         assert timer_.last_trigger == "Sat 2026-09-05 12:08:07 EDT"
@@ -520,7 +525,8 @@ class TestPureHelpers:
             "Id=sibyl-b.timer\nLoadState=loaded\nUnitFileState=disabled\nActiveState=inactive\n"
             "SubState=dead\nMainPID=0\n"
         )
-        units, anomalies = parse_show(out, "user")
+        units, anomalies, not_found = parse_show(out, "user")
+        assert not_found == []
         assert [u.name for u in units] == ["sibyl-a.service", "sibyl-b.timer"]
         assert units[0].main_pid == 42 and units[0].is_running
         assert units[1].main_pid is None, "MainPID=0 is 'no process', not pid 0"
@@ -538,8 +544,9 @@ class TestPureHelpers:
             "MainPID=42\nId=sibyl-a.service\nLoadState=loaded\nUnitFileState=enabled\n"
             "ActiveState=active\nSubState=running\n"
         )
-        units, anomalies = parse_show(out, "system")
+        units, anomalies, not_found = parse_show(out, "system")
         assert [u.name for u in units] == ["sibyl-a.service"]
+        assert not_found == []
         assert anomalies.unattributable == 1
         assert anomalies.id_split_blocks == 0
 
@@ -1323,3 +1330,354 @@ class TestCalendar:
         assert cal.severity is Severity.ERROR
         assert set(cal.measured["unmeasurable"]) == {"nfl_kickoff"}
         assert cal.measured["nfl"] == {}
+
+
+# ---------------------------------------------------------------------------
+# Issue #2178: the two managers disagree, both exit 0, and a dropped record
+# renders exactly like an idle unit
+# ---------------------------------------------------------------------------
+
+
+class DanglingReference(FakeSystemd):
+    """A manager that LISTS a unit it cannot load — gmk's real shape.
+
+    `systemctl --user list-units --all 'sibyl-*'` on gmk prints
+    `sibyl-tournament-crypto.timer  not-found inactive dead`: the name is
+    listed, `show` answers `LoadState=not-found` for it, and both commands exit
+    0. `list-unit-files` does NOT carry it, because there is no file — only a
+    dangling reference from some other unit.
+    """
+
+    def __init__(self, *, dangling: dict[str, list[str]], **kw) -> None:
+        super().__init__(**kw)
+        self.dangling = dangling
+
+    def __call__(self, argv: list[str], timeout: float) -> CommandResult:
+        result = super().__call__(argv, timeout)
+        if argv[0] != "systemctl":
+            return result
+        scope = "user" if "--user" in argv else "system"
+        extra = self.dangling.get(scope, [])
+        if not extra:
+            return result
+        if "list-units" in argv:
+            lines = [f"{name} not-found inactive dead {name}" for name in extra]
+            return CommandResult(0, stdout=result.stdout + "\n".join(lines) + "\n")
+        if "show" in argv:
+            # render_show already emits a not-found block for an unknown name.
+            names = [a for a in argv[argv.index("show") + 1 :] if not a.startswith("-")]
+            return CommandResult(
+                0, stdout=render_show(names, {u["name"]: u for u in self.units[scope]})
+            )
+        return result
+
+
+class TestScopesDisagree:
+    """Parsed against the VERBATIM 2026-09-12 pair, not a hand-written pair.
+
+    Provenance (`fixtures/README.md` carries the argv): the same three unit
+    names asked of gmk's two managers within the same minute, 2026-09-12 08:38
+    EDT, systemd 257.13-1~deb13u1. Both answers exit 0. The pair is the fixture
+    — a single capture cannot show a disagreement, and the defect IS the
+    disagreement being invisible.
+    """
+
+    SYSTEM = Path(__file__).parent / "fixtures" / "gmk_systemctl_show_system_2026-09-12.txt"
+    USER = Path(__file__).parent / "fixtures" / "gmk_systemctl_show_user_2026-09-12.txt"
+
+    DASHBOARD = "sibyl-dashboard.service"
+    MLB = "sibyl-paper-mlb.service"
+    TOURNAMENT = "sibyl-tournament-crypto.timer"
+
+    def system_dump(self) -> str:
+        return self.SYSTEM.read_text(encoding="utf-8")
+
+    def user_dump(self) -> str:
+        return self.USER.read_text(encoding="utf-8")
+
+    def test_fixtures_are_the_verbatim_disagreement_they_claim(self):
+        """Guard the fixtures themselves, byte-wise, before trusting any assertion on them.
+
+        A fixture that stopped modelling the source would let every test below
+        pass against the wrong bytes. Both dumps must be pure LF (systemd emits
+        LF; the CRLF case below is DERIVED from these bytes on purpose), must
+        carry the same three units in the same order, and must actually disagree.
+        """
+        for path in (self.SYSTEM, self.USER):
+            raw = path.read_bytes()
+            assert b"\r" not in raw, f"{path.name} is not the LF the manager emitted"
+            assert raw.endswith(b"\n")
+        sys_units, _, sys_nf = parse_show(self.system_dump(), "system")
+        usr_units, _, usr_nf = parse_show(self.user_dump(), "user")
+        # The trap, in the bytes: a live user-scope daemon, asked at system
+        # scope, answers inactive/dead with an EMPTY start timestamp and rc=0.
+        assert self.DASHBOARD in sys_nf, "system scope must report the dashboard not-found"
+        assert "Id=sibyl-dashboard.service\nLoadState=not-found\nActiveState=inactive" in (
+            self.system_dump()
+        )
+        assert "ExecMainStartTimestamp=\nId=sibyl-dashboard.service" in self.system_dump()
+        # ...and the same trap pointing the other way, which is why the probe
+        # may not simply prefer the user scope.
+        assert self.TOURNAMENT in usr_nf
+        assert [u.name for u in sys_units] == [self.MLB, self.TOURNAMENT]
+        assert [u.name for u in usr_units] == [self.DASHBOARD, self.MLB]
+
+    def test_a_not_found_record_is_named_not_dropped(self):
+        """ "This scope has never heard of it" must not render as silence.
+
+        Before the fix `parse_show` did `continue` on `LoadState=not-found`, so
+        the dashboard left NO trace in the system-scope answer: not in `units`,
+        not in `anomalies`. One fewer row, no reason given — and a missing row
+        looks exactly like an idle unit.
+        """
+        units, anomalies, not_found = parse_show(self.system_dump(), "system")
+
+        assert not_found == [self.DASHBOARD]
+        assert self.DASHBOARD not in [u.name for u in units], (
+            "a not-found unit is not a unit OF THIS SCOPE and must not be counted as one"
+        )
+        assert anomalies.is_clean, "a not-found record is a clean answer, not a parse anomaly"
+
+    def test_the_probe_reports_both_scopes_and_prefers_neither(self):
+        """The unit lives in both managers with different state. Both rows survive."""
+        probe, _, _ = build(
+            system=[unit(self.MLB, unit_file_state="disabled")],
+            user=[running(self.MLB, 2955074, start="Sat 2026-09-12 04:53:20 EDT")],
+            sections=("units",),
+        )
+
+        finding = probe.run()[0]
+        rows = {(r["name"], r["scope"]): r for r in finding.measured["units"]}
+
+        assert (self.MLB, "system") in rows and (self.MLB, "user") in rows, (
+            "one row per (name, scope) — merging them invents a state no manager gave"
+        )
+        assert rows[(self.MLB, "system")]["active_state"] == "inactive"
+        assert rows[(self.MLB, "user")]["active_state"] == "active"
+        assert finding.measured["scope_disagreements"][self.MLB] == {
+            "system": "inactive/dead",
+            "user": "active/running",
+        }
+        assert "DISAGREE" in (finding.inferred or "")
+        assert self.MLB in (finding.inferred or "")
+
+    def test_a_unit_that_agrees_across_scopes_is_not_flagged(self):
+        """The control: without it, "always disagree" would pass the test above."""
+        probe, _, _ = build(
+            system=[unit(self.MLB, unit_file_state="disabled")],
+            user=[unit(self.MLB, unit_file_state="disabled")],
+            sections=("units",),
+        )
+
+        finding = probe.run()[0]
+
+        assert finding.measured["scope_disagreements"] == {}
+        assert "DISAGREE" not in (finding.inferred or "")
+
+    def test_a_not_found_in_one_scope_counts_as_a_disagreement(self):
+        """The dashboard's real shape: absent in one manager, running in the other.
+
+        `not-found` has to take part in the comparison, or the sharpest
+        disagreement on the host — a live daemon the other scope denies exists
+        — would be the one case that never reports.
+
+        Driven through the fake manager, not by poking the snapshot: the real
+        mechanism is a name `list-units --all` reports while `show` answers
+        `LoadState=not-found` for it. That is exactly how gmk's user manager
+        answers about `sibyl-tournament-crypto.timer` (2026-09-12, verbatim in
+        `fixtures/gmk_systemctl_show_user_2026-09-12.txt`) — a dangling
+        reference the manager lists but cannot load.
+        """
+        systemd = DanglingReference(
+            dangling={"system": [self.DASHBOARD]},
+            system=[],
+            user=[running(self.DASHBOARD, 2902384)],
+        )
+        probe = StateProbe(
+            sections=("units",),
+            runner=systemd,
+            read_text=FakeFiles({ENV_FILE: "SIBYL_A=1\n"}),
+            registry_factory=FakeRegistry,
+            dl_count_fn=lambda: 0,
+            db=FakeDb(),
+            fomc_dates=FOMC,
+            now_fn=lambda: NOW,
+            hostname="testhost",
+            env_file=ENV_FILE,
+            proc_root=PROC,
+        )
+
+        finding = probe.run()[0]
+
+        assert finding.measured["scope_disagreements"][self.DASHBOARD] == {
+            "system": "not-found",
+            "user": "active/running",
+        }
+        assert finding.measured["load_state_not_found_by_scope"] == {"system": [self.DASHBOARD]}
+        assert "LoadState=not-found" in (finding.inferred or "")
+        assert "not the same as their being idle" in (finding.inferred or "")
+
+
+class TestShowAnsweredWithHoles:
+    """rc=0 with fewer records than units asked about — issue #2178, state probe."""
+
+    class HollowSystemd(FakeSystemd):
+        """Lists units normally, then answers `show` rc=0 with chosen stdout."""
+
+        def __init__(self, *, show_stdout: str, **kw) -> None:
+            super().__init__(**kw)
+            self.show_stdout = show_stdout
+
+        def __call__(self, argv: list[str], timeout: float) -> CommandResult:
+            result = super().__call__(argv, timeout)
+            if argv[0] == "systemctl" and "show" in argv:
+                return CommandResult(0, stdout=self.show_stdout)
+            return result
+
+    def probe_with(self, show_stdout: str) -> StateProbe:
+        systemd = self.HollowSystemd(
+            show_stdout=show_stdout,
+            system=[],
+            user=[running("sibyl-dashboard.service", 1), running("sibyl-paper-mlb.service", 2)],
+        )
+        return StateProbe(
+            sections=("units",),
+            runner=systemd,
+            read_text=FakeFiles({ENV_FILE: "SIBYL_A=1\n"}),
+            registry_factory=FakeRegistry,
+            dl_count_fn=lambda: 0,
+            db=FakeDb(),
+            fomc_dates=FOMC,
+            now_fn=lambda: NOW,
+            hostname="testhost",
+            env_file=ENV_FILE,
+            proc_root=PROC,
+        )
+
+    def test_empty_but_successful_show_is_not_an_ok_section(self):
+        """`0 system + 0 user` used to be an OK line here.
+
+        `snap.problems` is empty (the command succeeded) and `snap.units` is
+        empty, so the section reported a clean census of nothing.
+        """
+        finding = self.probe_with("").run()[0]
+
+        assert finding.severity is Severity.ERROR
+        assert finding.measured["unanswered_count"] == 2
+        assert finding.measured["unanswered_units_by_scope"] == {
+            "user": ["sibyl-dashboard.service", "sibyl-paper-mlb.service"]
+        }
+        assert "INCOMPLETE" in finding.headline
+        assert "user scope" in finding.headline
+        assert finding.measured["show_units_requested_by_scope"]["user"] == 2
+        assert finding.measured["system_units"] + finding.measured["user_units"] == 0
+
+    def test_a_partial_answer_names_the_units_that_went_missing(self):
+        finding = self.probe_with(
+            "MainPID=1\nExecMainStartTimestamp=\nId=sibyl-dashboard.service\n"
+            "LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n"
+        ).run()[0]
+
+        assert finding.severity is Severity.ERROR
+        assert finding.measured["unanswered_units_by_scope"] == {
+            "user": ["sibyl-paper-mlb.service"]
+        }
+        assert finding.measured["user_units"] == 1
+
+    def test_a_complete_answer_leaves_the_section_ok(self):
+        """The control for the two above: the check must not fire on a full answer."""
+        systemd = FakeSystemd(
+            system=[],
+            user=[running("sibyl-dashboard.service", 1), running("sibyl-paper-mlb.service", 2)],
+        )
+        probe = StateProbe(
+            sections=("units",),
+            runner=systemd,
+            read_text=FakeFiles({ENV_FILE: "SIBYL_A=1\n"}),
+            registry_factory=FakeRegistry,
+            dl_count_fn=lambda: 0,
+            db=FakeDb(),
+            fomc_dates=FOMC,
+            now_fn=lambda: NOW,
+            hostname="testhost",
+            env_file=ENV_FILE,
+            proc_root=PROC,
+        )
+
+        finding = probe.run()[0]
+
+        assert finding.severity is Severity.OK
+        assert finding.measured["unanswered_count"] == 0
+        assert finding.measured["unanswered_units_by_scope"] == {}
+        assert finding.measured["user_units"] == 2
+
+
+class TestCarriageReturns:
+    """Issue #2178 claimed CRLF inverts every reading. It does not — verified here.
+
+    The claim was made by reading (`split_show_records` strips no ``\\r``), not by
+    running. Two things already handle it, and this class pins BOTH so a future
+    rewrite cannot quietly remove them:
+
+    1. ``str.splitlines()`` consumes ``\\r\\n`` (and a lone ``\\r``) as the line
+       terminator, so no value ever carries a trailing ``\\r`` out of the splitter.
+    2. The probes' own runner never yields CRLF in the first place:
+       ``subprocess.run(text=True)`` decodes with universal newlines.
+
+    The CRLF input is DERIVED from the verbatim capture rather than stored,
+    because systemd emits LF and a hand-made CRLF file would be an invented
+    artifact posing as a capture.
+    """
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "gmk_systemctl_show_user_2026-09-12.txt"
+
+    def crlf(self) -> str:
+        return self.FIXTURE.read_text(encoding="utf-8").replace("\n", "\r\n")
+
+    def test_crlf_parses_identically_to_the_lf_capture(self):
+        lf = parse_show(self.FIXTURE.read_text(encoding="utf-8"), "user")
+        crlf = parse_show(self.crlf(), "user")
+
+        assert [u.as_row() for u in crlf.units] == [u.as_row() for u in lf.units]
+        assert crlf.not_found == lf.not_found == ["sibyl-tournament-crypto.timer"]
+        assert crlf.anomalies == lf.anomalies
+
+    def test_no_value_keeps_a_trailing_carriage_return(self):
+        """The specific inversions #2178 predicted, each checked against the parser."""
+        records, _ = split_show_records(self.crlf())
+
+        assert records, "CRLF input must still yield records"
+        for record in records:
+            for key, value in record.items():
+                assert "\r" not in key and "\r" not in value, (key, value)
+        assert any(r.get("LoadState") == "not-found" for r in records), (
+            "`LoadState == 'not-found'` must still match — a `not-found\\r` would "
+            "let a phantom unit into the table"
+        )
+        assert all(r["Id"] == r["Id"].strip() for r in records)
+
+    def test_is_running_survives_crlf(self):
+        """`active\\r == 'active'` is False; the prediction was zero running daemons."""
+        units, _, _ = parse_show(self.crlf(), "user")
+
+        assert [u.name for u in units if u.is_running] == [
+            "sibyl-dashboard.service",
+            "sibyl-paper-mlb.service",
+        ]
+
+    def test_the_runner_decodes_with_universal_newlines(self):
+        """The second layer: CRLF cannot reach the parser through the real runner."""
+        import subprocess
+        import sys
+
+        emit = r"import sys; sys.stdout.write('A=1\r\nB=2\r\n')"
+        text = subprocess.run(
+            [sys.executable, "-c", emit], capture_output=True, text=True, check=False
+        )
+        raw = subprocess.run([sys.executable, "-c", emit], capture_output=True, check=False)
+
+        assert raw.stdout == b"A=1\r\nB=2\r\n", "the process really did emit CRLF"
+        assert text.stdout == "A=1\nB=2\n", (
+            "text=True must keep decoding with universal newlines — the probes' "
+            "_default_runner relies on it"
+        )
