@@ -1,0 +1,294 @@
+"""The MLB settled-outcome audit must never report a clean run it did not measure.
+
+This audit exists to answer one question — how many settled ledger outcomes are
+actually wrong — and every defect it can have is the same defect: it finishes,
+prints a number, and exits 0 having verified less than it appears to have. Panel
+review 2026-09-11 found four instances, all of which are pinned here:
+
+* a statsapi outage made every row ``not_found``, so ``checked`` was 0,
+  ``total_wrong`` was 0, and the summary read "wrong: 0 of N settled" on a clean
+  exit — an outage wearing a measurement's clothes;
+* the All-Star Game incremented ``unparsed``, the bucket whose whole job is to
+  expose a team-vocabulary hole, while two comments claimed it was "reported
+  separately";
+* a tie was scored as an away win, minting a false ``DISAGREE``;
+* a live or suspended game's partial score was treated as final.
+
+The script itself is read-only: no test here touches a database or the network.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "audit_mlb_settled_outcomes.py"
+_spec = importlib.util.spec_from_file_location("audit_mlb_settled_outcomes", _SCRIPT)
+assert _spec and _spec.loader
+audit = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = audit
+_spec.loader.exec_module(audit)
+
+# Bound once, before any monkeypatching, so the fake can always build a real one.
+_REAL_SCHEDULE = audit._Schedule
+
+
+def _game(
+    away_id: int,
+    home_id: int,
+    day: str,
+    *,
+    away_score: int | None = 1,
+    home_score: int | None = 2,
+    state: str = "Final",
+) -> dict[str, Any]:
+    return {
+        "officialDate": day,
+        "status": {"abstractGameState": state},
+        "teams": {
+            "away": {"team": {"id": away_id}, "score": away_score},
+            "home": {"team": {"id": home_id}, "score": home_score},
+        },
+    }
+
+
+def _FakeSchedule(days: dict[str, list[dict[str, Any]]], fail: set[str] | None = None) -> Any:
+    """A REAL `_Schedule` with only its day lookup stubbed.
+
+    Deliberately not a subclass overriding `find`: `find` is the logic under test
+    (status, tie and lookup-failure handling), so it must be the genuine article.
+    Only the network call is replaced.
+    """
+    failing = fail or set()
+    # `_REAL_SCHEDULE`, not `audit._Schedule`: the `drive` fixture monkeypatches the
+    # module attribute to this very factory, so reading it back here would recurse.
+    sched = _REAL_SCHEDULE(pause=0.0)
+
+    def games_on(day: str) -> list[dict[str, Any]]:
+        if day in failing:
+            sched.failed_days.add(day)
+            return []
+        sched.ok_days.add(day)
+        return days.get(day, [])
+
+    sched.games_on = games_on  # type: ignore[method-assign]
+    return sched
+
+
+class TestTheAllStarGameGetsItsOwnBucket:
+    """ "Known, named, and box-score-less" and "our vocabulary has a hole" are
+    different facts. Sharing a bucket is what let a missing `AZ` alias hide."""
+
+    @pytest.mark.parametrize("blob", ["ALNL", "NLAL"])
+    def test_all_star_is_recognised_as_non_team(self, blob):
+        assert audit.is_non_team_ticker(f"KXMLBGAME-26JUL142000{blob}-AL") is True
+
+    def test_a_real_matchup_is_not_non_team(self):
+        assert audit.is_non_team_ticker("KXMLBGAME-26AUG052140DETSEA-DET") is False
+
+    def test_an_unknown_team_code_is_not_laundered_as_non_team(self):
+        """A vocabulary gap must stay visible as `unparsed`, not be absorbed."""
+        assert audit.is_non_team_ticker("KXMLBGAME-26AUG052140XXXYYY-XXX") is False
+        assert audit.parse_ticker("KXMLBGAME-26AUG052140XXXYYY-XXX") is None
+
+
+class TestTickerParsing:
+    def test_the_ticker_date_is_the_ET_day_and_both_teams_resolve(self):
+        p = audit.parse_ticker("KXMLBGAME-26AUG052140DETSEA-DET")
+        assert p == {
+            "date": "2026-08-05",
+            "et_hhmm": "2140",
+            "away": "DET",
+            "home": "SEA",
+            "side": "DET",
+        }
+
+    def test_kalshi_aliases_are_canonicalised(self):
+        """`AZ` was missing on the first run and every Arizona game left the
+        denominator without ever being counted wrong."""
+        p = audit.parse_ticker("KXMLBGAME-26JUN011840AZSD-AZ")
+        assert p is not None
+        assert (p["away"], p["home"], p["side"]) == ("ARI", "SDP", "ARI")
+
+    def test_a_split_is_rejected_unless_both_halves_are_teams(self):
+        assert audit._split_blob("DETZZZ", "DET") is None
+
+
+class TestOnlyACompletedGameCanDecideASettlement:
+    def test_a_final_game_resolves(self):
+        s = _FakeSchedule({"2026-08-05": [_game(116, 136, "2026-08-05")]})
+        status, g = s.find("2026-08-05", "DET", "SEA")
+        assert status == "ok" and g is not None
+
+    def test_a_live_game_is_not_scored_from_its_partial_score(self):
+        s = _FakeSchedule({"2026-08-05": [_game(116, 136, "2026-08-05", state="Live")]})
+        assert s.find("2026-08-05", "DET", "SEA") == ("not_final", None)
+
+    def test_a_tie_decides_nothing_and_is_never_an_away_win(self):
+        """`home if home > away else away` silently scored a tie as an away win
+        and reported a DISAGREE for it."""
+        s = _FakeSchedule(
+            {"2026-08-05": [_game(116, 136, "2026-08-05", away_score=3, home_score=3)]}
+        )
+        assert s.find("2026-08-05", "DET", "SEA") == ("tied", None)
+
+    def test_a_doubleheader_is_reported_not_guessed(self):
+        s = _FakeSchedule(
+            {
+                "2026-08-05": [
+                    _game(116, 136, "2026-08-05"),
+                    _game(116, 136, "2026-08-05"),
+                ]
+            }
+        )
+        assert s.find("2026-08-05", "DET", "SEA") == ("ambiguous_doubleheader", None)
+
+
+class TestAFailedLookupIsNotAnAbsence:
+    """The sharp case: `games_on` caches `[]` on a network error, so without a
+    distinct status every row becomes `not_found`, `checked` stays 0, and the
+    script reports "wrong: 0" and exits clean having verified nothing."""
+
+    def test_a_failed_day_is_distinguished_from_a_genuinely_empty_day(self):
+        s = _FakeSchedule({}, fail={"2026-08-05"})
+        assert s.find("2026-08-05", "DET", "SEA") == ("lookup_failed", None)
+
+    def test_a_genuinely_empty_day_is_still_not_found(self):
+        s = _FakeSchedule({"2026-08-05": []})
+        assert s.find("2026-08-05", "DET", "SEA") == ("not_found", None)
+
+
+class TestTheExitContractIsDocumented:
+    """Panel review split on whether 2-on-findings is right; it is kept, so it
+    must at least be stated where a caller will look."""
+
+    def test_the_docstring_states_every_exit_code(self):
+        doc = audit.__doc__ or ""
+        assert "Exit codes" in doc
+        for code in ("0", "1", "2"):
+            assert f"\n    {code}  " in doc, f"exit code {code} is not documented"
+
+    def test_strict_is_a_real_flag_not_just_a_comment(self):
+        """The comment describing `--strict` shipped review before the flag did."""
+        src = _SCRIPT.read_text()
+        assert '"--strict"' in src, "--strict is described in a comment but not defined"
+
+
+class _FakeDB:
+    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+        self._rows = rows
+
+    def fetch_all(self, *_a: Any, **_k: Any) -> list[tuple[Any, ...]]:
+        return self._rows
+
+
+# away=DET(116) @ home=SEA(136), home wins 2-1 -> the DET side settles False.
+_DET_AT_SEA = "KXMLBGAME-26AUG052140DETSEA-DET"
+_UNREADABLE = "KXMLBGAME-26AUG052140XXXYYY-XXX"
+
+
+@pytest.fixture
+def drive(monkeypatch):
+    """Run the real `main()` end to end with the DB and the network stubbed.
+
+    The exit codes are the whole contract of this script, and asserting that the
+    docstring *describes* them is not the same as asserting `main` *returns*
+    them — a BROKEN branch placed after an unconditional return would satisfy
+    the prose test and nothing else.
+    """
+
+    def _run(rows, days, *, fail=None, argv=None):
+        import sibyl.db as sdb
+
+        monkeypatch.setattr(
+            sdb.SibylDatabase, "from_env", classmethod(lambda cls: _FakeDB(rows)), raising=False
+        )
+        monkeypatch.setattr(audit, "_Schedule", lambda *a, **k: _FakeSchedule(days, fail))
+        return audit.main(argv or [])
+
+    return _run
+
+
+class TestMainReturnsTheCodesItDocuments:
+    def test_all_outcomes_agree_exits_0(self, drive):
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, "f")],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+        )
+        assert rc == 0
+
+    def test_a_disagreement_exits_2(self, drive):
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, "t")],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+        )
+        assert rc == 2
+
+    def test_a_total_outage_exits_BROKEN_not_clean(self, drive):
+        """The fail-open this fold exists to close.
+
+        Before, a total outage made every row `not_found`, left `checked` at 0
+        and `total_wrong` at 0, printed "wrong: 0 of N settled" and returned 0 —
+        an outage that reads as a clean bill of health. It must be BROKEN.
+        """
+        rc = drive([("mlb_v1", "1", _DET_AT_SEA, "f")], {}, fail={"2026-08-05"})
+        assert rc == 1
+
+    def test_a_PARTIAL_outage_exits_BROKEN_even_though_some_rows_verified(self, drive):
+        """The discriminating case, and the reason the test above is not enough.
+
+        With every lookup failing, `total_checked` is 0 and the empty-denominator
+        branch returns 1 anyway — so a run that deletes the lookup-failure branch
+        entirely still passes that test. Verified: removing the branch left the
+        whole file green until this case existed.
+
+        Here one day resolves and agrees while the other fails. Without the
+        lookup-failure branch the script would see checked=1, wrong=0 and return
+        0 — a clean audit over a ledger half of which was never examined.
+        """
+        rc = drive(
+            [
+                ("mlb_v1", "1", _DET_AT_SEA, "f"),
+                ("mlb_v1", "1", "KXMLBGAME-26AUG062140DETSEA-DET", "f"),
+            ],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+            fail={"2026-08-06"},
+        )
+        assert rc == 1
+
+    def test_an_empty_ledger_exits_BROKEN(self, drive):
+        assert drive([], {}) == 1
+
+    def test_an_unreadable_ticker_is_tolerated_by_default(self, drive):
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, "f"), ("mlb_v1", "1", _UNREADABLE, "f")],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+        )
+        assert rc == 0
+
+    def test_an_unreadable_ticker_exits_BROKEN_under_strict(self, drive):
+        """A team code we do not know drops that franchise out of the
+        denominator without ever being counted wrong — the `AZ` failure."""
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, "f"), ("mlb_v1", "1", _UNREADABLE, "f")],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+            argv=["--strict"],
+        )
+        assert rc == 1
+
+    def test_the_all_star_game_does_not_trip_strict(self, drive):
+        """`non_team` is a classified bucket, not a vocabulary hole; if the two
+        shared a counter the All-Star Game alone would fail every strict run."""
+        rc = drive(
+            [
+                ("mlb_v1", "1", _DET_AT_SEA, "f"),
+                ("mlb_v1", "1", "KXMLBGAME-26JUL142000ALNL-AL", "f"),
+            ],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+            argv=["--strict"],
+        )
+        assert rc == 0

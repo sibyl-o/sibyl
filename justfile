@@ -184,6 +184,7 @@ pre-push: check
     uv run python scripts/check_observability_pairs.py
     uv run python scripts/check_risk_pct_units.py
     uv run python scripts/check_civil_day_basis.py
+    uv run python scripts/check_day_basis_declared.py --quiet
     # ADR-029 second clock: the ci.yml `tz-utc` job's file selection is
     # grep-derived, so the way it rots is by SHRINKING. This predicate is
     # sub-second. The leg's pytest run is deliberately NOT mirrored here — on an

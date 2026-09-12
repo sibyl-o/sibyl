@@ -8,7 +8,20 @@ Type=oneshot
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=-/etc/sibyl/env
 ExecStart=/bin/bash /home/sibyl/sibyl/scripts/runner_disk_check.sh
-TimeoutStartSec=120
+# The probe now measures Docker (the 2026-09-11 offender) and walks the
+# per-runner opam/uv/_work trees under a per-consumer `timeout`, so the
+# old 120 s ceiling is no longer generous. The Sep 6 run took 13 s; this
+# bounds the worst case where every du pass burns its full 60 s budget.
+TimeoutStartSec=420
+# Tier de-duplication needs somewhere to remember the last notified tier
+# per mount. Under ProtectSystem=strict + ReadOnlyPaths=/ there is no
+# other writable path; StateDirectory= is created by systemd and mounted
+# read-WRITE inside the namespace. It resolves to
+# $XDG_STATE_HOME/runner-health (= /home/sibyl/.local/state/runner-health)
+# and is exported to the script as $STATE_DIRECTORY. If it were ever
+# unavailable the script fails OPEN — it alerts on every run rather than
+# suppressing — so this directive can only cost noise, never silence.
+StateDirectory=runner-health
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadOnlyPaths=/
