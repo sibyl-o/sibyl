@@ -129,23 +129,41 @@ def _copy_equity_cents(
     held token keeps its last quote across cycles that do not re-quote it — and
     the table is keyed by token id, so a token that is exited and later
     RE-ENTERED would otherwise be marked against its previous life's quote. Two
-    separate mechanisms close that, and neither is sufficient alone:
+    mechanisms close that, one of them load-bearing:
 
     * the caller pops the mark on the exit path, with the position it belonged
       to, so a re-entered token starts with no mark at all. This is the one that
-      covers a re-entry at the SAME integer cent.
+      covers a re-entry at the SAME integer cent. It is complete because that
+      block is the ONLY place anything removes a copy position —
+      a repo-wide search for ``_positions.pop`` and ``_position_entries.pop``
+      returns those two lines and nothing else, so no close can bypass it.
     * each mark is stored as ``(entry_cents_when_marked, mark_cents)`` and used
       only while the recorded basis still matches the position's current entry,
-      which catches any mark that outlives its basis without an exit.
+      which catches any mark that outlives its basis without an exit. Given the
+      pop above this is defence in depth rather than a second necessary gate,
+      and it is kept because the cost is one comparison.
 
     A token with no entry, no mark, or a mark on a superseded basis contributes
     nothing. That fallback is NOT unconditionally conservative, and calling it
     so would be wrong in the direction that matters: reading an unquoted leg as
     flat overstates equity whenever the leg is under water, which is the
     fail-open direction for a daily-loss or drawdown trip. It understates on a
-    leg in profit. What bounds it is duration, not sign — every held token is
-    re-quoted on the next 60s heartbeat. A guess in either direction would be
-    worse; a mark is only ever a real observed quote for that position.
+    leg in profit.
+
+    Nor is it bounded in time. The refresh only re-quotes a held token that
+    appears in THAT heartbeat's ``raw_signals`` while the IPC file exists, so a
+    token whose leader has left the feed is never re-quoted and the flat reading
+    persists until it exits. Sticky marks are the same property seen from the
+    other side: the paragraph above says a held token keeps its last quote
+    across cycles that do not re-quote it, and "cycles that do not re-quote it"
+    is exactly the unbounded case. This is a known limitation of the mark
+    source, not something this function can fix — it is recorded here because
+    the fallback is on the equity path that decides whether Layer 1 can trip.
+
+    A mark is always a two-sided mid from some heartbeat's snapshot of that
+    position, never a guess at a price nobody published: the refresh skips a
+    snapshot that is missing either side rather than defaulting the missing one
+    to the entry price, which would blend a real bid with our own basis.
 
     Quantities at or below zero are skipped; open size is a positive unit count
     on this path and direction is carried by the ``"BUY"``/``"SELL"`` leg in
@@ -780,11 +798,20 @@ def copy_run_impl(
             st = executor.stats
             _write_copy_state(
                 _copy_state_path,
-                bankroll_cents=bankroll,
+                # The POST-TOML bankroll, the same one Layer 1 is seated on and
+                # the executor Kelly-sizes off. It was the raw CLI argument
+                # until now, so a `[executor] bankroll_cents` override made the
+                # checkpoint describe a different book from the kill switch —
+                # same realized and unrealized, a different initial equity.
+                bankroll_cents=exec_cfg.bankroll_cents,
                 realized_cents=paper_realized_cents[0],
-                # Marked here, not read from the 60s cell: after an exit that
-                # cell still carries the closed position, so the checkpoint and
-                # the kill switch would disagree about the same instant.
+                # Marked at call time by `_copy_equity_cents`, which reads the
+                # live book. An earlier version of this fix cached the open-book
+                # mark on the 60s heartbeat and read the cache here; after an
+                # exit that cache still carried the closed position, so the
+                # checkpoint and the kill switch disagreed about the same
+                # instant. The cache is gone — this is the same function Layer 1
+                # is fed, so the two cannot drift.
                 unrealized_cents=_unrealized_now(),
                 orders_placed=st["orders_placed"],
                 winning_trades=paper_wins[0],
@@ -805,7 +832,14 @@ def copy_run_impl(
         # Module-level so a test can drive more than one heartbeat: the mark
         # table's pruning is only observable across two of them.
         stats_interval = _STATS_INTERVAL_S
-        last_stats = 0.0
+        # Negative, not 0.0, so the FIRST cycle always heartbeats. The gate is
+        # `_time.monotonic() - last_stats > stats_interval`, and `monotonic()` is
+        # time since boot on both Linux and macOS — with 0.0 here, a process
+        # started within 60s of boot (a fresh CI runner, a container with a
+        # virtualised CLOCK_MONOTONIC) waits out the difference before its first
+        # heartbeat, and the first `update_equity` rides that heartbeat. The
+        # kill switch would sit on its construction equity until then.
+        last_stats = -_STATS_INTERVAL_S
         import time as _time
 
         async def _monitor_task() -> None:
@@ -919,15 +953,25 @@ def copy_run_impl(
                                 executor._positions.pop(token_id, None)
                                 executor._position_entries.pop(token_id, None)
                                 executor._active_leaders.pop(token_id, None)
-                                # Drop the mark with the position it belonged to.
-                                # The table is keyed by token id and marks are
-                                # sticky, so without this the NEXT life of the
-                                # same token inherits this one's quote until the
-                                # 60s prune. The basis pairing alone does not
-                                # cover it: a re-entry at the SAME integer cent
-                                # matches the dead position's basis and the stale
-                                # quote applies. Popping here is what makes that
+                                # Drop the mark with the position it belonged
+                                # to, and ONLY this token's mark — every other
+                                # open position keeps the quote it was marked
+                                # on. The table is keyed by token id and marks
+                                # are sticky, so without this the NEXT life of
+                                # the same token inherits this one's quote. The
+                                # heartbeat prune does not rescue that: it drops
+                                # marks for tokens absent from the open book,
+                                # and a re-entry puts this token back in it, so
+                                # the stale mark survives the prune and is
+                                # applied for as long as the new position holds
+                                # the same entry. The basis pairing does not
+                                # cover it either — a re-entry at the SAME
+                                # integer cent matches the dead position's
+                                # recorded basis. Popping here is what makes it
                                 # unrepresentable rather than merely unlikely.
+                                # `None` default: a position that was never
+                                # quoted has no mark, and an exit must not raise
+                                # past the durable flush below.
                                 last_marks.pop(token_id, None)
                                 # Durably persist realized immediately — the exit
                                 # must survive a restart before the next 60s flush,
@@ -949,21 +993,44 @@ def copy_run_impl(
                         # this loop is how the stale-mark defect got in.
                         # Drop marks for anything no longer held first, so the
                         # table stays bounded by the open book rather than by
-                        # every token ever traded.
-                        for gone in set(last_marks) - set(executor._position_entries):
+                        # every token ever traded. "Open book" is `_positions`
+                        # with a positive quantity, NOT `_position_entries`:
+                        # the live order path writes an entry before it knows
+                        # whether the order filled (`_position_entries[...]` is
+                        # set unconditionally, `_positions[...]` only when the
+                        # status comes back "filled"), so a resting order leaves
+                        # an entry with no position behind it. Marking off
+                        # entries would take a quote for a position that does
+                        # not exist yet, and a later fill at that same entry
+                        # price would then satisfy the basis check and apply it.
+                        open_book = {t for t, q in executor._positions.items() if q > 0}
+                        for gone in set(last_marks) - open_book:
                             last_marks.pop(gone, None)
                         if ipc_path.exists():
                             for s in raw_signals:
                                 tid = s.get("token_id")
                                 ent = executor._position_entries.get(tid) if tid else None
-                                if tid is None or ent is None:
+                                if tid is None or ent is None or tid not in open_book:
+                                    continue
+                                # BOTH sides or no mark. This used to default
+                                # each missing side to the entry price, which is
+                                # harmless when both are absent (the mid is the
+                                # entry, so the leg contributes nothing) and
+                                # fabricates a price when exactly one is: entry
+                                # 40c with a bid of 88c and no ask produced a
+                                # "mark" of 64c and booked 24c/unit of
+                                # unrealized that no quote supports. One-sided
+                                # books are ordinary here, and that blend
+                                # overstates equity on a leg the market only bid
+                                # — the fail-open direction for Layer 1. Skipping
+                                # leaves the previous mark in place, or leaves
+                                # the leg unquoted; both are honest.
+                                bid = s.get("current_yes_bid")
+                                ask = s.get("current_yes_ask")
+                                if bid is None or ask is None:
                                     continue
                                 ep = ent[0]
-                                last_marks[tid] = (
-                                    ep,
-                                    (s.get("current_yes_bid", ep) + s.get("current_yes_ask", ep))
-                                    // 2,
-                                )
+                                last_marks[tid] = (ep, (int(bid) + int(ask)) // 2)
                         unrealized = _unrealized_now()
                         total_pnl = paper_realized_cents[0] + unrealized
                         wr = (

@@ -390,6 +390,13 @@ def test_the_kill_switch_equity_is_actually_fed(
     assert harness.equity_updates[0]["current_equity_cents"] == 50_000
     # The position count is a real argument, not a placeholder.
     assert harness.equity_updates[0]["positions_open"] == 0
+    # ...and the checkpoint describes the SAME book. This was the CLI argument
+    # until round 4: with a `[executor] bankroll_cents` override the kill switch
+    # was seated on 50_000 while the file recorded an initial equity of 10_000,
+    # so the two disagreed about the book they were both reporting on.
+    assert writes[0]["bankroll_cents"] == 50_000, (
+        f"the checkpoint records a different bankroll from Layer 1: {writes[0]}"
+    )
 
 
 def test_the_equity_formula_carries_realized_and_a_signed_live_mark() -> None:
@@ -487,7 +494,7 @@ def test_a_re_entered_token_is_not_marked_against_its_previous_life() -> None:
     It does NOT cover a re-entry at the same integer cent; nothing in this pure
     function can, because the recorded basis genuinely matches. That case is
     closed one level up, by the loop popping the mark on the exit path —
-    `test_an_exit_pops_the_mark_so_a_re_entry_does_not_inherit_it`.
+    `test_an_exit_pops_the_marks_of_that_token_only`.
     """
     marks = {"0xtok": (40, 90)}  # marked 90c while the entry was 40c
 
@@ -791,30 +798,41 @@ def test_a_real_exit_through_the_loop_does_not_double_count_into_layer_one(
     )
 
 
-def test_an_exit_pops_the_mark_so_a_re_entry_does_not_inherit_it(
+def test_an_exit_pops_the_marks_of_that_token_only(
     harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Round-3 panel finding: the basis pairing cannot cover a same-price re-entry.
+    """Round-3/4 panel findings, both on the exit-path pop, in one sequence.
 
-    Marks are keyed by token id and are sticky, and the prune runs only on the
-    60s heartbeat. Exit a token and re-enter it at the SAME integer cent inside
-    one heartbeat and the recorded basis matches again, so the DEAD position's
-    quote is applied to the live one. No check inside `_copy_equity_cents` can
-    see this — the basis it recorded is genuinely the basis now in force.
-    Popping the mark on the exit path, beside the pops of `_positions` and
-    `_position_entries`, is what closes it.
+    (a) The basis pairing cannot cover a same-cent re-entry. Marks are keyed by
+        token id and are sticky. Exit a token and re-enter it at the SAME
+        integer cent and the recorded basis matches again, so the DEAD
+        position's quote is applied to the live one. Nothing inside
+        `_copy_equity_cents` can see this — the basis it recorded is genuinely
+        the basis now in force — and the heartbeat prune cannot rescue it
+        either, because a re-entry puts the token back in the open book.
 
-    Three real cycles:
+    (b) The pop must take THAT TOKEN'S mark and no other. Round 4 measured
+        `last_marks.pop(token_id, None)` -> `last_marks.clear()` surviving the
+        whole suite: one token exiting would erase every other open position's
+        mark, and each of those would then read as flat. On an under-water book
+        that overstates equity and delays a Layer 1 trip — the same fail-open
+        this PR exists to close, reintroduced by the fix for it.
 
-      cycle 1 — open 10 @ 40c; the heartbeat marks it at 90c. Equity 10_500.
-      cycle 2 — exit at 90c. Realized becomes +500c, the token is popped, and
-                the mark must be popped with it.
-      cycle 3 — re-enter the SAME token at the SAME 40c basis. The heartbeat
-                interval is 60s and this run takes well under a second, so
-                nothing re-quotes it. The new position is unquoted and must
-                contribute NOTHING: equity is 10_000 + 500 + 0. Leaving the mark
-                in place books the dead position's +500c a second time and
-                reports 11_000 — equity overstated, a Layer 1 trip delayed.
+    Two tokens, and every state below is a DIFFERENT number, so no assertion is
+    satisfied by the wrong one:
+
+      cycle 1  A = 10 @ 40c quoted 88/92 -> mark 90c -> +500c
+               B = 10 @ 50c quoted 58/62 -> mark 60c -> +100c
+               heartbeat marks both. Equity 10_000 + 0 + 500 + 100 = 10_600.
+      cycle 2  A exits at 70c. Realized +300c; A and A's mark are popped, and
+               B keeps its mark. Equity 10_000 + 300 + 100 = 10_400.
+               `clear()` instead of `pop` drops B too and reports 10_300.
+      cycle 3  A is re-entered at the SAME 40c. The heartbeat cannot fire again
+               (`_STATS_INTERVAL_S` is 60s and `last_stats` latched in cycle 1),
+               so A is unquoted and must contribute NOTHING.
+               Equity 10_000 + 300 + 0 + 100 = 10_400.
+               Without the pop, A's dead (40, 90) mark matches the new basis and
+               books +500c a second time: 10_900.
     """
     import asyncio
     import os
@@ -828,36 +846,52 @@ def test_an_exit_pops_the_mark_so_a_re_entry_does_not_inherit_it(
     ipc.mkdir()
     (ipc / "leader_signals.json").write_text(
         json.dumps(
-            {"signals": [{"token_id": "0xheld", "current_yes_bid": 88, "current_yes_ask": 92}]}
+            {
+                "signals": [
+                    {"token_id": "0xheld", "current_yes_bid": 88, "current_yes_ask": 92},
+                    {"token_id": "0xother", "current_yes_bid": 58, "current_yes_ask": 62},
+                ]
+            }
         )
     )
 
     calls: list[int] = []
     reentered: list[int] = []
 
-    def _exit_only_on_the_second_check(token_id: str, price: int, ttr: float) -> dict | None:
+    def _exit_a_once_the_book_is_marked(token_id: str, price: int, ttr: float) -> dict | None:
+        """Exit A, but not before the heartbeat has actually marked both legs.
+
+        Gating on the observed equity rather than on a cycle count is what makes
+        the sequence independent of how the monitor and executor tasks interleave:
+        until 10_600 has been fed to Layer 1, the marks this test is about do not
+        exist yet, and exiting early would prove nothing.
+        """
         calls.append(1)
-        if len(calls) == 2:
-            return {"quantity": 10, "exit_price_cents": 90, "reason": "test_exit"}
-        return None
+        if token_id != "0xheld" or reentered:
+            return None
+        if not any(u["current_equity_cents"] == 10_600 for u in harness.equity_updates):
+            return None
+        return {"quantity": 10, "exit_price_cents": 70, "reason": "test_exit"}
 
     from sibyl.domains.crypto import polymarket_wallet_monitor as pwm
 
     class _SeedingMonitor:
-        """Opens the position, re-opens it after the exit, then ends the run."""
+        """Opens both legs, re-opens A after its exit, then ends the run."""
 
         def __init__(self, *a: Any, **kw: Any) -> None:
             pass
 
         async def run_once(self) -> None:
             executor = harness.executors[0]
-            if not calls and "0xheld" not in executor._positions:
+            if not calls and not executor._positions:
                 executor._positions["0xheld"] = 10
                 executor._position_entries["0xheld"] = (40, 0.0, "BUY")
+                executor._positions["0xother"] = 10
+                executor._position_entries["0xother"] = (50, 0.0, "BUY")
                 monkeypatch.setattr(
-                    executor, "should_exit_position", _exit_only_on_the_second_check
+                    executor, "should_exit_position", _exit_a_once_the_book_is_marked
                 )
-            elif len(calls) >= 2 and not executor._positions and not reentered:
+            elif "0xheld" not in executor._positions and not reentered:
                 reentered.append(1)
                 # Same token, same integer cent — the basis check matches again.
                 executor._positions["0xheld"] = 10
@@ -881,20 +915,273 @@ def test_an_exit_pops_the_mark_so_a_re_entry_does_not_inherit_it(
         live=False,
     )
 
-    assert reentered, "the token was never re-entered — the test never reached its own case"
+    assert reentered, "A was never re-entered — the test never reached its own case"
     fed = [u["current_equity_cents"] for u in harness.equity_updates]
-    assert len(fed) >= 3, f"expected heartbeat, per-exit and shutdown syncs, got {fed}"
-    assert fed[0] == 10_500, f"cycle-1 heartbeat should mark the open winner: {fed}"
-    assert fed[-1] == 10_500, (
-        f"the re-entered position inherited the dead position's mark: {fed} "
-        "(11_000 means the exited mark was never popped)"
+    assert fed[0] == 10_600, f"cycle-1 heartbeat should mark BOTH open legs (+500 and +100): {fed}"
+    assert 10_400 in fed, (
+        f"after A's exit the book is 10_000 + 300 realized + B's 100 mark: {fed} "
+        "(10_300 means the exit cleared B's mark as well as A's)"
+    )
+    assert fed[-1] == 10_400, (
+        f"the re-entered A inherited its dead mark: {fed} "
+        "(10_900 means the exited mark was never popped)"
+    )
+    assert 10_300 not in fed, f"B's mark was dropped by A's exit: {fed}"
+    assert 10_900 not in fed, f"a dead mark was applied to the re-entered A: {fed}"
+
+    # The checkpoint is marked by the same function at the same instant, so a
+    # stale or over-cleared mark shows up there too, not only in the risk layer.
+    assert checkpoints[-1]["realized_cents"] == 300
+    assert checkpoints[-1]["unrealized_cents"] == 100, (
+        f"the final open book is B's +100c alone: {checkpoints[-1]}"
     )
 
-    # The checkpoint is marked by the same function at the same instant, so the
-    # stale mark would show up there too rather than only in the risk layer.
-    assert checkpoints[-1]["realized_cents"] == 500
-    assert checkpoints[-1]["unrealized_cents"] == 0, (
-        f"the re-entered position carries a dead mark: {checkpoints[-1]}"
+
+def test_exiting_a_never_quoted_token_still_flushes_the_checkpoint(
+    harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The `None` default on the exit-path `last_marks.pop` is load-bearing.
+
+    A held token that never appears in `raw_signals` is never marked, so at its
+    exit there is no entry in `last_marks` to remove. `pop(token_id)` without a
+    default would raise `KeyError` there — after `paper_realized_cents` has been
+    incremented and the executor's dicts popped, but BEFORE the durable
+    `_persist_copy_state()` two lines below. The executor cycle's
+    `except Exception` would swallow it, so the visible symptom is not a crash:
+    it is a realized P&L that stayed in memory and never reached the checkpoint,
+    which is exactly the ledger-above-checkpoint drift the ADR-013 soak flags.
+
+    Round 4 measured `pop(token_id, None)` -> `pop(token_id)` surviving the
+    whole suite, because every other test marks a token before exiting it.
+
+    Three flushes are expected: the cycle-1 heartbeat, the per-exit flush, and
+    the shutdown flush. Dropping the default costs the middle one.
+    """
+    import asyncio
+    import os
+    import signal as _sig
+
+    checkpoints: list[dict[str, Any]] = []
+    monkeypatch.setattr(copy_cli, "_write_copy_state", lambda p, **kw: checkpoints.append(kw))
+    monkeypatch.setattr(copy_cli, "_shadow_ledger_copy_realized", lambda *a, **k: None)
+
+    ipc = tmp_path / "ipc"
+    ipc.mkdir()
+    # The feed carries a DIFFERENT token, so the held one is never quoted and
+    # never marked — `ipc_path.exists()` is still true, so the refresh does run.
+    (ipc / "leader_signals.json").write_text(
+        json.dumps(
+            {
+                "signals": [
+                    {"token_id": "0xsomeoneelse", "current_yes_bid": 10, "current_yes_ask": 12}
+                ]
+            }
+        )
+    )
+
+    calls: list[int] = []
+
+    def _exit_on_the_second_check(token_id: str, price: int, ttr: float) -> dict | None:
+        calls.append(1)
+        if len(calls) == 2:
+            return {"quantity": 10, "exit_price_cents": 55, "reason": "test_exit"}
+        return None
+
+    from sibyl.domains.crypto import polymarket_wallet_monitor as pwm
+
+    class _SeedingMonitor:
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            pass
+
+        async def run_once(self) -> None:
+            executor = harness.executors[0]
+            if not calls and not executor._positions:
+                executor._positions["0xunquoted"] = 10
+                executor._position_entries["0xunquoted"] = (40, 0.0, "BUY")
+                monkeypatch.setattr(executor, "should_exit_position", _exit_on_the_second_check)
+            elif len(calls) >= 2 and not executor._positions:
+                os.kill(os.getpid(), _sig.SIGTERM)
+
+    monkeypatch.setattr(pwm, "PolymarketWalletMonitor", _SeedingMonitor)
+    monkeypatch.setattr(asyncio, "run", _REAL_ASYNCIO_RUN, raising=True)
+
+    copy_cli.copy_run_impl(
+        config=_toml(
+            tmp_path, monitor={"priority_poll_interval_s": 0.01}, enable_exit_management=True
+        ),
+        bankroll=10_000,
+        kelly_cap=0.12,
+        min_convergence=1,
+        top_n=5,
+        poll=0.01,
+        ipc_dir=str(ipc),
+        live=False,
+    )
+
+    assert len(calls) >= 2, "the exit never fired"
+    realized = [c["realized_cents"] for c in checkpoints]
+    assert realized.count(150) >= 2, (
+        f"the exit's own durable flush is missing — only the shutdown flush "
+        f"carries the +150c: {realized}. `pop(token_id)` without a default "
+        "raises on a token that was never marked."
+    )
+    # The unquoted token contributed nothing while it was open, so the
+    # heartbeat's flush is flat rather than marked.
+    assert realized[0] == 0 and checkpoints[0]["unrealized_cents"] == 0
+
+
+def test_a_resting_order_is_not_marked_before_its_position_exists(
+    harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Round-4 panel finding: the refresh must mark off the OPEN BOOK, not off entries.
+
+    `CopyTradeExecutor` writes the entry unconditionally on the live path but
+    the position only when the venue says "filled" — `_positions[...]` sits
+    inside `if getattr(result, "status", "filled") == "filled":` while
+    `_position_entries[...]` is set after it, outside the guard. A resting order
+    therefore leaves an entry behind with no position.
+
+    If the heartbeat marked off `_position_entries`, it would take a quote for a
+    position that does not exist yet. When the order later fills at that same
+    entry price the recorded basis matches, so the basis pairing waves it
+    through and a mark taken before the position existed is applied to it.
+    Gating both the prune and the refresh on `_positions` with a positive
+    quantity makes that unrepresentable.
+
+      cycle 1  entry for 0xresting at 40c, NO position. The feed quotes it
+               88/92. The heartbeat must NOT mark it. Equity 10_000.
+      cycle 2  the order fills: 10 @ the same 40c. Nothing has re-quoted it —
+               the heartbeat is 60s and already latched — so it must contribute
+               NOTHING. Equity 10_000.
+
+    Marking off entries books (90-40)*10 and reports 10_500.
+    """
+    import asyncio
+    import os
+    import signal as _sig
+
+    monkeypatch.setattr(copy_cli, "_write_copy_state", lambda p, **kw: None)
+    monkeypatch.setattr(copy_cli, "_shadow_ledger_copy_realized", lambda *a, **k: None)
+
+    ipc = tmp_path / "ipc"
+    ipc.mkdir()
+    (ipc / "leader_signals.json").write_text(
+        json.dumps(
+            {"signals": [{"token_id": "0xresting", "current_yes_bid": 88, "current_yes_ask": 92}]}
+        )
+    )
+
+    filled: list[int] = []
+
+    from sibyl.domains.crypto import polymarket_wallet_monitor as pwm
+
+    class _RestingThenFillingMonitor:
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            pass
+
+        async def run_once(self) -> None:
+            executor = harness.executors[0]
+            if "0xresting" not in executor._position_entries:
+                # The resting order: an entry with no position behind it.
+                executor._position_entries["0xresting"] = (40, 0.0, "BUY")
+                # Never exit: this test is about marks, and a real profit-take
+                # would move equity through REALIZED and mask the mark.
+                monkeypatch.setattr(executor, "should_exit_position", lambda *a, **k: None)
+            elif not filled and harness.equity_updates:
+                # The heartbeat has run. Now the order fills, at the same basis.
+                filled.append(1)
+                executor._positions["0xresting"] = 10
+            elif filled:
+                os.kill(os.getpid(), _sig.SIGTERM)
+
+    monkeypatch.setattr(pwm, "PolymarketWalletMonitor", _RestingThenFillingMonitor)
+    monkeypatch.setattr(asyncio, "run", _REAL_ASYNCIO_RUN, raising=True)
+
+    copy_cli.copy_run_impl(
+        config=_toml(
+            tmp_path, monitor={"priority_poll_interval_s": 0.01}, enable_exit_management=True
+        ),
+        bankroll=10_000,
+        kelly_cap=0.12,
+        min_convergence=1,
+        top_n=5,
+        poll=0.01,
+        ipc_dir=str(ipc),
+        live=False,
+    )
+
+    assert filled, "the resting order never filled — the test never reached its own case"
+    fed = [u["current_equity_cents"] for u in harness.equity_updates]
+    assert fed, "no equity was ever fed to Layer 1"
+    assert all(v == 10_000 for v in fed), (
+        f"a mark was taken for a position that did not exist yet: {fed} "
+        "(10_500 means the refresh marked off _position_entries, not the open book)"
+    )
+
+
+def test_a_one_sided_book_does_not_fabricate_a_mark(
+    harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Round-4 panel finding: a missing side must skip, not default to the entry.
+
+    The refresh used to read
+    `(s.get("current_yes_bid", ep) + s.get("current_yes_ask", ep)) // 2`.
+    With both sides absent that is `(ep + ep) // 2 == ep`, a flat leg, which is
+    harmless. With exactly ONE side absent it blends a real quote with our own
+    basis: entry 40c, bid 88c, no ask gives a "mark" of 64c and books 24c/unit
+    of unrealized that no quote supports — equity overstated, a Layer 1 trip
+    delayed, on a book the market only bid. One-sided books are ordinary here.
+    """
+    import asyncio
+    import os
+    import signal as _sig
+
+    monkeypatch.setattr(copy_cli, "_write_copy_state", lambda p, **kw: None)
+    monkeypatch.setattr(copy_cli, "_shadow_ledger_copy_realized", lambda *a, **k: None)
+
+    ipc = tmp_path / "ipc"
+    ipc.mkdir()
+    # A bid, and no ask at all.
+    (ipc / "leader_signals.json").write_text(
+        json.dumps({"signals": [{"token_id": "0xonesided", "current_yes_bid": 88}]})
+    )
+
+    from sibyl.domains.crypto import polymarket_wallet_monitor as pwm
+
+    class _SeedingMonitor:
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            pass
+
+        async def run_once(self) -> None:
+            executor = harness.executors[0]
+            if not executor._positions:
+                executor._positions["0xonesided"] = 10
+                executor._position_entries["0xonesided"] = (40, 0.0, "BUY")
+                monkeypatch.setattr(executor, "should_exit_position", lambda *a, **k: None)
+            elif harness.equity_updates:
+                os.kill(os.getpid(), _sig.SIGTERM)
+
+    monkeypatch.setattr(pwm, "PolymarketWalletMonitor", _SeedingMonitor)
+    monkeypatch.setattr(asyncio, "run", _REAL_ASYNCIO_RUN, raising=True)
+
+    copy_cli.copy_run_impl(
+        config=_toml(
+            tmp_path, monitor={"priority_poll_interval_s": 0.01}, enable_exit_management=True
+        ),
+        bankroll=10_000,
+        kelly_cap=0.12,
+        min_convergence=1,
+        top_n=5,
+        poll=0.01,
+        ipc_dir=str(ipc),
+        live=False,
+    )
+
+    fed = [u["current_equity_cents"] for u in harness.equity_updates]
+    assert fed, "no equity was ever fed to Layer 1"
+    assert all(v == 10_000 for v in fed), (
+        f"a one-sided book fabricated a mark: {fed} "
+        "(10_240 is (88+40)//2 = 64c applied to a 40c basis)"
     )
 
 
