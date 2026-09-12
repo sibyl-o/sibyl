@@ -91,18 +91,33 @@ fi
 docker_volumes_removed=0
 docker_volumes_seen=0
 docker_volumes_too_young=0
+docker_volumes_error=1   # until a RESULT line proves otherwise
 _reaper="$(dirname "$0")/reap_anon_docker_volumes.sh"
-if [ -x "$_reaper" ]; then
-    _reap_out=$(bash "$_reaper" 2>&1) || true
+# `-r`, not `-x`: it is invoked with `bash`, so the execute bit is not
+# required — and testing for it would mean a mode-stripped checkout or a
+# `noexec` mount silently skips the reaper while the JSON below reports a
+# clean "nothing dangling". A backstop that no-ops quietly is how the
+# thing it backs up gets over-trusted.
+if [ -r "$_reaper" ]; then
+    # DRY_RUN is pinned rather than inherited: a stray DRY_RUN=1 in the
+    # unit's environment would make `removed=N` mean "would remove" while
+    # this JSON asserts the volumes are gone.
+    _reap_out=$(DRY_RUN=0 bash "$_reaper" 2>&1) || true
     printf '%s\n' "$_reap_out" >&2
     _reap_result=$(printf '%s\n' "$_reap_out" | grep '^RESULT ' | tail -1 || true)
     if [ -n "$_reap_result" ]; then
         docker_volumes_seen=$(printf '%s' "$_reap_result" | sed -n 's/.*seen=\([0-9]*\).*/\1/p')
         docker_volumes_removed=$(printf '%s' "$_reap_result" | sed -n 's/.*removed=\([0-9]*\).*/\1/p')
         docker_volumes_too_young=$(printf '%s' "$_reap_result" | sed -n 's/.*too_young=\([0-9]*\).*/\1/p')
+        docker_volumes_error=$(printf '%s' "$_reap_result" | sed -n 's/.*list_error=\([0-9]*\).*/\1/p')
+    else
+        echo "disk-sweep: reaper produced no RESULT line — recording error=1, not zeros" >&2
     fi
+else
+    echo "disk-sweep: ${_reaper} not readable — anonymous-volume backstop DID NOT RUN" >&2
 fi
-: "${docker_volumes_seen:=0}" "${docker_volumes_removed:=0}" "${docker_volumes_too_young:=0}"
+: "${docker_volumes_seen:=0}" "${docker_volumes_removed:=0}" \
+  "${docker_volumes_too_young:=0}" "${docker_volumes_error:=1}"
 
 # ── /tmp size for the dashboard ──
 tmp_used_pct=$(df --output=pcent /tmp 2>/dev/null | tail -1 | tr -d ' %' || echo "?")
@@ -124,7 +139,8 @@ cat > "$OUTPUT" <<EOF
   "docker_anon_volumes": {
     "seen": $docker_volumes_seen,
     "removed": $docker_volumes_removed,
-    "skipped_too_young": $docker_volumes_too_young
+    "skipped_too_young": $docker_volumes_too_young,
+    "error": $docker_volumes_error
   },
   "tmp_used_pct": "$tmp_used_pct"
 }

@@ -956,3 +956,177 @@ def test_disk_sweep_delegates_to_the_reaper_rather_than_inlining_it() -> None:
     assert "reap_anon_docker_volumes.sh" in code
     assert "docker volume rm" not in code, "the destructive call must live in the reaper"
     assert "docker volume prune" not in code
+
+
+# -- 13. panel round 2 (fold delta 5e3d6fbe8) ---------------------------------
+
+
+def test_a_typo_in_the_age_gate_refuses_to_run_rather_than_deleting_everything(
+    tmp_path: Path,
+) -> None:
+    """The fail-open the panel found, reproduced here.
+
+    `[ "$age_min" -lt "$MIN_AGE_MIN" ]` with a non-numeric right-hand side
+    prints "integer expression expected" and returns 2 — which `if` reads as
+    FALSE, so the else branch runs and EVERY dangling anonymous volume is
+    deleted regardless of age. Measured directly:
+
+        $ age_min=5; MIN="120m"; if [ "$age_min" -lt "$MIN" ]; then …
+        bash: [: 120m: integer expected
+        DELETE (gate DISABLED)
+
+    The unit reads `EnvironmentFile=-/etc/sibyl/env`, so one typo there would
+    silently restore the unconditional deleter this script replaced.
+    """
+    for bad in ("120m", "-5", "2 hours", "abc", "1e3"):
+        r, deleted = _run_reaper(tmp_path, _VOLUMES, DOCKER_VOL_MIN_AGE_MIN=bad)
+        assert r.returncode == 2, (bad, r.returncode, r.stdout)
+        assert deleted == [], (bad, deleted)
+        assert "non-negative" in r.stderr, (bad, r.stderr)
+
+
+def test_an_empty_age_gate_value_falls_back_to_the_default(tmp_path: Path) -> None:
+    """The panel's other example — a bare `DOCKER_VOL_MIN_AGE_MIN=` line in the
+    EnvironmentFile — does NOT disable the gate here, and the reason is one
+    character: `${VAR:-120}` substitutes the default for unset AND empty, where
+    `${VAR-120}` would have passed the empty string straight into `[ -lt ]`.
+    Checked rather than accepted, and pinned so the colon cannot be tidied away.
+    """
+    _, deleted = _run_reaper(tmp_path, _VOLUMES, DOCKER_VOL_MIN_AGE_MIN="")
+    assert deleted == ["aaaa_old"], deleted
+    assert 'MIN_AGE_MIN="${DOCKER_VOL_MIN_AGE_MIN:-120}"' in _REAPER.read_text()
+
+
+def test_a_valid_gate_still_runs(tmp_path: Path) -> None:
+    """Mutation guard on the validator: it must reject garbage, not everything."""
+    r, deleted = _run_reaper(tmp_path, _VOLUMES, DOCKER_VOL_MIN_AGE_MIN="120")
+    assert r.returncode == 0, r.stderr
+    assert deleted == ["aaaa_old"], deleted
+
+
+def test_a_failed_volume_listing_is_an_error_not_an_empty_sweep(tmp_path: Path) -> None:
+    """A wedged daemon IS the CI-DISK-1 outage condition.
+
+    `|| true` on the listing would collapse it into `seen=0`, and the sweep's
+    JSON would report clean zeros while volumes leaked — the same silent-zero
+    anti-pattern this PR fixed in the probe.
+    """
+    bin_dir = tmp_path / "rbin"
+    bin_dir.mkdir(exist_ok=True)
+    _run_reaper(tmp_path, {})  # lay down the date stub
+    _write(
+        bin_dir / "docker",
+        '#!/usr/bin/env bash\necho "Cannot connect to the Docker daemon." >&2\nexit 1\n',
+    )
+    r = subprocess.run(
+        ["bash", str(_REAPER)],
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert "list_error=1" in r.stdout, r.stdout
+    assert "seen=0 removed=0" in r.stdout, r.stdout
+
+
+def test_a_healthy_empty_sweep_is_not_reported_as_an_error(tmp_path: Path) -> None:
+    """The other side of the same assertion: nothing dangling is not a fault."""
+    r, deleted = _run_reaper(tmp_path, {})
+    assert "list_error=0" in r.stdout, r.stdout
+    assert deleted == []
+
+
+def test_disk_sweep_cannot_silently_skip_the_backstop() -> None:
+    """`[ -x ]` would let a mode-stripped checkout or a `noexec` mount no-op the
+    reaper while the JSON reported a clean "nothing dangling"; and an inherited
+    DRY_RUN=1 would make `removed=N` mean "would remove" while the same JSON
+    asserts the volumes are gone."""
+    text = (_REPO / "scripts" / "disk_sweep.sh").read_text()
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    assert '[ -r "$_reaper" ]' in code, code[code.find("_reaper") - 200 :][:400]
+    assert '[ -x "$_reaper" ]' not in code
+    assert "DRY_RUN=0 bash" in code
+    # A missing RESULT line must record an error, never zeros.
+    assert "docker_volumes_error=1" in code
+    assert '"error": $docker_volumes_error' in code
+
+
+def test_scratch_directories_do_not_accumulate_in_the_state_dir(env) -> None:
+    """Scratch moved from /tmp (which systemd-tmpfiles collects) to
+    StateDirectory (which nothing collects). A probe whose whole subject is
+    unbounded accumulation must not accumulate."""
+    env(pct=50)
+    env(pct=50)
+    state_dir: Path = env.state_dir  # type: ignore[attr-defined]
+    leftovers = sorted(p.name for p in state_dir.glob("run.*"))
+    assert leftovers == [], leftovers
+
+
+def test_the_scratch_trap_covers_the_signal_systemd_actually_sends() -> None:
+    """TimeoutStartSec=420 delivers SIGTERM, and bash runs the EXIT trap only
+    for signals it traps — so EXIT alone leaks a run.* dir on every timeout."""
+    body = _SCRIPT.read_text()
+    assert "trap 'rm -rf \"$WORK\"' EXIT TERM INT" in body
+    # And a SIGKILL leaves one no trap can catch, so sweep stale ones too.
+    assert "-name 'run.*'" in body
+
+
+def test_an_undelivered_recovery_still_rearms_paging(env) -> None:
+    """The asymmetry, made explicit.
+
+    Recording an ALERT arms suppression, so doing it on an undelivered message
+    buys silence nobody asked for. Recording a RECOVERY re-arms paging — so if
+    the recovery notice fails to send and the tier stayed >0, a mount that
+    refills inside the 24h cooldown would be suppressed as "already notified".
+    A genuinely new incident, unpaged.
+    """
+    env(pct=97)  # alert delivered, tier recorded
+    assert len(_messages(env)) == 1
+    env(pct=50, delivery_fails=True)  # recovery NOT delivered
+    assert len(_messages(env)) == 1
+    r = env(pct=97)  # refills inside the cooldown
+    assert len(_messages(env)) == 2, f"the refill must page again: {r.stdout}"
+    assert "SUPPRESSED" not in r.stdout
+
+
+def test_state_writes_stay_on_the_state_filesystem(env) -> None:
+    """`mv` across devices is not atomic — it fails outright, is swallowed by
+    `|| true`, and silently disables de-duplication. The temp file therefore
+    lives next to the state file, not in $WORK, which on a hand run can land in
+    a tmpfs $TMPDIR."""
+    body = _SCRIPT.read_text()
+    assert 'mktemp "${STATE_FILE}.new.XXXXXX"' in body
+    assert 'local tmp="$WORK/state.new"' not in body
+    # And no temp file survives a normal run.
+    env(pct=97)
+    state_dir: Path = env.state_dir  # type: ignore[attr-defined]
+    assert sorted(p.name for p in state_dir.glob("alert_tiers.new.*")) == []
+
+
+def test_an_unusable_state_FILE_does_not_cost_the_writable_state_DIR(env) -> None:
+    """`state_usable` and "is this a valid mktemp parent" are two different facts.
+
+    Gating scratch on `state_usable` (i.e. on `touch "$STATE_FILE"` succeeding)
+    means one corrupt state file sends the probe to $TMPDIR — which under the
+    real unit's sandbox is read-only, so the probe exits 1 and measures nothing,
+    because a *de-duplication* file was broken. Scratch is therefore gated on
+    `[ -w "$STATE_DIR" ]` independently.
+
+    Modelled with a self-referential symlink at the state-file path: `touch`
+    fails on it (ELOOP) while the directory stays writable and traversable, so
+    `mktemp -d "$STATE_DIR/run.XXXX"` still works. A directory would NOT model
+    it — `touch` on a directory succeeds, it just updates the mtime.
+    """
+    state_dir: Path = env.state_dir  # type: ignore[attr-defined]
+    state_dir.mkdir(parents=True, exist_ok=True)
+    loop = state_dir / "alert_tiers"
+    if not loop.is_symlink():
+        loop.symlink_to("alert_tiers")
+
+    r = env(pct=97, tmpdir_broken=True)
+    assert r.returncode == 0, r.stderr
+    # Scratch came from the state dir, so the ranking survived...
+    body = _messages(env)[0]
+    assert "Largest measured consumer: docker volumes" in body, body
+    # ...while de-duplication correctly reports itself disabled.
+    assert "de-duplication disabled" in r.stdout, r.stdout

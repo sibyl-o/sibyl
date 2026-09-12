@@ -103,8 +103,13 @@ fi
 # same-filesystem, hence atomic). Fall back to $TMPDIR only for a
 # hand-run copy, and if NEITHER is writable exit 1 — a probe that cannot
 # measure must be red, not a green "all filesystems healthy".
+# Gated on the DIRECTORY being writable, not on `state_usable`. Those are
+# two different facts: one stale root-owned `alert_tiers` (a single sudo'd
+# hand-run) makes `touch` fail while the directory is still a perfectly
+# good mktemp parent — and conflating them would send the probe to a
+# read-only $TMPDIR and then out through exit 1.
 WORK=""
-if [ "$state_usable" = 1 ]; then
+if [ -w "$STATE_DIR" ]; then
     WORK=$(mktemp -d "${STATE_DIR}/run.XXXXXXXX" 2>/dev/null) || WORK=""
 fi
 [ -n "$WORK" ] || WORK=$(mktemp -d 2>/dev/null) || WORK=""
@@ -113,7 +118,17 @@ if [ -z "$WORK" ]; then
          "the probe cannot measure anything" >&2
     exit 1
 fi
-trap 'rm -rf "$WORK"' EXIT
+# TERM and INT as well as EXIT. `TimeoutStartSec=420` delivers SIGTERM,
+# and bash runs the EXIT trap only for signals it traps — so without this
+# every timed-out run would leave a `run.*` directory behind. Scratch used
+# to live in /tmp, which systemd-tmpfiles eventually collected; it now
+# lives in StateDirectory, which nothing collects. A probe whose whole
+# subject is unbounded accumulation must not accumulate.
+trap 'rm -rf "$WORK"' EXIT TERM INT
+# And sweep whatever a SIGKILL or a power loss left behind, which no trap
+# can cover.
+find "$STATE_DIR" -maxdepth 1 -name 'run.*' -type d -mmin +1440 \
+    -exec rm -rf {} + 2>/dev/null || true
 CONSUMERS="$WORK/consumers"   # name \t mount \t size \t reclaimable \t detail \t reclaim_cmd
 : >"$CONSUMERS"
 UNMEASURED="$WORK/unmeasured"
@@ -354,10 +369,17 @@ last_field() {  # mount field-index -> value (0 when unknown)
 
 remember_tier() {  # mount tier ts
     [ "$state_usable" = 1 ] || return 0
-    local tmp="$WORK/state.new"
+    # The temp file goes NEXT TO the state file, not in $WORK. On the
+    # hand-run path $WORK can land in a tmpfs $TMPDIR, and `mv` across
+    # devices is not atomic — it fails outright here, swallowed by
+    # `|| true`, silently disabling de-duplication. Same directory means
+    # the rename is always atomic, which is what the scratch comment
+    # above claims.
+    local tmp
+    tmp=$(mktemp "${STATE_FILE}.new.XXXXXX" 2>/dev/null) || return 0
     awk -F'\t' -v m="$1" '$1 != m' "$STATE_FILE" >"$tmp" 2>/dev/null || : >"$tmp"
     printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$tmp"
-    mv -f "$tmp" "$STATE_FILE" 2>/dev/null || true
+    mv -f "$tmp" "$STATE_FILE" 2>/dev/null || rm -f "$tmp"
 }
 
 deliver() {  # subject body -> 0 delivered, 1 not
@@ -402,13 +424,19 @@ while IFS= read -r line; do
 
     if [ "$tier" -eq 0 ]; then
         if [ "$prev" -gt 0 ] && [ "$pct" -le $((THRESHOLD_PCT - RECOVERY_MARGIN_PCT)) ]; then
-            if deliver "gmk runner disk ${mount} recovered (${pct}%)" \
-                "Mount ${mount} is back to ${pct}% ($(human "$avail") free). Previous alert tier was ${prev}%."
-            then
-                remember_tier "$mount" 0 "$now"
-            else
-                undelivered=$((undelivered + 1))
-            fi
+            # Recovery records tier 0 REGARDLESS of delivery, and that
+            # asymmetry with the alert path is deliberate. Recording an
+            # alert ARMS suppression, so doing it on an undelivered
+            # message buys silence nobody asked for. Recording a recovery
+            # RE-ARMS paging. If a recovery notice fails to send and the
+            # tier stayed >0, a mount that refills inside the cooldown
+            # would be suppressed as "already notified" — a genuinely new
+            # incident, unpaged. Each branch records in the direction that
+            # errs toward alerting.
+            deliver "gmk runner disk ${mount} recovered (${pct}%)" \
+                "Mount ${mount} is back to ${pct}% ($(human "$avail") free). Previous alert tier was ${prev}%." \
+                || undelivered=$((undelivered + 1))
+            remember_tier "$mount" 0 "$now"
         fi
         continue
     fi

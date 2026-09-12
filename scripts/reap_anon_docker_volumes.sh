@@ -38,34 +38,81 @@
 # this should reclaim was orphaned by a job that is long over (the job
 # timeout is 50 minutes), so the default 2 h costs nothing.
 #
-# An UNREADABLE creation time counts as TOO YOUNG. On a destructive path
-# the conservative direction is to skip: the volume is reconsidered on
-# the next run, having cost one day of disk.
+# An UNREADABLE creation time counts as TOO YOUNG and is skipped on
+# EVERY run, not just this one — it is never reclaimed until its
+# CreatedAt becomes readable. On a destructive path that is the correct
+# direction: an unbounded skip costs disk, and the alternative costs a
+# database.
 #
-# Output: a final `RESULT seen=<n> removed=<n> too_young=<n>` line.
-# Exit 0 unless the arguments are unusable.
+# Output: a final `RESULT seen=<n> removed=<n> too_young=<n> list_error=<0|1>`
+# line. Exit 0 normally, exit 2 when the arguments are unusable.
 set -uo pipefail
 
 MIN_AGE_MIN="${DOCKER_VOL_MIN_AGE_MIN:-120}"
 DRY_RUN="${DRY_RUN:-0}"
 
+# VALIDATE, do not trust. `[ "$age_min" -lt "$MIN_AGE_MIN" ]` with a
+# non-numeric right-hand side prints "integer expression expected" and
+# returns 2 — which `if` reads as FALSE, so the else branch runs and
+# EVERY dangling anonymous volume is deleted regardless of age. Measured:
+#
+#   $ age_min=5; MIN="120m"; if [ "$age_min" -lt "$MIN" ]; then ...
+#   bash: [: 120m: integer expected
+#   DELETE (gate DISABLED)
+#
+# The unit reads `EnvironmentFile=-/etc/sibyl/env`, so a bare
+# `DOCKER_VOL_MIN_AGE_MIN=` line — or the natural typo `120m` — would
+# silently turn this back into the unconditional deleter it replaced. A
+# negative value is rejected for the same reason: at -1 or below it also
+# deletes every volume whose CreatedAt could not be read.
+case "$MIN_AGE_MIN" in
+    "" | *[!0-9]*)
+        echo "reap-anon-volumes: DOCKER_VOL_MIN_AGE_MIN must be a non-negative" \
+             "integer number of minutes, got '${MIN_AGE_MIN}' — refusing to run" >&2
+        exit 2
+        ;;
+esac
+
 seen=0
 removed=0
 too_young=0
+list_error=0
 
 if ! command -v docker >/dev/null 2>&1; then
     echo "reap-anon-volumes: docker CLI not present — nothing to do" >&2
-    echo "RESULT seen=0 removed=0 too_young=0"
+    echo "RESULT seen=0 removed=0 too_young=0 list_error=0"
     exit 0
 fi
 
 now_epoch=$(date -u +%s)
 
-# Docker renders CreatedAt as RFC3339 with a numeric offset
-# (2026-08-31T20:24:46-04:00). GNU date parses that directly; this
-# script's host (gmk) is Linux, and the sibling disk_sweep.sh already
-# requires GNU coreutils (`du -sb`, `df --output=`).
+# Docker renders CreatedAt as RFC3339 with a numeric offset. Measured on
+# gmk against a real anonymous volume, not assumed:
+#   CreatedAt=2026-08-31T20:24:46-04:00   epoch=1788222286   age_min=15793
+# (no fractional seconds; the numeric offset means `date -u` is exact on
+# both sides, so timezone and DST are not in play). GNU date parses that
+# directly; this script's host is Linux, and the sibling disk_sweep.sh
+# already requires GNU coreutils (`du -sb`, `df --output=`).
+#
+# The age gate assumes a clock that does not STEP. A steady skew cancels
+# (both timestamps come from the same host clock); only a forward jump
+# larger than MIN_AGE_MIN between creation and this run could make a
+# young volume look old. The per-volume `rm` refusal is the backstop.
 epoch_of() { date -u -d "$1" +%s 2>/dev/null; }
+
+# A FAILED listing must not read as an empty one. `|| true` alone would
+# collapse "the daemon is wedged" — which is the CI-DISK-1 outage
+# condition — into `seen=0`, and the sweep's JSON would report clean
+# zeros while volumes leaked. runner_disk_check.sh learned to say "?" for
+# exactly this; the destructive path gets the same treatment.
+vol_list=""
+if ! vol_list=$(timeout 60 docker volume ls -q \
+        --filter dangling=true \
+        --filter label=com.docker.volume.anonymous 2>/dev/null); then
+    list_error=1
+    vol_list=""
+    echo "reap-anon-volumes: \`docker volume ls\` failed — reporting list_error=1" >&2
+fi
 
 while IFS= read -r vol; do
     [ -n "$vol" ] || continue
@@ -101,9 +148,7 @@ while IFS= read -r vol; do
     else
         echo "refused (still in use?): $vol"
     fi
-done < <(timeout 60 docker volume ls -q \
-    --filter dangling=true \
-    --filter label=com.docker.volume.anonymous 2>/dev/null || true)
+done <<<"$vol_list"
 
-echo "RESULT seen=${seen} removed=${removed} too_young=${too_young}"
+echo "RESULT seen=${seen} removed=${removed} too_young=${too_young} list_error=${list_error}"
 exit 0
