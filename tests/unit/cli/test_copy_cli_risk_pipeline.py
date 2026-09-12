@@ -1119,18 +1119,32 @@ def test_a_resting_order_is_not_marked_before_its_position_exists(
     )
 
 
-def test_a_one_sided_book_does_not_fabricate_a_mark(
+def test_a_one_sided_book_marks_at_the_side_the_leg_would_close_against(
     harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Round-4 panel finding: a missing side must skip, not default to the entry.
+    """Round-4/5 panel findings on the same line, pulling in opposite directions.
 
-    The refresh used to read
-    `(s.get("current_yes_bid", ep) + s.get("current_yes_ask", ep)) // 2`.
-    With both sides absent that is `(ep + ep) // 2 == ep`, a flat leg, which is
-    harmless. With exactly ONE side absent it blends a real quote with our own
-    basis: entry 40c, bid 88c, no ask gives a "mark" of 64c and books 24c/unit
-    of unrealized that no quote supports — equity overstated, a Layer 1 trip
-    delayed, on a book the market only bid. One-sided books are ordinary here.
+    The refresh originally read
+    `(s.get("current_yes_bid", ep) + s.get("current_yes_ask", ep)) // 2`. With
+    both sides absent that returns the entry — a flat leg, harmless. With
+    exactly ONE absent it blends a published quote with our own basis and
+    produces a price nobody quoted (round 4, Kimi).
+
+    Round 4 fixed that by SKIPPING a one-sided snapshot. Round 5 showed that is
+    worse in the case that matters (Gemini, Grok, DeepSeek, GLM, independently):
+    a book goes one-sided precisely when the market falls through it, and
+    skipping leaves the previous, higher mark standing — or leaves the leg flat
+    — exactly when Layer 1 needs to see the loss.
+
+    So: mark at the side the leg would CLOSE against. A long sells into the bid.
+    That is a real published price AND the one it could realise.
+
+    The declining case below separates all three implementations:
+
+        BUY 10 @ 40c, the feed carries a bid of 12c and no ask.
+          close-at-bid (this code) -> (12-40)*10  ->  9_720   the loss is seen
+          the old blend            -> ((12+40)//2 - 40)*10    ->  9_860
+          skip the snapshot        -> unquoted, flat          -> 10_000
     """
     import asyncio
     import os
@@ -1141,9 +1155,10 @@ def test_a_one_sided_book_does_not_fabricate_a_mark(
 
     ipc = tmp_path / "ipc"
     ipc.mkdir()
-    # A bid, and no ask at all.
+    # A bid well below the entry, and no ask at all — the market fell through
+    # the book and only the bid side is left.
     (ipc / "leader_signals.json").write_text(
-        json.dumps({"signals": [{"token_id": "0xonesided", "current_yes_bid": 88}]})
+        json.dumps({"signals": [{"token_id": "0xonesided", "current_yes_bid": 12}]})
     )
 
     from sibyl.domains.crypto import polymarket_wallet_monitor as pwm
@@ -1179,9 +1194,72 @@ def test_a_one_sided_book_does_not_fabricate_a_mark(
 
     fed = [u["current_equity_cents"] for u in harness.equity_updates]
     assert fed, "no equity was ever fed to Layer 1"
+    assert all(v == 9_720 for v in fed), (
+        f"a one-sided book was not marked at the closable side: {fed} "
+        "(9_860 is the old (12+40)//2 blend; 10_000 means the snapshot was skipped "
+        "and the loss is invisible to Layer 1)"
+    )
+
+
+def test_a_one_sided_book_with_no_closable_side_does_not_mark(
+    harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The other half: a long with only an ASK has nothing it could sell into.
+
+    There is no published price for closing this leg, so it keeps whatever mark
+    it had — here, none — rather than taking the ask, which is what someone else
+    would charge us to BUY more. Taking it would book unrealized on a price this
+    position cannot realise.
+    """
+    import asyncio
+    import os
+    import signal as _sig
+
+    monkeypatch.setattr(copy_cli, "_write_copy_state", lambda p, **kw: None)
+    monkeypatch.setattr(copy_cli, "_shadow_ledger_copy_realized", lambda *a, **k: None)
+
+    ipc = tmp_path / "ipc"
+    ipc.mkdir()
+    (ipc / "leader_signals.json").write_text(
+        json.dumps({"signals": [{"token_id": "0xaskonly", "current_yes_ask": 92}]})
+    )
+
+    from sibyl.domains.crypto import polymarket_wallet_monitor as pwm
+
+    class _SeedingMonitor:
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            pass
+
+        async def run_once(self) -> None:
+            executor = harness.executors[0]
+            if not executor._positions:
+                executor._positions["0xaskonly"] = 10
+                executor._position_entries["0xaskonly"] = (40, 0.0, "BUY")
+                monkeypatch.setattr(executor, "should_exit_position", lambda *a, **k: None)
+            elif harness.equity_updates:
+                os.kill(os.getpid(), _sig.SIGTERM)
+
+    monkeypatch.setattr(pwm, "PolymarketWalletMonitor", _SeedingMonitor)
+    monkeypatch.setattr(asyncio, "run", _REAL_ASYNCIO_RUN, raising=True)
+
+    copy_cli.copy_run_impl(
+        config=_toml(
+            tmp_path, monitor={"priority_poll_interval_s": 0.01}, enable_exit_management=True
+        ),
+        bankroll=10_000,
+        kelly_cap=0.12,
+        min_convergence=1,
+        top_n=5,
+        poll=0.01,
+        ipc_dir=str(ipc),
+        live=False,
+    )
+
+    fed = [u["current_equity_cents"] for u in harness.equity_updates]
+    assert fed, "no equity was ever fed to Layer 1"
     assert all(v == 10_000 for v in fed), (
-        f"a one-sided book fabricated a mark: {fed} "
-        "(10_240 is (88+40)//2 = 64c applied to a 40c basis)"
+        f"a long leg was marked at the ask, a price it cannot close against: {fed} "
+        "(10_520 is (92-40)*10)"
     )
 
 

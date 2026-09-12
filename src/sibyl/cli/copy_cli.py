@@ -133,15 +133,19 @@ def _copy_equity_cents(
 
     * the caller pops the mark on the exit path, with the position it belonged
       to, so a re-entered token starts with no mark at all. This is the one that
-      covers a re-entry at the SAME integer cent. It is complete because that
-      block is the ONLY place anything removes a copy position —
-      a repo-wide search for ``_positions.pop`` and ``_position_entries.pop``
-      returns those two lines and nothing else, so no close can bypass it.
+      covers a re-entry at the SAME integer cent. It covers every close because
+      that block holds the only statement that REMOVES a token from
+      ``_positions``, and every write to that dict elsewhere stores a strictly
+      positive quantity (the IPC sync writes only ``qty > 0``; both fill paths
+      add a booked size that is refused when it is not positive) — so a token
+      cannot leave the open book by being zeroed instead of popped. There is no
+      ``del``, ``clear`` or ``update`` on it anywhere.
     * each mark is stored as ``(entry_cents_when_marked, mark_cents)`` and used
       only while the recorded basis still matches the position's current entry,
-      which catches any mark that outlives its basis without an exit. Given the
-      pop above this is defence in depth rather than a second necessary gate,
-      and it is kept because the cost is one comparison.
+      which catches any mark that outlives its basis without an exit — an entry
+      rewritten under a still-open position, which the executor's
+      ``already_positioned`` filter makes unreachable today but does not make
+      impossible.
 
     A token with no entry, no mark, or a mark on a superseded basis contributes
     nothing. That fallback is NOT unconditionally conservative, and calling it
@@ -150,20 +154,21 @@ def _copy_equity_cents(
     fail-open direction for a daily-loss or drawdown trip. It understates on a
     leg in profit.
 
-    Nor is it bounded in time. The refresh only re-quotes a held token that
-    appears in THAT heartbeat's ``raw_signals`` while the IPC file exists, so a
-    token whose leader has left the feed is never re-quoted and the flat reading
-    persists until it exits. Sticky marks are the same property seen from the
-    other side: the paragraph above says a held token keeps its last quote
-    across cycles that do not re-quote it, and "cycles that do not re-quote it"
-    is exactly the unbounded case. This is a known limitation of the mark
-    source, not something this function can fix — it is recorded here because
-    the fallback is on the equity path that decides whether Layer 1 can trip.
+    Nor is it bounded in time, and which of the two stale readings a leg gets
+    depends on whether it was ever quoted. The refresh only re-quotes a held
+    token that appears in THAT heartbeat's ``raw_signals`` while the IPC file
+    exists, so a token whose leader has left the feed is never re-quoted: one
+    that HAS been quoted keeps its last mark indefinitely (marks are sticky, and
+    the prune only drops marks for tokens no longer in the open book), and one
+    that never has stays on the flat entry fallback indefinitely. Neither is
+    bounded by the 60s cadence. This is a limitation of the mark source, not
+    something this function can fix — it is recorded here because both readings
+    sit on the equity path that decides whether Layer 1 can trip.
 
-    A mark is always a two-sided mid from some heartbeat's snapshot of that
-    position, never a guess at a price nobody published: the refresh skips a
-    snapshot that is missing either side rather than defaulting the missing one
-    to the entry price, which would blend a real bid with our own basis.
+    A mark is always a price somebody published for that position, never a
+    blend of a quote with our own basis: a two-sided snapshot gives the mid, and
+    a one-sided one gives the side the leg would close against — a long sells
+    into the bid, a short buys at the ask.
 
     Quantities at or below zero are skipped; open size is a positive unit count
     on this path and direction is carried by the ``"BUY"``/``"SELL"`` leg in
@@ -832,7 +837,8 @@ def copy_run_impl(
         # Module-level so a test can drive more than one heartbeat: the mark
         # table's pruning is only observable across two of them.
         stats_interval = _STATS_INTERVAL_S
-        # Negative, not 0.0, so the FIRST cycle always heartbeats. The gate is
+        # Negative, not 0.0, so the first cycle heartbeats as soon as the clock
+        # has advanced at all, rather than once uptime passes 60s. The gate is
         # `_time.monotonic() - last_stats > stats_interval`, and `monotonic()` is
         # time since boot on both Linux and macOS — with 0.0 here, a process
         # started within 60s of boot (a fresh CI runner, a container with a
@@ -963,8 +969,12 @@ def copy_run_impl(
                                 # marks for tokens absent from the open book,
                                 # and a re-entry puts this token back in it, so
                                 # the stale mark survives the prune and is
-                                # applied for as long as the new position holds
-                                # the same entry. The basis pairing does not
+                                # applied from the re-entry until the next
+                                # heartbeat that re-quotes the token — which,
+                                # if the leader has left the feed, is never.
+                                # The exit checkpoint reads the equity BEFORE
+                                # any refresh, so even the short window counts.
+                                # The basis pairing does not
                                 # cover it either — a re-entry at the SAME
                                 # integer cent matches the dead position's
                                 # recorded basis. Popping here is what makes it
@@ -1012,25 +1022,37 @@ def copy_run_impl(
                                 ent = executor._position_entries.get(tid) if tid else None
                                 if tid is None or ent is None or tid not in open_book:
                                     continue
-                                # BOTH sides or no mark. This used to default
-                                # each missing side to the entry price, which is
-                                # harmless when both are absent (the mid is the
-                                # entry, so the leg contributes nothing) and
-                                # fabricates a price when exactly one is: entry
-                                # 40c with a bid of 88c and no ask produced a
-                                # "mark" of 64c and booked 24c/unit of
-                                # unrealized that no quote supports. One-sided
-                                # books are ordinary here, and that blend
-                                # overstates equity on a leg the market only bid
-                                # — the fail-open direction for Layer 1. Skipping
-                                # leaves the previous mark in place, or leaves
-                                # the leg unquoted; both are honest.
+                                # Two-sided: the mid. One-sided: the side this
+                                # leg would CLOSE against — a long sells into
+                                # the bid, a short buys at the ask — which is a
+                                # real published price and the one it could
+                                # actually realise.
+                                #
+                                # This used to default each missing side to the
+                                # entry price. With both absent that returns the
+                                # entry (a flat leg, harmless); with exactly one
+                                # absent it blends a published quote with our
+                                # own basis, which is a price nobody quoted —
+                                # entry 40c, bid 88c, no ask gave a "mark" of
+                                # 64c. Simply SKIPPING a one-sided snapshot is
+                                # not the fix either: it leaves the previous,
+                                # possibly much higher, mark standing exactly
+                                # when a book goes one-sided because the market
+                                # fell through it, which understates the loss
+                                # Layer 1 exists to catch. Marking at the
+                                # closable side is honest in both directions.
                                 bid = s.get("current_yes_bid")
                                 ask = s.get("current_yes_ask")
-                                if bid is None or ask is None:
-                                    continue
                                 ep = ent[0]
-                                last_marks[tid] = (ep, (int(bid) + int(ask)) // 2)
+                                if bid is not None and ask is not None:
+                                    mark_now: int | None = (int(bid) + int(ask)) // 2
+                                elif ent[2] == "BUY":
+                                    mark_now = None if bid is None else int(bid)
+                                else:
+                                    mark_now = None if ask is None else int(ask)
+                                if mark_now is None:
+                                    continue
+                                last_marks[tid] = (ep, mark_now)
                         unrealized = _unrealized_now()
                         total_pnl = paper_realized_cents[0] + unrealized
                         wr = (
