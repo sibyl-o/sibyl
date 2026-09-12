@@ -152,8 +152,15 @@ ANCHORS: tuple[str, ...] = (
     "tests/unit/test_host_clock_basis.py",
 )
 
-#: Measured 2026-09-11 on e649fd6d5 + this branch: the token scan selects 77
-#: files, which collect 2836 tests (0 of them serial-marked).
+#: Re-measured 2026-09-12 after merging main at 233af9fd9: the token scan
+#: selects 79 files, which collect 2936 tests (0 of them serial-marked).
+#:
+#: The count MOVED on its own, which is the point of grepping rather than
+#: listing. 233af9fd9 landed the MLB game_date fix — the fifth time-basis defect
+#: of the week — and its regression test
+#: ``tests/unit/domains/mlb/test_game_date_is_the_local_day.py`` joined this
+#: selection with no edit to this file. A hand list would have needed one and
+#: would not have got it.
 #:
 #: The floor sits well below that so ordinary churn — a test file merged into
 #: another, one token dropped from one file — does not red the gate, while a

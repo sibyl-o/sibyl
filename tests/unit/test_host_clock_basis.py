@@ -21,10 +21,10 @@ runs is UTC.
 
 The week's fixes removed host-clock dependence by threading explicit instants
 through the code. That worked, and it was measured rather than assumed: on
-2026-09-11 the time-basis selection was run under ``TZ=UTC`` and under
-``TZ=America/New_York``; both reported *2834 passed, 6 skipped*, and a
+2026-09-12 the time-basis selection was run under ``TZ=UTC`` and under
+``TZ=America/New_York``; both reported *2931 passed, 5 skipped*, and a
 testcase-by-testcase comparison of the two JUnit reports found **0 differing
-outcomes across 2840 testcases**. So a second-calendar CI leg containing only the
+outcomes across 2936 testcases**. So a second-calendar CI leg containing only the
 PRE-EXISTING tests would be defending nothing whatsoever.
 
 This file is what it defends. It is deliberately the one place in the suite whose
