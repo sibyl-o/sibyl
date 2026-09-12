@@ -82,6 +82,18 @@ _INDEPENDENT_SETTLED_COUNT = (
     "AND settled_at IS NOT NULL"
 )
 
+#: The script's settled-count REPORT line, matched by EXACT format string rather
+#: than by substring. Two messages in that file both contain "settled row" and
+#: "in this population" — the INFO report below and the post-write
+#: ``model_performance_series`` WARNING — and the earlier substring needle
+#: ``"settled rows in this population"`` distinguished them only by the accident
+#: that one says ``rows`` and the other ``row(s)``. Grok read that as a broken
+#: assertion in panel round 3; it was live, but "two strings this similar
+#: separated by one character" is a readability trap either way. Exact equality
+#: also pins the message text itself, so rewording either line reddens here
+#: instead of silently detaching the assertion (round 3, A3).
+_SETTLED_REPORT_MSG = "  settled rows in this population (series points may exist): %d"
+
 _INSERT = (
     "INSERT INTO alpha_event_ledger ("
     "  prediction_id, model_id, model_version, domain, strategy, contract_id, "
@@ -91,22 +103,49 @@ _INSERT = (
 )
 
 
-def _undo_suite_stamps(db, pre_stamped: list[str]) -> None:
-    """Clear this script's stamp from every row EXCEPT those that already had it.
+def _restore_suite_baseline(db, pre_stamped: list[str]) -> None:
+    """Put the reason stamp back exactly as the suite found it — BOTH directions.
 
     The fixture teardown's actual mechanism, factored out so it is testable
     rather than merely asserted about — see
-    ``test_the_teardown_undo_spares_a_stamp_that_predates_the_suite``.
+    ``test_the_teardown_undo_spares_a_stamp_that_predates_the_suite`` and
+    ``test_teardown_re_stamps_an_operator_pass_a_test_body_cleared``.
 
     ``script.main(["--restore", "--execute"])`` cannot be used for this: it
     matches on ``quarantine_reason`` alone, and this suite's stamp is the same
     string as a real operator's by construction, so it would clear theirs too.
+
+    TWO statements, because the suite moves rows in both directions and clearing
+    alone covers only one of them (panel round 3, O1 — Kimi F1 and GLM F1, both
+    HIGH, independently, both citing source):
+
+    1. CLEAR the stamp from every row that carries it now and did not carry it
+       before. That is what a test body's ``main(["--execute"])`` wrote, which
+       is table-global and so reaches rows outside the fixture's own model.
+    2. RE-STAMP every row that DID carry it before and is now completely clear.
+       Six test bodies call ``main(["--restore", "--execute"])`` — they have to,
+       it is the script's real behaviour — and each is table-global and
+       reason-scoped, so on a database carrying a genuine operator pass they
+       clear that pass too. Statement 1 is blind to this: the rows it would have
+       to fix no longer carry the reason it matches on. Only the captured
+       ``pre_stamped`` list still knows they existed.
+
+    Step 2 re-stamps ONLY rows that are now completely clear. A ``pre_stamped``
+    row that has since acquired a DIFFERENT reason belongs to whatever pass
+    wrote it and is left alone.
     """
     db.execute(
         "UPDATE alpha_event_ledger SET quarantined = FALSE, quarantine_reason = NULL "
         "WHERE quarantine_reason = %s AND prediction_id <> ALL(%s::uuid[])",
         (script.REASON, pre_stamped),
     )
+    if pre_stamped:
+        db.execute(
+            "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
+            "WHERE prediction_id = ANY(%s::uuid[]) "
+            "AND quarantine_reason IS NULL AND NOT COALESCE(quarantined, FALSE)",
+            (script.REASON, pre_stamped),
+        )
 
 
 def _stamped_ids(db) -> list[str]:
@@ -226,10 +265,24 @@ def seeded(db, bystander):
     one, because they are the same string by construction.
 
     So the fixture records which rows ALREADY carried the stamp before it ran,
-    and teardown clears the stamp only from rows outside that set. A genuine
-    operator pass survives the suite; everything the suite stamped is undone,
-    including the table-global rows that are not its own. The seed deletes run
-    in a nested ``finally`` so a failure in the restore cannot leak rows.
+    and teardown reconciles against that snapshot in BOTH directions — clearing
+    the stamp from rows outside the set, and putting it BACK on rows inside the
+    set that a test body cleared. The seed deletes run in a nested ``finally``
+    so a failure in the reconcile cannot leak rows.
+
+    THE SECOND DIRECTION IS NOT DECORATION. Round 2 fixed teardown and this
+    docstring then claimed the whole suite was safe. It was not: six test bodies
+    call ``script.main(["--restore", "--execute"])`` directly, and that restore
+    is table-global and reason-scoped, so on a database carrying a real operator
+    pass those calls clear it mid-test. A teardown that only CLEARS cannot undo
+    that — after the test body ran, nothing carries the stamp for it to match
+    (panel round 3, O1 — the third time in this PR that the defect was the prose
+    rather than the code). ``_restore_suite_baseline`` re-stamps the snapshot,
+    so the property the sentence above asserts is now one the code performs.
+
+    What is still NOT claimed: this reconciles the reason STAMP, not the whole
+    table. Two concurrent runs of this suite against one database remain unsafe,
+    because the script's flagging is table-global independently of anything here.
     """
     model_id = f"__itest_festina_{uuid.uuid4().hex[:10]}"
     version = 7
@@ -317,12 +370,12 @@ def seeded(db, bystander):
         }
     finally:
         try:
-            # Undo every stamp this suite could have written — table-global, like
-            # the pass it undoes — while preserving rows that carried the stamp
-            # before the fixture started. Runs whatever the test did or failed to
-            # do. NOT `script.main(["--restore", "--execute"])`: that clears a
-            # real operator pass too (see the docstring).
-            _undo_suite_stamps(db, pre_stamped)
+            # Reconcile the stamp against the pre-suite snapshot in BOTH
+            # directions — table-global, like the writes it undoes. Runs whatever
+            # the test did or failed to do. NOT
+            # `script.main(["--restore", "--execute"])`: that clears a real
+            # operator pass too (see the docstring).
+            _restore_suite_baseline(db, pre_stamped)
         finally:
             db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
             db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
@@ -431,9 +484,10 @@ def test_quarantine_excludes_from_scoreboard_and_restore_readmits(db, seeded, ca
     # The settled count is MEASURED each run, not quoted from a dated note. Every
     # seeded in-population row carries `settled_at`, so the warning that the
     # no-purge rationale has lapsed must fire and must name the right number.
-    settled_line = [r for r in caplog.records if "settled rows in this population" in str(r.msg)]
+    settled_line = [r for r in caplog.records if str(r.msg) == _SETTLED_REPORT_MSG]
     assert len(settled_line) == 1
-    assert int(settled_line[0].args[0]) == seeded["pre_existing_settled"] + len(in_population)
+    dry_run_settled = int(settled_line[0].args[0])
+    assert dry_run_settled == seeded["pre_existing_settled"] + len(in_population)
     assert any("no longer holds" in w for w in warned), (
         "settled rows in the population and nothing warned that the no-purge rationale lapsed"
     )
@@ -478,9 +532,19 @@ def test_quarantine_excludes_from_scoreboard_and_restore_readmits(db, seeded, ca
     # from the dry-run. Gate that query on `quarantined` and this drops by three:
     # this pins the semantics with data instead of by quoting the constant
     # (panel round 2, Kimi MEDIUM 2 / Gemini R1).
-    rerun_settled = [r for r in caplog.records if "settled rows in this population" in str(r.msg)]
+    #
+    # Compared against the DRY RUN'S OWN captured number, not against a
+    # recomputation of the same expression. Both sides used to be pinned to
+    # `pre_existing_settled + 3`, which made the comparison transitive rather
+    # than direct: the SYMMETRIC mutation — gating the query on
+    # `quarantined = TRUE` — logs exactly `len(in_population)` on the re-run and
+    # satisfied that expression on any database where `pre_existing_settled` is
+    # 0, which is the normal state of a clean dev DB (panel round 3, A2 — Kimi
+    # F3, GLM Q10, Grok Q10). Anchoring to `dry_run_settled` makes the before/
+    # after comparison the assertion, which is what the property actually is.
+    rerun_settled = [r for r in caplog.records if str(r.msg) == _SETTLED_REPORT_MSG]
     assert len(rerun_settled) == 1
-    assert int(rerun_settled[0].args[0]) == seeded["pre_existing_settled"] + len(in_population), (
+    assert int(rerun_settled[0].args[0]) == dry_run_settled, (
         "the settled count changed once the rows were flagged — it must not be gated on "
         "`quarantined`, or a flagged row's existing series points become invisible"
     )
@@ -680,40 +744,53 @@ def test_the_teardown_undo_spares_a_stamp_that_predates_the_suite(db):
     This test is what distinguishes the two mechanisms: under the round-1
     teardown the operator row below comes back un-quarantined and the last
     assertion fails.
+
+    EVERY mutating statement sits inside the ``try`` and the deletes are NESTED
+    under the reconcile. Round 3 (five legs: Grok HIGH, Kimi F2, GLM #2,
+    DeepSeek Q7, Gemini Q7) caught the previous shape doing the opposite of what
+    it was written to validate: the inserts and the operator stamp ran before the
+    ``try``, so a failure in any of them leaked a stamped row, and the ``finally``
+    was sequential, so a raise inside the reconcile skipped the deletes entirely.
     """
     model_id = f"__itest_festina_teardown_{uuid.uuid4().hex[:8]}"
     operator_pid, suite_pid = str(uuid.uuid4()), str(uuid.uuid4())
 
-    db.execute(
-        "INSERT INTO model_registry (model_id, domain, version, path, status) "
-        "VALUES (%s, 'equities', 1, '/tmp/festina-quarantine-teardown', 'candidate') "
-        "ON CONFLICT (model_id) DO NOTHING",
-        (model_id,),
-    )
-    for pid in (operator_pid, suite_pid):
-        db.execute(
-            _INSERT,
-            (
-                pid, model_id, 1, script.DOMAIN, script.STRATEGY, f"EQ:teardown:{pid[:8]}",
-                0.5, PREDICTED_AT, 66, False, BEFORE, SETTLED_AT, True,
-            ),
-        )  # fmt: skip
-    # The operator's pass — already on disk before this suite touches anything.
-    db.execute(
-        "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
-        "WHERE prediction_id = %s::uuid",
-        (script.REASON, operator_pid),
-    )
+    # READ-ONLY, and therefore safe outside the `try`: whatever stamp this
+    # database already carried before the test wrote anything. It is also the
+    # conservative value for `finally` if the setup below raises part-way — the
+    # reconcile then restores the database to this, its true prior state.
     pre_stamped = _stamped_ids(db)
-    assert operator_pid in pre_stamped
 
     try:
+        db.execute(
+            "INSERT INTO model_registry (model_id, domain, version, path, status) "
+            "VALUES (%s, 'equities', 1, '/tmp/festina-quarantine-teardown', 'candidate') "
+            "ON CONFLICT (model_id) DO NOTHING",
+            (model_id,),
+        )
+        for pid in (operator_pid, suite_pid):
+            db.execute(
+                _INSERT,
+                (
+                    pid, model_id, 1, script.DOMAIN, script.STRATEGY, f"EQ:teardown:{pid[:8]}",
+                    0.5, PREDICTED_AT, 66, False, BEFORE, SETTLED_AT, True,
+                ),
+            )  # fmt: skip
+        # The operator's pass — standing in for a real one already on disk.
+        db.execute(
+            "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
+            "WHERE prediction_id = %s::uuid",
+            (script.REASON, operator_pid),
+        )
+        pre_stamped = _stamped_ids(db)
+        assert operator_pid in pre_stamped
+
         # The suite runs the script's table-global pass, stamping `suite_pid`.
         assert script.main(["--execute"]) == 0
         assert _flags(db, model_id)[suite_pid] == (True, script.REASON)
 
         # Teardown undoes exactly that, and nothing else.
-        _undo_suite_stamps(db, pre_stamped)
+        _restore_suite_baseline(db, pre_stamped)
         flags = _flags(db, model_id)
         assert flags[suite_pid] == (False, None), "teardown left the suite's own stamp behind"
         assert flags[operator_pid] == (True, script.REASON), (
@@ -721,9 +798,75 @@ def test_the_teardown_undo_spares_a_stamp_that_predates_the_suite(db):
             "must survive a test run"
         )
     finally:
-        _undo_suite_stamps(db, pre_stamped)
-        db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
-        db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
+        try:
+            _restore_suite_baseline(db, pre_stamped)
+        finally:
+            db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
+            db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
+
+
+def test_teardown_re_stamps_an_operator_pass_a_test_body_cleared(db):
+    """A test body's own ``--restore --execute`` must not survive the suite either.
+
+    This is panel round 3's blocker (O1), turned into an executable property.
+    Clearing alone is not enough: six test bodies in this file call
+    ``script.main(["--restore", "--execute"])``, which is table-global and
+    reason-scoped, so on a database carrying a genuine operator pass they clear
+    that pass as a side effect. A teardown that only CLEARS cannot see the
+    damage, because after the restore nothing carries the reason it matches on.
+
+    So the fixture's snapshot has to be replayed in the other direction. Drop the
+    re-stamp statement from ``_restore_suite_baseline`` and the final assertion
+    here goes red while every other test in the file stays green.
+    """
+    model_id = f"__itest_festina_restamp_{uuid.uuid4().hex[:8]}"
+    operator_pid = str(uuid.uuid4())
+
+    pre_stamped = _stamped_ids(db)
+
+    try:
+        db.execute(
+            "INSERT INTO model_registry (model_id, domain, version, path, status) "
+            "VALUES (%s, 'equities', 1, '/tmp/festina-quarantine-restamp', 'candidate') "
+            "ON CONFLICT (model_id) DO NOTHING",
+            (model_id,),
+        )
+        db.execute(
+            _INSERT,
+            (
+                operator_pid, model_id, 1, script.DOMAIN, script.STRATEGY,
+                f"EQ:restamp:{operator_pid[:8]}",
+                0.5, PREDICTED_AT, 67, False, BEFORE, SETTLED_AT, True,
+            ),
+        )  # fmt: skip
+        db.execute(
+            "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
+            "WHERE prediction_id = %s::uuid",
+            (script.REASON, operator_pid),
+        )
+        pre_stamped = _stamped_ids(db)
+        assert operator_pid in pre_stamped
+
+        # What six test bodies in this file do. It is the script's real behaviour
+        # and has to be exercised — and it clears the operator's row.
+        assert script.main(["--restore", "--execute"]) == 0
+        assert _flags(db, model_id)[operator_pid] == (False, None), (
+            "the premise of this test is that a table-global restore DOES clear an "
+            "operator row; if that stopped being true, this test proves nothing"
+        )
+
+        # Teardown puts it back.
+        _restore_suite_baseline(db, pre_stamped)
+        assert _flags(db, model_id)[operator_pid] == (True, script.REASON), (
+            "a test body's table-global --restore cleared an operator's pass and teardown "
+            "did not put it back — the suite is not safe to run on a database carrying one"
+        )
+    finally:
+        try:
+            _restore_suite_baseline(db, pre_stamped)
+        finally:
+            db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
+            db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
 
 
 def test_restore_without_execute_re_admits_nothing(db, seeded):
