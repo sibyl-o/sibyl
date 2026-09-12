@@ -3,7 +3,7 @@
 House rule (see ``test_check_civil_day_basis.py``): a new gate must be shown to
 FIRE, because a gate that cannot fire reports clean for free. This one guards a
 CI job whose failure mode is *silence* — if ``select_tz_sensitive_tests.py``
-stops matching, the ``tz-eastern`` job runs a handful of files, reports green,
+stops matching, the ``tz-utc`` job runs a handful of files, reports green,
 and the second clock quietly stops existing. So the tests below drive
 ``--check`` into both of its failure modes and assert it exits non-zero, and
 pin the token precision that decides what the leg runs at all.
@@ -67,7 +67,7 @@ class TestSelection:
         root = _tree(tmp_path, {"test_x.py": body})
         assert [p.name for p in sel.selected(root)] == ["test_x.py"], (
             f"token family went unmatched, so this shape would silently drop out "
-            f"of the tz-eastern leg: {body!r}"
+            f"of the tz-utc leg: {body!r}"
         )
 
     def test_a_file_with_no_time_vocabulary_is_not_selected(self, tmp_path):
@@ -165,8 +165,20 @@ class TestTheRealSelection:
         assert "tests/unit/test_host_clock_basis.py" in rel
 
     def test_default_output_is_one_path_per_line(self, capsys):
-        """ci.yml feeds this straight to pytest via `$(cat ...)`."""
+        """ci.yml reads this with ``mapfile -t tests < …``, so the output
+        contract is exactly one repo-relative path per line.
+
+        NOT ``$(cat …)`` — that spelling was the fail-open this job was
+        rewritten to remove (an empty selection expands to nothing and pytest
+        falls back to ``testpaths``), and a docstring still describing it would
+        be advertising the shape the code deliberately does not use.
+
+        The no-space assertion is belt-and-braces rather than load-bearing:
+        ``mapfile`` splits on newlines only, so a path containing a space
+        survives it intact. It is kept because any future consumer that reads
+        this list with word splitting would break silently on one.
+        """
         assert sel.main([]) == 0
         lines = capsys.readouterr().out.strip().splitlines()
         assert lines and all(line.startswith("tests/unit/") for line in lines)
-        assert all(" " not in line for line in lines), "a path with a space would split"
+        assert all(" " not in line for line in lines)

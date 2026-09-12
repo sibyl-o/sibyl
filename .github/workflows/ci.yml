@@ -105,13 +105,13 @@ jobs:
         # tests/unit/dispatch — they only ran in the non-paging nightly).
         run: pip install --quiet PyYAML && python3 scripts/check_shard_coverage.py
       - name: check-tz-selection
-        # The twin of check-shard-coverage for the `tz-eastern` job: that job's
+        # The twin of check-shard-coverage for the `tz-utc` job: that job's
         # file list is grep-derived, so the way it rots is by SHRINKING rather
         # than by going stale. Fails if the selection collapses below its floor
         # or if one of the anchor files (the ADR-029 contract, the four defects
         # of 2026-09-05, the host-clock guard) stops being selected. Runs here
         # as well as inside the job itself so the breakage is visible even when
-        # the self-hosted pool is saturated and `tz-eastern` never starts.
+        # the self-hosted pool is saturated and `tz-utc` never starts.
         run: python3 scripts/select_tz_sensitive_tests.py --check
       - name: check-smoke-paths
         # DEP-2 (audit 2026-05-29): the deploy smoke-test path lists in
