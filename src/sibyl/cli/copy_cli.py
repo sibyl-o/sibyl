@@ -125,21 +125,31 @@ def _copy_equity_cents(
     real trip, the fail-open direction. The exit path pops the token before
     persisting, so reading the live dict excludes it.
 
-    Reading the live dict is necessary and NOT sufficient, which is why each
-    mark is stored as ``(entry_cents_when_marked, mark_cents)`` and used only
-    when the recorded basis still matches the position's current entry. Marks
-    are sticky — a held token keeps its last quote across cycles that do not
-    re-quote it — and the table is keyed by token id, so a token that is exited
-    and later RE-ENTERED at a different price would otherwise be marked against
-    its previous life's quote. Pairing the mark with the basis it was taken on
-    makes that stale reading unrepresentable rather than merely unlikely: a
-    basis mismatch falls back to the entry price and contributes nothing.
+    Reading the live dict is necessary and NOT sufficient. Marks are sticky — a
+    held token keeps its last quote across cycles that do not re-quote it — and
+    the table is keyed by token id, so a token that is exited and later
+    RE-ENTERED would otherwise be marked against its previous life's quote. Two
+    separate mechanisms close that, and neither is sufficient alone:
 
-    A token with no entry, no mark, or a mark on a superseded basis therefore
-    contributes nothing — "not yet quoted on this basis" is read as flat, which
-    is the conservative direction. Quantities at or below zero are skipped;
-    open size is a positive unit count on this path and direction is carried by
-    the ``"BUY"``/``"SELL"`` leg in ``entries``, never by a negative quantity.
+    * the caller pops the mark on the exit path, with the position it belonged
+      to, so a re-entered token starts with no mark at all. This is the one that
+      covers a re-entry at the SAME integer cent.
+    * each mark is stored as ``(entry_cents_when_marked, mark_cents)`` and used
+      only while the recorded basis still matches the position's current entry,
+      which catches any mark that outlives its basis without an exit.
+
+    A token with no entry, no mark, or a mark on a superseded basis contributes
+    nothing. That fallback is NOT unconditionally conservative, and calling it
+    so would be wrong in the direction that matters: reading an unquoted leg as
+    flat overstates equity whenever the leg is under water, which is the
+    fail-open direction for a daily-loss or drawdown trip. It understates on a
+    leg in profit. What bounds it is duration, not sign — every held token is
+    re-quoted on the next 60s heartbeat. A guess in either direction would be
+    worse; a mark is only ever a real observed quote for that position.
+
+    Quantities at or below zero are skipped; open size is a positive unit count
+    on this path and direction is carried by the ``"BUY"``/``"SELL"`` leg in
+    ``entries``, never by a negative quantity.
     """
     total = bankroll_cents + realized_cents
     for token_id, quantity in positions.items():
@@ -685,7 +695,6 @@ def copy_run_impl(
         paper_realized_cents: list[int] = [_restore_copy_realized_cents(_copy_state_path)]
         paper_trades: list[int] = [0]
         paper_wins: list[int] = [0]
-        last_unrealized: list[int] = [0]
 
         # Latest mid per held token as `(entry_cents_when_marked, mark_cents)`,
         # refreshed on the 60s heartbeat — NOT every executor cycle. It exists so
@@ -695,8 +704,9 @@ def copy_run_impl(
         # difference from the loop this replaced: that one recomputed from the
         # current `raw_signals` and silently fell back to "flat" for any held
         # token this cycle did not quote. Carrying the last quote forward is the
-        # better estimate; pairing it with the basis it was taken on is what
-        # keeps it honest across a re-entry.
+        # better estimate. Two things keep a sticky mark honest across a
+        # re-entry: the exit path pops the token's mark, and the mark carries
+        # the basis it was taken on so one that outlives its basis is ignored.
         last_marks: dict[str, tuple[int, int]] = {}
 
         def _equity_now() -> int:
@@ -909,6 +919,16 @@ def copy_run_impl(
                                 executor._positions.pop(token_id, None)
                                 executor._position_entries.pop(token_id, None)
                                 executor._active_leaders.pop(token_id, None)
+                                # Drop the mark with the position it belonged to.
+                                # The table is keyed by token id and marks are
+                                # sticky, so without this the NEXT life of the
+                                # same token inherits this one's quote until the
+                                # 60s prune. The basis pairing alone does not
+                                # cover it: a re-entry at the SAME integer cent
+                                # matches the dead position's basis and the stale
+                                # quote applies. Popping here is what makes that
+                                # unrepresentable rather than merely unlikely.
+                                last_marks.pop(token_id, None)
                                 # Durably persist realized immediately — the exit
                                 # must survive a restart before the next 60s flush,
                                 # else the checkpoint drifts below the ledger. A
@@ -961,7 +981,6 @@ def copy_run_impl(
                             paper_trades[0],
                             wr,
                         )
-                        last_unrealized[0] = unrealized
                         _persist_copy_state()
                         from datetime import UTC, datetime
 

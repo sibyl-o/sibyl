@@ -474,12 +474,25 @@ def test_a_re_entered_token_is_not_marked_against_its_previous_life() -> None:
     mark table still holds the previous position's quote. Until the next 60s
     refresh the new position would be marked against a basis it never had —
     wrong input to a latching kill switch. Storing each mark as
-    `(entry_cents_when_marked, mark_cents)` makes that unrepresentable: a basis
-    mismatch falls back to the entry price and contributes nothing.
+    `(entry_cents_when_marked, mark_cents)` catches every such mark: the basis
+    it was taken on no longer matches, so it falls back to the entry price and
+    contributes nothing.
+
+    This pins the basis check as an EQUALITY, in both directions. A re-entry
+    above the old basis and a re-entry below it are both wrong, and an ordering
+    comparison only rejects one of them — `>=` here left the whole suite green
+    until the below-basis case below was added, while applying a stale high mark
+    to a cheap re-entry, which overstates equity and delays a Layer 1 trip.
+
+    It does NOT cover a re-entry at the same integer cent; nothing in this pure
+    function can, because the recorded basis genuinely matches. That case is
+    closed one level up, by the loop popping the mark on the exit path —
+    `test_an_exit_pops_the_mark_so_a_re_entry_does_not_inherit_it`.
     """
     marks = {"0xtok": (40, 90)}  # marked 90c while the entry was 40c
 
-    # Re-entered at 70c. The 90c quote belongs to the old basis.
+    # Re-entered ABOVE the old basis, at 70c. The 90c quote belongs to the old
+    # basis. (This case alone is satisfied by `<=` as well as by `==`.)
     assert (
         copy_cli._copy_equity_cents(
             bankroll_cents=10_000,
@@ -490,6 +503,33 @@ def test_a_re_entered_token_is_not_marked_against_its_previous_life() -> None:
         )
         == 10_000
     ), "the new position was marked against the previous life's quote"
+
+    # Re-entered BELOW the old basis: 90c marked while the entry was 90c, now
+    # re-entered at 40c. An ordering comparison accepts this one and books
+    # (95-40)*10 = +550c of unrealized that no open position ever had.
+    assert (
+        copy_cli._copy_equity_cents(
+            bankroll_cents=10_000,
+            realized_cents=0,
+            positions={"0xtok": 10},
+            entries={"0xtok": (40, 0.0, "BUY")},
+            marks={"0xtok": (90, 95)},
+        )
+        == 10_000
+    ), "a stale HIGH mark was applied to a cheaper re-entry — equity overstated"
+
+    # The same on the SELL leg, where the sign flips: a superseded basis must
+    # fall back flat rather than book (60-20)*10 the wrong way round.
+    assert (
+        copy_cli._copy_equity_cents(
+            bankroll_cents=10_000,
+            realized_cents=0,
+            positions={"0xshort": 10},
+            entries={"0xshort": (60, 0.0, "SELL")},
+            marks={"0xshort": (20, 25)},
+        )
+        == 10_000
+    ), "a SELL leg was marked against a superseded basis"
 
     # Re-entered at the same 40c basis: the mark is genuinely about this
     # position, so it still applies. Sticky marks must survive a quiet cycle.
@@ -751,6 +791,113 @@ def test_a_real_exit_through_the_loop_does_not_double_count_into_layer_one(
     )
 
 
+def test_an_exit_pops_the_mark_so_a_re_entry_does_not_inherit_it(
+    harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Round-3 panel finding: the basis pairing cannot cover a same-price re-entry.
+
+    Marks are keyed by token id and are sticky, and the prune runs only on the
+    60s heartbeat. Exit a token and re-enter it at the SAME integer cent inside
+    one heartbeat and the recorded basis matches again, so the DEAD position's
+    quote is applied to the live one. No check inside `_copy_equity_cents` can
+    see this — the basis it recorded is genuinely the basis now in force.
+    Popping the mark on the exit path, beside the pops of `_positions` and
+    `_position_entries`, is what closes it.
+
+    Three real cycles:
+
+      cycle 1 — open 10 @ 40c; the heartbeat marks it at 90c. Equity 10_500.
+      cycle 2 — exit at 90c. Realized becomes +500c, the token is popped, and
+                the mark must be popped with it.
+      cycle 3 — re-enter the SAME token at the SAME 40c basis. The heartbeat
+                interval is 60s and this run takes well under a second, so
+                nothing re-quotes it. The new position is unquoted and must
+                contribute NOTHING: equity is 10_000 + 500 + 0. Leaving the mark
+                in place books the dead position's +500c a second time and
+                reports 11_000 — equity overstated, a Layer 1 trip delayed.
+    """
+    import asyncio
+    import os
+    import signal as _sig
+
+    checkpoints: list[dict[str, Any]] = []
+    monkeypatch.setattr(copy_cli, "_write_copy_state", lambda p, **kw: checkpoints.append(kw))
+    monkeypatch.setattr(copy_cli, "_shadow_ledger_copy_realized", lambda *a, **k: None)
+
+    ipc = tmp_path / "ipc"
+    ipc.mkdir()
+    (ipc / "leader_signals.json").write_text(
+        json.dumps(
+            {"signals": [{"token_id": "0xheld", "current_yes_bid": 88, "current_yes_ask": 92}]}
+        )
+    )
+
+    calls: list[int] = []
+    reentered: list[int] = []
+
+    def _exit_only_on_the_second_check(token_id: str, price: int, ttr: float) -> dict | None:
+        calls.append(1)
+        if len(calls) == 2:
+            return {"quantity": 10, "exit_price_cents": 90, "reason": "test_exit"}
+        return None
+
+    from sibyl.domains.crypto import polymarket_wallet_monitor as pwm
+
+    class _SeedingMonitor:
+        """Opens the position, re-opens it after the exit, then ends the run."""
+
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            pass
+
+        async def run_once(self) -> None:
+            executor = harness.executors[0]
+            if not calls and "0xheld" not in executor._positions:
+                executor._positions["0xheld"] = 10
+                executor._position_entries["0xheld"] = (40, 0.0, "BUY")
+                monkeypatch.setattr(
+                    executor, "should_exit_position", _exit_only_on_the_second_check
+                )
+            elif len(calls) >= 2 and not executor._positions and not reentered:
+                reentered.append(1)
+                # Same token, same integer cent — the basis check matches again.
+                executor._positions["0xheld"] = 10
+                executor._position_entries["0xheld"] = (40, 0.0, "BUY")
+            elif reentered:
+                os.kill(os.getpid(), _sig.SIGTERM)
+
+    monkeypatch.setattr(pwm, "PolymarketWalletMonitor", _SeedingMonitor)
+    monkeypatch.setattr(asyncio, "run", _REAL_ASYNCIO_RUN, raising=True)
+
+    copy_cli.copy_run_impl(
+        config=_toml(
+            tmp_path, monitor={"priority_poll_interval_s": 0.01}, enable_exit_management=True
+        ),
+        bankroll=10_000,
+        kelly_cap=0.12,
+        min_convergence=1,
+        top_n=5,
+        poll=0.01,
+        ipc_dir=str(ipc),
+        live=False,
+    )
+
+    assert reentered, "the token was never re-entered — the test never reached its own case"
+    fed = [u["current_equity_cents"] for u in harness.equity_updates]
+    assert len(fed) >= 3, f"expected heartbeat, per-exit and shutdown syncs, got {fed}"
+    assert fed[0] == 10_500, f"cycle-1 heartbeat should mark the open winner: {fed}"
+    assert fed[-1] == 10_500, (
+        f"the re-entered position inherited the dead position's mark: {fed} "
+        "(11_000 means the exited mark was never popped)"
+    )
+
+    # The checkpoint is marked by the same function at the same instant, so the
+    # stale mark would show up there too rather than only in the risk layer.
+    assert checkpoints[-1]["realized_cents"] == 500
+    assert checkpoints[-1]["unrealized_cents"] == 0, (
+        f"the re-entered position carries a dead mark: {checkpoints[-1]}"
+    )
+
+
 def test_the_equity_sync_runs_after_the_durable_write(
     harness: _Captured, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -962,6 +1109,14 @@ def test_the_real_cli_command_builds_the_ladder_and_places_every_argument(
     default — so a swap lands on an assertion instead of on the book. `live` is
     pinned in both directions because that is the one whose transposition spends
     real money.
+
+    One of the eight, `poll`, has no destination this harness can read: it is
+    only ever the `wait_for` timeout inside the loop coroutine, and the harness
+    closes that coroutine instead of running it. A transposition involving
+    `poll` is still caught, because the other member of any such pair moves onto
+    an asserted destination and every value here is distinct and off-default —
+    but the pin is indirect, and the name's "every argument" means every
+    argument reaches its destination, not that every one has its own assert.
     """
     from typer.testing import CliRunner
 
@@ -1023,6 +1178,23 @@ def test_the_real_cli_command_builds_the_ladder_and_places_every_argument(
     # `live` defaults to dry run, and `--live` is the only thing that clears it.
     assert cfg.dry_run is True, "`sibyl copy run` without --live built a LIVE book"
 
-    live_result = CliRunner().invoke(app, ["copy", "run", "--bankroll", "54321", "--live"])
+    # `--ipc-dir` is passed here too, and not for symmetry: without it the
+    # executor falls back to `IPC_BASE_DIR` ("/tmp/sibyl-dx"), and
+    # `CopyTradeExecutor.__init__` calls `_load_pnl_state()`, which reads
+    # `copy_pnl_state.json` from that directory when one is present. That path
+    # is live on a developer box, so the assertion below would depend on host
+    # state this test never wrote.
+    live_result = CliRunner().invoke(
+        app,
+        [
+            "copy",
+            "run",
+            "--bankroll",
+            "54321",
+            "--ipc-dir",
+            str(tmp_path / "ipc-live"),
+            "--live",
+        ],
+    )
     assert live_result.exit_code == 0, live_result.output
     assert harness.executors[1].config.dry_run is False, "--live did not reach the executor"
