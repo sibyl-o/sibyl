@@ -256,6 +256,17 @@ let test_near_miss_reasons_not_recognised () =
     ; "stale: pre-flight: 2 unaccounted startup positions" (* prefixed *)
     ; "pre-flight: "
     ; " unaccounted startup positions"
+      (* Shapes a DIGIT-RUN test would wave through but [sprintf "%d"] can
+         never mint: a zero count (n<=0 returns `Ok, so it never trips),
+         leading zeros (%d does not pad), '_' separators (Core's Int.of_string
+         accepts them, which is why the digit test runs first), and a run too
+         long for an int. *)
+    ; "pre-flight: 0 unaccounted startup positions"
+    ; "pre-flight: 00 unaccounted startup positions"
+    ; "pre-flight: 02 unaccounted startup positions"
+    ; "pre-flight: 007 unaccounted startup positions"
+    ; "pre-flight: 1_0 unaccounted startup positions"
+    ; "pre-flight: 99999999999999999999999999 unaccounted startup positions"
     ]
   in
   List.iter near_misses ~f:(fun r ->
@@ -290,6 +301,24 @@ let test_holds_when_option_still_open () =
   Alcotest.(check bool) "names the surviving count" true
     (String.is_substring (decision_text d)
        ~substring:"pre-flight: 1 unaccounted startup positions")
+
+(* MIXED: the equities sleeve's stock alongside one of our own options. The
+   option must still hold the latch. Without this case a mutation that looks at
+   only the FIRST class (e.g. [List.take asset_classes 1]) survives every other
+   test here — they are all singletons or uniform lists. *)
+let test_holds_on_mixed_equity_and_option () =
+  List.iter
+    [ [ Some "us_equity"; Some "us_option" ]
+    ; [ Some "us_option"; Some "us_equity" ]
+    ; [ Some "us_equity"; Some "us_equity"; Some "us_option" ]
+    ; [ Some "us_equity"; None ]
+    ]
+    ~f:(fun asset_classes ->
+      Alcotest.(check string)
+        "mixed with one managed position -> Hold" "Hold"
+        (decision_tag
+           (stale_latch_decision ~restored_reason:(Some gmk_trip_reason)
+              ~positions:(`Verified asset_classes))))
 
 (* Fail-closed on an unclassifiable position, exactly as the trip side is. *)
 let test_holds_on_unknown_asset_class () =
@@ -436,7 +465,12 @@ let test_apply_clears_the_gmk_latch () =
   in
   check_says lines ~substring:"latch CLEARED";
   Alcotest.(check bool) "book can trade again" false
-    (Sibyl_risk.Kill_switch.is_killed ks)
+    (Sibyl_risk.Kill_switch.is_killed ks);
+  (* A FULL clear, not just the kill bit. Asserting only [is_killed] lets a
+     partial reset (flip [killed], keep [reason]) through, and the stale reason
+     would then ride the next checkpoint and every status dump. *)
+  Alcotest.(check (option string)) "reason cleared too" None
+    (Sibyl_risk.Kill_switch.reason ks)
 
 (* THE fail-open case, end to end. The caller coerces a failed read to [] for
    the trip verdict; if that same [] ever reached the clear path, this latch
@@ -514,6 +548,25 @@ let test_apply_clean_boot_is_silent () =
   Alcotest.(check int) "no operator lines" 0 (List.length lines);
   Alcotest.(check bool) "not killed" false (Sibyl_risk.Kill_switch.is_killed ks)
 
+(* Line ORDER, not just presence. Every other assertion here is a substring
+   search over the whole list, so a reordering of the three blocks would pass
+   them all while the operator banner reads back-to-front. *)
+let test_apply_line_order_is_read_then_trip_then_latch () =
+  let ks = Sibyl_risk.Kill_switch.create_simple () in
+  Sibyl_risk.Kill_switch.trip ks ~reason:"drawdown 12.00% exceeds 10.00% limit";
+  let lines =
+    apply_startup_latch ~kill_switch:ks
+      ~positions:(`Unavailable "[RETRIABLE] boom") ~allow_override:false
+  in
+  (* A failed read cannot also trip (it contributes an empty class list), so
+     the reachable two-line ordering is read-then-latch. *)
+  Alcotest.(check (list string)) "read line precedes the latch line"
+    [ "position read FAILED"; "latch HELD" ]
+    (List.map lines ~f:(fun l ->
+       if String.is_prefix l ~prefix:"position read FAILED" then "position read FAILED"
+       else if String.is_prefix l ~prefix:"latch HELD" then "latch HELD"
+       else l))
+
 (* The equities sleeve's stock on the shared account neither trips nor blocks
    the clear. *)
 let test_apply_clears_alongside_equities_sleeve_stock () =
@@ -527,6 +580,78 @@ let test_apply_clears_alongside_equities_sleeve_stock () =
   check_silent_about lines ~substring:"HALTED —";
   Alcotest.(check bool) "book can trade again" false
     (Sibyl_risk.Kill_switch.is_killed ks)
+
+(* ------------------------------------------------------------------ *)
+(* evidence_of_position_rows: the Result -> evidence mapping.           *)
+(*                                                                      *)
+(* This used to live at the bin/main.ml call site, where no test could   *)
+(* reach it, and it is the single place the fail-open/fail-closed        *)
+(* distinction is physically made. Changing one line there              *)
+(* (`Error _ -> `Verified []`) would have cleared latches on any broker  *)
+(* outage with the whole suite green.                                    *)
+(* ------------------------------------------------------------------ *)
+
+let evidence_of_position_rows = Sibyl_trading.Preflight.evidence_of_position_rows
+
+let evidence_tag = function
+  | `Verified _ -> "Verified"
+  | `Unavailable _ -> "Unavailable"
+
+(* A failed read is Unavailable — never an empty account. *)
+let test_evidence_error_is_unavailable () =
+  let ev =
+    evidence_of_position_rows
+      (Error "[RETRIABLE] Max retries (3) exceeded for paper-api.alpaca.markets")
+  in
+  Alcotest.(check string) "Error -> Unavailable" "Unavailable" (evidence_tag ev);
+  (* and it must therefore hold a restored latch *)
+  Alcotest.(check string) "and holds the latch" "Hold"
+    (decision_tag
+       (stale_latch_decision ~restored_reason:(Some gmk_trip_reason)
+          ~positions:ev))
+
+(* A genuinely empty account is Verified [] — and clears. *)
+let test_evidence_empty_ok_is_verified_empty () =
+  let ev = evidence_of_position_rows (Ok ([] : (int option * string option) list)) in
+  Alcotest.(check string) "Ok [] -> Verified" "Verified" (evidence_tag ev);
+  Alcotest.(check string) "and clears the latch" "Clear"
+    (decision_tag
+       (stale_latch_decision ~restored_reason:(Some gmk_trip_reason)
+          ~positions:ev))
+
+(* THE fold. A row the instrument parser could not build is kept with [None]
+   in the first slot, and its asset_class still counts — so an account holding
+   an option this engine cannot parse does NOT read as clean. Before the
+   lossless row shape, that row was dropped by [List.filter_map] and the
+   guard saw an empty list. *)
+let test_evidence_keeps_unparseable_rows () =
+  let rows : (int option * string option) list =
+    [ (None, Some "us_option") ]  (* instrument did not parse *)
+  in
+  let ev = evidence_of_position_rows (Ok rows) in
+  Alcotest.(check string) "kept as Verified" "Verified" (evidence_tag ev);
+  Alcotest.(check string) "an unparseable option HOLDS the latch" "Hold"
+    (decision_tag
+       (stale_latch_decision ~restored_reason:(Some gmk_trip_reason)
+          ~positions:ev))
+
+(* Mixed: a parsed equity plus an unparseable option. The option still holds. *)
+let test_evidence_mixed_parsed_and_unparseable () =
+  let rows : (int option * string option) list =
+    [ (Some 1, Some "us_equity"); (None, Some "us_option") ]
+  in
+  Alcotest.(check string) "one unparseable option -> Hold" "Hold"
+    (decision_tag
+       (stale_latch_decision ~restored_reason:(Some gmk_trip_reason)
+          ~positions:(evidence_of_position_rows (Ok rows))))
+
+(* A row whose asset_class Alpaca omitted entirely is [None] and fail-closed. *)
+let test_evidence_missing_asset_class_holds () =
+  let rows : (int option * string option) list = [ (None, None) ] in
+  Alcotest.(check string) "unclassifiable row -> Hold" "Hold"
+    (decision_tag
+       (stale_latch_decision ~restored_reason:(Some gmk_trip_reason)
+          ~positions:(evidence_of_position_rows (Ok rows))))
 
 let () =
   Alcotest.run "preflight_positions"
@@ -583,6 +708,8 @@ let () =
             test_clears_with_only_equities_sleeve_stock
         ; Alcotest.test_case "holds_when_option_still_open" `Quick
             test_holds_when_option_still_open
+        ; Alcotest.test_case "holds_on_mixed_equity_and_option" `Quick
+            test_holds_on_mixed_equity_and_option
         ; Alcotest.test_case "holds_on_unknown_asset_class" `Quick
             test_holds_on_unknown_asset_class
         ; Alcotest.test_case "holds_when_position_read_failed" `Quick
@@ -613,7 +740,21 @@ let () =
             test_apply_override_suppresses_trip_but_not_the_latch
         ; Alcotest.test_case "clean_boot_is_silent" `Quick
             test_apply_clean_boot_is_silent
+        ; Alcotest.test_case "line_order_read_trip_latch" `Quick
+            test_apply_line_order_is_read_then_trip_then_latch
         ; Alcotest.test_case "clears_alongside_equities_stock" `Quick
             test_apply_clears_alongside_equities_sleeve_stock
+        ] )
+    ; ( "evidence_of_position_rows"
+      , [ Alcotest.test_case "error_is_unavailable" `Quick
+            test_evidence_error_is_unavailable
+        ; Alcotest.test_case "empty_ok_is_verified_empty" `Quick
+            test_evidence_empty_ok_is_verified_empty
+        ; Alcotest.test_case "keeps_unparseable_rows" `Quick
+            test_evidence_keeps_unparseable_rows
+        ; Alcotest.test_case "mixed_parsed_and_unparseable" `Quick
+            test_evidence_mixed_parsed_and_unparseable
+        ; Alcotest.test_case "missing_asset_class_holds" `Quick
+            test_evidence_missing_asset_class_holds
         ] )
     ]

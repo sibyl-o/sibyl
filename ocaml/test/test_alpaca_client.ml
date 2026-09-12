@@ -221,6 +221,113 @@ let test_parse_position_whole_option_qty () =
   | Some pos -> Alcotest.(check int) "option whole qty" 5 pos.quantity
   | None -> Alcotest.fail "Expected Some position for us_option"
 
+(* ── Lossless position rows (#1848) ────────────
+   [parse_position] returns None when the OCC symbol will not parse, and the
+   old [get_positions_with_class] dropped such a row through [List.filter_map].
+   That is right for a trading consumer (there is no instrument to act on) and
+   exactly wrong for the STARTUP GUARD, which was then handed an empty list and
+   read it as proof of a clean account — clearing a kill-latch over a position
+   it could not even parse. [parse_position_row] keeps the row. *)
+
+(* A real Alpaca /v2/positions row whose OCC symbol is too short to parse:
+   parse_occ_symbol requires >= 16 chars (ticker + YYMMDD + C/P + 8-digit
+   strike). "AAPL260904P" is 11. *)
+let unparseable_option_row = {|{
+    "symbol": "AAPL260904P",
+    "asset_class": "us_option",
+    "qty": "-2",
+    "avg_entry_price": "21.00",
+    "unrealized_pl": "-40.00"
+  }|}
+
+let test_parse_position_drops_unparseable_option () =
+  (* The precondition: the instrument genuinely does not parse. If this ever
+     starts returning Some, the row-keeping test below stops proving anything. *)
+  Alcotest.(check bool) "unparseable OCC symbol -> None" true
+    (Option.is_none
+       (Sibyl_exchange.Alpaca_client.parse_position
+          (Yojson.Safe.from_string unparseable_option_row)))
+
+let test_position_row_keeps_unparseable_option () =
+  let pos, ac =
+    Sibyl_exchange.Alpaca_client.parse_position_row
+      (Yojson.Safe.from_string unparseable_option_row)
+  in
+  Alcotest.(check bool) "position slot is None" true (Option.is_none pos);
+  Alcotest.(check (option string)) "asset_class survives" (Some "us_option") ac
+
+let test_position_row_keeps_the_parsed_ones_too () =
+  let pos, ac =
+    Sibyl_exchange.Alpaca_client.parse_position_row
+      (Yojson.Safe.from_string
+         {|{"symbol": "AAPL250620C00150000", "asset_class": "us_option",
+            "qty": "5", "avg_entry_price": "3.50", "unrealized_pl": "125.00"}|})
+  in
+  Alcotest.(check bool) "position parsed" true (Option.is_some pos);
+  Alcotest.(check (option string)) "asset_class" (Some "us_option") ac
+
+(* The lossy view is still lossy — [keep_parsed_rows] is what every trading
+   consumer gets, and it still drops the row. The two views must DIFFER here;
+   if they ever agree, the guard has lost its evidence. *)
+let test_keep_parsed_rows_still_drops_it () =
+  let rows =
+    [ Sibyl_exchange.Alpaca_client.parse_position_row
+        (Yojson.Safe.from_string unparseable_option_row)
+    ]
+  in
+  Alcotest.(check int) "raw rows" 1 (List.length rows);
+  Alcotest.(check int) "parsed view drops it" 0
+    (List.length (Sibyl_exchange.Alpaca_client.keep_parsed_rows rows));
+  (* and the guard's evidence keeps it, so an unparseable option still counts *)
+  Alcotest.(check bool) "evidence counts it as managed" true
+    (match Sibyl_trading.Preflight.evidence_of_position_rows (Ok rows) with
+     | `Verified acs -> List.exists acs ~f:Sibyl_trading.Preflight.manages_asset_class
+     | `Unavailable _ -> false)
+
+(* A realistic /v2/positions array: the equities sleeve's stock, one option the
+   engine can parse, and one it cannot. The mapping must return THREE rows —
+   the count is the property the startup guard rests on. *)
+let mixed_positions_payload = {|[
+    {"symbol": "NVDA", "asset_class": "us_equity",
+     "qty": "3", "avg_entry_price": "192.00", "unrealized_pl": "12.00"},
+    {"symbol": "AAPL250620C00150000", "asset_class": "us_option",
+     "qty": "5", "avg_entry_price": "3.50", "unrealized_pl": "125.00"},
+    {"symbol": "AAPL260904P", "asset_class": "us_option",
+     "qty": "-2", "avg_entry_price": "21.00", "unrealized_pl": "-40.00"}
+  ]|}
+
+let test_position_rows_of_json_is_lossless () =
+  let json = Yojson.Safe.from_string mixed_positions_payload in
+  let rows = Sibyl_exchange.Alpaca_client.position_rows_of_json json in
+  Alcotest.(check int) "one row per broker row" 3 (List.length rows);
+  Alcotest.(check (list (option string))) "every asset_class survives"
+    [ Some "us_equity"; Some "us_option"; Some "us_option" ]
+    (List.map rows ~f:snd);
+  (* the lossy view drops the unparseable one — the two views must differ *)
+  Alcotest.(check int) "lossy view drops one" 2
+    (List.length (Sibyl_exchange.Alpaca_client.keep_parsed_rows rows))
+
+(* End to end over that payload: the account holds an option this engine cannot
+   parse, so a restored startup latch must be HELD, not cleared. Before the
+   lossless row shape the guard saw only the parseable rows. *)
+let test_unparseable_option_in_payload_holds_the_latch () =
+  let rows =
+    Sibyl_exchange.Alpaca_client.position_rows_of_json
+      (Yojson.Safe.from_string
+         {|[{"symbol": "AAPL260904P", "asset_class": "us_option",
+             "qty": "-2", "avg_entry_price": "21.00", "unrealized_pl": "-40.00"}]|})
+  in
+  Alcotest.(check int) "row kept" 1 (List.length rows);
+  Alcotest.(check int) "but nothing parseable" 0
+    (List.length (Sibyl_exchange.Alpaca_client.keep_parsed_rows rows));
+  let decision =
+    Sibyl_trading.Preflight.stale_latch_decision
+      ~restored_reason:(Some "pre-flight: 2 unaccounted startup positions")
+      ~positions:(Sibyl_trading.Preflight.evidence_of_position_rows (Ok rows))
+  in
+  Alcotest.(check bool) "latch HELD on an unparseable option" true
+    (match decision with `Hold _ -> true | `Clear _ -> false)
+
 (* ── Exchange ID ───────────────────────────── *)
 
 let test_exchange_id () =
@@ -256,6 +363,20 @@ let () =
             test_parse_position_negative_fractional
         ; Alcotest.test_case "option_whole_qty" `Quick
             test_parse_position_whole_option_qty
+        ] )
+    ; ( "lossless_rows"
+      , [ Alcotest.test_case "parse_position_drops_unparseable" `Quick
+            test_parse_position_drops_unparseable_option
+        ; Alcotest.test_case "row_keeps_unparseable" `Quick
+            test_position_row_keeps_unparseable_option
+        ; Alcotest.test_case "row_keeps_parsed" `Quick
+            test_position_row_keeps_the_parsed_ones_too
+        ; Alcotest.test_case "lossy_view_still_drops" `Quick
+            test_keep_parsed_rows_still_drops_it
+        ; Alcotest.test_case "rows_of_json_lossless" `Quick
+            test_position_rows_of_json_is_lossless
+        ; Alcotest.test_case "unparseable_option_holds_latch" `Quick
+            test_unparseable_option_in_payload_holds_the_latch
         ] )
     ; ( "misc"
       , [ Alcotest.test_case "exchange_id" `Quick test_exchange_id

@@ -125,6 +125,18 @@ class TestLatchIsNamedNotMisdiagnosed:
         assert h.latched is True
         assert h.reason.startswith("LATCHED")
 
+    def test_latched_bootstrap_does_not_claim_no_alert(self):
+        # "no alert" describes the DELTA verdict. A latched bootstrap now does
+        # alert (latched is a disjunct of `unhealthy`), so the line must not
+        # arrive alongside a page while asserting no page was sent.
+        h = assess_dx_paper(_latched_snap(14, 0), prior_cycle=None, prior_orders=None, prior_idle=0)
+        assert "no alert" not in h.reason
+        assert "baseline written" in h.reason
+
+    def test_unlatched_bootstrap_keeps_its_wording(self):
+        h = assess_dx_paper(_snap(14, 0), prior_cycle=None, prior_orders=None, prior_idle=0)
+        assert h.reason == "bootstrap (baseline written, no alert)"
+
     def test_latch_with_no_recorded_reason_still_says_latched(self):
         snap = DxPaperSnapshot(
             cycle_count=26, total_orders=0, equity_cents=None, killed=True, kill_reason=None

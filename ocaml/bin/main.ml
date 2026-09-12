@@ -1583,21 +1583,31 @@ let paper_alpaca_command =
            | Ok b -> b.total_equity_cents
            | Error _ -> 0
          in
+         (* The LOSSLESS read: one row per position the broker returned, even
+            one whose instrument did not parse. The startup guard must see
+            those — an option this engine cannot parse is the most unaccounted
+            position there is, and the lossy view would hand the guard an empty
+            list and call it a clean account. *)
          let%bind pos_result =
-           Sibyl_exchange.Alpaca_client.get_positions_with_class alpaca_conn in
-         let positions_with_class = match pos_result with Ok p -> p | Error _ -> [] in
-         let positions = List.map positions_with_class ~f:fst in
-         (* The same read, kept as EVIDENCE rather than as a list. The
-            coercion above is fail-open by design (a failed read must not trip
-            the guard — see the pre-flight comment below), but "the read
-            returned nothing" and "the account is empty" are different facts
-            and only the second can justify CLEARING a latch. Keeping both
-            forms, instead of re-deriving the second from the first, is what
-            makes that distinction unrepresentable downstream. *)
-         let startup_position_evidence =
+           Sibyl_exchange.Alpaca_client.get_positions_with_class_raw alpaca_conn in
+         (* Two views of that ONE read, and the difference between them is
+            load-bearing:
+            - [positions] is fail-open (a failed read becomes []), which is what
+              the trading context and the banner have always used;
+            - [startup_position_evidence] keeps "the read failed" and "the
+              account is empty" apart, because only the second can justify
+              CLEARING a latch.
+            The evidence is built by [Preflight.evidence_of_position_rows]
+            rather than here, so the mapping is under test and so the type
+            refuses the fail-open list. *)
+         let positions_with_class =
            match pos_result with
-           | Ok p -> `Verified (List.map p ~f:snd)
-           | Error e -> `Unavailable e
+           | Ok rows -> Sibyl_exchange.Alpaca_client.keep_parsed_rows rows
+           | Error _ -> []
+         in
+         let positions = List.map positions_with_class ~f:fst in
+         let startup_position_evidence =
+           Sibyl_trading.Preflight.evidence_of_position_rows pos_result
          in
          (* Build shared trading context *)
          let ctx =

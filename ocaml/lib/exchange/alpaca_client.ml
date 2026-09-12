@@ -179,9 +179,41 @@ let parse_position_with_class (pos_json : Yojson.Safe.t)
     in
     Some (pos, asset_class)
 
-(** Get current positions, each paired with its broker asset_class (single
-    fetch). [get_positions] is the asset_class-erased view over this. *)
-let get_positions_with_class conn =
+(** One raw /v2/positions row: the parsed position when the INSTRUMENT could be
+    parsed, plus the broker-native asset_class either way.
+
+    The distinction matters to exactly one caller. [parse_position] returns
+    [None] when [parse_position_instrument] cannot dispatch the symbol — e.g. an
+    [asset_class] of "us_option" whose OCC symbol [Alpaca.parse_occ_symbol]
+    rejects (it requires length >= 16 and parseable YYMMDD/C-or-P/strike
+    fields). Dropping such a row is right for every TRADING consumer — there is
+    no instrument to act on — but it is exactly backwards for the STARTUP
+    GUARD: a position the engine cannot even parse is the most unaccounted
+    position there is, and dropping it silently turns a dirty account into an
+    empty list, which the pre-flight would then read as proof of cleanliness.
+
+    Keeping the row with [None] in the first slot is what lets the guard count
+    it. Exposed as a top-level for unit testing. *)
+let parse_position_row (pos_json : Yojson.Safe.t)
+  : position option * string option =
+  let asset_class =
+    Yojson.Safe.Util.(pos_json |> member "asset_class" |> to_string_option)
+  in
+  (parse_position pos_json, asset_class)
+
+(** The /v2/positions JSON array as one row per element — LOSSLESS, so
+    [List.length (position_rows_of_json j) = List.length (to_list j)] always.
+
+    Pure and exposed so the losslessness is testable: the fetch below is an
+    async network call no unit test can drive, and "does this mapping drop
+    rows?" is exactly the property the startup guard depends on. *)
+let position_rows_of_json (json : Yojson.Safe.t)
+  : (position option * string option) list =
+  Yojson.Safe.Util.to_list json |> List.map ~f:parse_position_row
+
+(** Every raw /v2/positions row, parsed-or-not, paired with its asset_class.
+    [get_positions_with_class] is the lossy view over this. *)
+let get_positions_with_class_raw conn =
   if not conn.connected then
     return (Error (Exchange_error.tag Auth_failed "Not connected"))
   else
@@ -190,15 +222,20 @@ let get_positions_with_class conn =
     (match result with
      | Error e -> return (Error e)
      | Ok json ->
-       try
-         let positions =
-           Yojson.Safe.Util.to_list json
-           |> List.filter_map ~f:parse_position_with_class
-         in
-         return (Ok positions)
+       try return (Ok (position_rows_of_json json))
        with
        | exn -> return (Error (Exchange_error.tag Fatal
            (sprintf "Parse positions: %s" (Exn.to_string exn)))))
+
+(** Drop the rows whose instrument did not parse. *)
+let keep_parsed_rows rows =
+  List.filter_map rows ~f:(fun (pos, ac) -> Option.map pos ~f:(fun p -> (p, ac)))
+
+(** Get current positions, each paired with its broker asset_class (single
+    fetch). [get_positions] is the asset_class-erased view over this. *)
+let get_positions_with_class conn =
+  let%map result = get_positions_with_class_raw conn in
+  Result.map result ~f:keep_parsed_rows
 
 (** Get current positions. *)
 let get_positions conn =

@@ -137,15 +137,16 @@ def assess_dx_paper(
     """
     latched = current.killed
     if prior_cycle is None or prior_orders is None:
-        return DxPaperHealth(
-            0,
-            0,
-            0,
-            True,
-            False,
-            _with_latch("bootstrap (baseline written, no alert)", current),
-            latched=latched,
+        # "no alert" is true only of the DELTA verdict. A latched bootstrap now
+        # does alert (the latch is a disjunct of `unhealthy` in the CLI), so
+        # saying "no alert" there would be a line that contradicts the page it
+        # arrives with.
+        delta = (
+            "bootstrap (baseline written; no delta claim)"
+            if latched
+            else "bootstrap (baseline written, no alert)"
         )
+        return DxPaperHealth(0, 0, 0, True, False, _with_latch(delta, current), latched=latched)
 
     cyc_adv = current.cycle_count - prior_cycle
     ord_adv = current.total_orders - prior_orders

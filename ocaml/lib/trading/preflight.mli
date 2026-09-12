@@ -34,13 +34,25 @@ val flattenable_asset_class : string option -> bool
 val startup_verdict :
   asset_classes:string option list -> allow_override:bool -> [ `Ok | `Trip of string ]
 
-(** Was [reason] minted by [position_verdict]? Exact shape: the trip message's
-    two bracketing literals with a non-empty run of digits between them.
+(** Does [reason] have the exact SHAPE [position_verdict] mints — the trip
+    message's two bracketing literals around a count that round-trips through
+    [Int.to_string] and is at least 1?
 
-    This is the sole gate on auto-clearing a persisted trip, so it is
-    deliberately stricter than a prefix test — anything it accepts becomes
-    clearable by a clean position read. *)
+    Shape, not provenance: [Kill_switch.trip] accepts an arbitrary string, so
+    no predicate over display text can prove which code wrote a persisted
+    reason. It is safe anyway because shape is only one conjunct of
+    [stale_latch_decision] — see there. *)
 val is_startup_position_trip : string -> bool
+
+(** Build the startup position evidence from the broker read.
+
+    The argument is the LOSSLESS row shape — one entry per row the broker
+    returned, its first component [None] when the instrument did not parse —
+    so the engine's separate fail-open list (already-parsed rows, [] on a
+    failed read) is a type error here rather than a silent safety hole. *)
+val evidence_of_position_rows :
+  (('a option * string option) list, string) Result.t
+  -> [ `Verified of string option list | `Unavailable of string ]
 
 (** Should a kill-switch trip RESTORED from the checkpoint be cleared at
     startup?
@@ -81,8 +93,9 @@ val stale_latch_decision :
     Sequence: read the restored trip (before anything can change it), report a
     failed broker read, trip on this boot's verdict, then decide the restored
     latch. The engine's startup used to sequence these itself, which left the
-    ordering and the argument wiring untested even though both are
-    load-bearing — see the implementation.
+    sequencing untested. One constraint is load-bearing — the restored reason
+    must be read before any trip; the trip/clear block order is presentation
+    only. See the implementation.
 
     A failed read still contributes an empty class list to the TRIP verdict
     (fail-open, unchanged: the transport already retried, and a venue that

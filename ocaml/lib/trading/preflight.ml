@@ -19,13 +19,23 @@ let position_verdict ~n_positions ~allow_override : [ `Ok | `Trip of string ] =
     `Trip
       (sprintf "%s%d%s" startup_trip_prefix n_positions startup_trip_suffix)
 
-(** Was [reason] minted by [position_verdict]? Exact shape only: the two
-    bracketing literals with a non-empty run of DIGITS between them.
+(** Does [reason] have the exact SHAPE [position_verdict] mints — the two
+    bracketing literals around a count that round-trips through [Int.to_string]
+    and is at least 1?
 
-    Deliberately stricter than a prefix test. This predicate is the sole gate
-    on clearing a persisted kill-switch trip, so anything it accepts becomes
-    auto-clearable; a loose match would let an unrelated halt that merely
-    starts with "pre-flight: " be erased by a clean position read. *)
+    Shape, not provenance. [Kill_switch.trip] takes an arbitrary string, so
+    nothing can prove which code wrote a persisted reason; a hand-edited
+    checkpoint could carry this shape. What makes that harmless is that the
+    shape is only ONE of the conjuncts in [stale_latch_decision] — clearing
+    also requires a broker read that succeeded and showed nothing this engine
+    must account for, at which point clearing is right whatever minted the
+    reason.
+
+    The round-trip is what makes the accepted set exactly the mintable set
+    rather than a superset: [sprintf "%d"] never pads, so "0", "00" and "007"
+    are not mintable, and [Int.of_string_opt] rejects a digit run too long for
+    an [int]. The explicit digit test stays in front of it because Core's
+    [Int.of_string] also accepts '_' separators ("1_0" parses as 10). *)
 let is_startup_position_trip (reason : string) : bool =
   let plen = String.length startup_trip_prefix in
   let slen = String.length startup_trip_suffix in
@@ -42,7 +52,11 @@ let is_startup_position_trip (reason : string) : bool =
   && (let count =
         String.sub reason ~pos:plen ~len:(String.length reason - plen - slen)
       in
-      String.for_all count ~f:Char.is_digit)
+      String.for_all count ~f:Char.is_digit
+      &&
+      match Int.of_string_opt count with
+      | None -> false (* longer than an int can hold *)
+      | Some n -> n >= 1 && String.equal count (Int.to_string n))
 
 (** Is [ac] a broker asset_class this engine must ACCOUNT FOR at startup?
     Everything except an explicit "us_equity" (the Python equities sleeve's
@@ -87,6 +101,27 @@ let flattenable_asset_class (ac : string option) : bool =
 let startup_verdict ~asset_classes ~allow_override : [ `Ok | `Trip of string ] =
   let n_unaccounted = List.count asset_classes ~f:manages_asset_class in
   position_verdict ~n_positions:n_unaccounted ~allow_override
+
+(** Build the startup position EVIDENCE from the broker read.
+
+    This lives here, not at the call site, because it is the one place where
+    the fail-open/fail-closed distinction is physically made, and a call site
+    is not test-reachable. The type does the rest of the work: the argument is
+    a list of rows whose first component is an ['a option] — the LOSSLESS row
+    shape, one entry per row the broker returned, parsed or not — so the
+    engine's separate fail-open list (whose rows are already-parsed, and which
+    is [] on a failed read) cannot be passed here without a type error.
+
+    That matters because the two are one edit apart. Substituting the fail-open
+    list would make every failed broker read look like a verified empty account
+    and clear the latch on an Alpaca outage — the #1848 bug inverted into a
+    safety hole. *)
+let evidence_of_position_rows
+      (read : (('a option * string option) list, string) Result.t)
+  : [ `Verified of string option list | `Unavailable of string ] =
+  match read with
+  | Error err -> `Unavailable err
+  | Ok rows -> `Verified (List.map rows ~f:snd)
 
 (** Should a kill-switch trip RESTORED from the checkpoint be cleared at
     startup? See preflight.mli for the full rationale and the 2026-08-01
@@ -137,18 +172,26 @@ let stale_latch_decision ~restored_reason ~positions
 
     This lives here, rather than inline in the engine's startup, so the path
     can actually be driven by a test. The previous arrangement — the policy in
-    a library, the sequencing in [bin/main.ml] — left the ordering and the
-    argument wiring untested, and the ordering is load-bearing: the restored
-    reason must be read BEFORE any trip (or this boot's own trip looks
-    inherited), and the clear must run AFTER it (or a boot that finds fresh
-    positions is decided on the previous boot's evidence).
+    a library, the sequencing in [bin/main.ml] — left the sequencing untested.
+
+    Exactly one ordering constraint is load-bearing: [restored_reason] must be
+    read BEFORE [trip_lines], because [Kill_switch.trip] mutates the switch and
+    a latch this boot set would otherwise be indistinguishable from one it
+    inherited, so a first-ever trip would narrate itself as a held latch.
+
+    The trip/clear block order is NOT load-bearing for the verdict, and an
+    earlier version of this comment wrongly claimed it was. [stale_latch_decision]
+    is a pure function of [restored_reason] and [positions], both fixed before
+    either block runs, and [trip] cannot change either one. Nor can the two
+    blocks both fire: [`Clear] needs the unoverridden verdict to be [`Ok],
+    i.e. a count of 0, which is [`Ok] under any override too, so a boot that
+    trips never clears. The order is chosen for how the lines read.
 
     Note which value reaches [stale_latch_decision]: [positions] itself, never
     a list derived from it. A failed read still contributes an EMPTY class list
     to the trip verdict — unchanged fail-open behaviour, because the transport
     already retried and a venue that cannot be read cannot be traded — but that
-    same emptiness must never be readable as "the account is clean". Passing
-    the evidence through whole is what keeps those two uses apart. *)
+    same emptiness must never be readable as "the account is clean". *)
 let apply_startup_latch ~kill_switch ~positions ~allow_override : string list =
   (* Read the RESTORED trip first: after the trip below, a latch this boot set
      is indistinguishable from one it inherited. *)
