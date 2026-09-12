@@ -45,6 +45,18 @@
 # real paths on gmk.
 TELEGRAM_NOTIFY_OPENCLAW_CONFIG="${TELEGRAM_NOTIFY_OPENCLAW_CONFIG:-/home/sibyl/.openclaw/openclaw.json}"
 TELEGRAM_NOTIFY_OPENCLAW_HEALTH_URL="${TELEGRAM_NOTIFY_OPENCLAW_HEALTH_URL:-http://127.0.0.1:18789/health}"
+# ...and the BINARY, for the same reason, learned the hard way. The gateway
+# send below used to name this path inline, so a test could only reach it
+# through `PATH` — which an absolute path does not consult. A unit test that
+# stubbed `PATH` and asserted "the send cannot succeed" therefore asserted
+# nothing on the host CI actually runs on: gmk HAS this binary (verified
+# 2026-09-12, `ls -la …/bin/openclaw` → a symlink to openclaw.mjs) and the
+# gateway answers `/health` with 200, so with no token configured the only
+# route to rc 0 was the send genuinely succeeding. Two runs of the required
+# `test (non-domains)` check sent a live Telegram to the default chat before
+# the red was read. A transport a test cannot redirect is a transport that
+# will be used for real.
+TELEGRAM_NOTIFY_OPENCLAW_BIN="${TELEGRAM_NOTIFY_OPENCLAW_BIN:-/home/sibyl/.nvm/versions/node/v24.15.0/bin/openclaw}"
 
 telegram_notify() {
     local subject="$1"
@@ -75,9 +87,32 @@ telegram_notify() {
     if [ "${SIBYL_TELEGRAM_FAST:-0}" != "1" ]; then
         if curl -sS --max-time 5 "$TELEGRAM_NOTIFY_OPENCLAW_HEALTH_URL" >/dev/null 2>&1; then
             attempted=1
+            # `${VAR%/*}` is the binary's own directory — for the real path
+            # that IS the nvm bin dir, which is what puts `node` on PATH for
+            # openclaw.mjs's `#!/usr/bin/env node` shebang. Derived rather
+            # than named a second time, so there is exactly ONE place the
+            # gateway binary is spelled out and an override cannot be
+            # half-applied.
+            #
+            # ...but `%/*` is not `dirname`. A bare command name leaves it
+            # unchanged, and a root-level path (or an empty value) leaves it
+            # EMPTY — and an empty PATH element is the CURRENT DIRECTORY.
+            # Measured 2026-09-12:
+            #     $ env PATH=":/usr/bin:/bin" victimcmd
+            #     HIJACKED: ran ./victimcmd from the CWD
+            # The hard-coded line this replaced always prepended one fixed
+            # absolute directory and could never do that, so making the path
+            # overridable must not smuggle in a cwd search. Prepend only an
+            # ABSOLUTE directory; anything else prepends nothing and the
+            # binary is resolved exactly as the caller spelled it.
+            local _oc_dir="${TELEGRAM_NOTIFY_OPENCLAW_BIN%/*}"
+            case "$_oc_dir" in
+                /*) ;;
+                *) _oc_dir="" ;;
+            esac
             if timeout 10 env \
-                PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:$PATH \
-                /home/sibyl/.nvm/versions/node/v24.15.0/bin/openclaw message send \
+                PATH="${_oc_dir:+${_oc_dir}:}$PATH" \
+                "$TELEGRAM_NOTIFY_OPENCLAW_BIN" message send \
                 --channel telegram --target "$user_id" \
                 --message "$message" --json >/dev/null 2>&1; then
                 return 0

@@ -578,6 +578,57 @@ exit 1
     assert r.returncode == 0
 
 
+def test_a_coverage_gap_survives_finding_something_else(env) -> None:
+    """Finding one mount over threshold does not un-establish the gap.
+
+    The over-threshold branch composed its own sentence and dropped the coverage
+    test entirely, so `/home` at 97% with `/data` unmeasurable printed
+
+        RESULT: 1 fs(s) over threshold (1 alerted, 0 suppressed; 1 evaluated)
+
+    and never mentioned that half the monitored mounts were never looked at.
+    `1` is then a FLOOR — an unmeasured mount can be over threshold too — and it
+    is dropped on precisely the run where the operator is about to act on it.
+    """
+    df_97_one_of_two = """#!/usr/bin/env bash
+if [ "$1" = "-P" ]; then
+  echo "Filesystem 512-blocks Used Available Capacity Mounted on"
+  echo "/dev/fake 1 1 1 97% /home"
+  exit 0
+fi
+if [ "$1" = "-h" ]; then echo "Filesystem Size Used Avail Use% Mounted on"; exit 0; fi
+if [ "$1" = "-B1" ]; then
+  echo "Filesystem 1-blocks Used Available Capacity Mounted on"
+  echo "/dev/fake 750000000000 727500000000 22500000000 97% /home"
+  echo "df: /data: No such file or directory" >&2
+  exit 1
+fi
+exit 1
+"""
+    r = env(pct=97, mounts="/home /data", df_script=df_97_one_of_two)
+    assert "1 fs(s) over threshold" in r.stdout, r.stdout
+    assert "only 1 of 2 monitored mount(s) were measured" in r.stdout, r.stdout
+    assert "FLOOR" in r.stdout, r.stdout
+    # ...and the caveat must not over-claim in its turn: the unmeasured mounts
+    # might all be fine, in which case the count IS the total. This run
+    # established neither, so "not the total" would be a fresh assertion of
+    # exactly the kind the branch exists to remove.
+    assert "the true total may be higher" in r.stdout, r.stdout
+    assert "not the total" not in r.stdout, r.stdout
+    # The alert still went out and the unit still stays green: a coverage gap
+    # degrades the report, it does not blind the probe.
+    assert r.returncode == 0, r.stderr
+    assert len(_messages(env)) == 1
+
+
+def test_full_coverage_over_threshold_makes_no_coverage_claim(env) -> None:
+    """...and the honest case must not grow a floor caveat it has not earned."""
+    r = env(pct=97)
+    assert "1 fs(s) over threshold" in r.stdout, r.stdout
+    assert "FLOOR" not in r.stdout, r.stdout
+    assert "were measured" not in r.stdout, r.stdout
+
+
 def test_full_coverage_with_nothing_over_threshold_is_still_allowed_to_say_healthy(env) -> None:
     """The honest case must keep its plain sentence, or the fix is just noise."""
     r = env(pct=50)
@@ -655,7 +706,7 @@ def test_a_delivered_alert_says_so_and_claims_nothing_more(env) -> None:
     r = env(pct=97, delivery_rc=0)
     assert r.returncode == 0, r.stderr
     assert "DELIVERED: alert for /home was accepted" in r.stdout, r.stdout
-    assert "delivered 1, send-failed 0, no-channel 0" in r.stdout, r.stdout
+    assert "delivered 1, send-failed 0, not-attempted 0" in r.stdout, r.stdout
     assert "webhook fired" not in r.stdout
     assert "NOT DELIVERED" not in r.stdout + r.stderr
     assert len(_messages(env)) == 1
@@ -665,7 +716,7 @@ def test_a_configured_channel_that_failed_is_red_and_named_as_a_send_failure(env
     r = env(pct=97, delivery_rc=1)
     assert r.returncode == 1, r.stdout
     assert "the notification channel IS configured and the send FAILED" in r.stderr, r.stderr
-    assert "delivered 0, send-failed 1, no-channel 0" in r.stdout, r.stdout
+    assert "delivered 0, send-failed 1, not-attempted 0" in r.stdout, r.stdout
     # The line the operator would have read as proof of a page must not appear
     # when nothing was sent — that is the 09-06 defect in one assertion.
     assert "webhook fired" not in r.stdout
@@ -685,7 +736,7 @@ def test_an_unconfigured_host_is_loud_but_not_a_permanent_red(env) -> None:
     assert r.returncode == 0, r.stderr
     assert "NO notification channel is configured on this host" in r.stderr, r.stderr
     assert "WARNING:" in r.stderr
-    assert "delivered 0, send-failed 0, no-channel 1" in r.stdout, r.stdout
+    assert "delivered 0, send-failed 0, not-attempted 1" in r.stdout, r.stdout
     # Distinguishable from the transient case in BOTH directions.
     assert "send FAILED" not in r.stderr
     assert "ERROR:" not in r.stderr
@@ -733,6 +784,20 @@ def test_a_missing_library_is_not_evidence_about_the_hosts_channels(env) -> None
     assert "nothing was attempted" in r.stderr
     # The claim it must NOT make, since it has established nothing of the kind.
     assert "NO notification channel is configured on this host" not in r.stderr, r.stderr
+
+
+def test_the_headline_tally_names_no_cause_the_run_has_not_established(env) -> None:
+    """The same over-claim, on the line an operator actually skims.
+
+    Naming the cause correctly on stderr and still printing `no-channel 1` on
+    stdout fixes the sentence nobody reads. Both streams land in the same
+    journal, so the RESULT line is what gets quoted into an incident — and here
+    the cause is an unreadable library, on a host whose channels this run
+    established exactly nothing about.
+    """
+    r = env(pct=97, webhook_lib="/nonexistent/telegram_notify.sh")
+    assert "delivered 0, send-failed 0, not-attempted 1" in r.stdout, r.stdout
+    assert "no-channel" not in r.stdout, r.stdout
 
 
 def test_an_unconfigured_host_re_alerts_every_run_instead_of_going_quiet(env) -> None:
@@ -1411,10 +1476,52 @@ def test_an_unusable_state_FILE_does_not_cost_the_writable_state_DIR(env) -> Non
 # contract is load-bearing — a stub that returns whatever the test asks proves
 # nothing about the file the unit actually sources.
 #
-# Every transport is stubbed on PATH, so these run with no network and no
-# Telegram account.
+# EVERY transport is redirected by an explicit override, and "on PATH" is not
+# one of them. The lib reaches exactly two things that can leave this host:
+# `curl` (both the health probe and the Bot API POST) and the OpenClaw gateway
+# binary. `curl` is a stub on PATH; the gateway binary was invoked by ABSOLUTE
+# path, which no PATH stub can intercept, so on gmk — where that binary exists
+# and the gateway answers 200 — the "cannot succeed" case below succeeded, and
+# a required unit check sent a live Telegram on every run. Both are now
+# addressed by name: `TELEGRAM_NOTIFY_OPENCLAW_BIN` points at a recording stub,
+# and every test here asserts the stub RAN rather than assuming the real one
+# did not.
 
 _LIB = _REPO / "scripts" / "lib" / "telegram_notify.sh"
+_OPENCLAW_HARDCODED = "/home/sibyl/.nvm/versions/node/v24.15.0/bin/openclaw"
+
+
+def _openclaw_calls_path(tmp_path: Path) -> Path:
+    """Every argv the OVERRIDDEN gateway binary was called with."""
+    return tmp_path / "openclaw_calls.log"
+
+
+def _openclaw_bypass_path(tmp_path: Path) -> Path:
+    """Every argv a PATH-resolved `openclaw` was called with. Must stay empty."""
+    return tmp_path / "openclaw_bypass.log"
+
+
+def _openclaw_path_log(tmp_path: Path) -> Path:
+    """The FIRST `PATH` element the gateway binary was handed, per call."""
+    return tmp_path / "openclaw_path.log"
+
+
+def _curl_calls_path(tmp_path: Path) -> Path:
+    """Every argv `curl` was called with — the Bot API transport's only record."""
+    return tmp_path / "curl_calls.log"
+
+
+def _gateway_calls(tmp_path: Path) -> list[str]:
+    """The stub's calls, after proving nothing went round the override.
+
+    The bypass check is not decoration: "no test in this file can send" is a
+    claim about EVERY route out, and the route that actually fired in CI was
+    the one nobody had a stub for.
+    """
+    bypass = _openclaw_bypass_path(tmp_path)
+    assert not bypass.exists(), f"a PATH-resolved openclaw ran: {bypass.read_text()}"
+    calls = _openclaw_calls_path(tmp_path)
+    return calls.read_text().splitlines() if calls.exists() else []
 
 
 def _notify(
@@ -1425,15 +1532,20 @@ def _notify(
     token_env: str | None = None,
     openclaw_token: str | None = None,
     fast: str = "1",
+    openclaw_rc: int | None = 1,
+    openclaw_bin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "nbin"
     bin_dir.mkdir(exist_ok=True)
     _link_core_utils(bin_dir)
     # One stub covers both curl call sites: the health probe (no -w) and the
-    # sendMessage POST (-w '%{http_code}').
+    # sendMessage POST (-w '%{http_code}'). It RECORDS its argv: the Bot API
+    # transport is otherwise the one delivery path with no witness at all, so
+    # `chat_id=$user_id` → `chat_id=1` was a mutation the whole suite survived.
     _write(
         bin_dir / "curl",
         f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >>{_sh_quote(str(_curl_calls_path(tmp_path)))}
 for a in "$@"; do
   if [ "$a" = "%{{http_code}}" ]; then printf '%s' {_sh_quote(curl_http)}; exit 0; fi
 done
@@ -1447,12 +1559,62 @@ exit {0 if curl_health_ok else 1}
             bin_dir / "jq",
             f"#!/usr/bin/env bash\nprintf '%s\\n' {_sh_quote(openclaw_token)}\n",
         )
+    # The gateway binary, reached by absolute path — the same mechanism the lib
+    # uses. It records its argv so a test can PROVE the send went here and not
+    # to the real gateway; `openclaw_rc=None` points the override at a path
+    # that was never created, which is how "is there a second, non-overridable
+    # invocation site?" gets asked.
+    #
+    # Its directory is DELIBERATELY NOT on the caller's PATH. With the stub
+    # inside `bin_dir` the lib's `PATH=` prepend was unobservable — bin_dir was
+    # already the first element — and deleting that clause outright left the
+    # whole suite green (measured 2026-09-12).
+    calls = _openclaw_calls_path(tmp_path)
+    oc_dir = tmp_path / "ocbin"
+    oc_dir.mkdir(exist_ok=True)
+    oc_bin: Path | str = oc_dir / "openclaw-stub"
+    if openclaw_rc is None:
+        oc_bin = tmp_path / "absent" / "openclaw-stub"
+    else:
+        stub_body = f"""#!/usr/bin/env bash
+# ONE line per invocation: the message argument carries an embedded
+# newline (subject, then body), so a raw `printf '%s\\n' "$*"` would make
+# a single call look like two.
+printf '%s\\n' "${{*//$'\\n'/\\\\n}}" >>{_sh_quote(str(calls))}
+# The FIRST PATH element the lib composed. The real gateway is a Node
+# script with a `#!/usr/bin/env node` shebang, so "is node's directory on
+# PATH" is a real precondition a bash stub would otherwise never exercise
+# — and an EMPTY first element is the current directory.
+printf '%s\\n' "${{PATH%%:*}}" >>{_sh_quote(str(_openclaw_path_log(tmp_path)))}
+exit {openclaw_rc}
+"""
+        _write(oc_dir / "openclaw-stub", stub_body)
+        # A second copy WHERE PATH CAN SEE IT, for the override that names a
+        # bare command. Only that test reaches this one; the absolute-path
+        # default always resolves to the oc_dir copy.
+        _write(bin_dir / "openclaw-stub", stub_body)
+    if openclaw_bin is not None:
+        oc_bin = openclaw_bin
+    # POISON. Deliberately NOT the file the override points at: it is named
+    # `openclaw`, so it is what a PATH lookup would find. Nothing in the lib
+    # may reach the gateway that way — an override that only covers the
+    # absolute call site would leave a bare `openclaw` free to hit the real
+    # gateway on gmk, where the nvm bin dir is prepended to PATH two lines
+    # above the call. Every test here asserts this log was never written.
+    _write(
+        bin_dir / "openclaw",
+        f"""#!/usr/bin/env bash
+printf '%s\\n' "${{*//$'\\n'/\\\\n}}" >>{_sh_quote(str(_openclaw_bypass_path(tmp_path)))}
+exit 0
+""",
+    )
     e = dict(os.environ)
     e.update(
         PATH=f"{bin_dir}:{os.environ['PATH']}",
         SIBYL_TELEGRAM_FAST=fast,
         TELEGRAM_NOTIFY_OPENCLAW_CONFIG=str(cfg),
         TELEGRAM_NOTIFY_OPENCLAW_HEALTH_URL="http://127.0.0.1:1/health",
+        TELEGRAM_NOTIFY_OPENCLAW_BIN=str(oc_bin),
     )
     e.pop("TELEGRAM_BOT_TOKEN", None)
     if token_env is not None:
@@ -1469,15 +1631,18 @@ exit {0 if curl_health_ok else 1}
 def test_the_notifier_reports_no_channel_when_nothing_is_configured(tmp_path: Path) -> None:
     """Exit 3: no token anywhere, gateway unreachable — nothing was attempted."""
     assert _notify(tmp_path).returncode == 3
+    assert _gateway_calls(tmp_path) == []
 
 
 def test_the_notifier_reports_a_send_failure_when_a_token_exists(tmp_path: Path) -> None:
     """Exit 1: a channel WAS configured, the API said something other than 200."""
     assert _notify(tmp_path, token_env="junk", curl_http="401").returncode == 1
+    assert _gateway_calls(tmp_path) == []
 
 
 def test_the_notifier_returns_zero_when_the_api_accepts(tmp_path: Path) -> None:
     assert _notify(tmp_path, token_env="junk", curl_http="200").returncode == 0
+    assert _gateway_calls(tmp_path) == []
 
 
 def test_the_env_var_is_not_the_only_place_a_token_lives(tmp_path: Path) -> None:
@@ -1490,17 +1655,134 @@ def test_the_env_var_is_not_the_only_place_a_token_lives(tmp_path: Path) -> None
     """
     r = _notify(tmp_path, token_env=None, openclaw_token="tok", curl_http="200")
     assert r.returncode == 0, r.stderr
+    assert _gateway_calls(tmp_path) == []
 
 
 def test_an_unreachable_gateway_alone_is_not_a_configured_channel(tmp_path: Path) -> None:
     """With the fast path OFF and the gateway down, still nothing was attempted."""
     assert _notify(tmp_path, fast="0", curl_health_ok=False).returncode == 3
+    assert _gateway_calls(tmp_path) == []
 
 
 def test_a_reachable_gateway_that_fails_to_send_is_a_send_failure(tmp_path: Path) -> None:
     """A healthy gateway IS a configured channel even with no bot token here.
 
-    `openclaw` is absent from the stubbed PATH, so the send cannot succeed —
-    which is exit 1 (tried, failed), never exit 3 (nothing to try).
+    So a failed send is exit 1 (tried, failed), never exit 3 (nothing to try).
+
+    THE PREMISE THIS TEST USED TO CARRY WAS FALSE. It said "`openclaw` is absent
+    from the stubbed PATH, so the send cannot succeed" — but the lib named the
+    binary by ABSOLUTE path, which a PATH stub cannot intercept. On gmk, where
+    CI runs, that binary exists and the gateway answers `/health` with 200; with
+    no token configured here the ONLY route to rc 0 is a send that genuinely
+    worked, so `assert 0 == 1` was the test reporting a live Telegram message to
+    the default chat. Two runs of the required `test (non-domains)` check did
+    that before the red was read (runs 34663042200 and 34677124603).
+
+    The fix is a redirectable transport, and the assertion that makes it real is
+    the second one: the STUB ran. Re-hardcode the path and that goes red on every
+    host, including the ones where the real binary does not exist.
     """
-    assert _notify(tmp_path, fast="0", curl_health_ok=True).returncode == 1
+    r = _notify(tmp_path, fast="0", curl_health_ok=True, openclaw_rc=1)
+    assert r.returncode == 1, r.stderr
+    calls = _gateway_calls(tmp_path)
+    assert len(calls) == 1, calls
+    assert "message send --channel telegram" in calls[0], calls
+    # ...and it must go to the RECIPIENT. Nothing pinned that, so
+    # `--target "$user_id"` → `--target 1` was a mutation the suite survived
+    # while production paged a chat nobody reads.
+    assert "--target 5528870359" in calls[0], calls
+
+
+def test_a_reachable_gateway_that_accepts_the_message_is_a_delivery(tmp_path: Path) -> None:
+    """The other side of the same call — and the case that was firing for real.
+
+    Without this, "the send succeeded" is a path the suite never exercises
+    deliberately, which is how it came to be exercised accidentally.
+    """
+    r = _notify(tmp_path, fast="0", curl_health_ok=True, openclaw_rc=0)
+    assert r.returncode == 0, r.stderr
+    calls = _gateway_calls(tmp_path)
+    assert len(calls) == 1, calls
+    assert "--target 5528870359" in calls[0], calls
+
+
+def test_the_gateway_binarys_own_directory_is_prepended_to_path(tmp_path: Path) -> None:
+    """The real gateway is `#!/usr/bin/env node`; its directory carries node.
+
+    A bash stub does not need node, so without this the whole `PATH=` clause
+    could be deleted and every other test would stay green. It only becomes
+    observable because the stub lives OUTSIDE the PATH the caller hands over.
+    """
+    _notify(tmp_path, fast="0", curl_health_ok=True, openclaw_rc=1)
+    seen = _openclaw_path_log(tmp_path).read_text().split()
+    assert seen == [str(tmp_path / "ocbin")], seen
+
+
+def test_an_override_with_no_directory_never_puts_the_cwd_on_path(tmp_path: Path) -> None:
+    """`${VAR%/*}` is not `dirname`, and an empty PATH element is the cwd.
+
+    A bare command name leaves the expansion unchanged and a root-level path
+    leaves it empty; measured, `env PATH=":/usr/bin:/bin" victimcmd` runs
+    `./victimcmd` out of the working directory. The line this replaced always
+    prepended one fixed absolute directory and could never do that, so making
+    the binary overridable must not smuggle in a cwd search.
+    """
+    r = _notify(
+        tmp_path, fast="0", curl_health_ok=True, openclaw_rc=1, openclaw_bin="openclaw-stub"
+    )
+    assert r.returncode == 1, r.stderr
+    # The stub still ran — resolved as the caller spelled it, via PATH.
+    assert len(_gateway_calls(tmp_path)) == 1
+    first = _openclaw_path_log(tmp_path).read_text().split("\n")[0]
+    assert first.startswith("/"), f"first PATH element is not an absolute directory: {first!r}"
+
+
+def test_the_fast_path_never_touches_the_gateway_even_when_it_is_healthy(tmp_path: Path) -> None:
+    """FAST=1 is what keeps a 6-hourly probe off a 1.6 GB Node spawn.
+
+    Every other test in this section runs the gateway branch with the health
+    probe DOWN, so deleting the `SIBYL_TELEGRAM_FAST` guard outright left the
+    suite green — and on gmk, where the gateway answers 200, that mutation is
+    a live send per alert.
+    """
+    r = _notify(tmp_path, fast="1", curl_health_ok=True)
+    assert r.returncode == 3, r.stderr
+    assert _gateway_calls(tmp_path) == []
+
+
+def test_the_bot_api_send_names_the_recipient_and_the_endpoint(tmp_path: Path) -> None:
+    """The other transport had no witness at all.
+
+    `curl`'s argv was discarded, so `chat_id=$user_id` → `chat_id=1`, a changed
+    endpoint, or a dropped `parse_mode` were all invisible to the suite.
+    """
+    r = _notify(tmp_path, token_env="junk", curl_http="200")
+    assert r.returncode == 0, r.stderr
+    seen = _curl_calls_path(tmp_path).read_text()
+    assert "https://api.telegram.org/botjunk/sendMessage" in seen, seen
+    assert "chat_id=5528870359" in seen, seen
+    assert "parse_mode=Markdown" in seen, seen
+
+
+def test_nothing_reaches_the_gateway_except_through_the_override(tmp_path: Path) -> None:
+    """Point the override at a path that does not exist; nothing may still run.
+
+    A fallback — a bare `openclaw` on PATH, a second absolute call site — would
+    show up here as a bypass-log entry or as an rc that is not 1, on any host.
+    """
+    r = _notify(tmp_path, fast="0", curl_health_ok=True, openclaw_rc=None)
+    assert r.returncode == 1, r.stderr
+    assert _gateway_calls(tmp_path) == []
+
+
+def test_the_gateway_binary_is_spelled_out_exactly_once_as_a_default(tmp_path: Path) -> None:
+    """The structural half: one occurrence, and it is the `:-` default.
+
+    The behavioral tests above prove the override is HONOURED. This proves it
+    cannot be quietly partial — a second inline copy of the absolute path would
+    be invisible to them on a host where it happens not to exist, which is every
+    developer's Mac and none of the CI runners.
+    """
+    hits = [ln for ln in _LIB.read_text().splitlines() if _OPENCLAW_HARDCODED in ln]
+    assert len(hits) == 1, hits
+    assert hits[0].startswith("TELEGRAM_NOTIFY_OPENCLAW_BIN="), hits

@@ -649,6 +649,23 @@ fi
 # mount) would make a distinct-name count cry wolf on a healthy host.
 if [ "$over" -gt 0 ]; then
     result="RESULT: ${over} fs(s) over threshold (${alerted} alerted, ${suppressed} suppressed; ${evaluated} evaluated)"
+    # A coverage shortfall does not stop being established just because
+    # something ELSE was also found. The over-threshold branch used to drop
+    # it entirely: /home at 97% with /data unmeasurable printed
+    #     RESULT: 1 fs(s) over threshold (1 alerted, 0 suppressed; 1 evaluated)
+    # and never said that half the monitored mounts were never looked at. The
+    # count is then a FLOOR — the unmeasured mounts could be over threshold
+    # too — and reporting a floor as a total is the same over-claim as the two
+    # above, on the run where the operator is most likely to act on it.
+    #
+    # "a FLOOR: the true total MAY be higher", not "not the total" — the
+    # unmeasured mounts might all be fine, in which case the count IS the
+    # total, and this run established nothing either way. Saying "not the
+    # total" would be the same species of over-claim the branch exists to
+    # remove, one clause later.
+    if [ "$evaluated" -lt "$monitored" ]; then
+        result="${result} — but only ${evaluated} of ${monitored} monitored mount(s) were measured, so that count is a FLOOR: the true total may be higher"
+    fi
 elif [ "$evaluated" -lt "$monitored" ]; then
     result="RESULT: no evaluated filesystem over threshold, but only ${evaluated} of ${monitored} monitored mount(s) were measured — coverage incomplete, NOT a clean bill of health"
 else
@@ -660,9 +677,19 @@ fi
 # what each message actually returned cannot over-claim, and it is only
 # appended when a message was actually attempted so a quiet run stays
 # quiet.
+#
+# `not-attempted`, NOT `no-channel`. The counter aggregates three rc-3 states
+# and only one of them is about configuration; the other two are an unreadable
+# $WEBHOOK_LIB and a library defining no telegram_notify, i.e. this probe's own
+# machinery being broken. The per-message stderr lines were taught to name
+# which one applied, but this line — the one an operator skims — still labelled
+# all three "no channel", so a host with a working token and a mode-stripped
+# checkout read `no-channel 1` and was told to go and set a token it already
+# had. "Nothing was attempted" is the only thing all three establish, and it is
+# exactly what the exit contract calls rc 3.
 messages=$((delivered + undeliverable + unconfigured))
 if [ "$messages" -gt 0 ]; then
-    result="${result} — delivered ${delivered}, send-failed ${undeliverable}, no-channel ${unconfigured}"
+    result="${result} — delivered ${delivered}, send-failed ${undeliverable}, not-attempted ${unconfigured}"
 fi
 echo "$result"
 
