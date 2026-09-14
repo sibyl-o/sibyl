@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from decimal import localcontext
 from pathlib import Path
 from typing import Any
 
@@ -157,6 +158,124 @@ def _fixture(
     return manifest_path, protocol_path, days
 
 
+def _long_fixture(root: Path, *, seed: int) -> tuple[Path, Path, list[date]]:
+    """A 33-session real-R fixture spanning the 29/30-row summary boundary."""
+
+    root.mkdir()
+    days: list[date] = []
+    cursor = date(2026, 1, 5)
+    while len(days) < 33:
+        if cursor.weekday() < 5:
+            days.append(cursor)
+        cursor += timedelta(days=1)
+    sessions = root / "sessions.jsonl"
+    membership = root / "membership.jsonl"
+    actions = root / "actions.jsonl"
+    _write_jsonl(
+        sessions,
+        [
+            {
+                "date": day.isoformat(),
+                "open_at": f"{day.isoformat()}T09:30:00-05:00",
+                "close_at": f"{day.isoformat()}T16:00:00-05:00",
+            }
+            for day in days
+        ],
+    )
+    _write_jsonl(
+        membership,
+        [
+            {
+                "security_id": security_id,
+                "ticker": security_id,
+                "effective_from": days[0].isoformat(),
+                "effective_to": None,
+                "known_from": days[0].isoformat(),
+                "effective_to_known_from": None,
+            }
+            for security_id in ("sec-a", "sec-b", "sec-c")
+        ],
+    )
+    _write_jsonl(actions, [])
+    prices: dict[str, dict[str, str]] = {}
+    for security_id, base, stride, modulus in (
+        ("sec-a", 100.0, 1, 5),
+        ("sec-b", 200.0, 3, 7),
+        ("sec-c", 300.0, 5, 11),
+    ):
+        price_path = root / f"{security_id}.parquet"
+        values = [base + (index * stride) % modulus for index in range(len(days))]
+        _write_prices(
+            price_path,
+            [
+                {
+                    "date": day,
+                    "open": close,
+                    "high": close,
+                    "low": close,
+                    "close": close,
+                    "volume": 1_000_000.0,
+                }
+                for day, close in zip(days, values, strict=True)
+            ],
+        )
+        prices[security_id] = {"path": price_path.name, "sha256": _sha256(price_path)}
+    manifest = {
+        "schema_version": 1,
+        "universe_id": "long-three-name-reference-fixture",
+        "provider": "synthetic unit fixture",
+        "price_basis": "raw",
+        "generated_at": "2026-02-20T00:00:00+00:00",
+        "sessions": {
+            "path": sessions.name,
+            "sha256": _sha256(sessions),
+            "source": "synthetic canonical sessions",
+            "coverage_start": days[0].isoformat(),
+            "coverage_end": days[-1].isoformat(),
+        },
+        "membership": {
+            "path": membership.name,
+            "sha256": _sha256(membership),
+            "source": "synthetic point-in-time membership",
+        },
+        "corporate_actions": {
+            "path": actions.name,
+            "sha256": _sha256(actions),
+            "source": "synthetic complete action ledger",
+            "complete_from": days[0].isoformat(),
+            "complete_through": days[-1].isoformat(),
+        },
+        "prices": prices,
+    }
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+    protocol_path = root / "protocol.json"
+    protocol_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "strategy": "reference_xsec_reversal",
+                "evaluation_start": days[2].isoformat(),
+                "seed": seed,
+                "min_names": 3,
+                "capital_base_cents": 1_000_000,
+                "book": "neutral",
+                "max_gross": 1,
+                "costs": {
+                    "per_side_bps": 0,
+                    "slippage_bps": 0,
+                    "annual_borrow_bps": 0,
+                    "annual_financing_bps": 0,
+                    "max_participation": 1,
+                    "adv_lookback": 2,
+                },
+                "block_length": 2,
+            }
+        )
+    )
+    return manifest_path, protocol_path, days
+
+
 def _rehash_descriptor(manifest_path: Path, key: str) -> None:
     manifest = json.loads(manifest_path.read_text())
     descriptor = manifest[key]
@@ -258,6 +377,79 @@ def test_real_r_reversal_preserves_nonsymmetric_fractional_weights(tmp_path: Pat
     assert sum(values) == pytest.approx(0.0, abs=1e-12)
     assert sum(abs(value) for value in values) == pytest.approx(1.0)
     assert all(not isinstance(value, int) for value in values)
+
+
+def test_reversal_panel_and_real_r_replay_ignore_ambient_decimal_precision(
+    tmp_path: Path,
+) -> None:
+    from sibyl.research.r_backtest import runner
+    from sibyl.research.r_backtest.data import load_dataset
+
+    manifest, protocol, days = _fixture(tmp_path / "input", strategy="reference_xsec_reversal")
+    for security_id, first_close in (
+        ("sec-a", 10.01),
+        ("sec-b", 10.005),
+        ("sec-c", 30.03),
+    ):
+        price_path = manifest.parent / f"{security_id}.parquet"
+        rows = pq.read_table(price_path).to_pylist()
+        if security_id == "sec-b":
+            for row in rows[1:]:
+                for field in ("open", "high", "low", "close"):
+                    row[field] /= 2
+        for field in ("open", "high", "low", "close"):
+            rows[1][field] = first_close
+        _write_prices(price_path, rows)
+        manifest_data = json.loads(manifest.read_text())
+        manifest_data["prices"][security_id]["sha256"] = _sha256(price_path)
+        manifest.write_text(json.dumps(manifest_data))
+    _set_actions(
+        manifest,
+        [
+            {
+                "security_id": "sec-b",
+                "date": days[1].isoformat(),
+                "kind": "split",
+                "known_from": days[1].isoformat(),
+                "ratio": 2,
+            },
+            {
+                "security_id": "sec-b",
+                "date": days[1].isoformat(),
+                "kind": "dividend",
+                "known_from": days[1].isoformat(),
+                "amount_cents": 0.25,
+                "payment_date": days[2].isoformat(),
+            },
+        ],
+    )
+
+    panels: list[dict[str, object]] = []
+    reports: list[dict[str, Any]] = []
+    for precision in (2, 50):
+        with localcontext() as context:
+            context.prec = precision
+            panel, _ = runner._prepare_panel(
+                load_dataset(manifest),
+                runner._load_protocol(protocol),
+                days[4],
+            )
+            panels.append(panel)
+            reports.append(
+                run_strict_backtest(
+                    dataset_manifest=manifest,
+                    protocol_path=protocol,
+                    as_of=days[4].isoformat(),
+                    out_dir=tmp_path / f"output-{precision}",
+                    rscript=RSCRIPT or "Rscript",
+                )
+            )
+
+    assert panels[0] == panels[1]
+    low_rows = _observations(reports[0])
+    high_rows = _observations(reports[1])
+    assert low_rows == high_rows
+    assert low_rows[0]["strategy"]["decision"]
 
 
 def test_r_generator_emits_full_precision_and_explicit_flat_cash(tmp_path: Path) -> None:
@@ -363,6 +555,65 @@ def test_same_asof_retry_is_idempotent(tmp_path: Path) -> None:
     assert second["evidence"]["run_status"] == "exact_retry"
     assert second["evidence"]["n_appended_observations"] == 0
     assert len(_observations(second)) == 3
+
+
+@pytest.mark.parametrize("seed", [-1, 2**32])
+def test_real_r_seed_crosses_29_to_30_rows_and_exact_retry(tmp_path: Path, seed: int) -> None:
+    manifest, protocol, days = _long_fixture(tmp_path / "input", seed=seed)
+    kwargs: dict[str, Any] = {
+        "dataset_manifest": manifest,
+        "protocol_path": protocol,
+        "out_dir": tmp_path / "output",
+        "rscript": RSCRIPT or "Rscript",
+    }
+
+    first = run_strict_backtest(**kwargs, as_of=days[30].isoformat())
+    extended = run_strict_backtest(**kwargs, as_of=days[31].isoformat())
+    retry = run_strict_backtest(**kwargs, as_of=days[31].isoformat())
+
+    assert first["summary"]["n_observations"] == 29
+    assert first["summary"]["status"] == "insufficient_sample"
+    assert extended["summary"]["n_observations"] == 30
+    assert extended["summary"]["status"] == "descriptive"
+    assert extended["summary"]["seed"] == seed
+    assert extended["summary"]["bootstrap_seed"] == seed % (2**32)
+    assert retry["evidence"]["run_status"] == "exact_retry"
+    assert retry["summary"] == extended["summary"]
+
+
+def test_summary_prerequisite_failure_cannot_commit_thirtieth_row(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from sibyl.research.r_backtest import runner
+
+    manifest, protocol, days = _long_fixture(tmp_path / "input", seed=-1)
+    out = tmp_path / "output"
+    first = run_strict_backtest(
+        dataset_manifest=manifest,
+        protocol_path=protocol,
+        as_of=days[30].isoformat(),
+        out_dir=out,
+        rscript=RSCRIPT or "Rscript",
+    )
+    ledger_path = Path(first["ledger_path"])
+    report_path = Path(first["report_path"])
+    old_ledger = ledger_path.read_bytes()
+    old_report = report_path.read_bytes()
+
+    def fail_summary(*args: object, **kwargs: object) -> dict[str, object]:
+        raise BacktestValidationError("injected summary prerequisite failure")
+
+    monkeypatch.setattr(runner, "paired_summary", fail_summary)
+    with pytest.raises(BacktestValidationError, match="summary prerequisite"):
+        run_strict_backtest(
+            dataset_manifest=manifest,
+            protocol_path=protocol,
+            as_of=days[31].isoformat(),
+            out_dir=out,
+            rscript=RSCRIPT or "Rscript",
+        )
+    assert ledger_path.read_bytes() == old_ledger
+    assert report_path.read_bytes() == old_report
 
 
 def test_announced_exit_is_filtered_but_late_exit_fails_at_execution(tmp_path: Path) -> None:
@@ -507,6 +758,104 @@ def test_postcommit_report_failure_preserves_old_view_and_retry_recovers(
     assert recovered["evidence"]["run_status"] == "exact_retry"
     assert recovered["evidence"]["n_appended_observations"] == 0
     assert recovered["accepted_evidence"]["evidence_through"] == days[5].isoformat()
+
+
+@pytest.mark.parametrize("kind", ["dividend", "terminal"])
+def test_accepted_receivable_end_state_survives_historical_retry(tmp_path: Path, kind: str) -> None:
+    manifest, protocol, days = _fixture(tmp_path / "input")
+    _set_protocol(protocol, min_names=2)
+    action = {
+        "security_id": "sec-a",
+        "date": days[4].isoformat(),
+        "kind": kind,
+        "known_from": days[3].isoformat(),
+        "amount_cents": 25 if kind == "dividend" else 1000,
+        "payment_date": days[5].isoformat(),
+    }
+    _set_actions(manifest, [action])
+    common: dict[str, Any] = {
+        "dataset_manifest": manifest,
+        "protocol_path": protocol,
+        "out_dir": tmp_path / "output",
+        "rscript": RSCRIPT or "Rscript",
+    }
+
+    early = run_strict_backtest(**common, as_of=days[3].isoformat())
+    accepted = run_strict_backtest(**common, as_of=days[4].isoformat())
+    historical_retry = run_strict_backtest(**common, as_of=days[3].isoformat())
+
+    accepted_row = _observations(accepted)[-1]
+    assert early["strategy_end_state"]["ending_receivables_cents"] == "0"
+    for result_key, row_key in (
+        ("strategy_end_state", "strategy"),
+        ("benchmark_end_state", "benchmark"),
+    ):
+        amount = accepted_row[row_key]["receivables_cents"]
+        assert amount != "0"
+        assert accepted[result_key]["ending_receivables_cents"] == amount
+        assert historical_retry[result_key]["ending_receivables_cents"] == amount
+    assert historical_retry["evidence"]["run_status"] == "historical_retry"
+
+
+def test_postcommit_report_build_failure_preserves_old_view_and_recovers_receivable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from sibyl.research.r_backtest import runner
+
+    manifest, protocol, days = _fixture(tmp_path / "input")
+    _set_protocol(protocol, min_names=2, seed=2**32)
+    _set_actions(
+        manifest,
+        [
+            {
+                "security_id": "sec-a",
+                "date": days[4].isoformat(),
+                "kind": "terminal",
+                "known_from": days[3].isoformat(),
+                "amount_cents": 1000,
+                "payment_date": days[5].isoformat(),
+            }
+        ],
+    )
+    out = tmp_path / "output"
+    old = run_strict_backtest(
+        dataset_manifest=manifest,
+        protocol_path=protocol,
+        as_of=days[3].isoformat(),
+        out_dir=out,
+        rscript=RSCRIPT or "Rscript",
+    )
+    ledger_path = Path(old["ledger_path"])
+    report_path = Path(old["report_path"])
+    old_report = report_path.read_bytes()
+    real_build = runner._accepted_report
+
+    def fail_build(*args: object, **kwargs: object) -> dict[str, object]:
+        raise RuntimeError("injected derived report build failure")
+
+    monkeypatch.setattr(runner, "_accepted_report", fail_build)
+    with pytest.raises(BacktestValidationError, match="ledger committed.*report build"):
+        run_strict_backtest(
+            dataset_manifest=manifest,
+            protocol_path=protocol,
+            as_of=days[4].isoformat(),
+            out_dir=out,
+            rscript=RSCRIPT or "Rscript",
+        )
+    committed = json.loads(ledger_path.read_text())
+    assert len(committed["observations"]) == 3
+    assert report_path.read_bytes() == old_report
+
+    monkeypatch.setattr(runner, "_accepted_report", real_build)
+    recovered = run_strict_backtest(
+        dataset_manifest=manifest,
+        protocol_path=protocol,
+        as_of=days[4].isoformat(),
+        out_dir=out,
+        rscript=RSCRIPT or "Rscript",
+    )
+    assert recovered["evidence"]["run_status"] == "exact_retry"
+    assert recovered["strategy_end_state"]["ending_receivables_cents"] != "0"
 
 
 def test_historical_retry_keeps_newer_accepted_provenance_and_horizon(tmp_path: Path) -> None:

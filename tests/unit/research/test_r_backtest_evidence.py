@@ -477,6 +477,7 @@ def test_small_sample_summary_is_explicitly_descriptive_and_ineligible() -> None
         "block_length": 2,
         "bootstrap_n": 1000,
         "seed": 17,
+        "bootstrap_seed": 17,
         "mean_daily_net_excess": pytest.approx(0.0015),
         "ci_low": None,
         "ci_high": None,
@@ -503,6 +504,31 @@ def test_equal_control_excess_has_deterministic_zero_block_interval() -> None:
     assert first["ci_low"] == 0.0
     assert first["ci_high"] == 0.0
     assert first["promotion_eligible"] is False
+
+
+@pytest.mark.parametrize(
+    ("seed", "bootstrap_seed"),
+    [(-1, 2**32 - 1), (2**32, 0)],
+)
+def test_bootstrap_maps_arbitrary_signed_protocol_seed_without_losing_original(
+    seed: int, bootstrap_seed: int
+) -> None:
+    rows = [
+        _paired(
+            (date(2026, 2, 1) + timedelta(days=offset)).isoformat(),
+            0.001 + offset / 100_000,
+            0.0005,
+        )
+        for offset in range(30)
+    ]
+
+    summary = paired_summary(rows, block_length=5, seed=seed)
+
+    assert summary["status"] == "descriptive"
+    assert summary["seed"] == seed
+    assert summary["bootstrap_seed"] == bootstrap_seed
+    assert summary["ci_low"] is not None
+    assert summary["ci_high"] is not None
 
 
 def test_minimum_sample_is_twice_a_long_block() -> None:

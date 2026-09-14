@@ -676,6 +676,7 @@ def paired_summary(rows: object, *, block_length: int, seed: int) -> dict[str, o
         _fail("block_length must be a positive integer")
     if isinstance(seed, bool) or not isinstance(seed, int):
         _fail("seed must be an integer")
+    bootstrap_seed = seed % (2**32)
     clean_rows = _validated_rows(rows, require_nonempty=False)
     excess_values: list[float] = []
     for row in clean_rows:
@@ -705,7 +706,10 @@ def paired_summary(rows: object, *, block_length: int, seed: int) -> dict[str, o
     if sufficient:
         with np.errstate(over="ignore", invalid="ignore"):
             draws = circular_block_bootstrap_means(
-                excess, block_len=block_length, bootstrap_n=_BOOTSTRAP_N, seed=seed
+                excess,
+                block_len=block_length,
+                bootstrap_n=_BOOTSTRAP_N,
+                seed=bootstrap_seed,
             )
         if draws is None:  # impossible after the count gate; fail closed if changed
             _fail("block bootstrap could not summarize validated paired returns")
@@ -725,6 +729,7 @@ def paired_summary(rows: object, *, block_length: int, seed: int) -> dict[str, o
         "block_length": block_length,
         "bootstrap_n": _BOOTSTRAP_N,
         "seed": seed,
+        "bootstrap_seed": bootstrap_seed,
         "mean_daily_net_excess": mean_daily_net_excess,
         "ci_low": ci_low,
         "ci_high": ci_high,

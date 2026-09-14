@@ -235,28 +235,28 @@ def _total_return(dataset: StrictDataset, security_id: str, previous_day: date, 
     late = next((action for action in actions if action.known_from > day), None)
     if late is not None:
         _fail(f"{late.kind} for {security_id!r} on {day} is not knowable at that close")
-    ratio = Decimal(1)
-    cash = Decimal(0)
-    terminal: CorporateAction | None = None
-    for action in actions:
-        if action.kind == "split":
-            assert action.ratio is not None
-            ratio *= action.ratio
-        elif action.kind == "terminal":
-            terminal = action
-        elif action.kind == "dividend":
-            assert action.amount_cents is not None
-            cash += action.amount_cents
-    if terminal is not None:
-        assert terminal.amount_cents is not None
-        end_value = ratio * (terminal.amount_cents + cash)
-    else:
-        current = _required_bar(dataset, security_id, day)
-        if current.close_cents is None or current.close_cents <= 0:
-            _fail(f"missing required current close for {security_id!r} on {day}")
-        end_value = ratio * (current.close_cents + cash)
     with localcontext() as context:
         context.prec = 50
+        ratio = Decimal(1)
+        cash = Decimal(0)
+        terminal: CorporateAction | None = None
+        for action in actions:
+            if action.kind == "split":
+                assert action.ratio is not None
+                ratio *= action.ratio
+            elif action.kind == "terminal":
+                terminal = action
+            elif action.kind == "dividend":
+                assert action.amount_cents is not None
+                cash += action.amount_cents
+        if terminal is not None:
+            assert terminal.amount_cents is not None
+            end_value = ratio * (terminal.amount_cents + cash)
+        else:
+            current = _required_bar(dataset, security_id, day)
+            if current.close_cents is None or current.close_cents <= 0:
+                _fail(f"missing required current close for {security_id!r} on {day}")
+            end_value = ratio * (current.close_cents + cash)
         result = end_value / previous.close_cents - 1
     return float(result)
 
@@ -455,6 +455,7 @@ def _pending(result: ReplayResult) -> list[dict[str, object]]:
 def _result_state(result: ReplayResult) -> dict[str, object]:
     return {
         "ending_holdings": result.ending_holdings,
+        "ending_receivables_cents": result.rows[-1]["receivables_cents"],
         "pending_decisions": _pending(result),
         "marked_not_liquidated": True,
     }
@@ -630,6 +631,10 @@ def run_strict_backtest(
         costs=protocol.costs,
     )
     rows = _paired_rows(strategy_result, benchmark_result, expected_days)
+    # Validate every failure-prone statistical prerequisite before the evidence
+    # ledger's single commit point. The accepted report recomputes from its
+    # authoritative tip because a historical retry may request an older prefix.
+    paired_summary(rows, block_length=protocol.block_length, seed=protocol.seed)
     parameters = {
         "schema_version": 1,
         "dataset_provenance": dataset.provenance,
@@ -662,26 +667,32 @@ def run_strict_backtest(
                 },
                 rows=rows,
             )
-            ledger = _read_json(str(receipt["ledger_path"]), label="accepted evidence ledger")
-            requested = {
-                "as_of": as_of,
-                "dataset_hash": dataset.manifest_hash,
-                "output_hash": output_hash,
-                "run_id": receipt["run_id"],
-                "run_status": receipt["run_status"],
-                "n_input_observations": receipt["n_input_observations"],
-            }
-            report = _accepted_report(
-                ledger=ledger,
-                receipt=receipt,
-                requested=requested,
-                protocol=protocol,
-            )
-            report_path = Path(str(report["report_path"]))
+            try:
+                ledger = _read_json(str(receipt["ledger_path"]), label="accepted evidence ledger")
+                requested = {
+                    "as_of": as_of,
+                    "dataset_hash": dataset.manifest_hash,
+                    "output_hash": output_hash,
+                    "run_id": receipt["run_id"],
+                    "run_status": receipt["run_status"],
+                    "n_input_observations": receipt["n_input_observations"],
+                }
+                report = _accepted_report(
+                    ledger=ledger,
+                    receipt=receipt,
+                    requested=requested,
+                    protocol=protocol,
+                )
+                report_path = Path(str(report["report_path"]))
+                rendered_report = (
+                    json.dumps(report, sort_keys=True, indent=2, allow_nan=False) + "\n"
+                )
+            except Exception as exc:  # noqa: BLE001 — classify any post-commit build fault
+                _fail(f"evidence ledger committed but derived report build failed: {exc}")
             try:
                 atomic_write_text(
                     report_path,
-                    json.dumps(report, sort_keys=True, indent=2, allow_nan=False) + "\n",
+                    rendered_report,
                 )
             except OSError as exc:
                 _fail(f"evidence ledger committed but derived report publication failed: {exc}")

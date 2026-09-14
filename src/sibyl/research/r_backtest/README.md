@@ -138,11 +138,20 @@ evidence/bootstrap/atomic-write implementations, and Python/R/NumPy/PyArrow/
 jsonlite/RNG versions. Dataset snapshot and `as_of` belong to each run, so an
 ordinary extension does not manufacture a new experiment identity.
 
+The original signed integer protocol `seed` remains identity- and
+provenance-bearing. R derives its decision-date seed from that full decimal
+integer. The NumPy bootstrap has a narrower seed domain, so the report also
+records `bootstrap_seed = seed % 2**32`; this deterministic adapter does not
+replace or truncate the original protocol seed.
+
 ## Conventions and limits
 
 - Information through close D produces a target for the next canonical open.
   `{}` is an explicit move to cash; an absent target means hold. The last close's
-  decision remains pending, with no forced liquidation.
+  decision remains pending, with no forced liquidation. Each accepted strategy
+  and control end state records ending holdings, ending receivables in cents,
+  and pending decisions; a later-payment dividend or terminal entitlement is
+  therefore not hidden merely because ending shares are zero.
 - Membership and terminal-event filtering are as-known at the decision close.
   `known_from` and `effective_to_known_from` identify the first usable decision
   session, not an unqualified publication date. A later-learned departure is not
@@ -169,6 +178,10 @@ ordinary extension does not manufacture a new experiment identity.
   randomization test. Block-bootstrap intervals are descriptive and appear only
   at sufficient sample size. Reexecuted historical data is not untouched
   confirmation, and unlogged human trials are not censused.
+- Summary prerequisites are evaluated before the authoritative ledger commit.
+  A remaining report-build or report-write failure after commit is explicitly
+  classified, preserves the prior report and accepted evidence, and is repaired
+  by an idempotent retry without recounting observations.
 
 See also: [`../../../../r_strategies/CONTRACT.md`](../../../../r_strategies/CONTRACT.md)
 and the [binding design](../../../../docs/superpowers/specs/2026-09-14-rstrat-strict-reliability-design.md).
