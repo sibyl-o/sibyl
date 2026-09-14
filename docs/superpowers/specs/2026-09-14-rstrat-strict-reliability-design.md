@@ -202,6 +202,11 @@ Its observation is a paired daily net return, never a weekly cumulative PSR.
   descriptive confidence interval when enough observations exist (at least 30
   and at least twice the selected block length); otherwise report insufficient
   sample. Do not infer a promotion threshold or treat neighboring days as iid.
+  Preserve the signed-integer protocol seed in identity/provenance. The reused
+  bootstrap RNG receives `seed modulo 2**32`; report that derived seed as well.
+  Distinct protocol seeds may share a bootstrap stream, never independent
+  historical observations. Validate summary prerequisites before evidence
+  commit and explicitly identify any remaining post-commit report-build failure.
 - All output claims are `accounting_validated` / `descriptive`, with
   `promotion_eligible: false`. Historical runs do not become untouched data by
   being reexecuted. Future confirmatory gates require a separate locked protocol.

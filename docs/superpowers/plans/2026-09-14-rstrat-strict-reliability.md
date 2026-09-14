@@ -256,8 +256,15 @@ documentation and testable usage contract.
 - [ ] Document exact JSON manifest/protocol examples, synthetic versus authentic
   data, raw+cashflow convention, explicit daily financing/slippage assumptions,
   historical descriptive scope, missing-data remediation and all open limits.
-- [ ] Run changed-area suite, Ruff/mypy, all R parse, roster/doc sync, pre-push
-  checks. Commit scoped files and write report. Controller dispatches whole-branch
-  independent review and verifies the remote draft/raold-only/unmerged state.
-  Worker owns focused tests and documentation checks; controller owns the final
-  broad suite and full pre-push run so they are not needlessly duplicated.
+- [ ] Run the focused changed-area suite, Ruff/mypy, all R parse and roster/doc
+  sync checks. Commit scoped files and write the implementation report.
+
+## Controller verification and draft handoff
+
+After task review, the controller owns the final whole-branch independent and
+panel reviews, broader research/scripts suite and full `just pre-push` run.
+Record exact verification output and explicitly disclose reproducible baseline
+failures. This split avoids duplicating broad runs during task implementation.
+Publish a separate draft PR, verify its remote SHA and raold-only authorship,
+and verify both PRs remain unmerged with automatic merging disabled. The PR
+body carries final verification results; publication does not authorize a merge.
