@@ -1,11 +1,19 @@
 # R strategy contract
 
-R-authored continuous-PnL strategies that feed the `StrategyTournament` (PSR/DSR
-scoring → autonomous paper→shadow promotion). The Python harness
-`sibyl.research.r_strategy_runner` invokes each one and scores its output.
+This file records the root-level legacy continuous-PnL contract. The Python
+harness `sibyl.research.r_strategy_runner` invokes each script and may score its
+output into the historical `rstrat` leaderboard.
 
-This is **paper / research only** — it produces a return series for the flywheel
-to learn from. Nothing here routes capital.
+This is **exploratory research only**. Nothing here routes capital, and automatic
+promotion is refused both in `scripts/run_r_strategies.py` and at the generic
+`rstrat` tournament-domain boundary, regardless of score or caller request.
+Existing registry labels are preserved rather than retroactively migrated.
+
+The separately validated references under `strict/` do not implement this
+gross-return JSONL contract and are not discovered by the legacy runner. They
+emit target decisions for the shared Python accounting engine described in
+[`src/sibyl/research/r_backtest/README.md`](../src/sibyl/research/r_backtest/README.md).
+Strict output is also permanently research-only and non-promotable.
 
 > **Current compliance status (2026-09-14): still blocked.** This document is the
 > normative contract, but the current implementation does not satisfy every
@@ -88,10 +96,10 @@ the return series, etc.) is **forbidden**: it can silently drift from what was
 actually used to realize the return, defeating the entire point of this
 output.
 
-**Promotion eligibility.** Weights emission is **required** for promotion
-eligibility (wave-2 onward) — a sleeve without `--weights-out` support cannot
-be trusted at shadow/live gates, only paper-scored. `roster.toml` marks
-retrofitted sleeves with `weights = true`.
+**Historical promotion prerequisite.** Wave-2 required weights emission before
+the then-existing promotion gate could consider a sleeve. That gate is now
+contained: no legacy R sleeve is auto-promotion eligible. `roster.toml` still
+marks retrofitted sleeves with `weights = true` for exploratory validation.
 
 Presence is not validation. Before a run can count as promotion evidence, the
 runner must validate weight dates, finiteness, ticker keys, declared book and

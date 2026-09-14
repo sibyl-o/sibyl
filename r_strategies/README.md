@@ -1,18 +1,15 @@
 # R Strategy Suite
 
-R-authored continuous-PnL strategies that enter the autonomous **flywheel** as
-tournament challengers. Each `*.R` is intended to be a self-contained, point-in-time
-walk-forward backtest that emits a daily fractional-return series; the Python
-harness scores that series into the `rstrat` `StrategyTournament` (PSR/DSR),
-recomputes the leaderboard, and — best-effort — considers the winners for
-auto-promotion to a `shadow_production` registry label.
+R-authored research strategies with two deliberately separate paths. The
+`strict/` references emit target decisions into the validated Python replay.
+The root-level legacy sleeves remain self-contained return-series generators
+that can be scored into the historical `rstrat` leaderboard.
 
-**Paper / research only. Nothing here routes capital.** The `rstrat` tournament
-is a *synthetic measurement domain*, not one of the seven trading domains. A
-"promotion" flips a registry label that no live order path reads (the ADR-021
-"$0 by construction" flywheel-honesty truth). This suite exists so R stops being
-a fit-sidecar and becomes a first-class, self-scoring strategy *entrant* —
-letting the flywheel rank R edges alongside everything else.
+**Research only. Nothing here routes capital, and all automatic R promotion is
+refused.** Strict reports hard-code `promotion_eligible: false`; the legacy
+wrapper and the generic `rstrat` domain boundary both refuse auto-promotion and
+preserve existing registry state. Explicit operator promotion commands for
+non-R workflows are unchanged.
 
 The wire contract these scripts obey lives in [`CONTRACT.md`](CONTRACT.md) — read
 it before adding or editing a strategy.
@@ -26,6 +23,23 @@ SSA's arbitrary price-origin dependence, and the ICA/PCA description.
 failure-handling and statistical issues in that report and the
 [July full-suite audit](../docs/audits/2026-07-29-r-strategy-suite-followup.md).
 Historical PSR/DSR values are not evidence of a validated trading edge.
+
+## Strict references
+
+`strict/reference_strategies.R` contains the package-light equal-weight and
+cross-sectional-reversal target generators. It is intentionally below a
+subdirectory, outside the root-only legacy discovery path. The offline command
+`scripts/run_r_backtest.py` validates content-hashed sessions, as-known
+membership, raw prices and corporate actions; runs R under `--vanilla`; then
+replays both the strategy and its date-seeded weight-permutation control through
+the same Decimal share/cash engine. See
+[`src/sibyl/research/r_backtest/README.md`](../src/sibyl/research/r_backtest/README.md)
+for the exact manifest, protocol, accounting, and evidence contract.
+
+The strict path preserves Python's canonical security-ID order in R, writes
+numeric targets at 17-digit precision, and records the pinned R RNG behavior.
+Its ledger is historical/descriptive evidence only; passing accounting checks
+does not establish data authenticity, investment merit, or promotion eligibility.
 
 ## Components
 

@@ -180,6 +180,7 @@ Referenced elsewhere in `CLAUDE.md` but previously absent from this inventory (`
 | `install_post_merge_hook.sh` | Install the git post-merge hook that restarts stale daemons after `git pull` (run once per daemon host, e.g. gmk) | one-time gmk setup |
 | `restart_stale_daemons.sh` | Restart Sibyl daemons (user + system scope) running stale code after a `git pull`, staggered/soak-safe | post-merge hook / `/gmk` skill |
 | `run_deep_hedger_cycle.py` | Deep-hedger training cycle: calibrate → train(staging) → evaluate → gate → promote (ADR-012) | scheduled/manual deep-hedger runs |
+| `run_r_backtest.py` | Run one strict offline R reference from a content-hashed dataset manifest and locked JSON protocol; real R emits targets, Python replays reference/control and publishes a non-promotable paired-evidence report | manual research only; no DB, registry, network, or live routing |
 | `migrate_json_to_pg.py` | One-time migration of JSON-backed registries into PostgreSQL (ADR-011 PG cutover) | one-time, post `alembic upgrade head` |
 | `test_ibkr_connection.py` | Smoke-test the IBKR (IB Gateway/TWS) connection and validate the local socket | manual IBKR connectivity check |
 | `build_futures_continuous_parquet.py` | Build the continuous-futures parquet series feeding TSMOM (ADR-003 Phase 1) | manual rebuild after `cleanup_models`-class parquet loss |

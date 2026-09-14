@@ -272,7 +272,7 @@ When making code changes, keep these in sync:
   - Core systems: `src/sibyl/risk/`, `learning/`, `trading/`, `execution/`, `monitoring/`
   - Domains: `src/sibyl/domains/` (base), `nfl/`, `crypto/`, `mlb/`, `nhl/`, `weather/`, `economics/`, `equities/`, `shared/`, `nfl_props/`
   - Exchange: `src/sibyl/markets/`, `src/sibyl/exchanges/`
-  - Subsystems (Module Map rows): `src/sibyl/agents/`, `architect/`, `auditing/`, `autopilot/`, `backtesting/`, `chat_ops/`, `cli/`, `config/`, `dispatch/`, `ipc/`, `llm/`, `mcp/`, `optim/`, `positions/`, `serving/`, `supervisor/` — plus newer `compat/`, `doctor/`, `ingestion/`, `integrations/`, `models/`, `ocaml/`, `orchestration/`, `pricing/`, `push/`, `tracking/`, `trading/basis/`, and `src/sibyl/research/` (distinct from the repo-root `research/README.md` above)
+  - Subsystems (Module Map rows): `src/sibyl/agents/`, `architect/`, `auditing/`, `autopilot/`, `backtesting/`, `chat_ops/`, `cli/`, `config/`, `dispatch/`, `ipc/`, `llm/`, `mcp/`, `optim/`, `positions/`, `serving/`, `supervisor/` — plus newer `compat/`, `doctor/`, `ingestion/`, `integrations/`, `models/`, `ocaml/`, `orchestration/`, `pricing/`, `push/`, `tracking/`, `trading/basis/`, `src/sibyl/research/` (distinct from the repo-root `research/README.md` above), and `src/sibyl/research/r_backtest/`
 
 A `Stop` hook automatically reminds you to check at session end. Run `/sync` for a thorough manual audit.
 

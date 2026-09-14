@@ -4313,3 +4313,18 @@ Three open PRs reviewed and repaired against one theme: every one of them feeds 
 **CI red, triaged.** Of 5 red PRs, 4 carried verdicts predating the fix that already landed: `test_a6_derivation` timed out at the GLOBAL 60s because those runs pre-date #2092's 240s conftest (#2085's failing run was 7 hours before it merged). Since `actions/checkout` takes the merge ref on `pull_request`, `gh pr update-branch` clears them with zero code — applied to #2085 and #2066. The systemic point: **a check result has no visible age**, 16 of 18 open PRs are behind main (up to 130 commits, verdicts as old as 08-17), and GitHub renders a three-week-old red identically to a fresh one.
 
 New artifacts (all on unmerged branches): `src/sibyl/domains/equities/draw_series.py`, `scripts/harvest_equities_draws.py`, `scripts/equities_revalidate_cycle.sh`, `tests/unit/domains/equities/test_draw_series_live_hook.py`, `tests/unit/scripts/test_harvest_equities_draws.py`, `tests/unit/scripts/test_equities_revalidate_cycle.py`; panel raws at `.claude/handoff/2026-09-05/panel_{pr2113,pr2091,my2091}_raw.json`. **CLAUDE.md's module map deliberately does NOT yet list `draw_series.py` or the two scripts — they are unmerged, and the map describes main.**
+
+## Session 2026-09-14 — strict R reference reliability (unmerged draft)
+
+Draft implementation only; not shipped, merged, deployed, or run on production
+data. Added an offline strict path where real R emits equal-weight or
+cross-sectional-reversal targets and Python owns validated canonical data,
+Decimal share/cash accounting, costs, and an authoritative paired-evidence
+ledger. The reference and date-seeded weight-permutation control share one
+replay; every report is descriptive and non-promotable. The legacy R runner and
+generic `rstrat` auto-promotion entry point now refuse automatic promotion while
+preserving existing registry/state. Integration fixes enforce integer schema
+versions, combined replay coverage, known-time corporate actions, same-day
+split-plus-cash entitlements, and terminal re-entry refusal. Synthetic real-R
+tests validate mechanics only; authentic membership/actions/source provenance
+remain external inputs, not claims made by this draft.
