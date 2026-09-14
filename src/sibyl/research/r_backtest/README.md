@@ -18,7 +18,10 @@ Every report is descriptive, `accounting_validated`, and permanently
 
 The manifest uses exact schema-version-1 fields. Paths are relative to the
 manifest, and every descriptor's lowercase SHA-256 must match the referenced
-bytes. A minimal shape is:
+bytes. The snippets below illustrate schemas, not a mutually runnable dataset:
+the two-ID manifest excerpt must be expanded to at least `min_names`, and its
+calendar/prices must include the protocol's complete feature and 20-session ADV
+warm-up, evaluation horizon, and following pending-target session.
 
 ```json
 {

@@ -101,11 +101,12 @@ the then-existing promotion gate could consider a sleeve. That gate is now
 contained: no legacy R sleeve is auto-promotion eligible. `roster.toml` still
 marks retrofitted sleeves with `weights = true` for exploratory validation.
 
-Presence is not validation. Before a run can count as promotion evidence, the
-runner must validate weight dates, finiteness, ticker keys, declared book and
-leverage constraints, non-flat exposure, return-date alignment, and the
-same-pass reconciliation equation above. The current runner does not yet enforce
-all of these checks; this is an audit blocker.
+Presence is not validation. Historically, a run also needed validated weight
+dates, finiteness, ticker keys, declared book and leverage constraints,
+non-flat exposure, return-date alignment, and the same-pass reconciliation
+equation above. The legacy runner does not yet enforce all of those checks.
+They remain useful research-quality prerequisites, but satisfying them cannot
+bypass the current unconditional automatic-promotion refusal.
 
 **Book convention** (also declared per-sleeve in `roster.toml`'s `book` field):
 - `neutral` — either an explicit flat book, or a dollar-neutral book with

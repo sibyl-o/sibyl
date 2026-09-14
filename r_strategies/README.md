@@ -183,12 +183,11 @@ scripts/run_r_strategies.py::run                    ← the weekly orchestrator
         │  • discover_strategies() — every *.R except _-prefixed helpers
         │  • score_round_for_strategy_pnl → RoundResult (ic = PSR)
         │  • StrategyTournament(domain="rstrat").record_round()
-        │  • compute_leaderboard()  +  best-effort _ensure_registry_entry / auto_promote
+        │  • compute_leaderboard() + exploratory/non-promotable metadata
         ▼
 data/research/tournament_state_rstrat.json          ← accumulating PSR/DSR leaderboard
-        │
-        ▼
-(auto-promote gate) ──▶ registry `shadow_production` label  ← research-only; routes NO capital
+        ╳
+automatic promotion refused; existing registry state is not opened or changed
 ```
 
 Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
@@ -581,8 +580,9 @@ treating any `t-1` or PIT statement here as verified.
   (the `EquityDataStore` layout: `date, open, high, low, close, volume, vwap`).
   Absent on the mac dev box (0 files); populated on gmk. To dry-run locally you
   must ingest the equities price cache first.
-- **`--skip-promote`** on `run_r_strategies.py` scores rounds + recomputes the
-  leaderboard but skips the auto-promotion step (useful for a read-only backtest).
+- **`--skip-promote` is a compatibility no-op.** Automatic R promotion is
+  always refused. The legacy command is not read-only: it still writes
+  tournament rounds/state, leaderboard metadata, returns, and snapshots.
 - **Adding a strategy:** drop `<name>.R` in this dir, `source("_common.R")`, obey
   `CONTRACT.md`, add its package to `install_r_worker_deps.sh` + the CONTRACT table.
   `discover_strategies()` picks it up automatically on the next weekly run — no
@@ -594,7 +594,7 @@ treating any `t-1` or PIT statement here as verified.
 - [2026-09-14 correctness review](../docs/audits/2026-09-14-r-strategy-correctness-review.md) — draft fixes, complete file coverage and remaining research gaps
 - [2026-07-29 follow-up audit](../docs/audits/2026-07-29-r-strategy-suite-followup.md) — durable finding IDs and unresolved systemic blockers
 - `src/sibyl/research/r_strategy_runner.py` — the loud-fail subprocess adapter
-- `scripts/run_r_strategies.py` — the weekly orchestrator (discover → score → promote)
+- `scripts/run_r_strategies.py` — the weekly legacy orchestrator (discover → score → record; automatic promotion refused)
 - `src/sibyl/research/strategy_tournament.py` — PSR/DSR `StrategyTournament`
 - `deploy/systemd-user/sibyl-r-strategies.{service,timer}` — the weekly driver
 - `scripts/install_r_worker_deps.sh` · `scripts/verify_r_worker_libs.py` — R package provisioning
