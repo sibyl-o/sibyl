@@ -540,7 +540,7 @@ def _load_actions(
         label="corporate_actions",
     )
     actions: list[CorporateAction] = []
-    event_keys: set[tuple[str, date]] = set()
+    event_keys: set[tuple[str, date, str]] = set()
     for index, row in enumerate(rows, start=1):
         kind = row.get("kind")
         if not isinstance(kind, str):
@@ -577,10 +577,10 @@ def _load_actions(
                 f"corporate action row {index} event date is absent from "
                 "the session calendar"
             )
-        event_key = (security_id, day)
+        event_key = (security_id, day, kind)
         if event_key in event_keys:
             _fail(
-                f"ambiguous same-day corporate actions for {security_id!r} on {day}"
+                f"duplicate {kind} corporate action for {security_id!r} on {day}"
             )
         event_keys.add(event_key)
         known_from = _iso_date(
@@ -752,10 +752,7 @@ def load_dataset(manifest_path: str | Path) -> StrictDataset:
         label="dataset manifest",
     )
     _exact_fields(manifest, _MANIFEST_FIELDS, label="dataset manifest")
-    if (
-        manifest["schema_version"] != 1
-        or isinstance(manifest["schema_version"], bool)
-    ):
+    if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
         _fail("dataset manifest schema_version must be 1")
     universe_id = _nonempty_string(
         manifest["universe_id"], label="universe_id"

@@ -722,3 +722,74 @@ def test_row_nested_shapes_are_json_compatible_decimal_strings() -> None:
         "close_price_cents": "1000",
         "market_value_cents": "100000",
     }
+
+
+@pytest.mark.parametrize("terminal_day", [D0, D1, D2])
+def test_terminal_security_cannot_be_reentered_on_or_after_termination(
+    terminal_day: date,
+) -> None:
+    """A stale membership row or quote must not resurrect a terminated ID."""
+
+    terminal = CorporateAction(
+        "A",
+        terminal_day,
+        "terminal",
+        terminal_day,
+        amount_cents=Decimal("1200"),
+        payment_date=terminal_day,
+    )
+    dataset = _dataset(days=(D0, D1, D2, D3), actions=(terminal,))
+    decision_day = D1 if terminal_day <= D1 else D2
+    fill_day = D2 if decision_day == D1 else D3
+
+    with pytest.raises(
+        BacktestValidationError,
+        match=rf"terminated security 'A'.*{fill_day.isoformat()}",
+    ):
+        _run(
+            dataset,
+            (TargetDecision(decision_day, {"A": Decimal(1)}),),
+            start=decision_day,
+            end=fill_day,
+        )
+
+
+@pytest.mark.parametrize("kind", ["split", "dividend", "terminal"])
+def test_required_later_known_action_is_not_booked_retrospectively(kind: str) -> None:
+    """A held-name event with future knowledge cannot establish today's NAV."""
+
+    kwargs: dict[str, object]
+    if kind == "split":
+        kwargs = {"ratio": Decimal(2)}
+    else:
+        kwargs = {"amount_cents": Decimal(100), "payment_date": D3}
+    action = CorporateAction("A", D2, kind, D3, **kwargs)  # type: ignore[arg-type]
+    dataset = _dataset(actions=(action,))
+
+    with pytest.raises(BacktestValidationError, match="not knowable until 2026-03-10"):
+        _run(
+            dataset,
+            (TargetDecision(D0, {"A": Decimal(1)}),),
+            start=D1,
+            end=D2,
+        )
+
+
+def test_cash_only_replay_cannot_escape_combined_dataset_coverage() -> None:
+    dataset = replace(_dataset(), coverage_end=D1)
+
+    with pytest.raises(BacktestValidationError, match="outside dataset coverage"):
+        _run(dataset, (), start=D2, end=D2)
+
+
+@pytest.mark.parametrize("bad_version", [1.0, True])
+def test_replay_provenance_schema_version_requires_nonbool_integer_one(
+    bad_version: object,
+) -> None:
+    dataset = replace(
+        _dataset(),
+        provenance={**_dataset().provenance, "schema_version": bad_version},
+    )
+
+    with pytest.raises(BacktestValidationError, match="schema version"):
+        _run(dataset, (), start=D1, end=D1)

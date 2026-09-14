@@ -218,7 +218,10 @@ def _validate_book(
 def _validate_dataset_provenance(dataset: StrictDataset) -> None:
     if set(dataset.provenance) != _PROVENANCE_FIELDS:
         _fail("dataset provenance is missing or has an unexpected shape")
-    if dataset.provenance["schema_version"] != 1:
+    if (
+        type(dataset.provenance["schema_version"]) is not int
+        or dataset.provenance["schema_version"] != 1
+    ):
         _fail("dataset provenance has an unsupported schema version")
     if dataset.provenance["price_basis"] != "raw":
         _fail("dataset provenance must declare raw prices")
@@ -313,6 +316,11 @@ def _apply_actions(
         ),
     ):
         shares = holdings.get(action.security_id, Decimal(0))
+        if shares != 0 and action.known_from > action.day:
+            _fail(
+                f"{action.kind} for held security {action.security_id!r} on "
+                f"{action.day} was not knowable until {action.known_from}"
+            )
         if action.kind == "split":
             if action.ratio is None or action.ratio <= 0:
                 _fail(f"split for {action.security_id!r} lacks a positive ratio")
@@ -452,6 +460,21 @@ def _execute_target(
                 f"target {security_id!r} lacks actual effective membership on "
                 f"{fill_session.day}"
             )
+        terminal = next(
+            (
+                action
+                for action in dataset.actions
+                if action.security_id == security_id
+                and action.kind == "terminal"
+                and action.day <= fill_session.day
+            ),
+            None,
+        )
+        if terminal is not None:
+            _fail(
+                f"target references terminated security {security_id!r} on "
+                f"{fill_session.day} (terminal event {terminal.day})"
+            )
 
     old_values = _marked_values(dataset, holdings, fill_session.day, "open")
     for security_id in weights:
@@ -561,6 +584,13 @@ def replay_target_book(
         if start > end:
             _fail("start must not be after end")
         if (
+            start < dataset.coverage_start
+            or start > dataset.coverage_end
+            or end < dataset.coverage_start
+            or end > dataset.coverage_end
+        ):
+            _fail("replay start/end are outside dataset coverage")
+        if (
             isinstance(capital_base_cents, bool)
             or not isinstance(capital_base_cents, int)
             or capital_base_cents <= 0
@@ -596,6 +626,11 @@ def replay_target_book(
                 _fail(f"duplicate decision for {decision.day}")
             if decision.day not in session_index:
                 _fail(f"decision {decision.day} is not a canonical session")
+            if (
+                decision.day < dataset.coverage_start
+                or decision.day > dataset.coverage_end
+            ):
+                _fail(f"decision {decision.day} is outside dataset coverage")
             if session_index[decision.day] > end_index:
                 _fail(f"decision {decision.day} is after replay end")
             _validate_book(decision, book=book, max_gross=gross_cap)

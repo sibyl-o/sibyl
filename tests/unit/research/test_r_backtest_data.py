@@ -227,6 +227,99 @@ def test_valid_raw_price_manifest_loads_frozen_boundary(tmp_path: Path) -> None:
     }
 
 
+@pytest.mark.parametrize("bad_version", [1.0, True])
+def test_manifest_schema_version_requires_nonbool_integer_one(
+    tmp_path: Path, bad_version: object
+) -> None:
+    manifest_path = make_dataset(tmp_path)
+    manifest = json.loads(manifest_path.read_text())
+    manifest["schema_version"] = bad_version
+    manifest_path.write_text(json.dumps(manifest))
+
+    with pytest.raises(BacktestValidationError, match="schema_version must be 1"):
+        load_dataset(manifest_path)
+
+
+def test_loaded_same_day_split_then_dividend_composes_in_replay(tmp_path: Path) -> None:
+    """Distinct same-day action kinds are valid and use post-split shares."""
+
+    manifest_path = make_dataset(tmp_path)
+    _replace_jsonl(
+        manifest_path,
+        "corporate_actions",
+        [
+            {
+                "security_id": "sec-a",
+                "date": "2024-01-04",
+                "kind": "split",
+                "known_from": "2024-01-04",
+                "ratio": 2,
+            },
+            {
+                "security_id": "sec-a",
+                "date": "2024-01-04",
+                "kind": "dividend",
+                "known_from": "2024-01-04",
+                "amount_cents": 100,
+                "payment_date": "2024-01-04",
+            },
+        ],
+    )
+    _replace_prices(
+        manifest_path,
+        "sec-a",
+        [
+            {
+                "date": date(2024, 1, 2),
+                "open": 10.0,
+                "high": 10.0,
+                "low": 10.0,
+                "close": 10.0,
+                "volume": 1_000_000.0,
+            },
+            {
+                "date": date(2024, 1, 3),
+                "open": 10.0,
+                "high": 10.0,
+                "low": 10.0,
+                "close": 10.0,
+                "volume": 1_000_000.0,
+            },
+            {
+                "date": date(2024, 1, 4),
+                "open": 5.0,
+                "high": 5.0,
+                "low": 5.0,
+                "close": 5.0,
+                "volume": 1_000_000.0,
+            },
+        ],
+    )
+    dataset = load_dataset(manifest_path)
+
+    from sibyl.research.r_backtest.accounting import (
+        CostSpec,
+        TargetDecision,
+        replay_target_book,
+    )
+
+    result = replay_target_book(
+        dataset,
+        (TargetDecision(date(2024, 1, 2), {"sec-a": Decimal(1)}),),
+        start=date(2024, 1, 3),
+        end=date(2024, 1, 4),
+        capital_base_cents=100_000,
+        book="long_only",
+        max_gross=1,
+        costs=CostSpec(),
+    )
+
+    assert len(dataset.actions) == 2
+    assert result.rows[-1]["cash_cents"] == "20000"
+    assert result.rows[-1]["holdings"]["sec-a"]["shares"] == "200"
+    assert result.rows[-1]["nav_cents"] == "120000"
+
+
 def test_changed_price_bytes_are_rejected(tmp_path: Path) -> None:
     manifest = make_dataset(tmp_path)
     mutate_price_file(tmp_path / "prices/A.parquet")
@@ -778,18 +871,18 @@ def test_valid_action_types_convert_money_to_decimal_cents(tmp_path: Path) -> No
     )
 
 
-def test_ambiguous_same_day_actions_fail(tmp_path: Path) -> None:
+def test_duplicate_same_kind_same_day_actions_fail(tmp_path: Path) -> None:
     manifest = make_dataset(tmp_path)
     _replace_jsonl(
         manifest,
         "corporate_actions",
         [
             {"security_id": "sec-a", "date": "2024-01-02", "kind": "split", "known_from": "2024-01-02", "ratio": 2},
-            {"security_id": "sec-a", "date": "2024-01-02", "kind": "dividend", "known_from": "2024-01-02", "amount_cents": 5, "payment_date": "2024-01-03"},
+            {"security_id": "sec-a", "date": "2024-01-02", "kind": "split", "known_from": "2024-01-02", "ratio": 3},
         ],
     )
 
-    with pytest.raises(BacktestValidationError, match="ambiguous"):
+    with pytest.raises(BacktestValidationError, match="duplicate split"):
         load_dataset(manifest)
 
 
