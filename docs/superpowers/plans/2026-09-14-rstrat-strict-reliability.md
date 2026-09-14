@@ -58,6 +58,11 @@ with `date`, `gross_return`, `net_return`, `nav_cents`, `cash_cents`,
 `financing_cost_cents`, `trades`, `holdings`, `decision`, `status`.
 `ReplayResult.pending_decisions` and `ending_holdings` preserve unexecuted/end state.
 Money/quantities in JSON are Decimal strings. Empty start book is cash.
+For R numeric output, use the typed
+`TargetDecision.from_r_floats(day, weights: Mapping[str, float])` factory.
+The normal constructor requires Decimal weights without tolerance; the factory
+stores Decimal weights and preserves the documented float-origin aggregate
+tolerance. Do not mix exact Decimal and float inputs.
 
 Evidence exports `experiment_id(definition) -> str`,
 `append_evidence(root, *, definition, run, rows) -> dict`, and
