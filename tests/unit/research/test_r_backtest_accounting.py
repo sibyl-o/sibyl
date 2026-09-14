@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import textwrap
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal, getcontext, localcontext
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -276,7 +281,7 @@ def test_target_does_not_reallocate_a_missing_fill_or_departed_name() -> None:
         )
 
 
-def test_split_is_nav_neutral_and_precedes_entitlement() -> None:
+def test_split_is_nav_neutral() -> None:
     action = CorporateAction("A", D2, "split", D2, ratio=Decimal("2"))
     bars = {"A": {D0: _bar(), D1: _bar(), D2: _bar("500", "500")}}
     result = _run(
@@ -485,6 +490,90 @@ def test_replay_is_independent_of_and_does_not_mutate_caller_decimal_context() -
     assert getcontext().prec == original_precision
 
 
+def test_serialized_rows_are_identical_across_process_hash_seeds() -> None:
+    source_root = Path(__file__).parents[3] / "src"
+    script = textwrap.dedent(
+        """
+        import json
+        from datetime import date, datetime, timezone
+        from decimal import Decimal as D, localcontext
+
+        from sibyl.research.r_backtest.accounting import CostSpec, TargetDecision, replay_target_book
+        from sibyl.research.r_backtest.data import MarketSession, Membership, PriceBar, StrictDataset
+
+        days = (date(2026, 1, 5), date(2026, 1, 6), date(2026, 1, 7))
+        sessions = tuple(
+            MarketSession(
+                day,
+                datetime(day.year, day.month, day.day, 14, 30, tzinfo=timezone.utc),
+                datetime(day.year, day.month, day.day, 21, 0, tzinfo=timezone.utc),
+            )
+            for day in days
+        )
+        ids = tuple(str(index) for index in range(37))
+        prices = {}
+        for index, security_id in enumerate(ids):
+            last = D(1000) + D(index) * D("123.45678901234567890123456789")
+            prices[security_id] = {
+                days[0]: PriceBar(D(1000), D(1000), D(1000), D(1000), D("1e12")),
+                days[1]: PriceBar(D(1000), D(1000), D(1000), D(1000), D("1e12")),
+                days[2]: PriceBar(last, last, last, last, D("1e12")),
+            }
+        membership = tuple(
+            Membership(security_id, security_id, days[0], None, days[0], None)
+            for security_id in ids
+        )
+        dataset = StrictDataset(
+            "determinism",
+            sessions,
+            prices,
+            membership,
+            (),
+            "0" * 64,
+            days[0],
+            days[-1],
+            {
+                "schema_version": 1,
+                "provider": "unit fixture",
+                "price_basis": "raw",
+                "generated_at": "2026-01-01T00:00:00+00:00",
+                "sessions_source": "fixture",
+                "membership_source": "fixture",
+                "corporate_actions_source": "fixture",
+            },
+        )
+        weights = {security_id: D("0.01") for security_id in ids[:-1]}
+        weights[ids[-1]] = D("0.64")
+        result = replay_target_book(
+            dataset,
+            (TargetDecision(days[0], weights), TargetDecision(days[1], weights)),
+            start=days[1],
+            end=days[2],
+            capital_base_cents=100000,
+            book="long_only",
+            max_gross=1,
+            costs=CostSpec(per_side_bps=D(1000), slippage_bps=D(1000)),
+        )
+        print(json.dumps(result.rows, sort_keys=True, separators=(",", ":")))
+        """
+    )
+    outputs = []
+    for seed in ("1", "2", "3"):
+        environment = os.environ.copy()
+        environment["PYTHONHASHSEED"] = seed
+        environment["PYTHONPATH"] = str(source_root)
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+        outputs.append(completed.stdout)
+
+    assert outputs[0] == outputs[1] == outputs[2]
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -525,6 +614,42 @@ def test_book_constraints_fail(
         )
 
 
+def test_exact_decimal_decision_does_not_inherit_tolerance_from_a_float() -> None:
+    with pytest.raises(BacktestValidationError, match="from_r_floats"):
+        TargetDecision(
+            D0,
+            {"A": Decimal("-0.0000000000001"), "B": 0.5},  # type: ignore[dict-item]
+        )
+
+
+def test_r_float_factory_stores_decimals_and_allows_only_aggregate_tolerance() -> None:
+    decision = TargetDecision.from_r_floats(
+        D0,
+        {"A": 0.5000000000001, "B": -0.5},
+    )
+
+    assert decision.weights == {
+        "A": Decimal("0.5000000000001"),
+        "B": Decimal("-0.5"),
+    }
+    assert all(isinstance(value, Decimal) for value in decision.weights.values())
+    result = _run(
+        _dataset(),
+        (decision,),
+        book="neutral",
+        max_gross=1,
+    )
+    assert result.ending_holdings
+
+
+def test_r_float_factory_rejects_mixed_exact_decimal_input() -> None:
+    with pytest.raises(BacktestValidationError, match="R-float"):
+        TargetDecision.from_r_floats(
+            D0,
+            {"A": 0.5, "B": Decimal("-0.5")},  # type: ignore[dict-item]
+        )
+
+
 def test_nonpositive_nav_fails_loudly() -> None:
     action = CorporateAction(
         "A", D2, "dividend", D2, amount_cents=Decimal("3000"), payment_date=D3
@@ -533,6 +658,32 @@ def test_nonpositive_nav_fails_loudly() -> None:
         _run(
             _dataset(days=(D0, D1, D2), actions=(action,)),
             (TargetDecision(D0, {"A": Decimal("-0.5"), "B": Decimal("0.5")}),),
+            end=D2,
+            book="neutral",
+            max_gross=1,
+        )
+
+
+def test_hold_only_session_fails_when_opening_nav_is_nonpositive() -> None:
+    bars = {
+        "A": {
+            D0: _bar(),
+            D1: _bar(),
+            D2: _bar("4000", "1000"),
+        },
+        "B": {D0: _bar(), D1: _bar(), D2: _bar()},
+    }
+    dataset = _dataset(days=(D0, D1, D2), bars=bars)
+
+    with pytest.raises(BacktestValidationError, match="opening NAV"):
+        _run(
+            dataset,
+            (
+                TargetDecision(
+                    D0,
+                    {"A": Decimal("-0.5"), "B": Decimal("0.5")},
+                ),
+            ),
             end=D2,
             book="neutral",
             max_gross=1,

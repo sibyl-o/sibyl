@@ -61,12 +61,17 @@ def _decimal_string(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
-class _DecisionWeights(dict[str, Decimal]):
-    """Normalized weights retaining whether Decimal conversion began at float."""
+class _ValidatedWeights(dict[str, Decimal]):
+    """Decimal weights plus the explicitly authorized aggregate tolerance."""
 
-    def __init__(self, *, converted_from_float: bool) -> None:
-        super().__init__()
-        self.converted_from_float = converted_from_float
+    def __init__(
+        self,
+        values: Mapping[str, Decimal] | None = None,
+        *,
+        aggregate_tolerance: Decimal = Decimal(0),
+    ) -> None:
+        super().__init__({} if values is None else values)
+        self.aggregate_tolerance = aggregate_tolerance
 
 
 @dataclass(frozen=True)
@@ -120,21 +125,53 @@ class TargetDecision:
             _fail("decision day must be a date")
         if not isinstance(self.weights, Mapping):
             _fail("decision weights must be a mapping")
-        normalized = _DecisionWeights(
-            converted_from_float=any(
-                isinstance(value, float) for value in self.weights.values()
-            )
-        )
+        normalized = _ValidatedWeights()
         for security_id, raw_weight in self.weights.items():
             if not isinstance(security_id, str) or not security_id.strip():
                 _fail("decision security IDs must be nonempty strings")
+            if not isinstance(raw_weight, Decimal):
+                _fail(
+                    "decision weights must be Decimal; use from_r_floats for "
+                    "an R numeric vector"
+                )
             weight = _decimal(
                 raw_weight, label=f"decision weight for {security_id!r}"
             )
-            if isinstance(raw_weight, float) and abs(weight) <= _WEIGHT_TOLERANCE:
-                weight = Decimal(0)
             normalized[security_id] = weight
         object.__setattr__(self, "weights", normalized)
+
+    @classmethod
+    def from_r_floats(
+        cls, day: date, weights: Mapping[str, float]
+    ) -> TargetDecision:
+        """Convert one R numeric target vector to stored Decimal weights.
+
+        R numerics cross the process boundary as binary floats. This factory is
+        the only path that grants the documented aggregate ``1e-12`` conversion
+        tolerance; the regular constructor remains exact-Decimal-only.
+        """
+
+        if not isinstance(weights, Mapping):
+            _fail("R-float decision weights must be a mapping")
+        converted: dict[str, Decimal] = {}
+        for security_id, raw_weight in weights.items():
+            if not isinstance(raw_weight, float):
+                _fail("R-float decision weights must contain only floats")
+            value = _decimal(
+                raw_weight, label=f"R-float decision weight for {security_id!r}"
+            )
+            if abs(value) <= _WEIGHT_TOLERANCE:
+                value = Decimal(0)
+            converted[security_id] = value
+        decision = cls(day, converted)
+        object.__setattr__(
+            decision,
+            "weights",
+            _ValidatedWeights(
+                converted, aggregate_tolerance=_WEIGHT_TOLERANCE
+            ),
+        )
+        return decision
 
 
 @dataclass(frozen=True)
@@ -155,11 +192,12 @@ class _Receivable:
 def _validate_book(
     decision: TargetDecision, *, book: str, max_gross: Decimal
 ) -> None:
-    weights = tuple(decision.weights.values())
+    weights = tuple(
+        decision.weights[security_id] for security_id in sorted(decision.weights)
+    )
     tolerance = (
-        _WEIGHT_TOLERANCE
-        if isinstance(decision.weights, _DecisionWeights)
-        and decision.weights.converted_from_float
+        decision.weights.aggregate_tolerance
+        if isinstance(decision.weights, _ValidatedWeights)
         else Decimal(0)
     )
     gross = sum((abs(weight) for weight in weights), Decimal(0))
@@ -249,7 +287,14 @@ def _accrual(
 
 
 def _receivables_total(receivables: Sequence[_Receivable]) -> Decimal:
-    return sum((item.amount_cents for item in receivables), Decimal(0))
+    ordered = sorted(
+        receivables, key=lambda item: (item.payment_date, item.amount_cents)
+    )
+    return sum((item.amount_cents for item in ordered), Decimal(0))
+
+
+def _security_value_total(values: Mapping[str, Decimal]) -> Decimal:
+    return sum((values[security_id] for security_id in sorted(values)), Decimal(0))
 
 
 def _apply_actions(
@@ -258,7 +303,15 @@ def _apply_actions(
     holdings: dict[str, Decimal],
     receivables: list[_Receivable],
 ) -> None:
-    for action in sorted(actions, key=lambda item: item.kind != "split"):
+    for action in sorted(
+        actions,
+        key=lambda item: (
+            item.kind != "split",
+            item.security_id,
+            item.kind,
+            item.payment_date or item.day,
+        ),
+    ):
         shares = holdings.get(action.security_id, Decimal(0))
         if action.kind == "split":
             if action.ratio is None or action.ratio <= 0:
@@ -279,7 +332,9 @@ def _settle_receivables(
     day: date, receivables: list[_Receivable], cash: Decimal
 ) -> Decimal:
     unsettled: list[_Receivable] = []
-    for item in receivables:
+    for item in sorted(
+        receivables, key=lambda value: (value.payment_date, value.amount_cents)
+    ):
         if item.payment_date <= day:
             cash += item.amount_cents
         else:
@@ -296,7 +351,7 @@ def _marked_values(
 ) -> dict[str, Decimal]:
     return {
         security_id: shares * _required_price(dataset, security_id, day, field)
-        for security_id, shares in holdings.items()
+        for security_id, shares in sorted(holdings.items())
         if shares != 0
     }
 
@@ -311,7 +366,7 @@ def _solve_post_cost_nav(
     if transaction_rate == 0:
         return pre_nav
 
-    security_ids = frozenset(weights) | frozenset(old_values)
+    security_ids = sorted(frozenset(weights) | frozenset(old_values))
 
     def residual(candidate: Decimal) -> Decimal:
         turnover = sum(
@@ -329,7 +384,10 @@ def _solve_post_cost_nav(
     low = Decimal(0)
     if residual(low) > 0:
         _fail("transaction costs exhaust NAV")
-    gross = sum((abs(weight) for weight in weights.values()), Decimal(0))
+    gross = sum(
+        (abs(weights[security_id]) for security_id in sorted(weights)),
+        Decimal(0),
+    )
     high = pre_nav / (Decimal(1) - transaction_rate * gross)
     if residual(high) < 0:
         _fail("could not bound the self-financing target")
@@ -399,7 +457,7 @@ def _execute_target(
     for security_id in weights:
         if security_id not in old_values:
             _required_price(dataset, security_id, fill_session.day, "open")
-    pre_nav = cash + sum(old_values.values(), Decimal(0)) + _receivables_total(receivables)
+    pre_nav = cash + _security_value_total(old_values) + _receivables_total(receivables)
     if pre_nav <= 0:
         _fail(f"nonpositive NAV before target execution on {fill_session.day}")
     transaction_rate = (costs.per_side_bps + costs.slippage_bps) / _BPS
@@ -451,7 +509,7 @@ def _execute_target(
     conserved = cash + sum(
         (
             shares * _required_price(dataset, security_id, fill_session.day, "open")
-            for security_id, shares in holdings.items()
+            for security_id, shares in sorted(holdings.items())
         ),
         Decimal(0),
     ) + _receivables_total(receivables)
@@ -574,7 +632,11 @@ def replay_target_book(
                 )
                 overnight_borrow, overnight_financing = _accrual(
                     short_value=sum(
-                        (-value for value in prior_close_values.values() if value < 0),
+                        (
+                            -prior_close_values[security_id]
+                            for security_id in sorted(prior_close_values)
+                            if prior_close_values[security_id] < 0
+                        ),
                         Decimal(0),
                     ),
                     cash=cash,
@@ -591,6 +653,17 @@ def replay_target_book(
                 receivables=receivables,
             )
             cash = _settle_receivables(session.day, receivables, cash)
+
+            opening_values = _marked_values(
+                dataset, holdings, session.day, "open"
+            )
+            opening_nav = (
+                cash
+                + _security_value_total(opening_values)
+                + _receivables_total(receivables)
+            )
+            if opening_nav <= 0:
+                _fail(f"nonpositive opening NAV on {session.day}")
 
             trades: dict[str, dict[str, str]] = {}
             transaction_cost = Decimal(0)
@@ -611,7 +684,11 @@ def replay_target_book(
             intraday_years = _elapsed_years(session.open_at, session.close_at)
             intraday_borrow, intraday_financing = _accrual(
                 short_value=sum(
-                    (-value for value in open_values.values() if value < 0),
+                    (
+                        -open_values[security_id]
+                        for security_id in sorted(open_values)
+                        if open_values[security_id] < 0
+                    ),
                     Decimal(0),
                 ),
                 cash=cash,
@@ -623,7 +700,11 @@ def replay_target_book(
             cash -= intraday_borrow + intraday_financing
 
             close_values = _marked_values(dataset, holdings, session.day, "close")
-            nav = cash + sum(close_values.values(), Decimal(0)) + _receivables_total(receivables)
+            nav = (
+                cash
+                + _security_value_total(close_values)
+                + _receivables_total(receivables)
+            )
             if nav <= 0:
                 _fail(f"nonpositive NAV at close on {session.day}")
             net_return = nav / prior_nav - 1
