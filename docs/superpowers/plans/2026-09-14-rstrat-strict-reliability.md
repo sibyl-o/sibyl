@@ -209,54 +209,57 @@ and their two existing test files.
 **Produces:** end-to-end strict runner, CLI, references, legacy no-promotion gate,
 documentation and testable usage contract.
 
-- [ ] Regress and fix dependency gaps found during integration preflight:
+- [x] Regress and fix dependency gaps found during integration preflight:
   nonzero fills on/after terminal events; use of later-known required action
   terms; cash-only replay escaping declared coverage; rejected unambiguous
   same-day split/cashflow combinations. Require integer schema version 1 at
   both loader and replay provenance boundaries. Keep public interfaces unchanged.
-- [ ] First write a real-R end-to-end synthetic test. Two otherwise identical
+- [x] First write a real-R end-to-end synthetic test. Two otherwise identical
   datasets with changed future rows produce identical past decisions/ledger
   prefix; same-asof retry adds no observations. Missing membership must reject
   before R scoring. Equal-weight versus permuted control has zero paired excess.
   Skip real-R tests only if Rscript/jsonlite genuinely absent.
-- [ ] Record RED. Build causal decision panels from dataset sessions/membership
+- [x] Record RED. Build causal decision panels from dataset sessions/membership
   and adjacent split/dividend-aware returns. No observed-date intersection may
   replace the canonical calendar. Require declared min_names and warm-up before
   evaluation; insufficient post-start coverage fails rather than flat/omitted.
-- [ ] R writes strategy/control targets with full numeric precision. Day-keyed
+- [x] R writes strategy/control targets with full numeric precision. Day-keyed
   fixed-seed permutation never depends on run as-of; empty degenerate reversal
   emits explicit cash. Python validates every expected decision date and book.
-- [ ] Run strategy and control through the SAME replay, record full data/runtime/
+- [x] Run strategy and control through the SAME replay, record full data/runtime/
   code/protocol hashes, and append paired rows through Task 3. Use fresh temp
   paths; publish completed report only after successful validation/evidence write.
   Protocol/IO/R failures leave prior successful evidence/report intact and exit
   nonzero with a concise reason. No DB dependency or provider network calls.
-- [ ] Test the ledger/report commit boundary separately: after a successful
+- [x] Test the ledger/report commit boundary separately: after a successful
   ledger commit, report-publication failure preserves accepted evidence and the
   old report, raises an explicit post-commit error, and an exact retry rebuilds
   the view without duplicating observations. Pre-commit failures do not change
   existing ledger bytes.
-- [ ] CLI: required `--dataset-manifest`, `--protocol`, `--as-of`, `--out-dir`;
+- [x] CLI: required `--dataset-manifest`, `--protocol`, `--as-of`, `--out-dir`;
   optional `--rscript`. Printing report JSON must not print raw environment.
-- [ ] At `_maybe_auto_promote`, refuse all legacy rstrat evidence unconditionally,
+- [x] At `_maybe_auto_promote`, refuse all legacy rstrat evidence unconditionally,
   even when requested. Keep its public call shape for compatibility. Default
   legacy auto_promote=False and label legacy round notes / leaderboard metadata
   exploratory, without altering generic tournament mathematics or existing state.
-- [ ] Refuse the rstrat domain in the generic automatic-promotion API too;
+- [x] Refuse the rstrat domain in the generic automatic-promotion API too;
   test direct Python invocation with an otherwise gate-passing R board and
   unchanged registry. Non-R mathematics and explicit operator commands remain
   unchanged.
-- [ ] Harden legacy RosterRow/apply_cost_model rates against negative, bool,
+- [x] Harden legacy RosterRow/apply_cost_model rates against negative, bool,
   nonfinite and absurd values (cost<=10000bps, assumed turnover in [0, 100]);
   invoke validation even for zero-cost branches. Preserve valid legacy arithmetic
   as exploratory. Correct long-only roster metadata for RMT, copula-HRP and IBS.
 - [ ] Test actual CLI entrypoint, exactly-once cost debit, failure preservation,
   promotion requested-but-refused, legacy discovery unchanged, expected reference
   status/cash behavior, future invariance, record identity and pending trades.
-- [ ] Document exact JSON manifest/protocol examples, synthetic versus authentic
+  Final-review follow-up: extend future/extension assertions to reversal as well
+  as equal-weight, and deterministically force the older publication request
+  to finish later. The initial integration review recorded this coverage gap.
+- [x] Document exact JSON manifest/protocol examples, synthetic versus authentic
   data, raw+cashflow convention, explicit daily financing/slippage assumptions,
   historical descriptive scope, missing-data remediation and all open limits.
-- [ ] Run the focused changed-area suite, Ruff/mypy, all R parse and roster/doc
+- [x] Run the focused changed-area suite, Ruff/mypy, all R parse and roster/doc
   sync checks. Commit scoped files and write the implementation report.
 
 ## Controller verification and draft handoff
