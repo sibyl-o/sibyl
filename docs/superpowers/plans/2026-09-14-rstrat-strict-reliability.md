@@ -84,7 +84,7 @@ Reports have `promotion_eligible=False` unconditionally.
 **Consumes:** local manifest/files described in the spec.
 **Produces:** all data dataclasses, `load_dataset`, shared validation exception.
 
-- [ ] Write fixture builders in the test file using real tiny parquet files,
+- [x] Write fixture builders in the test file using real tiny parquet files,
   JSONL and SHA256 descriptors. First test loads a valid raw-price manifest;
   changing a file after hashing must raise `BacktestValidationError`.
 
@@ -96,21 +96,21 @@ def test_changed_price_bytes_are_rejected(tmp_path):
         load_dataset(manifest)
 ```
 
-- [ ] Run `python -m pytest tests/unit/research/test_r_backtest_data.py -q -o addopts=`;
+- [x] Run `python -m pytest tests/unit/research/test_r_backtest_data.py -q -o addopts=`;
   record RED for the missing boundary, then implement it.
-- [ ] Validate the exact schema above, dates/timestamps, finite numerics, source
+- [x] Validate the exact schema above, dates/timestamps, finite numerics, source
   fields, hash integrity, complete calendar/action coverage, membership overlap
   and security IDs. Missing price cells stay None. Reject duplicate keys/rows,
   ambiguous same-day actions and timezone/calendar-label corruption.
-- [ ] Add literal behavioral cases: known holiday adjacency is allowed; a price
+- [x] Add literal behavioral cases: known holiday adjacency is allowed; a price
   date absent from the supplied session calendar fails; a supplied calendar's
   declared bounds cannot be used outside coverage; future-known membership is
   invisible; member exits exactly at effective_to; stale ticker reuse cannot
   alias securities; unused security's missing bar remains representable;
   negative/nonfinite prices and action ratios fail.
-- [ ] A late-learned exit must not leak into earlier knowledge snapshots or
+- [x] A late-learned exit must not leak into earlier knowledge snapshots or
   erase valid pre-exit history; reject ambiguous as-known ticker reuse.
-- [ ] Run focused tests, Ruff and mypy; commit only owned files, write TDD report.
+- [x] Run focused tests, Ruff and mypy; commit only owned files, write TDD report.
 
 ### Task 2: Self-financing share-and-cash replay
 
@@ -119,7 +119,7 @@ def test_changed_price_bytes_are_rejected(tmp_path):
 **Consumes:** Task 1 data objects / validation exception.
 **Produces:** CostSpec, TargetDecision, ReplayResult, replay_target_book.
 
-- [ ] Write hand-derived tests first. A 100000-cent all-cash account entering
+- [x] Write hand-derived tests first. A 100000-cent all-cash account entering
   one flat-price stock at 10 per-side bps finishes at `100000 / 1.001` cents
   (self-financing cost), rather than borrowing its own fee.
 
@@ -132,25 +132,25 @@ def test_entry_is_self_financing(flat_dataset):
     assert Decimal(result.rows[0]["cash_cents"]) >= 0
 ```
 
-- [ ] Run the focused file to record RED. Implement a locally scoped Decimal
+- [x] Run the focused file to record RED. Implement a locally scoped Decimal
   context, strict decisions, next-session mapping and a cash/share/receivable
   state machine. Build one complete row per requested session.
-- [ ] Compute pretrade marked NAV and solve `V+rate*sum(abs(w*V-old))=preNAV`
+- [x] Compute pretrade marked NAV and solve `V+rate*sum(abs(w*V-old))=preNAV`
   by bounded bisection. Charge actual notional exactly once. Validate neutral
   sum near zero and gross<=cap, or long-only nonnegative weights with sum<=1.
   Use a documented tolerance only for fractional weight floating conversion;
   money remains Decimal and conservation is checked.
-- [ ] Enforce lagged complete ADV/participation; no today-volume look-ahead.
+- [x] Enforce lagged complete ADV/participation; no today-volume look-ahead.
   Accrue ACT/365F borrow/debit costs on close→open and open→close with prior
   endpoint exposure. Apply split/dividend/terminal events and receivable payments
   as the spec states. Nonpositive NAV or missing required marks fail.
-- [ ] Add tests for known overnight/intraday moves, unchanged 50/50 targets
+- [x] Add tests for known overnight/intraday moves, unchanged 50/50 targets
   after 10%/0% price drift, no-row hold, explicit flat, last-day exit, pending
   last-close target, missing held/non-held prices, no realized-day reallocation,
   split neutrality, dividend receivable versus cash date, short dividend,
   sourced terminal value, capacity using only pre-decision volume, weekend
   financing, negative/boolean/nonfinite cost inputs and NAV exhaustion.
-- [ ] Run focused tests, Ruff/mypy; commit owned files and write TDD report.
+- [x] Run focused tests, Ruff/mypy; commit owned files and write TDD report.
 
 ### Task 3: Nonduplicating paired evidence ledger
 
@@ -159,7 +159,7 @@ def test_entry_is_self_financing(flat_dataset):
 **Consumes:** JSON-compatible complete paired replay rows.
 **Produces:** experiment_id, append_evidence, paired_summary.
 
-- [ ] Write tests of actual temporary files, not mocked storage. First append
+- [x] Write tests of actual temporary files, not mocked storage. First append
   creates n observations; exact retry leaves ledger bytes identical; a later
   as-of adds only a new suffix. A changed old monetary/status/return row rejects
   without changing the ledger.
@@ -173,21 +173,21 @@ def test_retry_does_not_add_evidence(tmp_path):
     assert Path(first["ledger_path"]).read_bytes() == before
 ```
 
-- [ ] Record RED, then implement canonical strict JSON hashing, full row
+- [x] Record RED, then implement canonical strict JSON hashing, full row
   validation, per-experiment file locking and atomic single-ledger publication.
   Stable identity excludes data/as-of; run identity includes them. Hash the
   complete source/config definition. Never erase a rejected run's prior evidence.
-- [ ] Test missing/inserted/reordered/changed prefixes, concurrent identical
+- [x] Test missing/inserted/reordered/changed prefixes, concurrent identical
   writers, distinct code/config/control creating a distinct experiment, and
   data extension not doing so. Reject nonfinite/boolean return fields and mismatched
   strategy/control dates; preserve exact monetary strings.
-- [ ] Reuse the existing circular block-bootstrap primitive after strict
+- [x] Reuse the existing circular block-bootstrap primitive after strict
   validation. Summarize same-date net excess only, with sample counts and
   insufficient-sample status below max(30, 2*block_length). Deterministic seed;
   constant equal-control excess gives zero interval. Report descriptive only,
   promotion_eligible=False, and distinct local experiment trial counts explicitly
   as a lower bound, not a census of all past human attempts.
-- [ ] Run focused tests, Ruff/mypy; commit owned files and write TDD report.
+- [x] Run focused tests, Ruff/mypy; commit owned files and write TDD report.
 
 ### Task 4: Real R references, offline CLI and legacy containment
 
