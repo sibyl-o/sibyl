@@ -72,6 +72,13 @@ share a day; duplicate same-kind events may not. Split is applied first, and
 the cash amount is per post-split share. Empty corporate-actions JSONL is valid
 only with explicit complete coverage.
 
+Session labels use the US-stock `Basis.NYSE_SESSION` rule in `sibyl.civil`.
+Each supplied open and close must fall in the label's half-open New York
+civil-day interval from `day_bounds`; equivalent UTC or alternate-offset
+timestamps are accepted identically. Supplied rows still define actual sessions,
+holiday omissions and early closes, without inferred 09:30/16:00 hours. Overnight
+markets with different trade-date rules are unsupported by this first path.
+
 The exact protocol schema is:
 
 ```json
@@ -137,6 +144,11 @@ The definition hashes the protocol, R strategy/control, relevant replay,
 evidence/bootstrap/atomic-write implementations, and Python/R/NumPy/PyArrow/
 jsonlite/RNG versions. Dataset snapshot and `as_of` belong to each run, so an
 ordinary extension does not manufacture a new experiment identity.
+The definition also hashes `civil.py` and the selected New York TZif bytes
+(first matching `zoneinfo.TZPATH` file, or the optional `tzdata.zoneinfo` resource
+fallback), without storing host paths. Restart the process after timezone file
+or search-path changes, as for implementation updates; this fingerprints runtime
+rules and does not certify the supplied exchange calendar.
 
 The original signed integer protocol `seed` remains identity- and
 provenance-bearing. R derives its decision-date seed from that full decimal
@@ -146,6 +158,15 @@ replace or truncate the original protocol seed.
 
 ## Conventions and limits
 
+- Replay and causal features use a fresh Decimal context: precision 50,
+  ROUND_HALF_EVEN, Emin=-999999, Emax=999999, capitals=1, clamp=0, clear initial
+  flags and InvalidOperation/DivisionByZero/Overflow traps. Caller rounding,
+  precision, traps, exponent limits and mutable DefaultContext cannot influence
+  evidence. Caller settings and flags survive both success and failure. R-float
+  target tolerance uses exact `copy_abs()` before entering replay.
+- Nonfinite reference features or derived centered values, gross or weights
+  fail R execution before evidence/report publication. Only finite zero-gross
+  reversal produces an intentional cash book.
 - Information through close D produces a target for the next canonical open.
   `{}` is an explicit move to cash; an absent target means hold. The last close's
   decision remains pending, with no forced liquidation. Each accepted strategy

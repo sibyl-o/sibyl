@@ -21,6 +21,8 @@ from typing import Any, Never
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from sibyl.civil import Basis, day_bounds
+
 
 class BacktestValidationError(ValueError):
     """Raised when strict backtest input cannot be established as valid."""
@@ -322,7 +324,8 @@ def _load_sessions(
         day = _iso_date(row["date"], label=f"sessions row {index}.date")
         open_at = _aware_datetime(row["open_at"], label=f"sessions row {index}.open_at")
         close_at = _aware_datetime(row["close_at"], label=f"sessions row {index}.close_at")
-        if open_at.date() != day or close_at.date() != day:
+        day_start, day_end = day_bounds(day, Basis.NYSE_SESSION)
+        if not (day_start <= open_at < day_end and day_start <= close_at < day_end):
             _fail(f"sessions row {index} timestamp does not match its calendar label")
         if open_at >= close_at:
             _fail(f"sessions row {index} open must precede close")

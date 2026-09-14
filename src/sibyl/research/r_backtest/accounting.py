@@ -10,7 +10,15 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import (
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    DivisionByZero,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 from typing import Any, Never
 
 from sibyl.research.r_backtest.data import (
@@ -39,6 +47,20 @@ _PROVENANCE_FIELDS = frozenset(
 
 def _fail(message: str) -> Never:
     raise BacktestValidationError(message)
+
+
+def _arithmetic_context() -> Context:
+    """Fresh reproducible arithmetic, independent of caller and DefaultContext."""
+    return Context(
+        prec=50,
+        rounding=ROUND_HALF_EVEN,
+        Emin=-999999,
+        Emax=999999,
+        capitals=1,
+        clamp=0,
+        flags=[],
+        traps=[InvalidOperation, DivisionByZero, Overflow],
+    )
 
 
 def _decimal(value: object, *, label: str) -> Decimal:
@@ -149,7 +171,7 @@ class TargetDecision:
             if not isinstance(raw_weight, float):
                 _fail("R-float decision weights must contain only floats")
             value = _decimal(raw_weight, label=f"R-float decision weight for {security_id!r}")
-            if abs(value) <= _WEIGHT_TOLERANCE:
+            if value.copy_abs() <= _WEIGHT_TOLERANCE:
                 value = Decimal(0)
             converted[security_id] = value
         decision = cls(day, converted)
@@ -534,8 +556,7 @@ def replay_target_book(
 ) -> ReplayResult:
     """Replay close decisions into next-session-open fractional-share fills."""
 
-    with localcontext() as context:
-        context.prec = 50
+    with localcontext(_arithmetic_context()):
         if not isinstance(dataset, StrictDataset):
             _fail("dataset must be a StrictDataset")
         _validate_dataset_provenance(dataset)

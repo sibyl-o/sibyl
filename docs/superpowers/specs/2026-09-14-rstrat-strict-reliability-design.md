@@ -33,6 +33,11 @@ Require a versioned JSON dataset manifest referencing content-hashed local files
   JSONL rows: `{date, open_at, close_at}`. Dates are ISO session labels;
   timestamps are timezone-aware. Rows are strictly ordered, unique, nonoverlapping,
   open before close, and within declared coverage. Refuse requests outside it.
+  This first strict US-stock path uses `Basis.NYSE_SESSION`: both instants must
+  lie in `day_bounds(date, Basis.NYSE_SESSION)`'s half-open civil-day interval.
+  Equivalent timestamp offsets are interchangeable. Supplied rows define actual
+  sessions, holidays and early closes; no fixed exchange hours are inferred.
+  Overnight markets with a different trade-date rule are unsupported.
 - `membership`: descriptor `{path, sha256, source}`. JSONL rows:
   `{security_id, ticker, effective_from, effective_to, known_from,
   effective_to_known_from}`.
@@ -91,8 +96,12 @@ No contemporaneous close fills and no shifting a missed fill to a later session.
   measurement start when that history is missing.
 - Use Decimal cents for cash, prices, NAV, fees and receivables; Decimal share
   quantities. Floats are allowed for fractional returns and statistical output,
-  not money. Arithmetic uses a local precision context, never mutates global
-  Decimal state.
+  not money. Replay and causal feature arithmetic use a fresh explicit Decimal
+  context: precision 50, ROUND_HALF_EVEN, Emin=-999999, Emax=999999, capitals=1,
+  clamp=0, initially clear flags and InvalidOperation/DivisionByZero/Overflow
+  traps. Caller and mutable DefaultContext settings cannot affect results or
+  identity; caller settings/flags are preserved, including on errors. Typed R
+  weight tolerance comparisons use exact `copy_abs()` outside replay.
 - Splits change shares before the session opens. Dividends establish receivables
   from prior holders on the entitlement date, including liabilities on shorts;
   cash moves at the first session on/after the supplied payment date. Terminal
@@ -154,6 +163,8 @@ target decisions for `reference_xsec_reversal` or `reference_equal_weight`.
 Reversal uses negative demeaned prior/current-known return, gross normalized;
 equal-weight uses the same eligible cross-section. Enforce a fixed minimum
 name count and explicit evaluation start, independent of observed profitability.
+Nonfinite raw features, centered values, gross or emitted weights fail R
+execution; only genuinely finite zero gross may emit an explicit cash target.
 
 Reference eligibility starts from current as-known members and excludes a
 departure effective by the next execution session only if that departure was
@@ -184,6 +195,12 @@ Its observation is a paired daily net return, never a weekly cumulative PSR.
 - Stable experiment identity hashes the canonical protocol, strategy/control,
   relevant R/Python implementation hashes and runtime versions. Do not include
   routine data-snapshot or as-of changes in this identity.
+  This includes `civil.py` and a runtime SHA-256 of the selected New York TZif
+  rules: first matching file in stdlib `zoneinfo.TZPATH`, otherwise the optional
+  `tzdata.zoneinfo` resource. No absolute host paths enter identity. As with
+  loaded source, timezone files/search configuration must remain unchanged
+  during the process; restart after timezone updates. This is runtime provenance,
+  not independent validation of supplied exchange-session coverage.
 - Each run records the dataset manifest/content hash, as-of, output hash and
   parameters. Exact retries are idempotent. Later runs append only an unseen
   suffix; changed, missing or inserted old rows invalidate the run and preserve

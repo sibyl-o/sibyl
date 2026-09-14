@@ -1030,6 +1030,67 @@ def test_timezone_and_calendar_label_corruption_fails(
         load_dataset(manifest)
 
 
+@pytest.mark.parametrize(
+    ("open_at", "close_at", "accepted"),
+    [
+        ("2024-01-02T14:30:00+00:00", "2024-01-02T21:00:00+00:00", True),
+        ("2024-01-03T04:30:00+14:00", "2024-01-03T11:00:00+14:00", True),
+        ("2024-01-02T09:30:00+14:00", "2024-01-02T16:00:00+14:00", False),
+        ("2024-01-02T23:00:00-05:00", "2024-01-03T05:00:00+00:00", False),
+        ("2024-01-02T09:30:00+25:00", "2024-01-02T16:00:00-05:00", False),
+    ],
+)
+def test_session_labels_use_nyse_day_independent_of_timestamp_offset(
+    tmp_path: Path, open_at: str, close_at: str, accepted: bool
+) -> None:
+    manifest = make_dataset(tmp_path)
+    rows = [json.loads(line) for line in (tmp_path / "sessions.jsonl").read_text().splitlines()]
+    rows[0].update(open_at=open_at, close_at=close_at)
+    _replace_jsonl(manifest, "sessions", rows)
+    if accepted:
+        session = load_dataset(manifest).sessions[0]
+        assert session.day == date(2024, 1, 2)
+        assert session.open_at == datetime.fromisoformat("2024-01-02T14:30:00+00:00")
+        assert session.close_at == datetime.fromisoformat("2024-01-02T21:00:00+00:00")
+    else:
+        with pytest.raises(BacktestValidationError, match="label|timestamp"):
+            load_dataset(manifest)
+
+
+@pytest.mark.parametrize(
+    ("day", "open_at", "close_at", "accepted"),
+    [
+        ("2024-03-10", "2024-03-10T05:00:00Z", "2024-03-11T03:59:59Z", True),
+        ("2024-03-10", "2024-03-10T04:59:59Z", "2024-03-10T21:00:00Z", False),
+        ("2024-11-03", "2024-11-03T04:00:00Z", "2024-11-04T04:59:59Z", True),
+        ("2024-11-03", "2024-11-03T14:30:00Z", "2024-11-04T05:00:00Z", False),
+    ],
+)
+def test_supplied_session_day_bounds_follow_nyse_dst(
+    tmp_path: Path, day: str, open_at: str, close_at: str, accepted: bool
+) -> None:
+    # Sessions are declarations, not inferred exchange hours or weekdays.
+    from sibyl.research.r_backtest.data import _load_sessions
+
+    path = tmp_path / "sessions.jsonl"
+    _write_jsonl(path, [{"date": day, "open_at": open_at, "close_at": close_at}])
+    descriptor = dict(
+        path=path.name,
+        sha256=_sha256(path),
+        source="supplied DST day",
+        coverage_start=day,
+        coverage_end=day,
+    )
+    if accepted:
+        sessions, *_ = _load_sessions(tmp_path, descriptor)
+        assert sessions[0].day.isoformat() == day
+        assert sessions[0].open_at == datetime.fromisoformat(open_at)
+        assert sessions[0].close_at == datetime.fromisoformat(close_at)
+    else:
+        with pytest.raises(BacktestValidationError, match="label"):
+            _load_sessions(tmp_path, descriptor)
+
+
 def test_incomplete_or_invalid_provenance_fails(tmp_path: Path) -> None:
     manifest = make_dataset(tmp_path)
     data = json.loads(manifest.read_text())

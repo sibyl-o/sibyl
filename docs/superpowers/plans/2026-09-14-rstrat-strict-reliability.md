@@ -250,12 +250,15 @@ documentation and testable usage contract.
   nonfinite and absurd values (cost<=10000bps, assumed turnover in [0, 100]);
   invoke validation even for zero-cost branches. Preserve valid legacy arithmetic
   as exploratory. Correct long-only roster metadata for RMT, copula-HRP and IBS.
-- [ ] Test actual CLI entrypoint, exactly-once cost debit, failure preservation,
+- [x] Test actual CLI entrypoint, exactly-once cost debit, failure preservation,
   promotion requested-but-refused, legacy discovery unchanged, expected reference
   status/cash behavior, future invariance, record identity and pending trades.
-  Final-review follow-up: extend future/extension assertions to reversal as well
-  as equal-weight, and deterministically force the older publication request
-  to finish later. The initial integration review recorded this coverage gap.
+  Final-review follow-up completed: future/extension assertions cover reversal
+  and equal-weight full paired rows and both books' decisions. Bounded events
+  force the older request to publish after the newer request; accepted horizon,
+  provenance, both end states (receivables/pending targets), summary and ledger
+  remain newer. Focused reference/race selection: 16 passed (including the
+  session offset/DST regressions). Publication locking needed no code change.
 - [x] Document exact JSON manifest/protocol examples, synthetic versus authentic
   data, raw+cashflow convention, explicit daily financing/slippage assumptions,
   historical descriptive scope, missing-data remediation and all open limits.

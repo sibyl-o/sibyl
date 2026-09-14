@@ -8,8 +8,9 @@ import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
-from decimal import localcontext
+from decimal import ROUND_DOWN, ROUND_UP, Inexact, Rounded, localcontext
 from pathlib import Path
+from threading import Event, local
 from typing import Any
 
 import pyarrow as pa
@@ -302,6 +303,7 @@ def _observations(report: dict[str, Any]) -> list[dict[str, Any]]:
         "src/sibyl/research/r_backtest/runner.py",
         "src/sibyl/research/r_backtest/data.py",
         "src/sibyl/research/r_backtest/accounting.py",
+        "src/sibyl/civil.py",
         "src/sibyl/research/r_backtest/evidence.py",
         "src/sibyl/atomic_io.py",
         "src/sibyl/monitoring/scoreboard_metrics.py",
@@ -452,6 +454,73 @@ def test_reversal_panel_and_real_r_replay_ignore_ambient_decimal_precision(
     assert low_rows[0]["strategy"]["decision"]
 
 
+@pytest.mark.parametrize("strategy", ["reference_equal_weight", "reference_xsec_reversal"])
+@pytest.mark.parametrize("hostile", [False, True])
+def test_real_r_exact_retry_ignores_caller_decimal_settings(
+    tmp_path: Path, strategy: str, hostile: bool
+) -> None:
+    manifest, protocol, days = _fixture(tmp_path / "input", strategy=strategy)
+    raw = json.loads(protocol.read_text())
+    raw["costs"]["per_side_bps"] = 10
+    protocol.write_text(json.dumps(raw))
+    kwargs: dict[str, Any] = dict(
+        dataset_manifest=manifest,
+        protocol_path=protocol,
+        as_of=days[4].isoformat(),
+        out_dir=tmp_path / "output",
+        rscript=RSCRIPT or "Rscript",
+    )
+    accepted = run_strict_backtest(**kwargs)
+    expected = _observations(accepted)
+    for rounding in (ROUND_DOWN, ROUND_UP):
+        with localcontext() as context:
+            context.rounding = rounding
+            if hostile:
+                context.prec = 3
+                context.Emin, context.Emax = -2, 2
+                context.clamp, context.capitals = 1, 0
+                context.traps[Inexact] = True
+                context.traps[Rounded] = True
+            context.flags[Rounded] = True
+            before = repr(context)
+            try:
+                retry = run_strict_backtest(**kwargs)
+            finally:
+                assert repr(context) == before
+        assert retry["evidence"]["run_status"] == "exact_retry"
+        assert retry["experiment_id"] == accepted["experiment_id"]
+        assert _observations(retry) == expected
+
+
+def test_nonfinite_reversal_normalization_cannot_replace_accepted_evidence(tmp_path: Path) -> None:
+    manifest, protocol, days = _fixture(tmp_path / "input", strategy="reference_xsec_reversal")
+    kwargs: dict[str, Any] = dict(
+        dataset_manifest=manifest,
+        protocol_path=protocol,
+        as_of=days[2].isoformat(),
+        out_dir=tmp_path / "output",
+        rscript=RSCRIPT or "Rscript",
+    )
+    accepted = run_strict_backtest(**kwargs)
+    ledger, report = Path(accepted["ledger_path"]), Path(accepted["report_path"])
+    before_ledger, before_report = ledger.read_bytes(), report.read_bytes()
+    manifest_data = json.loads(manifest.read_text())
+    for security_id in ("sec-a", "sec-b", "sec-c"):
+        path = manifest.parent / f"{security_id}.parquet"
+        rows = pq.read_table(path).to_pylist()
+        for index, row in enumerate(rows):
+            value = 30.0 if security_id == "sec-c" else (1e-307 if index == 0 else 15.0)
+            for field in ("open", "high", "low", "close"):
+                row[field] = value
+        _write_prices(path, rows)
+        manifest_data["prices"][security_id]["sha256"] = _sha256(path)
+    manifest.write_text(json.dumps(manifest_data))
+    with pytest.raises(BacktestValidationError, match="R reference exited.*nonfinite"):
+        run_strict_backtest(**kwargs)
+    assert ledger.read_bytes() == before_ledger
+    assert report.read_bytes() == before_report
+
+
 def test_r_generator_emits_full_precision_and_explicit_flat_cash(tmp_path: Path) -> None:
     panel: dict[str, Any] = {
         "schema_version": 1,
@@ -510,11 +579,15 @@ def test_r_generator_emits_full_precision_and_explicit_flat_cash(tmp_path: Path)
     assert decision["control"] == {}
 
 
+@pytest.mark.parametrize("strategy", ["reference_equal_weight", "reference_xsec_reversal"])
 def test_future_price_changes_leave_decisions_and_evidence_prefix_unchanged(
     tmp_path: Path,
+    strategy: str,
 ) -> None:
-    manifest_a, protocol_a, days = _fixture(tmp_path / "first", future_close=90.0)
-    manifest_b, protocol_b, _ = _fixture(tmp_path / "second", future_close=900.0)
+    manifest_a, protocol_a, days = _fixture(
+        tmp_path / "first", strategy=strategy, future_close=90.0
+    )
+    manifest_b, protocol_b, _ = _fixture(tmp_path / "second", strategy=strategy, future_close=900.0)
     out = tmp_path / "output"
 
     first = run_strict_backtest(
@@ -537,6 +610,14 @@ def test_future_price_changes_leave_decisions_and_evidence_prefix_unchanged(
     assert second["evidence"]["run_status"] == "accepted_no_new_observations"
     assert second["evidence"]["n_appended_observations"] == 0
     assert _observations(second) == accepted_prefix
+    for book in ("strategy", "benchmark"):
+        assert [row[book]["decision"] for row in _observations(second)] == [
+            row[book]["decision"] for row in accepted_prefix
+        ]
+        if strategy == "reference_xsec_reversal":
+            assert len(set(accepted_prefix[0][book]["decision"].values())) > 1
+    assert second["strategy_end_state"] == first["strategy_end_state"]
+    assert second["benchmark_end_state"] == first["benchmark_end_state"]
 
 
 def test_same_asof_retry_is_idempotent(tmp_path: Path) -> None:
@@ -555,6 +636,10 @@ def test_same_asof_retry_is_idempotent(tmp_path: Path) -> None:
     assert second["evidence"]["run_status"] == "exact_retry"
     assert second["evidence"]["n_appended_observations"] == 0
     assert len(_observations(second)) == 3
+    definition = json.loads(Path(second["ledger_path"]).read_text())["definition"]
+    timezone_hash = definition["runtime_versions"]["nyse_tzif_sha256"]
+    assert len(timezone_hash) == 64
+    assert set(timezone_hash) <= set("0123456789abcdef")
 
 
 @pytest.mark.parametrize("seed", [-1, 2**32])
@@ -858,8 +943,11 @@ def test_postcommit_report_build_failure_preserves_old_view_and_recovers_receiva
     assert recovered["strategy_end_state"]["ending_receivables_cents"] != "0"
 
 
-def test_historical_retry_keeps_newer_accepted_provenance_and_horizon(tmp_path: Path) -> None:
-    manifest, protocol, days = _fixture(tmp_path / "input")
+@pytest.mark.parametrize("strategy", ["reference_equal_weight", "reference_xsec_reversal"])
+def test_historical_retry_keeps_newer_accepted_provenance_and_horizon(
+    tmp_path: Path, strategy: str
+) -> None:
+    manifest, protocol, days = _fixture(tmp_path / "input", strategy=strategy)
     out = tmp_path / "output"
     early_kwargs: dict[str, Any] = {
         "dataset_manifest": manifest,
@@ -868,8 +956,17 @@ def test_historical_retry_keeps_newer_accepted_provenance_and_horizon(tmp_path: 
         "out_dir": out,
         "rscript": RSCRIPT or "Rscript",
     }
-    run_strict_backtest(**early_kwargs)
+    first = run_strict_backtest(**early_kwargs)
+    prefix = _observations(first)
     later = run_strict_backtest(**{**early_kwargs, "as_of": days[5].isoformat()})
+    extended = _observations(later)
+    assert extended[: len(prefix)] == prefix
+    for book in ("strategy", "benchmark"):
+        assert [row[book]["decision"] for row in extended[: len(prefix)]] == [
+            row[book]["decision"] for row in prefix
+        ]
+        if strategy == "reference_xsec_reversal":
+            assert len(set(prefix[0][book]["decision"].values())) > 1
     retry = run_strict_backtest(**early_kwargs)
 
     assert retry["evidence"]["run_status"] == "historical_retry"
@@ -878,10 +975,31 @@ def test_historical_retry_keeps_newer_accepted_provenance_and_horizon(tmp_path: 
     assert retry["accepted_evidence"]["dataset_hash"] == later["accepted_evidence"]["dataset_hash"]
     assert retry["accepted_evidence"]["evidence_through"] == days[5].isoformat()
     assert retry["summary"]["n_observations"] == 4
+    assert _observations(retry) == extended
+    assert retry["strategy_end_state"] == later["strategy_end_state"]
+    assert retry["benchmark_end_state"] == later["benchmark_end_state"]
 
 
-def test_concurrent_historical_retry_cannot_overwrite_newer_report(tmp_path: Path) -> None:
+def test_concurrent_historical_retry_cannot_overwrite_newer_report(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from sibyl.research.r_backtest import runner
+
     manifest, protocol, days = _fixture(tmp_path / "input")
+    newer_manifest, _, _ = _fixture(tmp_path / "newer-input")
+    action = dict(
+        security_id="sec-a",
+        date=days[5].isoformat(),
+        kind="dividend",
+        known_from=days[5].isoformat(),
+        amount_cents=100,
+        payment_date=days[6].isoformat(),
+    )
+    for path in (manifest, newer_manifest):
+        _set_actions(path, [action])
+    newer_data = json.loads(newer_manifest.read_text())
+    newer_data["generated_at"] = "2026-03-12T00:00:00Z"
+    newer_manifest.write_text(json.dumps(newer_data))
     out = tmp_path / "output"
     common: dict[str, Any] = {
         "dataset_manifest": manifest,
@@ -889,17 +1007,56 @@ def test_concurrent_historical_retry_cannot_overwrite_newer_report(tmp_path: Pat
         "out_dir": out,
         "rscript": RSCRIPT or "Rscript",
     }
-    run_strict_backtest(**common, as_of=days[4].isoformat())
+    previous = run_strict_backtest(**common, as_of=days[4].isoformat())
+    old_ready, release_old = Event(), Event()
+    request = local()
+    real_definition = runner._definition
+
+    def pause_before_publication(*args, **kwargs):
+        definition = real_definition(*args, **kwargs)
+        if getattr(request, "older", False):
+            old_ready.set()
+            assert release_old.wait(timeout=20), "newer publication did not finish"
+        return definition
+
+    def old_request():
+        request.older = True
+        return run_strict_backtest(**common, as_of=days[4].isoformat())
+
+    monkeypatch.setattr(runner, "_definition", pause_before_publication)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        early = pool.submit(run_strict_backtest, **common, as_of=days[4].isoformat())
-        late = pool.submit(run_strict_backtest, **common, as_of=days[5].isoformat())
-        early.result()
-        latest = late.result()
+        early = pool.submit(old_request)
+        try:
+            assert old_ready.wait(timeout=10), "older request never reached publication"
+            late = pool.submit(
+                run_strict_backtest,
+                **{**common, "dataset_manifest": newer_manifest},
+                as_of=days[5].isoformat(),
+            )
+            latest = late.result(timeout=15)
+            accepted_ledger = Path(latest["ledger_path"]).read_bytes()
+        finally:
+            release_old.set()
+        older_result = early.result(timeout=15)
 
     published = json.loads(Path(latest["report_path"]).read_text())
+    assert published == older_result
+    assert published["requested_run"]["as_of"] == days[4].isoformat()
+    assert published["evidence"]["run_status"] == "historical_retry"
     assert published["accepted_evidence"]["evidence_through"] == days[5].isoformat()
     assert published["accepted_evidence"]["as_of"] == days[5].isoformat()
     assert published["summary"]["n_observations"] == 4
+    assert published["accepted_evidence"] == latest["accepted_evidence"]
+    assert published["dataset_provenance"] == latest["dataset_provenance"]
+    assert published["dataset_provenance"] != previous["dataset_provenance"]
+    assert published["summary"] == latest["summary"]
+    for book in ("strategy", "benchmark"):
+        state = f"{book}_end_state"
+        assert published[state] == latest[state]
+        assert published[state] != previous[state]
+        assert published[state]["ending_receivables_cents"] != "0"
+        assert published[state]["pending_decisions"][0]["date"] == days[5].isoformat()
+    assert Path(latest["ledger_path"]).read_bytes() == accepted_ledger
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,16 @@ import sys
 import textwrap
 from dataclasses import replace
 from datetime import date, datetime
-from decimal import Decimal, getcontext, localcontext
+from decimal import (
+    ROUND_DOWN,
+    ROUND_UP,
+    Decimal,
+    DefaultContext,
+    Inexact,
+    Rounded,
+    getcontext,
+    localcontext,
+)
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -477,6 +486,58 @@ def test_replay_is_independent_of_and_does_not_mutate_caller_decimal_context() -
 
     assert low_precision_rows == high_precision_rows
     assert getcontext().prec == original_precision
+
+
+@pytest.mark.parametrize("hostile", [False, True])
+def test_replay_ignores_caller_rounding_traps_and_exponent_limits(
+    hostile: bool, monkeypatch
+) -> None:
+    dataset = _dataset()
+    decisions = (TargetDecision(D0, {"A": Decimal(1)}),)
+    expected = _run(dataset, decisions, costs=_costs(per_side_bps=10)).rows
+    if hostile:
+        for name, value in {
+            "prec": 2,
+            "rounding": ROUND_UP,
+            "Emin": -1,
+            "Emax": 1,
+            "capitals": 0,
+            "clamp": 1,
+        }.items():
+            monkeypatch.setattr(DefaultContext, name, value)
+        for signal in DefaultContext.traps:
+            monkeypatch.setitem(DefaultContext.traps, signal, True)
+            monkeypatch.setitem(DefaultContext.flags, signal, True)
+    for rounding in (ROUND_DOWN, ROUND_UP):
+        with localcontext() as context:
+            context.rounding = rounding
+            if hostile:
+                context.prec = 3
+                context.Emin, context.Emax = -2, 2
+                context.clamp, context.capitals = 1, 0
+                context.traps[Inexact] = True
+                context.traps[Rounded] = True
+            context.flags[Rounded] = True
+            before = repr(context)
+            try:
+                assert _run(dataset, decisions, costs=_costs(per_side_bps=10)).rows == expected
+                with pytest.raises(BacktestValidationError):
+                    _run(dataset, decisions, capital=0)
+            finally:
+                assert repr(context) == before
+
+
+def test_r_float_tolerance_conversion_does_not_round_or_flag_caller_context() -> None:
+    with localcontext() as context:
+        context.prec = 1
+        context.rounding = ROUND_DOWN
+        before = repr(context)
+        decision = TargetDecision.from_r_floats(D0, {"A": 1.0000000000001e-12})
+        assert repr(context) == before
+        assert decision.weights["A"] == Decimal("1.0000000000001e-12")
+        with pytest.raises(BacktestValidationError, match="finite"):
+            TargetDecision.from_r_floats(D0, {"A": float("nan")})
+        assert repr(context) == before
 
 
 def test_serialized_rows_are_identical_across_process_hash_seeds() -> None:

@@ -45,13 +45,16 @@ decisions <- lapply(panel$rows, function(row) {
   ids <- unlist(row$eligible_ids, use.names = FALSE)
   values <- unlist(row$returns, use.names = FALSE)
   if (length(ids) != length(values)) stop("eligible_ids/returns length mismatch")
+  if (any(!is.finite(values))) stop("nonfinite reference features")
 
   if (identical(panel$strategy, "reference_equal_weight")) {
     strategy_values <- rep(1 / length(ids), length(ids))
   } else if (identical(panel$strategy, "reference_xsec_reversal")) {
     centered <- values - mean(values)
+    if (any(!is.finite(centered))) stop("nonfinite centered reference features")
     gross <- sum(abs(centered))
-    if (!is.finite(gross) || gross == 0) {
+    if (!is.finite(gross)) stop("nonfinite reference gross")
+    if (gross == 0) {
       strategy_values <- numeric()
     } else {
       strategy_values <- -centered / gross
@@ -60,6 +63,7 @@ decisions <- lapply(panel$rows, function(row) {
     stop("unknown reference strategy")
   }
 
+  if (any(!is.finite(strategy_values))) stop("nonfinite reference weights")
   if (length(strategy_values) == 0L) {
     strategy <- empty_book()
     control <- empty_book()

@@ -14,8 +14,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation, localcontext
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, Never
+from zoneinfo import TZPATH
 
 import numpy as np
 import pyarrow
@@ -25,6 +27,7 @@ from sibyl.research.r_backtest.accounting import (
     CostSpec,
     ReplayResult,
     TargetDecision,
+    _arithmetic_context,
     replay_target_book,
 )
 from sibyl.research.r_backtest.data import (
@@ -235,8 +238,7 @@ def _total_return(dataset: StrictDataset, security_id: str, previous_day: date, 
     late = next((action for action in actions if action.known_from > day), None)
     if late is not None:
         _fail(f"{late.kind} for {security_id!r} on {day} is not knowable at that close")
-    with localcontext() as context:
-        context.prec = 50
+    with localcontext(_arithmetic_context()):
         ratio = Decimal(1)
         cash = Decimal(0)
         terminal: CorporateAction | None = None
@@ -488,17 +490,31 @@ def _definition(
         Path("src/sibyl/research/r_backtest/accounting.py"),
         Path("src/sibyl/research/r_backtest/evidence.py"),
         Path("src/sibyl/atomic_io.py"),
+        Path("src/sibyl/civil.py"),
         Path("src/sibyl/monitoring/scoreboard_metrics.py"),
     )
     hashes = {
         path.as_posix(): _file_hash(script_path if path.parts[0] == "r_strategies" else root / path)
         for path in code_paths
     }
+    # Match ZoneInfo's ordered system lookup, then its optional tzdata fallback.
+    # Only the selected NYSE rules are identity-bearing, never host path names.
+    timezone_key = "America/New_York"
+    timezone_path = next(
+        (Path(base) / timezone_key for base in TZPATH if (Path(base) / timezone_key).is_file()),
+        None,
+    )
+    timezone_bytes = (
+        timezone_path.read_bytes()
+        if timezone_path is not None
+        else files("tzdata.zoneinfo").joinpath(timezone_key).read_bytes()
+    )
     versions = {
         "python": sys.version.split()[0],
         "python_implementation": sys.implementation.name,
         "pyarrow": pyarrow.__version__,
         "numpy": np.__version__,
+        "nyse_tzif_sha256": hashlib.sha256(timezone_bytes).hexdigest(),
         **dict(runtime_versions),
     }
     return {
