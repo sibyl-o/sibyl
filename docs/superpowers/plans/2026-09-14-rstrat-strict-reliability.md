@@ -191,7 +191,8 @@ def test_retry_does_not_add_evidence(tmp_path):
 `tests/unit/research/test_r_backtest_runner.py`,
 `tests/unit/scripts/test_run_r_backtest.py`; modify
 `scripts/run_r_strategies.py`, `src/sibyl/research/r_strategy_runner.py`,
-`src/sibyl/research/rstrat_roster.py`, related runner/roster/promotion tests,
+`src/sibyl/research/rstrat_roster.py`, the R-domain-only guard in
+`src/sibyl/research/tournament.py`, related runner/roster/promotion tests,
 `r_strategies/README.md`, `CONTRACT.md`, `src/sibyl/research/README.md`, and create
 `src/sibyl/research/r_backtest/README.md`.
 **Consumes:** Tasks 1–3 exact interfaces.
@@ -226,6 +227,10 @@ documentation and testable usage contract.
   even when requested. Keep its public call shape for compatibility. Default
   legacy auto_promote=False and label legacy round notes / leaderboard metadata
   exploratory, without altering generic tournament mathematics or existing state.
+- [ ] Refuse the rstrat domain in the generic automatic-promotion API too;
+  test direct Python invocation with an otherwise gate-passing R board and
+  unchanged registry. Non-R mathematics and explicit operator commands remain
+  unchanged.
 - [ ] Harden legacy RosterRow/apply_cost_model rates against negative, bool,
   nonfinite and absurd values (cost<=10000bps, assumed turnover in [0, 100]);
   invoke validation even for zero-cost branches. Preserve valid legacy arithmetic

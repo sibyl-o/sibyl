@@ -197,7 +197,11 @@ Its observation is a paired daily net return, never a weekly cumulative PSR.
   unrecorded past human experiments; include that limitation in the report.
 - Legacy weekly runner/scorer remain callable for exploration, clearly labeled,
   but `_maybe_auto_promote` must refuse all R legacy evidence even when a caller
-  requests promotion. Preserve old registry/state; no retroactive migration.
+  requests promotion. Enforce the same refusal at the `rstrat` domain boundary
+  of the generic automatic-promotion API so a Python caller cannot bypass the
+  wrapper. Leave non-R scoring/promotion mathematics and explicit operator
+  promotion commands unchanged. Preserve old registry/state; no retroactive
+  migration.
 
 ## Implementation layout and tests
 
