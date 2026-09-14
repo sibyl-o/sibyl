@@ -546,6 +546,7 @@ def test_row_nested_shapes_are_json_compatible_decimal_strings() -> None:
     )
     row = result.rows[0]
 
+    assert isinstance(result.rows, list)
     assert set(row) == {
         "date",
         "gross_return",

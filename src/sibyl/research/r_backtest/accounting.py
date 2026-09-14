@@ -141,7 +141,7 @@ class TargetDecision:
 class ReplayResult:
     """Replay rows plus horizon-dependent state kept outside those rows."""
 
-    rows: tuple[dict[str, Any], ...]
+    rows: list[dict[str, Any]]
     pending_decisions: tuple[TargetDecision, ...]
     ending_holdings: dict[str, str]
 
@@ -665,7 +665,7 @@ def replay_target_book(
             prior_close_values = close_values
 
         return ReplayResult(
-            rows=tuple(rows),
+            rows=rows,
             pending_decisions=tuple(sorted(pending, key=lambda item: item.day)),
             ending_holdings={
                 security_id: _decimal_string(shares)
