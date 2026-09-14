@@ -243,6 +243,29 @@ def test_changed_old_row_rejects_without_changing_ledger(
     assert _ledger_path(first).read_bytes() == before
 
 
+def test_signed_zero_change_uses_canonical_prefix_semantics(tmp_path: Path) -> None:
+    original = _rows(2)
+    original_strategy = original[0]["strategy"]
+    assert isinstance(original_strategy, dict)
+    original_strategy["net_return"] = 0.0
+    first = append_evidence(tmp_path, definition=_definition(), run=_run(), rows=original)
+    before = _ledger_path(first).read_bytes()
+    changed = _rows(3)
+    changed_strategy = changed[0]["strategy"]
+    assert isinstance(changed_strategy, dict)
+    changed_strategy["net_return"] = -0.0
+
+    with pytest.raises(BacktestValidationError, match="prefix"):
+        append_evidence(
+            tmp_path,
+            definition=_definition(),
+            run=_run(dataset_hash="e" * 64, output_hash="f" * 64),
+            rows=changed,
+        )
+
+    assert _ledger_path(first).read_bytes() == before
+
+
 @pytest.mark.parametrize("mutation", ["missing", "inserted", "reordered"])
 def test_nonappend_only_history_rejects_without_changing_ledger(
     tmp_path: Path, mutation: str
@@ -383,6 +406,38 @@ def test_nonfinite_and_boolean_return_fields_are_rejected(bad: object) -> None:
 
     with pytest.raises(BacktestValidationError, match="net_return"):
         paired_summary(rows, block_length=2, seed=7)
+
+
+def test_finite_source_returns_with_nonfinite_excess_are_rejected() -> None:
+    rows = [_paired("2026-01-02", 1e308, -1e308)]
+
+    with pytest.raises(BacktestValidationError, match="derived net excess"):
+        paired_summary(rows, block_length=2, seed=7)
+
+
+def test_finite_excesses_with_overflowing_mean_are_rejected() -> None:
+    rows = [
+        _paired((date(2026, 2, 1) + timedelta(days=offset)).isoformat(), 1e308, 0.0)
+        for offset in range(30)
+    ]
+
+    with pytest.raises(BacktestValidationError, match="mean daily net excess"):
+        paired_summary(rows, block_length=2, seed=7)
+
+
+def test_nonfinite_block_bootstrap_outputs_are_rejected() -> None:
+    excesses = [1e308, -1e308, 0.0] * 10
+    rows = [
+        _paired(
+            (date(2026, 2, 1) + timedelta(days=offset)).isoformat(),
+            excess,
+            0.0,
+        )
+        for offset, excess in enumerate(excesses)
+    ]
+
+    with pytest.raises(BacktestValidationError, match="bootstrap means"):
+        paired_summary(rows, block_length=1, seed=7)
 
 
 def test_strategy_benchmark_and_outer_dates_must_match() -> None:

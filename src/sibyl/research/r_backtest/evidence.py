@@ -598,7 +598,7 @@ def append_evidence(
             assert isinstance(accepted, list)
             assert isinstance(recorded_runs, list)
             common = min(len(accepted), len(clean_rows))
-            if accepted[:common] != clean_rows[:common]:
+            if _canonical_bytes(accepted[:common]) != _canonical_bytes(clean_rows[:common]):
                 _fail("run rows do not match the accepted evidence prefix")
 
             matching_run = next(
@@ -687,20 +687,35 @@ def paired_summary(rows: object, *, block_length: int, seed: int) -> dict[str, o
         benchmark_return = benchmark["net_return"]
         assert isinstance(strategy_return, float)
         assert isinstance(benchmark_return, float)
-        excess_values.append(strategy_return - benchmark_return)
+        derived_excess = strategy_return - benchmark_return
+        if not math.isfinite(derived_excess):
+            _fail("derived net excess must be finite")
+        excess_values.append(derived_excess)
     excess = np.array(excess_values, dtype=np.float64)
+    mean_daily_net_excess: float | None = None
+    if excess.size:
+        with np.errstate(over="ignore", invalid="ignore"):
+            mean_daily_net_excess = float(excess.mean())
+        if not math.isfinite(mean_daily_net_excess):
+            _fail("mean daily net excess must be finite")
     minimum = max(30, 2 * block_length)
     sufficient = len(clean_rows) >= minimum
     ci_low: float | None = None
     ci_high: float | None = None
     if sufficient:
-        draws = circular_block_bootstrap_means(
-            excess, block_len=block_length, bootstrap_n=_BOOTSTRAP_N, seed=seed
-        )
+        with np.errstate(over="ignore", invalid="ignore"):
+            draws = circular_block_bootstrap_means(
+                excess, block_len=block_length, bootstrap_n=_BOOTSTRAP_N, seed=seed
+            )
         if draws is None:  # impossible after the count gate; fail closed if changed
             _fail("block bootstrap could not summarize validated paired returns")
-        ci_low = float(np.percentile(draws, 2.5))
-        ci_high = float(np.percentile(draws, 97.5))
+        if not bool(np.isfinite(draws).all()):
+            _fail("block bootstrap means must all be finite")
+        with np.errstate(over="ignore", invalid="ignore"):
+            ci_low = float(np.percentile(draws, 2.5))
+            ci_high = float(np.percentile(draws, 97.5))
+        if not math.isfinite(ci_low) or not math.isfinite(ci_high):
+            _fail("block bootstrap interval must be finite")
     return {
         "schema_version": 1,
         "status": "descriptive" if sufficient else "insufficient_sample",
@@ -710,7 +725,7 @@ def paired_summary(rows: object, *, block_length: int, seed: int) -> dict[str, o
         "block_length": block_length,
         "bootstrap_n": _BOOTSTRAP_N,
         "seed": seed,
-        "mean_daily_net_excess": float(excess.mean()) if excess.size else None,
+        "mean_daily_net_excess": mean_daily_net_excess,
         "ci_low": ci_low,
         "ci_high": ci_high,
         "claim": "descriptive",
