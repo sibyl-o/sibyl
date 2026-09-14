@@ -200,6 +200,9 @@ def test_retry_does_not_add_evidence(tmp_path):
 `src/sibyl/research/tournament.py`, related runner/roster/promotion tests,
 `r_strategies/README.md`, `CONTRACT.md`, `src/sibyl/research/README.md`, and create
 `src/sibyl/research/r_backtest/README.md`.
+Relevant documentation-sync files: `scripts/README.md`,
+`docs/MODULE_NOTES.md`, `docs/KEY_CLASSES.md`, `docs/SESSION_LOG.md`;
+generated `docs/MODULE_MAP.md` and Stats anchors in `CLAUDE.md` / `README.md`.
 **Consumes:** Tasks 1–3 exact interfaces.
 **Produces:** end-to-end strict runner, CLI, references, legacy no-promotion gate,
 documentation and testable usage contract.
@@ -249,3 +252,5 @@ documentation and testable usage contract.
 - [ ] Run changed-area suite, Ruff/mypy, all R parse, roster/doc sync, pre-push
   checks. Commit scoped files and write report. Controller dispatches whole-branch
   independent review and verifies the remote draft/raold-only/unmerged state.
+  Worker owns focused tests and documentation checks; controller owns the final
+  broad suite and full pre-push run so they are not needlessly duplicated.
