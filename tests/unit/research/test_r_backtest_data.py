@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 
@@ -636,6 +636,78 @@ def test_invalid_price_values_fail(tmp_path: Path, rows: list[dict[str, Any]]) -
     _replace_prices(manifest, "sec-a", rows)
 
     with pytest.raises(BacktestValidationError, match="price|OHLC|volume|finite"):
+        load_dataset(manifest)
+
+
+def test_dollar_to_cent_conversion_ignores_ambient_decimal_precision(
+    tmp_path: Path,
+) -> None:
+    manifest = make_dataset(tmp_path)
+    price_path = tmp_path / "prices" / "A.parquet"
+    schema = pa.schema(
+        [
+            ("date", pa.date32()),
+            ("open", pa.decimal128(20, 6)),
+            ("high", pa.decimal128(20, 6)),
+            ("low", pa.decimal128(20, 6)),
+            ("close", pa.decimal128(20, 6)),
+            ("volume", pa.decimal128(20, 6)),
+        ]
+    )
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "date": date(2024, 1, 2),
+                    "open": Decimal("12345.678901"),
+                    "high": Decimal("12346.000000"),
+                    "low": Decimal("12345.000000"),
+                    "close": Decimal("12345.500000"),
+                    "volume": Decimal("1.000000"),
+                }
+            ],
+            schema=schema,
+        ),
+        price_path,
+    )
+    _rehash(manifest, "prices", security_id="sec-a")
+
+    with localcontext() as context:
+        context.prec = 5
+        open_cents = load_dataset(manifest).prices["sec-a"][
+            date(2024, 1, 2)
+        ].open_cents
+
+    assert open_cents == Decimal("1234567.890100")
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"open": None, "high": 9, "low": 10, "close": None},
+        {"open": 12, "high": 11, "low": None, "close": None},
+        {"open": 8, "high": None, "low": 9, "close": None},
+        {"open": None, "high": 11, "low": None, "close": 12},
+        {"open": None, "high": None, "low": 9, "close": 8},
+    ],
+)
+def test_partial_bars_reject_contradictory_observed_ohlc_pairs(
+    tmp_path: Path, row: dict[str, Any]
+) -> None:
+    manifest = make_dataset(tmp_path)
+    _replace_prices(
+        manifest,
+        "sec-a",
+        [
+            {
+                "date": date(2024, 1, 2),
+                **row,
+                "volume": 1,
+            }
+        ],
+    )
+
+    with pytest.raises(BacktestValidationError, match="OHLC"):
         load_dataset(manifest)
 
 

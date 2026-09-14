@@ -266,6 +266,17 @@ def _decimal(value: Any, *, label: str) -> Decimal:
     return result
 
 
+def _dollars_to_cents(value: Decimal) -> Decimal:
+    """Shift a finite Decimal exactly, without consulting ambient context."""
+    decimal_tuple = value.as_tuple()
+    exponent = decimal_tuple.exponent
+    if not isinstance(exponent, int):
+        _fail("dollar price must be finite")
+    return Decimal(
+        (decimal_tuple.sign, decimal_tuple.digits, exponent + 2)
+    )
+
+
 def _read_local_file(base: Path, path_value: Any, *, label: str) -> bytes:
     relative = Path(_nonempty_string(path_value, label=f"{label}.path"))
     if relative.is_absolute():
@@ -710,19 +721,18 @@ def _parse_price_table(
         high = values["high"]
         low = values["low"]
         close = values["close"]
-        if (
-            open_price is not None
-            and high is not None
-            and low is not None
-            and close is not None
-        ):
-            if not (low <= open_price <= high and low <= close <= high):
+        if high is not None and low is not None and high < low:
+            _fail(f"OHLC inconsistency for {security_id!r} on {day}")
+        for observed in (open_price, close):
+            if observed is not None and high is not None and observed > high:
+                _fail(f"OHLC inconsistency for {security_id!r} on {day}")
+            if observed is not None and low is not None and observed < low:
                 _fail(f"OHLC inconsistency for {security_id!r} on {day}")
         result[day] = PriceBar(
-            None if open_price is None else open_price * 100,
-            None if high is None else high * 100,
-            None if low is None else low * 100,
-            None if close is None else close * 100,
+            None if open_price is None else _dollars_to_cents(open_price),
+            None if high is None else _dollars_to_cents(high),
+            None if low is None else _dollars_to_cents(low),
+            None if close is None else _dollars_to_cents(close),
             volume,
         )
     return result
