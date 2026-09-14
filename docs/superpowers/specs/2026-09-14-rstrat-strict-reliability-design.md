@@ -177,7 +177,12 @@ Its observation is a paired daily net return, never a weekly cumulative PSR.
   prior evidence. Compare old decisions/statuses/NAV/costs as well as returns.
 - Use per-experiment file locking and a single atomic ledger replacement so
   concurrent retries cannot duplicate evidence. Never overwrite a prior ledger
-  after validation, I/O or prefix failure. Preserve exact monetary strings.
+  after validation, pre-commit I/O or prefix failure. Preserve exact monetary
+  strings. The ledger is authoritative; a report is a derived view, not a second
+  transaction participant. If report publication fails after a successful ledger
+  commit, preserve the prior report and the committed evidence, exit nonzero
+  with an explicit post-commit/report-publication error, and allow an idempotent
+  retry to rebuild the report. Never roll back or duplicate accepted days.
 - Evaluation begins at a locked common date, not first invested/profitable day.
   All requested evaluation sessions must be represented, including genuine cash.
 - Report paired daily mean excess with a deterministic circular block-bootstrap

@@ -215,6 +215,11 @@ documentation and testable usage contract.
   paths; publish completed report only after successful validation/evidence write.
   Protocol/IO/R failures leave prior successful evidence/report intact and exit
   nonzero with a concise reason. No DB dependency or provider network calls.
+- [ ] Test the ledger/report commit boundary separately: after a successful
+  ledger commit, report-publication failure preserves accepted evidence and the
+  old report, raises an explicit post-commit error, and an exact retry rebuilds
+  the view without duplicating observations. Pre-commit failures do not change
+  existing ledger bytes.
 - [ ] CLI: required `--dataset-manifest`, `--protocol`, `--as-of`, `--out-dir`;
   optional `--rscript`. Printing report JSON must not print raw environment.
 - [ ] At `_maybe_auto_promote`, refuse all legacy rstrat evidence unconditionally,
