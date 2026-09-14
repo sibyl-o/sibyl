@@ -31,7 +31,8 @@ PriceBar(open_cents: Decimal | None, high_cents: Decimal | None,
          low_cents: Decimal | None, close_cents: Decimal | None,
          volume: Decimal | None)
 Membership(security_id: str, ticker: str, effective_from: date,
-           effective_to: date | None, known_from: date)
+           effective_to: date | None, known_from: date,
+           effective_to_known_from: date | None = None)
 CorporateAction(security_id: str, day: date, kind: str, known_from: date,
                 ratio: Decimal | None = None, amount_cents: Decimal | None = None,
                 payment_date: date | None = None)
@@ -44,7 +45,8 @@ StrictDataset(universe_id: str, sessions: tuple[MarketSession, ...],
 ```
 
 `StrictDataset.members_on(day, *, known_on=None) -> frozenset[str]` uses half-open
-membership and known_from; `load_dataset(manifest_path) -> StrictDataset` checks
+membership with separate entry/exit knowledge dates;
+`load_dataset(manifest_path) -> StrictDataset` checks
 files/hashes/schemas. `BacktestValidationError(ValueError)` is the shared error.
 
 Accounting exports `CostSpec`, `TargetDecision(day, weights)` and `ReplayResult`;
@@ -101,6 +103,8 @@ def test_changed_price_bytes_are_rejected(tmp_path):
   invisible; member exits exactly at effective_to; stale ticker reuse cannot
   alias securities; unused security's missing bar remains representable;
   negative/nonfinite prices and action ratios fail.
+- [ ] A late-learned exit must not leak into earlier knowledge snapshots or
+  erase valid pre-exit history; reject ambiguous as-known ticker reuse.
 - [ ] Run focused tests, Ruff and mypy; commit only owned files, write TDD report.
 
 ### Task 2: Self-financing share-and-cash replay

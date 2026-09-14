@@ -34,11 +34,23 @@ Require a versioned JSON dataset manifest referencing content-hashed local files
   timestamps are timezone-aware. Rows are strictly ordered, unique, nonoverlapping,
   open before close, and within declared coverage. Refuse requests outside it.
 - `membership`: descriptor `{path, sha256, source}`. JSONL rows:
-  `{security_id, ticker, effective_from, effective_to, known_from}`.
+  `{security_id, ticker, effective_from, effective_to, known_from,
+  effective_to_known_from}`.
   Intervals are half-open; `effective_to` may be null. Reject overlaps for a
-  security and overlapping reuse of a ticker by different securities. A member
-  is visible only when `known_from <= decision_date`. Stable security IDs, not
-  ticker strings, are the target-book keys.
+  security and overlapping reuse of a ticker by different securities. Entry
+  becomes visible only when `known_from <= decision_date`; an exit applies to
+  an as-known query only when `effective_to_known_from <= decision_date` too.
+  Exit knowledge is required for closed intervals and null for open intervals;
+  it may follow the effective exit date (late discovery). Reject ambiguous
+  as-known ticker/security collisions rather than picking one row. Knowledge
+  dates mean the first decision-session close where a fact can be used, not an
+  unqualified publication date: a source adapter with only a publication date
+  must conservatively delay usability until the next canonical session.
+  Within supplied calendar coverage, knowledge labels must be sessions; earlier
+  knowledge remains a source declaration. Stable security IDs, not ticker
+  strings, are the target-book keys. Replay separately checks actual effective
+  membership at execution; a late-learned exit cannot silently authorize an
+  out-of-universe entry or retrospectively reallocate its weight.
 - `corporate_actions`: descriptor `{path, sha256, source, complete_from,
   complete_through}`. An empty file is allowed only with explicit complete
   coverage. Rows contain `{security_id, date, kind, known_from}` plus
