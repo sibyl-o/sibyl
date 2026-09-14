@@ -75,9 +75,7 @@ class StrictDataset:
     coverage_end: date
     provenance: dict[str, object]
 
-    def members_on(
-        self, day: date, *, known_on: date | None = None
-    ) -> frozenset[str]:
+    def members_on(self, day: date, *, known_on: date | None = None) -> frozenset[str]:
         """Return security IDs active on *day* and knowable on *known_on*."""
         if not isinstance(day, date) or isinstance(day, datetime):
             raise BacktestValidationError("membership day must be a date")
@@ -88,10 +86,7 @@ class StrictDataset:
         decision_day = day if known_on is None else known_on
         if not isinstance(decision_day, date) or isinstance(decision_day, datetime):
             raise BacktestValidationError("known_on must be a date")
-        if (
-            decision_day < self.coverage_start
-            or decision_day > self.coverage_end
-        ):
+        if decision_day < self.coverage_start or decision_day > self.coverage_end:
             raise BacktestValidationError(
                 f"known_on {decision_day.isoformat()} is outside dataset coverage"
             )
@@ -102,8 +97,7 @@ class StrictDataset:
             )
         if decision_day not in session_days:
             raise BacktestValidationError(
-                f"known_on {decision_day.isoformat()} is not a supplied "
-                "decision-session label"
+                f"known_on {decision_day.isoformat()} is not a supplied decision-session label"
             )
         visible = [
             row
@@ -122,15 +116,11 @@ class StrictDataset:
         for row in visible:
             if row.security_id in security_rows:
                 raise BacktestValidationError(
-                    f"multiple visible membership rows for security "
-                    f"{row.security_id!r}"
+                    f"multiple visible membership rows for security {row.security_id!r}"
                 )
             security_rows[row.security_id] = row
             prior_security_id = ticker_ids.get(row.ticker)
-            if (
-                prior_security_id is not None
-                and prior_security_id != row.security_id
-            ):
+            if prior_security_id is not None and prior_security_id != row.security_id:
                 raise BacktestValidationError(
                     f"as-known ticker collision for {row.ticker!r}: "
                     f"{prior_security_id!r} and {row.security_id!r}"
@@ -212,9 +202,7 @@ def _require_mapping(value: Any, *, label: str) -> dict[str, Any]:
     return value
 
 
-def _exact_fields(
-    value: Mapping[str, Any], expected: frozenset[str], *, label: str
-) -> None:
+def _exact_fields(value: Mapping[str, Any], expected: frozenset[str], *, label: str) -> None:
     actual = frozenset(value)
     if actual != expected:
         missing = sorted(expected - actual)
@@ -272,9 +260,7 @@ def _dollars_to_cents(value: Decimal) -> Decimal:
     exponent = decimal_tuple.exponent
     if not isinstance(exponent, int):
         _fail("dollar price must be finite")
-    return Decimal(
-        (decimal_tuple.sign, decimal_tuple.digits, exponent + 2)
-    )
+    return Decimal((decimal_tuple.sign, decimal_tuple.digits, exponent + 2))
 
 
 def _read_local_file(base: Path, path_value: Any, *, label: str) -> bytes:
@@ -292,14 +278,9 @@ def _read_local_file(base: Path, path_value: Any, *, label: str) -> bytes:
         raise BacktestValidationError(f"cannot read {label}: {exc}") from exc
 
 
-def _verified_bytes(
-    base: Path, descriptor: Mapping[str, Any], *, label: str
-) -> bytes:
+def _verified_bytes(base: Path, descriptor: Mapping[str, Any], *, label: str) -> bytes:
     expected_hash = descriptor.get("sha256")
-    if (
-        not isinstance(expected_hash, str)
-        or _SHA256_RE.fullmatch(expected_hash) is None
-    ):
+    if not isinstance(expected_hash, str) or _SHA256_RE.fullmatch(expected_hash) is None:
         _fail(f"{label}.sha256 must be a lowercase SHA256 digest")
     raw = _read_local_file(base, descriptor.get("path"), label=label)
     actual_hash = hashlib.sha256(raw).hexdigest()
@@ -325,21 +306,13 @@ def _load_sessions(
     base: Path, descriptor_value: Any
 ) -> tuple[tuple[MarketSession, ...], date, date, str]:
     descriptor = _require_mapping(descriptor_value, label="sessions descriptor")
-    _exact_fields(
-        descriptor, _SESSION_DESCRIPTOR_FIELDS, label="sessions descriptor"
-    )
+    _exact_fields(descriptor, _SESSION_DESCRIPTOR_FIELDS, label="sessions descriptor")
     source = _nonempty_string(descriptor["source"], label="sessions.source")
-    coverage_start = _iso_date(
-        descriptor["coverage_start"], label="sessions.coverage_start"
-    )
-    coverage_end = _iso_date(
-        descriptor["coverage_end"], label="sessions.coverage_end"
-    )
+    coverage_start = _iso_date(descriptor["coverage_start"], label="sessions.coverage_start")
+    coverage_end = _iso_date(descriptor["coverage_end"], label="sessions.coverage_end")
     if coverage_start > coverage_end:
         _fail("sessions coverage_start is after coverage_end")
-    rows = _jsonl_rows(
-        _verified_bytes(base, descriptor, label="sessions"), label="sessions"
-    )
+    rows = _jsonl_rows(_verified_bytes(base, descriptor, label="sessions"), label="sessions")
     if not rows:
         _fail("sessions must contain at least one row")
     sessions: list[MarketSession] = []
@@ -347,16 +320,10 @@ def _load_sessions(
     for index, row in enumerate(rows, start=1):
         _exact_fields(row, _SESSION_FIELDS, label=f"sessions row {index}")
         day = _iso_date(row["date"], label=f"sessions row {index}.date")
-        open_at = _aware_datetime(
-            row["open_at"], label=f"sessions row {index}.open_at"
-        )
-        close_at = _aware_datetime(
-            row["close_at"], label=f"sessions row {index}.close_at"
-        )
+        open_at = _aware_datetime(row["open_at"], label=f"sessions row {index}.open_at")
+        close_at = _aware_datetime(row["close_at"], label=f"sessions row {index}.close_at")
         if open_at.date() != day or close_at.date() != day:
-            _fail(
-                f"sessions row {index} timestamp does not match its calendar label"
-            )
+            _fail(f"sessions row {index} timestamp does not match its calendar label")
         if open_at >= close_at:
             _fail(f"sessions row {index} open must precede close")
         if day < coverage_start or day > coverage_end:
@@ -382,13 +349,9 @@ def _load_membership(
     session_end: date,
 ) -> tuple[tuple[Membership, ...], str]:
     descriptor = _require_mapping(descriptor_value, label="membership descriptor")
-    _exact_fields(
-        descriptor, _MEMBERSHIP_DESCRIPTOR_FIELDS, label="membership descriptor"
-    )
+    _exact_fields(descriptor, _MEMBERSHIP_DESCRIPTOR_FIELDS, label="membership descriptor")
     source = _nonempty_string(descriptor["source"], label="membership.source")
-    rows = _jsonl_rows(
-        _verified_bytes(base, descriptor, label="membership"), label="membership"
-    )
+    rows = _jsonl_rows(_verified_bytes(base, descriptor, label="membership"), label="membership")
     if not rows:
         _fail("membership must contain at least one row")
     memberships: list[Membership] = []
@@ -398,12 +361,8 @@ def _load_membership(
             row["security_id"], label=f"membership row {index}.security_id"
         )
         if security_id not in security_ids:
-            _fail(
-                f"membership row {index} has unknown security_id {security_id!r}"
-            )
-        ticker = _nonempty_string(
-            row["ticker"], label=f"membership row {index}.ticker"
-        )
+            _fail(f"membership row {index} has unknown security_id {security_id!r}")
+        ticker = _nonempty_string(row["ticker"], label=f"membership row {index}.ticker")
         effective_from = _iso_date(
             row["effective_from"],
             label=f"membership row {index}.effective_from",
@@ -419,9 +378,7 @@ def _load_membership(
         )
         if effective_to is not None and effective_to <= effective_from:
             _fail(f"membership row {index} has an empty or reversed interval")
-        known_from = _iso_date(
-            row["known_from"], label=f"membership row {index}.known_from"
-        )
+        known_from = _iso_date(row["known_from"], label=f"membership row {index}.known_from")
         effective_to_known_value = row["effective_to_known_from"]
         if effective_to is None:
             if effective_to_known_value is not None:
@@ -438,9 +395,7 @@ def _load_membership(
                 )
             effective_to_known_from = _iso_date(
                 effective_to_known_value,
-                label=(
-                    f"membership row {index}.effective_to_known_from"
-                ),
+                label=(f"membership row {index}.effective_to_known_from"),
             )
         _validate_membership_knowledge_date(
             known_from,
@@ -488,9 +443,9 @@ def _validate_membership_knowledge_date(
 
 
 def _intervals_overlap(left: Membership, right: Membership) -> bool:
-    return (
-        left.effective_to is None or right.effective_from < left.effective_to
-    ) and (right.effective_to is None or left.effective_from < right.effective_to)
+    return (left.effective_to is None or right.effective_from < left.effective_to) and (
+        right.effective_to is None or left.effective_from < right.effective_to
+    )
 
 
 def _validate_membership_overlaps(rows: list[Membership]) -> None:
@@ -499,13 +454,9 @@ def _validate_membership_overlaps(rows: list[Membership]) -> None:
             if not _intervals_overlap(left, right):
                 continue
             if left.security_id == right.security_id:
-                _fail(
-                    f"overlapping membership intervals for security {left.security_id!r}"
-                )
+                _fail(f"overlapping membership intervals for security {left.security_id!r}")
             if left.ticker == right.ticker:
-                _fail(
-                    f"overlapping ticker reuse {left.ticker!r} by different securities"
-                )
+                _fail(f"overlapping ticker reuse {left.ticker!r} by different securities")
 
 
 def _load_actions(
@@ -515,20 +466,14 @@ def _load_actions(
     security_ids: frozenset[str],
     session_days: frozenset[date],
 ) -> tuple[tuple[CorporateAction, ...], date, date, str]:
-    descriptor = _require_mapping(
-        descriptor_value, label="corporate_actions descriptor"
-    )
+    descriptor = _require_mapping(descriptor_value, label="corporate_actions descriptor")
     _exact_fields(
         descriptor,
         _ACTION_DESCRIPTOR_FIELDS,
         label="corporate_actions descriptor",
     )
-    source = _nonempty_string(
-        descriptor["source"], label="corporate_actions.source"
-    )
-    complete_from = _iso_date(
-        descriptor["complete_from"], label="corporate_actions.complete_from"
-    )
+    source = _nonempty_string(descriptor["source"], label="corporate_actions.source")
+    complete_from = _iso_date(descriptor["complete_from"], label="corporate_actions.complete_from")
     complete_through = _iso_date(
         descriptor["complete_through"],
         label="corporate_actions.complete_through",
@@ -558,63 +503,42 @@ def _load_actions(
             label=f"corporate action row {index}",
         )
         if kind not in {"split", "dividend", "terminal"}:
-            _fail(
-                f"corporate action row {index} has unsupported kind {kind!r}"
-            )
+            _fail(f"corporate action row {index} has unsupported kind {kind!r}")
         security_id = _nonempty_string(
             row["security_id"],
             label=f"corporate action row {index}.security_id",
         )
         if security_id not in security_ids:
-            _fail(
-                f"corporate action row {index} has unknown security_id {security_id!r}"
-            )
-        day = _iso_date(
-            row["date"], label=f"corporate action row {index}.date"
-        )
+            _fail(f"corporate action row {index} has unknown security_id {security_id!r}")
+        day = _iso_date(row["date"], label=f"corporate action row {index}.date")
         if day not in session_days:
-            _fail(
-                f"corporate action row {index} event date is absent from "
-                "the session calendar"
-            )
+            _fail(f"corporate action row {index} event date is absent from the session calendar")
         event_key = (security_id, day, kind)
         if event_key in event_keys:
-            _fail(
-                f"duplicate {kind} corporate action for {security_id!r} on {day}"
-            )
+            _fail(f"duplicate {kind} corporate action for {security_id!r} on {day}")
         event_keys.add(event_key)
         known_from = _iso_date(
             row["known_from"],
             label=f"corporate action row {index}.known_from",
         )
         if kind == "split":
-            ratio = _decimal(
-                row["ratio"], label=f"corporate action row {index}.ratio"
-            )
+            ratio = _decimal(row["ratio"], label=f"corporate action row {index}.ratio")
             if ratio <= 0:
                 _fail(f"corporate action row {index} ratio must be positive")
-            actions.append(
-                CorporateAction(
-                    security_id, day, kind, known_from, ratio=ratio
-                )
-            )
+            actions.append(CorporateAction(security_id, day, kind, known_from, ratio=ratio))
             continue
         amount = _decimal(
             row["amount_cents"],
             label=f"corporate action row {index}.amount_cents",
         )
         if amount < 0:
-            _fail(
-                f"corporate action row {index} amount_cents must be nonnegative"
-            )
+            _fail(f"corporate action row {index} amount_cents must be nonnegative")
         payment_date = _iso_date(
             row["payment_date"],
             label=f"corporate action row {index}.payment_date",
         )
         if payment_date < day:
-            _fail(
-                f"corporate action row {index} payment date precedes entitlement"
-            )
+            _fail(f"corporate action row {index} payment date precedes entitlement")
         actions.append(
             CorporateAction(
                 security_id,
@@ -640,17 +564,13 @@ def _load_prices(
     prices: dict[str, dict[date, PriceBar]] = {}
     for security_id, descriptor_value in descriptors.items():
         _nonempty_string(security_id, label="prices security_id")
-        descriptor = _require_mapping(
-            descriptor_value, label=f"prices[{security_id!r}] descriptor"
-        )
+        descriptor = _require_mapping(descriptor_value, label=f"prices[{security_id!r}] descriptor")
         _exact_fields(
             descriptor,
             _PRICE_DESCRIPTOR_FIELDS,
             label=f"prices[{security_id!r}] descriptor",
         )
-        raw = _verified_bytes(
-            base, descriptor, label=f"prices[{security_id!r}]"
-        )
+        raw = _verified_bytes(base, descriptor, label=f"prices[{security_id!r}]")
         prices[security_id] = _parse_price_table(
             raw, security_id=security_id, session_days=session_days
         )
@@ -673,9 +593,7 @@ def _parse_price_table(
         )
     date_type = table.schema.field("date").type
     if not (pa.types.is_date32(date_type) or pa.types.is_date64(date_type)):
-        _fail(
-            f"price date for {security_id!r} must be a date label, not a timestamp"
-        )
+        _fail(f"price date for {security_id!r} must be a date label, not a timestamp")
     for field_name in _PRICE_FIELDS[1:]:
         field_type = table.schema.field(field_name).type
         if not (
@@ -688,17 +606,12 @@ def _parse_price_table(
     for index, row in enumerate(table.to_pylist(), start=1):
         day_value = row["date"]
         if not isinstance(day_value, date) or isinstance(day_value, datetime):
-            _fail(
-                f"price row {index} for {security_id!r} has invalid date label"
-            )
+            _fail(f"price row {index} for {security_id!r} has invalid date label")
         day = day_value
         if day in result:
             _fail(f"duplicate price row for {security_id!r} on {day}")
         if day not in session_days:
-            _fail(
-                f"price row for {security_id!r} on {day} is absent from "
-                "session calendar"
-            )
+            _fail(f"price row for {security_id!r} on {day} is absent from session calendar")
         values = {
             field: (
                 None
@@ -744,9 +657,7 @@ def load_dataset(manifest_path: str | Path) -> StrictDataset:
     try:
         manifest_raw = path.read_bytes()
     except OSError as exc:
-        raise BacktestValidationError(
-            f"cannot read dataset manifest: {exc}"
-        ) from exc
+        raise BacktestValidationError(f"cannot read dataset manifest: {exc}") from exc
     manifest = _require_mapping(
         _parse_json(manifest_raw, label="dataset manifest"),
         label="dataset manifest",
@@ -754,9 +665,7 @@ def load_dataset(manifest_path: str | Path) -> StrictDataset:
     _exact_fields(manifest, _MANIFEST_FIELDS, label="dataset manifest")
     if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
         _fail("dataset manifest schema_version must be 1")
-    universe_id = _nonempty_string(
-        manifest["universe_id"], label="universe_id"
-    )
+    universe_id = _nonempty_string(manifest["universe_id"], label="universe_id")
     provider = _nonempty_string(manifest["provider"], label="provider")
     if manifest["price_basis"] != "raw":
         _fail("dataset manifest price_basis must be 'raw'")
@@ -767,9 +676,7 @@ def load_dataset(manifest_path: str | Path) -> StrictDataset:
         base, manifest["sessions"]
     )
     session_days = frozenset(session.day for session in sessions)
-    prices = _load_prices(
-        base, manifest["prices"], session_days=session_days
-    )
+    prices = _load_prices(base, manifest["prices"], session_days=session_days)
     security_ids = frozenset(prices)
     membership, membership_source = _load_membership(
         base,

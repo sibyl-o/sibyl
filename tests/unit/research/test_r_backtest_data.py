@@ -55,18 +55,14 @@ def _rehash(manifest_path: Path, key: str, *, security_id: str | None = None) ->
     manifest_path.write_text(json.dumps(manifest))
 
 
-def _replace_jsonl(
-    manifest_path: Path, key: str, rows: list[dict[str, Any]]
-) -> None:
+def _replace_jsonl(manifest_path: Path, key: str, rows: list[dict[str, Any]]) -> None:
     manifest = json.loads(manifest_path.read_text())
     path = manifest_path.parent / manifest[key]["path"]
     _write_jsonl(path, rows)
     _rehash(manifest_path, key)
 
 
-def _replace_prices(
-    manifest_path: Path, security_id: str, rows: list[dict[str, Any]]
-) -> None:
+def _replace_prices(manifest_path: Path, security_id: str, rows: list[dict[str, Any]]) -> None:
     manifest = json.loads(manifest_path.read_text())
     path = manifest_path.parent / manifest["prices"][security_id]["path"]
     _write_prices(path, rows)
@@ -462,12 +458,8 @@ def test_late_known_exit_does_not_leak_or_erase_history(tmp_path: Path) -> None:
     dataset = load_dataset(manifest)
 
     assert dataset.members_on(date(2021, 6, 1)) == frozenset({"sec-a"})
-    assert dataset.members_on(
-        date(2022, 7, 1), known_on=date(2022, 7, 1)
-    ) == frozenset({"sec-a"})
-    assert dataset.members_on(
-        date(2022, 7, 1), known_on=date(2022, 7, 5)
-    ) == frozenset()
+    assert dataset.members_on(date(2022, 7, 1), known_on=date(2022, 7, 1)) == frozenset({"sec-a"})
+    assert dataset.members_on(date(2022, 7, 1), known_on=date(2022, 7, 5)) == frozenset()
 
 
 @pytest.mark.parametrize("knowledge_field", ["known_from", "effective_to_known_from"])
@@ -662,16 +654,44 @@ def test_stale_ticker_reuse_keeps_security_ids_distinct(tmp_path: Path) -> None:
         (
             "membership",
             [
-                {"security_id": "sec-a", "ticker": "A", "effective_from": "2024-01-01", "effective_to": "2024-01-04", "known_from": "2023-12-01", "effective_to_known_from": "2024-01-03"},
-                {"security_id": "sec-a", "ticker": "A2", "effective_from": "2024-01-03", "effective_to": None, "known_from": "2024-01-03", "effective_to_known_from": None},
+                {
+                    "security_id": "sec-a",
+                    "ticker": "A",
+                    "effective_from": "2024-01-01",
+                    "effective_to": "2024-01-04",
+                    "known_from": "2023-12-01",
+                    "effective_to_known_from": "2024-01-03",
+                },
+                {
+                    "security_id": "sec-a",
+                    "ticker": "A2",
+                    "effective_from": "2024-01-03",
+                    "effective_to": None,
+                    "known_from": "2024-01-03",
+                    "effective_to_known_from": None,
+                },
             ],
             "overlap",
         ),
         (
             "membership",
             [
-                {"security_id": "sec-a", "ticker": "A", "effective_from": "2024-01-01", "effective_to": None, "known_from": "2023-12-01", "effective_to_known_from": None},
-                {"security_id": "sec-b", "ticker": "A", "effective_from": "2024-01-03", "effective_to": None, "known_from": "2024-01-03", "effective_to_known_from": None},
+                {
+                    "security_id": "sec-a",
+                    "ticker": "A",
+                    "effective_from": "2024-01-01",
+                    "effective_to": None,
+                    "known_from": "2023-12-01",
+                    "effective_to_known_from": None,
+                },
+                {
+                    "security_id": "sec-b",
+                    "ticker": "A",
+                    "effective_from": "2024-01-03",
+                    "effective_to": None,
+                    "known_from": "2024-01-03",
+                    "effective_to_known_from": None,
+                },
             ],
             "ticker",
         ),
@@ -698,7 +718,16 @@ def test_unknown_security_ids_fail(tmp_path: Path) -> None:
     _replace_jsonl(
         manifest,
         "membership",
-        [{"security_id": "missing", "ticker": "M", "effective_from": "2024-01-01", "effective_to": None, "known_from": "2024-01-01", "effective_to_known_from": None}],
+        [
+            {
+                "security_id": "missing",
+                "ticker": "M",
+                "effective_from": "2024-01-01",
+                "effective_to": None,
+                "known_from": "2024-01-01",
+                "effective_to_known_from": None,
+            }
+        ],
     )
 
     with pytest.raises(BacktestValidationError, match="unknown security_id"):
@@ -719,7 +748,16 @@ def test_missing_membership_rows_fail_instead_of_inventing_a_universe(
     "rows",
     [
         [{"date": date(2024, 1, 2), "open": -1, "high": 11, "low": 9, "close": 10, "volume": 1}],
-        [{"date": date(2024, 1, 2), "open": float("inf"), "high": 11, "low": 9, "close": 10, "volume": 1}],
+        [
+            {
+                "date": date(2024, 1, 2),
+                "open": float("inf"),
+                "high": 11,
+                "low": 9,
+                "close": 10,
+                "volume": 1,
+            }
+        ],
         [{"date": date(2024, 1, 2), "open": 12, "high": 11, "low": 9, "close": 10, "volume": 1}],
         [{"date": date(2024, 1, 2), "open": 10, "high": 11, "low": 9, "close": 10, "volume": -1}],
     ],
@@ -767,9 +805,7 @@ def test_dollar_to_cent_conversion_ignores_ambient_decimal_precision(
 
     with localcontext() as context:
         context.prec = 5
-        open_cents = load_dataset(manifest).prices["sec-a"][
-            date(2024, 1, 2)
-        ].open_cents
+        open_cents = load_dataset(manifest).prices["sec-a"][date(2024, 1, 2)].open_cents
 
     assert open_cents == Decimal("1234567.890100")
 
@@ -817,13 +853,32 @@ def test_duplicate_price_rows_fail(tmp_path: Path) -> None:
     "rows",
     [
         [
-            {"security_id": "sec-a", "date": "2024-01-02", "kind": "split", "known_from": "2024-01-02", "ratio": -2},
+            {
+                "security_id": "sec-a",
+                "date": "2024-01-02",
+                "kind": "split",
+                "known_from": "2024-01-02",
+                "ratio": -2,
+            },
         ],
         [
-            {"security_id": "sec-a", "date": "2024-01-02", "kind": "split", "known_from": "2024-01-02", "ratio": "NaN"},
+            {
+                "security_id": "sec-a",
+                "date": "2024-01-02",
+                "kind": "split",
+                "known_from": "2024-01-02",
+                "ratio": "NaN",
+            },
         ],
         [
-            {"security_id": "sec-a", "date": "2024-01-02", "kind": "dividend", "known_from": "2024-01-02", "amount_cents": 10, "payment_date": "2024-01-01"},
+            {
+                "security_id": "sec-a",
+                "date": "2024-01-02",
+                "kind": "dividend",
+                "known_from": "2024-01-02",
+                "amount_cents": 10,
+                "payment_date": "2024-01-01",
+            },
         ],
     ],
 )
@@ -860,14 +915,34 @@ def test_valid_action_types_convert_money_to_decimal_cents(tmp_path: Path) -> No
         manifest,
         "corporate_actions",
         [
-            {"security_id": "sec-a", "date": "2024-01-02", "kind": "split", "known_from": "2024-01-02", "ratio": 2},
-            {"security_id": "sec-a", "date": "2024-01-03", "kind": "terminal", "known_from": "2024-01-04", "amount_cents": 123.45, "payment_date": "2024-01-05"},
+            {
+                "security_id": "sec-a",
+                "date": "2024-01-02",
+                "kind": "split",
+                "known_from": "2024-01-02",
+                "ratio": 2,
+            },
+            {
+                "security_id": "sec-a",
+                "date": "2024-01-03",
+                "kind": "terminal",
+                "known_from": "2024-01-04",
+                "amount_cents": 123.45,
+                "payment_date": "2024-01-05",
+            },
         ],
     )
 
     assert load_dataset(manifest).actions == (
         CorporateAction("sec-a", date(2024, 1, 2), "split", date(2024, 1, 2), ratio=Decimal("2")),
-        CorporateAction("sec-a", date(2024, 1, 3), "terminal", date(2024, 1, 4), amount_cents=Decimal("123.45"), payment_date=date(2024, 1, 5)),
+        CorporateAction(
+            "sec-a",
+            date(2024, 1, 3),
+            "terminal",
+            date(2024, 1, 4),
+            amount_cents=Decimal("123.45"),
+            payment_date=date(2024, 1, 5),
+        ),
     )
 
 
@@ -877,8 +952,20 @@ def test_duplicate_same_kind_same_day_actions_fail(tmp_path: Path) -> None:
         manifest,
         "corporate_actions",
         [
-            {"security_id": "sec-a", "date": "2024-01-02", "kind": "split", "known_from": "2024-01-02", "ratio": 2},
-            {"security_id": "sec-a", "date": "2024-01-02", "kind": "split", "known_from": "2024-01-02", "ratio": 3},
+            {
+                "security_id": "sec-a",
+                "date": "2024-01-02",
+                "kind": "split",
+                "known_from": "2024-01-02",
+                "ratio": 2,
+            },
+            {
+                "security_id": "sec-a",
+                "date": "2024-01-02",
+                "kind": "split",
+                "known_from": "2024-01-02",
+                "ratio": 3,
+            },
         ],
     )
 
@@ -911,13 +998,25 @@ def test_action_event_date_absent_from_session_calendar_fails(tmp_path: Path) ->
     "rows",
     [
         [
-            {"date": "2024-01-02", "open_at": "2024-01-02T09:30:00", "close_at": "2024-01-02T16:00:00-05:00"},
+            {
+                "date": "2024-01-02",
+                "open_at": "2024-01-02T09:30:00",
+                "close_at": "2024-01-02T16:00:00-05:00",
+            },
         ],
         [
-            {"date": "2024-01-02", "open_at": "2024-01-01T23:30:00-05:00", "close_at": "2024-01-02T16:00:00-05:00"},
+            {
+                "date": "2024-01-02",
+                "open_at": "2024-01-01T23:30:00-05:00",
+                "close_at": "2024-01-02T16:00:00-05:00",
+            },
         ],
         [
-            {"date": "2024-01-02", "open_at": "2024-01-02T16:00:00-05:00", "close_at": "2024-01-02T09:30:00-05:00"},
+            {
+                "date": "2024-01-02",
+                "open_at": "2024-01-02T16:00:00-05:00",
+                "close_at": "2024-01-02T09:30:00-05:00",
+            },
         ],
     ],
 )

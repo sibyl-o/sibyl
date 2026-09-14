@@ -98,9 +98,7 @@ class CostSpec:
                 _fail(f"{field_name} must be between 0 and {upper} bps")
             object.__setattr__(self, field_name, value)
 
-        participation = _decimal(
-            self.max_participation, label="max_participation"
-        )
+        participation = _decimal(self.max_participation, label="max_participation")
         if participation <= 0 or participation > 1:
             _fail("max_participation must be in (0, 1]")
         object.__setattr__(self, "max_participation", participation)
@@ -130,20 +128,13 @@ class TargetDecision:
             if not isinstance(security_id, str) or not security_id.strip():
                 _fail("decision security IDs must be nonempty strings")
             if not isinstance(raw_weight, Decimal):
-                _fail(
-                    "decision weights must be Decimal; use from_r_floats for "
-                    "an R numeric vector"
-                )
-            weight = _decimal(
-                raw_weight, label=f"decision weight for {security_id!r}"
-            )
+                _fail("decision weights must be Decimal; use from_r_floats for an R numeric vector")
+            weight = _decimal(raw_weight, label=f"decision weight for {security_id!r}")
             normalized[security_id] = weight
         object.__setattr__(self, "weights", normalized)
 
     @classmethod
-    def from_r_floats(
-        cls, day: date, weights: Mapping[str, float]
-    ) -> TargetDecision:
+    def from_r_floats(cls, day: date, weights: Mapping[str, float]) -> TargetDecision:
         """Convert one R numeric target vector to stored Decimal weights.
 
         R numerics cross the process boundary as binary floats. This factory is
@@ -157,9 +148,7 @@ class TargetDecision:
         for security_id, raw_weight in weights.items():
             if not isinstance(raw_weight, float):
                 _fail("R-float decision weights must contain only floats")
-            value = _decimal(
-                raw_weight, label=f"R-float decision weight for {security_id!r}"
-            )
+            value = _decimal(raw_weight, label=f"R-float decision weight for {security_id!r}")
             if abs(value) <= _WEIGHT_TOLERANCE:
                 value = Decimal(0)
             converted[security_id] = value
@@ -167,9 +156,7 @@ class TargetDecision:
         object.__setattr__(
             decision,
             "weights",
-            _ValidatedWeights(
-                converted, aggregate_tolerance=_WEIGHT_TOLERANCE
-            ),
+            _ValidatedWeights(converted, aggregate_tolerance=_WEIGHT_TOLERANCE),
         )
         return decision
 
@@ -189,12 +176,8 @@ class _Receivable:
     amount_cents: Decimal
 
 
-def _validate_book(
-    decision: TargetDecision, *, book: str, max_gross: Decimal
-) -> None:
-    weights = tuple(
-        decision.weights[security_id] for security_id in sorted(decision.weights)
-    )
+def _validate_book(decision: TargetDecision, *, book: str, max_gross: Decimal) -> None:
+    weights = tuple(decision.weights[security_id] for security_id in sorted(decision.weights))
     tolerance = (
         decision.weights.aggregate_tolerance
         if isinstance(decision.weights, _ValidatedWeights)
@@ -202,9 +185,7 @@ def _validate_book(
     )
     gross = sum((abs(weight) for weight in weights), Decimal(0))
     if gross > max_gross + tolerance:
-        _fail(
-            f"decision {decision.day} gross {gross} exceeds max_gross {max_gross}"
-        )
+        _fail(f"decision {decision.day} gross {gross} exceeds max_gross {max_gross}")
     if book == "long_only":
         if any(weight < -tolerance for weight in weights):
             _fail(f"decision {decision.day} has a negative long-only weight")
@@ -235,9 +216,7 @@ def _validate_dataset_provenance(dataset: StrictDataset) -> None:
         _fail("dataset provenance manifest hash is invalid")
 
 
-def _required_price(
-    dataset: StrictDataset, security_id: str, day: date, field: str
-) -> Decimal:
+def _required_price(dataset: StrictDataset, security_id: str, day: date, field: str) -> Decimal:
     security_prices = dataset.prices.get(security_id)
     if security_prices is None:
         _fail(f"missing prices for required security {security_id!r}")
@@ -265,11 +244,7 @@ def _elapsed_years(left: datetime, right: datetime) -> Decimal:
     if right.tzinfo is None or right.utcoffset() is None:
         _fail("session timestamps must be timezone-aware")
     delta = right.astimezone(UTC) - left.astimezone(UTC)
-    microseconds = (
-        delta.days * 86_400_000_000
-        + delta.seconds * 1_000_000
-        + delta.microseconds
-    )
+    microseconds = delta.days * 86_400_000_000 + delta.seconds * 1_000_000 + delta.microseconds
     if microseconds < 0:
         _fail("session clock moves backwards")
     return Decimal(microseconds) / Decimal(1_000_000) / _SECONDS_PER_ACT_365F_YEAR
@@ -283,16 +258,12 @@ def _accrual(
     costs: CostSpec,
 ) -> tuple[Decimal, Decimal]:
     borrow = short_value * (costs.annual_borrow_bps / _BPS) * years
-    financing = max(-cash, Decimal(0)) * (
-        costs.annual_financing_bps / _BPS
-    ) * years
+    financing = max(-cash, Decimal(0)) * (costs.annual_financing_bps / _BPS) * years
     return borrow, financing
 
 
 def _receivables_total(receivables: Sequence[_Receivable]) -> Decimal:
-    ordered = sorted(
-        receivables, key=lambda item: (item.payment_date, item.amount_cents)
-    )
+    ordered = sorted(receivables, key=lambda item: (item.payment_date, item.amount_cents))
     return sum((item.amount_cents for item in ordered), Decimal(0))
 
 
@@ -336,13 +307,9 @@ def _apply_actions(
             holdings.pop(action.security_id, None)
 
 
-def _settle_receivables(
-    day: date, receivables: list[_Receivable], cash: Decimal
-) -> Decimal:
+def _settle_receivables(day: date, receivables: list[_Receivable], cash: Decimal) -> Decimal:
     unsettled: list[_Receivable] = []
-    for item in sorted(
-        receivables, key=lambda value: (value.payment_date, value.amount_cents)
-    ):
+    for item in sorted(receivables, key=lambda value: (value.payment_date, value.amount_cents)):
         if item.payment_date <= day:
             cash += item.amount_cents
         else:
@@ -445,21 +412,14 @@ def _execute_target(
     costs: CostSpec,
 ) -> tuple[Decimal, dict[str, dict[str, str]], Decimal]:
     weights = {
-        security_id: weight
-        for security_id, weight in decision.weights.items()
-        if weight != 0
+        security_id: weight for security_id, weight in decision.weights.items() if weight != 0
     }
     known_members = dataset.members_on(decision.day, known_on=decision.day)
     for security_id in weights:
         if security_id not in known_members:
-            _fail(
-                f"target {security_id!r} was not known as a member on {decision.day}"
-            )
+            _fail(f"target {security_id!r} was not known as a member on {decision.day}")
         if not _actual_member(dataset, security_id, fill_session.day):
-            _fail(
-                f"target {security_id!r} lacks actual effective membership on "
-                f"{fill_session.day}"
-            )
+            _fail(f"target {security_id!r} lacks actual effective membership on {fill_session.day}")
         terminal = next(
             (
                 action
@@ -513,9 +473,7 @@ def _execute_target(
                 costs=costs,
             )
             if abs(notional) > costs.max_participation * adv:
-                _fail(
-                    f"trade for {security_id!r} exceeds max_participation of ADV"
-                )
+                _fail(f"trade for {security_id!r} exceeds max_participation of ADV")
             trades[security_id] = {
                 "shares": _decimal_string(delta_shares),
                 "notional_cents": _decimal_string(notional),
@@ -529,13 +487,17 @@ def _execute_target(
     cash -= signed_notional + transaction_cost
     holdings.clear()
     holdings.update(new_holdings)
-    conserved = cash + sum(
-        (
-            shares * _required_price(dataset, security_id, fill_session.day, "open")
-            for security_id, shares in sorted(holdings.items())
-        ),
-        Decimal(0),
-    ) + _receivables_total(receivables)
+    conserved = (
+        cash
+        + sum(
+            (
+                shares * _required_price(dataset, security_id, fill_session.day, "open")
+                for security_id, shares in sorted(holdings.items())
+            ),
+            Decimal(0),
+        )
+        + _receivables_total(receivables)
+    )
     tolerance = max(abs(post_nav), Decimal(1)) * _CONSERVATION_TOLERANCE
     if abs(conserved - post_nav) > tolerance:
         _fail(f"cash/share conservation failed on {fill_session.day}")
@@ -626,10 +588,7 @@ def replay_target_book(
                 _fail(f"duplicate decision for {decision.day}")
             if decision.day not in session_index:
                 _fail(f"decision {decision.day} is not a canonical session")
-            if (
-                decision.day < dataset.coverage_start
-                or decision.day > dataset.coverage_end
-            ):
+            if decision.day < dataset.coverage_start or decision.day > dataset.coverage_end:
                 _fail(f"decision {decision.day} is outside dataset coverage")
             if session_index[decision.day] > end_index:
                 _fail(f"decision {decision.day} is after replay end")
@@ -645,9 +604,7 @@ def replay_target_book(
                 pending.append(decision)
                 continue
             if fill.day < start:
-                _fail(
-                    f"decision {decision.day} would execute before replay start"
-                )
+                _fail(f"decision {decision.day} would execute before replay start")
             execution_by_day[fill.day] = decision
 
         holdings: dict[str, Decimal] = {}
@@ -662,9 +619,7 @@ def replay_target_book(
             borrow_cost = Decimal(0)
             financing_cost = Decimal(0)
             if prior_session is not None:
-                overnight_years = _elapsed_years(
-                    prior_session.close_at, session.open_at
-                )
+                overnight_years = _elapsed_years(prior_session.close_at, session.open_at)
                 overnight_borrow, overnight_financing = _accrual(
                     short_value=sum(
                         (
@@ -689,13 +644,9 @@ def replay_target_book(
             )
             cash = _settle_receivables(session.day, receivables, cash)
 
-            opening_values = _marked_values(
-                dataset, holdings, session.day, "open"
-            )
+            opening_values = _marked_values(dataset, holdings, session.day, "open")
             opening_nav = (
-                cash
-                + _security_value_total(opening_values)
-                + _receivables_total(receivables)
+                cash + _security_value_total(opening_values) + _receivables_total(receivables)
             )
             if opening_nav <= 0:
                 _fail(f"nonpositive opening NAV on {session.day}")
@@ -735,11 +686,7 @@ def replay_target_book(
             cash -= intraday_borrow + intraday_financing
 
             close_values = _marked_values(dataset, holdings, session.day, "close")
-            nav = (
-                cash
-                + _security_value_total(close_values)
-                + _receivables_total(receivables)
-            )
+            nav = cash + _security_value_total(close_values) + _receivables_total(receivables)
             if nav <= 0:
                 _fail(f"nonpositive NAV at close on {session.day}")
             net_return = nav / prior_nav - 1
@@ -753,24 +700,18 @@ def replay_target_book(
                     "net_return": float(net_return),
                     "nav_cents": _decimal_string(nav),
                     "cash_cents": _decimal_string(cash),
-                    "receivables_cents": _decimal_string(
-                        _receivables_total(receivables)
-                    ),
+                    "receivables_cents": _decimal_string(_receivables_total(receivables)),
                     "transaction_cost_cents": _decimal_string(transaction_cost),
                     "borrow_cost_cents": _decimal_string(borrow_cost),
                     "financing_cost_cents": _decimal_string(financing_cost),
                     "trades": trades,
-                    "holdings": _serialize_holdings(
-                        dataset, holdings, session.day
-                    ),
+                    "holdings": _serialize_holdings(dataset, holdings, session.day),
                     "decision": (
                         None
                         if todays_decision is None
                         else {
                             security_id: _decimal_string(weight)
-                            for security_id, weight in sorted(
-                                todays_decision.weights.items()
-                            )
+                            for security_id, weight in sorted(todays_decision.weights.items())
                         }
                     ),
                     "status": "hold" if todays_decision is None else "target",

@@ -242,9 +242,7 @@ def test_real_r_equal_weight_replays_three_name_one_thirds_from_prior_close(
 
 
 def test_real_r_reversal_preserves_nonsymmetric_fractional_weights(tmp_path: Path) -> None:
-    manifest, protocol, days = _fixture(
-        tmp_path / "input", strategy="reference_xsec_reversal"
-    )
+    manifest, protocol, days = _fixture(tmp_path / "input", strategy="reference_xsec_reversal")
 
     report = run_strict_backtest(
         dataset_manifest=manifest,
@@ -528,9 +526,7 @@ def test_historical_retry_keeps_newer_accepted_provenance_and_horizon(tmp_path: 
     assert retry["evidence"]["run_status"] == "historical_retry"
     assert retry["requested_run"]["as_of"] == days[4].isoformat()
     assert retry["accepted_evidence"]["as_of"] == days[5].isoformat()
-    assert retry["accepted_evidence"]["dataset_hash"] == later["accepted_evidence"][
-        "dataset_hash"
-    ]
+    assert retry["accepted_evidence"]["dataset_hash"] == later["accepted_evidence"]["dataset_hash"]
     assert retry["accepted_evidence"]["evidence_through"] == days[5].isoformat()
     assert retry["summary"]["n_observations"] == 4
 
@@ -634,9 +630,7 @@ def test_strict_replay_debits_transaction_cost_exactly_once(tmp_path: Path) -> N
     first = _observations(report)[0]["strategy"]
     cost = float(first["transaction_cost_cents"])
     assert cost > 0
-    assert first["gross_return"] - first["net_return"] == pytest.approx(
-        cost / 1_000_000
-    )
+    assert first["gross_return"] - first["net_return"] == pytest.approx(cost / 1_000_000)
 
 
 def test_missing_adjacent_feature_price_fails_instead_of_pruning_name(tmp_path: Path) -> None:

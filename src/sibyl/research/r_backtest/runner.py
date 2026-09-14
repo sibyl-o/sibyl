@@ -168,15 +168,11 @@ def _load_protocol(path: str | Path) -> _Protocol:
     costs = CostSpec(
         per_side_bps=_decimal(costs_raw["per_side_bps"], label="per_side_bps"),
         slippage_bps=_decimal(costs_raw["slippage_bps"], label="slippage_bps"),
-        annual_borrow_bps=_decimal(
-            costs_raw["annual_borrow_bps"], label="annual_borrow_bps"
-        ),
+        annual_borrow_bps=_decimal(costs_raw["annual_borrow_bps"], label="annual_borrow_bps"),
         annual_financing_bps=_decimal(
             costs_raw["annual_financing_bps"], label="annual_financing_bps"
         ),
-        max_participation=_decimal(
-            costs_raw["max_participation"], label="max_participation"
-        ),
+        max_participation=_decimal(costs_raw["max_participation"], label="max_participation"),
         adv_lookback=_positive_int(costs_raw["adv_lookback"], label="adv_lookback"),
     )
     return _Protocol(
@@ -185,9 +181,7 @@ def _load_protocol(path: str | Path) -> _Protocol:
         evaluation_start=_date(raw["evaluation_start"], label="evaluation_start"),
         seed=seed,
         min_names=_positive_int(raw["min_names"], label="min_names"),
-        capital_base_cents=_positive_int(
-            raw["capital_base_cents"], label="capital_base_cents"
-        ),
+        capital_base_cents=_positive_int(raw["capital_base_cents"], label="capital_base_cents"),
         book=book,
         max_gross=_decimal(raw["max_gross"], label="max_gross"),
         costs=costs,
@@ -229,9 +223,7 @@ def _known_departure(
     )
 
 
-def _total_return(
-    dataset: StrictDataset, security_id: str, previous_day: date, day: date
-) -> float:
+def _total_return(dataset: StrictDataset, security_id: str, previous_day: date, day: date) -> float:
     previous = _required_bar(dataset, security_id, previous_day)
     if previous.close_cents is None or previous.close_cents <= 0:
         _fail(f"missing required prior close for {security_id!r} on {previous_day}")
@@ -242,9 +234,7 @@ def _total_return(
     ]
     late = next((action for action in actions if action.known_from > day), None)
     if late is not None:
-        _fail(
-            f"{late.kind} for {security_id!r} on {day} is not knowable at that close"
-        )
+        _fail(f"{late.kind} for {security_id!r} on {day} is not knowable at that close")
     ratio = Decimal(1)
     cash = Decimal(0)
     terminal: CorporateAction | None = None
@@ -560,9 +550,7 @@ def _accepted_report(
     )
     parameters = tip["parameters"]
     assert isinstance(parameters, dict)
-    summary = paired_summary(
-        observations, block_length=protocol.block_length, seed=protocol.seed
-    )
+    summary = paired_summary(observations, block_length=protocol.block_length, seed=protocol.seed)
     summary["local_distinct_experiment_trials_lower_bound"] = receipt[
         "local_distinct_experiment_trials_lower_bound"
     ]
@@ -674,9 +662,7 @@ def run_strict_backtest(
                 },
                 rows=rows,
             )
-            ledger = _read_json(
-                str(receipt["ledger_path"]), label="accepted evidence ledger"
-            )
+            ledger = _read_json(str(receipt["ledger_path"]), label="accepted evidence ledger")
             requested = {
                 "as_of": as_of,
                 "dataset_hash": dataset.manifest_hash,
@@ -698,10 +684,7 @@ def run_strict_backtest(
                     json.dumps(report, sort_keys=True, indent=2, allow_nan=False) + "\n",
                 )
             except OSError as exc:
-                _fail(
-                    "evidence ledger committed but derived report publication failed: "
-                    f"{exc}"
-                )
+                _fail(f"evidence ledger committed but derived report publication failed: {exc}")
             return report
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)

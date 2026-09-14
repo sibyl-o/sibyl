@@ -75,10 +75,7 @@ def _dataset(
 ) -> StrictDataset:
     security_ids = ("A", "B") if bars is None else tuple(bars)
     prices = (
-        {
-            security_id: {day: _bar() for day in days}
-            for security_id in security_ids
-        }
+        {security_id: {day: _bar() for day in days} for security_id in security_ids}
         if bars is None
         else bars
     )
@@ -312,9 +309,7 @@ def test_dividend_receivable_settles_on_first_session_after_payment_date() -> No
 
 
 def test_short_dividend_is_a_liability() -> None:
-    action = CorporateAction(
-        "A", D2, "dividend", D2, amount_cents=Decimal("10"), payment_date=D3
-    )
+    action = CorporateAction("A", D2, "dividend", D2, amount_cents=Decimal("10"), payment_date=D3)
     result = _run(
         _dataset(days=(D0, D1, D2), actions=(action,)),
         (TargetDecision(D0, {"A": Decimal("-0.5"), "B": Decimal("0.5")}),),
@@ -328,9 +323,7 @@ def test_short_dividend_is_a_liability() -> None:
 
 
 def test_terminal_event_uses_sourced_value_and_removes_shares_without_mark() -> None:
-    action = CorporateAction(
-        "A", D2, "terminal", D2, amount_cents=Decimal("1200"), payment_date=D3
-    )
+    action = CorporateAction("A", D2, "terminal", D2, amount_cents=Decimal("1200"), payment_date=D3)
     bars = {"A": {D0: _bar(), D1: _bar(), D2: _bar(None, None, volume=None)}}
     result = _run(
         _dataset(days=(D0, D1, D2), bars=bars, actions=(action,)),
@@ -405,11 +398,7 @@ def test_same_offset_weekend_borrow_uses_65_point_5_actual_hours() -> None:
     thursday = date(2026, 1, 8)
     friday = date(2026, 1, 9)
     monday = date(2026, 1, 12)
-    decisions = (
-        TargetDecision(
-            thursday, {"A": Decimal("-1"), "B": Decimal("1")}
-        ),
-    )
+    decisions = (TargetDecision(thursday, {"A": Decimal("-1"), "B": Decimal("1")}),)
     result = _run(
         _dataset(days=(thursday, friday, monday)),
         decisions,
@@ -602,9 +591,7 @@ def test_invalid_cost_inputs_fail(field: str, value: object) -> None:
         ("neutral", 1, {"A": Decimal("-1"), "B": Decimal("1")}),
     ],
 )
-def test_book_constraints_fail(
-    book: str, max_gross: object, weights: dict[str, Decimal]
-) -> None:
+def test_book_constraints_fail(book: str, max_gross: object, weights: dict[str, Decimal]) -> None:
     with pytest.raises(BacktestValidationError):
         _run(
             _dataset(),
@@ -651,9 +638,7 @@ def test_r_float_factory_rejects_mixed_exact_decimal_input() -> None:
 
 
 def test_nonpositive_nav_fails_loudly() -> None:
-    action = CorporateAction(
-        "A", D2, "dividend", D2, amount_cents=Decimal("3000"), payment_date=D3
-    )
+    action = CorporateAction("A", D2, "dividend", D2, amount_cents=Decimal("3000"), payment_date=D3)
     with pytest.raises(BacktestValidationError, match="NAV"):
         _run(
             _dataset(days=(D0, D1, D2), actions=(action,)),

@@ -57,14 +57,10 @@ class RosterRow:
         ):
             raw = getattr(self, field_name)
             if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-                raise RosterError(
-                    f"{self.name}: {field_name} must be numeric and non-boolean"
-                )
+                raise RosterError(f"{self.name}: {field_name} must be numeric and non-boolean")
             value = float(raw)
             if not math.isfinite(value) or value < 0 or value > upper:
-                raise RosterError(
-                    f"{self.name}: {field_name} must be finite and in [0, {upper:g}]"
-                )
+                raise RosterError(f"{self.name}: {field_name} must be finite and in [0, {upper:g}]")
 
 
 _FIELD_NAMES = {f.name for f in fields(RosterRow)} - {"name"}
