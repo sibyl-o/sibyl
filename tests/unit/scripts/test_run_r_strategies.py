@@ -389,7 +389,7 @@ def test_snapshot_same_asof_replaces_itself(tmp_path):
     assert (snap / "a.jsonl").read_text() == "v2\n"
 
 
-def test_promotion_filter_blocks_null_and_weightless(tmp_path):
+def test_legacy_promotion_request_is_refused_before_gate_or_registry_use(tmp_path):
     from sibyl.research.rstrat_roster import RosterRow
     from sibyl.research.strategy_tournament import StrategyTournament, score_round_for_strategy_pnl
     from sibyl.research.tournament import ChallengerSpec
@@ -459,11 +459,54 @@ def test_promotion_filter_blocks_null_and_weightless(tmp_path):
         roster=roster,
         weights_emitted={"good_sleeve": 200, "no_weights_sleeve": 0, "null_equal_weight": 200},
     )
-    # POSITIVE assertion (panel finding — a "nothing bad promoted" check alone
-    # is vacuous when nothing promotes at all): the gate-passing,
-    # weights-emitting strategy MUST come through the FILTERED production
-    # entry point; the null and the weightless sleeve must never appear.
-    assert reg.promotions == ["rstrat_good_sleeve"]
+    assert reg.promotions == []
+
+
+def test_run_requested_promotion_never_constructs_registry_rows(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    r_dir = tmp_path / "r"
+    r_dir.mkdir()
+    (r_dir / "alpha.R").write_text("# stub")
+    observed: dict[str, object] = {}
+
+    def spy_registry_entry(registry, *, name, script_path):
+        observed["registry"] = registry
+        return f"rstrat_{name}"
+
+    def spy_refusal(tournament, registry, **kwargs):
+        observed["promotion_registry"] = registry
+
+    monkeypatch.setattr(runner, "_ensure_registry_entry", spy_registry_entry)
+    monkeypatch.setattr(runner, "_maybe_auto_promote", spy_refusal)
+    runner.run(
+        as_of="2026-07-23",
+        r_dir=str(r_dir),
+        data_dir=str(tmp_path),
+        out_dir=str(tmp_path / "out"),
+        state_path=str(tmp_path / "state.json"),
+        auto_promote=True,
+        scorer=lambda *args, **kwargs: None,
+    )
+
+    assert observed == {"registry": None, "promotion_registry": None}
+
+
+def test_legacy_cli_never_requests_auto_promotion(monkeypatch) -> None:
+    observed: dict[str, object] = {}
+
+    class EmptyTournament:
+        def compute_leaderboard(self):
+            return []
+
+    def fake_run(**kwargs):
+        observed.update(kwargs)
+        return EmptyTournament()
+
+    monkeypatch.setattr(runner, "run", fake_run)
+    monkeypatch.setattr("sys.argv", ["run_r_strategies.py", "--as-of", "2026-07-23"])
+
+    assert runner.main() == 0
+    assert observed["auto_promote"] is False
 
 
 def test_empty_roster_skips_promotion(tmp_path) -> None:
@@ -552,15 +595,13 @@ def test_weights_emitted_ignores_stale_file_on_failed_run(tmp_path, monkeypatch)
         scorer=lambda *a, **k: None,  # THIS run's scoring failed for flaky
     )
 
-    assert captured["weights_emitted"]["flaky"] == 0
+    weights_emitted = captured["weights_emitted"]
+    assert isinstance(weights_emitted, dict)
+    assert weights_emitted["flaky"] == 0
 
 
-def test_filter_does_not_shrink_sidak_n_active(tmp_path) -> None:
-    """FINDING 2 (review, T10): on the PG-outage path (n_trials_floor=0),
-    filtering the leaderboard down to fewer eligible entries must not shrink
-    the Sidak multiple-testing correction below the FULL scored board size —
-    eligibility filtering changes WHO may promote, never HOW MANY hypotheses
-    were tested."""
+def test_legacy_refusal_does_not_mutate_trial_floor(tmp_path) -> None:
+    """Containment returns before obsolete R promotion-gate arithmetic."""
     from sibyl.research.rstrat_roster import RosterRow
     from sibyl.research.strategy_tournament import StrategyTournament
 
@@ -594,9 +635,7 @@ def test_filter_does_not_shrink_sidak_n_active(tmp_path) -> None:
 
     runner._maybe_auto_promote(t, Reg(), roster=roster, weights_emitted={"eligible_sleeve": 200})
 
-    # Only 1 of 3 board entries is eligible, but the floor must ratchet to the
-    # FULL board size regardless — not shrink to len(eligible)==1.
-    assert t.n_trials_floor >= 3
+    assert t.n_trials_floor == 0
 
 
 def test_parallel_run_records_in_discovery_order(tmp_path, monkeypatch):

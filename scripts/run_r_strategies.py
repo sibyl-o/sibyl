@@ -3,8 +3,8 @@
 
 Each ``r_strategies/*.R`` (except the ``_`` helpers) is run through the harness,
 its PSR recorded as a continuous-PnL tournament round under the ``rstrat`` domain,
-and the leaderboard recomputed — so the paper flywheel tracks the R strategies
-over time and the autonomous promote-to-shadow machinery considers the winners.
+and the leaderboard recomputed for historical exploration. R-strategy evidence
+is structurally ineligible for automatic promotion.
 
 **Display / paper / research only — nothing here routes capital.** A strategy
 whose run fails (e.g. a missing R package on this host) is skipped loudly, never
@@ -21,6 +21,7 @@ import shutil
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from sibyl.research.r_strategy_runner import load_weights, score_r_strategy
 from sibyl.research.rstrat_roster import RosterRow, load_roster, roster_row
@@ -103,7 +104,7 @@ def score_into_tournament(
 
 
 def _ensure_registry_entry(
-    registry: object | None,
+    registry: Any | None,
     *,
     name: str,
     script_path: str,
@@ -206,63 +207,11 @@ def _maybe_auto_promote(
     roster: dict[str, RosterRow] | None = None,
     weights_emitted: dict[str, int] | None = None,
 ) -> None:
-    """Strict-gate promotion, with the wave-2 eligibility pre-filter: only
-    kind=strategy, pit_confidence=high, weights-emitting sleeves may reach the
-    gate (spec §3.2). Nulls/metas measure; they never promote."""
-    if registry is None:
-        logger.warning("run_r_strategies: model registry unavailable — skipping auto-promote")
-        return
-    roster = roster or {}
-    weights_emitted = weights_emitted or {}
-    leaderboard = tournament.compute_leaderboard()
-    if leaderboard and not roster:
-        # Fail-closed on the DECISION path (measurement above already ran):
-        # an empty roster with a non-empty board means roster.toml is missing/
-        # unreadable — every row would silently default to a promotable
-        # kind="strategy", stripping the nulls' protection. Skip promotion
-        # this run rather than decide on defaulted metadata.
-        logger.warning(
-            "run_r_strategies: roster empty but %d challengers on the board — "
-            "skipping auto-promote (roster.toml missing on this host?)",
-            len(leaderboard),
-        )
-        return
-    eligible = []
-    for entry in leaderboard:
-        row = roster_row(roster, entry.challenger_name)
-        if row.kind != "strategy":
-            logger.info("promotion-ineligible: %s (kind=%s)", entry.challenger_name, row.kind)
-            continue
-        if row.pit_confidence != "high":
-            logger.info(
-                "promotion-ineligible: %s (pit_confidence=%s)",
-                entry.challenger_name,
-                row.pit_confidence,
-            )
-            continue
-        if weights_emitted.get(entry.challenger_name, 0) <= 0:
-            logger.info(
-                "promotion-ineligible: %s (no contract-v2 weights this run)",
-                entry.challenger_name,
-            )
-            continue
-        eligible.append(entry)
-    if not eligible:
-        return
-    # Ratchet the Sidak floor by the FULL unfiltered leaderboard size before
-    # calling auto_promote_eligible (which derives effective_n_active from
-    # len(<passed list>) — i.e. len(eligible) here). The concurrent-hypothesis
-    # count for the multiple-testing correction is the full scored board:
-    # eligibility filtering changes WHO may promote, never HOW MANY hypotheses
-    # were tested. When PG is reachable, Task 5's n_trials_floor (ever-tried
-    # count >= full roster) already backstops this; when PG is down (fail-soft
-    # floor=0), the correction would otherwise shrink to len(eligible) — weaker
-    # than pre-filter behavior. This line keeps the correction honest either way.
-    tournament.n_trials_floor = max(tournament.n_trials_floor, len(leaderboard))
-    decisions = tournament.auto_promote_eligible(eligible, registry)
-    promoted = [d.model_id for d in decisions if d.promoted and d.model_id]
-    if promoted:
-        logger.info("run_r_strategies: auto-promoted to shadow: %s", ", ".join(promoted))
+    """Compatibility seam that unconditionally refuses legacy R promotion."""
+    logger.warning(
+        "run_r_strategies: automatic promotion refused — legacy R evidence "
+        "is exploratory and non-promotable"
+    )
 
 
 def snapshot_returns(out_dir: str, as_of: str, ok_names: set[str]) -> Path:
@@ -298,7 +247,7 @@ def run(
     data_dir: str = DEFAULT_DATA_DIR,
     out_dir: str = DEFAULT_OUT_DIR,
     state_path: str | None = None,
-    auto_promote: bool = True,
+    auto_promote: bool = False,
     scorer: Callable[..., RoundResult | None] = score_r_strategy,
     workers: int = 4,
 ) -> StrategyTournament:
@@ -346,13 +295,10 @@ def run(
     roster = load_roster(Path(r_dir) / "roster.toml")
     registry = None
     if auto_promote:
-        try:
-            from sibyl.models.registry import ModelRegistry
-
-            registry = ModelRegistry()
-        except Exception:  # noqa: BLE001 — registry init is best-effort
-            logger.warning("run_r_strategies: could not init model registry", exc_info=True)
-            registry = None
+        logger.warning(
+            "run_r_strategies: requested automatic promotion will be refused; "
+            "registry construction is intentionally skipped"
+        )
     # ---- Stage A (sequential): register every discovered sleeve -----------
     # Registration + model-registry rows are single-threaded and precede all
     # scoring, so Stage C's record_round always finds a registered challenger
@@ -455,6 +401,8 @@ def run(
         meta_path = leaderboard_path.with_suffix(".meta.json")
         meta = {
             "universe": "survivor",
+            "classification": "exploratory_legacy",
+            "promotion_eligible": False,
             "note": (
                 "455-ticker Alpaca-actives cache; membership is as-of-today "
                 "(survivor-shaped) — PSRs are optimistic vs a delisted-inclusive "
@@ -494,7 +442,10 @@ def main() -> int:
     parser.add_argument(
         "--skip-promote",
         action="store_true",
-        help="Score rounds and recompute leaderboard, but skip auto-promotion to shadow.",
+        help=(
+            "Compatibility flag; automatic R promotion is now always refused "
+            "and registry state is preserved."
+        ),
     )
     parser.add_argument(
         "--workers",
@@ -510,7 +461,7 @@ def main() -> int:
         data_dir=args.data_dir,
         out_dir=args.out_dir,
         state_path=args.state_path,
-        auto_promote=not args.skip_promote,
+        auto_promote=False,
         workers=args.workers,
     )
     for entry in t.compute_leaderboard():

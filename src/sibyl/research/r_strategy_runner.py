@@ -300,7 +300,10 @@ def apply_cost_model(
     pays on the interval it opens; an unrealized interval has no return to
     net). Without weights: flat assumed-turnover drag every day.
     cost_bps=0 → identity."""
-    if cost_bps <= 0:
+    cost_bps, assumed_daily_turnover = _validate_legacy_cost_inputs(
+        cost_bps, assumed_daily_turnover
+    )
+    if cost_bps == 0:
         return [r for _, r in returns]
     if not weights:
         drag = assumed_daily_turnover * cost_bps / 1e4
@@ -324,6 +327,25 @@ def apply_cost_model(
             turned += turnover_by_date[wdates[wi]]  # each date charged exactly once
         net.append(r - turned * cost_bps / 1e4)
     return net
+
+
+def _validate_legacy_cost_inputs(
+    cost_bps: object, assumed_daily_turnover: object
+) -> tuple[float, float]:
+    """Validate exploratory legacy drag assumptions on every code path."""
+
+    values: list[float] = []
+    for label, raw, upper in (
+        ("cost_bps", cost_bps, 10000.0),
+        ("assumed_daily_turnover", assumed_daily_turnover, 100.0),
+    ):
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(f"{label} must be numeric and non-boolean")
+        value = float(raw)
+        if not math.isfinite(value) or value < 0 or value > upper:
+            raise ValueError(f"{label} must be finite and between 0 and {upper:g}")
+        values.append(value)
+    return values[0], values[1]
 
 
 def run_r_strategy(
@@ -507,6 +529,9 @@ def score_r_strategy(
     snapshots and the meta-layer consume gross and apply their own declared
     costs; only the round fed to the tournament here is net.
     """
+    cost_bps, assumed_daily_turnover = _validate_legacy_cost_inputs(
+        cost_bps, assumed_daily_turnover
+    )
     result = run_r_strategy(
         script_path,
         as_of,
@@ -543,8 +568,15 @@ def score_r_strategy(
             n_trials=n_trials,
             cohort_label=cohort_label,
         )
-        return replace(rr, notes=rr.notes + f" net_of_cost(cost_bps={cost_bps:g})")
-    return score_round_for_strategy_pnl(
+        return replace(
+            rr,
+            notes=(
+                rr.notes
+                + f" net_of_cost(cost_bps={cost_bps:g})"
+                + " exploratory_legacy(non_promotable)"
+            ),
+        )
+    rr = score_round_for_strategy_pnl(
         challenger_name=challenger_name,
         as_of=as_of,
         domain=domain,
@@ -552,3 +584,4 @@ def score_r_strategy(
         n_trials=n_trials,
         cohort_label=cohort_label,
     )
+    return replace(rr, notes=rr.notes + " exploratory_legacy(non_promotable)")

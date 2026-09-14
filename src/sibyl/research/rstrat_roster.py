@@ -12,6 +12,7 @@ pre-registered defaults, so the manifest can never wedge the weekly run).
 
 from __future__ import annotations
 
+import math
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -50,6 +51,20 @@ class RosterRow:
             raise RosterError(f"{self.name}: unknown pit_confidence {self.pit_confidence!r}")
         if self.timeout_s <= 0:
             raise RosterError(f"{self.name}: timeout_s must be positive")
+        for field_name, upper in (
+            ("cost_bps", 10000.0),
+            ("assumed_daily_turnover", 100.0),
+        ):
+            raw = getattr(self, field_name)
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise RosterError(
+                    f"{self.name}: {field_name} must be numeric and non-boolean"
+                )
+            value = float(raw)
+            if not math.isfinite(value) or value < 0 or value > upper:
+                raise RosterError(
+                    f"{self.name}: {field_name} must be finite and in [0, {upper:g}]"
+                )
 
 
 _FIELD_NAMES = {f.name for f in fields(RosterRow)} - {"name"}

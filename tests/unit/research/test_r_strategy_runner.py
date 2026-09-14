@@ -585,3 +585,32 @@ def test_zero_cost_is_bit_identical_gross(tmp_path, monkeypatch):
         assumed_daily_turnover=0.25,
     )
     assert r_gross.ic == r_net0.ic  # cost_bps=0 → no drag regardless of turnover default
+
+
+@pytest.mark.parametrize(
+    ("cost_bps", "turnover"),
+    [
+        (-1.0, 0.25),
+        (True, 0.25),
+        (float("nan"), 0.25),
+        (float("inf"), 0.25),
+        (10000.1, 0.25),
+        (0.0, -0.1),
+        (0.0, True),
+        (0.0, float("nan")),
+        (0.0, float("inf")),
+        (0.0, 100.1),
+    ],
+)
+def test_legacy_cost_model_rejects_unsafe_rates_before_zero_cost_shortcut(
+    cost_bps: object, turnover: object
+) -> None:
+    from sibyl.research.r_strategy_runner import apply_cost_model
+
+    with pytest.raises(ValueError, match="cost_bps|assumed_daily_turnover"):
+        apply_cost_model(
+            [("d1", 0.01)],
+            [],
+            cost_bps=cost_bps,  # type: ignore[arg-type]
+            assumed_daily_turnover=turnover,  # type: ignore[arg-type]
+        )

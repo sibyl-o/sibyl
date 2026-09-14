@@ -1969,6 +1969,26 @@ class Tournament:
         ``_register_fn`` / ``_prereg_db`` are test seams.
         """
         decisions: list[AutoPromoteDecision] = []
+        if self.domain == "rstrat":
+            decisions = [
+                AutoPromoteDecision(
+                    challenger_name=entry.challenger_name,
+                    model_id=self.model_id_for(entry.challenger_name),
+                    promoted=False,
+                    reason=(
+                        "R strategy automatic promotion refused: legacy and strict "
+                        "R evidence is research-only"
+                    ),
+                )
+                for entry in leaderboard
+            ]
+            self._record_verdicts(
+                decisions,
+                leaderboard,
+                _db=_verdict_db,
+                _registry=registry,
+            )
+            return decisions
         effective_dsr_floor = dsr_floor if dsr_floor is not None else self.AUTO_PROMOTE_DSR_FLOOR
         effective_streak_required = (
             streak_required if streak_required is not None else self.AUTO_PROMOTE_STREAK_REQUIRED

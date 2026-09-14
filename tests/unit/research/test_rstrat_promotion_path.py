@@ -1,8 +1,4 @@
-"""Wave-2 P0 B2: end-to-end proof that a gate-passing rstrat sleeve actually
-reaches registry.promote(<rstrat_-prefixed id>, 'shadow_production'). Before
-this fix the path hard-failed twice: bare-stem registry lookup
-(no_registered_artifact) and, once prefixed, the bogus parent lineage
-(challenger_name == parent_model_id → self-promotion refusal)."""
+"""Automatic R-strategy promotion is structurally refused at the domain API."""
 
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -48,7 +44,7 @@ def _flat_returns() -> list[float]:
     return [0.002 * ((i % 3) - 1) for i in range(300)]
 
 
-def test_full_promotion_path(tmp_path):
+def test_gate_passing_rstrat_board_is_rejected_and_registry_is_preserved(tmp_path):
     t = StrategyTournament(
         domain="rstrat", state_path=tmp_path / "s.json", model_id_prefix="rstrat_"
     )
@@ -81,23 +77,12 @@ def test_full_promotion_path(tmp_path):
         )
     board = t.compute_leaderboard()
     decisions = t.auto_promote_eligible(board, registry)
-    promoted = [d for d in decisions if d.promoted]
-    assert promoted, [d.reason for d in decisions]
-    assert promoted[0].model_id == "rstrat_alpha"
-    assert registry.promotions == [("rstrat_alpha", "shadow_production")]
-    # Notes pinned by this passing test (source-verified, panel-queried):
-    # (a) the pred_std floor is read via self.AUTO_PROMOTE_MIN_PRED_STD inside
-    #     is_auto_promotable and auto_promote_eligible does NOT pass
-    #     min_pred_std explicitly — so the winner (daily vol ~0.007, which
-    #     FAILS the base 0.05 floor) promoting proves the T2 class-attr
-    #     override actually binds on this path;
-    # (b) baseline is StrategyTournament's baseline_psr=0.5 fallback
-    #     (_measured_baseline_ic() is None — no `_baseline` challenger),
-    #     so mean_ic ~0.98 clears 0.5+0.02;
-    # (c) this test targets auto_promote_eligible — the layer BELOW Task 10's
-    #     _maybe_auto_promote pre-filter, so it stays valid after T10 lands.
-    #     The FILTERED production path gets its own positive-promotion test
-    #     in Task 10.
+    assert decisions
+    assert all(not decision.promoted for decision in decisions)
+    assert all("R strategy" in str(decision.reason) for decision in decisions)
+    assert registry.promotions == []
+    assert registry.rows["rstrat_alpha"].status == "experimental"
+    assert registry.rows["rstrat_beta"].status == "experimental"
 
 
 def test_base_tournament_model_id_is_identity(tmp_path):

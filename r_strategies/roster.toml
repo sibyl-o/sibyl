@@ -323,7 +323,7 @@ pkg = "RMTstat"
 [rmt_denoised_minvar]
 kind = "strategy"
 theme = "xsec"
-book = "neutral"
+book = "long_only"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
 edge = "Marchenko-Pastur/nonlinear-shrinkage min-variance"
@@ -350,7 +350,7 @@ pkg = "igraph, glasso"
 [copula_tail_hrp]
 kind = "strategy"
 theme = "xsec"
-book = "neutral"
+book = "long_only"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
 edge = "HRP clustered on copula lower-tail-dependence distance"
@@ -378,7 +378,7 @@ pkg = "none (base R)"
 [ibs_mean_reversion]
 kind = "strategy"
 theme = "meanrev"
-book = "neutral"
+book = "long_only"
 cost_bps = 5.0
 assumed_daily_turnover = 0.25
 edge = "Internal Bar Strength intra-bar exhaustion mean-reversion"
