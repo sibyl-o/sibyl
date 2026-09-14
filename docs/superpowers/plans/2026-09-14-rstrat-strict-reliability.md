@@ -203,10 +203,17 @@ def test_retry_does_not_add_evidence(tmp_path):
 Relevant documentation-sync files: `scripts/README.md`,
 `docs/MODULE_NOTES.md`, `docs/KEY_CLASSES.md`, `docs/SESSION_LOG.md`;
 generated `docs/MODULE_MAP.md` and Stats anchors in `CLAUDE.md` / `README.md`.
+Integration corrections also touch `r_backtest/data.py`, `accounting.py`,
+and their two existing test files.
 **Consumes:** Tasks 1–3 exact interfaces.
 **Produces:** end-to-end strict runner, CLI, references, legacy no-promotion gate,
 documentation and testable usage contract.
 
+- [ ] Regress and fix dependency gaps found during integration preflight:
+  nonzero fills on/after terminal events; use of later-known required action
+  terms; cash-only replay escaping declared coverage; rejected unambiguous
+  same-day split/cashflow combinations. Require integer schema version 1 at
+  both loader and replay provenance boundaries. Keep public interfaces unchanged.
 - [ ] First write a real-R end-to-end synthetic test. Two otherwise identical
   datasets with changed future rows produce identical past decisions/ledger
   prefix; same-asof retry adds no observations. Missing membership must reject
