@@ -85,6 +85,10 @@ No contemporaneous close fills and no shifting a missed fill to a later session.
 - Both reference strategies emit a decision for every eligible evaluation day.
   Insufficient feature coverage after declared warm-up is a failure. A genuinely
   degenerate reversal signal emits an explicit flat target.
+- The locked evaluation start is the first measured session. References also
+  generate the preceding canonical close's decision for that session's opening
+  fill, requiring feature/ADV warm-up before that decision. Do not advance the
+  measurement start when that history is missing.
 - Use Decimal cents for cash, prices, NAV, fees and receivables; Decimal share
   quantities. Floats are allowed for fractional returns and statistical output,
   not money. Arithmetic uses a local precision context, never mutates global
@@ -150,6 +154,15 @@ target decisions for `reference_xsec_reversal` or `reference_equal_weight`.
 Reversal uses negative demeaned prior/current-known return, gross normalized;
 equal-weight uses the same eligible cross-section. Enforce a fixed minimum
 name count and explicit evaluation start, independent of observed profitability.
+
+Reference eligibility starts from current as-known members and excludes a
+departure effective by the next execution session only if that departure was
+already known at this decision close. This permits planning an announced exit
+without consulting later-learned membership. The next canonical calendar
+session must be supplied even for the final pending target; future prices are
+not required. Unknown-at-decision departures are not retrospectively filtered:
+an infeasible fill still fails the replay. Missing required prices never prune
+the eligible cross-section.
 
 The control permutes the strategy's contemporaneously known weights across the
 same eligible IDs using a fixed protocol seed keyed only by decision date, not
