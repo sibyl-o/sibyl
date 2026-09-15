@@ -627,8 +627,10 @@ def test_codex_effort_passes_probed_low_through():
 
 
 def test_codex_effort_maps_sub_low_semantics_to_the_probed_floor():
-    # codex cannot switch reasoning off, so the two values that ask for less than "low"
-    # get the cheapest rung it accepts — not the dearer "medium" they used to be raised to.
+    # Both were PROBED on 2026-09-15 and rejected with a 400 — "minimal" by the model
+    # ("Unsupported value: 'minimal' is not supported with the 'gpt-6-astra' model"), "off"
+    # by the param schema — so neither can be passed through. They get the cheapest rung the
+    # model does accept, not the dearer "medium" they used to be raised to.
     assert server._codex_effort("minimal") == "low"
     assert server._codex_effort("off") == "low"
 
@@ -643,10 +645,36 @@ def test_codex_effort_clamps_empty_and_unknown_to_medium():
 def test_codex_effort_normalises_case_and_whitespace():
     # Nothing upstream cleans this leg's effort up — _cap_effort runs only for DeepSeek and
     # Mistral — so without the strip/lower "MAX" misses the table and silently degrades to
-    # medium (the bug class #2180 closed for GLM).
+    # medium (the bug class #2180 closed for GLM). Tabs/newlines too: bare .strip() takes all
+    # whitespace, and a .strip(" ") that only took spaces would pass a spaces-only test.
     assert server._codex_effort(" MAX ") == "max"
+    assert server._codex_effort("\tMAX\n") == "max"
     assert server._codex_effort("Low") == "low"
+    assert server._codex_effort("\r\nHigh\t") == "high"
     assert server._codex_effort("OFF") == "low"
+    assert server._codex_effort("   ") == "medium"  # whitespace-only is not an asked rung
+
+
+def test_codex_effort_non_string_stays_on_the_graceful_path():
+    # A malformed argument must not raise out of a pure helper and cost the leg: str() turns
+    # it into an unrecognised key, which is where the old `.get(effort or "", ...)` put it.
+    for effort in (5, True, 3.5, ["max"]):
+        assert server._codex_effort(effort) == "medium"
+
+
+def test_codex_effort_prints_when_it_substitutes(capsys):
+    # The anti-#1431 mechanism: a substitution is never silent. Mirrors _cap_effort's line.
+    server._codex_effort("off")
+    out = capsys.readouterr().out
+    assert "[effort-map] OpenAI: 'off' -> 'low'" in out
+
+
+def test_codex_effort_is_silent_when_it_honours_the_request(capsys):
+    # ... and a pass-through must NOT print, or the signal is noise. Case/whitespace-only
+    # differences are honoured, not substituted, so they stay quiet too.
+    for effort in ("max", "low", " MAX ", "Medium"):
+        server._codex_effort(effort)
+    assert capsys.readouterr().out == ""
 
 
 def test_codex_effort_codomain_is_probed():
@@ -655,6 +683,37 @@ def test_codex_effort_codomain_is_probed():
     assert server._codex_effort_codomain_is_probed()
     assert set(server._CODEX_EFFORT.values()) <= server._CODEX_ACCEPTED_EFFORTS
     assert server._codex_effort("no-such-effort") in server._CODEX_ACCEPTED_EFFORTS
+
+
+def test_codex_effort_codomain_helper_can_say_no(monkeypatch):
+    # The one mutation that survived the 2026-09-15 panel round (Grok, Q2): rewriting
+    # _codex_effort_codomain_is_probed as `return True` passed the whole suite, because every
+    # test either duplicated its checks inline or — like test_default_models_pass_reasoning
+    # _gates — asserted only its truth. A guard that cannot fail is a rubber stamp, so drive
+    # BOTH conjuncts to False.
+    monkeypatch.setattr(server, "_CODEX_EFFORT", {**server._CODEX_EFFORT, "minimal": "minimal"})
+    assert not server._codex_effort_codomain_is_probed()  # table value outside the licence
+    monkeypatch.setattr(server, "_CODEX_EFFORT", {})  # every input now hits the fallback
+    monkeypatch.setattr(server, "_CODEX_ACCEPTED_EFFORTS", frozenset({"max"}))
+    assert not server._codex_effort_codomain_is_probed()  # fallback outside the licence
+
+
+def test_probed_constants_are_pinned_not_merely_subset_checked():
+    # A subset check can be satisfied by WIDENING the licence: adding an unprobed value to
+    # _CODEX_ACCEPTED_EFFORTS, or a new key onto an already-probed value, reddens nothing
+    # above. Both constants are policy, so both are pinned literally. The accepted set is the
+    # model's own list, verbatim from its 400: "Supported values are: 'low', 'medium',
+    # 'high', 'xhigh', and 'max'". Changing either is then a deliberate, visible act.
+    assert server._CODEX_ACCEPTED_EFFORTS == frozenset({"low", "medium", "high", "xhigh", "max"})
+    assert server._CODEX_EFFORT == {
+        "max": "max",
+        "xhigh": "xhigh",
+        "high": "high",
+        "medium": "medium",
+        "low": "low",
+        "minimal": "low",
+        "off": "low",
+    }
 
 
 def test_codex_prompt_without_system_is_prompt_unchanged():

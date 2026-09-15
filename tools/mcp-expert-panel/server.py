@@ -279,26 +279,47 @@ def _delta_text(chunk: dict) -> tuple[str, str | None]:
 # so it cannot be passed through raw: this table, not the caller, decides what reaches the
 # wire.
 #
-# Probed live 2026-09-15 against the default model, one `codex exec -m gpt-6-astra -c
-# model_reasoning_effort=<v>` per value: max, xhigh, high, medium AND low each returned rc=0
-# with an answer. So "low" passes through now. That is a change of FACT, not of policy — the
-# retired gpt-5.6-sol tier rejected the low rungs, which is the only reason "low" ever
-# clamped up to "medium". Clamping a probed-valid value is the #1431 shape: a leg running at
-# an effort nobody asked for, with nothing printed anywhere.
+# PROBED 2026-09-15, codex-cli 0.154.0, one `codex exec -m gpt-6-astra -c
+# model_reasoning_effort=<v>` per value:
+#     max | xhigh | high | medium | low   -> rc=0, answered
+#     minimal -> 400 "Unsupported value: 'minimal' is not supported with the 'gpt-6-astra'
+#                model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'."
+#                (code "unsupported_value", param "reasoning.effort")
+#     off     -> 400 "[ReasoningEffortParam] [reasoning.effort] [invalid_enum_value] Invalid
+#                value: 'off'. Supported values are: 'none', 'minimal', 'low', 'medium',
+#                'high', 'xhigh', and 'max'."
+# TWO enums, not one: "off" fails the PARAM schema (which does list 'minimal' and 'none'),
+# while "minimal" passes that schema and is rejected by the MODEL. Valid-for-codex is
+# therefore not the same as valid-for-this-model, which is why the accepted set below is
+# named for a model and not for the CLI.
 #
-# "minimal" and "off" land on the floor of that codomain: codex cannot switch reasoning off
-# at all (this leg has no `_reasoning_on` gate — `-c model_reasoning_effort=` is always
-# sent), so "low" is the closest honest reading of a request to spend less, and it is
-# cheaper than the "medium" they used to be raised to.
+# So "low" passes through; "minimal" and "off" clamp to "low", the floor the model accepts
+# (neither has an equivalent here — measured above, not assumed, and this leg has no
+# `_reasoning_on` gate: `-c model_reasoning_effort=` is ALWAYS sent, so both must resolve to
+# something valid); anything unrecognised clamps to "medium".
 #
-# The clamp still earns its place, on the values the probe does NOT license:
-#   - "off"/"minimal" have no codex equivalent, so something valid must be chosen for them;
-#   - an unknown or mis-cased string carries no intent to honour and must never reach the
-#     wire verbatim — that is the 400 (leg lost for the round) this fallback exists to stop.
-# Unknown strings keep landing on "medium": deliberately NOT "max" (unlike the paid GLM leg,
-# whose unknown-string choice is the loud one, this leg's scarce resource is an exhaustible
-# ChatGPT subscription quota, which was out for the week to 2026-09-15), and deliberately NOT
-# "low" (silently quieter than asked is the #1431 injury).
+# The rationale this block replaced read "sol-tier models reject low efforts". That is NOT
+# reproducible: `codex exec -m gpt-5.6-sol -c model_reasoning_effort=low` returned rc=0 and
+# answered on the same date. Whatever justified the 2026-08-04 clamp, the low rung is
+# accepted by BOTH tiers today, so the retired model is not what licenses the pass-through —
+# the astra probe is. Do not re-inherit that sentence: carried into a 7-leg review of this
+# very change, it had six legs build a MAJOR finding on a 400 that does not happen.
+#
+# RESIDUAL, accepted with eyes open: `_codex_effort` is model-BLIND while this table is
+# licensed against ONE model, and `panel_review(..., openai_model=...)` / `ask_openai(model=)`
+# take free-form caller strings. Gating the low rung on `model == _CODEX_PROBED_MODEL` was
+# considered and rejected ON MEASUREMENT: the only other model anyone pins here is
+# gpt-5.6-sol, which accepts "low", so the gate would send it "medium" — quieter than asked,
+# the #1431 shape — to prevent a rejection that does not occur. No fixed value is provably
+# valid on an arbitrary caller-supplied model anyway; the old "medium" had exactly the same
+# unguaranteed property. The failure mode is loud and self-describing: `_openai_respond`
+# returns "[ERROR] OpenAI (<model>) codex exit N: <stderr tail>" and that tail carries the
+# API's own "Supported values are: ..." list.
+#
+# Unknown strings (unknown AFTER normalisation — a mis-cased rung is recognised and honoured)
+# land on "medium": deliberately NOT "max" (this leg's scarce resource is an exhaustible
+# ChatGPT subscription quota, out for the week to 2026-09-15) and deliberately NOT "low" (a
+# mistyped "high" should not answer at the floor). Every substitution prints — see below.
 _CODEX_EFFORT = {
     "max": "max",
     "xhigh": "xhigh",
@@ -308,29 +329,43 @@ _CODEX_EFFORT = {
     "minimal": "low",
     "off": "low",
 }
-# The probed codomain and the model it was probed against (2026-09-15). Kept beside the table
-# so the invariant has one place to read, and so a default bump to a tier that rejects a rung
-# reddens test_default_models_pass_reasoning_gates instead of 400-ing a live panel leg.
+# The accepted set is the MODEL'S OWN list, quoted from its 400 above ("Supported values
+# are: 'low', 'medium', 'high', 'xhigh', and 'max'"), beside the model it came from. The
+# suite pins both EXACTLY, not by subset: widening the licence is then a deliberate, visible
+# act, and a default bump to a tier nobody re-probed reddens
+# test_default_models_pass_reasoning_gates instead of 400-ing a live panel leg.
 _CODEX_PROBED_MODEL = "gpt-6-astra"
 _CODEX_ACCEPTED_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 
 def _codex_effort(effort: str | None) -> str:
-    """Map a panel effort onto a value codex accepts.
+    """Map a panel effort onto a value `_CODEX_PROBED_MODEL` accepts, and say so out loud.
 
     Normalised HERE because nothing upstream does it for this leg: `_cap_effort` does the
     same `.strip().lower()`, but it is only CALLED from the capped providers' respond
     functions (DeepSeek, Mistral) and codex is not one of them. Without it, "MAX" misses the
-    table and silently lands on "medium" — the same bug class #2180 closed for GLM.
+    table and silently lands on "medium" — the same bug class #2180 closed for GLM. `str()`
+    keeps a non-string argument on the graceful path (it becomes an unrecognised key) rather
+    than raising AttributeError out of a pure helper and losing the leg.
+
+    Prints whenever the value sent differs from the value asked for, mirroring `_cap_effort`'s
+    "[effort-cap]" line: a leg running at an effort nobody asked for, with nothing printed
+    anywhere, is the #1431 injury, and this table substitutes on four inputs.
     """
-    return _CODEX_EFFORT.get((effort or "").strip().lower(), "medium")
+    asked = str(effort or "").strip().lower()
+    mapped = _CODEX_EFFORT.get(asked, "medium")
+    if mapped != asked:
+        print(f"[effort-map] OpenAI: {effort!r} -> {mapped!r}", flush=True)
+    return mapped
 
 
 def _codex_effort_codomain_is_probed() -> bool:
-    """Every value this leg can send was probed against `_CODEX_PROBED_MODEL`.
+    """Every value this leg can send is in the RECORDED probe result above.
 
-    Covers both halves of `_codex_effort`: the table's values and the unknown-string
-    fallback. Asserted by the suite.
+    Bookkeeping, not a live probe: it checks the table's codomain and the unknown-string
+    fallback against `_CODEX_ACCEPTED_EFFORTS`, which the suite pins to the exact five values
+    the model's own 400 named. Re-running `codex exec` is an operator act; this only stops the
+    two constants drifting apart. It says nothing about a caller-pinned model — see RESIDUAL.
     """
     return (
         set(_CODEX_EFFORT.values()) <= _CODEX_ACCEPTED_EFFORTS
