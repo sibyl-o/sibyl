@@ -7,7 +7,7 @@
     Math:
     1. Collect daily returns, convert to losses = max(0, -return)
     2. Set threshold u = quantile(losses, threshold_quantile)
-    3. Fit GPD(shape, scale) to exceedances via MLE
+    3. Fit GPD(shape, scale) to exceedances via method of moments
     4. VaR = u + (scale/shape) * ((n/k * (1-conf))^(-shape) - 1)
     5. CVaR = VaR/(1-shape) + (scale - shape*u)/(1-shape)
     6. cvar_cents = CVaR * equity_cents
@@ -90,8 +90,8 @@ let quantile (sorted : float array) (q : float) : float =
     let frac = idx -. Float.of_int lo in
     sorted.(lo) *. (1.0 -. frac) +. sorted.(hi) *. frac
 
-(** Fit GPD via MLE using method of moments as initial guess,
-    then one-step Newton-Raphson refinement. *)
+(** Fit GPD by method of moments: xi = (1 - mean^2 / variance) / 2,
+    sigma = mean * (1 - xi). This is not an MLE fit. *)
 let fit_gpd (exceedances : float array) : gpd_params option =
   let n = Array.length exceedances in
   if n < 5 then None
@@ -106,7 +106,7 @@ let fit_gpd (exceedances : float array) : gpd_params option =
       Some { shape = 0.0; scale = mean }
     else
       (* Method of moments for GPD *)
-      let shape = 0.5 *. (mean *. mean /. var -. 1.0) in
+      let shape = 0.5 *. (1.0 -. mean *. mean /. var) in
       let scale = 0.5 *. mean *. (mean *. mean /. var +. 1.0) in
       (* Clamp shape to reasonable range *)
       let shape = Float.max (-0.5) (Float.min 2.0 shape) in
@@ -118,7 +118,7 @@ let var_gpd ~(gpd : gpd_params) ~(threshold : float) ~(n_total : int)
     ~(n_exceed : int) ~(confidence : float) : float =
   if n_exceed = 0 || n_total = 0 then 0.0
   else
-    let tail_prob = Float.of_int n_exceed /. Float.of_int n_total *. (1.0 -. confidence) in
+    let tail_prob = Float.of_int n_total /. Float.of_int n_exceed *. (1.0 -. confidence) in
     if Float.(tail_prob <= 0.0) then threshold
     else if Float.(Float.abs gpd.shape < 1e-10) then
       (* Exponential tail (shape ≈ 0) *)

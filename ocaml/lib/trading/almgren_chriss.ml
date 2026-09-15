@@ -79,19 +79,21 @@ let schedule config ~total_quantity ?(n_steps = config.n_steps) () =
   if total_quantity <= 0 || n_steps <= 0 then []
   else
     let x = holdings config ~total_quantity ~n_steps in
-    (* Compute trade sizes: n_k = x_{k-1} - x_k *)
-    let raw_trades = Array.init n_steps ~f:(fun k ->
-      x.(k) -. x.(k + 1))
+    (* Round cumulative executed quantity, then difference it. Rounding each
+       trade independently and putting the residual in the last slice can
+       oversell before the horizon and leave a negative final slice. *)
+    let previous = ref 0 in
+    let int_trades = Array.init n_steps ~f:(fun i ->
+      let cumulative =
+        if i = n_steps - 1 then total_quantity
+        else
+          Float.to_int (Float.round_nearest (Float.of_int total_quantity -. x.(i + 1)))
+          |> Int.max !previous |> Int.min total_quantity
+      in
+      let quantity = cumulative - !previous in
+      previous := cumulative;
+      quantity)
     in
-    (* Round to integers *)
-    let int_trades = Array.map raw_trades ~f:(fun v ->
-      Float.to_int (Float.round_nearest v))
-    in
-    (* Fix residual: ensure sum = total_quantity *)
-    let sum = Array.fold int_trades ~init:0 ~f:( + ) in
-    let residual = total_quantity - sum in
-    if residual <> 0 then
-      int_trades.(n_steps - 1) <- int_trades.(n_steps - 1) + residual;
     (* Build slices *)
     let cumulative = ref 0 in
     Array.to_list (Array.mapi int_trades ~f:(fun i qty ->

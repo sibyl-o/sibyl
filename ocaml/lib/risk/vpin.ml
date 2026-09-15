@@ -81,7 +81,7 @@ module Bvc = struct
     let p  = 0.3275911 in
     let ax = Float.abs x in
     let t = 1.0 /. (1.0 +. p *. ax) in
-    let y = 1.0 -. (((((a5 *. t +. a4) *. t) +. a3) *. t +. a2) *. t +. a1) *. t
+    let y = (((((a5 *. t +. a4) *. t) +. a3) *. t +. a2) *. t +. a1) *. t
             *. Float.exp (-.(ax *. ax)) in
     (* y = erfc(|x|). For x >= 0, erfc(x) = y. For x < 0, erfc(x) = 2 - y. *)
     if Float.(x >= 0.0) then y else 2.0 -. y
@@ -144,31 +144,40 @@ let update t ~price_cents ~volume ~(side : side option) =
   if volume <= 0 then ()
   else (
     let price_change = Float.of_int (price_cents - t.last_price) in
-    (match t.classification with
-     | Bvc_mode bvc when t.last_price > 0 ->
-       Bvc.update_vol bvc ~price_change;
-       let buy, sell = Bvc.classify bvc ~price_change ~volume in
-       t.buy_volume <- t.buy_volume +. buy;
-       t.sell_volume <- t.sell_volume +. sell
-     | Bvc_mode _ ->
-       (* First trade — can't classify, split 50/50 *)
-       let half = Float.of_int volume /. 2.0 in
-       t.buy_volume <- t.buy_volume +. half;
-       t.sell_volume <- t.sell_volume +. half
-     | Tick ->
-       let vol_f = Float.of_int volume in
-       (match side with
-        | Some Buy -> t.buy_volume <- t.buy_volume +. vol_f
-        | Some Sell -> t.sell_volume <- t.sell_volume +. vol_f
-        | None ->
-          let half = vol_f /. 2.0 in
-          t.buy_volume <- t.buy_volume +. half;
-          t.sell_volume <- t.sell_volume +. half));
+    let buy, sell =
+      match t.classification with
+      | Bvc_mode bvc when t.last_price > 0 ->
+        Bvc.update_vol bvc ~price_change;
+        Bvc.classify bvc ~price_change ~volume
+      | Bvc_mode _ ->
+        (* First trade — can't classify, split 50/50 *)
+        let half = Float.of_int volume /. 2.0 in
+        (half, half)
+      | Tick ->
+        let vol_f = Float.of_int volume in
+        match side with
+        | Some Buy -> (vol_f, 0.0)
+        | Some Sell -> (0.0, vol_f)
+        | None -> (vol_f /. 2.0, vol_f /. 2.0)
+    in
     t.last_price <- price_cents;
-    (* Check if bucket is full *)
-    let total = t.buy_volume +. t.sell_volume in
-    if Float.(total >= Float.of_int t.config.bucket_volume)
-    then push_bucket t)
+    (* Preserve equal-volume buckets, including every crossed boundary and
+       the unfinished remainder. Classification applies to each piece. *)
+    let bucket_volume = Float.of_int t.config.bucket_volume in
+    if Float.(bucket_volume <= 0.0) then
+      invalid_arg "Vpin.update: bucket_volume must be positive";
+    let buy_fraction = buy /. (buy +. sell) in
+    let remaining = ref (Float.of_int volume) in
+    while Float.(!remaining > 0.0) do
+      let space = bucket_volume -. (t.buy_volume +. t.sell_volume) in
+      let completes_bucket = Float.(!remaining >= space) in
+      let chunk = Float.min !remaining space in
+      let chunk_buy = chunk *. buy_fraction in
+      t.buy_volume <- t.buy_volume +. chunk_buy;
+      t.sell_volume <- t.sell_volume +. (chunk -. chunk_buy);
+      remaining := !remaining -. chunk;
+      if completes_bucket then push_bucket t
+    done)
 
 let vpin t =
   if t.bucket_count = 0 then Float.nan

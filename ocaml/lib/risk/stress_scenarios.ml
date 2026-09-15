@@ -82,7 +82,7 @@ let price_under_scenario
   let shocked_spot = spot *. (1.0 +. scenario.spot_shock_pct) in
   let shocked_vol = vol *. (1.0 +. scenario.vol_shock_pct) in
   let shocked_rate = rate +. (scenario.rate_shock_bps /. 10000.0) in
-  let shocked_tte = Float.max 0.001 (tte -. scenario.tte_shift_days /. 365.0) in
+  let shocked_tte = Float.max 0.001 (tte +. scenario.tte_shift_days /. 365.0) in
 
   let shocked_params = { spot = shocked_spot; strike; tte = shocked_tte;
                          vol = Float.max 0.01 shocked_vol; rate = shocked_rate;
