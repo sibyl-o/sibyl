@@ -51,7 +51,7 @@ let inject_orderbook conn (ob : orderbook) =
 (** Update unrealized PnL for all positions using current orderbook mid prices,
     then recompute total equity.  Mirrors backtest.ml. *)
 let update_unrealized_pnl conn =
-  let total_unrealized = ref 0 in
+  let total_market_value = ref 0 in
   (* Collect updates first to avoid mutating during iteration *)
   let updates = ref [] in
   Hashtbl.iteri conn.positions ~f:(fun ~key ~data:pos ->
@@ -63,16 +63,20 @@ let update_unrealized_pnl conn =
          | None -> pos.avg_price_cents)
       | None -> pos.avg_price_cents
     in
-    let pnl = (mid_cents - pos.avg_price_cents) * pos.quantity in
+    let multiplier = match pos.instrument with
+      | Option o -> o.multiplier | Future f -> f.multiplier | Binary _ -> 1 in
+    let pnl = (mid_cents - pos.avg_price_cents) * pos.quantity * multiplier in
     let updated = { pos with unrealized_pnl_cents = pnl } in
     updates := (key, updated) :: !updates;
-    total_unrealized := !total_unrealized + pnl);
+    total_market_value := !total_market_value + mid_cents * pos.quantity * multiplier);
   (* Apply updates after iteration completes *)
   List.iter !updates ~f:(fun (key, data) ->
     Hashtbl.set conn.positions ~key ~data);
   conn.balance <-
     { conn.balance with
-      total_equity_cents = conn.balance.available_cents + !total_unrealized
+      (* Cash already paid/received full notional at execution. NAV restores
+         signed marked position value, not just the unrealized price change. *)
+      total_equity_cents = conn.balance.available_cents + !total_market_value
     }
 
 (** Determine fill price from cached orderbook.
@@ -117,7 +121,9 @@ let place_order conn (ord : order) =
   let key = instrument_to_string ord.instrument in
   let signed_qty = fill_qty * side_sign ord.side in
   (* Update available balance: subtract cost for buys, add proceeds for sells *)
-  let cost_cents = price * fill_qty in
+  let multiplier = match ord.instrument with
+    | Option o -> o.multiplier | Future f -> f.multiplier | Binary _ -> 1 in
+  let cost_cents = price * fill_qty * multiplier in
   (match ord.side with
    | Buy ->
      conn.balance <-
@@ -141,6 +147,9 @@ let place_order conn (ord : order) =
           let new_total = old_qty + fill_qty in
           if new_total = 0 then price
           else (p.avg_price_cents * old_qty + price * fill_qty) / new_total
+        else if p.quantity = 0
+                || (p.quantity > 0 && p.quantity + signed_qty < 0)
+                || (p.quantity < 0 && p.quantity + signed_qty > 0) then price
         else p.avg_price_cents  (* reducing/closing: keep existing avg *)
       in
       { p with

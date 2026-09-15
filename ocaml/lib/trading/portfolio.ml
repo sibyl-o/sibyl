@@ -58,16 +58,18 @@ let position_greeks_of
     in
     let per_unit_greeks =
       match Sibyl_pricing.Black_scholes.greeks params with
-      | Ok g -> g
-      | Error _ -> Sibyl_contract.Greeks.zero
+      | Ok g when List.for_all [g.delta; g.gamma; g.theta; g.vega; g.rho]
+                    ~f:Float.is_finite -> g
+      | Ok _ | Error _ -> Sibyl_contract.Greeks.zero
     in
-    (* Validate and clamp per-unit Greeks *)
+    (* Bounds are diagnostics, not exposure caps. A valid low-price option
+       can have large gamma; clamping would hide risk from the portfolio gate. *)
     let per_unit_greeks, _violations =
       Sibyl_risk.Greeks_validator.validated_greeks
         Sibyl_risk.Greeks_validator.default_bounds
         ~greeks:per_unit_greeks ~quantity:1
         ~instrument:(instrument_to_string pos.instrument)
-        ~clamp:true
+        ~clamp:false
     in
     (* Scale by quantity × multiplier for notional exposure.
        Deribit options: multiplier=1 → unchanged.
@@ -129,6 +131,9 @@ let apply_fill (t : t) (fill : fill) ~(spot_price : float) ~(rate : float) : t =
                        +. Float.of_int fill.price_cents *. abs_new)
                       /. (abs_old +. abs_new)))
               else fill.price_cents
+            else if (old_qty > 0 && new_total < 0)
+                    || (old_qty < 0 && new_total > 0) then
+              fill.price_cents  (* the residual opens at this fill's price *)
             else
               pg.position.avg_price_cents
           in

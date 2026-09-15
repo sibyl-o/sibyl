@@ -64,7 +64,7 @@ let resolve_hedge_vol (source : hedge_vol_source) ~(market_iv : float option) : 
 
 (** Skew-adjusted delta: Bergomi (2005) sticky-moneyness correction.
     delta_adj = bs_delta + vega × dσ/dS
-    where dσ/dS = -dw/dk / (2σS) via SVI chain rule. *)
+    where dσ/dS = -dw/dk / (2σSτ), since SVI w = σ²τ. *)
 let skew_adjusted_delta ~(bs_delta : float) ~(vega : float)
     ~(spot : float) ~(svi : Sibyl_pricing.Vol_surface.params) ~(strike : float) ~(tau : float) : float =
   let k = Float.log (strike /. spot) in
@@ -73,7 +73,7 @@ let skew_adjusted_delta ~(bs_delta : float) ~(vega : float)
   else
     let sigma = Float.sqrt (w /. tau) in
     let dw_dk = Sibyl_pricing.Vol_surface.total_variance_slope svi k in
-    let dsigma_ds = Float.neg dw_dk /. (2.0 *. sigma *. spot) in
+    let dsigma_ds = Float.neg dw_dk /. (2.0 *. sigma *. spot *. tau) in
     bs_delta +. vega *. dsigma_ds
 
 (** Create initial state from config and existing positions. *)
@@ -113,6 +113,13 @@ let whalley_wilmott_bandwidth ~(cost : float) ~(gamma : float) ~(spot : float) ~
     let numerator = 3.0 *. cost *. gamma *. spot in
     let denominator = 2.0 *. risk_aversion in
     Float.((numerator /. denominator) ** (1.0 /. 3.0))
+
+(** Convert underlying-unit delta to linear future/share lots. Invalid
+    multipliers cannot produce an executable hedge. *)
+let lots_for_delta ~(instrument : instrument) ~(delta : float) : int =
+  let multiplier = match instrument with Future f -> f.multiplier | _ -> 1 in
+  if multiplier <= 0 || not (Float.is_finite delta) then 0
+  else Float.to_int (Float.round_up (Float.abs delta /. Float.of_int multiplier))
 
 (** Generate hedge signals from current portfolio state.
     Returns signals and updated state. *)
@@ -158,8 +165,9 @@ let on_tick (state : state) (ob : orderbook) : Strategy_intf.signal list * state
           let adj_delta = skew_adjusted_delta
             ~bs_delta:pg.greeks.delta ~vega:pg.greeks.vega
             ~spot:state.spot_price ~svi ~strike ~tau in
-          acc +. adj_delta *. Float.of_int pos.quantity
-        | _ -> acc +. pg.greeks.delta *. Float.of_int pos.quantity)
+          (* Portfolio Greeks already include signed quantity and multiplier. *)
+          acc +. adj_delta
+        | _ -> acc +. pg.greeks.delta)
     | _ -> state.portfolio.net_delta
   in
   if Float.(Float.abs adjusted_net_delta <= effective_tolerance)
@@ -168,8 +176,8 @@ let on_tick (state : state) (ob : orderbook) : Strategy_intf.signal list * state
     let net_delta = adjusted_net_delta in
     (* Determine hedge direction: positive delta → sell, negative → buy *)
     let side = if Float.(net_delta > 0.0) then Sell else Buy in
-    let abs_delta = Float.abs net_delta in
-    let raw_lots = Float.to_int (Float.round_up abs_delta) in
+    let raw_lots = lots_for_delta
+      ~instrument:state.config.hedge_instrument ~delta:net_delta in
     let quantity = Int.min raw_lots state.config.max_hedge_lots in
     if quantity <= 0
     then ([], state)

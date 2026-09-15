@@ -325,8 +325,10 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let portfolio_greeks () =
-    let n = Float.of_int (Hashtbl.length active_csps) in
-    { delta = -0.25 *. n *. 100.0; gamma = 0.0; theta = n *. 2.0;
+    let n = Float.of_int (Hashtbl.fold active_csps ~init:0
+      ~f:(fun ~key:_ ~data:p count -> count + p.contracts)) in
+    (* A short put reverses the long put's negative delta. *)
+    { delta = 0.25 *. n *. 100.0; gamma = 0.0; theta = n *. 2.0;
       vega = 0.0; rho = 0.0 }
   in
 
