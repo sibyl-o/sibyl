@@ -103,6 +103,7 @@
   test_greeks_coordinator
   test_bs_vectors
   test_svi_vectors
+  test_surface_math_audit
   test_heston_vectors
   test_sabr_vectors
   test_american_vectors

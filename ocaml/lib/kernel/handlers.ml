@@ -221,7 +221,7 @@ let handle_svi_iv (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
     Vol_surface.interpolate_vol Vol_surface.{ a; b; rho; m; sigma } ~log_moneyness:k ~tte
   with
   | Some iv -> Ok (`Assoc [ "iv", `Float iv ])
-  | None -> Error "svi.iv: tte must be > 0"
+  | None -> Error "svi.iv: requires finite inputs, positive tte, and nonnegative finite variance"
 
 (** SABR (Hagan β=1) BS price. params: \{alpha, rho, nu, spot, strike,
     tte_days?, rate?, is_put?\}. No Python twin — validated by the OCaml-self

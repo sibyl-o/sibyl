@@ -27,7 +27,7 @@ and contract_zscore =
   ; contract_type : string
   ; market_iv : float
   ; fitted_iv : float
-  ; zscore : float        (** (market_iv - fitted_iv) / fit_std; >0 = rich, <0 = cheap *)
+  ; zscore : float        (** total-variance residual / fit RMSE; >0 = rich, <0 = cheap *)
   ; bid : float
   ; ask : float
   ; delta : float
@@ -72,7 +72,8 @@ let effective_iv
     (c : Sibyl_ipc.Message.options_chain_contract)
   : float option
   =
-  if Float.(spot <= 0.0)
+  if not (Float.is_finite spot) || Float.(spot <= 0.0)
+     || Option.is_none (tte_years_of_expiry c.expiry)
   then None
   else if Float.(c.iv > 0.0 && c.iv <= 3.0)
   then Some c.iv
@@ -153,7 +154,7 @@ let calibrate_underlying
     ; contracts = []
     }
   | Some (params, diag) ->
-    (* Compute z-scores: how far each contract's IV is from the fitted surface.
+    (* Compute normalized total-variance residuals against the fitted surface.
        Use the same [effective_iv] path so the z-score uses the BS-inverted
        value when the chain didn't have a published IV. *)
     let std = Float.sqrt diag.mse in
@@ -174,7 +175,9 @@ let calibrate_underlying
           | None -> None
           | Some fitted_iv ->
             let z =
-              if Float.(std > 1e-8) then (iv -. fitted_iv) /. std else 0.0
+              if Float.(std > 1e-8)
+              then ((iv *. iv -. fitted_iv *. fitted_iv) *. tte) /. std
+              else 0.0
             in
             Some
               { occ_symbol = c.occ_symbol

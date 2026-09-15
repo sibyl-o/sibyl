@@ -37,13 +37,17 @@ let total_variance params k =
 
 (** Interpolate implied volatility at (log_moneyness, tte).
 
-    Returns iv = sqrt(w / tte). Returns [None] if tte <= 0 or w < 0. *)
+    Returns iv = sqrt(w / tte). Returns [None] for nonfinite inputs/results,
+    tte <= 0 or w < 0. Zero variance remains a valid degenerate value. *)
 let interpolate_vol params ~log_moneyness ~tte =
-  if Float.(tte <= 0.0)
+  if not (Float.is_finite tte && Float.is_finite log_moneyness) || Float.(tte <= 0.0)
   then None
   else (
-    let w = Float.max 0.0 (total_variance params log_moneyness) in
-    Some (Float.sqrt (w /. tte)))
+    let w = total_variance params log_moneyness in
+    if not (Float.is_finite w) || Float.(w < 0.0) then None
+    else (
+      let iv = Float.sqrt (w /. tte) in
+      if Float.is_finite iv then Some iv else None))
 
 (** Extract 5 ML features from SVI params (matches Sibyl Python). *)
 let extract_features params =
@@ -73,10 +77,20 @@ let minimize = Math_utils.minimize
 
 (** Fit SVI params to market observations via Nelder-Mead.
 
-    Requires >= 6 points. Returns None if too few points
-    or if the fit residual (MSE of total variance) exceeds 0.1. *)
+    Requires >= 6 finite, positive observations. Returns None if the
+    total-variance RMSE divided by mean market total variance exceeds 15%. *)
 let fit (points : vol_point list) ~(spot : float) : params option =
-  if List.length points < 6 then None
+  let valid_point p =
+    Float.is_finite p.strike && Float.(p.strike > 0.0)
+    && Float.is_finite p.tte_years && Float.(p.tte_years > 0.0)
+    && Float.is_finite p.iv && Float.(p.iv > 0.0)
+    && Float.is_finite p.log_moneyness
+    && Float.is_finite (p.iv *. p.iv *. p.tte_years)
+  in
+  if List.length points < 6
+     || not (Float.is_finite spot && Float.(spot > 0.0))
+     || not (List.for_all points ~f:valid_point)
+  then None
   else
     let points_arr = Array.of_list points in
     let n = Array.length points_arr in
@@ -120,10 +134,13 @@ let fit (points : vol_point list) ~(spot : float) : params option =
       mean_w := !mean_w +. market_w.(i)
     done;
     let mean_w_val = if n > 0 then !mean_w /. n_f else 1.0 in
+    (* RMSE and mean_w have the same units. MSE / mean_w wrongly makes
+       the acceptance threshold depend on the absolute variance scale. *)
     let relative_residual = if Float.(mean_w_val > 0.0)
-      then residual /. mean_w_val else residual in
+      then Float.sqrt residual /. mean_w_val else Float.infinity in
     if Float.(p.b <= 0.0) || Float.(Float.abs p.rho >= 1.0)
-       || Float.(p.sigma <= 0.0) || Float.(relative_residual > 0.15)
+       || Float.(p.sigma <= 0.0) || not (Float.is_finite relative_residual)
+       || Float.(relative_residual > 0.15)
     then None
     else Some p
 
