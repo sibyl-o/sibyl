@@ -52,6 +52,15 @@ Dupire denominator. Sources: [Gatheral and Jacquier](https://arxiv.org/pdf/1204.
   implementation, and the published-expiry case failed before its correction.
 - All eight now pass; the affected SVI fit/vector, live-surface, ES-surface,
   Festina writer, vol-arb and kernel-handler suites also pass: **105 tests**.
+- Combined verification of all four fix branches: **1,583 OCaml tests across
+  120 suites passed**, and the kernel binary built successfully. **67 Python
+  pricing/RPC tests passed** against that binary, covering Heston, Bates,
+  rough Heston, SVI, ordinary pricing and Unix-socket transport. Socket tests
+  required execution outside the sandbox's bind restriction.
+- `just pre-push` passed lint, formatting and the preceding configuration and
+  consistency checks, then failed documentation coverage for the unrelated
+  `src/sibyl/domains/nfl/season_week.py`. The same check fails on the untouched
+  main checkout; it is not a regression introduced by these branches.
 - Untouched baseline: 116 suites / 1,535 tests passed inside the sandbox. The
   remaining three notification tests passed outside the sandbox; their first
   run failed because the sandbox prohibited binding a local Unix socket.
