@@ -125,17 +125,18 @@ let second_order_greeks params =
       -. pdf_d1 *. (2.0 *. rate *. tte -. d2 *. vol *. sqrt_t)
          /. (2.0 *. tte *. vol *. sqrt_t)
     in
-    let charm = charm_annual /. 365.0 in
+    let charm = charm_annual /. 365.25 in
     (* Speed = dGamma/dSpot *)
     let gamma = pdf_d1 /. (spot *. vol *. sqrt_t) in
     let speed = -. gamma /. spot *. (d1 /. (vol *. sqrt_t) +. 1.0) in
-    (* Color = dGamma/dTime (per day) *)
+    (* Color = dGamma/d elapsed calendar time (per day), the negative
+       of the derivative with respect to remaining maturity. *)
     let color_annual =
-      -. pdf_d1 /. (2.0 *. spot *. tte *. vol *. sqrt_t)
-         *. (2.0 *. rate *. tte +. 1.0 +. d1 *. (2.0 *. rate *. tte -. d2 *. vol *. sqrt_t)
+      pdf_d1 /. (2.0 *. spot *. tte *. vol *. sqrt_t)
+         *. (1.0 +. d1 *. (2.0 *. rate *. tte -. d2 *. vol *. sqrt_t)
                                                /. (vol *. sqrt_t))
     in
-    let color = color_annual /. 365.0 in
+    let color = color_annual /. 365.25 in
     Sibyl_contract.Greeks.{ vanna; volga; charm; speed; color }
 
 (** Convenience: price only (discards Greeks). *)

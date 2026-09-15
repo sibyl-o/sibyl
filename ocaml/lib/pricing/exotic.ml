@@ -203,9 +203,9 @@ let rec evaluate_contract_on_path
        let t = time_of_step step dt in
        let lookup = lookup_at step in
        let payoff = Combinator.payoff_at_maturity inner t lookup in
-       (* Discount from exercise time to t=0 is handled by the caller;
-          here we discount from exercise time to maturity for consistency *)
-       let discount_to_step = Float.exp (Float.neg rate *. (maturity -. t)) in
+       (* Return terminal-value cash: accrue payment from t to maturity.
+          The caller discounts this once from maturity to t=0. *)
+       let discount_to_step = Float.exp (rate *. (maturity -. t)) in
        payoff *. discount_to_step
      | None -> 0.0)
   | Cond (cond, c1, c2) ->
@@ -223,7 +223,7 @@ let rec evaluate_contract_on_path
       let lookup = lookup_at i in
       if Combinator.evaluate_obs_bool cond t lookup then begin
         let payoff = Combinator.payoff_at_maturity inner t lookup in
-        let df = Float.exp (Float.neg rate *. (maturity -. t)) in
+        let df = Float.exp (rate *. (maturity -. t)) in
         best := Float.max !best (payoff *. df)
       end
     done;

@@ -1,14 +1,7 @@
-(** American (BAW) reference vectors — OCaml side.
-
-    Loads tests/shared_test_vectors/american_reference.json and verifies
-    Sibyl_pricing.American.price_call reproduces the Python BAWPricer outputs
-    (the reference of record — crypto v16b's options features come from it). With
-    the erf-accurate norm_cdf both sides agree to ~1e-14 on price; critical_price
-    has a looser tolerance because the early-exercise boundary equation is flat
-    near its root (S* is ill-conditioned).
-
-    The matching Python test is tests/unit/pricing/test_american_vectors.py.
-    Never loosen a tolerance to hide drift (ADR-009). *)
+(** Non-dividend American-call fixture checks. The legacy Python fixture is
+    used only for its European Black-Scholes oracle. Its old BAW premiums and
+    finite critical-price artifacts are intentionally not correctness targets.
+    See the 2026-09-15 pricing audit. *)
 
 open! Core
 
@@ -48,10 +41,13 @@ let run_vector (vector : Yojson.Safe.t) (tolerances : Yojson.Safe.t) (idx : int)
       (Sexp.to_string (Sibyl_pricing.American.sexp_of_error e))
   | Ok r ->
     check "european_price" (exp |> member "european_price" |> to_number) r.european_price;
-    check "american_price" (exp |> member "american_price" |> to_number) r.american_price;
-    check "early_exercise_premium" (exp |> member "early_exercise_premium" |> to_number)
-      r.early_exercise_premium;
-    check "critical_price" (exp |> member "critical_price" |> to_number) r.critical_price
+    (* The Python BAW fixture's finite boundary and positive premium were
+       audited as invalid for non-dividend calls at nonnegative rates.
+       Retain its independently correct European BS price as the oracle. *)
+    check "american_price" r.european_price r.american_price;
+    check "early_exercise_premium" 0.0 r.early_exercise_premium;
+    Alcotest.(check bool) "no finite exercise boundary" true
+      (Float.is_inf r.critical_price)
 
 let () =
   let spec = Yojson.Safe.from_string (In_channel.read_all vectors_path) in

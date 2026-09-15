@@ -1,5 +1,5 @@
-(** Barone-Adesi & Whaley (1987) American-call approximation (β=1, non-dividend).
-    OCaml port of [src/sibyl/domains/crypto/american_pricer.py:BAWPricer]. *)
+(** Non-dividend American-call pricing with exact European reduction for
+    nonnegative rates and a CRR tree for negative rates. *)
 
 type params =
   { spot : float
@@ -20,9 +20,12 @@ type result =
 type error =
   | Non_positive_spot
   | Non_positive_strike
+  | Tree_not_converged
 [@@deriving sexp]
 
-(** Price an American call via the BAW approximation. [Error] only for
-    non-positive spot/strike; degenerate tte/vol fall back to intrinsic value
-    (matching the Python reference). *)
+(** Non-dividend American call. Exact European price for nonnegative rates;
+    convergence-checked CRR for negative rates. [Tree_not_converged] means the
+    negative-rate tree could not establish convergence within 4096 steps.
+    [critical_price] is infinity when no exercise boundary is established.
+    The CRR branch does not estimate a critical boundary. *)
 val price_call : params -> (result, error) Result.t

@@ -5,15 +5,15 @@
     When H = 0.5, the model degenerates to classical Heston.
 
     The characteristic function retains exponential-affine form:
-      phi(u) = exp(C(u,T) + D(u,T) * v0)
+      phi(u) = exp(C(u,T) + I^(1-alpha)D(u,T) * v0)
     but D now satisfies a fractional Riccati equation (Volterra integral
-    equation of the second kind), solved via Adams predictor-corrector.
+    equation of the second kind), solved via implicit product integration.
 
     Four core operations:
     1. [price]       — Rough Heston option price via Lewis (2001) + GL quadrature
     2. [implied_vol] — Rough Heston price -> BS implied vol inversion
     3. [calibrate]   — fit 6 params from market vol observations
-    4. [solve_fractional_riccati] — Adams scheme for the Volterra equation *)
+    4. [solve_fractional_riccati] — implicit product-integration scheme for the Volterra equation *)
 
 open! Core
 open Ppx_yojson_conv_lib.Yojson_conv
@@ -36,7 +36,7 @@ type params =
 let c_of_float r = C.{ re = r; im = 0.0 }
 let c_i = C.i
 
-(* ── Fractional Riccati via Adams predictor-corrector ──
+(* ── Fractional Riccati via implicit product integration ──
 
    D(t) = (1/Gamma(alpha)) * integral_0^t (t-s)^(alpha-1) * F(D(s)) ds
 
@@ -44,12 +44,13 @@ let c_i = C.i
 
    Discretised on uniform grid t_j = j*dt, j = 0..N with D(0) = 0.
 
-   Weights:
-     a_{n,j} = ((n-j+1)^alpha - (n-j)^alpha) * dt^alpha / Gamma(alpha+1)
-     b_n     = dt^alpha / Gamma(alpha+1)
-
-   Predictor:  D_tilde_n = sum_{j=0}^{n-1} a_{n,j} * F(D_j) + b_n * F(D_{n-1})
-   Corrector:  D_n       = sum_{j=0}^{n-1} a_{n,j} * F(D_j) + b_n * F(D_tilde_n)   *)
+   Rectangle product-integration weights:
+     w(k) = ((k+1)^alpha - k^alpha) * dt^alpha / Gamma(alpha+1).
+   At t_n, replace the final left-endpoint term by the implicit endpoint:
+     D_n = sum_{j=0}^{n-1} w(n-j-1) F(D_j)
+           + w(0) (F(D_n) - F(D_{n-1})).
+   Solve the resulting complex quadratic using its root continuous at dt=0.
+   This is a first-order endpoint scheme, not the Adams trapezoidal rule. *)
 
 (** Evaluate the Riccati RHS: F(x) = -0.5*(u^2 + i*u) + (rho*sigma*i*u - kappa)*x + 0.5*sigma^2*x^2
 
@@ -71,7 +72,7 @@ let riccati_rhs ~(u : C.t) ~(kappa : float) ~(sigma : float) ~(rho : float)
   let c2 = mul (c_of_float (0.5 *. sigma *. sigma)) (mul x x) in
   add (add c0 c1) c2
 
-(** Solve the fractional Riccati equation via Adams predictor-corrector.
+(** Solve the fractional Riccati equation via implicit product integration.
     Returns D(t) at each grid point t_j = j*dt for j = 0..n_steps. *)
 let solve_fractional_riccati (p : params) ~(u : C.t) ~(tau : float) ~(n_steps : int)
   : C.t array =
@@ -101,13 +102,20 @@ let solve_fractional_riccati (p : params) ~(u : C.t) ~(tau : float) ~(n_steps : 
       let a_nj = w (n - j - 1) in
       sum := C.add !sum (C.mul (c_of_float a_nj) fd.(j))
     done;
-    (* Predictor: pure rectangle rule (no extra term) *)
-    let d_pred = !sum in
-    (* Corrector: replace last point F(D_{n-1}) with F(D̃_n).
-       D_n = sum + bn * (F(D̃_n) - F(D_{n-1})) *)
-    let fd_pred = f d_pred in
-    let correction = C.sub fd_pred fd.(n - 1) in
-    let d_corr = C.add !sum (C.mul (c_of_float bn) correction) in
+    (* Implicit endpoint correction. Solve D = constant + bn*F(D)
+       exactly as a complex quadratic; select the root continuous at bn=0.
+       The old explicit endpoint evaluation explodes at high Fourier nodes. *)
+    let constant = C.sub !sum (C.mul (c_of_float bn) fd.(n - 1)) in
+    let c0 = f C.zero in
+    let rhs = C.add constant (C.mul (c_of_float bn) c0) in
+    let lin = C.sub (C.mul (c_of_float (p.rho *. p.sigma)) (C.mul c_i u))
+                   (c_of_float p.kappa) in
+    let b = C.sub (c_of_float 1.0) (C.mul (c_of_float bn) lin) in
+    let a = 0.5 *. bn *. p.sigma *. p.sigma in
+    let discriminant = C.sub (C.mul b b) (C.mul (c_of_float (4.0 *. a)) rhs) in
+    let d_corr =
+      if Float.(C.norm c0 = 0.0) then C.zero (* u=0 or -i: exact zero solution *)
+      else C.div (C.mul (c_of_float 2.0) rhs) (C.add b (C.sqrt discriminant)) in
     d.(n) <- d_corr;
     fd.(n) <- f d_corr
   done;
@@ -115,9 +123,9 @@ let solve_fractional_riccati (p : params) ~(u : C.t) ~(tau : float) ~(n_steps : 
 
 (** Characteristic function of the Rough Heston model.
 
-    phi(u) = exp(C(u,T) + D(u,T) * v0)
+    phi(u) = exp(C(u,T) + I^(1-alpha)D(u,T) * v0)
 
-    where D(T) is the terminal value of the fractional Riccati solution and
+    where D is the fractional Riccati solution and
     C = r*i*u*T + kappa*theta * integral_0^T D(s) ds
 
     The D function satisfies a fractional Riccati equation (Volterra integral
@@ -130,7 +138,9 @@ let char_fn (p : params) ~(r : float) ~(tau : float) ?(n_steps = 200)
     (u : C.t) : C.t =
   let open C in
   let d_arr = solve_fractional_riccati p ~u ~tau ~n_steps in
-  let d_terminal = d_arr.(n_steps) in
+  (* El Euch & Rosenbaum: v0 multiplies I^(1-alpha) D, not D(T).
+     D = I^alpha F(D), hence I^(1-alpha)D = integral F(D) ds. *)
+  let initial_variance_integral = ref zero in
   (* Compute C coefficient:
      C = r*i*u*T + kappa*theta * integral_0^T D(s) ds
 
@@ -140,7 +150,10 @@ let char_fn (p : params) ~(r : float) ~(tau : float) ?(n_steps = 200)
   for j = 0 to n_steps - 1 do
     (* Trapezoidal: average of D(j) and D(j+1) *)
     let avg = mul (c_of_float 0.5) (add d_arr.(j) d_arr.(j + 1)) in
-    integral := add !integral (mul (c_of_float dt) avg)
+    integral := add !integral (mul (c_of_float dt) avg);
+    let rhs x = riccati_rhs ~u ~kappa:p.kappa ~sigma:p.sigma ~rho:p.rho x in
+    let rhs_avg = mul (c_of_float 0.5) (add (rhs d_arr.(j)) (rhs d_arr.(j + 1))) in
+    initial_variance_integral := add !initial_variance_integral (mul (c_of_float dt) rhs_avg)
   done;
   let kt = p.kappa *. p.theta in
   let c_coeff =
@@ -148,7 +161,7 @@ let char_fn (p : params) ~(r : float) ~(tau : float) ?(n_steps = 200)
       (mul (mul (c_of_float r) (mul c_i u)) (c_of_float tau))
       (mul (c_of_float kt) !integral)
   in
-  exp (add c_coeff (mul d_terminal (c_of_float p.v0)))
+  exp (add c_coeff (mul !initial_variance_integral (c_of_float p.v0)))
 
 (** Price a European option using the Lewis (2001) single-strike formula.
 
@@ -161,36 +174,8 @@ let price (p : params) ~(spot : float) ~(strike : float) ~(tte : float)
     ?(n_steps = 200) ()
   : float option
   =
-  if Float.(tte <= 0.0) || Float.(spot <= 0.0) || Float.(strike <= 0.0)
-  then None
-  else
-    let log_ks = Float.log (strike /. spot) in
-    let df = Float.exp (Float.neg rate *. tte) in
-    let integral = ref 0.0 in
-    for i = 0 to 31 do
-      let u_val = Heston.gl_nodes.(i) in
-      if Float.(Heston.gl_weights.(i) > 0.0) then begin
-        (* phi(u - i/2) *)
-        let u_shifted = C.{ re = u_val; im = -0.5 } in
-        let phi = char_fn p ~r:rate ~tau:tte ~n_steps u_shifted in
-        (* exp(-i*u*ln(K/S)) *)
-        let exponent = C.mul C.{ re = 0.0; im = Float.neg u_val } (c_of_float log_ks) in
-        let phase = C.exp exponent in
-        (* u^2 + 1/4 *)
-        let denom = u_val *. u_val +. 0.25 in
-        let integrand = C.div (C.mul phase phi) (c_of_float denom) in
-        integral := !integral +. (integrand.re *. Heston.gl_weights.(i) *. Float.exp u_val)
-      end
-    done;
-    let call_price = spot -. (Float.sqrt (spot *. strike) *. df /. Float.pi) *. !integral in
-    let option_price =
-      match option_type with
-      | Call -> call_price
-      | Put -> call_price -. spot +. strike *. df
-    in
-    if Float.is_nan option_price || Float.(option_price < 0.0)
-    then None
-    else Some option_price
+  Heston.fourier_price ~char_fn:(char_fn p ~r:rate ~tau:tte ~n_steps)
+    ~variance:(Float.max p.v0 p.theta *. tte) ~spot ~strike ~tte ~rate ~option_type
 
 (** Extract BS implied vol from Rough Heston model price.
 

@@ -1,18 +1,6 @@
-(** Barone-Adesi & Whaley (1987) American-call approximation.
-
-    A line-for-line OCaml port of [src/sibyl/domains/crypto/american_pricer.py]
-    ([BAWPricer.price_call]). Crypto uses BAW as the early-close model for
-    prediction-market contracts (Kalshi/Polymarket settle before expiry, making
-    them functionally American). This brings that pricer behind the quant kernel
-    so Python can reach it — the unblocker for ADR-010 Blocker 1.
-
-    Validated cross-language at ~1e-9 against the Python [BAWPricer] (both sides
-    use the erf-accurate [Math_utils.norm_cdf]); see tests/shared_test_vectors/
-    american_reference.json + test_american_vectors.{ml,py}. The Python side is
-    the reference of record (crypto v16b's features come from it), so the golden
-    is pinned from Python.
-
-    Call-only (the Python [BAWPricer] only implements [price_call]). *)
+(** Non-dividend American call pricing. Nonnegative rates reduce exactly to
+    European Black-Scholes. Negative rates use a recombining CRR tree with
+    a convergence check; no finite-boundary BAW approximation is needed. *)
 
 open! Core
 
@@ -35,28 +23,35 @@ type result =
 type error =
   | Non_positive_spot
   | Non_positive_strike
+  | Tree_not_converged
 [@@deriving sexp]
 
-let max_iter = 100
-let tol = 1e-8
-
-(* European BS call + delta, mirroring the Python BAWPricer helpers EXACTLY —
-   including the degenerate-input fallbacks (which differ from Black_scholes'
-   Error path) — so the port is bug-for-bug faithful. *)
 let bs_call ~s ~k ~tte ~vol ~rate =
-  if Float.(tte <= 0.0) || Float.(vol <= 0.0) || Float.(s <= 0.0) || Float.(k <= 0.0)
-  then Float.max (s -. k) 0.0
-  else (
+  if Float.(tte <= 0.0 || vol <= 0.0)
+  then Float.max (s -. k *. Float.exp (-.rate *. tte)) 0.0
+  else
     let d1, d2, _ = Black_scholes.d1_d2 ~spot:s ~strike:k ~tte ~vol ~rate in
-    (s *. Math_utils.norm_cdf d1)
-    -. (k *. Float.exp (Float.neg rate *. tte) *. Math_utils.norm_cdf d2))
+    s *. Math_utils.norm_cdf d1 -. k *. Float.exp (-.rate *. tte) *. Math_utils.norm_cdf d2
 
-let bs_delta ~s ~k ~tte ~vol ~rate =
-  if Float.(tte <= 0.0) || Float.(vol <= 0.0) || Float.(s <= 0.0) || Float.(k <= 0.0)
-  then if Float.(s > k) then 1.0 else 0.0
-  else (
-    let d1, _, _ = Black_scholes.d1_d2 ~spot:s ~strike:k ~tte ~vol ~rate in
-    Math_utils.norm_cdf d1)
+(* A tree at one spot computes value, not a full exercise boundary. *)
+let crr_call ~s ~k ~tte ~vol ~rate ~steps =
+  let dt = tte /. Float.of_int steps in
+  let u = Float.exp (vol *. Float.sqrt dt) in
+  let d = 1.0 /. u in
+  let prob = (Float.exp (rate *. dt) -. d) /. (u -. d) in
+  if not (Float.is_finite prob) || Float.(prob < 0.0 || prob > 1.0) then None
+  else
+    let values = Array.init (steps + 1) ~f:(fun j ->
+      Float.max (s *. (u ** Float.of_int (2 * j - steps)) -. k) 0.0) in
+    let discount = Float.exp (-.rate *. dt) in
+    for i = steps - 1 downto 0 do
+      for j = 0 to i do
+        let exercise = Float.max (s *. (u ** Float.of_int (2 * j - i)) -. k) 0.0 in
+        let continuation = discount *. (prob *. values.(j + 1) +. (1.0 -. prob) *. values.(j)) in
+        values.(j) <- Float.max exercise continuation
+      done
+    done;
+    Some values.(0)
 
 let price_call (p : params) : (result, error) Result.t =
   let { spot = s; strike = k; tte = t; vol = sigma; rate = r } = p in
@@ -80,15 +75,12 @@ let price_call (p : params) : (result, error) Result.t =
     Ok
       { european_price = v
       ; american_price = Float.max v (Float.max (s -. k) 0.0)
-      ; early_exercise_premium = 0.0
-      ; critical_price = k
+      ; early_exercise_premium = Float.max v (Float.max (s -. k) 0.0) -. v
+      ; critical_price = (if Float.(r < 0.0) then k else Float.infinity)
       })
-  else if Float.(r <= 0.0)
+  else if Float.(r >= 0.0)
   then (
-    (* With zero/negative carry, early exercise of a non-dividend American call
-       is never optimal → American = European. (Guards the K_val = 1-e^{-rT} = 0
-       singularity: the Python BAWPricer raises ZeroDivisionError here — a noted
-       latent bug; r=0 is out of the BAW domain and not in the golden grid.) *)
+    (* Non-dividend calls are never exercised early at nonnegative rates. *)
     let c = bs_call ~s ~k ~tte:t ~vol:sigma ~rate:r in
     Ok
       { european_price = c
@@ -97,51 +89,20 @@ let price_call (p : params) : (result, error) Result.t =
       ; critical_price = Float.infinity
       })
   else (
-    (* BAW parameters (b = r for the non-dividend case). *)
-    let m = 2.0 *. r /. (sigma *. sigma) in
-    let n_val = 2.0 *. r /. (sigma *. sigma) in
-    let k_val = 1.0 -. Float.exp (Float.neg r *. t) in
-    let nm1 = n_val -. 1.0 in
-    let q2 = (Float.neg nm1 +. Float.sqrt ((nm1 *. nm1) +. (4.0 *. m /. k_val))) /. 2.0 in
-    (* Critical price S* via Newton-Raphson (numeric derivative — mirrors Python,
-       including the two break conditions). *)
-    let s_star = ref (k *. 1.5) in
-    (try
-       for _ = 1 to max_iter do
-         let c_bs = bs_call ~s:!s_star ~k ~tte:t ~vol:sigma ~rate:r in
-         let delta = bs_delta ~s:!s_star ~k ~tte:t ~vol:sigma ~rate:r in
-         let rhs = c_bs +. ((1.0 -. delta) *. !s_star /. q2) in
-         let f_val = !s_star -. k -. rhs in
-         let eps = !s_star *. 1e-5 in
-         let c_bs_up = bs_call ~s:(!s_star +. eps) ~k ~tte:t ~vol:sigma ~rate:r in
-         let delta_up = bs_delta ~s:(!s_star +. eps) ~k ~tte:t ~vol:sigma ~rate:r in
-         let rhs_up = c_bs_up +. ((1.0 -. delta_up) *. (!s_star +. eps) /. q2) in
-         let f_up = !s_star +. eps -. k -. rhs_up in
-         let f_prime = (f_up -. f_val) /. eps in
-         if Float.(Float.abs f_prime < 1e-15) then raise_notrace Stdlib.Exit;
-         let s_star_new = !s_star -. (f_val /. f_prime) in
-         let s_star_new = Float.max (k *. 0.5) (Float.min s_star_new (k *. 10.0)) in
-         if Float.(Float.abs (s_star_new -. !s_star) < tol)
-         then (
-           s_star := s_star_new;
-           raise_notrace Stdlib.Exit);
-         s_star := s_star_new
-       done
-     with
-     | Stdlib.Exit -> ());
-    let c_european = bs_call ~s ~k ~tte:t ~vol:sigma ~rate:r in
-    let c_american =
-      if Float.(s >= !s_star)
-      then s -. k
-      else (
-        let a2 = !s_star /. q2 *. (1.0 -. bs_delta ~s:!s_star ~k ~tte:t ~vol:sigma ~rate:r) in
-        let premium = a2 *. ((s /. !s_star) ** q2) in
-        c_european +. premium)
+    let european_price = bs_call ~s ~k ~tte:t ~vol:sigma ~rate:r in
+    let rec converge steps previous =
+      match crr_call ~s ~k ~tte:t ~vol:sigma ~rate:r ~steps with
+      | Some value when Float.is_finite value ->
+        (match previous with
+         | Some prev when Float.(Float.abs (value -. prev) <= 1e-4 *. Float.max 1.0 value) ->
+           let american_price = Float.max european_price (Float.max (s -. k) value) in
+           Ok {european_price; american_price;
+               early_exercise_premium = american_price -. european_price;
+               (* A tree at one spot does not identify the full boundary. *)
+               critical_price = Float.infinity}
+         | _ when steps < 4096 -> converge (steps * 2) (Some value)
+         | _ -> Error Tree_not_converged)
+      | _ when steps < 4096 -> converge (steps * 2) None
+      | _ -> Error Tree_not_converged
     in
-    let c_american = Float.max c_american (Float.max c_european 0.0) in
-    Ok
-      { european_price = c_european
-      ; american_price = c_american
-      ; early_exercise_premium = c_american -. c_european
-      ; critical_price = !s_star
-      })
+    converge 512 None)

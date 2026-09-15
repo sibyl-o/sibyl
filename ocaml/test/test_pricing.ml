@@ -6,7 +6,7 @@ open Sibyl_pricing
 (* ── Helpers ─────────────────────────────────── *)
 
 let check_float msg ~tol expected actual =
-  if Float.compare (Float.abs (expected -. actual)) tol > 0
+  if not (Float.is_finite actual) || Float.compare (Float.abs (expected -. actual)) tol > 0
   then
     Alcotest.failf
       "%s: expected %.6f, got %.6f (tol=%.6f)"
@@ -229,12 +229,137 @@ let test_bs_btc_option () =
     Alcotest.(check bool) "BTC call delta > 0" true (flt_gt r.greeks.delta 0.0)
   | Error _ -> Alcotest.fail "BTC option price failed"
 
+(* Independent mathematical regressions from the 2026-09-15 audit. *)
+let unwrap = function Ok x -> x | Error _ -> Alcotest.fail "unexpected pricing error"
+let some = function Some x -> x | None -> Alcotest.fail "unexpected None"
+let audit_bs = Black_scholes.{spot=100.; strike=100.; tte=1.; vol=0.2; rate=0.05; option_type=Call}
+
+let test_color_elapsed_time () =
+  let p = audit_bs in
+  let gamma t = (unwrap (Black_scholes.greeks {p with tte=t})).gamma in
+  let expected = (gamma (p.tte -. 1e-5) -. gamma (p.tte +. 1e-5)) /. 2e-5 /. 365.25 in
+  check_float "elapsed-time color" ~tol:1e-12 expected (Black_scholes.second_order_greeks p).color
+
+let test_heston_short_expiry () =
+  let h=Heston.{v0=0.04;kappa=2.;theta=0.04;sigma=0.001;rho=0.} in
+  List.iter (fun t ->
+    let expected=unwrap(Black_scholes.price {audit_bs with tte=t;rate=0.}) in
+    let actual=some(Heston.price h ~spot:100. ~strike:100. ~tte:t ~rate:0. ~option_type:Call) in
+    check_float "Heston constant-variance short expiry" ~tol:1e-5 expected actual)
+    [0.01;0.001;0.00001]
+
+let test_rough_constant_variance () =
+  List.iter(fun hurst ->
+    let p=Rough_heston.{v0=0.04;kappa=2.;theta=0.04;sigma=0.;rho=0.;h=hurst} in
+    let t=0.01 in
+    let z=Rough_heston.char_fn p ~r:0. ~tau:t ~n_steps:200 Complex.{re=1.;im=0.} in
+    let expected=Complex.exp Complex.{re= -.0.02*.t;im= -.0.02*.t} in
+    check_float "rough deterministic CF real" ~tol:1e-12 expected.re z.re;
+    check_float "rough deterministic CF imag" ~tol:1e-12 expected.im z.im)
+    [0.1;0.3;0.5]
+
+let test_rough_high_frequency () =
+  let p=Rough_heston.{v0=0.04;kappa=2.;theta=0.04;sigma=0.3;rho= -.0.7;h=0.1} in
+  let phi=Rough_heston.char_fn p ~r:0.05 ~tau:1. Complex.{re=111.;im=0.} in
+  Alcotest.(check bool) "CF is finite and bounded by one" true (Float.is_finite (Complex.norm phi) && Complex.norm phi <= 1.)
+
+let test_rough_zero_initial_variance () =
+  let p=Rough_heston.{v0=0.;kappa=2.;theta=0.04;sigma=0.3;rho= -.0.7;h=0.1} in
+  let price=some(Rough_heston.price p ~spot:100. ~strike:100. ~tte:0.25 ~rate:0.05 ~option_type:Call ()) in
+  Alcotest.(check bool) "variance builds from zero" true (price > 100.-.100.*.exp(-.0.05*.0.25))
+
+let test_rough_martingale_root () =
+  let p=Rough_heston.{v0=0.04;kappa=0.1;theta=0.04;sigma=10.;rho=0.9;h=0.1} in
+  let z=Rough_heston.char_fn p ~r:0.05 ~tau:1. ~n_steps:2 Complex.{re=0.;im= -1.} in
+  check_float "martingale moment" ~tol:1e-12 (exp 0.05) z.re;
+  check_float "martingale moment imag" ~tol:1e-12 0. z.im
+
+(* Independent Mittag-Leffler deterministic-variance solution, evaluated
+   with a 140-term double-precision series: integral V=.03239652817162533. Unlike theta=v0,
+   this checks the fractional solver rather than cancelling its contribution. *)
+let test_rough_fractional_convergence () =
+  let p=Rough_heston.{v0=0.09;kappa=2.;theta=0.04;sigma=0.;rho=0.;h=0.1} in
+  let reference=Complex.{re=0.9838941096512591;im=0.00866019975865742} in
+  let error n = Complex.norm (Complex.sub
+    (Rough_heston.char_fn p ~r:0.05 ~tau:0.5 ~n_steps:n Complex.{re=1.;im=0.}) reference) in
+  let coarse=error 200 and fine=error 800 in
+  Alcotest.(check bool) "refinement approaches independent fractional solution" true
+    (Float.is_finite fine && fine < coarse /. 2. && fine < 5e-6)
+
+(* Independent SciPy adaptive [0,infinity] integration of the Heston/Bates
+   characteristic function, epsabs=epsrel=1e-12. Separate from exact shared
+   regression pins. Generator and formulas are recorded in the audit. *)
+let test_fourier_independent_oracles () =
+  let h=Heston.{v0=0.04;kappa=1.5;theta=0.04;sigma=0.3;rho= -.0.6} in
+  let check k ty expected = check_float "independent Heston integral" ~tol:1e-6 expected
+    (some(Heston.price h ~spot:100. ~strike:k ~tte:(90./.365.) ~rate:0.05 ~option_type:ty)) in
+  check 100. Call 4.5432397905381;
+  check 110. Call 0.88122791350899;
+  check 90. Put 0.7333477907663;
+  let b=Bates.{heston=h;jump={intensity=0.5;mean= -.0.1;vol_jump=0.15}} in
+  check_float "independent Bates integral" ~tol:1e-6 5.0706861390488
+    (some(Bates.price b ~spot:100. ~strike:100. ~tte:(90./.365.) ~rate:0.05 ~option_type:Call));
+  let h=Heston.{v0=0.04;kappa=2.;theta=0.04;sigma=0.35;rho= -.0.7} in
+  check_float "independent short Heston" ~tol:1e-6 2.4824956434674
+    (some(Heston.price h ~spot:100. ~strike:100. ~tte:(30./.365.) ~rate:0.05 ~option_type:Call))
+
+(* A distinct fractional Adams PECE solver, 64-node GL, 2000 time steps.
+   Its 1000->2000 refinement changes these references by at most 6e-6.
+   Our 200-step first-order scheme is checked at its observed 0.002 accuracy. *)
+let test_rough_independent_adams () =
+  let p=Rough_heston.{v0=0.04;kappa=1.5;theta=0.04;sigma=0.3;rho= -.0.6;h=0.1} in
+  let check k ty hurst reference =
+    let p = {p with h=hurst} in
+    check_float "independent fractional Adams price" ~tol:0.002 reference
+      (some(Rough_heston.price p ~spot:100. ~strike:k ~tte:(90./.365.) ~rate:0.05 ~option_type:ty ())) in
+  check 100. Call 0.1 4.399377716024631;
+  check 110. Call 0.1 0.6518956021737989;
+  check 90. Put 0.15 0.8356462500607833
+
+let test_american_nondividend () =
+  let p=American.{spot=100.;strike=100.;tte=1.;vol=2.;rate=0.05} in
+  let r=unwrap(American.price_call p) in
+  check_float "non-dividend American equals European" ~tol:1e-10 r.european_price r.american_price;
+  Alcotest.(check bool) "no finite exercise boundary" true (r.critical_price=infinity)
+
+let test_american_negative_rate () =
+  let p=American.{spot=200.;strike=100.;tte=1.;vol=0.2;rate= -.0.05} in
+  let r=unwrap(American.price_call p) in
+  check_float "deep ITM exercise immediately" ~tol:1e-8 100. r.american_price;
+  check_float "premium consistent" ~tol:1e-12 (r.american_price-.r.european_price) r.early_exercise_premium
+
+let test_merton_identity_jumps () =
+  let p=Merton_jump.{spot=100.;strike=100.;tte=1.;vol=0.01;rate=0.;jump_intensity=1.;jump_mean=0.;jump_vol=0.;option_type=Call;n_terms=100} in
+  check_float "zero-size jumps leave BS unchanged" ~tol:1e-10
+    (unwrap(Black_scholes.price {audit_bs with vol=0.01;rate=0.})) (unwrap(Merton_jump.price p))
+
+let test_exotic_cashflow_discount () =
+  let open Sibyl_contract.Combinator in
+  let config=Exotic.{n_paths=1;n_steps=100;seed=Some 1;use_antithetic=false;use_control_variate=false} in
+  let c=And_(When(At 0.5,One USD),When(At 1.,One USD)) in
+  let actual=Exotic.price_monte_carlo ~tte:1. c ~spot:100. ~model:(GBM{vol=0.;rate=0.1}) ~config in
+  check_float "cashflows discounted at payment time" ~tol:1e-12 (exp(-.0.05)+.exp(-.0.1)) actual
+
 (* ── Test runner ─────────────────────────────── *)
 
 let () =
   Alcotest.run
     "pricing"
-    [ ( "norm_cdf"
+    [ ( "audit_regressions"
+      , [ Alcotest.test_case "color_elapsed" `Quick test_color_elapsed_time
+        ; Alcotest.test_case "heston_short" `Quick test_heston_short_expiry
+        ; Alcotest.test_case "rough_deterministic" `Quick test_rough_constant_variance
+        ; Alcotest.test_case "rough_high_frequency" `Quick test_rough_high_frequency
+        ; Alcotest.test_case "rough_zero_v0" `Quick test_rough_zero_initial_variance
+        ; Alcotest.test_case "rough_martingale_root" `Quick test_rough_martingale_root
+        ; Alcotest.test_case "rough_fractional_convergence" `Quick test_rough_fractional_convergence
+        ; Alcotest.test_case "fourier_oracles" `Quick test_fourier_independent_oracles
+        ; Alcotest.test_case "rough_adams_oracles" `Quick test_rough_independent_adams
+        ; Alcotest.test_case "american_nondividend" `Quick test_american_nondividend
+        ; Alcotest.test_case "american_negative" `Quick test_american_negative_rate
+        ; Alcotest.test_case "merton_identity" `Quick test_merton_identity_jumps
+        ; Alcotest.test_case "cashflow_discount" `Quick test_exotic_cashflow_discount ] )
+    ; ( "norm_cdf"
       , [ Alcotest.test_case "zero" `Quick test_norm_cdf_zero
         ; Alcotest.test_case "positive" `Quick test_norm_cdf_positive
         ; Alcotest.test_case "negative" `Quick test_norm_cdf_negative

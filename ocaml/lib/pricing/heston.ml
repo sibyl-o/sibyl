@@ -45,17 +45,38 @@ let gl_nodes = [|
 |]
 
 let gl_weights = [|
-  0.10921834195238497; 0.21044310793881324; 0.23521322966984800;
-  0.19590333597288104; 0.12998378628607176; 0.07057862386571744;
-  0.03176091250917532; 0.01191821483483856; 0.00373881629461154;
-  0.00098080331147953; 0.00021486491880136; 0.00003920897267044;
-  0.00000593278701512; 0.00000074028370562; 0.00000007575893342;
-  0.00000000628138321; 0.00000000041738845; 0.00000000002190984;
-  0.00000000000089324; 0.00000000000002768; 0.00000000000000063;
-  0.00000000000000001; 0.00000000000000000; 0.00000000000000000;
-  0.00000000000000000; 0.00000000000000000; 0.00000000000000000;
-  0.00000000000000000; 0.00000000000000000; 0.00000000000000000;
-  0.00000000000000000; 0.00000000000000000
+  0.10921834195241631;
+  0.21044310793883672;
+  0.23521322966983194;
+  0.19590333597286291;
+  0.12998378628606097;
+  0.070578623865711732;
+  0.031760912509172262;
+  0.011918214834837557;
+  0.003738816294611212;
+  0.00098080330661487317;
+  0.00021486491880134604;
+  3.9203419679876094e-05;
+  5.934541612868126e-06;
+  7.4164045786669346e-07;
+  7.6045678791201831e-08;
+  6.3506022266252712e-09;
+  4.2813829710405056e-10;
+  2.3058994918911269e-11;
+  9.7993792887261706e-13;
+  3.2378016577290033e-14;
+  8.171823443420105e-16;
+  1.5421338333936845e-17;
+  2.1197922901634581e-19;
+  2.054429673787832e-21;
+  1.3469825866373068e-23;
+  5.6612941303969169e-26;
+  1.4185605454629279e-28;
+  1.91337549445389e-31;
+  1.1922487600980343e-34;
+  2.6715112192398583e-38;
+  1.3386169421063085e-42;
+  4.5105361938984096e-48
 |]
 
 (* ── Complex helpers ──────────────────────────── *)
@@ -122,111 +143,56 @@ let char_fn (p : params) ~(r : float) ~(tau : float) (u : C.t) : C.t =
   in
   exp (add c_coeff (mul d_coeff (c_of_float v0)))
 
-(** Price with Kahl-Jäckel rotation tracking for long maturities.
-
-    A variant of the Lewis (2001) formula that tracks branch rotations
-    in the complex characteristic function to avoid discontinuities
-    when d*tau wraps around 2π.  Use for tte > 2.0. *)
-let price_kj (p : params) ~(spot : float) ~(strike : float) ~(tte : float)
-    ~(rate : float) ~(option_type : Sibyl_contract.Instrument.option_type)
-  : float option
-  =
-  if Float.(tte <= 0.0) || Float.(spot <= 0.0) || Float.(strike <= 0.0)
+(** Lewis integration with a Black-Scholes control variate.
+    Integrating phi - phi_BS removes the slowly decaying zero-maturity
+    contribution. Full-precision GL weights are essential before exp(u)
+    compensation. Reference: QuantLib AnalyticHestonEngine control variates. *)
+let fourier_price ~char_fn ~variance ~spot ~strike ~tte ~rate ~option_type =
+  if Float.(tte <= 0.0 || spot <= 0.0 || strike <= 0.0 || variance < 0.0)
   then None
   else
-    let log_ks = Float.log (strike /. spot) in
-    let df = Float.exp (Float.neg rate *. tte) in
-    let integral = ref 0.0 in
-    for i = 0 to 31 do
-      let u_val = gl_nodes.(i) in
-      if Float.(gl_weights.(i) > 0.0) then begin
-        let u_shifted = C.{ re = u_val; im = -0.5 } in
-        let phi = char_fn p ~r:rate ~tau:tte u_shifted in
-        (* Kahl-Jäckel: compute d*tau to track branch rotations *)
-        let kf = c_of_float p.kappa in
-        let sf = c_of_float p.sigma in
-        let rf = c_of_float p.rho in
-        let rsi_u = C.mul (C.mul rf sf) (C.mul c_i u_shifted) in
-        let a = C.sub kf rsi_u in
-        let s2 = c_of_float (p.sigma *. p.sigma) in
-        let u2 = C.mul u_shifted u_shifted in
-        let iu = C.mul c_i u_shifted in
-        let b = C.mul s2 (C.add iu u2) in
-        let d = C.sqrt (C.add (C.mul a a) b) in
-        let d_tau = C.mul d (c_of_float tte) in
-        let n_rot = Float.round_down (d_tau.im /. (2.0 *. Float.pi)) in
-        let phase_correction = 2.0 *. Float.pi *. n_rot in
-        let phi_corrected =
-          if Float.(Float.abs phase_correction > 1e-10)
-          then C.mul phi (C.exp C.{ re = 0.0; im = phase_correction })
-          else phi
-        in
-        let exponent = C.mul C.{ re = 0.0; im = Float.neg u_val } (c_of_float log_ks) in
-        let phase = C.exp exponent in
-        let denom = u_val *. u_val +. 0.25 in
-        let integrand = C.div (C.mul phase phi_corrected) (c_of_float denom) in
-        integral := !integral +. (integrand.re *. gl_weights.(i) *. Float.exp u_val)
-      end
-    done;
-    let call_price = spot -. (Float.sqrt (spot *. strike) *. df /. Float.pi) *. !integral in
-    let option_price =
-      match option_type with
-      | Call -> call_price
-      | Put -> call_price -. spot +. strike *. df
+    let vol = Float.sqrt (variance /. tte) in
+    let baseline_result =
+      if Float.(variance = 0.0) then
+        let discounted_strike = strike *. Float.exp (-.rate *. tte) in
+        Ok (match option_type with
+          | Sibyl_contract.Instrument.Call -> Float.max (spot -. discounted_strike) 0.0
+          | Put -> Float.max (discounted_strike -. spot) 0.0)
+      else Black_scholes.price Black_scholes.{spot;strike;tte;vol;rate;option_type}
     in
-    if Float.is_nan option_price || Float.(option_price < 0.0)
-    then None
-    else Some option_price
+    match baseline_result with
+    | Error _ -> None
+    | Ok baseline ->
+      let log_ks = Float.log (strike /. spot) in
+      let integral = ref 0.0 in
+      for i = 0 to Array.length gl_nodes - 1 do
+        let x = gl_nodes.(i) in
+        let u = C.{re=x; im= -0.5} in
+        let iu = C.mul C.i u in
+        let bs_phi = C.exp (C.sub (C.mul (c_of_float (rate *. tte)) iu)
+          (C.mul (c_of_float (0.5 *. variance)) (C.add (C.mul u u) iu))) in
+        let phase = C.exp C.{re=0.0; im= -.x *. log_ks} in
+        let diff = C.mul phase (C.sub (char_fn u) bs_phi) in
+        integral := !integral +. diff.re /. (x *. x +. 0.25)
+                    *. gl_weights.(i) *. Float.exp x
+      done;
+      let price = baseline -. Float.sqrt (spot *. strike)
+        *. Float.exp (-.rate *. tte) /. Float.pi *. !integral in
+      if Float.is_finite price && Float.(price >= 0.0) then Some price else None
 
-(** Price a European option using the Lewis (2001) single-strike formula.
+let integrated_variance (p : params) tte =
+  if Float.(Float.abs p.kappa < 1e-10) then p.v0 *. tte
+  else p.theta *. tte +. (p.v0 -. p.theta)
+       *. (-.Float.expm1 (-.p.kappa *. tte)) /. p.kappa
 
-    C = S - (sqrt(S*K) * exp(-r*T) / pi) * integral_0^inf
-        Re[exp(-i*u*ln(K/S)) * phi(u - i/2) / (u^2 + 1/4)] du
+(** The little-Heston-trap CF already avoids the original log-branch issue.
+    The former exp(i*2*pi*integer) correction was identically one. Retain the
+    public name for compatibility; use the same stable integral at all tenors. *)
+let price_kj (p : params) ~spot ~strike ~tte ~rate ~option_type =
+  fourier_price ~char_fn:(char_fn p ~r:rate ~tau:tte)
+    ~variance:(integrated_variance p tte) ~spot ~strike ~tte ~rate ~option_type
 
-    Evaluated via 32-node Gauss-Laguerre quadrature.
-    For tte > 2.0, delegates to [price_kj] to avoid branch-cut issues.
-    Returns [None] if result is negative or NaN. *)
-let price (p : params) ~(spot : float) ~(strike : float) ~(tte : float)
-    ~(rate : float) ~(option_type : Sibyl_contract.Instrument.option_type)
-  : float option
-  =
-  if Float.(tte <= 0.0) || Float.(spot <= 0.0) || Float.(strike <= 0.0)
-  then None
-  else if Float.(tte > 2.0)
-  then price_kj p ~spot ~strike ~tte ~rate ~option_type
-  else
-    let log_ks = Float.log (strike /. spot) in
-    let df = Float.exp (Float.neg rate *. tte) in
-    (* Gauss-Laguerre computes: ∫₀∞ f(x)e^{-x} dx ≈ Σ wᵢ f(xᵢ)
-       Lewis integral has no exp(-x) factor, so compensate: multiply by exp(xᵢ).
-       This works because |phi(u)| decays exponentially for large u. *)
-    let integral = ref 0.0 in
-    for i = 0 to 31 do
-      let u_val = gl_nodes.(i) in
-      if Float.(gl_weights.(i) > 0.0) then begin
-        (* phi(u - i/2) *)
-        let u_shifted = C.{ re = u_val; im = -0.5 } in
-        let phi = char_fn p ~r:rate ~tau:tte u_shifted in
-        (* exp(-i*u*ln(K/S)) *)
-        let exponent = C.mul C.{ re = 0.0; im = Float.neg u_val } (c_of_float log_ks) in
-        let phase = C.exp exponent in
-        (* u^2 + 1/4 *)
-        let denom = u_val *. u_val +. 0.25 in
-        let integrand = C.div (C.mul phase phi) (c_of_float denom) in
-        (* exp(u_val) compensates for Gauss-Laguerre's built-in exp(-u) *)
-        integral := !integral +. (integrand.re *. gl_weights.(i) *. Float.exp u_val)
-      end
-    done;
-    (* Lewis (2001) prefactor: √(S·K)·e^{-rT}/π, not K·e^{-rT}/π *)
-    let call_price = spot -. (Float.sqrt (spot *. strike) *. df /. Float.pi) *. !integral in
-    let option_price =
-      match option_type with
-      | Call -> call_price
-      | Put -> call_price -. spot +. strike *. df  (* put-call parity *)
-    in
-    if Float.is_nan option_price || Float.(option_price < 0.0)
-    then None
-    else Some option_price
+let price = price_kj
 
 (** Extract BS implied vol from Heston model price.
 

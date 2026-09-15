@@ -1,5 +1,5 @@
 {
-  "_comment": "Rough Heston (fractional vol, Adams solver) golden FROZEN from the OCaml engine (no Python twin). Regression pin; correctness anchored by closed-form limit in test_rough_heston_parity.py (h->0.5 ~ Heston, at the Adams discretization tolerance). n_steps=200 default \u2014 golden is for that grid.",
+  "_comment": "rough_heston: OCaml regression pins regenerated 2026-09-15 after the pricing math audit. These pins are NOT independent correctness oracles. test_pricing.ml checks separate adaptive-Fourier/fractional-Adams references and exact limits; generators: ocaml/test/reference_fourier_prices.py and reference_rough_prices.py. Schema and 1e-9 regression tolerances unchanged. Rough prices use the 200-step implicit endpoint scheme. See docs/audits/2026-09-15-dx-pricing-math.md.",
   "tolerances": {
     "price": 1e-09
   },
@@ -19,7 +19,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 5.3570278589813825
+        "price": 4.399455680657777
       }
     },
     {
@@ -37,7 +37,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 1.327776697603099
+        "price": 0.6505758052406627
       }
     },
     {
@@ -55,7 +55,7 @@
         "is_put": true
       },
       "expected": {
-        "price": 1.3274771627299755
+        "price": 0.836275389778491
       }
     },
     {
@@ -73,7 +73,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 9.45083615373234
+        "price": 8.674565769314212
       }
     },
     {
@@ -91,7 +91,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 3.766348296282999
+        "price": 2.3442407868167
       }
     }
   ]
