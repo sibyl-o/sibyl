@@ -288,15 +288,18 @@ def _delta_text(chunk: dict) -> tuple[str, str | None]:
 #     off     -> 400 "[ReasoningEffortParam] [reasoning.effort] [invalid_enum_value] Invalid
 #                value: 'off'. Supported values are: 'none', 'minimal', 'low', 'medium',
 #                'high', 'xhigh', and 'max'."
-# TWO enums, not one: "off" fails the PARAM schema (which does list 'minimal' and 'none'),
-# while "minimal" passes that schema and is rejected by the MODEL. Valid-for-codex is
-# therefore not the same as valid-for-this-model, which is why the accepted set below is
-# named for a model and not for the CLI.
+#     none    -> 400 "Unsupported value: 'none' is not supported with the 'gpt-6-astra'
+#                model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'."
+# TWO validation layers, not one: "off" is refused by the PARAMETER's allowed values (which
+# do list 'none' and 'minimal'), while "minimal" and "none" get past that and are refused by
+# the MODEL's own narrower list. Allowed-for-the-parameter is therefore not the same as
+# supported-by-this-model, which is why the accepted set below is named for a model.
 #
-# So "low" passes through; "minimal" and "off" clamp to "low", the floor the model accepts
-# (neither has an equivalent here — measured above, not assumed, and this leg has no
-# `_reasoning_on` gate: `-c model_reasoning_effort=` is ALWAYS sent, so both must resolve to
-# something valid); anything unrecognised clamps to "medium".
+# So "low" passes through; "minimal" and "off" clamp to "low", the lowest effort the model
+# accepts. There is no off switch to reach for: "off" is not a parameter value and its one
+# plausible synonym, "none", is refused by this model (both measured above, not assumed) —
+# and this leg has no `_reasoning_on` gate, `-c model_reasoning_effort=` is ALWAYS sent, so
+# every panel value must resolve to something. Anything unrecognised clamps to "medium".
 #
 # The rationale this block replaced read "sol-tier models reject low efforts". That is NOT
 # reproducible: `codex exec -m gpt-5.6-sol -c model_reasoning_effort=low` returned rc=0 and
@@ -308,13 +311,15 @@ def _delta_text(chunk: dict) -> tuple[str, str | None]:
 # RESIDUAL, accepted with eyes open: `_codex_effort` is model-BLIND while this table is
 # licensed against ONE model, and `panel_review(..., openai_model=...)` / `ask_openai(model=)`
 # take free-form caller strings. Gating the low rung on `model == _CODEX_PROBED_MODEL` was
-# considered and rejected ON MEASUREMENT: the only other model anyone pins here is
-# gpt-5.6-sol, which accepts "low", so the gate would send it "medium" — quieter than asked,
-# the #1431 shape — to prevent a rejection that does not occur. No fixed value is provably
-# valid on an arbitrary caller-supplied model anyway; the old "medium" had exactly the same
-# unguaranteed property. The failure mode is loud and self-describing: `_openai_respond`
-# returns "[ERROR] OpenAI (<model>) codex exit N: <stderr tail>" and that tail carries the
-# API's own "Supported values are: ..." list.
+# considered and rejected ON MEASUREMENT: gpt-5.6-sol accepts "low" (rc=0, same date), so the
+# gate would send it "medium" instead — DEARER than asked and an effort nobody requested, on
+# the leg with the exhaustible quota, to prevent a rejection that does not occur. (No call
+# site in this repo pins an OpenAI model at all — `rg 'openai_model\s*=' ` outside this file
+# returns nothing — so the parameter's only users are ad-hoc; gpt-5.6-sol is simply the only
+# other model measured.) No fixed value is provably valid on an arbitrary caller-supplied
+# model anyway; the old "medium" had exactly the same unguaranteed property. The failure mode
+# is loud and self-describing: `_openai_respond` returns "[ERROR] OpenAI (<model>) codex exit
+# N: <stderr tail>" and that tail carries the API's own "Supported values are: ..." list.
 #
 # Unknown strings (unknown AFTER normalisation — a mis-cased rung is recognised and honoured)
 # land on "medium": deliberately NOT "max" (this leg's scarce resource is an exhaustible
@@ -350,7 +355,9 @@ def _codex_effort(effort: str | None) -> str:
 
     Prints whenever the value sent differs from the value asked for, mirroring `_cap_effort`'s
     "[effort-cap]" line: a leg running at an effort nobody asked for, with nothing printed
-    anywhere, is the #1431 injury, and this table substitutes on four inputs.
+    anywhere, is the #1431 injury. It substitutes on two mapped rungs ("minimal", "off") and
+    on every unrecognised string, so the print is not a rare path — and it logs the RAW
+    argument, not the normalised key, because what the caller sent is the diagnostic.
     """
     asked = str(effort or "").strip().lower()
     mapped = _CODEX_EFFORT.get(asked, "medium")

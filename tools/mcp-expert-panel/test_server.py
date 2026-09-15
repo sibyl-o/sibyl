@@ -656,17 +656,33 @@ def test_codex_effort_normalises_case_and_whitespace():
 
 
 def test_codex_effort_non_string_stays_on_the_graceful_path():
-    # A malformed argument must not raise out of a pure helper and cost the leg: str() turns
-    # it into an unrecognised key, which is where the old `.get(effort or "", ...)` put it.
-    for effort in (5, True, 3.5, ["max"]):
+    # A malformed argument must not raise out of a pure helper and cost the leg. str() routes
+    # it to the unrecognised-key fallback: for a hashable non-string that restores what the
+    # pre-PR `.get(effort or "", ...)` did, and for an unhashable one it is strictly new —
+    # that lookup raised TypeError.
+    for effort in (5, True, 3.5, ["max"], {"effort": "max"}):
         assert server._codex_effort(effort) == "medium"
 
 
 def test_codex_effort_prints_when_it_substitutes(capsys):
-    # The anti-#1431 mechanism: a substitution is never silent. Mirrors _cap_effort's line.
-    server._codex_effort("off")
-    out = capsys.readouterr().out
-    assert "[effort-map] OpenAI: 'off' -> 'low'" in out
+    # The anti-#1431 mechanism: a substitution is never silent, on EVERY substituting path.
+    # Asserting only the "off" line let three mutations through the 2026-09-15 round-2 panel
+    # (OpenAI/Grok/DeepSeek/Kimi, R3): `if asked == "off"`, `if asked in {"off","minimal"}`,
+    # and `if mapped != asked and asked in _CODEX_EFFORT` all kept that one line while going
+    # silent on the unknown-string fallback — the path the comment calls the loud one.
+    for effort, expect in (
+        ("off", "[effort-map] OpenAI: 'off' -> 'low'"),
+        ("minimal", "[effort-map] OpenAI: 'minimal' -> 'low'"),
+        ("garbage", "[effort-map] OpenAI: 'garbage' -> 'medium'"),
+        ("", "[effort-map] OpenAI: '' -> 'medium'"),
+        (None, "[effort-map] OpenAI: None -> 'medium'"),
+        (5, "[effort-map] OpenAI: 5 -> 'medium'"),
+        # The RAW argument is logged, not the normalised key: a mis-cased sub-low rung must
+        # show what the caller actually sent, or `{effort!r}` -> `{asked!r}` passes unseen.
+        (" OFF ", "[effort-map] OpenAI: ' OFF ' -> 'low'"),
+    ):
+        server._codex_effort(effort)
+        assert expect in capsys.readouterr().out
 
 
 def test_codex_effort_is_silent_when_it_honours_the_request(capsys):

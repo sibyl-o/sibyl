@@ -23,10 +23,12 @@ import urllib.request
 # (provider, key_env, models_url, auth_style, flagship_regex, configured_default)
 _PROVIDERS = [
     ("grok", "GROK_API_KEY", "https://api.x.ai/v1/models", "bearer", r"^grok-\d", "grok-4.6"),
-    # openai: intentionally absent — the leg runs on the codex CLI subscription and codex
-    # exposes no /models endpoint to audit. Its model is pinned PER CALL from server.py's
-    # OPENAI_DEFAULT (gpt-6-astra today); ~/.codex/config.toml is NOT authoritative for what
-    # the leg sends, so refreshing this leg means editing server.py, not the config.
+    # openai: intentionally absent — the leg runs on the codex CLI subscription, and this
+    # auditor works by reading a provider's /models catalog (the documented reason for the
+    # omission: docs/superpowers/specs/2026-08-04-panel-openai-codex-leg-design.md). What the
+    # leg actually sends is pinned PER CALL from server.py's OPENAI_DEFAULT (gpt-6-astra
+    # today); ~/.codex/config.toml is NOT authoritative for it, so refreshing this leg means
+    # editing server.py, not the config.
     (
         "deepseek",
         "DEEPSEEK_API_KEY",
