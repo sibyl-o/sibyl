@@ -24,7 +24,7 @@ import urllib.request
 _PROVIDERS = [
     ("grok", "GROK_API_KEY", "https://api.x.ai/v1/models", "bearer", r"^grok-\d", "grok-4.6"),
     # openai: intentionally absent — the leg runs on the codex CLI subscription
-    # (gpt-5.6-sol); freshness is governed by ~/.codex/config.toml, not an API listing.
+    # (gpt-6-astra); freshness is governed by ~/.codex/config.toml, not an API listing.
     (
         "deepseek",
         "DEEPSEEK_API_KEY",

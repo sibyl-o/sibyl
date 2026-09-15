@@ -418,6 +418,15 @@ def test_default_models_pass_reasoning_gates():
     # GLM was the hole this guard did not cover: its gate was an inline "glm-5.2" in model,
     # unreachable from a test, so the 5.2 -> 5.3 bump would have degraded the leg in silence.
     assert server._glm_extra(server.GLM_DEFAULT, "max") is not None
+    # OpenAI (codex CLI) has no model-gated extra_body, so its analogue of this gate is the
+    # effort TABLE: the leg's default effort must survive it unclamped, every value the table
+    # can emit must be one the probed model accepted, and the probe must have been run
+    # against the model that is actually the default. A default bump with no re-probe — the
+    # exact drift that left a sol-tier clamp in place — reddens here.
+    assert server._codex_effort("max") == "max"
+    assert server._codex_effort_codomain_is_probed()
+    assert server.OPENAI_DEFAULT == server._CODEX_PROBED_MODEL
+    assert server.OPENAI_CODE_DEFAULT == server._CODEX_PROBED_MODEL
 
 
 def test_delta_text_null_text_block_is_safe():
@@ -610,10 +619,42 @@ def test_codex_effort_passes_through_supported_tiers():
     assert server._codex_effort("medium") == "medium"
 
 
-def test_codex_effort_clamps_low_off_and_unknown_to_medium():
-    # sol-tier models reject low efforts — mirror the old _openai_effort pro-clamp.
-    for effort in ("low", "minimal", "off", "", None, "weird"):
+def test_codex_effort_passes_probed_low_through():
+    # Probed 2026-09-15, one `codex exec -m gpt-6-astra -c model_reasoning_effort=low`:
+    # rc=0. Clamping a value the model accepts is the #1431 shape — a leg running at an
+    # effort nobody asked for, with nothing printed anywhere.
+    assert server._codex_effort("low") == "low"
+
+
+def test_codex_effort_maps_sub_low_semantics_to_the_probed_floor():
+    # codex cannot switch reasoning off, so the two values that ask for less than "low"
+    # get the cheapest rung it accepts — not the dearer "medium" they used to be raised to.
+    assert server._codex_effort("minimal") == "low"
+    assert server._codex_effort("off") == "low"
+
+
+def test_codex_effort_clamps_empty_and_unknown_to_medium():
+    # No intent to honour, and the string must never reach the wire verbatim (a 400 loses
+    # the leg for the round). Not "max": this leg's quota is exhaustible.
+    for effort in ("", None, "weird", "l0w", "none"):
         assert server._codex_effort(effort) == "medium"
+
+
+def test_codex_effort_normalises_case_and_whitespace():
+    # Nothing upstream cleans this leg's effort up — _cap_effort runs only for DeepSeek and
+    # Mistral — so without the strip/lower "MAX" misses the table and silently degrades to
+    # medium (the bug class #2180 closed for GLM).
+    assert server._codex_effort(" MAX ") == "max"
+    assert server._codex_effort("Low") == "low"
+    assert server._codex_effort("OFF") == "low"
+
+
+def test_codex_effort_codomain_is_probed():
+    # Every value this leg can send — table entries AND the unknown-string fallback — is one
+    # the probed model returned rc=0 for. The invariant lives in server.py; this asserts it.
+    assert server._codex_effort_codomain_is_probed()
+    assert set(server._CODEX_EFFORT.values()) <= server._CODEX_ACCEPTED_EFFORTS
+    assert server._codex_effort("no-such-effort") in server._CODEX_ACCEPTED_EFFORTS
 
 
 def test_codex_prompt_without_system_is_prompt_unchanged():
@@ -626,12 +667,12 @@ def test_codex_prompt_prepends_system_preamble():
 
 
 def test_codex_argv_shape():
-    argv = server._codex_argv("/opt/homebrew/bin/codex", "gpt-5.6-sol", "max", "/tmp/s", "/tmp/o")
+    argv = server._codex_argv("/opt/homebrew/bin/codex", "gpt-6-astra", "max", "/tmp/s", "/tmp/o")
     assert argv == [
         "/opt/homebrew/bin/codex",
         "exec",
         "-m",
-        "gpt-5.6-sol",
+        "gpt-6-astra",
         "-s",
         "read-only",
         "--ephemeral",
@@ -727,11 +768,11 @@ def _openai_call(**overrides) -> str:
 
 
 def test_codex_respond_success_reads_last_message_file(monkeypatch):
-    _proc, calls = _install_codex(monkeypatch, answer="pong from sol\n")
-    assert _openai_call() == "pong from sol"
+    _proc, calls = _install_codex(monkeypatch, answer="pong from astra\n")
+    assert _openai_call() == "pong from astra"
     argv = calls["argv"]
     assert argv[0] == "/fake/bin/codex"
-    assert argv[argv.index("-m") + 1] == "gpt-5.6-sol"
+    assert argv[argv.index("-m") + 1] == "gpt-6-astra"
     assert "--ephemeral" in argv and "read-only" in argv and argv[-1] == "-"
     assert "model_reasoning_effort=max" in argv  # default effort
 
@@ -764,19 +805,19 @@ def test_codex_respond_missing_binary_is_loud_error(monkeypatch):
 def test_codex_respond_nonzero_exit_reports_stderr_tail(monkeypatch):
     _install_codex(monkeypatch, returncode=1, stderr=b"error: not logged in\n", answer=None)
     out = _openai_call()
-    assert out == "[ERROR] OpenAI (gpt-5.6-sol) codex exit 1: error: not logged in"
+    assert out == "[ERROR] OpenAI (gpt-6-astra) codex exit 1: error: not logged in"
 
 
 def test_codex_respond_empty_output_on_success_is_error(monkeypatch):
     _install_codex(monkeypatch, answer=None)  # exit 0 but no last-message file
-    assert _openai_call() == "[ERROR] OpenAI (gpt-5.6-sol) empty response (exit 0)"
+    assert _openai_call() == "[ERROR] OpenAI (gpt-6-astra) empty response (exit 0)"
 
 
 def test_codex_respond_timeout_kills_and_reaps(monkeypatch):
     proc, calls = _install_codex(monkeypatch, delay=5.0)  # killpg raises -> .kill() fallback
     monkeypatch.setattr(server, "STREAM_TOTAL_TIMEOUT", 0.05)
     out = _openai_call()
-    assert "timed out" in out and out.startswith("[ERROR] OpenAI (gpt-5.6-sol)")
+    assert "timed out" in out and out.startswith("[ERROR] OpenAI (gpt-6-astra)")
     assert calls["killpg"] == [(proc.pid, server.signal.SIGKILL)]
     assert proc.killed and proc.waited  # fallback fired, zombie reaped
 
@@ -801,14 +842,22 @@ def test_codex_respond_unexpected_error_reaps_process(monkeypatch):
     proc.communicate = boom
     out = _openai_call()
     assert out == (
-        "[ERROR] OpenAI (gpt-5.6-sol) codex request failed: RuntimeError: event loop hiccup"
+        "[ERROR] OpenAI (gpt-6-astra) codex request failed: RuntimeError: event loop hiccup"
     )
     assert proc.killed and proc.waited  # reaped on the unexpected-exception path too
 
 
 def test_codex_respond_effort_flows_into_argv(monkeypatch):
+    # End-to-end, not just the pure helper: what the child process actually receives.
     _proc, calls = _install_codex(monkeypatch)
     _openai_call(effort="low")
+    assert "model_reasoning_effort=low" in calls["argv"]  # probed-valid, passes through
+
+
+def test_codex_respond_unknown_effort_never_reaches_the_child_verbatim(monkeypatch):
+    _proc, calls = _install_codex(monkeypatch)
+    _openai_call(effort="turbo")
+    assert "model_reasoning_effort=turbo" not in calls["argv"]
     assert "model_reasoning_effort=medium" in calls["argv"]  # clamped
 
 
@@ -852,7 +901,7 @@ def test_available_models_openai_present_iff_codex_on_path(monkeypatch):
 def test_openai_registry_row_is_keyless_subscription():
     env, _fn, default, cost = server._PROVIDERS["openai"]
     assert env is None
-    assert default == "gpt-5.6-sol"
+    assert default == "gpt-6-astra"
     assert cost == "subscription"
 
 
@@ -861,7 +910,7 @@ def test_status_payload_openai_has_no_key_fingerprint(monkeypatch):
     entry = server._status_payload()["providers"]["openai"]
     assert entry == {
         "cost": "subscription",
-        "default_model": "gpt-5.6-sol",
+        "default_model": "gpt-6-astra",
         "auth": "codex CLI (ChatGPT login)",
         "binary": "/fake/bin/codex",
     }
