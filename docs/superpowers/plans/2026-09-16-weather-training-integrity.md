@@ -32,7 +32,7 @@ observations silently became binary NO labels.
 - [x] Retain normalized supplied rows and their SHA-256 plus date partitions and
   component hashes in a research receipt. Preserve API observation source and mark
   historical issue time unknown. Never emit `weather_target_basis.json`.
-- [ ] Run focused and weather-wide tests, Ruff, mypy and full `just pre-push` with
+- [x] Run focused and weather-wide tests, Ruff, mypy and full `just pre-push` with
   the shared Python environment and CommandLineTools OCaml environment.
 - [ ] Commit and return exact source SHA, audit findings and check receipts to root
   for independent review. No push, merge, production fitting, promotion or deploy.

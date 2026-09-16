@@ -87,3 +87,39 @@ station/product/metric/date and original issue-pinned forecasts matching the
 declared location. It also needs independently evaluated forecast-to-event
 projection and review before any compatible manifest can be issued. This change
 establishes neither empirical performance nor authorization to activate it.
+
+
+## Independent review and full gate receipt
+
+Independent source review at `f5feace3719659ca623697369d2d61d72159d134`
+found **no blocking findings** and reran **67 focused tests**, including the tiny
+real classifier save/reload. The unchanged raw review is retained at
+[reviews/2026-09-16-weather-training-integrity.md](reviews/2026-09-16-weather-training-integrity.md).
+
+The first full gate exposed a new test helper import that worked under
+`python -m pytest` but failed under the repository's pytest entry point. The
+recording test double is now local to its test module; no production source
+changed. Its importlib-mode focused rerun passed **17 tests**. The red full log
+remains at `/private/tmp/weather-training-prepush.log`.
+
+At **`85f66e16`**, full `just pre-push` exited **0** with the required environment:
+**932 affected weather tests passed**, mypy checked **3 source files**, all
+repository lint/config/docs/civil-day/migration/wiring/workflow/session gates
+passed, and the installed OCaml build/test leg executed successfully. Existing
+informational baseline warnings remained visible; none was suppressed or newly
+waived. Final log: `/private/tmp/weather-training-prepush-2.log`.
+
+```bash
+PATH=/Users/dro/rice/sibyl/.venv/bin:/Users/dro/.opam/default/bin:/Library/Developer/CommandLineTools/usr/bin:/opt/homebrew/bin:/usr/bin:/bin \
+DEVELOPER_DIR=/Library/Developer/CommandLineTools \
+SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk \
+LIBRARY_PATH=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib:/opt/homebrew/opt/openssl@3/lib:/opt/homebrew/opt/libffi/lib \
+BASE_REF=72be151afd1ee3f54f6a37770fd168936fdf9e1d \
+UV_PROJECT_ENVIRONMENT=/Users/dro/rice/sibyl/.venv UV_NO_SYNC=1 \
+UV_CACHE_DIR=/private/tmp/sibyl-audit-uv-cache \
+RENV_CONFIG_AUTOLOADER_ENABLED=false PYTHONPATH=src just pre-push
+```
+
+The uncached OCaml leg recorded **117 suites / 1538 tests**. Temporary
+localhost/Unix-domain test binds were authorized for verification. No production
+operation, live DB migration, push or deployment occurred.
