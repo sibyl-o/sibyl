@@ -150,6 +150,8 @@ BASELINE = Path("scripts/timer_zone_baseline.txt")
 _ONCALENDAR = re.compile(r"^\s*OnCalendar\s*=\s*(?P<spec>.+?)\s*$", re.MULTILINE)
 _TIMEZONE_DIRECTIVE = re.compile(r"^\s*Timezone\s*=\s*(?P<tz>\S+)", re.MULTILINE)
 _UNIT_DIRECTIVE = re.compile(r"^\s*Unit\s*=\s*(?P<unit>\S+)\s*$", re.MULTILINE)
+#: A live OR commented-out OnCalendar line. Neither is prose about the schedule.
+_IS_ONCALENDAR_LINE = re.compile(r"^\s*#?\s*OnCalendar\s*=")
 
 #: An IANA zone is `Area/City` with a REAL tz-database area. Accepting any
 #: slash-separated pair made "STOP/GO", "NaN/anomaly", "I/O" and
@@ -280,8 +282,13 @@ def load_baseline(path: Path) -> set[str]:
     """
     if not path.exists():
         return set()
+    try:
+        body = path.read_text()
+    except (OSError, UnicodeDecodeError):
+        # A baseline that cannot be read waives nothing, same as an absent one.
+        return set()
     out: set[str] = set()
-    for line in path.read_text().splitlines():
+    for line in body.splitlines():
         line = line.strip()
         if line and not line.startswith("#"):
             out.add(line.split()[0])
@@ -296,7 +303,7 @@ def _schedule_zone(spec: str) -> str | None:
     return m.group("utc") or m.group("iana")
 
 
-def _paired_service_text(timer: Path, timer_text: str) -> str:
+def _paired_service_text(timer: Path, timer_text: str) -> tuple[str, str | None]:
     """The .service this timer drives, as text, or "" when there is none.
 
     `Unit=` wins when the timer sets one — several units drive a service whose
@@ -313,10 +320,16 @@ def _paired_service_text(timer: Path, timer_text: str) -> str:
         svc = timer.parent / name
         if svc.is_file():
             try:
-                return svc.read_text()
-            except OSError:
-                return ""
-    return ""
+                return svc.read_text(), None
+            except (OSError, UnicodeDecodeError):
+                # Round 2 of panel review: this returned "", which reads as "no
+                # prose claims" — the unreadable-is-clean bug the timer read had
+                # just been fixed for, still live on the file that carries half
+                # of the contradiction contract. UnicodeDecodeError was not
+                # caught at all and escaped `scan()` as a traceback, losing every
+                # finding already collected from other units.
+                return "", svc.name
+    return "", None
 
 
 def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dict]]:
@@ -349,9 +362,6 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
             continue
 
         specs = [m.group("spec") for m in _ONCALENDAR.finditer(text)]
-        if not specs:
-            continue
-
         # NO shape filter. The 2026-09-05 version kept only specs containing a
         # `H:MM`, which excused `daily` (= `*-*-* 00:00:00`, a civil-day
         # boundary), `hourly`, and every `*:0/N` — 17 of the 42 found in #2117.
@@ -367,6 +377,12 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
         # No shipped unit uses it (`grep -rn '^\s*Timezone\s*=' deploy/` is
         # empty), so this closes a hole rather than fixing a live unit.
         bogus_tz = _TIMEZONE_DIRECTIVE.search(text)
+        # AFTER reading `Timezone=`, not before. A monotonic timer (21 of them
+        # use OnUnitActiveSec=/OnBootSec= and correctly have no calendar) has
+        # nothing to check — but a bogus `Timezone=` on one is still a bogus
+        # directive, and returning early on `not specs` hid it.
+        if not specs and bogus_tz is None:
+            continue
 
         deferral = _TZ_DEFERRED.search(text)
         deferred_until: date | None = None
@@ -382,10 +398,15 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
         #
         # The paired .service counts as this unit's prose: three units carried
         # their UTC claim there and nowhere else, invisible to a *.timer glob.
+        service_text, unreadable_service = _paired_service_text(path, text)
         prose = "\n".join(
             ln
-            for ln in (text + "\n" + _paired_service_text(path, text)).splitlines()
-            if not ln.lstrip().startswith("OnCalendar")
+            for ln in (text + "\n" + service_text).splitlines()
+            # A COMMENTED-OUT OnCalendar is dead config, not a claim about when
+            # this fires. `#OnCalendar=... UTC` survived the old filter and
+            # manufactured a CONTRADICTS finding, which is never baselineable
+            # and so could not be waived.
+            if not _IS_ONCALENDAR_LINE.match(ln)
         )
         claims = {
             (int(m.group("h")), int(m.group("m"))): m.group("zone")
@@ -398,6 +419,12 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
         conflicts: list[str] = []
         unzoned: list[str] = []
         claimed_zone: str | None = None
+
+        if unreadable_service is not None:
+            conflicts.append(
+                f"<paired service {unreadable_service} is unreadable — this "
+                "unit's prose was only half checked>"
+            )
 
         if bogus_tz is not None:
             conflicts.append(
@@ -435,7 +462,10 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
                 # `14:30`, where the prose time and the spec time deliberately
                 # DIFFER — that is the author converting, and getting it wrong.
                 if any_claim is not None:
-                    claimed_zone = claims.get(next(iter(spec_times), (-1, -1))) or any_claim[1]
+                    # sorted(), not next(iter(set)) — the reported zone must not
+                    # depend on set iteration order for a multi-time spec.
+                    first = next(iter(sorted(spec_times)), (-1, -1))
+                    claimed_zone = claims.get(first) or any_claim[1]
                     conflicts.append(f"{spec}   (prose says {claimed_zone})")
                 else:
                     unzoned.append(spec)
@@ -450,10 +480,23 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
                 claimed_zone = claimed
                 conflicts.append(f"{spec}   (prose says {claimed})")
 
-        if conflicts and deferred_until and deferred_until > today:
-            continue  # an unexpired, machine-readable hold
+        # A hold suppresses the CONTRADICTION and nothing else. As a
+        # loop-level `continue` it also skipped the `unzoned` append below,
+        # which four panel legs caught in round 2 and a run confirmed: a unit
+        # with `Timezone=UTC`, a bare `OnCalendar=daily` and an unexpired
+        # TZ-DEFERRED exited 0 with the bare spec never printed and its
+        # fingerprint never emitted, so it could not even be ratcheted.
+        #
+        # I had argued the case was unreachable because `missing` and
+        # `contradicting` were mutually exclusive per unit. That was true until
+        # this same round added `Timezone=` and bogus-zone conflicts, which
+        # arise with no prose claim at all — so a unit can now hold both. The
+        # invariant was load-bearing, undocumented in the branch that relied on
+        # it, and I broke it two edits later. Missing-zone has its own mechanism
+        # (the baseline); a deferral is not a second one.
+        hold = deferred_until is not None and deferred_until > today
 
-        if conflicts:
+        if conflicts and not hold:
             entry = {
                 "unit": path.name,
                 "path": str(path),
@@ -463,14 +506,9 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
             if deferred_until is not None:
                 entry["expired_deferral"] = deferral.group("date")  # type: ignore[union-attr]
             contradicting.append(entry)
-        # `if`, not the `elif` this replaces. The two lists turn out to be
-        # mutually exclusive per unit — a bare spec is routed to `conflicts`
-        # whenever the file names ANY zone in prose, and when it names none
-        # there is nothing for a zoned spec to contradict — so this is not a
-        # bug fix and no reachable input distinguishes them today. It is here
-        # because the `elif` made the report depend on that invariant, and the
-        # invariant lives in a different branch fifteen lines up. Asserted in
-        # test_a_bare_spec_beside_a_prose_zone_is_reported_as_a_contradiction.
+        # `if`, not the `elif` this replaces, and NOT inside the hold above.
+        # A unit really can be both now (see the `hold` comment), so this is
+        # load-bearing rather than defensive.
         if unzoned:
             missing.append(
                 {

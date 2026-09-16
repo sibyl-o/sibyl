@@ -392,6 +392,108 @@ class TestTheDeferralLifecycle:
         assert [e["unit"] for e in contradicting] == ["d4.timer"]
 
 
+class TestRoundTwoRegressions:
+    """Each of these was introduced or left open by the FIRST fold and found by
+    the second panel round. Every one changed an exit code."""
+
+    def test_a_hold_suppresses_the_contradiction_but_never_the_missing_zone(self, tmp_path):
+        """The hold was a loop-level `continue`, so it also skipped the
+        missing-zone append. A unit with `Timezone=UTC`, a bare `daily` and an
+        unexpired waiver exited 0 with the bare spec never printed and its
+        fingerprint never emitted — not even ratchetable.
+
+        I had argued this was unreachable because the two lists were mutually
+        exclusive. They stopped being so the moment `Timezone=` became a
+        conflict, two edits earlier in the same change."""
+        _timer(
+            tmp_path,
+            "hold.timer",
+            "# TZ-DEFERRED(2027-01-01): holding\n[Timer]\nOnCalendar=daily\nTimezone=UTC\n",
+        )
+        missing, contradicting = mod.scan(tmp_path, today=date(2026, 9, 16))
+        assert [e["unit"] for e in missing] == ["hold.timer"]
+        assert contradicting == []
+        assert mod.main(["--root", str(tmp_path)]) == 2
+
+    def test_a_hold_still_suppresses_a_pure_contradiction(self, tmp_path):
+        """The other direction: the waiver must still do its job."""
+        _timer(
+            tmp_path,
+            "hold2.timer",
+            "# 21:45 UTC\n# TZ-DEFERRED(2027-01-01): x\n"
+            "[Timer]\nOnCalendar=*-*-* 21:45:00 America/New_York\n",
+        )
+        missing, contradicting = mod.scan(tmp_path, today=date(2026, 9, 16))
+        assert not missing and not contradicting
+
+    def test_an_undecodable_paired_service_is_a_finding_not_a_crash(self, tmp_path):
+        """It raised UnicodeDecodeError out of scan(), losing every finding
+        already collected from other units."""
+        _timer(tmp_path, "svc.timer", "[Timer]\nOnCalendar=*-*-* 09:00:00 America/Chicago\n")
+        (tmp_path / "svc.service").write_bytes(b"[Unit]\nDescription=runs at 09:00 UTC \xff\xfe\n")
+        _, contradicting = mod.scan(tmp_path)
+        assert [e["unit"] for e in contradicting] == ["svc.timer"]
+        assert any("unreadable" in s for s in contradicting[0]["specs"])
+        assert mod.main(["--root", str(tmp_path)]) == 2
+
+    def test_a_bogus_Timezone_is_visible_on_a_monotonic_timer(self, tmp_path):
+        """`if not specs: continue` ran before the directive was considered, so
+        a timer with no OnCalendar= hid the bogus key entirely."""
+        _timer(tmp_path, "mono.timer", "[Timer]\nOnUnitActiveSec=5min\nTimezone=UTC\n")
+        _, contradicting = mod.scan(tmp_path)
+        assert [e["unit"] for e in contradicting] == ["mono.timer"]
+
+    def test_a_plain_monotonic_timer_is_still_clean(self, tmp_path):
+        """21 units schedule on OnUnitActiveSec=/OnBootSec= and correctly have
+        no calendar. Requiring one of them would be wrong."""
+        _timer(tmp_path, "mono2.timer", "[Timer]\nOnUnitActiveSec=5min\n")
+        missing, contradicting = mod.scan(tmp_path)
+        assert not missing and not contradicting
+        assert mod.main(["--root", str(tmp_path)]) == 0
+
+    def test_a_commented_out_OnCalendar_is_not_a_prose_claim(self, tmp_path):
+        """Dead config manufactured a CONTRADICTS finding — which is never
+        baselineable, so it could not be waived either."""
+        _timer(
+            tmp_path,
+            "dead.timer",
+            "#OnCalendar=*-*-* 09:00:00 UTC\n[Timer]\nOnCalendar=*-*-* 09:00:00 America/Chicago\n",
+        )
+        missing, contradicting = mod.scan(tmp_path)
+        assert not missing and not contradicting
+
+    def test_the_live_OnCalendar_line_is_still_excluded_from_prose(self, tmp_path):
+        """Two OnCalendar lines naming the same clock time in different zones is
+        legitimate systemd — a unit may fire in two zones. Without the filter,
+        each line's own text is read as a prose claim and the pair convicts
+        itself. Deleting the filter is the mutation this catches."""
+        _timer(
+            tmp_path,
+            "self.timer",
+            "[Timer]\nOnCalendar=*-*-* 09:00:00 America/New_York\n"
+            "OnCalendar=*-*-* 09:00:00 Europe/London\n",
+        )
+        missing, contradicting = mod.scan(tmp_path)
+        assert not missing and not contradicting
+
+    def test_a_later_time_in_a_multi_time_spec_is_compared(self, tmp_path):
+        """The first-round fix replaced `search` with `finditer`, and nothing
+        asserted it: the prose disagrees about the SECOND time only."""
+        _timer(
+            tmp_path,
+            "two.timer",
+            "# the 15:00 run is 15:00 UTC\n[Timer]\n"
+            "OnCalendar=Mon..Fri *-*-* 09:00,15:00 America/New_York\n",
+        )
+        _, contradicting = mod.scan(tmp_path)
+        assert [e["unit"] for e in contradicting] == ["two.timer"]
+
+    def test_an_unreadable_baseline_waives_nothing_instead_of_crashing(self, tmp_path):
+        _timer(tmp_path, "bl.timer", "[Timer]\nOnCalendar=*-*-* 03:00:00\n")
+        assert mod.load_baseline(tmp_path) == set()
+        assert mod.main(["--root", str(tmp_path), "--baseline", str(tmp_path)]) == 2
+
+
 class TestTheFleetItself:
     """The gate is only real if it runs against the tree it ships with."""
 
