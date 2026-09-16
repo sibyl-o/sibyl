@@ -19,7 +19,10 @@ requested station-grid basis and old city-center caches are rejected.
 no compatible station/product training provenance. `model.py` requires
 `weather_target_basis.json`, matching station, product, metric, units, geometry
 version and forecast location, with SHA-256 hashes for the consumed artifact
-bundle. This change creates no production manifests or trained artifacts. The
+bundle. Every declared component must also load successfully; an unusable
+component cannot authorize its loader's fallback. Baseline rows require the same
+admission and a matching compact forecast memo, so legacy/static forecasts cannot
+be relabeled as verified observations. This change creates no production manifests or trained artifacts. The
 existing observation-extrema trainers are a separate prerequisite to repair;
 copying metadata onto their outputs is not a valid retrain.
 

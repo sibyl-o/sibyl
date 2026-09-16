@@ -3027,7 +3027,15 @@ class TestWeatherForecastSettlement:
                 return [_ident(held, 0.9), _ident(fc1, 0.6), _ident(fc2, 0.1)]
 
             def mark_settled_forecasts(
-                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+                self,
+                *,
+                contract_id,
+                model_id,
+                model_version,
+                outcome,
+                realized_value,
+                settled_at,
+                realized_source=None,
             ):
                 self.settled.append((contract_id, model_id, model_version, outcome, realized_value))
                 return 1  # one open row settled
@@ -3207,7 +3215,15 @@ class TestWeatherForecastSettlement:
                 return [_ident(held, 0.7), _ident(s1, 0.6), _ident(s2, 0.4)]
 
             def mark_settled_forecasts(
-                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+                self,
+                *,
+                contract_id,
+                model_id,
+                model_version,
+                outcome,
+                realized_value,
+                settled_at,
+                realized_source=None,
             ):
                 settled.append((contract_id, outcome, realized_value))
                 return 1
@@ -3259,7 +3275,15 @@ class TestWeatherForecastSettlement:
                 return list(rows)
 
             def mark_settled_forecasts(
-                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+                self,
+                *,
+                contract_id,
+                model_id,
+                model_version,
+                outcome,
+                realized_value,
+                settled_at,
+                realized_source=None,
             ):
                 settled.append((contract_id, model_id, model_version, outcome))
                 return 1
@@ -3718,7 +3742,15 @@ class TestCryptoBracketSettlement:
                 return has_settled_bracket  # reconciliation guard (panel review)
 
             def mark_settled_forecasts(
-                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+                self,
+                *,
+                contract_id,
+                model_id,
+                model_version,
+                outcome,
+                realized_value,
+                settled_at,
+                realized_source=None,
             ):
                 mark_attempts.append((contract_id, model_id, model_version))
                 if raise_for is not None and (model_id, model_version) == raise_for:

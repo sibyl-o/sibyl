@@ -71,7 +71,7 @@ def test_factory_loads_the_selected_environment_artifact(monkeypatch, tmp_path, 
         assert model._bayesian_expert.is_fitted
         assert model._bayesian_expert.model_dir == artifact / "bayesian"
     else:
-        cid = "KXHIGHCHI-26SEP16-T75"
+        cid = "KXHIGH-26SEP16-CHI-T75"  # legacy synthetic loader probe
         result = model.predict_full(cid, plugin.get_parser().parse(cid), forecast_high_f=80.0)
         assert result["corrected_temp"] == 73.0
 

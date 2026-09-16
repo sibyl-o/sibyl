@@ -6137,7 +6137,7 @@ class LiveTrader:
         return signal.price_cents
 
     def _weather_ladder_index(
-        self, model: Any, generation: int
+        self, model: Any, generation: int, *, basis_id: str | None = None
     ) -> dict[tuple[str, str, str], tuple[dict[float, float], float, float]]:
         """`(city, date, metric) -> {threshold: coherent P(YES)}` from the model's memo.
 
@@ -6148,7 +6148,10 @@ class LiveTrader:
         book never acted on — measuring a model that does not exist.
 
         The memo key carries `(city, date, metric, corrected_temp, sigma,
-        generation)`; only the first three identify the event. The memo is an LRU
+        generation, admitted target basis)`; a compact forecast requires its
+        exact nonempty basis token. An empty filter selects only legacy memos,
+        including old six-field keys. None inventories all entries for diagnostics.
+        Only the first three identify the event. The memo is an LRU
         with most-recently-used LAST, so a later entry for the same event is the
         fresher snapshot and wins.
         """
@@ -6157,7 +6160,7 @@ class LiveTrader:
         if not isinstance(memo, dict):
             return index
         for key, ladder in memo.items():
-            # The key carries the ladder generation last; require it and MATCH it.
+            # Require and match the generation and, when selected, target basis.
             # Collapsing on (city, date, metric) alone and taking whatever came
             # last is wrong twice over: an LRU orders by most-recently-USED, so a
             # lookup of a stale entry moves it to the end and it wins; and a
@@ -6166,6 +6169,8 @@ class LiveTrader:
             if not isinstance(key, tuple) or len(key) < 6 or not isinstance(ladder, dict):
                 continue
             if key[5] != generation:
+                continue
+            if basis_id is not None and (key[6] if len(key) > 6 else "") != basis_id:
                 continue
             city, target_date, metric = key[0], key[1], key[2]
             # (corrected_temp, sigma) rides along: it IS the forecast identity, and
@@ -6269,6 +6274,9 @@ class LiveTrader:
         from sibyl.domains.weather.parser import WeatherContractParser
 
         parser = WeatherContractParser()
+        indexes_by_basis: dict[
+            str, dict[tuple[str, str, str], tuple[dict[float, float], float, float]]
+        ] = {}
 
         def _entry_for(
             cid: str,
@@ -6281,13 +6289,22 @@ class LiveTrader:
                 from sibyl.domains.weather.contract_geometry import get_target
 
                 target = get_target(cid)
+                basis_id = ""
+                if target is not None:
+                    basis_id = model.weather_target_memo_basis(target)
+                    if not isinstance(basis_id, str) or not basis_id:
+                        return None
+                if basis_id not in indexes_by_basis:
+                    indexes_by_basis[basis_id] = self._weather_ladder_index(
+                        model, generation, basis_id=basis_id
+                    )
                 city = target.city if target else str(meta.extra.get("city", "")).upper()
                 target_date = str(meta.extra.get("target_date", ""))
                 threshold = meta.extra.get("threshold")
                 if not city or not target_date or threshold is None:
                     return None
                 event_key: _WxEventKey = (city, target_date, str(meta.contract_type))
-                entry = index.get(event_key)
+                entry = indexes_by_basis[basis_id].get(event_key)
                 if entry is None:
                     return None
                 ladder, temp, sigma = entry

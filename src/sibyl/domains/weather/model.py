@@ -225,13 +225,14 @@ class WeatherPredictionModel(PredictionModel):
         # W-c batch seam (mirrors crypto #1352): per-event coherent (PAVA'd)
         # canonical-probability ladder, memoized so the FIRST contract of an
         # event builds it and every sibling reads its own value out. Keyed on
-        # (city, date, metric, rounded corrected_temp, rounded sigma) — the
+        # (city, date, metric, rounded corrected_temp, rounded sigma, generation,
+        # admitted target basis) — the
         # event-level snapshot params — so a mid-cycle forecast refresh mints a
         # fresh ladder rather than reading a stale one. Bounded LRU.
         from collections import OrderedDict as _OrderedDict
 
         self._ladder_memo: _OrderedDict[
-            tuple[str, str, str, float, float, int], dict[float, float]
+            tuple[str, str, str, float, float, int, str], dict[float, float]
         ] = _OrderedDict()
         self._ladder_memo_max = 256
 
@@ -276,7 +277,9 @@ class WeatherPredictionModel(PredictionModel):
         """Accept explicit training provenance only for the exact artifact bundle.
 
         Legacy trainers emit no manifest and are deliberately ineligible for
-        verified venue targets. This reader never creates/relabels a manifest.
+        verified venue targets. Hashes attest bytes; all declared components must
+        also load successfully before their basis can authorize this process.
+        This reader never creates/relabels a manifest.
         """
         root = Path(self._model_dir)
         path = root / "weather_target_basis.json"
@@ -301,6 +304,8 @@ class WeatherPredictionModel(PredictionModel):
             }
             if "bias_corrections.json" not in actual or manifest.get("artifact_sha256") != actual:
                 return
+            if not self._target_components_loaded(set(actual)):
+                return
             bases = manifest.get("target_bases")
             if (
                 not isinstance(bases, list)
@@ -312,6 +317,53 @@ class WeatherPredictionModel(PredictionModel):
             self._target_artifact_hash = hashlib.sha256(raw).hexdigest()
         except (OSError, ValueError, TypeError, AttributeError):
             logger.debug("weather artifact has no compatible target manifest: %s", path)
+
+    def _target_components_loaded(self, names: set[str]) -> bool:
+        """A legacy loader's fallback cannot inherit a failed component's attestation."""
+        xgb_files = {
+            "xgb_model.json",
+            "feature_names.json",
+            "venn_abers.json",
+            "beta_cal.json",
+            "feature_schema.json",
+        }
+        if names & xgb_files:
+            features = self._xgb_features
+            if (
+                not {"xgb_model.json", "feature_names.json"} <= names
+                or self._xgb_model is None
+                or self._feature_extractor is None
+                or not isinstance(features, list)
+                or not features
+                or not all(isinstance(name, str) and name for name in features)
+                or len(set(features)) != len(features)
+                or self._xgb_model.n_features_in_ != len(features)
+            ):
+                return False
+        if "venn_abers.json" in names:
+            cal = self._venn_abers
+            if (
+                cal is None
+                or not cal._fitted
+                or not cal._scores
+                or len(cal._scores) != len(cal._labels)
+            ):
+                return False
+        if "beta_cal.json" in names:
+            if self._beta_cal is None or not all(
+                math.isfinite(value)
+                for value in (self._beta_cal.a, self._beta_cal.b, self._beta_cal.c)
+            ):
+                return False
+        if "feature_schema.json" in names and (
+            self._feature_schema is None
+            or self._feature_schema.feature_names() != self._xgb_features
+        ):
+            return False
+        return not (
+            "bayesian/posterior.json" in names
+            and (self._bayesian_expert is None or not self._bayesian_expert.is_fitted)
+        )
 
     def supports_weather_target(self, target: Any) -> bool:
         """Whether the loaded bundle declares this exact station/product/metric basis."""
@@ -328,6 +380,25 @@ class WeatherPredictionModel(PredictionModel):
         return any(
             all(basis.get(k) == v for k, v in required.items())
             for basis in self._target_artifact_bases
+        )
+
+    def weather_target_memo_basis(self, target: Any) -> str:
+        """Distribution-cache provenance shared by admitted sibling contracts.
+
+        Legacy forecasts carry an empty token. A recorder must not project one
+        into a verified target merely because city/date/temperature match.
+        """
+        if not self.supports_weather_target(target):
+            return ""
+        return ":".join(
+            (
+                self._target_artifact_hash,
+                target.station,
+                target.product,
+                target.metric,
+                target.units,
+                target.version,
+            )
         )
 
     def _load_precip_params(self) -> None:
@@ -626,6 +697,7 @@ class WeatherPredictionModel(PredictionModel):
                 context=context,
                 bayesian_prob=bayesian_prob,
                 seasonal_blend=seasonal_blend,
+                target_basis="" if target is None else self.weather_target_memo_basis(target),
             )
             endpoint_probs[point] = canonical if coherent is None else coherent
         probability = probability_from_canonical(metadata, endpoint_probs)
@@ -1148,6 +1220,7 @@ class WeatherPredictionModel(PredictionModel):
         context: dict[str, Any],
         bayesian_prob: float | None,
         seasonal_blend: tuple[float, float],
+        target_basis: str = "",
     ) -> float | None:
         """This strike's PAVA-coherent canonical probability, or None.
 
@@ -1180,6 +1253,7 @@ class WeatherPredictionModel(PredictionModel):
                 round(float(corrected_temp), 2),
                 round(float(sigma), 3),
                 ladder_cache.generation(),
+                target_basis,
             )
             ladder = self._ladder_memo.get(key)
             if ladder is None:

@@ -16,7 +16,7 @@ import re
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 SEMANTICS_VERSION = "kalshi_daily_integer_v1"
@@ -188,7 +188,9 @@ class WeatherTarget:
             day = datetime.strptime(date_text, "%B %d, %Y")
         except ValueError:
             day = datetime.strptime(date_text, "%b %d, %Y")
-        target_date = day.date().isoformat()
+        # The venue rule names a civil day in the station calendar (binding[2]),
+        # not an instant. Preserve its calendar components; no UTC/ET conversion.
+        target_date = date(day.year, day.month, day.day).isoformat()
         metric = "daily_high" if extreme in {"highest", "maximum"} else "daily_low"
         if target_date != meta.extra["target_date"] or metric != meta.contract_type:
             raise ValueError("rule date or metric conflicts with ticker")

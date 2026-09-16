@@ -236,7 +236,7 @@ async def test_multi_domain_weather_forecast_is_warm_before_scoring(monkeypatch,
     from sibyl.cli import factory
     from sibyl.config.schema import DomainConfig, SibylConfig
     from sibyl.domains.weather.data.forecast_service import WeatherForecastService
-    from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
+    from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData, forecast_location_basis
     from sibyl.trading.strategy import TradingStrategy
 
     monkeypatch.chdir(tmp_path)
@@ -249,6 +249,7 @@ async def test_multi_domain_weather_forecast_is_warm_before_scoring(monkeypatch,
             city="CHI",
             target_date="2026-09-16",
             forecast_high_f=80.0,
+            location_basis=forecast_location_basis("CHI"),
             forecast_date="2026-09-15",
         )
         return 1

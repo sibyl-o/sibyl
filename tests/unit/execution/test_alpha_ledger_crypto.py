@@ -285,7 +285,7 @@ def test_record_once_guard_not_set_when_ledger_write_fails():
         model_cache={"weather_v2": (2, "models/weather_v2")},
         ledger_domain="weather",
     )
-    cid = "KXHIGHNY-26JUN10-B74.5"
+    cid = "KXHIGH-26JUN10-NY-T74"
     lt._record_alpha_prediction(_sig(cid, domain="weather"))
     assert db.rows == []  # the write failed
     assert cid not in lt._forecast_seen  # NOT marked seen — retries next cycle
@@ -307,8 +307,8 @@ def test_record_alpha_prediction_weather_still_records_once():
         model_cache={"weather_v2": (2, "models/weather_v2")},
         ledger_domain="weather",
     )
-    lt._record_alpha_prediction(_sig("KXHIGHNY-26JUN10-B74.5", domain="weather"))
-    lt._record_alpha_prediction(_sig("KXHIGHNY-26JUN10-B74.5", domain="weather"))
+    lt._record_alpha_prediction(_sig("KXHIGH-26JUN10-NY-T74", domain="weather"))
+    lt._record_alpha_prediction(_sig("KXHIGH-26JUN10-NY-T74", domain="weather"))
     assert len(db.rows) == 1
 
 

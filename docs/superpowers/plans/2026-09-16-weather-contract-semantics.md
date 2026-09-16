@@ -43,6 +43,12 @@ settlements and replay must not multiply one residual or mutate manifested bytes
 artifacts exercise the compatible branch. Fresh final-climate training/ingestion,
 artifact promotion and runtime activation remain outside this change.
 
+## Accepted independent review corrections
+
+- [x] R1: Add a nonempty artifact/station/product/geometry discriminator only to admitted compact forecast memos. The baseline recorder independently requires the exact supported target and matching memo provenance. Legacy/static forecast activity cannot authorize verified rows, and a later legacy memo cannot replace an accepted compact distribution.
+- [x] R2: Require successfully loaded usable declared components, including the XGBoost/features pair and optional calibrator/schema/Bayesian components, before accepting component-hashed target provenance. Preserve legacy-only loader fallback.
+- [ ] Run full pre-push after these corrections; obtain independent review at the committed final source head before publication.
+
 Checkpoint validation is recorded in the implementation report: 1353 passed,
 4 skipped; mypy on 34 source files clean; Ruff, migration safety and docs coverage
 clean. Independent final-head review and full pre-push remain publication gates.

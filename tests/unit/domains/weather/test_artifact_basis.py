@@ -108,6 +108,79 @@ def test_changed_or_uncovered_component_cannot_reuse_manifest(tmp_path, market):
     assert predict(WeatherPredictionModel(model_dir=str(tmp_path)))["confidence"] == 0
 
 
+@pytest.mark.parametrize(
+    "component,payload",
+    [
+        ("xgb_model.json", {}),
+        ("feature_names.json", ["forecast_high_f"]),
+        ("venn_abers.json", {"scores": [0.1], "labels": [0]}),
+        ("beta_cal.json", {"a": 1, "b": -1, "c": 0}),
+        ("feature_schema.json", {}),
+        ("bayesian/posterior.json", {}),
+    ],
+)
+def test_declared_component_must_load_before_target_admission(tmp_path, market, component, payload):
+    manifest = artifact(tmp_path, market)
+    component_path = tmp_path / component
+    component_path.parent.mkdir(parents=True, exist_ok=True)
+    component_path.write_text(json.dumps(payload))
+    manifest["artifact_sha256"][component] = hashlib.sha256(component_path.read_bytes()).hexdigest()
+    (tmp_path / "weather_target_basis.json").write_text(json.dumps(manifest))
+    model = WeatherPredictionModel(model_dir=str(tmp_path))
+    result = predict(model)
+    assert result["confidence"] == 0
+    assert result["skip_reason"] == "incompatible_weather_artifact_basis"
+    # Existing fail-soft loading remains available only to legacy thresholds.
+    legacy = "KXHIGH-26JUN16-CHI-T75"
+    assert (
+        model.predict_full(legacy, WeatherContractParser().parse(legacy), forecast_high_f=75.5)[
+            "confidence"
+        ]
+        > 0
+    )
+
+
+@pytest.mark.parametrize(
+    "broken", [None, "missing_features", "feature_count", "schema", "venn_unfitted", "beta_nan"]
+)
+def test_loaded_xgb_bundle_requires_usable_declared_components(tmp_path, market, broken):
+    import numpy as np
+    import xgboost as xgb
+
+    manifest = artifact(tmp_path, market)
+    # A real tiny model exercises loading and feature compatibility; no shipped
+    # artifact or registry entry is changed by this test fixture.
+    classifier = xgb.XGBClassifier(n_estimators=1, max_depth=1, n_jobs=1)
+    classifier.fit(np.array([[60], [70], [80], [90]]), np.array([0, 0, 1, 1]))
+    classifier.save_model(tmp_path / "xgb_model.json")
+    if broken != "missing_features":
+        features = ["forecast_high_f"]
+        if broken == "feature_count":
+            features.append("forecast_low_f")
+        (tmp_path / "feature_names.json").write_text(json.dumps(features))
+    if broken == "schema":
+        (tmp_path / "feature_schema.json").write_text("{}")
+    if broken == "venn_unfitted":
+        from sibyl.learning.venn_abers import VennAbersCalibrator
+
+        VennAbersCalibrator().save(tmp_path / "venn_abers.json")
+    if broken == "beta_nan":
+        (tmp_path / "beta_cal.json").write_text('{"a": NaN, "b": -1, "c": 0}')
+    manifest["artifact_sha256"] = {
+        p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in tmp_path.glob("*.json")
+        if p.name != "weather_target_basis.json"
+    }
+    (tmp_path / "weather_target_basis.json").write_text(json.dumps(manifest))
+    result = predict(WeatherPredictionModel(model_dir=str(tmp_path)))
+    if broken is None:
+        assert result["confidence"] > 0
+        assert result["model_type"] == "weather_gfs+xgboost"
+    else:
+        assert result["confidence"] == 0
+        assert result["skip_reason"] == "incompatible_weather_artifact_basis"
+
+
 def test_compact_bayesian_updates_wait_for_durable_observation_identity(market):
     from sibyl.domains.weather.bayesian_update_subscriber import WeatherBayesianUpdateSubscriber
     from sibyl.domains.weather.settlement import resolve_markets

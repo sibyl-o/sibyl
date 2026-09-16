@@ -1,4 +1,4 @@
-"""End-to-end tests for the ADR-021 #52-weather ScoreboardSubscriber CRPS branch.
+"""End-to-end tests for the legacy synthetic weather CRPS branch.
 
 Mirrors ``test_scoreboard_crypto_subscriber.py`` but for the cumulative-threshold-
 ladder / event-level CRPS path: record a 3-leg daily-high ladder, settle every leg
@@ -43,6 +43,7 @@ class WeatherLedgerFakeDb:
         "settle_reason",
         "time_to_resolution_hours",
         "realized_value",  # ADR-021 #52-weather (DECISION 1)
+        "realized_source",
     )
 
     def __init__(self) -> None:
@@ -139,9 +140,9 @@ class WeatherLedgerFakeDb:
 # Exceedance probs [0.9, 0.7, 0.1] (non-increasing).
 def _ladder() -> list[tuple[str, float, bool]]:
     return [
-        ("KXHIGHNY-26JUN29-T75", 0.9, True),
-        ("KXHIGHNY-26JUN29-T79", 0.7, True),
-        ("KXHIGHNY-26JUN29-T83", 0.1, False),
+        ("KXHIGH-26JUN29-NY-T75", 0.9, True),
+        ("KXHIGH-26JUN29-NY-T79", 0.7, True),
+        ("KXHIGH-26JUN29-NY-T83", 0.1, False),
     ]
 
 
@@ -276,9 +277,9 @@ def _incoherent_ladder() -> list[tuple[str, float, bool]]:
     # exceedance prob than T75 — impossible for a real CDF, so the scorer
     # rejects the event as incoherent → n_events=0.
     return [
-        ("KXHIGHNY-26JUN29-T75", 0.30, True),
-        ("KXHIGHNY-26JUN29-T79", 0.80, True),
-        ("KXHIGHNY-26JUN29-T83", 0.10, False),
+        ("KXHIGH-26JUN29-NY-T75", 0.30, True),
+        ("KXHIGH-26JUN29-NY-T79", 0.80, True),
+        ("KXHIGH-26JUN29-NY-T83", 0.10, False),
     ]
 
 
