@@ -5,9 +5,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 import httpx
@@ -74,10 +76,26 @@ def save_capture(capture: dict, directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{digest(capture)}.json"
     raw = json.dumps(capture, sort_keys=True, indent=2).encode()
+    # Sync a private temporary inode before atomically publishing its name.
+    # link() never replaces existing evidence, including concurrent writers.
+    temporary: Path | None = None
     try:
-        with path.open("xb") as f:
+        with NamedTemporaryFile(prefix=".capture-", dir=directory, delete=False) as f:
+            temporary = Path(f.name)
             f.write(raw)
-    except FileExistsError:
-        if path.is_symlink() or path.read_bytes() != raw:
-            raise ValueError("conflicting source capture") from None
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            if path.is_symlink() or path.read_bytes() != raw:
+                raise ValueError("conflicting source capture") from None
+        directory_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return path

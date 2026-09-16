@@ -234,3 +234,29 @@ explicit information set and training design.
 | Deployment and current applicability | No daemon, migration, registry, order or live data collection was enabled. Contemporary captured TWC contracts remain ineligible for the NWS baseline. |
 
 Verification receipts for this follow-up are appended after final code freeze.
+
+### Independent source-corpus review corrections
+
+Root reviewed source `f19863e5` (raw review:
+`/private/tmp/weather-corpus-independent-review.md`) and reproduced a loader race:
+`manifest_admitted=true`, loaded bias mean **99**, verified replay mean **1.0**.
+The legacy loader read bias before the later evidence check, so changed files
+could attest a different in-memory predictor. The correction installs bias from
+**the validated source replay**, retains a detached serving-parameter snapshot,
+and refuses the frozen target/memo identity if mutable bias state later changes.
+A mutation racing after admission cannot change that prediction's detached
+parameters. The external probe now reports loaded **1.0**, verified **1.0**.
+
+The review also identified partial capture publication and absent restart recovery.
+Capture writing now syncs a private temporary inode before atomic non-replacing
+link publication and syncs the directory. The forecast producer rehydrates retained
+content-addressed captures, validates their bytes and basis, and reuses the earliest
+admissible original capture before attempting the network. Regression tests fail
+on the original code and pass after correction for loader swap, later bias mutation,
+forced disk-sync failure and restart without network.
+
+The review's cold-start observation remains a separate bounded follow-up: ensure
+actual wrapper initialization configures the source producer before its first
+refresh, including when a regular forecast cache already exists. The source-service
+composition test initializes the plugin model explicitly and does not claim proof
+of every factory/wrapper lifecycle ordering.

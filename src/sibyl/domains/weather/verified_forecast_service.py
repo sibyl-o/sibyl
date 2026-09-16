@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -14,8 +15,11 @@ from sibyl.domains.weather.corpus import (
     PRODUCT,
     STATIONS,
     day_start,
+    digest,
     forecast_url,
+    instant,
     materialize_forecast,
+    source_document,
 )
 from sibyl.domains.weather.data.bias_correction import _get_season
 from sibyl.domains.weather.source_capture import fetch_capture, save_capture
@@ -39,6 +43,19 @@ class VerifiedForecastService:
         self._bases = copy.deepcopy(bases)
         self._directory = directory
         self._captures: dict[tuple[str, str], dict] = {}
+        self._retained: list[dict] = []
+        for path in sorted(directory.glob("*.json")):
+            try:
+                if path.is_symlink():
+                    continue
+                capture = json.loads(path.read_bytes())
+                source_document(capture)
+                if path.stem != digest(capture):
+                    raise ValueError("capture filename does not bind source envelope")
+                self._retained.append(capture)
+            except (OSError, ValueError, KeyError, TypeError):
+                logger.warning("Ignoring invalid retained weather source: %s", path.name)
+        self._retained.sort(key=lambda c: (instant(c["captured_at"]), digest(c)))
 
     async def refresh(
         self,
@@ -62,6 +79,24 @@ class VerifiedForecastService:
                 key = (city, target_date)
                 # One immutable original-run response per day; retries may fill
                 # absence, never silently rewrite a captured training vintage.
+                if key in self._captures:
+                    continue
+                for retained in self._retained:
+                    try:
+                        restored = materialize_forecast(retained, target, decision_at=now)
+                        if all(
+                            restored[k] == basis[k]
+                            for k in (
+                                "predictor_basis",
+                                "run_lead_hours",
+                                "grid_latitude",
+                                "grid_longitude",
+                            )
+                        ):
+                            self._captures[key] = retained
+                            break
+                    except (ValueError, KeyError, TypeError, OverflowError):
+                        continue
                 if key in self._captures:
                     continue
                 try:

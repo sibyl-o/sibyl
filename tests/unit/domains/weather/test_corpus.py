@@ -389,3 +389,78 @@ def test_verified_bundle_cannot_downgrade_to_legacy_manifest(tmp_path):
     manifest["version"] = "weather_artifact_basis_v1"
     p.write_text(json.dumps(manifest))
     assert WeatherPredictionModel(model_dir=str(output)).verified_source_bases() == []
+
+
+def test_loaded_bias_is_bound_to_validated_source_replay(tmp_path, monkeypatch):
+    from sibyl.domains.weather.bias_trainer import train_bias_from_corpus
+    from sibyl.domains.weather.contract_geometry import WeatherTarget
+    from sibyl.domains.weather.data.bias_correction import BiasCorrector
+    from sibyl.domains.weather.model import WeatherPredictionModel
+
+    path = tmp_path / "corpus.json"
+    path.write_text(
+        json.dumps({"version": corpus.VERSION, "pairs": [sources(i) for i in range(1, 11)]})
+    )
+    output = tmp_path / "model"
+    train_bias_from_corpus(path, output)
+    bias_path = output / "bias_corrections.json"
+    verified = bias_path.read_bytes()
+    bad = json.loads(verified)
+    bad["CHI"]["summer"]["bias_mean"] = 99
+    bias_path.write_text(json.dumps(bad))
+    original = BiasCorrector.load
+
+    def swap(self, path):
+        original(self, path)
+        bias_path.write_bytes(verified)
+
+    monkeypatch.setattr(BiasCorrector, "load", swap)
+    model = WeatherPredictionModel(model_dir=str(output))
+    market = corpus.source_document(sources()["venue"])["market"]
+    target = WeatherTarget.from_market(market)
+    assert model.supports_weather_target(target)
+    assert (
+        model._bias._biases["CHI"]["summer"].bias_mean
+        == json.loads(verified)["CHI"]["summer"]["bias_mean"]
+    )
+    model._bias.train("CHI", [100, 101], [70, 71], "summer")
+    assert not model.supports_weather_target(target)
+    assert model.weather_target_memo_basis(target) == ""
+
+
+def test_capture_failed_sync_never_publishes_partial_final(tmp_path, monkeypatch):
+    import os
+
+    from sibyl.domains.weather.source_capture import save_capture
+
+    def fail(fd):
+        raise OSError("forced disk sync failure")
+
+    monkeypatch.setattr(os, "fsync", fail)
+    with pytest.raises(OSError, match="sync"):
+        save_capture(sources()["forecast"], tmp_path)
+    assert not list(tmp_path.glob("*.json"))
+
+
+@pytest.mark.asyncio
+async def test_capture_service_recovers_retained_vintage_on_restart(tmp_path):
+    import httpx
+
+    from sibyl.domains.weather.corpus_training import fit_corpus
+    from sibyl.domains.weather.source_capture import save_capture
+    from sibyl.domains.weather.verified_forecast_service import VerifiedForecastService
+
+    source = {"version": corpus.VERSION, "pairs": [sources(i) for i in range(1, 11)]}
+    _, bases, _ = fit_corpus(source, 0.2)
+    original = sources(11)["forecast"]
+    save_capture(original, tmp_path)
+    restarted = VerifiedForecastService(bases, tmp_path)
+
+    def no_network(req):
+        raise AssertionError("durable original vintage should be recovered")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(no_network)) as client:
+        await restarted.refresh(
+            ["2026-06-11"], now=datetime(2026, 6, 10, 6, tzinfo=UTC), client=client
+        )
+    assert restarted.get("CHI", "2026-06-11") == original

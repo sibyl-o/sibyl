@@ -128,24 +128,25 @@ def train_corpus(
     return {**receipt, "output_path": str(output), "compact_target_eligible": True}
 
 
-def validate_bundle(root: Path, manifest: dict) -> bool:
+def validated_bundle_parameters(root: Path, manifest: dict) -> dict | None:
     """Reparse evidence and reproduce every admitted fitted parameter on reload."""
     try:
         if set(manifest["artifact_sha256"]) != {"bias_corrections.json"}:
-            return False
+            return None
         raw = (root / "corpus.json").read_bytes()
         receipt_raw = (root / "training_receipt.json").read_bytes()
         if (
             hashlib.sha256(raw).hexdigest() != manifest["corpus_sha256"]
             or hashlib.sha256(receipt_raw).hexdigest() != manifest["receipt_sha256"]
         ):
-            return False
+            return None
         receipt = json.loads(receipt_raw)
         params, bases, expected = fit_corpus(json.loads(raw), receipt["holdout_fraction"])
-        return bool(
+        valid = bool(
             params == json.loads((root / "bias_corrections.json").read_text())
             and bases == manifest["target_bases"]
             and receipt == expected
         )
+        return params if valid else None
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
-        return False
+        return None

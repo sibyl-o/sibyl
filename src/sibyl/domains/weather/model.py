@@ -209,6 +209,8 @@ class WeatherPredictionModel(PredictionModel):
         self._model_dir = model_dir
         self._target_artifact_bases: list[dict[str, Any]] = []
         self._target_artifact_hash = ""
+        self._source_bias_state: str = ""
+        self._source_bias_parameters: str = ""
         self._skip_same_day = skip_same_day
         self._max_disagreement = max_forecast_disagreement_f
         self._unreliable = unreliable_cities or DEFAULT_UNRELIABLE_CITIES
@@ -318,10 +320,22 @@ class WeatherPredictionModel(PredictionModel):
             ):
                 return
             if manifest["version"] == "weather_artifact_basis_v2":
-                from sibyl.domains.weather.corpus_training import validate_bundle
+                from sibyl.domains.weather.corpus import digest
+                from sibyl.domains.weather.corpus_training import validated_bundle_parameters
+                from sibyl.domains.weather.data.bias_correction import CityBias
 
-                if not validate_bundle(root, manifest):
+                params = validated_bundle_parameters(root, manifest)
+                if params is None:
                     return
+                # Install from the same validated source replay. The legacy
+                # loader's earlier file read may have observed different bytes.
+                self._bias = BiasCorrector()
+                self._bias._biases = {
+                    city: {season: CityBias(**row) for season, row in seasons.items()}
+                    for city, seasons in params.items()
+                }
+                self._source_bias_state = digest(params)
+                self._source_bias_parameters = json.dumps(params, sort_keys=True)
             elif (root / "corpus.json").exists() or any(b.get("predictor_basis") for b in bases):
                 # A v2 source-backed bundle cannot opt out of reproduction by
                 # editing the version string to the legacy review schema.
@@ -382,6 +396,20 @@ class WeatherPredictionModel(PredictionModel):
         """Whether the loaded bundle declares this exact station/product/metric basis."""
         from sibyl.domains.weather.data.openmeteo_fetcher import forecast_location_basis
 
+        if self._source_bias_state:
+            from dataclasses import asdict
+
+            from sibyl.domains.weather.corpus import digest
+
+            try:
+                current = {
+                    city: {season: asdict(row) for season, row in seasons.items()}
+                    for city, seasons in self._bias._biases.items()
+                }
+                if digest(current) != self._source_bias_state:
+                    return False
+            except (ValueError, TypeError, AttributeError):
+                return False
         required = {
             "station": target.station,
             "product": target.product,
@@ -593,6 +621,7 @@ class WeatherPredictionModel(PredictionModel):
         if not eligible(metadata, contract_id):
             return self._no_prediction("unverified_weather_target")
         target = get_target(contract_id)
+        source_bias: dict[str, Any] | None = None
         if target is not None:
             if not self.supports_weather_target(target):
                 return self._no_prediction("incompatible_weather_artifact_basis")
@@ -627,6 +656,9 @@ class WeatherPredictionModel(PredictionModel):
                 # ensembles, learned transforms and context timestamps cannot
                 # change this admitted bias-only predictor composition.
                 context = source_context
+                source_bias = json.loads(self._source_bias_parameters)[city][
+                    _get_season(target.target_date)
+                ]
 
         # Validate inputs
         if threshold is None or not city or not target_date:
@@ -686,11 +718,17 @@ class WeatherPredictionModel(PredictionModel):
         )
 
         # Apply bias correction
-        corrected_temp, sigma = self._bias.correct(
-            city,
-            forecast_temp,
-            target_date=target_date,
-        )
+        if source_bias is not None:
+            # Use the detached validated snapshot even if a legacy updater races
+            # after admission. Subsequent admission refuses the mutated state.
+            corrected_temp = float(forecast_temp) - source_bias["bias_mean"]
+            sigma = source_bias["bias_std"]
+        else:
+            corrected_temp, sigma = self._bias.correct(
+                city,
+                forecast_temp,
+                target_date=target_date,
+            )
 
         if sigma <= 0:
             sigma = 3.5  # Fallback
@@ -775,7 +813,13 @@ class WeatherPredictionModel(PredictionModel):
 
         city_bias = self._bias._biases.get(city.upper(), {})
         season_bias = city_bias.get(_gs(target_date))
-        n_obs = season_bias.n_observations if season_bias else 0
+        n_obs = (
+            source_bias["n_observations"]
+            if source_bias is not None
+            else season_bias.n_observations
+            if season_bias
+            else 0
+        )
 
         confidence = self._compute_confidence(probability, sigma, n_obs)
 
