@@ -48,7 +48,7 @@ artifact promotion and runtime activation remain outside this change.
 - [x] R1: Add a nonempty artifact/station/product/geometry discriminator only to admitted compact forecast memos. The baseline recorder independently requires the exact supported target and matching memo provenance. Legacy/static forecast activity cannot authorize verified rows, and a later legacy memo cannot replace an accepted compact distribution.
 - [x] R2: Require successfully loaded usable declared components, including the XGBoost/features pair and optional calibrator/schema/Bayesian components, before accepting component-hashed target provenance. Preserve legacy-only loader fallback.
 - [x] Combined IPC receipt: Return an explicit persistence result from both weather CRPS paths, preserving retry eligibility for skipped/no-score/failed cohorts under the #2216 consumer. Test first- and second-cohort failures and successful retry.
-- [ ] Run full pre-push after these corrections; obtain independent review at the committed final source head before publication.
+- [x] Run full pre-push after these corrections; obtain independent review at the committed final source head before publication. Source `f2f3d695` and real combined consumer `f483c994` passed review; the full gate at test-follow-up head `7e3481d1` passed with 10411 + 52 tests and OCaml build/test. Exact receipts and the test-only import-order correction are recorded in the implementation report.
 
 Checkpoint validation is recorded in the implementation report: 1353 passed,
 4 skipped; mypy on 34 source files clean; Ruff, migration safety and docs coverage

@@ -113,3 +113,27 @@ Independent review at that same source head closed R1/R2: **3 external probes pa
 The receipt source commit `f2f3d695020646bf11a8f3ddd4f35af04c4cf36b` passed independent producer review. At combined head `f483c994782aa4f67cfce79b5e24d6e3c8fb1f47`, the reviewer ran five real #2216 consumer probes plus affected tests (**57 passed**): incomplete/unverified/no-score and DB/sidecar failure remain retryable, successful retry marks the event seen, and replay does not rewrite it.
 
 The next full run exposed a pre-existing endpoint test import-order failure after **10410 passed, 161 skipped**: `promotion_candidates` was cached in `sys.modules` but absent from its parent package, so pytest's string-target monkeypatch could not traverse it. The unchanged endpoint tests passed alone. A saved external setup hook reproduced that exact cache state (**2 failed**); test-local `importlib.import_module` plus object-target patching then passed both actual endpoint tests in the same forced state. Production imports and endpoint behavior were unchanged. The final full rerun follows this test-only correction.
+
+## Final publication-gate receipt
+
+At clean head **`7e3481d180c5455266a7c27ca8190effeed4938c`**, full `just pre-push` exited **0**. Production source is identical to the independently reviewed receipt commit `f2f3d695020646bf11a8f3ddd4f35af04c4cf36b`; the intervening commit changes only the endpoint test and this report.
+
+- Affected-package parallel suite: **10411 passed, 161 skipped, 47 warnings in 52.40s**. Additional serial-marker leg: **52 passed, 5 skipped**, 10580 deselected. Integration tests are excluded by this gate; no live DB claim follows.
+- Mypy: **34 source files**, no errors. Ruff, lock/config validation, civil-day, portal, migration, wiring, producer, docs/module-map, workflow and session-guard gates passed. Existing informational baseline/config warnings remain visible in the log; none was suppressed or newly waived.
+- The installed **OCaml build/test leg executed and passed** in this final pre-push. The preceding uncached standalone run recorded **117 suites / 1538 tests**; no OCaml source changed afterward.
+- Final log: `/private/tmp/weather-pre-push-final-green.log`. Prior red runs and independent raw reviews remain separate evidence, not erased by the final green result.
+
+Reproduction environment (run in this worktree):
+
+```bash
+PATH=/Users/dro/rice/sibyl/.venv/bin:/Users/dro/.opam/default/bin:/Library/Developer/CommandLineTools/usr/bin:/opt/homebrew/bin:/usr/bin:/bin \
+DEVELOPER_DIR=/Library/Developer/CommandLineTools \
+SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk \
+LIBRARY_PATH=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib:/opt/homebrew/opt/openssl@3/lib:/opt/homebrew/opt/libffi/lib \
+BASE_REF=a2b47911120e978723e5504d576c60a486207653 \
+UV_PROJECT_ENVIRONMENT=/Users/dro/rice/sibyl/.venv UV_NO_SYNC=1 \
+UV_CACHE_DIR=/private/tmp/sibyl-audit-uv-cache \
+RENV_CONFIG_AUTOLOADER_ENABLED=false PYTHONPATH=src just pre-push
+```
+
+Temporary localhost/Unix-domain test binds were authorized for these checks. No service, deployment, order, DB migration, historical rescore or production artifact operation occurred.
