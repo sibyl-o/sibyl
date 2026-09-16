@@ -1228,7 +1228,10 @@ class EquitiesModelTrainer:
                     FactorReturnFetcher,
                     construct_factors_from_etfs,
                 )
-                from sibyl.domains.equities.labeling import TargetGenerator
+                from sibyl.domains.equities.labeling import (
+                    BasisMismatchError,
+                    TargetGenerator,
+                )
 
                 tgt_gen = TargetGenerator(data_dir=self.config.data_dir)
 
@@ -1259,12 +1262,51 @@ class EquitiesModelTrainer:
                         window=252,
                     )
                     df["fwd_return"] = residualized["fwd_return"].values
+                    _n_moved = int(
+                        (
+                            residualized["fwd_return"].to_numpy()
+                            != returns_for_resid["fwd_return"].to_numpy()
+                        ).sum()
+                    )
                     logger.info(
-                        "Target residualized: mean shift %.4f",
+                        "Target residualized: %d/%d rows moved, mean shift %.4f",
+                        _n_moved,
+                        len(returns_for_resid),
                         residualized["fwd_return"].mean() - returns_for_resid["fwd_return"].mean(),
                     )
+                    if _n_moved == 0:
+                        # `train()` stamps `metrics["residualize_target"] =
+                        # cfg.residualize_target` — the CONFIG, not the outcome —
+                        # so an artifact trained on raw returns still reports the
+                        # lever as on, and nothing downstream can tell.
+                        # A mean shift of 0.0000 is what that looks like from the
+                        # log, and it looked like that for five months (#2108).
+                        logger.warning(
+                            "residualize_target=True but residualization moved 0 of %d "
+                            "rows — the target is the RAW forward return. Any ablation "
+                            "against a non-residualized arm is comparing a model with "
+                            "itself; see the tally logged by residualize_with_betas.",
+                            len(returns_for_resid),
+                        )
                 else:
                     logger.warning("Empty factor returns, skipping residualization")
+            except BasisMismatchError:
+                # FAIL CLOSED. `raise` in the callee is only as loud as the
+                # handler below lets it be, and that handler turns every
+                # exception into raw targets under a residualized name — the
+                # #2108 outcome, reached through the `except` instead of through
+                # the silent `continue` it replaced. Raw returns are a
+                # legitimate fallback for a factor download that failed; they
+                # are not a fallback for two indexes that disagree about what a
+                # day is, because nothing about the run makes that true. The
+                # config flag stays on either way (`train()` line ~880 stamps
+                # `metrics["residualize_target"] = cfg.residualize_target`), so
+                # a swallowed mismatch is undetectable downstream.
+                logger.error(
+                    "Residualization basis mismatch — aborting instead of training on "
+                    "raw targets that would be recorded as residualized. See #2108."
+                )
+                raise
             except Exception:
                 logger.warning(
                     "Factor residualization failed, using raw returns",
