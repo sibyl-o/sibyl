@@ -10,10 +10,10 @@ invoked for HARD problems). Two legs carry a PERMANENT low-effort ceiling (_EFFO
 operator decision 2026-08-06 after a 4-round scored adjudication) — they stay on the
 roster for convergence/dissent signal, priced accordingly:
     Gemini    gemini-3.1-pro-preview      thinkingLevel=high   (max for 3.x; also the default)
-    OpenAI    gpt-5.6-sol (codex CLI)     model_reasoning_effort=max  (SUBSCRIPTION, no API)
+    OpenAI    gpt-6-astra (codex CLI)     model_reasoning_effort=max  (SUBSCRIPTION, no API)
     Grok      grok-4.6                    reasoning_effort=high (the /chat/completions ceiling)
     DeepSeek  deepseek-v4-pro             CAPPED low  (fabrication risk under uncertainty)
-    GLM       glm-5.2                     reasoning_effort=max + thinking enabled
+    GLM       glm-5.3                     reasoning_effort=max + thinking enabled
     Kimi      kimi-k3                     forced full thinking  (no dial to raise)
     Mistral   mistral-medium-3.5          CAPPED low  (lowest scored hit rate)
 
@@ -45,9 +45,11 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import tempfile
+from datetime import UTC, datetime
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -112,8 +114,12 @@ GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 # OpenAI leg = codex CLI on the ChatGPT SUBSCRIPTION (2026-08-04) — not the paid API.
 # Auth = `codex login` (ChatGPT); model/effort floor come from ~/.codex/config.toml but
 # we pin both explicitly per call. No OpenAI API key anywhere in this server.
-OPENAI_DEFAULT = "gpt-5.6-sol"
-OPENAI_CODE_DEFAULT = "gpt-5.6-sol"
+# gpt-5.6-sol -> gpt-6-astra 2026-09-15 (codex-cli 0.154.0; ~/.codex/config.toml already
+# read gpt-6-astra, but the per-call `-m` pin overrode it — the config is not the source of
+# truth for what this leg sends). Bumping these two also moves the effort table below:
+# see _CODEX_PROBED_MODEL.
+OPENAI_DEFAULT = "gpt-6-astra"
+OPENAI_CODE_DEFAULT = "gpt-6-astra"
 
 GROK_DEFAULT = "grok-4.6"  # flagship (frontier as of 2026-08-14; was grok-4.5)
 GROK_API_BASE = "https://api.x.ai/v1"
@@ -121,7 +127,11 @@ GROK_API_BASE = "https://api.x.ai/v1"
 DEEPSEEK_DEFAULT = "deepseek-v4-pro"  # deepseek-v4-flash is cheaper
 DEEPSEEK_API_BASE = "https://api.deepseek.com"
 
-GLM_DEFAULT = "glm-5.2"  # z.ai flagship coder; glm-4.7 / glm-4.6 are cheaper
+# glm-5.3 (created 2026-08-13 per z.ai's /models catalog) supersedes glm-5.2 (2026-06-16).
+# The -flash sibling shares that date and is the CHEAP tier, not a newer flagship — bumping to
+# it would quietly downgrade the leg. Keep this ID inside _GLM_REASONING_MODELS or the leg
+# loses its thinking dial silently (see that tuple).
+GLM_DEFAULT = "glm-5.3"  # z.ai flagship coder; glm-5.3-flash / glm-4.7 are cheaper
 GLM_API_BASE = "https://api.z.ai/api/paas/v4"  # coding-plan quota base is /api/coding/paas/v4
 
 KIMI_DEFAULT = "kimi-k3"  # Moonshot frontier (2026-07-22; was kimi-k2.7-code — k3 is newer gen)
@@ -264,14 +274,110 @@ def _delta_text(chunk: dict) -> tuple[str, str | None]:
 # Codex CLI leg (OpenAI via ChatGPT subscription) — pure helpers
 # ---------------------------------------------------------------------------
 
-# Panel semantic effort -> codex `model_reasoning_effort`. sol-tier models reject
-# low efforts (the retired API leg clamped -pro models for the same reason), so
-# low/off/unknown clamp to medium rather than 400 the leg.
-_CODEX_EFFORT = {"max": "max", "xhigh": "xhigh", "high": "high", "medium": "medium"}
+# Panel semantic effort -> codex `model_reasoning_effort`. The panel's vocabulary
+# (off | minimal | low | medium | high | xhigh | max) is WIDER than the dial codex accepts,
+# so it cannot be passed through raw: this table, not the caller, decides what reaches the
+# wire.
+#
+# PROBED 2026-09-15, codex-cli 0.154.0, one `codex exec -m gpt-6-astra -c
+# model_reasoning_effort=<v>` per value:
+#     max | xhigh | high | medium | low   -> rc=0, answered
+#     minimal -> 400 "Unsupported value: 'minimal' is not supported with the 'gpt-6-astra'
+#                model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'."
+#                (code "unsupported_value", param "reasoning.effort")
+#     off     -> 400 "[ReasoningEffortParam] [reasoning.effort] [invalid_enum_value] Invalid
+#                value: 'off'. Supported values are: 'none', 'minimal', 'low', 'medium',
+#                'high', 'xhigh', and 'max'."
+#     none    -> 400 "Unsupported value: 'none' is not supported with the 'gpt-6-astra'
+#                model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'."
+# TWO validation layers, not one: "off" is refused by the PARAMETER's allowed values (which
+# do list 'none' and 'minimal'), while "minimal" and "none" get past that and are refused by
+# the MODEL's own narrower list. Allowed-for-the-parameter is therefore not the same as
+# supported-by-this-model, which is why the accepted set below is named for a model.
+#
+# So "low" passes through; "minimal" and "off" clamp to "low", the lowest effort the model
+# accepts. There is no off switch to reach for: "off" is not a parameter value and its one
+# plausible synonym, "none", is refused by this model (both measured above, not assumed) —
+# and this leg has no `_reasoning_on` gate, `-c model_reasoning_effort=` is ALWAYS sent, so
+# every panel value must resolve to something. Anything unrecognised clamps to "medium".
+#
+# The rationale this block replaced read "sol-tier models reject low efforts". That is NOT
+# reproducible: `codex exec -m gpt-5.6-sol -c model_reasoning_effort=low` returned rc=0 and
+# answered on the same date. Whatever justified the 2026-08-04 clamp, the low rung is
+# accepted by BOTH tiers today, so the retired model is not what licenses the pass-through —
+# the astra probe is. Do not re-inherit that sentence: carried into a 7-leg review of this
+# very change, it had six legs build a MAJOR finding on a 400 that does not happen.
+#
+# RESIDUAL, accepted with eyes open: `_codex_effort` is model-BLIND while this table is
+# licensed against ONE model, and `panel_review(..., openai_model=...)` / `ask_openai(model=)`
+# take free-form caller strings. Gating the low rung on `model == _CODEX_PROBED_MODEL` was
+# considered and rejected ON MEASUREMENT: gpt-5.6-sol accepts "low" (rc=0, same date), so the
+# gate would send it "medium" instead — DEARER than asked and an effort nobody requested, on
+# the leg with the exhaustible quota, to prevent a rejection that does not occur. (No call
+# site in this repo pins an OpenAI model at all — `rg 'openai_model\s*=' ` outside this file
+# returns nothing — so the parameter's only users are ad-hoc; gpt-5.6-sol is simply the only
+# other model measured.) No fixed value is provably valid on an arbitrary caller-supplied
+# model anyway; the old "medium" had exactly the same unguaranteed property. The failure mode
+# is loud and self-describing: `_openai_respond` returns "[ERROR] OpenAI (<model>) codex exit
+# N: <stderr tail>" and that tail carries the API's own "Supported values are: ..." list.
+#
+# Unknown strings (unknown AFTER normalisation — a mis-cased rung is recognised and honoured)
+# land on "medium": deliberately NOT "max" (this leg's scarce resource is an exhaustible
+# ChatGPT subscription quota, out for the week to 2026-09-15) and deliberately NOT "low" (a
+# mistyped "high" should not answer at the floor). Every substitution prints — see below.
+_CODEX_EFFORT = {
+    "max": "max",
+    "xhigh": "xhigh",
+    "high": "high",
+    "medium": "medium",
+    "low": "low",
+    "minimal": "low",
+    "off": "low",
+}
+# The accepted set is the MODEL'S OWN list, quoted from its 400 above ("Supported values
+# are: 'low', 'medium', 'high', 'xhigh', and 'max'"), beside the model it came from. The
+# suite pins both EXACTLY, not by subset: widening the licence is then a deliberate, visible
+# act, and a default bump to a tier nobody re-probed reddens
+# test_default_models_pass_reasoning_gates instead of 400-ing a live panel leg.
+_CODEX_PROBED_MODEL = "gpt-6-astra"
+_CODEX_ACCEPTED_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 
 def _codex_effort(effort: str | None) -> str:
-    return _CODEX_EFFORT.get(effort or "", "medium")
+    """Map a panel effort onto a value `_CODEX_PROBED_MODEL` accepts, and say so out loud.
+
+    Normalised HERE because nothing upstream does it for this leg: `_cap_effort` does the
+    same `.strip().lower()`, but it is only CALLED from the capped providers' respond
+    functions (DeepSeek, Mistral) and codex is not one of them. Without it, "MAX" misses the
+    table and silently lands on "medium" — the same bug class #2180 closed for GLM. `str()`
+    keeps a non-string argument on the graceful path (it becomes an unrecognised key) rather
+    than raising AttributeError out of a pure helper and losing the leg.
+
+    Prints whenever the value sent differs from the value asked for, mirroring `_cap_effort`'s
+    "[effort-cap]" line: a leg running at an effort nobody asked for, with nothing printed
+    anywhere, is the #1431 injury. It substitutes on two mapped rungs ("minimal", "off") and
+    on every unrecognised string, so the print is not a rare path — and it logs the RAW
+    argument, not the normalised key, because what the caller sent is the diagnostic.
+    """
+    asked = str(effort or "").strip().lower()
+    mapped = _CODEX_EFFORT.get(asked, "medium")
+    if mapped != asked:
+        print(f"[effort-map] OpenAI: {effort!r} -> {mapped!r}", flush=True)
+    return mapped
+
+
+def _codex_effort_codomain_is_probed() -> bool:
+    """Every value this leg can send is in the RECORDED probe result above.
+
+    Bookkeeping, not a live probe: it checks the table's codomain and the unknown-string
+    fallback against `_CODEX_ACCEPTED_EFFORTS`, which the suite pins to the exact five values
+    the model's own 400 named. Re-running `codex exec` is an operator act; this only stops the
+    two constants drifting apart. It says nothing about a caller-pinned model — see RESIDUAL.
+    """
+    return (
+        set(_CODEX_EFFORT.values()) <= _CODEX_ACCEPTED_EFFORTS
+        and _codex_effort("no-such-effort") in _CODEX_ACCEPTED_EFFORTS
+    )
 
 
 def _codex_prompt(system: str, prompt: str) -> str:
@@ -640,6 +746,99 @@ def _grok_extra(model: str, effort: str) -> dict | None:
     return {"reasoning_effort": _GROK_EFFORT.get(effort, "high")}
 
 
+# GLM models live-probed to accept top-level reasoning_effort WITH thinking enabled. Same
+# discipline as _GROK_REASONING_MODELS: extend only after a probe confirms no 400, because a
+# default bumped past this tuple drops the dial silently (the #1431 shape). Probed live
+# 2026-09-11 on one fixed hard prompt, reasoning tokens billed by z.ai:
+#     effort=max + thinking  -> 2695     effort=low + thinking -> 0     params omitted -> 1769
+# So the param is HONORED, not merely tolerated, and a stale gate is not a no-op: it costs
+# ~34% of the leg's thinking while still looking like it works. "low" disables thinking
+# outright, which is why _EFFORT_CAP'd legs must not be pointed at this dial by accident.
+# glm-5.3-flash (the cheap sibling) was probed the same day, accepts both params and echoes
+# its own model ID back, so it is listed explicitly rather than caught by a loose match.
+# EXACT membership, not a substring test. A substring gate answers True for ids that were
+# never probed and are not in this tuple — "glm-5.30" contains "glm-5.3" — so the bump guard
+# in test_default_models_pass_reasoning_gates could pass for a default nobody ever called.
+# Exact match makes an unprobed id fall through to None: the leg keeps answering without its
+# dial instead of taking a 400 (the leg lost outright for the round). Be honest about the
+# trade: the None path is the QUIETER of the two, not the louder one — a 400 prints
+# "[ERROR] GLM raised: ..." while a withheld dial prints nothing anywhere and only shows up
+# as a weaker answer, which is the #1431 shape. It is chosen because it costs less, and the
+# loud guard that covers the case that matters is test_default_models_pass_reasoning_gates
+# (in test_server.py, not below), which reddens the moment a DEFAULT moves off this list. An
+# explicit override to an unlisted id gets no such warning.
+_GLM_REASONING_MODELS = ("glm-5.2", "glm-5.3", "glm-5.3-flash")
+
+# glm-5.3 accepts a NARROWER set than glm-5.2 — the panel's semantic effort cannot be passed
+# through raw. Probed live 2026-09-11 against glm-5.3, one request per value:
+#     max -> 200 | high -> 200 | low -> 200 | medium -> 400 | xhigh -> 400
+#     400 body: {"code":"1210","message":"This model always engages in thinking and cannot be
+#                disabled; please use low, high, or max"}
+# glm-5.2 answers 200 on "medium", so the pass-through that was correct for 5.2 turns into a
+# DEAD LEG on 5.3 — the model bump, not the gate, is what breaks it.
+#
+# medium floors UP to high. Do NOT read that as "same as _DEEPSEEK_EFFORT": DeepSeek is in
+# _EFFORT_CAP, so _cap_effort clamps its effort to "low" BEFORE that dict is consulted and its
+# medium->high entry never reaches the wire. GLM is uncapped, so this one does. The choice is
+# therefore a real standing surcharge on every medium request, taken deliberately: #1431 is
+# the house injury (a leg silently running weaker than asked), and "low" is still available as
+# the economy path for a caller who wants it.
+#
+# Unknown strings resolve to "max" for the same reason — an unrecognised effort must not reach
+# the wire verbatim, and of the accepted values the expensive one is the one that cannot make
+# the panel quieter. _cap_effort's "unknown ranks as max" comment is NOT the precedent here:
+# that ranking is safe because a cap then clips it, and GLM has no cap.
+#
+# glm-5.2 is mapped by the same table, so an explicit glm-5.2 override now sends "high" where
+# it used to send "medium" — dearer on a model that accepted the cheaper value. Accepted
+# deliberately: one table per leg beats a per-version branch for a model that is no longer the
+# default, and every value here is one glm-5.2 accepts.
+_GLM_EFFORT = {
+    "max": "max",
+    "xhigh": "max",
+    "high": "high",
+    "medium": "high",
+    "low": "low",
+    "minimal": "low",
+}
+# The probed codomain (2026-09-11). Kept beside the table so the invariant
+# `set(_GLM_EFFORT.values()) <= _GLM_ACCEPTED_EFFORTS` has one place to read, rather than a
+# second copy of the value set living in a test.
+_GLM_ACCEPTED_EFFORTS = frozenset({"low", "high", "max"})
+
+
+def _glm_extra(model: str, effort: str) -> dict | None:
+    """reasoning_effort + thinking extra_body for GLM, or None when gated off/unsupported.
+
+    Top-level reasoning_effort takes effect only with thinking enabled, and omitting it does
+    NOT guarantee max (the default is disputed), so send both explicitly. Gated to probed
+    models: an unknown ID gets nothing rather than a 400 mid-panel.
+
+    `effort` is normalised here because nothing downstream of this leg cleans it up:
+    _cap_effort does the same `.strip().lower()`, but it is only CALLED from the capped
+    providers' respond functions (DeepSeek, Mistral) and GLM is not one of them. Without it
+    `_reasoning_on` — an exact `!= "off"` test — reads "OFF" as reasoning-on and the table
+    miss sends "max", turning a request to switch thinking OFF into the most expensive
+    setting on offer.
+
+    GLM is NOT the only leg in that position, and this docstring is not a claim that it was:
+    _grok_extra is uncapped and un-normalised too, so `_grok_extra("grok-4.6", "OFF")` still
+    returns {"reasoning_effort": "high"} today. Pre-existing, out of scope for this change.
+    """
+    effort = (effort or "").strip().lower()
+    if not (_reasoning_on(effort) and model in _GLM_REASONING_MODELS):
+        return None
+    return {
+        "reasoning_effort": _GLM_EFFORT.get(effort, "max"),
+        "thinking": {"type": "enabled"},
+    }
+
+
+def _glm_effort_codomain_is_probed() -> bool:
+    """Every value the table can emit was probed against z.ai. Asserted by the suite."""
+    return set(_GLM_EFFORT.values()) <= _GLM_ACCEPTED_EFFORTS
+
+
 def _mistral_extra(model: str, effort: str) -> dict | None:
     """reasoning_effort extra_body for Mistral, or None when gated off/unsupported.
 
@@ -698,16 +897,7 @@ async def _deepseek_respond(
 async def _glm_respond(
     system, prompt, model=GLM_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    # glm-5.2 ONLY: top-level reasoning_effort takes effect only with thinking enabled.
-    # Omitting it does NOT guarantee max (default disputed), so send it explicitly. Gate to glm-5.2.
-    extra = (
-        {
-            "reasoning_effort": "max" if effort in ("max", "xhigh") else effort,
-            "thinking": {"type": "enabled"},
-        }
-        if (_reasoning_on(effort) and "glm-5.2" in model)
-        else None
-    )
+    extra = _glm_extra(model, effort)
     return await _chat_compat_respond(
         "GLM", GLM_API_BASE, "ZAI_API_KEY", system, prompt, model, max_tokens, extra
     )
@@ -783,6 +973,217 @@ def _select_providers(providers: str | None) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Live system state — the panel's own oracle
+# ---------------------------------------------------------------------------
+#
+# Measured 2026-09-08/09 (transcript forensics, 12 wrong claims): 5 of 7 legs
+# confirmed a wrong prior the author handed them as "verified", and 6 of 7
+# endorsed a wrong reading of a PR body. A majority that re-derives the prompt's
+# own arithmetic is CORRELATED with the prompt, not independent of it. The only
+# cheap fix the panel found for itself: give every leg the same MEASURED state
+# (`sibyl doctor state --brief`, ≤8 KB, content-hashed) and make each
+# load-bearing claim either quote a line of it or wear a visible [UNVERIFIED].
+
+PANEL_LEG_CONTRACT = (
+    "For every load-bearing factual claim about the running system, quote the "
+    "LIVE SYSTEM STATE line it rests on or tag it [UNVERIFIED]. A majority that "
+    "re-derives the prompt's own arithmetic is not independent evidence."
+)
+
+# The brief's shape is a CONTRACT, mirrored here rather than imported: this tool
+# is standalone and must not import sibyl. First line `LIVE STATE host=…
+# measured=<iso>`, five `## <section>` headers, last line `sha256=<64 hex>`,
+# ≤8192 bytes. See sibyl.doctor.state_brief.
+STATE_MAX_BYTES = 8192
+STATE_MAX_AGE_SECONDS = 6 * 3600
+STATE_SECTIONS = ("flags", "units", "registry", "ledger", "calendar")
+
+_STATE_MEASURED_RE = re.compile(r"\bmeasured=(\S+)")
+_STATE_HEADER_RE = re.compile(r"^LIVE STATE host=\S+")
+_STATE_SHA_RE = re.compile(r"^sha256=([0-9a-f]{64})$")
+_STATE_UNAVAILABLE_PREFIX = "LIVE STATE UNAVAILABLE:"
+
+# Tokens the renderer keeps OUT of its content hash: they are clocks, not facts,
+# so a re-observation of unchanged state must not move the digest.
+_STATE_HEADER_STAMPS: tuple[str, ...] = ("measured=",)
+_STATE_SECTION_STAMPS: tuple[str, ...] = ("observed=", "db_now=", "now_utc=")
+
+
+def _state_stamp(brief: str) -> tuple[str, str]:
+    """``(measured_at, sha256)`` from a `sibyl doctor state --brief`; 'unknown' if absent."""
+    lines = brief.strip().splitlines()
+    measured = _STATE_MEASURED_RE.search(lines[0]) if lines else None
+    sha = _STATE_SHA_RE.match(lines[-1].strip()) if lines else None
+    return (measured.group(1) if measured else "unknown", sha.group(1) if sha else "unknown")
+
+
+def _state_hashed_line(line: str, index: int) -> str:
+    """The renderer's hashed form of one shown line (timestamps stripped).
+
+    `split()`, not `split(" ")`: one double space anywhere in a header leaves an
+    EMPTY token, which starts with none of the stamp prefixes, so the filter kept
+    it and the rejoin reproduced the double space — every brief would then read
+    as tampered with ("content hash does not match the footer"). The renderer
+    collapses runs of whitespace for exactly this reason and derives its own
+    hashed form by this same rule (`sibyl.doctor.state_brief.drop_stamps`);
+    `testdata/state_brief_golden.*` pins the pair from both trees.
+    """
+    if index == 0:
+        drop = _STATE_HEADER_STAMPS
+    elif line.startswith("## "):
+        drop = _STATE_SECTION_STAMPS
+    else:
+        return line
+    return " ".join(t for t in line.split() if not t.startswith(drop))
+
+
+def _state_digest(body_lines: list[str]) -> str:
+    digest = hashlib.sha256()
+    for index, line in enumerate(body_lines):
+        digest.update(_state_hashed_line(line, index).encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def _state_age_seconds(measured_at: str) -> float | None:
+    try:
+        stamp = datetime.fromisoformat(measured_at)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - stamp).total_seconds()
+
+
+def validate_state_brief(brief: str) -> tuple[str, str, str, str]:
+    """``(status, reason, measured_at, sha)`` for a candidate brief.
+
+    Status is VALID, STALE (structurally sound but older than six hours),
+    INVALID (fails the contract) or UNAVAILABLE (the collector said so). Only
+    the first two are shown to the legs AS STATE; nothing else was checked
+    before — any non-blank string became a "LIVE SYSTEM STATE" block, the sha
+    regex matched anywhere in it, and a caller could append whatever they liked
+    after a valid footer.
+    """
+    text = brief.strip()
+    lines = text.splitlines()
+    if not lines:
+        return ("INVALID", "empty", "unknown", "unknown")
+    if lines[0].startswith(_STATE_UNAVAILABLE_PREFIX):
+        return (
+            "UNAVAILABLE",
+            lines[0][len(_STATE_UNAVAILABLE_PREFIX) :].strip() or "no reason given",
+            "unknown",
+            "unknown",
+        )
+    # The RAW bytes, not `text`: the collector (`session_start_state.sh`) sizes
+    # the file it read, so measuring the stripped copy here let leading/trailing
+    # whitespace straddle the cap — the two gatekeepers would disagree about the
+    # same brief, and the cap is a promise about the bytes that reach a prompt.
+    size = len(brief.encode("utf-8"))
+    if size > STATE_MAX_BYTES:
+        return ("INVALID", f"{size} bytes over the {STATE_MAX_BYTES} cap", "unknown", "unknown")
+    if not _STATE_HEADER_RE.match(lines[0]):
+        return ("INVALID", "first line is not 'LIVE STATE host=<host>'", "unknown", "unknown")
+    footer = _STATE_SHA_RE.match(lines[-1].strip())
+    if footer is None:
+        return ("INVALID", "last line is not 'sha256=<64 hex>'", "unknown", "unknown")
+    sha = footer.group(1)
+    measured_match = _STATE_MEASURED_RE.search(lines[0])
+    if measured_match is None:
+        return ("INVALID", "header carries no measured= stamp", "unknown", sha)
+    measured_at = measured_match.group(1)
+    present = [s for s in STATE_SECTIONS if any(ln.startswith(f"## {s} ") for ln in lines)]
+    missing = [s for s in STATE_SECTIONS if s not in present]
+    if missing:
+        return ("INVALID", f"missing section(s): {', '.join(missing)}", measured_at, sha)
+    recomputed = _state_digest(lines[:-1])
+    if recomputed != sha:
+        return ("INVALID", "content hash does not match the footer", measured_at, sha)
+    age = _state_age_seconds(measured_at)
+    if age is None:
+        return ("INVALID", f"measured={measured_at} is not a timestamp", measured_at, sha)
+    if age > STATE_MAX_AGE_SECONDS:
+        return ("STALE", f"measured {age / 3600:.1f}h ago", measured_at, sha)
+    return ("VALID", f"measured {max(age, 0.0) / 3600:.1f}h ago", measured_at, sha)
+
+
+def _state_block(state_brief: str) -> str:
+    """The block a leg sees, or the ONE line that says why there is no state."""
+    status, reason, measured_at, sha = validate_state_brief(state_brief)
+    if status in ("INVALID", "UNAVAILABLE"):
+        # Never as facts: one line, clearly labelled, with nothing quotable in it.
+        return f"LIVE SYSTEM STATE: {status} ({reason}) — treat every system fact as [UNVERIFIED]."
+    label = "VALID" if status == "VALID" else "STALE"
+    return (
+        f"LIVE SYSTEM STATE ({label}, measured {measured_at}, {reason}, sha {sha}) — cite a "
+        f"line from this block, or tag the claim [UNVERIFIED]:\n{state_brief.strip()}"
+    )
+
+
+def _with_live_state(system: str, state_brief: str) -> str:
+    """Append the state block and the leg contract AFTER the system instructions.
+
+    Prepending 7 KB of state pushed the persona and the task instructions into
+    the middle of the prompt, which is where instructions are least reliably
+    followed. Empty/blank `state_brief` returns `system` unchanged — no contract,
+    no block — so a call without the oracle is byte-identical to the pre-oracle
+    behaviour.
+    """
+    if not state_brief or not state_brief.strip():
+        return system
+    return f"{system}\n\n{_state_block(state_brief)}\n\n{PANEL_LEG_CONTRACT}"
+
+
+def _state_note(state_brief: str) -> str:
+    """Header suffix so the transcript records WHICH state the legs were shown."""
+    if not state_brief or not state_brief.strip():
+        return ""
+    status, reason, measured_at, sha = validate_state_brief(state_brief)
+    if status in ("INVALID", "UNAVAILABLE"):
+        return f"  —  **State:** {status} ({reason}) — no state was shown to the legs"
+    return f"  —  **State:** {status} sha {sha[:12]} measured {measured_at}"
+
+
+def _state_quotable_lines(state_brief: str) -> list[str]:
+    """Brief FACT lines: quoting one is evidence of having read the state.
+
+    Headers do not count. The document header and the five `## <section>` lines
+    carry the clocks and the summary counts, so `cited=true` was earnable by
+    quoting a timestamp — which is exactly the "re-derived from the prompt's own
+    text" behaviour the measurement exists to detect. Only body lines qualify.
+    """
+    status, _reason, _measured, _sha = validate_state_brief(state_brief)
+    if status in ("INVALID", "UNAVAILABLE"):
+        return []
+    return [
+        line.strip()
+        for line in state_brief.strip().splitlines()[1:-1]
+        if len(line.strip()) >= _STATE_MIN_QUOTE_CHARS and not line.startswith("## ")
+    ]
+
+
+#: Below this, a "quote" is a coincidence rather than a citation.
+_STATE_MIN_QUOTE_CHARS = 16
+
+
+def _leg_cited(answer: str, quotable: list[str]) -> bool:
+    """Did this leg obey the contract — quote a state line, or tag [UNVERIFIED]?
+
+    A MEASUREMENT, not enforcement. The contract was free text with no way to
+    tell whether any leg followed it; recording the answer per leg is what makes
+    the next round's "did the oracle help?" a number rather than an impression.
+    """
+    if "[UNVERIFIED]" in answer:
+        return True
+    return any(line in answer for line in quotable)
+
+
+def _cited_suffix(answer: str, quotable: list[str], enabled: bool) -> str:
+    return f"  —  cited={str(_leg_cited(answer, quotable)).lower()}" if enabled else ""
+
+
+# ---------------------------------------------------------------------------
 # Panel gather
 # ---------------------------------------------------------------------------
 
@@ -826,7 +1227,7 @@ async def ask_openai(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     reasoning_effort: str = "max",
 ) -> str:
-    """Ask OpenAI (SUBSCRIPTION via codex CLI; default gpt-5.6-sol, model_reasoning_effort=max)."""
+    """Ask OpenAI (SUBSCRIPTION via codex CLI; default gpt-6-astra, model_reasoning_effort=max)."""
     return await _openai_respond(system, prompt, model, max_tokens, reasoning_effort)
 
 
@@ -853,7 +1254,7 @@ async def ask_deepseek(
 async def ask_glm(
     prompt: str, system: str = "", model: str = GLM_DEFAULT, max_tokens: int = DEFAULT_MAX_TOKENS
 ) -> str:
-    """Ask z.ai GLM (PAID; OpenAI-compatible; default glm-5.2; glm-4.7/glm-4.6 are cheaper)."""
+    """Ask z.ai GLM (PAID; OpenAI-compatible; default glm-5.3; glm-5.3-flash/glm-4.7 cheaper)."""
     return await _glm_respond(system, prompt, model, max_tokens)
 
 
@@ -880,6 +1281,7 @@ async def ask_mistral(
 async def panel_consult(
     question: str,
     context: str = "",
+    state_brief: str = "",
     providers: str = "",
     reasoning_effort: str = "max",
     gemini_model: str = GEMINI_DEFAULT,
@@ -896,6 +1298,9 @@ async def panel_consult(
     Args:
         question: The question.
         context: Optional context.
+        state_brief: Optional `sibyl doctor state --brief` output. When given, every leg
+                     is shown it as LIVE SYSTEM STATE and bound by the leg contract:
+                     quote a line of it for each load-bearing claim, or tag [UNVERIFIED].
         providers: ECONOMY — comma list to limit which legs fire (e.g. "gemini,openai").
                    Empty = all configured. All paid; Gemini/DeepSeek are the cheapest legs.
         reasoning_effort: max | high | medium | low | off (default max; drives paid cost).
@@ -906,6 +1311,7 @@ async def panel_consult(
     system = "Answer the question directly and specifically. Be concise but thorough."
     if context:
         system += f"\n\nContext: {context}"
+    system = _with_live_state(system, state_brief)
     models = {
         "gemini": gemini_model,
         "openai": openai_model,
@@ -916,10 +1322,15 @@ async def panel_consult(
         "mistral": mistral_model,
     }
     answers = await _gather_panel(system, question, selected, models, reasoning_effort)
+    quotable = _state_quotable_lines(state_brief)
     sections = [
-        f"## External Consultation\n**Question:** {question}\n**Providers:** {', '.join(answers)}"
+        f"## External Consultation{_state_note(state_brief)}\n**Question:** {question}\n"
+        f"**Providers:** {', '.join(answers)}"
     ]
-    sections += [f"**{name}:**\n{ans}" for name, ans in answers.items()]
+    sections += [
+        f"**{name}:**{_cited_suffix(ans, quotable, bool(quotable))}\n{ans}"
+        for name, ans in answers.items()
+    ]
     return "\n\n---\n\n".join(sections)
 
 
@@ -928,6 +1339,7 @@ async def panel_review(
     code: str,
     focus: str = "",
     context: str = "",
+    state_brief: str = "",
     providers: str = "",
     reasoning_effort: str = "max",
     gemini_model: str = GEMINI_DEFAULT,
@@ -940,12 +1352,15 @@ async def panel_review(
 ) -> str:
     """
     Independent code reviews from external models. The OpenAI leg runs on the codex CLI
-    subscription (gpt-5.6-sol). One provider failing won't fail the panel.
+    subscription (gpt-6-astra). One provider failing won't fail the panel.
 
     Args:
         code: The code to review.
         focus: Optional focus area.
         context: Optional codebase context.
+        state_brief: Optional `sibyl doctor state --brief` output. When given, every leg
+                     is shown it as LIVE SYSTEM STATE and bound by the leg contract:
+                     quote a line of it for each load-bearing claim, or tag [UNVERIFIED].
         providers: ECONOMY — comma list to limit which legs fire. Empty = all configured.
         reasoning_effort: max | high | medium | low | off (default max — strongest thinking).
     """
@@ -961,6 +1376,7 @@ async def panel_review(
         system += f"\n\nFocus especially on: {focus}"
     if context:
         system += f"\n\nCodebase context: {context}"
+    system = _with_live_state(system, state_brief)
     models = {
         "gemini": gemini_model,
         "openai": openai_model,
@@ -973,8 +1389,15 @@ async def panel_review(
     reviews = await _gather_panel(
         system, f"Review this code:\n\n```\n{code}\n```", selected, models, reasoning_effort
     )
-    sections = [f"## External Code Reviews{'  —  **Focus:** ' + focus if focus else ''}"]
-    sections += [f"### {name}\n\n{rev}" for name, rev in reviews.items()]
+    quotable = _state_quotable_lines(state_brief)
+    sections = [
+        f"## External Code Reviews{'  —  **Focus:** ' + focus if focus else ''}"
+        f"{_state_note(state_brief)}"
+    ]
+    sections += [
+        f"### {name}{_cited_suffix(rev, quotable, bool(quotable))}\n\n{rev}"
+        for name, rev in reviews.items()
+    ]
     sections.append(
         "\n---\n*Claude Code reviews natively — reconcile these with your own analysis.*"
     )

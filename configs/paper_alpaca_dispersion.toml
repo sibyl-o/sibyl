@@ -20,6 +20,9 @@ instruments = ["SPY", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL"]
 name = "dispersion"
 
 [risk]
+# Which civil day the daily-loss budget runs on.
+# US equity options on Alpaca, so the book's day is an NYSE session.
+day_basis = "NYSE_SESSION"
 initial_balance_cents = 1000000   # $10k Phase-4 micro base (== sleeve CAPITAL_BASE_CENTS)
 # Long single-name vol vs short index vol: net long gamma/vega expected.
 max_abs_delta = 0.50

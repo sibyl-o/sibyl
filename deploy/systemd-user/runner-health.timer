@@ -1,12 +1,42 @@
 [Unit]
-Description=Weekly runner disk/cache health probe (Sun 05:00 UTC)
+Description=6-hourly runner disk/cache health probe (00/06/12/18:00 UTC)
 Documentation=file:/home/sibyl/sibyl/scripts/runner_disk_check.sh
 
 [Timer]
-# Weekly — disk fill-up is slow; daily would just be noise.
-OnCalendar=Sun *-*-* 05:00:00 UTC
+# Was WEEKLY (Sun 05:00 UTC). Changed 2026-09-11 after /home hit 0 bytes
+# free, crashed all 8 Actions runners and blocked every PR.
+#
+# The weekly probe was not silent — journalctl shows it alerting at 97%
+# on Sun Sep 6 05:00 UTC. What weekly cannot do is RESOLVE the last mile.
+#
+# Measured accrual on /home, three independent derivations:
+#   (a) journal:  97% (Sep 6 05:00 UTC) -> 0 bytes (Sep 11) is 22.5 GB of
+#                 the 750 GB usable in ~5.4 days           = 4.15 GB/day
+#   (b) volumes:  378.9 GB of leaked anonymous volumes dated 2026-06-02
+#                 through 2026-08-29, i.e. 88 days         = 4.31 GB/day
+#   (c) job rate: 378.9 GB / 2783 volumes = 136.1 MB per integration job;
+#                 434 integration jobs over 2026-08-27..09-11 (16 d) is a
+#                 mean of 27.1 jobs/day                    = 3.69 GB/day
+#                 and a peak of 49 jobs/day (2026-09-01)   = 6.67 GB/day
+#
+# The 80% threshold sits 150 GB (600 -> 750 GB) from the wall, which is
+# ~36 days at the mean and ~22 days at the peak — weekly samples that
+# fine. But the 97% -> 100% traverse is only 22.5 GB: 5.4 days at the
+# mean, 3.4 days at the peak. Weekly gets 0-1 looks at it, which is
+# exactly what happened (next scheduled run Sun Sep 13, two days late).
+#
+# 6-hourly gives >=13 samples of the worst-case 3.4-day traverse and
+# moves ~1.0 GB (0.13% of the mount) between samples, so no tier boundary
+# can fall between two looks. Alert fatigue — the opposing risk, and the
+# reason weekly was chosen originally — is handled in the SCRIPT, not the
+# cadence: runner_disk_check.sh keeps per-mount tier state and notifies
+# only on a tier crossing (80/90/95/98) or once per 24 h. Hourly was
+# rejected: the probe's du pass measured 11 s of IO on the Sep 6 run
+# (01:00:25 -> 01:00:38) on a box already running 8 CI runners, and a
+# 4x-finer look buys nothing against a 3.4-day worst case.
+OnCalendar=*-*-* 00,06,12,18:00:00 UTC
 Persistent=true
-AccuracySec=10min
+AccuracySec=5min
 
 [Install]
 WantedBy=timers.target

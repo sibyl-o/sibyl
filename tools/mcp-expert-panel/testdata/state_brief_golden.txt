@@ -1,0 +1,31 @@
+LIVE STATE host=goldenhost measured=2026-09-10T12:00:00+00:00 sections=5 cap_bytes=8192
+## flags observed= OK env_file=/etc/sibyl/env readable=true units_running=2 units_examined=2 units_unreadable=0 secret_named_omitted=1
+SIBYL_ONLY_IN_UNIT file=unset units=1/2{sibyl-a[system]}
+SIBYL_RISK_OVERRIDE file=set units=2/2{sibyl-a[system],sibyl-b[user]}
+## units observed=2026-09-10T12:00:00+00:00 OK system=3 user=1 running=1 failed=1 timers_active=1 both_scopes=1
+both-scopes: 1 (sibyl-a.service)
+services not running: 1 (disabled/inactive=1)
+FAILED sibyl-broken.service[system] enabled since=2026-09-07 15:51 EDT
+running sibyl-a[system] enabled since=2026-09-07 15:51 EDT
+timer sibyl-a.timer[user] enabled next=2026-09-12 12:00 EDT last=2026-09-05 12:08 EDT
+## registry observed=2026-09-10T12:00:00+00:00 OK backend=json dl_expert_tagged=2 dl_expert_gate_count=2
+CAVEAT backend=json: THIS process's registry on goldenhost, not the fleet's pg registry
+crypto production=crypto_v7_20260910 v7
+economics production=economics_v7_20260910 v7
+equities production=equities_v7_20260910 v7
+futures production=futures_v7_20260910 v7
+mlb production=mlb_v7_20260910 v7
+nfl production=nfl_v7_20260910 v7
+nhl production=nhl_v7_20260910 v7
+weather production=weather_v7_20260910 v7
+## ledger observed=2026-09-10T12:00:00+00:00 db_now=2026-09-10T12:00Z OK db=127.0.0.1:5432/sibyl (loopback: the DB on goldenhost, NOT another machine's) non_backtest zero_row_domains=1
+crypto rows=1000 settled=900 open=100 quar=0 oldest_open=- newest_pred=- live_settle=2026-09-10T10:00Z recon_settle=-
+futures rows=0 settled=0 open=0 quar=0 oldest_open=- newest_pred=- live_settle=- recon_settle=-
+## calendar observed=2026-09-10T12:00:00+00:00 now_utc=2026-09-10T12:00Z OK
+civil america_chicago=2026-09-10 america_new_york=2026-09-10 utc=2026-09-10
+nfl next_kickoff=2026-09-11T00:35Z future_games=271 season=2026 week=1 game=2026_01_SF_LA db=127.0.0.1:5432/sibyl (loopback: the DB on goldenhost, NOT another machine's)
+nfl schedule max_kickoff=2027-02-08T00:00Z ingested=2026-09-01T00:00Z league_filtered=true
+fomc next=2026-09-16T18:00Z calendar_ends=2026-10-28T18:00Z
+timer sibyl-retrain-dl-experts.timer ABSENT in system,user
+timer sibyl-retrain-equities.timer[system] enabled active/waiting next=2026-09-12 12:00 EDT last=2026-09-05 12:08 EDT
+sha256=351a63762ec17acfb1fc10ac8e26d07268b329d83700881161fdfa673608a111

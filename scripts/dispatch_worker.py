@@ -9,9 +9,13 @@ max-tasks, dry-run, exit codes.
 
 Exit codes
 ----------
-  0 — at least one task processed to terminal status (completed/failed)
-  2 — queue was empty; nothing to do (systemd SuccessExitStatus=2)
-  3 — worker disabled (``SIBYL_DISPATCH_WORKER`` != 1 and no ``--force``)
+  0  — at least one task processed to terminal status (completed/failed)
+  3  — worker disabled (``SIBYL_DISPATCH_WORKER`` != 1 and no ``--force``)
+  4  — the claim path's DB dependency is missing or unverifiable (the
+       ``safe_timestamptz`` probe); NOT blessed by ``SuccessExitStatus``
+  42 — queue was empty; nothing to do (the unit's ``SuccessExitStatus=42 3``;
+       deliberately not 2, which is argparse's usage-error status and used to
+       launder a bad flag into "idle, all fine")
 """
 
 from __future__ import annotations
@@ -20,6 +24,10 @@ import argparse
 import logging
 import os
 import sys
+
+# The claim path's DB dependency is missing (or unverifiable). Deliberately
+# outside the unit's SuccessExitStatus — this is a real failure.
+EXIT_SCHEMA = 4
 
 
 def _parse_args() -> argparse.Namespace:
@@ -56,6 +64,16 @@ def main() -> int:
             file=sys.stderr,
         )
         return 3
+
+    # Fail CLOSED on a pre-migration schema (panel round 2, O6): probe the
+    # claim path's DB dependency BEFORE the first claim, so a stamped-but-
+    # missing migration is one actionable line, not a 42883 traceback.
+    from sibyl.dispatch.queue import claim_schema_error
+
+    schema_error = claim_schema_error()
+    if schema_error:
+        logging.getLogger("dispatch_worker").error("dispatch-worker: %s", schema_error)
+        return EXIT_SCHEMA
 
     from sibyl.dispatch.worker import run_once
 

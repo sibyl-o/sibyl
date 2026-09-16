@@ -104,6 +104,18 @@ jobs:
         # (the explicit path list had dropped ~524 tests, incl. all of
         # tests/unit/dispatch — they only ran in the non-paging nightly).
         run: pip install --quiet PyYAML && python3 scripts/check_shard_coverage.py
+      - name: check-tz-selection
+        # The twin of check-shard-coverage for the `tz-utc` job: that job's
+        # file list is grep-derived, so the way it rots is by SHRINKING rather
+        # than by going stale. Fails if the selection collapses below its floor
+        # or if any of the TEN anchor files stops being selected (the ADR-029
+        # contract, the four defects of 2026-09-05 — NFL week, FOMC, kill-switch
+        # day, Festina — the MLB game_date fix that landed 2026-09-12, two
+        # day-boundary surfaces predating ADR-029, and the host-clock guard;
+        # the list itself is ANCHORS in the script). Runs here
+        # as well as inside the job itself so the breakage is visible even when
+        # the self-hosted pool is saturated and `tz-utc` never starts.
+        run: python3 scripts/select_tz_sensitive_tests.py --check
       - name: check-smoke-paths
         # DEP-2 (audit 2026-05-29): the deploy smoke-test path lists in
         # scripts/deploy-local.sh + deploy/post-receive must resolve to
@@ -226,6 +238,25 @@ jobs:
           - shard: non-domains
             paths: tests/unit --ignore=tests/unit/domains
     env:
+      # DECLARED, not inherited (ADR-029, 2026-09-11). This is a no-op TODAY and
+      # that is the point: the runners are self-hosted on gmk, whose system zone
+      # IS America/New_York, so these shards have always run on Eastern. Nothing
+      # said so, and `rg -n "TZ" .github/workflows/` returning nothing was read
+      # for years as "CI is UTC" — true of a GitHub-hosted runner, false of this
+      # pool. Verified 2026-09-16 from process environments: no TZ in any of the
+      # eight runners' /proc/<MainPID>/environ, none in either manager
+      # environment, none in a live job step (`date +%Z` -> EDT), and
+      # `timedatectl` on gmk says America/New_York. See the tz-utc block below
+      # for why the unit-file reading is not the citation.
+      #
+      # Pinning it makes the PAIR of clocks explicit: this job is the Eastern
+      # one, `tz-utc` below is the UTC one. Without the pin, re-imaging gmk to
+      # UTC would silently turn BOTH jobs into the same clock again and no
+      # PRODUCT test would notice — every one of them would still pass, on one
+      # calendar, exactly as before. tests/unit/ci/test_two_clocks_declared.py
+      # notices the missing declaration here, which is a different thing from
+      # noticing the box: it reads this YAML, never the runner's zone.
+      TZ: America/New_York
       SIBYL_TEST_MODE: '1'
       # 8 self-hosted runners share ONE AMD/ROCm GPU. Auto-detecting the GPU in
       # the unit suite (a probing matmul under the GPU lock) is the root of the
@@ -293,6 +324,360 @@ jobs:
           # for this shard) is benign; any other failure propagates.
           uv run pytest ${{ matrix.paths }} -q -n 0 -p no:randomly -m 'not integration and serial' || \
               test "$?" = 5
+
+  # The SECOND clock (ADR-029, 2026-09-11) — and it is UTC, not Eastern.
+  #
+  # THE CORRECTION THAT MADE THIS JOB WORTH HAVING. The obvious version of this
+  # change was `TZ=America/New_York`, on the premise that CI runs UTC. That
+  # premise is FALSE here and the job would have been pure theatre. `rg -n "TZ"
+  # .github/workflows/` returning no matches proves `TZ` is UNSET; it says
+  # nothing about what unset RESOLVES to. On a GitHub-hosted runner unset is
+  # UTC. This pool is `runs-on: self-hosted` on gmk, and gmk is Eastern, so
+  # every shard above has always run on Eastern. Verified 2026-09-11 and
+  # re-verified 2026-09-16 — the last line is the one that settles it, because
+  # it reads the environment of a LIVE job step rather than of a login shell:
+  #
+  #   ssh gmk timedatectl        -> Time zone: America/New_York (EDT, -0400)
+  #   ssh gmk 'tr "\0" "\n" < /proc/<MainPID>/environ | grep -c "^TZ="'
+  #                              -> 0, for all EIGHT gh-runner* listeners
+  #   ssh gmk 'systemctl --user show-environment | grep -c "^TZ="'   -> 0
+  #   ssh gmk 'systemctl show-environment | grep -c "^TZ="'          -> 0
+  #   the same read on the `bash -e .../<uuid>.sh` PROCESS of a running job
+  #   (GITHUB_JOB=test, GITHUB_WORKFLOW=CI, RUNNER_NAME=gmk-nucbox-4):
+  #     TZ present -> 0 ; date +%Z -> EDT -0400 ;
+  #     datetime.now().astimezone().tzname() -> EDT ; time.tzname -> ('EST','EDT')
+  #
+  # `systemctl --user show -p Environment <unit>` is DELIBERATELY not in that
+  # list, though earlier drafts cited it: it prints only what the unit FILE
+  # declares and cannot see a `systemctl --user set-environment TZ=…`, which
+  # every service would inherit. It was the right answer for the wrong reason.
+  # The two `show-environment` reads above are what actually close that gap.
+  #
+  # --user, not system scope, and that word is load-bearing: units with the
+  # SAME NAMES (`gh-runner.service`, `gh-runner-2..8`) also exist in system
+  # scope on gmk and are all `inactive (dead)`. A system-scope reading of them
+  # returns an empty `Environment=` and looks like a confirmation while
+  # describing a unit that is not running. Ask the scope that owns the PID.
+  #
+  # There is no `container:` or `services:` block in this workflow, so a step
+  # runs directly on the host and inherits /etc/localtime with nothing in
+  # between. (`workflow-lint` is the one job on `ubuntu-latest`; it is
+  # GitHub-hosted, therefore UTC, and it runs no pytest.)
+  #
+  # So the calendar CI has NEVER run is UTC, and this job runs it. `test` above
+  # now pins TZ=America/New_York to declare the clock it already had, so the two
+  # jobs are a matched pair instead of an accident of /etc/timezone.
+  #
+  # WHAT THAT BUYS, stated as narrowly as the measurement supports. Python
+  # `date.today()` is Eastern on gmk, on this CI pool and on the operator's
+  # Mac; Postgres (`SHOW TimeZone` on sibyl-db-1 and on the dev container) is
+  # UTC. An earlier version of this comment concluded from that that an
+  # Eastern-basis day taken from the ambient clock is "invisible to every
+  # Python gate that exists". That is too strong, and the PR's own headline
+  # mutation disproves it: `_day_key` -> `_date.today()` reds TWELVE tests
+  # under the Eastern shards, because it also throws away the INSTANT and the
+  # instant-pinning tests notice.
+  #
+  # The real blind spot is narrower and worse: a derivation that keeps the
+  # instant and resolves it through the AMBIENT zone. Measured 2026-09-16 with
+  # `_day_key` changed to
+  #
+  #     if self._basis is Basis.KALSHI_ET:
+  #         day = (now or datetime.now(UTC)).astimezone().date()
+  #
+  #   test (domains)      TZ=America/New_York -> 9797 passed, 0 failed
+  #   test (non-domains)  TZ=America/New_York -> 24638 passed, 0 failed
+  #   tz-utc              TZ=UTC              -> 7 failed
+  #
+  # BOTH required shards fully green; this job red. That is the whole argument
+  # for the job, and it is the one experiment the earlier write-up had not
+  # run — it leaned on a mutation that the existing gate already caught. The
+  # seven reds are four in tests/unit/risk/test_daily_loss_day_boundary.py
+  # (PRE-EXISTING, and green under Eastern) and three in
+  # tests/unit/test_host_clock_basis.py. Mutation reverted; `git status
+  # --porcelain src/` empty.
+  #
+  # (The Postgres half of ADR-029 is a different gate; this job never starts
+  # Postgres and makes no claim about it.)
+  #
+  # WHY A SEPARATE JOB AND NOT A `tz` DIMENSION ON THE `test` MATRIX.
+  # Runner cost, measured. The two `test` shards run 8-16 min each (median ~13,
+  # per the timeout comment above) on a pool of 8 self-hosted runners that share
+  # ONE NucBox WITH PRODUCTION, and that pool already has a documented
+  # contention tail — one run pinned at the old 25-minute cap on a docs-only
+  # PR. A `tz` dimension would make it 4 jobs and roughly double the heaviest
+  # thing in CI; the repo deliberately went the other way on 2026-05-20,
+  # collapsing 3 shards to 2 for exactly this headroom.
+  #
+  # The cost of the shape actually chosen, from a REAL run of this job rather
+  # than from a local estimate — run 34696826667 on gmk-nucbox, 2026-09-12:
+  #
+  #   tz-utc                                   4m21s   (2980 tests, 229s of pytest)
+  #   test (domains)                           7m10s
+  #   test (non-domains)                      33m25s
+  #   -> the two gating shards                40m35s
+  #
+  # So this job costs ~4.4 runner-minutes, about a TENTH of the shards it sits
+  # beside. The `tz` matrix dimension it replaces would have cost another
+  # ~40m35s of the same box that runs production. Locally the same selection is
+  # 64s under TZ=UTC / 72s under TZ=America/New_York at -n 2 (2026-09-16).
+  #
+  # And it is ADVISORY, not required — `gh api .../branches/main/protection`
+  # lists six required contexts and `tz-utc` is not one of them (read again
+  # 2026-09-16, unchanged). A red here does not block a merge until an operator
+  # adds it; see docs/CI_GATES.md, which states that as an open operator action
+  # rather than letting the leg be mistaken for a gate.
+  #
+  # WHAT IT RUNS, AND WHY THAT IS NOT A HAND LIST.
+  # `scripts/select_tz_sensitive_tests.py` greps tests/unit for the time-basis
+  # vocabulary (ADR-029 names, zone conversion, the ambient-clock spellings, SQL
+  # day coercion) and prints the files. Grep-derived, because this repo's
+  # hand-maintained CI path list silently dropped ~524 tests once and they ran
+  # only in the non-paging nightly (see check_shard_coverage.py). A new
+  # time-sensitive test joins this leg the day it lands, with nothing to update.
+  #
+  # HONESTY ABOUT WHAT IT CATCHES TODAY. Re-measured 2026-09-16 after merging
+  # main at dfc3aefc1: the selection (82 files) was run under TZ=UTC and under
+  # TZ=America/New_York; both report 3052 passed / 6 skipped with 0 differing
+  # outcomes across 3058 JUnit testcases. On HEALTHY code this leg therefore
+  # shows no difference at all, which is the correct steady state for a
+  # regression guard and is stated rather than papered over.
+  #
+  # What that does NOT mean — and four reviewers read it that way, so it is
+  # worth being exact — is that the pre-existing tests are dead weight here.
+  # Under the ambient-ET mutation above, four of the seven reds are in
+  # tests/unit/risk/test_daily_loss_day_boundary.py, a PRE-EXISTING file, and
+  # they are green under Eastern. The scope beyond the one host-clock file is
+  # not zero-signal; it is zero-signal ON A HEALTHY TREE, which is a different
+  # claim and the only one the 0/3058 number supports.
+  #
+  # That comparison used to carry a caveat worth closing: UTC and Eastern name
+  # the SAME date for twenty hours a day, so running it outside the 20:00-24:00
+  # ET seam made "0 differences" weak evidence. Closed by re-running the same
+  # selection under two zones 26 hours apart, which were on genuinely different
+  # civil days at the moment of the run (Pacific/Kiritimati = 2026-09-17,
+  # Etc/GMT+12 = 2026-09-16): 3051 passed / 7 skipped BOTH ways. The seventh
+  # skip is test_the_host_spelling_does_not, which is scoped to the two CI
+  # zones by design. The pre-existing tests are calendar-blind at a real seam,
+  # not merely in the agreement window.
+  #
+  # tests/unit/test_host_clock_basis.py is what it defends. It freezes an
+  # instant inside the 20:00-24:00 ET window where the calendars name different
+  # days. With KillSwitch._day_key regressed to the ambient clock
+  # (`day = _date.today()`), the failure sets across this selection are
+  # genuinely NON-NESTED — 12 failures under each clock, 10 shared, TWO unique
+  # to each:
+  #
+  #   only TZ=UTC sees : test_an_eastern_book_rolls_on_the_eastern_day
+  #                      test_a_kill_switch_book_rolls_on_the_winter_day
+  #   only TZ=ET  sees : test_a_utc_book_rolls_on_the_utc_day
+  #                      test_a_venue_utc_book_rolls_on_the_utc_day
+  #
+  # The first pair is this job's entire reason to exist; the second is why it is
+  # an addition and not a replacement. Of the TEN failures common to both, NINE
+  # are pre-existing (all of tests/unit/risk/test_daily_loss_day_boundary.py,
+  # which pins instants explicitly and so is calendar-blind); the tenth,
+  # test_the_two_books_disagree_at_this_instant, is in this PR's own file and is
+  # deliberately written as a relation so that NEITHER leg can satisfy it by
+  # accident. An earlier version of this comment called all ten pre-existing,
+  # which flattered the pre-existing suite by one test.
+  #
+  # Re-measured on the merged head 2026-09-16: 12 failures under each clock,
+  # 10 shared, 2 unique each way — unchanged. Reduced to a single test, run
+  # twice with nothing different but the zone:
+  #
+  #   TZ=America/New_York  ...::test_an_eastern_book_rolls_on_the_eastern_day -> 1 passed
+  #   TZ=UTC               ...::test_an_eastern_book_rolls_on_the_eastern_day -> 1 failed
+  #   TZ=America/New_York  ...::test_a_utc_book_rolls_on_the_utc_day          -> 1 failed
+  #   TZ=UTC               ...::test_a_utc_book_rolls_on_the_utc_day          -> 1 passed
+  #
+  # On UNMUTATED code no test in the selection changes outcome with the zone,
+  # and that is the correct state for a regression guard: the split is what the
+  # leg buys WHEN the defect is present, not a difference it shows every day.
+  # Mutation reverted; `git status --porcelain src/` empty.
+  tz-utc:
+    runs-on: self-hosted
+    # SEC-1: fork PRs must not run on the prod-host pool.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # The only real run of this job took 4m21s end to end, of which 229s was
+    # pytest (run 34696826667); locally the same selection is 64s (UTC) / 72s
+    # (ET) at -n 2 with no contention. 15 absorbs the same contention tail the
+    # `test` job documents (an unlucky overlap on the shared NucBox roughly
+    # doubles wall-clock) without hiding a genuine hang.
+    timeout-minutes: 15
+    env:
+      # The entire point of the job: the one calendar this pool never runs.
+      # Everything else here mirrors `test`.
+      TZ: UTC
+      SIBYL_TEST_MODE: '1'
+      SIBYL_DEVICE: cpu
+      RENV_CONFIG_AUTOLOADER_ENABLED: 'FALSE'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # SEC-4
+      - uses: ./.github/actions/clean-runner-tmp
+      - uses: ./.github/actions/setup-sibyl-venv
+        with:
+          # Deliberately IDENTICAL to the `test` job's extras and cache-suffix,
+          # so this job restores that already-warm venv cache and mints no new
+          # entry — the >10GB cache-quota eviction churn is a live problem here
+          # (see the mypy PERF-8 note). `--extra public` matters: the selection
+          # includes tests/unit/execution/csp_executor/test_public_ports.py,
+          # which would importorskip into a silent pass without it.
+          extras: --extra dev --extra dashboard --extra public
+          cache-suffix: dev-dashboard-public
+
+      - name: Guard — the runner really is on UTC, and that is a CHANGE
+        # This guard is load-bearing precisely because UTC is NOT this pool's
+        # default. The runner box is Eastern, so if `TZ` were ignored the offset
+        # below would be -4 and the step fails. (The earlier draft of this job
+        # set TZ=America/New_York, where the identical guard proved nothing: on
+        # an Eastern host it passes whether TZ is honoured or ignored. That is
+        # what makes the direction of this job the whole point.)
+        #
+        # Three assertions, and they are NOT three independent checks — at this
+        # frozen probe, offset 0 already implies the day differs from Eastern's,
+        # so the third can never fail while the second passes. It is kept for
+        # the error message it prints, not for extra discriminating power.
+        #
+        # WHICH ASSERTION DOES THE WORK, stated correctly after round 3 got it
+        # backwards. The OFFSET check is the discriminating one: this pool's
+        # host is Eastern, so a `TZ` that was set-but-not-honoured yields -4 AT
+        # THE FROZEN SEPTEMBER PROBE and reds. (-4 because that probe is in EDT,
+        # not because -4 is a year-round fact about the host: in January the
+        # host's CURRENT offset is -5, while the probe's is still -4. The
+        # condition that discriminates is "offset is not 0".) The ENV check
+        # cannot distinguish "TZ honoured" from "host happened to be UTC" — this
+        # step sets TZ=UTC itself, so os.environ reads "UTC" either way; it only
+        # proves the variable survived to this process (a composite action or a
+        # `$GITHUB_ENV` write could have replaced it). Both are worth keeping,
+        # for different reasons.
+        #
+        # THE HONEST LIMIT, stated precisely after round 4 caught the earlier
+        # version pointing at the wrong layer. If gmk were re-imaged to UTC,
+        # neither check would still separate "honoured" from "inherited" — the
+        # offset is 0 either way. That is NOT a correctness problem while both
+        # jobs DECLARE their zones, because a declared-and-honoured TZ is right
+        # regardless of what the box defaults to. What would actually collapse
+        # the pair is DELETING a declaration, and that is what
+        # tests/unit/ci/test_two_clocks_declared.py catches: it reads this YAML,
+        # so it cannot and does not observe the box.
+        # (Panel round 3: DeepSeek, Grok, Kimi. Round 4: Kimi, Grok.)
+        run: |
+          uv run python - <<'PY'
+          import datetime as dt, os, sys, time
+          from zoneinfo import ZoneInfo
+
+          probe = dt.datetime(2026, 9, 11, 2, 30, tzinfo=dt.UTC)   # 22:30 ET on 09-10
+          host = probe.astimezone()
+          off = host.utcoffset()
+          print(f"TZ={os.environ.get('TZ')!r} tzname={time.tzname} offset_at_probe={off}")
+
+          if os.environ.get("TZ") != "UTC":
+              sys.exit(f"::error::TZ env var is {os.environ.get('TZ')!r}, expected 'UTC'")
+          if off != dt.timedelta(0):
+              sys.exit(f"::error::TZ=UTC not in effect: offset {off}, expected 0:00:00")
+          et_day = probe.astimezone(ZoneInfo("America/New_York")).date()
+          if host.date() == et_day:
+              sys.exit("::error::UTC day equals the Eastern day at the probe instant — no second clock here")
+          print(f"OK: this runner says {host.date()}, Eastern says {et_day}")
+          PY
+
+      - name: Selection (grep-derived — anti-shrink guard)
+        # --check first: a selection that collapsed is the failure mode that
+        # turns this leg into theatre, and it must red LOUDLY rather than run a
+        # handful of files and report green.
+        # $RUNNER_TEMP, not /tmp: the 8 runners on gmk share ONE host, so a
+        # fixed /tmp path is a cross-run collision (two concurrent PR runs would
+        # overwrite each other's selection and one job would test the other's
+        # file list). RUNNER_TEMP is per-runner and each runner serves one job
+        # at a time. clean-runner-tmp deliberately does not wipe either.
+        shell: bash
+        run: |
+          uv run python scripts/select_tz_sensitive_tests.py --check
+          uv run python scripts/select_tz_sensitive_tests.py > "$RUNNER_TEMP/tz-tests.txt"
+          echo "selected $(wc -l < "$RUNNER_TEMP/tz-tests.txt") files"
+          cat "$RUNNER_TEMP/tz-tests.txt"
+
+      - name: pytest (TZ=UTC)
+        # -p no:randomly matches the gating shards: a fixed order and seed, so a
+        # red here is a real basis difference and not a reshuffle.
+        #
+        # `mapfile` into a quoted array, NOT `pytest $(cat …)`. Unquoted command
+        # substitution on an EMPTY file expands to nothing, and pytest with no
+        # path arguments falls back to `testpaths = ["tests"]` from
+        # pyproject.toml — so the job would run some other, much larger thing
+        # and could still report success without having run the SELECTION. The
+        # count assertion below guards that path; it is deliberately independent
+        # of the `--check` in the previous step, which a future edit could
+        # delete. The array form also survives a path containing a space.
+        #
+        # `$floor` is validated as a NUMBER before it is compared, because
+        # `[ 5 -lt "" ]` exits 2 ("integer expected") and a non-zero condition
+        # inside `if` is simply FALSE — `set -e` does not apply to an `if`
+        # condition. So a `--floor` that printed nothing while exiting 0 would
+        # skip the rejection branch and fall through to pytest: the exact
+        # fail-open this block exists to close. (Panel round 2, GLM; confirmed
+        # by execution before fixing.)
+        shell: bash
+        run: |
+          mapfile -t tests < "$RUNNER_TEMP/tz-tests.txt"
+          # REFUSE a list unless every line is a non-empty path that EXISTS.
+          # Note this does NOT "drop" blank or missing entries, which an earlier
+          # version of this comment claimed: such an entry is simply absent from
+          # `present`, the counts then differ, and the step EXITS. Refusing is
+          # the intended behaviour (a truncated or CRLF-mangled file must not
+          # satisfy the count check with entries pytest cannot open) — but the
+          # comment described a filter, and a filter is the one thing this must
+          # not be. (Panel round 3, Kimi.)
+          #
+          # "every line exists", not "is a set": duplicates are NOT rejected, so
+          # a selector bug printing one real file N times would pass here. The
+          # earlier wording said "set" and overstated it. Left unenforced on
+          # purpose — `--check` plus ANCHORS is what establishes that the
+          # selection has the right CONTENT; this block only establishes that
+          # pytest can open every path it is handed. (Panel round 4, GLM.)
+          present=()
+          for f in "${tests[@]}"; do
+              [ -n "$f" ] && [ -e "$f" ] && present+=("$f")
+          done
+          if [ "${#present[@]}" -ne "${#tests[@]}" ]; then
+              echo "::error::selection had ${#tests[@]} lines but ${#present[@]} existing files — refusing a mangled list"
+              exit 1
+          fi
+          # The floor is READ from the script, never retyped here — a second
+          # copy of the number is a copy that can drift away from the one the
+          # gate enforces.
+          floor=$(uv run python scripts/select_tz_sensitive_tests.py --floor) || exit 1
+          case "$floor" in
+              ''|*[!0-9]*)
+                  echo "::error::--floor did not print a number: '$floor'"
+                  exit 1
+                  ;;
+          esac
+          # A floor of 0 would re-open the exact fail-open this block closes:
+          # `0 -lt 0` is false, so an EMPTY selection would sail past the check,
+          # `"${tests[@]}"` would expand to nothing, and pytest would fall back
+          # to `testpaths` and run some other suite green. The floor is a
+          # tripwire; a tripwire lying on the ground is not one. (Panel round 3,
+          # Gemini — the one finding of its three that survived execution.)
+          if [ "$floor" -lt 1 ]; then
+              echo "::error::--floor returned $floor; a floor below 1 cannot reject an empty selection"
+              exit 1
+          fi
+          if [ "${#present[@]}" -lt "$floor" ]; then
+              echo "::error::selection is ${#present[@]} files (floor $floor) — refusing to run a leg that tests nothing"
+              exit 1
+          fi
+          tests=("${present[@]}")
+          echo "running ${#tests[@]} files under TZ=$TZ"
+          uv run pytest "${tests[@]}" -q -n 2 -p no:randomly \
+            -m 'not integration and not serial'
+          # Serial pass — single worker. Exit-code 5 (nothing serial in the
+          # selection) is benign; any other failure propagates.
+          uv run pytest "${tests[@]}" -q -n 0 -p no:randomly \
+            -m 'not integration and serial' || test "$?" = 5
 
   # Integration tests — extracted to a reusable workflow (COR-9, audit
   # 2026-05-29) so ci.yml (PR) and nightly.yml (schedule, tests main's tip)
