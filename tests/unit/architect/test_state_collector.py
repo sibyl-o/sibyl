@@ -207,7 +207,7 @@ class TestStateCollector:
         models_dir = data_dir.parent / "models"
         models_dir.mkdir()
         (models_dir / "registry.json").write_text(
-            json.dumps({"models": [{"model_id": "crypto_v11"}]})
+            json.dumps({"crypto_v11": {"domain": "crypto", "version": 11}})
         )
         snap = collector.collect()
         assert len(snap.model_registry) == 1

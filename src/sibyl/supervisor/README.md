@@ -11,6 +11,7 @@ Autonomous oversight loop for Sibyl paper trading. A three-timer architecture wa
 | `analyst.py` | `SupervisorAnalyst` — daily Claude Haiku diagnosis + meta-learning (~$0.001/call), budget-gated with heuristic fallback. Emits `data/supervisor_digest.json`. |
 | `state.py` | `SupervisorState` (persisted at `data/supervisor_state.json`) + `PendingRefit`/`Intervention` dataclasses; `locked_state` context manager guards read-modify-write with an `fcntl.flock`. |
 | `config.py` | `SupervisorConfig` + `RemoteTrainingConfig` (SSH GPU-worker training dispatch). |
+| `checkpoint_metrics.py` | Shared reader of trader checkpoint NAV, loss from initial capital and nested kill-switch state; used by the watcher, analyst and Architect. |
 | `validation.py` | `validate_candidate` / `ValidationResult` — relative regression gates comparing a candidate's metrics to the current production model. |
 | `autonomy_gates.py` | `GateEvaluator` + `AutonomyGateConfig`/`AutonomyState` — 4-level autonomy (0 observe → 3 autonomous) gating actions on intervention track record, model health, maturity, and volatility regime. |
 | `intervention_tracker.py` | `InterventionTracker` — evaluates pending interventions once their per-trigger horizon elapses, classifies improved/worsened/neutral, appends to the outcome ledger. |

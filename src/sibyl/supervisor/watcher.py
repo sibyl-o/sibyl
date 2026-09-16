@@ -23,25 +23,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from sibyl.supervisor.checkpoint_metrics import (
+    PAPER_STATE_DOMAINS as _PAPER_STATE_PATTERNS,
+)
+from sibyl.supervisor.checkpoint_metrics import checkpoint_metrics, known_paper_state_paths
 from sibyl.supervisor.config import SupervisorConfig
 from sibyl.supervisor.intervention_tracker import InterventionTracker
 from sibyl.supervisor.state import Intervention, PendingRefit, SupervisorState, locked_state
 
 logger = logging.getLogger(__name__)
-
-# Map paper state filenames to domains
-_PAPER_STATE_PATTERNS = {
-    "paper_economics_state.json": "economics",
-    "paper_mm_economics_state.json": "economics",
-    "paper_crypto_state.json": "crypto",
-    "paper_nfl_state.json": "nfl",
-    "paper_nhl_state.json": "nhl",
-    "paper_mlb_state.json": "mlb",
-    # paper_weather_fx_state.json + paper_equities_state.json retired 2026-06-04
-    # (orphan zombie books — see ops_dashboard._PAPER_STATE_REGISTRY note).
-    "paper_weather_state.json": "weather",
-    "paper_vrp_state.json": "crypto",
-}
 
 
 def _parse_domain_from_filename(filename: str) -> str | None:
@@ -50,10 +40,10 @@ def _parse_domain_from_filename(filename: str) -> str | None:
 
 
 def _load_paper_states(data_dir: Path) -> dict[str, dict[str, Any]]:
-    """Load all paper_*_state.json files → {domain: metrics}."""
+    """Load known paper checkpoints → {domain: metrics}."""
     domain_metrics: dict[str, dict[str, Any]] = {}
 
-    for path in sorted(data_dir.glob("paper_*_state.json")):
+    for path in known_paper_state_paths(data_dir):
         domain = _parse_domain_from_filename(path.name)
         if domain is None:
             logger.debug("Skipping unrecognized paper state: %s", path.name)
@@ -64,18 +54,14 @@ def _load_paper_states(data_dir: Path) -> dict[str, dict[str, Any]]:
             logger.warning("Failed to read %s", path)
             continue
 
-        initial = data.get("initial_equity_cents", 100_000)
-        cash = data.get("cash_cents", initial)
-        unrealized = data.get("unrealized_pnl_cents", 0)
-        equity = cash + unrealized
+        metrics = checkpoint_metrics(data)
+        initial = metrics["initial_equity_cents"]
+        equity = metrics["equity_cents"]
         trade_count = data.get("trade_count", 0)
         winning = data.get("winning_trades", 0)
         positions = data.get("positions", {})
-        kill_switch = data.get("kill_switch_active", False)
-
-        drawdown_pct = 0.0
-        if initial > 0:
-            drawdown_pct = max(0.0, (initial - equity) / initial)
+        kill_switch = metrics["kill_switch"]
+        drawdown_pct = metrics["drawdown_pct"]
 
         win_rate = winning / trade_count if trade_count > 0 else 0.0
 
@@ -86,6 +72,11 @@ def _load_paper_states(data_dir: Path) -> dict[str, dict[str, Any]]:
             existing["drawdown_pct"] = max(existing["drawdown_pct"], drawdown_pct)
             existing["trade_count"] += trade_count
             existing["winning_trades"] += winning
+            existing["win_rate"] = (
+                existing["winning_trades"] / existing["trade_count"]
+                if existing["trade_count"] > 0
+                else 0.0
+            )
             existing["n_positions"] += len(positions)
             existing["kill_switch"] = existing["kill_switch"] or kill_switch
         else:

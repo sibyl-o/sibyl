@@ -36,6 +36,30 @@ class TestBuildStateSummary:
         assert "paper_economics_state" in summary
         assert "105" in summary or "$1050" in summary
 
+    def test_reads_deployed_weather_checkpoint_with_open_position(self, tmp_path):
+        from sibyl.markets.base import Side
+        from sibyl.monitoring.pnl_tracker import PnLTracker
+
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KXHIGHCHI-26SEP16-B75.5", Side.YES, 50, 600)
+        tracker.save_checkpoint(tmp_path / "paper_state_weather_v2.json")
+
+        summary = _build_state_summary(SupervisorState(), tmp_path)
+
+        assert "paper_state_weather_v2: equity=$1000 return=+0.00%" in summary
+
+    @pytest.mark.parametrize(
+        "filename", ["paper_weather_fx_state.json", "paper_unknown_state.json"]
+    )
+    def test_excludes_checkpoints_outside_supervisor_inventory(self, tmp_path, filename):
+        from sibyl.monitoring.pnl_tracker import PnLTracker
+
+        PnLTracker(initial_equity_cents=100_000).save_checkpoint(tmp_path / filename)
+
+        summary = _build_state_summary(SupervisorState(), tmp_path)
+
+        assert filename.removesuffix(".json") not in summary
+
     def test_includes_pending_refits(self, tmp_path):
         state = SupervisorState()
         state.add_pending_refit(

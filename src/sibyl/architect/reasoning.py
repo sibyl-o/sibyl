@@ -114,8 +114,9 @@ def _build_snapshot_summary(snapshot: Any) -> str:
             status = m.get("status", "unknown")
             mid = m.get("model_id", "?")
             domain = m.get("domain", "?")
-            acc = m.get("accuracy")
-            auc = m.get("auc")
+            registered_metrics = m.get("metrics") or {}
+            acc = registered_metrics.get("accuracy", m.get("accuracy"))
+            auc = registered_metrics.get("auc", m.get("auc"))
             metrics = []
             if acc is not None:
                 metrics.append(f"acc={acc}")

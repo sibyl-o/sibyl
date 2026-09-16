@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
+from sibyl.supervisor.checkpoint_metrics import checkpoint_metrics, known_paper_state_paths
 from sibyl.supervisor.config import SupervisorConfig
 from sibyl.supervisor.intervention_tracker import InterventionTracker
 from sibyl.supervisor.state import PendingRefit, SupervisorState, locked_state
@@ -105,13 +106,12 @@ def _build_state_summary(state: SupervisorState, data_dir: Path) -> str:
     lines = []
 
     # Per-domain paper metrics
-    for path in sorted(data_dir.glob("paper_*_state.json")):
+    for path in known_paper_state_paths(data_dir):
         try:
             data = json.loads(path.read_text())
-            initial = data.get("initial_equity_cents", 100_000)
-            cash = data.get("cash_cents", initial)
-            unrealized = data.get("unrealized_pnl_cents", 0)
-            equity = cash + unrealized
+            metrics = checkpoint_metrics(data)
+            initial = metrics["initial_equity_cents"]
+            equity = metrics["equity_cents"]
             trades = data.get("trade_count", 0)
             wins = data.get("winning_trades", 0)
             wr = f"{wins / trades:.1%}" if trades > 0 else "N/A"

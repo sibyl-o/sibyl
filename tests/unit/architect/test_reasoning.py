@@ -45,6 +45,18 @@ class TestBuildSnapshotSummary:
         summary = _build_snapshot_summary(snap)
         assert "$3.50" in summary
 
+    def test_legacy_flat_model_metrics(self):
+        snap = SystemSnapshot(model_registry=[{"accuracy": 0.61, "auc": 0.68}])
+        assert "acc=0.61 auc=0.68" in _build_snapshot_summary(snap)
+
+    def test_nested_model_metrics_override_legacy_values(self):
+        snap = SystemSnapshot(
+            model_registry=[
+                {"accuracy": 0.61, "auc": 0.68, "metrics": {"accuracy": 0.0, "auc": 0.72}}
+            ]
+        )
+        assert "acc=0.0 auc=0.72" in _build_snapshot_summary(snap)
+
     def test_truncation(self):
         snap = _make_snapshot(
             **{f"domain_{i}": {"equity_cents": 100_000, "trade_count": i} for i in range(50)}

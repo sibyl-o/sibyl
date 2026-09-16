@@ -7,17 +7,19 @@ Data sources:
   - data/refit_triggers/*.json — Bayesian refit trigger state
   - data/llm_budget.json — LLM API spending
   - data/supervisor_state.json — supervisor state
-  - models/registry.json — model registry
+  - ModelRegistry — configured JSON or PostgreSQL model registry
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from sibyl.supervisor.checkpoint_metrics import checkpoint_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -149,19 +151,16 @@ class StateCollector:
         filename: str,
     ) -> None:
         """Merge a paper state file into the domain snapshot."""
-        initial = data.get("initial_equity_cents", 100_000)
-        cash = data.get("cash_cents", initial)
-        unrealized = data.get("unrealized_pnl_cents", 0)
-        realized = data.get("realized_pnl_cents", 0)
-        equity = cash + unrealized
+        metrics = checkpoint_metrics(data)
+        initial = metrics["initial_equity_cents"]
+        unrealized = metrics["unrealized_pnl_cents"]
+        realized = metrics["realized_pnl_cents"]
+        equity = metrics["equity_cents"]
         trade_count = data.get("trade_count", 0)
         winning = data.get("winning_trades", 0)
         positions = data.get("positions", {})
-        kill_switch = data.get("kill_switch_active", False)
-
-        drawdown_pct = 0.0
-        if initial > 0:
-            drawdown_pct = max(0.0, (initial - equity) / initial)
+        kill_switch = metrics["kill_switch"]
+        drawdown_pct = metrics["drawdown_pct"]
 
         win_rate = winning / trade_count if trade_count > 0 else 0.0
 
@@ -171,6 +170,9 @@ class StateCollector:
             existing.drawdown_pct = max(existing.drawdown_pct, drawdown_pct)
             existing.trade_count += trade_count
             existing.winning_trades += winning
+            existing.win_rate = (
+                existing.winning_trades / existing.trade_count if existing.trade_count > 0 else 0.0
+            )
             existing.n_positions += len(positions)
             existing.realized_pnl_cents += realized
             existing.unrealized_pnl_cents += unrealized
@@ -195,14 +197,17 @@ class StateCollector:
     # -- Model registry ------------------------------------------------------
 
     def _collect_model_registry(self) -> list[dict[str, Any]]:
-        """Read models/registry.json."""
-        registry_path = self._data_dir.parent / "models" / "registry.json"
-        data = self._read_json(registry_path)
-        if isinstance(data, dict):
-            return list(data.get("models", []))
-        if isinstance(data, list):
-            return data
-        return []
+        """Use the serving registry's backend and serialization contract."""
+        from sibyl.models.registry import ModelRegistry
+
+        try:
+            registry = ModelRegistry(path=self._data_dir.parent / "models" / "registry.json")
+            return [asdict(entry) for entry in registry.list_all()]
+        except Exception:
+            # An unavailable source is unknown; never substitute a stale JSON
+            # mirror for the configured PG authority.
+            logger.warning("Architect model registry unavailable", exc_info=True)
+            return []
 
     # -- Refit triggers ------------------------------------------------------
 
