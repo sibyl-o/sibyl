@@ -7,6 +7,7 @@ failure soft-fails to ``{trials: [], error}`` rather than 500-ing.
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 
 import pytest
@@ -97,8 +98,12 @@ _CANNED = {
 
 
 def test_returns_per_trial_rows_with_live_verdicts(client, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Other tests can leave the child cached without its parent-package
+    # attribute; patch the actual module, not pytest's dotted attribute walk.
     monkeypatch.setattr(
-        "sibyl.autopilot.promotion_candidates.promotion_gates", lambda *a, **k: _CANNED
+        importlib.import_module("sibyl.autopilot.promotion_candidates"),
+        "promotion_gates",
+        lambda *a, **k: _CANNED,
     )
     r = client.get("/api/portal/promotion-gates")
     assert r.status_code == 200
@@ -116,7 +121,9 @@ def test_soft_fails_to_structured_empty(client, monkeypatch: pytest.MonkeyPatch)
     def _boom(*a, **k):
         raise RuntimeError("PG down")
 
-    monkeypatch.setattr("sibyl.autopilot.promotion_candidates.promotion_gates", _boom)
+    monkeypatch.setattr(
+        importlib.import_module("sibyl.autopilot.promotion_candidates"), "promotion_gates", _boom
+    )
     r = client.get("/api/portal/promotion-gates")
     assert r.status_code == 200
     data = r.json()
