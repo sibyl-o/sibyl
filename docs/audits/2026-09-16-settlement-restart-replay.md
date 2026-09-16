@@ -109,4 +109,28 @@ restriction (`EPERM`); the approved rerun passed, and the complete gate was run
 again after the validation repair. No live service or DB was used.
 
 Local execution log: `/private/tmp/settlement-restart-prepush-final.log`.
-The final follow-up commit changes this evidence and the completed plan only.
+Verification-record commit `53e05da99611f4ba305c3c5a7c737a91671de618`
+changes this evidence and the completed plan only.
+
+## Composition follow-up: legitimate unknown-side settlements
+
+Composition review found an overly strict recovery check on a valid producer
+shape: when a checkpoint lacks the side and inference cannot recover it,
+`LiveTrader._settle_expired` publishes `side=""`, `side_known=False` so counting
+consumers retain realized P&L. The validator previously retained this legitimate
+event indefinitely. This is separate from the malformed-scalar corruption fix.
+
+The side check now accepts the exact empty string only with an explicit boolean
+`side_known=False`. Known-side blanks, omitted/null/string/numeric markers,
+whitespace-only sides, and non-string sides stay pending. All other scalar
+validation is unchanged. The regression uses the real LiveTrader inference
+helper with a non-KX binary token/domain crypto, then persists and recovers the
+resulting producer shape: the counting target receives the negative P&L once,
+while a real BayesianCalibrationTracker skips the unknown-side observation.
+
+Red evidence: one valid-shape regression failed with zero recovered deliveries;
+seven malformed-side cases passed. The repaired focused suite, including the
+existing producer-side tests, reports **247 passed, 4 integration deselected**.
+The helper's stale docstring claiming the caller skips publication is corrected;
+LiveTrader behavior is unchanged. Follow-up review and full verification are
+recorded below when complete.

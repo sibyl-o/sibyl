@@ -698,11 +698,19 @@ class SettlementBus:
         """
         if not isinstance(ev, dict):
             raise ValueError("event must be an object")
-        for name in ("contract_id", "domain", "side"):
+        for name in ("contract_id", "domain"):
             if not isinstance(ev[name], str) or not ev[name].strip():
                 raise ValueError(f"{name} must be a nonblank string")
         if type(ev["outcome"]) is not bool or type(ev.get("side_known", True)) is not bool:
             raise ValueError("outcome and side_known must be booleans")
+        # LiveTrader publishes an empty side when inference is impossible so
+        # money/counting consumers still receive the settlement. Only the exact
+        # empty string plus an explicit false marker carries that contract.
+        side = ev["side"]
+        if not isinstance(side, str) or (
+            not side.strip() and not (side == "" and ev.get("side_known") is False)
+        ):
+            raise ValueError("side must be nonblank unless explicitly unknown and empty")
         probability = ev["predicted_prob"]
         if (
             type(probability) not in (int, float)

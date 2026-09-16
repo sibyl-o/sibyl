@@ -3220,8 +3220,10 @@ class LiveTrader:
         Kalshi-style binary prediction-market contracts, where the
         dominant pattern is "buy the YES side of one contract" and a
         position with missing ``side`` field is overwhelmingly a YES
-        position. Returns None when the inference isn't safe — caller
-        will skip publishing rather than risk a corrupt SettlementEvent.
+        position. Returns None when the inference isn't safe. The caller
+        still publishes with side="" and side_known=False so counting
+        consumers retain the settlement; learning consumers must avoid
+        interpreting it as a known-side observation.
 
         This is the post-`sig_data` fallback for audit 2026-05-24 §1.3.
         The function intentionally takes the conservative path:
@@ -3231,8 +3233,8 @@ class LiveTrader:
         - Equities → default to ``"buy"`` (sig_data being absent for
           equities is rarer because the Festina path persists per-order
           metadata; default is for completeness).
-        - Anything else (futures, options, unknown) → return None and
-          let the caller skip publish + warn.
+        - Anything else (futures, options, unknown) → return None so the
+          caller warns and publishes an explicitly unknown side.
         """
         if not contract_id or not domain:
             return None

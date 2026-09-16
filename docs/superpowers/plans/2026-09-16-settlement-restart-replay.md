@@ -56,3 +56,11 @@ Files: same bus and restart test module.
 - [x] Run focused bus/reentrancy/PG field/provenance round-trip tests.
 - [x] Run full `just pre-push` with `BASE_REF` pinned to the prior draft SHA.
 - [x] Commit reviewable changes and provide parent SHA, evidence, and limits.
+
+## Composition follow-up: unknown-side compatibility
+
+- [x] Reproduce a valid producer-shaped empty side with explicit unknown marker.
+- [x] Allow only that exact shape, preserving strict malformed-scalar rejection.
+- [x] Verify recovery retains PnL while real calibration skips unknown-side data.
+- [x] Correct the producer helper's stale docstring without behavior changes.
+- [ ] Obtain quick independent re-review and rerun the full pre-push gate.

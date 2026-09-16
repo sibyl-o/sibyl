@@ -14,6 +14,9 @@ Version-1 automatic recovery validates scalar types, finite probabilities in
 Optional absent/null fields remain compatible; quantity keeps its existing
 invalid-to-null sanitizer. Legacy inspection keeps the prior decoding behavior,
 including naive timestamps, but never delivers or acknowledges those rows.
+An exact empty side is valid only with explicit `side_known=False`, matching
+LiveTrader's unclassified-side settlements: counting consumers still receive
+them, while probability consumers use the unknown-side marker to skip updates.
 
 Every snapshot retains unclaimed rows, including anonymous legacy, malformed,
 unknown-version, and missing-subscriber records. `replay_events()` is

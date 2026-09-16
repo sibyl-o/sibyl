@@ -247,6 +247,71 @@ def test_valid_optional_fields_survive_targeted_recovery(tmp_path):
     assert path.read_text() == ""
 
 
+def test_live_trader_unclassified_side_recovers_for_money_but_not_calibration(tmp_path):
+    from sibyl.execution.live_trader import LiveTrader
+    from sibyl.learning.calibration import BayesianCalibrationTracker
+
+    # LiveTrader._settle_expired keeps counting/PnL events when an old signal
+    # checkpoint lacks a side and this actual inference helper cannot recover it.
+    trader = LiveTrader.__new__(LiveTrader)
+    contract_id = "123456789012345678901234567890"  # non-KX binary token ID
+    side = trader._infer_side_from_contract(contract_id, "crypto") or ""
+    pending = replace(
+        event(contract_id),
+        domain="crypto",
+        side=side,
+        side_known=bool(side),
+        realized_pnl_cents=-300,
+    )
+    assert pending.side == "" and pending.side_known is False
+    path = tmp_path / "retry.jsonl"
+    first = SettlementBus(persistence_path=path)
+    first.subscribe(Subscriber(fail=True), subscriber_id="money")
+    first.subscribe(Subscriber(fail=True), subscriber_id="calibration")
+    first.publish(pending)
+
+    restarted = SettlementBus(persistence_path=path)
+    money, calibration = Subscriber(), BayesianCalibrationTracker()
+    restarted.subscribe(money, subscriber_id="money")
+    restarted.subscribe(calibration, subscriber_id="calibration")
+    restarted.replay_pending()
+    restarted.replay_pending()
+    assert money.received == [pending]
+    assert money.received[0].realized_pnl_cents == -300
+    assert calibration.n_updates == 0  # unknown side cannot support a probability update
+    assert path.read_text() == ""
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"side": ""},  # omitted side_known means known by the legacy default
+        {"side": "", "side_known": True},
+        {"side": "", "side_known": None},
+        {"side": "", "side_known": 0},
+        {"side": "", "side_known": "false"},
+        {"side": "  ", "side_known": False},
+        {"side": None, "side_known": False},
+    ],
+)
+def test_blank_side_requires_explicit_false_unknown_marker(tmp_path, fields):
+    path = tmp_path / "retry.jsonl"
+    first = SettlementBus(persistence_path=path)
+    first.subscribe(Subscriber(fail=True), subscriber_id="target")
+    first.publish(event("pending"))
+    row = json.loads(path.read_text())
+    row["event"].pop("side_known")
+    row["event"].update(fields)
+    encoded = json.dumps(row) + "\n"
+    path.write_text(encoded)
+    restarted = SettlementBus(persistence_path=path)
+    target = Subscriber()
+    restarted.subscribe(target, subscriber_id="target")
+    restarted.replay_pending()
+    assert target.received == []
+    assert path.read_text() == encoded
+
+
 def test_unregistered_target_remains_pending_across_publish_and_restart(tmp_path):
     path = tmp_path / "retry.jsonl"
     first = SettlementBus(persistence_path=path)
