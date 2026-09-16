@@ -407,8 +407,8 @@ class SupervisorWatcher:
         metrics: dict[str, Any],
         state: SupervisorState,
     ) -> None:
-        """Handle emergency drawdown — pause trading via ConfigAdjuster."""
-        from sibyl.monitoring.config_adjuster import ConfigAdjuster
+        """Request a domain pause; the trader acknowledges its own application."""
+        from sibyl.supervisor.domain_control import request_pause
 
         if self._emergency_recently_recorded(domain, state):
             logger.debug(
@@ -426,9 +426,8 @@ class SupervisorWatcher:
         )
 
         if not self._config.dry_run:
-            adjuster = ConfigAdjuster()
-            adjuster.set(
-                "kill_switch_active",
+            request_pause(
+                domain,
                 True,
                 reason=f"supervisor emergency: {domain} drawdown {metrics['drawdown_pct']:.1%}",
             )
@@ -439,6 +438,7 @@ class SupervisorWatcher:
             trigger="emergency_drawdown",
             action="pause" if not self._config.dry_run else "pause_dry_run",
             details={
+                "control_status": "requested" if not self._config.dry_run else "dry_run",
                 "drawdown_pct": metrics["drawdown_pct"],
                 "threshold": self._config.emergency_drawdown_pct,
             },

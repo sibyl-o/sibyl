@@ -2,9 +2,9 @@
 
 Each action calls existing infrastructure:
   - retrain → SupervisorRetrainer
-  - pause/resume → ConfigAdjuster
+  - pause/resume → domain control request (per-process acknowledgment)
   - adjust_params → ConfigAdjuster
-  - rebalance → PortfolioOrchestrator
+  - rebalance → refused until portfolio return inputs are connected
   - escalate → logging + alert (no automated action)
 """
 
@@ -41,7 +41,9 @@ class ActionCatalog:
     def execute(self, action: dict[str, Any]) -> bool:
         """Execute a single action if guardrails permit.
 
-        Returns True if the action was executed, False if blocked.
+        Returns True if accepted (or simulated), False if blocked/failed.
+        Pause/resume acceptance means a request was persisted, not fleet-wide
+        application; ``action['control_result']`` carries that distinction.
         """
         self._maybe_reset_counters()
         action_type = action.get("type", "")
@@ -57,10 +59,6 @@ class ActionCatalog:
             )
             return False
 
-        if self._dry_run:
-            logger.info("Dry run — would execute: %s", action)
-            return True
-
         dispatch = {
             "retrain": self._do_retrain,
             "pause": self._do_pause,
@@ -75,9 +73,12 @@ class ActionCatalog:
             logger.warning("Unknown action type: %s", action_type)
             return False
 
-        try:
-            handler(action)
+        if self._dry_run:
+            logger.info("Dry run — would execute: %s", action)
             return True
+
+        try:
+            return handler(action) is not False
         except Exception:
             logger.warning("Action execution failed: %s", action, exc_info=True)
             return False
@@ -86,6 +87,10 @@ class ActionCatalog:
 
     def _guardrails_permit(self, action_type: str) -> bool:
         """Check if an action is within guardrail limits."""
+        # This is the autonomous entry point; the action body is untrusted LLM
+        # output, so a self-asserted "confirmed" flag cannot authorize a bypass.
+        if action_type in self._guardrails.require_confirmation_for:
+            return False
         if action_type == "retrain":
             return self._retrain_count < self._guardrails.max_retrains_per_day
         if action_type == "adjust_params":
@@ -105,10 +110,11 @@ class ActionCatalog:
 
     def _do_retrain(self, action: dict[str, Any]) -> None:
         """Queue a domain for retraining via supervisor state."""
-        from sibyl.supervisor.state import PendingRefit, SupervisorState
+        from sibyl.supervisor.state import PendingRefit, locked_state
 
         domain = action.get("domain", "")
-        state = SupervisorState.load("data/supervisor_state.json")
+        if domain not in {"nfl", "nhl", "mlb", "crypto", "economics", "weather", "equities"}:
+            raise ValueError(f"Unsupported refit domain: {domain!r}")
 
         refit = PendingRefit(
             domain=domain,
@@ -118,37 +124,37 @@ class ActionCatalog:
             n_observations=0,
             queued_at=datetime.now(UTC).isoformat(),
         )
-        state.add_pending_refit(refit)
-        state.save("data/supervisor_state.json")
+        with locked_state("data/supervisor_state.json") as state:
+            state.add_pending_refit(refit)
         self._retrain_count += 1
         logger.info("Queued retrain for %s", domain)
 
     def _do_pause(self, action: dict[str, Any]) -> None:
-        """Pause trading for a domain via ConfigAdjuster."""
-        from sibyl.monitoring.config_adjuster import ConfigAdjuster
+        """Request a domain pause; consumers acknowledge their own revision."""
+        from sibyl.supervisor.domain_control import request_pause
 
         domain = action.get("domain", "")
-        adjuster = ConfigAdjuster()
-        adjuster.set(
-            "kill_switch_active",
+        request = request_pause(
+            domain,
             True,
             reason=f"architect pause: {action.get('reasoning', '')}",
         )
-        logger.info("Paused trading for %s", domain)
+        action["control_result"] = {"status": "requested", "revision": request["revision"]}
+        logger.info("Requested trading pause for %s", domain)
 
     def _do_resume(self, action: dict[str, Any]) -> None:
-        """Resume trading by clearing kill switch."""
-        from sibyl.monitoring.config_adjuster import ConfigAdjuster
+        """Release only the supervisory pause, preserving every risk latch."""
+        from sibyl.supervisor.domain_control import request_pause
 
-        adjuster = ConfigAdjuster()
-        adjuster.set(
-            "kill_switch_active",
+        request = request_pause(
+            action.get("domain", ""),
             False,
             reason=f"architect resume: {action.get('reasoning', '')}",
         )
-        logger.info("Resumed trading for %s", action.get("domain", ""))
+        action["control_result"] = {"status": "requested", "revision": request["revision"]}
+        logger.info("Requested supervisory resume for %s", action.get("domain", ""))
 
-    def _do_adjust_params(self, action: dict[str, Any]) -> None:
+    def _do_adjust_params(self, action: dict[str, Any]) -> bool:
         """Adjust a trading parameter via ConfigAdjuster."""
         from sibyl.monitoring.config_adjuster import ConfigAdjuster
 
@@ -156,7 +162,7 @@ class ActionCatalog:
         value = action.get("value")
         if not param or value is None:
             logger.warning("adjust_params missing param or value: %s", action)
-            return
+            return False
 
         adjuster = ConfigAdjuster()
         adjuster.set(
@@ -166,26 +172,13 @@ class ActionCatalog:
         )
         self._adjust_count += 1
         logger.info("Adjusted %s = %s", param, value)
+        return True
 
     @staticmethod
-    def _do_rebalance(action: dict[str, Any]) -> None:
-        """Trigger portfolio rebalance."""
-        logger.info(
-            "Rebalance requested: %s",
-            action.get("reasoning", ""),
-        )
-        # PortfolioOrchestrator integration — triggers allocation.json rewrite
-        # For paper trading, this is informational only
-        try:
-            import pandas as pd
-
-            from sibyl.trading.portfolio_orchestrator import PortfolioOrchestrator
-
-            orchestrator = PortfolioOrchestrator()
-            orchestrator.allocate(pd.DataFrame())
-            logger.info("Portfolio rebalance completed")
-        except Exception:
-            logger.warning("Rebalance failed", exc_info=True)
+    def _do_rebalance(action: dict[str, Any]) -> bool:
+        """Refuse until an owned portfolio and validated return history are wired."""
+        logger.warning("Rebalance unavailable: no portfolio return-history provider configured")
+        return False
 
     @staticmethod
     def _do_escalate(action: dict[str, Any]) -> None:

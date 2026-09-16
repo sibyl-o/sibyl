@@ -186,3 +186,40 @@ class TestCustomGuardrails:
         )
         assert cat._guardrails.max_retrains_per_day == 5
         assert cat._guardrails.max_param_adjustments_per_day == 20
+
+
+def test_confirmation_required_action_cannot_self_authorize(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cat = ActionCatalog(
+        guardrails=GuardrailsConfig(require_confirmation_for=["retrain"]), dry_run=False
+    )
+    assert cat.execute({"type": "retrain", "domain": "nfl", "confirmed": True}) is False
+    assert not (tmp_path / "data/supervisor_state.json").exists()
+
+
+def test_unknown_action_does_not_succeed_in_dry_run():
+    assert ActionCatalog(dry_run=True).execute({"type": "not_a_real_action"}) is False
+
+
+def test_missing_adjustment_is_not_success(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert ActionCatalog(dry_run=False).execute({"type": "adjust_params"}) is False
+
+
+def test_rebalance_without_returns_is_not_success(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert ActionCatalog(dry_run=False).execute({"type": "rebalance"}) is False
+
+
+def test_retrain_rejects_unknown_domain(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert ActionCatalog(dry_run=False).execute({"type": "retrain", "domain": ""}) is False
+    assert not (tmp_path / "data/supervisor_state.json").exists()
+
+
+def test_real_retrain_uses_shared_state_lock(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert ActionCatalog(dry_run=False).execute({"type": "retrain", "domain": "nfl"}) is True
+    assert (tmp_path / "data/supervisor_state.lock").exists()
+    state = json.loads((tmp_path / "data/supervisor_state.json").read_text())
+    assert [refit["domain"] for refit in state["pending_refits"]] == ["nfl"]

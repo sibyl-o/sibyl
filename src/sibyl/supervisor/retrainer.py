@@ -6,7 +6,7 @@ Processes the pending refit queue from SupervisorState:
   3. Run subprocess: uv run sibyl train {domain} ...
   4. Load candidate metrics from training output
   5. Validate via ModelValidator
-  6. If passes: ModelRegistry.register() → promote() → update config
+  6. If passes: register staging candidate; sports use their existing promotion gate
   7. If fails: log reason, move to refit_history, do NOT deploy
   8. Set domain cooldown
   9. Record Intervention with pre-metrics
@@ -20,8 +20,8 @@ import json
 import logging
 import os
 import shlex
-import signal
 import subprocess
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -125,7 +125,9 @@ class SupervisorRetrainer:
                 return {"status": "empty", "detail": "No pending refits"}
 
             domain = refit.domain
-            output_dir = Path(f"models/{domain}_staged")
+            # Never retrain into an artifact directory a prior promotion may
+            # still be serving or measuring by path.
+            output_dir = Path(f"models/{domain}_staged_{uuid.uuid4().hex[:12]}")
             output_dir.mkdir(parents=True, exist_ok=True)
 
             # Get production model metrics for comparison
@@ -267,8 +269,7 @@ class SupervisorRetrainer:
                     "failed_checks": failed_checks,
                 }
 
-            # Deploy: register + promote
-            self._deploy_model(domain, output_dir, candidate_metrics, registry)
+            deployment = self._deploy_model(domain, output_dir, candidate_metrics, registry)
 
             # Set cooldown
             cooldown_hours = self._config.domain_cooldown_hours.get(domain, 72)
@@ -285,6 +286,7 @@ class SupervisorRetrainer:
                     "reason": refit.reason,
                     "confidence": refit.confidence,
                     "output_dir": str(output_dir),
+                    "deployment": deployment,
                 },
                 pre_metrics=pre_metrics,
             )
@@ -293,18 +295,15 @@ class SupervisorRetrainer:
             state.record_refit_completion(
                 {
                     "domain": domain,
-                    "status": "deployed",
+                    **deployment,
                     "candidate_metrics": candidate_metrics,
                     "completed_at": datetime.now(UTC).isoformat(),
                 }
             )
             # state.save happens on context exit
 
-        # Signal trader to reload (SIGUSR1 if running)
-        self._signal_trader_reload(domain)
-
         return {
-            "status": "deployed",
+            **deployment,
             "domain": domain,
             "candidate_metrics": candidate_metrics,
         }
@@ -428,7 +427,9 @@ class SupervisorRetrainer:
     def _fetch_artifacts(self, domain: str, local_output_dir: Path) -> bool:
         """Rsync trained model artifacts from remote back to local."""
         rt = self._config.remote_training
-        remote_staged = f"{rt.user}@{rt.host}:{rt.remote_project_dir}/models/{domain}_staged/"
+        remote_staged = (
+            f"{rt.user}@{rt.host}:{rt.remote_project_dir}/models/{local_output_dir.name}/"
+        )
         local_target = str(local_output_dir) + "/"
 
         rsync_cmd = ["rsync", "-az"]
@@ -479,7 +480,7 @@ class SupervisorRetrainer:
             return self._run_local_training(cmd)
 
         # 3. Run training via SSH
-        remote_output = f"{rt.remote_project_dir}/models/{domain}_staged"
+        remote_output = f"{rt.remote_project_dir}/models/{output_dir.name}"
         q_project_dir = shlex.quote(rt.remote_project_dir)
         q_python = shlex.quote(rt.remote_python)
         q_domain = shlex.quote(domain)
@@ -531,15 +532,16 @@ class SupervisorRetrainer:
         output_dir: Path,
         metrics: dict[str, Any],
         registry: Any,
-    ) -> None:
-        """Register and promote a validated candidate model."""
+    ) -> dict[str, Any]:
+        """Stage a candidate; only the domain promotion gate may change serving."""
         from sibyl.models.registry import ModelEntry
 
         # Determine next version
-        prod = registry.get_production(domain)
-        next_version = (prod.version + 1) if prod else 1
+        next_version = (
+            max((entry.version for entry in registry.list_all(domain=domain)), default=0) + 1
+        )
 
-        model_id = f"{domain}_v{next_version}"
+        model_id = f"{domain}_supervisor_{uuid.uuid4().hex}"
         entry = ModelEntry(
             model_id=model_id,
             domain=domain,
@@ -549,11 +551,29 @@ class SupervisorRetrainer:
             trained_at=datetime.now(UTC).isoformat(),
             registered_at=datetime.now(UTC).isoformat(),
             n_features=metrics.get("n_features", 0),
+            n_val=metrics.get("n_val"),
             metrics=metrics,
         )
         registry.register(entry)
-        registry.promote(model_id, to_status="production")
-        logger.info("Deployed %s as production for %s", model_id, domain)
+        result: dict[str, Any] = {
+            "status": "staged",
+            "model_id": model_id,
+            "serving_confirmed": False,
+            "reason": "No supervisor domain promotion adapter; candidate retained in staging",
+            "serving_restart": None,
+        }
+        if domain not in _DB_DOMAINS:
+            return result
+
+        from sibyl.autopilot.sports_promotion import auto_promote_domain
+
+        decision = auto_promote_domain(domain, candidate_id=model_id, registry=registry)
+        result["reason"] = decision.reason
+        if not decision.promote:
+            return result
+        result["status"] = "promoted"
+        result["serving_restart"] = getattr(decision, "serving_restart", None)
+        logger.info("Promoted %s via sports gate; loaded-model confirmation pending", model_id)
 
         # P0-7: emit chat-action so operators see retrainer-driven auto-
         # promotes in the portal's "Recent" pane (separate from
@@ -573,22 +593,11 @@ class SupervisorRetrainer:
                     "output_dir": str(output_dir),
                 },
                 actor="auto:supervisor_retrainer",
-                outcome={"promoted_to": "production"},
+                outcome={"promoted_to": "production", **result},
             )
         except Exception:  # noqa: BLE001 — never block the deploy
             logger.debug("chat-action emit failed", exc_info=True)
-
-    def _signal_trader_reload(self, domain: str) -> None:
-        """Send SIGUSR1 to paper trader PID if found in paper state."""
-        pid_file = Path(f"data/paper_{domain}_pid")
-        if not pid_file.exists():
-            return
-        try:
-            pid = int(pid_file.read_text().strip())
-            os.kill(pid, signal.SIGUSR1)
-            logger.info("Sent SIGUSR1 to trader PID %d for %s", pid, domain)
-        except (ValueError, OSError, ProcessLookupError):
-            logger.debug("Could not signal trader for %s", domain)
+        return result
 
 
 def _is_process_running(pid: int) -> bool:

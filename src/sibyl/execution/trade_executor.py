@@ -416,6 +416,7 @@ class TradeExecutor:
         # Callbacks
         self.on_fill: Callable[[Order, Signal], None] | None = None
         self.on_reject: Callable[[Order, Signal, str], None] | None = None
+        self.submission_guard: Callable[[Signal], bool] | None = None
 
         # Concurrency control
         self._semaphore = asyncio.Semaphore(self._config.max_concurrent_orders)
@@ -455,6 +456,8 @@ class TradeExecutor:
         now = _time.monotonic()
         filtered: list[Signal] = []
         for sig in signals:
+            if not self._submission_allowed(sig):
+                continue
             cid = sig.contract_id
             deadline = self._circuit_open_until.get(cid, 0)
             if now < deadline:
@@ -540,6 +543,16 @@ class TradeExecutor:
             results = await self._submit_individual(orders, signals)
 
         return results
+
+    def _submission_allowed(self, signal: Signal) -> bool:
+        """Recheck external controls at submission boundaries; errors block."""
+        if self.submission_guard is None:
+            return True
+        try:
+            return self.submission_guard(signal) is True
+        except Exception:
+            logger.warning("Submission control failed for %s", signal.contract_id, exc_info=True)
+            return False
 
     async def submit_signal(self, signal: Signal) -> Order | None:
         """Submit a single signal. Convenience wrapper.
@@ -919,6 +932,18 @@ class TradeExecutor:
             chunk_signals = signals[i : i + MAX_BATCH_SIZE]
 
             for attempt in range(self._config.max_retries + 1):
+                retained = []
+                for order, sig in zip(chunk_orders, chunk_signals):
+                    if self._submission_allowed(sig):
+                        retained.append((order, sig))
+                    else:
+                        order.status = OrderStatus.REJECTED
+                        self._handle_result(order, sig)
+                        results.append(order)
+                if not retained:
+                    break
+                chunk_orders = [order for order, _ in retained]
+                chunk_signals = [sig for _, sig in retained]
                 try:
                     batch_results = await self._client.batch_place_orders(chunk_orders)
                     for result, sig in zip(batch_results, chunk_signals):
@@ -973,6 +998,12 @@ class TradeExecutor:
         timeout_s = self._config.order_timeout_seconds
 
         for attempt in range(self._config.max_retries + 1):
+            if not self._submission_allowed(signal):
+                order.status = OrderStatus.REJECTED
+                if tracked:
+                    tracked.last_error = "Supervisory submission control blocked order"
+                self._handle_result(order, signal)
+                return order
             if tracked:
                 tracked.attempts = attempt + 1
 

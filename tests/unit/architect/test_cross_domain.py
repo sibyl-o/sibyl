@@ -73,8 +73,7 @@ class TestCrossDomainCorrelator:
         )
         report = correlator.analyze(snap, kg)
         assert len(report["active_domains"]) == 2
-        # No historical data → correlation is 0
-        assert "crypto:nfl" in report["pnl_correlations"]
+        assert report["pnl_correlations"]["crypto:nfl"] is None
 
     def test_drawdown_convergence_triggered(self, correlator, kg):
         snap = _make_snapshot(
@@ -100,7 +99,7 @@ class TestCrossDomainCorrelator:
             nfl={"trade_count": 5, "kill_switch": False},
         )
         report = correlator.analyze(snap, kg)
-        assert report["regime_alignment"] == 1.0
+        assert report["regime_alignment"] is None
 
     def test_regime_alignment_mixed(self, correlator, kg):
         snap = _make_snapshot(
@@ -108,7 +107,7 @@ class TestCrossDomainCorrelator:
             nfl={"trade_count": 5, "kill_switch": False},
         )
         report = correlator.analyze(snap, kg)
-        assert report["regime_alignment"] == 0.5
+        assert report["regime_alignment"] is None
 
     def test_risk_flags_on_convergence(self, correlator, kg):
         snap = _make_snapshot(

@@ -1,15 +1,17 @@
 """Cross-domain correlator — detects shared drivers across domains.
 
 Analyses:
-  1. PnL covariance: rolling pairwise Pearson correlation of equity series
-  2. Regime alignment: how many domains share the same HMM regime state
-  3. Feature drift coherence: correlated PSI drift across domains
-  4. Settlement cross-reference: win-rate divergence timing
+  1. Pairwise Pearson correlation of NAV returns over matching time intervals
+  2. Simultaneous domain drawdowns
+
+Market regimes and feature-drift coherence have no input contract here yet.
 """
 
 from __future__ import annotations
 
 import logging
+import math
+from datetime import UTC, datetime
 from itertools import combinations
 from typing import Any
 
@@ -64,7 +66,8 @@ class CrossDomainCorrelator:
         report: dict[str, Any] = {
             "pnl_correlations": {},
             "correlated_pairs": [],
-            "regime_alignment": 0.0,
+            "regime_alignment": None,
+            "correlation_basis": "matched_interval_nav_returns_v1",
             "active_domains": [],
             "risk_flags": [],
             "drawdown_convergence": False,
@@ -87,6 +90,8 @@ class CrossDomainCorrelator:
 
         # Log to knowledge graph
         for key, corr in correlations.items():
+            if corr is None:
+                continue
             a, b = key.split(":", 1)
             knowledge_graph.log_cross_domain_corr(a, b, pnl_corr=corr)
 
@@ -106,7 +111,7 @@ class CrossDomainCorrelator:
             report["risk_flags"].append(
                 "Multiple domains drawing down simultaneously — possible shared driver"
             )
-        if report["regime_alignment"] > 0.8:
+        if report["regime_alignment"] is not None and report["regime_alignment"] > 0.8:
             report["risk_flags"].append("Strong regime alignment across domains — systematic risk")
 
         return report
@@ -115,29 +120,59 @@ class CrossDomainCorrelator:
         self,
         domains: list[str],
         knowledge_graph: Any,
-    ) -> dict[str, list[float]]:
-        """Extract equity time series per domain from knowledge graph."""
-        series: dict[str, list[float]] = {}
+    ) -> dict[str, dict[datetime, float | None]]:
+        """Preserve snapshot times and invalid points so returns cannot bridge gaps."""
+        series: dict[str, dict[datetime, float | None]] = {}
         for domain in domains:
             trend = knowledge_graph.domain_trend(
                 domain,
                 days=self._regime_window,
             )
-            series[domain] = [t["equity_cents"] for t in trend]
+            points: dict[datetime, float | None] = {}
+            for point in trend:
+                try:
+                    ts = datetime.fromisoformat(str(point["ts"]))
+                    # The KG stores UTC snapshot times in a TIMESTAMP column.
+                    ts = ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts.astimezone(UTC)
+                except (KeyError, TypeError, ValueError):
+                    # An unlocatable gap makes this domain's intervals unknown.
+                    points = {}
+                    break
+                try:
+                    nav = float(point["equity_cents"])
+                    value = nav if math.isfinite(nav) and nav > 0 else None
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    value = None
+                # Duplicate snapshots are ambiguous, including identical repeats.
+                points[ts] = None if ts in points else value
+            series[domain] = points
         return series
 
     def _compute_pnl_correlations(
         self,
         domains: list[str],
-        pnl_series: dict[str, list[float]],
-    ) -> tuple[dict[str, float], list[list]]:
-        """Compute pairwise Pearson correlations and flag high ones."""
-        correlations: dict[str, float] = {}
+        pnl_series: dict[str, dict[datetime, float | None]],
+    ) -> tuple[dict[str, float | None], list[list]]:
+        """Pair returns by both endpoints; unknown evidence stays null."""
+        correlations: dict[str, float | None] = {}
         correlated: list[list] = []
+        returns: dict[str, dict[tuple[datetime, datetime], float]] = {}
+        for domain, points in pnl_series.items():
+            ordered = sorted(points.items())
+            returns[domain] = {}
+            for (start, previous), (end, current) in zip(ordered, ordered[1:]):
+                if previous is not None and current is not None:
+                    change = current / previous - 1.0
+                    if math.isfinite(change):
+                        returns[domain][(start, end)] = change
 
         for a, b in combinations(domains, 2):
-            sa = pnl_series.get(a, [])
-            sb = pnl_series.get(b, [])
+            ra, rb = returns.get(a, {}), returns.get(b, {})
+            intervals = sorted(ra.keys() & rb.keys())
+            sa, sb = [ra[t] for t in intervals], [rb[t] for t in intervals]
+            if len(intervals) < 3 or max(sa) - min(sa) < 1e-12 or max(sb) - min(sb) < 1e-12:
+                correlations[f"{a}:{b}"] = None
+                continue
             corr = _pearson(sa, sb)
             correlations[f"{a}:{b}"] = round(corr, 4)
             if abs(corr) > self._pnl_threshold:
@@ -146,19 +181,9 @@ class CrossDomainCorrelator:
         return correlations, correlated
 
     @staticmethod
-    def _compute_regime_alignment(snapshot: Any) -> float:
-        """Compute fraction of domains sharing the most common regime.
-
-        Returns 0 if no regime data is available.
-        """
-        # Future: read regime from DomainSnapshot.regime_state
-        # For now, approximate by kill switch alignment
-        if not snapshot.domains:
-            return 0.0
-        total = len(snapshot.domains)
-        kill_count = sum(1 for s in snapshot.domains.values() if s.kill_switch)
-        ok_count = total - kill_count
-        return max(kill_count, ok_count) / total
+    def _compute_regime_alignment(snapshot: Any) -> None:
+        """Unavailable: DomainSnapshot has no comparable market-regime field."""
+        return None
 
     @staticmethod
     def _check_drawdown_convergence(

@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS model_events (
     details     VARCHAR            -- JSON
 );
 
-CREATE TABLE IF NOT EXISTS cross_domain_corr (
+CREATE TABLE IF NOT EXISTS cross_domain_nav_return_corr (
     ts                TIMESTAMP NOT NULL,
     domain_a          VARCHAR NOT NULL,
     domain_b          VARCHAR NOT NULL,
@@ -232,14 +232,14 @@ class KnowledgeGraph:
         domain_a: str,
         domain_b: str,
         pnl_corr: float,
-        signal_corr: float = 0.0,
-        regime_alignment: float = 0.0,
+        signal_corr: float | None = None,
+        regime_alignment: float | None = None,
     ) -> None:
-        """Record a cross-domain correlation measurement."""
+        """Record matched-interval NAV-return correlation, separate from legacy levels."""
         if self._conn is None:
             return
         self._conn.execute(
-            "INSERT INTO cross_domain_corr VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO cross_domain_nav_return_corr VALUES (?, ?, ?, ?, ?, ?)",
             [
                 datetime.now(UTC).isoformat(),
                 domain_a,
@@ -343,7 +343,7 @@ class KnowledgeGraph:
                 "SELECT domain_a, domain_b, "
                 "AVG(pnl_correlation) as avg_pnl_corr, "
                 "AVG(regime_alignment) as avg_regime "
-                "FROM cross_domain_corr "
+                "FROM cross_domain_nav_return_corr "
                 f"WHERE ts >= NOW() - INTERVAL '{int(days)} days' "
                 "GROUP BY domain_a, domain_b",
                 [],
@@ -354,6 +354,7 @@ class KnowledgeGraph:
                     "domain_b": r[1],
                     "pnl_correlation": r[2],
                     "regime_alignment": r[3],
+                    "basis": "matched_interval_nav_returns_v1",
                 }
                 for r in result
             ]

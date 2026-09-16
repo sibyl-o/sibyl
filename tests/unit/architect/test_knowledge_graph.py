@@ -134,6 +134,21 @@ class TestKnowledgeGraph:
         assert corrs[0]["domain_b"] == "nfl"
         assert corrs[0]["pnl_correlation"] == pytest.approx(0.45)
 
+    def test_legacy_equity_level_correlations_do_not_mix_with_return_evidence(self, kg):
+        kg._conn.execute(
+            "CREATE TABLE IF NOT EXISTS cross_domain_corr "
+            "(ts TIMESTAMP, domain_a VARCHAR, domain_b VARCHAR, pnl_correlation DOUBLE, "
+            "signal_correlation DOUBLE, regime_alignment DOUBLE)"
+        )
+        kg._conn.execute(
+            "INSERT INTO cross_domain_corr VALUES (NOW(), 'nfl', 'mlb', 1.0, 0.0, 1.0)"
+        )
+        kg.log_cross_domain_corr("nfl", "mlb", pnl_corr=-1.0)
+        row = kg.cross_correlations()[0]
+        assert row["pnl_correlation"] == -1.0
+        assert row["regime_alignment"] is None
+        assert row["basis"] == "matched_interval_nav_returns_v1"
+
     def test_domain_trend(self, kg, sample_snapshot):
         kg.ingest_snapshot(sample_snapshot)
         trend = kg.domain_trend("crypto", days=30)

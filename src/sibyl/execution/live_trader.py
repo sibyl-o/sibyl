@@ -35,6 +35,7 @@ import functools
 import json
 import logging
 import math
+import os
 import signal as _signal
 import time
 import uuid
@@ -671,6 +672,11 @@ class LiveTraderConfig:
     contract_ids: list[str] = field(default_factory=list)
     contract_refresh_interval_seconds: float = 0.0  # 0 = disabled
     checkpoint_path: str = ""  # Path for PnL state checkpoints
+    supervisor_control_dir: str = field(
+        default_factory=lambda: os.environ.get(
+            "SIBYL_SUPERVISOR_CONTROL_DIR", "data/domain_controls"
+        )
+    )
     # ADR-013: the domain tag for this book's shadow paper-ledger events. When
     # empty it is derived process-level from the ``checkpoint_path`` stem (e.g.
     # ``data/paper_equities_250d_state.json`` → ``equities_250d``) so a single-
@@ -850,6 +856,7 @@ class LiveTrader:
         self._strategy = strategy
         self._risk_manager = risk_manager
         self._executor = executor
+        self._executor.submission_guard = self._supervisor_allows_signal
         self._pnl_tracker = pnl_tracker
         self._drawdown_monitor = drawdown_monitor
         self._trade_logger = trade_logger
@@ -1990,6 +1997,7 @@ class LiveTrader:
 
     async def _poll_cycle(self) -> None:
         """Iterate over contracts, get market data, feed strategy."""
+        await self._apply_supervisor_controls()
         # Phase-1 shadow forecaster (ADR-023): per-cycle top-of-loop registry
         # poll, never mid-contract-loop (a model load is a multi-second
         # operation — acceptable only at this poll boundary). Fail-soft: a
@@ -5531,6 +5539,75 @@ class LiveTrader:
                 "alpha ledger: identity recovery failed for %s", contract_id, exc_info=True
             )
             return None
+
+    def _supervisor_signal_domain(self, signal: Any) -> str:
+        """Use the same canonical domain for control checks and acknowledgments."""
+        from sibyl.supervisor.domain_control import CONTROL_DOMAINS
+
+        domain = self._resolve_ledger_domain(getattr(signal, "contract_id", ""))
+        if domain not in CONTROL_DOMAINS:
+            domain = self._resolve_signal_domain(signal)
+        return domain
+
+    def _supervisor_allows_signal(self, signal: Any) -> bool:
+        """Domain pause is read at submission, independently of the risk latch."""
+        from sibyl.supervisor.domain_control import CONTROL_DOMAINS, read_request
+
+        directory = Path(self._config.supervisor_control_dir)
+        if not directory.exists():
+            return True
+        domain = self._supervisor_signal_domain(signal)
+        if domain not in CONTROL_DOMAINS:
+            # Cannot prove which domain's request governs this signal.
+            return not any(directory.glob("*.json"))
+        try:
+            request = read_request(domain, directory=directory)
+            return request is None or not request["paused"]
+        except (OSError, ValueError):
+            logger.warning("Unreadable supervisory control for %s; submissions blocked", domain)
+            return False
+
+    async def _apply_supervisor_controls(self) -> None:
+        """Cancel this process's paused orders; acknowledge only known domains."""
+        from sibyl.supervisor.domain_control import CONTROL_DOMAINS, acknowledge, read_request
+
+        directory = Path(self._config.supervisor_control_dir)
+        if not directory.exists():
+            return
+        domains = {
+            self._resolve_ledger_domain(cid) for cid in self._config.contract_ids
+        } & CONTROL_DOMAINS
+        registry = self._domain_registry
+        if registry is not None:
+            domains.update(set(registry.registered_domains) & CONTROL_DOMAINS)
+        active = self._executor.get_active_orders()
+        for tracked in active:
+            domain = self._supervisor_signal_domain(tracked.signal)
+            if domain in CONTROL_DOMAINS:
+                domains.add(domain)
+            if not self._supervisor_allows_signal(tracked.signal):
+                try:
+                    await self._executor.cancel_order(tracked.order.order_id)
+                except Exception:
+                    logger.warning("Supervisory order cancellation failed", exc_info=True)
+        remaining = self._executor.get_active_orders()
+        for domain in domains:
+            try:
+                request = read_request(domain, directory=directory)
+                if request is None:
+                    continue
+                unresolved = any(
+                    self._supervisor_signal_domain(t.signal) == domain
+                    or self._supervisor_signal_domain(t.signal) not in CONTROL_DOMAINS
+                    for t in remaining
+                )
+                acknowledge(
+                    request,
+                    cancelled=not request["paused"] or not unresolved,
+                    directory=directory,
+                )
+            except (OSError, ValueError):
+                logger.warning("Supervisory control acknowledgment failed for %s", domain)
 
     def _resolve_signal_domain(self, signal: Any) -> str:
         """Resolve a signal's domain the SAME way ``_record_alpha_prediction`` does —
