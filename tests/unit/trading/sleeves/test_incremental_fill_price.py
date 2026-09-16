@@ -2,7 +2,7 @@
 venue's cumulative average.
 
 MEASURED against the pre-fix ledger (main's ``options_sleeve.py`` copied over
-this tree, one run): **21 of these 28 are red, 7 are green.** The file docstring
+this tree, one run): **23 of these 30 are red, 7 are green.** The file docstring
 used to claim all of them were red; it was not true and the count is now the
 claim. The 7 green ones are REGRESSION PINS, not proofs of the fix — they assert
 behaviour #1881 deliberately preserves, so a future reader who "simplifies" them
