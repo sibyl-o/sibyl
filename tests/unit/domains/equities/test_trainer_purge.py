@@ -176,8 +176,16 @@ def test_valcal_is_never_returned_label_overlapping_test(cfg):
 
     try:
         _X_train, _X_val_es, X_val_cal, _X_test, *_ = t._walk_forward_split(feature_df, target)
-    except PurgeInfeasibleError:
-        return  # refused for the RIGHT reason -> fail-closed, contract held
+    except PurgeInfeasibleError as exc:
+        # Fail-closed, contract held — but only if it refused for THIS reason.
+        # `PurgeInfeasibleError` now covers five raises; accepting any of them
+        # would let this test go vacuously green if a future change made the
+        # split refuse here for an unrelated cause, and the `n_overlap == 0`
+        # assertion below would never run again.
+        assert "purge is INFEASIBLE" in str(exc), (
+            f"refused, but not because the embargo could not clean val_cal: {exc}"
+        )
+        return
 
     cal_dates = X_val_cal.index.get_level_values("date")
     n_overlap = int((cal_dates >= (test_start - embargo)).sum())
@@ -217,16 +225,24 @@ def test_v7_geometry_refuses_rather_than_keeping_valcal_unpurged():
     assert "353" in msg  # the embargo it could not satisfy
     assert "val_years=1" in msg
     assert "target_horizon_days=252" in msg
-    # The shortfall is advertised as MEASURED, so pin its sign: val_cal's
-    # earliest date sits PAST the cutoff, never before it. Flipping the
-    # subtraction leaves every other assertion in this file green.
+    # The shortfall is advertised as MEASURED, so pin the VALUE, not just the
+    # sign: check it against the span and cutoff the same message reports.
+    # Those come from separate expressions in the source, so this kills the
+    # subtraction flip, an off-by-k, and `min` -> `max` in one assertion --
+    # all three of which survive a sign-only check.
     m = re.search(r"earliest val_cal date is (-?\d+) days PAST the cutoff", msg)
     assert m is not None, f"shortfall not reported in the refusal: {msg}"
-    assert int(m.group(1)) > 0, (
-        f"shortfall reported as {m.group(1)} — val_cal starts AFTER the cutoff, "
-        f"so the gap must be positive; a negative value means the subtraction is "
-        f"the wrong way round"
+    span = re.search(r"val_cal spans (\S+)\.\.(\S+); the purge cutoff is (\S+) ", msg)
+    assert span is not None, f"val_cal span/cutoff not reported in the refusal: {msg}"
+    span_min, span_max, reported_cutoff = (pd.Timestamp(g) for g in span.groups())
+    assert span_min <= span_max
+    expected = (span_min - reported_cutoff).days
+    assert int(m.group(1)) == expected, (
+        f"shortfall reported as {m.group(1)} but the message's own span starts at "
+        f"{span_min.isoformat()} and its cutoff is {reported_cutoff.isoformat()}, "
+        f"a gap of {expected} days — the reported number is not the gap it names"
     )
+    assert expected > 0, "this fixture must put val_cal strictly past the cutoff"
 
 
 def test_purge_infeasible_error_is_a_valueerror():
@@ -304,9 +320,9 @@ def test_returned_y_series_match_their_own_x_frames():
     `_assert_val_cal_purged` verifies the pair it is handed, one line before
     the return. Swapping `y_val_es` and `y_val_cal` in the return statement
     therefore passes every check and still hands early stopping and the
-    calibration fit each other's labels — which is precisely the positional
-    miscalibration the post-condition exists to exclude. Nothing else in this
-    file unpacks a y-series, so nothing else can see it.
+    calibration fit each other's labels. Nothing else in this file INSPECTS a
+    returned y-series — the other call sites bind them with `*_` and discard
+    them — so this test, not the post-condition, is what excludes the swap.
     """
     cfg = EquitiesTrainerConfig(
         target_horizon_days=20,
@@ -400,11 +416,16 @@ def test_empty_valcal_before_the_purge_is_refused_with_its_own_message():
         t._walk_forward_split(feature_df, target)
 
     msg = str(exc.value)
+    # It must name the branch AND the mechanism, not just refuse.
     assert "EMPTY before" in msg
-    # It must NOT report a span or a shortfall it could not measure.
+    assert "60/40" in msg
+    assert "too few unique" in msg
+    assert "target_horizon_days=1" in msg  # the geometry rides along here too
+    # ...and it must NOT report a span or a shortfall it could not measure.
     assert "n/a" not in msg
     assert "0/0" not in msg
     assert "days PAST the cutoff" not in msg
+    assert "INFEASIBLE" not in msg  # that is the OTHER branch's verdict
 
 
 def test_postcondition_rejects_a_purge_that_did_not_purge():
