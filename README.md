@@ -579,7 +579,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1344 files, ~470K LOC |
+| Python source | ~1345 files, ~470K LOC |
 | R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 251 files (131 lib + 120 test, ~25K + ~26K LOC) |

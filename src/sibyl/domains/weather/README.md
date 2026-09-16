@@ -23,8 +23,20 @@ bundle. Every declared component must also load successfully; an unusable
 component cannot authorize its loader's fallback. Baseline rows require the same
 admission and a matching compact forecast memo, so legacy/static forecasts cannot
 be relabeled as verified observations. This change creates no production manifests or trained artifacts. The
-existing observation-extrema trainers are a separate prerequisite to repair;
-copying metadata onto their outputs is not a valid retrain.
+observation-extrema trainers remain research-only; copying metadata onto their
+outputs is not a valid retrain.
+
+`trainer.py` partitions whole dates before fitting bias and precipitation spread
+parameters. Early stopping and calibration use disjoint chronological dates;
+reported metrics describe uncalibrated model selection, not independent holdout
+skill. Both API trainers preserve the NWS/IEM observation channel and mark the
+historical forecast issue time unknown. `training_contract.py` stages a complete
+bundle into a fresh/empty output directory and writes supplied input rows, their
+hash, split dates and component hashes to `training_receipt.json`. This research
+receipt never authorizes compact targets or produces `weather_target_basis.json`.
+Use a new output path for each fit; existing models, calibrators and posteriors
+cannot be overwritten or inherited. An externally fitted bias has unknown fit
+dates and is refused by classifier training.
 
 Money settles from final venue YES/NO. CRPS additionally requires verified final
 `expiration_value`, matching the frozen prediction target. Neither METAR extrema

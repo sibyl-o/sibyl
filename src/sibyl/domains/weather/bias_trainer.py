@@ -1,7 +1,9 @@
 """Bootstrap bias corrections from historical forecast-observation pairs.
 
-Fetches historical GFS forecasts and NWS observations, computes per-city
-per-season bias statistics, and saves them for the prediction model.
+Fetches historical forecast aggregates and NWS/METAR extrema, computes per-city
+per-season research bias statistics and saves a fresh bundle. Original forecast
+issue times and final-report label products are unverified; this does not emit
+the compatibility manifest required by compact venue targets.
 
 Usage:
     import asyncio
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,6 +23,11 @@ from typing import Any
 from sibyl.domains.weather.data.bias_correction import BiasCorrector, _get_season
 from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
 from sibyl.domains.weather.data.openmeteo_fetcher import CITY_COORDS, OpenMeteoFetcher
+from sibyl.domains.weather.training_contract import (
+    fresh_artifact_directory,
+    require_fresh_output,
+    write_training_receipt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +61,7 @@ async def train_bias(
     """
     target_cities = cities or [c for c in CITY_COORDS if c not in _SKIP_CITIES]
     output_path = Path(output_dir)
-    output_path.mkdir(parents=True, exist_ok=True)
+    require_fresh_output(output_path)
 
     meteo = OpenMeteoFetcher()
     nws = NWSFetcher()
@@ -62,6 +70,7 @@ async def train_bias(
     pairs: dict[tuple[str, str], tuple[list[float], list[float]]] = {}
     total_fetched = 0
     skipped = 0
+    observations: list[dict] = []
 
     today = datetime.now(UTC).date()
 
@@ -86,11 +95,28 @@ async def train_bias(
 
                 # Need both forecast and observation for high temperature
                 if forecast.forecast_high_f is not None and obs.observed_high_f is not None:
+                    if not all(
+                        math.isfinite(value)
+                        for value in (forecast.forecast_high_f, obs.observed_high_f)
+                    ):
+                        raise ValueError("Weather bias training requires finite temperature pairs")
                     key = (city, season)
                     if key not in pairs:
                         pairs[key] = ([], [])
                     pairs[key][0].append(forecast.forecast_high_f)
                     pairs[key][1].append(obs.observed_high_f)
+                    observations.append(
+                        {
+                            "city": city,
+                            "target_date": target_date,
+                            "forecast_high_f": forecast.forecast_high_f,
+                            "observed_high_f": obs.observed_high_f,
+                            "forecast_date": "",
+                            "forecast_vintage": "unverified_historical_archive",
+                            "forecast_location_basis": forecast.location_basis,
+                            "observation_source": obs.source,
+                        }
+                    )
                     total_fetched += 1
                 else:
                     skipped += 1
@@ -99,9 +125,9 @@ async def train_bias(
         corrector = BiasCorrector()
         cities_trained = 0
 
-        for (city, season), (forecasts, observations) in pairs.items():
+        for (city, season), (forecasts, observed_values) in pairs.items():
             if len(forecasts) >= 5:  # Minimum samples for meaningful bias
-                corrector.train(city, forecasts, observations, season)
+                corrector.train(city, forecasts, observed_values, season)
                 cities_trained += 1
             else:
                 logger.info(
@@ -113,7 +139,14 @@ async def train_bias(
 
         # Save
         bias_path = output_path / "bias_corrections.json"
-        corrector.save(bias_path)
+        with fresh_artifact_directory(output_path) as staged:
+            corrector.save(staged / "bias_corrections.json")
+            write_training_receipt(
+                staged,
+                sorted(observations, key=lambda obs: (obs["target_date"], obs["city"])),
+                partitions={"fit": sorted({obs["target_date"] for obs in observations})},
+                metric_role="no_validation_metrics",
+            )
 
         summary = {
             "cities_trained": cities_trained,
@@ -122,6 +155,9 @@ async def train_bias(
             "output_path": str(bias_path),
             "n_days": n_days,
             "city_season_groups": len(pairs),
+            "training_scope": "research_only",
+            "compact_target_eligible": False,
+            "metric_role": "no_validation_metrics",
         }
         logger.info(
             "Bias training complete: %d city-season groups, %d pairs, %d skipped",

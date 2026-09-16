@@ -433,11 +433,11 @@ class TestTrainEndToEnd:
                 assert "auc" in result
                 assert "n_features" in result
 
-    def test_train_too_few_samples(self) -> None:
+    def test_train_too_few_samples(self, tmp_path) -> None:
         with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
             from sibyl.domains.weather.trainer import WeatherModelTrainer
 
-            trainer = WeatherModelTrainer()
+            trainer = WeatherModelTrainer(str(tmp_path))
             obs = [{"city": "CHI", "target_date": "2025-01-01"}]  # incomplete
             with pytest.raises(ValueError, match="Too few"):
                 trainer.train(obs)
@@ -780,7 +780,7 @@ class TestTrainFromApi:
                 assert "output_path" in result
                 assert Path(td, "bias_corrections.json").exists()
 
-    def test_train_from_api_too_few_observations(self) -> None:
+    def test_train_from_api_too_few_observations(self, tmp_path) -> None:
         """Raises ValueError when APIs return no valid data."""
         import asyncio
         from dataclasses import dataclass
@@ -828,7 +828,7 @@ class TestTrainFromApi:
             async def fake_close() -> None:
                 pass
 
-            trainer = WeatherModelTrainer()
+            trainer = WeatherModelTrainer(str(tmp_path))
 
             with (
                 patch(
@@ -854,7 +854,7 @@ class TestTrainFromApi:
                     )
 
     def test_train_bias_from_observations(self) -> None:
-        """_train_bias_from_observations groups by city/season and saves."""
+        """Bias is fitted in memory; publication waits for the complete bundle."""
         with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
             from sibyl.domains.weather.trainer import WeatherModelTrainer
 
@@ -863,16 +863,14 @@ class TestTrainFromApi:
                 obs = _make_observations(50)
                 trainer._train_bias_from_observations(obs)
 
-                bias_path = Path(td) / "bias_corrections.json"
-                assert bias_path.exists()
-
-                data = json.loads(bias_path.read_text())
+                assert not (Path(td) / "bias_corrections.json").exists()
+                data = trainer._bias_corrector._biases
                 # Should have entries for cities used
                 assert len(data) > 0
                 for city_data in data.values():
                     for season_data in city_data.values():
-                        assert "bias_mean" in season_data
-                        assert "bias_std" in season_data
+                        assert hasattr(season_data, "bias_mean")
+                        assert hasattr(season_data, "bias_std")
 
     def test_train_from_api_with_progress(self) -> None:
         """Progress callback is called during API-driven training."""

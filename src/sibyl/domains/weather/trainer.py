@@ -1,12 +1,12 @@
 """Weather XGBoost ensemble trainer — binary classification at strike offsets.
 
 Training pipeline:
-    1. Generate samples: for each (city, date) observation, create 14 training
+    1. Split complete observation dates before fitting any bias or spread parameters.
+    2. Generate samples: for each (city, date) observation, create 14 training
        examples — 7 strike offsets × 2 contract types (high/low). Label = 1 if
        actual temp exceeded the synthetic threshold.
-    2. Temporal split: date-based train/val split (no shuffling).
-    3. Three-way validation: val_es (60%) for early stopping, val_cal (40%)
-       for calibration. Calibrators never see training data.
+    3. Whole-date validation: val_es (60%) for early stopping, val_cal (40%)
+       for calibration. Metrics on val_es describe model selection, not a holdout.
     4. Sample weights: exponential decay with 90-day halflife.
     5. Train XGBClassifier with early stopping.
     6. Feature pruning: drop features below min_importance threshold.
@@ -39,6 +39,12 @@ from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
 from sibyl.domains.weather.data.openmeteo_fetcher import (
     CITY_COORDS,
     OpenMeteoFetcher,
+)
+from sibyl.domains.weather.training_contract import (
+    fresh_artifact_directory,
+    require_fresh_output,
+    valid_temperature_observations,
+    write_training_receipt,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,6 +82,7 @@ class WeatherModelTrainer:
     ) -> None:
         self._output_dir = Path(output_dir)
         self._bias_corrector = bias_corrector
+        self._injected_bias = bias_corrector is not None
 
     # ------------------------------------------------------------------
     # API-driven training (called from CLI)
@@ -92,9 +99,10 @@ class WeatherModelTrainer:
         """Fetch historical data from APIs and train the model.
 
         This is the entry point for CLI training. Fetches historical GFS
-        forecasts (what the model predicted at the time) and NWS observations
-        (what actually happened), merges them into observation dicts, trains
-        bias corrections, then trains the XGBoost model.
+        forecast aggregates and NWS/METAR extrema. The endpoint does not pin
+        original forecast issue times; observation extrema are not final-report
+        targets. These inputs only produce research artifacts with a receipt,
+        never a compact-target compatibility manifest.
 
         Args:
             n_days: Number of days of historical data to fetch.
@@ -105,6 +113,7 @@ class WeatherModelTrainer:
         Returns:
             Dict with training metrics and output_path.
         """
+        require_fresh_output(self._output_dir)
         target_cities = cities or [c for c in CITY_COORDS if c != "SFO"]
         today = datetime.now(UTC).date()
 
@@ -152,7 +161,11 @@ class WeatherModelTrainer:
                             {
                                 "city": city,
                                 "target_date": target_date,
-                                "forecast_date": forecast.forecast_date or target_date,
+                                # Historical endpoint does not pin the original issue time.
+                                "forecast_date": "",
+                                "forecast_vintage": "unverified_historical_archive",
+                                "forecast_location_basis": getattr(forecast, "location_basis", ""),
+                                "observation_source": getattr(obs, "source", "unverified"),
                                 "forecast_high_f": forecast.forecast_high_f,
                                 "forecast_low_f": forecast.forecast_low_f,
                                 "observed_high_f": obs.observed_high_f,
@@ -199,12 +212,6 @@ class WeatherModelTrainer:
             )
 
         if progress_cb:
-            progress_cb("Training bias corrections", 0.5)
-
-        # Train bias corrections from the same data
-        self._train_bias_from_observations(observations)
-
-        if progress_cb:
             progress_cb("Training XGBoost model", 0.55)
 
         # Train XGBoost
@@ -221,14 +228,15 @@ class WeatherModelTrainer:
         """Train per-city per-season bias corrections from observations.
 
         Groups observations by (city, season) and trains the BiasCorrector.
-        Saves bias_corrections.json to the output directory.
+        Only the training-date prefix may be supplied. Saving is deferred until
+        the complete bundle is ready.
         """
         from sibyl.domains.weather.data.bias_correction import (
             BiasCorrector,
             _get_season,
         )
 
-        bias = self._bias_corrector or BiasCorrector()
+        bias = BiasCorrector()
 
         # Group observations by (city, season)
         groups: dict[tuple[str, str], tuple[list[float], list[float]]] = {}
@@ -250,9 +258,6 @@ class WeatherModelTrainer:
         for (city, season), (forecasts, observed) in groups.items():
             bias.train(city, forecasts, observed, season)
 
-        # Save
-        self._output_dir.mkdir(parents=True, exist_ok=True)
-        bias.save(self._output_dir / "bias_corrections.json")
         self._bias_corrector = bias
 
         logger.info(
@@ -530,9 +535,9 @@ class WeatherModelTrainer:
         """Train XGBoost weather model from historical observations.
 
         Steps:
-            1. Generate samples (14 per observation)
-            2. Temporal split
-            3. Three-way val split (es=60%, cal=40%)
+            1. Validate complete observations and partition whole dates
+            2. Fit training-only bias, then generate synthetic thresholds
+            3. Three-way split by date (validation es=60%, cal=40%)
             4. Compute sample weights
             5. Train XGBClassifier
             6. Feature pruning + recalibration
@@ -551,32 +556,40 @@ class WeatherModelTrainer:
         """
         import xgboost as xgb
 
-        # Step 1: Generate samples
-        features_df, labels, dates, groups = self._generate_samples(observations)
-        if len(features_df) < 20:
-            raise ValueError(f"Too few samples ({len(features_df)}). Need ≥20.")
+        require_fresh_output(self._output_dir)
+        if self._injected_bias:
+            raise ValueError("Cannot verify the fit dates of an injected bias corrector")
+        if not 0 < val_fraction < 1:
+            raise ValueError("val_fraction must be between 0 and 1")
+        observations = valid_temperature_observations(observations)
+        if len(observations) < 2:
+            raise ValueError("Too few samples. Need at least two complete observations.")
+        unique_dates = sorted({obs["target_date"] for obs in observations})
+        n_train_dates = max(1, int(len(unique_dates) * (1 - val_fraction)))
+        validation_dates = unique_dates[n_train_dates:]
+        if len(validation_dates) < 2:
+            raise ValueError(
+                "Need at least two distinct validation dates for early stopping/calibration"
+            )
+        n_es_dates = max(1, int(len(validation_dates) * 0.6))
+        partitions = {
+            "train": unique_dates[:n_train_dates],
+            "early_stopping": validation_dates[:n_es_dates],
+            "calibration": validation_dates[n_es_dates:],
+        }
+        train_dates = set(partitions["train"])
+        training_observations = [o for o in observations if o["target_date"] in train_dates]
+        self._train_bias_from_observations(training_observations)
+        assert self._bias_corrector is not None
 
-        if progress_cb:
-            progress_cb("Generated samples", 0.1)
-
-        # Step 2: Group-aware temporal split (prevents leakage across offsets)
-        X_train, y_train, d_train, X_val, y_val, d_val = self._temporal_split(
-            features_df,
-            labels,
-            dates,
-            val_fraction,
-            groups=groups,
-        )
-
-        if len(X_val) < 10:
-            raise ValueError(f"Too few validation samples ({len(X_val)}). Need ≥10.")
-
-        # Step 3: Three-way val split
-        n_es = int(len(X_val) * 0.6)
-        X_val_es = X_val.iloc[:n_es]
-        y_val_es = y_val.iloc[:n_es]
-        X_val_cal = X_val.iloc[n_es:]
-        y_val_cal = y_val.iloc[n_es:]
+        # Fit preprocessing before sample expansion, using training labels only.
+        features_df, labels, dates, _groups = self._generate_samples(observations)
+        train_mask = dates.isin(partitions["train"])
+        es_mask = dates.isin(partitions["early_stopping"])
+        cal_mask = dates.isin(partitions["calibration"])
+        X_train, y_train, d_train = features_df[train_mask], labels[train_mask], dates[train_mask]
+        X_val_es, y_val_es = features_df[es_mask], labels[es_mask]
+        X_val_cal, y_val_cal = features_df[cal_mask], labels[cal_mask]
 
         if progress_cb:
             progress_cb("Split data", 0.2)
@@ -659,70 +672,83 @@ class WeatherModelTrainer:
         if progress_cb:
             progress_cb("Calibrated", 0.8)
 
-        # Save artifacts
-        self._output_dir.mkdir(parents=True, exist_ok=True)
+        # Publish together; never inherit stale optional components or a manifest.
+        with fresh_artifact_directory(self._output_dir) as output_path:
+            model.save_model(str(output_path / "xgb_model.json"))
 
-        model.save_model(str(self._output_dir / "xgb_model.json"))
+            with open(output_path / "feature_names.json", "w") as f:
+                json.dump(feature_names, f, indent=2)
 
-        with open(self._output_dir / "feature_names.json", "w") as f:
-            json.dump(feature_names, f, indent=2)
+            importance_dict = {
+                f: float(v)
+                for f, v in zip(
+                    feature_names,
+                    model.feature_importances_,
+                )
+            }
+            with open(output_path / "feature_importance.json", "w") as f:
+                json.dump(importance_dict, f, indent=2)
 
-        importance_dict = {
-            f: float(v)
-            for f, v in zip(
-                feature_names,
-                model.feature_importances_,
+            if venn_abers_data:
+                with open(output_path / "venn_abers.json", "w") as f:
+                    json.dump(venn_abers_data, f)
+
+            if beta_cal_data:
+                with open(output_path / "beta_cal.json", "w") as f:
+                    json.dump(beta_cal_data, f)
+
+            metadata = {
+                "n_observations": len(observations),
+                "n_samples": len(features_df),
+                "n_features_initial": len(features_df.columns),
+                "n_features_final": len(feature_names),
+                "val_fraction": val_fraction,
+                "halflife_days": 90.0,
+                "strike_offsets": self._STRIKE_OFFSETS,
+                "training_scope": "research_only",
+                "compact_target_eligible": False,
+                "metric_role": "model_selection_uncalibrated",
+                "hyperparams": params,
+                **{k: float(v) if isinstance(v, float) else v for k, v in metrics.items()},
+            }
+            with open(output_path / "metadata.json", "w") as f:
+                json.dump(metadata, f, indent=2)
+
+            # feature_schema.json — predict-time drift guard (Phase B #22, audit F3).
+            # Weather features are sparse by nature — GFS-Ensemble members drop out,
+            # bias-correction caches miss cities — so nullable=True is the natural
+            # policy here. The check still catches structural drift (missing feature
+            # NAMES) which is the bug class we care about.
+            from sibyl.models.feature_schema import (
+                FeatureSchema,
+                FeatureSpec,
+                write_feature_schema,
             )
-        }
-        with open(self._output_dir / "feature_importance.json", "w") as f:
-            json.dump(importance_dict, f, indent=2)
 
-        if venn_abers_data:
-            with open(self._output_dir / "venn_abers.json", "w") as f:
-                json.dump(venn_abers_data, f)
+            write_feature_schema(
+                output_path,
+                FeatureSchema(
+                    model_id=self._output_dir.name,
+                    model_version="2",
+                    features=[
+                        FeatureSpec(name=n, dtype="float", nullable=True) for n in feature_names
+                    ],
+                ),
+            )
 
-        if beta_cal_data:
-            with open(self._output_dir / "beta_cal.json", "w") as f:
-                json.dump(beta_cal_data, f)
+            # Learned precip sigma
+            precip_params = self._fit_precip_sigma(training_observations)
+            if precip_params:
+                with open(output_path / "precip_params.json", "w") as f:
+                    json.dump(precip_params, f, indent=2)
 
-        metadata = {
-            "n_observations": len(observations),
-            "n_samples": len(features_df),
-            "n_features_initial": len(features_df.columns),
-            "n_features_final": len(feature_names),
-            "val_fraction": val_fraction,
-            "halflife_days": 90.0,
-            "strike_offsets": self._STRIKE_OFFSETS,
-            **{k: float(v) if isinstance(v, float) else v for k, v in metrics.items()},
-        }
-        with open(self._output_dir / "metadata.json", "w") as f:
-            json.dump(metadata, f, indent=2)
-
-        # feature_schema.json — predict-time drift guard (Phase B #22, audit F3).
-        # Weather features are sparse by nature — GFS-Ensemble members drop out,
-        # bias-correction caches miss cities — so nullable=True is the natural
-        # policy here. The check still catches structural drift (missing feature
-        # NAMES) which is the bug class we care about.
-        from sibyl.models.feature_schema import (
-            FeatureSchema,
-            FeatureSpec,
-            write_feature_schema,
-        )
-
-        write_feature_schema(
-            self._output_dir,
-            FeatureSchema(
-                model_id=self._output_dir.name,
-                model_version="2",
-                features=[FeatureSpec(name=n, dtype="float", nullable=True) for n in feature_names],
-            ),
-        )
-
-        # Learned precip sigma
-        precip_params = self._fit_precip_sigma(observations)
-        if precip_params:
-            with open(self._output_dir / "precip_params.json", "w") as f:
-                json.dump(precip_params, f, indent=2)
+            self._bias_corrector.save(output_path / "bias_corrections.json")
+            write_training_receipt(
+                output_path,
+                observations,
+                partitions=partitions,
+                metric_role="model_selection_uncalibrated",
+            )
 
         if progress_cb:
             progress_cb("Saved artifacts", 1.0)
@@ -737,6 +763,9 @@ class WeatherModelTrainer:
         return {
             "output_path": str(self._output_dir),
             "n_features": len(feature_names),
+            "training_scope": "research_only",
+            "compact_target_eligible": False,
+            "metric_role": "model_selection_uncalibrated",
             **metrics,
         }
 
