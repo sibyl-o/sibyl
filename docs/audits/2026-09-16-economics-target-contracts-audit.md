@@ -161,10 +161,30 @@ validated period/optional-value narrowing.
 Full `just pre-push`, with `BASE_REF=a2b47911120e978723e5504d576c60a486207653`,
 passed Ruff, mypy (14 source files), pytest (**2548 passed, 101 skipped**),
 lock/config/portal/civil/wiring/docs/generated-map/workflow/session gates.
-The final optional OCaml leg is pending local runtime verification: an initial
-SDK lookup failure was resolved with the installed CLT SDK, then existing
-OpenSSL/libffi opt paths resolved stale versioned linker paths. No OCaml source
-or dependencies changed. The final runtime receipt will be recorded separately.
+The complete gate subsequently exited **0** on source checkpoint
+`a7f8b97923ba670d634ab85569df6e91f3245ba5`, including OCaml build/test and
+90 session-guard cases. Python again passed 2548 tests with 101 skips (17.26s).
+
+The OCaml environment needed the existing CLT SDK and stable Homebrew library
+paths; no source or dependency changes were necessary. The first runtime run
+passed 116 Alcotest suites (1535 cases) and failed only `sd_notify`'s Unix socket
+bind with sandbox EPERM. The approved unsandboxed gate rerun passed that entire
+three-case suite; Dune reused the previously successful same-source suites.
+No OCaml test was skipped to obtain the successful gate.
+
+The gate used the shared virtualenv, `UV_NO_SYNC=1`, a temporary UV cache,
+`UV_PROJECT_ENVIRONMENT=/Users/dro/rice/sibyl/.venv`, the worktree `PYTHONPATH`,
+CLT `DEVELOPER_DIR`, and:
+
+```bash
+SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+LIBRARY_PATH=$SDKROOT/usr/lib:/opt/homebrew/opt/openssl@3/lib:/opt/homebrew/opt/libffi/lib
+C_INCLUDE_PATH=$SDKROOT/usr/include
+BASE_REF=a2b47911120e978723e5504d576c60a486207653
+```
+
+Runtime receipt: `/private/tmp/sibyl-prepush-economics-successor-final-20260916.log`.
+This final receipt changes documentation only after the verified source checkpoint.
 
 ## Activation limits and remaining gaps
 
