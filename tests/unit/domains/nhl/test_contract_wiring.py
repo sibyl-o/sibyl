@@ -11,17 +11,29 @@ from sibyl.domains.nhl.parser import NHLContractParser
 
 
 @pytest.mark.parametrize(
-    "alias,canonical", [("TB", "TBL"), ("LA", "LAK"), ("NJ", "NJD"), ("SJ", "SJS")]
+    "alias,canonical,opponent",
+    [
+        ("TB", "TBL", "BOS"),
+        ("LA", "LAK", "BOS"),
+        ("NJ", "NJD", "BOS"),
+        ("SJ", "SJS", "BOS"),
+        ("TB", "TBL", "LAK"),
+        ("NJ", "NJD", "TBL"),
+        ("SJ", "SJS", "NJD"),
+        ("LA", "LAK", "SJS"),
+    ],
 )
 @pytest.mark.parametrize("is_home", [False, True])
-def test_game_contract_joins_features_and_settles_in_database_vocabulary(alias, canonical, is_home):
+def test_game_contract_joins_features_and_settles_in_database_vocabulary(
+    alias, canonical, opponent, is_home
+):
     from sibyl.cli.factory import _make_nhl_settler
 
-    away, home = ("BOS", alias) if is_home else (alias, "BOS")
+    away, home = (opponent, alias) if is_home else (alias, opponent)
     ticker = f"KXNHLGAME-26DEC10{away}{home}-{alias}"
     meta = NHLContractParser().parse(ticker)
     assert meta is not None
-    home_db, away_db = (canonical, "BOS") if is_home else ("BOS", canonical)
+    home_db, away_db = (canonical, opponent) if is_home else (opponent, canonical)
     assert (meta.extra["home_team"], meta.extra["away_team"]) == (home_db, away_db)
     assert meta.extra["team"] == canonical
     assert meta.extra["is_home"] is is_home
@@ -76,6 +88,34 @@ def test_total_and_puck_line_share_the_same_team_split(teams, away, home, suffix
     meta = NHLContractParser().parse(ticker)
     assert meta is not None
     assert (meta.extra["away_team"], meta.extra["home_team"]) == (away, home)
+
+
+@pytest.mark.parametrize(
+    "canonical,alias,normalized",
+    [("LAK", "TB", "TBL"), ("TBL", "NJ", "NJD"), ("NJD", "SJ", "SJS"), ("SJS", "LA", "LAK")],
+)
+@pytest.mark.parametrize("alias_is_home", [False, True])
+@pytest.mark.parametrize("market", ["away", "home", "PL-away", "PL-home", "TOTAL-O6.5"])
+def test_mixed_canonical_and_short_codes_have_one_game_identity(
+    canonical, alias, normalized, alias_is_home, market
+):
+    away, home = (canonical, alias) if alias_is_home else (alias, canonical)
+    away_db, home_db = (canonical, normalized) if alias_is_home else (normalized, canonical)
+    if market.startswith("TOTAL"):
+        suffix = market
+    else:
+        team = away if market.endswith("away") else home
+        suffix = f"PL-{team}-1.5" if market.startswith("PL") else team
+    metadata = NHLContractParser().parse(f"KXNHLGAME-26DEC10{away}{home}-{suffix}")
+    assert metadata is not None
+    assert (metadata.extra["away_team"], metadata.extra["home_team"]) == (away_db, home_db)
+    if not market.startswith("TOTAL"):
+        assert metadata.extra["is_home"] is market.endswith("home")
+
+
+@pytest.mark.parametrize("teams", ["LAKXYZ", "XYZTBL", "NJDABC", "ABCBOS"])
+def test_unknown_three_letter_game_team_is_not_a_valid_split(teams):
+    assert NHLContractParser().parse(f"KXNHLGAME-26DEC10{teams}-TOTAL-O6.5") is None
 
 
 @pytest.mark.parametrize(

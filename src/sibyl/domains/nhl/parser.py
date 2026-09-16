@@ -27,6 +27,7 @@ from __future__ import annotations
 import re
 
 from sibyl.domains.base import ContractMetadata, ContractParser
+from sibyl.domains.nhl.data.fetcher import TEAM_MAP
 
 # Prefixes for NHL contracts on Kalshi.
 NHL_GAME_PREFIX = "KXNHLGAME"
@@ -40,16 +41,14 @@ _KALSHI_TO_NHL = {"TB": "TBL", "LA": "LAK", "NJ": "NJD", "SJ": "SJS"}
 def _game_teams(blob: str) -> tuple[str, str] | None:
     """Split AWAY+HOME before normalizing; regex greed splits TBBOS as TBB/OS.
 
-    The four Kalshi aliases are the only two-letter NHL team codes. Checking
-    them also disambiguates totals, which have no named-team suffix.
+    Validate both normalized teams against the ingestion vocabulary. Length
+    alone mistakes LAK+TB for LA+KTB, including on totals with no team suffix.
     """
     blob = blob.upper()
     for cut in (2, 3):
         away, home = blob[:cut], blob[cut:]
-        if not all(len(team) == 3 or team in _KALSHI_TO_NHL for team in (away, home)):
-            continue
         away, home = _KALSHI_TO_NHL.get(away, away), _KALSHI_TO_NHL.get(home, home)
-        if away != home:
+        if away in TEAM_MAP and home in TEAM_MAP and away != home:
             return away, home
     return None
 

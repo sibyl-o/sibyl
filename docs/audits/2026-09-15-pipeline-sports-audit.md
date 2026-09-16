@@ -211,3 +211,31 @@ PYTHONPATH=/private/tmp/sibyl-pipeline-sports-20260915/src \
   tests/unit/execution/test_nfl_team_code_alias.py \
   tests/unit/scripts/test_retrain_sports_weekly.py -o addopts= -q --tb=short
 ```
+
+## Independent review follow-up — 2026-09-16
+
+The root review of initial head `7d57960b4d35df7405ad0349d0a961a46395069a`
+identified a remaining mixed-vocabulary ambiguity in `_game_teams`: `LAKTB`
+was accepted as `LA` + `KTB`, then normalized to `LAK` + `KTB`. The same fault
+affected `TBLNJ` and `NJDSJ`. Direct real-parser reproduction confirmed that a
+short-code moneyline/puck-line suffix could be rejected while totals retained
+the corrupted matchup. This finding came from the independent root review;
+the initial parser tests used BOS as the opposing canonical team and did not
+cover these overlapping prefixes.
+
+The helper now validates both normalized team codes against the existing
+ingestion `TEAM_MAP` in `domains/nhl/data/fetcher.py`; it no longer accepts an
+arbitrary three-letter fragment. Futures retain their existing vocabulary.
+Added regressions cover LAK/TB, TBL/NJ, NJD/SJ, and SJS/LA in both home/away
+orders, each moneyline side, each puck-line side, and totals. The actual
+feature/model/settler test also exercises the four mixed matchups, and unknown
+three-letter game codes are refused.
+
+Before correction, the expanded contract-wiring file returned **28 failed,
+50 passed**. After correction, the NHL domain suite plus factory NHL settlers,
+factory settlers, and sports prediction-contract tests returned **920 passed,
+1 existing event-loop deprecation warning in 6.04s**. Ruff check/format and
+`git diff --check` passed. The full broad command above was rerun after the
+follow-up: **2,638 passed, 2 existing MLB deprecation warnings in 20.60s**.
+These are source/fixture results, not evidence of deployment or new live
+settlement rows.
