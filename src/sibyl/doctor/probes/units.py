@@ -266,6 +266,64 @@ def _scope_prefix(scope: str) -> str:
     return "systemctl --user" if scope == "user" else "systemctl"
 
 
+class Reconciliation(NamedTuple):
+    """How much of a ``show`` answer went missing, and — best effort — which units."""
+
+    #: Requested units minus records accounted for. THE fact; 0 means complete.
+    shortfall: int
+    #: Requested names no record echoed. Best effort, NOT the shortfall: under
+    #: aliasing a name can appear here while its record did arrive (see
+    #: :func:`_reconcile`), which is exactly why it does not drive the verdict.
+    unnamed: list[str]
+    #: The request list, de-duplicated, in the order it was issued.
+    requested: list[str]
+
+
+def _reconcile(
+    requested: list[str],
+    answered_names: set[str],
+    named_records: int,
+    anomalies: ShowAnomalies,
+) -> Reconciliation:
+    """Reconcile units ASKED ABOUT against records the manager ACCOUNTED FOR.
+
+    THE `show` EXITED 0 — WHICH IS NOT THE SAME AS ANSWERING. A manager can
+    exit 0 having emitted fewer records than arguments, or none at all: on gmk,
+    ``systemctl --user show sibyl-dashboard.service --property=NoSuchProperty``
+    exits 0 with zero bytes. Before this check those blocks simply were not
+    there — an empty parse walked into ``_assess`` and came back out as
+    ``units_matching_prefix=0, units_running=0``, "no running daemon can eat
+    the host" from an instrument that saw no daemon at all (issue #2178).
+    ``anomalies`` cannot catch it: the splitter counts only what it WAS given,
+    and here the bytes never arrived.
+
+    COUNTED ON RECORDS, NOT ON NAMES, and that is the whole subtlety.
+    ``systemctl show`` emits exactly one record per argument, but the ``Id`` it
+    answers with is the unit's CANONICAL name — ask about an alias and you get
+    the target's ``Id`` back. Verbatim from gmk (2026-09-12)::
+
+        $ systemctl show default.target --property=Id --property=Names
+        Id=multi-user.target
+        Names=multi-user.target runlevel4.target runlevel2.target default.target runlevel3.target
+
+    A name-set difference would therefore call ``default.target`` "unanswered"
+    on a manager that answered it perfectly. Since ERROR pages here (``Severity``
+    ranks ERROR above CRITICAL and ``_UNATTENDED_FAIL_FROM`` is CRITICAL), that
+    is a false page — the #2178 defect pointed the other way. Counting records
+    is immune to it: the alias still produced its one record.
+
+    ``anomalies.unattributable`` blocks count as accounted for. They ARE records
+    the manager emitted; that they could not be placed is a separate fact, and
+    :meth:`UnitsProbe._unreadable_show_finding` already reports it. Without this
+    term one lost ``Id`` would be reported twice, as an anomaly AND as a hole.
+    """
+    unique = list(dict.fromkeys(requested))
+    accounted = named_records + anomalies.unattributable
+    shortfall = max(0, len(unique) - accounted)
+    unnamed = [name for name in unique if name not in answered_names] if shortfall else []
+    return Reconciliation(shortfall, unnamed, unique)
+
+
 def _gib(num_bytes: float) -> str:
     return f"{num_bytes / 1024**3:.2f} GiB"
 
@@ -514,8 +572,9 @@ class UnitsProbe:
                         "mem_available_kb": mem_available_kb,
                     },
                     inferred=(
-                        f"The {self._scope} manager answered, so this is a real zero "
-                        f"IN THE {self._scope.upper()} SCOPE. It is not a fact about the "
+                        f"The {self._scope} manager answered and listed "
+                        f"{services_listed} service(s), none matching {list(self._prefixes)} "
+                        f"— a zero IN THE {self._scope.upper()} SCOPE. It is not a fact about the "
                         f"host: the {other} manager was not read, and the two have "
                         "separate unit namespaces — on gmk sibyl-dashboard.service is "
                         "active/running under --user and LoadState=not-found under "
@@ -557,22 +616,10 @@ class UnitsProbe:
             ]
 
         units, anomalies = self._parse_show(shown.stdout)
-        # THE `show` ANSWERED rc=0 — WHICH IS NOT THE SAME AS ANSWERING.
-        # A manager can return exit 0 with fewer records than units asked for,
-        # or with none at all (real and reproducible: `systemctl --user show
-        # <unit> --property=NoSuchProperty` on gmk answers rc=0 with zero bytes;
-        # a manager racing `list-units`, or partially hung, does the same for a
-        # real property list). Before this reconciliation those blocks simply
-        # were not there: `units == []` walked into `_assess` and came out as
-        # "units_matching_prefix=0, units_running=0" with no anomaly — "no
-        # running daemon can eat the host", from an instrument that saw no
-        # daemon at all (issue #2178). `anomalies` cannot catch it: the splitter
-        # only counts what it WAS given, and here the bytes never arrived.
-        answered = {u.unit for u in units}
-        unanswered = [name for name in unit_names if name not in answered]
         findings = self._assess(units, mem_total_kb, mem_available_kb, services_listed, anomalies)
-        if unanswered:
-            findings.insert(0, self._unanswered_finding(unanswered, unit_names))
+        recon = _reconcile(unit_names, {u.unit for u in units}, len(units), anomalies)
+        if recon.shortfall:
+            findings.insert(0, self._unanswered_finding(recon))
         return findings
 
     # ------------------------------------------------------------------
@@ -846,30 +893,33 @@ class UnitsProbe:
             ),
         )
 
-    def _unanswered_finding(self, unanswered: list[str], requested: list[str]) -> Finding:
-        """Units asked about that the manager never named back. ERROR, naming the scope.
+    def _unanswered_finding(self, recon: Reconciliation) -> Finding:
+        """Units asked about that the manager produced no record for. ERROR, naming the scope.
 
-        Deliberately not WARN, for the reason spelled out in
-        :meth:`_unreadable_show_finding`: the unattended CLI exits 0 below
-        CRITICAL, and the condition here is "this many daemons are absent from
-        every number on this page". An absent unit and an idle one are
-        indistinguishable once they are both rendered as a missing row, which
-        is the whole of issue #2178.
+        ERROR, and ERROR is the severity that PAGES here. :class:`Severity` ranks
+        ``ERROR = 4`` deliberately ABOVE ``CRITICAL = 3`` ("a confirmed fire is
+        information; a broken instrument means you have none"), and
+        ``cli/doctor_cli.py`` softens the exit code only *below*
+        ``_UNATTENDED_FAIL_FROM = Severity.CRITICAL`` — so WARN exits 0
+        unattended and ERROR does not. WARN would therefore leave "this many
+        daemons are absent from every number on this page" as a yellow line
+        nobody is woken for, and an absent unit renders exactly like an idle
+        one, which is the whole of issue #2178.
 
         The scope rides in ``measured`` and in the headline because it is the
         first thing a reader needs: the same unit name answers differently in
         the two managers, so "0 of 3 answered" is meaningless without saying
         which manager was asked.
         """
-        total = len(requested)
-        vanished_entirely = len(unanswered) == total
+        total = len(recon.requested)
+        answered = total - recon.shortfall
         headline = (
-            f"{self._scope} scope: systemctl show returned NO units for "
+            f"{self._scope} scope: systemctl show returned NO records for "
             f"{_count(total, 'unit')} asked about"
-            if vanished_entirely
+            if answered == 0
             else (
-                f"{self._scope} scope: systemctl show named only "
-                f"{total - len(unanswered)} of {_count(total, 'unit')} asked about"
+                f"{self._scope} scope: systemctl show accounted for only "
+                f"{answered} of {_count(total, 'unit')} asked about"
             )
         )
         return Finding(
@@ -879,38 +929,42 @@ class UnitsProbe:
             measured={
                 "scope": self._scope,
                 "show_units_requested": total,
-                "show_units_answered": total - len(unanswered),
-                "show_units_unanswered": len(unanswered),
-                # Bounded: an incident page is read fast and this list can be
-                # hundreds long. The COUNT above is the complete fact.
-                "unanswered_units": sorted(unanswered)[:20],
-                "unanswered_units_truncated": max(0, len(unanswered) - 20),
+                "show_units_accounted_for": answered,
+                "show_units_unaccounted_for": recon.shortfall,
+                # BEST EFFORT, and not necessarily `show_units_unaccounted_for`
+                # long: a unit answered under a canonical Id different from the
+                # name asked for lands here while its record DID arrive. The
+                # count above is the fact; this is the lead to follow.
+                # Bounded because an incident page is read fast.
+                "unnamed_units_best_effort": sorted(recon.unnamed)[:20],
+                "unnamed_units_truncated": max(0, len(recon.unnamed) - 20),
                 "command": f"{self._scope_prefix()} show <units> -p Id -p MemoryCurrent ...",
             },
             inferred=(
                 f"The {self._scope} manager exited 0, so this is not a command failure "
-                "— it is an answer with holes in it. show_units_unanswered units are "
-                "UNMEASURED: they are absent from units_matching_prefix, from "
-                "units_running and from every per-unit finding below, and an absent "
-                "unit renders exactly like an idle one. Do not read any count on this "
-                "page as a census until this is zero."
+                "— it is an answer with holes in it. show_units_requested minus the "
+                "records it produced leaves show_units_unaccounted_for units UNMEASURED: "
+                "absent from units_matching_prefix, from units_running and from every "
+                "per-unit finding below, and an absent unit renders exactly like an idle "
+                "one. Do not read any count on this page as a census until this is zero."
             ),
             remedy=(
                 f"Re-run the same read by hand — `{self._scope_prefix()} show "
-                "<the unit names> -p Id -p ActiveState -p SubState` — and compare the "
-                "Id lines with the names asked for. If the units answer by hand, the "
+                "<the unit names> -p Id -p ActiveState -p SubState` — and count the Id "
+                "lines against the names asked for. If the count matches by hand, the "
                 "manager was mid-transaction or racing list-units during the probe; if "
-                "they answer LoadState=not-found, this scope genuinely does not have "
-                "them and the twin scope is where they live."
+                "a name answers LoadState=not-found, this scope has no such unit loaded "
+                "and the twin scope is where to look for it."
             ),
         )
 
     def _unreadable_show_finding(self, anomalies: ShowAnomalies, units_matching: int) -> Finding:
         """Output this parser could not place. ERROR, because the instrument is blind here.
 
-        Deliberately not WARN. `cli/doctor_cli.py` sets
-        ``_UNATTENDED_FAIL_FROM = Severity.CRITICAL``, so a WARN exits 0 and
-        pages nobody — and the condition here is precisely "some daemon is
+        Deliberately not WARN. ``Severity`` ranks ``ERROR = 4`` above
+        ``CRITICAL = 3``, and `cli/doctor_cli.py` softens the exit code only
+        BELOW ``_UNATTENDED_FAIL_FROM = Severity.CRITICAL`` — so a WARN exits 0 and
+        pages nobody while this ERROR does not — and the condition here is precisely "some daemon is
         missing from, or misfiled in, every memory count on this page". Per
         :class:`~sibyl.doctor.probe.Severity`, that is the thermometer breaking,
         not the system being on fire, which is what ERROR means.

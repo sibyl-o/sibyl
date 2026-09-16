@@ -1082,9 +1082,9 @@ class TestAnswerWithHoles:
         )
         err = errors[0]
         assert err.measured["show_units_requested"] == 2
-        assert err.measured["show_units_answered"] == 0
-        assert err.measured["show_units_unanswered"] == 2
-        assert err.measured["unanswered_units"] == [
+        assert err.measured["show_units_accounted_for"] == 0
+        assert err.measured["show_units_unaccounted_for"] == 2
+        assert err.measured["unnamed_units_best_effort"] == [
             "sibyl-dashboard.service",
             "sibyl-paper-mlb.service",
         ]
@@ -1122,8 +1122,8 @@ class TestAnswerWithHoles:
         err = by_severity(probe.run(), Severity.ERROR)[0]
 
         assert err.measured["show_units_requested"] == 2
-        assert err.measured["show_units_answered"] == 1
-        assert err.measured["unanswered_units"] == ["sibyl-paper-mlb.service"]
+        assert err.measured["show_units_accounted_for"] == 1
+        assert err.measured["unnamed_units_best_effort"] == ["sibyl-paper-mlb.service"]
         assert "only 1 of 2 units" in err.headline
 
     def test_error_not_warn_because_warn_exits_zero_unattended(self, tmp_path):
@@ -1132,7 +1132,7 @@ class TestAnswerWithHoles:
         A WARN here would exit 0 and page nobody about a census with a hole in it.
         """
         probe, _ = make_probe(tmp_path, listing=self.LISTING, show="")
-        holes = [f for f in probe.run() if "show_units_unanswered" in f.measured]
+        holes = [f for f in probe.run() if "show_units_unaccounted_for" in f.measured]
 
         assert [f.severity for f in holes] == [Severity.ERROR]
 
@@ -1152,7 +1152,7 @@ class TestAnswerWithHoles:
 
         findings = probe.run()
 
-        assert not [f for f in findings if "show_units_unanswered" in f.measured]
+        assert not [f for f in findings if "show_units_unaccounted_for" in f.measured]
         assert not by_severity(findings, Severity.ERROR)
 
     def test_the_hole_is_reported_before_the_numbers_it_undermines(self, tmp_path):
@@ -1165,7 +1165,7 @@ class TestAnswerWithHoles:
 
         findings = probe.run()
 
-        assert "show_units_unanswered" in findings[0].measured, (
+        assert "show_units_unaccounted_for" in findings[0].measured, (
             "the host finding's units_running would otherwise be read first"
         )
 
@@ -1274,3 +1274,81 @@ class TestEveryFindingNamesItsScope:
             "a zero in one manager is not a fact about the host"
         )
         assert "systemctl --user list-units" in (note.remedy or "")
+
+
+class TestReconcilingOnRecordsNotNames:
+    """A name the manager answers under a DIFFERENT `Id` is answered, not missing.
+
+    Found by the PR #2200 panel (4 of 6 legs), and the mechanism is real —
+    verbatim from gmk, 2026-09-12::
+
+        $ systemctl show default.target --property=Id --property=Names
+        Id=multi-user.target
+        Names=multi-user.target runlevel4.target ... default.target ...
+
+    `systemctl show <alias>` answers with the CANONICAL `Id`. A reconciliation
+    that differenced NAME SETS would call the alias unanswered on a manager that
+    answered it perfectly — and this finding is ERROR, which pages (`Severity`
+    ranks ERROR above CRITICAL and `_UNATTENDED_FAIL_FROM` is CRITICAL). That is
+    #2178's defect pointed the other way: an instrument crying wolf.
+
+    Not currently reachable on gmk — measured the same day, 258/258 and 469/469
+    requested names matched a returned `Id` in the two scopes, and no sibyl unit
+    file declares `Alias=`. Pinned anyway, because the next alias is a rename
+    away and nothing else in the suite would notice.
+    """
+
+    def test_an_alias_answering_under_its_canonical_id_is_not_a_hole(self, tmp_path):
+        probe, _ = make_probe(
+            tmp_path,
+            listing=list_line("sibyl-alias.service"),
+            # One unit asked about, one record back — but under another name.
+            show=show_block("sibyl-canonical.service", current="1048576"),
+        )
+
+        findings = probe.run()
+
+        assert not [f for f in findings if "show_units_unaccounted_for" in f.measured], (
+            "the manager produced a record for the one unit asked about; calling that "
+            "a hole would page an operator about a healthy manager"
+        )
+        assert not by_severity(findings, Severity.ERROR)
+
+    def test_a_record_the_parser_could_not_place_is_not_counted_twice(self, tmp_path):
+        """An unattributable block IS a record — the anomaly finding owns it.
+
+        Without the `anomalies.unattributable` term the same lost `Id` would be
+        reported as a parse anomaly AND as a missing unit, and the headline
+        would claim the manager produced fewer records than it did.
+        """
+        headless = "MainPID=11\nMemoryCurrent=1024\nMemoryMax=infinity\n\n"
+        probe, _ = make_probe(
+            tmp_path,
+            listing="\n".join([list_line("sibyl-a.service"), list_line("sibyl-b.service")]),
+            show=headless + show_block("sibyl-a.service", current="1048576"),
+        )
+
+        findings = probe.run()
+
+        assert findings[0].measured["show_records_unattributable"] == 1
+        assert not [f for f in findings if "show_units_unaccounted_for" in f.measured], (
+            "two records arrived for two units asked about; one was unplaceable, "
+            "which the anomaly finding already reports"
+        )
+
+    def test_the_best_effort_name_list_is_bounded_and_says_how_much_it_dropped(self, tmp_path):
+        """21 missing units: 20 listed, the 21st counted. The COUNT is the fact."""
+        names = [f"sibyl-d{i:02d}.service" for i in range(21)]
+        probe, _ = make_probe(
+            tmp_path,
+            listing="\n".join(list_line(n) for n in names),
+            show="",
+        )
+
+        err = by_severity(probe.run(), Severity.ERROR)[0]
+
+        assert err.measured["show_units_requested"] == 21
+        assert err.measured["show_units_unaccounted_for"] == 21
+        assert len(err.measured["unnamed_units_best_effort"]) == 20
+        assert err.measured["unnamed_units_truncated"] == 1
+        assert err.measured["unnamed_units_best_effort"] == sorted(names)[:20]

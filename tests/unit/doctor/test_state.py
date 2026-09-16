@@ -1564,7 +1564,8 @@ class TestShowAnsweredWithHoles:
 
         assert finding.severity is Severity.ERROR
         assert finding.measured["unanswered_count"] == 2
-        assert finding.measured["unanswered_units_by_scope"] == {
+        assert finding.measured["show_units_unaccounted_for_by_scope"] == {"user": 2}
+        assert finding.measured["unnamed_units_by_scope_best_effort"] == {
             "user": ["sibyl-dashboard.service", "sibyl-paper-mlb.service"]
         }
         assert "INCOMPLETE" in finding.headline
@@ -1579,7 +1580,8 @@ class TestShowAnsweredWithHoles:
         ).run()[0]
 
         assert finding.severity is Severity.ERROR
-        assert finding.measured["unanswered_units_by_scope"] == {
+        assert finding.measured["show_units_unaccounted_for_by_scope"] == {"user": 1}
+        assert finding.measured["unnamed_units_by_scope_best_effort"] == {
             "user": ["sibyl-paper-mlb.service"]
         }
         assert finding.measured["user_units"] == 1
@@ -1608,7 +1610,8 @@ class TestShowAnsweredWithHoles:
 
         assert finding.severity is Severity.OK
         assert finding.measured["unanswered_count"] == 0
-        assert finding.measured["unanswered_units_by_scope"] == {}
+        assert finding.measured["show_units_unaccounted_for_by_scope"] == {}
+        assert finding.measured["unnamed_units_by_scope_best_effort"] == {}
         assert finding.measured["user_units"] == 2
 
 
@@ -1681,3 +1684,66 @@ class TestCarriageReturns:
             "text=True must keep decoding with universal newlines — the probes' "
             "_default_runner relies on it"
         )
+
+
+class TestNotFoundIsAnsweredNotMissing:
+    """A `LoadState=not-found` record is a record. It is NOT a hole.
+
+    The PR #2200 panel's sharpest test-gap finding: drop `| set(result.not_found)`
+    from the reconciliation and every not-found unit becomes a fake hole, yet
+    `TestScopesDisagree` stays green — because `_not_found_clause` rides the
+    unanswered branch too, so the strings it asserts still appear. This class is
+    the control that mutation now fails.
+    """
+
+    def probe_with_dangling(self, scope: str, names: list[str]) -> StateProbe:
+        systemd = DanglingReference(
+            dangling={scope: names},
+            system=[],
+            user=[running("sibyl-dashboard.service", 2902384)],
+        )
+        return StateProbe(
+            sections=("units",),
+            runner=systemd,
+            read_text=FakeFiles({ENV_FILE: "SIBYL_A=1\n"}),
+            registry_factory=FakeRegistry,
+            dl_count_fn=lambda: 0,
+            db=FakeDb(),
+            fomc_dates=FOMC,
+            now_fn=lambda: NOW,
+            hostname="testhost",
+            env_file=ENV_FILE,
+            proc_root=PROC,
+        )
+
+    def test_a_dangling_unit_is_reported_as_not_found_and_never_as_a_hole(self):
+        finding = self.probe_with_dangling("system", ["sibyl-dashboard.service"]).run()[0]
+
+        assert finding.measured["load_state_not_found_by_scope"] == {
+            "system": ["sibyl-dashboard.service"]
+        }
+        assert finding.measured["unanswered_count"] == 0, (
+            "the manager PRODUCED a record for it — saying 'this scope has no unit "
+            "loaded for it' and 'the manager never answered' are different facts"
+        )
+        assert finding.measured["show_units_unaccounted_for_by_scope"] == {}
+        assert finding.severity is Severity.OK
+        assert "INCOMPLETE" not in finding.headline
+
+    def test_the_requested_count_reconciles_against_records(self):
+        """`requested == records accounted for + shortfall`, per scope.
+
+        The one arithmetic a reader can redo from `measured` alone.
+        """
+        finding = self.probe_with_dangling("system", ["sibyl-dashboard.service"]).run()[0]
+        m = finding.measured
+
+        for scope in ("system", "user"):
+            requested = m["show_units_requested_by_scope"].get(scope, 0)
+            units = len([r for r in m["units"] if r["scope"] == scope])
+            not_found = len(m["load_state_not_found_by_scope"].get(scope, []))
+            shortfall = m["show_units_unaccounted_for_by_scope"].get(scope, 0)
+            assert requested == units + not_found + shortfall, (
+                f"{scope}: {requested} requested != {units} units + {not_found} "
+                f"not-found + {shortfall} unaccounted for"
+            )
