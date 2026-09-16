@@ -1,4 +1,4 @@
-"""Load trained models from the Sibyl model registry for serving."""
+"""Load trained models from local artifacts for serving."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ class ModelHandle:
     framework: str  # "pytorch", "xgboost"
     device: str = "cpu"
     load_time_ms: int = 0
+    artifact_dir: str = ""
 
     def predict(
         self,
@@ -86,16 +87,26 @@ class ModelLoader:
         start = time.monotonic()
 
         # Find model directory
-        model_dir = self._resolve_dir(domain, model_name, version)
+        model_dir = self._resolve_dir(domain, model_name, version).resolve(strict=True)
 
         # Check for serving manifest
         manifest_path = model_dir / "serving_manifest.json"
         framework = "pytorch"
+        loaded_version = ""  # A requested label or directory name is not artifact identity.
         if manifest_path.exists():
             from sibyl.serving.manifest import ServingManifest
 
             manifest = ServingManifest.load(manifest_path)
+            if manifest.domain != domain or manifest.model_name != model_name:
+                raise ValueError(f"Serving manifest identity mismatch in {model_dir}")
+            if not isinstance(manifest.version, str) or not manifest.version.strip():
+                raise ValueError(f"Serving manifest version missing in {model_dir}")
+            if version and manifest.version != version:
+                raise ValueError(
+                    f"Serving manifest version {manifest.version!r} does not match {version!r}"
+                )
             framework = manifest.framework
+            loaded_version = manifest.version
         elif (model_dir / "model.json").exists():
             framework = "xgboost"
 
@@ -122,10 +133,11 @@ class ModelLoader:
             model=model,
             model_name=model_name,
             domain=domain,
-            version=version,
+            version=loaded_version,
             framework=framework,
             device=device,
             load_time_ms=elapsed_ms,
+            artifact_dir=str(model_dir),
         )
 
     @staticmethod
@@ -152,14 +164,14 @@ class ModelLoader:
 
     def _resolve_dir(self, domain: str, model_name: str, version: str) -> Path:
         """Resolve model directory path."""
-        # Try domain subdirectory first (e.g., models/crypto_v11/tft/)
-        candidates = [
-            self._base_dir / f"{domain}_{version}" / model_name if version else None,
-            self._base_dir / domain / model_name,
-            self._base_dir / model_name,
-        ]
+        # An explicit version may never silently select an unversioned artifact.
+        candidates = (
+            [self._base_dir / f"{domain}_{version}" / model_name]
+            if version
+            else [self._base_dir / domain / model_name, self._base_dir / model_name]
+        )
         for cand in candidates:
-            if cand is not None and cand.exists():
+            if cand.is_dir():
                 return cand
         raise FileNotFoundError(
             f"Model not found: {domain}/{model_name}/{version} in {self._base_dir}"

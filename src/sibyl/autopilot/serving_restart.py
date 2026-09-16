@@ -90,11 +90,17 @@ def _host_mutation_refused_under_test(runner: Callable[..., object] | None) -> b
 
 @dataclass
 class RestartOutcome:
-    """What the restart attempt did — recorded in the promotion's audit line."""
+    """Command receipts, not evidence that a process restarted or loaded a model.
+
+    ``restarted`` remains empty for compatibility: try-restart returning zero
+    also means a stopped unit accepted a no-op. No runtime identity probe is
+    available here to establish restart completion or serving confirmation.
+    """
 
     domain: str
     attempted: tuple[str, ...] = ()
     restarted: list[str] = field(default_factory=list)
+    accepted_requests: list[str] = field(default_factory=list)
     skipped_reason: str | None = None
     errors: list[str] = field(default_factory=list)
 
@@ -103,6 +109,8 @@ class RestartOutcome:
             "domain": self.domain,
             "attempted": list(self.attempted),
             "restarted": self.restarted,
+            "accepted_requests": self.accepted_requests,
+            "serving_confirmed": False,
             "skipped_reason": self.skipped_reason,
             "errors": self.errors,
         }
@@ -153,7 +161,7 @@ def try_restart_serving(
         # the promotion log would claim success. `try-restart` is a no-op on a
         # unit that is not running, so attempting the second scope costs one
         # cheap call and can never start something that was stopped.
-        bounced_any = False
+        accepted_any = False
         for argv in (
             ["systemctl", "--user", "try-restart", unit],
             ["sudo", "-n", "systemctl", "try-restart", unit],
@@ -164,14 +172,14 @@ def try_restart_serving(
                 out.errors.append(f"{unit} ({argv[0]}): {exc}")
                 continue
             if getattr(proc, "returncode", 1) == 0:
-                out.restarted.append(f"{unit} ({argv[0]})")
-                bounced_any = True
-                logger.info("promotion restart: bounced %s (%s)", unit, argv[0])
-        if not bounced_any:
+                out.accepted_requests.append(f"{unit} ({argv[0]})")
+                accepted_any = True
+                logger.info("promotion restart: request accepted for %s (%s)", unit, argv[0])
+        if not accepted_any:
             # Not necessarily a problem: the unit may legitimately be stopped
             # or absent in both scopes. Visible, not alarming.
             logger.info(
-                "promotion restart: %s not restarted (stopped or absent in both scopes)",
+                "promotion restart: no request accepted for %s",
                 unit,
             )
     return out
@@ -200,4 +208,4 @@ def restart_after_promotion(domain: str, *, dry_run: bool = False) -> dict[str, 
         return try_restart_serving(domain, dry_run=dry_run).as_dict()
     except BaseException as exc:  # noqa: BLE001 — SAFETY: a promotion is already durable
         logger.warning("promotion serving-restart failed for %s: %r", domain, exc, exc_info=True)
-        return {"domain": domain, "restart_error": repr(exc)}
+        return {"domain": domain, "restart_error": repr(exc), "serving_confirmed": False}

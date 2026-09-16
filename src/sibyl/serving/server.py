@@ -194,6 +194,7 @@ class ModelServingServer:
                 "device": h.device,
                 "framework": h.framework,
                 "load_time_ms": h.load_time_ms,
+                "artifact_dir": h.artifact_dir,
                 "status": "loaded",
             }
             for h in self._models.values()

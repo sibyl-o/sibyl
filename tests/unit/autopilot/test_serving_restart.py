@@ -27,6 +27,19 @@ def _ok(returncode: int = 0) -> MagicMock:
 
 
 class TestRestartSemantics:
+    def test_successful_noop_is_accepted_but_not_a_confirmed_restart(self):
+        """A stopped unit accepts try-restart without starting a process."""
+        out = try_restart_serving(
+            "mlb", runner=lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", "")
+        )
+        assert out.restarted == []
+        receipt = out.as_dict()
+        assert receipt["accepted_requests"] == [
+            "sibyl-paper-mlb.service (systemctl)",
+            "sibyl-paper-mlb.service (sudo)",
+        ]
+        assert receipt["serving_confirmed"] is False
+
     def test_uses_try_restart_never_restart(self):
         """`try-restart` is a no-op on a stopped unit — a promotion must never
         START a daemon an operator deliberately stopped."""
@@ -65,10 +78,11 @@ class TestRestartSemantics:
 
         out = try_restart_serving("nhl", runner=runner)
         assert [c[0] for c in calls] == ["systemctl", "sudo"], "second scope was skipped"
-        assert out.restarted == [
+        assert out.accepted_requests == [
             "sibyl-paper-nhl.service (systemctl)",
             "sibyl-paper-nhl.service (sudo)",
-        ], "each scope that actually bounced must be recorded separately"
+        ], "each scope that accepted the request must be recorded separately"
+        assert out.restarted == []
 
     def test_falls_back_to_system_scope(self):
         """mlb ships system-scope while nhl/nfl are user-scope — trying both
@@ -80,7 +94,8 @@ class TestRestartSemantics:
             return _ok(0 if argv[0] == "sudo" else 1)
 
         out = try_restart_serving("mlb", runner=runner)
-        assert out.restarted == ["sibyl-paper-mlb.service (sudo)"]
+        assert out.accepted_requests == ["sibyl-paper-mlb.service (sudo)"]
+        assert out.restarted == []
         assert [c[0] for c in calls] == ["systemctl", "sudo"]
         assert "-n" in calls[1], "sudo must be non-interactive"
 
@@ -145,7 +160,7 @@ class TestHostMutationGuard:
 
     def test_guard_does_not_fire_when_a_runner_is_injected(self):
         out = try_restart_serving("mlb", runner=lambda argv, **kw: _ok())
-        assert out.restarted == [
+        assert out.accepted_requests == [
             "sibyl-paper-mlb.service (systemctl)",
             "sibyl-paper-mlb.service (sudo)",
         ]
@@ -187,6 +202,7 @@ class TestPromotionBoundaryNeverReversesAPromotion:
         monkeypatch.setattr(mod, "try_restart_serving", explode)
         out = mod.restart_after_promotion("mlb")
         assert "restart_error" in out, "the failure must be recorded, never silent"
+        assert out["serving_confirmed"] is False
 
     def test_sports_promotion_imports_the_boundary_not_the_raw_helper(self):
         """Regression pin: the sports path originally called the raw helper.
