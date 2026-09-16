@@ -192,8 +192,10 @@ let parse_position_with_class (pos_json : Yojson.Safe.t)
     position there is, and dropping it silently turns a dirty account into an
     empty list, which the pre-flight would then read as proof of cleanliness.
 
-    Keeping the row with [None] in the first slot is what lets the guard count
-    it. Exposed as a top-level for unit testing. *)
+    The [None] in the first slot is not itself what the guard reads — it reads
+    the asset_class in the SECOND, via [Preflight.manages_asset_class]. What
+    the [None] does is stop the row being dropped, so that asset_class is still
+    there to be counted. Exposed as a top-level for unit testing. *)
 let parse_position_row (pos_json : Yojson.Safe.t)
   : position option * string option =
   let asset_class =
@@ -201,11 +203,16 @@ let parse_position_row (pos_json : Yojson.Safe.t)
   in
   (parse_position pos_json, asset_class)
 
-(** The /v2/positions JSON array as one row per element — LOSSLESS, so
-    [List.length (position_rows_of_json j) = List.length (to_list j)] always.
+(** The /v2/positions JSON array as one row per element: LENGTH-PRESERVING —
+    [List.length (position_rows_of_json j) = List.length (to_list j)] whenever
+    it returns. It is [List.map], so it can never drop or duplicate a row; it
+    CAN raise, exactly where [parse_position] already did (a non-array body, a
+    malformed [qty]/price, a non-string [asset_class]), and the caller's [try]
+    then turns that into a Fatal read error — an [Error], never a short list.
+    Fail-closed for the guard either way: an [Error] is [`Unavailable].
 
-    Pure and exposed so the losslessness is testable: the fetch below is an
-    async network call no unit test can drive, and "does this mapping drop
+    Pure and exposed so the length-preservation is testable: the fetch below is
+    an async network call no unit test can drive, and "does this mapping drop
     rows?" is exactly the property the startup guard depends on. *)
 let position_rows_of_json (json : Yojson.Safe.t)
   : (position option * string option) list =

@@ -106,22 +106,47 @@ let startup_verdict ~asset_classes ~allow_override : [ `Ok | `Trip of string ] =
 
     This lives here, not at the call site, because it is the one place where
     the fail-open/fail-closed distinction is physically made, and a call site
-    is not test-reachable. The type does the rest of the work: the argument is
-    a list of rows whose first component is an ['a option] — the LOSSLESS row
-    shape, one entry per row the broker returned, parsed or not — so the
-    engine's separate fail-open list (whose rows are already-parsed, and which
-    is [] on a failed read) cannot be passed here without a type error.
+    in a [bin] is not test-reachable.
 
-    That matters because the two are one edit apart. Substituting the fail-open
-    list would make every failed broker read look like a verified empty account
-    and clear the latch on an Alpaca outage — the #1848 bug inverted into a
-    safety hole. *)
+    What the argument type buys, precisely: rows whose first component is an
+    ['a option] are the LOSSLESS shape — one entry per row the broker returned,
+    parsed or not — so handing this the engine's fail-open list (already-parsed
+    rows, and [] on a failed read) is a type error. What it does NOT buy: no
+    type can tell one [Ok []] from another, so a deliberate
+    [Error _ -> Ok []] coercion at a call site would still compile. That is why
+    [startup_views] below exists — so the call site has nothing left to get
+    wrong — rather than the type being treated as the whole guarantee. *)
 let evidence_of_position_rows
       (read : (('a option * string option) list, string) Result.t)
   : [ `Verified of string option list | `Unavailable of string ] =
   match read with
   | Error err -> `Unavailable err
   | Ok rows -> `Verified (List.map rows ~f:snd)
+
+(** Both views the engine needs of ONE startup read, derived together.
+
+    - the TRADING view: parsed rows only, and [] on a failed read. Fail-open,
+      exactly as the engine has always had it — a venue that cannot be read
+      cannot be traded, so the breaker handles it.
+    - the GUARD view: evidence, which keeps "the read failed" apart from "the
+      account is empty".
+
+    They are returned as a pair because the engine used to derive them with two
+    separate [match]es over the same [Result], and that shape is one careless
+    edit away from a safety hole: make the second [match] return [`Verified []]
+    on [Error] and a broker outage clears the latch — #1848 inverted. Deriving
+    both here leaves the call site with a single binding and nothing to
+    re-derive, and puts the derivation under test. *)
+let startup_views (read : (('a option * string option) list, string) Result.t)
+  : ('a * string option) list
+    * [ `Verified of string option list | `Unavailable of string ] =
+  let parsed =
+    match read with
+    | Error _ -> []
+    | Ok rows ->
+      List.filter_map rows ~f:(fun (pos, ac) -> Option.map pos ~f:(fun p -> (p, ac)))
+  in
+  (parsed, evidence_of_position_rows read)
 
 (** Should a kill-switch trip RESTORED from the checkpoint be cleared at
     startup? See preflight.mli for the full rationale and the 2026-08-01

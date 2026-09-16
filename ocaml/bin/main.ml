@@ -1590,25 +1590,16 @@ let paper_alpaca_command =
             list and call it a clean account. *)
          let%bind pos_result =
            Sibyl_exchange.Alpaca_client.get_positions_with_class_raw alpaca_conn in
-         (* Two views of that ONE read, and the difference between them is
-            load-bearing:
-            - [positions] is fail-open (a failed read becomes []), which is what
-              the trading context and the banner have always used;
-            - [startup_position_evidence] keeps "the read failed" and "the
-              account is empty" apart, because only the second can justify
-              CLEARING a latch.
-            The evidence is built by [Preflight.evidence_of_position_rows]
-            rather than here, so the mapping is under test and so the type
-            refuses the fail-open list. *)
-         let positions_with_class =
-           match pos_result with
-           | Ok rows -> Sibyl_exchange.Alpaca_client.keep_parsed_rows rows
-           | Error _ -> []
+         (* Both views of that ONE read, derived together in the library. The
+            trading view is fail-open ([] on a failed read, as always); the
+            guard view keeps "the read failed" apart from "the account is
+            empty", because only the second can justify CLEARING a latch.
+            Deriving them here with two separate matches is what put a safety
+            hole one careless edit away — see [Preflight.startup_views]. *)
+         let positions_with_class, startup_position_evidence =
+           Sibyl_trading.Preflight.startup_views pos_result
          in
          let positions = List.map positions_with_class ~f:fst in
-         let startup_position_evidence =
-           Sibyl_trading.Preflight.evidence_of_position_rows pos_result
-         in
          (* Build shared trading context *)
          let ctx =
            build_trading_context ~config_path ?checkpoint_override

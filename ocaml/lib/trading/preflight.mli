@@ -47,12 +47,26 @@ val is_startup_position_trip : string -> bool
 (** Build the startup position evidence from the broker read.
 
     The argument is the LOSSLESS row shape — one entry per row the broker
-    returned, its first component [None] when the instrument did not parse —
-    so the engine's separate fail-open list (already-parsed rows, [] on a
-    failed read) is a type error here rather than a silent safety hole. *)
+    returned, its first component [None] when the instrument did not parse — so
+    the engine's fail-open list (already-parsed rows, [] on a failed read) is a
+    type error here. The type stops that substitution; it cannot stop a
+    deliberate [Error _ -> Ok []] coercion, since no type distinguishes two
+    empty lists. Prefer [startup_views], which leaves the caller nothing to
+    derive. *)
 val evidence_of_position_rows :
   (('a option * string option) list, string) Result.t
   -> [ `Verified of string option list | `Unavailable of string ]
+
+(** Both views of ONE startup broker read: the fail-open TRADING list (parsed
+    rows only, [] on a failed read) and the GUARD evidence.
+
+    Returned as a pair so the engine has a single binding and nothing to
+    re-derive. Deriving them separately is how a broker outage could be made to
+    look like a verified-empty account — #1848 inverted. *)
+val startup_views :
+  (('a option * string option) list, string) Result.t
+  -> ('a * string option) list
+     * [ `Verified of string option list | `Unavailable of string ]
 
 (** Should a kill-switch trip RESTORED from the checkpoint be cleared at
     startup?

@@ -284,6 +284,44 @@ let test_keep_parsed_rows_still_drops_it () =
      | `Verified acs -> List.exists acs ~f:Sibyl_trading.Preflight.manages_asset_class
      | `Unavailable _ -> false)
 
+(* A malformed [asset_class] (a JSON int, not a string or null) makes
+   [to_string_option] raise. Panel round 2 split on whether the lossless row
+   shape introduced that: one leg argued the old [parse_position_with_class]
+   "never reads asset_class if the instrument fails", so a row like this used
+   to be DROPPED while it now fails the whole read.
+
+   It does not, and this pins why: [parse_position_instrument] — untouched by
+   this change — reads [asset_class] unconditionally, before it decides
+   anything, so [parse_position] raises on such a row too. Both the old and the
+   new path therefore surface it as a Fatal read error inside the same [try].
+   Fail-closed either way: the evidence becomes Unavailable and the latch
+   stands. *)
+let malformed_asset_class_row = {|{
+    "symbol": "AAPL260904P",
+    "asset_class": 123,
+    "qty": "-2",
+    "avg_entry_price": "21.00",
+    "unrealized_pl": "-40.00"
+  }|}
+
+let raises f =
+  try
+    ignore (f ());
+    false
+  with _ -> true
+
+let test_malformed_asset_class_raises_in_the_preexisting_parser () =
+  Alcotest.(check bool) "parse_position (unchanged) raises" true
+    (raises (fun () ->
+       Sibyl_exchange.Alpaca_client.parse_position
+         (Yojson.Safe.from_string malformed_asset_class_row)))
+
+let test_malformed_asset_class_raises_in_the_row_parser_too () =
+  Alcotest.(check bool) "parse_position_row raises the same way" true
+    (raises (fun () ->
+       Sibyl_exchange.Alpaca_client.parse_position_row
+         (Yojson.Safe.from_string malformed_asset_class_row)))
+
 (* A realistic /v2/positions array: the equities sleeve's stock, one option the
    engine can parse, and one it cannot. The mapping must return THREE rows —
    the count is the property the startup guard rests on. *)
@@ -373,6 +411,10 @@ let () =
             test_position_row_keeps_the_parsed_ones_too
         ; Alcotest.test_case "lossy_view_still_drops" `Quick
             test_keep_parsed_rows_still_drops_it
+        ; Alcotest.test_case "malformed_class_raises_preexisting" `Quick
+            test_malformed_asset_class_raises_in_the_preexisting_parser
+        ; Alcotest.test_case "malformed_class_raises_in_row_parser" `Quick
+            test_malformed_asset_class_raises_in_the_row_parser_too
         ; Alcotest.test_case "rows_of_json_lossless" `Quick
             test_position_rows_of_json_is_lossless
         ; Alcotest.test_case "unparseable_option_holds_latch" `Quick

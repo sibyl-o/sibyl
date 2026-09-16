@@ -597,13 +597,15 @@ let evidence_tag = function
   | `Verified _ -> "Verified"
   | `Unavailable _ -> "Unavailable"
 
-(* A failed read is Unavailable — never an empty account. *)
+(* A failed read is Unavailable — never an empty account. The error TEXT must
+   survive too: it is the only thing the operator line can name, and a test
+   that checks the tag alone lets it be replaced by a constant. *)
 let test_evidence_error_is_unavailable () =
-  let ev =
-    evidence_of_position_rows
-      (Error "[RETRIABLE] Max retries (3) exceeded for paper-api.alpaca.markets")
-  in
+  let err = "[RETRIABLE] Max retries (3) exceeded for paper-api.alpaca.markets" in
+  let ev = evidence_of_position_rows (Error err) in
   Alcotest.(check string) "Error -> Unavailable" "Unavailable" (evidence_tag ev);
+  Alcotest.(check string) "the broker's own message is carried through" err
+    (match ev with `Unavailable e -> e | `Verified _ -> "<verified>");
   (* and it must therefore hold a restored latch *)
   Alcotest.(check string) "and holds the latch" "Hold"
     (decision_tag
@@ -652,6 +654,61 @@ let test_evidence_missing_asset_class_holds () =
     (decision_tag
        (stale_latch_decision ~restored_reason:(Some gmk_trip_reason)
           ~positions:(evidence_of_position_rows (Ok rows))))
+
+(* ------------------------------------------------------------------ *)
+(* startup_views: BOTH views of one read, derived together.             *)
+(*                                                                      *)
+(* The engine used to derive these with two separate matches over the   *)
+(* same Result, which is one careless edit away from a broker outage    *)
+(* looking like a verified-empty account. These pin that the two views  *)
+(* disagree in exactly the intended way.                                *)
+(* ------------------------------------------------------------------ *)
+
+let startup_views = Sibyl_trading.Preflight.startup_views
+
+(* THE asymmetry. On a failed read the trading view is [] (fail-open, as it
+   always was) and the guard view is Unavailable (fail-closed). If these ever
+   agree, the latch clears on an outage. *)
+let test_views_disagree_on_a_failed_read () =
+  let parsed, evidence =
+    startup_views
+      (Error "[RETRIABLE] Max retries (3) exceeded"
+        : ((int option * string option) list, string) Result.t)
+  in
+  Alcotest.(check int) "trading view is empty (fail-open)" 0 (List.length parsed);
+  Alcotest.(check string) "guard view is Unavailable (fail-closed)" "Unavailable"
+    (evidence_tag evidence);
+  Alcotest.(check string) "so the latch HOLDS" "Hold"
+    (decision_tag
+       (stale_latch_decision ~restored_reason:(Some gmk_trip_reason)
+          ~positions:evidence))
+
+(* A genuinely empty account: both views agree, and the latch clears. *)
+let test_views_agree_on_a_verified_empty_account () =
+  let parsed, evidence =
+    startup_views (Ok ([] : (int option * string option) list))
+  in
+  Alcotest.(check int) "nothing to trade" 0 (List.length parsed);
+  Alcotest.(check string) "verified" "Verified" (evidence_tag evidence);
+  Alcotest.(check string) "latch clears" "Clear"
+    (decision_tag
+       (stale_latch_decision ~restored_reason:(Some gmk_trip_reason)
+          ~positions:evidence))
+
+(* An unparseable row: dropped from the trading view (nothing to act on) but
+   KEPT in the guard view, so it still holds the latch. *)
+let test_views_split_on_an_unparseable_row () =
+  let parsed, evidence =
+    startup_views (Ok [ (None, Some "us_option"); (Some 7, Some "us_equity") ])
+  in
+  Alcotest.(check int) "only the parseable row is tradeable" 1 (List.length parsed);
+  Alcotest.(check (list (option string))) "but the guard sees both classes"
+    [ Some "us_option"; Some "us_equity" ]
+    (match evidence with `Verified acs -> acs | `Unavailable _ -> []);
+  Alcotest.(check string) "latch HELD" "Hold"
+    (decision_tag
+       (stale_latch_decision ~restored_reason:(Some gmk_trip_reason)
+          ~positions:evidence))
 
 let () =
   Alcotest.run "preflight_positions"
@@ -756,5 +813,13 @@ let () =
             test_evidence_mixed_parsed_and_unparseable
         ; Alcotest.test_case "missing_asset_class_holds" `Quick
             test_evidence_missing_asset_class_holds
+        ] )
+    ; ( "startup_views"
+      , [ Alcotest.test_case "disagree_on_a_failed_read" `Quick
+            test_views_disagree_on_a_failed_read
+        ; Alcotest.test_case "agree_on_verified_empty" `Quick
+            test_views_agree_on_a_verified_empty_account
+        ; Alcotest.test_case "split_on_an_unparseable_row" `Quick
+            test_views_split_on_an_unparseable_row
         ] )
     ]
