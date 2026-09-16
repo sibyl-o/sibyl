@@ -41,7 +41,10 @@ import pytest
 import sibyl.domains.equities.equity_feature_assembly as efa
 import sibyl.domains.equities.firm_characteristics as fc
 from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
-from sibyl.domains.equities.firm_characteristics import compute_gkx_features
+from sibyl.domains.equities.firm_characteristics import (
+    FirmCharacteristicsCalculator,
+    compute_gkx_features,
+)
 
 AS_OF = pd.Timestamp("2025-06-17 04:00:00+00:00")
 
@@ -486,3 +489,136 @@ class TestPandasAsOfComparisonSemantics:
         assert pd.NaT.tzinfo is None
         with pytest.raises(AttributeError):
             pd.NaT.normalize()
+
+
+# ── T4: the date-only branch, END TO END through the public function ─────────
+
+
+class TestADateOnlyAsOfKeepsTheNamedSession:
+    """The branch this PR exists for, pinned through ``compute_gkx_features``.
+
+    Three of the four production call sites hand this function a DATE-ONLY
+    string — ``equity_feature_assembly`` (``str(as_of.date())``),
+    ``serving_features`` and ``scripts/paper_equities``. That string parses to
+    00:00:00+00:00 while session stamps sit at 04:00:00+00:00, so a naive
+    ``<=`` drops the as_of session from the MARKET frame while the ticker frame,
+    filtered upstream with the tz-aware value, keeps it.
+
+    ``TestPandasAsOfComparisonSemantics`` pins that as a fact about *pandas* on a
+    hand-built frame. It never calls ``compute_gkx_features``, so it cannot fail
+    when this function regresses — reverting the date-only branch to
+    ``_mask = _d <= _cut`` left the whole file green. These do fail: measured by
+    applying exactly that revert.
+    """
+
+    @staticmethod
+    def _spy() -> pd.DataFrame:
+        return _frame(start=400.0, seed=7)
+
+    def test_the_named_session_is_included_not_dropped(self):
+        """Pinned by construction rather than by a golden number: the date-only
+        result must equal the one computed from a SPY frame pre-truncated to
+        INCLUDE the as_of session, and must differ from one truncated to exclude
+        it. The second half is the anti-vacuity clause — without it the test
+        passes for a mask that drops the session, which is the bug.
+        """
+        prices, spy = _frame(), self._spy()
+        date_only = str(AS_OF.date())
+
+        through_session = spy[spy["date"] <= AS_OF]
+        before_session = spy[spy["date"] < AS_OF]
+        # Anti-vacuity: the as_of session must actually BE in the frame, or
+        # "includes it" is unfalsifiable.
+        assert len(through_session) == len(before_session) + 1
+
+        got = compute_gkx_features(prices, {}, "AAA", date_only, spy_prices=spy)
+        keeps = compute_gkx_features(prices, {}, "AAA", date_only, spy_prices=through_session)
+        drops = compute_gkx_features(prices, {}, "AAA", date_only, spy_prices=before_session)
+
+        assert _differences(got, keeps) == [], (
+            "a date-only as_of did not reach through the END of its session — the "
+            "market frame lost the as_of bar that the ticker frame kept"
+        )
+        assert _differences(got, drops) != [], (
+            "dropping the as_of session changed nothing, so this test cannot tell "
+            "the fix from the bug"
+        )
+
+    def test_the_trainer_and_live_as_of_shapes_agree(self):
+        """The train/serve skew this PR closes, at unit scale.
+
+        The trainer coarsens to ``str(as_of.date())``; ``model.py`` passes
+        ``str(as_of)`` tz-aware. Before this PR those two disagreed on the four
+        market-relative features for 456 of 457 real tickers. They must now be
+        byte-identical for an as_of that is a session stamp — which is the only
+        shape the trainer ever passes, since its as_of comes from the price
+        frame's own index.
+        """
+        prices, spy = _frame(), self._spy()
+
+        trainer_shape = compute_gkx_features(prices, {}, "AAA", str(AS_OF.date()), spy_prices=spy)
+        live_shape = compute_gkx_features(prices, {}, "AAA", str(AS_OF), spy_prices=spy)
+
+        # Anti-vacuity: the market-relative family must be COMPUTED on both
+        # sides, or two NaNs would agree and prove nothing.
+        for shape_name, out in (("trainer", trainer_shape), ("live", live_shape)):
+            assert not math.isnan(out["gkx_beta"]), f"{shape_name} shape produced no beta"
+
+        assert _differences(trainer_shape, live_shape) == [], (
+            "the trainer's date-only as_of and the live tz-aware as_of disagree — "
+            "that is the train/serve skew this PR removes"
+        )
+
+
+# ── T5: value assertions for the two moved fields nothing else pins ──────────
+
+
+class TestTheMovedFieldsHaveTheirOwnValueAssertions:
+    """``gkx_beta`` and ``gkx_beta_squared`` are pinned by
+    ``test_beta_known`` / ``test_beta_squared``. The other two fields this PR
+    moves — ``coskewness`` and ``downside_beta`` — were asserted only for
+    NaN-ness, so a sign flip or a swapped exponent survived the suite. Measured:
+    ``down_mask = m_a < 0`` -> ``m_a > 0`` and squaring the ticker instead of the
+    market both left all 83 tests green.
+    """
+
+    @staticmethod
+    def _down_heavy(n: int = 400) -> tuple[pd.Series, pd.Series]:
+        """A name with a deliberately DIFFERENT beta on down sessions (2.0) than
+        on up sessions (0.5), so conditioning on the wrong sign is visible."""
+        rng = np.random.default_rng(11)
+        idx = pd.bdate_range("2023-01-02", periods=n, tz="UTC")
+        mkt = pd.Series(rng.normal(0, 0.012, n), index=idx)
+        slope = np.where(mkt.values < 0, 2.0, 0.5)
+        tkr = pd.Series(slope * mkt.values + rng.normal(0, 0.001, n), index=idx)
+        return tkr, mkt
+
+    def test_downside_beta_conditions_on_DOWN_sessions(self):
+        calc = FirmCharacteristicsCalculator()
+        tkr, mkt = self._down_heavy()
+        out = calc.risk_features(tkr, mkt)
+
+        # The fixture's down-beta is 2.0 and its up-beta is 0.5; they must not be
+        # confusable, or the assertion cannot detect the flip.
+        assert out["downside_beta"] == pytest.approx(2.0, abs=0.2), (
+            f"downside_beta={out['downside_beta']:.4f} — conditioned on the wrong "
+            "side of the market, this reads the UP sessions (~0.5)"
+        )
+
+    def test_coskewness_squares_the_MARKET_not_the_ticker(self):
+        """Coskewness is ``E[r_dm * m_dm**2] / (std_i * std_m**2)``. Swapping
+        which series carries the square gives a different third moment with the
+        same name, so pin the value against the formula computed independently.
+        """
+        calc = FirmCharacteristicsCalculator()
+        tkr, mkt = self._down_heavy()
+        out = calc.risk_features(tkr, mkt)
+
+        r_a, m_a = tkr.values, mkt.values
+        r_dm, m_dm = r_a - r_a.mean(), m_a - m_a.mean()
+        expected = float(np.mean(r_dm * m_dm**2) / (np.std(r_a) * np.std(m_a) ** 2))
+        swapped = float(np.mean(r_dm**2 * m_dm) / (np.std(r_a) * np.std(m_a) ** 2))
+
+        # Anti-vacuity: the two formulas must actually differ on this fixture.
+        assert abs(expected - swapped) > 0.05, "fixture cannot distinguish the two moments"
+        assert out["coskewness"] == pytest.approx(expected, rel=1e-9)
