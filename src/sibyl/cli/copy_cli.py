@@ -794,21 +794,33 @@ def copy_run_impl(
             fault there propagates out of ``copy_run_impl`` and the process
             exits non-zero.
 
-            How long the swallowed case blinds Layer 1 depends on whether the
-            fault repeats, and only the transient case is bounded. A one-off
-            raise costs a single cycle: the next one calls ``update_equity``
-            again. A DETERMINISTIC fault — a malformed entry tuple, a
-            non-integer quantity, anything ``_copy_equity_cents`` cannot fold —
-            raises on every subsequent cycle too, and each one is swallowed by
-            the same handler, so ``update_equity`` is never called again and
-            neither daily loss nor drawdown can trip for the life of the
-            process. That is a permanent fail-open behind a repeating log line,
-            not a stale reading; an earlier version of this docstring called it
-            "one cycle stale", which is true only of the transient case. The
-            bound on the dangerous case is the operator noticing the repeated
-            ``Executor cycle failed``, which is the same "nothing reads the
-            warning" channel #2167 was about — so it is recorded here rather
-            than implied to be safe.
+            How long a swallowed raise blinds Layer 1 is measured in PERSIST
+            CALLS, not in loop cycles, and the two are not the same unit: the
+            loop iterates every ``poll`` seconds (5.0 by default) while this
+            function runs only on an exit or on the 60s heartbeat. So a single
+            swallowed raise leaves ``update_equity`` uncalled until the next
+            persist attempt that gets through — the next exit, else the next
+            heartbeat, so up to ``_STATS_INTERVAL_S`` and not one cycle. An
+            earlier version of this docstring said "one cycle stale", and the
+            version written to correct THAT said "one cycle" too; both
+            understated the window by the ratio of the two cadences.
+
+            A fault that repeats is not bounded by either cadence. It raises on
+            every later persist attempt while its source lasts, each one is
+            swallowed by the same handler, and for that whole period neither
+            daily loss nor drawdown can trip — a fail-open behind a repeating
+            log line rather than a stale reading. How long "while its source
+            lasts" is depends on the source: a malformed row in the open book
+            clears if that position exits, and does not if the exit path cannot
+            read it either, in which case it lasts as long as the process does.
+
+            The raise does not have to come from the sync. ``_write_copy_state``
+            runs FIRST in this function, so a fault in the durable write — not
+            only one in ``_copy_equity_cents`` — skips ``_sync_risk_equity()``
+            for that attempt and blinds Layer 1 exactly the same way. Nothing
+            here recovers on its own; the only bound is an operator reading the
+            repeated ``Executor cycle failed``, which is the same channel
+            #2167 was about, so it is recorded rather than implied to be safe.
 
             A trip is not a raise. ``update_equity`` returns an event and latches
             ``is_triggered``; Layer 1 turns that into a block on every later
