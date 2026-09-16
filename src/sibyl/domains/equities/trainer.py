@@ -132,6 +132,22 @@ def _pit_utc_ts(dt: Any) -> pd.Timestamp:
     return ts.tz_localize("UTC") if ts.tz is None else ts.tz_convert("UTC")
 
 
+class PurgeInfeasibleError(ValueError):
+    """A walk-forward purge could not be carried out, or could not be verified.
+
+    Raised instead of returning a split the embargo did not actually clean.
+    A purge that cannot demonstrate its own effect is indistinguishable from
+    no purge at all, and a caller that asked for an embargo and silently got
+    none is the fail-open shape this repo refuses everywhere else.
+
+    Subclasses ``ValueError`` so the existing callers that already treat an
+    unusable split as a ``ValueError`` (the empty-train and empty-val raises
+    in ``_walk_forward_split``; ``sibyl train equities``'s ``typer.Exit(1)``)
+    keep working, while the name stays greppable and catchable on its own.
+    Mirrors ``sibyl.domains.equities.labeling.BasisMismatchError``.
+    """
+
+
 @dataclass
 class EquitiesTrainerConfig:
     """Configuration for the equities model trainer.
@@ -1587,25 +1603,105 @@ class EquitiesModelTrainer:
                 len(X_val_cal),
             )
 
-        # Purge val_cal tail: the calibration map (isotonic/beta) must not be
-        # fit on labels that overlap the test period, or it learns from
-        # test-period outcomes and inflates test calibration/IC. (The
-        # val_es->val_cal overlap is a documented minor residual — early
-        # stopping is robust to it — and is handled in a follow-up.)
+        # Purge val_cal tail: the calibration map (isotonic / beta / Venn-Abers)
+        # must not be fit on labels whose forward-return window reaches into the
+        # test period, or it learns from test-period outcomes and inflates test
+        # calibration/IC.
+        #
+        # This purge FAILS CLOSED (#2185). It used to log a warning and return
+        # val_cal UNPURGED whenever nothing would survive — and under the
+        # production geometry (252-trading-day horizon -> 353-calendar-day
+        # embargo, val_years=1) that fallback was the ONLY reachable branch, so
+        # the purge was vacuous: it reported success while 100% of the
+        # calibration rows still carried test-overlapping labels.
+        #
+        # val_cal is the LATER 40% of the val window, so the purge is feasible
+        # only when the earliest val_cal date precedes test_start - embargo.
+        # The val_es->test seam is the other half of the same geometry and is
+        # tracked separately in #2143; it is NOT fixed here, and the older claim
+        # that "early stopping is robust to it" was an unevidenced assertion
+        # about the val_es->val_cal seam, not about the val_es->test seam that
+        # actually matters.
         cal_dates = X_val_cal.index.get_level_values("date")
-        cal_keep = cal_dates < (test_start - embargo)
-        if cal_keep.any():
-            X_val_cal = X_val_cal[cal_keep]
-            y_val_cal = y_val_cal[cal_keep]
-        else:
-            logger.warning(
-                "val_cal purge would empty the calibration set "
-                "(val_years=%d, embargo=%dd); keeping it unpurged",
-                cfg.val_years,
-                embargo_days,
+        cal_cutoff = test_start - embargo
+        cal_keep = cal_dates < cal_cutoff
+        if not cal_keep.any():
+            n_cal = len(cal_dates)
+            shortfall = (cal_dates.min() - cal_cutoff).days if n_cal else 0  # measured, not derived
+            raise PurgeInfeasibleError(
+                f"val_cal->test purge is INFEASIBLE under this split geometry: all "
+                f"{n_cal}/{n_cal} calibration rows carry a {embargo_days}-calendar-day "
+                f"label window that reaches the test period, so no row survives the "
+                f"purge. val_cal spans "
+                f"{cal_dates.min().isoformat() if n_cal else 'n/a'}.."
+                f"{cal_dates.max().isoformat() if n_cal else 'n/a'}; the purge cutoff is "
+                f"{cal_cutoff.isoformat()} (test_start={test_start.isoformat()} minus "
+                f"{embargo_days}d), i.e. the earliest val_cal date is {shortfall} days "
+                f"PAST the cutoff. Geometry: target_horizon_days="
+                f"{cfg.target_horizon_days} (embargo={embargo_days}d), "
+                f"val_years={cfg.val_years}, test_months={cfg.test_months}. "
+                f"Refusing to return a calibration set the embargo did not clean "
+                f"(this was a logger.warning that fell through and kept the leaky "
+                f"set). Ways out, all explicit: widen the val window so val_cal's "
+                f"later 40% starts before the cutoff; shorten target_horizon_days; "
+                f"set purge_embargo_days=0 to declare NO embargo at any seam (an "
+                f"experiment knob, never production); or land the structural fix "
+                f"that makes val_cal the EARLIER val slice "
+                f"(docs/superpowers/plans/2026-06-15-v1.1-purge-gap.md Follow-up 0), "
+                f"which is a modeling change requiring a paired retrain and gate."
             )
 
+        X_val_cal = X_val_cal[cal_keep]
+        y_val_cal = y_val_cal[cal_keep]
+        self._assert_val_cal_purged(X_val_cal, y_val_cal, cal_cutoff)
+
         return X_train, X_val_es, X_val_cal, X_test, y_train, y_val_es, y_val_cal, y_test
+
+    @staticmethod
+    def _assert_val_cal_purged(
+        X_val_cal: pd.DataFrame,
+        y_val_cal: pd.Series,
+        cal_cutoff: pd.Timestamp,
+    ) -> None:
+        """Post-condition of the val_cal->test purge — prove the effect, or raise.
+
+        The filter above is one expression; this is the independent check that
+        the expression did what it claims. Three ways it can be wrong, all of
+        which used to be silent:
+
+        1. a surviving row still dated at/after ``cal_cutoff`` (the purge did
+           not purge — the #2185 fail-open, now unreachable via the raise but
+           still reachable through any future edit to the mask);
+        2. an empty calibration set (nothing left to calibrate on);
+        3. ``X_val_cal`` and ``y_val_cal`` out of sync. The calibration fit
+           consumes them POSITIONALLY (``model.predict_proba(X_val_cal)`` zipped
+           against ``y_val_cal.values``), so a mask applied to one and not the
+           other silently fits the map on mismatched labels rather than failing.
+        """
+        cal_dates = X_val_cal.index.get_level_values("date")
+        if len(cal_dates) == 0:
+            raise PurgeInfeasibleError(
+                f"val_cal->test purge left an EMPTY calibration set "
+                f"(cutoff={pd.Timestamp(cal_cutoff).isoformat()}); refusing to return it."
+            )
+        leaked = cal_dates >= cal_cutoff
+        n_leaked = int(leaked.sum())
+        if n_leaked:
+            raise PurgeInfeasibleError(
+                f"val_cal->test purge did NOT take effect: {n_leaked}/{len(cal_dates)} "
+                f"surviving calibration rows are dated at/after the cutoff "
+                f"{pd.Timestamp(cal_cutoff).isoformat()} (latest surviving date "
+                f"{cal_dates.max().isoformat()}). A purge that cannot verify its own "
+                f"effect must not report success."
+            )
+        if len(y_val_cal) != len(X_val_cal) or not X_val_cal.index.equals(y_val_cal.index):
+            raise PurgeInfeasibleError(
+                f"val_cal purge desynchronised features and labels: "
+                f"{len(X_val_cal)} feature rows vs {len(y_val_cal)} label rows "
+                f"(index match={X_val_cal.index.equals(y_val_cal.index)}). The "
+                f"calibration fit zips them positionally, so this would silently "
+                f"calibrate against the wrong labels."
+            )
 
     def _purge_embargo_calendar_days(self) -> int:
         """The label horizon as CALENDAR days — the one purge unit here.
