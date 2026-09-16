@@ -9,6 +9,11 @@ targeted startup recovery with `subscribe(consumer, subscriber_id="stable:key")`
 and `replay_pending()` after registration. IDs must identify the same logical
 consumer across restarts; duplicate IDs are rejected. Registration never invokes
 a callback, and replay never broadcasts a failed delivery to siblings.
+Version-1 automatic recovery validates scalar types, finite probabilities in
+`[0, 1]`, integer money, and timezone-aware timestamps before any callback.
+Optional absent/null fields remain compatible; quantity keeps its existing
+invalid-to-null sanitizer. Legacy inspection keeps the prior decoding behavior,
+including naive timestamps, but never delivers or acknowledges those rows.
 
 Every snapshot retains unclaimed rows, including anonymous legacy, malformed,
 unknown-version, and missing-subscriber records. `replay_events()` is

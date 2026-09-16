@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 from collections import deque
 from dataclasses import asdict, dataclass
@@ -655,6 +656,7 @@ class SettlementBus:
                     if sub is None:
                         remaining.append(row)
                         continue
+                    self._validate_replay_event(item["event"])
                     event = self._deserialize_event(item["event"])
                     self._enqueue_retry(event, sub, item["attempt"])
                 except (KeyError, TypeError, ValueError, AttributeError):
@@ -683,6 +685,56 @@ class SettlementBus:
             except (KeyError, TypeError, ValueError, AttributeError):
                 logger.warning("settlement_bus cannot inspect pending delivery; retained")
         return events
+
+    @staticmethod
+    def _validate_replay_event(ev: dict) -> None:
+        """Fail closed before invoking consumers with a version-1 stored event.
+
+        Dataclass construction does not enforce annotations: e.g. the JSON
+        string "false" is truthy to a calibration subscriber. Inspection stays
+        compatible with legacy payloads; automatic recovery requires valid
+        scalars and timezone-aware timestamps. Optional absent/None fields and
+        the historical quantity-to-None sanitizer remain supported.
+        """
+        if not isinstance(ev, dict):
+            raise ValueError("event must be an object")
+        for name in ("contract_id", "domain", "side"):
+            if not isinstance(ev[name], str) or not ev[name].strip():
+                raise ValueError(f"{name} must be a nonblank string")
+        if type(ev["outcome"]) is not bool or type(ev.get("side_known", True)) is not bool:
+            raise ValueError("outcome and side_known must be booleans")
+        probability = ev["predicted_prob"]
+        if (
+            type(probability) not in (int, float)
+            or not 0 <= probability <= 1
+            or not math.isfinite(probability)
+        ):
+            raise ValueError("predicted_prob must be finite and within [0, 1]")
+        if type(ev["realized_pnl_cents"]) is not int:
+            raise ValueError("realized_pnl_cents must be integer cents")
+        for name in ("entry_price_cents", "edge_cents", "cost_cents", "model_version"):
+            value = ev.get(name)
+            if value is not None and type(value) is not int:
+                raise ValueError(f"{name} must be an integer or null")
+        if ev.get("model_version") is not None and ev["model_version"] < 0:
+            raise ValueError("model_version must be nonnegative")
+        for name in ("trace_id", "prediction_id", "model_id", "regime_id", "strike_type"):
+            value = ev.get(name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{name} must be a string or null")
+        for name in ("floor_strike", "cap_strike", "realized_value"):
+            value = ev.get(name)
+            if value is not None and (
+                type(value) not in (int, float)
+                or (isinstance(value, float) and not math.isfinite(value))
+            ):
+                raise ValueError(f"{name} must be finite or null")
+        for name in ("settled_at", "opened_at"):
+            value = ev.get(name)
+            if name == "opened_at" and value is None:
+                continue
+            if not isinstance(value, str) or datetime.fromisoformat(value).utcoffset() is None:
+                raise ValueError(f"{name} must be a timezone-aware ISO timestamp")
 
     @staticmethod
     def _deserialize_event(ev: dict) -> SettlementEvent:

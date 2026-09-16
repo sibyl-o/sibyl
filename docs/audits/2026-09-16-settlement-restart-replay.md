@@ -38,6 +38,17 @@ and `persistence_read_failed`; no durability claim is made for new work when a
 write fails. The event decoder is shared between inspection and recovery; all
 existing event fields and quantity coercion remain unchanged.
 
+Independent review found a further blocker: the old permissive event decoder
+accepted `outcome="false"` and a real `BayesianCalibrationTracker` treated that
+truthy string as a win, then recovery acknowledged and deleted the malformed row.
+A separate recovery validator now rejects invalid required scalars, probability
+values outside finite `[0, 1]`, noninteger money, malformed present optional
+fields, and naive timestamps before invoking a subscriber. Optional absent/null
+fields and quantity's existing coercion remain supported. Inspection still uses
+the historical decoder so legacy naive timestamps remain inspectable; inspection
+is not delivery. Failed validation retains the original row, and a later valid
+row can still be delivered.
+
 ## Limits
 
 This is an opt-in local recovery API. PgEventBus delegation and factory
@@ -68,8 +79,13 @@ test_unreadable_snapshot_is_not_replaced_by_new_publication
 E AssertionError: assert b'' == b'\xffpending unreadable evidence\n'
 ```
 
+The review repair adds a separate red cycle: **34 failed, 3 passed** before
+validation, including the real calibration consumer where malformed string
+`"false"` incorrectly incremented alpha. The repaired test proves only a valid
+boolean `false` increments beta while the malformed row stays on disk.
+
 After implementation, the focused bus/restart/reentrancy/PG serialization/MTM/
-alpha-ledger suite reports **184 passed, 4 integration tests deselected**, with
+alpha-ledger suite reports **222 passed, 4 integration tests deselected**, with
 sockets disabled. It covers targeted recovery, unchanged optional-field round
 trips, retained compatibility records, repeated restart attempt budgets,
 capacity deferral, reentrant/concurrent recovery, retained in-flight work, and

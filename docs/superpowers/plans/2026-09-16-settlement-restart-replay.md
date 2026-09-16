@@ -46,6 +46,9 @@ Files: same bus and restart test module.
 - [x] Keep callbacks outside locks and retained in-flight until reconciled.
 - [x] Verify failed retry across another restart keeps the incremented attempt;
   malformed/unknown/legacy rows remain, with no accidental broadcast.
+- [x] Independent review: reproduce malformed outcome corruption in the real
+  calibration consumer; validate typed event scalars before automatic recovery,
+  preserving legacy inspection and invalid quantity coercion.
 
 ## Task 3: Document and verify
 

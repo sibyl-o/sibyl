@@ -2,6 +2,7 @@
 
 import json
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -113,6 +114,137 @@ def test_recovery_targets_only_explicit_subscriber_after_restart(tmp_path):
     assert target.received == [pending]
     assert sibling.received == measurement.received == []
     assert SettlementBus(persistence_path=path).replay_events() == []
+
+
+def test_malformed_outcome_cannot_turn_into_a_win_for_real_calibration(tmp_path):
+    from sibyl.learning.calibration import BayesianCalibrationTracker
+
+    path = tmp_path / "retry.jsonl"
+    first = SettlementBus(persistence_path=path)
+    first.subscribe(Subscriber(fail=True), subscriber_id="calibration")
+    first.publish(event("pending"))
+    row = json.loads(path.read_text())
+    row["event"]["outcome"] = "false"  # truthy JSON string, not a boolean loss
+    malformed = json.dumps(row) + "\n"
+    row["event"]["outcome"] = False
+    path.write_text(malformed + json.dumps(row) + "\n")
+
+    restarted = SettlementBus(persistence_path=path)
+    tracker = BayesianCalibrationTracker()
+    restarted.subscribe(tracker, subscriber_id="calibration")
+    restarted.replay_pending()
+    restarted.replay_pending()
+
+    assert tracker.buckets[6] == {"alpha": 2.0, "beta": 3.0}
+    assert tracker.n_updates == 1
+    assert path.read_text() == malformed
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("outcome", 0),
+        ("outcome", "false"),
+        ("side_known", "false"),
+        ("predicted_prob", True),
+        ("predicted_prob", "0.6"),
+        ("predicted_prob", -0.1),
+        ("predicted_prob", 1.1),
+        ("predicted_prob", float("nan")),
+        ("predicted_prob", float("inf")),
+        ("realized_pnl_cents", "not cents"),
+        ("realized_pnl_cents", True),
+        ("realized_pnl_cents", 1.2),
+        ("contract_id", ""),
+        ("contract_id", 42),
+        ("domain", "  "),
+        ("domain", []),
+        ("side", None),
+        ("side", ""),
+        ("settled_at", "not a timestamp"),
+        ("settled_at", "2026-09-16T01:02:03"),
+        ("settled_at", None),
+        ("opened_at", "2026-09-16T01:02:03"),
+        ("entry_price_cents", "25"),
+        ("cost_cents", True),
+        ("edge_cents", 1.2),
+        ("model_version", True),
+        ("model_version", -1),
+        ("model_id", []),
+        ("trace_id", 32),
+        ("prediction_id", 21),
+        ("regime_id", []),
+        ("strike_type", False),
+        ("floor_strike", "100"),
+        ("cap_strike", float("inf")),
+        ("realized_value", float("nan")),
+    ],
+)
+def test_malformed_event_scalars_stay_pending_without_delivery(tmp_path, field, value):
+    path = tmp_path / "retry.jsonl"
+    first = SettlementBus(persistence_path=path)
+    first.subscribe(Subscriber(fail=True), subscriber_id="target")
+    first.publish(event("pending"))
+    row = json.loads(path.read_text())
+    row["event"][field] = value
+    encoded = json.dumps(row) + "\n"
+    path.write_text(encoded)
+    restarted = SettlementBus(persistence_path=path)
+    target = Subscriber()
+    restarted.subscribe(target, subscriber_id="target")
+    restarted.replay_pending()
+    assert target.received == []
+    assert restarted.stats()["unclaimed_pending"] == 1
+    assert path.read_text() == encoded
+
+
+def test_legacy_naive_timestamp_remains_inspectable_without_delivery(tmp_path):
+    path = tmp_path / "retry.jsonl"
+    first = SettlementBus(persistence_path=path)
+    first.subscribe(Subscriber(fail=True))
+    first.publish(event("pending"))
+    row = json.loads(path.read_text())
+    row.pop("schema_version")
+    row["event"]["settled_at"] = "2026-09-16T01:02:03"
+    path.write_text(json.dumps(row) + "\n")
+    restarted = SettlementBus(persistence_path=path)
+    assert restarted.replay_events()[0].settled_at == datetime(2026, 9, 16, 1, 2, 3)
+    restarted.replay_pending()
+    assert len(path.read_text().splitlines()) == 1
+
+
+def test_valid_optional_fields_survive_targeted_recovery(tmp_path):
+    path = tmp_path / "retry.jsonl"
+    first = SettlementBus(persistence_path=path)
+    first.subscribe(Subscriber(fail=True), subscriber_id="target")
+    pending = replace(
+        event("pending"),
+        predicted_prob=0,
+        outcome=False,
+        realized_pnl_cents=-100,
+        side_known=False,
+        trace_id="trace",
+        prediction_id="prediction",
+        model_id="model",
+        model_version=0,
+        opened_at=datetime(2026, 9, 15, tzinfo=UTC),
+        entry_price_cents=25,
+        edge_cents=-2,
+        cost_cents=0,
+        regime_id="regime",
+        strike_type="between",
+        floor_strike=-2,
+        cap_strike=0.5,
+        realized_value=-1.0,
+        quantity=25,
+    )
+    first.publish(pending)
+    restarted = SettlementBus(persistence_path=path)
+    target = Subscriber()
+    restarted.subscribe(target, subscriber_id="target")
+    restarted.replay_pending()
+    assert target.received == [pending]
+    assert path.read_text() == ""
 
 
 def test_unregistered_target_remains_pending_across_publish_and_restart(tmp_path):
