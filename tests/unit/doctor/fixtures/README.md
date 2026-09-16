@@ -9,8 +9,10 @@ BYTE ORDER of the output, so a tidied-up approximation cannot catch them.
 | `gmk_systemctl_show_user_2026-09-10.txt` | `gmk` (systemd 257.13-1~deb13u1), as user `sibyl` | 2026-09-10 | `systemctl --user show sibyl-dashboard.service sibyl-apns-notifier.service sibyl-daily-digest.service -p Id -p MemoryCurrent -p MemoryMax -p MemoryHigh -p ActiveState -p SubState -p MainPID` |
 | `gmk_systemctl_show_system_2026-09-12.txt` | same host, **system** scope | 2026-09-12 08:38 EDT | `systemctl show sibyl-dashboard.service sibyl-paper-mlb.service sibyl-tournament-crypto.timer --property=Id --property=LoadState --property=UnitFileState --property=ActiveState --property=SubState --property=MainPID --property=ExecMainStartTimestamp --property=NextElapseUSecRealtime --property=LastTriggerUSec` |
 | `gmk_systemctl_show_user_2026-09-12.txt` | same host, **user** scope | 2026-09-12 08:38 EDT | the same command with `--user` |
+| `gmk_systemctl_show_user_2026-09-16.txt` | same host, **user** scope | 2026-09-16 | `systemctl --user show sibyl-dashboard.service sibyl-apns-notifier.service sibyl-daily-digest.service -p Id -p LoadState -p MemoryCurrent -p MemoryMax -p MemoryHigh -p ActiveState -p SubState -p MainPID` |
+| `gmk_systemctl_show_user_phantom_2026-09-16.txt` | same host, **user** scope | 2026-09-16 | `systemctl --user show sibyl-dashboard.service postgresql.service -p Id -p LoadState -p MemoryCurrent -p MemoryMax -p MemoryHigh -p ActiveState -p SubState -p MainPID` |
 
-`gmk_systemctl_show_user_2026-09-10.txt` is the exact argv
+`gmk_systemctl_show_user_2026-09-16.txt` is the exact argv
 `UnitsProbe._show_units` builds. It shows the convention that issue #2172 turned
 on: systemd prints properties in ITS order, so `MainPID`/`Memory*` come **before**
 `Id` and `ActiveState`/`SubState` after it, with a blank line between units. A
@@ -25,6 +27,33 @@ The `-p` list in the command above is not decoration: it is the one
 fails if the probe starts asking for a property this command did not capture.
 Otherwise a "verbatim" dump silently stops modelling the probe's real input,
 which is the failure this directory exists to prevent.
+
+`gmk_systemctl_show_user_2026-09-10.txt` is the same three units WITHOUT
+`-p LoadState`, kept because it is the capture issue #2172 was diagnosed from.
+It is no longer the probe's current argv — the 09-16 row is.
+
+## `..._user_phantom_2026-09-16.txt` (the other half of #2178)
+
+`postgresql.service` is `LoadState=not-found` in gmk's USER manager and is
+nevertheless returned by `systemctl --user list-units --type=service --all`
+(verbatim: `postgresql.service not-found inactive dead postgresql.service`).
+Its `show` record in this fixture is the point:
+
+    MainPID=0
+    MemoryCurrent=[not set]
+    MemoryHigh=infinity
+    MemoryMax=infinity
+    Id=postgresql.service
+    LoadState=not-found
+    ActiveState=inactive
+    SubState=dead
+
+Every property `UnitsProbe` requested BEFORE this PR — `MainPID`,
+`MemoryCurrent`, `MemoryMax`, `MemoryHigh`, `ActiveState`, `SubState` — is
+identical to what a healthy stopped unit returns. `LoadState` is the only line
+that separates them, which is why it is now requested. The fixture pairs the
+phantom with a live `active/running` unit from the same manager in the same
+call, so a test cannot pass by treating every unit as a phantom.
 
 ## The 2026-09-12 pair (issue #2178)
 

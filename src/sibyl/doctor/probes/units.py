@@ -236,10 +236,44 @@ class _UnitMemory:
     max_bytes: int | None  # None == uncapped
     high_raw: str
     high_bytes: int | None
+    # The manager's own verdict on whether it HAS this unit. Without it, a name
+    # this scope has no unit loaded for is byte-for-byte an idle one — see
+    # :attr:`is_phantom`.
+    load_state: str = ""
 
     @property
     def is_running(self) -> bool:
         return self.active_state == "active" and self.sub_state == "running"
+
+    @property
+    def is_phantom(self) -> bool:
+        """This manager LISTED the name but has no unit loaded for it.
+
+        ``systemctl show`` answers, for a name the scope does not have,
+        ``ActiveState=inactive``, ``SubState=dead``, ``MemoryCurrent=[not set]``
+        and rc=0 — identical in every OTHER property this probe requests to a
+        healthy stopped unit. ``LoadState`` is the only property that separates
+        them, which is why it is now requested. Verbatim from gmk, 2026-09-16,
+        using this probe's exact ``-p`` list::
+
+            $ systemctl --user show postgresql.service -p Id -p MemoryCurrent \\
+                  -p MemoryMax -p MemoryHigh -p ActiveState -p SubState -p MainPID
+            MainPID=0
+            MemoryCurrent=[not set]
+            MemoryHigh=infinity
+            MemoryMax=infinity
+            Id=postgresql.service
+            ActiveState=inactive
+            SubState=dead
+
+        That unit is ``LoadState=not-found`` in that manager, and the user
+        manager really does list six such services on gmk today. Before
+        ``LoadState`` was requested such a name landed in
+        ``units_matching_prefix`` as a real unit and the section read
+        ``0 of 1 sibyl units are running`` — a green NOTE for a unit the manager
+        does not have. That is issue #2178, in the probe #2178 is about.
+        """
+        return self.load_state == "not-found"
 
 
 def _parse_bytes(raw: str) -> int | None:
@@ -419,6 +453,8 @@ class UnitsProbe:
                 "-p",
                 "Id",
                 "-p",
+                "LoadState",
+                "-p",
                 "MemoryCurrent",
                 "-p",
                 "MemoryMax",
@@ -469,6 +505,7 @@ class UnitsProbe:
             parsed.append(
                 _UnitMemory(
                     unit=record["Id"],
+                    load_state=record.get("LoadState", ""),
                     active_state=record.get("ActiveState", ""),
                     sub_state=record.get("SubState", ""),
                     main_pid=main_pid or None,
@@ -615,9 +652,18 @@ class UnitsProbe:
                 )
             ]
 
-        units, anomalies = self._parse_show(shown.stdout)
+        answered, anomalies = self._parse_show(shown.stdout)
+        # A phantom is a record — the manager DID answer for it — so it stays in
+        # the reconciliation's `accounted` term and in `answered_names`. What it
+        # is not is a UNIT: it must not reach `_assess`, where it would be
+        # counted in units_matching_prefix and rendered as an idle daemon. Two
+        # different facts, two different reports; folding them is #2178.
+        phantoms = [u for u in answered if u.is_phantom]
+        units = [u for u in answered if not u.is_phantom]
         findings = self._assess(units, mem_total_kb, mem_available_kb, services_listed, anomalies)
-        recon = _reconcile(unit_names, {u.unit for u in units}, len(units), anomalies)
+        if phantoms:
+            findings.insert(0, self._phantom_finding(phantoms, len(unit_names)))
+        recon = _reconcile(unit_names, {u.unit for u in answered}, len(answered), anomalies)
         if recon.shortfall:
             findings.insert(0, self._unanswered_finding(recon))
         return findings
@@ -890,6 +936,70 @@ class UnitsProbe:
             remedy=(
                 "Cap them from deploy/systemd-user/memorymax-drop-ins/. These are WARN "
                 "rather than CRITICAL only because of their current size."
+            ),
+        )
+
+    def _phantom_finding(self, phantoms: list[_UnitMemory], requested: int) -> Finding:
+        """Names this manager listed but has no unit loaded for. ERROR, naming the scope.
+
+        WHY ERROR HERE WHILE ``StateProbe`` STAYS OK FOR THE SAME ``LoadState``.
+        The two probes ask different questions, so the same answer means
+        different things. ``StateProbe`` asks BOTH managers about a name list
+        assembled from unit FILES across both scopes, so "this scope has no such
+        unit" is the expected answer for every unit that lives in the twin — 87
+        such names on gmk — and escalating it would make the section permanently
+        red, which is the "permanent yellow line" failure
+        :class:`~sibyl.doctor.probe.Severity` exists to avoid. ``UnitsProbe``
+        asks ONE manager about names THAT SAME MANAGER just listed. A name it
+        listed and then has no unit for is not an expected cross-scope fact: it
+        is the census disagreeing with itself, and every memory number below is
+        computed over a set that included a unit that does not exist.
+
+        ERROR rather than CRITICAL because this is the instrument, not a fire:
+        ``Severity`` ranks ``ERROR = 4`` above ``CRITICAL = 3``, and
+        ``cli/doctor_cli.py`` softens the exit code only BELOW
+        ``_UNATTENDED_FAIL_FROM = Severity.CRITICAL``, so this pages unattended
+        and a WARN would not.
+        """
+        names = sorted(u.unit for u in phantoms)
+        return Finding(
+            probe=self.name,
+            severity=Severity.ERROR,
+            headline=(
+                f"{self._scope} scope: {_count(len(names), 'listed sibyl unit')} "
+                "answered LoadState=not-found"
+            ),
+            measured={
+                "scope": self._scope,
+                "show_units_requested": requested,
+                "phantom_unit_count": len(names),
+                "phantom_units": names[:20],
+                "phantom_units_truncated": max(0, len(names) - 20),
+                # The properties that made it look idle, quoted so the reader can
+                # see there was nothing else to go on.
+                "phantom_states": {
+                    u.unit: f"{u.active_state}/{u.sub_state} MemoryCurrent={u.current_raw!r}"
+                    for u in sorted(phantoms, key=lambda u: u.unit)[:20]
+                },
+                "command": f"{self._scope_prefix()} show <units> -p Id -p LoadState ...",
+            },
+            inferred=(
+                f"`{self._scope_prefix()} list-units` named these units and then "
+                f"`{self._scope_prefix()} show` answered LoadState=not-found for them, rc=0 "
+                "both times — the manager listed a name it has no unit loaded for. Every "
+                "other property this probe reads came back identical to a healthy stopped "
+                "unit (inactive/dead, MemoryCurrent unset), so WITHOUT LoadState they are "
+                "indistinguishable from idle daemons. They are excluded from "
+                "units_matching_prefix, units_running and every memory count below; a "
+                "count that included them would be a census of units that do not exist."
+            ),
+            remedy=(
+                f"Confirm by hand: `{self._scope_prefix()} show <the unit names> -p Id "
+                "-p LoadState -p ActiveState`. A not-found unit that is still LISTED is "
+                "usually a dangling reference — some other unit still names it in "
+                f"Wants=/Requires= after its file was removed — or a deploy that deleted "
+                f"the file without `{self._scope_prefix()} daemon-reload`. Check the twin "
+                "scope too: the unit may simply live in the other manager."
             ),
         )
 
