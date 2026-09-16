@@ -6,6 +6,7 @@ import hashlib
 import json
 import sys
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from types import ModuleType
 from unittest.mock import AsyncMock
 
@@ -16,7 +17,6 @@ from sibyl.domains.weather.bias_trainer import train_bias
 from sibyl.domains.weather.data.nws_fetcher import ObservationData
 from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
 from sibyl.domains.weather.trainer import WeatherModelTrainer
-from tests.unit.domains.weather.test_trainer import FakeXGBModel
 
 
 def observations(n=20):
@@ -40,16 +40,25 @@ def observations(n=20):
 def recorded_models(monkeypatch):
     instances = []
 
-    class RecordingModel(FakeXGBModel):
+    class RecordingModel:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
         def fit(self, X, y, *, eval_set=None, **kwargs):
             self.train_x = np.array(X)
             self.es_x = np.array(eval_set[0][0])
             instances.append(self)
-            super().fit(X, y, eval_set=eval_set, **kwargs)
+            self.feature_importances_ = np.ones(X.shape[1]) / X.shape[1]
+
+        def predict(self, X):
+            return np.zeros(len(X), dtype=int)
 
         def predict_proba(self, X):
             self.last_proba_x = np.array(X)
-            return super().predict_proba(X)
+            return np.column_stack([np.full(len(X), 0.4), np.full(len(X), 0.6)])
+
+        def save_model(self, path):
+            Path(path).write_text("{}")
 
     module = ModuleType("xgboost")
     module.XGBClassifier = RecordingModel
