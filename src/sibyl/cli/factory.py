@@ -21,7 +21,7 @@ import datetime as _dt
 import logging
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from sibyl.civil import Basis, civil_day
 from sibyl.config.schema import SibylConfig
@@ -734,9 +734,10 @@ def create_domain_plugin(
         from sibyl.domains.economics.plugin import EconomicsDomainPlugin
 
         domain_cfg = config.domains.get("economics")
+        model_dir = _resolve_model_dir("economics", domain_cfg.model_dir if domain_cfg else "")
         econ_plugin = EconomicsDomainPlugin()
         if domain_cfg:
-            econ_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+            econ_plugin.configure({"model_dir": model_dir, **domain_cfg.extra})
         return econ_plugin
 
     if domain == "mlb":
@@ -763,6 +764,7 @@ def create_domain_plugin(
         from sibyl.domains.weather.plugin import WeatherDomainPlugin
 
         domain_cfg = config.domains.get("weather")
+        model_dir = _resolve_model_dir("weather", domain_cfg.model_dir if domain_cfg else "")
         forecast_svc = None
         if domain_cfg:
             cache_dir = domain_cfg.extra.get(
@@ -776,11 +778,11 @@ def create_domain_plugin(
             forecast_svc = WeatherForecastService(cache_dir=cache_dir)
 
         weather_plugin = WeatherDomainPlugin(
-            model_dir=domain_cfg.model_dir if domain_cfg else "",
+            model_dir=model_dir,
             forecast_service=forecast_svc,
         )
         if domain_cfg:
-            weather_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+            weather_plugin.configure({"model_dir": model_dir, **domain_cfg.extra})
         return weather_plugin
 
     if domain == "equities":
@@ -3205,7 +3207,7 @@ def create_live_trader(
 
     # Weather feeder wrap: drive WeatherForecastService.refresh() each cycle.
     # Controlled by config.strategies.weather.use_forecast_feeder (default True).
-    if domain == "weather" and config.strategies.weather.use_forecast_feeder:
+    if "weather" in domain_names and config.strategies.weather.use_forecast_feeder:
         from sibyl.domains.weather.plugin import WeatherDomainPlugin
 
         plugin = registry.get_plugin_by_name("weather")
@@ -4726,22 +4728,39 @@ def _make_economics_settler():
     parser = EconomicsContractParser()
     provider = MacroDataProvider()
 
-    def _series_has_data_for_month(macro, series_id: str, year: int, month: int) -> bool:
-        """Confirm FRED parquet has a data point dated >= the data month start.
+    def _monthly_levels(
+        macro: Any, series_id: str, year: int, month: int
+    ) -> tuple[float, float] | None:
+        """Read the exact reference month and its immediate predecessor.
 
-        Critical guard: latest_value silently returns the most-recent value
-        at-or-before the as_of date, which for stale parquet data means we'd
-        settle the contract using the WRONG month's value. Refusing to settle
-        when the series doesn't extend through the data month avoids that.
+        FRED dates monthly observations by the reference month, not the release
+        day. Looking up the next-month release date can select a later print on
+        backlog replay, and a latest-date guard cannot detect holes in a series.
+        Missing, ambiguous or non-finite levels stay pending instead of minting
+        a binary outcome from a different period.
         """
+        import math
         from datetime import date
 
         df = (macro or {}).get(series_id)
         if df is None or df.empty:
-            return False
-        target = date(year, month, 1)
-        latest_ts = df["timestamp"].iloc[-1]
-        return cast(bool, latest_ts.date() >= target)
+            return None
+        current = date(year, month, 1)
+        previous = date(year if month > 1 else year - 1, month - 1 if month > 1 else 12, 1)
+        stamps = df["timestamp"].dt.date
+        values: list[float] = []
+        for target in (current, previous):
+            rows = df.loc[stamps == target, "value"]
+            if len(rows) != 1:
+                return None
+            try:
+                value = float(rows.iloc[0])
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(value):
+                return None
+            values.append(value)
+        return values[0], values[1]
 
     # Once-per-day-per-(meeting, status) log stamps for the Fed reads: 45 open
     # rows at a 60s poll would otherwise print 45 lines a minute while waiting
@@ -5084,29 +5103,24 @@ def _make_economics_settler():
                 continue
 
             series_id = "PAYEMS" if ctype == "payrolls" else "CPIAUCSL"
-            if not _series_has_data_for_month(macro, series_id, year, month):
-                pending.add(cid)  # parquet stale — wait for daily ingest to refresh
+            levels = _monthly_levels(macro, series_id, year, month)
+            if levels is None:
+                pending.add(cid)  # wait for both exact monthly levels to be available
                 continue
+            curr, prev = levels
 
             if ctype == "payrolls":
                 # Strike is in thousands of jobs ADDED (MoM change), per
                 # Kalshi convention. PAYEMS is total nonfarm payrolls in
                 # thousands; change over 1 observation == jobs added.
-                change_k = MacroDataProvider.change_value(macro, "PAYEMS", release_date, lookback=1)
-                if change_k is None:
-                    continue
-                actual = change_k
+                actual = curr - prev
 
             else:  # cpi
                 # MoM% = (curr - prev) / prev * 100
-                curr = MacroDataProvider.latest_value(macro, "CPIAUCSL", release_date)
-                change = MacroDataProvider.change_value(macro, "CPIAUCSL", release_date, lookback=1)
-                if curr is None or change is None:
+                if prev <= 0:
+                    pending.add(cid)
                     continue
-                prev = curr - change
-                if prev == 0:
-                    continue
-                actual = (change / prev) * 100.0
+                actual = ((curr - prev) / prev) * 100.0
 
             outcome_yes = (actual >= threshold) if direction == "above" else (actual <= threshold)
             settlements.append((cid, outcome_yes, float(actual)))

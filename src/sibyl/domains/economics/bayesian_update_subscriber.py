@@ -62,6 +62,12 @@ class BayesianUpdateSubscriber:
         if self._expert is None or not self._expert.is_fitted:
             return
 
+        # Outcomes are YES-space; position publishers carry side-relative
+        # confidence. Unknown-side history cannot support a statistical update.
+        predicted_yes = event.prob_yes
+        if predicted_yes is None:
+            return
+
         # Parse contract to get indicator/threshold/direction
         parser = self._plugin.get_parser()
         metadata = parser.parse(event.contract_id)
@@ -83,7 +89,7 @@ class BayesianUpdateSubscriber:
 
         self._expert.on_observation(
             observed=observed,
-            predicted=event.predicted_prob,
+            predicted=predicted_yes,
             features=features,
             indicator=indicator,
             threshold=threshold,
@@ -95,7 +101,7 @@ class BayesianUpdateSubscriber:
             "Bayesian regime update for %s: obs=%s pred=%.3f ind=%s thr=%s → probs=%s",
             event.contract_id,
             event.outcome,
-            event.predicted_prob,
+            predicted_yes,
             indicator,
             threshold,
             self._expert.regime_probs.tolist(),

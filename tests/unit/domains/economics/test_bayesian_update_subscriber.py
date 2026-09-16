@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import numpy as np
+import pytest
 
 from sibyl.domains.economics.bayesian_expert import EconomicsBayesianExpert
 from sibyl.domains.economics.bayesian_update_subscriber import (
@@ -254,6 +255,48 @@ class TestBayesianUpdateSubscriber:
             settled_at=datetime.now(UTC),
         )
         sub.on_settlement(event)  # Should not raise
+
+    @pytest.mark.parametrize("side,predicted", [("yes", 0.2), ("no", 0.8)])
+    def test_same_yes_forecast_has_same_posterior_for_either_trade_side(self, side, predicted):
+        """A NO position's confidence must be flipped before pairing with a YES outcome."""
+        expert = _make_distributional_expert()
+        sub = BayesianUpdateSubscriber(
+            plugin=self._make_mock_plugin(),
+            model=self._make_mock_model(None),
+            expert=expert,
+        )
+        event = SettlementEvent(
+            contract_id="KXCPI-26JUL-T0.3",
+            predicted_prob=predicted,
+            outcome=True,
+            realized_pnl_cents=0,
+            side=side,
+            domain="economics",
+            settled_at=datetime.now(UTC),
+        )
+        sub.on_settlement(event)
+        assert expert.regime_probs.tolist() == pytest.approx([0.2, 0.8])
+
+    def test_unknown_probability_side_preserves_posterior(self):
+        expert = _make_distributional_expert()
+        initial = expert.regime_probs.copy()
+        sub = BayesianUpdateSubscriber(
+            plugin=self._make_mock_plugin(),
+            model=self._make_mock_model(None),
+            expert=expert,
+        )
+        event = SettlementEvent(
+            contract_id="KXCPI-26JUL-T0.3",
+            predicted_prob=0.8,
+            outcome=True,
+            realized_pnl_cents=0,
+            side="no",
+            side_known=False,
+            domain="economics",
+            settled_at=datetime.now(UTC),
+        )
+        sub.on_settlement(event)
+        np.testing.assert_array_equal(expert.regime_probs, initial)
 
 
 class TestPredictionCache:

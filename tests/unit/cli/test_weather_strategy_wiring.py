@@ -197,3 +197,51 @@ def test_create_live_trader_no_wrap_for_non_weather_domain():
         cfg, strategy="directional", domain="nfl", exchange="paper", paper=True
     )
     assert not isinstance(trader._strategy, WeatherStrategyWrapper)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("domain", ["nfl,weather", "weather,nfl"])
+async def test_multi_domain_weather_forecast_is_warm_before_scoring(monkeypatch, tmp_path, domain):
+    """A cold multi-domain trader must refresh the weather context on its first tick."""
+    from sibyl.cli import factory
+    from sibyl.config.schema import DomainConfig, SibylConfig
+    from sibyl.domains.weather.data.forecast_service import WeatherForecastService
+    from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
+    from sibyl.trading.strategy import TradingStrategy
+
+    monkeypatch.chdir(tmp_path)
+    cid = "KXHIGHCHI-26SEP16-T75"
+    contexts = []
+
+    async def refresh(service, cities=None):
+        assert cities == ["CHI"]
+        service._forecasts["CHI_2026-09-16"] = ForecastData(
+            city="CHI",
+            target_date="2026-09-16",
+            forecast_high_f=80.0,
+            forecast_date="2026-09-15",
+        )
+        return 1
+
+    class ContextReader(TradingStrategy):
+        @property
+        def name(self):
+            return "context_reader"
+
+        async def on_market_data(self, contract_id, market_data, orderbook=None, positions=None):
+            plugin = self.registry.get_plugin_by_name("weather")
+            contexts.append(plugin.get_prediction_context(plugin.get_parser().parse(contract_id)))
+            return []
+
+    def strategy(name, config, *, registry=None):
+        child = ContextReader()
+        child.registry = registry
+        return child
+
+    monkeypatch.setattr(WeatherForecastService, "refresh", refresh)
+    monkeypatch.setattr(factory, "create_strategy", strategy)
+    cfg = SibylConfig(domains={"weather": DomainConfig()})
+    cfg.trader.auto_generate_contracts = False
+    trader = factory.create_live_trader(cfg, domain=domain, exchange="paper", paper=True)
+    await trader._strategy.on_market_data(cid, None)
+    assert contexts[0]["forecast_high_f"] == 80.0
