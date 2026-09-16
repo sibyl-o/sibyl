@@ -4,10 +4,10 @@ Subscribers implement the SettlementSubscriber protocol (just an
 ``on_settlement`` method). The bus isolates exceptions so one subscriber
 crashing does not block others.
 
-Persistence (audit H-I5 fix):
-Failed events are optionally persisted to a JSONL file. On startup, the file
-is replayed into the retry queue so no events are lost across restarts.
-Queue overflow (maxlen reached) logs CRITICAL — previously silent drop.
+Persistence is best-effort JSONL, owned by one bus at a time. Explicit stable
+subscriber IDs enable targeted ``replay_pending()`` after startup registration.
+Legacy/unknown records remain pending; ``replay_events()`` only inspects them.
+Queue overflow and retry exhaustion still discard active deliveries with logs.
 
 Phase 1 of the futures expansion (ADR-003) adds a parallel ``MarkToMarketEvent``
 channel for daily mark-to-market settlement. Futures positions don't *resolve*
@@ -234,6 +234,8 @@ class SettlementBus:
 
     def __init__(self, *, persistence_path: Path | str | None = None) -> None:
         self._subscribers: list[SettlementSubscriber] = []
+        self._subscribers_by_id: dict[str, SettlementSubscriber] = {}
+        self._subscriber_ids: dict[int, str] = {}
         self._mtm_subscribers: list[MtmSubscriber] = []
         # ADR-021 #52-weather: parallel MEASUREMENT channel for outcomes of contracts we
         # FORECAST but never traded (pre-gate forecast recording). Only the ledger
@@ -253,14 +255,43 @@ class SettlementBus:
         self._retry_inflight: deque[tuple[SettlementEvent, SettlementSubscriber, int]] = deque()
         self._retry_draining = False
         self._lock = threading.Lock()
+        # Keep unclaimed startup rows verbatim, even if this version cannot
+        # interpret them. New publication must not erase unresolved evidence.
+        self._persisted_rows: list[str] = []
+        self._persistence_read_failed = False
+        self._persistence_failures = 0
         # Persistence: write unresolved events to this file, replay on restart
         self._persistence_path: Path | None = Path(persistence_path) if persistence_path else None
         if self._persistence_path is not None:
             self._persistence_path.parent.mkdir(parents=True, exist_ok=True)
             self._replay_persisted()
 
-    def subscribe(self, subscriber: SettlementSubscriber) -> None:
+    def subscribe(
+        self, subscriber: SettlementSubscriber, *, subscriber_id: str | None = None
+    ) -> None:
+        """Register a main-channel subscriber without invoking it.
+
+        An explicit stable ID opts into targeted restart recovery. The caller
+        owns its meaning across releases; never reuse it for a different
+        logical consumer. Class names and registration order are not identities.
+        Anonymous registrations retain the existing in-process retry behavior.
+        """
+        if subscriber_id is not None and (
+            not isinstance(subscriber_id, str)
+            or not subscriber_id
+            or subscriber_id != subscriber_id.strip()
+        ):
+            raise ValueError("subscriber_id must be a nonempty, unpadded string")
         with self._lock:
+            if subscriber_id is not None and subscriber_id in self._subscribers_by_id:
+                raise ValueError(f"subscriber_id already registered: {subscriber_id}")
+            if id(subscriber) in self._subscriber_ids or (
+                subscriber_id is not None and any(sub is subscriber for sub in self._subscribers)
+            ):
+                raise ValueError("subscriber already registered; identity cannot be reassigned")
+            if subscriber_id is not None:
+                self._subscribers_by_id[subscriber_id] = subscriber
+                self._subscriber_ids[id(subscriber)] = subscriber_id
             self._subscribers.append(subscriber)
         logger.info("settlement_subscribe %s", type(subscriber).__name__)
 
@@ -321,7 +352,7 @@ class SettlementBus:
                 event.contract_id,
                 ", ".join(failed),
             )
-        # Persist after every publish so nothing is lost across restarts
+        # Best-effort snapshot: a crash before this point can still lose work.
         self._persist_queue()
 
     def publish_mtm(self, event: MarkToMarketEvent) -> None:
@@ -513,149 +544,182 @@ class SettlementBus:
                 "retry_inflight": len(self._retry_inflight),
                 "retry_queue_capacity": self._MAX_RETRY_QUEUE,
                 "total_overflow_drops": self._total_overflow_drops,
+                "unclaimed_pending": len(self._persisted_rows),
+                "persistence_failures": self._persistence_failures,
+                "persistence_read_failed": int(self._persistence_read_failed),
             }
 
     # ── Persistence ─────────────────────────────────────────────────
 
-    def _persist_queue(self) -> None:
-        """Write the current retry queue to disk as JSONL.
-        Called after each publish. Best-effort — never raises.
+    def _pending_rows_locked(self) -> list[str]:
+        """Snapshot unclaimed, claimed and waiting deliveries under the state lock."""
+        rows = list(self._persisted_rows)
+        for event, sub, attempt in (*self._retry_inflight, *self._retry_queue):
+            payload = asdict(event)
+            payload["settled_at"] = event.settled_at.isoformat()
+            payload["opened_at"] = event.opened_at.isoformat() if event.opened_at else None
+            rows.append(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "channel": "settlement",
+                        "subscriber_id": self._subscriber_ids.get(id(sub)),
+                        "subscriber_type": type(sub).__name__,
+                        "event": payload,
+                        "attempt": attempt,
+                    }
+                )
+            )
+        return rows
 
-        Note: subscribers can't be serialized (they're objects), so we persist
-        only (event, attempt) tuples. On replay, events are re-queued but the
-        subscriber link is lost — callers should re-subscribe and re-publish
-        pending events at startup.
+    def _persist_queue(self) -> None:
+        """Atomically replace the single-owner snapshot; failures stay observable.
+
+        A replacement failure leaves the previous file intact and unresolved
+        deliveries in memory. It cannot guarantee restart recovery for newly
+        queued work until a later successful snapshot. No fsync guarantee.
         """
         if self._persistence_path is None:
             return
         try:
             with self._lock:
-                items = [
-                    {
-                        # ADR-021: ``opened_at`` is a datetime like ``settled_at``
-                        # — render it via isoformat too or ``json.dumps`` below
-                        # raises and the whole retry queue silently fails to
-                        # persist (the strike_type round-trip trap, datetime
-                        # flavor). ``asdict`` would otherwise hand a raw datetime
-                        # to ``json.dumps``.
-                        "event": {
-                            **{
-                                k: v
-                                for k, v in asdict(event).items()
-                                if k not in ("settled_at", "opened_at")
-                            },
-                            "settled_at": event.settled_at.isoformat(),
-                            "opened_at": (
-                                event.opened_at.isoformat() if event.opened_at is not None else None
-                            ),
-                        },
-                        "subscriber_type": type(sub).__name__,
-                        "attempt": attempt,
-                    }
-                    for event, sub, attempt in (*self._retry_inflight, *self._retry_queue)
-                ]
-                # Serialize snapshot + replacement under the same lock: another
-                # publisher cannot overwrite newer queue state with an old copy
-                # or race this instance's fixed temporary filename.
+                if self._persistence_read_failed:
+                    # An unreadable old snapshot is evidence, not an empty queue.
+                    logger.error("settlement_bus snapshot disabled after startup read failure")
+                    return
+                rows = self._pending_rows_locked()
                 tmp_path = self._persistence_path.with_suffix(
                     self._persistence_path.suffix + ".tmp"
                 )
                 with open(tmp_path, "w") as f:
-                    for item in items:
-                        f.write(json.dumps(item) + "\n")
+                    for row in rows:
+                        f.write(row + "\n")
                 tmp_path.replace(self._persistence_path)
         except Exception:
+            with self._lock:
+                self._persistence_failures += 1
             logger.warning("settlement_bus persist failed", exc_info=True)
 
     def _replay_persisted(self) -> None:
-        """Read persistence file at startup, log what was pending.
-
-        Returns events that were pending at last shutdown. Callers must
-        re-publish them to their subscribers manually — see replay_events().
-        """
-        if self._persistence_path is None or not self._persistence_path.exists():
+        """Retain startup records before any new publication can replace the file."""
+        if self._persistence_path is None:
             return
         try:
-            with open(self._persistence_path) as f:
-                count = 0
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    count += 1
-            if count > 0:
+            self._persisted_rows = [
+                line for line in self._persistence_path.read_text().splitlines() if line.strip()
+            ]
+            if self._persisted_rows:
                 logger.warning(
-                    "settlement_bus: %d events pending from previous session "
-                    "at %s. Call replay_events() after subscribing.",
-                    count,
+                    "settlement_bus: %d unclaimed deliveries at %s; register stable IDs "
+                    "then call replay_pending(). Legacy/unknown rows require manual recovery.",
+                    len(self._persisted_rows),
                     self._persistence_path,
                 )
+        except FileNotFoundError:
+            pass
         except Exception:
-            logger.warning("settlement_bus replay scan failed", exc_info=True)
+            self._persistence_read_failed = True
+            self._persistence_failures += 1
+            logger.error(
+                "settlement_bus startup read failed; snapshot replacement disabled", exc_info=True
+            )
+
+    def replay_pending(self) -> None:
+        """Retry compatible main-channel deliveries for registered stable IDs.
+
+        Call after registration. Claims are atomic with respect to concurrent
+        publication/recovery; callbacks run outside the state lock. Unknown,
+        legacy and malformed rows remain unclaimed and persisted. Capacity
+        overflow during recovery defers rows instead of dropping old records.
+        This uses the normal retry budget and is not an exactly-once guarantee.
+        """
+        with self._lock:
+            remaining = []
+            for row in self._persisted_rows:
+                if len(self._retry_queue) >= self._MAX_RETRY_QUEUE:
+                    remaining.append(row)
+                    continue
+                try:
+                    item = json.loads(row)
+                    if (
+                        type(item.get("schema_version")) is not int
+                        or item["schema_version"] != 1
+                        or item.get("channel") != "settlement"
+                        or not isinstance(item.get("subscriber_id"), str)
+                        or type(item.get("attempt")) is not int
+                        or not 1 <= item["attempt"] <= self._MAX_RETRIES
+                    ):
+                        remaining.append(row)
+                        continue
+                    sub = self._subscribers_by_id.get(item["subscriber_id"])
+                    if sub is None:
+                        remaining.append(row)
+                        continue
+                    event = self._deserialize_event(item["event"])
+                    self._enqueue_retry(event, sub, item["attempt"])
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    logger.warning("settlement_bus retaining incompatible pending delivery")
+                    remaining.append(row)
+            self._persisted_rows = remaining
+        try:
+            self._drain_retry_queue()
+        finally:
+            self._persist_queue()
 
     def replay_events(self) -> list[SettlementEvent]:
-        """Load pending events from the persistence file.
+        """Inspect readable unresolved events without acknowledging any delivery.
 
-        Returns:
-            List of events that were in the retry queue at last shutdown.
-            Caller should re-publish each after all subscribers are registered.
-            The persistence file is cleared after a successful read.
+        This compatibility helper may return the same event more than once
+        (one failed delivery per subscriber). Do not broadcast its result;
+        use replay_pending() for targeted recovery. Unreadable rows remain in
+        the snapshot for manual recovery and do not hide later readable rows.
         """
-        events: list[SettlementEvent] = []
-        if self._persistence_path is None or not self._persistence_path.exists():
-            return events
-        try:
-            with open(self._persistence_path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    item = json.loads(line)
-                    ev = item["event"]
-                    events.append(
-                        SettlementEvent(
-                            contract_id=ev["contract_id"],
-                            predicted_prob=ev["predicted_prob"],
-                            outcome=ev["outcome"],
-                            realized_pnl_cents=ev["realized_pnl_cents"],
-                            side=ev["side"],
-                            domain=ev["domain"],
-                            settled_at=datetime.fromisoformat(ev["settled_at"]),
-                            # Optional fields: _persist_queue uses asdict() which
-                            # serializes ALL of these, so replay must read them back
-                            # or a crash-restart silently strips trace_id/side_known
-                            # AND the bracket geometry (the remediation's payload).
-                            trace_id=ev.get("trace_id"),
-                            side_known=ev.get("side_known", True),
-                            strike_type=ev.get("strike_type"),
-                            floor_strike=ev.get("floor_strike"),
-                            cap_strike=ev.get("cap_strike"),
-                            # ADR-021 provenance spine — same trap: asdict() in
-                            # _persist_queue serializes ALL of these, so replay
-                            # MUST read them back or a crash-restart silently
-                            # strips the model→settlement join.
-                            prediction_id=ev.get("prediction_id"),
-                            model_id=ev.get("model_id"),
-                            model_version=ev.get("model_version"),
-                            opened_at=(
-                                datetime.fromisoformat(ev["opened_at"])
-                                if ev.get("opened_at")
-                                else None
-                            ),
-                            entry_price_cents=ev.get("entry_price_cents"),
-                            edge_cents=ev.get("edge_cents"),
-                            regime_id=ev.get("regime_id"),
-                            cost_cents=ev.get("cost_cents"),
-                            # ADR-021 #52-weather: same asdict()-serializes-all trap —
-                            # read it back or a crash-restart strips the realized value.
-                            realized_value=ev.get("realized_value"),
-                            # WS-3: same trap — dropping it here would strip the fee
-                            # input on crash-restart replay.
-                            quantity=coerce_quantity(ev.get("quantity")),
-                        )
-                    )
-            # Clear the file after successful read
-            self._persistence_path.unlink()
-        except Exception:
-            logger.error("settlement_bus replay failed", exc_info=True)
+        with self._lock:
+            rows = self._pending_rows_locked()
+        events = []
+        for row in rows:
+            try:
+                events.append(self._deserialize_event(json.loads(row)["event"]))
+            except (KeyError, TypeError, ValueError, AttributeError):
+                logger.warning("settlement_bus cannot inspect pending delivery; retained")
         return events
+
+    @staticmethod
+    def _deserialize_event(ev: dict) -> SettlementEvent:
+        """Decode the event payload identically for inspection and recovery."""
+        return SettlementEvent(
+            contract_id=ev["contract_id"],
+            predicted_prob=ev["predicted_prob"],
+            outcome=ev["outcome"],
+            realized_pnl_cents=ev["realized_pnl_cents"],
+            side=ev["side"],
+            domain=ev["domain"],
+            settled_at=datetime.fromisoformat(ev["settled_at"]),
+            # Optional fields: _persist_queue uses asdict() which
+            # serializes ALL of these, so replay must read them back
+            # or a crash-restart silently strips trace_id/side_known
+            # AND the bracket geometry (the remediation's payload).
+            trace_id=ev.get("trace_id"),
+            side_known=ev.get("side_known", True),
+            strike_type=ev.get("strike_type"),
+            floor_strike=ev.get("floor_strike"),
+            cap_strike=ev.get("cap_strike"),
+            # ADR-021 provenance spine — same trap: asdict() in
+            # _persist_queue serializes ALL of these, so replay
+            # MUST read them back or a crash-restart silently
+            # strips the model→settlement join.
+            prediction_id=ev.get("prediction_id"),
+            model_id=ev.get("model_id"),
+            model_version=ev.get("model_version"),
+            opened_at=(datetime.fromisoformat(ev["opened_at"]) if ev.get("opened_at") else None),
+            entry_price_cents=ev.get("entry_price_cents"),
+            edge_cents=ev.get("edge_cents"),
+            regime_id=ev.get("regime_id"),
+            cost_cents=ev.get("cost_cents"),
+            # ADR-021 #52-weather: same asdict()-serializes-all trap —
+            # read it back or a crash-restart strips the realized value.
+            realized_value=ev.get("realized_value"),
+            # WS-3: same trap — dropping it here would strip the fee
+            # input on crash-restart replay.
+            quantity=coerce_quantity(ev.get("quantity")),
+        )

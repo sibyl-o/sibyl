@@ -133,7 +133,7 @@
 
 ## Online Learning
 
-- `SettlementBus` — pub/sub for settlement events, subscribers implement `on_settlement(event)` protocol
+- `SettlementBus` — pub/sub for settlement events, subscribers implement `on_settlement(event)`; opt-in stable `subscriber_id` and `replay_pending()` recover targeted local retries across restart. Unknown/legacy rows remain unclaimed; `replay_events()` only inspects. PgEventBus/factory activation remains separate.
 - `BayesianCalibrationTracker` — per-bucket Beta posteriors, adjusts model probabilities online after settlements
 - `CalibrationDriftDetector` — ADWIN-based drift monitor, latches `is_drifting` when error distribution shifts
 - `DriftGate` — risk layer that scales position sizes to 0.5x when calibration drift is detected

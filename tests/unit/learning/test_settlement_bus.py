@@ -182,8 +182,9 @@ class TestPersistence:
         assert len(recovered) == 1
         assert recovered[0].contract_id == "TEST-01"
         assert recovered[0].predicted_prob == 0.77
-        # File is cleared after successful read
-        assert not persist_file.exists()
+        # Inspection does not acknowledge a delivery or clear its evidence.
+        assert persist_file.exists()
+        assert bus2.replay_events() == recovered
 
     def test_replay_preserves_optional_fields(self, tmp_path):
         """A crash-restart must not strip trace_id/side_known OR bracket geometry

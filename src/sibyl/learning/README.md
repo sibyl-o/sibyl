@@ -4,10 +4,24 @@ Settlement-driven online learning system: calibration tracking, drift detection,
 
 Settlement retries invoke subscriber callbacks outside the bus state lock. One
 drainer owns a retry batch; concurrent publishers can proceed, and persistence
-retains claimed deliveries until their callbacks finish. This is local exception
-retry, not durable targeted startup replay or exactly-once PG delivery. The legacy
-`replay_events()` helper still loses subscriber targeting and requires a separate
-recovery policy before operational use.
+retains claimed deliveries until their callbacks finish. A local bus can opt into
+targeted startup recovery with `subscribe(consumer, subscriber_id="stable:key")`
+and `replay_pending()` after registration. IDs must identify the same logical
+consumer across restarts; duplicate IDs are rejected. Registration never invokes
+a callback, and replay never broadcasts a failed delivery to siblings.
+
+Every snapshot retains unclaimed rows, including anonymous legacy, malformed,
+unknown-version, and missing-subscriber records. `replay_events()` is
+nondestructive inspection only; it does not acknowledge delivery. Legacy rows
+require manual recovery because a class name cannot prove subscriber identity.
+An unreadable startup file disables replacement; inspect `stats()` fields
+`unclaimed_pending`, `persistence_failures`, and `persistence_read_failed`.
+
+The PgEventBus wrapper and factory do not activate this opt-in API. One bus owns
+each persistence file. Writes are best-effort without fsync; active queue
+overflow and retry exhaustion still discard deliveries with logs. A crash after
+a callback side effect can repeat delivery, so consumers need idempotency. This
+does not provide exactly-once or crash-durable delivery.
 
 ## Architecture
 
