@@ -2652,7 +2652,7 @@ class ScoreboardSubscriber:
         domain: str,
         model_id: str,
         model_version: int,
-    ) -> None:
+    ) -> bool:
         """Compute + persist an event-level CRPS series point for a weather (cumulative
         threshold-ladder) settlement. Reached only after the shared gates (backtest,
         replay dedup, identity, db). Fail-soft via the ``on_settlement`` wrapper.
@@ -2664,6 +2664,7 @@ class ScoreboardSubscriber:
         event's id (already-scored ⇒ skip) and write a point only when the settling event
         is itself newly complete — a still-partial settlement riding ``n_events`` from
         OTHER complete events must not write a premature/redundant point.
+        Returns True only after a series point persisted, for delivery dedup.
         """
         from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
         from sibyl.domains.weather.contract_geometry import requires_verified_target
@@ -2675,8 +2676,7 @@ class ScoreboardSubscriber:
 
         cid = getattr(event, "contract_id", "") or ""
         if requires_verified_target(cid):
-            self._on_verified_weather_settlement(event, db, domain, model_id, model_version)
-            return
+            return self._on_verified_weather_settlement(event, db, domain, model_id, model_version)
         try:
             meta = WeatherContractParser().parse(cid)
             eid = scalar_bracket_event_id(cid)
@@ -2685,14 +2685,14 @@ class ScoreboardSubscriber:
         metric = meta.contract_type if meta is not None else None
         if metric is None or eid is None:
             # Not a recognised weather ladder leg (e.g. a wind contract we don't score).
-            return
+            return False
         if eid in self._scored_events:
             logger.debug("scoreboard crps: event %s already scored — skip recompute", eid)
-            return
+            return False
         if self._partition_incomplete(db, eid, model_id, model_version, domain):
             logger.debug("scoreboard crps: event %s partition incomplete — skip read", eid)
             self.skipped_incomplete_partition += 1
-            return
+            return False
 
         rows = db.fetch_all_dicts(
             _CRPS_LEDGER_SELECT,
@@ -2707,7 +2707,7 @@ class ScoreboardSubscriber:
             ),
         )
         if not rows:
-            return
+            return False
 
         result = compute_weather_crps_scoreboard(
             rows,
@@ -2755,13 +2755,13 @@ class ScoreboardSubscriber:
                     h.get("n_unparseable_rows"),
                     h.get("n_legs_scored"),
                 )
-            return  # no complete coherent ladder for this family yet.
+            return False  # no complete coherent ladder for this family yet.
 
         scored = {str(s) for s in (result.health.get("scored_event_ids") or ())}
         if eid not in scored:
             # n_events>0 was driven by OTHER (already-complete) events, not this
             # settlement — don't write a redundant point or mark this event done.
-            return
+            return False
 
         result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
@@ -2808,6 +2808,7 @@ class ScoreboardSubscriber:
                 n_incomplete,
                 result.n_events,
             )
+        return True
 
     def _on_verified_weather_settlement(
         self,
@@ -2816,7 +2817,7 @@ class ScoreboardSubscriber:
         domain: str,
         model_id: str,
         model_version: int,
-    ) -> None:
+    ) -> bool:
         """Score frozen interval partitions; separate product and baseline cohorts."""
         from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
         from sibyl.domains.weather.contract_geometry import WeatherTarget
@@ -2829,7 +2830,7 @@ class ScoreboardSubscriber:
         meta = WeatherContractParser().parse(event.contract_id)
         eid = scalar_bracket_event_id(event.contract_id)
         if meta is None or eid is None:
-            return
+            return False
         rows = db.fetch_all_dicts(
             _VERIFIED_WEATHER_LEDGER_SELECT,
             (
@@ -2842,6 +2843,7 @@ class ScoreboardSubscriber:
                 int(self._config.scalar_window_events),
             ),
         )
+        persisted = False
         products: set[str] = set()
         for row in rows:
             try:
@@ -2879,6 +2881,8 @@ class ScoreboardSubscriber:
                     repr((domain, model_id, model_version, result.metric, e)) for e in scored
                 )
                 self.computed += 1
+                persisted = True
+        return persisted
 
     def _persist_crps_series(self, db: _DbLike, result: WeatherCrpsResult) -> None:
         """Persist a CRPS series row (migration-046 ``crps`` columns). ``n_observations``

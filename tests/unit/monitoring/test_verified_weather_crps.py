@@ -179,3 +179,76 @@ def test_one_partition_cannot_mix_verified_station_or_product(field, value):
         "target_id": target.target_id,
     }
     assert compute(data).n_events == 0
+
+
+class ReceiptDb:
+    """Persistence port that can fail after an earlier cohort has landed."""
+
+    def __init__(self, data):
+        self.data = data
+        self.persisted = []
+        self.attempts = 0
+        self.fail_on_attempt = None
+
+    def fetch_all_dicts(self, query, params):
+        return self.data
+
+    def execute(self, query, params):
+        self.attempts += 1
+        if self.attempts == self.fail_on_attempt:
+            raise RuntimeError("series write unavailable")
+        self.persisted.append(params)
+
+
+def receipt_subscriber(data, tmp_path):
+    from sibyl.learning.settlement_bus import SettlementEvent
+    from sibyl.monitoring.scoreboard import ScoreboardConfig, ScoreboardSubscriber
+
+    db = ReceiptDb(data)
+    sub = ScoreboardSubscriber(
+        db,
+        config=ScoreboardConfig(min_observations=1, bootstrap_n=10, data_root=tmp_path),
+    )
+    event = SettlementEvent(
+        contract_id="KXHIGHCHI-26JUN16-B75.5",
+        predicted_prob=0.2,
+        outcome=False,
+        realized_pnl_cents=0,
+        side="yes",
+        domain="weather",
+        model_id="wx",
+        model_version=1,
+        settled_at=NOW,
+    )
+    return db, sub, event
+
+
+@pytest.mark.parametrize("n_rows,written", [(0, False), (5, False), (6, True)])
+def test_compact_crps_receipt_reports_actual_persistence(tmp_path, n_rows, written):
+    db, sub, event = receipt_subscriber(rows()[:n_rows], tmp_path)
+    assert sub._on_settlement_crps(event, db, "weather", "wx", 1) is written
+    assert len(db.persisted) == int(written)
+    assert sub.computed == int(written)
+    # A complete event is already scored, while an incomplete event still has
+    # nothing to write. Neither should acknowledge a new persistence on replay.
+    assert sub._on_settlement_crps(event, db, "weather", "wx", 1) is False
+    assert len(db.persisted) == int(written)
+
+
+@pytest.mark.parametrize("fail_on_attempt", [1, 2])
+def test_compact_crps_failed_cohort_remains_retryable(tmp_path, fail_on_attempt):
+    data = rows()
+    data += [{**r, "record_only": False} for r in data]
+    db, sub, event = receipt_subscriber(data, tmp_path)
+    db.fail_on_attempt = fail_on_attempt
+    with pytest.raises(RuntimeError, match="series write unavailable"):
+        sub._on_settlement_crps(event, db, "weather", "wx", 1)
+    assert len(db.persisted) == fail_on_attempt - 1
+    assert sub.computed == fail_on_attempt - 1
+    assert sub._on_settlement_crps(event, db, "weather", "wx", 1) is True
+    assert sub._on_settlement_crps(event, db, "weather", "wx", 1) is False
+    assert sub.computed == 2
+    assert {p[6] for p in db.persisted} == {
+        "daily_high@kalshi_daily_integer_v1:nws_daily_climate:decision",
+        "daily_high@kalshi_daily_integer_v1:nws_daily_climate:baseline",
+    }

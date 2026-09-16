@@ -99,3 +99,13 @@ The tracked regressions failed before source changes (**9 failed, 8 passed**, th
 The expanded broad command above after R1/R2 passed **1368 tests, 4 skipped in 12.37s** (`/private/tmp/weather-semantics-review-green.log`). Mypy on the three source files changed by review passed; Ruff check/format and the civil-day gate passed.
 
 The civil-day lint correction parses the rule's already-named station-local calendar date without treating it as an instant. No lint baseline was expanded. Full pre-push receipts and exact-head review disposition follow in a separate verification update.
+
+## Composition with the IPC persistence receipt
+
+The combined review with IPC draft #2216 exposed a return-contract mismatch: its caller marks a settlement seen only when `_on_settlement_crps` reports a persisted point, while the compact helper originally returned `None`. The weather handler now returns `False` for empty/incomplete/skipped cohorts and `True` only after at least one cohort has persisted. Persistence failures still raise to the existing fail-soft wrapper; neither an unwritten cohort nor a partially failed second cohort is locally marked scored. The older environment-base caller can ignore this additive return value; retry-aware delivery requires the IPC caller from #2216.
+
+Five tracked receipt regressions were observed failing before the change, then passed in the **60-test** CRPS/crypto/binary scoreboard suite. They cover no rows, partial partition, a persisted complete partition, first-write failure, and second-cohort failure followed by recovery without rewriting the completed cohort. The reviewer also has separate probes against the real combined consumer, including failure/replay admission.
+
+At source head `11b9adad4a4f693cb15cac7978538f7a35603919`, before this receipt follow-up, full `just pre-push` exited **0**: **10406 passed, 161 skipped**, plus **52 passed, 5 skipped** in its additional marker leg; mypy on **34** source files and repository gates passed. Its PATH skipped the installed OCaml executable, so `opam exec -- dune build && opam exec -- dune test` was run separately with the CommandLineTools SDK and Homebrew library paths: exit **0**, **117 suites / 1538 tests**. Existing compiler/linker warnings about stale Homebrew search paths remained; the explicit current library paths resolved the build. Logs: `/private/tmp/weather-pre-push-reviewed.log`, `/private/tmp/weather-ocaml-reviewed.log`.
+
+Independent review at that same source head closed R1/R2: **3 external probes passed** and an expanded affected suite passed **1634 tests, 4 skipped**. The receipt follow-up is independently reviewed and rechecked after its own commit; no publication precedes those gates.
