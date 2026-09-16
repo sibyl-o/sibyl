@@ -77,6 +77,5 @@ PYTHONPATH="$PWD/src:/private/tmp/sibyl-audit-duckdb" \
 ```
 
 Focused validation: **654 passed, 3 pre-existing AsyncMock reconciliation warnings**.
-Independent review disposition will be recorded in the draft description after review. The standalone branch still encounters the
-pre-existing missing NFL `season_week.py` README coverage; the sports successor
-owns that documentation correction.
+Independent review disposition will be recorded in the draft description after review. The inherited NFL `season_week.py` documentation omission is corrected with
+the same README inventory entry used by the sports successor.
