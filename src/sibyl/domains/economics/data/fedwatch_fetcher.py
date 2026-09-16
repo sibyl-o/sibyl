@@ -255,7 +255,7 @@ class FedWatchFetcher:
             def _prob(m: dict) -> float | None:
                 try:
                     bid, ask = m.get("yes_bid_dollars"), m.get("yes_ask_dollars")
-                    if bid not in (None, "") and ask not in (None, ""):
+                    if bid is not None and ask is not None and bid != "" and ask != "":
                         bid, ask = float(bid), float(ask)
                         if not (math.isfinite(bid) and math.isfinite(ask) and 0 <= bid <= ask <= 1):
                             return None

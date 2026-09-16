@@ -502,7 +502,11 @@ class EconomicsBayesianExpert(BayesianExpert):
 
         from sibyl.domains.economics.targets import BINARY_UPDATE_UNSUPPORTED
 
-        if self.target_contract or indicator in BINARY_UPDATE_UNSUPPORTED:
+        if (
+            self.target_contract
+            or self.indicator in BINARY_UPDATE_UNSUPPORTED
+            or indicator in BINARY_UPDATE_UNSUPPORTED
+        ):
             logger.debug("Binary regime update refused for exact economics target %s", indicator)
             return
 

@@ -148,6 +148,14 @@ _CPIMAXYOY_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Known release identity can still group legacy exposure without asserting
+# that an unsupported strike/category has a priceable outcome.
+_UNSUPPORTED_TARGET_PERIOD_PATTERN = re.compile(
+    r"(KXCPI|KXFEDDECISION)-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+    r"(?:-.+)?$",
+    re.IGNORECASE,
+)
+
 # Generic fallback for any economics contract
 _GENERIC_PATTERN = re.compile(
     r"(KXCPI|KXGDP|KXRATECUTCOUNT|KXPAYROLLS|KXRETAIL|KXPCE|KXUNEMPLOYMENT"
@@ -378,6 +386,20 @@ class EconomicsContractParser(ContractParser):
                     "threshold": threshold,
                     "direction": "above",
                 },
+            )
+
+        # Retain only a known release identity for portfolio grouping. No
+        # threshold, action or compatible target is inferred for these shapes.
+        m = _UNSUPPORTED_TARGET_PERIOD_PATTERN.match(upper)
+        if m:
+            is_cpi = m.group(1) == "KXCPI"
+            return self._make_metadata(
+                contract_id,
+                "CPI" if is_cpi else "FED_DECISION",
+                "cpi" if is_cpi else "fed_decision",
+                2000 + int(m.group(2)),
+                _MONTH_MAP[m.group(3)],
+                extra_fields={"target_error": "unsupported_contract"},
             )
 
         # Generic fallback

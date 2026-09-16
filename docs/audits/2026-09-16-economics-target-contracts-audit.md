@@ -44,10 +44,10 @@ Line references are relative to this worktree's final source.
 
 | Stage | Current path | Correction / boundary |
 |---|---|---|
-| Parser and outcome algebra | `domains/economics/parser.py:159`; `targets.py:20`, `:33`, `:51`, `:59` | Explicit target IDs, signed CPI T strikes, strict reported-value comparison, rounded-value CDF cutoff, five exact/tail Fed categories. Unsupported shapes carry a refusal marker. |
-| Artifact selection and serving | `domains/economics/model.py:495`; `bayesian_expert.py:225`, `:663`, `:774` | CPI requires distributional CPI output, exact target and original-BLS provenance. Legacy/global binary CPI/Fed artifacts and load failures refuse. Target/provenance/hash/vintage metadata round-trips. |
+| Parser and outcome algebra | `domains/economics/parser.py:167`; `targets.py:20`, `:33`, `:51`, `:59` | Explicit target IDs, signed CPI T strikes, strict reported-value comparison, rounded-value CDF cutoff, five exact/tail Fed categories. Unsupported shapes carry a refusal marker. |
+| Artifact selection and serving | `domains/economics/model.py:502`; `bayesian_expert.py:225`, `:667`, `:778` | CPI requires distributional CPI output, exact target and original-BLS provenance. Legacy/global binary CPI/Fed artifacts and load failures refuse. Target/provenance/hash/vintage metadata round-trips. |
 | Monthly feature availability | `domains/economics/features.py:726`; `plugin.py:139` | Monthly nowcast/consensus must match target, reference period and an observed time no later than prediction. Prior is exactly the previous original BLS release, published by prediction time. YoY values cannot enter monthly pricing. |
-| Fed quote agreement | `data/fedwatch_fetcher.py:85`; `model.py:585` | Retain event identity and exact/tail buckets. Only complete finite same-event vectors blend with the normalized rule partition. Missing, crossed, duplicate or mixed-event buckets cannot fabricate an exact-category distribution. |
+| Fed quote agreement | `data/fedwatch_fetcher.py:85`; `model.py:592` | Retain event identity and exact/tail buckets. Only complete finite same-event vectors blend with the normalized rule partition. Missing, crossed, duplicate or mixed-event buckets cannot fabricate an exact-category distribution. |
 | Original observations | `data/official_releases.py:118`, `:171`, `:215` | Official URL/date/period/headline/seasonal-basis checks, publication time and raw-body digest. Corrected/ambiguous/missing data returns unknown. Success cache is process-local and immutable; misses retry after five minutes. |
 | Settlement | `cli/factory.py:4689`, `:4873` | CPI and Fed use the same target/predicate as prediction. Original source absence stays pending; revised CPI/DFF proxies are not used. One observation lookup per event per batch. Failures do not discard unrelated settlements. |
 | Macro context | `cli/factory.py:4065`; `domains/shared/macro_provider.py:87`, `:98` | Attach the same directory and series inventory used at startup. Each context asks the TTL provider for a snapshot, also supplied to nowcasts. Empty startup can recover; an explicit injected snapshot stays supported. |
@@ -121,7 +121,7 @@ PYTHONPATH=/private/tmp/sibyl-pipeline-economics-20260916/src \
   -o addopts='' --disable-socket --allow-unix-socket -q --tb=short
 ```
 
-**974 passed in 4.75s**, 58 existing warnings (50 constant-series NumPy warnings,
+**980 passed in 6.92s**, 58 existing warnings (50 constant-series NumPy warnings,
 8 blocked optional-network attempts). R data preparation ran with installed
 R/jsonlite, `--vanilla`, renv autoload disabled and the shared Python interpreter;
 no Stan fit ran. The R tests explicitly skip on hosts without Rscript rather
@@ -144,6 +144,27 @@ failed before the fix: normalized Python output and actual R preparation with
 +14:00 input. The loader now retains the validated canonical record. Both pass,
 including the exact expected prior-day dates in R; the expanded suite result
 above includes this follow-up.
+
+The full pre-push suite then exposed a grouping regression: unsupported CPI
+shapes lost their known release period and escaped the scalar exposure group.
+Three new failing tests locked known CPI/Fed period identity while keeping
+`target_error`, absent pricing geometry and serving refusal. The parser now
+retains only those structural fields; shared grouping behavior is unchanged.
+The existing signed-Fed-scalar test now supplies original-release evidence
+instead of a DFF proxy. Three additional failing tests showed that a legacy
+CPI/Fed expert could accept an update when the caller omitted the indicator;
+its own indicator now also blocks that path. The combined economics, scalar
+grouping and full factory suite passed **902 tests** after these corrections.
+Type-checker findings were resolved with explicit helper return types and
+validated period/optional-value narrowing.
+
+Full `just pre-push`, with `BASE_REF=a2b47911120e978723e5504d576c60a486207653`,
+passed Ruff, mypy (14 source files), pytest (**2548 passed, 101 skipped**),
+lock/config/portal/civil/wiring/docs/generated-map/workflow/session gates.
+The final optional OCaml leg is pending local runtime verification: an initial
+SDK lookup failure was resolved with the installed CLT SDK, then existing
+OpenSSL/libffi opt paths resolved stale versioned linker paths. No OCaml source
+or dependencies changed. The final runtime receipt will be recorded separately.
 
 ## Activation limits and remaining gaps
 

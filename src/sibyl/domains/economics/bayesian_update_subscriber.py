@@ -80,7 +80,11 @@ class BayesianUpdateSubscriber:
             return
 
         indicator = metadata.extra.get("indicator", "")
-        if indicator in BINARY_UPDATE_UNSUPPORTED or getattr(self._expert, "target_contract", ""):
+        if (
+            indicator in BINARY_UPDATE_UNSUPPORTED
+            or getattr(self._expert, "indicator", "") in BINARY_UPDATE_UNSUPPORTED
+            or bool(getattr(self._expert, "target_contract", ""))
+        ):
             # Never update an original-release target from binary per-contract
             # events. A future scalar path needs verified source lineage and
             # one update per release, neither of which this bus payload carries.

@@ -301,6 +301,15 @@ class EconomicsPredictionModel(PredictionModel):
         prior_value = context.get("prior_value")
         prior_surprise = context.get("prior_surprise")
 
+        reference_year = metadata.extra.get("year")
+        reference_month = metadata.extra.get("month")
+        cpi_reference_period = (
+            (reference_year, reference_month)
+            if metadata.extra.get("indicator") == "CPI"
+            and isinstance(reference_year, int)
+            and isinstance(reference_month, int)
+            else None
+        )
         features = self._extractor.extract(
             macro,
             as_of,
@@ -312,9 +321,7 @@ class EconomicsPredictionModel(PredictionModel):
             fed_llm_data=context.get("fed_llm_data"),
             fmp_macro_data=context.get("fmp_macro_data"),
             equity_signals=context.get("equity_signals"),
-            cpi_reference_period=(metadata.extra.get("year"), metadata.extra.get("month"))
-            if metadata.extra.get("indicator") == "CPI" and "year" in metadata.extra
-            else None,
+            cpi_reference_period=cpi_reference_period,
             cpi_prior_release=context.get("cpi_prior_release"),
         )
 
@@ -507,7 +514,7 @@ class EconomicsPredictionModel(PredictionModel):
             "model_type": "abstained",
         }
 
-        def refuse(reason):
+        def refuse(reason: str) -> dict[str, Any]:
             return {**result, "refusal_reason": reason}
 
         if metadata.extra.get("target_contract") != target:

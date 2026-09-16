@@ -235,7 +235,9 @@ class OfficialReleaseProvider:
         response.raise_for_status()
         return response.text
 
-    def _read(self, key: tuple, load: Callable):
+    def _read(
+        self, key: tuple, load: Callable[[], CPIRelease | FedDecisionRelease | None]
+    ) -> CPIRelease | FedDecisionRelease | None:
         cached = self._cache.get(key)
         if cached and (cached[1] is not None or self._clock() - cached[0] < 300):
             return cached[1]
@@ -250,7 +252,7 @@ class OfficialReleaseProvider:
         return result
 
     def cpi(self, year: int, month: int) -> CPIRelease | None:
-        def load():
+        def load() -> CPIRelease | None:
             page = _Page(self._get(_CPI_INDEX))
             next_month = (year + 1, 1) if month == 12 else (year, month + 1)
             candidates = set()
@@ -265,11 +267,15 @@ class OfficialReleaseProvider:
             valid = [release for release in releases if release is not None]
             return valid[0] if len(valid) == 1 else None
 
-        return self._read(("CPI", year, month), load)
+        result = self._read(("CPI", year, month), load)
+        return result if isinstance(result, CPIRelease) else None
 
     def fed(self, meeting: date) -> FedDecisionRelease | None:
         url = _fed_url(meeting)
-        return self._read(("FED", meeting), lambda: parse_fed_release(self._get(url), url, meeting))
+        result = self._read(
+            ("FED", meeting), lambda: parse_fed_release(self._get(url), url, meeting)
+        )
+        return result if isinstance(result, FedDecisionRelease) else None
 
 
 def validate_cpi_release(release: CPIRelease) -> CPIRelease:

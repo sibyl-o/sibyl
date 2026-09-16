@@ -1380,8 +1380,23 @@ class TestEconomicsSettlerGDP:
         """Fix-forward semantics lock (panel): a CUT's realized_value must be
         the SIGNED delta (-25.0), never a magnitude — settled rows are never
         rewritten, so a sign error would be baked into the ledger forever."""
+        from datetime import UTC, date, datetime
+
+        from sibyl.domains.economics.data.official_releases import (
+            FedDecisionRelease,
+            OfficialReleaseProvider,
+        )
+
+        release = FedDecisionRelease(
+            date(2026, 7, 29),
+            -25,
+            datetime(2026, 7, 29, 18, tzinfo=UTC),
+            "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260729a.htm",
+            "0" * 64,
+        )
+        monkeypatch.setattr(OfficialReleaseProvider, "fed", lambda *args: release)
         self._pin_today(monkeypatch, 2026, 8, 5)
-        # DFF 4.50 before the Jul-29 FOMC, 4.25 after -> delta -25bps.
+        # The official decision, not DFF, supplies the signed -25bp scalar.
         macro = {
             "DFF": pd.DataFrame(
                 {

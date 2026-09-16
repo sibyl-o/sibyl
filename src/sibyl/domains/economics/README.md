@@ -17,6 +17,8 @@ other families retain their existing models and settlement limitations.
 settles NO. Revised `CPIAUCSL` levels and effective `DFF` changes do not establish
 these original contract outcomes. Unsupported bare/B CPI shapes, old Fed C1/C2/I
 forms and FEDCOMBO serving return zero confidence with a refusal reason.
+Recognized CPI/Fed release periods remain available to group existing portfolio
+exposure even when their target geometry is unsupported.
 Missing, corrected, delayed or ambiguous official releases remain pending;
 no-publication/cancelled-meeting contingency rules are not implemented.
 

@@ -101,3 +101,25 @@ def test_continuous_cpi_price_respects_one_decimal_reporting(strike, cutoff):
     from sibyl.domains.economics.targets import cpi_forecast_cutoff
 
     assert cpi_forecast_cutoff(strike) == pytest.approx(cutoff)
+
+
+@pytest.mark.parametrize(
+    "ticker,event_id",
+    [
+        ("KXCPI-26JUL-B0.3", "ECON:CPI:2026-07"),
+        ("KXCPI-26JUL", "ECON:CPI:2026-07"),
+        ("KXFEDDECISION-26SEP-C1", "ECON:FED_DECISION:2026-09"),
+    ],
+)
+def test_unsupported_target_preserves_known_period_for_existing_exposure(ticker, event_id):
+    from sibyl.domains.economics.model import EconomicsPredictionModel
+    from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+    metadata = EconomicsContractParser().parse(ticker)
+    assert scalar_bracket_event_id(ticker) == event_id
+    assert metadata.extra["target_error"] == "unsupported_contract"
+    assert "target_contract" not in metadata.extra
+    assert "threshold" not in metadata.extra
+    prediction = EconomicsPredictionModel().predict_full(ticker, metadata)
+    assert prediction["refusal_reason"] == "unsupported_contract"
+    assert prediction["confidence"] == 0.0

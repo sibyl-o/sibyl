@@ -58,3 +58,13 @@ def test_direct_legacy_updater_also_refuses_exact_target_mixing(target, indicato
     expert.on_observation(1.0, 0.8, indicator=indicator)
     np.testing.assert_array_equal(expert.regime_probs, initial)
     assert expert._observation_count == 0
+
+
+@pytest.mark.parametrize("expert_indicator", ["CPI", "FED_DECISION", "FED_COMBO"])
+def test_legacy_expert_indicator_cannot_be_bypassed_by_omitting_update_indicator(expert_indicator):
+    expert = _expert()
+    expert.indicator = expert_indicator
+    initial = expert.regime_probs.copy()
+    expert.on_observation(1.0, 0.8)
+    np.testing.assert_array_equal(expert.regime_probs, initial)
+    assert expert._observation_count == 0
