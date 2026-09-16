@@ -344,26 +344,90 @@ def test_a_multi_leg_entry_is_skipped_whole_when_one_leg_contradicts():
 # --------------------------------------------------------------------------
 
 
-def test_cost_reference_price_floors_and_is_pinned():
-    """1 contract's increment of 1901c over 6 contracts = 316.83c/contract.
+def test_a_zero_incremental_notional_is_skipped_like_a_negative_one(caplog):
+    """The guard's BOUNDARY: ``incr_notional == 0`` while ``book_qty > 0``.
 
-    The booked NOTIONAL is the exact 1901; only the cost model's reference
-    price is floored to 316. Pinned so a change of rounding direction is a
-    deliberate, visible edit.
+    The restatement test above only reaches a strictly NEGATIVE increment, so
+    ``<= 0`` and ``< 0`` are indistinguishable to it — a mutation weakening the
+    guard to ``< 0`` survived the whole sleeves suite. Zero is the fail-OPEN
+    case that matters: booking it would add ``book_qty`` contracts to the
+    position for ZERO cash, i.e. free inventory out of a data inconsistency.
+    So it is skipped whole and stays unprocessed, exactly like a negative one.
+    """
+    import logging
+
+    leg = [{"symbol": LONG, "side": "buy", "qty": 6}]
+    ledger = OptionsSleeveLedger()
+    # 2 contracts @ cum avg 300 -> 600c of notional booked.
+    ledger.replay([_entry("z", leg, status="partial", fill_price_cents=300, filled_quantity=2)])
+    s = ledger.states["arm"]
+    cash_after, pos_after = s.cash_cents, dict(s.positions)
+    assert s.notional_by_request == {f"z::{LONG}": 600}
+
+    # cum 4 @ avg 150 = 600 -> EXACTLY the notional already booked, over 2 new
+    # contracts. book_qty is 2, incr_notional is 0.
+    assert 4 * 150 - 600 == 0
+    with caplog.at_level(logging.WARNING):
+        ledger.replay([_entry("z", leg, status="partial", fill_price_cents=150, filled_quantity=4)])
+    assert "non-positive incremental notional" in caplog.text
+    assert s.cash_cents == cash_after
+    assert s.positions == pos_after == {LONG: 2}
+    assert s.notional_by_request == {f"z::{LONG}": 600}  # untouched
+    # The cumulative did NOT advance to 4, so a corrected line still books the
+    # 2 contracts this entry refused — a missing point, never a fabricated one.
+    assert s.filled_by_request["z"] == 2
+    corrected = _entry("z", leg, status="filled", fill_price_cents=400, filled_quantity=4)
+    ledger.replay([corrected])
+    assert s.positions == {LONG: 4}
+    assert s.notional_by_request == {f"z::{LONG}": 4 * 400}
+    assert -s.cash_cents == -cash_after + (4 * 400 - 600) * 100 + _opt_cost(500, 2)
+
+
+def test_cost_reference_price_floors_and_is_pinned():
+    """1900c of increment over 6 contracts = 316.66c/contract.
+
+    The booked NOTIONAL is the exact 1900; only the cost model's reference
+    price is floored to 316. The floor is asserted through the BOOKED CASH,
+    not by re-doing the division in the test: ``_opt_cost`` truncates, so at
+    316-vs-317 a ceiling is invisible in cash and a mutation to ``-(-incr //
+    book_qty)`` survived here. The companion test below picks a quotient where
+    the direction is visible; this one keeps the realistic magnitudes.
     """
     leg = {"symbol": LONG, "side": "buy", "qty": 10}
     entries = [
         _entry("rr", [dict(leg)], status="partial", fill_price_cents=300, filled_quantity=4),
-        # cum 10 @ 310.1... is not expressible; use 3101 total via avg 310 on 10
-        # plus a 1c bump: cum 10 @ 310 = 3100, minus 4*300 = 1900 over 6.
+        # cum 10 @ 310 = 3100, minus the 4*300 = 1200 already booked, leaves
+        # 1900 of new notional over 6 new contracts.
         _entry("rr", [dict(leg)], status="filled", fill_price_cents=310, filled_quantity=10),
     ]
     s = OptionsSleeveLedger().replay(entries)["arm"]
     incr = 10 * 310 - 4 * 300
     assert incr == 1900
-    assert incr // 6 == 316  # FLOOR — 316.66..c/contract
     assert -s.cash_cents == (4 * 300 + incr) * 100 + _opt_cost(300, 4) + _opt_cost(316, 6)
     assert s.notional_by_request == {f"rr::{LONG}": 10 * 310}
+
+
+def test_the_cost_reference_rounds_DOWN_where_the_direction_is_visible_in_cash():
+    """A quotient whose floor and ceiling give DIFFERENT per-side costs.
+
+    400c of increment over 3 contracts is 133.33c/contract: floor 133 costs
+    ``max(1, int(133*0.015)) = 1``c per unit, ceiling 134 costs ``int(2.01) =
+    2``c. So the booked cash distinguishes the two, which the 316/317 case
+    above cannot. Without this, "the floor is pinned" is not a true statement
+    about the suite.
+    """
+    leg = {"symbol": LONG, "side": "buy", "qty": 8}
+    entries = [
+        # 2 @ cum avg 300 -> 600c booked.
+        _entry("fd", [dict(leg)], status="partial", fill_price_cents=300, filled_quantity=2),
+        # cum 5 @ avg 200 = 1000 -> 400c of new notional over 3 contracts.
+        _entry("fd", [dict(leg)], status="partial", fill_price_cents=200, filled_quantity=5),
+    ]
+    s = OptionsSleeveLedger().replay(entries)["arm"]
+    assert _opt_cost(133, 3) == 1 * 3 * 100  # floor
+    assert _opt_cost(134, 3) == 2 * 3 * 100  # ceiling — a different number
+    assert -s.cash_cents == (600 + 400) * 100 + _opt_cost(300, 2) + _opt_cost(133, 3)
+    assert s.notional_by_request == {f"fd::{LONG}": 1000}
 
 
 def test_sub_cent_increment_clamps_the_cost_reference_to_one_cent():
