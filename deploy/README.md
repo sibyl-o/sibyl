@@ -274,14 +274,29 @@ Rules for authoring a timer:
   moves the job an hour, silently.
 * A zone claim in the paired **`.service`** counts as this unit's prose and is
   checked. Three units documented UTC there, and only there, and fired ET.
+* **`Timezone=` is not a systemd directive.** Verified on gmk, systemd 257:
+  `systemd-analyze verify` prints ``Unknown key 'Timezone' in section [Timer],
+  ignoring`` — systemd drops it and the schedule runs host-local. The gate used
+  to accept one as satisfying the zone requirement for the whole file; it is now
+  a finding. No shipped unit uses it.
+* The named zone must **exist in the tz database**. `America/New_Yrok` is worse
+  than no zone at all: systemd cannot parse the spec, so the timer never fires,
+  and a presence-only check calls it correct.
 * Cannot resolve one yet? Use an **expiring** waiver, not prose:
   `# TZ-DEFERRED(2026-10-15): upstream feed timing unmeasured`. It suppresses
   the finding until that date and then stops, so a hold cannot be forgotten.
 
 Enforced by `scripts/check_timer_timezones.py`, in `just pre-push` **and** in
 the `lint` job of `.github/workflows/test.yml`. The ratchet is
-`scripts/timer_zone_baseline.txt` — one content fingerprint per line, empty by
-construction because all 42 were fixed rather than recorded.
+`scripts/timer_zone_baseline.txt` — one content fingerprint per line (rule + the
+path RELATIVE to the scanned root + the spec text), empty by construction because
+all 42 were fixed rather than recorded.
+
+A scan that covers **no** units exits 1 (BROKEN), not 0. Panel review found that
+walking only the top level — every unit lives in `deploy/systemd*/` — left the
+whole test suite green while the gate printed "all 210 timer files ... every
+OnCalendar names a zone" over zero files, because the count was computed by a
+second, independent walk. One walk now feeds both.
 
 **Two traps recorded here because both cost real time:**
 

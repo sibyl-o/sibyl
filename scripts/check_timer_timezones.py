@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Every ``OnCalendar=`` that encodes a wall-clock rule must name its zone, and
-must name the SAME one its own prose does.
+"""Every ``OnCalendar=`` names a zone that exists, and names the SAME one its
+own prose does.
+
+The first clause is UNCONDITIONAL — there is no wall-clock/cadence distinction,
+because the distinction is what 17 of the 42 units hid behind.
 
 systemd evaluates a bare ``OnCalendar=`` in the HOST's local zone. gmk is
 ``America/New_York``, so a unit documented as UTC fires four or five hours from
@@ -55,7 +58,10 @@ THE BASELINE IS A RATCHET, NOT AN ALLOWLIST
     ``rule + FILE + the offending spec text`` — never ``path:line`` — so adding a
     comment above a recorded site does not disturb it, and *changing* the spec
     produces a new fingerprint, which fails as new. A unit cannot be renamed or
-    reworded out of the baseline; it leaves only by naming a zone.
+    reworded out of the baseline. It leaves by naming a zone — or by being
+    DELETED or moved out of the scanned root, which retires the fingerprint and
+    is reported, never fatal. That third exit is the ratchet's deliberate
+    asymmetry: it bounds growth and does not force shrinkage.
 
     The file ships EMPTY, because all 42 were fixed rather than recorded. An
     empty ratchet and a flat prohibition agree today and diverge the first time
@@ -73,11 +79,18 @@ WHAT COUNTS AS A CONTRADICTION
         # 09:30 ET — NYSE cash open              <- claims THIS fires at 09:30 ET
         # after CME pit close (16:00 CT)         <- states a fact about the world
 
-    Flagging the second produces noise that gets the gate bypassed. So a prose
-    zone contradicts only when it names the SAME CLOCK TIME as the schedule with
-    a DIFFERENT zone: `OnCalendar=02:00 America/New_York` against "02:00 UTC" is
-    two statements about one instant, while "16:00 CT" next to an 18:00 schedule
-    is describing something else entirely.
+    Flagging the second produces noise that gets the gate bypassed. So for a
+    ZONED schedule, a prose zone contradicts only when it names the SAME CLOCK
+    TIME with a DIFFERENT zone: `OnCalendar=02:00 America/New_York` against
+    "02:00 UTC" is two statements about one instant, while "16:00 CT" next to an
+    18:00 schedule is describing something else entirely.
+
+    For a BARE schedule the rule is deliberately wider — ANY zone-stamped time in
+    the prose convicts it, whatever clock time it names. A bare spec honours no
+    zone the file mentions except by luck, and the shipped defect wrote
+    "09:30 ET ~ 14:30 UTC" above a bare `14:30`, where the two times differ ON
+    PURPOSE because the author was converting. Panel review 2026-09-16 was right
+    that the paragraph above, read alone, described only the zoned branch.
 
     This also closes the hole panel review found on 2026-09-05: the first version
     returned early once a schedule carried ANY zone token, so it could see a bare
@@ -105,8 +118,21 @@ DEFERRALS ARE MECHANISM, NOT PROSE
     saying "open question" is the prose-instead-of-mechanism failure this script
     exists to catch; a waiver that expires cannot be forgotten.
 
+KNOWN LIMITS OF THE CONTRADICTION HALF (the presence half is unconditional)
+    A systemd STEP expression is not enumerated: `00/2:15:00` means hours
+    0,2,4,... at :15, and the time regex sees only `2:15`. Enumerating one is a
+    parser, not a regex. Comma lists ARE handled — every `H:MM` in a spec is
+    compared, not just the first.
+
+    Prose shapes `14:30 (UTC)`, `09:30 AM ET` and numeric offsets are not read as
+    claims, and two claims for one clock time keep the last.
+
+    Drop-ins (`*.timer.d/*.conf`) can redefine `OnCalendar=` and are not scanned.
+    The repo ships none; if it ever does, this is the line that is wrong.
+
 EXIT CODES follow `monitoring/exit_contract.py`: 0 clean, 2 findings, 1 broken.
-A finding is a DETECTION, not a crash.
+A finding is a DETECTION, not a crash. "Broken" includes a scan that covered NO
+units: reporting an empty walk as clean is how a gate lies with a true sentence.
 """
 
 from __future__ import annotations
@@ -115,6 +141,7 @@ import argparse
 import hashlib
 import re
 import sys
+import zoneinfo
 from datetime import date
 from pathlib import Path
 
@@ -132,7 +159,13 @@ _IANA_AREA = (
     r"(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Brazil"
     r"|Canada|Chile|Etc|Europe|Indian|Mexico|Pacific|US)"
 )
-_IANA = _IANA_AREA + r"/[A-Za-z_+\-0-9]+"
+#: `America/Indiana/Indianapolis` and `America/Argentina/Buenos_Aires` are real
+#: three-segment zone ids. Verified accepted on gmk:
+#:   systemd-analyze calendar "*-*-* 03:00:00 America/Indiana/Indianapolis"
+#:   -> Normalized form: *-*-* 03:00:00 America/Indiana/Indianapolis
+#: Matching only `Area/City` reported those as NAMING NO ZONE — fail-closed, but
+#: the noise kind, and noise is how a gate gets bypassed.
+_IANA = _IANA_AREA + r"(?:/[A-Za-z_+\-0-9]+)+"
 
 #: Abbreviations a comment uses for a zone.
 _ABBREV = r"UTC|GMT|E[SD]T|C[SD]T|M[SD]T|P[SD]T|ET|CT|MT|PT"
@@ -187,6 +220,44 @@ def _family(zone: str) -> str:
     return _FAMILY.get(zone.upper(), zone.upper())
 
 
+def _rel(path: Path, root: Path) -> str:
+    """The unit's path relative to the scanned root, as a stable string."""
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path.name
+
+
+def timer_files(root: Path) -> list[Path]:
+    """THE list of units this gate covers. One definition, used by both the scan
+    and the summary line.
+
+    Panel review 2026-09-16 found the reason this is a function. With the count
+    computed separately from the walk, changing ``rglob`` to ``glob`` here made
+    the gate scan zero files — every unit lives in ``deploy/systemd*/``, a
+    subdirectory — while still printing "all 210 timer files under deploy: every
+    OnCalendar names a zone". The whole suite stayed green, because every test
+    writes its fixtures into the root of a tmp_path. A summary that cannot
+    disagree with the walk is the only version of that message worth printing.
+    """
+    return sorted(root.rglob("*.timer"))
+
+
+def _zone_is_real(token: str) -> bool:
+    """Does the tz database know this name? ``America/New_Yrok`` does not.
+
+    A typo'd zone is worse than a missing one: systemd cannot parse the spec, so
+    the timer does not fire at all, and a presence-only check calls it correct.
+    """
+    if token.upper() in {"UTC", "GMT"}:
+        return True
+    try:
+        zoneinfo.ZoneInfo(token)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+        return False
+    return True
+
+
 def fingerprint(rule: str, path: str, spec: str) -> str:
     """Identity of a finding: rule + FILE + offending text. Never path:line.
 
@@ -200,11 +271,12 @@ def fingerprint(rule: str, path: str, spec: str) -> str:
 
 
 def load_baseline(path: Path) -> set[str]:
-    """Recorded fingerprints. A missing file is an EMPTY baseline, not a pass.
+    """Recorded fingerprints. A missing file WAIVES NOTHING.
 
-    Fail-open would be the wrong default here: deleting the file is exactly how
-    someone makes a ratchet stop ratcheting, and an empty set means every site
-    reads as new, which fails loudly rather than quietly.
+    It is not a pass and not a failure on its own: with no findings the run is
+    clean anyway. What matters is that deleting the file — the obvious way to
+    make a ratchet stop ratcheting — records nothing, so every live site reads
+    as new and fails loudly.
     """
     if not path.exists():
         return set()
@@ -258,10 +330,22 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
     missing: list[dict] = []
     contradicting: list[dict] = []
 
-    for path in sorted(root.rglob("*.timer")):
+    for path in timer_files(root):
         try:
             text = path.read_text()
-        except OSError:
+        except (OSError, UnicodeDecodeError) as exc:
+            # A unit this gate could not read is not a unit it checked. Skipping
+            # it turned an IO problem into a clean bill of health; UnicodeDecode
+            # wasn't even caught, so the two unreadable cases disagreed.
+            contradicting.append(
+                {
+                    "unit": path.name,
+                    "path": str(path),
+                    "specs": [f"<unreadable: {type(exc).__name__}>"],
+                    "claims": None,
+                    "unreadable": True,
+                }
+            )
             continue
 
         specs = [m.group("spec") for m in _ONCALENDAR.finditer(text)]
@@ -273,9 +357,16 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
         # boundary), `hourly`, and every `*:0/N` — 17 of the 42 found in #2117.
         # Every OnCalendar names a zone; see the module docstring.
 
-        # A unit-level `Timezone=` applies to every spec in the file.
-        directive = _TIMEZONE_DIRECTIVE.search(text)
-        unit_tz = directive.group("tz") if directive else None
+        # `Timezone=` IS NOT A SYSTEMD DIRECTIVE. The 2026-09-05 version let one
+        # satisfy the zone requirement for every spec in the file. Verified on
+        # gmk, systemd 257:
+        #     systemd-analyze verify tzprobe.timer
+        #     tzprobe.timer:5: Unknown key 'Timezone' in section [Timer], ignoring.
+        # So the key is dropped and the schedule runs HOST-LOCAL — the exact
+        # defect this gate exists to catch, admitted through its own side door.
+        # No shipped unit uses it (`grep -rn '^\s*Timezone\s*=' deploy/` is
+        # empty), so this closes a hole rather than fixing a live unit.
+        bogus_tz = _TIMEZONE_DIRECTIVE.search(text)
 
         deferral = _TZ_DEFERRED.search(text)
         deferred_until: date | None = None
@@ -307,13 +398,34 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
         conflicts: list[str] = []
         unzoned: list[str] = []
         claimed_zone: str | None = None
+
+        if bogus_tz is not None:
+            conflicts.append(
+                f"Timezone={bogus_tz.group('tz')}   (NOT a systemd directive — "
+                "systemd logs \"Unknown key 'Timezone'\" and ignores it, so the "
+                "schedule runs host-local; put the zone on each OnCalendar=)"
+            )
+
         for spec in specs:
-            zone = _schedule_zone(spec) or unit_tz
-            # A cadence (`hourly`, `*:0/15`) has no clock time, so it can
-            # contradict no prose claim — but it still has to NAME a zone, which
-            # is the branch below and does not depend on `tm`.
-            tm = _SPEC_TIME.search(spec)
-            claimed = claims.get((int(tm.group("h")), int(tm.group("m")))) if tm else None
+            zone = _schedule_zone(spec)
+            # EVERY clock time the spec names, not the first one the regex trips
+            # over. `Mon..Fri 09:00,15:00 UTC` states two, and comparing only
+            # 09:00 let a prose claim about 15:00 pass unchecked.
+            # Known limit: a step like `00/2:15:00` means hours 0,2,4… at :15,
+            # and this sees only `2:15`. Enumerating a systemd step expression
+            # is a parser, not a regex; the spec is recorded here so the next
+            # reader knows which specs the contradiction half under-checks.
+            spec_times = {(int(m.group("h")), int(m.group("m"))) for m in _SPEC_TIME.finditer(spec)}
+            disagreeing = [
+                claims[t]
+                for t in sorted(spec_times)
+                if t in claims and _family(zone or "") != _family(claims[t])
+            ]
+            claimed = next(iter(disagreeing), None) if zone else None
+
+            if zone is not None and not _zone_is_real(zone):
+                conflicts.append(f"{spec}   (zone {zone!r} is not in the tz database)")
+                continue
 
             if zone is None:
                 # A bare schedule inherits whatever the host happens to be set
@@ -323,7 +435,7 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
                 # `14:30`, where the prose time and the spec time deliberately
                 # DIFFER — that is the author converting, and getting it wrong.
                 if any_claim is not None:
-                    claimed_zone = claimed or any_claim[1]
+                    claimed_zone = claims.get(next(iter(spec_times), (-1, -1))) or any_claim[1]
                     conflicts.append(f"{spec}   (prose says {claimed_zone})")
                 else:
                     unzoned.append(spec)
@@ -334,7 +446,7 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
             # "after CME pit close (16:00 CT)" next to an 18:00 America/New_York
             # schedule, which is a fact about the world, not a claim about when
             # this fires — and that noise is how a gate gets bypassed.
-            if claimed is not None and _family(zone) != _family(claimed):
+            if claimed is not None:
                 claimed_zone = claimed
                 conflicts.append(f"{spec}   (prose says {claimed})")
 
@@ -365,7 +477,11 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
                     "unit": path.name,
                     "path": str(path),
                     "specs": unzoned,
-                    "fps": {s: fingerprint("missing-zone", str(path), s) for s in unzoned},
+                    # Fingerprint the path RELATIVE to the scanned root. Using
+                    # the path as invoked made every recorded entry read as new
+                    # when CI spelled `--root` differently from whoever emitted
+                    # the baseline (`deploy` vs `./deploy` vs absolute).
+                    "fps": {s: fingerprint("missing-zone", _rel(path, root), s) for s in unzoned},
                 }
             )
 
@@ -393,6 +509,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"BROKEN: {root} is not a directory — nothing scanned", file=sys.stderr)
         return 1
 
+    scanned = timer_files(root)
+    if not scanned:
+        # A scan that covered nothing is BROKEN, not clean. Without this, a
+        # wrong-but-existing --root, a partial checkout, or a walk that stopped
+        # descending printed "every OnCalendar names a zone" over zero files.
+        print(
+            f"BROKEN: no *.timer files under {root} — nothing was checked",
+            file=sys.stderr,
+        )
+        return 1
+
     missing, contradicting = scan(root)
 
     if args.emit_baseline:
@@ -411,12 +538,14 @@ def main(argv: list[str] | None = None) -> int:
     # defect: two statements about one instant, and the one that executes is the
     # one nobody reads. Never baselineable.
     for e in contradicting:
-        if "expired_deferral" in e:
+        if e.get("unreadable"):
+            print(f"UNREADABLE: {e['unit']}")
+        elif "expired_deferral" in e:
             print(f"EXPIRED DEFERRAL: {e['unit']} (TZ-DEFERRED {e['expired_deferral']} has passed)")
         else:
             print(f"CONTRADICTS: {e['unit']}")
         for s in e["specs"]:
-            print(f"    OnCalendar={s}")
+            print(f"    {s}" if s.startswith(("Timezone=", "<")) else f"    OnCalendar={s}")
 
     new_units = 0
     for e in missing:
@@ -448,9 +577,11 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    # The count comes from the SAME call that drove the walk. When it was an
+    # independent rglob, a scan that covered nothing still reported 210 files.
     print(
-        f"all {sum(1 for _ in root.rglob('*.timer'))} timer files under {root}: "
-        "every OnCalendar names a zone, and none contradicts its own documentation"
+        f"all {len(scanned)} timer files under {root}: every OnCalendar names a "
+        "zone that exists, and none contradicts its own documentation"
     )
     return 0
 
