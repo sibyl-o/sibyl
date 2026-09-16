@@ -48,6 +48,7 @@ def show_block(
     active: str = "active",
     sub: str = "running",
     pid: str = "4242",
+    load_state: str = "loaded",
 ) -> str:
     """One unit's block of `systemctl show` output, in the order systemd prints it.
 
@@ -55,11 +56,17 @@ def show_block(
     one order gmk never produces: systemd 257 prints properties in ITS order,
     so ``MainPID``/``Memory*`` come BEFORE ``Id`` and ``ActiveState``/``SubState``
     after it, with a blank line between units (see
-    ``fixtures/gmk_systemctl_show_user_2026-09-10.txt``). A fixture that led
+    ``fixtures/gmk_systemctl_show_user_2026-09-16.txt``). A fixture that led
     with ``Id`` could not fail against a parser that split records on the next
     ``Id`` — which is exactly how issue #2172 survived a green suite.
     ``test_show_block_helper_keeps_modelling_the_real_property_order`` pins this
     order, because the helper drifting back is how the miss recurs.
+
+    ``load_state`` sits immediately after ``Id``, which is where gmk prints it
+    once ``-p LoadState`` is asked for (verbatim, 2026-09-16). It defaults to
+    ``"loaded"`` because that is what a real unit answers; ``"not-found"`` is
+    the phantom of issue #2178, whose every OTHER property is identical to an
+    idle unit's.
     """
     return (
         f"MainPID={pid}\n"
@@ -67,14 +74,23 @@ def show_block(
         f"MemoryHigh={memory_high}\n"
         f"MemoryMax={memory_max}\n"
         f"Id={unit}\n"
+        f"LoadState={load_state}\n"
         f"ActiveState={active}\n"
         f"SubState={sub}\n"
         "\n"
     )
 
 
-def list_line(unit: str, *, active: str = "active", sub: str = "running") -> str:
-    return f"{unit} loaded {active} {sub} Some sibyl daemon"
+def list_line(
+    unit: str, *, active: str = "active", sub: str = "running", load: str = "loaded"
+) -> str:
+    """One `list-units --no-legend --plain` row.
+
+    ``load`` is the LOAD column. It really can read ``not-found`` for a unit the
+    manager still lists — verbatim from gmk's user manager, 2026-09-16:
+    ``postgresql.service not-found inactive dead postgresql.service``.
+    """
+    return f"{unit} {load} {active} {sub} Some sibyl daemon"
 
 
 class FakeSystemctl:
@@ -661,6 +677,10 @@ def test_show_block_helper_keeps_modelling_the_real_property_order(tmp_path):
     assert keys[0] == "MainPID", "Id-first is the one order the real manager never prints"
     assert keys.index("Id") == 4
     assert keys[-1] == "SubState"
+    assert keys[5] == "LoadState", (
+        "gmk prints LoadState immediately after Id; a helper that omits it lets a "
+        "phantom unit model as a real one (#2178)"
+    )
     assert show_block("sibyl-x.service").endswith("\n\n"), "units are blank-line separated"
 
 
@@ -837,12 +857,18 @@ class TestRealGmkShowOutput:
 
     Provenance of ``fixtures/gmk_systemctl_show_user_2026-09-10.txt``: captured
     2026-09-10 by ``ssh gmk`` as user ``sibyl`` on host ``gmk``
-    (systemd 257.13-1~deb13u1), running exactly the argv
-    ``UnitsProbe._show_units`` builds::
+    (systemd 257.13-1~deb13u1). This is the dump issue #2172 was diagnosed
+    from, and the assertions below are ITS bytes — pid 9942, the 9.8 GiB
+    reading — so it is never re-captured.
+
+    The probe's argv has since gained ``-p LoadState`` (#2178). That contract is
+    pinned against ``CURRENT_ARGV_FIXTURE``
+    (``gmk_systemctl_show_user_2026-09-16.txt``), the same three units captured
+    2026-09-16 with the current list::
 
         systemctl --user show sibyl-dashboard.service sibyl-apns-notifier.service \
             sibyl-daily-digest.service \
-            -p Id -p MemoryCurrent -p MemoryMax -p MemoryHigh \
+            -p Id -p LoadState -p MemoryCurrent -p MemoryMax -p MemoryHigh \
             -p ActiveState -p SubState -p MainPID
 
     Nothing was reordered, reformatted or trimmed. The bug in #2172 IS a
@@ -852,6 +878,13 @@ class TestRealGmkShowOutput:
     """
 
     FIXTURE = Path(__file__).parent / "fixtures" / "gmk_systemctl_show_user_2026-09-10.txt"
+    # The SAME three units re-captured with the probe's current `-p` list (which
+    # now includes LoadState). Kept separate because the assertions in this class
+    # are the 09-10 dump's own numbers — pid 9942, the 9.8 GiB reading — and a
+    # re-capture moves them. Only the argv contract follows the probe.
+    CURRENT_ARGV_FIXTURE = (
+        Path(__file__).parent / "fixtures" / "gmk_systemctl_show_user_2026-09-16.txt"
+    )
 
     # What the fixture actually says, keyed by unit — the assertions below are
     # these bytes, not a re-derivation.
@@ -1024,12 +1057,14 @@ class TestRealGmkShowOutput:
         assert records[0]["MainPID"] == "9942" and records[1]["MainPID"] == "7119"
 
     def test_the_fixture_is_the_argv_the_probe_actually_issues(self, tmp_path):
-        """The fixture must model THIS probe's read, not a read like it.
+        """A fixture must model THIS probe's read, not a read like it.
 
         `fixtures/README.md` records the capture command. If `_show_units`
-        changes its `-p` list, the "verbatim" dump silently stops modelling the
+        changes its `-p` list, a "verbatim" dump silently stops modelling the
         probe's input — the same "fixture doesn't model the source" failure
-        this class was written for.
+        this class was written for. Not hypothetical: adding `-p LoadState` for
+        #2178 is exactly such a change, which is why `CURRENT_ARGV_FIXTURE` was
+        RE-CAPTURED rather than the README row edited to match.
         """
         probe, runner = make_probe(tmp_path, listing=list_line(self.DASHBOARD), show=self.dump())
         probe.run()
@@ -1042,3 +1077,545 @@ class TestRealGmkShowOutput:
                 f"the probe asks for {prop} but the recorded capture command does not"
             )
         assert "systemctl --user show" in readme
+
+        # And the capture that CLAIMS to be the current argv must carry every
+        # property the probe asks for. A README row is prose; these are bytes.
+        captured = self.CURRENT_ARGV_FIXTURE.read_text(encoding="utf-8")
+        keys = {line.split("=", 1)[0] for line in captured.splitlines() if "=" in line}
+        assert set(requested) <= keys, (
+            f"{self.CURRENT_ARGV_FIXTURE.name} is missing {sorted(set(requested) - keys)}; "
+            "re-capture it with the probe's current -p list"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Issue #2178: rc=0 is not the same as "answered", and a count needs a scope
+# ---------------------------------------------------------------------------
+
+
+class TestAnswerWithHoles:
+    """A `systemctl show` that exits 0 having named fewer units than it was asked.
+
+    Provenance of the shape: on gmk, 2026-09-12, `systemctl --user show
+    sibyl-dashboard.service --property=NoSuchProperty` exits 0 and prints ZERO
+    bytes. A manager racing `list-units`, or partially hung, does the same for a
+    real property list. Before the fix that answer walked into `_assess` as an
+    empty unit list and came back out as the NOTE "0 of 0 sibyl units are
+    running" — measured on the same host, verbatim:
+
+        [NOTE] host has 24.67 GiB available of 58.68 GiB
+               units_matching_prefix=0  units_running=0
+
+    from a probe that had just listed two units.
+    """
+
+    LISTING = "\n".join(
+        [list_line("sibyl-dashboard.service"), list_line("sibyl-paper-mlb.service")]
+    )
+
+    def test_empty_but_successful_show_is_an_error_not_a_clean_bill(self, tmp_path):
+        probe, _ = make_probe(tmp_path, listing=self.LISTING, show="")
+
+        findings = probe.run()
+
+        errors = by_severity(findings, Severity.ERROR)
+        assert errors, (
+            "a show that named none of the units asked about produced no ERROR: "
+            "the host finding's units_running=0 then reads as 'no daemon can eat "
+            "the host', from an instrument that saw no daemon at all (#2178)"
+        )
+        err = errors[0]
+        assert err.measured["show_units_requested"] == 2
+        assert err.measured["show_units_accounted_for"] == 0
+        assert err.measured["show_units_unaccounted_for"] == 2
+        assert err.measured["unnamed_units_best_effort"] == [
+            "sibyl-dashboard.service",
+            "sibyl-paper-mlb.service",
+        ]
+
+    def test_the_error_names_the_scope_it_read(self, tmp_path):
+        """Which manager was asked is the first thing a reader needs.
+
+        The same unit name answers differently in the two scopes (see
+        ``TestScopesDisagree``), so "0 of 2 answered" without a scope is not a
+        checkable statement.
+        """
+        probe, _ = make_probe(tmp_path, listing=self.LISTING, show="")
+        err = by_severity(probe.run(), Severity.ERROR)[0]
+
+        assert err.measured["scope"] == "user"
+        assert "user scope" in err.headline
+
+        runner = FakeSystemctl(
+            list_result=CommandResult(0, stdout=self.LISTING),
+            show_result=CommandResult(0, stdout=""),
+        )
+        system = UnitsProbe(meminfo_path=write_meminfo(tmp_path), scope="system", runner=runner)
+        err = by_severity(system.run(), Severity.ERROR)[0]
+        assert err.measured["scope"] == "system"
+        assert "system scope" in err.headline
+
+    def test_a_partial_answer_is_an_error_too(self, tmp_path):
+        """Two asked, one named back: the other is UNMEASURED, not idle."""
+        probe, _ = make_probe(
+            tmp_path,
+            listing=self.LISTING,
+            show=show_block("sibyl-dashboard.service", current="1048576"),
+        )
+
+        err = by_severity(probe.run(), Severity.ERROR)[0]
+
+        assert err.measured["show_units_requested"] == 2
+        assert err.measured["show_units_accounted_for"] == 1
+        assert err.measured["unnamed_units_best_effort"] == ["sibyl-paper-mlb.service"]
+        assert "only 1 of 2 units" in err.headline
+
+    def test_error_not_warn_because_warn_exits_zero_unattended(self, tmp_path):
+        """`cli/doctor_cli.py` sets `_UNATTENDED_FAIL_FROM = Severity.CRITICAL`.
+
+        A WARN here would exit 0 and page nobody about a census with a hole in it.
+        """
+        probe, _ = make_probe(tmp_path, listing=self.LISTING, show="")
+        holes = [f for f in probe.run() if "show_units_unaccounted_for" in f.measured]
+
+        assert [f.severity for f in holes] == [Severity.ERROR]
+
+    def test_a_complete_answer_raises_no_hole_finding(self, tmp_path):
+        """The control: the check must not fire on the healthy path.
+
+        Without this, "always ERROR" would pass every other test in this class.
+        """
+        probe, _ = make_probe(
+            tmp_path,
+            listing=self.LISTING,
+            show=(
+                show_block("sibyl-dashboard.service", current="1048576")
+                + show_block("sibyl-paper-mlb.service", current="1048576")
+            ),
+        )
+
+        findings = probe.run()
+
+        assert not [f for f in findings if "show_units_unaccounted_for" in f.measured]
+        assert not by_severity(findings, Severity.ERROR)
+
+    def test_the_hole_is_reported_before_the_numbers_it_undermines(self, tmp_path):
+        """Order matters on an incident page: the caveat must precede the counts."""
+        probe, _ = make_probe(
+            tmp_path,
+            listing=self.LISTING,
+            show=show_block("sibyl-dashboard.service", current="1048576"),
+        )
+
+        findings = probe.run()
+
+        assert "show_units_unaccounted_for" in findings[0].measured, (
+            "the host finding's units_running would otherwise be read first"
+        )
+
+
+class TestEveryFindingNamesItsScope:
+    """A unit count with no scope on it is not a fact about the host.
+
+    gmk runs ~200 unit FILES under both managers and they disagree; the probe
+    reads exactly one of them per run. A per-unit remedy ("write a drop-in") is
+    wrong in the other scope, so the scope has to ride on every finding, not
+    only on the summary.
+    """
+
+    def test_scope_rides_on_every_finding_including_per_unit_ones(self, tmp_path):
+        probe, _ = make_probe(
+            tmp_path,
+            listing="\n".join(
+                [
+                    list_line("sibyl-paper-crypto.service"),
+                    list_line("sibyl-paper-nfl.service"),
+                    list_line("sibyl-paper-equities.service"),
+                    list_line("sibyl-festina-execute.service"),
+                ]
+            ),
+            show="\n".join(
+                [
+                    show_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES)),
+                    show_block("sibyl-paper-nfl.service", current="[not set]"),
+                    show_block(
+                        "sibyl-paper-equities.service",
+                        current=str(int(2 * 1024**3 * 0.95)),
+                        memory_max=str(2 * 1024**3),
+                    ),
+                    show_block(
+                        "sibyl-festina-execute.service",
+                        current="104857600",
+                        memory_max=str(2 * 1024**3),
+                    ),
+                ]
+            ),
+        )
+
+        findings = probe.run()
+
+        assert len(findings) >= 4
+        for finding in findings:
+            assert finding.measured.get("scope") == "user", (
+                f"{finding.headline!r} carries no scope; a reader cannot tell which "
+                "manager it describes, and the drop-in path in its remedy depends on it"
+            )
+
+    def test_the_drop_in_remedy_points_at_the_scope_that_was_read(self, tmp_path):
+        """A drop-in under the wrong scope is a silent no-op on this unit."""
+        runner = FakeSystemctl(
+            list_result=CommandResult(0, stdout=list_line("sibyl-paper-crypto.service")),
+            show_result=CommandResult(
+                0, stdout=show_block("sibyl-paper-crypto.service", current=str(CRYPTO_BYTES))
+            ),
+        )
+        probe = UnitsProbe(meminfo_path=write_meminfo(tmp_path), scope="system", runner=runner)
+
+        critical = by_severity(probe.run(), Severity.CRITICAL)[0]
+
+        assert "/etc/systemd/system/sibyl-paper-crypto.service.d/" in (critical.remedy or "")
+        assert "/etc/systemd/user/" not in (critical.remedy or "")
+        assert "systemctl daemon-reload" in (critical.remedy or "")
+
+    def test_scope_selects_the_manager_that_is_actually_asked(self, tmp_path):
+        """`--user` must be present for user scope and ABSENT for system scope."""
+        for scope, expect_user_flag in (("user", True), ("system", False)):
+            runner = FakeSystemctl(
+                list_result=CommandResult(0, stdout=list_line("sibyl-paper-crypto.service")),
+                show_result=CommandResult(
+                    0, stdout=show_block("sibyl-paper-crypto.service", current="1048576")
+                ),
+            )
+            UnitsProbe(meminfo_path=write_meminfo(tmp_path), scope=scope, runner=runner).run()
+            assert runner.calls
+            for argv in runner.calls:
+                assert ("--user" in argv) is expect_user_flag, (scope, argv)
+
+    def test_an_unknown_scope_is_refused_at_construction(self):
+        with pytest.raises(ValueError, match="scope must be one of"):
+            UnitsProbe(scope="session")
+
+    def test_zero_units_is_a_zero_for_one_scope_not_for_the_host(self, tmp_path):
+        """The NOTE must not upgrade a scope reading into a host claim.
+
+        On gmk the system manager lists no `sibyl-dashboard*` service at all
+        while the user manager has it active/running — measured 2026-09-12. The
+        old text, "this host does not run the sibyl daemons", was false there.
+        """
+        runner = FakeSystemctl(
+            list_result=CommandResult(0, stdout=list_line("ssh-agent.service")),
+            show_result=CommandResult(0),
+        )
+        probe = UnitsProbe(meminfo_path=write_meminfo(tmp_path), scope="system", runner=runner)
+
+        note = probe.run()[0]
+
+        assert note.severity is Severity.NOTE
+        assert note.measured["scope"] == "system"
+        assert note.measured["scope_not_read"] == "user"
+        assert "system scope" in note.headline
+        assert "does not run the sibyl daemons" not in (note.inferred or ""), (
+            "a zero in one manager is not a fact about the host"
+        )
+        assert "systemctl --user list-units" in (note.remedy or "")
+
+
+class TestReconcilingOnRecordsNotNames:
+    """A name the manager answers under a DIFFERENT `Id` is answered, not missing.
+
+    Found by the PR #2200 panel (4 of 6 legs), and the mechanism is real —
+    verbatim from gmk, 2026-09-12::
+
+        $ systemctl show default.target --property=Id --property=Names
+        Id=multi-user.target
+        Names=multi-user.target runlevel4.target ... default.target ...
+
+    `systemctl show <alias>` answers with the CANONICAL `Id`. A reconciliation
+    that differenced NAME SETS would call the alias unanswered on a manager that
+    answered it perfectly — and this finding is ERROR, which pages (`Severity`
+    ranks ERROR above CRITICAL and `_UNATTENDED_FAIL_FROM` is CRITICAL). That is
+    #2178's defect pointed the other way: an instrument crying wolf.
+
+    Not currently reachable on gmk — measured the same day, 258/258 and 469/469
+    requested names matched a returned `Id` in the two scopes, and no sibyl unit
+    file declares `Alias=`. Pinned anyway, because the next alias is a rename
+    away and nothing else in the suite would notice.
+    """
+
+    def test_an_alias_answering_under_its_canonical_id_is_not_a_hole(self, tmp_path):
+        probe, _ = make_probe(
+            tmp_path,
+            listing=list_line("sibyl-alias.service"),
+            # One unit asked about, one record back — but under another name.
+            show=show_block("sibyl-canonical.service", current="1048576"),
+        )
+
+        findings = probe.run()
+
+        assert not [f for f in findings if "show_units_unaccounted_for" in f.measured], (
+            "the manager produced a record for the one unit asked about; calling that "
+            "a hole would page an operator about a healthy manager"
+        )
+        assert not by_severity(findings, Severity.ERROR)
+
+    def test_a_record_the_parser_could_not_place_is_not_counted_twice(self, tmp_path):
+        """An unattributable block IS a record — the anomaly finding owns it.
+
+        Without the `anomalies.unattributable` term the same lost `Id` would be
+        reported as a parse anomaly AND as a missing unit, and the headline
+        would claim the manager produced fewer records than it did.
+        """
+        headless = "MainPID=11\nMemoryCurrent=1024\nMemoryMax=infinity\n\n"
+        probe, _ = make_probe(
+            tmp_path,
+            listing="\n".join([list_line("sibyl-a.service"), list_line("sibyl-b.service")]),
+            show=headless + show_block("sibyl-a.service", current="1048576"),
+        )
+
+        findings = probe.run()
+
+        assert findings[0].measured["show_records_unattributable"] == 1
+        assert not [f for f in findings if "show_units_unaccounted_for" in f.measured], (
+            "two records arrived for two units asked about; one was unplaceable, "
+            "which the anomaly finding already reports"
+        )
+
+    def test_the_best_effort_name_list_is_bounded_and_says_how_much_it_dropped(self, tmp_path):
+        """21 missing units: 20 listed, the 21st counted. The COUNT is the fact."""
+        names = [f"sibyl-d{i:02d}.service" for i in range(21)]
+        probe, _ = make_probe(
+            tmp_path,
+            listing="\n".join(list_line(n) for n in names),
+            show="",
+        )
+
+        err = by_severity(probe.run(), Severity.ERROR)[0]
+
+        assert err.measured["show_units_requested"] == 21
+        assert err.measured["show_units_unaccounted_for"] == 21
+        assert len(err.measured["unnamed_units_best_effort"]) == 20
+        assert err.measured["unnamed_units_truncated"] == 1
+        assert err.measured["unnamed_units_best_effort"] == sorted(names)[:20]
+
+
+class TestAListedUnitTheManagerDoesNotHave:
+    """`LoadState=not-found` is a phantom, not an idle daemon (#2178, UnitsProbe half).
+
+    THE OTHER HALF OF #2178. `StateProbe.parse_show` triaged `not-found` records
+    from the start of PR #2200; `UnitsProbe` did not — it never even requested
+    `LoadState`, so it could not. Measured on gmk 2026-09-16 with the probe's
+    own `-p` list, the two answers are identical in every property it read::
+
+        $ systemctl --user show postgresql.service -p Id -p MemoryCurrent \
+              -p MemoryMax -p MemoryHigh -p ActiveState -p SubState -p MainPID
+        MainPID=0
+        MemoryCurrent=[not set]
+        MemoryHigh=infinity
+        MemoryMax=infinity
+        Id=postgresql.service
+        ActiveState=inactive
+        SubState=dead
+
+    That unit is `LoadState=not-found` in that manager, and that manager lists
+    it anyway (`postgresql.service not-found inactive dead postgresql.service`).
+    Run against the real host, the probe reported `units_matching_prefix=1,
+    units_running=0` — "0 of 1 sibyl units are running" — a green NOTE for a
+    unit the manager does not have. Identical before and after the rest of this
+    PR, which is why this class exists.
+    """
+
+    PHANTOM_FIXTURE = (
+        Path(__file__).parent / "fixtures" / "gmk_systemctl_show_user_phantom_2026-09-16.txt"
+    )
+
+    def test_the_fixture_is_the_verbatim_phantom_it_claims(self):
+        """Guard the fixture: without this, every assertion below tests the wrong bytes."""
+        blocks = [
+            b for b in self.PHANTOM_FIXTURE.read_text(encoding="utf-8").split("\n\n") if b.strip()
+        ]
+        by_id = {
+            dict(line.split("=", 1) for line in b.splitlines() if "=" in b and "=" in line)[
+                "Id"
+            ]: dict(line.split("=", 1) for line in b.splitlines() if "=" in line)
+            for b in blocks
+        }
+        phantom = by_id["postgresql.service"]
+        real = by_id["sibyl-dashboard.service"]
+        assert phantom["LoadState"] == "not-found"
+        assert real["LoadState"] == "loaded"
+        # The whole point: every OTHER property the probe reads is idle-shaped.
+        assert (phantom["ActiveState"], phantom["SubState"]) == ("inactive", "dead")
+        assert phantom["MainPID"] == "0"
+        assert phantom["MemoryCurrent"] == "[not set]"
+        assert real["ActiveState"] == "active", (
+            "the pair must include a REAL unit, or a probe that called everything "
+            "a phantom would pass"
+        )
+
+    def test_the_probe_asks_for_load_state_at_all(self, tmp_path):
+        """It cannot tell a phantom from an idle unit without this property."""
+        probe, runner = make_probe(
+            tmp_path, listing=list_line("sibyl-a.service"), show=show_block("sibyl-a.service")
+        )
+        probe.run()
+
+        show_argv = next(argv for argv in runner.calls if "show" in argv)
+        requested = [argv for prev, argv in zip(show_argv, show_argv[1:]) if prev == "-p"]
+        assert "LoadState" in requested, (
+            "without LoadState the manager's answer for a unit it does not have is "
+            "byte-for-byte an idle unit's"
+        )
+
+    def test_a_phantom_is_an_error_and_never_a_counted_unit(self, tmp_path):
+        probe, _ = make_probe(
+            tmp_path,
+            listing="\n".join(
+                [
+                    list_line("sibyl-real.service"),
+                    list_line(
+                        "sibyl-ghost.service", load="not-found", active="inactive", sub="dead"
+                    ),
+                ]
+            ),
+            show=(
+                show_block("sibyl-real.service", current="1048576", memory_max="2147483648")
+                + show_block(
+                    "sibyl-ghost.service",
+                    load_state="not-found",
+                    active="inactive",
+                    sub="dead",
+                    pid="0",
+                    current="[not set]",
+                )
+            ),
+        )
+
+        findings = probe.run()
+        errors = by_severity(findings, Severity.ERROR)
+
+        assert len(errors) == 1, "a listed unit the manager has no unit file for must page"
+        assert errors[0].measured["phantom_units"] == ["sibyl-ghost.service"]
+        assert errors[0].measured["scope"] == "user"
+        assert "LoadState=not-found" in errors[0].headline
+        host = next(f for f in findings if "units_matching_prefix" in f.measured)
+        assert host.measured["units_matching_prefix"] == 1, (
+            "the phantom must not be counted as a sibyl unit — counting it is the "
+            "#2178 confusion, just spelled with a census instead of a timestamp"
+        )
+        assert host.measured["units_running"] == 1
+
+    def test_a_phantom_is_reported_before_the_numbers_it_undermines(self, tmp_path):
+        probe, _ = make_probe(
+            tmp_path,
+            listing=list_line(
+                "sibyl-ghost.service", load="not-found", active="inactive", sub="dead"
+            ),
+            show=show_block(
+                "sibyl-ghost.service",
+                load_state="not-found",
+                active="inactive",
+                sub="dead",
+                pid="0",
+            ),
+        )
+
+        findings = probe.run()
+
+        assert "phantom_units" in findings[0].measured, (
+            "the host finding's units_matching_prefix would otherwise be read first"
+        )
+
+    def test_a_phantom_is_not_also_reported_as_a_hole(self, tmp_path):
+        """It IS a record the manager produced. Reporting it twice would double-count.
+
+        The control for the reconciliation: `_reconcile` must count the phantom
+        as accounted for, or the same unit lands in `show_units_unaccounted_for`
+        AND in `phantom_units`, and the headline claims the manager answered for
+        fewer units than it did.
+        """
+        probe, _ = make_probe(
+            tmp_path,
+            listing=list_line(
+                "sibyl-ghost.service", load="not-found", active="inactive", sub="dead"
+            ),
+            show=show_block(
+                "sibyl-ghost.service",
+                load_state="not-found",
+                active="inactive",
+                sub="dead",
+                pid="0",
+            ),
+        )
+
+        findings = probe.run()
+
+        assert not [f for f in findings if "show_units_unaccounted_for" in f.measured]
+        assert len(by_severity(findings, Severity.ERROR)) == 1
+
+    def test_an_all_loaded_answer_raises_no_phantom_finding(self, tmp_path):
+        """The control: "always ERROR" must not pass."""
+        probe, _ = make_probe(
+            tmp_path,
+            listing="\n".join([list_line("sibyl-a.service"), list_line("sibyl-b.service")]),
+            show=(
+                show_block("sibyl-a.service", current="1048576", memory_max="2147483648")
+                + show_block("sibyl-b.service", current="1048576", memory_max="2147483648")
+            ),
+        )
+
+        findings = probe.run()
+
+        assert not [f for f in findings if "phantom_units" in f.measured]
+        assert not by_severity(findings, Severity.ERROR)
+
+    def test_the_real_gmk_phantom_capture_is_triaged(self, tmp_path):
+        """End to end on the verbatim bytes, not on the helper."""
+        # The capture pairs a sibyl unit with a non-sibyl one, so the prefixes
+        # are widened to ask about both — exactly the argv the real run issued.
+        runner = FakeSystemctl(
+            list_result=CommandResult(
+                0,
+                stdout="\n".join(
+                    [
+                        list_line("sibyl-dashboard.service"),
+                        list_line(
+                            "postgresql.service", load="not-found", active="inactive", sub="dead"
+                        ),
+                    ]
+                ),
+            ),
+            show_result=CommandResult(0, stdout=self.PHANTOM_FIXTURE.read_text(encoding="utf-8")),
+        )
+        probe = UnitsProbe(
+            prefixes=("sibyl-", "postgresql"),
+            meminfo_path=write_meminfo(tmp_path),
+            runner=runner,
+        )
+
+        findings = probe.run()
+        errors = by_severity(findings, Severity.ERROR)
+
+        assert [e.measured["phantom_units"] for e in errors] == [["postgresql.service"]]
+        host = next(f for f in findings if "units_matching_prefix" in f.measured)
+        assert host.measured["units_matching_prefix"] == 1
+        assert host.measured["units_running"] == 1
+
+    def test_the_request_list_keeps_the_order_it_was_issued_in(self, tmp_path):
+        """`Reconciliation.requested` documents "in the order it was issued".
+
+        Found by the PR #2200 panel as a mutation the suite did not catch:
+        `dict.fromkeys(requested)` -> `set(requested)` passed all 387 tests.
+        Nothing downstream depends on the order TODAY (the count is what drives
+        the verdict and `unnamed` is sorted before display), so this is a
+        contract the docstring asserts and nothing else held — which is how a
+        later reader comes to rely on it and is quietly wrong.
+        """
+        from sibyl.doctor.probes.units import ShowAnomalies, _reconcile
+
+        names = ["sibyl-z.service", "sibyl-a.service", "sibyl-m.service", "sibyl-a.service"]
+        recon = _reconcile(names, set(), 0, ShowAnomalies())
+
+        assert recon.requested == ["sibyl-z.service", "sibyl-a.service", "sibyl-m.service"], (
+            "de-duplicated, but in issue order — not set order"
+        )
+        assert recon.shortfall == 3, "the duplicate must not inflate the denominator"

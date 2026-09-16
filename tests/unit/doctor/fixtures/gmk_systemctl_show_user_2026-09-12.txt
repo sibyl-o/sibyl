@@ -1,0 +1,23 @@
+MainPID=2902384
+ExecMainStartTimestamp=Sat 2026-09-12 04:47:09 EDT
+Id=sibyl-dashboard.service
+LoadState=loaded
+ActiveState=active
+SubState=running
+UnitFileState=enabled
+
+MainPID=2955074
+ExecMainStartTimestamp=Sat 2026-09-12 04:53:20 EDT
+Id=sibyl-paper-mlb.service
+LoadState=loaded
+ActiveState=active
+SubState=running
+UnitFileState=enabled
+
+NextElapseUSecRealtime=
+LastTriggerUSec=
+Id=sibyl-tournament-crypto.timer
+LoadState=not-found
+ActiveState=inactive
+SubState=dead
+UnitFileState=

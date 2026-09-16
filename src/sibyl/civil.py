@@ -51,14 +51,18 @@ from __future__ import annotations
 import datetime as _dt
 from dataclasses import dataclass
 from enum import Enum
-from typing import Final
+from typing import TYPE_CHECKING, Final
 from zoneinfo import ZoneInfo
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    import pandas as pd
 
 __all__ = [
     "Basis",
     "DayCount",
     "business_days_between",
     "civil_day",
+    "civil_day_index",
     "day_bounds",
     "day_has_closed",
     "minus_business_days",
@@ -134,6 +138,52 @@ def civil_day(instant: _dt.datetime, basis: Basis) -> _dt.date:
         )
     local = instant.astimezone(basis.value.zone)
     return (local - basis.value.day_start).date()
+
+
+def civil_day_index(index: pd.DatetimeIndex, basis: Basis) -> pd.DatetimeIndex:
+    """:func:`civil_day` for a pandas index: which day each entry belongs to.
+
+    Returns a tz-AWARE ``DatetimeIndex`` carrying one distinct label per civil
+    day — midnight, in ``basis``'s zone, of the day each entry belongs to. Two
+    indexes derived on the same basis therefore compare, intersect and join by
+    day whatever instants they were built from.
+
+    Aware rather than the naive midnights a "date" suggests, because stripping
+    the zone is how this repo got here. ``tz_localize(None)`` leaves a value
+    that looks comparable to anything and carries no calendar, so two values
+    labelling the SAME day silently fail to compare equal when they were
+    stripped from different clocks. That is issue #2108 exactly: an NYSE daily
+    bar stripped to ``2024-07-18 04:00:00`` and the Kenneth French factor row
+    for the same session at ``2024-07-18 00:00:00`` intersect to nothing, with
+    no error and no warning. Keeping the zone on the value keeps ADR-029's R2
+    attached to an index the way it is already attached to a scalar.
+
+    A NAIVE index is localized into ``basis`` rather than refused, which is not
+    the guess :func:`civil_day` declines to make. A naive *instant* has no
+    position on any timeline; a naive *daily* index is a published contract in
+    its own right — the French factor files are distributed exactly that way,
+    and so is every ``bdate_range``. It is normalized first so that a stray
+    time-of-day cannot survive as a second, invisible basis.
+
+    ``normalize()`` is the one operation here the ADR-029 ratchet cannot check
+    (it is correct if and only if the index's zone is right, a runtime
+    property). It is correct here because the line above it is what makes the
+    zone right, and it is named.
+    """
+    import pandas as pd  # noqa: PLC0415 - deliberately local: the scalar contract
+    # above is imported by the kill switch and by scripts that have no other use
+    # for pandas, and this module is otherwise stdlib-only.
+
+    if not isinstance(index, pd.DatetimeIndex):
+        raise TypeError(
+            f"civil_day_index needs a DatetimeIndex; got {type(index).__name__} "
+            f"with dtype {getattr(index, 'dtype', '?')}. An object-dtype index of "
+            "date-like values has no zone to read, so the day it names would be a "
+            "guess — parse it first."
+        )
+    zone = basis.value.zone
+    local = index.normalize().tz_localize(zone) if index.tz is None else index.tz_convert(zone)
+    return (local - basis.value.day_start).normalize()
 
 
 def today(basis: Basis, *, now: _dt.datetime | None = None) -> _dt.date:
