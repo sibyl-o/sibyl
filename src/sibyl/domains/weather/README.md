@@ -246,3 +246,17 @@ Tag `ref/weather-provenance-2026-08-31` preserves the closed #2046 design: `quot
 | `data/staleness.py` | `is_stale()`, `latest_available_run()`, `hours_since_fetch()` -- GFS run cycle awareness |
 | `bayesian_expert.py` | `WeatherBayesianExpert` -- conjugate normal-normal updating, per-city/variable posterior tracking |
 | `bayesian/` | R scripts (`train_weather.R`, `export_posterior.R`) |
+
+### Source-backed offline bias corpus
+
+| Module | Responsibility |
+|---|---|
+| `corpus.py` | Reparse captured original GFS runs, full-day NWS CLI and finalized venue results into strict station-day pairs. |
+| `corpus_training.py` | Date-split bias-only fitting, label-availability purge, untouched holdout receipt and source/parameter revalidation on artifact load. |
+| `source_capture.py` | Bounded allowlisted HTTPS capture and immutable raw-byte envelopes. |
+| `verified_forecast_service.py` | Original-run capture producer configured from validated artifact bases; standard-time daily aggregation and grid/horizon checks. |
+
+Entry point: `scripts/weather_corpus.py` (`capture`, `import`, `build`, `train-bias`).
+Only KMDW NWS daily highs qualify. Current TWC contracts, low/precipitation and
+legacy XGBoost outputs remain outside this basis. See
+[the source-corpus audit](../../../../docs/audits/2026-09-16-weather-contract-semantics.md#source-backed-offline-corpus-follow-up-2026-09-16).

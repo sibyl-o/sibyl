@@ -51,6 +51,10 @@ class WeatherDomainPlugin(DomainPlugin):
     def get_model(self) -> PredictionModel:
         if self._model is None:
             self._model = WeatherPredictionModel(model_dir=self._model_dir)
+            if self._forecast_service is not None and self._model.verified_source_bases():
+                self._forecast_service.configure_verified_sources(
+                    self._model.verified_source_bases()
+                )
         return self._model
 
     def get_parser(self) -> WeatherContractParser:
@@ -87,6 +91,11 @@ class WeatherDomainPlugin(DomainPlugin):
             # fall through to static config below.
             city = normalize_city(raw_city)
             if city and target_date:
+                if self._model is None:
+                    self.get_model()
+                if self._model is not None and self._model.verified_source_bases():
+                    capture = self._forecast_service.get_verified_source(city, target_date)
+                    return {} if capture is None else {"weather_forecast_capture": capture}
                 forecast = self._forecast_service.get_forecast(city, target_date)
                 if forecast is not None and usable_grid(forecast, city):
                     ctx["forecast_high_f"] = forecast.forecast_high_f

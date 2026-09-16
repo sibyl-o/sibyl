@@ -264,3 +264,5 @@ the actuator verifies a different set and reports green.
 ### Safety
 
 The wallet scripts (`return_funds_to_ledger.py`, `swap_usdc_to_usdce.py`) default to **dry-run mode** and require explicit `--execute` to perform transactions.
+
+- **`weather_corpus.py`** — Capture/import public weather source bytes, build a verified offline NWS corpus, or fit a fresh bias-only review candidate. No deployment or promotion operations.

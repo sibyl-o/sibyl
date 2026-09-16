@@ -137,3 +137,100 @@ RENV_CONFIG_AUTOLOADER_ENABLED=false PYTHONPATH=src just pre-push
 ```
 
 Temporary localhost/Unix-domain test binds were authorized for these checks. No service, deployment, order, DB migration, historical rescore or production artifact operation occurred.
+
+## Source-backed offline corpus follow-up (2026-09-16)
+
+This section supersedes the earlier blanket statement that no trainer can emit a
+compatible artifact. The new **v2** workflow is a narrow offline bias baseline for
+**KMDW / NWS daily-high / integer Fahrenheit**, with actual source documents and
+parameter reproduction required at load. Legacy XGBoost/API trainers remain
+research-only and cannot emit this compatibility basis. No replacement production
+model has been trained or promoted.
+
+### Source facts and limitations
+
+- [NWS Chicago's observations FAQ](https://www.weather.gov/lot/weather_observations_faq)
+  distinguishes afternoon summaries from full-day CLI reports, states that CLI
+  data remain preliminary/revisable, and defines the day using **local standard
+  time** even during DST. Therefore the parser requires the full-day temperature
+  section, product/PIL/office/issue-time/header/date identity, and integer maximum.
+  It refuses intraday, missing, corrected and unsupported report formats. A parsed
+  report is never independently declared final: its value must equal the finalized
+  venue's `expiration_value`, and the binary result must match the frozen rule.
+- [NOAA's GEFS archive description](https://www.ncei.noaa.gov/products/weather-climate-models/global-ensemble-forecast)
+  identifies archived original ensemble runs. This slice does not substitute an
+  ensemble or a reconstructed analysis for the deterministic input.
+  [Open-Meteo's Single Runs API](https://open-meteo.com/en/docs/single-runs-api)
+  documents explicit `run=` initialization selection, with non-ECMWF archive
+  coverage from April 2, 2026. The accepted request pins `gfs_global`, units, UTC,
+  coordinates and one run. Request coordinates and returned grid coordinates are
+  recorded separately. This is an hourly forecast predictor, not observed extrema.
+- The public NWS MDW index inspected September 16 returned **14 products**, oldest
+  issue September 10 06:39Z. It did not contain June 16's CLI. That is evidence of
+  this endpoint's returned window, not proof that no other archive exists.
+- Three complete public response captures, request URLs, capture timestamps and
+  SHA-256 digests are retained under `tests/fixtures/weather/corpus_sources/`.
+  The real September 15 venue fixture specifies **The Weather Company**; it cannot
+  pair with the NWS report. The September 14 GFS run was downloaded September 16,
+  after the historical decision. Executing the checked-in `capture_plan.json`
+  through the builder gives **exit 1, zero accepted pairs, unsupported product,
+  and no corpus output**. Separate real-source tests confirm the 85°F NWS maximum
+  and the historical-capture refusal. No genuine fitting corpus is asserted.
+
+### Implemented producer and admission chain
+
+1. `scripts/weather_corpus.py capture` fetches a bounded allowlisted HTTPS document
+   with redirects disabled, preserving exact response bytes, URL, capture time and
+   hash in a content-addressed file. `import` validates an existing envelope and
+   retains its original timestamp; it never invents an earlier capture. Hashes are
+   local integrity evidence, **not cryptographic proof of origin**; the trusted
+   source-capture chain remains part of review.
+2. `build --plan ... --output ...` loads explicit forecast/report/venue capture
+   paths, parses source fields rather than asserted normalized rows, joins exact
+   station/product/date/metric identities, checks final scalar/rule agreement,
+   and reconstructs the 24 hourly values from midnight-to-midnight **CST**. Missing
+   hours, changed bytes, duplicate station-days, unsupported products, ambiguous
+   requests, wrong locations and captures after the cohort decision are refused.
+   Build errors identify the offending pair; no partial corpus is published.
+3. `train-bias --corpus ... --output ...` / `bias_trainer.train_bias_from_corpus`
+   revalidates every source, partitions whole dates, purges training labels whose
+   report/venue capture was unavailable before the first held-out decision, and
+   fits residual mean/std using at least five remaining dates per city/season.
+   Each group has exactly one run horizon and returned grid. At least two untouched
+   dates provide a labeled, untuned temperature-RMSE diagnostic. This small minimum
+   is an implementation floor, **not a skill or promotion criterion**. Held-out
+   outcomes never fit bias; no XGBoost or calibration is fitted by this route.
+4. A fresh atomic bundle retains its entire corpus, materialization hash, temporal
+   partitions, purged dates, metric role, fitted components and
+   `weather_artifact_basis_v2` manifest. Loading reparses all sources and reproduces
+   every fitted parameter, supported basis and receipt. Rehashing altered fitted
+   parameters or declaring additional support cannot authorize the bundle.
+5. The existing `WeatherForecastService.refresh()` can configure a
+   `VerifiedForecastService` from the validated artifact's supported bases. It
+   captures only the matching original run, checks complete standard-day coverage
+   and the actual returned grid, persists source evidence, and provides immutable
+   context via the weather plugin. The model reconstructs its forecast directly
+   from those bytes, bounds the capture against actual decision time and refuses
+   unsupported season/horizon/location or legacy fallback contexts. Caller-supplied
+   temperatures, ensembles and context timestamps cannot modify this bias-only
+   composition. Supported outputs include their exact numeric feature snapshot and
+   `domain=weather` for the domain-specific feature-health gate.
+
+The existing integer cutpoint projection and coherent baseline memo are reused;
+there is no station-day label in the predictor context. Supported source-backed
+forecasting ends at the report day's start; intraday nowcasting needs its own
+explicit information set and training design.
+
+### Remaining bounded weather work
+
+| Item | Disposition after this slice |
+|---|---|
+| Source capture/import, materialization, offline trainer, fresh compatible artifact reload and real forecast producer | Implemented for the narrow NWS KMDW high baseline; synthetic end-to-end fitting proves mechanics only. |
+| Empirical production replacement | Still absent: zero admissible real corpus pairs in the captured packet; original pre-decision captures and matching governing final labels, sufficient multi-season coverage and preregistered evaluation are needed. No training/promotion authorization is inferred. |
+| Low/TWC/other stations/precipitation/ForecastEx | Not supported by this v2 trainer; existing unrelated heuristics are not certified by its manifest. Authoritative examples and a product-specific support/refusal matrix remain a bounded follow-up. |
+| XGBoost compact training | Legacy trainer remains research-only. The v2 route establishes a fitted Gaussian baseline; it does not relabel legacy XGBoost or optional components. A new nonlinear candidate requires the same corpus plus a separately reviewed estimator/evaluation design. |
+| Report revisions, late scalar completion | Corrected reports are refused; no append-only completion/revision mechanism is added here. Existing missing-scalar ledger history remains unchanged. |
+| Bayesian online updates | Remain disabled for compact targets pending durable deduplication and mutable-state provenance. The v2 artifact cannot include a Bayesian posterior or other unaccounted learned component. |
+| Deployment and current applicability | No daemon, migration, registry, order or live data collection was enabled. Contemporary captured TWC contracts remain ineligible for the NWS baseline. |
+
+Verification receipts for this follow-up are appended after final code freeze.

@@ -82,3 +82,12 @@
 1. `src/sibyl/db.py` row — pool size corrected from the stale "max 5" to the measured `max_connections = 16` + the `from_env()` second-pool fact.
 2. The `deploy/` row no longer carries the unit count. Old line 114 read `498 systemd units (237 system + 261 user)` — a second hand copy of a number `scripts/sync_stats.py` regenerates only in `CLAUDE.md`. While this file was an "interim copy the generator would replace" that residual had an expiry; once it became the permanent hand-maintained notes file it had none, so the row now points at the generated line instead. (Panel round 1: OpenAI and Mistral asked for exactly this; Kimi's inline marker was the interim.)
 
+
+### Weather source corpus (2026-09-16 draft follow-up)
+
+`corpus.py` / `corpus_training.py` validate actual raw source documents and reproduce
+fitted bias-only parameters on v2 artifact reload. `source_capture.py` and
+`verified_forecast_service.py` join the same original-run bytes to offline training
+and forecast-service context. Scope is KMDW/NWS daily highs; legacy XGBoost remains
+research-only. The audit documents exact missing-corpus evidence and unsupported
+products: `docs/audits/2026-09-16-weather-contract-semantics.md`.

@@ -27,6 +27,7 @@ from sibyl.domains.weather.data.openmeteo_fetcher import (
     ForecastData,
     OpenMeteoFetcher,
 )
+from sibyl.domains.weather.verified_forecast_service import VerifiedForecastService
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,20 @@ class WeatherForecastService:
         self._hrrr_fetcher: HRRRFetcher | None = None
         self._fetch_ensemble = ensemble
         self._last_refresh: datetime | None = None
+        self._verified_sources: VerifiedForecastService | None = None
+
+    def configure_verified_sources(self, bases: list[dict]) -> None:
+        if bases:
+            self._verified_sources = VerifiedForecastService(
+                bases, self._cache_dir / "verified_sources"
+            )
+
+    def get_verified_source(self, city: str, target_date: str) -> dict | None:
+        return (
+            None
+            if self._verified_sources is None
+            else self._verified_sources.get(city, target_date)
+        )
 
     @property
     def horizon_days(self) -> int:
@@ -102,6 +117,9 @@ class WeatherForecastService:
 
         today = datetime.now(UTC).date()
         dates = [(today + timedelta(days=d)).isoformat() for d in range(self._horizon_days)]
+
+        if self._verified_sources is not None:
+            await self._verified_sources.refresh(dates)
 
         count = 0
         for city in target_cities:

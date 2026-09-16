@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -206,7 +207,7 @@ class WeatherPredictionModel(PredictionModel):
     ) -> None:
         self._bias = bias_corrector or BiasCorrector()
         self._model_dir = model_dir
-        self._target_artifact_bases: list[dict[str, str]] = []
+        self._target_artifact_bases: list[dict[str, Any]] = []
         self._target_artifact_hash = ""
         self._skip_same_day = skip_same_day
         self._max_disagreement = max_forecast_disagreement_f
@@ -295,7 +296,10 @@ class WeatherPredictionModel(PredictionModel):
         try:
             raw = path.read_bytes()
             manifest = json.loads(raw)
-            if manifest.get("version") != "weather_artifact_basis_v1":
+            if manifest.get("version") not in {
+                "weather_artifact_basis_v1",
+                "weather_artifact_basis_v2",
+            }:
                 return
             actual = {
                 name: hashlib.sha256((root / name).read_bytes()).hexdigest()
@@ -312,6 +316,15 @@ class WeatherPredictionModel(PredictionModel):
                 or not bases
                 or not all(isinstance(b, dict) for b in bases)
             ):
+                return
+            if manifest["version"] == "weather_artifact_basis_v2":
+                from sibyl.domains.weather.corpus_training import validate_bundle
+
+                if not validate_bundle(root, manifest):
+                    return
+            elif (root / "corpus.json").exists() or any(b.get("predictor_basis") for b in bases):
+                # A v2 source-backed bundle cannot opt out of reproduction by
+                # editing the version string to the legacy review schema.
                 return
             self._target_artifact_bases = bases
             self._target_artifact_hash = hashlib.sha256(raw).hexdigest()
@@ -377,10 +390,19 @@ class WeatherPredictionModel(PredictionModel):
             "geometry_version": target.version,
             "forecast_location_basis": forecast_location_basis(target.city),
         }
+        from sibyl.domains.weather.data.bias_correction import _get_season
+
         return any(
-            all(basis.get(k) == v for k, v in required.items())
+            ("season" not in basis or basis["season"] == _get_season(target.target_date))
+            and all(basis.get(k) == v for k, v in required.items())
             for basis in self._target_artifact_bases
         )
+
+    def verified_source_bases(self) -> list[dict]:
+        """Return detached, source-validated configuration for the capture producer."""
+        import copy
+
+        return copy.deepcopy([b for b in self._target_artifact_bases if b.get("predictor_basis")])
 
     def weather_target_memo_basis(self, target: Any) -> str:
         """Distribution-cache provenance shared by admitted sibling contracts.
@@ -575,6 +597,36 @@ class WeatherPredictionModel(PredictionModel):
             if not self.supports_weather_target(target):
                 return self._no_prediction("incompatible_weather_artifact_basis")
             city = target.city
+            source_bases = [b for b in self._target_artifact_bases if b.get("predictor_basis")]
+            if source_bases:
+                from sibyl.domains.weather.corpus import materialize_forecast
+                from sibyl.domains.weather.data.bias_correction import _get_season
+
+                try:
+                    source_context = materialize_forecast(
+                        context["weather_forecast_capture"], target, decision_at=datetime.now(UTC)
+                    )
+                    if not any(
+                        b["station"] == target.station
+                        and b["season"] == _get_season(target.target_date)
+                        and all(
+                            source_context[k] == b[k]
+                            for k in (
+                                "predictor_basis",
+                                "run_lead_hours",
+                                "grid_latitude",
+                                "grid_longitude",
+                            )
+                        )
+                        for b in source_bases
+                    ):
+                        raise ValueError("forecast outside fitted basis")
+                except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+                    return self._no_prediction("unverified_weather_forecast_source")
+                # Reconstruct from source bytes. Caller-provided temperatures,
+                # ensembles, learned transforms and context timestamps cannot
+                # change this admitted bias-only predictor composition.
+                context = source_context
 
         # Validate inputs
         if threshold is None or not city or not target_date:
@@ -757,6 +809,16 @@ class WeatherPredictionModel(PredictionModel):
         if target is not None:
             result["weather_target"] = target.to_dict()
             result["artifact_basis_id"] = self._target_artifact_hash
+            if context.get("predictor_basis"):
+                result["domain"] = "weather"
+                result["features"] = {
+                    "forecast_high_f": float(forecast_temp),
+                    "corrected_temp_f": float(corrected_temp),
+                    "sigma_f": float(sigma),
+                    "run_lead_hours": float(context["run_lead_hours"]),
+                    **{f"cutpoint_{i}_f": float(point) for i, point in enumerate(points)},
+                }
+
         if xgb_prob is not None:
             result["xgb_prob"] = xgb_prob
         if bayesian_prob is not None:

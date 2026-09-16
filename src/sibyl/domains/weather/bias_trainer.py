@@ -170,3 +170,19 @@ async def train_bias(
     finally:
         await meteo.close()
         await nws.close()
+
+
+def train_bias_from_corpus(
+    corpus_path: str | Path,
+    output_dir: str | Path,
+    *,
+    holdout_fraction: float = 0.2,
+) -> dict[str, Any]:
+    """Fit an offline review candidate from revalidated captured source documents.
+
+    No API fallback, injected parameters, registry update or production promotion.
+    Only the narrow supported NWS daily-high/forecast basis can be admitted.
+    """
+    from sibyl.domains.weather.corpus_training import train_corpus
+
+    return train_corpus(Path(corpus_path), Path(output_dir), holdout_fraction=holdout_fraction)
