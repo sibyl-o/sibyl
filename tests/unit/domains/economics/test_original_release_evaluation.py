@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import asdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -113,3 +113,15 @@ def test_valid_even_odds_forecast_is_scoreable_despite_zero_edge_confidence():
     result = EconomicsBacktester(model).run([event])
     assert result.n_events == 1
     assert result.brier_score == 0.25
+
+
+def test_equivalent_offset_input_exports_source_canonical_utc(tmp_path):
+    from sibyl.domains.economics.data.official_releases import load_cpi_releases
+
+    row = asdict(_release())
+    row["published_at"] = row["published_at"].astimezone(timezone(timedelta(hours=14))).isoformat()
+    path = tmp_path / "offset-release.json"
+    path.write_text(json.dumps([row]))
+    loaded = load_cpi_releases(path)[0]
+    assert loaded.published_at.tzinfo is UTC
+    assert loaded.published_at.isoformat() == "2025-08-12T12:30:00+00:00"

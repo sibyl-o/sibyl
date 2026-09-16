@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import asdict
+from datetime import timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[4]
 TRAIN_DIR = ROOT / "src/sibyl/domains/economics/bayesian"
 
 
-def _dataset(path):
+def _dataset(path, offset_hours=0):
     rows = []
     for month, name, pub_month, pub_name, day, value in [
         (5, "MAY", 6, "June", 11, 0.1),
@@ -34,17 +35,20 @@ def _dataset(path):
             month,
         )
         row = asdict(release)
-        row["published_at"] = release.published_at.isoformat()
+        row["published_at"] = release.published_at.astimezone(
+            timezone(timedelta(hours=offset_hours))
+        ).isoformat()
         rows.append(row)
     path.write_text(json.dumps(rows))
 
 
-def test_r_preparation_uses_original_monthly_targets_and_exact_prior_period(tmp_path):
+@pytest.mark.parametrize("offset_hours", [0, 14])
+def test_r_preparation_uses_original_monthly_targets_and_exact_prior_period(tmp_path, offset_hours):
     rscript = shutil.which("Rscript")
     if not rscript:
         pytest.skip("Rscript unavailable; original-release Python tests still run")
     dataset = tmp_path / "original.json"
-    _dataset(dataset)
+    _dataset(dataset, offset_hours)
     script = tmp_path / "prepare.R"
     helper = TRAIN_DIR / "cpi_original_releases.R"
     script.write_text(f"""source({json.dumps(str(helper))})
@@ -53,6 +57,7 @@ prepared <- prepare_cpi_targets(rows)
 stopifnot(identical(prepared$value, c(0.3, 0.2)))
 stopifnot(identical(prepared$prior_cpi_mom, c(0.1, 0.3)))
 stopifnot(all(prepared$feature_date < as.Date(prepared$published_at)))
+stopifnot(identical(prepared$feature_date, as.Date(c("2025-07-14", "2025-08-11"))))
 # Removing the reference predecessor cannot create a multi-month lag feature.
 stopifnot(nrow(prepare_cpi_targets(rows[c(1, 3), ])) == 0)
 cat("original-targets-ok\\n")

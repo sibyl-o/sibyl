@@ -304,7 +304,8 @@ def load_cpi_releases(path: str | Path) -> list[CPIRelease]:
                 content_sha256=row["content_sha256"],
                 source_html=row["source_html"],
             )
-            validate_cpi_release(release)
+            # Keep source-canonical UTC, not an offset-equivalent caller spelling.
+            release = validate_cpi_release(release)
             period = (release.year, release.month)
             if period in periods:
                 raise ValueError("Duplicate CPI reference period")

@@ -121,7 +121,7 @@ PYTHONPATH=/private/tmp/sibyl-pipeline-economics-20260916/src \
   -o addopts='' --disable-socket --allow-unix-socket -q --tb=short
 ```
 
-**972 passed in 6.01s**, 58 existing warnings (50 constant-series NumPy warnings,
+**974 passed in 4.75s**, 58 existing warnings (50 constant-series NumPy warnings,
 8 blocked optional-network attempts). R data preparation ran with installed
 R/jsonlite, `--vanilla`, renv autoload disabled and the shared Python interpreter;
 no Stan fit ran. The R tests explicitly skip on hosts without Rscript rather
@@ -134,6 +134,16 @@ Also passed:
 - `scripts/check_day_basis_declared.py`: all 20 repository DX configurations
   declare their expected bases; existing off-repo record remains unchanged.
 - `scripts/audit_docs_coverage.py --check` and `git diff --check` against the base.
+
+## Independent review follow-up
+
+Root review E1 found that datetime equality admitted an offset-equivalent
+publication value but the loader discarded the parser's canonical UTC record.
+Exporting +14:00 let R's UTC-date cutoff use the release day. Two regressions
+failed before the fix: normalized Python output and actual R preparation with
++14:00 input. The loader now retains the validated canonical record. Both pass,
+including the exact expected prior-day dates in R; the expanded suite result
+above includes this follow-up.
 
 ## Activation limits and remaining gaps
 
