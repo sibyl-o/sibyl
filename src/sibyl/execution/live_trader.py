@@ -2477,6 +2477,7 @@ class LiveTrader:
                     "domain": getattr(signal, "domain", ""),
                     "metadata": getattr(signal, "metadata", {}),
                     "registered_at": datetime.now(UTC).isoformat(),
+                    "validator_outcome_enabled": bool(self._config.tournament_model_id),
                 }
                 # Tournament rec publisher (cycle-signal path — TSMOM weekly
                 # futures rebalance, etc.). Same semantics as the tick path
@@ -2818,6 +2819,7 @@ class LiveTrader:
                     "domain": getattr(signal, "domain", ""),
                     "metadata": getattr(signal, "metadata", {}),
                     "registered_at": datetime.now(UTC).isoformat(),
+                    "validator_outcome_enabled": bool(self._config.tournament_model_id),
                 }
                 # Tournament rec publisher (no-op unless tournament_variant set).
                 # Stash request_id + model_id in the registry so the fill
@@ -4640,14 +4642,11 @@ class LiveTrader:
                 # they returned ic=None forever because nothing in the
                 # LiveTrader path wrote that file.
                 _model_id_for_bridge = self._settlement_model_id(sig_data)
-                if _model_id_for_bridge and domain in {
-                    "nfl",
-                    "mlb",
-                    "nhl",
-                    "weather",
-                    "economics",
-                    "crypto",
-                }:
+                if (
+                    self._validator_outcome_enabled(sig_data)
+                    and _model_id_for_bridge
+                    and domain in {"nfl", "mlb", "nhl", "weather", "economics", "crypto"}
+                ):
                     try:
                         self._write_validator_outcome_row(
                             contract_id=contract_id,
@@ -5510,7 +5509,9 @@ class LiveTrader:
 
     def _resolve_served_model_identity(self, domain: str) -> tuple[str, int, str] | None:
         """Retry unresolved artifact identities at most once per minute/domain."""
-        identities = getattr(self._config, "domain_model_identities", {})
+        identities: dict[str, tuple[str, int, str] | None] = getattr(
+            self._config, "domain_model_identities", {}
+        )
         identity = identities.get(domain)
         if identity is not None:
             return identity
@@ -5541,6 +5542,15 @@ class LiveTrader:
             or self._config.production_model_id
             or (signal.metadata or {}).get("model_id", "")
         )
+
+    def _validator_outcome_enabled(self, signal_data: dict[str, Any]) -> bool:
+        """Keep optional bridge activation separate from measurement identity.
+
+        Restored records without the flag retain their legacy top-level model
+        or tournament eligibility; nested measurement provenance never arms it.
+        """
+        legacy_enabled = bool(signal_data.get("model_id") or self._config.tournament_model_id)
+        return bool(signal_data.get("validator_outcome_enabled", legacy_enabled))
 
     def _settlement_model_id(self, signal_data: dict[str, Any]) -> str:
         """Decision-time provenance wins over process-wide tournament settings."""
@@ -6581,6 +6591,9 @@ class LiveTrader:
                             self._record_skipped_game_started, domain, signal, "post-start"
                         )
                         return None
+            model_id: str | None
+            version: int | None
+            model_dir: str | None
             identities = getattr(self._config, "domain_model_identities", {})
             if identities:
                 identity = self._resolve_served_model_identity(domain)
@@ -6686,6 +6699,11 @@ class LiveTrader:
             if not is_observation:
                 reg = self._signal_registry.get(signal.contract_id)
                 if reg is not None:
+                    # Preserve an old record's eligibility BEFORE replacing its
+                    # identity. A measurement-only pin must not arm the bridge.
+                    reg.setdefault(
+                        "validator_outcome_enabled", self._validator_outcome_enabled(reg)
+                    )
                     reg["metadata"] = signal.metadata
                     reg["model_id"] = model_id
                     reg["created_at"] = signal.created_at.isoformat()

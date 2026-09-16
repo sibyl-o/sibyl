@@ -150,12 +150,20 @@ are supplied in their descriptions. No branch is merged or deployed by the audit
   replace traded-decision provenance. Settlement JSONL and validator sinks use
   decision metadata first and do not fall back to a foreign process-wide label.
   Legacy directly constructed single-domain traders retain their fallback path.
+  Known model identity does not arm the optional validator-outcome bridge:
+  decision records preserve its tournament eligibility separately. Restored
+  legacy records retain their prior eligibility while using corrected identity.
 
 Independent review found the initial implementation's permanent `None` cache
 and its remaining validator/JSONL split. Regressions now cover recovery without
 following a changed production label and all four actual prediction/settlement
 sinks. Artifact content mutation, model fallback and the separate NHL futures
 predictor still require a stronger loaded-model manifest than path matching.
+Final review also caught unintended validator-bridge activation from newly known
+IDs; actual cycle/tick decision-to-settlement regressions now preserve the
+existing tournament opt-in. The affected execution suite returned **331 passed**
+with three existing AsyncMock warnings. Four new mypy narrowing errors were
+corrected; the changed-source type check then returned no issues.
 
 ## Timestamped deployed observations (read-only)
 
