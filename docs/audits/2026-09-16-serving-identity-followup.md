@@ -49,6 +49,13 @@ deserialization and host-command ports are replaced; no training or service
 operations run. Cases cover both fallback paths, absent manifests, mismatched
 domain/name/version, failed reloads, and disk/symlink replacement.
 
+Full `just pre-push` passed against the base above: **650 package tests**, mypy
+on all three changed source files, repository/config/documentation checks,
+**90 session-guard checks**, and OCaml build/tests. The first run reached OCaml
+but the sandbox denied the existing `sd_notify` test's local Unix socket bind
+(`EPERM`); the identical gate passed with local socket access. No source
+workaround, check bypass, deployment, or production operation was used.
+
 ## Remaining limits
 
 The gRPC serving path remains a deferred scaffold; no network RPC or serving
