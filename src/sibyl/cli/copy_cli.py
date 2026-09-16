@@ -789,10 +789,26 @@ def copy_run_impl(
             What catches a raise from the sync differs by call site, and the
             three are not alike: the per-exit and 60s-heartbeat calls sit inside
             the executor cycle's ``except Exception: log.exception("Executor
-            cycle failed")``, so a fault there is logged and the loop continues
-            with the switch's equity one cycle stale; the shutdown call sits in
-            a bare ``finally`` with NO handler, so a fault there propagates out
-            of ``copy_run_impl`` and the process exits non-zero.
+            cycle failed")``, so a fault there is logged and the loop continues;
+            the shutdown call sits in a bare ``finally`` with NO handler, so a
+            fault there propagates out of ``copy_run_impl`` and the process
+            exits non-zero.
+
+            How long the swallowed case blinds Layer 1 depends on whether the
+            fault repeats, and only the transient case is bounded. A one-off
+            raise costs a single cycle: the next one calls ``update_equity``
+            again. A DETERMINISTIC fault — a malformed entry tuple, a
+            non-integer quantity, anything ``_copy_equity_cents`` cannot fold —
+            raises on every subsequent cycle too, and each one is swallowed by
+            the same handler, so ``update_equity`` is never called again and
+            neither daily loss nor drawdown can trip for the life of the
+            process. That is a permanent fail-open behind a repeating log line,
+            not a stale reading; an earlier version of this docstring called it
+            "one cycle stale", which is true only of the transient case. The
+            bound on the dangerous case is the operator noticing the repeated
+            ``Executor cycle failed``, which is the same "nothing reads the
+            warning" channel #2167 was about — so it is recorded here rather
+            than implied to be safe.
 
             A trip is not a raise. ``update_equity`` returns an event and latches
             ``is_triggered``; Layer 1 turns that into a block on every later
