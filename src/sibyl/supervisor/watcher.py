@@ -313,6 +313,8 @@ class SupervisorWatcher:
 
         festina_report = self._probe_festina_staleness()
 
+        from sibyl.supervisor.runtime_receipts import runtime_status
+
         # Append to log
         summary = {
             "timestamp": datetime.now(UTC).isoformat(),
@@ -331,6 +333,7 @@ class SupervisorWatcher:
                 for d, m in domain_metrics.items()
             },
             "festina": festina_report,
+            "runtime": runtime_status(),
         }
         self._append_log(summary)
 

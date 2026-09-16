@@ -23,3 +23,11 @@ schema contract and the JSON↔PG drift / revalidation tooling.
 - The `dl_expert` tag on `ModelEntry` is load-bearing: ADR-005 §5 counts
   tagged entries to gate the DirichletStacker re-enable / deep-hedger NN / PPO RL.
 - `revalidations.py` is PG-only (no JSON branch).
+
+`runtime_artifacts.py` provides bounded daemon-load attestation. The NFL adapter
+snapshots only its enumerated XGBoost, feature, calibration, schema and PSI inputs,
+records their exact-byte SHA256 values (including optional-file absences), and
+loads the same private snapshot. Unknown files/classes, implicit fallback paths,
+previously loaded objects and failed optional loads refuse complete evidence.
+The real DomainRegistry lazy load owns the snapshot until unload. Registry labels
+are recorded as requested identity; they do not substitute for artifact contents.

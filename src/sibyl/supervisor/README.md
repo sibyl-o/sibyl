@@ -24,3 +24,37 @@ Paper-trading oversight: watchers queue refits and request domain pauses, retrai
 
 - State, ledger, and digest are file-backed under `data/`; all writes are atomic / lock-guarded.
 - Per-trigger evaluation horizons live in `outcome_ledger.EVALUATION_HORIZONS_HOURS`.
+
+## Runtime evidence
+
+`runtime_receipts.py` checks `LiveTrader` lifecycle receipts against a read-only
+Linux `/proc` census and the operator's `expected_books.json` declaration in the
+control directory. Watcher summaries and Architect snapshots expose the result.
+The declaration is required: observed processes cannot silently shrink the cohort
+when a required daemon disappears. Missing declarations produce unknown evidence;
+this change creates no deployed declaration or receipt.
+
+Each declared book needs absolute `book_id` (checkpoint path), `config_path`,
+`config_sha256` (canonical SHA256 of the loaded configuration), sorted `domains`,
+and `mode`. The top-level JSON is `{"schema_version": 1, "books": [...]}`.
+An optional `models` map per book binds a domain to `model_id`, integer `version`,
+and `artifact_sha256`. A label without the content expectation cannot confirm
+serving. Runtime receipts include requested labels separately from loaded hashes.
+The declaration should come from the reviewed intended fleet/config/artifacts;
+do not regenerate it from whichever receipts happen to be present.
+
+Set the same absolute `SIBYL_SUPERVISOR_CONTROL_DIR` for traders, Watcher and
+Architect. Confirmation is limited to the local host's `sibyl run` books;
+unsupported paper unit/script processes make it incomplete. Both systemd scopes
+are observed through kernel processes. Unreadable census, reused PIDs, stale or
+future receipts, duplicate owners, stopped/missing books and config mismatches
+refuse confirmation. Freshness is 60 seconds; LiveTrader updates every 15 seconds,
+independently of trading cadence. Per-book cancellation observations must match
+the current request and remain fresh themselves.
+
+This is point-in-time evidence. It does not fence future process starts, discover
+untracked venue orders, retract already in-flight submissions, or certify other
+hosts. Restart-request receipts and promotion outcomes still do not themselves
+confirm serving. The first complete artifact adapter covers NFL; other domains
+retain explicit incomplete evidence until their entire consumed artifact path is
+covered.

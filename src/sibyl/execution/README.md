@@ -231,3 +231,14 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `crypto_bracket_fields.py` | `crypto_scalar_bracket_fields()` / `crypto_horizon_bucket()`: shared scalar-bracket geometry + horizon-bucket helpers lifted out of `live_trader.py` so the production record path and `ShadowForecaster` stamp identical bracket fields on a crypto ledger row. |
 | `equities_slate_ledger.py` | `EquitiesSlateLedger.record_slate()`: record-only writer that puts the daily equities ranked slate into `alpha_event_ledger`, so v7 -- the canonical production strategy, which had ZERO ledger rows -- becomes measurable on the ADR-027 edge-vs-market mandate. A LambdaRank emits an ORDERING, so the rank goes in `predicted_rank` and `predicted_prob` is NaN (visible) rather than a fabricated 0.5 (which would score as a plausible 0.25); `edge_cents` NULL and `side_known=False`. `contract_id` is namespaced `EQ:<TICKER>`, `event_ticker` is the SLATE (the cross-section a rank IC is computed over), and `predicted_at` is the NY session date so one day's slate cannot be double-counted. Currently DARK -- see `configs/wiring_baseline.json` for the prerequisite. |
 | `options_trade_log.py` | `append_trade_log_entry()`: shared append-only writer for `data/options_trades.jsonl`, called by both the order-response proxy and `FillTracker`'s terminal-fill path; replayed by `trading/sleeves/` into per-strategy PnL. |
+
+### Runtime book receipts
+
+LiveTrader writes an atomic per-instance runtime receipt at start, on a separate
+15-second control/heartbeat loop, and before shutdown teardown. The receipt binds
+book/config identity to Linux boot ID/PID/start ticks and includes actual loaded
+artifact evidence from its DomainRegistry. Per-book pause observations avoid the
+ambiguity of PID-only acknowledgments when one process hosts multiple books.
+Readers and the required expected-book declaration are documented in
+`supervisor/README.md`; no deployed receipt or fleet inventory is inferred from
+source files.

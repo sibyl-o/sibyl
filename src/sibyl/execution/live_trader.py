@@ -922,6 +922,8 @@ class LiveTrader:
         # Hot-reload: SibylConfig + config file path (set by factory)
         self._sibyl_config: SibylConfig | None = None  # For hot-reload
         self._config_path: str | None = None  # Path to TOML config file
+        self._runtime_receipt: Any = None
+        self._supervisor_control_lock = asyncio.Lock()
         # Optional (set[str]) -> settlements callback for settling expired contracts.
         # Returns (contract_id, favorable) pairs, or (contract_id, favorable,
         # realized_value) for weather (the 3rd = the observed scalar for CRPS scoring).
@@ -1792,6 +1794,7 @@ class LiveTrader:
 
         # Write PID file for supervisor signal integration
         self._write_pid_file()
+        self._start_runtime_receipt()
 
         logger.info("LiveTrader started (mode=%s)", self._config.mode)
 
@@ -1799,6 +1802,8 @@ class LiveTrader:
         """Graceful shutdown: cancel orders, save state, stop strategy."""
         self._running = False
         self._stop_event.set()
+        # Invalidate proof before any await or potentially failing teardown.
+        self._publish_runtime_receipt(state="stopped")
 
         # Cancel any pending orders before shutting down
         try:
@@ -1814,7 +1819,11 @@ class LiveTrader:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
 
-        await self._strategy.on_stop()
+        try:
+            await self._strategy.on_stop()
+        finally:
+            if self._domain_registry is not None:
+                self._domain_registry.unload_all()
 
         # Save full checkpoint (PnL + kill switch + drawdown)
         try:
@@ -1858,6 +1867,7 @@ class LiveTrader:
         # run(), _running is already False and the loop below exits at once.
         self._stop_event.clear()
         # Launch background periodic tasks
+        self._tasks.append(asyncio.create_task(self._runtime_receipt_loop()))
         self._tasks.append(asyncio.create_task(self._equity_snapshot_loop()))
         self._tasks.append(asyncio.create_task(self._reconciliation_loop()))
         if (
@@ -5568,6 +5578,11 @@ class LiveTrader:
             return False
 
     async def _apply_supervisor_controls(self) -> None:
+        """Serialize poll/receipt-loop cancellation observations for this book."""
+        async with self._supervisor_control_lock:
+            await self._apply_supervisor_controls_unlocked()
+
+    async def _apply_supervisor_controls_unlocked(self) -> None:
         """Cancel this process's paused orders; acknowledge only known domains."""
         from sibyl.supervisor.domain_control import CONTROL_DOMAINS, acknowledge, read_request
 
@@ -5601,13 +5616,71 @@ class LiveTrader:
                     or self._supervisor_signal_domain(t.signal) not in CONTROL_DOMAINS
                     for t in remaining
                 )
-                acknowledge(
-                    request,
-                    cancelled=not request["paused"] or not unresolved,
-                    directory=directory,
-                )
+                cancelled = not request["paused"] or not unresolved
+                acknowledge(request, cancelled=cancelled, directory=directory)
+                if self._runtime_receipt is not None:
+                    self._runtime_receipt.observe_control(request, cancelled=cancelled)
             except (OSError, ValueError):
                 logger.warning("Supervisory control acknowledgment failed for %s", domain)
+        self._publish_runtime_receipt()
+
+    def _start_runtime_receipt(self) -> None:
+        """Bind a receipt to this actual running book; unavailable proof is unknown."""
+        from sibyl.supervisor.domain_control import CONTROL_DOMAINS
+        from sibyl.supervisor.runtime_receipts import RuntimeReceipt, config_digest
+
+        try:
+            domains = {
+                self._resolve_ledger_domain(cid) for cid in self._config.contract_ids
+            } & CONTROL_DOMAINS
+            if self._domain_registry is not None:
+                domains.update(set(self._domain_registry.registered_domains) & CONTROL_DOMAINS)
+            self._runtime_receipt = RuntimeReceipt(
+                directory=Path(self._config.supervisor_control_dir),
+                book_id=str(Path(self._config.checkpoint_path).resolve())
+                if self._config.checkpoint_path
+                else "",
+                config_path=str(Path(self._config_path).resolve()) if self._config_path else "",
+                config_sha256=config_digest(self._sibyl_config or self._config),
+                domains=sorted(domains),
+                mode=self._config.mode,
+            )
+            self._publish_runtime_receipt()
+        except Exception:
+            self._runtime_receipt = None
+            logger.warning("Runtime receipt initialization failed", exc_info=True)
+
+    def _publish_runtime_receipt(self, *, state: str | None = None) -> None:
+        if self._runtime_receipt is None:
+            return
+        try:
+            from sibyl.supervisor.runtime_receipts import config_digest
+
+            models = (
+                self._domain_registry.runtime_model_evidence()
+                if self._domain_registry is not None
+                else {}
+            )
+            self._runtime_receipt.publish(
+                state=state or ("running" if self._running else "stopped"),
+                models=models,
+                config_sha256=config_digest(self._sibyl_config or self._config),
+            )
+        except Exception:
+            logger.warning("Runtime receipt write failed", exc_info=True)
+
+    async def _runtime_receipt_loop(self) -> None:
+        """Observe controls even for daily-cadence books; never manufacture an ack."""
+        while self._running:
+            try:
+                await self._apply_supervisor_controls()
+                self._publish_runtime_receipt()
+            except Exception:
+                logger.warning("Runtime control observation failed", exc_info=True)
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=15.0)
+            except TimeoutError:
+                pass
 
     def _resolve_signal_domain(self, signal: Any) -> str:
         """Resolve a signal's domain the SAME way ``_record_alpha_prediction`` does —

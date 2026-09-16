@@ -704,8 +704,20 @@ def create_domain_plugin(
         from sibyl.domains.nfl.plugin import NFLDomainPlugin
 
         domain_cfg = config.domains.get("nfl")
-        model_dir = _resolve_model_dir("nfl", domain_cfg.model_dir if domain_cfg else "")
+        configured_dir = domain_cfg.model_dir if domain_cfg else ""
+        runtime_request: dict[str, Any] = {}
+        if configured_dir in _REGISTRY_MODEL_DIR_SENTINELS:
+            entry, _tier = _resolve_registry_model("nfl", configured_dir)
+            model_dir = str(entry.path)
+            runtime_request = {
+                "model_id": entry.model_id,
+                "version": entry.version,
+                "source_dir": str(Path(model_dir).resolve()),
+            }
+        else:
+            model_dir = configured_dir
         plugin = NFLDomainPlugin(model_dir=model_dir)
+        plugin._runtime_model_request = runtime_request  # type: ignore[attr-defined]
         if domain_cfg:
             plugin.configure({"model_dir": model_dir, **domain_cfg.extra})
         return plugin
@@ -3170,6 +3182,16 @@ def create_live_trader(
         price_service=crypto_price_service,
         data_store=crypto_data_store,
     )
+
+    if paper:
+        # Install before any lazy load. Requested identity is captured alongside
+        # path resolution; the loader supplies independent content evidence.
+        registry.enable_runtime_attestation(
+            {
+                name: getattr(plugin, "_runtime_model_request", {})
+                for name, plugin in registry._plugins.items()
+            }
+        )
 
     # Register Polymarket parser for crypto domain when using polymarket exchange
     if exchange == "polymarket" and "crypto" in domain_names:

@@ -68,6 +68,7 @@ class SystemSnapshot:
     model_registry: list[dict[str, Any]] = field(default_factory=list)
     refit_triggers: dict[str, dict[str, Any]] = field(default_factory=dict)
     settlements: list[dict[str, Any]] = field(default_factory=list)
+    runtime: dict[str, Any] = field(default_factory=dict)
 
     @property
     def active_domains(self) -> list[str]:
@@ -113,6 +114,9 @@ class StateCollector:
         snapshot.model_registry = self._collect_model_registry()
         snapshot.refit_triggers = self._collect_refit_triggers()
         snapshot.settlements = self._collect_settlements(limit=200)
+        from sibyl.supervisor.runtime_receipts import runtime_status
+
+        snapshot.runtime = runtime_status()
 
         return snapshot
 

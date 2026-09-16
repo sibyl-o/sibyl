@@ -227,3 +227,56 @@ async def test_ack_and_submission_use_the_same_canonical_domain(tmp_path, monkey
     await trader._apply_supervisor_controls()
     ack = next((tmp_path / "data/domain_controls/acks").glob("nfl-*.json"))
     assert json.loads(ack.read_text())["status"] == "cancellation_pending"
+
+
+@pytest.mark.anyio
+async def test_live_lifecycle_publishes_book_receipt_and_invalidates_before_teardown(
+    tmp_path, monkeypatch
+):
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    trader = build_trader(client())
+    trader._config.checkpoint_path = str(tmp_path / "paper_nfl_state.json")
+    trader._config_path = str(tmp_path / "nfl.toml")
+    trader._sd_notify = None
+    monkeypatch.setattr(trader, "_setup_signal_handlers", lambda: None)
+    await trader.start()
+    receipts = list((tmp_path / "data/domain_controls/runtime").glob("*.json"))
+    assert len(receipts) == 1
+    data = json.loads(receipts[0].read_text())
+    assert data["book_id"] == str(tmp_path / "paper_nfl_state.json")
+    assert data["domains"] == ["nfl"]
+    assert data["state"] == "running"
+
+    async def inspect_then_fail():
+        assert json.loads(receipts[0].read_text())["state"] == "stopped"
+        raise RuntimeError("strategy teardown failed")
+
+    trader._strategy.on_stop.side_effect = inspect_then_fail
+    with pytest.raises(RuntimeError, match="teardown"):
+        await trader.stop()
+
+
+@pytest.mark.anyio
+async def test_pause_observation_is_bound_to_real_book_instance(tmp_path, monkeypatch):
+    import json
+
+    from sibyl.supervisor.domain_control import request_pause
+
+    monkeypatch.chdir(tmp_path)
+    trader = build_trader(client())
+    trader._config.checkpoint_path = str(tmp_path / "paper_nfl_state.json")
+    trader._config_path = str(tmp_path / "nfl.toml")
+    trader._sd_notify = None
+    monkeypatch.setattr(trader, "_setup_signal_handlers", lambda: None)
+    await trader.start()
+    try:
+        request = request_pause("nfl", True, reason="test")
+        await trader._apply_supervisor_controls()
+        receipt = next((tmp_path / "data/domain_controls/runtime").glob("*.json"))
+        data = json.loads(receipt.read_text())
+        assert data["controls"]["nfl"]["revision"] == request["revision"]
+        assert data["controls"]["nfl"]["status"] == "applied"
+    finally:
+        await trader.stop()

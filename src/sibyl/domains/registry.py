@@ -42,6 +42,8 @@ class DomainRegistry:
         self._parsers: list[tuple[str, ContractParser]] = []
         self._models: dict[str, PredictionModel | None] = {}
         self._unhealthy_routing_domains: set[str] = set()
+        self._runtime_requests: dict[str, dict[str, Any]] | None = None
+        self._runtime_artifacts: dict[str, Any] = {}
 
     def register(self, plugin: DomainPlugin) -> None:
         """Register a domain plugin.
@@ -172,13 +174,41 @@ class DomainRegistry:
         if domain not in self._models:
             try:
                 model = self._plugins[domain].get_model()
-                model.load()
+                if self._runtime_requests is None:
+                    model.load()
+                else:
+                    from sibyl.models.runtime_artifacts import load_runtime_model
+
+                    self._runtime_artifacts[domain] = load_runtime_model(
+                        domain, model, self._runtime_requests.get(domain, {})
+                    )
                 self._models[domain] = model
             except Exception:
                 logger.exception("Failed to load model for domain '%s'", domain)
                 self._models[domain] = None  # Sentinel — prevent infinite retry
 
         return self._models.get(domain)
+
+    def enable_runtime_attestation(self, requests: dict[str, dict[str, Any]]) -> None:
+        """Enable daemon load evidence before the first lazy model load."""
+        if self._models:
+            raise RuntimeError("Runtime attestation must be enabled before loading")
+        self._runtime_requests = requests
+
+    def runtime_model_evidence(self) -> dict[str, Any]:
+        """Read loaded objects, never relabel them from current registry/disk state."""
+        import copy
+
+        return {
+            domain: copy.deepcopy(self._runtime_artifacts[domain].evidence)
+            if domain in self._runtime_artifacts and self._models.get(domain) is not None
+            else {
+                "artifact_complete": False,
+                "reason": "not_loaded_or_load_failed",
+                "requested": (self._runtime_requests or {}).get(domain, {}),
+            }
+            for domain in self.registered_domains
+        }
 
     def get_model_for_contract(
         self, contract_id: str, *, require_healthy: bool = False
@@ -231,3 +261,6 @@ class DomainRegistry:
             except Exception:
                 logger.exception("Failed to unload model for domain '%s'", domain)
         self._models.clear()
+        for artifacts in self._runtime_artifacts.values():
+            artifacts.release()
+        self._runtime_artifacts.clear()
