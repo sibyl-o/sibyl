@@ -579,13 +579,13 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1342 files, ~469K LOC |
+| Python source | ~1345 files, ~470K LOC |
 | R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 251 files (131 lib + 120 test, ~25K + ~26K LOC) |
 | Unit tests | ~33.2K Python collected + ~1380 OCaml |
 | Integration tests | 839 |
-| Alembic migrations | 66 |
+| Alembic migrations | 68 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
 | Trained models | 240+ registered (PG registry is source of truth, ADR-011; 6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL `nfl_lf4_20260711` + NHL `nhl_honest_20260711` (ADR-025 rebaseline, version 0) + Weather v2 — MLB `mlb_20260712` REVOKED 2026-08-08 on its failed ADR-025 look-1 verdict; 1 registry shadow label (`equities_v8_use_meta_features_2026-05-31`) that is label VOID (2026-09-01; artifact lost, retired-basis metrics — see `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`) — not soaking (shadow-ic-log fails on the missing model.json, 0 live-IC rows); v8c demoted). Under ADR-028 the equities promotion bar is Rank IC **0.0563** / IR **1.88** (v7's recipe retrained on shared-calendar cross-sections), deliberately not the deployed artifact's own 0.0474. Retention policy: `models/CLEANUP_POLICY.md` |

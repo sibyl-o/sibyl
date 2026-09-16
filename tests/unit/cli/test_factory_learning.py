@@ -12,7 +12,7 @@ from sibyl.monitoring.scoreboard import ScoreboardSubscriber
 
 
 @pytest.fixture
-def make_subscribers():
+def make_subscribers(monkeypatch, tmp_path):
     """``create_settlement_subscribers`` + teardown for the worker it spawns.
 
     The factory wires a ``ScoreboardSubscriber(defer=True)``, which starts a
@@ -37,11 +37,14 @@ def make_subscribers():
     ``test_close_is_idempotent`` — so a double-close would be harmless, but
     keep the bypass anyway: single ownership keeps leak-guard blame crisp.
     """
+    monkeypatch.setenv("SIBYL_SETTLEMENT_STATE_DIR", str(tmp_path / "settlement_bus_retry"))
+    buses = []
     created: list[list] = []
 
     def _make(*args, **kwargs):
         bus, subs = create_settlement_subscribers(*args, **kwargs)
         created.append(subs)
+        buses.append(bus)
         # Same invariant as the shared recorder fixture (tests/conftest.py):
         # exactly ONE scoreboard per bus — a silent double-wire (double-scored
         # settlements) or a lost wire (factory fail-soft except) must redden.
@@ -54,6 +57,8 @@ def make_subscribers():
         return bus, subs
 
     yield _make
+    for bus in buses:
+        bus.stop()
     for subs in created:
         for sub in subs:
             if isinstance(sub, ScoreboardSubscriber):
@@ -167,10 +172,10 @@ class TestCreateSettlementSubscribers:
         # Whether bus is a PgEventBus (wrapping a SettlementBus) or a plain
         # SettlementBus, the persistence_path is set on the local bus.
         local = getattr(bus, "_local_bus", bus)
-        assert local._persistence_path is not None
-        assert "settlement_bus_retry" in str(local._persistence_path)
+        assert local.journal_path is not None
+        assert "settlement_bus_retry" in str(local.journal_path)
         # Domain key reflects the domain set
-        assert "nfl" in str(local._persistence_path)
+        assert "nfl" in str(local.journal_path)
 
     def test_persistence_path_differs_per_domain_set(self, make_subscribers):
         """Different domain combinations get different persistence files
@@ -179,7 +184,7 @@ class TestCreateSettlementSubscribers:
         bus_b, _ = make_subscribers(["mlb"])
         a = getattr(bus_a, "_local_bus", bus_a)
         b = getattr(bus_b, "_local_bus", bus_b)
-        assert a._persistence_path != b._persistence_path
+        assert a.journal_path != b.journal_path
 
     def test_alert_manager_passed_to_tracker(self, make_subscribers):
         alert_mgr = MagicMock()

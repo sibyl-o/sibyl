@@ -227,6 +227,14 @@ class MtmSubscriber(Protocol):
     def on_mark_to_market(self, event: MarkToMarketEvent) -> None: ...
 
 
+@dataclass(frozen=True)
+class PublicationReceipt:
+    """A completed durable admission, separate from consumer completion."""
+
+    event_key: str
+    durable: bool = True
+
+
 class SettlementBus:
     """Publish settlement events to registered subscribers."""
 
@@ -318,7 +326,7 @@ class SettlementBus:
             self._measurement_subscribers.append(subscriber)
         logger.info("measurement_subscribe %s", type(subscriber).__name__)
 
-    def publish(self, event: SettlementEvent) -> None:
+    def publish(self, event: SettlementEvent) -> PublicationReceipt | None:
         # Callbacks, including retries, must run outside the state lock.
         with self._lock:
             subs = list(self._subscribers)
@@ -355,6 +363,7 @@ class SettlementBus:
             )
         # Best-effort snapshot: a crash before this point can still lose work.
         self._persist_queue()
+        return None
 
     def publish_mtm(self, event: MarkToMarketEvent) -> None:
         """Publish a daily mark-to-market event to MTM subscribers.
@@ -399,7 +408,7 @@ class SettlementBus:
                 ", ".join(failed),
             )
 
-    def publish_measurement(self, event: SettlementEvent) -> None:
+    def publish_measurement(self, event: SettlementEvent) -> PublicationReceipt | None:
         """Publish a FORECAST-only outcome to the MEASUREMENT channel (ADR-021
         #52-weather). Delivered ONLY to ``subscribe_measurement`` subscribers (ledger
         back-fill + scoreboard) — never to the main settlement subscribers, so a
@@ -434,6 +443,8 @@ class SettlementBus:
                 event.contract_id,
                 ", ".join(failed),
             )
+
+        return None
 
     def _enqueue_retry(
         self,

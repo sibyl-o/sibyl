@@ -940,6 +940,74 @@ class AlphaEventLedger:
         is_bt = bool(getattr(event, "is_backtest", False))
         self.mark_settled(event, is_backtest=is_bt)
 
+    def on_measurement_settlement_durable(self, event: SettlementEvent) -> bool:
+        """Complete a forecast intent after producer admission, including restart."""
+        db = self._db
+        if db is None:
+            raise RuntimeError("forecast settlement database unavailable")
+        if not event.model_id or event.model_version is None:
+            raise ValueError("forecast settlement requires model identity")
+        n = self.mark_settled_forecasts(
+            contract_id=event.contract_id,
+            model_id=event.model_id,
+            model_version=event.model_version,
+            outcome=event.outcome,
+            realized_value=event.realized_value,
+            settled_at=event.settled_at,
+        )
+        if n > 0:
+            return True
+        rows = db.fetch_all_dicts(
+            "SELECT outcome, settled_at FROM alpha_event_ledger "
+            "WHERE contract_id=%s AND model_id=%s AND model_version=%s",
+            (event.contract_id, event.model_id, event.model_version),
+        )
+        return bool(rows) and all(
+            row["settled_at"] is not None and row["outcome"] == event.outcome for row in rows
+        )
+
+    def on_settlement_durable(self, event: SettlementEvent) -> bool:
+        """Completion receipt for the durable bus; unavailable DB remains pending.
+
+        Crypto has its dedicated forecast settler. Unattributable legacy events
+        cannot back-fill the ledger; they retain the existing counted skip policy.
+        """
+        if event.domain == "crypto" or bool(getattr(event, "is_backtest", False)):
+            return True
+        if not event.prediction_id and not (
+            event.model_id and event.model_version is not None and event.opened_at is not None
+        ):
+            self.on_settlement(event)
+            return True
+        db = self._db
+        if db is None:
+            raise RuntimeError("settlement database unavailable")
+        if self._settlement_key(event) in self._seen:
+            return True
+        if self._mark_settled(event, is_backtest=False, cost_cents=None, settle_reason=None):
+            return True
+        # A crash may have committed the ledger before the journal receipt.
+        if event.prediction_id:
+            rows = db.fetch_all_dicts(
+                "SELECT prediction_id FROM alpha_event_ledger WHERE prediction_id=%s "
+                "AND settled_at IS NOT NULL AND outcome=%s",
+                (event.prediction_id, event.outcome),
+            )
+        else:
+            rows = db.fetch_all_dicts(
+                "SELECT prediction_id FROM alpha_event_ledger WHERE model_id=%s "
+                "AND model_version=%s AND contract_id=%s AND predicted_at=%s "
+                "AND settled_at IS NOT NULL AND outcome=%s",
+                (
+                    event.model_id,
+                    event.model_version,
+                    event.contract_id,
+                    event.opened_at,
+                    event.outcome,
+                ),
+            )
+        return bool(rows)
+
     def mark_settled(
         self,
         event: SettlementEvent,

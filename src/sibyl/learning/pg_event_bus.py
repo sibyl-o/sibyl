@@ -58,7 +58,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from sibyl.learning.settlement_bus import (
     MarkToMarketEvent,
@@ -89,10 +89,24 @@ class PgEventBus:
         producer_id: str | None = None,
         replay_hours: int = 24,
         persistence_path: str | Path | None = None,
+        durable_path: str | Path | None = None,
+        delivery_scope: str = "",
+        domain_scope: list[str] | None = None,
     ) -> None:
         # Path is forwarded to the wrapped SettlementBus so the retry
         # queue survives restarts (May 2 audit P1.7).
-        self._local_bus = SettlementBus(persistence_path=persistence_path)
+        self._local_bus: Any = SettlementBus(persistence_path=persistence_path)
+        self._durable = durable_path is not None
+        self._relay: Any = None
+        if durable_path is not None:
+            from sibyl.learning.durable_settlement import DurableSettlementBus
+
+            self._local_bus = DurableSettlementBus(
+                Path(durable_path),
+                scope=delivery_scope,
+                domains=domain_scope or [],
+                publish_pg=enable_pg,
+            )
         self._dsn = dsn
         self._password = password
         self._producer_id = producer_id or f"{socket.gethostname()}:{os.getpid()}"
@@ -117,6 +131,19 @@ class PgEventBus:
 
         if enable_pg:
             self._try_connect()
+            if self._durable:
+                from sibyl.learning.durable_pg_relay import DurablePgRelay
+
+                def connect_relay() -> Any:
+                    import psycopg2
+
+                    return psycopg2.connect(
+                        self._dsn or self._default_dsn(),
+                        password=self._password or self._env_password(),
+                        options="-c statement_timeout=10000",
+                    )
+
+                self._relay = DurablePgRelay(self._local_bus, connect_relay, self._producer_id)
 
     def _try_connect(self) -> bool:
         """Connect to PG and publish the connection — two-phase (#1823).
@@ -213,9 +240,11 @@ class PgEventBus:
 
     # ── SettlementBus-compatible API ──────────────────────────────
 
-    def subscribe(self, subscriber: SettlementSubscriber) -> None:
+    def subscribe(
+        self, subscriber: SettlementSubscriber, *, subscriber_id: str | None = None
+    ) -> None:
         """Register a local subscriber (identical to SettlementBus)."""
-        self._local_bus.subscribe(subscriber)
+        self._local_bus.subscribe(subscriber, subscriber_id=subscriber_id)
 
     def subscribe_mtm(self, subscriber: MtmSubscriber) -> None:
         """Register a local mark-to-market subscriber (delegates to the wrapped
@@ -231,14 +260,19 @@ class PgEventBus:
         """
         self._local_bus.publish_mtm(event)
 
-    def subscribe_measurement(self, subscriber: SettlementSubscriber) -> None:
+    def subscribe_measurement(
+        self, subscriber: SettlementSubscriber, *, subscriber_id: str | None = None
+    ) -> None:
         """Register a local MEASUREMENT-channel subscriber (ADR-021 #52-weather),
         delegating to the wrapped bus. Local-only — the forecast-only outcomes are
         scored by the IN-PROCESS scoreboard + back-filled by the in-process ledger
         (which persists to PG itself), so no cross-process PG fan-out is needed."""
-        self._local_bus.subscribe_measurement(subscriber)
+        if self._durable:
+            self._local_bus.subscribe_measurement(subscriber, subscriber_id=subscriber_id)
+        else:
+            self._local_bus.subscribe_measurement(subscriber)
 
-    def publish_measurement(self, event: SettlementEvent) -> None:
+    def publish_measurement(self, event: SettlementEvent) -> Any:
         """Publish a forecast-only outcome on the MEASUREMENT channel (delegates to the
         wrapped bus). Drop-in parity with ``SettlementBus.publish_measurement`` so the
         channel works whether the trader runs on ``SettlementBus`` or ``PgEventBus`` —
@@ -246,10 +280,12 @@ class PgEventBus:
         and the channel would be silently unwired in production (PgEventBus is the gmk
         bus). Local-only (no sibyl_events INSERT / NOTIFY): the measurement subscribers
         are in-process and the back-fill already lands in PG."""
-        self._local_bus.publish_measurement(event)
+        return self._local_bus.publish_measurement(event)
 
-    def publish(self, event: SettlementEvent) -> None:
+    def publish(self, event: SettlementEvent) -> Any:
         """Publish settlement event: local delivery + PG INSERT."""
+        if self._durable:
+            return self._local_bus.publish(event)
         self._local_bus.publish(event)
         self._persist_event(
             "settlement",
@@ -404,6 +440,16 @@ class PgEventBus:
         payload: dict[str, Any] = {"env": env, **(extra or {})}
         self._persist_event("data_quality", event_type, domain, payload)
 
+    @property
+    def durable_delivery(self) -> bool:
+        return self._durable
+
+    def replay_pending(self) -> None:
+        self._local_bus.replay_pending()
+
+    def stats(self) -> dict[str, int]:
+        return cast(dict[str, int], self._local_bus.stats())
+
     # ── Cross-domain cache ────────────────────────────────────────
 
     def get_cached_signal(
@@ -433,6 +479,11 @@ class PgEventBus:
         Args:
             loop: asyncio event loop for thread-safe callbacks (optional).
         """
+        if self._durable:
+            self._local_bus.start(loop)
+            if self._relay is not None:
+                self._relay.start()
+            return
         if not self._pg_available:
             return
 
@@ -477,6 +528,10 @@ class PgEventBus:
         it across a stalled close would stall that entire path for the
         close's duration.
         """
+        if self._durable:
+            if self._relay is not None:
+                self._relay.stop()
+            self._local_bus.stop()
         self._stop_event.set()
         # Snapshot the daemon under the lock so a spawn racing this stop()
         # is either observed here (and joined below) or refused inside
@@ -510,11 +565,11 @@ class PgEventBus:
 
     @property
     def subscriber_count(self) -> int:
-        return self._local_bus.subscriber_count
+        return cast(int, self._local_bus.subscriber_count)
 
     @property
     def total_failures(self) -> int:
-        return self._local_bus.total_failures
+        return cast(int, self._local_bus.total_failures)
 
     @property
     def pg_available(self) -> bool:

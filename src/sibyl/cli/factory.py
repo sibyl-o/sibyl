@@ -55,6 +55,7 @@ def create_settlement_subscribers(
     registry: DomainRegistry | None = None,
     *,
     enable_pg_bus: bool = True,
+    book_scope: str = "standalone",
 ) -> tuple[Any, list[Any]]:
     """Create a SettlementBus (or PgEventBus) with subscribers.
 
@@ -72,22 +73,29 @@ def create_settlement_subscribers(
     # P1.7). Per-domain-set path keeps two trader processes from racing on
     # the same file. Filename: data/settlement_bus_retry/<sorted-domains>.jsonl
     domain_key = "_".join(sorted(domain_names)) if domain_names else "default"
-    bus_persistence = Path("data") / "settlement_bus_retry" / f"{domain_key}.jsonl"
+    import os
 
-    if enable_pg_bus:
-        try:
-            from sibyl.learning.pg_event_bus import PgEventBus
+    bus_persistence = (
+        Path(os.environ.get("SIBYL_SETTLEMENT_STATE_DIR", "data/settlement_bus_retry"))
+        / f"{domain_key}.jsonl"
+    )
 
-            bus: Any = PgEventBus(enable_pg=True, persistence_path=bus_persistence)
-        except Exception:
-            logger.warning("PgEventBus init failed, falling back to SettlementBus")
-            from sibyl.learning.settlement_bus import SettlementBus
+    # The old JSONL is retained as evidence; only explicit offline mapping can
+    # migrate anonymous failures. New admissions use a crash-durable journal.
+    import hashlib
 
-            bus = SettlementBus(persistence_path=bus_persistence)
-    else:
-        from sibyl.learning.settlement_bus import SettlementBus
+    from sibyl.learning.pg_event_bus import PgEventBus
 
-        bus = SettlementBus(persistence_path=bus_persistence)
+    installation = hashlib.sha256(str(Path.cwd().resolve()).encode()).hexdigest()[:16]
+    scope = os.environ.get("SIBYL_SETTLEMENT_SCOPE", f"{domain_key}/{installation}/{book_scope}")
+    scope_key = hashlib.sha256(scope.encode()).hexdigest()[:16]
+    bus: Any = PgEventBus(
+        enable_pg=enable_pg_bus,
+        persistence_path=bus_persistence,
+        durable_path=bus_persistence.with_name(f"{domain_key}-{scope_key}.sqlite"),
+        delivery_scope=scope,
+        domain_scope=domain_names,
+    )
     subscribers: list[Any] = []
 
     # Per-model tracker (always). Rolling Brier / accuracy survives
@@ -96,7 +104,7 @@ def create_settlement_subscribers(
         alert_manager=alert_manager,
         persist_path=Path("data") / "per_model_tracker" / f"{domain_key}.json",
     )
-    bus.subscribe(tracker)
+    bus.subscribe(tracker, subscriber_id="model-tracker/v1")
     subscribers.append(tracker)
 
     # ADR-021 P1 measurement keystone. ORDER MATTERS: the AlphaEventLedger MUST
@@ -111,11 +119,14 @@ def create_settlement_subscribers(
         from sibyl.learning.alpha_event_ledger import AlphaEventLedger
 
         alpha_ledger = AlphaEventLedger()
-        bus.subscribe(alpha_ledger)
-        # ADR-021 #52-weather: the ledger is NOT on the measurement channel — forecast-only
-        # rows are back-filled DIRECTLY by the settle sweep (mark_settled_forecasts, every
-        # open row per contract, failure-aware). The measurement channel only triggers the
-        # scoreboard recompute below, AFTER that direct back-fill.
+        bus.subscribe(alpha_ledger, subscriber_id="alpha-ledger/v1")
+        from sibyl.learning.durable_settlement import ForecastSettlementDelivery
+
+        bus.subscribe_measurement(
+            ForecastSettlementDelivery(alpha_ledger), subscriber_id="forecast-ledger/v1"
+        )
+        # Forecast intents are committed before the producer mutates the ledger;
+        # the measurement adapter completes idempotent backfill after restart.
         subscribers.append(alpha_ledger)
     except Exception:
         logger.debug("AlphaEventLedger settlement subscriber not wired", exc_info=True)
@@ -125,19 +136,16 @@ def create_settlement_subscribers(
 
         # Pass the settlement-side ledger so the scoreboard surfaces its health
         # counters (skipped_missing_identity / unmatched_settlements).
-        # defer=True: score on a worker thread, not on the settlement bus.
-        # The bus dispatches 9 subscribers synchronously, so scoreboard PG I/O
-        # used to block every other subscriber and the settle path itself
-        # (ADR-027 D6 / #53). Ordering is preserved and in fact strengthened —
-        # AlphaEventLedger still commits BEFORE this subscriber is reached, so
-        # the worker always observes the settlement it was handed.
-        scoreboard = ScoreboardSubscriber(ledger=alpha_ledger, defer=True)
-        bus.subscribe(scoreboard)
+        # The durable bus worker owns asynchronous execution and completion
+        # receipts; a second volatile queue would acknowledge unfinished work.
+        # Ordered targets ensure ledger backfill completes before scoring.
+        scoreboard = ScoreboardSubscriber(ledger=alpha_ledger, defer=False)
+        bus.subscribe(scoreboard, subscriber_id="scoreboard/v1")
         # ADR-021 #52-weather: recompute on FORECAST-only outcomes via the measurement
         # channel. The sweep back-fills the ledger directly FIRST, then publishes here, so
         # the CRPS window already includes the freshly-settled forecast rows. The
         # measurement channel is excluded from the main money/learning/domain fanout.
-        bus.subscribe_measurement(scoreboard)
+        bus.subscribe_measurement(scoreboard, subscriber_id="scoreboard/v1")
         subscribers.append(scoreboard)
     except Exception:
         logger.debug("ScoreboardSubscriber not wired", exc_info=True)
@@ -148,13 +156,13 @@ def create_settlement_subscribers(
             from sibyl.learning.elo_refit_trigger import EloRefitTrigger
 
             elo_trigger = EloRefitTrigger(domain=domain)
-            bus.subscribe(elo_trigger)
+            bus.subscribe(elo_trigger, subscriber_id=f"elo-refit/{domain}/v1")
             subscribers.append(elo_trigger)
         elif domain == "economics":
             from sibyl.learning.economics_refit_trigger import EconomicsRefitTrigger
 
             econ_trigger = EconomicsRefitTrigger()
-            bus.subscribe(econ_trigger)
+            bus.subscribe(econ_trigger, subscriber_id="economics-refit/v1")
             subscribers.append(econ_trigger)
 
             # Wire Bayesian expert online updates via settlement bus
@@ -176,7 +184,7 @@ def create_settlement_subscribers(
                             save_dir=getattr(econ_expert, "model_dir", None),
                             save_every=10,
                         )
-                        bus.subscribe(update_sub)
+                        bus.subscribe(update_sub, subscriber_id="economics-bayesian/v1")
                         subscribers.append(update_sub)
             except Exception:
                 logger.debug(
@@ -191,7 +199,7 @@ def create_settlement_subscribers(
                 domain=domain,
                 model_name=f"{domain}_model",
             )
-            bus.subscribe(refit_trigger)
+            bus.subscribe(refit_trigger, subscriber_id=f"bayesian-refit/{domain}/v1")
             subscribers.append(refit_trigger)
 
     # Equities Bayesian regime online updates via settlement bus. Mirrors the
@@ -212,7 +220,7 @@ def create_settlement_subscribers(
                 eq_expert = getattr(eq_model, "_bayesian_expert", None)
                 if eq_expert is not None:
                     eq_sub = EquitiesBayesianUpdateSubscriber(expert=eq_expert)
-                    bus.subscribe(eq_sub)
+                    bus.subscribe(eq_sub, subscriber_id="equities-bayesian/v1")
                     subscribers.append(eq_sub)
         except Exception:
             logger.debug(
@@ -243,7 +251,7 @@ def create_settlement_subscribers(
                         save_dir=getattr(wx_expert, "model_dir", None),
                         save_every=10,
                     )
-                    bus.subscribe(wx_sub)
+                    bus.subscribe(wx_sub, subscriber_id="weather-bayesian/v1")
                     subscribers.append(wx_sub)
         except Exception:
             logger.debug(
@@ -281,7 +289,7 @@ def create_settlement_subscribers(
     from sibyl.learning.drift_detector import CalibrationDriftDetector
 
     cal_detector = CalibrationDriftDetector()
-    bus.subscribe(cal_detector)
+    bus.subscribe(cal_detector, subscriber_id="calibration-drift/v1")
     subscribers.append(cal_detector)
 
     # AnomalyToTicketSubscriber — settlement losses + drift/alpha-decay/regime
@@ -307,7 +315,7 @@ def create_settlement_subscribers(
             set_subscriber(anomaly_sub)
         else:
             anomaly_sub = existing
-        bus.subscribe(anomaly_sub)
+        bus.subscribe(anomaly_sub, subscriber_id="anomaly-ticket/v1")
         subscribers.append(anomaly_sub)
     except Exception:
         logger.debug("AnomalyToTicketSubscriber not wired", exc_info=True)
@@ -326,7 +334,7 @@ def create_settlement_subscribers(
         plugin_map = {d: reg._plugins[d] for d in domain_names if d in reg._plugins}
         if plugin_map:
             cal_sub = PersistentCalibrationSubscriber(plugin_by_domain=plugin_map)
-            bus.subscribe(cal_sub)
+            bus.subscribe(cal_sub, subscriber_id="calibration/v1")
             subscribers.append(cal_sub)
     except Exception:
         logger.debug("PersistentCalibrationSubscriber not wired", exc_info=True)
@@ -336,7 +344,7 @@ def create_settlement_subscribers(
         from sibyl.monitoring.signal_correlation import SignalCorrelationMonitor
 
         sig_corr = SignalCorrelationMonitor(alert_manager=alert_manager)
-        bus.subscribe(sig_corr)
+        bus.subscribe(sig_corr, subscriber_id="signal-correlation/v1")
         subscribers.append(sig_corr)
     except Exception:
         logger.debug("SignalCorrelationMonitor not wired", exc_info=True)
@@ -353,7 +361,7 @@ def create_settlement_subscribers(
         )
 
         auto_refit = CalibrationDriftAutoRefitSubscriber()
-        bus.subscribe(auto_refit)
+        bus.subscribe(auto_refit, subscriber_id="calibration-refit/v1")
         subscribers.append(auto_refit)
     except Exception:
         logger.debug("CalibrationDriftAutoRefitSubscriber not wired", exc_info=True)
@@ -377,7 +385,7 @@ def create_settlement_subscribers(
         from sibyl.learning.lessons_settlement_writeback import LessonsWritebackSubscriber
 
         lessons_writeback = LessonsWritebackSubscriber()
-        bus.subscribe(lessons_writeback)
+        bus.subscribe(lessons_writeback, subscriber_id="lessons-writeback/v1")
         subscribers.append(lessons_writeback)
     except Exception:
         # WARNING, not debug: this exact wire was silently absent for months
@@ -2958,7 +2966,7 @@ def _wire_optional_modules(
                 min_trades=config.execution_quality.min_trades,
                 edge_capture_threshold=config.execution_quality.edge_capture_threshold,
             )
-            settlement_bus.subscribe(eq_trigger)
+            settlement_bus.subscribe(eq_trigger, subscriber_id="execution-quality/v1")
             logger.info(
                 "Execution quality trigger subscribed (min_trades=%d, threshold=%.2f)",
                 config.execution_quality.min_trades,
@@ -3236,6 +3244,8 @@ def create_live_trader(
         domain_names,
         alert_manager=alert_manager,
         registry=registry,
+        book_scope=f"{'paper' if paper else config.trader.mode}/{exchange}/{strategy}/"
+        f"{config.trader.checkpoint_path or 'default'}",
     )
 
     # Strategy selector: contextual bandit (learns from settlements)
@@ -3270,7 +3280,7 @@ def create_live_trader(
                 strategy_names=strategy_names,
                 config=cb_config,
             )
-            settlement_bus.subscribe(strategy_selector)
+            settlement_bus.subscribe(strategy_selector, subscriber_id="strategy-selector/v1")
             logger.info(
                 "Contextual strategy selector subscribed to settlement bus (strategies: %s)",
                 strategy_names,
@@ -3288,7 +3298,7 @@ def create_live_trader(
             _crypto_model = getattr(crypto_plugin, "_model", None)
             _stacker = getattr(_crypto_model, "_stacker", None) if _crypto_model else None
             if _stacker is not None:
-                settlement_bus.subscribe(_stacker)
+                settlement_bus.subscribe(_stacker, subscriber_id="dirichlet-stacker/v1")
                 logger.info("Dirichlet stacker subscribed to settlement bus")
 
     # Wire calibration drift gate into risk manager
@@ -3370,7 +3380,7 @@ def create_live_trader(
             )
 
             online_selector = OnlineFeatureSelector(OnlineFeatureSelectorConfig())
-            settlement_bus.subscribe(online_selector)
+            settlement_bus.subscribe(online_selector, subscriber_id="online-selector/v1")
             # Register as process-wide singleton so per-domain prediction
             # paths can feed importance signals via get_online_selector()
             # without injecting it through every predict() call. See

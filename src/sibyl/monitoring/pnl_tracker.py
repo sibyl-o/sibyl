@@ -697,6 +697,18 @@ class PnLTracker:
             fills_fifo=deque([(position.avg_entry_cents or 0, position.quantity)]),
         )
 
+    def preview_settlement(self, contract_id: str, market_outcome_yes: bool) -> int | None:
+        """Exact FIFO payout without mutation, for write-ahead settlement admission."""
+        pos = self._positions.get(contract_id)
+        if pos is None or pos.quantity <= 0:
+            return None
+        quantity = sum(qty for _, qty in pos.fills_fifo)
+        if quantity <= 0:
+            return None
+        cost = sum(price * qty for price, qty in pos.fills_fifo)
+        favorable = market_outcome_yes if pos.side == Side.YES else not market_outcome_yes
+        return (100 * quantity if favorable else 0) - cost
+
     def settle_contract(
         self,
         contract_id: str,

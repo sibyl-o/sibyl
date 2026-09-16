@@ -1013,7 +1013,9 @@ class LiveTrader:
                     ValidatorOutcomeRecorder,
                 )
 
-                self._settlement_bus.subscribe(ValidatorOutcomeRecorder())
+                self._settlement_bus.subscribe(
+                    ValidatorOutcomeRecorder(), subscriber_id="validator-outcome/v1"
+                )
             except Exception as exc:  # noqa: BLE001 — never block trader startup
                 logger.debug("ValidatorOutcomeRecorder wiring skipped: %s", exc)
 
@@ -4509,6 +4511,29 @@ class LiveTrader:
             filled_qty = _q if isinstance(_q, int) and not isinstance(_q, bool) and _q > 0 else None
             _lots = self._pnl_tracker.position_fill_lots(contract_id)
             filled_lots = _lots if isinstance(_lots, list) else []
+            durable_admitted = False
+            if (
+                self._settlement_bus is not None
+                and getattr(self._settlement_bus, "durable_delivery", False) is True
+            ):
+                preview = self._pnl_tracker.preview_settlement(contract_id, favorable)
+                if preview is not None:
+                    pending_signal = self._signal_registry.get(contract_id, {})
+                    pending_domain = self._settlement_domain(contract_id, pending_signal)
+                    # Admission failure propagates BEFORE money mutation/position removal.
+                    self._settlement_bus.publish(
+                        self._position_settlement_event(
+                            contract_id,
+                            favorable,
+                            preview,
+                            pending_signal,
+                            pending_domain,
+                            filled_qty,
+                            filled_lots,
+                            realized_value,
+                        )
+                    )
+                    durable_admitted = True
             pnl = self._pnl_tracker.settle_contract(contract_id, favorable)
             # AU-FOLLOWUP-4 (audit 2026-05-21): mirror the close on the
             # paper market client. Without this, PnLTracker drops the
@@ -4580,36 +4605,7 @@ class LiveTrader:
                 #      misconfigured registry can't silently strand the
                 #      flywheel. Added 2026-05-10 after a 44-event
                 #      FOMC-orphan flood was observed in sibyl_events.
-                domain = sig_data.get("domain", "") or ""
-                if not domain and self._domain_registry is not None:
-                    try:
-                        plugin = self._domain_registry.get_plugin(contract_id)
-                        if plugin is not None:
-                            domain = plugin.name
-                    except Exception:
-                        # Promoted from debug → warning: a silent debug
-                        # log here is exactly how the FOMC-orphan flood
-                        # went undetected for hours. If the registry
-                        # path raises, we want to know about it next
-                        # cycle, not after-the-fact via SQL.
-                        logger.warning(
-                            "domain registry fallback raised for %s; trying static resolver",
-                            contract_id,
-                            exc_info=True,
-                        )
-                if not domain:
-                    from sibyl.learning.ticker_domain_resolver import (
-                        resolve_domain_from_ticker,
-                    )
-
-                    resolved = resolve_domain_from_ticker(contract_id)
-                    if resolved is not None:
-                        domain = resolved
-                        logger.info(
-                            "domain resolved via static ticker prefix: %s -> %s",
-                            contract_id,
-                            domain,
-                        )
+                domain = self._settlement_domain(contract_id, sig_data)
 
                 # Tournament rec lifecycle: mark settled with realized PnL.
                 # For equities the fill callback already marked filled with
@@ -4719,139 +4715,17 @@ class LiveTrader:
                 }
                 self._append_settlement_record(record)
 
-                if self._settlement_bus:
-                    # Audit R-P1-1: thread the fill-time trace_id through to
-                    # the settlement event so cross-process subscribers can
-                    # correlate the settlement back to its originating signal
-                    # via sibyl_events.payload.trace_id. The trace_id was
-                    # re-bound onto contextvars in the fill callback (live_trader.py
-                    # ~line 1139) from signal.metadata["trace_id"], so it's
-                    # present here when the settlement closes the same loop.
-                    settlement_trace_id: str | None = None
-                    try:
-                        import structlog.contextvars
-
-                        _ctx = structlog.contextvars.get_contextvars()
-                        _tid = _ctx.get("trace_id")
-                        if isinstance(_tid, str):
-                            settlement_trace_id = _tid
-                    except Exception:  # pragma: no cover — defensive
-                        pass
-
-                    # Audit 2026-05-24 §1.3 → MEDIUM-3 (2026-05-30): when
-                    # sig_data lost the `side` field (positions checkpointed
-                    # before side-tracking), publishing with side="" used to
-                    # make EXPLAIN consumers flag every such settlement as
-                    # anomalous — the MLB cascade of 22 tickets/hour. The old
-                    # fix DROPPED the event, which also starved the counting
-                    # subscribers (PerModelTracker, ValidatorOutcomeRecorder)
-                    # and undercounted realized P&L vs the money side. Now we
-                    # always publish — money mutation and bus publish are
-                    # all-or-nothing — but mark side_known=False so EXPLAIN
-                    # consumers opt out (they can't explain a side-less loss)
-                    # while counting subscribers still receive it. We still
-                    # try to infer a side for Kalshi binary contracts (the
-                    # dominant YES-open pattern) before falling back.
-                    side = sig_data.get("side", "") or ""
-                    side_known = bool(side)
-                    if not side:
-                        inferred = self._infer_side_from_contract(contract_id, domain) or ""
-                        if inferred:
-                            side = inferred
-                            side_known = True
-                    if not side_known:
-                        logger.warning(
-                            "settlement.side_unknown contract=%s domain=%s "
-                            "(published with side_known=False — counted by "
-                            "money/learning subscribers, EXPLAIN opted out)",
-                            contract_id,
-                            domain,
-                        )
-                    # ADR-021 P1-1: thread the prediction-time provenance spine
-                    # (stamped onto signal.metadata at record_prediction) through
-                    # to the settlement event so the alpha_event_ledger can join
-                    # the settlement back to the model that predicted it. NFL-only
-                    # in PR-1: non-NFL sig_data lacks these keys → None (the
-                    # optional-default contract). cost_cents is carried NULL here
-                    # (the publish site has no venue CostModel handle) — a NULL is
-                    # the explicit "un-costed / gross" flag the join honors.
-                    _meta = sig_data.get("metadata") or {}
-                    # Crash-durable identity recovery (ADR-021, task #51): an
-                    # ungraceful restart drops the in-memory _signal_registry
-                    # entry (it persists only on graceful on_stop), so _meta
-                    # lacks model_version and BOTH the ledger back-fill and the
-                    # scoreboard would silently drop this settlement. Recover the
-                    # identity persisted crash-durably to the PG ledger at
-                    # decision time, matched by contract_id. Ledger-domains only;
-                    # in-memory metadata (when present) wins over recovered.
-                    if domain in _LEDGER_DOMAINS and not _meta.get("model_version"):
-                        recovered = self._recover_ledger_identity(contract_id)
-                        if recovered:
-                            merged = dict(recovered)
-                            merged.update({k: v for k, v in _meta.items() if v is not None})
-                            _meta = merged
-                    _opened_raw = sig_data.get("created_at") or sig_data.get("registered_at")
-                    _opened_at: datetime | None = None
-                    if isinstance(_opened_raw, str):
-                        try:
-                            _opened_at = datetime.fromisoformat(_opened_raw)
-                        except (ValueError, TypeError):
-                            _opened_at = None
-                    # WS-3 panel F1: MEASURED per-lot entry fee, provable only —
-                    # the lots must fully account for the captured position qty
-                    # (same _PositionState by construction; a mismatch signals
-                    # tracker corruption) and every lot must carry a real 1..99
-                    # fill price. Kalshi-fee venues only; anything else stays
-                    # None = un-costed.
-                    _entry_fee: int | None = None
-                    # Shape + int-strictness (panel backfill 2026-08-06): a
-                    # malformed lot must yield None, never an exception — the
-                    # position is already deleted, so an exception here loses
-                    # the settlement event permanently.
-                    _lots_ok = all(
-                        isinstance(lot, tuple)
-                        and len(lot) == 2
-                        and type(lot[0]) is int
-                        and type(lot[1]) is int
-                        and 0 < lot[0] < 100
-                        and lot[1] > 0
-                        for lot in filled_lots
-                    )
-                    if (
-                        filled_qty is not None
-                        and domain in KALSHI_FEE_DOMAINS
-                        and filled_lots
-                        and _lots_ok
-                        and sum(q for _p, q in filled_lots) == filled_qty
-                    ):
-                        _entry_fee = sum(kalshi_fee_cents(p, q) for p, q in filled_lots)
+                if self._settlement_bus and not durable_admitted:
                     self._settlement_bus.publish(
-                        SettlementEvent(
-                            contract_id=contract_id,
-                            predicted_prob=sig_data.get("model_prob", 0.5),
-                            outcome=favorable,
-                            realized_pnl_cents=pnl,
-                            side=side,
-                            domain=domain,
-                            settled_at=datetime.now(UTC),
-                            trace_id=settlement_trace_id,
-                            side_known=side_known,
-                            prediction_id=_meta.get("prediction_id"),
-                            model_id=_meta.get("model_id") or sig_data.get("model_id"),
-                            model_version=_meta.get("model_version"),
-                            opened_at=_opened_at,
-                            entry_price_cents=sig_data.get("price_cents"),
-                            edge_cents=sig_data.get("edge_cents"),
-                            regime_id=_meta.get("regime_id"),
-                            # WS-3 panel F1: the publish site now HAS the venue
-                            # fee inputs (the pre-settle FIFO lots), so a
-                            # provable position carries its MEASURED per-lot
-                            # entry fee. Quantity and cost publish as a PAIR —
-                            # qty without a measured cost would re-open the
-                            # derive-from-decision-price fabrication downstream.
-                            cost_cents=_entry_fee,
-                            realized_value=realized_value,
-                            quantity=filled_qty if _entry_fee is not None else None,
+                        self._position_settlement_event(
+                            contract_id,
+                            favorable,
+                            pnl,
+                            sig_data,
+                            domain,
+                            filled_qty,
+                            filled_lots,
+                            realized_value,
                         )
                     )
 
@@ -4879,6 +4753,183 @@ class LiveTrader:
                         "Failed to save checkpoint after settlement",
                         exc_info=True,
                     )
+
+    def _settlement_domain(self, contract_id: str, sig_data: dict[str, Any]) -> str:
+        domain = sig_data.get("domain", "") or ""
+        if not domain and self._domain_registry is not None:
+            try:
+                plugin = self._domain_registry.get_plugin(contract_id)
+                if plugin is not None:
+                    domain = plugin.name
+            except Exception:
+                # Promoted from debug → warning: a silent debug
+                # log here is exactly how the FOMC-orphan flood
+                # went undetected for hours. If the registry
+                # path raises, we want to know about it next
+                # cycle, not after-the-fact via SQL.
+                logger.warning(
+                    "domain registry fallback raised for %s; trying static resolver",
+                    contract_id,
+                    exc_info=True,
+                )
+        if not domain:
+            from sibyl.learning.ticker_domain_resolver import (
+                resolve_domain_from_ticker,
+            )
+
+            resolved = resolve_domain_from_ticker(contract_id)
+            if resolved is not None:
+                domain = resolved
+                logger.info(
+                    "domain resolved via static ticker prefix: %s -> %s",
+                    contract_id,
+                    domain,
+                )
+        return domain
+
+    def _position_settlement_event(
+        self,
+        contract_id: str,
+        favorable: bool,
+        pnl: int,
+        sig_data: dict[str, Any],
+        domain: str,
+        filled_qty: int | None,
+        filled_lots: list,
+        realized_value: float | None,
+    ) -> SettlementEvent:
+        # Audit R-P1-1: thread the fill-time trace_id through to
+        # the settlement event so cross-process subscribers can
+        # correlate the settlement back to its originating signal
+        # via sibyl_events.payload.trace_id. The trace_id was
+        # re-bound onto contextvars in the fill callback (live_trader.py
+        # ~line 1139) from signal.metadata["trace_id"], so it's
+        # present here when the settlement closes the same loop.
+        settlement_trace_id: str | None = None
+        try:
+            import structlog.contextvars
+
+            _ctx = structlog.contextvars.get_contextvars()
+            _tid = _ctx.get("trace_id")
+            if isinstance(_tid, str):
+                settlement_trace_id = _tid
+        except Exception:  # pragma: no cover — defensive
+            pass
+
+        # Audit 2026-05-24 §1.3 → MEDIUM-3 (2026-05-30): when
+        # sig_data lost the `side` field (positions checkpointed
+        # before side-tracking), publishing with side="" used to
+        # make EXPLAIN consumers flag every such settlement as
+        # anomalous — the MLB cascade of 22 tickets/hour. The old
+        # fix DROPPED the event, which also starved the counting
+        # subscribers (PerModelTracker, ValidatorOutcomeRecorder)
+        # and undercounted realized P&L vs the money side. Now we
+        # always publish — money mutation and bus publish are
+        # all-or-nothing — but mark side_known=False so EXPLAIN
+        # consumers opt out (they can't explain a side-less loss)
+        # while counting subscribers still receive it. We still
+        # try to infer a side for Kalshi binary contracts (the
+        # dominant YES-open pattern) before falling back.
+        side = sig_data.get("side", "") or ""
+        side_known = bool(side)
+        if not side:
+            inferred = self._infer_side_from_contract(contract_id, domain) or ""
+            if inferred:
+                side = inferred
+                side_known = True
+        if not side_known:
+            logger.warning(
+                "settlement.side_unknown contract=%s domain=%s "
+                "(published with side_known=False — counted by "
+                "money/learning subscribers, EXPLAIN opted out)",
+                contract_id,
+                domain,
+            )
+        # ADR-021 P1-1: thread the prediction-time provenance spine
+        # (stamped onto signal.metadata at record_prediction) through
+        # to the settlement event so the alpha_event_ledger can join
+        # the settlement back to the model that predicted it. NFL-only
+        # in PR-1: non-NFL sig_data lacks these keys → None (the
+        # optional-default contract). cost_cents is carried NULL here
+        # (the publish site has no venue CostModel handle) — a NULL is
+        # the explicit "un-costed / gross" flag the join honors.
+        _meta = sig_data.get("metadata") or {}
+        # Crash-durable identity recovery (ADR-021, task #51): an
+        # ungraceful restart drops the in-memory _signal_registry
+        # entry (it persists only on graceful on_stop), so _meta
+        # lacks model_version and BOTH the ledger back-fill and the
+        # scoreboard would silently drop this settlement. Recover the
+        # identity persisted crash-durably to the PG ledger at
+        # decision time, matched by contract_id. Ledger-domains only;
+        # in-memory metadata (when present) wins over recovered.
+        if domain in _LEDGER_DOMAINS and not _meta.get("model_version"):
+            recovered = self._recover_ledger_identity(contract_id)
+            if recovered:
+                merged = dict(recovered)
+                merged.update({k: v for k, v in _meta.items() if v is not None})
+                _meta = merged
+        _opened_raw = sig_data.get("created_at") or sig_data.get("registered_at")
+        _opened_at: datetime | None = None
+        if isinstance(_opened_raw, str):
+            try:
+                _opened_at = datetime.fromisoformat(_opened_raw)
+            except (ValueError, TypeError):
+                _opened_at = None
+        # WS-3 panel F1: MEASURED per-lot entry fee, provable only —
+        # the lots must fully account for the captured position qty
+        # (same _PositionState by construction; a mismatch signals
+        # tracker corruption) and every lot must carry a real 1..99
+        # fill price. Kalshi-fee venues only; anything else stays
+        # None = un-costed.
+        _entry_fee: int | None = None
+        # Shape + int-strictness (panel backfill 2026-08-06): a
+        # malformed lot must yield None, never an exception — the
+        # position is already deleted, so an exception here loses
+        # the settlement event permanently.
+        _lots_ok = all(
+            isinstance(lot, tuple)
+            and len(lot) == 2
+            and type(lot[0]) is int
+            and type(lot[1]) is int
+            and 0 < lot[0] < 100
+            and lot[1] > 0
+            for lot in filled_lots
+        )
+        if (
+            filled_qty is not None
+            and domain in KALSHI_FEE_DOMAINS
+            and filled_lots
+            and _lots_ok
+            and sum(q for _p, q in filled_lots) == filled_qty
+        ):
+            _entry_fee = sum(kalshi_fee_cents(p, q) for p, q in filled_lots)
+        return SettlementEvent(
+            contract_id=contract_id,
+            predicted_prob=sig_data.get("model_prob", 0.5),
+            outcome=favorable,
+            realized_pnl_cents=pnl,
+            side=side,
+            domain=domain,
+            settled_at=datetime.now(UTC),
+            trace_id=settlement_trace_id,
+            side_known=side_known,
+            prediction_id=_meta.get("prediction_id"),
+            model_id=_meta.get("model_id") or sig_data.get("model_id"),
+            model_version=_meta.get("model_version"),
+            opened_at=_opened_at,
+            entry_price_cents=sig_data.get("price_cents"),
+            edge_cents=sig_data.get("edge_cents"),
+            regime_id=_meta.get("regime_id"),
+            # WS-3 panel F1: the publish site now HAS the venue
+            # fee inputs (the pre-settle FIFO lots), so a
+            # provable position carries its MEASURED per-lot
+            # entry fee. Quantity and cost publish as a PAIR —
+            # qty without a measured cost would re-open the
+            # derive-from-decision-price fabrication downstream.
+            cost_cents=_entry_fee,
+            realized_value=realized_value,
+            quantity=filled_qty if _entry_fee is not None else None,
+        )
 
     def _forecast_settle_domains(self) -> set[str]:
         """Domains this book's forecast sweep covers — the ledger re-key's domain leg.
@@ -5067,6 +5118,26 @@ class LiveTrader:
             # from several (model, version) cohorts; each is its own scoreboard series.
             for ident in idents_by_cid.get(cid, []):
                 if not ident.get("model_id"):
+                    continue
+                if getattr(bus, "durable_delivery", False) is True:
+                    bus.publish_measurement(
+                        SettlementEvent(
+                            contract_id=cid,
+                            predicted_prob=float(ident.get("predicted_prob") or 0.5),
+                            outcome=favorable,
+                            realized_pnl_cents=0,  # observe-only: no position, no P&L
+                            side="yes",
+                            domain=domain,
+                            settled_at=now,
+                            prediction_id=ident.get("prediction_id"),
+                            model_id=ident.get("model_id"),
+                            model_version=ident.get("model_version"),
+                            regime_id=ident.get("regime_id"),
+                            realized_value=realized_value,
+                        )
+                    )
+                    self._settled_contract_ids.add(cid)
+                    n_published += 1
                     continue
                 # Back-fill the ledger DIRECTLY, settling EVERY open row for the
                 # (contract, identity) — a restart resets the in-memory record-once
@@ -5322,6 +5393,25 @@ class LiveTrader:
                 for r in ident_rows:
                     cid = str(r["contract_id"])
                     favorable = outcomes[cid] == "yes"
+                    if getattr(self._settlement_bus, "durable_delivery", False) is True:
+                        self._settlement_bus.publish_measurement(
+                            SettlementEvent(
+                                contract_id=cid,
+                                predicted_prob=float(r.get("predicted_prob") or 0.0),
+                                outcome=favorable,
+                                realized_pnl_cents=0,  # observe-only: no position, no P&L
+                                side="yes",
+                                domain=domain,
+                                settled_at=now,
+                                prediction_id=r.get("prediction_id"),
+                                model_id=mid,
+                                model_version=mver,
+                                regime_id=r.get("regime_id"),
+                            )
+                        )
+                        self._settled_contract_ids.add(cid)
+                        settled_any = True
+                        continue
                     try:
                         n = ledger.mark_settled_forecasts(
                             contract_id=cid,

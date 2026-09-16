@@ -1,0 +1,154 @@
+"""Hermetic PG fixture: temporary cluster, Unix socket only, no ambient DB."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import shutil
+import subprocess
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def local_pg(tmp_path):
+    if os.environ.get("SIBYL_TEST_EPHEMERAL_PG") != "1":
+        pytest.skip("set SIBYL_TEST_EPHEMERAL_PG=1 for a temporary local PG cluster")
+    initdb, pg_ctl = shutil.which("initdb"), shutil.which("pg_ctl")
+    if not initdb or not pg_ctl:
+        pytest.skip("local PostgreSQL binaries unavailable")
+    # PG Unix socket paths have a short OS limit; pytest paths can exceed it.
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="sibyl-pg-", dir="/private/tmp") as root:
+        cluster = Path(root) / "db"
+        subprocess.run(
+            [initdb, "-D", str(cluster), "-A", "trust", "--no-locale"],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                pg_ctl,
+                "-D",
+                str(cluster),
+                "-l",
+                str(Path(root) / "log"),
+                "-o",
+                f"-h '' -k {root}",
+                "-w",
+                "start",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        try:
+            import psycopg2
+
+            def connect():
+                return psycopg2.connect(host=root, dbname="postgres", connect_timeout=3)
+
+            connection = connect()
+            connection.autocommit = True
+            with connection.cursor() as cur:
+                cur.execute(
+                    "CREATE TABLE sibyl_events (id BIGSERIAL PRIMARY KEY, channel TEXT, event_type TEXT, domain TEXT, payload JSONB, producer_id TEXT)"
+                )
+                migration = (
+                    Path(__file__).resolve().parents[2]
+                    / "migrations"
+                    / "versions"
+                    / "069_settlement_delivery_identity.py"
+                )
+                spec = importlib.util.spec_from_file_location("migration069", migration)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                module.op = SimpleNamespace(execute=cur.execute)
+                module.upgrade()
+            connection.close()
+            yield connect
+        finally:
+            subprocess.run(
+                [pg_ctl, "-D", str(cluster), "-m", "immediate", "-w", "stop"],
+                check=True,
+                capture_output=True,
+            )
+
+
+def test_real_pg_outbox_unique_identity_and_commit_order_recovery(local_pg, tmp_path):
+    from psycopg2.extras import Json
+
+    from sibyl.learning.durable_pg_relay import DurablePgRelay
+    from sibyl.learning.durable_settlement import DurableSettlementBus
+    from sibyl.learning.settlement_bus import SettlementEvent
+
+    bus = DurableSettlementBus(
+        tmp_path / "journal.sqlite", scope="paper/weather", domains=["weather"], publish_pg=True
+    )
+    received = []
+
+    class Sink:
+        def on_settlement(self, event):
+            received.append(event.contract_id)
+
+    bus.subscribe(Sink(), subscriber_id="count/v1")
+    event = SettlementEvent(
+        "FIRST", 0.6, True, 0, "yes", "weather", datetime(2026, 9, 16, tzinfo=UTC)
+    )
+    receipt = bus.publish(event)
+    relay = DurablePgRelay(bus, local_pg, "test")
+    delayed, immediate = local_pg(), local_pg()
+    try:
+        relay.tick()
+        bus.replay_pending()
+        # Simulate lost local outbox ack AFTER actual PG commit: unique key prevents duplicate.
+        with bus._sql:
+            bus._sql.execute(
+                "UPDATE events SET pg_pending=1 WHERE event_key=?", (receipt.event_key,)
+            )
+        relay.tick()
+        with immediate.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM sibyl_events WHERE event_key=%s", (receipt.event_key,)
+            )
+            assert cur.fetchone()[0] == 1
+        immediate.commit()
+        sql = "INSERT INTO sibyl_events (event_key,delivery_scope,channel,domain,payload,delivery_targets) VALUES (%s,%s,%s,%s,%s,%s)"
+
+        def insert(conn, name, scope="paper/weather"):
+            value = replace(event, contract_id=name)
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql,
+                    (
+                        bus.event_key(value, "settlement"),
+                        scope,
+                        "settlement",
+                        "weather",
+                        Json(bus._payload(value)),
+                        Json(["count/v1"]),
+                    ),
+                )
+
+        insert(delayed, "LOWER")  # reserves lower sequence id, remains uncommitted
+        insert(immediate, "HIGHER")
+        insert(immediate, "OTHER-SCOPE", "live/weather")
+        immediate.commit()
+        relay.tick()
+        bus.replay_pending()
+        assert received == ["FIRST", "HIGHER"]
+        delayed.commit()
+        relay.tick()
+        bus.replay_pending()
+        assert received == ["FIRST", "HIGHER", "LOWER"]
+    finally:
+        delayed.close()
+        immediate.close()
+        relay.stop()
+        bus.stop()

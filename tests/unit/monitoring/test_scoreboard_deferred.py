@@ -138,15 +138,32 @@ def test_worker_thread_name_matches_a_leak_guarded_prefix(cfg):
         sub.close(timeout=2.0)
 
 
-def test_factory_opts_production_into_deferred_mode():
-    """The claim is only true if production actually sets it."""
-    from pathlib import Path
+def test_factory_admits_scoring_before_deferred_work(monkeypatch, tmp_path):
+    """Production admission persists work before a scoring callback can run."""
+    from datetime import UTC, datetime
 
-    src = Path(__file__).resolve().parents[3] / "src" / "sibyl" / "cli" / "factory.py"
-    text = src.read_text()
-    assert "ScoreboardSubscriber(ledger=alpha_ledger, defer=True)" in text, (
-        "production no longer defers scoreboard work — the settle path is blocked again"
+    from sibyl.cli.factory import create_settlement_subscribers
+    from sibyl.learning.settlement_bus import SettlementEvent
+
+    monkeypatch.setenv("SIBYL_SETTLEMENT_STATE_DIR", str(tmp_path))
+    called = []
+    monkeypatch.setattr(
+        ScoreboardSubscriber, "on_settlement_durable", lambda self, e: called.append(e)
     )
+    bus, subscribers = create_settlement_subscribers(["equities"], enable_pg_bus=False)
+    event = SettlementEvent("TEST", 0.6, True, 0, "yes", "equities", datetime.now(UTC))
+    try:
+        receipt = bus.publish(event)
+        assert receipt.durable
+        assert called == []
+        assert bus.stats()["durable_pending"] > 0
+        bus.replay_pending()
+        assert called == [event]
+    finally:
+        bus.stop()
+        for sub in subscribers:
+            if isinstance(sub, ScoreboardSubscriber):
+                sub.close()
 
 
 class TestDropsAreObservable:

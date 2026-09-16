@@ -3974,3 +3974,71 @@ class TestCryptoBracketSettlement:
         trader = _make_bare_trader("PaperMarketClient", "paper")
         assert trader._crypto_event_expired([]) is True  # no rows → fetch + let Kalshi gate
         assert trader._crypto_event_expired([{"contract_id": "garbage"}]) is True  # unparseable
+
+
+def test_durable_admission_failure_keeps_position_and_signal(tmp_path):
+    from sibyl.learning.durable_settlement import DurableSettlementBus
+
+    bus = DurableSettlementBus(tmp_path / "delivery.sqlite", scope="paper/test", domains=["mlb"])
+    trader, mocks = _make_trader(contract_ids=["TEST-01"], settlement_bus=bus)
+    tracker = PnLTracker(initial_equity_cents=10000)
+    tracker.record_fill("TEST-01", Side.YES, 40, 2)
+    trader._pnl_tracker = tracker
+    trader._contract_settler = lambda ids: [("TEST-01", True)]
+    trader._signal_registry["TEST-01"] = {"domain": "mlb", "side": "yes", "model_prob": 0.6}
+    bus._sql.execute("PRAGMA query_only=ON")
+    try:
+        with pytest.raises(Exception, match="readonly"):
+            trader._settle_expired()
+        assert tracker.position_quantity("TEST-01") == 2
+        assert tracker.realized_pnl_cents == 0
+        assert "TEST-01" in trader._signal_registry
+        assert "TEST-01" not in trader._settled_contract_ids
+    finally:
+        bus.stop()
+
+
+def test_crash_after_durable_admission_replays_prediction_without_repeating_delivery(
+    tmp_path, monkeypatch
+):
+    from sibyl.learning.durable_settlement import DurableSettlementBus
+
+    path = tmp_path / "delivery.sqlite"
+    bus = DurableSettlementBus(path, scope="paper/test", domains=["mlb"])
+    received = []
+
+    class Sink:
+        def on_settlement(self, event):
+            received.append(event)
+
+    bus.subscribe(Sink(), subscriber_id="count/v1")
+    trader, _ = _make_trader(contract_ids=["TEST-01"], settlement_bus=bus)
+    tracker = PnLTracker(initial_equity_cents=10000)
+    tracker.record_fill("TEST-01", Side.YES, 40, 2)
+    trader._pnl_tracker = tracker
+    trader._contract_settler = lambda ids: [("TEST-01", True)]
+    trader._signal_registry["TEST-01"] = {"domain": "mlb", "side": "yes", "model_prob": 0.6}
+    original = tracker.settle_contract
+
+    def crash(*args):
+        raise RuntimeError("crash boundary")
+
+    monkeypatch.setattr(tracker, "settle_contract", crash)
+    with pytest.raises(RuntimeError, match="crash boundary"):
+        trader._settle_expired()
+    assert received == []
+    bus.stop()
+    recovered = DurableSettlementBus(path, scope="paper/test", domains=["mlb"])
+    recovered.subscribe(Sink(), subscriber_id="count/v1")
+    try:
+        recovered.replay_pending()
+        assert len(received) == 1
+        assert received[0].realized_pnl_cents == 120
+        trader._settlement_bus = recovered
+        monkeypatch.setattr(tracker, "settle_contract", original)
+        trader._settle_expired()
+        recovered.replay_pending()
+        assert len(received) == 1
+        assert tracker.position_quantity("TEST-01") == 0
+    finally:
+        recovered.stop()

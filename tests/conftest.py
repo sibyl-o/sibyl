@@ -250,7 +250,7 @@ def _fail_on_leaked_reconnect_threads(request):
 
 
 @pytest.fixture
-def close_factory_scoreboard_workers(monkeypatch):
+def close_factory_scoreboard_workers(monkeypatch, tmp_path):
     """Track ScoreboardSubscribers born inside the factory; close() them at teardown.
 
     ``create_live_trader`` wires a ``ScoreboardSubscriber(defer=True)`` via
@@ -270,11 +270,14 @@ def close_factory_scoreboard_workers(monkeypatch):
     import sibyl.cli.factory as factory_mod
     from sibyl.monitoring.scoreboard import ScoreboardSubscriber
 
+    monkeypatch.setenv("SIBYL_SETTLEMENT_STATE_DIR", str(tmp_path / "settlement_bus_retry"))
+    buses = []
     real = factory_mod.create_settlement_subscribers
     born: list[ScoreboardSubscriber] = []
 
     def _tracking(*args, **kwargs):
         bus, subs = real(*args, **kwargs)
+        buses.append(bus)
         scoreboards = [s for s in subs if isinstance(s, ScoreboardSubscriber)]
         # Extend BEFORE the invariant check so teardown still closes the
         # workers of a failing call — a reddened test must not also leak.
@@ -296,6 +299,8 @@ def close_factory_scoreboard_workers(monkeypatch):
 
     monkeypatch.setattr(factory_mod, "create_settlement_subscribers", _tracking)
     yield
+    for bus in buses:
+        bus.stop()
     for sub in born:
         # Per-subscriber try/except: one raising close() must not strand the
         # rest un-closed — the guard would then blame this test for EVERY

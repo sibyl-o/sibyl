@@ -2065,6 +2065,40 @@ class ScoreboardSubscriber:
         if self._worker is not None and self._worker.is_alive():
             self._worker.join(timeout=5.0)
 
+    def on_settlement_durable(self, event: SettlementEvent) -> bool:
+        """Score inline on the journal worker and acknowledge actual completion.
+
+        Bypasses the volatile deferred queue and fail-soft wrapper. Incomplete
+        partitions/cohorts remain pending until recomputation can persist them.
+        Natural-key PG upserts permit crash-after-write retry.
+        """
+        domain = event.domain
+        supported = (
+            *self._config.domains,
+            *self._config.scalar_bracket_domains,
+            *self._config.crps_domains,
+        )
+        if domain not in supported or bool(getattr(event, "is_backtest", False)):
+            return True
+        if self._db is None:
+            raise RuntimeError("scoreboard database unavailable")
+        if not event.model_id or event.model_version is None:
+            self._on_settlement(event)
+            return True
+        prefixes = _BINARY_GAME_TICKER_PREFIXES.get(domain)
+        if prefixes and not event.contract_id.startswith(prefixes):
+            self._on_settlement(event)
+            return True
+        self._on_settlement(event)
+        if self._settlement_key(event) in self._seen:
+            return True
+        if domain in (*self._config.scalar_bracket_domains, *self._config.crps_domains):
+            from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+            eid = scalar_bracket_event_id(event.contract_id)
+            return (domain, event.model_id, event.model_version, eid) in self._scored_events
+        return False
+
     def _score_now(self, event: SettlementEvent) -> None:
         """Compute + persist a series point for the settling model. Fail-soft."""
         try:

@@ -213,3 +213,14 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 | `consensus_selector.py` | `ConsensusFeatureSelector`: 10-model rank-based voting (threshold=0.7, top-50%), more stable than Boruta |
 | `vol_regime.py` | `VolPercentileRegime`: deterministic P33/P67 rolling vol regime classification (HMM fallback) |
 | `refit_trigger.py` | Also contains `ExecutionQualityRefitTrigger`: wraps `ExecutionQualityTrigger` for edge capture ratio monitoring |
+
+### Durable factory settlement delivery
+
+`durable_settlement.py` owns the SQLite admission, target-receipt and publication
+outbox journal. `durable_pg_relay.py` polls only the configured book/domain scope,
+re-scanning retained pages to recover late lower-ID commits. Factory callers use
+explicit role IDs; measurements back-fill the ledger through
+`ForecastSettlementDelivery` before scoring. `settlement_recovery.py` and
+`scripts/import_settlement_deliveries.py` import only operator-mapped legacy rows
+and never modify the source. See
+`docs/audits/2026-09-16-durable-settlement-delivery.md` for guarantees and limits.
