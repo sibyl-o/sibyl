@@ -4742,15 +4742,29 @@ def _make_economics_settler():
         import math
         from datetime import date
 
+        from pandas.api.types import is_datetime64_any_dtype
+
+        from sibyl.civil import day_bounds
+
         df = (macro or {}).get(series_id)
         if df is None or df.empty:
             return None
         current = date(year, month, 1)
         previous = date(year if month > 1 else year - 1, month - 1 if month > 1 else 12, 1)
-        stamps = df["timestamp"].dt.date
+        stamps = df.get("timestamp")
+        if stamps is None or not is_datetime64_any_dtype(stamps):
+            return None
+        # FRED observation dates are reference labels, carried at midnight UTC
+        # by macro_fetcher and MacroDataProvider. Restore that known convention
+        # for legacy naive frames; aware frames retain their instants. Exact
+        # comparison on our INTERNAL_UTC basis also refuses shifted/intraday
+        # labels instead of silently truncating their clock or display zone.
+        if stamps.dt.tz is None:
+            stamps = stamps.dt.tz_localize(UTC)
         values: list[float] = []
         for target in (current, previous):
-            rows = df.loc[stamps == target, "value"]
+            reference_stamp, _ = day_bounds(target, Basis.INTERNAL_UTC)
+            rows = df.loc[stamps == reference_stamp, "value"]
             if len(rows) != 1:
                 return None
             try:

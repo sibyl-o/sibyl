@@ -48,6 +48,8 @@ Reproduction: June/July/August CPI levels `300.0, 300.3, 303.303` should give Ju
 
 Exact current/prior month-start selection now produces the correct scalar regardless of later rows. Both periods must exist unambiguously and be finite; otherwise the contract is pending. This is a forward code fix only: it does not rewrite historical outcomes, resolve release-vintage policy, or alter published-threshold rounding conventions.
 
+The final pre-push civil-day gate caught an unnamed `.dt.date` conversion in this new selector. FRED's observation dates are reference labels, encoded at midnight UTC by `macro_fetcher.py:166` and normalized by `MacroDataProvider._load_uncached`; dropping the display timezone can shift a valid label into the preceding month. The selector now compares typed timestamps directly with month-start labels derived using `day_bounds(..., Basis.INTERNAL_UTC)`. Known legacy naive frames are restored to UTC. Equivalent aware representations preserve their instant; shifted/intraday or untyped target labels remain pending. No civil baseline exemption was added.
+
 ### ENV-4 — NO-side economics settlements inverted the Bayesian update
 
 `SettlementEvent.predicted_prob` is side-relative while `outcome` is YES-relative (`learning/settlement_bus.py:132`). The economics subscriber passed the former unchanged into likelihood computation. With symmetric priors and P(YES)=0.2, a YES outcome should update the posterior to `[0.2, 0.8]`; a NO position with stored P(NO)=0.8 instead produced `[0.8, 0.2]`. The real-expert regression demonstrates that inversion. Another regression showed unknown-side history changed the posterior rather than abstaining.
@@ -127,3 +129,21 @@ tests/unit/execution/test_shadow_forecaster.py
 ```
 
 Changed Python files pass Ruff; `git diff --check` passes. Broad tests do not include R/Stan execution, live feeds, a live database, real model artifacts, or replay/migration of existing settlement and performance rows. No deployment, service mutation, model promotion or historical rewrite was performed by this sub-audit.
+
+### Civil reference-label follow-up — 2026-09-16
+
+The focused additions produced **10 failures and 11 passing controls** before the fix: equivalent Eastern display-zone frames missed both monthly settlements; local-midnight/intraday labels incorrectly settled; untyped labels raised instead of staying pending. After the fix, monthly tests plus existing Fed settler regressions passed: **80 passed in 3.78s**.
+
+```bash
+PYTHONPATH=/private/tmp/sibyl-pipeline-environment-20260915/src \
+  /Users/dro/rice/sibyl/.venv/bin/python -m pytest \
+  tests/unit/cli/test_economics_monthly_settlement.py \
+  tests/unit/cli/test_fed_decision_settler_waits_for_data.py \
+  -o addopts='' --disable-socket --allow-unix-socket -q --tb=short
+/Users/dro/rice/sibyl/.venv/bin/python scripts/check_civil_day_basis.py
+/Users/dro/rice/sibyl/.venv/bin/python scripts/check_day_basis_declared.py --quiet
+```
+
+Both exact gate entrypoints passed: no new unnamed civil-day derivations;
+20 DX book configs declare their expected basis and one off-repo configuration
+is recorded. The changed Python files also pass Ruff checks and formatting.
