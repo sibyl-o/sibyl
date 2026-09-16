@@ -17,6 +17,7 @@ from sibyl.domains.weather.data.openmeteo_fetcher import (
     CITY_COORDS,
     ForecastData,
     OpenMeteoFetcher,
+    forecast_location_basis,
 )
 from sibyl.domains.weather.station_tz import TZ_BASIS_STATION_LOCAL
 
@@ -67,6 +68,7 @@ class TestOpenMeteoFetcher:
                         # an unmarked file is legacy and correctly refused
                         # (covered by test_cache_tz_basis.py).
                         "tz_basis": TZ_BASIS_STATION_LOCAL,
+                        "location_basis": forecast_location_basis("CHI"),
                     }
                 )
             )
@@ -145,6 +147,7 @@ class TestForecastData:
                 snowfall_sum_in=1.5,
             )
             cache_path = Path(td) / "NYC_2026-02-01.json"
+            full_data.location_basis = forecast_location_basis("NYC")
             payload = asdict(full_data)
             payload["tz_basis"] = TZ_BASIS_STATION_LOCAL  # #20: valid-file shape
             cache_path.write_text(json.dumps(payload))

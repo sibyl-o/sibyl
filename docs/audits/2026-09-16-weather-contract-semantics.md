@@ -1,0 +1,88 @@
+# Weather contract semantics correction
+
+Date: 2026-09-16. Base: `a2b47911120e978723e5504d576c60a486207653` (environment pipeline audit). Branch: `codex/weather-contract-semantics-2026-09-16`.
+
+## Result and activation consequence
+
+New compact Kalshi temperature forecasts use a frozen, verified YES event, station and final-report product. Main prediction, independent strategies, settlement and the corrected measurement cohort share that definition. `B` and `T` ticker letters grant no probability semantics.
+
+**The shipped `models/weather_v2` artifact is ineligible for corrected compact targets.** Its metadata has no station/product/location training contract, and its trainers use observation extrema. Serving now requires an explicitly compatible, component-hashed training manifest. No existing artifact was relabeled, retrained or promoted; no analytical fallback was automatically activated. Existing positions can still settle from a final venue YES/NO result. This change therefore repairs semantics while deliberately withholding model output whose learned adjustments have an unverified basis.
+
+Compact Bayesian online updates remain disabled: sibling contracts and replay would multiply the same station/product/day/metric observation, and saving a mutable posterior would change bytes covered by an immutable artifact manifest. Durable observation identity plus a mutable-state/version contract are prerequisites, outside this change. Verified scalar truth is available for measurement, not for implicit learning activation.
+
+No service, DB migration, order, deployment, historical rescoring or artifact promotion was performed.
+
+## Venue evidence and temporal separation
+
+The selected-field fixtures record the source URLs, retrieval times and SHA-256 of the original public responses:
+
+- `tests/fixtures/weather/kalshi_chicago_20260616.json`: six historical sibling markets. `B75.5` means **75–76°F inclusive**, at **Chicago Midway/KMDW**, under the **NWS Climatological Report (Daily)**. Final scalar is 77°F and the interval outcome is NO. `T71` is **less than 71**, while `T78` is **greater than 78**. Full response hash: `21461870554d6d381b574d745d9cf8abdbf68fdf7bc129f30a498834f3e29433`.
+- `tests/fixtures/weather/kalshi_current_20260916.json`: five current series' market rules identify **The Weather Company** and CLIMDW/CLINYC/CLILAX/CLIMIA/CLIDEN. These snapshots are a distinct product from the historical NWS definition; current series rules never reinterpret an old contract.
+- `tests/fixtures/weather/nws_station_locations_20260916.json`: official station coordinates for KMDW, KNYC, KLAX, KMIA and KDEN. Forecast grids now request those station locations. Grid provenance is a forecast input, not proof of a final observed climate report.
+
+Public factual sources: [historical Chicago event API](https://api.elections.kalshi.com/trade-api/v2/historical/markets?event_ticker=KXHIGHCHI-26JUN16&limit=100), [dated venue event page](https://kalshi.com/markets/kxhighchi/highest-temperature-in-chicago/kxhighchi-26jun16), [numeric strike fields](https://docs.kalshi.com/getting_started/targets_and_milestones), [Midway station](https://api.weather.gov/stations/KMDW). The earlier [geometry report](2026-09-15-weather-contract-geometry.md) preserves the defect reproduction at its own pre-fix SHA.
+
+## Producer → payload → consumer
+
+| Boundary | Implemented contract and evidence |
+|---|---|
+| Kalshi HTTP → discovery | `exchanges/kalshi/schemas.py::parse_market_listing` retains primary/secondary rules. Factory weather discovery and `weather/market_scanner.py` register complete raw definitions. Explicit configured IDs acquire the same snapshot in `execution/quote_feed.py::_fetch_public_quote`; a mismatched ticker response is refused. No current-series metadata fetch is substituted for historical market rules. |
+| Rules → structural parser | `weather/contract_geometry.py::WeatherTarget.from_market` checks station, product, metric, date, event identity, integer strikes and rule comparator. Frozen dataclass plus content identity excludes source retrieval timestamps. Conflicting replacements block eligibility. `parser.py` retains ticker/risk identity when metadata is missing, including NY versus internal canonical NYC. |
+| Forecast → artifact → distribution | Five forecast caches require `location_basis`. `plugin.py::get_prediction_context` rejects old in-memory/cache/static data for compact targets. `model.py::_load_target_basis` verifies component hashes and `supports_weather_target` checks station/product/metric/units/geometry/location before any learned transform or forecast cache write. `ladder_cache` registers actual interval endpoints and rebuilds atomically after quote refresh. |
+| Distribution → YES probability | `WeatherTarget.probability` projects one endpoint CDF into the exact interval or tail; 75–76 uses cutpoints 74.5 and 76.5. These are an explicit integer-report discretization, never rounding an observation. Full-partition mass sums to one. Baseline observations reuse the same CDF. |
+| Independent strategies | HRRR uses the same normal-CDF target projection and records YES-relative forecast probability separately from side-relative trade probability. Cycle, pair, tail, precipitation and weather MM explicitly reject unknown compact geometry before any independent path. Pair/tail abstain on bounded bins their heuristic cannot model. MM clears stale fair values. Threshold arb only compares verified tails with like comparators; synthetic quotes cannot invent unknown geometry. |
+| Venue final result → settlement | `weather/settlement.py` batches current/historical market snapshots by event, keeping absence/outage pending. Final YES/NO settles money. `expiration_value` enters scalar measurement only if finite, on the declared integer grid and consistent with the governing target and final binary outcome. Missing/unknown/mismatched scalar leaves realized value/proof NULL. `_make_weather_settler` never uses METAR extrema for compact contracts. Legacy synthetic observation settlement is separate. |
+| Decision → ledger → event/replay | `LiveTrader._record_alpha_prediction` stamps the verified target. Migration **068** adds nullable `weather_target` and `realized_source` JSONB without updating history. Alpha ledger SQL, `SettlementEvent`, PgEventBus serialization and SettlementBus JSONL replay preserve the snapshots; restored open forecasts retain their decision target. LiveTrader money and forecast settlement paths propagate scalar provenance. |
+| Ledger → scoreboard | `weather_partition_scoreboard.py` requires a complete non-overlapping partition from one forecast timestamp, station, product, metric, date, event and row kind, unit probability mass and matching frozen-target scalar proof. It reconstructs cumulative cutpoints from interval masses. Old NULL-target compact rows and binary-only settlements cannot create corrected CRPS. |
+| Cohort → downstream | New metric names end in `@kalshi_daily_integer_v1:<product>:decision` or `:baseline`. Baseline and decision rows are never unioned; historical CRPS rows are not overwritten. Primary measurement-health excludes baseline series, and weather remains outside live-confirmation's enabled domains. The new baseline series is explicit observation evidence, not strategy skill or capital authorization. |
+
+## Artifact compatibility contract
+
+`weather_target_basis.json` is an input emitted by a future provenance-correct training workflow, never generated by this change. Its `version` is `weather_artifact_basis_v1`; `target_bases` declare station, product, metric, units, geometry version and requested forecast location. `artifact_sha256` must exactly cover the relevant present bias, XGBoost, feature names, calibrators, feature schema and Bayesian posterior files. A missing manifest, changed/uncovered component, or mismatched target returns zero confidence with `incompatible_weather_artifact_basis` before learned prediction. A supplied in-memory bias corrector cannot borrow an on-disk manifest.
+
+`trainer.py` and `bias_trainer.py` currently consume `NWSFetcher` extrema, while `models/weather_v2/metadata.json` only records counts and metrics. Their outputs do not qualify merely because a JSON declaration could be added. A future repair must train/evaluate from the actual final report product and preserve the source and forecast vintage. The composition test uses a temporary synthetic fixed-parameter artifact with an explicit test manifest; it is not proof of production model compatibility or empirical skill.
+
+## Validation
+
+New failing tests were observed before implementation for true interval/tail geometry, missing metadata, the independent HRRR bypass, scalar-source separation, serialization, complete-partition scoring, wrong quote-response identity, wrong metadata bypass and artifact compatibility. The review regression demonstrated one compact settlement calling the posterior update before the final unconditional refusal was added.
+
+The latest broad checkpoint before that final review refinement: **1351 passed, 4 skipped**. It includes all weather domain tests; factory settlers for weather and non-weather domains; quote/price feeds; real factory→quote→prediction→baseline→ledger composition; alpha ledger; SettlementBus/PgEventBus; binary scoreboard and corrected weather CRPS. Type check: **34 source files, no issues**. Final verification receipts are appended below after the final source head is frozen.
+
+Reproducible broad command (in this worktree):
+
+```bash
+RENV_CONFIG_AUTOLOADER_ENABLED=false PYTHONPATH=src \
+  /Users/dro/rice/sibyl/.venv/bin/python -m pytest \
+  tests/unit/domains/weather tests/unit/cli/test_factory_settlers.py \
+  tests/unit/execution/test_weather_price_feed.py tests/unit/execution/test_price_feed.py \
+  tests/unit/execution/test_weather_quote_wire.py tests/unit/execution/test_quote_quality.py \
+  tests/unit/execution/test_scanned_quote_recovery.py \
+  tests/unit/execution/test_weather_baseline_wiring.py \
+  tests/unit/execution/test_weather_baseline_aliveness.py \
+  tests/unit/learning/test_alpha_event_ledger.py \
+  tests/unit/learning/test_weather_target_provenance.py \
+  tests/unit/learning/test_pg_event_bus.py tests/unit/learning/test_settlement_bus.py \
+  tests/unit/monitoring/test_verified_weather_crps.py \
+  tests/unit/monitoring/test_scoreboard.py -o addopts= -q --tb=short
+```
+
+## Remaining limits
+
+- This is source/fixture evidence, not deployment or live profitability evidence. Migration 068 must precede use of new ledger SQL; no DB migration ran here.
+- Existing learned artifacts and trainers remain incompatible. No production compact main-model output is expected until provenance-correct training and review occur. Independent heuristics with supported verified geometry remain their existing strategies; no new strategy was enabled.
+- Compact Bayesian online updates are withheld pending durable deduplication and mutable-state provenance. No process-local dedup claim substitutes for that prerequisite.
+- The accepted rule grammar is deliberately narrow. Unknown stations, products, formats, strike conventions or noninteger scalar reports abstain. New examples require authoritative fixtures and an explicit geometry version.
+- A full verified partition may be unavailable when the tracked universe/quote coverage is incomplete or decisions do not share one timestamp. CRPS remains absent rather than pooling partial or cross-snapshot forecasts. The existing finite-cutpoint/tail CRPS approximation remains explicit; this work does not claim a full continuous forecast density.
+- The process registry and ladder retain the existing one-LiveTrader-per-process assumption. Immutable rule conflicts are blocked, not silently reconciled. Open historical forecasts without a persisted target cannot enter the corrected cohort.
+- A final binary settlement with no verified scalar does not later fabricate one. Late scalar completion/revision/backfill is not implemented, and no historical measurement was rewritten.
+- Legacy synthetic/ForecastEx threshold behavior remains explicit and separate. This correction does not certify those conventions as venue metadata or fix broader precipitation/ForecastEx target support.
+- Read-only public API evidence includes historical NWS and contemporary Weather Company contracts. It does not establish that all future report formats or rounding conventions are supported.
+
+## Final checkpoint verification
+
+- Final broad command above after W1/W2 corrections: **1353 passed, 4 skipped in 13.30s** (`/private/tmp/weather-semantics-final.log`).
+- Mypy on all **34 changed/new source files**: no issues (`/private/tmp/weather-mypy-final.log`).
+- Ruff check/format on changed/new Python plus the preserved historical reproduction: passed.
+- Migration-safety lint: **67 migrations scanned, all clean**. Documentation coverage: no unacknowledged undocumented modules. The inherited NFL `season_week.py` README row was copied from the sports workstream; no NFL behavior changed.
+- Stats and module map were regenerated **after staging new modules**, so counts use the tracked inventory. `git diff --check` passed.
+- Full repository pre-push and independent exact-head review follow this checkpoint before publication; their receipts are separate from the test claims above.

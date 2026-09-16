@@ -143,6 +143,17 @@ class CrossCityPairTrader(TradingStrategy):
         metadata = self._registry.parse_contract(contract_id)
         if metadata is None or metadata.domain != "weather":
             return []
+        from sibyl.domains.weather.contract_geometry import eligible
+
+        if not eligible(metadata, contract_id):
+            return []
+        from sibyl.domains.weather.contract_geometry import get_target
+
+        target = get_target(contract_id)
+        if target is not None and target.strike_type == "between":
+            # This strategy's tail/spatial probability heuristic has no interval
+            # distribution. A bounded bin must not masquerade as a threshold.
+            return []
 
         city = metadata.extra.get("city", "")
         if not city:
@@ -180,7 +191,7 @@ class CrossCityPairTrader(TradingStrategy):
             context = plugin.get_prediction_context(metadata)
 
         prediction = model.predict_full(contract_id, metadata, **context)
-        if prediction is None:
+        if prediction is None or prediction.get("confidence", 1.0) <= 0:
             return []
 
         # Market price
@@ -272,11 +283,12 @@ class CrossCityPairTrader(TradingStrategy):
             # paper client requires `price_cents >= 100 - bid`.
             price_cents=entry.price_cents,
             edge_cents=total_edge_cents,
-            model_prob=model_prob,
+            model_prob=model_prob if side == Side.YES else 1.0 - model_prob,
             confidence=prediction.get("confidence", 0.5),
             strategy=self.name,
             domain="weather",
             metadata={
+                "forecast_prob": model_prob,
                 "source_city": best_edge.source_city,
                 "target_city": best_edge.target_city,
                 "lag_f": round(best_edge.lag_f, 2),

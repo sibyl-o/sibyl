@@ -538,6 +538,9 @@ _LATEST_SERIES_SELECT = (
     "rank_ic_ci_low, rank_ic_ci_high, brier_ci_low, brier_ci_high, "
     "rps_ci_low, rps_ci_high, low_sample, computed_at "
     "FROM model_performance_series "
+    # Weather baseline scores measure an unselected forecast snapshot; they
+    # cannot replace primary decision-series health for the same model.
+    "WHERE COALESCE(metric, '') NOT LIKE '%:baseline' "
     "ORDER BY model_id, model_version, domain, computed_at DESC"
 )
 

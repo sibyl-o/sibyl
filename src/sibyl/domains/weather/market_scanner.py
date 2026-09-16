@@ -150,6 +150,9 @@ class WeatherMarketScanner:
         if not self._parser.can_handle(ticker):
             return None
 
+        from sibyl.domains.weather.contract_geometry import register_market
+
+        register_market(mkt)
         parsed = self._parser.parse(ticker)
         city = parsed.extra.get("city", "?") if parsed else "?"
         target_date = parsed.extra.get("target_date", "") if parsed else ""

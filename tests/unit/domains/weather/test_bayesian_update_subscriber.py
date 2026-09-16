@@ -74,7 +74,7 @@ class _Fetcher:
         return self._obs
 
 
-def _event(domain: str = "weather", cid: str = "KXHIGHCHI-26JAN15-T40") -> SettlementEvent:
+def _event(domain: str = "weather", cid: str = "KXHIGH-26JAN15-CHI-T40") -> SettlementEvent:
     return SettlementEvent(
         contract_id=cid,
         predicted_prob=0.6,

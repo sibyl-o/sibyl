@@ -1,0 +1,79 @@
+{
+  "source": "https://api.elections.kalshi.com/trade-api/v2/historical/markets?event_ticker=KXHIGHCHI-26JUN16&limit=100",
+  "retrieved_at": "2026-09-16T16:20:09.483899+00:00",
+  "response_sha256": "21461870554d6d381b574d745d9cf8abdbf68fdf7bc129f30a498834f3e29433",
+  "markets": [
+    {
+      "ticker": "KXHIGHCHI-26JUN16-T78",
+      "event_ticker": "KXHIGHCHI-26JUN16",
+      "strike_type": "greater",
+      "floor_strike": 78,
+      "cap_strike": null,
+      "yes_sub_title": "79\u00b0 or above",
+      "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for June 16, 2026, is greater than 78\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+      "expiration_value": "77.00",
+      "result": "no",
+      "status": "finalized"
+    },
+    {
+      "ticker": "KXHIGHCHI-26JUN16-T71",
+      "event_ticker": "KXHIGHCHI-26JUN16",
+      "strike_type": "less",
+      "floor_strike": null,
+      "cap_strike": 71,
+      "yes_sub_title": "70\u00b0 or below",
+      "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for June 16, 2026, is less than 71\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+      "expiration_value": "77.00",
+      "result": "no",
+      "status": "finalized"
+    },
+    {
+      "ticker": "KXHIGHCHI-26JUN16-B77.5",
+      "event_ticker": "KXHIGHCHI-26JUN16",
+      "strike_type": "between",
+      "floor_strike": 77,
+      "cap_strike": 78,
+      "yes_sub_title": "77\u00b0 to 78\u00b0",
+      "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for June 16, 2026, is between 77-78\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+      "expiration_value": "77.00",
+      "result": "yes",
+      "status": "finalized"
+    },
+    {
+      "ticker": "KXHIGHCHI-26JUN16-B75.5",
+      "event_ticker": "KXHIGHCHI-26JUN16",
+      "strike_type": "between",
+      "floor_strike": 75,
+      "cap_strike": 76,
+      "yes_sub_title": "75\u00b0 to 76\u00b0",
+      "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for June 16, 2026, is between 75-76\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+      "expiration_value": "77.00",
+      "result": "no",
+      "status": "finalized"
+    },
+    {
+      "ticker": "KXHIGHCHI-26JUN16-B73.5",
+      "event_ticker": "KXHIGHCHI-26JUN16",
+      "strike_type": "between",
+      "floor_strike": 73,
+      "cap_strike": 74,
+      "yes_sub_title": "73\u00b0 to 74\u00b0",
+      "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for June 16, 2026, is between 73-74\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+      "expiration_value": "77.00",
+      "result": "no",
+      "status": "finalized"
+    },
+    {
+      "ticker": "KXHIGHCHI-26JUN16-B71.5",
+      "event_ticker": "KXHIGHCHI-26JUN16",
+      "strike_type": "between",
+      "floor_strike": 71,
+      "cap_strike": 72,
+      "yes_sub_title": "71\u00b0 to 72\u00b0",
+      "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for June 16, 2026, is between 71-72\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+      "expiration_value": "77.00",
+      "result": "no",
+      "status": "finalized"
+    }
+  ]
+}

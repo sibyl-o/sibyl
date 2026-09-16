@@ -593,9 +593,10 @@ class SettlementBatch(list[SettlementItem]):
     "Settled wrong" had become "never settled".
     """
 
-    def __init__(self, items: Any = (), *, pending: Any = ()) -> None:
+    def __init__(self, items: Any = (), *, pending: Any = (), provenance: Any = None) -> None:
         super().__init__(items)
         self.pending: frozenset[str] = frozenset(str(c) for c in pending)
+        self.provenance: dict[str, dict[str, Any]] = dict(provenance or {})
 
 
 def settlement_pending_ids(settlements: Any) -> frozenset[str]:
@@ -2034,23 +2035,6 @@ class LiveTrader:
 
         contracts = self._config.contract_ids[: self._config.max_contracts_per_cycle]
 
-        # W-c batch seam: register every weather event's FULL strike ladder
-        # before the predict loop, so the first strike of an event already sees
-        # all siblings and the model serves a PAVA-coherent ladder
-        # (weather.ladder_cache → the recorded exceedance ladder is monotone and
-        # the CRPS scoreboard stops dropping the event). Built from the FULL
-        # contract_ids, NOT the per-cycle slice: if max_contracts splits an
-        # event's strikes across cycles, each cycle still PAVAs the COMPLETE
-        # ladder, so legs recorded in different cycles stay mutually monotone (no
-        # boundary tear when the scorer reads the whole event). Fail-soft; a
-        # no-op parse pass for non-weather books.
-        try:
-            from sibyl.domains.weather import ladder_cache as _wx_ladder_cache
-
-            _wx_ladder_cache.build_from_contracts(list(self._config.contract_ids))
-        except Exception:
-            logger.debug("weather ladder cache build failed", exc_info=True)
-
         # Fetch positions for strategy cycle seeding (group Kelly budgets)
         try:
             positions = await self._client.get_positions()
@@ -2108,6 +2092,16 @@ class LiveTrader:
                         "Price feed stale: %d consecutive failures — market data may be outdated",
                         self._price_feed_failures,
                     )
+
+        # Build the complete verified endpoint ladder after quote refresh:
+        # explicitly configured IDs acquire their rule snapshots on that feed.
+        # Every sibling uses one coherent CDF before the per-contract tick loop.
+        try:
+            from sibyl.domains.weather import ladder_cache as _wx_ladder_cache
+
+            _wx_ladder_cache.build_from_contracts(list(self._config.contract_ids))
+        except Exception:
+            logger.debug("weather ladder cache build failed", exc_info=True)
 
         # _positions_dirty (set in the fill callback) controls mid-cycle
         # refresh. Nothing to reset here — the flag persists across cycles
@@ -4456,6 +4450,7 @@ class LiveTrader:
             # not a ladder-density-dependent boundary reconstruction.
             contract_id, favorable = _settlement_item[0], _settlement_item[1]
             realized_value = _settlement_item[2] if len(_settlement_item) > 2 else None
+            weather_proof = getattr(settlements, "provenance", {}).get(contract_id, {})
             # Futures settle to a PRICE, not a binary 0/100¢ payout. record_settlement
             # deliberately rejects BUY/SELL, so the binary settle path below would leave
             # the tracker position open (drift at expiry) while the client drops it at a
@@ -4849,6 +4844,8 @@ class LiveTrader:
                             # derive-from-decision-price fabrication downstream.
                             cost_cents=_entry_fee,
                             realized_value=realized_value,
+                            weather_target=_meta.get("weather_target"),
+                            realized_source=weather_proof.get("realized_source"),
                             quantity=filled_qty if _entry_fee is not None else None,
                         )
                     )
@@ -5061,6 +5058,7 @@ class LiveTrader:
             cid = str(item[0])
             favorable = bool(item[1])
             realized_value = item[2] if len(item) > 2 else None
+            weather_proof = getattr(settlements, "provenance", {}).get(cid, {})
             # Settle + publish PER LEDGER IDENTITY — one contract can hold open rows
             # from several (model, version) cohorts; each is its own scoreboard series.
             for ident in idents_by_cid.get(cid, []):
@@ -5078,6 +5076,7 @@ class LiveTrader:
                         outcome=favorable,
                         realized_value=realized_value,
                         settled_at=now,
+                        realized_source=weather_proof.get("realized_source"),
                     )
                 except Exception:
                     logger.warning(
@@ -5105,6 +5104,8 @@ class LiveTrader:
                         model_version=ident.get("model_version"),
                         regime_id=ident.get("regime_id"),
                         realized_value=realized_value,
+                        weather_target=ident.get("weather_target"),
+                        realized_source=weather_proof.get("realized_source"),
                     )
                 )
                 n_published += 1
@@ -6277,7 +6278,10 @@ class LiveTrader:
                 meta = parser.parse(cid)
                 if meta is None:
                     return None
-                city = str(meta.extra.get("city", "")).upper()
+                from sibyl.domains.weather.contract_geometry import get_target
+
+                target = get_target(cid)
+                city = target.city if target else str(meta.extra.get("city", "")).upper()
                 target_date = str(meta.extra.get("target_date", ""))
                 threshold = meta.extra.get("threshold")
                 if not city or not target_date or threshold is None:
@@ -6292,8 +6296,15 @@ class LiveTrader:
                 return None
 
         def _probability_for(cid: str) -> float | None:
+            from sibyl.domains.weather.contract_geometry import probability_from_canonical
+
             entry = _entry_for(cid)
-            return None if entry is None else entry[0].get(entry[2])
+            meta = parser.parse(cid)
+            return (
+                None
+                if entry is None or meta is None
+                else probability_from_canonical(meta, entry[0])
+            )
 
         # One observation per contract per DISTINCT forecast. Without this the
         # pass writes the full universe every poll — ~230 rows per contract per
@@ -6481,6 +6492,18 @@ class LiveTrader:
                     signal.domain = resolved
             if domain not in _LEDGER_DOMAINS:
                 return None
+            if domain == "weather":
+                from sibyl.domains.weather.contract_geometry import (
+                    get_target,
+                    requires_verified_target,
+                )
+
+                if requires_verified_target(signal.contract_id):
+                    target = get_target(signal.contract_id)
+                    if target is None:
+                        return None
+                    signal.metadata["weather_target"] = target.to_dict()
+
             # ADR-021 #52-weather: forecast-skill + monthly-print domains record ONCE
             # per contract (the call fires every scan cycle; without this the ledger
             # floods). Checked AFTER domain resolution; the set is updated only after a
@@ -6580,16 +6603,14 @@ class LiveTrader:
                 )
                 horizon_bucket = _crypto_horizon_bucket(signal)
             elif domain == "weather":
-                # ADR-021 #52-weather: stamp the cumulative-ladder family key so all
-                # legs of one (city, date, metric) event share an event_ticker — the
-                # grouping the CRPS scoreboard relies on. ``scalar_bracket_event_id``
-                # (WX:METRIC:DATE:CITY) is robust to negative-temp strikes and the FX-
-                # prefix that a naive trailing-split would mangle. Threshold/direction/
-                # metric are parsed from the contract_id by the scorer, so no extra
-                # geometry stamp is needed (strike_type/floor/cap stay None).
                 from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
 
                 event_ticker = scalar_bracket_event_id(signal.contract_id)
+                weather_target = signal.metadata.get("weather_target")
+                if weather_target:
+                    strike_type = weather_target["strike_type"]
+                    floor_strike = weather_target["floor_strike"]
+                    cap_strike = weather_target["cap_strike"]
 
             # ADR-023 P1b: a row minted purely to complete a scalar-bracket
             # partition's forecast ladder carries ``record_only=True`` in its

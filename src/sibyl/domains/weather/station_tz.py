@@ -49,7 +49,7 @@ TZ_BASIS_STATION_LOCAL = "station_local"
 
 CITY_TIMEZONES: dict[str, str] = {
     "NYC": "America/New_York",  # KNYC — Central Park
-    "CHI": "America/Chicago",  # KORD — O'Hare
+    "CHI": "America/Chicago",  # KMDW — Midway
     "LAX": "America/Los_Angeles",  # KLAX
     "DFW": "America/Chicago",  # KDFW — Dallas/Fort Worth
     "DEN": "America/Denver",  # KDEN

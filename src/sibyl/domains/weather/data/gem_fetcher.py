@@ -205,6 +205,10 @@ class GEMFetcher:
             # GEM was the FIFTH loader, caught by the panel round — same rule.
             if parsed.tz_basis != TZ_BASIS_STATION_LOCAL:
                 return None
+            from sibyl.domains.weather.data.openmeteo_fetcher import forecast_location_basis
+
+            if parsed.location_basis != forecast_location_basis(city):
+                return None
             parsed.tz_basis = ""  # normalize: marker is a FILE property
             return parsed
         except (json.JSONDecodeError, TypeError, KeyError):

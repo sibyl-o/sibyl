@@ -27,7 +27,7 @@ NWS_BASE = "https://api.weather.gov"
 # These are the primary ASOS/AWOS stations used for settlement.
 CITY_STATIONS: dict[str, str] = {
     "NYC": "KNYC",
-    "CHI": "KORD",
+    "CHI": "KMDW",
     "LAX": "KLAX",
     "DFW": "KDFW",
     "DEN": "KDEN",
@@ -53,7 +53,7 @@ CITY_STATIONS: dict[str, str] = {
 # absent here simply has no fallback (observation stays None -> leg holds).
 _IEM_NETWORKS: dict[str, tuple[str, str]] = {
     "KNYC": ("NY_ASOS", "NYC"),
-    "KORD": ("IL_ASOS", "ORD"),
+    "KMDW": ("IL_ASOS", "MDW"),
     "KLAX": ("CA_ASOS", "LAX"),
     "KDFW": ("TX_ASOS", "DFW"),
     "KDEN": ("CO_ASOS", "DEN"),

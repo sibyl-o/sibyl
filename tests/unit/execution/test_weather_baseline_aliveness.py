@@ -1,55 +1,18 @@
-"""One weather cycle through the REAL composition root writes observation rows.
+"""Real composition with a synthetic, explicitly compatible artifact records intervals.
 
-The BLOCKED criterion on PR #2014: *one weather cycle through the real
-composition root, venue stubbed only at the network seam, asserting rows written
-> 0*. Every other test of the recorder injects `_quote_quality_info` or
-`_record_alpha_prediction` directly and so proves only static reachability — a
-recorder wired to a quote cache only crypto ever filled passed all of them.
-
-The book composed here is the shape of the live `sibyl-paper-weather.service`
-(`/etc/sibyl/paper_weather.toml`, read 2026-09-07): strategy `directional`,
-`model_dir` pinned to `models/weather_v2`, `[tournament] model_id =
-"weather_v2"` as the ledger identity, forecast feeder on. That is the ONLY
-weather book with a ledger identity source — every one of the 5,381 weather
-rows on gmk is `weather_v2 / v2 / directional`; the ensemble book has no
-`[tournament]` block and no `@production` sentinel, so `_record_alpha_prediction`
-returns None for everything it scores (see the last test).
-
-What is REAL here: `create_live_trader` (the factory), `PaperMarketClient`, the
-`KalshiQuoteFeed` + `KalshiPriceFeed` the factory composes, the weather
-`DomainRegistry` with `WeatherPredictionModel` loaded from `models/weather_v2`,
-`DirectionalStrategy` under its `WeatherStrategyWrapper`, `ladder_cache`,
-`LiveTrader.start` / `_poll_cycle` / `stop`,
-`_record_weather_baseline_observations`, `_record_alpha_prediction`,
-`_resolve_alpha_model_identity`, `mint_signal_provenance` and
-`AlphaEventLedger.record_prediction`.
-
-What is stubbed, and why each is the smallest seam available:
-
-* **Kalshi HTTP** — `httpx.AsyncClient.request`, the ONE transport both the
-  public quote sweep (`quote_feed._fetch_public_quote`) and the authenticated
-  `KalshiClient._request` go through. Serves `GET /markets/{ticker}` from a
-  canned two-sided book; everything else 404s. `parse_market_listing`,
-  `two_sided_quote_ok`, `update_quote`, `quote_quality` all run for real.
-* **Kalshi credentials** — a throwaway RSA key in the env (conftest scrubs the
-  real ones), so the factory builds the authenticated scan/price clients
-  exactly as it does on gmk instead of skipping them with a warning.
-* **Open-Meteo / GFS** — `WeatherForecastService.refresh`, the network method
-  the feeder calls; the stub fills the service's own cache the way a real
-  refresh does, so `get_prediction_context` -> `predict_full` -> the PAVA
-  ladder memo are all the production path.
-* **Postgres** — `AlphaEventLedger(db=<fake>)`, the ledger's documented
-  injection point. `record_prediction` runs its real identity validation; the
-  fake only captures the INSERT.
-* **The model registry** — the JSON backend reading a temp
-  `models/registry.json` (via `monkeypatch.chdir`) that holds weather's
-  production entry, which `_resolve_alpha_model_identity` needs for the
-  version. gmk runs the PG backend; `ModelRegistry().get` is the same call.
+The factory, strategy wrapper, forecast cache, quote parsing, ladder projection,
+LiveTrader and alpha ledger run unchanged. Only HTTP transports, DB and the local
+model registry are stubbed. The test-only artifact has fixed Gaussian parameters
+and an explicit station/product/location manifest; it is never a production
+artifact or a claim of trained skill. Shipped weather_v2 has no compatible manifest
+and its separate regression proves it abstains on verified compact targets.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -59,7 +22,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 WEATHER_MODEL_DIR = REPO / "models" / "weather_v2"
-MODEL_ID = "weather_v2"
+MODEL_ID = "weather_fixture"
 MODEL_VERSION = 2
 
 # One scanned strike ladder: three daily-high strikes of one NY event, dated a
@@ -122,6 +85,17 @@ def _install_kalshi_transport(monkeypatch) -> list[str]:
                 bid, ask = book
                 market = {
                     "ticker": ticker,
+                    "event_ticker": f"KXHIGHNY-{EVENT_STAMP}",
+                    "strike_type": "between",
+                    "floor_strike": float(ticker.rsplit("B", 1)[1]) - 0.5,
+                    "cap_strike": float(ticker.rsplit("B", 1)[1]) + 0.5,
+                    "rules_primary": (
+                        f"If the maximum temperature recorded at New York City (CLINYC) for "
+                        f"{TARGET.strftime('%b')} {TARGET.day}, {TARGET.year}, is between "
+                        f"{float(ticker.rsplit('B', 1)[1]) - 0.5:g}-"
+                        f"{float(ticker.rsplit('B', 1)[1]) + 0.5:g}° fahrenheit according to "
+                        "The Weather Company, then the market resolves to Yes."
+                    ),
                     "status": "active",
                     "yes_bid": bid,
                     "yes_ask": ask,
@@ -139,7 +113,7 @@ def _install_kalshi_transport(monkeypatch) -> list[str]:
 def _install_forecast_seam(monkeypatch) -> None:
     """Stub the Open-Meteo fetch: `refresh` fills the service cache like a real one."""
     from sibyl.domains.weather.data.forecast_service import WeatherForecastService
-    from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
+    from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData, forecast_location_basis
 
     async def fake_refresh(self, cities: list[str] | None = None) -> int:
         today = datetime.now(UTC).date()
@@ -151,6 +125,7 @@ def _install_forecast_seam(monkeypatch) -> None:
                     city=city,
                     target_date=date,
                     forecast_high_f=84.0,
+                    location_basis=forecast_location_basis(city),
                     forecast_low_f=66.0,
                     forecast_date=today.isoformat(),
                 )
@@ -173,7 +148,7 @@ def _install_registry(tmp_path: Path, monkeypatch) -> None:
             model_id=MODEL_ID,
             domain="weather",
             version=MODEL_VERSION,
-            path=str(WEATHER_MODEL_DIR),
+            path=str(tmp_path / "weather_fixture"),
             status="production",
             trained_at=now,
             registered_at=now,
@@ -197,7 +172,7 @@ def _config(tmp_path: Path, *, tournament_model_id: str):
         domains={
             "weather": DomainConfig(
                 enabled=True,
-                model_dir=str(WEATHER_MODEL_DIR),
+                model_dir=str(tmp_path / "weather_fixture"),
                 extra={"cache_dir": str(tmp_path / "forecast_cache")},
             )
         },
@@ -215,8 +190,31 @@ def _config(tmp_path: Path, *, tournament_model_id: str):
 
 
 def _compose(tmp_path, monkeypatch, *, tournament_model_id: str):
-    if not (WEATHER_MODEL_DIR / "bias_corrections.json").exists():
-        pytest.skip("models/weather_v2 artifact not present in this checkout")
+    from sibyl.domains.weather.data.bias_correction import BiasCorrector
+    from sibyl.domains.weather.data.openmeteo_fetcher import forecast_location_basis
+
+    artifact_dir = tmp_path / "weather_fixture"
+    artifact_dir.mkdir(exist_ok=True)
+    BiasCorrector().save(artifact_dir / "bias_corrections.json")
+    manifest = {
+        "version": "weather_artifact_basis_v1",
+        "target_bases": [
+            {
+                "station": "KNYC",
+                "metric": "daily_high",
+                "product": "weather_company_daily",
+                "units": "F_integer",
+                "geometry_version": "kalshi_daily_integer_v1",
+                "forecast_location_basis": forecast_location_basis("NYC"),
+            }
+        ],
+        "artifact_sha256": {
+            "bias_corrections.json": hashlib.sha256(
+                (artifact_dir / "bias_corrections.json").read_bytes()
+            ).hexdigest()
+        },
+    }
+    (artifact_dir / "weather_target_basis.json").write_text(json.dumps(manifest))
     monkeypatch.setenv("KALSHI_KEY_ID", "aliveness-test-key")
     monkeypatch.setenv("KALSHI_PRIVATE_KEY", _throwaway_kalshi_pem())
     hits = _install_kalshi_transport(monkeypatch)
@@ -242,7 +240,11 @@ def _compose(tmp_path, monkeypatch, *, tournament_model_id: str):
 
 @pytest.fixture
 def composed(tmp_path, monkeypatch):
-    return _compose(tmp_path, monkeypatch, tournament_model_id=MODEL_ID)
+    from sibyl.domains.weather.contract_geometry import clear_targets
+
+    clear_targets()
+    yield _compose(tmp_path, monkeypatch, tournament_model_id=MODEL_ID)
+    clear_targets()
 
 
 def _run_cycles(trader, n: int = 1) -> None:
@@ -320,18 +322,34 @@ def test_one_cycle_writes_observation_rows(composed):
         assert r["event_ticker"] == f"WX:DAILY_HIGH:{TARGET.isoformat()}:NY"
     # One shared snapshot per ladder: a CDF can be reassembled from these rows.
     assert len({r["predicted_at"] for r in observations}) == 1
-    # The probabilities are the model's PAVA-coherent ladder, served from the
-    # same memo the strategy priced against — monotone non-increasing in the
-    # strike for a daily-high exceedance ladder.
-    by_strike = {
-        float(r["contract_id"].rsplit("-B", 1)[1]): float(r["predicted_prob"]) for r in observations
-    }
-    probs = [by_strike[t] for t in STRIKES]
-    # Non-increasing ONLY: P(high > 80.5) >= P(high > 84.5) >= P(high > 86.5). An
-    # `or sorted(probs)` escape hatch here would pass a ladder projected in the
-    # wrong direction (the daily_low CDF convention), which is exactly the
-    # metric-aware PAVA defect this assertion exists to catch.
-    assert probs == sorted(probs, reverse=True), probs
+    # Each row stores the exact interval projection of the shared endpoint CDF,
+    # not the midpoint's old exceedance probability.
+    from sibyl.domains.weather.contract_geometry import probability_from_canonical
+    from sibyl.domains.weather.parser import WeatherContractParser
+
+    model = trader._domain_registry.get_model("weather")
+    assert len(model._ladder_memo) == 1, "first cycle built partial per-contract CDFs"
+    ladder = next(iter(model._ladder_memo.values()))
+    for row in observations:
+        meta = WeatherContractParser().parse(row["contract_id"])
+        assert row["predicted_prob"] == pytest.approx(probability_from_canonical(meta, ladder))
+
+
+def test_first_cycle_builds_ladder_after_quote_target_snapshots(composed, monkeypatch):
+    from sibyl.domains.weather import ladder_cache
+    from sibyl.domains.weather.contract_geometry import get_target
+
+    trader, _db, _hits = composed
+    original = ladder_cache.build_from_contracts
+    observed = []
+
+    def capture(contract_ids):
+        observed.append({cid: get_target(cid) for cid in contract_ids})
+        return original(contract_ids)
+
+    monkeypatch.setattr(ladder_cache, "build_from_contracts", capture)
+    _run_cycles(trader, 1)
+    assert observed and all(observed[0].values())
 
 
 def test_a_second_unmoved_cycle_writes_no_duplicate_observations(composed):

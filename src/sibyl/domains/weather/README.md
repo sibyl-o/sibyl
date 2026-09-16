@@ -2,6 +2,35 @@
 
 Sixth domain plugin. XGBoost ensemble + bias-corrected GFS forecasts for Kalshi weather contracts (daily high, daily low, snowfall, precipitation). 42-feature extractor with GFS ensemble uncertainty, 4-season bias correction, logistic snow gate, PAVA monotonicity enforcement.
 
+## Verified venue target boundary (2026-09-16)
+
+Compact Kalshi temperature IDs require immutable per-market rules and structured
+strikes. `B75.5` can mean 75–76°F; `T71` can be a lower tail. Discovery and the
+public quote feed capture each market's rules. Unknown/conflicting definitions
+remain structurally parseable for positions and risk, but cannot produce new
+weather forecasts or independent strategy quotes/signals.
+
+The historical Chicago NWS daily-climate target is Midway/KMDW. Current captured
+rules instead name The Weather Company (CLIMDW). Product versions stay separate;
+current series rules never define historical markets. Forecast caches carry the
+requested station-grid basis and old city-center caches are rejected.
+
+**Shipped `weather_v2` cannot serve these corrected targets.** Its artifacts have
+no compatible station/product training provenance. `model.py` requires
+`weather_target_basis.json`, matching station, product, metric, units, geometry
+version and forecast location, with SHA-256 hashes for the consumed artifact
+bundle. This change creates no production manifests or trained artifacts. The
+existing observation-extrema trainers are a separate prerequisite to repair;
+copying metadata onto their outputs is not a valid retrain.
+
+Money settles from final venue YES/NO. CRPS additionally requires verified final
+`expiration_value`, matching the frozen prediction target. Neither METAR extrema
+nor bin midpoints stand in for that scalar. New complete partitions produce
+`daily_high@kalshi_daily_integer_v1:<product>:decision` or `:baseline` series;
+row kinds never mix, old CRPS is not overwritten, and baseline series cannot
+become primary measurement-health or live-gate evidence. See
+[implementation report](../../../../docs/audits/2026-09-16-weather-contract-semantics.md).
+
 ## Model Architecture
 
 ```
@@ -77,7 +106,7 @@ ATL  BOS  MSP  DTW  STL  SFO  DCA
 | Open-Meteo GFS | `api.open-meteo.com/v1/gfs` | None (free) | Deterministic forecasts (all daily variables) |
 | Open-Meteo Historical | `historical-forecast-api.open-meteo.com` | None (free) | Historical forecasts for bias training |
 | Open-Meteo Ensemble | `ensemble-api.open-meteo.com/v1/ensemble` | None (free) | 31-member GFS ensemble (uncertainty) |
-| NWS Observations | `api.weather.gov` | None (free) | Settlement source (actual temperatures, precip, snow) |
+| NWS Observations | `api.weather.gov` | None (free) | Feature data and legacy synthetic observation adapter; not compact venue settlement truth. |
 
 Forecast data is file-cached per city-date. Cache TTL configurable (default 6h). Retry logic with 3 retries via `httpx.AsyncHTTPTransport`.
 
@@ -178,9 +207,11 @@ When no live Kalshi markets, paper mode generates synthetic contracts:
 |------|---------|
 | `plugin.py` | `WeatherDomainPlugin` -- forecast service integration, ensemble support, extended context fields |
 | `parser.py` | `WeatherContractParser` -- 5 regex patterns (high/low/snow/precip/wind), FX- prefix for ForecastEx |
+| `contract_geometry.py` | Immutable `WeatherTarget`, rule verification, shared interval/tail CDF projection and frozen-target scalar validation. |
+| `settlement.py` | Public current/historical market snapshots; final binary outcome plus separately validated scalar provenance. |
 | `model.py` | `WeatherPredictionModel` -- XGBoost + bias-corrected GFS, normal CDF, log-normal snow/precip, logistic snow gate, PAVA monotonicity, horizon scaling, ensemble sigma |
 | `touchable.py` | Side, executable price and Kelly fraction against the price you can actually TRADE — a YES buy pays the ask, a NO buy costs `100 - bid`. Sizing off the mid overstates edge by half the spread on every entry: harmless while the spread was synthetic, wrong once the book carries a real two-sided quote. Returns nothing for a model INSIDE the spread, which the mid version scored as profitable against a price neither side can trade. |
-| `baseline_observations.py` | `build_observation_signals()` -- the unselected market baseline (PR #2014): one uniform `record_only` observation per SCANNED strike (coherent PAVA ladder P(YES) from the model's own memo, the venue's real two-sided touch, `quantity=0`, one shared `snapshot_id`/`predicted_at` per event ladder), `strategy="weather_baseline"`. Driven once per moved forecast from `LiveTrader._record_weather_baseline_observations` at end of cycle; the quote comes from the shared `KalshiQuoteFeed` sweep (#2037). The decision rows and the observation rows are each self-sufficient cohorts -- never union them, and never filter to "the ones we did not trade" (that re-creates the selection in reverse). **Readers are NOT cut over yet**: `_CRPS_LEDGER_SELECT`, the completeness gate and the doctor probe stay on the decision-row cohort until n >= 100 settled observation events or 30 days of accrual, then the operator decides (second PR). Aliveness proof through the real composition root: `tests/unit/execution/test_weather_baseline_aliveness.py`. Only a book with a ledger identity source records anything -- `/etc/sibyl/paper_weather.toml` (`[tournament] model_id = "weather_v2"`) does; the ensemble book has none. |
+| `baseline_observations.py` | Uniform record-only observations with one timestamp per forecast snapshot, built from the model's coherent CDF and fresh venue quotes. Corrected compact targets score only complete verified partitions, independently from decision rows, in an explicit `:baseline` cohort; legacy decision CRPS remains separate. A compatible model artifact and a ledger identity are both required. Synthetic composition proof: `tests/unit/execution/test_weather_baseline_aliveness.py`. |
 
 ### Quote provenance reference design (closed #2046)
 
@@ -195,7 +226,7 @@ Tag `ref/weather-provenance-2026-08-31` preserves the closed #2046 design: `quot
 | `data/openmeteo_fetcher.py` | `OpenMeteoFetcher` -- GFS forecasts via Open-Meteo, all daily vars, file-cached, retry, cache TTL |
 | `data/ensemble_fetcher.py` | `EnsembleFetcher` -- 31-member GFS ensemble via Open-Meteo Ensemble API, statistics (mean/std/percentiles/skew) |
 | `station_tz.py` | `CITY_TIMEZONES` + `city_timezone(city)` -- the per-station IANA zone that defines the settlement day. Kalshi settles on the observing station's LOCAL calendar day, so both `data/nws_fetcher.py::_local_day_features` (observations) and `data/openmeteo_fetcher.py::request_timezone` (forecasts, and the five sibling model fetchers) resolve through this one map -- previously observations used a 48h UTC window and forecasts hardcoded `America/New_York`, so the two sides were bucketed on different days for 9 of 15 cities. `test_every_station_has_a_timezone` locks `CITY_STATIONS` as a subset. |
-| `data/nws_fetcher.py` | `NWSFetcher` -- NWS observations (settlement source), C-to-F conversion, precipitation/snowfall parsing |
+| `data/nws_fetcher.py` | `NWSFetcher` -- observation features and legacy synthetic settlement, C-to-F conversion, precipitation/snowfall parsing |
 | `data/bias_correction.py` | `BiasCorrector` -- per-city/4-season bias model, JSON save/load, backward compat for 2-season files |
 | `data/staleness.py` | `is_stale()`, `latest_available_run()`, `hours_since_fetch()` -- GFS run cycle awareness |
 | `bayesian_expert.py` | `WeatherBayesianExpert` -- conjugate normal-normal updating, per-city/variable posterior tracking |

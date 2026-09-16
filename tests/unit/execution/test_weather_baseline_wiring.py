@@ -1,5 +1,8 @@
 """The observation builder must be REACHED, not merely correct.
 
+These isolated recorder tests use explicit legacy threshold fixtures. Verified
+venue intervals are covered by the factory aliveness and target projection suites.
+
 A helper that is right but unwired is indistinguishable from no helper at all,
 and the builder's own unit tests cannot tell the difference — they call it
 directly. These drive the trader.
@@ -16,9 +19,9 @@ from sibyl.execution import live_trader as lt
 
 SEEN = datetime(2026, 8, 27, 12, 0, tzinfo=UTC)
 CONTRACTS = [
-    "KXHIGHNY-26AUG27-B80.5",
-    "KXHIGHNY-26AUG27-B84.5",
-    "KXHIGHNY-26AUG27-B86.5",
+    "KXHIGH-26AUG27-NY-T80",
+    "KXHIGH-26AUG27-NY-T84",
+    "KXHIGH-26AUG27-NY-T86",
 ]
 
 
@@ -76,9 +79,9 @@ def _advance_cycle(monkeypatch, t, ladder, *, generation, forecast):
     """The next poll: `ladder_cache.clear()` bumps the generation and the model
     re-memoizes THIS forecast under the new one. `forecast` is (temp, sigma)."""
     ladder[("NY", "2026-08-27", "daily_high", *forecast, generation)] = {
-        80.5: 0.71,
-        84.5: 0.43,
-        86.5: 0.12,
+        80.0: 0.71,
+        84.0: 0.43,
+        86.0: 0.12,
     }
     monkeypatch.setattr(lt._wx_generation_source(), "generation", lambda: generation, raising=False)
 
@@ -86,7 +89,7 @@ def _advance_cycle(monkeypatch, t, ladder, *, generation, forecast):
 @pytest.fixture
 def ladder():
     # memo key is (city, date, metric, corrected_temp, sigma, generation)
-    return {("NY", "2026-08-27", "daily_high", 84.0, 3.2, 7): {80.5: 0.71, 84.5: 0.43, 86.5: 0.12}}
+    return {("NY", "2026-08-27", "daily_high", 84.0, 3.2, 7): {80.0: 0.71, 84.0: 0.43, 86.0: 0.12}}
 
 
 def test_the_recorder_actually_writes_observations(monkeypatch, ladder):
@@ -113,8 +116,8 @@ def test_the_recorded_probability_is_the_coherent_ladder_value(monkeypatch, ladd
     t = _trader(monkeypatch, ladder=ladder)
     t._record_weather_baseline_observations()
     by_id = {s.contract_id: s.model_prob for s in t.recorded}
-    assert by_id["KXHIGHNY-26AUG27-B80.5"] == pytest.approx(0.71)
-    assert by_id["KXHIGHNY-26AUG27-B86.5"] == pytest.approx(0.12)
+    assert by_id["KXHIGH-26AUG27-NY-T80"] == pytest.approx(0.71)
+    assert by_id["KXHIGH-26AUG27-NY-T86"] == pytest.approx(0.12)
 
 
 def test_an_unmoved_forecast_records_once(monkeypatch, ladder):
@@ -138,7 +141,7 @@ def test_a_moved_forecast_records_again(monkeypatch, ladder):
     different (corrected_temp, sigma), which is what makes it a new view."""
     both = {
         **ladder,
-        ("NY", "2026-08-27", "daily_high", 85.0, 3.1, 8): {80.5: 0.75, 84.5: 0.47, 86.5: 0.15},
+        ("NY", "2026-08-27", "daily_high", 85.0, 3.1, 8): {80.0: 0.75, 84.0: 0.47, 86.0: 0.15},
     }
     t = _trader(monkeypatch, ladder=both)
     t._record_weather_baseline_observations()
@@ -251,17 +254,17 @@ def test_a_stale_generation_in_the_memo_is_not_used(monkeypatch):
     """The memo is an LRU ordered by most-recently-USED. A lookup of an old
     entry moves it to the end, so 'last wins' can select a stale ladder. The
     generation in the key is the only thing that settles it."""
-    stale = {("NY", "2026-08-27", "daily_high", 70.0, 9.9, 6): {80.5: 0.01, 84.5: 0.01, 86.5: 0.01}}
-    fresh = {("NY", "2026-08-27", "daily_high", 84.0, 3.2, 7): {80.5: 0.71, 84.5: 0.43, 86.5: 0.12}}
+    stale = {("NY", "2026-08-27", "daily_high", 70.0, 9.9, 6): {80.0: 0.01, 84.0: 0.01, 86.0: 0.01}}
+    fresh = {("NY", "2026-08-27", "daily_high", 84.0, 3.2, 7): {80.0: 0.71, 84.0: 0.43, 86.0: 0.12}}
     # stale inserted LAST, so a naive last-wins collapse would take it
     t = _trader(monkeypatch, ladder={**fresh, **stale})
     t._record_weather_baseline_observations()
     probs = {s.contract_id: s.model_prob for s in t.recorded}
-    assert probs["KXHIGHNY-26AUG27-B80.5"] == pytest.approx(0.71), "stale ladder was used"
+    assert probs["KXHIGH-26AUG27-NY-T80"] == pytest.approx(0.71), "stale ladder was used"
 
 
 def test_a_memo_with_no_entry_for_this_generation_records_nothing(monkeypatch):
-    only_old = {("NY", "2026-08-27", "daily_high", 70.0, 9.9, 6): {80.5: 0.5}}
+    only_old = {("NY", "2026-08-27", "daily_high", 70.0, 9.9, 6): {80.0: 0.5}}
     t = _trader(monkeypatch, ladder=only_old)
     t._record_weather_baseline_observations()
     assert t.recorded == []
@@ -550,7 +553,7 @@ class TestRecordOnceCollision:
         from sibyl.trading.signal import Signal
 
         return Signal(
-            contract_id="KXHIGHNY-26AUG27-B84.5",
+            contract_id="KXHIGH-26AUG27-NY-T84",
             side=Side.YES,
             quantity=0,
             price_cents=42,
@@ -568,7 +571,7 @@ class TestRecordOnceCollision:
         strike vanished from the baseline."""
         t = self._trader()
         assert t._record_alpha_prediction(self._sig()) is not None
-        assert "KXHIGHNY-26AUG27-B84.5" in t._forecast_seen
+        assert "KXHIGH-26AUG27-NY-T84" in t._forecast_seen
         got = t._record_alpha_prediction(self._sig(record_only=True, observation=True))
         assert got is not None, "the traded strike was dropped from the baseline"
 

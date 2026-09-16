@@ -81,6 +81,10 @@ class PrecipTimingScanner(TradingStrategy):
         metadata = self._registry.parse_contract(contract_id)
         if metadata is None or metadata.domain != "weather":
             return []
+        from sibyl.domains.weather.contract_geometry import eligible
+
+        if not eligible(metadata, contract_id):
+            return []
         if metadata.contract_type != "precipitation":
             return []
 
@@ -124,7 +128,7 @@ class PrecipTimingScanner(TradingStrategy):
         if plugin and hasattr(plugin, "get_prediction_context"):
             context = plugin.get_prediction_context(metadata)
         prediction = model.predict_full(contract_id, metadata, **context)
-        if prediction is None:
+        if prediction is None or prediction.get("confidence", 1.0) <= 0:
             return []
 
         prob = prediction.get("probability", 0.5)
@@ -193,10 +197,12 @@ class PrecipTimingScanner(TradingStrategy):
                 quantity=quantity,
                 price_cents=entry.price_cents,
                 edge_cents=edge,
-                model_prob=adjusted_prob,
+                model_prob=adjusted_prob if side == Side.YES else 1.0 - adjusted_prob,
                 confidence=prediction.get("confidence", 0.5),
                 strategy=self.name,
+                domain="weather",
                 metadata={
+                    "forecast_prob": adjusted_prob,
                     "concentration_ratio": round(concentration, 3),
                     "daily_precip_in": round(daily_total, 3),
                     "pattern": (

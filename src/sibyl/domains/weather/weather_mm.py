@@ -53,7 +53,23 @@ def create_weather_market_maker(
         max_spread_cents=cfg.max_spread_cents,
         min_spread_cents=cfg.min_spread_cents,
     )
-    return MarketMaker(config=mm_config)
+    return WeatherMarketMaker(config=mm_config)
+
+
+class WeatherMarketMaker(MarketMaker):
+    """Recheck venue geometry when consuming a previously installed fair value."""
+
+    async def on_market_data(self, contract_id, market_data, orderbook=None, positions=None):
+        from sibyl.domains.weather.contract_geometry import get_target, requires_verified_target
+
+        if requires_verified_target(contract_id) and get_target(contract_id) is None:
+            self.clear_fair_value(contract_id)
+            return []
+        signals = await super().on_market_data(contract_id, market_data, orderbook, positions)
+        for signal in signals:
+            signal.domain = "weather"
+            signal.metadata["forecast_prob"] = self._fair_values[contract_id][0] / 100
+        return signals
 
 
 class WeatherFairValueBridge:
@@ -70,8 +86,15 @@ class WeatherFairValueBridge:
         ensemble_std_threshold_f: float = 5.0,
     ) -> None:
         """Inject weather model fair value into MarketMaker."""
+        # Any refusal invalidates the prior quote opinion too.
+        mm.clear_fair_value(contract_id)
         metadata = registry.parse_contract(contract_id)
         if metadata is None or metadata.domain != "weather":
+            return
+
+        from sibyl.domains.weather.contract_geometry import eligible
+
+        if not eligible(metadata, contract_id):
             return
 
         model = registry.get_model_for_contract(contract_id)
@@ -84,7 +107,7 @@ class WeatherFairValueBridge:
             context = plugin.get_prediction_context(metadata)
 
         prediction = model.predict_full(contract_id, metadata, **context)
-        if prediction is None:
+        if prediction is None or prediction.get("confidence", 1.0) <= 0:
             return
 
         lead_days = prediction.get("lead_days")

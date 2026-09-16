@@ -14,7 +14,7 @@ Usage:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -79,8 +79,25 @@ class ThresholdArbScanner:
         for r in results:
             if r.yes_bid is None or r.yes_ask is None:
                 continue
-            key = (r.city, r.target_date, r.contract_type)
-            groups.setdefault(key, []).append(r)
+            from sibyl.domains.weather.contract_geometry import get_target, requires_verified_target
+
+            if requires_verified_target(r.ticker):
+                target = get_target(r.ticker)
+                # Adjacent interval masses have no monotonic ordering. Only
+                # nested tails with the SAME comparator can be compared here.
+                if target is None or target.strike_type == "between":
+                    continue
+                lo, hi = target.cutpoints
+                threshold = lo if target.strike_type == "greater" else hi
+                assert threshold is not None
+                ctype = "daily_high" if target.strike_type == "greater" else "daily_low"
+                key = (r.city, r.target_date, f"{r.contract_type}:{target.strike_type}")
+                groups.setdefault(key, []).append(
+                    replace(r, threshold=threshold, contract_type=ctype)
+                )
+            else:
+                key = (r.city, r.target_date, r.contract_type)
+                groups.setdefault(key, []).append(r)
 
         opportunities: list[ThresholdArbOpportunity] = []
 
@@ -88,6 +105,7 @@ class ThresholdArbScanner:
             if len(group) < 2:
                 continue
 
+            ctype = group[0].contract_type
             # Sort by threshold ascending
             sorted_group = sorted(group, key=lambda x: x.threshold)
 

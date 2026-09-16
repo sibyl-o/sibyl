@@ -23,16 +23,31 @@ from sibyl.domains.weather.data.ecmwf_fetcher import ECMWFFetcher
 from sibyl.domains.weather.data.ensemble_fetcher import EnsembleFetcher, EnsembleForecast
 from sibyl.domains.weather.data.gem_fetcher import GEMFetcher
 from sibyl.domains.weather.data.hrrr_fetcher import HRRRFetcher
-from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData, OpenMeteoFetcher
+from sibyl.domains.weather.data.openmeteo_fetcher import (
+    ForecastData,
+    OpenMeteoFetcher,
+    forecast_location_basis,
+)
 from sibyl.domains.weather.station_tz import TZ_BASIS_STATION_LOCAL
 
 
 def _forecast(city="NYC", target_date="2026-08-06"):
-    return ForecastData(city=city, target_date=target_date, forecast_high_f=88.0)
+    return ForecastData(
+        city=city,
+        target_date=target_date,
+        forecast_high_f=88.0,
+        location_basis=forecast_location_basis(city),
+    )
 
 
 def _ensemble(city="NYC", target_date="2026-08-06"):
-    return EnsembleForecast(city=city, target_date=target_date, n_members=31, temp_high_mean=88.0)
+    return EnsembleForecast(
+        city=city,
+        target_date=target_date,
+        n_members=31,
+        temp_high_mean=88.0,
+        location_basis=forecast_location_basis(city),
+    )
 
 
 @pytest.mark.parametrize(

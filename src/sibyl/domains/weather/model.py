@@ -1,7 +1,7 @@
 """Weather prediction model — CDF + XGBoost ensemble forecast.
 
 Two-layer model:
-    1. CDF baseline: bias-corrected GFS normal-CDF (always available)
+    1. CDF baseline: bias-corrected GFS normal-CDF (artifact basis required for venue targets)
     2. XGBoost ensemble: trained classifier for P(actual > threshold)
        Loaded from model_dir/xgb_model.json if present, graceful fallback.
 
@@ -19,6 +19,7 @@ Usage:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -205,6 +206,8 @@ class WeatherPredictionModel(PredictionModel):
     ) -> None:
         self._bias = bias_corrector or BiasCorrector()
         self._model_dir = model_dir
+        self._target_artifact_bases: list[dict[str, str]] = []
+        self._target_artifact_hash = ""
         self._skip_same_day = skip_same_day
         self._max_disagreement = max_forecast_disagreement_f
         self._unreliable = unreliable_cities or DEFAULT_UNRELIABLE_CITIES
@@ -265,6 +268,67 @@ class WeatherPredictionModel(PredictionModel):
             self._load_precip_params()
             self._load_xgb_model()
             self._load_bayesian_expert()
+            # An injected corrector is not the component attested by the files.
+            if bias_corrector is None:
+                self._load_target_basis()
+
+    def _load_target_basis(self) -> None:
+        """Accept explicit training provenance only for the exact artifact bundle.
+
+        Legacy trainers emit no manifest and are deliberately ineligible for
+        verified venue targets. This reader never creates/relabels a manifest.
+        """
+        root = Path(self._model_dir)
+        path = root / "weather_target_basis.json"
+        components = (
+            "bias_corrections.json",
+            "xgb_model.json",
+            "feature_names.json",
+            "venn_abers.json",
+            "beta_cal.json",
+            "feature_schema.json",
+            "bayesian/posterior.json",
+        )
+        try:
+            raw = path.read_bytes()
+            manifest = json.loads(raw)
+            if manifest.get("version") != "weather_artifact_basis_v1":
+                return
+            actual = {
+                name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+                for name in components
+                if (root / name).is_file()
+            }
+            if "bias_corrections.json" not in actual or manifest.get("artifact_sha256") != actual:
+                return
+            bases = manifest.get("target_bases")
+            if (
+                not isinstance(bases, list)
+                or not bases
+                or not all(isinstance(b, dict) for b in bases)
+            ):
+                return
+            self._target_artifact_bases = bases
+            self._target_artifact_hash = hashlib.sha256(raw).hexdigest()
+        except (OSError, ValueError, TypeError, AttributeError):
+            logger.debug("weather artifact has no compatible target manifest: %s", path)
+
+    def supports_weather_target(self, target: Any) -> bool:
+        """Whether the loaded bundle declares this exact station/product/metric basis."""
+        from sibyl.domains.weather.data.openmeteo_fetcher import forecast_location_basis
+
+        required = {
+            "station": target.station,
+            "product": target.product,
+            "metric": target.metric,
+            "units": target.units,
+            "geometry_version": target.version,
+            "forecast_location_basis": forecast_location_basis(target.city),
+        }
+        return any(
+            all(basis.get(k) == v for k, v in required.items())
+            for basis in self._target_artifact_bases
+        )
 
     def _load_precip_params(self) -> None:
         """Load learned precip sigma parameters from model_dir if available."""
@@ -427,6 +491,20 @@ class WeatherPredictionModel(PredictionModel):
         threshold = metadata.extra.get("threshold")
         contract_type = metadata.contract_type
 
+        from sibyl.domains.weather.contract_geometry import (
+            eligible,
+            get_target,
+            probability_from_canonical,
+        )
+
+        if not eligible(metadata, contract_id):
+            return self._no_prediction("unverified_weather_target")
+        target = get_target(contract_id)
+        if target is not None:
+            if not self.supports_weather_target(target):
+                return self._no_prediction("incompatible_weather_artifact_basis")
+            city = target.city
+
         # Validate inputs
         if threshold is None or not city or not target_date:
             return self._no_prediction("missing_metadata")
@@ -480,6 +558,7 @@ class WeatherPredictionModel(PredictionModel):
                 "contract_type": contract_type,
                 "city": city,
                 "season": _get_season(str(target_date)),
+                "weather_target": None if target is None else target.to_dict(),
             },
         )
 
@@ -512,20 +591,49 @@ class WeatherPredictionModel(PredictionModel):
         bayesian_prob = self._bayesian_prob(city, target_date, float(forecast_temp))
         seasonal_blend = self._get_seasonal_blend(target_date)
 
-        # Own-threshold canonical (pre direction-flip) probability via the SAME
-        # blend the coherent-ladder builder runs per sibling strike.
-        probability, xgb_prob = self._canonical_probability(
-            contract_type=contract_type,
-            threshold=float(threshold),
-            corrected_temp=corrected_temp,
-            sigma=sigma,
-            forecast_temp=float(forecast_temp),
-            city=city,
-            target_date=target_date,
-            context=context,
-            bayesian_prob=bayesian_prob,
-            seasonal_blend=seasonal_blend,
+        # Venue contracts project ONE coherent endpoint CDF into their actual YES
+        # event. An interval's midpoint is never a model threshold.
+        points = (
+            [float(threshold)] if target is None else [t for t in target.cutpoints if t is not None]
         )
+        if target is not None:
+            from sibyl.domains.weather import ladder_cache
+
+            ladder_cache.register(city, target_date, contract_type, points)
+        endpoint_probs: dict[float, float] = {}
+        xgb_prob = None
+        for point in points:
+            canonical, xgb_prob = self._canonical_probability(
+                contract_type=contract_type,
+                threshold=point,
+                corrected_temp=corrected_temp,
+                sigma=sigma,
+                forecast_temp=float(forecast_temp),
+                city=city,
+                target_date=target_date,
+                context=context,
+                bayesian_prob=bayesian_prob,
+                seasonal_blend=seasonal_blend,
+            )
+            coherent = self._coherent_ladder_probability(
+                city=city,
+                target_date=target_date,
+                contract_type=contract_type,
+                threshold=point,
+                corrected_temp=corrected_temp,
+                sigma=sigma,
+                forecast_temp=float(forecast_temp),
+                context=context,
+                bayesian_prob=bayesian_prob,
+                seasonal_blend=seasonal_blend,
+            )
+            endpoint_probs[point] = canonical if coherent is None else coherent
+        probability = probability_from_canonical(metadata, endpoint_probs)
+        if probability is None:
+            return self._no_prediction("unavailable_weather_endpoint_distribution")
+        # Clamping every interval to 1–99% would destroy partition mass. Clamped
+        # endpoints already form a valid distribution; interval differences can be 0.
+        probability = _safe_clamp(probability, 0.0, 1.0) if target else _safe_clamp(probability)
         if xgb_prob is not None and bayesian_prob is not None:
             model_type = "weather_gfs+xgboost+bayesian"
         elif xgb_prob is not None:
@@ -534,62 +642,6 @@ class WeatherPredictionModel(PredictionModel):
             model_type = "weather_gfs+bayesian"
         else:
             model_type = "weather_gfs_bias_corrected"
-
-        # W-c batch seam: if this event's full strike ladder is registered
-        # (weather.ladder_cache, populated by the trader before the predict
-        # loop), serve THIS threshold's canonical probability from the ONE
-        # PAVA-coherent ladder built + memoized across all sibling strikes, so
-        # the recorded exceedance ladder is monotone and the CRPS scoreboard
-        # stops dropping the event. Unregistered event → None → the per-contract
-        # value above stands (behaviour-identical to before the seam).
-        coherent = self._coherent_ladder_probability(
-            city=city,
-            target_date=target_date,
-            contract_type=contract_type,
-            threshold=float(threshold),
-            corrected_temp=corrected_temp,
-            sigma=sigma,
-            forecast_temp=float(forecast_temp),
-            context=context,
-            bayesian_prob=bayesian_prob,
-            seasonal_blend=seasonal_blend,
-        )
-        if coherent is not None:
-            probability = coherent
-
-        # Apply the contract DIRECTION (T=above / B=below). `probability` above is
-        # the metric's canonical side: P(high > threshold) for daily_high and
-        # P(low < threshold) for daily_low. But a Kalshi high/low market lists BOTH
-        # an above (T) and a below (B) contract on the same metric+threshold, so the
-        # parsed direction — not the metric — decides which side settles YES. Absent
-        # a direction (legacy T-only tickers), default to the metric's natural side
-        # so behaviour is unchanged (daily_high→T, daily_low→B). Without this flip,
-        # every below (B) high-temp contract recorded P(high>thr) as its YES prob —
-        # inverted (below-legs Brier 0.65 vs above-legs 0.09) — which also drove the
-        # weather CRPS ladder incoherent (the scorer's own B-leg flip then produced a
-        # non-monotone exceedance ladder → every event rejected, zero CRPS rows).
-        default_direction = "T" if contract_type == "daily_high" else "B"
-        raw_direction = metadata.extra.get("direction")
-        direction = str(raw_direction or default_direction).upper()
-        if direction not in ("T", "B"):
-            # A malformed direction must never SILENTLY return the canonical side
-            # (that was the whole class of bug this fixes). Fail loud, fall back to
-            # the metric-natural side (behaviour-preserving), and surface the parse.
-            logger.warning(
-                "weather: unrecognized contract direction %r for %s; "
-                "falling back to metric-natural %s",
-                raw_direction,
-                contract_id,
-                default_direction,
-            )
-            direction = default_direction
-        if contract_type == "daily_high" and direction == "B":
-            probability = 1.0 - probability  # YES = high <= threshold
-        elif contract_type == "daily_low" and direction == "T":
-            probability = 1.0 - probability  # YES = low >= threshold
-
-        # Clamp to valid range
-        probability = _safe_clamp(probability)
 
         # Confidence scales with:
         # 1. Forecast horizon (implicit in sigma)
@@ -630,6 +682,9 @@ class WeatherPredictionModel(PredictionModel):
             "bias_n_observations": n_obs,
             "model_type": model_type,
         }
+        if target is not None:
+            result["weather_target"] = target.to_dict()
+            result["artifact_basis_id"] = self._target_artifact_hash
         if xgb_prob is not None:
             result["xgb_prob"] = xgb_prob
         if bayesian_prob is not None:

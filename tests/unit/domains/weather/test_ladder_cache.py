@@ -49,30 +49,30 @@ class TestRegisterGet:
 
 
 class TestBuildFromContracts:
-    def test_groups_real_tickers_by_event(self):
+    def test_groups_explicit_legacy_thresholds_by_event(self):
         n = ladder_cache.build_from_contracts(
             [
-                "KXHIGHNY-26JUL17-B88.5",
-                "KXHIGHNY-26JUL17-B90.5",
-                "KXHIGHNY-26JUL17-T92",
-                "KXHIGHCHI-26JUL17-B91.5",
+                "KXHIGH-26JUL17-NY-T88",
+                "KXHIGH-26JUL17-NY-T90",
+                "KXHIGH-26JUL17-NY-T92",
+                "KXHIGH-26JUL17-CHI-T91",
             ]
         )
         assert n == 2  # NY high + CHI high
         ny = ladder_cache.get("NY", "2026-07-17", "daily_high")
-        assert ny == [88.5, 90.5, 92.0]
+        assert ny == [88.0, 90.0, 92.0]
         chi = ladder_cache.get("CHI", "2026-07-17", "daily_high")
-        assert chi == [91.5]
+        assert chi == [91.0]
 
     def test_clears_previous_cycle(self):
         ladder_cache.register("NY", "2026-06-01", "daily_high", [80.0])
-        ladder_cache.build_from_contracts(["KXHIGHNY-26JUL17-T92"])
+        ladder_cache.build_from_contracts(["KXHIGH-26JUL17-NY-T92"])
         assert ladder_cache.get("NY", "2026-06-01", "daily_high") is None
         assert ladder_cache.get("NY", "2026-07-17", "daily_high") == [92.0]
 
     def test_skips_unparseable_and_non_weather(self):
         n = ladder_cache.build_from_contracts(
-            ["KXBTC-26JUL1518-B60000", "garbage", "KXHIGHNY-26JUL17-T92"]
+            ["KXBTC-26JUL1518-B60000", "garbage", "KXHIGH-26JUL17-NY-T92"]
         )
         assert n == 1
         assert ladder_cache.get("NY", "2026-07-17", "daily_high") == [92.0]
@@ -89,5 +89,5 @@ class TestGeneration:
 
     def test_build_from_contracts_bumps_generation(self):
         g0 = ladder_cache.generation()
-        ladder_cache.build_from_contracts(["KXHIGHNY-26JUL17-T92"])
+        ladder_cache.build_from_contracts(["KXHIGH-26JUL17-NY-T92"])
         assert ladder_cache.generation() == g0 + 1

@@ -139,6 +139,17 @@ class EnsembleTailHarvester(TradingStrategy):
 
         if metadata is None or metadata.domain != "weather":
             return []
+        from sibyl.domains.weather.contract_geometry import eligible
+
+        if not eligible(metadata, contract_id):
+            return []
+        from sibyl.domains.weather.contract_geometry import get_target
+
+        target = get_target(contract_id)
+        if target is not None and target.strike_type == "between":
+            # This strategy's tail/spatial probability heuristic has no interval
+            # distribution. A bounded bin must not masquerade as a threshold.
+            return []
 
         if metadata.contract_type != "daily_high":
             return []
@@ -168,10 +179,17 @@ class EnsembleTailHarvester(TradingStrategy):
         if threshold is None:
             return []
         threshold = float(threshold)
+        if target is not None:
+            lo, hi = target.cutpoints
+            threshold = lo if target.strike_type == "greater" else hi
+            assert threshold is not None
 
         # --- Step 6: Determine tail type ---
         is_right_tail = threshold >= p75
         is_left_tail = threshold <= p25
+        if target is not None:
+            is_right_tail = is_right_tail and target.strike_type == "greater"
+            is_left_tail = is_left_tail and target.strike_type == "less"
 
         if not is_right_tail and not is_left_tail:
             return []

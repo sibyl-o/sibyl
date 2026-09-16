@@ -54,6 +54,7 @@ Correctness invariants (ADR-021 §5)
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import uuid
 from datetime import UTC, datetime
@@ -200,7 +201,7 @@ _OPEN_IDENTITY_SELECT = (
 # dedup: settling that row marks the scored leg complete).
 _OPEN_FORECAST_SELECT = (
     "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
-    "predicted_at, predicted_prob, event_ticker "
+    "predicted_at, predicted_prob, event_ticker, weather_target "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
@@ -240,10 +241,10 @@ OPEN_FORECAST_DEFAULT_LIMIT = 500
 # pages).
 _OPEN_FORECAST_DOMAIN_SELECT = (
     "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
-    "predicted_at, predicted_prob, event_ticker FROM ("
+    "predicted_at, predicted_prob, event_ticker, weather_target FROM ("
     "SELECT DISTINCT ON (contract_id, model_id, model_version) "
     "contract_id, prediction_id, model_id, model_version, regime_id, "
-    "predicted_at, predicted_prob, event_ticker "
+    "predicted_at, predicted_prob, event_ticker, weather_target "
     "FROM alpha_event_ledger "
     "WHERE domain = %s "
     "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
@@ -261,10 +262,10 @@ _OPEN_FORECAST_DOMAIN_SELECT = (
 # accumulated result is ALWAYS the complete open set, never a truncated window.
 _OPEN_FORECAST_DOMAIN_SELECT_PAGE = (
     "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
-    "predicted_at, predicted_prob, event_ticker FROM ("
+    "predicted_at, predicted_prob, event_ticker, weather_target FROM ("
     "SELECT DISTINCT ON (contract_id, model_id, model_version) "
     "contract_id, prediction_id, model_id, model_version, regime_id, "
-    "predicted_at, predicted_prob, event_ticker "
+    "predicted_at, predicted_prob, event_ticker, weather_target "
     "FROM alpha_event_ledger "
     "WHERE domain = %s "
     "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
@@ -430,6 +431,7 @@ class AlphaEventLedger:
         "cap_strike",
         "is_backtest",
         "record_only",
+        "weather_target",
     )
 
     def __init__(self, db: _DbLike | None = None) -> None:
@@ -638,6 +640,7 @@ class AlphaEventLedger:
         realized_value: float | None,
         settled_at: datetime,
         settle_reason: str = "forecast",
+        realized_source: dict[str, Any] | None = None,
     ) -> int:
         """Back-fill EVERY open forecast row for one contract — ADR-021 #52-weather.
 
@@ -666,7 +669,7 @@ class AlphaEventLedger:
                 "UPDATE alpha_event_ledger SET "
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=0, "
                 "cost_cents=NULL, realized_pnl_cents=0, settled_at=%s, "
-                "settle_reason=%s, realized_value=%s "
+                "settle_reason=%s, realized_value=%s, realized_source=%s "
                 "WHERE contract_id=%s AND model_id=%s AND model_version=%s "
                 "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE)=FALSE "
                 "RETURNING 1) SELECT count(*) FROM upd",
@@ -676,6 +679,7 @@ class AlphaEventLedger:
                     settled_at,
                     str(settle_reason),
                     realized_value,
+                    json.dumps(realized_source, sort_keys=True) if realized_source else None,
                     str(contract_id),
                     str(model_id),
                     int(model_version),
@@ -888,6 +892,9 @@ class AlphaEventLedger:
             cap_strike,
             bool(is_backtest),
             bool(record_only),
+            json.dumps(meta["weather_target"], sort_keys=True)
+            if meta.get("weather_target")
+            else None,
         )
 
         db = self._db
@@ -1105,6 +1112,7 @@ class AlphaEventLedger:
             reason,
             ttr_hours,
             realized_value,
+            json.dumps(event.realized_source, sort_keys=True) if event.realized_source else None,
         )
 
         prediction_id = getattr(event, "prediction_id", None)
@@ -1129,7 +1137,8 @@ class AlphaEventLedger:
                 "UPDATE alpha_event_ledger SET "
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
                 "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
-                "settle_reason=%s, time_to_resolution_hours=%s, realized_value=%s "
+                "settle_reason=%s, time_to_resolution_hours=%s, "
+                "realized_value=%s, realized_source=%s "
                 "WHERE prediction_id=%s " + open_clause + "RETURNING prediction_id",
                 (*settle_fields, prediction_id),
             )
@@ -1144,7 +1153,8 @@ class AlphaEventLedger:
                 "UPDATE alpha_event_ledger SET "
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
                 "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
-                "settle_reason=%s, time_to_resolution_hours=%s, realized_value=%s "
+                "settle_reason=%s, time_to_resolution_hours=%s, "
+                "realized_value=%s, realized_source=%s "
                 "WHERE model_id=%s AND model_version=%s AND contract_id=%s "
                 "AND predicted_at=%s " + open_clause + "RETURNING prediction_id",
                 (

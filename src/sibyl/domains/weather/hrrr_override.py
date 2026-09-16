@@ -12,7 +12,6 @@ Usage:
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -81,6 +80,10 @@ class HRRROverrideStrategy(TradingStrategy):
         metadata = self._registry.parse_contract(contract_id)
         if metadata is None or metadata.domain != "weather":
             return []
+        from sibyl.domains.weather.contract_geometry import eligible
+
+        if not eligible(metadata, contract_id):
+            return []
         if metadata.contract_type not in ("daily_high", "daily_low"):
             return []
 
@@ -94,7 +97,7 @@ class HRRROverrideStrategy(TradingStrategy):
             context = plugin.get_prediction_context(metadata)
 
         prediction = model.predict_full(contract_id, metadata, **context)
-        if prediction is None:
+        if prediction is None or prediction.get("confidence", 1.0) <= 0:
             return []
 
         # Lead time filter
@@ -108,7 +111,6 @@ class HRRROverrideStrategy(TradingStrategy):
             return []
 
         # Compare HRRR vs GFS
-        threshold = metadata.extra.get("threshold", 0)
         if metadata.contract_type == "daily_high":
             hrrr_temp = getattr(hrrr, "forecast_high_f", None)
             gfs_temp = context.get("forecast_high_f")
@@ -134,13 +136,11 @@ class HRRROverrideStrategy(TradingStrategy):
         base_prob = prediction.get("probability", 0.5)
 
         # CDF-based probability from HRRR forecast
-        z_hrrr = (threshold - hrrr_temp) / max(sigma, 0.1)
-        if metadata.contract_type == "daily_high":
-            # P(high > threshold) = 1 - Phi(z) = erfc(z/sqrt(2))/2
-            hrrr_prob = 0.5 * math.erfc(z_hrrr / math.sqrt(2.0))
-        else:
-            # P(low < threshold) = Phi(z)
-            hrrr_prob = 0.5 * math.erfc(-z_hrrr / math.sqrt(2.0))
+        from sibyl.domains.weather.contract_geometry import normal_probability
+
+        hrrr_prob = normal_probability(metadata, float(hrrr_temp), max(sigma, 0.1))
+        if hrrr_prob is None:
+            return []
 
         # Blend: HRRR dominates
         w = self._config.hrrr_weight
@@ -202,10 +202,12 @@ class HRRROverrideStrategy(TradingStrategy):
                 quantity=quantity,
                 price_cents=entry.price_cents,
                 edge_cents=edge,
-                model_prob=blended_prob,
+                model_prob=blended_prob if side == Side.YES else 1.0 - blended_prob,
                 confidence=prediction.get("confidence", 0.5),
                 strategy=self.name,
+                domain="weather",
                 metadata={
+                    "forecast_prob": blended_prob,
                     "hrrr_override": True,
                     "hrrr_temp": hrrr_temp,
                     "gfs_temp": gfs_temp,

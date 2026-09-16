@@ -82,6 +82,10 @@ class CycleSniperStrategy(TradingStrategy):
         metadata = self._registry.parse_contract(contract_id)
         if metadata is None or metadata.domain != "weather":
             return []
+        from sibyl.domains.weather.contract_geometry import eligible
+
+        if not eligible(metadata, contract_id):
+            return []
 
         # Cooldown check
         now = datetime.now(UTC)
@@ -99,7 +103,7 @@ class CycleSniperStrategy(TradingStrategy):
             context = plugin.get_prediction_context(metadata)
 
         prediction = model.predict_full(contract_id, metadata, **context)
-        if prediction is None:
+        if prediction is None or prediction.get("confidence", 1.0) <= 0:
             return []
 
         # Compute cycle advantage
@@ -188,10 +192,12 @@ class CycleSniperStrategy(TradingStrategy):
                 quantity=quantity,
                 price_cents=entry.price_cents,
                 edge_cents=int(total_edge),
-                model_prob=prob,
+                model_prob=prob if side == Side.YES else 1.0 - prob,
                 confidence=prediction.get("confidence", 0.5),
                 strategy=self.name,
+                domain="weather",
                 metadata={
+                    "forecast_prob": prob,
                     "cycle_bonus_cents": cycle_bonus,
                     "base_edge_cents": base_edge,
                     "city": city,

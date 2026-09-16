@@ -55,8 +55,8 @@ _FX_PREFIX = "FX-"
 #
 #   Legacy:    KXHIGH-26JAN15-CHI-T35           (city as standalone segment)
 #   Compact:   KXHIGHNY-26MAY10-T79             (city merged into prefix)
-#              KXHIGHDEN-26MAY09-B72.5          (city merged, 'B' = below
-#                                                threshold, decimal allowed)
+#              KXHIGHDEN-26MAY09-B72.5          (city merged, market identifier;
+#                                                comparator requires venue metadata)
 #
 # Both forms must parse — the live Kalshi market scanner (sampled
 # 2026-05-10 via paper-weather journal) emits the compact form
@@ -172,6 +172,16 @@ class WeatherContractParser(ContractParser):
         # Tag ForecastEx exchange if FX- prefix was present
         if result is not None and raw_id.upper().startswith(_FX_PREFIX):
             result.extra["exchange"] = "forecastex"
+        if result is not None:
+            from sibyl.domains.weather.contract_geometry import get_target, requires_verified_target
+
+            if requires_verified_target(raw_id):
+                target = get_target(raw_id)
+                result.extra["geometry_status"] = "verified" if target else "unverified"
+                if target is not None:
+                    result.extra["weather_target"] = target.to_dict()
+            else:
+                result.extra["geometry_status"] = "legacy_threshold"
         return result
 
     @staticmethod
@@ -218,10 +228,9 @@ class WeatherContractParser(ContractParser):
 
         Groups: 1=city, 2=yy, 3=mon_str, 4=dd, 5=direction (T|B), 6=threshold.
         Threshold may be decimal in the ``B`` (below) variant; coerce to
-        float and preserve as int when the value is exactly integral so
-        downstream consumers that expect ``int`` for the legacy form still
-        work. ``direction`` ('T'==at-or-above, 'B'==below) is preserved in
-        ``extra`` so the threshold-arb / harvester strategies can branch.
+        float and preserve as int when integral. The suffix/direction is
+        structural only: B can mean a bounded interval and T either tail.
+        Actionable probabilities require the verified venue target snapshot.
         """
         city = m.group(1).upper()
         year, target_date = self._parse_date(

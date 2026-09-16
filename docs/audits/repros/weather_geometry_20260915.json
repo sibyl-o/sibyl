@@ -1,0 +1,19 @@
+{
+  "contract_id": "KXHIGHCHI-26JUN16-B75.5",
+  "official_rule": "Reported Chicago Midway daily high is 75 to 76 degrees F",
+  "source": "https://kalshi.com/markets/KXHIGHCHI",
+  "parser_direction": "B",
+  "prediction_at_50f": 0.99,
+  "settlements_at_50f": [
+    [
+      "KXHIGHCHI-26JUN16-B75.5",
+      true,
+      50.0
+    ]
+  ],
+  "required_yes_at_50f": false,
+  "configured_chicago_station": "KORD",
+  "event_risk_group_depends_on_structural_parser": "WX:DAILY_HIGH:2026-06-16:CHI",
+  "false_cumulative_arbitrage_opportunities": 1,
+  "hrrr_signals_after_zero_confidence_model_stub": 1
+}

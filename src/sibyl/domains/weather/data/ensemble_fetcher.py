@@ -62,6 +62,7 @@ class EnsembleForecast:
     # Timezone-basis marker (#20): stamped by _save_cache, REQUIRED by
     # _load_cache; "" = legacy pre-2026-08-01 UTC-day cache file (refused).
     tz_basis: str = ""
+    location_basis: str = ""
 
 
 class EnsembleFetcher:
@@ -174,7 +175,11 @@ class EnsembleFetcher:
                             vals.append(v)
             return vals
 
-        result = EnsembleForecast(city=city, target_date=target_date)
+        from sibyl.domains.weather.data.openmeteo_fetcher import forecast_location_basis
+
+        result = EnsembleForecast(
+            city=city, target_date=target_date, location_basis=forecast_location_basis(city)
+        )
 
         # Temperature high
         highs = _get_members("temperature_2m_max")
@@ -237,6 +242,10 @@ class EnsembleFetcher:
             parsed = EnsembleForecast(**raw)
             # #20 fail-closed basis gate (see station_tz.TZ_BASIS_STATION_LOCAL).
             if parsed.tz_basis != TZ_BASIS_STATION_LOCAL:
+                return None
+            from sibyl.domains.weather.data.openmeteo_fetcher import forecast_location_basis
+
+            if parsed.location_basis != forecast_location_basis(city):
                 return None
             parsed.tz_basis = ""  # normalize: marker is a FILE property, so a
             # loaded object equals its live-fetched twin (panel: consumers that

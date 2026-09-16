@@ -220,10 +220,9 @@ def create_settlement_subscribers(
                 exc_info=True,
             )
 
-    # Weather Bayesian (city, season) bias online updates. Needs plugin (parser)
-    # + model (forecast-temp cache) like economics; the realized temp is fetched
-    # from NWS at settle time. Off the hot path, fail-soft, persists the evolved
-    # bias posteriors so seasonal learning survives a restart.
+    # Legacy synthetic weather bias updates retain the observation adapter.
+    # Compact venue updates remain disabled pending durable scalar-observation
+    # identity and a mutable-state/version contract (no per-strike overcount).
     if "weather" in domain_names:
         try:
             from sibyl.domains.weather.bayesian_update_subscriber import (
@@ -1788,6 +1787,9 @@ async def _discover_weather_contracts() -> list[str]:
                 eticker = ev.get("event_ticker", "")
                 markets = await _wc.get_markets(event_ticker=eticker, limit=10)
                 for m in markets:
+                    from sibyl.domains.weather.contract_geometry import register_market
+
+                    register_market(m)
                     t = m.get("ticker", "")
                     if t:
                         found.append(t)
@@ -3032,6 +3034,7 @@ def _compose_settlers(settlers: list[Callable[..., Any]]) -> Callable[[set[str]]
             result = s(position_ids)
             out.extend(result)
             pending.update(getattr(result, "pending", ()))
+            out.provenance.update(getattr(result, "provenance", {}))
         out.pending = frozenset(pending)
         return out
 
@@ -5687,83 +5690,13 @@ def _make_nfl_settler(db=None):
 # Open-Meteo / NWS fetchers are async. The settler runs inside
 # asyncio.to_thread (live_trader.py:_settle_expired), so a worker
 # thread has no running event loop — asyncio.run() is safe per call.
-def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
-    """Settler for expired Kalshi / ForecastEx weather contracts.
+def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None, market_fetcher=None):
+    """Resolve compact venue contracts from final exchange results.
 
-    Resolves the four mechanically-decidable types against NWS
-    observed weather:
-
-      * daily_high  → observed_high_f vs threshold
-      * daily_low   → observed_low_f  vs threshold
-      * precipitation → precipitation_in vs threshold
-      * snowfall      → snowfall_in vs threshold
-
-    Wind contracts (KXWIND) skip — NWS doesn't surface a daily-max
-    wind. Skipping is honest: returning the wrong outcome would
-    poison the flywheel.
-
-    Returns a function: (position_ids: set[str]) -> SettlementBatch of
-    (contract_id, outcome, realized_value) where the 3rd element is the true
-    observed scalar (NWS value) for CRPS scoring (ADR-021 #52-weather); the
-    generic settler consumer reads it positionally and tolerates the legacy
-    2-tuple from other domains.
-
-    ``pending`` carries the ids whose STATION-LOCAL day has not closed yet, and
-    it is not decoration. ``_sweep_forecast_domain`` dead-letters a contract the
-    settler leaves unresolved for ``_FORECAST_DEAD_LETTER_MISSES`` (3)
-    CONSECUTIVE sweeps — "excluded from settler calls until restart" — and
-    ``open_forecast_rows_for_domain`` returns EVERY open row, not a window near
-    expiry. A contract is therefore attempted from the moment it is recorded,
-    which for a target date a week out means it is unresolvable for a week, and
-    at ``paper_weather.toml``'s 300-second poll (that value as of this writing)
-    three sweeps is fifteen minutes. A plain list spends every one of those
-    declines as a miss. Naming them PENDING is what ``SettlementBatch`` exists
-    for — PR #2162 added it after the identical shape in the Fed settler, and
-    ``live_trader.SettlementBatch``'s own docstring records the outcome:
-    "'Settled wrong' had become 'never settled'".
-
-    The honest causality, since an earlier draft of this paragraph got it wrong:
-    the hazard PREDATES the station-local gate and is not meaningfully deepened
-    by it. The cliff is at sweep three — fifteen minutes after a row enters the
-    open set — and both the old UTC gate and the new one decline for far longer
-    than that, so adding |station offset| + margin to the wait cannot deepen a
-    cliff already hit. What the station-local gate changes is which thin cohort
-    survives it: under the UTC gate, rows recorded within fifteen minutes of UTC
-    midnight; under this one, rows recorded within fifteen minutes of local
-    midnight + margin. The fix stands on its own merits, and this PR is the
-    occasion for it rather than the cause.
-
-    Which declines are PENDING, and which are not — the list is exhaustive on
-    purpose, because "declines are covered" would overstate it:
-
-      * ``closed is False`` (day still running) — PENDING. The truth arrives on
-        a schedule nothing can stop.
-      * ``closed is None`` (station zone unresolvable) — NOT pending, therefore
-        a miss. It is not "not yet", and ``city_timezone`` is ``@cache``d so the
-        None persists for the process lifetime. Consequence, stated rather than
-        left to be discovered: after three sweeps those ids are dead-lettered,
-        which removes them from ``attempted``, which means the warning below
-        STOPS FIRING and a whole-domain tzdata failure reads as a quiet empty
-        window. That is a known, recorded trade-off, not an oversight — a
-        construction-time probe over ``CITY_STATIONS`` is the real fix and is a
-        follow-up.
-      * unparseable id / unsupported type / unknown city / unparseable date —
-        NOT pending, and correctly so: the settler will never resolve them.
-      * a CLOSED day whose observation fetch yields nothing — NOT pending, which
-        is unchanged from before this PR and is the one entry in this list that
-        arguably should change. It needs the fetcher to distinguish "outage"
-        from "no such observation" first; follow-up.
-
-    ``now_fn`` exists so the settlement gate's TIME LOGIC can be verified. Its
-    clock was ``datetime.now(UTC)`` read inline, which meant no test could place
-    the sweep at a chosen instant — and the defect this gate exists to fix
-    (settling |station offset| hours before the local day ended) is invisible at
-    any instant a test does not choose. A time gate that cannot be pinned is a
-    time gate whose logic is unverifiable, so the seam is part of the fix.
-    Production passes nothing and gets ``datetime.now(UTC)``. It is KEYWORD-ONLY:
-    the sibling ``_make_nfl_settler(db=None)`` takes a db handle first
-    positionally, so a caller writing ``_make_weather_settler(db)`` by analogy
-    would otherwise bind a database to the clock.
+    Compact contracts never use METAR extrema as final climate-report truth.
+    Their optional scalar evidence carries the exact rule/station/product basis.
+    Legacy synthetic and ForecastEx threshold contracts retain the separate
+    station-local observation path. Pending venue outcomes/outages remain retryable.
     """
     import asyncio
     from datetime import UTC, datetime
@@ -5834,6 +5767,25 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
         # Ids whose station-local day is still running — see the PENDING
         # paragraph in this factory's docstring. Not a miss, not a settlement.
         pending: set[str] = set()
+        from sibyl.domains.weather.contract_geometry import requires_verified_target
+        from sibyl.domains.weather.settlement import fetch_market_snapshots, resolve_markets
+
+        compact = {cid for cid in position_ids if requires_verified_target(cid)}
+        ready = set()
+        for cid in compact:
+            meta = parser.parse(cid)
+            if meta is None:
+                continue
+            city = normalize_city(meta.extra.get("city"))
+            td = date.fromisoformat(meta.extra["target_date"])
+            if city and local_day_has_closed(city, td, now=swept_at) is False:
+                pending.add(cid)
+            else:
+                ready.add(cid)
+        verified = resolve_markets(ready, market_fetcher or fetch_market_snapshots)
+        settlements.extend(verified.items)
+        pending.update(verified.pending)
+        provenance = verified.provenance
         # One warning per (city, target_date) per sweep, not per contract: a city
         # whose zone stops resolving has every open strike in `position_ids`, and
         # a per-contract line turns one broken instrument into hundreds of
@@ -5844,7 +5796,7 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
         # incurs at most one NWS round-trip even when multiple strikes
         # share an observation.
         grouped: dict[tuple[str, str], list] = {}
-        for cid in position_ids:
+        for cid in set(position_ids) - compact:
             meta = parser.parse(cid)
             if meta is None:
                 continue
@@ -5906,7 +5858,7 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
             grouped.setdefault((city, target_date), []).append((cid, meta))
 
         if not grouped:
-            return SettlementBatch(settlements, pending=pending)
+            return SettlementBatch(settlements, pending=pending, provenance=provenance)
 
         fetcher = NWSFetcher()
 
@@ -5935,7 +5887,7 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
             # No event loop / nested loop. Surface as a warning and skip;
             # the next cycle's worker thread will retry.
             logger.warning("weather_settler: asyncio.run failed", exc_info=True)
-            return SettlementBatch(settlements, pending=pending)
+            return SettlementBatch(settlements, pending=pending, provenance=provenance)
 
         for (city, target_date), entries in grouped.items():
             obs = observations.get((city, target_date))
@@ -5956,7 +5908,7 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
                 observed = _observed_value(meta.contract_type, obs)
                 settlements.append((cid, outcome, observed))
 
-        return SettlementBatch(settlements, pending=pending)
+        return SettlementBatch(settlements, pending=pending, provenance=provenance)
 
     return _settle
 

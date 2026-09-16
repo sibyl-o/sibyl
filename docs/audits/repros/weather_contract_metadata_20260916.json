@@ -1,0 +1,16 @@
+{
+  "retrieved_at_utc": "2026-09-16T05:39:23.759549+00:00",
+  "source": "https://api.elections.kalshi.com/trade-api/v2/historical/markets/KXHIGHCHI-26JUN16-B75.5",
+  "raw_response_sha256": "9abec807072e7c589010fca16b4d2aa3d313233d9bb3cb66bea7411711fb6e18",
+  "market": {
+    "ticker": "KXHIGHCHI-26JUN16-B75.5",
+    "event_ticker": "KXHIGHCHI-26JUN16",
+    "strike_type": "between",
+    "floor_strike": 75,
+    "cap_strike": 76,
+    "expiration_value": "77.00",
+    "result": "no"
+  },
+  "rules_summary": "Daily maximum at Chicago Midway, Illinois, for June 16, 2026. Final NWS daily climatological report supplies the value. YES covers 75 through 76 degrees Fahrenheit.",
+  "capture_scope": "Selected factual fields and a paraphrased rule; not the complete response or a general rule for every weather market."
+}

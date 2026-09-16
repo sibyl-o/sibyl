@@ -152,6 +152,12 @@ async def _fetch_public_quote(
     if resp.status_code != 200:
         return None
     market = (resp.json() or {}).get("market") or {}
+    from sibyl.domains.weather.contract_geometry import register_market, requires_verified_target
+
+    if requires_verified_target(contract_id):
+        if market.get("ticker") != contract_id:
+            return None
+        register_market(market, source=str(resp.url))
     # Reuse the scanner's cents/dollar-string field normalization.
     from sibyl.exchanges.kalshi.schemas import parse_market_listing
     from sibyl.markets.paper_client import two_sided_quote_ok

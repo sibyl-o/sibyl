@@ -183,6 +183,9 @@ class TestEnsembleCaching:
                 n_members=31,
                 temp_high_mean=35.0,
             )
+            from sibyl.domains.weather.data.openmeteo_fetcher import forecast_location_basis
+
+            ef.location_basis = forecast_location_basis("CHI")
             fetcher._save_cache(ef)
             loaded = fetcher._load_cache("CHI", "2026-01-15")
             assert loaded is not None

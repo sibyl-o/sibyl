@@ -1417,6 +1417,13 @@ _CRPS_LEDGER_SELECT = (
     "ORDER BY settled_at NULLS LAST"
 )
 
+# Corrected cohorts read both row kinds, then score them independently. Old NULL
+# target rows cannot occupy the window or be reinterpreted by ticker parsing.
+_VERIFIED_WEATHER_LEDGER_SELECT = _CRPS_LEDGER_SELECT.replace(
+    "horizon_bucket, realized_value,",
+    "horizon_bucket, realized_value, weather_target, realized_source, record_only,",
+).replace("AND COALESCE(record_only, FALSE) = FALSE ", "AND weather_target IS NOT NULL ")
+
 # Weather-CRPS series row. Same idempotent-on-the-settlement-set longitudinal contract
 # as ``_SERIES_INSERT`` (``window_anchor`` in the natural key, migration 041), now with
 # ``metric`` ALSO in the natural key (migration 046) so the per-metric families
@@ -2659,6 +2666,7 @@ class ScoreboardSubscriber:
         OTHER complete events must not write a premature/redundant point.
         """
         from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+        from sibyl.domains.weather.contract_geometry import requires_verified_target
         from sibyl.domains.weather.parser import WeatherContractParser
         from sibyl.monitoring.weather_crps import (
             compute_weather_crps_scoreboard,
@@ -2666,6 +2674,9 @@ class ScoreboardSubscriber:
         )
 
         cid = getattr(event, "contract_id", "") or ""
+        if requires_verified_target(cid):
+            self._on_verified_weather_settlement(event, db, domain, model_id, model_version)
+            return
         try:
             meta = WeatherContractParser().parse(cid)
             eid = scalar_bracket_event_id(cid)
@@ -2797,6 +2808,77 @@ class ScoreboardSubscriber:
                 n_incomplete,
                 result.n_events,
             )
+
+    def _on_verified_weather_settlement(
+        self,
+        event: SettlementEvent,
+        db: _DbLike,
+        domain: str,
+        model_id: str,
+        model_version: int,
+    ) -> None:
+        """Score frozen interval partitions; separate product and baseline cohorts."""
+        from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+        from sibyl.domains.weather.contract_geometry import WeatherTarget
+        from sibyl.domains.weather.parser import WeatherContractParser
+        from sibyl.monitoring.weather_crps import weather_crps_sidecar_record
+        from sibyl.monitoring.weather_partition_scoreboard import (
+            compute_verified_weather_scoreboard,
+        )
+
+        meta = WeatherContractParser().parse(event.contract_id)
+        eid = scalar_bracket_event_id(event.contract_id)
+        if meta is None or eid is None:
+            return
+        rows = db.fetch_all_dicts(
+            _VERIFIED_WEATHER_LEDGER_SELECT,
+            (
+                model_id,
+                model_version,
+                domain,
+                model_id,
+                model_version,
+                domain,
+                int(self._config.scalar_window_events),
+            ),
+        )
+        products: set[str] = set()
+        for row in rows:
+            try:
+                target = WeatherTarget.from_snapshot(row.get("weather_target") or {})
+            except (TypeError, ValueError):
+                continue
+            if target.metric == meta.contract_type:
+                products.add(target.product)
+        for product in sorted(products):
+            for record_only in (False, True):
+                # Baselines are observation skill, never selected-strategy evidence.
+                result = compute_verified_weather_scoreboard(
+                    rows,
+                    model_id=model_id,
+                    model_version=model_version,
+                    domain=domain,
+                    metric=meta.contract_type,
+                    product=product,
+                    record_only=record_only,
+                    window_days=self._config.window_days,
+                    bootstrap_n=self._config.bootstrap_n,
+                    bootstrap_seed=self._config.bootstrap_seed,
+                    confidence=self._config.confidence,
+                    n_bins=self._config.n_bins,
+                )
+                key = repr((domain, model_id, model_version, result.metric, eid))
+                if key in self._scored_events:
+                    continue
+                scored = set(result.health.get("scored_event_ids") or ())
+                if eid not in scored or result.n_events < self._config.min_observations:
+                    continue
+                self._persist_crps_series(db, result)
+                self._append_sidecar(domain, weather_crps_sidecar_record(result))
+                self._scored_events.update(
+                    repr((domain, model_id, model_version, result.metric, e)) for e in scored
+                )
+                self.computed += 1
 
     def _persist_crps_series(self, db: _DbLike, result: WeatherCrpsResult) -> None:
         """Persist a CRPS series row (migration-046 ``crps`` columns). ``n_observations``

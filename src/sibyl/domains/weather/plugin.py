@@ -67,6 +67,16 @@ class WeatherDomainPlugin(DomainPlugin):
         falling back to static config values for backward compatibility.
         """
         ctx: dict[str, Any] = {}
+        from sibyl.domains.weather.contract_geometry import requires_verified_target
+        from sibyl.domains.weather.data.openmeteo_fetcher import forecast_location_basis
+
+        verified_required = requires_verified_target(metadata.raw_id)
+
+        def usable_grid(forecast: Any, city: str) -> bool:
+            return forecast is not None and (
+                not verified_required
+                or getattr(forecast, "location_basis", "") == forecast_location_basis(city)
+            )
 
         # Try forecast service first (production path)
         if self._forecast_service is not None:
@@ -78,7 +88,7 @@ class WeatherDomainPlugin(DomainPlugin):
             city = normalize_city(raw_city)
             if city and target_date:
                 forecast = self._forecast_service.get_forecast(city, target_date)
-                if forecast is not None:
+                if forecast is not None and usable_grid(forecast, city):
                     ctx["forecast_high_f"] = forecast.forecast_high_f
                     ctx["forecast_low_f"] = forecast.forecast_low_f
                     ctx["forecast_date"] = forecast.forecast_date
@@ -102,18 +112,21 @@ class WeatherDomainPlugin(DomainPlugin):
                     ctx["et0_evapotranspiration_mm"] = forecast.et0_evapotranspiration_mm
                     # Ensemble data
                     ensemble = self._forecast_service.get_ensemble(city, target_date)
-                    if ensemble is not None:
+                    if usable_grid(ensemble, city):
                         ctx["ensemble"] = ensemble
                     # ECMWF data for consensus features
                     ecmwf = self._forecast_service.get_ecmwf(city, target_date)
-                    if ecmwf is not None:
+                    if usable_grid(ecmwf, city):
                         ctx["ecmwf"] = ecmwf
                     # HRRR 3km data for short-range contracts
                     hrrr = self._forecast_service.get_hrrr(city, target_date)
-                    if hrrr is not None:
+                    if usable_grid(hrrr, city):
                         ctx["hrrr"] = hrrr
                     return ctx
 
+        # A static city forecast has no station provenance for a venue contract.
+        if verified_required:
+            return ctx
         # Fallback: static config values (tests, manual usage)
         if "forecast_high_f" in self._config:
             ctx["forecast_high_f"] = self._config["forecast_high_f"]

@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 CITY_STATIONS: dict[str, str] = {
     "ATL": "KATL",
     "BOS": "KBOS",
-    "CHI": "KORD",
+    "CHI": "KMDW",
     "DCA": "KDCA",
     "DEN": "KDEN",
     "DFW": "KDFW",

@@ -578,7 +578,12 @@ class TestNFLSettler:
 # ---------------------------------------------------------------------
 
 
-class TestWeatherSettler:
+class TestLegacyWeatherSettler:
+    """Synthetic threshold contracts retain the explicit observation-based adapter.
+
+    Real compact venue targets use the authoritative settlement suite instead.
+    """
+
     @staticmethod
     def _patch_fetch(monkeypatch, observation_map):
         from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
@@ -601,7 +606,7 @@ class TestWeatherSettler:
         from sibyl.domains.weather.data.nws_fetcher import ObservationData
 
         kalshi_date, iso = self._past_date_str(7)
-        cid = f"KXHIGHNYC-{kalshi_date}-T79"
+        cid = f"KXHIGH-{kalshi_date}-NYC-T79"
         obs = ObservationData(
             city="NYC",
             target_date=iso,
@@ -616,11 +621,11 @@ class TestWeatherSettler:
         # ADR-021 #52-weather: settler now carries the observed scalar (NWS high=82.0).
         assert settle({cid}) == [(cid, True, 82.0)]
 
-    def test_daily_low_below_threshold_compact_b(self, monkeypatch):
+    def test_daily_low_legacy_t_threshold(self, monkeypatch):
         from sibyl.domains.weather.data.nws_fetcher import ObservationData
 
         kalshi_date, iso = self._past_date_str(8)
-        cid = f"KXLOWDEN-{kalshi_date}-B38.5"
+        cid = f"KXLOW-{kalshi_date}-DEN-T38"
         obs = ObservationData(
             city="DEN",
             target_date=iso,
@@ -631,9 +636,9 @@ class TestWeatherSettler:
         )
         self._patch_fetch(monkeypatch, {("DEN", iso): obs})
         settle = factory_mod._make_weather_settler()
-        # observed_low (35) < threshold (38.5) AND direction="B" → favorable=True;
+        # The legacy settler keeps its explicit T (above) convention;
         # the observed scalar (35.0) rides along as the 3rd element (CRPS realized y).
-        assert settle({cid}) == [(cid, True, 35.0)]
+        assert settle({cid}) == [(cid, False, 35.0)]
 
     def test_skips_future_target_date(self, monkeypatch):
         """target_date >= today → settler must not even fetch."""
@@ -649,21 +654,17 @@ class TestWeatherSettler:
 
         # Target date in the far future relative to wall-clock "now".
         future_date = (datetime.now(UTC) + timedelta(days=14)).strftime("%y%b%d").upper()
-        cid = f"KXHIGHNYC-{future_date}-T70"
+        cid = f"KXHIGH-{future_date}-NYC-T70"
         settle = factory_mod._make_weather_settler()
         assert settle({cid}) == []
         assert called["n"] == 0
 
-    def test_compact_city_code_normalizes_and_settles(self, monkeypatch):
-        """The 2026-07-16 NY wedge: real Kalshi tickers embed COMPACT city codes
-        (KXHIGHNY -> parser city 'NY'), but CITY_STATIONS is keyed canonical
-        ('NYC'). Pre-fix the settler gated on the raw code and silently skipped
-        every non-canonical city forever — NY sat at 678 open legs / 0 settled
-        (the fleet's only measurement-health FAIL) while DEN settled fine."""
+    def test_legacy_short_city_code_normalizes_and_settles(self, monkeypatch):
+        """Legacy NY aliases still normalize to the observation fetcher's NYC key."""
         from sibyl.domains.weather.data.nws_fetcher import ObservationData
 
         kalshi_date, iso = self._past_date_str(5)
-        cid = f"KXHIGHNY-{kalshi_date}-T79"  # REAL series form, compact 'NY'
+        cid = f"KXHIGH-{kalshi_date}-NY-T79"  # Legacy form with the short NY alias
         obs = ObservationData(
             city="NYC",
             target_date=iso,
@@ -679,19 +680,15 @@ class TestWeatherSettler:
 
     @pytest.mark.parametrize("city", ["CHI", "LAX", "MIA", "DEN"])
     def test_canonical_city_codes_pass_through_and_settle(self, monkeypatch, city):
-        """Kalshi's current series use canonical codes (KXHIGHCHI/LAX/MIA);
-        they must pass through normalize_city unchanged — and DEN, the one
-        city that settled correctly pre-fix, must not regress. The fetch stub
-        records its call args to prove the fetcher receives the canonical key
-        for the right date."""
+        """Legacy city keys pass through to their explicit observation adapter."""
         from sibyl.domains.weather.data.nws_fetcher import ObservationData
 
         kalshi_date, iso = self._past_date_str(6)
-        cid = f"KXHIGH{city}-{kalshi_date}-B88.5"
+        cid = f"KXHIGH-{kalshi_date}-{city}-T88"
         obs = ObservationData(
             city=city,
             target_date=iso,
-            observed_high_f=86.0,  # below 88.5, direction B -> YES
+            observed_high_f=86.0,  # legacy daily_high means above 88 -> NO
             observed_low_f=70.0,
             precipitation_in=None,
             snowfall_in=None,
@@ -709,13 +706,11 @@ class TestWeatherSettler:
         monkeypatch.setattr(NWSFetcher, "fetch_observation", _fake, raising=True)
         monkeypatch.setattr(NWSFetcher, "close", _close, raising=True)
         settle = factory_mod._make_weather_settler()
-        assert settle({cid}) == [(cid, True, 86.0)]
+        assert settle({cid}) == [(cid, False, 86.0)]
         assert calls == [(city, iso)]
 
     def test_live_but_unmapped_city_skips_without_fetch(self, monkeypatch):
-        """KXHIGHAUS is live on Kalshi but deliberately unmapped (settlement
-        station unverified — Austin settles on Camp Mabry, not the airport).
-        normalize_city('AUS') -> None must skip without fetching, never guess."""
+        """An unmapped legacy station must not guess an observation source."""
         from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
 
         async def _fake(self, city, target_date):  # noqa: ARG001
@@ -723,7 +718,7 @@ class TestWeatherSettler:
 
         monkeypatch.setattr(NWSFetcher, "fetch_observation", _fake, raising=True)
         past = (datetime.now(UTC) - timedelta(days=3)).strftime("%y%b%d").upper()
-        cid = f"KXHIGHAUS-{past}-T100"
+        cid = f"KXHIGH-{past}-AUS-T100"
         settle = factory_mod._make_weather_settler()
         assert settle({cid}) == []
 
@@ -738,7 +733,7 @@ class TestWeatherSettler:
 
         # Use a past date so the today-gate doesn't short-circuit first.
         past = (datetime.now(UTC) - timedelta(days=3)).strftime("%y%b%d").upper()
-        cid = f"KXHIGHZZZ-{past}-T70"
+        cid = f"KXHIGH-{past}-ZZZ-T70"
         settle = factory_mod._make_weather_settler()
         assert settle({cid}) == []
 

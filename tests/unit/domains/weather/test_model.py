@@ -175,10 +175,8 @@ class TestDailyHighPrediction:
 class TestContractDirection:
     """The parsed T/B direction — not the high/low metric — decides P(YES).
 
-    A Kalshi high-temp market lists both an above (T) and a below (B) contract on
-    the same threshold. Before this fix predict_full branched only on the metric
-    (daily_high→P(high>thr)), so every below (B) contract recorded the inverted
-    (exceedance) probability as its YES prob.
+    Synthetic callers can provide an explicit threshold direction. Real compact
+    Kalshi contracts instead use the verified rule projection tests.
     """
 
     def test_above_and_below_are_complementary_sides(
@@ -189,8 +187,8 @@ class TestContractDirection:
         above = _meta(city="CHI", threshold=35)  # no direction → daily_high default T
         below = _meta(city="CHI", threshold=35)
         below.extra["direction"] = "B"
-        r_above = model.predict_full("KXHIGHCHI-26JAN15-T35", above, forecast_high_f=42.0)
-        r_below = model.predict_full("KXHIGHCHI-26JAN15-B35", below, forecast_high_f=42.0)
+        r_above = model.predict_full("KXHIGH-26JAN15-CHI-T35", above, forecast_high_f=42.0)
+        r_below = model.predict_full("KXHIGH-26JAN15-CHI-T35", below, forecast_high_f=42.0)
         # Forecast 42 vs threshold 35: above is likely, below is unlikely.
         assert r_above["probability"] > 0.5
         assert r_below["probability"] < 0.5
@@ -821,7 +819,7 @@ class TestCoherentLadderSeam:
         return ContractMetadata(
             domain="weather",
             contract_type="daily_high",
-            raw_id=f"KXHIGHCHI-26JAN15-{direction}{threshold}",
+            raw_id=f"KXHIGH-26JAN15-CHI-T{threshold:g}",
             extra={
                 "city": "CHI",
                 "target_date": "2026-01-15",

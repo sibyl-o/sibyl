@@ -78,7 +78,7 @@ class TestMETARFetch:
         result = await fetcher.fetch_latest("CHI")
         assert result is not None
         assert result.city == "CHI"
-        assert result.station_id == "KORD"
+        assert result.station_id == "KMDW"
         # 2.2°C = 35.96°F ≈ 36.0
         assert result.temp_f == pytest.approx(36.0, abs=0.1)
         # 24 km/h ≈ 14.9 mph

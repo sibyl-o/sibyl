@@ -51,7 +51,9 @@ LADDER_METRICS = frozenset({"daily_high", "daily_low"})
 
 
 def _key(city: str, target_date: str, contract_type: str) -> tuple[str, str, str]:
-    return (city.upper(), str(target_date), str(contract_type))
+    from sibyl.domains.weather.city_codes import normalize_city
+
+    return (normalize_city(city) or city.upper(), str(target_date), str(contract_type))
 
 
 def register(city: str, target_date: str, contract_type: str, thresholds: list[float]) -> None:
@@ -61,6 +63,7 @@ def register(city: str, target_date: str, contract_type: str, thresholds: list[f
     sorted, deduped) so a caller that streams strikes in batches still ends with
     the complete ladder. No-op for non-ladder metrics.
     """
+    global _GENERATION
     if contract_type not in LADDER_METRICS or not thresholds:
         return
     k = _key(city, target_date, contract_type)
@@ -72,8 +75,9 @@ def register(city: str, target_date: str, contract_type: str, thresholds: list[f
                 merged.add(float(t))
             except (TypeError, ValueError):
                 continue
-        if merged:
+        if merged and sorted(merged) != existing:
             _LADDER[k] = sorted(merged)
+            _GENERATION += 1
 
 
 def get(city: str, target_date: str, contract_type: str) -> list[float] | None:
@@ -138,11 +142,22 @@ def build_from_contracts(contract_ids: list[str]) -> int:
         if not city or not target_date or thr is None:
             continue
         try:
-            groups.setdefault((str(city), str(target_date), ctype), set()).add(float(thr))
+            from sibyl.domains.weather.contract_geometry import get_target, requires_verified_target
+
+            if requires_verified_target(cid):
+                target = get_target(cid)
+                if target is None:
+                    continue
+                points = [t for t in target.cutpoints if t is not None]
+            else:
+                points = [float(thr)]
+            groups.setdefault((str(city), str(target_date), ctype), set()).update(points)
         except (TypeError, ValueError):
             continue
 
-    clear()
-    for (city, target_date, ctype), thrs in groups.items():
-        register(city, target_date, ctype, sorted(thrs))
+    global _GENERATION
+    with _LOCK:
+        _LADDER.clear()
+        _LADDER.update({_key(*key): sorted(thrs) for key, thrs in groups.items()})
+        _GENERATION += 1
     return len(groups)

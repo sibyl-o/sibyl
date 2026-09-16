@@ -75,13 +75,15 @@ def request_timezone(city: str) -> str:
 # City coordinate mapping (Kalshi weather city codes)
 # -------------------------------------------------------------------
 
+# Rule-bound station coordinates: official api.weather.gov/stations fixtures
+# captured 2026-09-16. These select a forecast grid, not settlement truth.
 CITY_COORDS: dict[str, tuple[float, float]] = {
-    "NYC": (40.71, -74.01),
-    "CHI": (41.88, -87.63),
-    "LAX": (33.94, -118.41),
+    "NYC": (40.78333, -73.96667),
+    "CHI": (41.78417, -87.75528),
+    "LAX": (33.93806, -118.38889),
     "DFW": (32.90, -97.04),
-    "DEN": (39.74, -104.99),
-    "MIA": (25.76, -80.19),
+    "DEN": (39.84658, -104.65622),
+    "MIA": (25.79056, -80.31639),
     "PHX": (33.45, -112.07),
     "SEA": (47.61, -122.33),
     "ATL": (33.75, -84.39),
@@ -92,6 +94,12 @@ CITY_COORDS: dict[str, tuple[float, float]] = {
     "SFO": (37.62, -122.38),
     "DCA": (38.85, -77.04),
 }
+
+
+def forecast_location_basis(city: str) -> str:
+    """Version the requested grid coordinates; changing locations invalidates cache."""
+    coords = CITY_COORDS.get(city.upper())
+    return "" if coords is None else f"station_grid_v1:{coords[0]:.5f}:{coords[1]:.5f}"
 
 
 @dataclass
@@ -139,6 +147,8 @@ class ForecastData:
     # refused on read. Live-fetched objects carry "" harmlessly (the marker is
     # a property of the cache FILE, not the in-memory forecast).
     tz_basis: str = ""
+    # Immutable requested grid basis; old city-center caches remain unlabelled.
+    location_basis: str = ""
 
 
 # Common daily variable list for both forecast and historical endpoints
@@ -358,6 +368,10 @@ class OpenMeteoFetcher:
             # marker is a pre-2026-08-01 UTC-day aggregate — refuse (= miss).
             if parsed.tz_basis != TZ_BASIS_STATION_LOCAL:
                 return None
+            from sibyl.domains.weather.data.openmeteo_fetcher import forecast_location_basis
+
+            if parsed.location_basis != forecast_location_basis(city):
+                return None
             parsed.tz_basis = ""  # normalize: marker is a FILE property, so a
             # loaded object equals its live-fetched twin (panel: consumers that
             # diff forecasts must not see a phantom change).
@@ -395,6 +409,7 @@ def _parse_daily_response(
     return ForecastData(
         city=city,
         target_date=target_date,
+        location_basis=forecast_location_basis(city),
         forecast_high_f=_first("temperature_2m_max"),
         forecast_low_f=_first("temperature_2m_min"),
         wind_speed_max_mph=_first("wind_speed_10m_max"),

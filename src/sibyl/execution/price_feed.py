@@ -282,6 +282,15 @@ class WeatherPaperPriceFeed:
         if metadata is None or metadata.domain != "weather":
             return
 
+        from sibyl.domains.weather.contract_geometry import (
+            eligible,
+            normal_probability,
+            requires_verified_target,
+        )
+
+        if not eligible(metadata, contract_id):
+            return
+
         city = metadata.extra.get("city", "")
         target_date = metadata.extra.get("target_date", "")
         threshold = metadata.extra.get("threshold")
@@ -292,7 +301,14 @@ class WeatherPaperPriceFeed:
         if forecast is None:
             return
 
-        prob = self._raw_probability(metadata.contract_type, float(threshold), forecast)
+        if requires_verified_target(contract_id):
+            field = (
+                "forecast_high_f" if metadata.contract_type == "daily_high" else "forecast_low_f"
+            )
+            temp = getattr(forecast, field, None)
+            prob = None if temp is None else normal_probability(metadata, temp, self._RAW_SIGMA_F)
+        else:
+            prob = self._raw_probability(metadata.contract_type, float(threshold), forecast)
         if prob is None:
             return
 

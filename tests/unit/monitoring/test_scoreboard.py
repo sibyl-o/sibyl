@@ -54,6 +54,7 @@ class LedgerScoreboardFakeDb:
         "settle_reason",
         "time_to_resolution_hours",
         "realized_value",  # ADR-021 #52-weather (DECISION 1)
+        "realized_source",
     )
 
     def __init__(self) -> None:

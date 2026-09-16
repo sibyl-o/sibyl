@@ -1,28 +1,14 @@
-"""Settlement subscriber that feeds realized temperatures to the weather expert.
+"""Legacy synthetic weather observation updates; compact venue updates are disabled.
 
-Bridges SettlementBus → WeatherBayesianExpert.on_observation() so the per-(city,
-season) conjugate bias posterior updates online after each weather settlement.
+A climate report is one station/product/day/metric observation. Sibling contract
+settlements and replay cannot each update the same posterior. Compact online
+updates wait for a durable observation identity and a mutable-state/version
+contract that does not invalidate the immutable training-artifact manifest.
+Verified final scalar provenance is supported by scoring, not online activation.
 
-Unlike economics/equities, the weather conjugate update needs the raw TEMPERATURE
-RESIDUAL (observed − forecast), not a binary outcome — and a SettlementEvent
-carries only the binary outcome + predicted_prob. This subscriber closes that gap
-(the "Option A" design):
-
-  - ``predicted`` (the forecast temp) is recovered from the prediction model's
-    feature cache, populated at predict time (WeatherPredictionModel.cache_features).
-  - ``observed`` (the realized high/low) is fetched at settle time from
-    NWSFetcher.fetch_observation — the same ground-truth source the bias and
-    XGBoost trainers already use.
-
-Both inputs are best-effort: a cache miss (e.g. process restarted since predict)
-or an unavailable observation makes the handler a NO-OP rather than guessing. The
-async network fetch is bridged to the synchronous settlement handler and is fully
-fail-soft — a fetch error never breaks the settlement path.
-
-Timing: the bias posterior is a *seasonal* per-(city, season) correction meant to
-accumulate across the season, so a post-settlement update (helping the next
-forecast, not the settled one) is by design. Persistence is throttled so the
-accumulated bias survives a restart.
+The separate legacy synthetic threshold path retains its forecast-cache plus
+observation-fetch behavior. Its artifacts have no verified target manifest and
+cannot serve compact venue predictions.
 """
 
 from __future__ import annotations
@@ -82,6 +68,14 @@ class WeatherBayesianUpdateSubscriber:
         """Handle a weather settlement by updating the (city, season) bias."""
         if event.domain != "weather":
             return
+        from sibyl.domains.weather.contract_geometry import requires_verified_target
+
+        if requires_verified_target(event.contract_id):
+            return
+        # A manifested compact bundle must remain immutable even when a legacy
+        # synthetic settlement reaches the same subscriber instance.
+        if getattr(self._model, "_target_artifact_bases", None):
+            return
         if self._expert is None or not self._expert.is_fitted:
             return
 
@@ -108,15 +102,11 @@ class WeatherBayesianUpdateSubscriber:
         if forecast_temp is None:
             return
 
-        # `observed` = the realized high/low (network; fail-soft -> no-op).
         obs = self._fetch_observation(city, target_date)
         if obs is None:
             return
         observed = obs.observed_high_f if contract_type == "daily_high" else obs.observed_low_f
         if observed is None:
-            logger.debug(
-                "weather bias update skipped: no observed temp for %s/%s", city, target_date
-            )
             return
 
         if not season:

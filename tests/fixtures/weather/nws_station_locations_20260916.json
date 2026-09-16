@@ -1,0 +1,50 @@
+{
+  "retrieved_at": "2026-09-16T16:26:40.538003+00:00",
+  "stations": {
+    "KMDW": {
+      "source": "https://api.weather.gov/stations/KMDW",
+      "name": "Chicago, Chicago Midway Airport",
+      "coordinates": [
+        -87.75528,
+        41.78417
+      ],
+      "timezone": "America/Chicago"
+    },
+    "KNYC": {
+      "source": "https://api.weather.gov/stations/KNYC",
+      "name": "New York City, Central Park",
+      "coordinates": [
+        -73.96667,
+        40.78333
+      ],
+      "timezone": "America/New_York"
+    },
+    "KLAX": {
+      "source": "https://api.weather.gov/stations/KLAX",
+      "name": "Los Angeles, Los Angeles International Airport",
+      "coordinates": [
+        -118.38889,
+        33.93806
+      ],
+      "timezone": "America/Los_Angeles"
+    },
+    "KMIA": {
+      "source": "https://api.weather.gov/stations/KMIA",
+      "name": "Miami, Miami International Airport",
+      "coordinates": [
+        -80.31639,
+        25.79056
+      ],
+      "timezone": "America/New_York"
+    },
+    "KDEN": {
+      "source": "https://api.weather.gov/stations/KDEN",
+      "name": "Denver, Denver International Airport",
+      "coordinates": [
+        -104.65622,
+        39.84658
+      ],
+      "timezone": "America/Denver"
+    }
+  }
+}

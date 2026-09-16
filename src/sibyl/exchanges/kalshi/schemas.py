@@ -509,6 +509,10 @@ def parse_market_listing(data: dict) -> dict:
         # scalar markets: greater/less tails + between brackets). Previously
         # dropped, forcing downstream to (wrongly) re-derive from the ticker.
         "strike_type": data.get("strike_type") or None,
+        # Weather geometry depends on per-market governing rules. Keep them
+        # through discovery; current series metadata can describe a later product.
+        "rules_primary": data.get("rules_primary") or None,
+        "rules_secondary": data.get("rules_secondary") or None,
         "floor_strike": _opt_float(data, "floor_strike"),
         "cap_strike": _opt_float(data, "cap_strike"),
         "result": data.get("result") or None,
