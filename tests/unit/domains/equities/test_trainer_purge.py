@@ -1,6 +1,13 @@
-"""Walk-forward purge-gap tests: no train label window may overlap val."""
+"""Walk-forward purge-gap tests for ``_walk_forward_split``.
+
+Two seams: no train label window may overlap val (the original #954 scope),
+and no val_cal label window may overlap test — which, when the embargo cannot
+satisfy it, must REFUSE rather than return the leaky set (#2185).
+"""
 
 from __future__ import annotations
+
+import re
 
 import numpy as np
 import pandas as pd
@@ -169,8 +176,8 @@ def test_valcal_is_never_returned_label_overlapping_test(cfg):
 
     try:
         _X_train, _X_val_es, X_val_cal, _X_test, *_ = t._walk_forward_split(feature_df, target)
-    except ValueError:
-        return  # refused -> fail-closed, contract held
+    except PurgeInfeasibleError:
+        return  # refused for the RIGHT reason -> fail-closed, contract held
 
     cal_dates = X_val_cal.index.get_level_values("date")
     n_overlap = int((cal_dates >= (test_start - embargo)).sum())
@@ -210,6 +217,16 @@ def test_v7_geometry_refuses_rather_than_keeping_valcal_unpurged():
     assert "353" in msg  # the embargo it could not satisfy
     assert "val_years=1" in msg
     assert "target_horizon_days=252" in msg
+    # The shortfall is advertised as MEASURED, so pin its sign: val_cal's
+    # earliest date sits PAST the cutoff, never before it. Flipping the
+    # subtraction leaves every other assertion in this file green.
+    m = re.search(r"earliest val_cal date is (-?\d+) days PAST the cutoff", msg)
+    assert m is not None, f"shortfall not reported in the refusal: {msg}"
+    assert int(m.group(1)) > 0, (
+        f"shortfall reported as {m.group(1)} — val_cal starts AFTER the cutoff, "
+        f"so the gap must be positive; a negative value means the subtraction is "
+        f"the wrong way round"
+    )
 
 
 def test_purge_infeasible_error_is_a_valueerror():
@@ -279,6 +296,115 @@ def test_walk_forward_split_actually_invokes_the_postcondition(monkeypatch):
     assert seen["cutoff"] == test_start - _embargo(cfg)
     assert seen["n_x"] > 0
     assert seen["n_x"] == seen["n_y"]
+
+
+def test_returned_y_series_match_their_own_x_frames():
+    """The RETURNED tuple is the contract; the post-condition runs before it.
+
+    `_assert_val_cal_purged` verifies the pair it is handed, one line before
+    the return. Swapping `y_val_es` and `y_val_cal` in the return statement
+    therefore passes every check and still hands early stopping and the
+    calibration fit each other's labels — which is precisely the positional
+    miscalibration the post-condition exists to exclude. Nothing else in this
+    file unpacks a y-series, so nothing else can see it.
+    """
+    cfg = EquitiesTrainerConfig(
+        target_horizon_days=20,
+        train_years=2,
+        val_years=1,
+        test_months=6,
+        expanding_window=False,
+    )
+    feature_df, target = _make_panel()
+    t = _trainer(cfg)
+
+    X_train, X_val_es, X_val_cal, X_test, y_train, y_val_es, y_val_cal, y_test = (
+        t._walk_forward_split(feature_df, target)
+    )
+
+    for name, X, y in (
+        ("train", X_train, y_train),
+        ("val_es", X_val_es, y_val_es),
+        ("val_cal", X_val_cal, y_val_cal),
+        ("test", X_test, y_test),
+    ):
+        assert len(X) == len(y), f"{name}: {len(X)} feature rows vs {len(y)} label rows"
+        assert X.index.equals(y.index), f"{name}: labels are not the labels of these rows"
+
+    # ...and the two val halves are ordered: val_es strictly precedes val_cal.
+    assert len(X_val_es) > 0 and len(X_val_cal) > 0
+    assert (
+        X_val_es.index.get_level_values("date").max()
+        < X_val_cal.index.get_level_values("date").min()
+    )
+
+
+def test_postcondition_rejects_equal_length_index_mismatch():
+    """Same length, wrong rows — the case the length check cannot see.
+
+    Dropping ``index.equals`` from the desync guard leaves the rest of this
+    file green, because the other desync test supplies frames of DIFFERENT
+    lengths. The positional zip in the calibration fit does not care about
+    length alone, so this is the shape that actually miscalibrates silently.
+    """
+    dates = pd.bdate_range("2023-01-02", periods=10, tz="UTC")
+    idx = pd.MultiIndex.from_product([("AAA",), dates], names=["ticker", "date"])
+    X = pd.DataFrame({"feat": np.arange(len(idx), dtype=float)}, index=idx)
+    cutoff = pd.Timestamp("2023-06-01", tz="UTC")
+
+    # Same length, disjoint index: labels for a different ticker entirely.
+    other_idx = pd.MultiIndex.from_product([("BBB",), dates], names=["ticker", "date"])
+    y_other = pd.Series(np.zeros(len(other_idx)), index=other_idx, name="fwd_return")
+    assert len(y_other) == len(X)
+
+    with pytest.raises(PurgeInfeasibleError, match="desynchronised"):
+        EquitiesModelTrainer._assert_val_cal_purged(X, y_other, cutoff)
+
+    # Same length, same labels, reversed order — positionally wrong.
+    y_reversed = pd.Series(np.arange(len(idx), dtype=float), index=idx[::-1], name="fwd_return")
+    assert len(y_reversed) == len(X)
+    with pytest.raises(PurgeInfeasibleError, match="desynchronised"):
+        EquitiesModelTrainer._assert_val_cal_purged(X, y_reversed, cutoff)
+
+
+def test_empty_valcal_before_the_purge_is_refused_with_its_own_message():
+    """A val window with too few unique dates leaves val_cal empty.
+
+    2 unique val dates -> ``int(2*0.6) == 1`` passes the degenerate-split
+    guard, ``es_mask`` covers both dates, and ``~es_mask`` is empty. The
+    pre-#2185 code returned that empty calibration set with a warning. The
+    refusal must not claim a measured span it does not have.
+    """
+    cfg = EquitiesTrainerConfig(
+        target_horizon_days=1,
+        train_years=1,
+        val_years=1,
+        test_months=6,
+        expanding_window=False,
+        purge_embargo_days=0,
+    )
+    t = _trainer(cfg)
+
+    max_date = pd.Timestamp("2024-06-28", tz="UTC")
+    test_start = max_date - pd.Timedelta(days=cfg.test_months * 30)
+    val_start = test_start - pd.Timedelta(days=cfg.val_years * 365)
+    train_dates = pd.bdate_range(end=val_start - pd.Timedelta(days=1), periods=300, tz="UTC")
+    val_dates = pd.DatetimeIndex([val_start, val_start + pd.Timedelta(days=1)])
+    test_dates = pd.bdate_range(start=test_start, end=max_date, tz="UTC")
+    all_dates = train_dates.append(val_dates).append(test_dates)
+    idx = pd.MultiIndex.from_product([("AAA", "BBB"), all_dates], names=["ticker", "date"])
+    feature_df = pd.DataFrame({"feat": np.arange(len(idx), dtype=float)}, index=idx)
+    target = pd.Series(np.zeros(len(idx)), index=idx, name="fwd_return")
+
+    with pytest.raises(PurgeInfeasibleError) as exc:
+        t._walk_forward_split(feature_df, target)
+
+    msg = str(exc.value)
+    assert "EMPTY before" in msg
+    # It must NOT report a span or a shortfall it could not measure.
+    assert "n/a" not in msg
+    assert "0/0" not in msg
+    assert "days PAST the cutoff" not in msg
 
 
 def test_postcondition_rejects_a_purge_that_did_not_purge():

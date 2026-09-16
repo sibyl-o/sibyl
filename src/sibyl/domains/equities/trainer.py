@@ -140,11 +140,18 @@ class PurgeInfeasibleError(ValueError):
     no purge at all, and a caller that asked for an embargo and silently got
     none is the fail-open shape this repo refuses everywhere else.
 
-    Subclasses ``ValueError`` so the existing callers that already treat an
-    unusable split as a ``ValueError`` (the empty-train and empty-val raises
-    in ``_walk_forward_split``; ``sibyl train equities``'s ``typer.Exit(1)``)
-    keep working, while the name stays greppable and catchable on its own.
-    Mirrors ``sibyl.domains.equities.labeling.BasisMismatchError``.
+    Subclasses ``ValueError`` to match the two sibling RAISE SITES in
+    ``_walk_forward_split`` (empty train, empty val), so a caller narrowed to
+    ``ValueError`` — e.g. ``sibyl train equities``, which turns any exception
+    out of ``train()`` into ``typer.Exit(1)`` — cannot let this one past. The
+    distinct name stays greppable and catchable on its own. Mirrors
+    ``sibyl.domains.equities.labeling.BasisMismatchError``.
+
+    One in-tree caller does NOT honour it: the multi-horizon sibling loop
+    wraps a nested ``train()`` in ``except Exception: logger.warning(...)``,
+    so under ``multi_horizon=True`` this refusal degrades to warn-and-continue.
+    That loop is default-off and pre-dates this guard; tightening it is a
+    behaviour change to an unrelated path, not a ride-along.
     """
 
 
@@ -1625,21 +1632,40 @@ class EquitiesModelTrainer:
         cal_dates = X_val_cal.index.get_level_values("date")
         cal_cutoff = test_start - embargo
         cal_keep = cal_dates < cal_cutoff
+        n_cal = len(cal_dates)
+        geometry = (
+            f"Geometry: target_horizon_days={cfg.target_horizon_days} "
+            f"(embargo={embargo_days}d), val_years={cfg.val_years}, "
+            f"test_months={cfg.test_months}."
+        )
+        if n_cal == 0:
+            # Reachable BEFORE the purge does anything: with few unique val
+            # dates the 60/40 cut can leave val_cal empty (e.g. 2 unique dates
+            # -> int(2*0.6)=1 -> es_mask covers both -> ~es_mask is empty).
+            # The pre-#2185 code returned that empty set with a warning. Keep
+            # this message separate: the infeasible-purge text below reports a
+            # measured span and shortfall, and there is nothing here to measure.
+            raise PurgeInfeasibleError(
+                f"val_cal is EMPTY before the val_cal->test purge runs: the 60/40 "
+                f"val split left no calibration rows (val window has too few unique "
+                f"dates). {geometry} Refusing to return an empty calibration set."
+            )
         if not cal_keep.any():
-            n_cal = len(cal_dates)
-            shortfall = (cal_dates.min() - cal_cutoff).days if n_cal else 0  # measured, not derived
+            shortfall = (cal_dates.min() - cal_cutoff).days  # measured, not derived
             raise PurgeInfeasibleError(
                 f"val_cal->test purge is INFEASIBLE under this split geometry: all "
-                f"{n_cal}/{n_cal} calibration rows carry a {embargo_days}-calendar-day "
-                f"label window that reaches the test period, so no row survives the "
-                f"purge. val_cal spans "
-                f"{cal_dates.min().isoformat() if n_cal else 'n/a'}.."
-                f"{cal_dates.max().isoformat() if n_cal else 'n/a'}; the purge cutoff is "
-                f"{cal_cutoff.isoformat()} (test_start={test_start.isoformat()} minus "
-                f"{embargo_days}d), i.e. the earliest val_cal date is {shortfall} days "
-                f"PAST the cutoff. Geometry: target_horizon_days="
-                f"{cfg.target_horizon_days} (embargo={embargo_days}d), "
-                f"val_years={cfg.val_years}, test_months={cfg.test_months}. "
+                f"{n_cal} calibration rows are dated at/after the purge cutoff, so "
+                f"their forward-return label windows reach into the test period and "
+                f"no row survives the purge. val_cal spans "
+                f"{cal_dates.min().isoformat()}..{cal_dates.max().isoformat()}; the "
+                f"purge cutoff is {cal_cutoff.isoformat()} "
+                f"(test_start={test_start.isoformat()} minus the trainer's "
+                f"{embargo_days}-calendar-day embargo), i.e. the earliest val_cal "
+                f"date is {shortfall} days PAST the cutoff. {geometry} "
+                f"NOTE: {embargo_days}d is the trainer's embargo, NOT a measurement "
+                f"of the label window — `(h*7+4)//5` counts weekends only, so at "
+                f"h={cfg.target_horizon_days} the true window is longer by the "
+                f"market-holiday count; the embargo is a LOWER bound. "
                 f"Refusing to return a calibration set the embargo did not clean "
                 f"(this was a logger.warning that fell through and kept the leaky "
                 f"set). Ways out, all explicit: widen the val window so val_cal's "
@@ -1666,8 +1692,10 @@ class EquitiesModelTrainer:
         """Post-condition of the val_cal->test purge — prove the effect, or raise.
 
         The filter above is one expression; this is the independent check that
-        the expression did what it claims. Three ways it can be wrong, all of
-        which used to be silent:
+        the expression did what it claims. Three ways it can be wrong. Only the
+        first was ever observed silently (it is #2185); the other two are shapes
+        a future edit to the mask could introduce, and nothing downstream would
+        notice them either:
 
         1. a surviving row still dated at/after ``cal_cutoff`` (the purge did
            not purge — the #2185 fail-open, now unreachable via the raise but
