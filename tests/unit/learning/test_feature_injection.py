@@ -315,8 +315,13 @@ class TestTrainerWiringContract:
         fail this test instead of silently sending a domain back to the
         byte-identical-retrain asymptote."""
         src = self._read_trainer_source(trainer_path)
-        assert "inject_adopted_features" in src, (
-            f"{trainer_path} must call inject_adopted_features. "
+        helper = (
+            "inject_sports_features"
+            if "/weather/" not in trainer_path
+            else "inject_adopted_features"
+        )
+        assert helper in src, (
+            f"{trainer_path} must call {helper}. "
             "All 7 plugin domains must consume the FS adopted pool "
             "or their retrains will hit the asymptote."
         )

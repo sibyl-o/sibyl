@@ -197,12 +197,9 @@ class NHLModelTrainer:
 
         result_df = pd.DataFrame(all_features).set_index("game_id")
 
-        # Path 1D: inject FeatureStore-adopted candidates (loop closure).
-        from sibyl.learning.feature_injection import inject_adopted_features
+        from sibyl.domains.shared.sports_artifacts import inject_sports_features
 
-        result_df, _injected = inject_adopted_features(result_df, domain="nhl")
-        if _injected.injected:
-            logger.info("FS-injected adopted features: %s", _injected.injected)
+        result_df, self._adopted_features = inject_sports_features(result_df, domain="nhl")
 
         logger.info(
             "Extracted features for %d/%d games (%d features per game)",
@@ -317,6 +314,10 @@ class NHLModelTrainer:
         """
         import xgboost as xgb
 
+        from sibyl.domains.shared.sports_artifacts import require_new_artifact_directory
+
+        require_new_artifact_directory(self.output_dir)
+
         params = {**self.DEFAULT_HYPERPARAMS, **(hyperparams or {})}
         start_time = time.time()
 
@@ -358,36 +359,22 @@ class NHLModelTrainer:
         X_train = X_train.replace([np.inf, -np.inf], np.nan)
         X_val = X_val.replace([np.inf, -np.inf], np.nan)
 
-        # 3-way split: val → val_es (60%) for early stopping, val_cal (40%) for calibration
+        # Keep early stopping, calibration and final evaluation disjoint.
         val_game_dates = games_df.set_index("game_id")["game_date"]
-        val_dates = val_game_dates.loc[X_val.index].sort_values()
+        val_dates = val_game_dates.loc[X_val.index].sort_values(kind="stable")
         val_es_cutoff = int(len(val_dates) * 0.6)
-
-        if val_es_cutoff == 0 or val_es_cutoff >= len(val_dates):
-            logger.warning(
-                "Insufficient val data for 3-way split (%d games), "
-                "using full val for both ES and calibration",
-                len(val_dates),
+        val_cal_cutoff = val_es_cutoff + (len(val_dates) - val_es_cutoff) // 2
+        if not 0 < val_es_cutoff < val_cal_cutoff < len(val_dates):
+            raise ValueError(
+                "Sports validation needs separate early-stop, calibration and evaluation rows"
             )
-            X_val_es, y_val_es = X_val, y_val
-            X_val_cal, y_val_cal = X_val, y_val
-            n_val_es = len(X_val)
-            n_val_cal = len(X_val)
-        else:
-            val_es_ids = val_dates.iloc[:val_es_cutoff].index
-            val_cal_ids = val_dates.iloc[val_es_cutoff:].index
-            X_val_es = X_val.loc[val_es_ids]
-            y_val_es = y_val.loc[val_es_ids]
-            X_val_cal = X_val.loc[val_cal_ids]
-            y_val_cal = y_val.loc[val_cal_ids]
-            n_val_es = len(X_val_es)
-            n_val_cal = len(X_val_cal)
-            logger.info(
-                "3-way split: %d train, %d val_es, %d val_cal",
-                len(X_train),
-                n_val_es,
-                n_val_cal,
-            )
+        val_es_ids = val_dates.iloc[:val_es_cutoff].index
+        val_cal_ids = val_dates.iloc[val_es_cutoff:val_cal_cutoff].index
+        val_eval_ids = val_dates.iloc[val_cal_cutoff:].index
+        X_val_es, y_val_es = X_val.loc[val_es_ids], y_val.loc[val_es_ids]
+        X_val_cal, y_val_cal = X_val.loc[val_cal_ids], y_val.loc[val_cal_ids]
+        X_val_eval, y_val_eval = X_val.loc[val_eval_ids], y_val.loc[val_eval_ids]
+        n_val_es, n_val_cal = len(X_val_es), len(X_val_cal)
 
         feature_names = list(X_train.columns)
         sample_weights = self._compute_sample_weights(games_df, X_train, val_season)
@@ -425,8 +412,8 @@ class NHLModelTrainer:
             )
             mt_eval = mt_trainer.evaluate(
                 multi_target_result.model,
-                X_val_cal,
-                y_val_cal[["home_win", "spread", "total"]],
+                X_val_eval,
+                y_val_eval[["home_win", "spread", "total"]],
                 target_types={"home_win": "classification"},
             )
             for target_name, target_metrics in mt_eval.items():
@@ -446,13 +433,13 @@ class NHLModelTrainer:
                 sample_weights,
             )
 
-            # Evaluate on val_cal (held out from early stopping)
+            # Evaluate on rows held out from early stopping and calibration.
             self._evaluate_models(
                 spread_model,
                 total_model,
                 win_prob_model,
-                X_val_cal,
-                y_val_cal,
+                X_val_eval,
+                y_val_eval,
                 metrics,
             )
 
@@ -481,7 +468,6 @@ class NHLModelTrainer:
 
                 X_train_p = X_train[pruned_features]
                 X_val_es_p = X_val_es[pruned_features]
-                X_val_cal_p = X_val_cal[pruned_features]
 
                 spread_model, total_model, win_prob_model = self._train_three_models(
                     xgb,
@@ -499,8 +485,8 @@ class NHLModelTrainer:
                     spread_model,
                     total_model,
                     win_prob_model,
-                    X_val_cal_p,
-                    y_val_cal,
+                    X_val_eval[pruned_features],
+                    y_val_eval,
                     metrics,
                 )
 
@@ -517,6 +503,11 @@ class NHLModelTrainer:
 
         # Fit Venn-ABERS on val_cal predictions (never seen during ES)
         pruning_retrained = n_pruned > 0 and len(pruned_features) >= 5
+        if not pruning_retrained:
+            # A rejected pruning proposal must not shrink the saved feature
+            # order while the heads still use the original full matrix.
+            pruned_features = feature_names
+            n_pruned = 0
         X_val_cal_final = X_val_cal[pruned_features] if pruning_retrained else X_val_cal
         if multi_target_result is not None:
             from sibyl.learning.multi_target import MultiTargetTrainer
@@ -535,6 +526,26 @@ class NHLModelTrainer:
 
         # Fit beta calibration (3-param) on val_cal predictions
         beta_cal = self._fit_beta_calibration(win_probs_va, y_val_cal["home_win"].values)
+
+        evidence = None
+        if multi_target_result is None:
+            from sibyl.domains.shared.sports_validation import (
+                validation_evidence,
+                validation_metrics,
+            )
+
+            evidence = validation_evidence(
+                domain="nhl",
+                features=X_val_eval[pruned_features],
+                labels=y_val_eval["home_win"],
+                models=[win_prob_model],
+                beta_cal=beta_cal,
+                excluded_ids=[*X_train.index, *X_val_es.index, *X_val_cal.index],
+            )
+            for key in ("win_accuracy", "win_auc", "win_brier"):
+                metrics[f"raw_primary_{key}"] = metrics[key]
+            metrics.update(validation_metrics(evidence))
+        metrics["n_val_eval"] = len(X_val_eval)
 
         if tune:
             metrics["tuned_params"] = best_params
@@ -597,7 +608,8 @@ class NHLModelTrainer:
             "train_seasons": seasons,
             "val_season": val_season,
             "n_train": len(X_train),
-            "n_val": len(X_val),
+            "n_val": len(X_val_eval),
+            "n_val_total": len(X_val),
             "n_features": len(pruned_features),
             "n_features_original": len(feature_names),
             "n_pruned": n_pruned,
@@ -609,6 +621,23 @@ class NHLModelTrainer:
         }
         with open(self.output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2, default=str)
+
+        if evidence is not None:
+            from sibyl.domains.shared.sports_validation import VALIDATION_FILE
+
+            (self.output_dir / VALIDATION_FILE).write_text(
+                json.dumps(evidence, indent=2, allow_nan=False)
+            )
+        if multi_target_result is None:
+            from sibyl.domains.shared.sports_artifacts import write_sports_artifact
+
+            write_sports_artifact(
+                self.output_dir,
+                domain="nhl",
+                feature_names=pruned_features,
+                adopted_features=getattr(self, "_adopted_features", []),
+                win_members=["win_prob_model.json"],
+            )
 
         # feature_schema.json — predict-time drift guard (Phase B #22, audit F3).
         from sibyl.models.feature_schema import (

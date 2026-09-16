@@ -19,6 +19,8 @@ from sibyl.autopilot.sports_promotion import (
 )
 from sibyl.models.registry import ModelEntry, ModelRegistry
 
+pytestmark = pytest.mark.usefixtures("registry_metric_policy_evidence")
+
 
 def _counter(n: int | None):
     """Stub incumbent-live-game counter (the real one queries the ledger)."""

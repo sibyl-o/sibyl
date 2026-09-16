@@ -1,6 +1,6 @@
 # Shared Domain Utilities
 
-Cross-domain utilities used by multiple domain plugins. 12 shared modules: event calendars, rating systems, cross-validation, feature testing, macro data infrastructure, and cross-domain signal sharing.
+Cross-domain utilities used by multiple domain plugins: event calendars, rating systems, cross-validation, feature testing, macro data infrastructure, sports artifact contracts, and cross-domain signal sharing.
 
 ## Components
 
@@ -148,4 +148,21 @@ Simpler and faster than BorutaSHAPSelector. No SHAP dependency. Wired into crypt
 | `macro_provider.py` | `MacroDataProvider` -- shared FRED parquet reader across economics + equities, 19 series, TTL-cached 4hr |
 | `cross_domain_signals.py` | `CrossDomainSignalProvider` -- bidirectional economics↔equities signals via DomainRegistry (regime/consensus/fed → equities; sector rotation/credit spread/VIX → economics), `get_housing_energy_stress()` composite housing+energy signals |
 | `fmp_macro_fetcher.py` | `FMPMacroFetcher` -- sector performance, treasury rates, market risk premium from FMP API |
+| `sports_artifacts.py` | NFL/MLB/NHL saved score membership, frozen adopted feature formulas, model schema and artifact digest checks |
+| `sports_validation.py` | Disjoint evaluation rows scored with static serving transforms; common labeled game comparisons for sports promotion |
 | `__init__.py` | Package init |
+
+## Sports artifact contracts
+
+New NFL/MLB/NHL training bundles include `sports_artifact.json` and
+`sports_validation.json`. The manifest binds the actual model and calibrator
+files, feature order, adopted formulas and raw score membership. Training and
+serving evaluate the same saved pointwise formulas without querying FeatureStore
+at inference time. Cross-row formulas have no supported single-game contract.
+
+Promotion verifies the saved evaluation rows and compares identical game IDs and
+labels using the static serving probabilities. Calibration and early-stopping
+rows cannot contribute to that evaluation. Legacy artifacts without this
+evidence require an offline evaluation or refit before they can pass the gate;
+the gate does not invent evidence or discard a historical floor. These checks do
+not certify optional runtime Bayesian or adaptive-calibration layers.

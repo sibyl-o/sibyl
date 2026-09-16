@@ -114,6 +114,7 @@ class NFLPredictionModel(PredictionModel):
         self._total_model: Any = None
         self._win_prob_model: Any = None
         self._feature_names: list[str] | None = None
+        self._sports_artifact: dict[str, Any] | None = None
         self._feature_extractor: Any = None
         self._spread_std: float = 13.5  # From metadata
         self._total_std: float = 13.1
@@ -187,6 +188,12 @@ class NFLPredictionModel(PredictionModel):
             with open(model_path / "feature_names.json") as f:
                 self._feature_names = json.load(f)
 
+            from sibyl.domains.shared.sports_artifacts import load_sports_artifact
+
+            self._sports_artifact = load_sports_artifact(
+                model_path, domain="nfl", feature_names=self._feature_names
+            )
+
             # Load metadata for uncertainty estimates
             meta_path = model_path / "metadata.json"
             if meta_path.exists():
@@ -211,10 +218,16 @@ class NFLPredictionModel(PredictionModel):
                 self._beta_cal = BetaCalibrator.load(beta_path)
                 logger.info("Beta calibrator loaded")
 
-            # Load ensemble win_prob models (seeds 42-46)
+            # New artifacts pin membership. Legacy uncalibrated bundles retain
+            # their old score; ambiguous calibrated ensembles are refused above.
             self._ensemble_win_prob = []
-            for seed in [42, 43, 44, 45, 46]:
-                ens_path = model_path / f"win_prob_seed_{seed}.json"
+            members = (
+                self._sports_artifact["win_score"]["members"]
+                if self._sports_artifact is not None
+                else [f"win_prob_seed_{seed}.json" for seed in [42, 43, 44, 45, 46]]
+            )
+            for filename in members:
+                ens_path = model_path / filename
                 if ens_path.exists():
                     ens = xgb.XGBClassifier()
                     ens.load_model(str(ens_path))
@@ -443,7 +456,9 @@ class NFLPredictionModel(PredictionModel):
             ensemble_std = None
             if len(self._ensemble_win_prob) >= 2:
                 ens_probs = [float(m.predict_proba(X)[0, 1]) for m in self._ensemble_win_prob]
-                raw_win_prob = float(np.mean(ens_probs))
+                from sibyl.domains.shared.sports_artifacts import mean_win_score
+
+                raw_win_prob = float(mean_win_score(self._ensemble_win_prob, X)[0])
                 ensemble_std = float(np.std(ens_probs))
             else:
                 raw_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
@@ -529,7 +544,9 @@ class NFLPredictionModel(PredictionModel):
         # No `or 1` here. A missing week is refused upstream; a default at this
         # depth is invisible to the caller and was the whole defect.
         result = self._feature_extractor.extract(home_team, away_team, season, week)
-        return dict(result)
+        from sibyl.domains.shared.sports_artifacts import materialize_features
+
+        return materialize_features(dict(result), self._feature_names or [], self._sports_artifact)
 
     def _contract_probability(
         self,

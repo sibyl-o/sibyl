@@ -193,14 +193,9 @@ class NFLModelTrainer:
         # trainer raises "y_train has 1 unique classes" (a recurring CI flake).
         result = result.reindex([gid for gid in games_df["game_id"] if gid in result.index])
 
-        # Path 1D: inject FeatureStore-adopted candidates so retrains
-        # can pick up auto-promoted DSL features (Wedge 3A loop closure).
-        # Soft-fails per feature; FS outage is a no-op.
-        from sibyl.learning.feature_injection import inject_adopted_features
+        from sibyl.domains.shared.sports_artifacts import inject_sports_features
 
-        result, _injected = inject_adopted_features(result, domain="nfl")
-        if _injected.injected:
-            logger.info("FS-injected adopted features: %s", _injected.injected)
+        result, self._adopted_features = inject_sports_features(result, domain="nfl")
 
         logger.info(
             "Extracted features for %d/%d games (%d features per game)",
@@ -351,6 +346,10 @@ class NFLModelTrainer:
         """
         import xgboost as xgb
 
+        from sibyl.domains.shared.sports_artifacts import require_new_artifact_directory
+
+        require_new_artifact_directory(self.output_dir)
+
         base = _TEST_PARAMS if _TESTING else self.DEFAULT_HYPERPARAMS
         params = {**base, **(hyperparams or {})}
         start_time = time.time()
@@ -429,13 +428,10 @@ class NFLModelTrainer:
         val_eval_cutoff = int(len(val_sort_key) * 0.6)
 
         if val_eval_cutoff == 0 or val_eval_cutoff >= len(val_sort_key):
-            logger.warning(
-                "Insufficient val data for 3-way split (%d games), "
-                "using full val for both eval and calibration",
-                len(val_sort_key),
-            )
-            X_val_cal, y_val_cal = X_val, y_val
+            raise ValueError("NFL validation must contain separate evaluation and calibration rows")
         else:
+            val_eval_ids = val_sort_key.iloc[:val_eval_cutoff].index
+            X_val_eval, y_val_eval = X_val.loc[val_eval_ids], y_val.loc[val_eval_ids]
             val_cal_ids = val_sort_key.iloc[val_eval_cutoff:].index
             X_val_cal = X_val.loc[val_cal_ids]
             y_val_cal = y_val.loc[val_cal_ids]
@@ -495,6 +491,7 @@ class NFLModelTrainer:
                 # reduce it here too or XGBoost raises "feature_names mismatch"
                 # and the whole retrain dies at Step 5 (OPS #1891).
                 X_val_cal = X_val_cal[pruned_features]
+                X_val_eval = X_val_eval[pruned_features]
                 sample_weights = self._compute_sample_weights(
                     games_df,
                     X_train,
@@ -549,13 +546,13 @@ class NFLModelTrainer:
             w_core,
         )
 
-        # Evaluate on val (the ONLY use of val data)
+        # Evaluate the primary heads on rows excluded from calibration and ES.
         self._evaluate_models(
             spread_model,
             total_model,
             win_prob_model,
-            X_val,
-            y_val,
+            X_val_eval,
+            y_val_eval,
             metrics,
         )
 
@@ -591,7 +588,11 @@ class NFLModelTrainer:
         }
 
         # Fit calibrators on the held-out val_cal split (not used for eval or ES)
-        win_probs_va = win_prob_model.predict_proba(X_val_cal)[:, 1]
+        from sibyl.domains.shared.sports_artifacts import mean_win_score
+
+        win_probs_va = mean_win_score(
+            [win_prob_model, *[model for _, model in ensemble_win_prob_models]], X_val_cal
+        )
         venn_abers = self._fit_venn_abers(win_probs_va, y_val_cal["home_win"].values)
 
         # Fit beta calibration (3-param) on val_cal predictions
@@ -606,6 +607,22 @@ class NFLModelTrainer:
                 "(v5 fail-closed; pass require_calibration=False for offline "
                 "experiments)."
             )
+
+        from sibyl.domains.shared.sports_validation import validation_evidence, validation_metrics
+
+        evidence = validation_evidence(
+            domain="nfl",
+            features=X_val_eval,
+            labels=y_val_eval["home_win"],
+            models=[win_prob_model, *[model for _, model in ensemble_win_prob_models]],
+            beta_cal=beta_cal,
+            excluded_ids=[*X_train.index, *X_val_cal.index],
+        )
+        for key in ("win_accuracy", "win_auc", "win_brier"):
+            metrics[f"raw_primary_{key}"] = metrics[key]
+        metrics.update(validation_metrics(evidence))
+        metrics["n_val_eval"] = len(X_val_eval)
+        metrics["n_val_cal"] = len(X_val_cal)
 
         if tune:
             metrics["tuned_params"] = best_params
@@ -632,9 +649,7 @@ class NFLModelTrainer:
         total_model.save_model(str(self.output_dir / "total_model.json"))
         win_prob_model.save_model(str(self.output_dir / "win_prob_model.json"))
 
-        # Save ensemble win_prob models (seeds 43-46 only — seed 42 IS the primary
-        # model saved above. Previously it was double-saved here, causing the
-        # ensemble to double-count seed 42 at inference time).
+        # The score contract names the primary once, plus these four members.
         for seed, ens_model in ensemble_win_prob_models:
             ens_model.save_model(str(self.output_dir / f"win_prob_seed_{seed}.json"))
 
@@ -669,7 +684,8 @@ class NFLModelTrainer:
             "train_seasons": seasons,
             "val_season": val_season,
             "n_train": len(X_train),
-            "n_val": len(X_val),
+            "n_val": len(X_val_eval),
+            "n_val_total": len(X_val),
             "n_features": len(pruned_features),
             "n_features_original": len(feature_names),
             "n_pruned": n_pruned,
@@ -688,6 +704,23 @@ class NFLModelTrainer:
         }
         with open(self.output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2, default=str)
+
+        from sibyl.domains.shared.sports_artifacts import write_sports_artifact
+        from sibyl.domains.shared.sports_validation import VALIDATION_FILE
+
+        (self.output_dir / VALIDATION_FILE).write_text(
+            json.dumps(evidence, indent=2, allow_nan=False)
+        )
+        write_sports_artifact(
+            self.output_dir,
+            domain="nfl",
+            feature_names=pruned_features,
+            adopted_features=getattr(self, "_adopted_features", []),
+            win_members=[
+                "win_prob_model.json",
+                *[f"win_prob_seed_{s}.json" for s in ensemble_seeds],
+            ],
+        )
 
         # feature_schema.json — predict-time drift guard (Phase B #22, audit F3).
         # NFL extractors can produce None for sparse signals (rookie QB EPA,

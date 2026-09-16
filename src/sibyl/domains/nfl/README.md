@@ -16,6 +16,28 @@ First and reference domain implementation. Covers game-level predictions (win/sp
 - Spread/total: point estimate -> P(covers) via normal CDF (`math.erfc`, no scipy)
 - Futures: Elo ratings + 10K Monte Carlo simulations
 
+## Saved training and serving contract
+
+New trainers write `sports_artifact.json`, binding ordered feature names,
+frozen adopted FeatureStore formulas, model/calibrator digests, and the raw
+home-win score definition. NFL calibrates and serves the same arithmetic mean
+of the primary classifier and seeds 43–46. Calibrated legacy seed ensembles
+without a score contract require an offline refit; their calibrators are never
+silently reassigned to a new score.
+
+`sports_validation.json` records game IDs, labels and static calibrated,
+clipped moneyline probabilities on rows excluded from fitting, early stopping
+and calibration. The sports promotion gate compares identical labeled games
+and recomputes metrics from this evidence. Missing legacy evidence holds the
+candidate. This does not certify adaptive calibration or Bayesian overlays.
+Training requires a new artifact directory and never overwrites an old bundle.
+
+Pointwise adopted formulas are frozen into each bundle and replayed at serving
+time by `domains/shared/sports_artifacts.py`; serving does not read the current
+FeatureStore. Cross-game rolling DSL formulas are unsupported. A missing trained
+feature name produces a zero-confidence refusal; a present nullable value retains
+the model's ordinary missing-value behavior.
+
 ## Architecture
 
 ```
@@ -120,6 +142,7 @@ All scripts use delete-season-then-insert for idempotent loads.
 | `trainer.py` | `NFLModelTrainer` -- temporal split, 3-model training, nested CV pruning |
 | `backtest.py` | `NFLBacktester` -- walk-forward train/predict/evaluate, Kelly ROI |
 | `teams.py` | Team name normalization lookup |
+| `season_week.py` | Canonical schedule-based NFL season/week resolution, including January's prior-season games; shared by serving and cohort context |
 | `market_scanner.py` | `NFLMarketScanner` -- discovers NFL markets across 7 Kalshi series |
 | `features/extractor.py` | `NFLFeatureExtractor` -- orchestrates 8 sub-extractors |
 | `features/play_features.py` | EPA, success rate, playcalling, possession, turnover luck |

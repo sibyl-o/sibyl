@@ -336,7 +336,8 @@ class TestTrainEndToEnd:
             metrics = trainer.train(seasons=[2023, 2024], val_season=2024)
 
         # Check metrics returned
-        assert metrics["win_accuracy"] == 0.55
+        assert metrics["raw_primary_win_accuracy"] == 0.55
+        assert 0.0 <= metrics["win_accuracy"] <= 1.0
         assert metrics["n_features"] == 10
         assert metrics["n_pruned"] == 0
         assert "n_val_es" in metrics
@@ -553,8 +554,8 @@ class TestTrainEndToEnd:
         # 60/40 split
         expected_es = int(n_val * 0.6)
         assert n_val_es == expected_es
-        assert n_val_cal == n_val - expected_es
-        assert n_val_es + n_val_cal == n_val
+        assert n_val_cal == (n_val - expected_es) // 2
+        assert n_val_es + n_val_cal + metrics["n_val_eval"] == n_val
 
 
 class TestExtractFeaturesBatch:

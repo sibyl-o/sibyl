@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from math import isfinite
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -135,6 +135,7 @@ class SportsPromotionDecision:
     reason: str
     deltas: dict[str, float] = field(default_factory=dict)
     new_features: list[str] = field(default_factory=list)
+    serving_restart: dict[str, Any] | None = None
 
 
 def _metric(metrics: dict[str, object] | None, *keys: str) -> float | None:
@@ -530,8 +531,15 @@ def auto_promote_domain(
         # `prod` stays the INCUMBENT (may be None after a revocation); the gate
         # FLOOR is a separate question, because a revoked predecessor still binds.
         prod = registry.get_production(domain)
+        from sibyl.domains.shared.sports_validation import read_validation, validation_metrics
+
+        candidate_evidence = read_validation(cand)
         floor_metrics, floor_source = gate_floor_metrics(
-            registry, domain, min_acc_gain=min_acc_gain, min_auc_gain=min_auc_gain
+            registry,
+            domain,
+            min_acc_gain=min_acc_gain,
+            min_auc_gain=min_auc_gain,
+            candidate_evidence=candidate_evidence,
         )
         if isinstance(floor_metrics, _FloorIncomparable):
             # A rebaseline invalidated every prior model for this domain. That is
@@ -552,8 +560,8 @@ def auto_promote_domain(
             return decision
         decision = evaluate_sports_promotion(
             floor_metrics,
-            cand.metrics,
-            n_val_cand=getattr(cand, "n_val", None),
+            dict(validation_metrics(candidate_evidence)),
+            n_val_cand=len(candidate_evidence["game_ids"]),
             min_acc_gain=min_acc_gain,
             min_auc_gain=min_auc_gain,
             max_brier_regression=max_brier_regression,
@@ -618,6 +626,7 @@ def auto_promote_domain(
             # nothing below touches an object whose attribute access could
             # itself raise outside that boundary.
             restart = restart_after_promotion(domain, dry_run=dry_run)
+            decision.serving_restart = restart
             logger.info(
                 "sports_promotion.promoted",
                 domain=domain,
@@ -746,6 +755,7 @@ def gate_floor_metrics(
     *,
     min_acc_gain: float = DEFAULT_MIN_ACC_GAIN,
     min_auc_gain: float = DEFAULT_MIN_AUC_GAIN,
+    candidate_evidence: dict[str, Any] | None = None,
 ) -> tuple[FloorMetrics, str]:
     """The metrics a candidate must beat, and where they came from.
 
@@ -834,7 +844,25 @@ def gate_floor_metrics(
             f"metrics — auto-promotion blocked, operator must establish a baseline",
         )
 
-    metrics, source = _high_water(complete)
+    if candidate_evidence is not None:
+        from types import SimpleNamespace
+
+        from sibyl.domains.shared.sports_validation import (
+            read_validation,
+            require_common_games,
+            validation_metrics,
+        )
+
+        measured = []
+        for entry in complete:
+            evidence = read_validation(entry)
+            require_common_games(candidate_evidence, evidence)
+            measured.append(
+                SimpleNamespace(model_id=entry.model_id, metrics=validation_metrics(evidence))
+            )
+        metrics, source = _high_water(measured)
+    else:
+        metrics, source = _high_water(complete)
     # A componentwise floor assembled from several models can demand a score no
     # candidate could reach — the freeze mode of this design. Detect the
     # arithmetically impossible case and hand it to an operator rather than

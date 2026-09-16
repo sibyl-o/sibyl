@@ -728,7 +728,8 @@ class TestTrainEndToEnd:
 
             metrics = trainer.train(seasons=[2024, 2025], val_season=2025)
 
-        assert metrics["win_accuracy"] == 0.58
+        assert metrics["raw_primary_win_accuracy"] == 0.58
+        assert 0.0 <= metrics["win_accuracy"] <= 1.0
         assert metrics["spread_mae"] == 1.2
         assert metrics["n_features"] == 10
         assert metrics["n_pruned"] == 0
@@ -964,8 +965,8 @@ class TestTrainEndToEnd:
 
         expected_es = int(n_val * 0.6)
         assert n_val_es == expected_es
-        assert n_val_cal == n_val - expected_es
-        assert n_val_es + n_val_cal == n_val
+        assert n_val_cal == (n_val - expected_es) // 2
+        assert n_val_es + n_val_cal + metrics["n_val_eval"] == n_val
 
     def test_output_dir_created_if_not_exists(self, trainer_and_dir) -> None:
         trainer, output_dir = trainer_and_dir

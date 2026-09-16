@@ -19,6 +19,8 @@ from sibyl.autopilot.serving_restart import (
     try_restart_serving,
 )
 
+pytestmark = pytest.mark.usefixtures("registry_metric_policy_evidence")
+
 
 def _ok(returncode: int = 0) -> MagicMock:
     proc = MagicMock(spec=subprocess.CompletedProcess)

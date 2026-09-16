@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -117,6 +118,9 @@ class TestVennAbersSavedInTrainFlow:
             mock_regressor = MagicMock()
             mock_regressor.predict.side_effect = lambda X: np.random.randn(len(X))
             mock_regressor.feature_importances_ = np.ones(n_feat) / n_feat
+            # The artifact contract hashes the files actually saved by heads.
+            for head in (mock_classifier, mock_regressor):
+                head.save_model.side_effect = lambda path: Path(path).write_text("{}")
 
             mock_xgb_module.XGBClassifier.return_value = mock_classifier
             mock_xgb_module.XGBRegressor.return_value = mock_regressor

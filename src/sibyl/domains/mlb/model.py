@@ -105,6 +105,7 @@ class MLBPredictionModel(PredictionModel):
         self._spread_model: Any = None
         self._total_model: Any = None
         self._feature_names: list[str] | None = None
+        self._sports_artifact: dict[str, Any] | None = None
         self._spread_std: float = _DEFAULT_SPREAD_STD
         self._total_std: float = _DEFAULT_TOTAL_STD
         self._loaded: bool = False
@@ -165,6 +166,12 @@ class MLBPredictionModel(PredictionModel):
 
             with open(model_path / "feature_names.json") as f:
                 self._feature_names = json.load(f)
+
+            from sibyl.domains.shared.sports_artifacts import load_sports_artifact
+
+            self._sports_artifact = load_sports_artifact(
+                model_path, domain="mlb", feature_names=self._feature_names
+            )
 
             meta_path = model_path / "metadata.json"
             if meta_path.exists():
@@ -624,7 +631,7 @@ class MLBPredictionModel(PredictionModel):
 
             self._feature_extractor = MLBFeatureExtractor(self._db)
 
-        return self._feature_extractor.extract(
+        result = self._feature_extractor.extract(
             game,
             games_df=context.get("games_df"),
             pitching_df=context.get("pitching_df"),
@@ -637,6 +644,9 @@ class MLBPredictionModel(PredictionModel):
             game_batting_df=context.get("game_batting_df"),
             weather_df=context.get("weather_df"),
         )
+        from sibyl.domains.shared.sports_artifacts import materialize_features
+
+        return materialize_features(dict(result), self._feature_names or [], self._sports_artifact)
 
     def _contract_probability(
         self,

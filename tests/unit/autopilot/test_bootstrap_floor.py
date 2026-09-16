@@ -24,6 +24,8 @@ from sibyl.autopilot.sports_promotion import (
     gate_floor_metrics,
 )
 
+pytestmark = pytest.mark.usefixtures("registry_metric_policy_evidence")
+
 REVOKED = {"win_accuracy": 0.5512, "win_auc": 0.5606, "win_brier": 0.2472}
 WORSE = {"win_accuracy": 0.5387, "win_auc": 0.5445, "win_brier": 0.2488}
 BETTER = {"win_accuracy": 0.5700, "win_auc": 0.5800, "win_brier": 0.2400}
