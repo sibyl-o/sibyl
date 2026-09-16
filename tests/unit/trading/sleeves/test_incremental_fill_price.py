@@ -640,3 +640,153 @@ def test_a_pre_1881_checkpoint_keeps_booking_exactly_as_it_did(tmp_path):
     assert -s.cash_cents == 30_000 + 2 * 400 * 100 + _opt_cost(400, 2)
     # And from here on the series is recorded, so the NEXT print is exact.
     assert s.notional_by_request == {f"mid_flight::{LONG}": 3 * 400}
+
+
+# --------------------------------------------------------------------------
+# MIXED BASIS — a leg that booked at a mid/limit must not become the
+# cumulative-average telescope's anchor (panel round 1, reproduced by running)
+# --------------------------------------------------------------------------
+
+
+def test_a_mid_booked_print_does_not_wedge_a_later_cumulative_average_print():
+    """Measured before the opt-out: the request was stuck at 1 contract forever.
+
+    Print 1 books at an NBBO mid of 200c and print 2 reports a cumulative
+    average of 90c. With the mid recorded as the anchor, the increment came out
+    ``2 x 90 - 200 = -20``, the whole entry was skipped, and EVERY later replay
+    computed the same -20 — so the sleeve held 1 contract against the venue's 2,
+    permanently, with only a log line.
+    """
+    leg = {"symbol": LONG, "side": "buy", "qty": 2}
+    e1 = _entry("mx", [dict(leg)], status="partial", filled_quantity=1)
+    e1.update(bid_cents=198, ask_cents=202)  # mid 200
+    e2 = _entry("mx", [dict(leg)], status="filled", fill_price_cents=90, filled_quantity=2)
+
+    ledger = OptionsSleeveLedger()
+    ledger.replay([e1])
+    s = ledger.states["arm"]
+    assert s.positions == {LONG: 1}
+    assert s.notional_by_request == {}  # a mid records NO anchor
+
+    ledger.replay([e2])
+    assert s.positions == {LONG: 2}  # the second contract is booked, not lost
+    # The mid-booked contract keeps its 200; the new one books the venue's 90.
+    assert -s.cash_cents == (1 * 200 + 1 * 90) * 100 + _opt_cost(200, 1) + _opt_cost(90, 1)
+    # From here the anchor IS the venue's cumulative series, so a third print
+    # telescopes exactly off it.
+    assert s.notional_by_request == {f"mx::{LONG}": 2 * 90}
+
+
+def test_a_mid_booked_contract_is_not_restated_by_a_later_cumulative_average():
+    """The mirror case, where the mid is BELOW the average.
+
+    The module docstring says a mid "keeps booking book_qty x price". With the
+    mid recorded as the anchor that was false: the pair was restated to
+    ``2 x 90 = 180`` total, silently repricing the already-booked contract from
+    50c to 90c.
+    """
+    leg = {"symbol": LONG, "side": "buy", "qty": 2}
+    e1 = _entry("mz", [dict(leg)], status="partial", filled_quantity=1)
+    e1.update(bid_cents=48, ask_cents=52)  # mid 50
+    e2 = _entry("mz", [dict(leg)], status="filled", fill_price_cents=90, filled_quantity=2)
+    s = OptionsSleeveLedger().replay([e1, e2])["arm"]
+    assert -s.cash_cents == (1 * 50 + 1 * 90) * 100 + _opt_cost(50, 1) + _opt_cost(90, 1)
+    assert -s.cash_cents != (2 * 90) * 100 + _opt_cost(50, 1) + _opt_cost(90, 1)  # the restatement
+    assert s.positions == {LONG: 2}
+
+
+# --------------------------------------------------------------------------
+# DUPLICATE SYMBOLS — one '::' key, two legs (panel round 1)
+# --------------------------------------------------------------------------
+
+
+def test_duplicate_leg_symbols_record_no_notional_and_book_the_legacy_arithmetic():
+    """Two legs of ONE symbol share one ``request_id::symbol`` key.
+
+    Whichever leg resolved last used to overwrite the other's notional, and the
+    next print differenced against a number describing half the booking. Measured
+    on this exact shape: the buy leg's second increment came out 700c against a
+    true 500c, and the entry's cash moved 57,200c where 28,700c was right.
+
+    The duplicate-symbol check also only ran on the PER-LEG path, so an
+    entry-level line like this one reached the collision with no warning at all.
+    """
+
+    def line(cum, buy_px, sell_px):
+        return _entry(
+            "dup",
+            [
+                {"symbol": LONG, "side": "buy", "qty": 2, "fill_price_cents": buy_px},
+                {"symbol": LONG, "side": "sell", "qty": 2, "fill_price_cents": sell_px},
+            ],
+            status="partial" if cum < 2 else "filled",
+            filled_quantity=cum,
+        )
+
+    ledger = OptionsSleeveLedger()
+    ledger.replay([line(1, 300, 100)])
+    s = ledger.states["arm"]
+    assert s.notional_by_request == {}  # no anchor can be honest here
+    first = s.cash_cents
+
+    ledger.replay([line(2, 400, 120)])
+    assert s.notional_by_request == {}
+    # Pre-#1881 arithmetic, exactly: book_qty x this entry's price, per leg.
+    delta = -(1 * 400 * 100) + (1 * 120 * 100) - _opt_cost(400, 1) - _opt_cost(120, 1)
+    assert s.cash_cents - first == delta
+    assert s.cash_cents - first == -28_700
+
+
+# --------------------------------------------------------------------------
+# Per-leg high-water mark (a mutation that survived the whole sleeves suite)
+# --------------------------------------------------------------------------
+
+
+def test_a_leg_that_regresses_beside_a_leg_that_progresses_keeps_its_high_water():
+    """``leg_cums[symbol] = max(cum_leg, prior_leg)`` is load-bearing.
+
+    The existing regression test uses a SINGLE leg, so its regressing line books
+    nothing, ``booked_any`` is False and ``leg_cums`` is never persisted — the
+    ``max()`` is unobservable. Dropping it there is a surviving mutation. Here
+    leg A progresses on the same line, so the line DOES persist, and without the
+    high-water mark leg B's cumulative would be written back down to 1 and its
+    two contracts would book a SECOND time on the corrected line.
+    """
+
+    def line(a_filled, b_filled, px):
+        return _entry(
+            "hw",
+            [
+                {
+                    "symbol": LONG,
+                    "side": "buy",
+                    "qty": 4,
+                    "filled_qty": a_filled,
+                    "fill_price_cents": px,
+                },
+                {
+                    "symbol": SHORT,
+                    "side": "buy",
+                    "qty": 4,
+                    "filled_qty": b_filled,
+                    "fill_price_cents": px,
+                },
+            ],
+            status="partial",
+            filled_quantity=max(a_filled, b_filled),
+        )
+
+    ledger = OptionsSleeveLedger()
+    ledger.replay([line(1, 3, 100)])
+    s = ledger.states["arm"]
+    assert s.positions == {LONG: 1, SHORT: 3}
+    assert s.filled_by_request[f"hw::{SHORT}"] == 3
+
+    # A advances 1 -> 2; B is RESTATED DOWN to 1 on the same line.
+    ledger.replay([line(2, 1, 200)])
+    assert s.positions == {LONG: 2, SHORT: 3}  # B booked nothing
+    assert s.filled_by_request[f"hw::{SHORT}"] == 3  # high-water held
+
+    # B comes back at its true 3. It must book NOTHING — those 3 are already on.
+    ledger.replay([line(2, 3, 200)])
+    assert s.positions == {LONG: 2, SHORT: 3}
