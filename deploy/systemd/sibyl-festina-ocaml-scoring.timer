@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl Festina OCaml daily scoring (22:30 ET, after UW scoring at 22:00 ET)
+Description=Sibyl Festina OCaml daily scoring (22:30 CT, after UW scoring at 22:00 CT)
 
 [Timer]
 # 21:30 Central (22:30 ET) daily — 30min after sibyl-festina-uw-scoring

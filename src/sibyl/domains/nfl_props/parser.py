@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass
+from datetime import date
 
 from sibyl.domains.base import ContractMetadata, ContractParser
 from sibyl.domains.nfl.teams import VALID_TEAMS
@@ -96,6 +97,14 @@ def _split_player(token: str, teams: tuple[str, str]) -> tuple[str, bool, str, s
     return team, len(cands) > 1, rest[0], rest[1:]
 
 
+def _nfl_season(cal_year: int, month: int) -> int:
+    """NFL season != calendar year: Jan/Feb games (playoffs, Super Bowl) belong to
+    the season that started the previous autumn. rosters_weekly / games /
+    player_game_stats all key on the NFL season. ONE definition, shared by the
+    market-ticker and event-ticker parsers so they can never disagree."""
+    return cal_year - 1 if month <= 2 else cal_year
+
+
 def parse_prop_ticker(ticker: str, series: dict[str, PropSeries]) -> PropTicker | None:
     m = _TICKER.match(ticker.upper())
     if not m:
@@ -113,14 +122,15 @@ def parse_prop_ticker(ticker: str, series: dict[str, PropSeries]) -> PropTicker 
     if player is None:
         return None
     cal_year = 2000 + int(m.group("yy"))
-    # NFL season != calendar year: Jan/Feb games (playoffs, Super Bowl) belong to
-    # the season that started the previous autumn. rosters_weekly / games /
-    # player_game_stats all key on the NFL season.
-    season = cal_year - 1 if month <= 2 else cal_year
+    season = _nfl_season(cal_year, month)
     if season not in s.seasons:
         return None
     team, ambiguous, initial, surname = player
     dd = int(m.group("dd"))
+    try:
+        date(cal_year, month, dd)  # the same calendar guard event_ticker_season applies
+    except ValueError:
+        return None
     rung = float(m.group("rung"))
     if rung <= 0:
         return None
@@ -145,6 +155,40 @@ def parse_prop_ticker(ticker: str, series: dict[str, PropSeries]) -> PropTicker 
         rung=rung,
         floor_strike=rung - 0.5,
     )
+
+
+_EVENT_TICKER = re.compile(
+    r"^(?P<series>KXNFL[A-Z]+)-(?P<yy>\d{2})(?P<mon>[A-Z]{3})(?P<dd>\d{2})(?P<teams>[A-Z]{4,6})$"
+)
+
+
+def event_ticker_season(event_ticker: str) -> int | None:
+    """The NFL season an EVENT ticker (``KXNFLREC-25NOV30MINSEA``) belongs to, or None.
+
+    The market-ticker grammar above carries the same date token; this reads it
+    off the event prefix alone, so a caller can classify an event BEFORE fetching
+    its markets — and for events whose markets the venue has already rotated out
+    there is no market ticker left to parse anyway. Validation matches
+    :func:`parse_prop_ticker` where the token exists: the same month map, the same
+    canonical team split, a real calendar date, the same Jan/Feb season rule
+    (:func:`_nfl_season`). It does NOT validate the series prefix against the
+    configured series — the only caller has already scoped its listing by
+    ``series_ticker``. A market ticker (three dash-separated parts) is not an
+    event ticker: None. None means "not classifiable", and callers must treat
+    that as in-season (fail toward alarm, never away from it).
+    """
+    m = _EVENT_TICKER.match(event_ticker.upper())
+    if not m:
+        return None
+    month = _MONTH_MAP.get(m.group("mon"))
+    if month is None or _split_teams(m.group("teams")) is None:
+        return None
+    cal_year = 2000 + int(m.group("yy"))
+    try:
+        date(cal_year, month, int(m.group("dd")))
+    except ValueError:
+        return None
+    return _nfl_season(cal_year, month)
 
 
 class NFLPropsContractParser(ContractParser):

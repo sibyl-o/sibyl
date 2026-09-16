@@ -17,6 +17,8 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.atomic_io import atomic_write_bytes, atomic_write_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -118,10 +120,22 @@ class TabPFNExpert:
         p = Path(path)
         p.mkdir(parents=True, exist_ok=True)
         assert self._X_train is not None and self._y_train is not None
-        np.save(p / "X_train.npy", self._X_train)
-        np.save(p / "y_train.npy", self._y_train)
-        with open(p / "config.json", "w") as f:
-            json.dump({"n_ensemble": self._n_ensemble}, f)
+        # No torch weights here -- just numpy arrays + json, so this is
+        # atomic-write-only (no weights_sha256/CheckpointIntegrityError
+        # machinery, per the module note in atomic_io.py). Config written
+        # LAST since it's the cheapest of the three and least likely to be
+        # the one a reader checks for "is this checkpoint complete".
+        import io
+
+        buf = io.BytesIO()
+        np.save(buf, self._X_train)
+        atomic_write_bytes(p / "X_train.npy", buf.getvalue())
+
+        buf = io.BytesIO()
+        np.save(buf, self._y_train)
+        atomic_write_bytes(p / "y_train.npy", buf.getvalue())
+
+        atomic_write_text(p / "config.json", json.dumps({"n_ensemble": self._n_ensemble}))
         logger.info("TabPFNExpert saved to %s", p)
 
     @classmethod

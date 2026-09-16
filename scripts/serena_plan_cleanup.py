@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Archive Serena plan files older than 90 days.
 
-The ``.serena/memories/plans/`` directory grows by ~3 files/week from
-plan-mode sessions. Without a retention policy the index gets cluttered
-and the memory-load step at session start shows truncated history.
+The plan folder grows by ~3 files/week from plan-mode sessions. Since
+2026-09-09 the whole folder lives at ``.serena/memories/_archive/plans/``
+(under Serena's ``ignored_memory_patterns``), so nothing in it loads at
+session start any more — this retention pass now only keeps ``_index.md``
+short for the ``/plans`` command; it no longer affects context size.
 
 This script:
-1. Walks ``.serena/memories/plans/*.md`` (excluding ``_index.md`` and
-   anything already under ``_archive/``).
+1. Walks ``.serena/memories/_archive/plans/*.md`` (excluding ``_index.md``
+   and anything already under the nested ``_archive/``).
 2. For each plan file whose name starts with ``YYYY-MM-DD_`` and whose
    date is older than ``--age-days`` (default 90), moves it to
-   ``.serena/memories/plans/_archive/<YYYY>/``.
+   ``.serena/memories/_archive/plans/_archive/<YYYY>/``.
 3. Updates ``_index.md`` to remove the moved-out entries (keeps an
    index of active plans only).
 
@@ -30,7 +32,7 @@ from pathlib import Path
 
 logger = logging.getLogger("serena_plan_cleanup")
 
-DEFAULT_PLANS_DIR = Path(".serena/memories/plans")
+DEFAULT_PLANS_DIR = Path(".serena/memories/_archive/plans")
 DEFAULT_AGE_DAYS = 90
 _DATE_PREFIX = re.compile(r"^(\d{4})-(\d{2})-(\d{2})_")
 

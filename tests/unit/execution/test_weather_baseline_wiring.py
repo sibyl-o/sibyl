@@ -1,0 +1,645 @@
+"""The observation builder must be REACHED, not merely correct.
+
+A helper that is right but unwired is indistinguishable from no helper at all,
+and the builder's own unit tests cannot tell the difference — they call it
+directly. These drive the trader.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from sibyl.execution import live_trader as lt
+
+SEEN = datetime(2026, 8, 27, 12, 0, tzinfo=UTC)
+CONTRACTS = [
+    "KXHIGHNY-26AUG27-B80.5",
+    "KXHIGHNY-26AUG27-B84.5",
+    "KXHIGHNY-26AUG27-B86.5",
+]
+
+
+class _Model:
+    """Only the surface the recorder reads: the coherent ladder memo."""
+
+    def __init__(self, ladder):
+        self._ladder_memo = ladder
+
+
+def _trader(monkeypatch, *, ladder, quote=(40, 45, SEEN), contract_ids=None):
+    t = lt.LiveTrader.__new__(lt.LiveTrader)  # bypass heavy __init__
+    t._config = SimpleNamespace(contract_ids=CONTRACTS if contract_ids is None else contract_ids)
+    # `registered_domains` is what tells the recorder this is a WEATHER book —
+    # `_poll_cycle` calls it on every book, and a crypto/sports one must return
+    # silently rather than warn "no model" once per poll.
+    t._domain_registry = SimpleNamespace(
+        get_model=lambda d: _Model(ladder), registered_domains=["weather"]
+    )
+    # The paper book's `quote_quality()` shape (#2037/#2055): the INSTALLED
+    # touch plus the book's own `fresh` verdict on it.
+    t._quote_quality_info = lambda cid: (
+        None
+        if quote is None
+        else {
+            "source": "kalshi_live",
+            "bid_cents": quote[0],
+            "ask_cents": quote[1],
+            "updated_at": quote[2],
+            "age_s": 3.0,
+            "fresh": True,
+        }
+    )
+    t.recorded = []
+
+    def _record(sig):
+        # Models the REAL contract: a written row returns a prediction_id, and a
+        # suppressed or failed one returns None. `list.append` returns None, so a
+        # bare append would make every write look suppressed.
+        t.recorded.append(sig)
+        return f"pid{len(t.recorded)}"
+
+    t._record_alpha_prediction = _record
+    # `_weather_observed` is a CLASS attribute defaulting to None (deliberately —
+    # it is read inside a fail-soft handler, so an instance built without
+    # __init__ must not AttributeError, and None means no mutable state is ever
+    # shared through the class). Reset per test so each starts un-observed.
+    t._weather_observed = None
+    t._weather_snapshots = None
+    monkeypatch.setattr(lt._wx_generation_source(), "generation", lambda: 7, raising=False)
+    return t
+
+
+def _advance_cycle(monkeypatch, t, ladder, *, generation, forecast):
+    """The next poll: `ladder_cache.clear()` bumps the generation and the model
+    re-memoizes THIS forecast under the new one. `forecast` is (temp, sigma)."""
+    ladder[("NY", "2026-08-27", "daily_high", *forecast, generation)] = {
+        80.5: 0.71,
+        84.5: 0.43,
+        86.5: 0.12,
+    }
+    monkeypatch.setattr(lt._wx_generation_source(), "generation", lambda: generation, raising=False)
+
+
+@pytest.fixture
+def ladder():
+    # memo key is (city, date, metric, corrected_temp, sigma, generation)
+    return {("NY", "2026-08-27", "daily_high", 84.0, 3.2, 7): {80.5: 0.71, 84.5: 0.43, 86.5: 0.12}}
+
+
+def test_the_recorder_actually_writes_observations(monkeypatch, ladder):
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+
+    assert len(t.recorded) == 3, "every scanned strike must become an observation"
+    assert {s.contract_id for s in t.recorded} == set(CONTRACTS)
+    assert all(s.quantity == 0 for s in t.recorded)
+    assert all(s.metadata["record_only"] is True for s in t.recorded)
+
+
+def test_the_quote_survives_into_the_ledger_columns(monkeypatch, ladder):
+    """End of the whole wire: trader -> builder -> metadata -> ledger columns."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    bid, ask, seen = lt._ledger_quote_fields(t.recorded[0])
+    assert (bid, ask, seen) == (40, 45, SEEN)
+
+
+def test_the_recorded_probability_is_the_coherent_ladder_value(monkeypatch, ladder):
+    """Not a fresh score. The book serves a PAVA-projected ladder; recording an
+    un-projected probability would measure a model that never traded."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    by_id = {s.contract_id: s.model_prob for s in t.recorded}
+    assert by_id["KXHIGHNY-26AUG27-B80.5"] == pytest.approx(0.71)
+    assert by_id["KXHIGHNY-26AUG27-B86.5"] == pytest.approx(0.12)
+
+
+def test_an_unmoved_forecast_records_once(monkeypatch, ladder):
+    """Cadence comes from the FORECAST, not the cycle counter.
+
+    `ladder_cache.clear()` bumps the generation on every `build_from_contracts`,
+    which runs unconditionally each poll — so a generation gate is the cycle
+    counter under another name and dedups nothing. (corrected_temp, sigma) is
+    the forecast identity; an unchanged one is the same observation.
+    """
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    first = len(t.recorded)
+    assert first == 3
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == first, "an unmoved forecast must not re-record"
+
+
+def test_a_moved_forecast_records_again(monkeypatch, ladder):
+    """A fresh forecast IS a fresh observation. The gen-8 entry carries a
+    different (corrected_temp, sigma), which is what makes it a new view."""
+    both = {
+        **ladder,
+        ("NY", "2026-08-27", "daily_high", 85.0, 3.1, 8): {80.5: 0.75, 84.5: 0.47, 86.5: 0.15},
+    }
+    t = _trader(monkeypatch, ladder=both)
+    t._record_weather_baseline_observations()
+    first = len(t.recorded)
+    monkeypatch.setattr(lt._wx_generation_source(), "generation", lambda: 8, raising=False)
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == first * 2, "a fresh forecast is a fresh observation"
+    assert t.recorded[-1].model_prob == pytest.approx(0.15), "must use the gen-8 ladder"
+
+
+def test_no_quote_means_no_observation(monkeypatch, ladder):
+    """A row with no market is not a market baseline."""
+    t = _trader(monkeypatch, ladder=ladder, quote=None)
+    t._record_weather_baseline_observations()
+    assert t.recorded == []
+
+
+def test_a_cold_model_records_nothing_and_does_not_raise(monkeypatch):
+    t = _trader(monkeypatch, ladder={})
+    t._record_weather_baseline_observations()
+    assert t.recorded == []
+
+
+def test_the_recorder_never_escapes_its_fail_soft_contract(monkeypatch, ladder):
+    """It runs inside a try/except whose job is to never stall the cycle. A
+    recorder that raises out of a broken registry would defeat that."""
+    t = _trader(monkeypatch, ladder=ladder)
+
+    def _boom(_):
+        raise RuntimeError("registry down")
+
+    t._domain_registry = SimpleNamespace(get_model=_boom)
+    t._record_weather_baseline_observations()  # must not raise
+    assert t.recorded == []
+
+
+def test_the_poll_cycle_actually_calls_the_recorder():
+    """Every test above drives the recorder DIRECTLY, so all of them stay green
+    if the call site is deleted. This is the one that fails then — the same
+    'correct but unwired' gap that has shipped here before.
+    """
+    import inspect
+
+    src = inspect.getsource(lt.LiveTrader._poll_cycle)
+    assert "_record_weather_baseline_observations()" in src, (
+        "the recorder is unreachable from the cycle: observations would never be written"
+    )
+
+
+def test_the_recorder_is_invoked_fail_soft(monkeypatch):
+    """It must be wrapped, like the crypto pass beside it — a raising recorder
+    must not stall the trading loop."""
+    import inspect
+
+    src = inspect.getsource(lt.LiveTrader._poll_cycle)
+    idx = src.index("_record_weather_baseline_observations()")
+    window = src[max(0, idx - 400) : idx + 200]
+    assert "try:" in window and "except Exception" in window
+
+
+# ── the freeze and partial-write paths ───────────────────────────────────────
+
+
+def test_a_generation_producing_nothing_is_not_consumed(monkeypatch, ladder):
+    """Quotes not warm yet must not retire the snapshot. Consuming a generation
+    that wrote zero rows means nothing retries until the next ladder rebuild —
+    the baseline goes missing for a whole cycle with no failure anywhere."""
+    t = _trader(monkeypatch, ladder=ladder, quote=None)
+    t._record_weather_baseline_observations()
+    assert t.recorded == []
+    assert not t._weather_observed, "nothing was written, so nothing is observed"
+
+    t.quoteless = False
+    t._quote_quality_info = lambda cid: {
+        "source": "kalshi_live",
+        "bid_cents": 40,
+        "ask_cents": 45,
+        "updated_at": SEEN,
+        "age_s": 3.0,
+        "fresh": True,
+    }
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3, "the retry must actually record"
+
+
+def test_a_suppressed_write_is_retried_not_marked_observed(monkeypatch, ladder):
+    """`_record_alpha_prediction` swallows failures and returns None — it does
+    not raise. A row that did not land must not be remembered as observed, or it
+    is lost until the forecast happens to move."""
+    t = _trader(monkeypatch, ladder=ladder)
+    calls = {"n": 0}
+
+    def _flaky(sig):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            return None  # swallowed failure, the real contract
+        t.recorded.append(sig)
+        return f"pid{calls['n']}"
+
+    t._record_alpha_prediction = _flaky
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 2, "two of three landed"
+
+    t._record_alpha_prediction = lambda sig: (t.recorded.append(sig), "pid")[1]
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3, "the unwritten strike must be retried"
+
+
+def test_a_stale_generation_in_the_memo_is_not_used(monkeypatch):
+    """The memo is an LRU ordered by most-recently-USED. A lookup of an old
+    entry moves it to the end, so 'last wins' can select a stale ladder. The
+    generation in the key is the only thing that settles it."""
+    stale = {("NY", "2026-08-27", "daily_high", 70.0, 9.9, 6): {80.5: 0.01, 84.5: 0.01, 86.5: 0.01}}
+    fresh = {("NY", "2026-08-27", "daily_high", 84.0, 3.2, 7): {80.5: 0.71, 84.5: 0.43, 86.5: 0.12}}
+    # stale inserted LAST, so a naive last-wins collapse would take it
+    t = _trader(monkeypatch, ladder={**fresh, **stale})
+    t._record_weather_baseline_observations()
+    probs = {s.contract_id: s.model_prob for s in t.recorded}
+    assert probs["KXHIGHNY-26AUG27-B80.5"] == pytest.approx(0.71), "stale ladder was used"
+
+
+def test_a_memo_with_no_entry_for_this_generation_records_nothing(monkeypatch):
+    only_old = {("NY", "2026-08-27", "daily_high", 70.0, 9.9, 6): {80.5: 0.5}}
+    t = _trader(monkeypatch, ladder=only_old)
+    t._record_weather_baseline_observations()
+    assert t.recorded == []
+
+
+# ── snapshot identity is the FORECAST, not the poll counter ──────────────────
+#
+# `ladder_cache.clear()` bumps the generation on every poll while the recorder
+# stamps `_weather_observed` per contract on each SUCCESSFUL write. Keyed on the
+# generation, a 2/3 write this minute and a 1/3 gap-fill next minute were three
+# legs of one event under two snapshot_ids and two predicted_ats — the exact
+# CDF-reassembly failure the observation set exists to end, and one that cannot
+# be backfilled. The pair is therefore frozen per (event, forecast) on the first
+# landed write and reused until the forecast moves.
+
+
+def _snapshot_ids(sigs):
+    return {s.metadata["snapshot_id"] for s in sigs}
+
+
+def test_a_gap_fill_after_a_partial_write_completes_the_same_snapshot(monkeypatch, ladder):
+    t = _trader(monkeypatch, ladder=ladder)
+    calls = {"n": 0}
+
+    def _flaky(sig):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            return None  # one leg's write is swallowed, the real contract
+        t.recorded.append(sig)
+        return f"pid{calls['n']}"
+
+    t._record_alpha_prediction = _flaky
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 2, "two of three landed"
+    first_snapshot = _snapshot_ids(t.recorded)
+    first_predicted_at = {s.created_at for s in t.recorded}
+    assert len(first_snapshot) == 1 and len(first_predicted_at) == 1
+
+    # Next poll: new generation, SAME forecast. The ledger is healthy again.
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(84.0, 3.2))
+    t._record_alpha_prediction = lambda sig: (t.recorded.append(sig), "pid")[1]
+    t._record_weather_baseline_observations()
+
+    assert len(t.recorded) == 3, "the unwritten strike must be retried"
+    assert _snapshot_ids(t.recorded) == first_snapshot, "the gap-fill forked the ladder"
+    assert {s.created_at for s in t.recorded} == first_predicted_at, (
+        "the gap-fill must carry the ladder's ORIGINAL predicted_at, not the retry's clock"
+    )
+
+
+def test_a_moved_forecast_mints_a_new_snapshot_for_every_leg(monkeypatch, ladder):
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    old = list(t.recorded)
+    assert len(old) == 3
+
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(85.0, 3.1))
+    t._record_weather_baseline_observations()
+    new = t.recorded[3:]
+    assert len(new) == 3, "a moved forecast is a new observation of every strike"
+    assert len(_snapshot_ids(new)) == 1, "the new ladder must be ONE snapshot"
+    assert _snapshot_ids(new).isdisjoint(_snapshot_ids(old)), "must not join the old one"
+    assert len({s.created_at for s in new}) == 1
+    assert new[0].created_at > old[0].created_at, "a new view at a new time"
+
+
+def test_the_snapshot_key_names_the_forecast_and_never_the_generation(monkeypatch, ladder):
+    """The generation is the cycle counter; a snapshot named after it is a
+    snapshot per poll, which is what forked the ladder."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    (snapshot_id,) = _snapshot_ids(t.recorded)
+    assert "gen" not in snapshot_id, snapshot_id
+    assert snapshot_id.startswith("WX:DAILY_HIGH:2026-08-27:NY@t84.00s3.20-"), snapshot_id
+
+
+def test_a_forecast_that_moves_away_and_back_is_a_new_snapshot(monkeypatch, ladder):
+    """84 -> 85 -> 84 is three views at three times, not the first one resumed;
+    the first-seen stamp in the key is what keeps the third apart from the first."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(85.0, 3.1))
+    t._record_weather_baseline_observations()
+    _advance_cycle(monkeypatch, t, ladder, generation=9, forecast=(84.0, 3.2))
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 9
+    assert len(_snapshot_ids(t.recorded)) == 3, "three views must be three snapshots"
+
+
+def test_a_pass_that_lands_nothing_freezes_no_snapshot(monkeypatch, ladder):
+    """0/3 written means there is no ladder to complete: the next pass mints a
+    fresh pair whose predicted_at is when the rows were actually recorded, not
+    the earlier clock of a pass that recorded nothing."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_alpha_prediction = lambda sig: None
+    t._record_weather_baseline_observations()
+    assert not t._weather_snapshots, "nothing landed, so nothing is frozen"
+
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(84.0, 3.2))
+    t._record_alpha_prediction = lambda sig: (t.recorded.append(sig), "pid")[1]
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3
+    assert len(_snapshot_ids(t.recorded)) == 1
+
+
+def test_sub_quantum_forecast_noise_is_the_same_forecast(monkeypatch, ladder):
+    """A re-derived sigma that wobbles below the identity quantum (2 dp) must
+    not re-record the universe every poll — the exact flood the dedup exists
+    to stop. The memo key itself rounds sigma to 3 dp, so the wobble is real."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(84.0, 3.204))
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3, "float noise re-recorded the ladder"
+    _advance_cycle(monkeypatch, t, ladder, generation=9, forecast=(84.0, 3.21))
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 6, "a move at the quantum IS a moved forecast"
+
+
+def test_a_malformed_memo_entry_costs_only_itself(monkeypatch, ladder):
+    """One bad memo key used to raise out of `_weather_ladder_index` and, via
+    the fail-soft handler, zero the whole pass — every other event's ladder was
+    valid. Per-entry guard: the bad entry is skipped, the good one records."""
+    bad = {("CHI", "2026-08-27", "daily_high", None, "not-a-sigma", 7): {70.5: 0.5}}
+    t = _trader(monkeypatch, ladder={**ladder, **bad})
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3, "the well-formed event must still record"
+
+
+# ── freshness: the observation path uses the SAME authority as the decision rows
+#
+# `quote_quality()` reports whatever quote is INSTALLED plus `fresh` (#2055),
+# while `best_bid/ask` — what the strategy prices against — fall back to a
+# synthetic touch once the quote ages out. `_stamp_quote_metadata` gates the
+# decision rows on `fresh`; the observation path read only `age_s` against its
+# own 300s cap and skipped even that when the age was None, so it could record
+# a touch the book had stopped serving — "a market that was not there", the
+# failure the baseline exists to prevent — and never stamped `quote_source`.
+
+
+def _quote_info(**over):
+    base = {
+        "source": "kalshi_live",
+        "bid_cents": 40,
+        "ask_cents": 45,
+        "updated_at": SEEN,
+        "age_s": 3.0,
+        "fresh": True,
+    }
+    base.update(over)
+    return base
+
+
+def test_a_fresh_two_sided_quote_is_recorded_with_its_provenance(monkeypatch, ladder):
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3
+    for s in t.recorded:
+        assert s.metadata["quote_source"] == "kalshi_live"
+        assert s.metadata["quote_basis"] == "kalshi_live"
+        assert lt._ledger_quote_fields(s)[:2] == (40, 45)
+
+
+def test_a_quote_the_book_calls_stale_is_not_a_touch_even_inside_the_age_cap(
+    monkeypatch, ladder, caplog
+):
+    import logging
+
+    t = _trader(monkeypatch, ladder=ladder)
+    t._quote_quality_info = lambda cid: _quote_info(age_s=200.0, fresh=False)
+    with caplog.at_level(logging.INFO, logger="sibyl.execution.live_trader"):
+        t._record_weather_baseline_observations()
+    assert t.recorded == [], "the book stopped serving this touch; it is not a market"
+    assert any("stale=3" in r.getMessage() for r in caplog.records), "funnelled as stale_quote"
+
+
+def test_a_quote_with_no_age_is_not_a_touch(monkeypatch, ladder, caplog):
+    """`age_s` is None when the installed quote was never a real one; the cap
+    cannot bound it and the old path skipped the check entirely."""
+    import logging
+
+    t = _trader(monkeypatch, ladder=ladder)
+    t._quote_quality_info = lambda cid: _quote_info(age_s=None)
+    with caplog.at_level(logging.INFO, logger="sibyl.execution.live_trader"):
+        t._record_weather_baseline_observations()
+    assert t.recorded == []
+    assert any("stale=3" in r.getMessage() for r in caplog.records)
+
+
+def test_the_central_stamp_honours_the_observations_own_basis(monkeypatch, ladder):
+    """The builder pre-writes the touch, so `_stamp_quote_metadata`'s
+    `setdefault`s could never refuse it — the gate's contract was only honest
+    if the observation declared a basis. It now does: run one through the
+    central stamp against a book that has since gone STALE, and the observed
+    touch must survive un-relabelled (the early return on `quote_basis`)."""
+    t = _trader(monkeypatch, ladder=ladder)
+    t._record_weather_baseline_observations()
+    sig = t.recorded[0]
+    t._cycle_max_quote_age_s = None
+    t._quote_quality_info = lambda cid: _quote_info(age_s=1200.0, fresh=False)
+    t._stamp_quote_metadata(sig)
+    assert lt._ledger_quote_fields(sig)[:2] == (40, 45), "the observed touch was relabelled"
+    assert sig.metadata["quote_source"] == "kalshi_live"
+    assert sig.metadata["quote_basis"] == "kalshi_live"
+
+
+# ── book scoping ─────────────────────────────────────────────────────────────
+
+
+def test_a_non_weather_book_records_nothing_and_stays_silent(monkeypatch, ladder, caplog):
+    """`_poll_cycle` calls the recorder on EVERY book. A crypto/sports book has
+    no weather plugin and must return without a warning — otherwise every
+    non-weather daemon logs "no model" once per poll for life."""
+    import logging
+
+    t = _trader(monkeypatch, ladder=ladder)
+    t._domain_registry = SimpleNamespace(get_model=lambda d: None, registered_domains=["crypto"])
+    with caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"):
+        t._record_weather_baseline_observations()
+    assert t.recorded == []
+    assert not [r for r in caplog.records if r.getMessage().startswith("weather baseline:")]
+
+
+def test_an_empty_universe_on_a_weather_book_warns(monkeypatch, ladder, caplog):
+    """The recorder's universe is the strategy's (`_config.contract_ids`). Empty
+    on a weather book is a baseline with no rows and no failure anywhere — the
+    silent shape this whole feature exists to refuse. It used to `return`."""
+    import logging
+
+    t = _trader(monkeypatch, ladder=ladder, contract_ids=[])
+    with caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"):
+        t._record_weather_baseline_observations()
+    assert t.recorded == []
+    assert any(
+        "no contract_ids" in r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and r.getMessage().startswith("weather baseline:")
+    ), [r.getMessage() for r in caplog.records]
+
+
+# ── the guard collision, driven through the REAL record path ─────────────────
+#
+# Every test above replaces `_record_alpha_prediction` with a list append, which
+# is why they all stayed green while production dropped every traded strike.
+# Weather is in `_RECORD_ONCE_DOMAINS`, its decision row is written earlier in
+# the same `_poll_cycle`, and that row adds the contract to `_forecast_seen` — a
+# set keyed on contract_id alone and NEVER cleared. So the end-of-cycle baseline
+# pass found every contract the model had TRADED already seen and returned early,
+# leaving an "unselected" baseline made of exactly the contracts we did not
+# trade: the reverse selection this whole feature exists to avoid, arriving
+# through the dedup guard instead of the edge filter.
+#
+# These fake only the LEDGER, so the guard itself runs.
+
+
+class TestRecordOnceCollision:
+    def _trader(self):
+        from types import SimpleNamespace
+
+        t = lt.LiveTrader.__new__(lt.LiveTrader)
+        self.calls = []
+
+        def _rec(*a, **k):
+            self.calls.append(a[0] if a else None)
+            return f"pid{len(self.calls)}"
+
+        t._alpha_ledger = SimpleNamespace(record_prediction=_rec)
+        t._forecast_seen = set()
+        t._signal_registry = {}
+        t._alpha_model_cache = {}
+        t._config = SimpleNamespace(
+            contract_ids=[],
+            tournament_variant=None,
+            tournament_model_id=None,
+            model_dir="",
+            domains={},
+            production_model_id="wx_v2",
+            mode="paper",
+        )
+        t._get_regime_state = lambda: 0
+        return t
+
+    def _sig(self, **meta):
+        from sibyl.markets.base import Side
+        from sibyl.trading.signal import Signal
+
+        return Signal(
+            contract_id="KXHIGHNY-26AUG27-B84.5",
+            side=Side.YES,
+            quantity=0,
+            price_cents=42,
+            edge_cents=0,
+            model_prob=0.43,
+            confidence=0.0,
+            strategy="weather_baseline",
+            domain="weather",
+            created_at=datetime.now(UTC),
+            metadata=dict(meta),
+        )
+
+    def test_an_observation_survives_a_prior_decision_row(self):
+        """THE regression. Before the fix this returned None and the traded
+        strike vanished from the baseline."""
+        t = self._trader()
+        assert t._record_alpha_prediction(self._sig()) is not None
+        assert "KXHIGHNY-26AUG27-B84.5" in t._forecast_seen
+        got = t._record_alpha_prediction(self._sig(record_only=True, observation=True))
+        assert got is not None, "the traded strike was dropped from the baseline"
+
+    def test_an_observation_does_not_suppress_the_next_decision_row(self):
+        """The same collision in the other direction: an observation must not
+        mark the contract seen, or the real decision row would be lost."""
+        t = self._trader()
+        assert t._record_alpha_prediction(self._sig(record_only=True, observation=True))
+        assert t._forecast_seen == set(), "an observation must not mark the contract seen"
+        assert t._record_alpha_prediction(self._sig()) is not None
+
+    def test_record_once_still_holds_for_decision_rows(self):
+        """The guard must keep doing its job — it exists because the book
+        re-scores the same contract every poll and would flood the ledger."""
+        t = self._trader()
+        assert t._record_alpha_prediction(self._sig()) is not None
+        assert t._record_alpha_prediction(self._sig()) is None
+
+    def test_a_suppressed_write_reports_None_not_success(self):
+        """The recorder counts prediction_ids, not calls. `_record_alpha_prediction`
+        swallows every failure and returns None on each early return, so counting
+        calls would report a healthy pass that wrote nothing."""
+        t = self._trader()
+        t._record_alpha_prediction(self._sig())
+        assert t._record_alpha_prediction(self._sig()) is None
+
+    # ── the registry mirror: the DECISION signal's provenance must survive ────
+    #
+    # `_record_alpha_prediction` mirrors `metadata` / `created_at` into
+    # `_signal_registry[contract_id]` so the settlement publish site can enrich
+    # the SettlementEvent. The `_forecast_seen` bypass above was given the
+    # observation discriminator; the mirror was not, so for every contract the
+    # strategy TRADED this cycle the end-of-cycle observation overwrote the
+    # decision's provenance with `record_only` / `observation` / `snapshot_id`
+    # and its own created_at — a silent provenance swap on exactly the contracts
+    # a decision was made about.
+
+    def _registered(self, t, sig):
+        """The entry `_process_cycle_signals` creates for an approved signal."""
+        t._signal_registry[sig.contract_id] = {
+            "model_prob": sig.model_prob,
+            "side": sig.side.value,
+            "strategy": "directional",
+            "metadata": sig.metadata,
+            "created_at": sig.created_at.isoformat(),
+        }
+        return t._signal_registry[sig.contract_id]
+
+    def test_an_observation_does_not_clobber_the_decision_signals_registry_entry(self):
+        t = self._trader()
+        decision = self._sig(source="cycle_signal")
+        assert t._record_alpha_prediction(decision) is not None
+        reg = self._registered(t, decision)
+        decision_created_at = reg["created_at"]
+
+        observation = self._sig(record_only=True, observation=True, snapshot_id="x")
+        assert t._record_alpha_prediction(observation) is not None
+
+        assert reg["metadata"] is decision.metadata, "the decision's provenance was replaced"
+        assert "observation" not in reg["metadata"]
+        assert "snapshot_id" not in reg["metadata"]
+        assert reg["created_at"] == decision_created_at
+
+    def test_a_decision_row_still_mirrors_its_minted_provenance(self):
+        """The mirror must keep doing its job for the rows it exists for: the
+        registry entry is created BEFORE the ledger write and must pick up the
+        prediction_id the write minted."""
+        t = self._trader()
+        decision = self._sig(source="cycle_signal")
+        reg = self._registered(t, decision)
+        reg["metadata"] = {}  # the pre-write entry, no provenance yet
+        assert t._record_alpha_prediction(decision) is not None
+        assert reg["metadata"] is decision.metadata
+        assert reg["metadata"].get("prediction_id"), "the minted provenance must reach the join"

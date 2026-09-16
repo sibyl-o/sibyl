@@ -88,8 +88,10 @@
 #       (E stays at whatever was last frozen, or unset if none has ever
 #       succeeded). Within that window, the LAST 25% (floor 20 bars) is held
 #       out as an in-window validation slice; `EmbedDimension(dataFrame=...,
-#       lib=<first 75%>, pred=<last 25%>, maxE=8, Tp=1, columns="ret",
-#       target="ret")` evaluates E=1..8 in ONE call; E_frozen <- the E with
+#       lib=<first 75%>, pred=<last known 25% anchors excluding the cutoff>,
+#       maxE=8, Tp=1, columns="ret", target="ret")` evaluates E=1..8 in ONE
+#       call. Excluding the cutoff as a prediction anchor keeps its Tp=1 target
+#       no later than the known-return boundary. E_frozen <- the E with
 #       the max finite rho (ties break to the lowest E via `which.max`'s
 #       first-max convention). A search error, an empty/all-non-finite rho
 #       result, or too-thin a window leaves E_frozen unchanged (carry the
@@ -171,6 +173,44 @@ MIN_LIB_SEARCH_LEN <- 20L  # floor on the E-search's own lib slice length (defen
 # start the walk-forward loop.
 MIN_PANEL_DATES <- 30L
 
+# Select E using only targets observable at `known_end`. With Tp=1, the final
+# prediction anchor must be known_end-1; passing the complete as-of frame would
+# otherwise let EmbedDimension score that anchor against row known_end+1.
+select_embedding_dimension <- function(data_frame, w_start, lib_search_end,
+                                       known_end, max_e) {
+  stopifnot(
+    length(known_end) == 1L,
+    is.finite(known_end),
+    known_end >= 1L,
+    known_end <= nrow(data_frame),
+    w_start <= lib_search_end,
+    lib_search_end < known_end
+  )
+  pred_start <- lib_search_end + 1L
+  pred_end <- known_end - 1L
+  if (pred_start >= pred_end) return(NA_integer_)
+
+  # Both library and prediction anchors have Tp=1, so their latest targets
+  # must be no later than the decision's information cutoff.
+  stopifnot(lib_search_end + 1L <= known_end)
+  stopifnot(pred_end + 1L <= known_end)
+  selection_df <- data_frame[seq_len(known_end), , drop = FALSE]
+
+  ed <- tryCatch(
+    rEDM::EmbedDimension(
+      dataFrame = selection_df,
+      lib = paste(w_start, lib_search_end),
+      pred = paste(pred_start, pred_end),
+      maxE = max_e, Tp = 1L, columns = "ret", target = "ret", showPlot = FALSE
+    ),
+    error = function(e) NULL
+  )
+  if (is.null(ed) || nrow(ed) == 0L || !any(is.finite(ed$rho))) {
+    return(NA_integer_)
+  }
+  as.integer(ed$E[which.max(ed$rho)])
+}
+
 # The sleeve's OWN panel -- the sole book/return source (T4 book helper).
 # Never reconciled against rstrat_market_index (see header).
 panel <- rstrat_panel(opts$data_dir, opts$as_of,
@@ -196,10 +236,11 @@ if (is.null(idx) || nrow(idx) < 2L) {
 idx_ret   <- idx$ret
 idx_dates <- idx$date
 
-# ONE canonical dataFrame for every EmbedDimension/Simplex call this script
-# makes -- row `i` <-> idx_dates[i]/idx_ret[i]. `time` is a plain 1-based row
-# index (not a Date), matching every other position-indexed convention in
-# this codebase's sleeves (e.g. `idx_ret[(pos-window+1):pos]`); the "time"
+# ONE canonical dataFrame from which every EmbedDimension/Simplex call this
+# script takes its PIT-safe view -- row `i` <-> idx_dates[i]/idx_ret[i].
+# The E-selection helper truncates this frame at its known boundary. `time` is
+# a plain 1-based row index (not a Date), matching every other position-indexed
+# convention in this codebase's sleeves (e.g. `idx_ret[(pos-window+1):pos]`); the "time"
 # column is only ever used internally by rEDM to align its own output rows
 # back to a row position, never surfaced to Sibyl's own date axis.
 full_df <- data.frame(time = seq_along(idx_ret), ret = idx_ret)
@@ -242,17 +283,15 @@ for (cs in cycle_starts) {
     val_len <- max(MIN_VAL_LEN, as.integer(round(VAL_FRAC * window_eff)))
     lib_search_end <- pos_boundary - val_len
     if (lib_search_end - w_start + 1L >= MIN_LIB_SEARCH_LEN) {
-      ed <- tryCatch(
-        rEDM::EmbedDimension(
-          dataFrame = full_df,
-          lib = paste(w_start, lib_search_end),
-          pred = paste(lib_search_end + 1L, pos_boundary),
-          maxE = MAX_E, Tp = 1L, columns = "ret", target = "ret", showPlot = FALSE
-        ),
-        error = function(e) NULL
+      selected_E <- select_embedding_dimension(
+        data_frame = full_df,
+        w_start = w_start,
+        lib_search_end = lib_search_end,
+        known_end = pos_boundary,
+        max_e = MAX_E
       )
-      if (!is.null(ed) && nrow(ed) > 0L && any(is.finite(ed$rho))) {
-        E_frozen <- as.integer(ed$E[which.max(ed$rho)])
+      if (!is.na(selected_E)) {
+        E_frozen <- selected_E
       }
       # else: leave E_frozen unchanged -- carry the last successfully
       # searched E forward (or NA if none has ever succeeded)

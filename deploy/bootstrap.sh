@@ -184,7 +184,16 @@ if [ ! -f /etc/sibyl/config.toml ]; then
 fi
 
 # Paper trading config templates (adjust domains/model_dir per deployment)
-for cfg in paper_crypto paper_economics paper_mlb paper_weather; do
+#
+# paper_mlb is deliberately NOT installed. Its config pins
+# `model_dir = "models/mlb_20260712"` — an artifact whose production status was
+# REVOKED 2026-08-08 after failing its pre-registered ADR-025 look-1 verdict on
+# both legs. The live book keeps that pin on purpose, because `@production`
+# resolves to None for MLB and would crash-loop a daemon with ten open positions
+# that still has to settle them. A FRESH host has no such book to protect, so
+# installing the pin there would hand a new deployment a deprecated model and
+# call it a template. Restore this entry when a successor promotes.
+for cfg in paper_crypto paper_economics paper_weather; do
     if [ -f "configs/${cfg}.toml" ]; then
         cp "configs/${cfg}.toml" "/etc/sibyl/${cfg}.toml"
         chown "$SIBYL_USER":"$SIBYL_USER" "/etc/sibyl/${cfg}.toml"

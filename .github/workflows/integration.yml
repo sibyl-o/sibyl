@@ -158,3 +158,55 @@ jobs:
           uv run pytest tests/integration -m "integration and serial" \
             -o "addopts=-n 0 --maxfail=10 -p no:randomly" --tb=short || \
             test "$?" = 5  # exit-code 5 = no tests collected; benign
+
+      # ── CI-DISK-1 (2026-09-11): reap this job's anonymous volume ──────
+      #
+      # `timescale/timescaledb:latest-pg16` declares
+      #   Config.Volumes = {"/var/lib/postgresql/data":{}}
+      # so every service container Docker creates for it gets one ANONYMOUS
+      # local volume. The self-hosted runner's own post-job "Stop containers"
+      # step then removes the container WITHOUT `-v` — verbatim from
+      # /home/sibyl/gh-runner-2/_diag/Worker_20260905-184529-utc.log:
+      #
+      #   [StepsRunner] Processing step: DisplayName='Stop containers'
+      #   [ProcessInvokerWrapper]   File name: '/usr/bin/docker'
+      #   [ProcessInvokerWrapper]   Arguments: 'rm --force 89687c08...85af4'
+      #
+      # ...which orphans the volume. That is upstream actions/runner
+      # behaviour, not something this repo configures, so it has to be
+      # undone here. The leak is ~136 MB per integration job and there are
+      # 27 (mean) to 49 (peak) such jobs a day: 2783 orphans / 378.9 GB by
+      # 2026-09-11, when /home reached 0 bytes free and took all 8 runners
+      # offline. scripts/disk_sweep.sh carries the backstop for the case
+      # this step never runs (runner killed mid-job).
+      #
+      # Dump the service log FIRST — after the container is gone the
+      # runner's own `docker logs --details <id>` finds nothing, and losing
+      # postgres' log on a failed integration run would be a real
+      # regression. Both of the runner's post-job calls are invoked with
+      # "Require exit code zero: 'False'" (same log), so their failure
+      # against an already-removed container cannot fail the job.
+      # `if: always()`, not `if: failure()`. The runner used to dump this
+      # log itself in its post-job step, on EVERY outcome; once the reap
+      # below removes the container that dump finds nothing. Gating this
+      # on failure() would therefore lose the postgres log on green runs
+      # (flaky-test triage) and on CANCELLED runs (failure() is false for
+      # a cancellation, but the reap's always() still fires).
+      - name: Postgres service log (before the container is reaped)
+        if: always()
+        run: docker logs --details "${{ job.services.postgres.id }}" 2>&1 | tail -300 || true
+
+      # MUST BE THE LAST STEP IN THIS JOB — postgres dies here, so any
+      # step added after it that touches the database would break.
+      - name: Reap postgres service container WITH its anonymous volume
+        if: always()
+        run: |
+          # --volumes removes only the anonymous volumes attached to THIS
+          # container. Named volumes are never anonymous, so the production
+          # database volume (sibyl_sibyl-pgdata) is out of reach by
+          # construction — no prune, no filter to get wrong.
+          #
+          # `timeout` as well as `|| true`: `|| true` absorbs a failure but
+          # not a HANG, and a wedged docker daemon would otherwise stall
+          # the job until the 50-minute job timeout.
+          timeout 60 docker rm --force --volumes "${{ job.services.postgres.id }}" || true

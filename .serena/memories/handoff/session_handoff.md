@@ -1,22 +1,70 @@
-# Session handoff — 2026-08-29→31 (NFL player-props Phase 0: design → build → ship → deploy → first reading)
+# Session handoff — 2026-09-05/06
 
-## Arc summary (three days, one program)
+## What this session did
 
-**A panel-planned design became a LIVE, pre-registered observer taking real readings.** PRs: #2013 (`abd424d5`, the observer: spec + plan + 12 SDD tasks + 3 fix waves), #2019 (`95c01682`, scanner test hygiene), #2028 (`0e0faf67`, **prereg §1 fill + LOCK**), #2036 (`8991efa7`, SESSION_LOG/WORKLOG/stats sync). Rulings 1-40 + 4 panel raw-leg files + both paired-read JSONs + task reports: `/Users/dro/rice/sibyl/.claude/handoff/2026-08-30/` (untracked cold store; ledger = `props_phase0_sdd_ledger.md`). Full detail: `mem:systems/nfl_props_observer_2026-08-30`.
+Reviewed and repaired three open equities PRs, all feeding **TODOS VS-20**, which will derive
+a live trading halt floor as `reference − k·sd`. That framing ranked every finding: **any
+defect that narrows the measured dispersion raises the floor and halts a healthy book.**
 
-1. **Design** (08-29): premise "props increase returns on small wagers" ruled FALSE in dollars (7/7 panel); value = information per game; observer-first C→B under ADR-027. Kalshi rotates settled markets out at ~2-3 months ⇒ no 2025 history exists; the observer IS the archive; GO/STOP at the n=19 game-cluster look ≈ **Sep 22**.
-2. **Build + review gauntlet** (08-29/30): per-task SDD reviews → fable whole-branch review (2 Criticals every scoped review MISSED: the sweep×`--resume`×candlestick-scorer interlock scoring the in-season read as zero ladders silently; the missing `_alternate` market key) → CI fresh-DB catch (migration 065 vs the R-owned `plays`) → panel pass 1 (the exec-EV `max(best,0)` floor made the pre-registered STOP unsatisfiable — null model +0.63¢; per-ticker anchor; `observed_at` schema fix) → panel pass 2 ON THE FIX DIFF (belt backfill `observed_at=captured_at`, per-response stamps, empty-schedule = can't-answer).
-3. **Deploy + readings** (08-30 evening, operator "1 then 2 then 3 then 4 then 5"): gmk deployed (alembic 065 → `player_game_stats` 86,301 rows; both timers live; acceptance capture 325/325 exit 0). Preseason read STRUCTURALLY unmeasurable (nflverse has no preseason schedule/pbp) — recorded as §1's result. Funded Odds-API pull: `player_pass_yds_alternate` is **Over-only at every book** ⇒ Ruling-38 anchored devig (main-pair devig × multiplicative anchor, median 0.939), stride-2 143/285 games, spend 2,943/3,000. **First measurable read: sportsbook-2025 T-2h, n=275 ladders / 142 clusters, `empirical_player` excess −0.01471, 95% CI [−0.02088, −0.00857]** — books beat the cheap baseline decisively; STOP-direction prior. §1 LOCKED eleven days before the first settlement it governs.
+### PR #2091 — the revalidation gate (branch `claude/revalidate-2026-09-02`, 3 new commits)
+- Durable proof the gate had **never produced a verdict**: `model_revalidations` holds exactly
+  ONE row ever — a hand-authored 2026-05-10 proof row carrying the retired 0.1391.
+- Three live defects, two found by querying systemd's **rendered** `ExecStart`, not the file:
+  the unit invokes `sibyl revalidate-equities` (does not exist); `%s` is the user-shell
+  specifier so Slack rendered `/usr/bin/zsh` three times; and **systemd consumes `$?`**, so
+  `EXIT=$?` became `EXIT=` and every verdict reported exit 0. Only unit of 274 using `$?`.
+- Fixed by deleting the shell from `ExecStart` (bare path; Slack moved into the runner behind
+  one `finish()`). The old suite's bash-syntax check `.replace("%%","%")`'d the escaping away —
+  re-introducing `%s` left all 59 tests green; it now reddens 5.
+- **Band restatement 0.0478/0.0394 WITHDRAWN** — a peer session's standing F20 ruling (no
+  numeric band before VS-20 without an operator-signed prereg ID), and independently invalid:
+  mis-scaled 7–10× (within-run SE gating a between-run draw) and mis-centred (0.0563 is the
+  largest draw on record; 0 PASS of 9 on replay). Retired bands kept, labelled RETIRED BASIS.
+- Operator **blessed exit 3** (`SuccessExitStatus=0 3`) — #2010's no-blessing argument assumed
+  exit 3 is rare; with retired bands it is the guaranteed quarterly outcome. The blessing pays
+  for itself: a page attempted-and-failed on the advisory escalates 3 → 10.
 
-## NEXT — one calendar-gated event
+### PR #2113 — draw-series harvester + the trainer hook (branch `claude/drawseries-2026-09-05`, 5 new commits)
+- 7 review findings fixed, then an **11-agent adversarial workflow refuted 6 of the 7** — three
+  were regressions the first fix introduced.
+- Substantive: v7 admitted as a peer retrain when it is a RE-SCORE
+  (`artifact_trained_on_basis="per_ticker_phase"`); determinism replicates minted independent
+  draws (8 rows / 4 runs, seed sd 0.0278 → 0.0154); `models/_archive/` invisible to the default
+  walk; `METADATA_MISSING` unreachable; NaN reaching an append-only file as a bare token; and
+  the trainer's no-data sentinel (`rank_ic=0.0, n_periods=0`) admitted as a real draw (−18% sd).
+- **Trainer hook shipped.** The contract moved to `src/sibyl/domains/equities/draw_series.py`
+  (script became a CLI over it) because reimplementing an identity hash is how two writers
+  drift. `append_live_row` reads back the `metadata.json` just written through the SAME parser —
+  identical by construction, inherits every refusal. A second panel found the fail-soft contract
+  covered raising but not **mis-targeting**: a CWD-relative default path + `mkdir(parents=True)`
+  meant a trainer started elsewhere SUCCEEDED into an orphan file. Now repo-anchored, scoped to
+  the canonical models root, `flock`ed, scan-capped, and logging on failure AND refusal.
 
-**≈ Sep 22: the Kalshi n=19 GO/STOP look** — on gmk: `set -a; . /etc/sibyl/env; set +a; .venv/bin/python scripts/score_nfl_prop_history.py --season 2026 --label week3-look` (settlements accrue from Sep 10; the hourly sweep archives them; 45-day rotation alarm armed). Read against §4's bar (+0.01 / ≤0.25) AND the sportsbook prior's difficulty signal. **Sign convention: excess = market − model; NEGATIVE ⇒ market better** (a panel leg inverted this — don't repeat).
+### PR #2112 — LambdaRank early-stop diagnostic (1 new commit)
+- `stop_on_rank_ic` correlates against 4-level integer GRADES, not the continuous target, so
+  the arm cannot answer its own question. Its CI red was `ModuleNotFoundError: lightgbm` —
+  the `crypto-ml` extra, absent from the `domains` shard. Guarded with `pytest.importorskip`.
 
-## Standing cautions
+## Verified on gmk (over Tailscale)
+12 rows → **9 distinct observations**; weeklies sd 0.0369, frozen-store seeds 0.0278,
+quadrature 0.0462. The collapse rule measured rather than argued: over 9 observations a −2σ
+floor sits at **−0.0361**; over the 12 raw rows at **+0.0031**, which 4 of 8 non-treatment
+draws fall below instead of 2 — the replicate bug would have **doubled the halt rate**.
 
-- The 3,000-credit Odds-API campaign is SPENT (2,943). Any re-run of `scripts/oneoff/pull_2025_passyds_anchored.py`: read its RE-RUN CAVEATS (coarse resume key; per-process cap) + TODOS NFLP-12 first.
-- TODOS NFLP-5..12 = deferred hardening (backfill exit-code split, credit self-seed, zero-price guard, preseason game_id token, backfill-only-ticker hole, anchored-parse productization).
-- Watch: SF DSAMUEL19 unresolved until 2026 `rosters_weekly` ingests; `sibyl-alert@` pages on capture/backfill exit 1-2.
-- Host gotcha: the Mac on battery (pmset sleep=1) killed 5 agent turns mid-review; `caffeinate -i` blocks only idle sleep — keep it plugged in for long agent sessions.
-- New durable lesson: a FLOORED statistic can never satisfy a "≤ 0" gate — simulate every gate's null once (auto-memory `feedback_floored_statistic_disarms_a_gate`).
-- Parallel session note (08-31): an A8 session is active on this repo (#2024/#2029/#2030-31, `.remember/now.md`) — its worktrees/state were not touched by this arc.
+## CI triage (the reusable finding)
+Of 5 red PRs, **4 carried verdicts predating the fix that already landed**. `test_a6_derivation`
+timed out at the GLOBAL 60s because those runs pre-date #2092's 240s conftest (#2085's failing
+run was 7 hours before it merged). `actions/checkout` takes the merge ref on `pull_request`, so
+`gh pr update-branch` clears them with zero code — applied to #2085 and #2066.
+**A check result has no visible age**: 16 of 18 open PRs are behind main (up to 130 commits,
+verdicts as old as 08-17), and GitHub renders a three-week-old red identically to a fresh one.
+
+## Open / next
+- None of #2091, #2112, #2113 merged. #1874 genuinely conflicts (130 behind); #2046 is a
+  do-not-merge draft.
+- `draw_series.py` + the two scripts are UNMERGED — deliberately absent from CLAUDE.md's module
+  map and `docs/KEY_CLASSES.md`; write those entries WITH the merge.
+- Suggested next move: triage the 18 open PRs into land / close / needs-work. Inventory is what
+  generates stale reds; tooling only annotates them.
+
+See `mem:systems/equities_measurement_chain_2026-09-06`.

@@ -4,6 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Deliberately root: interactive IDE with a root-owned config tree (Skip-listed); operator decision, not a sweep item
 Type=simple
 ExecStart=/usr/bin/code-server /home/sibyl/sibyl
 Restart=always

@@ -1820,7 +1820,14 @@ def dx_paper_health(
         tmp.write_text(json.dumps(payload, indent=2))
         tmp.replace(sp)
 
-        unhealthy = health.degenerate or stale
+        # A LATCH is unhealthy on its own, independent of the counter deltas. It
+        # is a certainty ("this book cannot place an order"), not an inference
+        # over a window, so it must survive the two intervals where the delta
+        # verdict declines to speak — a bootstrap check and a restart. Without
+        # this disjunct, naming the latch in the reason string could only ever
+        # make the book QUIETER: today the hourly page fires solely via
+        # `degenerate`, which a restart suppresses (#1848).
+        unhealthy = health.degenerate or health.latched or stale
         if unhealthy and alert:
             # Severity decided HERE (one place) and passed everywhere: the
             # cooldown must be severity-aware — an ESCALATION (critical after a
@@ -2371,6 +2378,55 @@ def dispatch_sweep_drafts(
     from sibyl.cli.dispatch_cli import dispatch_sweep_drafts_impl
 
     dispatch_sweep_drafts_impl(stale_hours, no_comment, json_out)
+
+
+@dispatch_app.command("ack")
+def dispatch_ack(
+    dispatch_id: int = typer.Argument(help="Dispatch ID to re-acknowledge"),
+) -> None:
+    """Re-acknowledge a stale row (stamps payload.acked_at) so it is claimable again."""
+    from sibyl.cli.dispatch_cli import dispatch_ack_impl
+
+    dispatch_ack_impl(dispatch_id)
+
+
+@dispatch_app.command("seed")
+def dispatch_seed(
+    plan: str = typer.Option(
+        ...,
+        "--plan",
+        help=(
+            "COMMITTED plan file: docs/superpowers/plans/*.md or "
+            ".claude/handoff/<date>/master_plan.md"
+        ),
+    ),
+    task_class: str = typer.Option(
+        ..., "--class", help="Pilot class stamped on every row: docs | tests | lint | code"
+    ),
+    priority: int = typer.Option(5, help="Priority (higher = sooner; default 5)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Plan only — enqueue/cancel nothing"),
+    json_out: bool = typer.Option(False, "--json", help="Output the seed result as JSON"),
+) -> None:
+    """Seed a plan's unchecked `- [ ]` lines as pilot-classed queue rows (exit 2 if dirty)."""
+    from sibyl.cli.dispatch_cli import dispatch_seed_impl
+
+    dispatch_seed_impl(plan, task_class, priority, dry_run, json_out)
+
+
+@dispatch_app.command("batch-report")
+def dispatch_batch_report(
+    since_hours: float = typer.Option(
+        24.0, "--since-hours", help="Activity window in hours (0 = every open autodev PR)"
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Output the report as JSON"),
+    post: bool = typer.Option(
+        False, "--post", help="Also send the plain-text rendering to the operator's Telegram"
+    ),
+) -> None:
+    """The daily autodev batch: one row + a merge/hold verdict per open autodev PR. Never merges."""
+    from sibyl.cli.dispatch_cli import dispatch_batch_report_impl
+
+    dispatch_batch_report_impl(since_hours, json_out, post)
 
 
 intake_app = typer.Typer(help="Voice / photo intake: classify and queue research tickets.")

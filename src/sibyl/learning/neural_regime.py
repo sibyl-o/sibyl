@@ -24,6 +24,8 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.atomic_io import CheckpointIntegrityError, atomic_checkpoint_save, sha256_file
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -267,9 +269,15 @@ class NeuralRegimeDetector:
 
         config_data = self._config.to_dict()
         config_data["fitted"] = self._fitted
-        (save_dir / "config.json").write_text(json.dumps(config_data, indent=2))
 
-        torch.save(self._net.state_dict(), save_dir / "neural_regime.pt")
+        # Config committed FIRST (carrying the staged weights' hash), weights
+        # renamed LAST: every crash state is consistent or fails loud at load.
+        atomic_checkpoint_save(
+            self._net.state_dict(),
+            save_dir / "neural_regime.pt",
+            config_data,
+            save_dir / "config.json",
+        )
         logger.info("NeuralRegimeDetector saved to %s", save_dir)
 
     @classmethod
@@ -278,12 +286,24 @@ class NeuralRegimeDetector:
         _check_torch()
         load_dir = Path(path)
         meta = json.loads((load_dir / "config.json").read_text())
+        weights_path = load_dir / "neural_regime.pt"
+        expected_sha256 = meta.get("weights_sha256")
+        if expected_sha256 is not None:
+            actual_sha256 = sha256_file(weights_path)
+            if actual_sha256 != expected_sha256:
+                raise CheckpointIntegrityError(
+                    f"neural_regime checkpoint at {load_dir}: weights_sha256 mismatch "
+                    f"(config expects {expected_sha256}, weights file hashes to "
+                    f"{actual_sha256}) — config.json and neural_regime.pt come from "
+                    "different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before weights_sha256 existed — load as before.
 
         fitted = meta.pop("fitted", True)
         config = NeuralRegimeConfig.from_dict(meta)
         detector = cls(config=config)
         detector._net.load_state_dict(
-            torch.load(load_dir / "neural_regime.pt", weights_only=True, map_location="cpu"),
+            torch.load(weights_path, weights_only=True, map_location="cpu"),
         )
         detector._fitted = fitted
         return detector

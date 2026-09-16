@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl Festina autofit backfill (Tuesdays 02:00 ET, ahead of festina-run)
+Description=Sibyl Festina autofit backfill (Tuesdays 02:00 CT, ahead of festina-run)
 
 [Timer]
 # Tue 02:00 Central — 7 hours before sibyl-festina-run.timer fires at

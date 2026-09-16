@@ -10,6 +10,9 @@ Description=Sibyl weekly MLB retrain — Sun 02:00 UTC
 # auto-promote gate (Δacc/ΔAUC/Brier thresholds); manual promote remains the
 # operator override:
 #   uv run sibyl model promote <model_id> --to-status production
+# retrain-nfl's Sunday 06:30 slot assumes THIS unit's worst-case end is
+# <= ~06:15 (oneshot: 02:00 + RandomizedDelaySec + TimeoutStartSec + stop
+# tail). Re-check sibyl-retrain-nfl.timer before raising either value here.
 OnCalendar=Sun *-*-* 02:00:00 UTC
 Persistent=true
 RandomizedDelaySec=600

@@ -8,9 +8,13 @@ Answers "what is actually true right now?" cheaply enough that you check instead
 | `probes/units.py` | Systemd unit memory versus declared cap; flags uncapped daemons. |
 | `probes/capacity.py` | Data files that outgrew what their consumer was designed for. |
 | `probes/ledger.py` | `alpha_event_ledger` measurement integrity — side skew, placeholders, freshness. |
+| `probes/parity.py` | Python-vs-OCaml parity of the shared risk/pricing artifacts. |
+| `probes/state.py` | **The live-state ORACLE** (`StateProbe`): the five gmk-resident fact classes with no repo home — `SIBYL_*` flag PRESENCE (never values; secret-named flags omitted and counted) with source (`/etc/sibyl/env` vs each running unit's `/proc/<pid>/environ`), every `sibyl-*` service/timer in BOTH scopes (enabled/active/last-fire; both-scope twins flagged), production model + `dl_expert` count per domain, per-domain ledger rows/settled/unsettled (zero-row domains listed — a `GROUP BY` cannot see them), and the calendar (civil day in UTC/NY/Chicago, next NFL kickoff, next FOMC, the two weekly-retrain timers). Facts, not verdicts: its only non-OK severity is `ERROR` = a section it could not read, rendered as `UNMEASURABLE`, never an empty table. Deliberately NOT in `all_probes()` — its surface is `sibyl doctor state`. |
+| `state_brief.py` | Renders `StateProbe` findings as the ≤8 KB injectable brief: per-section byte budgets (truncates with a count and says so), sorted keys, a per-section observation stamp, and a `sha256=` footer computed over the CONTENT with every timestamp excluded — a value change moves it, a re-observation does not. `parse_stamp` is mirrored by a regex in `tools/mcp-expert-panel/server.py` (standalone tool, no sibyl import). |
+| `../../../scripts/session_start_state.sh` | SessionStart-hook candidate (operator wires it): runs `sibyl doctor state --brief` under a hard timeout (locally, or on `SIBYL_STATE_HOST` over ssh in the daemons' own env); on any failure prints exactly one `LIVE STATE: unavailable (…) — gmk facts are UNVERIFIED this session` line. Always exit 0, never over 8 KB. |
 | `digest.py` | Renders a day's probe results for an operator (#1996). Guards against SILENCE, not just failure: `worst_severity` of NOTHING is `ERROR`, and a probe that did not report is NAMED as missing — an empty run must never render like a clean one. |
 | `../../../scripts/doctor_digest.py` | Runs the digest on a timer and maps severity onto the house exit contract: OK/NOTE → 0, WARN/CRITICAL → 42 (detected), ERROR → 1 (broken). |
-| `../cli/doctor_cli.py` | `sibyl doctor list` / `sibyl doctor run [--probe X] [--json]`. |
+| `../cli/doctor_cli.py` | `sibyl doctor list` / `sibyl doctor run [--probe X] [--json]` (verdicts; exit pages on CRITICAL/ERROR) and `sibyl doctor state [--brief\|--json] [--section X]` (facts; exit 0 whenever the read completed, 1 only if the probe crashed). |
 
 ## Why this exists
 

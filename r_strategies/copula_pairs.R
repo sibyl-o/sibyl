@@ -178,7 +178,11 @@ for (t in seq_len(n)) {
     day_ret <- day_ret + p$pos * (rx - ry)
     wsum <- wsum + 1L
   }
-  if (wsum > 0L) port[t] <- day_ret / wsum   # gross-normalized: Σ|w| = 1
+  # Each active spread has two unit legs, so divide by 2 * pair count to keep
+  # total absolute leg exposure at one. OPEN: wsum includes only pairs whose
+  # two returns are finite on day t; resolving that same-day missing-return
+  # denominator/executability issue requires a separate position-state design.
+  if (wsum > 0L) port[t] <- day_ret / (2.0 * wsum)   # gross-normalized: Σ|w| = 1
 
   # (C) update each pair's cumulative mispricing + state using day-t returns
   #     (now information through t → drives the position held on t+1).
