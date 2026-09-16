@@ -3490,22 +3490,17 @@ class TestWeatherForecastSettlement:
         assert settled == []
 
     def test_real_economics_settler_pending_rows_survive_the_sweep_then_settle(self, monkeypatch):
-        """Drives the REAL consumer with the REAL settler (OpenAI's test, PR #2162).
+        """Pending original Fed evidence survives repeated real consumer sweeps.
 
-        The KXFEDDECISION settler refuses while FRED's DFF store lags the decision.
-        Before this fix the sweep counted every refusal as a miss, so at the
-        economics daemon's 60-second poll the 45 open September rows would be
-        dead-lettered within three minutes of deploy and never attempted again
-        until a restart — "settled wrong" had become "never settled".
-
-        Sweep MORE than three times before the effective-day print exists, then
-        let the print ARRIVE in the store (same process, no restart) and require
-        the row to settle.
+        Exercise the real provider's miss cache, then let the official statement
+        arrive after the retry TTL. The same trader must settle without a restart.
         """
-        import pandas as pd
+        from datetime import UTC, datetime
+
+        import httpx
 
         from sibyl.cli import factory
-        from sibyl.domains.shared.macro_provider import MacroDataProvider
+        from sibyl.domains.economics.data import official_releases
         from sibyl.execution.live_trader import _FORECAST_DEAD_LETTER_MISSES
 
         cid = "KXFEDDECISION-26JUL-H0"
@@ -3520,50 +3515,55 @@ class TestWeatherForecastSettlement:
             }
         ]
         trader, settled, captured = self._rekey_trader(rows, domain="economics")
+        source_url = "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260729a.htm"
+        source_html = """<time>July 29, 2026</time>
+        <p>For release at 2:00 p.m. EDT</p>
+        <p>In support of its goals, the Committee decided to maintain the target
+        range for the federal funds rate at 3-1/2 to 3-3/4 percent.</p>"""
+        available = {"yes": False}
+        clock = [0.0]
+        requests = []
 
-        store = {"rows": [("2026-07-28", 3.63)]}  # pre-decision only: the store lags
+        def _official(request):
+            requests.append(str(request.url))
+            assert str(request.url) == source_url
+            return (
+                httpx.Response(200, text=source_html) if available["yes"] else httpx.Response(404)
+            )
 
-        def _macro(_self):
-            return {
-                "DFF": pd.DataFrame(
-                    {
-                        "timestamp": pd.to_datetime([r[0] for r in store["rows"]], utc=True),
-                        "value": [r[1] for r in store["rows"]],
-                    }
-                )
-            }
+        with httpx.Client(transport=httpx.MockTransport(_official)) as client:
+            provider = official_releases.OfficialReleaseProvider(
+                client=client,
+                monotonic=lambda: clock[0],
+                now=lambda: datetime(2026, 8, 1, tzinfo=UTC),
+            )
+            monkeypatch.setattr(official_releases, "OfficialReleaseProvider", lambda: provider)
+            trader._contract_settler = factory._make_economics_settler()
 
-        monkeypatch.setattr(MacroDataProvider, "load", _macro)
-        trader._contract_settler = factory._make_economics_settler()
+            for _ in range(_FORECAST_DEAD_LETTER_MISSES + 2):
+                trader._settle_signal_forecasts()
+            assert settled == [], "nothing may settle without the original decision"
+            assert cid not in trader._forecast_dead_letter.get("economics", set()), (
+                "a row waiting on the publication lag was dead-lettered — it would never "
+                "be attempted again until a restart"
+            )
+            assert trader._forecast_settle_pending["economics"] == {cid}
+            assert requests == [source_url]  # repeated sweeps use the provider's miss cache
 
-        for _ in range(_FORECAST_DEAD_LETTER_MISSES + 2):
+            available["yes"] = True
+            clock[0] = 301.0  # the official source arrives and its miss TTL expires
             trader._settle_signal_forecasts()
-        assert settled == [], "nothing may settle from pre-decision rows"
-        assert cid not in trader._forecast_dead_letter.get("economics", set()), (
-            "a row waiting on the publication lag was dead-lettered — it would never "
-            "be attempted again until a restart"
-        )
-
-        store["rows"].append(("2026-07-30", 3.63))  # the effective-day print lands
-        trader._settle_signal_forecasts()
-        assert settled == [(cid, "economics_bayesian_v3", 3, True)]
-        assert [e.contract_id for e in captured] == [cid]
-        assert trader._forecast_settle_pending["economics"] == set()
+            assert requests == [source_url, source_url]
+            assert settled == [(cid, "economics_bayesian_v3", 3, True)]
+            assert [e.contract_id for e in captured] == [cid]
+            assert captured[0].realized_value == 0.0
+            assert trader._forecast_settle_pending["economics"] == set()
 
     def test_an_unreadable_macro_store_does_not_dead_letter_the_rows(self, monkeypatch):
-        """A transient parquet failure must not become "never settled" (PR #2162
-        round 2: Grok HIGH, Kimi HIGH-blocking, GLM).
-
-        The settler's macro load sits behind `try/except`, and the except branch
-        used to return the batch accumulated so far — so every id the loop had not
-        reached was in neither the settled list nor `pending`, i.e. a MISS. At
-        `_FORECAST_DEAD_LETTER_MISSES = 3` and the economics daemon's 60-second
-        poll, THREE MINUTES of a parquet being replaced by a deploy dead-lettered
-        all 45 open September rows until someone restarted the daemon — round 1's
-        exact failure through a side door, on a routine event.
+        """PAYROLLS still depends on parquet; transient read failure stays pending.
 
         Sweep well past the dead-letter threshold with the store unreadable, then
-        let it come back in the same process and require the row to settle.
+        restore the exact reference months in the same process and settle the row.
         """
         import pandas as pd
 
@@ -3571,7 +3571,7 @@ class TestWeatherForecastSettlement:
         from sibyl.domains.shared.macro_provider import MacroDataProvider
         from sibyl.execution.live_trader import _FORECAST_DEAD_LETTER_MISSES
 
-        cid = "KXFEDDECISION-26JUL-H0"
+        cid = "KXPAYROLLS-26JUL-T150000"
         rows = [
             {
                 "contract_id": cid,
@@ -3582,18 +3582,20 @@ class TestWeatherForecastSettlement:
                 "predicted_prob": 0.5,
             }
         ]
-        trader, settled, _ = self._rekey_trader(rows, domain="economics")
+        trader, settled, captured = self._rekey_trader(rows, domain="economics")
 
         broken = {"yes": True}
+        reads = []
 
         def _macro(_self):
+            reads.append(broken["yes"])
             if broken["yes"]:
                 raise OSError("parquet is being replaced by a deploy")
             return {
-                "DFF": pd.DataFrame(
+                "PAYEMS": pd.DataFrame(
                     {
-                        "timestamp": pd.to_datetime(["2026-07-28", "2026-07-30"], utc=True),
-                        "value": [3.63, 3.63],
+                        "timestamp": pd.to_datetime(["2026-06-01", "2026-07-01"], utc=True),
+                        "value": [160000.0, 160206.0],
                     }
                 )
             }
@@ -3603,15 +3605,21 @@ class TestWeatherForecastSettlement:
 
         for _ in range(_FORECAST_DEAD_LETTER_MISSES + 3):
             trader._settle_signal_forecasts()
+        assert reads == [True] * (_FORECAST_DEAD_LETTER_MISSES + 3)
         assert settled == [], "nothing may settle from a store that did not load"
         assert cid not in trader._forecast_dead_letter.get("economics", set()), (
             "a row the settler could not even READ was dead-lettered — it would "
             "never be attempted again until a daemon restart"
         )
+        assert trader._forecast_settle_pending["economics"] == {cid}
 
         broken["yes"] = False  # the ingest recovers; same process, no restart
         trader._settle_signal_forecasts()
+        assert reads[-1] is False
         assert settled == [(cid, "economics_bayesian_v3", 3, True)]
+        assert [e.contract_id for e in captured] == [cid]
+        assert captured[0].realized_value == 206.0
+        assert trader._forecast_settle_pending["economics"] == set()
 
     def test_full_window_settled_zero_is_counted(self):
         # A sweep that fetched a FULL ledger window yet settled 0 was previously
