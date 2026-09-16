@@ -346,8 +346,12 @@ def test_the_reason_stamp_is_distinct_from_the_mlb_lookahead_passs():
     lookahead = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(lookahead)
 
-    assert lookahead._REASON, "the lookahead pass's reason constant moved or was renamed"
-    assert script.REASON != lookahead._REASON
+    # `getattr`, not attribute access: a RENAME would raise AttributeError before
+    # the assert could report it, so the message would describe a path it never
+    # takes (panel round 7, GLM and Kimi).
+    other = getattr(lookahead, "_REASON", "")
+    assert other, "the lookahead pass's reason constant moved or was renamed"
+    assert script.REASON != other
     assert script.DOMAIN == "mlb"
 
 

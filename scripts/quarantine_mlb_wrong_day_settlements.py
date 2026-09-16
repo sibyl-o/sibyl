@@ -103,9 +103,10 @@ able to wear a measurement's clothes.
 
 Rows the audit cannot resolve for a NON-outage reason (``not_found``,
 ``ambiguous_doubleheader``, ``not_final``, ``tied``, ``no_score``,
-``no_outcome``, ``non_team``, ``unparsed`` — all eight buckets ``classify``
-writes; the earlier list omitted ``no_outcome`` while presenting itself as
-complete, panel round 6, GLM) are counted and reported, and are NOT flagged. An unverifiable row
+``no_outcome``, ``non_team``, ``unparsed`` — the eight NON-outage buckets
+``classify`` writes; it writes a ninth, ``lookup_failed``, which is the outage
+and is what the refusal above keys on) are counted and reported, and are NOT
+flagged. An unverifiable row
 is not evidence of correctness, but it is also not evidence of contamination, and
 this pass only flags what it can prove.
 
@@ -184,18 +185,24 @@ def load_audit() -> Any:
     What is shared is the PER-ROW VERDICT, not the total, and the distinction is
     not pedantry: the audit's ``_SETTLED_SQL`` carries no ``quarantined``
     predicate while this script's ``_SCAN`` does. The audit therefore measures
-    every settled row (1,283 on gmk today) while this pass examines only the
-    un-quarantined ones (574). The two totals agree today only because none of
-    the audit's 20 disagreements sits inside the 709 rows the lookahead pass
-    already flagged — measured 2026-09-16, not assumed — and they diverge
-    permanently the moment this pass runs, because the audit keeps reporting the
-    newly flagged rows as WRONG while a second run here flags none of them. An
-    operator reconciling ``wrong: N`` against ``TO FLAG: M`` should expect
-    M <= N, and the gap is the already-quarantined rows.
+    every settled row while this pass examines only the un-quarantined ones
+    (1,283 and 574 respectively on gmk, measured 2026-09-16 — a census, not a
+    guarantee; re-take it before relying on it).
+
+    So an operator reconciling ``wrong: N`` against ``TO FLAG: M``, when both ran
+    against the same schedule state, should expect ``M <= N``, and ``N - M`` is
+    the WRONG rows sitting inside the already-quarantined set — not the size of
+    that set. The two are very different numbers: today ``N - M`` is 0 while 709
+    rows are quarantined. The totals diverge once this pass FLAGS its first row
+    (a dry run changes nothing) and stay diverged until a ``--restore``, because
+    the audit keeps reporting the newly flagged rows as WRONG while a second run
+    here flags none of them.
 
     (An earlier wording said the two "must be the same number", which this
-    file's own SQL refutes — panel round 6: Grok, GLM and Kimi, independently,
-    the sixth consecutive round in which the defect was the prose.)
+    file's own SQL refutes — panel round 6. The replacement then said they
+    "diverge permanently the moment this pass runs" and that the gap was the
+    quarantined rows, both of which this file's own text refutes — panel round 7,
+    five legs. Two consecutive rounds on one paragraph.)
     """
     spec = importlib.util.spec_from_file_location("_mlb_settle_audit", _AUDIT_PATH)
     if spec is None or spec.loader is None:  # pragma: no cover — packaging failure

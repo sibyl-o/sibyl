@@ -361,19 +361,19 @@ class TestASettledRowThatRecordsNoOutcomeIsNotAVerdict:
             {"2026-08-05": [_game(116, 136, "2026-08-05")]},
         )
         out = capsys.readouterr().out
-        assert "no_outcome" in out, (
-            "the NULL-outcome row was bucketed but the reason never reached the "
-            "printed breakdown — drop `no_outcome` from that tuple and the count "
-            "becomes invisible"
+        # The WHOLE LINE, not a substring of the output. Three versions of this
+        # assertion in three rounds: `X in out or "no_outcome" in out` (the
+        # second disjunct subsumed the first, so the column check was dead — and
+        # the literal it guarded was already wrong, one space short of the
+        # `{reason:<24}` the breakdown prints); then `f"..." in out`, which a
+        # count of 10 or 11 also satisfies (panel round 7, OpenAI and GLM). A
+        # line-exact match is the only form that pins the bucket name, the
+        # column width AND the count.
+        assert f"  {'no_outcome':<24} 1" in out.splitlines(), (
+            "the NULL-outcome row was bucketed but the breakdown line the "
+            f"operator reads is not there — drop `no_outcome` from that tuple, "
+            f"reformat the row, or miscount it, and this reddens: {out!r}"
         )
-        # Exact, not `X in out or "no_outcome" in out`: the second disjunct
-        # subsumed the first, so the column check was dead (panel round 6, Kimi
-        # F5) — AND the literal it guarded was wrong, one space short of the
-        # `{reason:<24}` the breakdown actually prints. A dead assertion does
-        # not merely fail to catch a regression; it can be false already and
-        # nothing says so. Written through the same width so a reformatted
-        # breakdown reddens here instead of detaching.
-        assert f"  {'no_outcome':<24} 1" in out
 
 
 class TestTheReportedNumbersAreNotFreeToDrift:
@@ -387,12 +387,39 @@ class TestTheReportedNumbersAreNotFreeToDrift:
     (`_split_blob`'s uniqueness rule). Each is RED here.
     """
 
-    #: 20:00 ET exactly, and one minute before it. A game starting at 20:00 ET
-    #: is 00:00 UTC the next day, which is precisely the shift `ingest_games.R`
-    #: made — so this boundary IS the defect's signature, and the audit's own
-    #: comment calls `WRONG@late` "the single most diagnostic number in the run".
-    _AT_2000 = "KXMLBGAME-26AUG052000DETSEA-DET"
-    _AT_1959 = "KXMLBGAME-26AUG051959DETSEA-DET"
+    #: FIVE rows, and the shape matters more than the count. All four
+    #: late x wrong cells are occupied and one row is unresolvable, so every
+    #: printed counter takes a DIFFERENT value from its neighbours:
+    #:
+    #:   20:00 wrong   late,  WRONG   <- the boundary itself, INCLUSIVE
+    #:   20:01 agree   late,  agree   <- decouples `late` from `WRONG@late`
+    #:   19:58 wrong   early, WRONG   <- decouples `WRONG` from `WRONG@late`
+    #:   19:59 agree   early, agree   <- one minute under the boundary
+    #:   14:10 -       unresolvable   <- makes `unresolved` and the ceiling > 0
+    #:
+    #: The first draft of this test used only the first and fourth rows, so
+    #: `WRONG`, `WRONG@late` and `late` were all 1 and THREE mutations survived
+    #: it — transposing the `WRONG@late` and `late` columns in the printed row,
+    #: hard-coding `unresolved = 0`, and computing `late` from the disagreement
+    #: instead of the start time (panel round 7: GLM, Kimi and Grok, each
+    #: independently, and the transposition was RUN and did survive). A fixture
+    #: whose counters are equal cannot tell them apart.
+    _AT_2000_WRONG = "KXMLBGAME-26AUG052000DETSEA-DET"
+    _AT_2001_AGREE = "KXMLBGAME-26AUG052001DETSEA-DET"
+    _AT_1958_WRONG = "KXMLBGAME-26AUG051958DETSEA-DET"
+    _AT_1959_AGREE = "KXMLBGAME-26AUG051959DETSEA-DET"
+    _UNRESOLVABLE = "KXMLBGAME-26AUG061410DETSEA-DET"
+
+    #: DET @ SEA, home wins 2-1, so the `-DET` side settles FALSE: "f" agrees
+    #: and "t" is a disagreement.
+    _ROWS = [
+        ("mlb_v1", "1", _AT_2000_WRONG, "t"),
+        ("mlb_v1", "1", _AT_2001_AGREE, "f"),
+        ("mlb_v1", "1", _AT_1958_WRONG, "t"),
+        ("mlb_v1", "1", _AT_1959_AGREE, "f"),
+        ("mlb_v1", "1", _UNRESOLVABLE, "f"),
+    ]
+    _DAYS = {"2026-08-05": [_game(116, 136, "2026-08-05")]}
 
     def test_the_late_boundary_is_2000_ET_and_INCLUSIVE(self, drive, capsys):
         """Shift it to 21:00 and every 20:00-20:59 game stops counting as late.
@@ -400,37 +427,39 @@ class TestTheReportedNumbersAreNotFreeToDrift:
         Verified before this test existed: `late = p["et_hhmm"] >= "2100"` left
         all 89 tests green (panel round 6, Kimi mutation 1).
         """
-        rc = drive(
-            [("mlb_v1", "1", self._AT_2000, "t"), ("mlb_v1", "1", self._AT_1959, "f")],
-            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
-        )
+        rc = drive(list(self._ROWS), dict(self._DAYS))
         out = capsys.readouterr().out
         (row,) = [ln for ln in out.splitlines() if ln.startswith("mlb_v1 v1")]
         assert rc == 2
-        # settled, checked, agree, WRONG, WRONG@late, late, unresolved
-        assert row.split()[2:] == ["2", "2", "1", "1", "1", "1", "0"], (
+        # settled, checked, agree, WRONG, WRONG@late, late, unresolved — seven
+        # values, five distinct, no two counters that a transposition could swap
+        # without moving the vector.
+        assert row.split()[2:] == ["5", "4", "2", "2", "1", "2", "1"], (
             f"the late boundary or the counters moved: {row!r}"
         )
 
-    def test_the_ceiling_counts_the_unmeasured_tail_and_the_floor_does_not(self, drive, capsys):
-        """`hi = lo` — the ceiling collapsed onto the floor — survived 89 tests.
+    def test_the_reported_rate_is_a_RANGE_and_both_ends_are_computed(self, drive, capsys):
+        """Floor 40%, ceiling 60% — and neither end is 0, so neither can be faked.
 
-        Six of seven panel legs asked for that RANGE in an earlier round,
-        because `unresolved` is correlated with the defect rather than
-        independent of it. Collapsing it asserts the unmeasured tail is empty on
-        every run (panel round 6, GLM).
+        Three mutations survived the first draft of this test, which asserted
+        `floor 0.0%, ceiling 50.0%` on a fixture with ZERO wrong rows: `lo = 0.0`
+        (a floor that counts nothing reads correct when nothing is wrong),
+        dropping `total_wrong` from the ceiling, and rewriting the trailing
+        sentence. All three were RUN and all three survived (panel round 7:
+        OpenAI, DeepSeek, Kimi, Grok and Gemini between them). A range pinned at
+        one degenerate point is not a pinned range.
+
+        Here 2 of 5 rows are wrong and 1 of 5 is unverifiable, so floor and
+        ceiling are different non-zero numbers and the sentence that tells the
+        operator what the ceiling MEANS is part of the assertion.
         """
-        rc = drive(
-            [
-                ("mlb_v1", "1", _DET_AT_SEA, "f"),
-                ("mlb_v1", "1", "KXMLBGAME-26AUG062140DETSEA-DET", "f"),
-            ],
-            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
-        )
+        rc = drive(list(self._ROWS), dict(self._DAYS))
         out = capsys.readouterr().out
-        assert rc == 0
-        # One row verified and agreeing, one unresolvable: floor 0%, ceiling 50%.
-        assert "floor 0.0%, ceiling 50.0%" in out, f"the reported range moved: {out!r}"
+        assert rc == 2
+        assert (
+            "wrong: 2 of 5 settled  (floor 40.0%, ceiling 60.0% "
+            "if every unverifiable row is also wrong)" in out
+        ), f"the reported range moved: {out!r}"
 
     def test_an_AMBIGUOUS_split_is_refused_rather_than_guessed(self, monkeypatch):
         """Two valid readings of one blob must yield None, not the first hit.
