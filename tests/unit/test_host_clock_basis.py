@@ -222,6 +222,35 @@ class TestTheTwoCalendarsDisagree:
         assert civil_day(DISAGREEMENT, Basis.KALSHI_ET) == ET_DAY
         assert UTC_DAY != ET_DAY
 
+    def test_the_winter_probe_sits_where_a_fixed_offset_is_visible(self):
+        """The constant's comment, made executable.
+
+        Everything the winter row is worth depends on one number: the HOUR. Move
+        ``WINTER_DISAGREEMENT`` to 01:30Z or 03:30Z and this whole file stays
+        13/13 green in both legs — ``WINTER_UTC_DAY`` is still Jan 15,
+        ``WINTER_ET_DAY`` is still Jan 14, and the ``utcoffset() == -5``
+        assertion passes at any January hour — while the row silently stops
+        discriminating a fixed -4. That is exactly how the defect got in the
+        first time, and a comment cannot fail.
+
+        So assert the property directly: at this instant a -4 shift and a -5
+        shift must land on DIFFERENT civil days. That is true precisely on
+        [04:00, 05:00) UTC, the window the constant's comment claims.
+        (Panel round 4: Grok, GLM and Kimi each proposed this line independently,
+        after naming probe drift as the mutation the fold would still miss.)
+        """
+        four = (WINTER_DISAGREEMENT - dt.timedelta(hours=4)).date()
+        five = (WINTER_DISAGREEMENT - dt.timedelta(hours=5)).date()
+        assert four != five, (
+            f"WINTER_DISAGREEMENT ({WINTER_DISAGREEMENT.isoformat()}) has drifted out "
+            f"of the [04:00, 05:00) UTC window: a fixed -4 and a true EST -5 both name "
+            f"{five}, so the winter row no longer discriminates the defect it exists for"
+        )
+        # ...and the REAL zone must agree with the -5 shift rather than the -4
+        # one. That is what makes a fixed-offset derivation wrong here, not
+        # merely different.
+        assert WINTER_DISAGREEMENT.astimezone(ET).date() == five
+
     def test_the_seam_holds_in_EST_too(self):
         """The winter mirror: -5, not -4, and still two different days.
 

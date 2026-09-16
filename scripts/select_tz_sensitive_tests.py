@@ -143,7 +143,12 @@ TOKENS: tuple[tuple[str, str], ...] = (
     # — that is the intended direction. This list is a SUPERSET by design: a
     # file that did not need the second clock costs a few seconds, a file that
     # needed it and was missed is the theatre this whole leg exists to avoid.
-    (r"::date\b", "SQL day coercion in the session zone"),
+    #
+    # `::date` carries it too, for the same reason and on the same measurement
+    # (5 files either way): `x::DATE` is valid Postgres and the round-4 reviewer
+    # who spotted it was right that leaving this one token case-sensitive would
+    # be the identical hole, one line over. (Panel round 4, GLM.)
+    (r"(?i)::date\b", "SQL day coercion in the session zone"),
     (r"(?i)\bCURRENT_DATE\b", "SQL session-zone today"),
     (r"(?i)date_trunc\(\s*['\"]day['\"]", "civil_day() written in SQL"),
 )
@@ -182,12 +187,21 @@ ANCHORS: tuple[str, ...] = (
 #: Re-measured 2026-09-12 after merging main at 233af9fd9: the token scan
 #: selects 79 files, which collect 2936 tests (0 of them serial-marked).
 #:
-#: The count MOVED on its own, which is the point of grepping rather than
-#: listing. 233af9fd9 landed the MLB game_date fix — the fifth time-basis defect
-#: of the week — and its regression test
-#: ``tests/unit/domains/mlb/test_game_date_is_the_local_day.py`` joined this
-#: selection with no edit to this file. A hand list would have needed one and
-#: would not have got it.
+#: The count MOVED on its own (77 -> 79), which is the point of grepping rather
+#: than listing. Merging main at 233af9fd9 brought in TWO newly-matching files
+#: with no edit to this file:
+#:
+#:   tests/unit/domains/mlb/test_game_date_is_the_local_day.py
+#:       the MLB game_date fix — a fifth time-basis defect of the same ADR-029
+#:       programme, fixed 2026-09-12 rather than during the 2026-09-05 week.
+#:       Now also an ANCHOR, above.
+#:   tests/unit/scripts/test_runner_disk_check_shell.py
+#:       matched on the date-only ``%Y-%m-%d`` token. A disk-check test is not
+#:       time-basis work; it is the superset doing what a superset does, and it
+#:       costs a second. Named here so the 77 -> 79 arithmetic closes for a
+#:       reader instead of looking like an off-by-one. (Panel round 4, Kimi.)
+#:
+#: A hand list would have needed an edit for the first and would not have got it.
 #:
 #: The floor sits below that so ordinary churn — a test file merged into
 #: another, one token dropped from one file — does not red the gate, while a

@@ -112,6 +112,28 @@ class TestSelection:
             f"aliased ambient spelling escaped the selection: {body!r}"
         )
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            # SQL keywords are case-insensitive, so these are the SAME queries as
+            # the upper/lower spellings the tokens are written in. Before the
+            # `(?i)` fold none of them matched. Without this test, DELETING the
+            # `(?i)` would be invisible: it changes zero files in today's tree,
+            # so the selection count is identical with and without it and no
+            # other assertion moves. (Panel round 4, DeepSeek — named as the
+            # mutation the fold would still not catch.)
+            "sql = 'SELECT current_date'\n",
+            "sql = 'SELECT Current_Date'\n",
+            "sql = \"SELECT DATE_TRUNC('day', ts)\"\n",
+            "sql = 'SELECT created_at::DATE FROM t'\n",
+        ],
+    )
+    def test_sql_tokens_are_case_insensitive(self, tmp_path, body):
+        root = _tree(tmp_path, {"test_x.py": body})
+        assert [p.name for p in sel.selected(root)] == ["test_x.py"], (
+            f"SQL keyword case drift escaped the selection: {body!r}"
+        )
+
     def test_reasons_explains_each_match(self, tmp_path):
         root = _tree(tmp_path, {"test_x.py": "d = date.today()\ntz = ZoneInfo('UTC')\n"})
         why = sel.reasons(sel.selected(root)[0])
@@ -157,6 +179,26 @@ class TestTheRealSelection:
 
     def test_the_selection_clears_its_floor(self):
         assert len(sel.selected()) >= sel.FLOOR
+
+    def test_the_floor_itself_cannot_be_quietly_lowered(self):
+        """The fold hardened the floor's CONSUMERS but not the floor.
+
+        ``FLOOR = 1`` satisfies the workflow's ``-lt 1`` guard, satisfies the
+        count check, and satisfies ``test_the_selection_clears_its_floor`` — the
+        tripwire is removed by a one-character diff with nothing red. So pin the
+        number itself: it must stay meaningfully above the anchor count, which is
+        the floor a selection of only-anchors would hit.
+
+        This is a TRIPWIRE on a tripwire, not a ratchet. Lowering FLOOR
+        deliberately (a remediation sprint that legitimately shrinks the
+        selection) is a two-line diff — this constant and that one — and both
+        lines are reviewable, which is the whole point. (Panel round 4, GLM.)
+        """
+        assert sel.FLOOR >= len(sel.ANCHORS) * 4, (
+            f"FLOOR is {sel.FLOOR} against {len(sel.ANCHORS)} anchors — too close to the "
+            "floor a selection of nothing-but-anchors would clear, so it has stopped "
+            "being a tripwire. Lower it deliberately or not at all."
+        )
 
     def test_the_host_clock_guard_is_in_the_selection(self):
         """The one file whose inputs run through the host zone. Without it the

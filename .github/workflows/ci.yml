@@ -108,9 +108,11 @@ jobs:
         # The twin of check-shard-coverage for the `tz-utc` job: that job's
         # file list is grep-derived, so the way it rots is by SHRINKING rather
         # than by going stale. Fails if the selection collapses below its floor
-        # or if one of the anchor files (the ADR-029 contract, the FIVE defects
-        # of 2026-09-05 — NFL week, FOMC, kill-switch day, Festina, MLB
-        # game_date — and the host-clock guard) stops being selected. Runs here
+        # or if any of the TEN anchor files stops being selected (the ADR-029
+        # contract, the four defects of 2026-09-05 — NFL week, FOMC, kill-switch
+        # day, Festina — the MLB game_date fix that landed 2026-09-12, two
+        # day-boundary surfaces predating ADR-029, and the host-clock guard;
+        # the list itself is ANCHORS in the script). Runs here
         # as well as inside the job itself so the breakage is visible even when
         # the self-hosted pool is saturated and `tz-utc` never starts.
         run: python3 scripts/select_tz_sensitive_tests.py --check
@@ -439,17 +441,27 @@ jobs:
         #
         # WHICH ASSERTION DOES THE WORK, stated correctly after round 3 got it
         # backwards. The OFFSET check is the discriminating one: this pool's
-        # host is Eastern, so a `TZ` that was set-but-not-honoured still yields
-        # -4 here and reds. The ENV check cannot distinguish "TZ honoured" from
-        # "host happened to be UTC" — this step sets TZ=UTC itself, so
-        # os.environ reads "UTC" either way; it only proves the variable
-        # survived to this process (a composite action or a `$GITHUB_ENV` write
-        # could have replaced it). Both are worth keeping, for different
-        # reasons. The honest limit: after a re-image of gmk to UTC, NEITHER
-        # check distinguishes any more — the offset is already 0. That case is
-        # caught one layer up, by tests/unit/ci/test_two_clocks_declared.py
-        # asserting the two jobs still declare DIFFERENT zones.
-        # (Panel round 3: DeepSeek, Grok and Kimi independently.)
+        # host is Eastern, so a `TZ` that was set-but-not-honoured yields -4 AT
+        # THE FROZEN SEPTEMBER PROBE and reds. (-4 because that probe is in EDT,
+        # not because -4 is a year-round fact about the host: in January the
+        # host's CURRENT offset is -5, while the probe's is still -4. The
+        # condition that discriminates is "offset is not 0".) The ENV check
+        # cannot distinguish "TZ honoured" from "host happened to be UTC" — this
+        # step sets TZ=UTC itself, so os.environ reads "UTC" either way; it only
+        # proves the variable survived to this process (a composite action or a
+        # `$GITHUB_ENV` write could have replaced it). Both are worth keeping,
+        # for different reasons.
+        #
+        # THE HONEST LIMIT, stated precisely after round 4 caught the earlier
+        # version pointing at the wrong layer. If gmk were re-imaged to UTC,
+        # neither check would still separate "honoured" from "inherited" — the
+        # offset is 0 either way. That is NOT a correctness problem while both
+        # jobs DECLARE their zones, because a declared-and-honoured TZ is right
+        # regardless of what the box defaults to. What would actually collapse
+        # the pair is DELETING a declaration, and that is what
+        # tests/unit/ci/test_two_clocks_declared.py catches: it reads this YAML,
+        # so it cannot and does not observe the box.
+        # (Panel round 3: DeepSeek, Grok, Kimi. Round 4: Kimi, Grok.)
         run: |
           uv run python - <<'PY'
           import datetime as dt, os, sys, time
@@ -509,14 +521,21 @@ jobs:
         shell: bash
         run: |
           mapfile -t tests < "$RUNNER_TEMP/tz-tests.txt"
-          # REFUSE a list that is not exactly a set of existing files. Note this
-          # does NOT "drop" blank or missing entries, which an earlier version of
-          # this comment claimed: a blank line or a path that does not exist is
-          # simply absent from `present`, the counts then differ, and the step
-          # EXITS. Refusing is the intended behaviour (a truncated or
-          # CRLF-mangled file must not satisfy the count check with entries
-          # pytest cannot open) — but the comment described a filter, and a
-          # filter is the one thing this must not be. (Panel round 3, Kimi.)
+          # REFUSE a list unless every line is a non-empty path that EXISTS.
+          # Note this does NOT "drop" blank or missing entries, which an earlier
+          # version of this comment claimed: such an entry is simply absent from
+          # `present`, the counts then differ, and the step EXITS. Refusing is
+          # the intended behaviour (a truncated or CRLF-mangled file must not
+          # satisfy the count check with entries pytest cannot open) — but the
+          # comment described a filter, and a filter is the one thing this must
+          # not be. (Panel round 3, Kimi.)
+          #
+          # "every line exists", not "is a set": duplicates are NOT rejected, so
+          # a selector bug printing one real file 79 times would pass here. The
+          # earlier wording said "set" and overstated it. Left unenforced on
+          # purpose — `--check` plus ANCHORS is what establishes that the
+          # selection has the right CONTENT; this block only establishes that
+          # pytest can open every path it is handed. (Panel round 4, GLM.)
           present=()
           for f in "${tests[@]}"; do
               [ -n "$f" ] && [ -e "$f" ] && present+=("$f")

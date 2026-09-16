@@ -74,20 +74,36 @@ def _tz_utc_run_body(jobs) -> str:
     return "\n".join(s.get("run", "") for s in steps if isinstance(s, dict))
 
 
-def _pytest_step_body(jobs) -> str:
-    """Just the step that actually runs pytest.
+#: A shell assignment of ``TZ`` at the head of a COMMAND, in any of the spellings
+#: that actually override a job-level env var.
+#:
+#: The first draft of this was ``re.match(r"\s*TZ=", ln)`` — anchored at the line
+#: start only. Four panel legs (Kimi, GLM, Grok, DeepSeek) independently pointed
+#: out that it misses ``export TZ=…``, ``env TZ=… uv run pytest``, and anything
+#: after a ``;`` / ``&&`` / ``||``, which are the same override with the same
+#: effect. Confirmed by running the predicate over each spelling before widening
+#: it. The obvious widening — an unanchored ``\sTZ=`` — is WRONG in the other
+#: direction: the step legitimately logs ``echo "… under TZ=$TZ"`` and would red
+#: on its own log line forever. So: start-of-line or after a command separator,
+#: optionally through ``export``/``env``. Verified against the real step body:
+#: zero false positives, and every one of the nine override spellings caught.
+_TZ_ASSIGNMENT = re.compile(r"(?:^|[;&|])\s*(?:export\s+|env\s+)?TZ=")
 
-    Separate from :func:`_tz_utc_run_body` because the NEGATIVE assertions must
-    not scan the whole job: a future unrelated debug step that happened to use
-    ``$(cat …)`` would red this pair while the pytest invocation stayed
-    perfectly fail-closed. A negative assertion has to be scoped to the thing it
-    forbids, or it becomes a tax on every edit to a neighbouring step.
-    (Panel round 3, Kimi.)
+
+def _pytest_step_bodies(jobs) -> list[str]:
+    """EVERY step in ``tz-utc`` that runs pytest, not just the first.
+
+    A future refactor that splits the parallel and serial passes into separate
+    steps would otherwise bind the negative assertions to whichever came first
+    and let the other one do as it liked. (Panel round 4: GLM, Kimi.)
     """
-    for step in jobs["tz-utc"]["steps"]:
-        if isinstance(step, dict) and "uv run pytest" in (step.get("run") or ""):
-            return str(step["run"])
-    raise AssertionError("no step in the tz-utc job runs pytest — the leg runs nothing")
+    bodies = [
+        step["run"]
+        for step in jobs["tz-utc"]["steps"]
+        if isinstance(step, dict) and "uv run pytest" in (step.get("run") or "")
+    ]
+    assert bodies, "no step in the tz-utc job runs pytest — the leg runs nothing"
+    return [str(b) for b in bodies]
 
 
 def test_the_pytest_step_does_not_reassign_the_clock_inline(jobs):
@@ -99,18 +115,58 @@ def test_the_pytest_step_does_not_reassign_the_clock_inline(jobs):
     step-level ``env:`` for ``test_no_step_overrides_the_utc_leg_clock`` to
     catch, and the selection still has 79 files. The leg would run, cost its
     runner minutes, report success, and compare nothing. (Panel round 3,
-    OpenAI.)
+    OpenAI; widened to `export`/`env`/post-separator forms in round 4.)
     """
-    body = _pytest_step_body(jobs)
-    # Anchored at the start of a command, NOT anywhere on the line: the step
-    # legitimately contains `echo "... under TZ=$TZ"`, and a bare `\sTZ=` would
-    # red on that log line while catching nothing real. The threat shape is a
-    # command PREFIX — `TZ=America/New_York uv run pytest …`.
-    offenders = [ln for ln in body.splitlines() if re.match(r"\s*TZ=", ln)]
+    offenders = [
+        ln
+        for body in _pytest_step_bodies(jobs)
+        for ln in body.splitlines()
+        if _TZ_ASSIGNMENT.search(ln)
+    ]
     assert not offenders, (
         "the pytest step assigns TZ inline, which overrides the job-level "
         f"TZ=UTC this job exists to apply: {offenders}"
     )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "TZ=America/New_York uv run pytest x",
+        "  TZ=America/New_York uv run pytest x",
+        "export TZ=America/New_York",
+        "env TZ=America/New_York uv run pytest x",
+        "cd /tmp && TZ=America/New_York uv run pytest x",
+        "x=1; TZ=America/New_York uv run pytest x",
+        "foo || TZ=UTC bar",
+    ],
+)
+def test_the_tz_assignment_pattern_catches_every_override_spelling(line):
+    """The guard above is only as good as this pattern, so pin the pattern.
+
+    Every line here overrides a job-level ``TZ`` for the command that follows.
+    The first draft caught only the first two. A gate whose predicate is not
+    itself tested is a gate that quietly stops matching.
+    """
+    assert _TZ_ASSIGNMENT.search(line), f"override spelling not caught: {line!r}"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'echo "running ${#tests[@]} files under TZ=$TZ"',
+        "floor=$(uv run python scripts/select_tz_sensitive_tests.py --floor)",
+        '  uv run pytest "${tests[@]}" -q -n 2 -p no:randomly',
+    ],
+)
+def test_the_tz_assignment_pattern_does_not_red_on_the_real_body(line):
+    """...and the other half: it must not fire on lines the step really contains.
+
+    The step logs ``echo "… under TZ=$TZ"``. An unanchored ``\\sTZ=`` — the
+    obvious way to catch `export` — reds on that line forever, which is how a
+    gate gets deleted rather than fixed.
+    """
+    assert not _TZ_ASSIGNMENT.search(line), f"false positive on: {line!r}"
 
 
 def test_the_utc_leg_runs_the_selection_and_not_a_bare_pytest(jobs):
@@ -123,7 +179,7 @@ def test_the_utc_leg_runs_the_selection_and_not_a_bare_pytest(jobs):
         "the array must be passed QUOTED — unquoted $(cat ...) on an empty "
         "selection expands to nothing and pytest then collects testpaths"
     )
-    assert "$(cat " not in _pytest_step_body(jobs), (
+    assert not any("$(cat " in b for b in _pytest_step_bodies(jobs)), (
         "no command substitution on the file list: that is the fail-open shape "
         "this job was rewritten to remove"
     )
