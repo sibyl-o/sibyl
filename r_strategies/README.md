@@ -17,10 +17,15 @@ letting the flywheel rank R edges alongside everything else.
 The wire contract these scripts obey lives in [`CONTRACT.md`](CONTRACT.md) — read
 it before adding or editing a strategy.
 
-**Current review status:** implementation and promotion evidence are blocked by
-the [`2026-07-29 full-suite follow-up audit`](../docs/audits/2026-07-29-r-strategy-suite-followup.md).
-The roster and plumbing are current; prior claims that every sleeve is PIT-verified
-or that historical PSR/DSR values prove edge are not current validation.
+**Current review status (2026-09-14):** the
+[correctness review and draft fixes](../docs/audits/2026-09-14-r-strategy-correctness-review.md)
+cover all 41 R files. This revision addresses EDM embedding-selection leakage,
+stale/invalid output acceptance, copula gross exposure, EVT's zero-shape formula,
+SSA's arbitrary price-origin dependence, and the ICA/PCA description.
+**Promotion evidence remains blocked** by the unresolved data, execution,
+failure-handling and statistical issues in that report and the
+[July full-suite audit](../docs/audits/2026-07-29-r-strategy-suite-followup.md).
+Historical PSR/DSR values are not evidence of a validated trading edge.
 
 ## Components
 
@@ -99,7 +104,7 @@ block is **generated** — edit `roster.toml`'s `edge`/`pkg` fields and run
 | `amihud_illiquidity_xsec.R` | Amihud illiquidity-premium cross-sectional tilt | none (base R) |
 | `copula_tail_hrp.R` | HRP clustered on copula lower-tail-dependence distance | copula |
 | `dtw_pattern.R` | Per-name DTW k-NN pattern continuation | dtwclust |
-| `ica_residual_xsec.R` | fastICA-cleaned cross-sectional residual reversal | fastICA |
+| `ica_residual_xsec.R` | Fixed-rank PCA-equivalent residual reversal via fastICA | fastICA |
 | `network_centrality_xsec.R` | Graphical-lasso correlation-network peripheral tilt | igraph, glasso |
 | `quantile_reg_tail.R` | Cross-sectional conditional-quantile (tail) alpha | quantreg |
 | `reference_xsec_reversal.R` | Short-horizon cross-sectional reversal (reference implementation) | none (base R) |
@@ -157,7 +162,8 @@ r_strategies/<strategy>.R  ──Rscript──▶  data/research/r_strategy_retu
 sibyl.research.r_strategy_runner.score_r_strategy   ← the LOUD-FAIL adapter
         │  • invokes the script (900s timeout, RENV_CONFIG_AUTOLOADER_ENABLED=FALSE)
         │  • non-zero exit / missing package / timeout / <2 rows → round SKIPPED
-        │  • current gap: exit-0 stale/all-zero output can still be accepted and scored
+        │  • validates fresh staging outputs before publishing canonical files
+        │  • remaining gap: upstream failures already converted to finite zeros
         ▼
 scripts/run_r_strategies.py::run                    ← the weekly orchestrator
         │  • discover_strategies() — every *.R except _-prefixed helpers
@@ -174,14 +180,14 @@ data/research/tournament_state_rstrat.json          ← accumulating PSR/DSR lea
 Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
 (Sunday 03:00 UTC, after the week's price-cache ingest).
 
-## Status (2026-07-29)
+## Historical status (2026-07-29)
 
-- **Current audit: blocked.** A second full-suite review found one critical
+- **Audit status at the time: blocked.** A second full-suite review found one critical
   Wave-2 look-ahead plus unresolved suite-wide PIT, session-calendar,
   failure-masking, stale-output, book-validation, and tournament-statistics
   defects. See the [follow-up audit](../docs/audits/2026-07-29-r-strategy-suite-followup.md)
   for file/line evidence and the remediation order.
-- **Current census:** 35 scoring sleeves + 2 frozen nulls = 37 discoverable;
+- **Census at the time:** 35 scoring sleeves + 2 frozen nulls = 37 discoverable;
   3 additional sleeves are retired and excluded by root-only discovery.
 - **Historical shipping record:** the original six and Wave-1's 20 additions did
   ship, and later commits consolidated helpers, added roster/cost/weight plumbing,
@@ -240,16 +246,16 @@ immediate follow-up commit).
   run this cycle (pre-filtered in `_maybe_auto_promote` before the round even
   reaches the DSR/streak gate). `reference_xsec_reversal` is the retrofitted
   exemplar; the `Σw·r == return` reconciliation invariant is test-pinned to
-  1e-9 on covered synthetic fixtures. Runtime promotion currently checks only
-  that a successful run left at least one parseable weights row; dates,
-  finiteness, book constraints, leverage, and reconciliation are audit blockers.
-- **Honesty note — one-time PSR shift.** `rstrat_write_returns` now
-  serializes at `digits=10`; jsonlite's default (4 decimal places) was
+  1e-9 on covered synthetic fixtures. At that release, runtime promotion checked
+  only that a successful run left at least one parseable weights row. The
+  September revision adds fresh-artifact, date, finiteness and ticker-key
+  validation; book constraints, leverage and reconciliation remain blockers.
+- **Historical precision change.** At that release, `rstrat_write_returns`
+  switched to `digits=10`; jsonlite's default (4 decimal places) was
   truncating sub-1% daily returns to ~2 significant figures. Every sleeve's
-  historical JSONL gets slightly more precise at the next deploy, which
-  shifts every PSR once, slightly, at that run — not a regression, a
-  precision fix. (It also made the reconciliation invariant above possible;
-  4dp truncation made 1e-9 exactness structurally unreachable.)
+  regenerated JSONL could therefore change its PSR because of serialization
+  precision alone. The September revision uses `digits=NA` in both writers;
+  the old four-decimal output could not support 1e-9 reconciliation.
 - **Trial-count plumbing is incomplete on the rstrat path.** The append-only
   `strategy_trials` ledger and a global DSR helper exist, but the weekly runner
   calls `score_r_strategy` without `n_trials`, so each daily-return PSR currently
@@ -263,8 +269,8 @@ immediate follow-up commit).
   `snapshots/asof=<date>/` copy (returns + weights) containing only sleeves
   that succeeded *this* run — a failed/timed-out sleeve's stale prior-week
   file is never copied in as if fresh (the mixed-vintage leak a panel review
-  caught). An exit-0/no-write process can still make a stale artifact look
-  successful and snapshot-eligible; see RSTRAT-029.
+  caught). The remaining exit-0/no-write stale-artifact hole (RSTRAT-029) is
+  closed by fresh staging and validation in the September revision.
 - **Frozen null sleeves.** `null_equal_weight` (always long the equal-weight
   universe index) and `null_shuffled` (the same index, 5-day-block-shuffled,
   fixed seed 20260723) were intended to anchor the tournament's false-positive floor —
@@ -353,7 +359,7 @@ treating any `t-1` or PIT statement here as verified.
   `tail_damped_vol_target` (GARCH-t vol target × tail damping; `rugarch`),
   `msgarch_regime` (2-regime MS-GARCH low-vol-probability × momentum;
   `MSGARCH`), `emd_multiscale` (EMD residue+IMF trend extraction; `EMD`),
-  `ica_residual_xsec` (fastICA-cleaned cross-sectional residual reversal,
+  `ica_residual_xsec` (fixed-rank PCA-equivalent residual reversal via fastICA,
   neutralized book — the wave's first; `fastICA`), `dtw_pattern` (per-name
   DTW k-NN pattern continuation, ≤t−6 neighbor exclusion; `dtwclust`),
   `edm_nonlinear` (Takens-embedding simplex-projection forecast; `rEDM`),
@@ -476,13 +482,13 @@ treating any `t-1` or PIT statement here as verified.
   overrides per sleeve (`copula_pairs = 1800`). Unit `TimeoutStartSec=21600`
   (6h) sizes the whole run for ~40 sleeves / 4 workers at the heavy tier fully
   hung, not for 40 sequential.
-- **`rstrat_write_returns` currently serializes at `digits=10`**, not jsonlite's default
-  4 decimal places — the old default truncated sub-1% daily returns to ~2
-  significant figures, silently degrading the on-disk return series and
-  making the contract-v2 `Σw·r == return` reconciliation invariant
-  structurally unreachable at any tolerance tighter than the truncation
-  error. This improved the old four-digit output but still truncates versus
-  `digits=NA`; exact round-trip validation remains open under RSTRAT-004.
+- **Output validation and precision (2026-09-14).** Both shared writers use
+  `digits=NA`. They reject invalid lengths/dates, non-finite values and invalid
+  ticker keys before opening the output. Flat books serialize as `{}`. The
+  runner validates fresh per-invocation artifacts before publishing them, so
+  exit-zero/no-write cannot reuse an old result. A finite all-zero result can
+  still hide an upstream failed fit; writer validation does not establish model
+  health, economic book validity or PIT execution.
 - **`roster.toml`** is the sidecar manifest (see `sibyl.research.rstrat_roster`)
   — fail-closed on an unknown `kind`/`book`/`pit_confidence` value or an
   unknown field (typo protection), fail-open (pre-registered defaults) on a
@@ -571,7 +577,8 @@ treating any `t-1` or PIT statement here as verified.
 ## See Also
 
 - [`CONTRACT.md`](CONTRACT.md) — the strategy wire contract (invocation, output, rules)
-- [`docs/audits/2026-07-29-r-strategy-suite-followup.md`](../docs/audits/2026-07-29-r-strategy-suite-followup.md) — current full-suite audit and merge blockers
+- [2026-09-14 correctness review](../docs/audits/2026-09-14-r-strategy-correctness-review.md) — draft fixes, complete file coverage and remaining research gaps
+- [2026-07-29 follow-up audit](../docs/audits/2026-07-29-r-strategy-suite-followup.md) — durable finding IDs and unresolved systemic blockers
 - `src/sibyl/research/r_strategy_runner.py` — the loud-fail subprocess adapter
 - `scripts/run_r_strategies.py` — the weekly orchestrator (discover → score → promote)
 - `src/sibyl/research/strategy_tournament.py` — PSR/DSR `StrategyTournament`

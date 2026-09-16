@@ -28,8 +28,11 @@
 #     passing `column.projector = "centering"` (and `row.projector =
 #     "centering"` for double centering) -- see `?Rssa::ssa`'s Details. Since
 #     centering is OFF by default, there is nothing to force off; this
-#     sleeve calls `ssa(x, L = <see below>, neig = <see below>)` with no
-#     projector arguments, i.e. explicitly the uncentered default.
+#     sleeve rebases each historical input window to a fixed zero origin, then
+#     calls `ssa(x, L = <see below>, neig = <see below>)` with no projector
+#     arguments. The decomposition therefore remains the uncentered default,
+#     while its eigentriple selection cannot depend on an arbitrary log-price
+#     intercept.
 #
 # Signal:
 #   Index log-price series: rstrat_market_index() returns per-date returns
@@ -78,10 +81,13 @@
 #       (or the initial flat 0 if no refit has yet succeeded) -- same
 #       never-a-partial-fallback convention as every other refit-based
 #       sleeve in this wave (T7/T8/T9).
-#     - `Rssa::ssa(x, L = <window/2>, neig = 8)` (default non-centered
+#     - rebase the selected PIT window to `x - x[1]`, then run
+#       `Rssa::ssa(x, L = <window/2>, neig = 8)` (default non-centered
 #       decomposition, see above) -> `reconstruct(s, groups = list(1:2))`'s
 #       single component (unnamed group -> "F1") is the smooth trend, one
-#       value per window point.
+#       value per window point. Rebasing changes neither the input returns nor
+#       the input price-series slope; reconstructed slopes intentionally may
+#       change because the arbitrary intercept no longer selects eigentriples.
 #     - slope = OLS coefficient of the trend's LAST 5 in-window points
 #       against 1:5 (least-squares slope over the tail, more robust to
 #       single-point noise than a raw two-point difference).
@@ -160,6 +166,7 @@ ssa_trend_signal <- function(idx_logp, pos) {
     l_eff <- max(2L, as.integer(round(window_eff / 2)))
   }
   x <- idx_logp[(pos - window_eff + 1L):pos]
+  x <- x - x[1L]  # fixed origin: equivalent return histories decompose identically
   trend <- tryCatch({
     s <- Rssa::ssa(x, L = l_eff, neig = SSA_NEIG)
     r <- Rssa::reconstruct(s, groups = list(1:2))

@@ -220,15 +220,29 @@ def test_range_vol_timing_weights_reconcile(tmp_path):
     assert flat_checked > 0, "Timing sleeve should have at least one flat day in the synthetic run"
 
 
+def _write_trending_panel(data_dir: Path, n_tickers: int = 25) -> None:
+    """A rising panel exercises non-flat SSA holdings after origin normalization."""
+    _write_panel(data_dir, n_tickers=n_tickers)
+    price_columns = ["open", "high", "low", "close", "vwap"]
+    for path in data_dir.glob("*.parquet"):
+        frame = pd.read_parquet(path)
+        trend = np.exp(0.002 * np.arange(len(frame)))
+        frame[price_columns] = frame[price_columns].mul(trend, axis=0)
+        frame.to_parquet(path, index=False)
+
+
 def test_ssa_trend_weights_reconcile(tmp_path):
     """ssa_trend.R (wave-2 P1 T6) — SSA (Rssa) trend-slope timing on the
     rstrat_scaled_ew_book scaffold, exercising both the small-panel
     window-shrink fallback (early refits, avail < 252) AND the production
     252-bar/L=126 SSA window (reachable near the end of the synthetic
-    ~260-bar panel). Only asserts checked >= 20 — SSA may be long most of
-    the synthetic panel, so flat_checked == 0 is an acceptable outcome here
-    (unlike range_vol_timing, this sleeve does not guarantee a flat day)."""
-    checked, _flat_checked = _run_sleeve_and_reconcile(tmp_path, "ssa_trend.R", n_tickers=25)
+    ~260-bar panel). The fixture includes upward drift so the rebased SSA
+    actually invests: a periodic zero-drift panel can correctly stay flat.
+    Retain the non-flat reconciliation floor instead of allowing a cash-only
+    run to pass an accounting test."""
+    checked, _flat_checked = _run_sleeve_and_reconcile(
+        tmp_path, "ssa_trend.R", n_tickers=25, panel_writer=_write_trending_panel
+    )
     assert checked >= 20
 
 

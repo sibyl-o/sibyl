@@ -48,6 +48,117 @@ def _snap(cycle, orders):
     return DxPaperSnapshot(cycle_count=cycle, total_orders=orders, equity_cents=None)
 
 
+# The verbatim kill_switch_state from gmk's dx_paper_alpaca_checkpoint.json,
+# read 2026-09-12. The book had carried this latch since 2026-08-01 while the
+# Alpaca account reported 0 positions from 2026-08-03 onward (#1848).
+GMK_LATCHED_CHECKPOINT = {
+    "cycle_count": 562,
+    "total_orders": 0,
+    "total_equity_cents": 9781474,
+    "positions": [],
+    "kill_switch_state": {
+        "killed": True,
+        "reason": "pre-flight: 2 unaccounted startup positions",
+        "peak_equity_cents": 9776484,
+        "current_equity_cents": 9776484,
+        "day_start_equity_cents": 9776484,
+        "current_day": "2026-08-01@NYSE_SESSION",
+        "consecutive_errors": 0,
+    },
+}
+
+
+def _latched_snap(cycle, orders, reason="pre-flight: 2 unaccounted startup positions"):
+    return DxPaperSnapshot(
+        cycle_count=cycle,
+        total_orders=orders,
+        equity_cents=None,
+        killed=True,
+        kill_reason=reason,
+    )
+
+
+class TestLatchIsNamedNotMisdiagnosed:
+    """A kill-latched engine CANNOT place an order, so "cycles but no orders" is
+    the latch's definition, not a diagnosis of it.
+
+    Measured on gmk 2026-09-12: 587 consecutive hourly checks printed
+    "DEGENERATE ... dx-paper is selling nothing" for a book latched since
+    2026-08-01 on a broker account that had held 0 positions since 2026-08-03.
+    """
+
+    def test_the_live_gmk_checkpoint_reports_latched(self):
+        # End-to-end over the real artefact: parse the checkpoint, assess it,
+        # and the verdict must lead with the latch and its recorded cause.
+        snap = snapshot_from_checkpoint(GMK_LATCHED_CHECKPOINT)
+        h = assess_dx_paper(snap, prior_cycle=501, prior_orders=0, prior_idle=586, window=2)
+        assert h.latched is True
+        assert h.reason.startswith("LATCHED")
+        assert "pre-flight: 2 unaccounted startup positions" in h.reason
+
+    def test_latched_reason_keeps_the_delta_narrative_too(self):
+        # The latch says it cannot trade; the deltas say whether it is otherwise
+        # alive. An operator needs both, so the latch is PREPENDED not swapped in.
+        h = assess_dx_paper(
+            _latched_snap(26, 0), prior_cycle=20, prior_orders=0, prior_idle=1, window=2
+        )
+        assert h.reason.startswith("LATCHED")
+        assert "DEGENERATE" in h.reason
+        assert h.degenerate is True
+
+    def test_latched_is_reported_across_a_restart(self):
+        # A restart makes the DELTAS unmeasurable, but the latch is a state read
+        # off the checkpoint and stays knowable. gmk 2026-09-12 05:07 printed
+        # "UNMEASURABLE: engine restarted" and said nothing about the latch.
+        h = assess_dx_paper(
+            _latched_snap(21, 0), prior_cycle=562, prior_orders=0, prior_idle=584, window=2
+        )
+        assert h.restarted is True
+        assert h.latched is True
+        assert h.reason.startswith("LATCHED")
+        assert "UNMEASURABLE" in h.reason
+
+    def test_latched_is_reported_on_bootstrap(self):
+        # No prior baseline means no delta claim, but the latch is still certain.
+        h = assess_dx_paper(_latched_snap(14, 0), prior_cycle=None, prior_orders=None, prior_idle=0)
+        assert h.bootstrap is True
+        assert h.latched is True
+        assert h.reason.startswith("LATCHED")
+
+    def test_latched_bootstrap_does_not_claim_no_alert(self):
+        # "no alert" describes the DELTA verdict. A latched bootstrap now does
+        # alert (latched is a disjunct of `unhealthy`), so the line must not
+        # arrive alongside a page while asserting no page was sent.
+        h = assess_dx_paper(_latched_snap(14, 0), prior_cycle=None, prior_orders=None, prior_idle=0)
+        assert "no alert" not in h.reason
+        assert "baseline written" in h.reason
+
+    def test_unlatched_bootstrap_keeps_its_wording(self):
+        h = assess_dx_paper(_snap(14, 0), prior_cycle=None, prior_orders=None, prior_idle=0)
+        assert h.reason == "bootstrap (baseline written, no alert)"
+
+    def test_latch_with_no_recorded_reason_still_says_latched(self):
+        snap = DxPaperSnapshot(
+            cycle_count=26, total_orders=0, equity_cents=None, killed=True, kill_reason=None
+        )
+        h = assess_dx_paper(snap, prior_cycle=20, prior_orders=0, prior_idle=1, window=2)
+        assert h.latched is True
+        assert "cause not recorded" in h.reason
+
+    def test_unlatched_engine_is_untouched(self):
+        # The whole existing vocabulary must survive for an unlatched book:
+        # no LATCHED prefix anywhere, and the degenerate verdict is unchanged.
+        h = assess_dx_paper(_snap(26, 0), prior_cycle=20, prior_orders=0, prior_idle=1, window=2)
+        assert h.latched is False
+        assert "LATCHED" not in h.reason
+        assert h.reason.startswith("DEGENERATE")
+
+    def test_unlatched_healthy_engine_is_untouched(self):
+        h = assess_dx_paper(_snap(20, 3), prior_cycle=14, prior_orders=0, prior_idle=0)
+        assert h.latched is False
+        assert h.reason.startswith("ok")
+
+
 class TestAssess:
     def test_bootstrap_never_alarms(self):
         h = assess_dx_paper(_snap(14, 0), prior_cycle=None, prior_orders=None, prior_idle=0)
@@ -448,6 +559,45 @@ class TestDxPaperHealthCommand:
         assert sent == []
         self._run(tmp_path, {"cycle_count": 35, "total_orders": 0})  # first measurable idle after
         assert [s["severity"] for s in sent] == ["critical"]
+
+    def test_latched_engine_pages_even_when_the_interval_is_unmeasurable(
+        self, tmp_path, monkeypatch
+    ):
+        """A latch must reach `unhealthy` on its own, not only via `degenerate`.
+
+        The failing interval is a RESTART: counters go backwards, so
+        `assess_dx_paper` returns degenerate=False/restarted=True and makes no
+        delta claim. Before the `health.latched` disjunct the command therefore
+        went silent about a book that provably could not trade — which is how a
+        restart-heavy deploy day hides a latch. gmk printed exactly this on
+        2026-09-12 05:07 (cycles 562 -> 21) (#1848).
+        """
+        import sibyl.cli as cli_mod
+
+        pages = []
+        monkeypatch.setattr(cli_mod, "_post_dx_paper_alert", lambda *a, **k: pages.append((a, k)))
+        self._write_json(
+            tmp_path / "seen.json",
+            {"cycle_count": 562, "total_orders": 0, "consecutive_idle": 584},
+        )
+        self._run(tmp_path, GMK_LATCHED_CHECKPOINT | {"cycle_count": 21})
+        assert len(pages) == 1, "a latched book must page even on an unmeasurable interval"
+        assert pages[0][1]["severity"] == "warning"
+
+    def test_unlatched_restart_still_does_not_page(self, tmp_path, monkeypatch):
+        """The mirror. Adding the latch disjunct must not turn every ordinary
+        deploy bounce into a page — a restart on an UNLATCHED book is still
+        unmeasurable and still silent."""
+        import sibyl.cli as cli_mod
+
+        pages = []
+        monkeypatch.setattr(cli_mod, "_post_dx_paper_alert", lambda *a, **k: pages.append((a, k)))
+        self._write_json(
+            tmp_path / "seen.json",
+            {"cycle_count": 562, "total_orders": 0, "consecutive_idle": 584},
+        )
+        self._run(tmp_path, {"cycle_count": 21, "total_orders": 0})
+        assert pages == []
 
     def test_kill_reason_lands_in_structured_details(self, tmp_path, monkeypatch):
         sent = self._record_webhooks(monkeypatch)
