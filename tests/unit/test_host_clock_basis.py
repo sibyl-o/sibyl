@@ -384,41 +384,86 @@ class TestTheTwoCalendarsDisagree:
 
         The first four slip past a regex that has to guess at shell grammar;
         widening it just moves the hole (``timeout``, ``IFS=``, ``nice``, …).
-        The fifth is not shell at all and no regex could ever see it.
+        The fifth is not shell at all and no regex could ever see it. Four more
+        were named in the next round and behave the same way — ``env -u
+        GITHUB_JOB TZ=…``, ``GITHUB_JOB=test TZ=… uv run pytest``, a conftest
+        that pops ``GITHUB_JOB``, and a worker-selective ``tzset()``.
 
         So stop parsing and MEASURE. This assertion runs in the pytest process
-        itself — and, under xdist, in each worker — and compares the clock this
-        process is actually on against the one ``ci.yml`` says this job runs.
-        All five edits above red it, because all five change the thing it
-        looks at rather than the thing the others read.
+        and compares the clock that process is actually on against the one
+        ``ci.yml`` says this job runs. All five edits above red it, because all
+        five change the thing it looks at rather than the thing the others read.
+
+        WHAT IT DOES NOT DO, because an earlier draft of this docstring said
+        "and, under xdist, in each worker" and that is simply false — this is
+        one test item and it executes in ONE worker. A conftest that rezoned
+        only ``gw1`` would be caught only if this item landed there. (The
+        conftest evasion above IS caught, but because conftest import precedes
+        every test in every worker, which is a property of that mutation and
+        not of this assertion.) Nor is it fail-closed against a step that also
+        rewrites ``GITHUB_JOB``: nothing a step can set can authenticate a step.
+        What this buys is that the cheap, plausible, one-line versions of the
+        mistake now fail, and the remaining evasion is a conspicuous edit that
+        has to lie about the job's identity in the same diff.
 
         The expected zone is READ FROM ci.yml, keyed by ``GITHUB_JOB``, and is
         never written down here: a second copy of the answer is a copy that can
         drift from the one the workflow enforces — the same reason the job
         reads ``--floor`` from the script instead of retyping the number.
+        ``GITHUB_JOB`` is the job_id — the key of the ``jobs:`` mapping, not the
+        rendered matrix name — observed as ``test`` in a live job step on the
+        runner rather than assumed from the docs.
 
-        Skips off CI and for any job that declares no clock, because the value
-        is a property of the runner, not of the code. Deleting the declaration
-        does not slip through that skip: ``tests/unit/ci/test_two_clocks_declared.py``
-        reds when a job stops declaring one.
+        SCOPED TO THIS WORKFLOW ON PURPOSE. ``nightly.yml``'s ``full-suite`` and
+        ``coverage`` jobs run ``pytest tests/``, which includes this file, under
+        job ids that are not in ci.yml and with no declared clock. Failing there
+        would red the nightly for a contract it never signed — the declared PAIR
+        is ci.yml's. Inside ci.yml the rule is strict: an unknown job id or a
+        missing declaration FAILS rather than skipping, because in that file a
+        pytest job without a declared clock is exactly the ambiguity ADR-029
+        exists to end. (Reviewers proposed failing on any Actions run; that
+        would have broken the nightly, which is why it is scoped instead.)
+
+        BOTH seams are probed, not just September. An offset check at a single
+        instant is satisfied by any zone that happens to share the offset there,
+        and ``America/Santo_Domingo`` is -4 in January as well as September
+        while ``America/New_York`` is -5/-4 — so a single-probe version of this
+        would bless that substitution for the Eastern leg forever.
         """
+        if os.environ.get("GITHUB_WORKFLOW") != "CI":
+            pytest.skip(
+                "not the CI workflow; only ci.yml declares the two-clock pair "
+                "(nightly runs this same file with no declared clock)"
+            )
         job = os.environ.get("GITHUB_JOB")
-        if not job:
-            pytest.skip("not running inside a GitHub Actions job")
         jobs = (yaml.safe_load(CI_YML.read_text(encoding="utf-8")) or {}).get("jobs") or {}
-        declared = ((jobs.get(job) or {}).get("env") or {}).get("TZ")
-        if declared is None:
-            pytest.skip(f"ci.yml job {job!r} declares no TZ, so there is nothing to check")
-
-        expected = DISAGREEMENT.astimezone(ZoneInfo(declared)).utcoffset()
-        actual = DISAGREEMENT.astimezone().utcoffset()
-        assert actual == expected, (
-            f"job {job!r} declares TZ={declared!r} in ci.yml, but the pytest process is "
-            f"on a clock whose offset at {DISAGREEMENT.isoformat()} is {actual} rather "
-            f"than {expected}. Something between the job env and this process reassigned "
-            "the zone — an inline TZ= on the command, an export, a $GITHUB_ENV write, or "
-            "a tzset() in test setup. The leg is running the wrong calendar."
+        assert job, (
+            "running under the CI workflow but GITHUB_JOB is unset. Refusing to skip: "
+            "the variable that decides whether this check runs must not be the one "
+            "thing an override can remove."
         )
+        assert job in jobs, (
+            f"GITHUB_JOB={job!r} is not a job in ci.yml. Either the job was renamed "
+            "without updating this file, or the identity this check reads was rewritten."
+        )
+        declared = ((jobs.get(job) or {}).get("env") or {}).get("TZ")
+        assert declared is not None, (
+            f"ci.yml job {job!r} runs this file but declares no TZ. An unset TZ inherits "
+            "the runner host's zone, which is precisely the ambiguity this module exists "
+            "to end — declare the clock, or stop running this file in that job."
+        )
+
+        for probe in (DISAGREEMENT, WINTER_DISAGREEMENT):
+            expected = probe.astimezone(ZoneInfo(declared)).utcoffset()
+            actual = probe.astimezone().utcoffset()
+            assert actual == expected, (
+                f"job {job!r} declares TZ={declared!r} in ci.yml, but the pytest process "
+                f"is on a clock whose offset at {probe.isoformat()} is {actual} rather "
+                f"than {expected}. Something between the job env and this process "
+                "reassigned the zone — an inline TZ= on the command, an export, a "
+                "$GITHUB_ENV write, or a tzset() in test setup. The leg is running the "
+                "wrong calendar."
+            )
 
 
 # ----------------------------------------------------------------------------

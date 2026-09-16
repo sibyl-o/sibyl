@@ -35,7 +35,10 @@ A test, not a comment, because a comment cannot fail.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -105,35 +108,90 @@ def _tz_utc_run_body(jobs) -> str:
 #: ``uv run env TZ=…``, and ``echo TZ=… >> "$GITHUB_ENV"`` in an earlier step —
 #: plus one, ``os.environ.pop("TZ"); time.tzset()`` in a conftest, that is not
 #: shell at all. Widening this regex again would just move the hole; a regex
-#: cannot become a shell parser. What actually closes the class is observing
-#: the clock from inside pytest, which
-#: ``tests/unit/test_host_clock_basis.py::…::test_this_job_runs_on_the_clock_its_workflow_declared``
-#: now does. This pattern is kept as the cheap, early, reviewer-facing half:
-#: it catches the obvious spelling in review, in a file a human reads.
+#: cannot become a shell parser.
+#:
+#: What all nine of those DO fail is
+#: ``tests/unit/test_host_clock_basis.py::…::test_this_job_runs_on_the_clock_its_workflow_declared``,
+#: which observes the clock from inside pytest instead of reading the step. Not
+#: "closes the class" — that sentence stood here for one round and was wrong:
+#: a worker-selective rezone, or a step that also rewrites ``GITHUB_JOB``, still
+#: gets past it, and nothing a step can set is able to authenticate a step. It
+#: raises the cost of the mistake from one plausible line to a conspicuous lie.
+#: This pattern is kept as the cheap, early, reviewer-facing half: it catches
+#: the obvious spelling in review, in a file a human reads.
 _TZ_ASSIGNMENT = re.compile(r"(?:^|[;&|])\s*(?:export\s+|env\s+)?TZ=")
 
 
-def _branch_body(body: str, condition: str) -> str:
-    """The lines of the ``if`` block whose condition contains ``condition``.
+def _bash_with_mapfile() -> str | None:
+    """A ``bash`` that has ``mapfile`` — i.e. bash 4+.
 
-    Deliberately a small, dumb scanner rather than a shell parser: it takes the
-    first line containing the condition and returns everything up to the next
-    line whose stripped text is exactly ``fi``. The blocks it is pointed at are
-    flat (no nesting), which is checked by the assertion that a block is found
-    at all — a future nested rewrite makes this return too little and reds the
-    caller, which is the safe direction for a gate.
+    macOS ships ``/bin/bash`` 3.2, which does not. The runners are Linux and
+    have 5.x, so this only ever matters on a developer machine; the string
+    assertions above still run everywhere.
     """
-    lines = body.splitlines()
-    for i, line in enumerate(lines):
-        if condition in line:
-            for j in range(i + 1, len(lines)):
-                if lines[j].strip() == "fi":
-                    return "\n".join(lines[i : j + 1])
-            break
-    raise AssertionError(
-        f"no `if ... {condition} ...; then ... fi` block found in the tz-utc run body — "
-        "the guard this test pins has been restructured or removed"
+    for candidate in ("bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/bash"):
+        exe = shutil.which(candidate) if "/" not in candidate else candidate
+        if not exe or not Path(exe).exists():
+            continue
+        probe = subprocess.run(  # noqa: S603
+            [exe, "-c", "type -t mapfile"], capture_output=True, text=True, check=False
+        )
+        if probe.stdout.strip() == "builtin":
+            return exe
+    return None
+
+
+def _guarded_step_body(jobs) -> str:
+    """The one ``tz-utc`` step that reads the selection and then runs pytest."""
+    for step in jobs["tz-utc"]["steps"]:
+        if isinstance(step, dict) and "mapfile -t tests" in (step.get("run") or ""):
+            return str(step["run"])
+    raise AssertionError("no tz-utc step reads the selection with `mapfile -t tests`")
+
+
+def _drive_the_step(bash: str, tmp_path: Path, body: str, selection: list[str], floor: str):
+    """Actually RUN the step's shell, with `uv` stubbed, and report what happened.
+
+    Returns ``(exit_code, pytest_argv_lines)`` — the second empty when the step
+    rejected the selection before reaching pytest.
+    """
+    record = tmp_path / "pytest-invocations.txt"
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir(exist_ok=True)
+    uv = stub_dir / "uv"
+    uv.write_text(
+        "#!/usr/bin/env bash\n"
+        'for a in "$@"; do\n'
+        '  if [ "$a" = "--floor" ]; then printf "%s\\n" "$STUB_FLOOR"; exit 0; fi\n'
+        '  if [ "$a" = "pytest" ]; then printf "%s\\n" "$*" >> "$STUB_RECORD"; exit 0; fi\n'
+        "done\n"
+        "exit 0\n",
+        encoding="utf-8",
     )
+    uv.chmod(0o755)
+
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir(exist_ok=True)
+    (runner_temp / "tz-tests.txt").write_text("\n".join(selection) + "\n", encoding="utf-8")
+
+    env = {
+        "PATH": f"{stub_dir}:{os.environ.get('PATH', '')}",
+        "RUNNER_TEMP": str(runner_temp),
+        "STUB_FLOOR": floor,
+        "STUB_RECORD": str(record),
+        "TZ": "UTC",
+        "HOME": str(tmp_path),
+    }
+    proc = subprocess.run(  # noqa: S603
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
+        cwd=Path(__file__).resolve().parents[3],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    invocations = record.read_text(encoding="utf-8").splitlines() if record.exists() else []
+    return proc.returncode, invocations
 
 
 def _pytest_step_bodies(jobs) -> list[str]:
@@ -250,18 +308,104 @@ def test_the_floor_is_compared_and_not_merely_fetched(jobs):
         "the floor must be validated as numeric before the comparison, or a "
         "blank floor silently skips the rejection branch"
     )
-    # NOT a bare `"exit 1" in body`. That was the assertion here until
-    # 2026-09-16, and it is satisfied by the OTHER two rejection branches: with
-    # the below-floor branch changed to `exit 0`, a short selection ended the
-    # step successfully and all 18 tests in this file stayed green (measured
-    # before fixing). A gate that accepts a string from somewhere else in the
-    # file is checking that the word appears, not that the branch rejects.
-    rejection = _branch_body(body, '-lt "$floor"')
-    assert "exit 1" in rejection, (
-        "the BELOW-FLOOR branch must exit non-zero. Found instead:\n"
-        f"{rejection}\nA rejection branch that returns 0 is not a rejection — the "
-        "step would go on to run a selection it had just declared too small."
-    )
+    # Deliberately NOT `"exit 1" in body`. That WAS the assertion here, and it
+    # is satisfied by the other two rejection branches: with only the
+    # below-floor branch changed to `exit 0`, a short selection ended the step
+    # successfully and all 18 tests stayed green. The replacement is not a
+    # cleverer string match — every string match proposed for it was defeated
+    # within one round by a decoy line, a nested `if` whose inner branch
+    # supplies the word, or the single character sequence `exit 0 # exit 1`.
+    # Shell text cannot be gated by reading it. What the behaviour must be is
+    # pinned by running it: see
+    # test_the_step_actually_refuses_a_short_selection below.
+
+
+class TestTheStepBehavesAsItClaims:
+    """Run the step's shell instead of reading it.
+
+    Every assertion about this step used to be a substring check, and every one
+    of them was defeated in review by an edit that kept the substring: a decoy
+    line carrying the condition, a nested ``if`` whose inner branch supplies the
+    ``exit 1``, ``exit 0 # exit 1``, and — the one that mattered most — swapping
+    the PARALLEL invocation's file list for a single hard-coded file while the
+    serial line kept ``"${tests[@]}"`` so the joined-body check still found it.
+    That last one leaves the leg running one file out of 82 and every check
+    green; measured, 18 passed.
+
+    So the step is executed here with ``uv`` stubbed: the stub answers
+    ``--floor`` and records what pytest was asked to run. Then the questions are
+    behavioural — did it exit non-zero, and was pytest invoked at all, and with
+    what. A decoy cannot survive that, because nothing is being read.
+    """
+
+    @pytest.fixture(scope="class")
+    def bash(self):
+        exe = _bash_with_mapfile()
+        if exe is None:
+            pytest.skip("no bash with `mapfile` (bash 4+) on this machine; CI runners have it")
+        return exe
+
+    def _selection(self, n: int) -> list[str]:
+        """``n`` real repo paths — any existing files will do; the step only
+        checks that each entry EXISTS, never what is in it."""
+        root = Path(__file__).resolve().parents[3]
+        files = sorted(
+            str(p.relative_to(root)) for p in (root / "tests" / "unit").rglob("test_*.py")
+        )
+        assert len(files) >= n, (
+            f"need {n} test files to build a fixture selection, found {len(files)}"
+        )
+        return files[:n]
+
+    def test_a_healthy_selection_reaches_pytest_with_every_file(self, bash, tmp_path, jobs):
+        sel = self._selection(70)
+        code, invocations = _drive_the_step(bash, tmp_path, _guarded_step_body(jobs), sel, "65")
+        assert code == 0, f"a healthy selection must not be rejected (exit {code})"
+        assert invocations, "pytest was never invoked on a healthy selection"
+        # Not merely "pytest ran" — it must have been handed the WHOLE list, in
+        # every invocation. A one-file parallel pass with a full serial pass is
+        # the shape that reads as correct and tests almost nothing.
+        for line in invocations:
+            missing = [f for f in sel if f not in line]
+            assert not missing, (
+                f"a pytest invocation was handed {len(sel) - len(missing)} of {len(sel)} "
+                f"selected files; first missing: {missing[0]}\n  invocation: {line[:200]}"
+            )
+
+    def test_the_step_actually_refuses_a_short_selection(self, bash, tmp_path, jobs):
+        """The floor, as behaviour. `exit 0` in that branch is now red."""
+        code, invocations = _drive_the_step(
+            bash, tmp_path, _guarded_step_body(jobs), self._selection(3), "65"
+        )
+        assert code != 0, "a selection below the floor must fail the step, not warn"
+        assert not invocations, f"pytest ran on a below-floor selection: {invocations}"
+
+    def test_the_step_refuses_an_empty_selection(self, bash, tmp_path, jobs):
+        code, invocations = _drive_the_step(bash, tmp_path, _guarded_step_body(jobs), [], "65")
+        assert code != 0, "an empty selection must fail the step"
+        assert not invocations, (
+            "pytest ran with no file arguments — it would fall back to `testpaths` "
+            f"and report on some other suite entirely: {invocations}"
+        )
+
+    def test_the_step_refuses_a_list_naming_a_file_that_is_not_there(self, bash, tmp_path, jobs):
+        sel = [*self._selection(69), "tests/unit/this_file_does_not_exist.py"]
+        code, invocations = _drive_the_step(bash, tmp_path, _guarded_step_body(jobs), sel, "65")
+        assert code != 0, "a selection naming a missing file must fail the step"
+        assert not invocations, f"pytest ran on a mangled list: {invocations}"
+
+    @pytest.mark.parametrize("floor", ["", "abc", "0"])
+    def test_the_step_refuses_a_floor_that_is_not_a_usable_number(
+        self, bash, tmp_path, jobs, floor
+    ):
+        """`[ 5 -lt "" ]` exits 2, and a non-zero `if` condition is merely false —
+        `set -e` does not fire inside an `if`. A floor of 0 cannot reject an
+        empty selection. All three must stop the step before pytest."""
+        code, invocations = _drive_the_step(
+            bash, tmp_path, _guarded_step_body(jobs), self._selection(70), floor
+        )
+        assert code != 0, f"floor {floor!r} must be refused, got exit {code}"
+        assert not invocations, f"pytest ran with floor {floor!r}: {invocations}"
 
 
 def test_the_utc_guard_still_asserts_the_offset(jobs):
