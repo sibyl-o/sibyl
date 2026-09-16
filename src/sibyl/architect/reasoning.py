@@ -110,7 +110,18 @@ def _build_snapshot_summary(snapshot: Any) -> str:
     # Model registry
     if snapshot.model_registry:
         lines.append("\nModels:")
-        for m in snapshot.model_registry:
+        # Registry order is domain/version, so historical crypto experiments
+        # otherwise exhaust the prompt before later domains' serving models.
+        status_priority = {"production": 0, "paper_active": 1, "shadow_production": 2}
+        models = sorted(
+            snapshot.model_registry,
+            key=lambda m: (
+                status_priority.get(m.get("status"), 3),
+                m.get("domain", ""),
+                m.get("model_id", ""),
+            ),
+        )
+        for m in models:
             status = m.get("status", "unknown")
             mid = m.get("model_id", "?")
             domain = m.get("domain", "?")

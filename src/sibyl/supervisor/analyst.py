@@ -106,7 +106,11 @@ def _build_state_summary(state: SupervisorState, data_dir: Path) -> str:
     lines = []
 
     # Per-domain paper metrics
-    for path in known_paper_state_paths(data_dir):
+    # Reporting has historically included all matching checkpoint writers,
+    # including futures and ensemble books outside the watcher's action map.
+    paths = set(data_dir.glob("paper_*_state.json"))
+    paths.update(known_paper_state_paths(data_dir))
+    for path in sorted(paths):
         try:
             data = json.loads(path.read_text())
             metrics = checkpoint_metrics(data)

@@ -1,6 +1,6 @@
 """The brain must use the same registry format/backend as serving."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from unittest.mock import Mock
 
 from sibyl.architect.reasoning import _build_snapshot_summary
@@ -51,3 +51,31 @@ def test_pg_backend_is_read_even_with_no_json_mirror(tmp_path, monkeypatch):
     assert len(rows) == 1
     assert rows[0]["model_id"] == "nfl_current"
     db.fetch_all_dicts.assert_called_once()
+
+
+def test_serving_models_survive_large_historical_registry_in_prompt(tmp_path, monkeypatch):
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    registry = ModelRegistry(path=tmp_path / "models/registry.json")
+    for version in range(70):
+        registry.register(
+            replace(
+                _entry(),
+                model_id=f"crypto_deprecated_experiment_{version}",
+                domain="crypto",
+                version=version,
+                status="deprecated",
+            )
+        )
+    serving = [
+        _entry(),
+        replace(_entry(), model_id="nhl_paper", domain="nhl", status="paper_active"),
+        replace(_entry(), model_id="weather_shadow", domain="weather", status="shadow_production"),
+    ]
+    for entry in serving:
+        registry.register(entry)
+    rows = StateCollector(tmp_path / "data")._collect_model_registry()
+    assert len(rows) == 73  # Collection preserves the complete source evidence.
+    summary = _build_snapshot_summary(SystemSnapshot(model_registry=rows))
+    assert len(summary) <= 3000
+    for entry in serving:
+        assert entry.model_id in summary

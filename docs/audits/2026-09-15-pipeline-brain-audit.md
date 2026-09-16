@@ -16,9 +16,10 @@ the Architect can safely actuate all of its advertised actions.
 |---|---|---|
 | PnLTracker checkpoint → watcher/Architect/analyst | NAV was `cash + unrealized`. Buying a $300 position from a $1,000 book produced a fictitious 30% loss; opening a short produced a fictitious gain. | Shared `checkpoint_metrics` uses the writer's `initial + realized + unrealized` identity. Legacy summaries without a realized-PnL field retain their cash convention. |
 | KillSwitch checkpoint → watcher/Architect | Readers used flat `kill_switch_active`, while `PnLTracker.save_checkpoint` writes `kill_switch.triggered`. | Nested latch is authoritative; flat legacy field is a fallback. |
-| Weather checkpoint → watcher/analyst | `paper_*_state.json` never matched the deployed `paper_state_weather_v2.json`. | A shared known-file map includes that filename and drives both readers. The analyst excludes files outside the watcher's declared inventory, including retired books. |
+| Weather checkpoint → watcher/analyst | `paper_*_state.json` never matched the deployed `paper_state_weather_v2.json`. | A shared known-file map adds that filename to both readers. The analyst retains its broader legacy reporting glob, so ensemble/futures/commodity books remain visible without expanding watcher actions. |
 | ModelRegistry → Architect | Reader expected a `models` list; real JSON is keyed by model ID. It also ignored the configured PostgreSQL backend. | Uses `ModelRegistry.list_all()` and serializes its entries. A PG failure is logged and returns unknown/empty, without substituting a stale file. The reasoning prompt reads nested registry metrics with a legacy flat fallback. |
 | Multiple paper books → domain win rate | Counts accumulated while win rate stayed at the first file's value. | Recomputes rate from aggregate wins/trades. The existing equity aggregation convention is retained. |
+| Registry → bounded reasoning prompt | Domain/version ordering let deprecated crypto experiments exhaust the prompt before later domains' serving models. | Lists production, paper-active and shadow models first; collection retains all entries. |
 
 The supervisor configuration explicitly defines its emergency threshold as a
 fraction of **initial capital** (`configs/supervisor.toml`). That basis is
@@ -108,8 +109,13 @@ PYTHONPATH=/private/tmp/sibyl-pipeline-brain-20260915/src \
   -o addopts='' --disable-socket --allow-unix-socket -q --tb=short
 ```
 
-Final result after the independent-review followups: **320 passed, 15 skipped in
-6.29s**. Changed Python files pass Ruff and `git diff --check` passes. Further
-independent review is recorded in the overall pipeline audit and draft PR.
+Final review followups preserve the analyst's existing glob-supported ensemble,
+futures and commodity books, and prioritize serving identities before the
+reasoning prompt's character limit. Four regressions first failed against the
+initial draft. Final brain suites returned **322 passed, 15 skipped in 7.10s**;
+Ruff and whitespace checks passed. Generated stats/module map were refreshed
+from the tracked tree. `just pre-push` remains blocked by the baseline NFL
+`season_week.py` documentation-coverage issue. Further independent review is
+recorded in the overall pipeline audit and draft PR.
 This audit cannot validate historical forecasts, station/contract
 meaning, model quality, or the deployed book's economic performance.

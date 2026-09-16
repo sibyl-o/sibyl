@@ -49,16 +49,21 @@ class TestBuildStateSummary:
         assert "paper_state_weather_v2: equity=$1000 return=+0.00%" in summary
 
     @pytest.mark.parametrize(
-        "filename", ["paper_weather_fx_state.json", "paper_unknown_state.json"]
+        "filename",
+        [
+            "paper_weather_ensemble_state.json",
+            "paper_futures_state.json",
+            "paper_futures_commodity_state.json",
+        ],
     )
-    def test_excludes_checkpoints_outside_supervisor_inventory(self, tmp_path, filename):
+    def test_preserves_reporting_for_books_outside_watcher_actions(self, tmp_path, filename):
         from sibyl.monitoring.pnl_tracker import PnLTracker
 
         PnLTracker(initial_equity_cents=100_000).save_checkpoint(tmp_path / filename)
 
         summary = _build_state_summary(SupervisorState(), tmp_path)
 
-        assert filename.removesuffix(".json") not in summary
+        assert filename.removesuffix(".json") in summary
 
     def test_includes_pending_refits(self, tmp_path):
         state = SupervisorState()
