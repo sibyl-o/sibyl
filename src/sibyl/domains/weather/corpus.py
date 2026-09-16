@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 from urllib.parse import parse_qs, urlsplit
 
+from sibyl.civil import Basis, civil_day
 from sibyl.domains.weather.contract_geometry import PRODUCT, WeatherTarget
 from sibyl.domains.weather.data.openmeteo_fetcher import CITY_COORDS, forecast_location_basis
 
@@ -153,7 +154,7 @@ def materialize_forecast(capture: dict, target: ForecastIdentity, *, decision_at
     return {
         "forecast_high_f": max(selected),
         "forecast_low_f": min(selected),
-        "forecast_date": run.strftime("%Y-%m-%d"),
+        "forecast_date": civil_day(run, Basis.INTERNAL_UTC).isoformat(),
         "run_at": run.isoformat(),
         "captured_at": captured.isoformat(),
         "day_start_utc": start.isoformat(),
