@@ -1,0 +1,17 @@
+MainPID=2902384
+MemoryCurrent=9109929984
+MemoryHigh=infinity
+MemoryMax=infinity
+Id=sibyl-dashboard.service
+LoadState=loaded
+ActiveState=active
+SubState=running
+
+MainPID=0
+MemoryCurrent=[not set]
+MemoryHigh=infinity
+MemoryMax=infinity
+Id=postgresql.service
+LoadState=not-found
+ActiveState=inactive
+SubState=dead

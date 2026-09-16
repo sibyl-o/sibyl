@@ -21,12 +21,16 @@ Usage:
         GDP_DATES,
     )
     dt = datetime(2025, 3, 18, 14, 0, tzinfo=UTC)
-    days_until_next_fomc(dt)  # 0 (FOMC day)
+    days_until_next_fomc(dt, contract=CalendarContract.ET_CIVIL_DAY)  # 0 (FOMC day)
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from enum import Enum
+from typing import Final
+
+from sibyl.civil import Basis, civil_day
 
 # FOMC announcement dates (statement release, typically ~2:00 PM ET).
 # Two-day meetings end on these dates.  Only the announcement date matters.
@@ -130,9 +134,120 @@ _CPI_DATES: list[datetime] = [
 # Cap for "days until" features — events further away have negligible impact
 _MAX_DAYS = 30
 
+# The bare `_ET = ZoneInfo("America/New_York")` that used to sit here is gone
+# with it: a loose zone constant is the shortest path to the next unnamed civil
+# day, since `something.astimezone(_ET).date()` is then one line away and reads
+# as correct. It is only the shortest path, not the only one — `Basis` exposes
+# `.zone`, so the zone remains reachable by anyone who wants it. The enforcement
+# is the ratchet; deleting the alias just removes the easy accident.
 
-def days_until_next_fomc(dt: datetime) -> int:
-    """Days until the next FOMC announcement.  Capped at 30."""
+
+class CalendarContract(Enum):
+    """Which model's trained contract a calendar feature is being computed for.
+
+    These features are produced by TWO trainers that do not agree, and both
+    products are deployed, so there is no single correct answer — only the answer
+    each model was trained on. Passing the wrong one is a train/serve skew.
+
+    ``INSTANT`` — elapsed time from the statement instant, with a strict ``>``.
+    What ``domains/crypto`` trains on, because crypto's trainer builds features
+    through this same Python extractor. Train and serve are consistent here, and
+    "correcting" it would CREATE a skew rather than remove one.
+
+    ``ET_CIVIL_DAY`` — the whole Eastern civil day, compared inclusively. What
+    ``economics/bayesian/train_economics_v3.R`` trains on: it works in R ``Date``
+    objects with no timezone anywhere, so the meeting day yields 0 for its entire
+    civil day and the ISO week is the week of that date.
+
+    The keyword is required and has no default. A default would silently hand one
+    model the other's contract, which is exactly the defect this enum exists to
+    make impossible to write by accident. For the same reason a value that is not
+    a member of this enum — ``None``, the raw string ``"et_civil_day"``, a member
+    added later — raises rather than falling through to one of the two branches.
+    """
+
+    INSTANT = "instant"
+    ET_CIVIL_DAY = "et_civil_day"
+
+
+def _is_civil_day(contract: CalendarContract) -> bool:
+    """True for ``ET_CIVIL_DAY``, False for ``INSTANT``, raise for anything else.
+
+    An implicit ``else`` would hand a stray value — a config string, ``None``, or
+    a member added to the enum later — crypto's contract silently, returning
+    plausible numbers computed for the wrong model. That is the exact defect this
+    enum exists to prevent, so mis-specification fails closed the way omission
+    already does.
+    """
+    if contract is CalendarContract.ET_CIVIL_DAY:
+        return True
+    if contract is CalendarContract.INSTANT:
+        return False
+    raise TypeError(f"contract must be a CalendarContract member, got {contract!r}")
+
+
+#: The calendar these features belong to, named rather than assumed (ADR-029 R2).
+#: R3 picks the basis by the SUBJECT of the decision: these values feed the
+#: economics posterior serving Kalshi economics contracts, which settle on the US
+#: Eastern civil day — not an NYSE trading session, which is what `NYSE_SESSION`
+#: is for. The two share a rule, so no value distinguishes them and only the name
+#: records which question was asked.
+#:
+#: Not `_FOMC_BASIS`: `_et_day` serves the CPI releases too, and a name narrower
+#: than its users is how the next caller talks itself into a second constant.
+_CALENDAR_BASIS: Final = Basis.KALSHI_ET
+
+
+def _et_day(dt: datetime) -> date:
+    """The Eastern civil day ``dt`` falls on, under :data:`_CALENDAR_BASIS`.
+
+    The guard stays local because its message is domain-specific — a served
+    feature must not depend on which host the daemon runs on — which makes
+    ``civil_day``'s own naive check unreachable from here. For any plain
+    ``datetime`` the two are the same predicate: ``dt.utcoffset()`` is defined as
+    ``dt.tzinfo.utcoffset(dt)``, so each reduces to the other.
+
+    They part company on ``datetime`` SUBCLASSES, which can override
+    ``utcoffset()`` and so answer the first form while their ``tzinfo`` answers
+    the second differently. Both directions are constructible and both are
+    tested. An override that CLAIMS an offset its tzinfo denies passes this
+    guard and is refused by ``civil_day`` — the safe direction, since the
+    pre-change expression answered it with a date derived from the override
+    rather than from any real zone. An override that DENIES one its tzinfo would
+    give is refused here and would have been answered by ``civil_day`` — so this
+    guard is the stricter of the two, which is the direction worth keeping.
+
+    No call site in this tree passes a subclass: the economics extractor types
+    ``as_of`` as ``datetime``, and equities — the domain that does work in
+    pandas — is on the INSTANT contract and never reaches this function. A test
+    measures ``pandas.Timestamp`` anyway, because it is the subclass a future
+    caller would most plausibly hand in, and it is unaffected: its
+    ``utcoffset()`` agrees with its ``tzinfo``.
+    """
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ValueError(
+            "calendar features require an aware datetime; a naive one would be read "
+            "in the host's timezone, making the served feature depend on where the "
+            "daemon runs. The INSTANT contract has always raised on naive input."
+        )
+    return civil_day(dt, _CALENDAR_BASIS)
+
+
+def _meeting_days(instants: list[datetime]) -> list[date]:
+    return sorted({_et_day(d) for d in instants})
+
+
+def days_until_next_fomc(dt: datetime, *, contract: CalendarContract) -> int:
+    """Days until the next FOMC announcement, capped at 30.
+
+    See :class:`CalendarContract`. Under ``ET_CIVIL_DAY`` this reproduces
+    ``train_economics_v3.R``'s ``min(30, min(FOMC_DATES[FOMC_DATES >= d]) - d)``
+    exactly, so the meeting day reads 0 for its whole civil day.
+    """
+    if _is_civil_day(contract):
+        day = _et_day(dt)
+        future = [m for m in _meeting_days(_FOMC_DATES) if m >= day]
+        return min((future[0] - day).days, _MAX_DAYS) if future else _MAX_DAYS
     for fomc in _FOMC_DATES:
         if fomc > dt:
             delta = (fomc - dt).total_seconds() / 86400.0
@@ -140,8 +255,17 @@ def days_until_next_fomc(dt: datetime) -> int:
     return _MAX_DAYS
 
 
-def hours_since_last_fomc(dt: datetime) -> float:
-    """Hours since the most recent FOMC announcement.  Capped at 720 (30 days)."""
+def hours_since_last_fomc(dt: datetime, *, contract: CalendarContract) -> float:
+    """Hours since the most recent FOMC announcement, capped at 720.
+
+    Under ``ET_CIVIL_DAY`` the value is a whole number of days times 24, because
+    R's ``difftime`` between two ``Date`` objects always is. The meeting day
+    therefore reads 0.0 for its whole civil day, not a rising count from 14:00 ET.
+    """
+    if _is_civil_day(contract):
+        day = _et_day(dt)
+        past = [m for m in _meeting_days(_FOMC_DATES) if m <= day]
+        return min((day - past[-1]).days * 24.0, 720.0) if past else 720.0
     last = None
     for fomc in _FOMC_DATES:
         if fomc <= dt:
@@ -154,17 +278,30 @@ def hours_since_last_fomc(dt: datetime) -> float:
     return min(hours, 720.0)
 
 
-def is_fomc_week(dt: datetime) -> bool:
-    """True if dt falls in the same ISO week as an FOMC announcement."""
-    dt_week = dt.isocalendar()[:2]  # (year, week)
+def is_fomc_week(dt: datetime, *, contract: CalendarContract) -> bool:
+    """True if ``dt`` falls in the same ISO week as an FOMC announcement.
+
+    Under ``INSTANT`` the week is the UTC instant's, which rolls into Monday at
+    20:00 ET — so the flag turns on a week early on Sunday evenings. Under
+    ``ET_CIVIL_DAY`` it is the week of the Eastern civil date, which is what
+    ``format(d, "%G-%V")`` computes in training.
+    """
+    if _is_civil_day(contract):
+        ref = _et_day(dt).isocalendar()[:2]
+        return any(m.isocalendar()[:2] == ref for m in _meeting_days(_FOMC_DATES))
+    ref = dt.isocalendar()[:2]
     for fomc in _FOMC_DATES:
-        if fomc.isocalendar()[:2] == dt_week:
+        if fomc.isocalendar()[:2] == ref:
             return True
     return False
 
 
-def days_until_next_cpi(dt: datetime) -> int:
-    """Days until the next CPI release.  Capped at 30."""
+def days_until_next_cpi(dt: datetime, *, contract: CalendarContract) -> int:
+    """Days until the next CPI release, capped at 30. See :class:`CalendarContract`."""
+    if _is_civil_day(contract):
+        day = _et_day(dt)
+        future = [m for m in _meeting_days(_CPI_DATES) if m >= day]
+        return min((future[0] - day).days, _MAX_DAYS) if future else _MAX_DAYS
     for cpi in _CPI_DATES:
         if cpi > dt:
             delta = (cpi - dt).total_seconds() / 86400.0

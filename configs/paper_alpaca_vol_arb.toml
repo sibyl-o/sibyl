@@ -28,6 +28,9 @@ max_lots = 5
 refit_ticks = 10
 
 [risk]
+# Which civil day the daily-loss budget runs on.
+# US equity options on Alpaca, so the book's day is an NYSE session.
+day_basis = "NYSE_SESSION"
 initial_balance_cents = 1000000   # $10k Phase-4 micro base (== sleeve CAPITAL_BASE_CENTS)
 max_abs_delta = 0.40
 max_abs_gamma = 0.08

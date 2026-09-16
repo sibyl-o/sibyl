@@ -186,7 +186,7 @@ cost_bps = 5.0
 assumed_daily_turnover = 0.25
 timeout_s = 1800
 weights = true
-edge = "fastICA-cleaned cross-sectional residual reversal"
+edge = "Fixed-rank PCA-equivalent residual reversal via fastICA"
 pkg = "fastICA"
 
 # Wave-2 Phase 1 (2026-07-24 breadth) — xsec family addition (T11)

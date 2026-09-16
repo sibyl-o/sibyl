@@ -1,0 +1,31 @@
+## flags observed=2026-09-10T12:00:00+00:00 OK env_file=/etc/sibyl/env readable=true units_running=1 units_examined=1 units_unreadable=0 secret_named_omitted=0
+SIBYL_RISK_OVERRIDE file=set units=1/1{sibyl-crypto-paper[system]}
+## units observed=2026-09-10T12:00:00+00:00 OK system=2 user=1 running=1 failed=0 timers_active=2 both_scopes=0
+running sibyl-crypto-paper[system] enabled since=2026-09-07 15:51 EDT
+timer sibyl-retrain-dl-experts.timer[user] enabled next=2026-09-12 12:00 EDT last=2026-09-05 12:08 EDT
+timer sibyl-retrain-equities.timer[system] enabled next=2026-09-12 12:00 EDT last=2026-09-05 12:08 EDT
+## registry observed=2026-09-10T12:00:00+00:00 OK backend=pg dl_expert_tagged=0 dl_expert_gate_count=0
+crypto production=None
+economics production=None
+equities production=None
+futures production=None
+mlb production=None
+nfl production=None
+nhl production=None
+weather production=None
+## ledger observed=2026-09-10T12:00:00+00:00 db_now=2026-09-10T12:00Z OK db=db.example:5432/sibyl non_backtest zero_row_domains=7
+crypto rows=1000 settled=900 open=100 quar=0 oldest_open=- newest_pred=- live_settle=2026-09-10T10:00Z recon_settle=-
+economics rows=0 settled=0 open=0 quar=0 oldest_open=- newest_pred=- live_settle=- recon_settle=-
+equities rows=0 settled=0 open=0 quar=0 oldest_open=- newest_pred=- live_settle=- recon_settle=-
+futures rows=0 settled=0 open=0 quar=0 oldest_open=- newest_pred=- live_settle=- recon_settle=-
+mlb rows=0 settled=0 open=0 quar=0 oldest_open=- newest_pred=- live_settle=- recon_settle=-
+nfl rows=0 settled=0 open=0 quar=0 oldest_open=- newest_pred=- live_settle=- recon_settle=-
+nhl rows=0 settled=0 open=0 quar=0 oldest_open=- newest_pred=- live_settle=- recon_settle=-
+weather rows=0 settled=0 open=0 quar=0 oldest_open=- newest_pred=- live_settle=- recon_settle=-
+## calendar observed=2026-09-10T12:00:00+00:00 now_utc=2026-09-10T12:00Z OK
+civil america_chicago=2026-09-10 america_new_york=2026-09-10 utc=2026-09-10
+nfl next_kickoff=2026-09-11T00:20Z future_games=271 season=2026 week=1 game=2026_01_DAL_PHI db=db.example:5432/sibyl
+nfl schedule max_kickoff=2027-01-04T00:00Z ingested=2026-09-09T00:00Z league_filtered=false
+fomc next=2026-09-16T18:00Z calendar_ends=2026-10-28T18:00Z
+timer sibyl-retrain-dl-experts.timer[user] enabled active/waiting next=2026-09-12 12:00 EDT last=2026-09-05 12:08 EDT
+timer sibyl-retrain-equities.timer[system] enabled active/waiting next=2026-09-12 12:00 EDT last=2026-09-05 12:08 EDT

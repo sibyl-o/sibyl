@@ -17,15 +17,17 @@ Usage:
 
 from __future__ import annotations
 
+import datetime as _dt
 import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
+from sibyl.civil import Basis, civil_day
 from sibyl.config.schema import SibylConfig
 from sibyl.domains.base import DomainPlugin
 from sibyl.domains.registry import DomainRegistry
-from sibyl.execution.live_trader import LiveTrader, LiveTraderConfig
+from sibyl.execution.live_trader import LiveTrader, LiveTraderConfig, SettlementBatch
 from sibyl.execution.trade_executor import TradeExecutor
 from sibyl.markets.base import MarketClient
 from sibyl.monitoring.alert_manager import AlertManager
@@ -1577,6 +1579,7 @@ def create_risk_manager(
     rm = RiskManager(
         bankroll_cents=risk.bankroll_cents,
         config=rm_config,
+        day_basis=risk.day_basis,
         feature_groups=feature_groups,
         drift_gate=drift_gate,
         pca_detector=pca_detector,
@@ -3008,22 +3011,29 @@ def _wire_optional_modules(
         settlers.append(_make_economics_settler())
 
     if settlers:
-        if len(settlers) == 1:
-            trader._contract_settler = settlers[0]
-        else:
+        trader._contract_settler = (
+            settlers[0] if len(settlers) == 1 else _compose_settlers(settlers)
+        )
 
-            def _composed_settler(
-                position_ids: set[str],
-            ) -> list[tuple[str, bool] | tuple[str, bool, float | None]]:
-                # Concatenate (never unpack) so a 3-tuple weather settle (which carries
-                # the observed scalar for CRPS, ADR-021 #52-weather) flows through intact
-                # alongside the 2-tuple settles from other domains.
-                out: list[tuple[str, bool] | tuple[str, bool, float | None]] = []
-                for s in settlers:
-                    out.extend(s(position_ids))
-                return out
 
-            trader._contract_settler = _composed_settler
+def _compose_settlers(settlers: list[Callable[..., Any]]) -> Callable[[set[str]], SettlementBatch]:
+    """One settler over several: concatenated settlements, unioned PENDING ids."""
+
+    def _composed_settler(position_ids: set[str]) -> SettlementBatch:
+        # Concatenate (never unpack) so a 3-tuple weather settle (which carries
+        # the observed scalar for CRPS, ADR-021 #52-weather) flows through intact
+        # alongside the 2-tuple settles from other domains. The PENDING ids of
+        # every settler are unioned — a plain-list settler contributes none.
+        out = SettlementBatch()
+        pending: set[str] = set()
+        for s in settlers:
+            result = s(position_ids)
+            out.extend(result)
+            pending.update(getattr(result, "pending", ()))
+        out.pending = frozenset(pending)
+        return out
+
+    return _composed_settler
 
 
 # Env flag that re-wires the PCA / autoencoder drift detectors (default OFF).
@@ -4480,6 +4490,193 @@ def _fomc_meeting_for(year: int, month: int):
     return None
 
 
+# ─── Reading ONE Fed decision off the DFF store (KXFEDDECISION + KXRATECUTCOUNT) ───
+#
+# Bounds in calendar days. DFF is FRED's 7-day daily effective-rate series (a row
+# for every calendar day, weekends included), so once the store has caught up the
+# row ON the effective date exists; the bounds only need to admit a skipped '.'
+# row, never a hole that would hand the read a different event's print.
+_FED_PRE_MAX_GAP_DAYS = 7  # the pre row must be dated within this many days BEFORE the meeting
+_FED_POST_MAX_GAP_DAYS = 3  # the first row on/after the effective date must be this close to it
+_FED_SETTLE_STALE_DAYS = 10  # still no effective-date print this long after → WARNING, not INFO
+_FED_STATUS_RESOLVED = "resolved"
+_FED_STATUS_PENDING = "pending"
+_FED_STATUS_UNRESOLVABLE = "unresolvable"
+
+#: The basis a DFF row's observation day is read on, and why it is declared here
+#: rather than inherited (ADR-029).
+#:
+#: FRED publishes ``obs.date`` as a bare label — "2026-09-17", no zone, no clock.
+#: This deployment's ingest chose UTC to carry it: ``macro_fetcher`` stamps
+#: ``strptime(obs.date, "%Y-%m-%d").replace(tzinfo=UTC)``, and
+#: ``MacroDataProvider._load_uncached`` then forces ``pd.to_datetime(..., utc=True)``
+#: over whatever the parquet holds. So UTC is not a property of the venue — FRED
+#: has no publication zone — it is OUR accounting choice at the ingest boundary,
+#: which is precisely what ``INTERNAL_UTC`` means and ``VENUE_UTC`` would misstate.
+#:
+#: (``VENUE_UTC`` is behaviourally identical — both are ``_Rule(ZoneInfo("UTC"))``
+#: — so no test can separate them. The choice is documentary, and this comment is
+#: the documentation.)
+_FED_OBS_BASIS = Basis.INTERNAL_UTC
+
+
+def _observation_day(stamp: _dt.datetime) -> _dt.date:
+    """The day a DFF store row was observed on, read on ONE named basis.
+
+    This replaces two bare ``.date()`` calls. ``.date()`` on an AWARE datetime
+    returns its LOCAL day and does not convert, so those two lines derived the
+    observation day in *whatever zone the frame happened to carry* — the one basis
+    ADR-029 names as never correct ("never by what the storage layer happens to
+    use"). Today every production frame is UTC-aware, so the two spellings agree
+    and nothing noticed; the rule was still wrong, and it is a settlement outcome
+    and not a cosmetic one, because ``_FED_POST_MAX_GAP_DAYS`` is counted in whole
+    days from this value. A row at 23:30 ET and a row at 00:30 ET on one ET day are
+    two different UTC days, and the gate falls between them.
+
+    A ZONELESS stamp is restored to ``UTC`` rather than refused, and that is a
+    decision, not an oversight. ``civil_day`` raises on a naive instant — correctly,
+    in general, because a naive day is unknowable. Here it is knowable: both
+    producers of this frame write UTC (above), so a tz-naive frame is those same
+    labels with the zone dropped by a lossy read, which is a shape this tree pins
+    as supported (``MacroDataProvider._series_and_stamp``'s ``tz_localize(None)``
+    branch, and ``test_it_handles_a_tz_naive_frame``). And a raise here is not a
+    local failure: BOTH settler call sites catch ``Exception`` and return with no
+    batch (``live_trader._settle_expired`` and ``_settle_open_forecasts``), so one
+    naive row makes every id in the sweep a miss, and three sweeps dead-letter all
+    45 open September rows until a daemon restart — round 2's transient-store
+    defect exactly, through a new door. Restoring preserves the value the old
+    ``.date()`` produced on this input; refusing would not.
+
+    The restore names ``UTC`` literally rather than ``_FED_OBS_BASIS.value.zone``,
+    and the two are deliberately independent: UTC is what the INGEST wrote, which
+    stays true whatever basis this settler later chooses to READ on. Re-pointing
+    the constant would then read naive and aware rows on the same basis from
+    different zones — correct, but only as long as this sentence is read with it.
+    (``pd.NaT`` is the one shape that reaches ``civil_day`` still naive —
+    ``NaT.replace(tzinfo=UTC)`` is ``NaT`` — and would raise. It cannot arrive:
+    ``NaT`` compares False against everything, so both provider lookups filter it
+    out before returning. Measured 2026-09-11, panel round 5.)
+    """
+    from datetime import UTC
+
+    if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    return civil_day(stamp, _FED_OBS_BASIS)
+
+
+def _read_fed_decision(macro: Any, meeting: Any) -> tuple[str, int | None, str]:
+    """``(status, delta_bps, detail)`` for the FOMC decision announced on *meeting*.
+
+    ``status`` is one of ``_FED_STATUS_RESOLVED`` / ``_FED_STATUS_PENDING`` /
+    ``_FED_STATUS_UNRESOLVABLE`` (see ``SettlementBatch`` for what each means to
+    the consumer); ``delta_bps`` is the policy move on the 25bp grid, set only
+    when resolved; ``detail`` is the reason, for the log line.
+
+    A PURE function of the store — ``today`` never enters, so the outcome cannot
+    depend on the UTC/ET date the daemon happens to run on (the time-basis
+    concern the PR #2162 panel raised): the same parquet contents always give the
+    same answer.
+
+    The two reads, and why each is what it is:
+
+    * ``pre``: the newest observation at or before ``meeting - 1`` (the meeting-day
+      row is itself pre-decision — the new target is effective the NEXT day, per
+      the FOMC implementation note). Gated to lie strictly before the meeting and
+      within ``_FED_PRE_MAX_GAP_DAYS`` of it, so a gappy store cannot compute a
+      "move" across months (and a mutation of the pre lookup date is a test
+      failure, not a silent drift — the panel found ``_pre_ts`` was read by no
+      gate at all).
+    * ``post``: the FIRST observation dated at or after ``effective = meeting + 1``,
+      NOT the newest row ≤ today. FRED rows carry their OBSERVATION date however
+      late they arrive (``macro_fetcher`` stamps ``obs.date``), so publication lag
+      means the effective-day row does not exist YET — the correct response is to
+      wait for that row, reported as PENDING. "Newest row ≤ today" instead
+      admits whatever the store holds once any row clears the date: after a
+      pause that is a later meeting's print or an intermeeting move, attributed
+      to this meeting. The first row on/after ``effective`` is gated to lie within
+      ``_FED_POST_MAX_GAP_DAYS`` of it for the same reason.
+
+    The move is the RAW basis-point difference quantized to the nearest 25 —
+    never each level rounded to the 25bp grid first. Rounding levels puts the
+    decision boundary at x.625 / x.875, which is where the effective rate
+    actually sits (EFFR trades a few bp under the top of its range: 3.62-3.63 in a
+    3.50-3.75 range, ~3.87 after a 25bp hike), so a 1bp wobble across a hold read
+    as a 25bp move (3.62→3.50, 3.63→3.75) and a real 24bp hike read as a hold
+    (3.63→3.75, 3.87→3.75). Quantizing the DIFFERENCE puts the boundaries at
+    ±12.5bp, ±37.5bp — where the rate never sits across one meeting absent a
+    policy move. (Considered and rejected: refusing every sub-12.5bp move would
+    refuse the modal hold, whose two prints differ by a basis point; settling from
+    the announced target range is what the contract asks but needs a series the
+    store does not ingest — DFEDTARU/L — a separate change.)
+    """
+    from datetime import timedelta
+
+    from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+    effective = meeting + timedelta(days=1)
+    # The effective-day row FIRST. While it does not exist the store has not
+    # caught up to the decision — the meeting may still be ahead, or its print
+    # unpublished — and nothing about the pre side can be judged yet either (the
+    # row at meeting-1 may not have arrived). That is PENDING, whatever else. Only
+    # once the store holds the effective-day row is a missing/gappy pre side a
+    # HOLE rather than a lag.
+    post_obs = MacroDataProvider.first_observation_on_or_after(macro, "DFF", effective)
+    if post_obs is None:
+        return (
+            _FED_STATUS_PENDING,
+            None,
+            f"no DFF observation dated on/after the {effective} effective date yet — "
+            "a 'hold' here would be the publication lag, not the Fed",
+        )
+    post_ts, post_val = post_obs
+    post_day = _observation_day(post_ts)
+    if (post_day - effective).days > _FED_POST_MAX_GAP_DAYS:
+        return (
+            _FED_STATUS_UNRESOLVABLE,
+            None,
+            f"first DFF observation on/after the {effective} effective date is {post_day}, "
+            f"more than {_FED_POST_MAX_GAP_DAYS}d later — a hole in the store; that row "
+            "may be a different event's print",
+        )
+    pre_obs = MacroDataProvider.latest_observation(macro, "DFF", meeting - timedelta(days=1))
+    if pre_obs is None:
+        return (
+            _FED_STATUS_UNRESOLVABLE,
+            None,
+            f"no DFF observation at or before {meeting - timedelta(days=1)} although the "
+            f"{post_day} post-decision row exists — a hole in the store",
+        )
+    pre_ts, pre_val = pre_obs
+    pre_day = _observation_day(pre_ts)
+    if not (pre_day < meeting):
+        return (
+            _FED_STATUS_UNRESOLVABLE,
+            None,
+            f"pre observation {pre_day} is not before the {meeting} meeting",
+        )
+    if (meeting - pre_day).days > _FED_PRE_MAX_GAP_DAYS:
+        return (
+            _FED_STATUS_UNRESOLVABLE,
+            None,
+            f"newest pre-meeting DFF observation is {pre_day}, more than "
+            f"{_FED_PRE_MAX_GAP_DAYS}d before the {meeting} meeting — a hole in the store",
+        )
+    raw_bps = (post_val - pre_val) * 100.0
+    # `round` is banker's rounding, so the tie-break ALTERNATES across the grid
+    # (+12.5 → 0 but +37.5 → +50). Unreachable with real data, and the invariant is
+    # the reason: FRED publishes DFF to 2 decimals, so raw_bps is a whole number of
+    # basis points n, and n/25 = k + 0.5 would need n = 25k + 12.5 — no integer
+    # solution. The closest approach to a tie is 0.02, twelve orders of magnitude
+    # above float noise on these values. If DFF ever gains a third decimal, revisit.
+    delta_bps = int(round(raw_bps / 25.0)) * 25
+    return (
+        _FED_STATUS_RESOLVED,
+        delta_bps,
+        f"pre {pre_day}={pre_val:.2f} post {post_day}={post_val:.2f} "
+        f"raw {raw_bps:+.1f}bp → {delta_bps:+d}bp",
+    )
+
+
 def _make_economics_settler():
     """Settler for paper economics contracts.
 
@@ -4546,14 +4743,86 @@ def _make_economics_settler():
         latest_ts = df["timestamp"].iloc[-1]
         return cast(bool, latest_ts.date() >= target)
 
-    def _settle(
-        position_ids: set[str],
-    ) -> list[tuple[str, bool] | tuple[str, bool, float | None]]:
-        from datetime import date, timedelta
+    # Once-per-day-per-(meeting, status) log stamps for the Fed reads: 45 open
+    # rows at a 60s poll would otherwise print 45 lines a minute while waiting
+    # (spam when it does not matter, and the one line that does matter — the
+    # store never catching up — buried in it).
+    _fed_log_stamp: dict[tuple[Any, str], Any] = {}
+    # Absent-calendar refusals, once per (contract, year) per settler. The forecast
+    # sweep self-silences via dead-letter after 3 misses, but the traded path has no
+    # miss accounting and would otherwise warn every 60s forever (round 3: Kimi).
+    _calendar_refusals: set[tuple[str, int]] = set()
 
-        settlements: list[tuple[str, bool] | tuple[str, bool, float | None]] = []
+    def _log_fed_read(cid: str, meeting: Any, status: str, detail: str, today: Any) -> None:
+        from datetime import timedelta
+
+        key = (meeting, status)
+        if _fed_log_stamp.get(key) == today:
+            return
+        _fed_log_stamp[key] = today
+        if status == _FED_STATUS_RESOLVED:
+            logger.info("economics_settler: %s FOMC %s read: %s", cid, meeting, detail)
+        elif status == _FED_STATUS_PENDING and today < meeting + timedelta(days=1):
+            # Trivially pending — the meeting is still ahead (or was today). Not news.
+            logger.debug("economics_settler: %s pending, FOMC %s not yet effective", cid, meeting)
+        elif status == _FED_STATUS_PENDING and today > meeting + timedelta(
+            days=_FED_SETTLE_STALE_DAYS
+        ):
+            logger.warning(
+                "economics_settler: %s STILL pending %dd after the %s FOMC — %s. The DFF "
+                "ingest has not caught up; check sibyl-macro ingest / FRED before this "
+                "becomes 'never settled'",
+                cid,
+                (today - meeting).days,
+                meeting,
+                detail,
+            )
+        elif status == _FED_STATUS_PENDING:
+            logger.info("economics_settler: %s pending (FOMC %s): %s", cid, meeting, detail)
+        else:
+            logger.warning(
+                "economics_settler: %s UNRESOLVABLE from the current store (FOMC %s): %s",
+                cid,
+                meeting,
+                detail,
+            )
+
+    def _settle(position_ids: set[str]) -> SettlementBatch:
+        from datetime import date
+
+        settlements = SettlementBatch()
+        # Contract ids whose truth does not exist YET (release date ahead, FOMC
+        # print not published, horizon not passed): reported so the forecast sweep
+        # retries them instead of counting them toward dead-letter.
+        pending: set[str] = set()
         today = datetime.now(UTC).date()
         macro = None  # lazy-load on first matching contract
+
+        def _finish() -> SettlementBatch:
+            settlements.pending = frozenset(pending)
+            return settlements
+
+        def _abandon_sweep() -> SettlementBatch:
+            """Give up this sweep because the STORE could not be read.
+
+            A macro-load failure is a fact about the parquet — a deploy replacing
+            the file, an ingest lock, a disk hiccup — not about any contract, so
+            no contract may be judged on it. This used to `return _finish()` with
+            whatever had accumulated, leaving every id the loop had not yet
+            reached in neither the list nor `pending`: a MISS. At
+            `_FORECAST_DEAD_LETTER_MISSES = 3` and the economics daemon's 60s
+            poll, three consecutive minutes of parquet trouble dead-lettered all
+            45 open September rows until someone restarted the daemon — PR #2162
+            round 1's outcome ("never settled until restart") through a side
+            door, on a routine event (round 2: Grok, Kimi, GLM).
+
+            Everything not already settled is reported PENDING. That is
+            deliberately over-broad — an unparseable id gets its dead-letter
+            deferred too — but only for as long as the store is unreadable;
+            normal accounting resumes on the first sweep that loads.
+            """
+            pending.update(position_ids - {str(item[0]) for item in settlements})
+            return _finish()
 
         for cid in position_ids:
             # ─── KXFEDDECISION: re-parse directly (parser.basis_points is wrong) ───
@@ -4584,8 +4853,7 @@ def _make_economics_settler():
                 month = month_map.get(mon_str)
                 digit = int(digit_str)
                 meeting = _fomc_meeting_for(year, month) if month else None
-                # Resolve at meeting + 2 days (DFF settles to new target by then).
-                if meeting is None or today < meeting + timedelta(days=2):
+                if meeting is None:
                     continue
 
                 if macro is None:
@@ -4593,16 +4861,36 @@ def _make_economics_settler():
                         macro = provider.load()
                     except Exception:
                         logger.warning("economics_settler: macro load failed", exc_info=True)
-                        return settlements
+                        return _abandon_sweep()
 
-                pre = MacroDataProvider.latest_value(macro, "DFF", meeting - timedelta(days=1))
-                post = MacroDataProvider.latest_value(macro, "DFF", meeting + timedelta(days=2))
-                if pre is None or post is None:
+                # Gate on the DATA, not on a calendar offset.
+                #
+                # This used to open at `today >= meeting + 2 days`, on the comment
+                # "DFF settles to new target by then". It does not. A new target is
+                # effective the day AFTER the announcement, the New York Fed
+                # publishes EFFR a business day late, and FRED's own store lags
+                # further — measured on the live macro store, 5 days.
+                #
+                # So at meeting+2 the newest DFF row available is from BEFORE the
+                # decision, and `latest_value` (at-or-before) silently returned it
+                # for BOTH sides. Measured across every 2026 meeting with the store
+                # truncated to its real lag: pre and post resolved to the same
+                # pre-decision row every time, delta_bps was 0 every time, and every
+                # KXFEDDECISION contract settled "the Fed held" — with no error, no
+                # NaN and no warning — regardless of what the Fed actually did.
+                #
+                # `_read_fed_decision` waits for the effective-day row itself and
+                # reports PENDING until it exists; the sweep retries a pending id
+                # every cycle and never dead-letters it. Waiting is recoverable;
+                # writing a fabricated "held" into the append-only ledger is not.
+                status, delta, detail = _read_fed_decision(macro, meeting)
+                _log_fed_read(cid, meeting, status, detail, today)
+                if status == _FED_STATUS_PENDING:
+                    pending.add(cid)
                     continue
-                # Round to nearest 25bps to absorb DFF wiggle around the target.
-                pre_r = round(pre * 4) / 4
-                post_r = round(post * 4) / 4
-                delta_bps = int(round((post_r - pre_r) * 100))
+                if status != _FED_STATUS_RESOLVED or delta is None:
+                    continue  # unresolvable from this store: counts toward dead-letter
+                delta_bps = delta
 
                 # Map (letter, digit) → outcome match
                 # H0 = hold (delta == 0); H25 = +25 exact; H26 = >+25;
@@ -4650,14 +4938,45 @@ def _make_economics_settler():
                     continue
                 # Only settle once the horizon has passed (otherwise we'd
                 # under-count cuts that happen after `today` but before
-                # the contract's resolution date).
+                # the contract's resolution date). A horizon still ahead is a
+                # calendar fact that WILL pass: pending, not a miss.
                 if today < horizon:
+                    pending.add(cid)
                     continue
 
                 # Trip the calendar-lapsed warning (no-op when horizon year
                 # is already populated). Returns a single meeting or None.
                 _fomc_meeting_for(year, month)
                 _populate_fomc_meetings()
+                # Predicate on the YEAR MAP, never on the horizon-filtered list.
+                # `_FOMC_MEETINGS` is populated only through `_FOMC_HORIZON_YEAR`, so
+                # a contract for a later year used to skip the meeting loop entirely,
+                # leave `blocked` None, and settle `cut_count = 0` — a fabricated
+                # "fewer than N cuts" computed from no data at all, into the
+                # append-only ledger (round 2: Kimi). Refuse that: waiting cannot fix
+                # a static table, and `_fomc_meeting_for` above has already named the
+                # file to edit.
+                #
+                # But an empty FILTERED list is a different thing and must still
+                # settle: a populated year whose first meeting falls after the
+                # horizon (`KXRATECUTCOUNT-26JAN15-*` — the first 2026 meeting is
+                # Jan 28) has provably had zero cuts by then, and the calendar's own
+                # presence is the evidence. Round 3 caught this fold refusing it —
+                # a deterministic refusal, so it would re-dead-letter after every
+                # restart and the row would never settle (Gemini, Grok, DeepSeek,
+                # GLM, Kimi, Mistral).
+                if not _FOMC_MEETINGS.get(year):
+                    if (cid, year) not in _calendar_refusals:
+                        _calendar_refusals.add((cid, year))
+                        logger.warning(
+                            "economics_settler: %s — NO FOMC meetings on record for %d "
+                            "at all; refusing to settle a cut count from an absent "
+                            "calendar. Extend _FOMC_MEETINGS in cli/factory.py from "
+                            "federalreserve.gov/monetarypolicy/fomccalendars.htm",
+                            cid,
+                            year,
+                        )
+                    continue
                 meetings = [d for d in _FOMC_MEETINGS.get(year, []) if d <= horizon]
 
                 if macro is None:
@@ -4665,27 +4984,33 @@ def _make_economics_settler():
                         macro = provider.load()
                     except Exception:
                         logger.warning("economics_settler: macro load failed", exc_info=True)
-                        return settlements
+                        return _abandon_sweep()
 
+                # Every meeting inside the horizon is read the SAME way as a
+                # KXFEDDECISION contract (`_read_fed_decision`): the effective-day
+                # row, waited for. This block used to read `latest_value` at
+                # meeting-1 and meeting+2 — the identical publication-lag defect
+                # (both sides the same pre-decision row, delta 0), so every cut
+                # count was computed from pre-decision data. One meeting still
+                # pending makes the whole count pending; one unresolvable makes it
+                # unresolvable — a partial count is a wrong count.
                 cut_count = 0
-                missing = False
+                blocked: str | None = None
                 for meeting in meetings:
-                    pre = MacroDataProvider.latest_value(macro, "DFF", meeting - timedelta(days=1))
-                    post = MacroDataProvider.latest_value(macro, "DFF", meeting + timedelta(days=2))
-                    if pre is None or post is None:
-                        missing = True
+                    status, delta, detail = _read_fed_decision(macro, meeting)
+                    _log_fed_read(cid, meeting, status, detail, today)
+                    if status != _FED_STATUS_RESOLVED or delta is None:
+                        blocked = status
                         break
-                    # Round each side to 25bp grid to absorb DFF wiggle
-                    # around the new target, then take the rounded delta.
-                    pre_r = round(pre * 4) / 4
-                    post_r = round(post * 4) / 4
-                    delta_bps = int(round((pre_r - post_r) * 100))
-                    if delta_bps >= 25:
+                    if delta < 0:
                         # 50bp cut counts as 2, 75bp as 3, etc.
-                        cut_count += delta_bps // 25
+                        cut_count += (-delta) // 25
 
-                if missing:
-                    continue  # parquet stale — wait for daily ingest
+                if blocked == _FED_STATUS_PENDING:
+                    pending.add(cid)
+                    continue
+                if blocked is not None:
+                    continue
 
                 outcome_yes = (
                     (cut_count >= threshold) if direction == "above" else (cut_count <= threshold)
@@ -4694,15 +5019,18 @@ def _make_economics_settler():
                 continue
 
             release_date = _expected_economics_release_date(ctype, year, month)
-            if release_date is None or today < release_date:
-                continue  # not yet released
+            if release_date is None:
+                continue
+            if today < release_date:
+                pending.add(cid)  # not yet released — the calendar will get there
+                continue
 
             if macro is None:
                 try:
                     macro = provider.load()
                 except Exception:
                     logger.warning("economics_settler: macro load failed", exc_info=True)
-                    return settlements
+                    return _abandon_sweep()
 
             # ─── KXGDP: annualized QoQ real GDP growth from GDPC1 levels ───
             if ctype == "gdp":
@@ -4724,7 +5052,8 @@ def _make_economics_settler():
                 df = df.sort_values("timestamp").reset_index(drop=True)
                 mask = (df["timestamp"].dt.date == qstart).to_numpy().nonzero()[0]
                 if mask.size == 0:
-                    continue  # BEA advance estimate not in the parquet yet
+                    pending.add(cid)  # BEA advance estimate not in the parquet yet
+                    continue
                 pos = int(mask[0])
                 if pos == 0:
                     continue  # no prior quarter to grow from
@@ -4756,7 +5085,8 @@ def _make_economics_settler():
 
             series_id = "PAYEMS" if ctype == "payrolls" else "CPIAUCSL"
             if not _series_has_data_for_month(macro, series_id, year, month):
-                continue  # parquet stale — wait for daily ingest to refresh
+                pending.add(cid)  # parquet stale — wait for daily ingest to refresh
+                continue
 
             if ctype == "payrolls":
                 # Strike is in thousands of jobs ADDED (MoM change), per
@@ -4781,7 +5111,7 @@ def _make_economics_settler():
             outcome_yes = (actual >= threshold) if direction == "above" else (actual <= threshold)
             settlements.append((cid, outcome_yes, float(actual)))
 
-        return settlements
+        return _finish()
 
     return _settle
 
@@ -4890,12 +5220,35 @@ def _make_mlb_settler(db=None):
                         kalshi_fallback.append(cid)
                     continue
 
-                # Exact-date match: KXMLBGAME tickers encode the game start
-                # in UTC (parser docstring) and mlb_games.game_date is the
-                # UTC calendar date — identical by construction. A date
-                # WINDOW here would import wrong-game vectors from
-                # consecutive-day series (panel round 2026-07-12; verified
-                # empirically: a 20:40 ticker settled exact-date pre-freeze).
+                # Exact-date match on the LOCAL day. Both sides are the game's
+                # local calendar day: KXMLBGAME tickers encode first pitch in ET
+                # (parser.py:38, :96 — "ET, NOT UTC"; the UTC instant is the
+                # separate extra["game_start_utc"]), and mlb_games.game_date is
+                # statsapi's officialDate, written by both the R ingest and
+                # fetcher.py. Measured over 40,278 statsapi records 2010-2026,
+                # officialDate equals the ET civil date of first pitch for 40,229
+                # (99.88%); the 49 exceptions are suspended games resumed on a
+                # later date, whose ticker still carries the original ET day.
+                #
+                # This comment previously read "tickers encode the game start in
+                # UTC ... identical by construction". BOTH halves were wrong: the
+                # parser has always been ET, and mlb_games.game_date was the UTC
+                # day until #2159. They were not identical — they differed by one
+                # day for every game starting at or after 20:00 ET, which is how a
+                # shifted row settled against the PREVIOUS night's game. Measured
+                # against statsapi: 12,294 of 39,855 rows disagree with
+                # officialDate, of which 12,151 are exactly this UTC-day artifact;
+                # the other 143 are stale reschedules in seasons the nightly job
+                # no longer touches, a different defect with the same symptom.
+                #
+                # A date WINDOW here would import wrong-game vectors from
+                # consecutive-day series (panel round 2026-07-12), so the match
+                # stays exact.
+                #
+                # NOTE (#2159): the nightly ingest rewrites the CURRENT season
+                # only, so rows for seasons <= 2025 still hold the UTC day until
+                # an explicit backfill. This join is unaffected — it settles
+                # current-season contracts — but a multi-season reader is not.
                 rows = database.fetch_all(
                     "SELECT home_score, away_score, status FROM mlb_games "
                     "WHERE game_date = %s AND home_team = %s AND away_team = %s",
@@ -5306,7 +5659,7 @@ def _make_nfl_settler(db=None):
 # Open-Meteo / NWS fetchers are async. The settler runs inside
 # asyncio.to_thread (live_trader.py:_settle_expired), so a worker
 # thread has no running event loop — asyncio.run() is safe per call.
-def _make_weather_settler():
+def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
     """Settler for expired Kalshi / ForecastEx weather contracts.
 
     Resolves the four mechanically-decidable types against NWS
@@ -5321,10 +5674,68 @@ def _make_weather_settler():
     wind. Skipping is honest: returning the wrong outcome would
     poison the flywheel.
 
-    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool, float | None]]
-    where the 3rd element is the true observed scalar (NWS value) for CRPS scoring
-    (ADR-021 #52-weather); the generic settler consumer reads it positionally and
-    tolerates the legacy 2-tuple from other domains.
+    Returns a function: (position_ids: set[str]) -> SettlementBatch of
+    (contract_id, outcome, realized_value) where the 3rd element is the true
+    observed scalar (NWS value) for CRPS scoring (ADR-021 #52-weather); the
+    generic settler consumer reads it positionally and tolerates the legacy
+    2-tuple from other domains.
+
+    ``pending`` carries the ids whose STATION-LOCAL day has not closed yet, and
+    it is not decoration. ``_sweep_forecast_domain`` dead-letters a contract the
+    settler leaves unresolved for ``_FORECAST_DEAD_LETTER_MISSES`` (3)
+    CONSECUTIVE sweeps — "excluded from settler calls until restart" — and
+    ``open_forecast_rows_for_domain`` returns EVERY open row, not a window near
+    expiry. A contract is therefore attempted from the moment it is recorded,
+    which for a target date a week out means it is unresolvable for a week, and
+    at ``paper_weather.toml``'s 300-second poll (that value as of this writing)
+    three sweeps is fifteen minutes. A plain list spends every one of those
+    declines as a miss. Naming them PENDING is what ``SettlementBatch`` exists
+    for — PR #2162 added it after the identical shape in the Fed settler, and
+    ``live_trader.SettlementBatch``'s own docstring records the outcome:
+    "'Settled wrong' had become 'never settled'".
+
+    The honest causality, since an earlier draft of this paragraph got it wrong:
+    the hazard PREDATES the station-local gate and is not meaningfully deepened
+    by it. The cliff is at sweep three — fifteen minutes after a row enters the
+    open set — and both the old UTC gate and the new one decline for far longer
+    than that, so adding |station offset| + margin to the wait cannot deepen a
+    cliff already hit. What the station-local gate changes is which thin cohort
+    survives it: under the UTC gate, rows recorded within fifteen minutes of UTC
+    midnight; under this one, rows recorded within fifteen minutes of local
+    midnight + margin. The fix stands on its own merits, and this PR is the
+    occasion for it rather than the cause.
+
+    Which declines are PENDING, and which are not — the list is exhaustive on
+    purpose, because "declines are covered" would overstate it:
+
+      * ``closed is False`` (day still running) — PENDING. The truth arrives on
+        a schedule nothing can stop.
+      * ``closed is None`` (station zone unresolvable) — NOT pending, therefore
+        a miss. It is not "not yet", and ``city_timezone`` is ``@cache``d so the
+        None persists for the process lifetime. Consequence, stated rather than
+        left to be discovered: after three sweeps those ids are dead-lettered,
+        which removes them from ``attempted``, which means the warning below
+        STOPS FIRING and a whole-domain tzdata failure reads as a quiet empty
+        window. That is a known, recorded trade-off, not an oversight — a
+        construction-time probe over ``CITY_STATIONS`` is the real fix and is a
+        follow-up.
+      * unparseable id / unsupported type / unknown city / unparseable date —
+        NOT pending, and correctly so: the settler will never resolve them.
+      * a CLOSED day whose observation fetch yields nothing — NOT pending, which
+        is unchanged from before this PR and is the one entry in this list that
+        arguably should change. It needs the fetcher to distinguish "outage"
+        from "no such observation" first; follow-up.
+
+    ``now_fn`` exists so the settlement gate's TIME LOGIC can be verified. Its
+    clock was ``datetime.now(UTC)`` read inline, which meant no test could place
+    the sweep at a chosen instant — and the defect this gate exists to fix
+    (settling |station offset| hours before the local day ended) is invisible at
+    any instant a test does not choose. A time gate that cannot be pinned is a
+    time gate whose logic is unverifiable, so the seam is part of the fix.
+    Production passes nothing and gets ``datetime.now(UTC)``. It is KEYWORD-ONLY:
+    the sibling ``_make_nfl_settler(db=None)`` takes a db handle first
+    positionally, so a caller writing ``_make_weather_settler(db)`` by analogy
+    would otherwise bind a database to the clock.
     """
     import asyncio
     from datetime import UTC, datetime
@@ -5376,11 +5787,30 @@ def _make_weather_settler():
             "snowfall": obs.snowfall_in,
         }.get(ctype)
 
-    def _settle(position_ids: set[str]) -> list[tuple[str, bool, float | None]]:
+    def _settle(position_ids: set[str]) -> SettlementBatch:
         from datetime import date
 
+        from sibyl.domains.weather.station_tz import local_day_has_closed
+
+        # ONE instant for the whole sweep, read once. Calling the clock per
+        # contract would let two strikes of the SAME (city, date) land on
+        # opposite sides of the boundary within a single pass and disagree about
+        # whether that day had closed — the same shape as the two-different-
+        # realized_values defect #2125 reports, arriving by a different route.
+        # `is not None`, not `or`: a callable is never falsy today, but the `or`
+        # idiom silently swallows any future falsy sentinel.
+        clock = now_fn if now_fn is not None else (lambda: datetime.now(UTC))
+        swept_at = clock()
+
         settlements: list[tuple[str, bool, float | None]] = []
-        today = datetime.now(UTC).date()
+        # Ids whose station-local day is still running — see the PENDING
+        # paragraph in this factory's docstring. Not a miss, not a settlement.
+        pending: set[str] = set()
+        # One warning per (city, target_date) per sweep, not per contract: a city
+        # whose zone stops resolving has every open strike in `position_ids`, and
+        # a per-contract line turns one broken instrument into hundreds of
+        # identical lines a sweep.
+        warned_unresolvable: set[tuple[str, str]] = set()
 
         # Group contracts by (city, target_date) so each (city, date)
         # incurs at most one NWS round-trip even when multiple strikes
@@ -5407,12 +5837,48 @@ def _make_weather_settler():
                 td = date.fromisoformat(target_date)
             except ValueError:
                 continue
-            if td >= today:
-                continue  # observation window not closed
+            # Gate on the STATION-LOCAL day, not the UTC one.
+            #
+            # This was `if td >= today` against `datetime.now(UTC).date()`, which
+            # opened the station's own UTC offset EARLY. The measured per-series
+            # figures live in ONE place — `station_tz.local_day_has_closed`'s
+            # docstring — rather than being restated here to drift.
+            # `_local_day_features` then
+            # aggregated a TRUNCATED day, and truncation can only shrink an
+            # observed range and a precipitation SUM, so a late-evening storm
+            # recorded as not-having-happened. The wrong value went into
+            # `alpha_event_ledger.realized_value` as CRPS ground truth, and that
+            # write cannot be taken back.
+            #
+            # Named case: a sweep at 2026-08-15T00:05Z for DEN/2026-08-14 passed
+            # the old gate while KDEN's clock read 18:05 MDT — 5h55m of the
+            # settlement day still to come.
+            #
+            # None (timezone unresolvable) is NOT False, and neither is PENDING.
+            # False = the day is still running, so the truth does not exist yet:
+            # report it PENDING or the forecast sweep spends it as a dead-letter
+            # miss. None = the instrument is broken; it is genuinely unresolvable
+            # and is NOT named pending, because pretending it will resolve on its
+            # own would keep it in the sweep forever with nothing to fix it.
+            closed = local_day_has_closed(city, td, now=swept_at)
+            if closed is None:
+                key = (city, target_date)
+                if key not in warned_unresolvable:
+                    warned_unresolvable.add(key)
+                    logger.warning(
+                        "weather settle: no station timezone for %s — refusing to settle "
+                        "%s rather than aggregate a day on a guessed boundary",
+                        city,
+                        target_date,
+                    )
+                continue
+            if not closed:
+                pending.add(cid)  # station-local observation window still open
+                continue
             grouped.setdefault((city, target_date), []).append((cid, meta))
 
         if not grouped:
-            return settlements
+            return SettlementBatch(settlements, pending=pending)
 
         fetcher = NWSFetcher()
 
@@ -5441,7 +5907,7 @@ def _make_weather_settler():
             # No event loop / nested loop. Surface as a warning and skip;
             # the next cycle's worker thread will retry.
             logger.warning("weather_settler: asyncio.run failed", exc_info=True)
-            return settlements
+            return SettlementBatch(settlements, pending=pending)
 
         for (city, target_date), entries in grouped.items():
             obs = observations.get((city, target_date))
@@ -5462,7 +5928,7 @@ def _make_weather_settler():
                 observed = _observed_value(meta.contract_type, obs)
                 settlements.append((cid, outcome, observed))
 
-        return settlements
+        return SettlementBatch(settlements, pending=pending)
 
     return _settle
 

@@ -49,6 +49,12 @@ name = "csp"
 # behavior which lost $1,620 on healthcare CSPs 2026-04-15/18.
 
 [risk]
+# Which civil day the daily-loss budget runs on.
+# This book sells cash-secured puts (strategy.name="csp", DTE 21-60) on US
+# equities and ETFs, so it takes risk on an NYSE session and carries those puts
+# across many of them. Its day has to end when that session's risk does -- not
+# at 20:00 America/New_York, which is where a UTC day rolls it.
+day_basis = "NYSE_SESSION"
 initial_balance_cents = 10000000  # $100k post-reset
 max_abs_delta = 0.50
 max_abs_gamma = 0.10

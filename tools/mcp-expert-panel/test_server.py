@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import pathlib
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -151,6 +152,112 @@ def test_mistral_extra_medium_3_5_still_gated_in():
 def test_mistral_extra_non_medium_and_off_send_nothing():
     assert server._mistral_extra("mistral-large-2", "max") is None
     assert server._mistral_extra("mistral-medium-2604", "off") is None
+
+
+def test_glm_extra_probed_models_get_effort_and_thinking():
+    # Both params are required together: top-level reasoning_effort takes effect only with
+    # thinking enabled. glm-5.3 probed live 2026-09-11 (2695 reasoning tokens at max vs 1769
+    # with the params omitted, on one fixed prompt) — honored, not merely tolerated.
+    for model in ("glm-5.2", "glm-5.3"):
+        assert server._glm_extra(model, "max") == {
+            "reasoning_effort": "max",
+            "thinking": {"type": "enabled"},
+        }
+
+
+@pytest.mark.parametrize("model", ["glm-5.3", "glm-5.2", "glm-5.3-flash"])
+@pytest.mark.parametrize(
+    ("effort", "wire"),
+    [
+        ("max", "max"),
+        ("xhigh", "max"),  # not an accepted z.ai value; 400s if passed through
+        ("high", "high"),
+        ("medium", "high"),  # ditto — and the standing surcharge is deliberate
+        ("low", "low"),
+        ("minimal", "low"),
+    ],
+)
+def test_glm_extra_pins_every_semantic_effort_on_every_gated_model(model, effort, wire):
+    # EVERY key, not a sample: a membership-only check lets a one-key rewrite (say max->low)
+    # stay green while the leg silently runs weaker than asked — the #1431 shape this whole
+    # class of test exists to prevent. glm-5.2 is included because the same table maps it.
+    assert server._glm_extra(model, effort) == {
+        "reasoning_effort": wire,
+        "thinking": {"type": "enabled"},
+    }
+
+
+def test_glm_effort_table_can_only_emit_values_that_were_probed():
+    # Two different assertions, and the second one IS a second copy of the set — deliberately.
+    # The invariant is read from the module so it cannot go stale against the table; the
+    # literal is a tamper-guard on _GLM_ACCEPTED_EFFORTS itself, since widening that frozenset
+    # is the one edit that would make the invariant vacuously true. It pins nothing about what
+    # z.ai accepts: that lives in the probe record, not in an assertion.
+    assert server._glm_effort_codomain_is_probed()
+    assert server._GLM_ACCEPTED_EFFORTS == {"low", "high", "max"}
+
+
+@pytest.mark.parametrize("effort", ["OFF", "Off", " off ", ""])
+def test_glm_extra_honours_a_request_to_turn_thinking_off_however_it_is_written(effort):
+    # _reasoning_on is an exact `!= "off"` test and GLM never runs _cap_effort, so without
+    # normalisation "OFF" reads as reasoning-ON and misses the table — sending "max", the
+    # most expensive setting, in answer to a request to switch thinking off.
+    #
+    # What "off" buys on THIS leg is that the panel stops ASKING: no reasoning_effort and no
+    # thinking key on the wire. It does not turn glm-5.3's thinking off — the 1210 body says
+    # the model always thinks, and the 2026-09-11 probe billed 1769 reasoning tokens with both
+    # params omitted. Only reasoning_effort="low" measured 0.
+    assert server._glm_extra("glm-5.3", effort) is None
+
+
+@pytest.mark.parametrize("effort", [" medium ", "MEDIUM", "Max", "LOW"])
+def test_glm_extra_reads_case_and_whitespace_variants_as_the_effort_they_name(effort):
+    expected = {"medium": "high", "max": "max", "low": "low"}[effort.strip().lower()]
+    assert server._glm_extra("glm-5.3", effort)["reasoning_effort"] == expected
+
+
+def test_glm_extra_never_sends_an_effort_zai_rejects():
+    # The general guard: no input, recognised or not, may reach the wire as anything outside
+    # the probed set. Passing the panel's "medium" through verbatim (correct for glm-5.2) is
+    # a 400 on glm-5.3 — the whole leg lost for that round.
+    for effort in ("max", "xhigh", "high", "medium", "low", "minimal", "off", "", "BOGUS", "  "):
+        extra = server._glm_extra("glm-5.3", effort)
+        if extra is not None:
+            assert extra["reasoning_effort"] in server._GLM_ACCEPTED_EFFORTS, effort
+
+
+@pytest.mark.parametrize("effort", ["BOGUS", "meduim", "turbo", "9"])
+def test_glm_extra_pins_an_unrecognised_effort_to_the_expensive_end(effort):
+    # Membership in the accepted set is NOT enough here: "high" and "low" are both accepted,
+    # so `.get(effort, "max")` -> `.get(effort, "low")` is a one-word edit that leaves the
+    # whole suite green while every typo'd effort silently runs the leg weaker than asked —
+    # the #1431 injury exactly. The table's own comment calls unknown->max a deliberate
+    # safety choice, so pin the value, not the set. Verified survivor before this test:
+    # flipping the default to "high" passed 156/156.
+    assert server._glm_extra("glm-5.3", effort)["reasoning_effort"] == "max"
+
+
+def test_glm_extra_off_and_unprobed_models_send_nothing():
+    # An unprobed ID sends nothing rather than risk a 400 that would kill the leg mid-panel.
+    assert server._glm_extra("glm-5.3", "off") is None
+    assert server._glm_extra("glm-4.6", "max") is None
+
+
+def test_glm_extra_lists_the_probed_flash_sibling_in_full():
+    # Probed 2026-09-11: glm-5.3-flash accepts both params. Assert the WHOLE dict — an
+    # is-not-None assertion would survive a mutation that flipped thinking to disabled.
+    assert server._glm_extra("glm-5.3-flash", "max") == {
+        "reasoning_effort": "max",
+        "thinking": {"type": "enabled"},
+    }
+
+
+def test_glm_extra_gate_is_exact_not_a_substring_match():
+    # A substring gate answers True for ids nobody probed: "glm-5.30" contains "glm-5.3", so
+    # a future default could satisfy the bump guard while never having been called once.
+    assert "glm-5.30" not in server._GLM_REASONING_MODELS
+    assert server._glm_extra("glm-5.30", "max") is None
+    assert server._glm_extra("glm-5.3-preview", "max") is None
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +415,18 @@ def test_default_models_pass_reasoning_gates():
     # at the moment of the bump instead.
     assert server._grok_extra(server.GROK_DEFAULT, "max") is not None
     assert server._mistral_extra(server.MISTRAL_DEFAULT, "max") is not None
+    # GLM was the hole this guard did not cover: its gate was an inline "glm-5.2" in model,
+    # unreachable from a test, so the 5.2 -> 5.3 bump would have degraded the leg in silence.
+    assert server._glm_extra(server.GLM_DEFAULT, "max") is not None
+    # OpenAI (codex CLI) has no model-gated extra_body, so its analogue of this gate is the
+    # effort TABLE: the leg's default effort must survive it unclamped, every value the table
+    # can emit must be one the probed model accepted, and the probe must have been run
+    # against the model that is actually the default. A default bump with no re-probe — the
+    # exact drift that left a sol-tier clamp in place — reddens here.
+    assert server._codex_effort("max") == "max"
+    assert server._codex_effort_codomain_is_probed()
+    assert server.OPENAI_DEFAULT == server._CODEX_PROBED_MODEL
+    assert server.OPENAI_CODE_DEFAULT == server._CODEX_PROBED_MODEL
 
 
 def test_delta_text_null_text_block_is_safe():
@@ -500,10 +619,117 @@ def test_codex_effort_passes_through_supported_tiers():
     assert server._codex_effort("medium") == "medium"
 
 
-def test_codex_effort_clamps_low_off_and_unknown_to_medium():
-    # sol-tier models reject low efforts — mirror the old _openai_effort pro-clamp.
-    for effort in ("low", "minimal", "off", "", None, "weird"):
+def test_codex_effort_passes_probed_low_through():
+    # Probed 2026-09-15, one `codex exec -m gpt-6-astra -c model_reasoning_effort=low`:
+    # rc=0. Clamping a value the model accepts is the #1431 shape — a leg running at an
+    # effort nobody asked for, with nothing printed anywhere.
+    assert server._codex_effort("low") == "low"
+
+
+def test_codex_effort_maps_sub_low_semantics_to_the_probed_floor():
+    # Both were PROBED on 2026-09-15 and rejected with a 400 — "minimal" by the model
+    # ("Unsupported value: 'minimal' is not supported with the 'gpt-6-astra' model"), "off"
+    # by the param schema — so neither can be passed through. They get the cheapest rung the
+    # model does accept, not the dearer "medium" they used to be raised to.
+    assert server._codex_effort("minimal") == "low"
+    assert server._codex_effort("off") == "low"
+
+
+def test_codex_effort_clamps_empty_and_unknown_to_medium():
+    # No intent to honour, and the string must never reach the wire verbatim (a 400 loses
+    # the leg for the round). Not "max": this leg's quota is exhaustible.
+    for effort in ("", None, "weird", "l0w", "none"):
         assert server._codex_effort(effort) == "medium"
+
+
+def test_codex_effort_normalises_case_and_whitespace():
+    # Nothing upstream cleans this leg's effort up — _cap_effort runs only for DeepSeek and
+    # Mistral — so without the strip/lower "MAX" misses the table and silently degrades to
+    # medium (the bug class #2180 closed for GLM). Tabs/newlines too: bare .strip() takes all
+    # whitespace, and a .strip(" ") that only took spaces would pass a spaces-only test.
+    assert server._codex_effort(" MAX ") == "max"
+    assert server._codex_effort("\tMAX\n") == "max"
+    assert server._codex_effort("Low") == "low"
+    assert server._codex_effort("\r\nHigh\t") == "high"
+    assert server._codex_effort("OFF") == "low"
+    assert server._codex_effort("   ") == "medium"  # whitespace-only is not an asked rung
+
+
+def test_codex_effort_non_string_stays_on_the_graceful_path():
+    # A malformed argument must not raise out of a pure helper and cost the leg. str() routes
+    # it to the unrecognised-key fallback: for a hashable non-string that restores what the
+    # pre-PR `.get(effort or "", ...)` did, and for an unhashable one it is strictly new —
+    # that lookup raised TypeError.
+    for effort in (5, True, 3.5, ["max"], {"effort": "max"}):
+        assert server._codex_effort(effort) == "medium"
+
+
+def test_codex_effort_prints_when_it_substitutes(capsys):
+    # The anti-#1431 mechanism: a substitution is never silent, on EVERY substituting path.
+    # Asserting only the "off" line let three mutations through the 2026-09-15 round-2 panel
+    # (OpenAI/Grok/DeepSeek/Kimi, R3): `if asked == "off"`, `if asked in {"off","minimal"}`,
+    # and `if mapped != asked and asked in _CODEX_EFFORT` all kept that one line while going
+    # silent on the unknown-string fallback — the path the comment calls the loud one.
+    for effort, expect in (
+        ("off", "[effort-map] OpenAI: 'off' -> 'low'"),
+        ("minimal", "[effort-map] OpenAI: 'minimal' -> 'low'"),
+        ("garbage", "[effort-map] OpenAI: 'garbage' -> 'medium'"),
+        ("", "[effort-map] OpenAI: '' -> 'medium'"),
+        (None, "[effort-map] OpenAI: None -> 'medium'"),
+        (5, "[effort-map] OpenAI: 5 -> 'medium'"),
+        # The RAW argument is logged, not the normalised key: a mis-cased sub-low rung must
+        # show what the caller actually sent, or `{effort!r}` -> `{asked!r}` passes unseen.
+        (" OFF ", "[effort-map] OpenAI: ' OFF ' -> 'low'"),
+    ):
+        server._codex_effort(effort)
+        assert expect in capsys.readouterr().out
+
+
+def test_codex_effort_is_silent_when_it_honours_the_request(capsys):
+    # ... and a pass-through must NOT print, or the signal is noise. Case/whitespace-only
+    # differences are honoured, not substituted, so they stay quiet too.
+    for effort in ("max", "low", " MAX ", "Medium"):
+        server._codex_effort(effort)
+    assert capsys.readouterr().out == ""
+
+
+def test_codex_effort_codomain_is_probed():
+    # Every value this leg can send — table entries AND the unknown-string fallback — is one
+    # the probed model returned rc=0 for. The invariant lives in server.py; this asserts it.
+    assert server._codex_effort_codomain_is_probed()
+    assert set(server._CODEX_EFFORT.values()) <= server._CODEX_ACCEPTED_EFFORTS
+    assert server._codex_effort("no-such-effort") in server._CODEX_ACCEPTED_EFFORTS
+
+
+def test_codex_effort_codomain_helper_can_say_no(monkeypatch):
+    # The one mutation that survived the 2026-09-15 panel round (Grok, Q2): rewriting
+    # _codex_effort_codomain_is_probed as `return True` passed the whole suite, because every
+    # test either duplicated its checks inline or — like test_default_models_pass_reasoning
+    # _gates — asserted only its truth. A guard that cannot fail is a rubber stamp, so drive
+    # BOTH conjuncts to False.
+    monkeypatch.setattr(server, "_CODEX_EFFORT", {**server._CODEX_EFFORT, "minimal": "minimal"})
+    assert not server._codex_effort_codomain_is_probed()  # table value outside the licence
+    monkeypatch.setattr(server, "_CODEX_EFFORT", {})  # every input now hits the fallback
+    monkeypatch.setattr(server, "_CODEX_ACCEPTED_EFFORTS", frozenset({"max"}))
+    assert not server._codex_effort_codomain_is_probed()  # fallback outside the licence
+
+
+def test_probed_constants_are_pinned_not_merely_subset_checked():
+    # A subset check can be satisfied by WIDENING the licence: adding an unprobed value to
+    # _CODEX_ACCEPTED_EFFORTS, or a new key onto an already-probed value, reddens nothing
+    # above. Both constants are policy, so both are pinned literally. The accepted set is the
+    # model's own list, verbatim from its 400: "Supported values are: 'low', 'medium',
+    # 'high', 'xhigh', and 'max'". Changing either is then a deliberate, visible act.
+    assert server._CODEX_ACCEPTED_EFFORTS == frozenset({"low", "medium", "high", "xhigh", "max"})
+    assert server._CODEX_EFFORT == {
+        "max": "max",
+        "xhigh": "xhigh",
+        "high": "high",
+        "medium": "medium",
+        "low": "low",
+        "minimal": "low",
+        "off": "low",
+    }
 
 
 def test_codex_prompt_without_system_is_prompt_unchanged():
@@ -516,12 +742,12 @@ def test_codex_prompt_prepends_system_preamble():
 
 
 def test_codex_argv_shape():
-    argv = server._codex_argv("/opt/homebrew/bin/codex", "gpt-5.6-sol", "max", "/tmp/s", "/tmp/o")
+    argv = server._codex_argv("/opt/homebrew/bin/codex", "gpt-6-astra", "max", "/tmp/s", "/tmp/o")
     assert argv == [
         "/opt/homebrew/bin/codex",
         "exec",
         "-m",
-        "gpt-5.6-sol",
+        "gpt-6-astra",
         "-s",
         "read-only",
         "--ephemeral",
@@ -617,11 +843,11 @@ def _openai_call(**overrides) -> str:
 
 
 def test_codex_respond_success_reads_last_message_file(monkeypatch):
-    _proc, calls = _install_codex(monkeypatch, answer="pong from sol\n")
-    assert _openai_call() == "pong from sol"
+    _proc, calls = _install_codex(monkeypatch, answer="pong from astra\n")
+    assert _openai_call() == "pong from astra"
     argv = calls["argv"]
     assert argv[0] == "/fake/bin/codex"
-    assert argv[argv.index("-m") + 1] == "gpt-5.6-sol"
+    assert argv[argv.index("-m") + 1] == "gpt-6-astra"
     assert "--ephemeral" in argv and "read-only" in argv and argv[-1] == "-"
     assert "model_reasoning_effort=max" in argv  # default effort
 
@@ -654,19 +880,19 @@ def test_codex_respond_missing_binary_is_loud_error(monkeypatch):
 def test_codex_respond_nonzero_exit_reports_stderr_tail(monkeypatch):
     _install_codex(monkeypatch, returncode=1, stderr=b"error: not logged in\n", answer=None)
     out = _openai_call()
-    assert out == "[ERROR] OpenAI (gpt-5.6-sol) codex exit 1: error: not logged in"
+    assert out == "[ERROR] OpenAI (gpt-6-astra) codex exit 1: error: not logged in"
 
 
 def test_codex_respond_empty_output_on_success_is_error(monkeypatch):
     _install_codex(monkeypatch, answer=None)  # exit 0 but no last-message file
-    assert _openai_call() == "[ERROR] OpenAI (gpt-5.6-sol) empty response (exit 0)"
+    assert _openai_call() == "[ERROR] OpenAI (gpt-6-astra) empty response (exit 0)"
 
 
 def test_codex_respond_timeout_kills_and_reaps(monkeypatch):
     proc, calls = _install_codex(monkeypatch, delay=5.0)  # killpg raises -> .kill() fallback
     monkeypatch.setattr(server, "STREAM_TOTAL_TIMEOUT", 0.05)
     out = _openai_call()
-    assert "timed out" in out and out.startswith("[ERROR] OpenAI (gpt-5.6-sol)")
+    assert "timed out" in out and out.startswith("[ERROR] OpenAI (gpt-6-astra)")
     assert calls["killpg"] == [(proc.pid, server.signal.SIGKILL)]
     assert proc.killed and proc.waited  # fallback fired, zombie reaped
 
@@ -691,14 +917,22 @@ def test_codex_respond_unexpected_error_reaps_process(monkeypatch):
     proc.communicate = boom
     out = _openai_call()
     assert out == (
-        "[ERROR] OpenAI (gpt-5.6-sol) codex request failed: RuntimeError: event loop hiccup"
+        "[ERROR] OpenAI (gpt-6-astra) codex request failed: RuntimeError: event loop hiccup"
     )
     assert proc.killed and proc.waited  # reaped on the unexpected-exception path too
 
 
 def test_codex_respond_effort_flows_into_argv(monkeypatch):
+    # End-to-end, not just the pure helper: what the child process actually receives.
     _proc, calls = _install_codex(monkeypatch)
     _openai_call(effort="low")
+    assert "model_reasoning_effort=low" in calls["argv"]  # probed-valid, passes through
+
+
+def test_codex_respond_unknown_effort_never_reaches_the_child_verbatim(monkeypatch):
+    _proc, calls = _install_codex(monkeypatch)
+    _openai_call(effort="turbo")
+    assert "model_reasoning_effort=turbo" not in calls["argv"]
     assert "model_reasoning_effort=medium" in calls["argv"]  # clamped
 
 
@@ -742,7 +976,7 @@ def test_available_models_openai_present_iff_codex_on_path(monkeypatch):
 def test_openai_registry_row_is_keyless_subscription():
     env, _fn, default, cost = server._PROVIDERS["openai"]
     assert env is None
-    assert default == "gpt-5.6-sol"
+    assert default == "gpt-6-astra"
     assert cost == "subscription"
 
 
@@ -751,7 +985,7 @@ def test_status_payload_openai_has_no_key_fingerprint(monkeypatch):
     entry = server._status_payload()["providers"]["openai"]
     assert entry == {
         "cost": "subscription",
-        "default_model": "gpt-5.6-sol",
+        "default_model": "gpt-6-astra",
         "auth": "codex CLI (ChatGPT login)",
         "binary": "/fake/bin/codex",
     }
@@ -780,3 +1014,349 @@ def test_server_source_cannot_read_the_openai_api_key():
     assert "OPENAI_API_BASE" not in src
     assert "OPENAI_API_KEY" not in server._KEY_NAMES
     assert "OPENAI_API_KEY" in server._CODEX_ENV_DENYLIST
+
+
+# ---------------------------------------------------------------------------
+# Live system state in the panel prompt (state_brief + the per-leg contract)
+# ---------------------------------------------------------------------------
+#
+# Measured 2026-09-08/09: 5 of 7 legs confirmed a wrong prior handed to them as
+# "verified"; 6 of 7 endorsed a wrong reading of a PR body. The fix is to show
+# every leg the same measured state and bind each claim to a line of it.
+#
+# The brief below is REAL output from `sibyl doctor state --brief` (regenerated
+# 2026-09-10), footer included — a hand-written approximation could not exercise
+# the digest recomputation, which is the check that makes tampering detectable.
+# Only the `measured=` stamp is substituted, which is itself the proof that the
+# renderer keeps clocks out of its content hash.
+
+_SHA = "d02483f629b087ea5c34429ac7eff9b585b15466b3b091c095b215f9e1ff5b28"
+_BRIEF_BODY = (
+    (pathlib.Path(__file__).parent / "testdata" / "state_brief_body.txt").read_text().rstrip("\n")
+)
+
+# A WHOLE line: the contract asks a leg to quote the line its claim rests on,
+# and "verbatim" is what makes the measurement unambiguous.
+_QUOTABLE = (
+    "crypto rows=1000 settled=900 open=100 quar=0 oldest_open=- newest_pred=- "
+    "live_settle=2026-09-10T10:00Z recon_settle=-"
+)
+
+
+def _brief(*, age_hours: float = 0.5, body: str | None = None, sha: str = _SHA) -> str:
+    measured = datetime.now(UTC) - timedelta(hours=age_hours)
+    return (
+        f"LIVE STATE host=gmk measured={measured.isoformat()} sections=5 cap_bytes=8192\n"
+        f"{body if body is not None else _BRIEF_BODY}\n"
+        f"sha256={sha}\n"
+    )
+
+
+def _capture_legs(monkeypatch, answers: dict[str, str] | None = None):
+    """Route the panel to fake legs and capture the system context they got."""
+    seen: dict[str, str] = {}
+
+    async def fake_gather(system, prompt, selected, models, effort):
+        seen["system"] = system
+        seen["prompt"] = prompt
+        return dict(answers) if answers else {"Gemini": "leg answer"}
+
+    monkeypatch.setattr(server, "_gather_panel", fake_gather)
+    monkeypatch.setattr(server, "_select_providers", lambda providers: ["gemini"])
+    return seen
+
+
+# -- validation -------------------------------------------------------------
+
+
+def test_a_fresh_real_brief_validates_including_its_digest():
+    status, reason, measured, sha = server.validate_state_brief(_brief())
+    assert status == "VALID", reason
+    assert sha == _SHA
+    assert measured.startswith("20")
+
+
+def test_only_the_measured_stamp_moves_between_two_reads_of_one_state():
+    """The renderer keeps clocks out of the content hash; the bridge must too,
+    or every brief older than one second would read as tampered with."""
+    a, b = _brief(age_hours=0.1), _brief(age_hours=1.0)
+    assert a != b
+    assert server.validate_state_brief(a)[3] == server.validate_state_brief(b)[3] == _SHA
+    assert server.validate_state_brief(b)[0] == "VALID"
+
+
+def test_a_brief_older_than_six_hours_is_stale_not_valid():
+    status, reason, _measured, sha = server.validate_state_brief(_brief(age_hours=7))
+    assert status == "STALE"
+    assert "7.0h ago" in reason
+    assert sha == _SHA
+
+
+@pytest.mark.parametrize(
+    "brief,needle",
+    [
+        ("", "empty"),
+        ("some prose a caller passed in", "first line is not"),
+        (_brief().replace("open=100", "open=999"), "content hash does not match"),
+        (_brief() + "and one more thing: nfl has never settled\n", "last line is not"),
+        (_brief(sha="0" * 64), "content hash does not match"),
+        (_brief(sha="notahash"), "last line is not"),
+        (
+            _brief(body="\n".join(_BRIEF_BODY.splitlines()[:6])),
+            "missing section(s): registry, ledger, calendar",
+        ),
+        (_brief(body=_BRIEF_BODY + "\n" + "x" * 9000), "over the 8192 cap"),
+    ],
+)
+def test_a_brief_that_fails_the_contract_is_invalid(brief, needle):
+    status, reason, _measured, _sha = server.validate_state_brief(brief)
+    assert status == "INVALID"
+    assert needle in reason
+
+
+def test_the_collectors_unavailable_line_is_recognised_not_parsed_as_state():
+    status, reason, _m, _s = server.validate_state_brief(
+        "LIVE STATE UNAVAILABLE: timed out after 20s — gmk facts are UNVERIFIED this session."
+    )
+    assert status == "UNAVAILABLE"
+    assert "timed out after 20s" in reason
+
+
+# -- injection --------------------------------------------------------------
+
+
+def test_panel_review_appends_the_block_after_the_system_instructions(monkeypatch):
+    """R6/Gemini. Prepending 7 KB of state pushed the persona and the task into
+    the MIDDLE of the prompt, where instructions are least reliably followed."""
+    seen = _capture_legs(monkeypatch)
+    brief = _brief()
+    out = asyncio.run(server.panel_review(code="x = 1", focus="units", state_brief=brief))
+    system = seen["system"]
+    assert system.startswith("You are a senior code reviewer")
+    assert "Focus especially on: units" in system
+    assert system.index("You are a senior code reviewer") < system.index("LIVE SYSTEM STATE")
+    assert system.rstrip().endswith(server.PANEL_LEG_CONTRACT)
+    assert _QUOTABLE in system
+    assert "LIVE SYSTEM STATE (VALID, measured " in system
+    assert f"sha {_SHA})" in system
+    assert f"**State:** VALID sha {_SHA[:12]}" in out
+
+
+def test_panel_consult_appends_the_block_after_the_system_instructions(monkeypatch):
+    seen = _capture_legs(monkeypatch)
+    out = asyncio.run(
+        server.panel_consult(question="is nfl settling?", context="ctx", state_brief=_brief())
+    )
+    system = seen["system"]
+    assert system.startswith("Answer the question directly")
+    assert "Context: ctx" in system
+    assert system.index("Context: ctx") < system.index("LIVE SYSTEM STATE")
+    assert system.rstrip().endswith(server.PANEL_LEG_CONTRACT)
+    assert seen["prompt"] == "is nfl settling?"
+    assert f"**State:** VALID sha {_SHA[:12]}" in out
+
+
+def test_a_stale_brief_is_shown_but_labelled(monkeypatch):
+    seen = _capture_legs(monkeypatch)
+    out = asyncio.run(server.panel_consult(question="q", state_brief=_brief(age_hours=9)))
+    assert "LIVE SYSTEM STATE (STALE, measured " in seen["system"]
+    assert _QUOTABLE in seen["system"], "stale state is still state; it is labelled, not withheld"
+    assert "**State:** STALE" in out
+
+
+@pytest.mark.parametrize(
+    "brief",
+    [
+        "some prose a caller passed in",
+        _brief().replace("open=100", "open=999"),
+        "LIVE STATE UNAVAILABLE: ssh timed out",
+    ],
+)
+def test_an_invalid_brief_is_injected_as_one_labelled_line_never_as_facts(monkeypatch, brief):
+    """R6/OpenAI. ANY non-blank string became a LIVE SYSTEM STATE block: the sha
+    regex matched anywhere, and a caller could append after a valid footer."""
+    seen = _capture_legs(monkeypatch)
+    asyncio.run(server.panel_consult(question="q", state_brief=brief))
+    system = seen["system"]
+    block = [ln for ln in system.splitlines() if ln.startswith("LIVE SYSTEM STATE")]
+    assert len(block) == 1
+    assert block[0].startswith(("LIVE SYSTEM STATE: INVALID", "LIVE SYSTEM STATE: UNAVAILABLE"))
+    assert "treat every system fact as [UNVERIFIED]" in block[0]
+    assert "open=999" not in system and "some prose a caller" not in system
+    assert system.rstrip().endswith(server.PANEL_LEG_CONTRACT)
+
+
+def test_panel_review_without_state_brief_has_no_block_and_no_contract(monkeypatch):
+    seen = _capture_legs(monkeypatch)
+    out = asyncio.run(server.panel_review(code="x = 1", focus="units"))
+    system = seen["system"]
+    assert "LIVE SYSTEM STATE" not in system
+    assert server.PANEL_LEG_CONTRACT not in system
+    assert "[UNVERIFIED]" not in system
+    assert system.startswith("You are a senior code reviewer")
+    assert "**State:**" not in out
+    assert "cited=" not in out
+
+
+def test_panel_consult_without_state_brief_is_unchanged(monkeypatch):
+    seen = _capture_legs(monkeypatch)
+    asyncio.run(server.panel_consult(question="q", context="ctx"))
+    assert seen["system"] == (
+        "Answer the question directly and specifically. Be concise but thorough.\n\nContext: ctx"
+    )
+
+
+def test_blank_state_brief_is_identity():
+    assert server._with_live_state("sys", "") == "sys"
+    assert server._with_live_state("sys", "   \n") == "sys"
+    assert server._state_note("") == ""
+
+
+def test_state_stamp_reads_first_and_last_line_or_unknown():
+    measured, sha = server._state_stamp(_brief())
+    assert sha == _SHA and measured.startswith("20")
+    assert server._state_stamp("no stamp here") == ("unknown", "unknown")
+    assert server._state_stamp("LIVE STATE host=h\nsha256=short\n") == ("unknown", "unknown")
+
+
+# -- the contract, and whether anyone kept it -------------------------------
+
+
+def test_contract_text_is_the_registered_wording():
+    assert server.PANEL_LEG_CONTRACT == (
+        "For every load-bearing factual claim about the running system, quote the "
+        "LIVE SYSTEM STATE line it rests on or tag it [UNVERIFIED]. A majority that "
+        "re-derives the prompt's own arithmetic is not independent evidence."
+    )
+
+
+def test_each_leg_is_measured_for_whether_it_cited_the_state(monkeypatch):
+    """R16. The contract was free text with no measurement of whether the legs
+    obeyed it, so "did the oracle help?" could only ever be an impression."""
+    seen = _capture_legs(
+        monkeypatch,
+        answers={
+            "Gemini": f"The ledger says `{_QUOTABLE}` so crypto is settling.",
+            "OpenAI": "I believe crypto stopped settling in July [UNVERIFIED].",
+            "Grok": "Crypto stopped settling in July. This is well known.",
+        },
+    )
+    out = asyncio.run(server.panel_consult(question="q", state_brief=_brief()))
+    assert seen["system"].endswith(server.PANEL_LEG_CONTRACT)
+    assert "**Gemini:**  —  cited=true" in out
+    assert "**OpenAI:**  —  cited=true" in out, "[UNVERIFIED] is the other half of the contract"
+    assert "**Grok:**  —  cited=false" in out
+
+
+def test_panel_review_records_cited_per_leg(monkeypatch):
+    _capture_legs(
+        monkeypatch,
+        answers={"Gemini": f"line: {_QUOTABLE}", "Grok": "no evidence offered"},
+    )
+    out = asyncio.run(server.panel_review(code="x = 1", state_brief=_brief()))
+    assert "### Gemini  —  cited=true" in out
+    assert "### Grok  —  cited=false" in out
+
+
+def test_a_short_coincidental_line_is_not_counted_as_a_citation():
+    quotable = server._state_quotable_lines(_brief())
+    assert all(len(line) >= 16 for line in quotable)
+    assert "sha256=" not in "".join(quotable), "the footer is not a fact to cite"
+    assert not server._leg_cited("crypto", quotable)
+    assert server._leg_cited(f"per the brief: {_QUOTABLE}", quotable)
+
+
+def test_an_invalid_brief_leaves_nothing_quotable():
+    assert server._state_quotable_lines("some prose") == []
+    assert server._state_quotable_lines("LIVE STATE UNAVAILABLE: ssh timed out") == []
+
+
+def test_a_header_or_a_section_stamp_is_not_a_citation():
+    """A14. `[:-1]` dropped only the footer, so the document header and the five
+    `## <section>` lines stayed quotable — `cited=true` was earnable by quoting a
+    CLOCK, which is the "re-derived from the prompt's own text" behaviour this
+    measurement exists to detect. Only body lines are facts about the fleet."""
+    brief = _brief()
+    quotable = server._state_quotable_lines(brief)
+    lines = brief.strip().splitlines()
+    headers = [ln for ln in lines if ln.startswith("## ")]
+    assert len(headers) == 5
+    assert lines[0] not in quotable
+    assert not any(h in quotable for h in headers)
+    assert not server._leg_cited(f"the state says: {lines[0]}", quotable)
+    assert not server._leg_cited(f"the state says: {headers[0]}", quotable)
+    assert server._leg_cited(f"per the brief: {_QUOTABLE}", quotable)
+
+
+# -- the cross-tree golden pin ----------------------------------------------
+#
+# The (b) ruling: KEEP the digest recomputation (it is the only check here that
+# binds CONTENT rather than shape — a model can re-emit a brief with the middle
+# 3 KB of unit lines dropped "to save tokens" and pass every structural check),
+# on condition that a renderer change reds a test at CHANGE time.
+#
+# `_BRIEF_BODY` above cannot do that: it is a static capture living in THIS
+# tree, so a renderer change leaves it green while every live brief goes
+# INVALID. Not silently — `_state_note` stamps "**State:** INVALID (content hash
+# does not match the footer)" into every panel response, so drift is loud in
+# every transcript — but never at the moment of the change.
+#
+# So: ONE artifact, `testdata/state_brief_golden.{json,txt}`, asserted from both
+# trees. `tests/unit/doctor/test_state_brief.py::TestGoldenPin` asserts the
+# renderer reproduces the .txt byte-for-byte from the .json findings; the test
+# below asserts THIS tree's independent reconstruction of the hashed lines
+# reproduces that same footer. Change either side alone and one of the two reds.
+
+_GOLDEN = (pathlib.Path(__file__).parent / "testdata" / "state_brief_golden.txt").read_text()
+
+
+def _restamped_golden(age_hours: float = 0.5) -> str:
+    """The golden brief with a fresh `measured=` — the stamp is not hashed, so
+    re-stamping it must leave the footer valid. That is the same property the
+    renderer claims, checked from the consumer's side."""
+    measured = (datetime.now(UTC) - timedelta(hours=age_hours)).isoformat()
+    lines = _GOLDEN.strip().splitlines()
+    lines[0] = " ".join(
+        f"measured={measured}" if t.startswith("measured=") else t for t in lines[0].split(" ")
+    )
+    return "\n".join(lines) + "\n"
+
+
+def test_the_renderer_side_golden_validates_here_digest_included():
+    status, reason, measured, sha = server.validate_state_brief(_restamped_golden())
+    assert status == "VALID", reason
+    assert sha == _GOLDEN.strip().splitlines()[-1].removeprefix("sha256=")
+    assert measured.startswith("20")
+
+
+def test_the_golden_carries_an_empty_observation_stamp():
+    """O2. With `observed_at` empty the shown header still carries an
+    `observed=` token; the renderer drops it and collapses the space it leaves,
+    and this tree has to do exactly the same or the brief reads as tampered."""
+    (flags_header,) = [ln for ln in _GOLDEN.splitlines() if ln.startswith("## flags ")]
+    assert " observed= OK " in flags_header
+    assert server._state_hashed_line(flags_header, 1).startswith("## flags OK ")
+    assert server.validate_state_brief(_restamped_golden())[0] == "VALID"
+
+
+def test_a_run_of_whitespace_in_a_header_is_normalised_not_kept_as_an_empty_token():
+    """O2, the mechanism: `split(" ")` on a double space yields an EMPTY token,
+    which starts with none of the stamp prefixes — so the filter kept it, the
+    rejoin reproduced the double space, and every brief went INVALID."""
+    line = "## ledger observed=t  db_now=x  OK db=1"
+    assert server._state_hashed_line(line, 1) == "## ledger OK db=1"
+
+
+def test_the_cap_is_measured_on_the_bytes_handed_over_not_a_stripped_copy():
+    """A12. The collector (`session_start_state.sh`) sizes the FILE it read;
+    this sized `brief.strip()`, so leading/trailing whitespace straddled the cap
+    and the two gatekeepers could disagree about the same brief."""
+    valid = _brief()
+    pad = server.STATE_MAX_BYTES - len(valid.encode("utf-8"))
+    assert pad > 0, "the fixture must start under the cap"
+    oversized = " " * (pad + 1) + valid
+    assert len(oversized.encode("utf-8")) > server.STATE_MAX_BYTES
+    assert server.validate_state_brief(valid)[0] == "VALID"
+    status, reason, _m, _s = server.validate_state_brief(oversized)
+    assert status == "INVALID"
+    assert f"over the {server.STATE_MAX_BYTES} cap" in reason

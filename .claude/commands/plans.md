@@ -1,4 +1,4 @@
-List recent Sibyl plan history from `.serena/memories/plans/`.
+List recent Sibyl plan history from `.serena/memories/_archive/plans/` (the legacy pre-SDD plan archive — moved under Serena's ignored `_archive/` pattern 2026-09-09 so it is never auto-loaded; live implementation plans are `docs/superpowers/plans/`).
 
 Usage:
 - `/plans` — show last 5 plans (date + slug + title)
@@ -8,7 +8,7 @@ Usage:
 
 Plans are auto-archived by the global hook `~/.claude/hooks/archive-plan.sh`
 on every `PostToolUse(ExitPlanMode)`. Archive filename pattern is
-`<DATE>_<slug>.md` under `.serena/memories/plans/`. The rolling
+`<DATE>_<slug>.md` under `.serena/memories/_archive/plans/`. The rolling
 `_index.md` rollup lists each plan with date + title hook.
 
 Implementation: invoke `scripts/show_recent_plans.sh` with the matching
