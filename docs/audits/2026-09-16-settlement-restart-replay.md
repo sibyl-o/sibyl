@@ -91,4 +91,22 @@ trips, retained compatibility records, repeated restart attempt budgets,
 capacity deferral, reentrant/concurrent recovery, retained in-flight work, and
 simulated atomic replacement failure. Ruff lint/format and diff whitespace pass.
 
-Independent review and full local pre-push results follow in the draft PR.
+Independent re-review of `7b8d29bb066f720b91bd9364cccefbb4dcb738ca`
+closed the malformed-payload blocker with no remaining blocking findings.
+The reviewer independently ran **90 bus/restart/reentrancy tests** and both
+original real-calibration corruption probes: zero updates, exact raw retention,
+one unclaimed row. A valid loss with omitted optional fields, a `-04:00`
+timestamp, and legacy `quantity="unknown"` delivered once with `quantity=None`
+and was acknowledged.
+
+Full `just pre-push` against base
+`aa27deea19b7a5e5491303a2b1885f2f8bed819f` passed at repaired source
+`7b8d29bb066f720b91bd9364cccefbb4dcb738ca`: Ruff, changed-source mypy,
+**2,227 learning tests plus 52 serial tests passed** (144 skipped), config/drift
+checks, **90 session-guard assertions**, and OCaml build/test. The first sandboxed
+run encountered the existing OCaml `sd_notify` temporary Unix socket bind
+restriction (`EPERM`); the approved rerun passed, and the complete gate was run
+again after the validation repair. No live service or DB was used.
+
+Local execution log: `/private/tmp/settlement-restart-prepush-final.log`.
+The final follow-up commit changes this evidence and the completed plan only.

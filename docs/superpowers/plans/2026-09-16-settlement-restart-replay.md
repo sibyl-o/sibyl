@@ -54,5 +54,5 @@ Files: same bus and restart test module.
 
 - [x] Update the learning README and audit with the opt-in contract and limits.
 - [x] Run focused bus/reentrancy/PG field/provenance round-trip tests.
-- [ ] Run full `just pre-push` with `BASE_REF` pinned to the prior draft SHA.
-- [ ] Commit reviewable changes and provide parent SHA, evidence, and limits.
+- [x] Run full `just pre-push` with `BASE_REF` pinned to the prior draft SHA.
+- [x] Commit reviewable changes and provide parent SHA, evidence, and limits.
