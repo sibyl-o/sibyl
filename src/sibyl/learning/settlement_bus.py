@@ -249,6 +249,9 @@ class SettlementBus:
         self._retry_queue: deque[tuple[SettlementEvent, SettlementSubscriber, int]] = deque(
             maxlen=self._MAX_RETRY_QUEUE,
         )
+        # Claimed deliveries stay visible to persistence until callbacks finish.
+        self._retry_inflight: deque[tuple[SettlementEvent, SettlementSubscriber, int]] = deque()
+        self._retry_draining = False
         self._lock = threading.Lock()
         # Persistence: write unresolved events to this file, replay on restart
         self._persistence_path: Path | None = Path(persistence_path) if persistence_path else None
@@ -257,7 +260,8 @@ class SettlementBus:
             self._replay_persisted()
 
     def subscribe(self, subscriber: SettlementSubscriber) -> None:
-        self._subscribers.append(subscriber)
+        with self._lock:
+            self._subscribers.append(subscriber)
         logger.info("settlement_subscribe %s", type(subscriber).__name__)
 
     def subscribe_mtm(self, subscriber: MtmSubscriber) -> None:
@@ -265,7 +269,8 @@ class SettlementBus:
         expansion). Subscribers may implement both ``SettlementSubscriber``
         and ``MtmSubscriber`` and call both ``subscribe`` and ``subscribe_mtm``;
         the two channels are independent."""
-        self._mtm_subscribers.append(subscriber)
+        with self._lock:
+            self._mtm_subscribers.append(subscriber)
         logger.info("mtm_subscribe %s", type(subscriber).__name__)
 
     def subscribe_measurement(self, subscriber: SettlementSubscriber) -> None:
@@ -282,12 +287,10 @@ class SettlementBus:
         logger.info("measurement_subscribe %s", type(subscriber).__name__)
 
     def publish(self, event: SettlementEvent) -> None:
-        # Snapshot subscriber list and drain retry queue under lock,
-        # then release lock before iterating — prevents slow subscribers
-        # from blocking other publishers.
+        # Callbacks, including retries, must run outside the state lock.
         with self._lock:
             subs = list(self._subscribers)
-            self._drain_retry_queue()
+        self._drain_retry_queue()
 
         logger.debug(
             "settlement_publish %s to %d subscribers",
@@ -427,30 +430,46 @@ class SettlementBus:
         self._retry_queue.append((event, sub, attempt))
 
     def _drain_retry_queue(self) -> None:
-        """Attempt to redeliver previously failed events."""
-        if not self._retry_queue:
-            return
-        pending = list(self._retry_queue)
-        self._retry_queue.clear()
-        for event, sub, attempt in pending:
-            try:
-                sub.on_settlement(event)
-                logger.info(
-                    "Retry succeeded: %s → %s (attempt %d)",
-                    event.contract_id,
-                    type(sub).__name__,
-                    attempt,
-                )
-            except Exception:
-                if attempt < self._MAX_RETRIES:
-                    self._enqueue_retry(event, sub, attempt + 1)
-                else:
-                    logger.error(
-                        "Retry exhausted (%d attempts): %s → %s, discarding",
-                        self._MAX_RETRIES,
+        """Claim one batch, invoke without locks, then reconcile each delivery."""
+        with self._lock:
+            if self._retry_draining or not self._retry_queue:
+                return
+            self._retry_draining = True
+            self._retry_inflight.extend(self._retry_queue)
+            self._retry_queue.clear()
+            pending = list(self._retry_inflight)
+        try:
+            for event, sub, attempt in pending:
+                failed = False
+                try:
+                    sub.on_settlement(event)
+                    logger.info(
+                        "Retry succeeded: %s → %s (attempt %d)",
                         event.contract_id,
                         type(sub).__name__,
+                        attempt,
                     )
+                except Exception:
+                    failed = True
+                with self._lock:
+                    if failed and attempt < self._MAX_RETRIES:
+                        self._enqueue_retry(event, sub, attempt + 1)
+                    elif failed:
+                        logger.error(
+                            "Retry exhausted (%d attempts): %s → %s, discarding",
+                            self._MAX_RETRIES,
+                            event.contract_id,
+                            type(sub).__name__,
+                        )
+                    self._retry_inflight.popleft()
+        finally:
+            with self._lock:
+                # Preserve unfinished deliveries if a BaseException interrupts
+                # the loop. Normal subscriber Exceptions are isolated above.
+                for delivery in self._retry_inflight:
+                    self._enqueue_retry(*delivery)
+                self._retry_inflight.clear()
+                self._retry_draining = False
 
     @property
     def subscriber_count(self) -> int:
@@ -491,6 +510,7 @@ class SettlementBus:
                 "total_failures": self._total_failures,
                 "total_mtm_failures": self._total_mtm_failures,
                 "retry_queue_depth": len(self._retry_queue),
+                "retry_inflight": len(self._retry_inflight),
                 "retry_queue_capacity": self._MAX_RETRY_QUEUE,
                 "total_overflow_drops": self._total_overflow_drops,
             }
@@ -532,13 +552,18 @@ class SettlementBus:
                         "subscriber_type": type(sub).__name__,
                         "attempt": attempt,
                     }
-                    for event, sub, attempt in self._retry_queue
+                    for event, sub, attempt in (*self._retry_inflight, *self._retry_queue)
                 ]
-            tmp_path = self._persistence_path.with_suffix(self._persistence_path.suffix + ".tmp")
-            with open(tmp_path, "w") as f:
-                for item in items:
-                    f.write(json.dumps(item) + "\n")
-            tmp_path.replace(self._persistence_path)
+                # Serialize snapshot + replacement under the same lock: another
+                # publisher cannot overwrite newer queue state with an old copy
+                # or race this instance's fixed temporary filename.
+                tmp_path = self._persistence_path.with_suffix(
+                    self._persistence_path.suffix + ".tmp"
+                )
+                with open(tmp_path, "w") as f:
+                    for item in items:
+                        f.write(json.dumps(item) + "\n")
+                tmp_path.replace(self._persistence_path)
         except Exception:
             logger.warning("settlement_bus persist failed", exc_info=True)
 

@@ -120,6 +120,7 @@ All scripts use delete-season-then-insert for idempotent loads.
 | `trainer.py` | `NFLModelTrainer` -- temporal split, 3-model training, nested CV pruning |
 | `backtest.py` | `NFLBacktester` -- walk-forward train/predict/evaluate, Kelly ROI |
 | `teams.py` | Team name normalization lookup |
+| `season_week.py` | Canonical schedule-based NFL season/week resolution, including January's prior-season games; shared by serving and cohort context |
 | `market_scanner.py` | `NFLMarketScanner` -- discovers NFL markets across 7 Kalshi series |
 | `features/extractor.py` | `NFLFeatureExtractor` -- orchestrates 8 sub-extractors |
 | `features/play_features.py` | EPA, success rate, playcalling, possession, turnover luck |

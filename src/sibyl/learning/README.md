@@ -2,6 +2,13 @@
 
 Settlement-driven online learning system: calibration tracking, drift detection, ensemble combination, refit triggers, conformal prediction, and feature selection. All online components subscribe to the `SettlementBus` for real-time model updates.
 
+Settlement retries invoke subscriber callbacks outside the bus state lock. One
+drainer owns a retry batch; concurrent publishers can proceed, and persistence
+retains claimed deliveries until their callbacks finish. This is local exception
+retry, not durable targeted startup replay or exactly-once PG delivery. The legacy
+`replay_events()` helper still loses subscriber targeting and requires a separate
+recovery policy before operational use.
+
 ## Architecture
 
 ```
