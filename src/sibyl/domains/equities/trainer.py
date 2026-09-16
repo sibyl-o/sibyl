@@ -1228,7 +1228,10 @@ class EquitiesModelTrainer:
                     FactorReturnFetcher,
                     construct_factors_from_etfs,
                 )
-                from sibyl.domains.equities.labeling import TargetGenerator
+                from sibyl.domains.equities.labeling import (
+                    BasisMismatchError,
+                    TargetGenerator,
+                )
 
                 tgt_gen = TargetGenerator(data_dir=self.config.data_dir)
 
@@ -1287,6 +1290,23 @@ class EquitiesModelTrainer:
                         )
                 else:
                     logger.warning("Empty factor returns, skipping residualization")
+            except BasisMismatchError:
+                # FAIL CLOSED. `raise` in the callee is only as loud as the
+                # handler below lets it be, and that handler turns every
+                # exception into raw targets under a residualized name — the
+                # #2108 outcome, reached through the `except` instead of through
+                # the silent `continue` it replaced. Raw returns are a
+                # legitimate fallback for a factor download that failed; they
+                # are not a fallback for two indexes that disagree about what a
+                # day is, because nothing about the run makes that true. The
+                # config flag stays on either way (`train()` line ~880 stamps
+                # `metrics["residualize_target"] = cfg.residualize_target`), so
+                # a swallowed mismatch is undetectable downstream.
+                logger.error(
+                    "Residualization basis mismatch — aborting instead of training on "
+                    "raw targets that would be recorded as residualized. See #2108."
+                )
+                raise
             except Exception:
                 logger.warning(
                     "Factor residualization failed, using raw returns",

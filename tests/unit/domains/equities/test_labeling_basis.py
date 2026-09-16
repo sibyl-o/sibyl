@@ -296,3 +296,147 @@ class TestTheForwardSliceStartsOnTheRightSession:
         # and NOT the off-by-one window the tz-stripped key produced
         off_by_one = (1 + factors["Mkt-RF"].iloc[at + 1 : at + 1 + h]).prod() - 1
         assert out["fwd_return"].iloc[0] != pytest.approx(-off_by_one)
+
+
+class TestTheCallerDoesNotSwallowABasisMismatch:
+    """`raise` in the callee is only as loud as the handler above it allows.
+
+    `_build_feature_matrix` wraps the whole residualization block in
+    ``except Exception: logger.warning("Factor residualization failed, using raw
+    returns")``. A bare ``ValueError`` from the basis guard is caught there and
+    training proceeds on raw targets, while `train()` still stamps
+    ``metrics["residualize_target"] = cfg.residualize_target``. That is #2108's
+    outcome — raw returns recorded as residualized — reached through the handler
+    rather than through the silent ``continue`` the guard replaced.
+
+    So the guard raises a NAMED type and the caller re-raises it, while the
+    broad handler keeps covering what it was written for: a factor source that
+    could not be loaded, which raw returns ARE a legitimate fallback for. Both
+    halves are driven here rather than asserted from the source, because a
+    handler nobody runs is a handler nobody has tested.
+    """
+
+    _SKIP_ETFS = {
+        "SPY", "XLK", "XLF", "XLE", "XLV", "XLI",
+        "XLY", "XLP", "XLU", "XLRE", "XLC", "XLB",
+    }  # fmt: skip
+
+    _LOAD_METHODS = [
+        "load_fundamentals", "load_earnings", "load_insider_txns", "load_analyses",
+        "load_news", "load_institutional", "load_short_interest", "load_estimates",
+        "load_options_flow", "load_congressional", "load_price_targets",
+        "load_financial_scores", "load_peers", "load_grades", "load_growth",
+    ]  # fmt: skip
+
+    def _run_trainer(self, factor_df: pd.DataFrame):
+        """Drive the real `_build_feature_matrix` residualization block."""
+        from unittest.mock import MagicMock, patch
+
+        from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
+
+        rng = np.random.default_rng(3)
+        # Prices trade on TUESDAYS only, as ET-midnight UTC session stamps —
+        # the store's real key. The factor frame below is Mondays only. Two
+        # interleaved grids: the ranges overlap and not one label is shared.
+        # A fixture that merely offsets the hours would NOT work here, and that
+        # is the point: `civil_day_index` normalizes a stray time-of-day away,
+        # so an hour-shifted fixture models the convention it is meant to catch
+        # and the guard it is testing correctly stays silent.
+        dates = _session_stamps(
+            pd.DatetimeIndex(
+                [d for d in pd.bdate_range("2023-01-03", periods=700) if d.weekday() == 1]
+            )
+        )
+        frames = {
+            t: pd.DataFrame(
+                {
+                    "date": dates,
+                    "open": rng.uniform(90, 110, len(dates)),
+                    "high": rng.uniform(100, 120, len(dates)),
+                    "low": rng.uniform(80, 100, len(dates)),
+                    "close": 100.0 + np.cumsum(rng.standard_normal(len(dates)) * 0.5),
+                    "volume": rng.uniform(1e6, 5e6, len(dates)),
+                }
+            )
+            for t in ("AAA", "BBB")
+        }
+        store = MagicMock()
+        store.load_prices.side_effect = lambda t, **kw: (
+            pd.DataFrame() if t in self._SKIP_ETFS else frames.get(t, pd.DataFrame())
+        )
+        for attr in self._LOAD_METHODS:
+            getattr(store, attr).side_effect = lambda t, **kw: pd.DataFrame()
+        universe = MagicMock()
+        universe.get_tickers.return_value = list(frames)
+        universe.sector_map = dict.fromkeys(frames, "Technology")
+
+        cfg = EquitiesTrainerConfig(
+            sample_frequency_days=5,
+            sector_neutral=False,
+            vol_adjust=False,
+            min_samples=1,
+            residualize_target=True,
+            target_horizon_days=21,
+        )
+        with (
+            patch("sibyl.domains.equities.extractor.EquitiesFeatureExtractor") as MockExt,
+            patch("sibyl.domains.equities.data.factor_fetcher.FactorReturnFetcher") as MockFetcher,
+        ):
+            inst = MagicMock()
+            inst.extract.return_value = {"feat_a": 1.0, "feat_b": 2.0}
+            MockExt.return_value = inst
+            MockFetcher.return_value.get_factors.return_value = factor_df
+            return EquitiesModelTrainer(config=cfg)._build_feature_matrix(store, universe)
+
+    def _interleaved_factors(self) -> pd.DataFrame:
+        """Factor rows on MONDAYS — days the price frames never trade.
+
+        Naive midnights, the French file's shape. Against Tuesday-only prices
+        the two date ranges overlap and the intersection is empty, which is the
+        condition the guard calls a basis mismatch.
+        """
+        mondays = pd.DatetimeIndex(
+            [d for d in pd.bdate_range("2023-01-02", periods=700) if d.weekday() == 0]
+        )
+        rng = np.random.default_rng(11)
+        data = {c: rng.normal(0.0002, 0.006, len(mondays)) for c in FACTOR_COLS}
+        data["RF"] = np.full(len(mondays), 0.0002)
+        return pd.DataFrame(data, index=mondays)
+
+    def test_a_basis_mismatch_propagates_out_of_the_trainer(self) -> None:
+        """Not caught, not downgraded to a warning: the run stops."""
+        from sibyl.domains.equities.labeling import BasisMismatchError
+
+        with pytest.raises(BasisMismatchError, match="overlapping date ranges"):
+            self._run_trainer(self._interleaved_factors())
+
+    def test_it_is_still_a_ValueError_for_callers_matching_the_broad_type(self) -> None:
+        from sibyl.domains.equities.labeling import BasisMismatchError
+
+        assert issubclass(BasisMismatchError, ValueError)
+        with pytest.raises(ValueError, match="2108"):
+            self._run_trainer(self._interleaved_factors())
+
+    def test_a_NON_basis_failure_still_falls_back_to_raw_returns(self) -> None:
+        """The broad handler must keep covering what it was written for.
+
+        A factor source that could not be read is a data-availability problem
+        and raw returns are a legitimate answer to it. Narrowing the swallow to
+        the basis mismatch must not turn every transient failure into a dead
+        training run — so this drives the broad handler with a non-basis
+        exception and requires the run to complete.
+        """
+        from unittest.mock import patch
+
+        with patch.object(
+            TargetGenerator,
+            "residualize_with_betas",
+            side_effect=RuntimeError("factor source unreachable"),
+        ):
+            df, _ = self._run_trainer(_factor_frame(start="2023-01-02", n=700))
+        assert len(df) > 0, "a non-basis failure must not abort the run"
+
+    def test_an_empty_factor_frame_still_falls_back_to_raw_returns(self) -> None:
+        """The other no-factors path: `else: Empty factor returns, skipping`."""
+        df, _ = self._run_trainer(pd.DataFrame())
+        assert len(df) > 0, "an empty factor frame must not abort the run"

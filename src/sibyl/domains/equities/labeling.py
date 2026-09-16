@@ -27,6 +27,28 @@ logger = logging.getLogger(__name__)
 _SESSION_BASIS = Basis.NYSE_SESSION
 
 
+class BasisMismatchError(ValueError):
+    """Two indexes that must name the same days do not agree on what a day is.
+
+    A NAMED type rather than a bare ``ValueError`` because the only caller
+    (``EquitiesModelTrainer._build_feature_matrix``) wraps this whole call in
+    ``except Exception: logger.warning("Factor residualization failed, using
+    raw returns")``. A bare ``ValueError`` is caught there, training continues
+    on raw targets, and ``train()`` still stamps ``metrics["residualize_target"]
+    = cfg.residualize_target`` — which is #2108's outcome exactly, reached
+    through the handler instead of through the silent ``continue``. Raising
+    loudly inside a function whose caller swallows every exception is not
+    raising loudly.
+
+    A ``ValueError`` subclass so callers and tests matching the broader type
+    keep working. The caller re-raises THIS type specifically and leaves the
+    broad handler covering what it was written for — a factor download that
+    failed, which raw returns are a legitimate fallback for. A basis mismatch is
+    not: "no amount of history would fix it" is the diagnosis, so there is
+    nothing to fall back to.
+    """
+
+
 class TargetGenerator:
     """Generate multi-horizon and residual labels for equity training."""
 
@@ -300,7 +322,7 @@ class TargetGenerator:
                     # comparison's TypeError surface in place of the diagnosis.
                     ranges_overlap = True
                 if ranges_overlap:
-                    raise ValueError(
+                    raise BasisMismatchError(
                         f"residualize_with_betas: {ticker!r} and the factor frame cover "
                         f"overlapping date ranges and yet share no index label, so every "
                         f"row would silently skip residualization. Overlapping ranges with "
