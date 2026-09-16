@@ -27,7 +27,9 @@ silently reassigned to a new score.
 
 `sports_validation.json` records game IDs, labels and static calibrated,
 clipped moneyline probabilities on rows excluded from fitting, early stopping
-and calibration. The sports promotion gate compares identical labeled games
+and calibration. Calibration uses the earlier roughly 40% of validation games;
+final evaluation uses the later roughly 60%, keeping each season/week group
+intact. The sports promotion gate compares identical labeled games
 and recomputes metrics from this evidence. Missing legacy evidence holds the
 candidate. This does not certify adaptive calibration or Bayesian overlays.
 Training requires a new artifact directory and never overwrites an old bundle.

@@ -39,7 +39,7 @@ the manifest and the actual XGBoost feature schema for every head and member.
 An existing calibrated NFL seed ensemble without this contract refuses loading
 and requests an offline refit. Its saved calibrators are never relabeled.
 
-Evidence: `src/sibyl/domains/nfl/trainer.py:594`,
+Evidence: `src/sibyl/domains/nfl/trainer.py:576`,
 `src/sibyl/domains/nfl/model.py:193`,
 `src/sibyl/domains/shared/sports_artifacts.py:154`,
 `src/sibyl/domains/shared/sports_artifacts.py:209`.
@@ -80,10 +80,12 @@ were raw primary scores, while serving applied calibration. The promotion gate
 trusted registry metrics and `n_val`, without proving that candidate and floor
 used the same labeled games or static score transform.
 
-NFL now evaluates only its separate evaluation partition; its early-stopping
-rows remain carved from training. MLB/NHL use chronological 60% early stopping,
-20% calibration, and 20% final evaluation partitions. Unsplittable validation
-sets fail. Reported gated metrics apply the static moneyline serving transform:
+NFL calibrates on roughly the earlier 40% of validation games and evaluates on
+the latest roughly 60%; its early-stopping rows remain carved from training.
+MLB/NHL use chronological roughly 60% early stopping, 20% calibration, and 20%
+final evaluation partitions. Fractions choose the nearest whole-group boundary:
+NFL season/week groups and MLB/NHL provider game dates never span partitions.
+Unsplittable validation sets fail. Reported gated metrics apply the static moneyline serving transform:
 raw member mean, optional beta calibration, then clipping to [0.01, 0.99]. Raw
 primary metrics remain explicitly named diagnostics. Metadata `n_val` reports
 the final evaluation count, with `n_val_total` preserving the partition size.
@@ -103,12 +105,13 @@ overlap, missing evidence and tampering refuse promotion. Legacy floors are not
 dropped to let a new artifact bootstrap. Existing threshold, basis-epoch,
 historical-floor and incumbent live-window policy remains in force.
 
-Evidence: `src/sibyl/domains/nfl/trainer.py:434`,
-`src/sibyl/domains/nfl/trainer.py:615`,
+Evidence: `src/sibyl/domains/nfl/trainer.py:418`,
+`src/sibyl/domains/nfl/trainer.py:597`,
 `src/sibyl/domains/mlb/trainer.py:490`,
 `src/sibyl/domains/nhl/trainer.py:365`,
-`src/sibyl/domains/shared/sports_validation.py:18`,
-`src/sibyl/domains/shared/sports_validation.py:85`,
+`src/sibyl/domains/shared/sports_validation.py:19`,
+`src/sibyl/domains/shared/sports_validation.py:81`,
+`src/sibyl/domains/shared/sports_validation.py:148`,
 `src/sibyl/autopilot/sports_promotion.py:536`,
 `src/sibyl/autopilot/sports_promotion.py:847`.
 
@@ -134,7 +137,7 @@ or an inflated registry count; the other incorrectly trusted misleading
 registry metrics over the saved serving rows. Only temporary registries were
 used; the existing pytest restart guard refused service commands.
 
-The final combined affected suite passed **2,583 tests in 11.48s** with three warnings (two
+The first review checkpoint passed **2,583 tests in 11.48s** with three warnings (two
 existing MLB frame deprecations and one single-class AUC warning from a small
 NFL fixture). The gate independently refuses one-class evaluation evidence.
 
@@ -146,6 +149,7 @@ PYTHONPATH=/private/tmp/sibyl-sports-artifacts-20260916/src \
   tests/unit/domains/shared/test_sports_artifacts.py \
   tests/unit/domains/test_sports_feature_roundtrip.py \
   tests/unit/domains/test_sports_prediction_contracts.py \
+  tests/unit/domains/test_sports_validation_time.py \
   tests/unit/learning/test_feature_injection.py \
   tests/unit/autopilot/test_sports_promotion.py \
   tests/unit/autopilot/test_bootstrap_floor.py \
@@ -160,6 +164,44 @@ Python files; mypy passed for all nine changed source files;
 `scripts/audit_docs_coverage.py --check` and `git diff --check` passed. The NFL
 README now documents `season_week.py` and its canonical season/week role,
 resolving the previously reported documentation coverage blocker.
+
+### Independent review correction R1
+
+Root's raw review `/private/tmp/sibyl-sports-artifacts-review-root.md` found
+temporal lookahead at checkpoint `a0b337cff8d31846b2e270ca470775d9356edde6`:
+although disjoint, NFL evaluation rows preceded the calibration rows. The final
+split now puts calibration first and keeps whole date/week groups intact for
+all three sports. Date-only provider labels are accepted; missing, intraday or
+zone-bearing values are refused instead of guessing their calendar.
+
+Seven new tests failed before correction: the three real fits reproduced early
+NFL evaluation and split MLB/NHL dates; four helper-contract cases lacked the
+new boundary validator. After correction, saved Venn-Abers scores match actual
+boosters on the expected earlier calibration groups, and evaluation evidence is
+strictly later. The tied-group fixture has 14 calibration/26 evaluation rows
+for NFL and 21 early-stop/14 calibration/5 evaluation rows for MLB/NHL.
+
+The final affected suite including these regressions passed **2,590 tests in
+10.66s**, with three existing deprecation warnings. Mypy passed all four source
+files in this correction and the civil-day basis gate reported no new unnamed
+derivations. No saved historical artifact or evidence was rewritten.
+
+Full `just pre-push` passed against base `e8cb0456f324f2e2fb68316585c248c6c297dfcb`:
+**12,684 passed / 492 skipped** in the parallel package suite, then **64 passed /
+25 skipped** in its serial group. Ruff checked all 3,304 Python files and mypy
+passed the nine changed source files. Configuration, civil-day, wiring,
+documentation, generated-map and other repository gates passed. OCaml was
+explicitly skipped because this test environment has no `dune`; no OCaml source
+changed. Generated module-map and statistics were refreshed with their scripts.
+
+The first sandbox run had only two existing crypto AF_UNIX bind failures
+(`EPERM`). The same full command passed with permission for temporary local
+Unix sockets; pytest's external network blocking remained enabled. Environment:
+`UV_PROJECT_ENVIRONMENT=/Users/dro/rice/sibyl/.venv`, `UV_NO_SYNC=1`,
+`UV_CACHE_DIR=/private/tmp/sibyl-audit-uv-cache`, worktree `src` plus isolated
+DuckDB on `PYTHONPATH`, project Python first on `PATH`, and
+`DEVELOPER_DIR=/Library/Developer/CommandLineTools`. No dependency installation,
+gate bypass, service restart or deployment was used.
 
 Existing threshold/window/restart tests have dummy head files and use the named
 `registry_metric_policy_evidence` fixture to isolate their policy assertions.

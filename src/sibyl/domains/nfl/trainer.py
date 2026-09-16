@@ -412,35 +412,19 @@ class NFLModelTrainer:
                 n_excluded,
             )
 
-        # 3-way split: val → val_eval (60%) for metrics, val_cal (40%) for calibration
-        # Prevents calibration data leakage (calibrator must not see eval data).
-        # NFL games_df uses season+week for ordering (no game_date column).
-        games_indexed = games_df.set_index("game_id")
-        if "game_date" in games_indexed.columns:
-            val_sort_key = games_indexed["game_date"].reindex(X_val.index).sort_values()
-        else:
-            # Create a sortable key from season*100+week
-            val_sort_key = (
-                (games_indexed["season"] * 100 + games_indexed["week"])
-                .reindex(X_val.index)
-                .sort_values()
-            )
-        val_eval_cutoff = int(len(val_sort_key) * 0.6)
+        # Calibrate on earlier whole weeks; evaluate only on strictly later weeks.
+        from sibyl.domains.shared.sports_validation import validation_partitions
 
-        if val_eval_cutoff == 0 or val_eval_cutoff >= len(val_sort_key):
-            raise ValueError("NFL validation must contain separate evaluation and calibration rows")
-        else:
-            val_eval_ids = val_sort_key.iloc[:val_eval_cutoff].index
-            X_val_eval, y_val_eval = X_val.loc[val_eval_ids], y_val.loc[val_eval_ids]
-            val_cal_ids = val_sort_key.iloc[val_eval_cutoff:].index
-            X_val_cal = X_val.loc[val_cal_ids]
-            y_val_cal = y_val.loc[val_cal_ids]
-            logger.info(
-                "3-way split: %d train, %d val_eval, %d val_cal",
-                len(X_train),
-                val_eval_cutoff,
-                len(X_val_cal),
-            )
+        partitions = validation_partitions(games_df, X_val.index, domain="nfl")
+        val_cal_ids, val_eval_ids = partitions["calibration"], partitions["evaluation"]
+        X_val_cal, y_val_cal = X_val.loc[val_cal_ids], y_val.loc[val_cal_ids]
+        X_val_eval, y_val_eval = X_val.loc[val_eval_ids], y_val.loc[val_eval_ids]
+        logger.info(
+            "Chronological split: %d train, %d val_cal, %d val_eval",
+            len(X_train),
+            len(X_val_cal),
+            len(X_val_eval),
+        )
 
         feature_names = list(X_train.columns)
         sample_weights = self._compute_sample_weights(games_df, X_train, val_season)

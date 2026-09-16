@@ -39,7 +39,10 @@ rewrite, or live database write is authorized or performed.
    an offline refit rather than a silent calibrator migration. A malformed or
    mismatched new manifest refuses serving. Legacy adopted features without a
    saved definition cannot be fabricated from the current FeatureStore.
-4. Evaluation rows must be separate from training, early stopping and calibration.
+4. Evaluation rows must be separate from training, early stopping and calibration,
+   and strictly later than calibration. Split boundaries preserve entire NFL
+   season/week groups or MLB/NHL provider game-date groups; incomplete chronology
+   or too few distinct groups cannot produce validation evidence.
    Saved evidence, when produced, identifies games, labels, and the artifact's
    static serving probabilities. A promotion comparison must use identical
    labeled games and preserve existing gain/floor/window policy. Missing legacy

@@ -484,18 +484,12 @@ class MLBModelTrainer:
         X_train = X_train.replace([np.inf, -np.inf], np.nan)
         X_val = X_val.replace([np.inf, -np.inf], np.nan)
 
-        # Keep early stopping, calibration and final evaluation disjoint.
-        val_game_dates = games_df.set_index("game_id")["game_date"]
-        val_dates = val_game_dates.loc[X_val.index].sort_values(kind="stable")
-        val_es_cutoff = int(len(val_dates) * 0.6)
-        val_cal_cutoff = val_es_cutoff + (len(val_dates) - val_es_cutoff) // 2
-        if not 0 < val_es_cutoff < val_cal_cutoff < len(val_dates):
-            raise ValueError(
-                "Sports validation needs separate early-stop, calibration and evaluation rows"
-            )
-        val_es_ids = val_dates.iloc[:val_es_cutoff].index
-        val_cal_ids = val_dates.iloc[val_es_cutoff:val_cal_cutoff].index
-        val_eval_ids = val_dates.iloc[val_cal_cutoff:].index
+        # Keep whole game dates in chronological ES, calibration and evaluation groups.
+        from sibyl.domains.shared.sports_validation import validation_partitions
+
+        partitions = validation_partitions(games_df, X_val.index, domain="mlb")
+        val_es_ids = partitions["early_stopping"]
+        val_cal_ids, val_eval_ids = partitions["calibration"], partitions["evaluation"]
         X_val_es, y_val_es = X_val.loc[val_es_ids], y_val.loc[val_es_ids]
         X_val_cal, y_val_cal = X_val.loc[val_cal_ids], y_val.loc[val_cal_ids]
         X_val_eval, y_val_eval = X_val.loc[val_eval_ids], y_val.loc[val_eval_ids]

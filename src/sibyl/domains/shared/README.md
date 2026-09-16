@@ -162,7 +162,9 @@ at inference time. Cross-row formulas have no supported single-game contract.
 
 Promotion verifies the saved evaluation rows and compares identical game IDs and
 labels using the static serving probabilities. Calibration and early-stopping
-rows cannot contribute to that evaluation. Legacy artifacts without this
+rows cannot contribute to that evaluation. `validation_partitions` keeps entire
+NFL season/week or MLB/NHL provider game-date groups together, with calibration
+strictly before final evaluation. Legacy artifacts without this
 evidence require an offline evaluation or refit before they can pass the gate;
 the gate does not invent evidence or discard a historical floor. These checks do
 not certify optional runtime Bayesian or adaptive-calibration layers.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,68 @@ from sibyl.domains.shared.sports_artifacts import load_sports_artifact, mean_win
 
 VALIDATION_FILE = "sports_validation.json"
 PREDICTION_CONTRACT = "home_moneyline_yes:raw_mean_then_beta_then_clip_0.01_0.99:v1"
+
+
+def validation_partitions(
+    games: pd.DataFrame, game_ids: pd.Index, *, domain: str
+) -> dict[str, pd.Index]:
+    """Keep whole provider date/week groups in chronological partitions.
+
+    NFL's query provides season/week, so an entire week is indivisible.
+    MLB/NHL game_date is a provider civil-date label, not a kickoff instant:
+    accept date labels/naive midnight representations and refuse timestamps
+    requiring a calendar conversion. Approximate row fractions never split a
+    group. Calibration always precedes final evaluation.
+    """
+    indexed = games.set_index("game_id", verify_integrity=True).loc[game_ids]
+    if not game_ids.is_unique:
+        raise ValueError("validation game IDs must be unique")
+    groups: dict[Any, list[Any]] = {}
+    if domain == "nfl":
+        for game_id, row in indexed.iterrows():
+            season, week = row["season"], row["week"]
+            if (
+                pd.isna(season)
+                or pd.isna(week)
+                or int(season) != season
+                or int(week) != week
+                or season <= 0
+                or week <= 0
+            ):
+                raise ValueError("NFL validation requires valid season/week groups")
+            groups.setdefault((int(season), int(week)), []).append(game_id)
+        names, targets = ["calibration", "evaluation"], [0.4]
+    elif domain in {"mlb", "nhl"}:
+        for game_id, value in indexed["game_date"].items():
+            if pd.isna(value) or not isinstance(value, (str, date, np.datetime64)):
+                raise ValueError("sports validation requires provider game-date labels")
+            stamp = pd.Timestamp(value)
+            if pd.isna(stamp) or stamp.tzinfo is not None or stamp != stamp.normalize():
+                raise ValueError("game_date requires a date-only provider calendar label")
+            groups.setdefault(stamp, []).append(game_id)
+        names, targets = ["early_stopping", "calibration", "evaluation"], [0.6, 0.8]
+    else:
+        raise ValueError(f"unsupported sports validation domain: {domain}")
+    ordered = [groups[key] for key in sorted(groups)]
+    if len(ordered) < len(names):
+        raise ValueError("sports validation needs distinct date/week groups for each partition")
+    ends = [0, *np.cumsum([len(group) for group in ordered]).tolist()]
+    cuts = [0]
+    for offset, target in enumerate(targets):
+        # Leave at least one complete group for every remaining partition.
+        last = len(ordered) - (len(targets) - offset)
+        cuts.append(
+            min(
+                range(cuts[-1] + 1, last + 1),
+                key=lambda boundary: abs(ends[boundary] - len(game_ids) * target),
+            )
+        )
+    cuts.append(len(ordered))
+    flat = [game_id for group in ordered for game_id in group]
+    return {
+        name: pd.Index(flat[ends[start] : ends[end]], name=game_ids.name)
+        for name, start, end in zip(names, cuts, cuts[1:])
+    }
 
 
 def validation_evidence(

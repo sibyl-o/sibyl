@@ -51,7 +51,7 @@ def trained(tmp_path, monkeypatch):
 
 def test_calibrators_fit_the_exact_saved_five_member_score(trained):
     path, features, members = trained
-    calibration_rows = features.iloc[104:]
+    calibration_rows = features.iloc[80:96]
     expected = np.mean([m.predict_proba(calibration_rows)[:, 1] for m in members], axis=0)
     saved = json.loads((path / "venn_abers.json").read_text())
     np.testing.assert_allclose(sorted(saved["scores"]), sorted(expected), atol=1e-7)
@@ -76,6 +76,7 @@ def test_fit_save_load_serve_uses_the_same_calibrated_score(trained):
         row = features.iloc[[idx]]
         model._feature_extractor = SimpleNamespace(extract=lambda *a, **k: row.iloc[0].to_dict())
         expected = beta.transform(float(np.mean([m.predict_proba(row)[0, 1] for m in members])))
+        expected = float(np.clip(expected, 0.01, 0.99))
         result = model.predict_full("KXNFLGAME-24SEP08DENKC-KC", meta, week=1)
         assert result["confidence"] > 0
         assert result["probability"] == pytest.approx(expected, abs=1e-7)
@@ -125,10 +126,10 @@ def test_evaluation_evidence_excludes_calibration_and_uses_served_transform(trai
     path, features, members = trained
     evidence = json.loads((path / "sports_validation.json").read_text())
     assert set(evidence["game_ids"]).isdisjoint(evidence["excluded_game_ids"])
-    assert evidence["game_ids"] == [str(i) for i in range(80, 104)]
+    assert evidence["game_ids"] == [str(i) for i in range(96, 120)]
     beta = BetaCalibrator.load(path / "beta_cal.json")
     raw = np.mean(
-        [m.predict_proba(features.iloc[80:104])[:, 1].astype(float) for m in members], axis=0
+        [m.predict_proba(features.iloc[96:120])[:, 1].astype(float) for m in members], axis=0
     )
     expected = np.clip([beta.transform(float(p)) for p in raw], 0.01, 0.99)
     np.testing.assert_allclose(evidence["probabilities"], expected)

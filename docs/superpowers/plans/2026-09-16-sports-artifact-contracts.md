@@ -43,6 +43,9 @@ trainer and promotion tests, audit report.
 - [x] Prove the current calibration/evaluation overlap using disjoint game IDs.
 - [x] Produce metrics only on a separate evaluation partition after the static
   serving transform; save exact game IDs, labels, probabilities and exclusions.
+- [x] Address root review R1 at a0b337cf: calibration precedes evaluation, with
+  intact NFL season/week and MLB/NHL provider game-date groups. Real-fit
+  regressions verify the saved calibration scores and strictly later holdout.
 - [x] Require common labeled evaluation evidence when comparing saved artifacts;
   refuse missing or incompatible evidence without lowering existing floors.
 - [x] Test same-game comparisons, differing game sets/labels, tampered artifacts,
