@@ -1,8 +1,27 @@
 """#1881 — the sleeve books an increment at the INCREMENT's price, not the
 venue's cumulative average.
 
-Every test here is red on the pre-fix ledger. The two headline cases are the
-issue's own worked examples, asserted on the exact numbers it reports.
+MEASURED against the pre-fix ledger (main's ``options_sleeve.py`` copied over
+this tree, one run): **21 of these 28 are red, 7 are green.** The file docstring
+used to claim all of them were red; it was not true and the count is now the
+claim. The 7 green ones are REGRESSION PINS, not proofs of the fix — they assert
+behaviour #1881 deliberately preserves, so a future reader who "simplifies" them
+away loses the guarantee that the 99% case did not move:
+
+    test_a_single_print_is_byte_identical_to_the_old_arithmetic
+    test_first_print_of_one_contract_has_book_qty_one
+    test_entry_level_regressing_fill_books_nothing
+    test_nbbo_mid_is_a_per_entry_reference_not_a_running_average
+    test_multi_leg_limit_price_is_a_per_entry_reference
+    test_a_mid_booked_contract_is_not_restated_by_a_later_cumulative_average
+    test_a_leg_that_regresses_beside_a_leg_that_progresses_keeps_its_high_water
+
+(The last two are green pre-fix because the defect they pin is one this PR
+itself introduced and then removed, and because the high-water line they cover
+predates the PR.)
+
+The two headline cases are the issue's own worked examples, asserted on the
+exact numbers it reports.
 """
 
 import json
