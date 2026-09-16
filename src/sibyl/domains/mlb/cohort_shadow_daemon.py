@@ -165,6 +165,8 @@ class MLBCohortShadowDaemon:
             base.setdefault("side", c.get("side", "yes"))
             base.setdefault("price_cents", int(c.get("price_cents", 0)))
             base.setdefault("edge_cents", int(c.get("edge_cents", 0)))
+            if "is_home" in c:
+                base["is_home"] = c["is_home"]
 
             self._runner.record_contract(
                 contract_id=contract_id,

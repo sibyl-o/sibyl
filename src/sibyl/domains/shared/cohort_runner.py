@@ -275,7 +275,8 @@ class TabularCohortShadowRunner:
             ``edge_cents``, optional ``confidence`` + ``quantity`` +
             ``meta_prob`` + ``metadata``. The runner clones these per
             predictor and overrides ``model_prob`` with the predictor's
-            output.
+            output. Sports callers supply ``is_home`` to project a home-win
+            output onto the contract's named team before converting to side.
         strategy
             Free-text strategy label written into the decision row
             (e.g. ``"nfl_cohort_shadow"``).
@@ -293,7 +294,7 @@ class TabularCohortShadowRunner:
             for model_id, predictor in self._predictors.items():
                 arch = predictor.architecture
                 feature_dict = features.get(model_id)
-                if feature_dict is None:
+                if not feature_dict:
                     self.stats.rows_skipped += 1
                     results.append(
                         CohortRecordResult(
@@ -349,7 +350,7 @@ class TabularCohortShadowRunner:
                     CohortRecordResult(
                         model_id=model_id,
                         architecture=arch,
-                        probability=prediction.probability,
+                        probability=signal.metadata.get("forecast_prob", signal.model_prob),
                         recorded=ok,
                         reason="" if ok else "ledger_write_failed",
                     )
@@ -447,13 +448,24 @@ class TabularCohortShadowRunner:
             side = Side(side.lower())
         meta = dict(base.get("metadata") or {})
         meta.update(prediction.metadata)
+        probability = float(prediction.probability)
+        if self.domain in {"nfl", "mlb", "nhl"} and isinstance(base.get("is_home"), bool):
+            # Cohort artifacts predict HOME wins. Both ledgers score P(contract
+            # YES), while Signal.model_prob follows the selected order side.
+            # Preserve the YES forecast explicitly so NO cannot invert scoring.
+            if not base["is_home"]:
+                probability = 1.0 - probability
+            meta["forecast_prob"] = probability
+            meta["is_home"] = base["is_home"]
+            if side == Side.NO:
+                probability = 1.0 - probability
         return Signal(
             contract_id=contract_id,
             side=side,
             quantity=int(base.get("quantity") or 0),
             price_cents=int(base.get("price_cents") or 0),
             edge_cents=int(base.get("edge_cents") or 0),
-            model_prob=float(prediction.probability),
+            model_prob=probability,
             confidence=float(base.get("confidence") or prediction.probability),
             strategy=strategy,
             domain=self.domain,

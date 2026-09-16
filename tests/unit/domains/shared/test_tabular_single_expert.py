@@ -98,15 +98,44 @@ class TestXGBoostPath:
         assert result.metadata["domain"] == "nfl"
         assert result.metadata["cohort_version"] == "v1"
 
-    def test_xgboost_missing_features_zero_filled(self, tmp_path: Path) -> None:
+    def test_xgboost_starved_features_refused(self, tmp_path: Path) -> None:
         pytest.importorskip("xgboost")
         _write_xgboost_artifacts(tmp_path / "nfl_v3_test", ["a", "b", "c"])
         pred = TabularSingleExpertPredictor(
             model_id="nfl_v3_test", domain="nfl", models_root=tmp_path
         )
-        # Provide only 'a' — b & c should be zero-filled, no exception.
-        result = pred.predict({"a": 0.5})
-        assert 0.0 <= result.probability <= 1.0
+        # The production sports guard refuses >30% absent trained inputs.
+        with pytest.raises(ValueError, match="starved"):
+            pred.predict({"a": 0.5})
+
+    def test_xgboost_missing_column_is_nan_but_real_zero_is_preserved(self, tmp_path: Path):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        _write_xgboost_artifacts(tmp_path / "nfl_fixture", ["a", "b", "c", "d"])
+        pred = TabularSingleExpertPredictor(
+            model_id="nfl_fixture", domain="nfl", models_root=tmp_path
+        )
+        pred._model = Mock()
+        pred._model.predict_proba.return_value = np.array([[0.3, 0.7]])
+        assert pred.predict({"a": 0.0, "c": 2.0, "d": 3.0}).probability == 0.7
+        vector = pred._model.predict_proba.call_args.args[0]
+        assert vector[0, 0] == 0.0
+        assert np.isnan(vector[0, 1])
+
+    @pytest.mark.parametrize("value", [None, float("nan"), float("inf")])
+    def test_xgboost_unusable_values_refused(self, tmp_path: Path, value):
+        from unittest.mock import Mock
+
+        _write_xgboost_artifacts(tmp_path / "nfl_fixture", ["a", "b"])
+        pred = TabularSingleExpertPredictor(
+            model_id="nfl_fixture", domain="nfl", models_root=tmp_path
+        )
+        pred._model = Mock()
+        with pytest.raises(ValueError, match="starved"):
+            pred.predict({"a": 1.0, "b": value})
+        pred._model.predict_proba.assert_not_called()
 
     def test_xgboost_missing_artifact_raises(self, tmp_path: Path) -> None:
         (tmp_path / "nfl_v3_empty").mkdir()

@@ -125,9 +125,10 @@ def _build_live_io():  # type: ignore[no-untyped-def]
     log = logging.getLogger("nfl_cohort_shadow.io")
 
     try:
-        from sibyl.db import get_db
+        from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
         from sibyl.domains.nfl.features.extractor import NFLFeatureExtractor
         from sibyl.domains.nfl.market_scanner import NFLMarketScanner
+        from sibyl.domains.nfl.season_week import Unresolved, resolve_season_week
         from sibyl.exchanges.kalshi.auth import KalshiAuth
         from sibyl.exchanges.kalshi.client import KalshiClient
 
@@ -137,7 +138,8 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         auth = KalshiAuth.from_env()
         client = KalshiClient(auth=auth)
         scanner = NFLMarketScanner(client=client)
-        extractor = NFLFeatureExtractor(db=get_db())
+        db = NFLDatabase(NFLDatabaseConfig.from_env())
+        extractor = NFLFeatureExtractor(db=db)
     except Exception as exc:  # noqa: BLE001
         log.warning(
             "live IO unavailable (%s) — daemon will idle (empty contract list per cycle). "
@@ -158,8 +160,8 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         # NFLMarketScanner.scan() is async — wrap with asyncio.run for
         # the sync daemon loop. The scanner returns a ScanSummary with
         # .markets (list[ScanResult]); each has a .parsed
-        # ContractMetadata sidecar with home_team / away_team / season /
-        # week when the NFL parser recognized the ticker.
+        # ContractMetadata.extra carries matchup/date. Resolve its schedule
+        # address exactly as production does; the ticker has no NFL week.
         try:
             summary = asyncio.run(scanner.scan(status="open"))
         except Exception:  # noqa: BLE001 — daemon.cycle() also catches, but log here for visibility
@@ -169,29 +171,28 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         rows: list[dict] = []
         for m in summary.markets:
             parsed = getattr(m, "parsed", None)
-            if parsed is None:
-                continue  # parser couldn't recognize this ticker at all
-            home = getattr(parsed, "home_team", "") or ""
-            away = getattr(parsed, "away_team", "") or ""
-            season = int(getattr(parsed, "season", 0) or 0)
-            week = int(getattr(parsed, "week", 0) or 0)
-            # Skip futures + season-long markets (MVP, Super Bowl, AFC/NFC
-            # winner, division champion, prepack parlays). The NFL parser
-            # currently populates ContractMetadata with empty strings +
-            # zeros for those tickers rather than returning None, so
-            # filter here on the four game-level fields rather than
-            # relying on parser-level None — observed on gmk 2026-05-18:
-            # 231 KXNFLMVP-* rows landed in validator_decisions.jsonl
-            # before this filter, all with home="" and season=0.
-            if not home or not away or season == 0 or week == 0:
+            if parsed is None or parsed.contract_type != "moneyline":
+                continue  # These predictors estimate home wins, never totals/futures.
+            extra = parsed.extra
+            if not isinstance(extra.get("is_home"), bool):
+                continue
+            resolved = resolve_season_week(
+                db,
+                home_team=extra.get("home_team", ""),
+                away_team=extra.get("away_team", ""),
+                game_date=extra.get("game_date"),
+            )
+            if isinstance(resolved, Unresolved):
+                log.warning("nfl cohort skipping %s: %s", m.ticker, resolved.value)
                 continue
             rows.append(
                 {
                     "contract_id": getattr(m, "ticker", ""),
-                    "home_team": home,
-                    "away_team": away,
-                    "season": season,
-                    "week": week,
+                    "home_team": resolved.home_team,
+                    "away_team": resolved.away_team,
+                    "season": resolved.season,
+                    "week": resolved.week,
+                    "is_home": extra["is_home"],
                     # Mid of yes_bid/yes_ask as the price; YES side default.
                     "price_cents": int(
                         (int(getattr(m, "yes_bid", 0)) + int(getattr(m, "yes_ask", 0))) // 2

@@ -71,20 +71,22 @@ def main(argv: list[str] | None = None) -> int:
 
 def _build_live_io():  # type: ignore[no-untyped-def]
     import logging
+    from typing import cast
 
     log = logging.getLogger("nhl_cohort_shadow.io")
 
     try:
-        from sibyl.db import get_db
-        from sibyl.domains.nhl.features.extractor import NHLFeatureExtractor
         from sibyl.domains.nhl.market_scanner import NHLMarketScanner
+        from sibyl.domains.nhl.model import NHLPredictionModel
+        from sibyl.domains.nhl.plugin import NHLDomainPlugin
         from sibyl.exchanges.kalshi.auth import KalshiAuth
         from sibyl.exchanges.kalshi.client import KalshiClient
 
         auth = KalshiAuth.from_env()
         client = KalshiClient(auth=auth)
         scanner = NHLMarketScanner(client=client)
-        extractor = NHLFeatureExtractor(db=get_db())
+        plugin = NHLDomainPlugin()
+        feature_model = cast(NHLPredictionModel, plugin.get_model())
     except Exception as exc:  # noqa: BLE001
         log.warning(
             "live IO unavailable (%s) — nhl cohort daemon will idle. "
@@ -112,20 +114,19 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         rows: list[dict] = []
         for m in summary.markets:
             parsed = getattr(m, "parsed", None)
-            if parsed is None:
+            if parsed is None or parsed.contract_type != "moneyline":
                 continue
-            game = {
-                "home_team": getattr(parsed, "home_team", "") or "",
-                "away_team": getattr(parsed, "away_team", "") or "",
-                "game_date": getattr(parsed, "game_date", "") or "",
-                "season": int(getattr(parsed, "season", 0) or 0),
-            }
-            if not game["home_team"] or not game["away_team"] or game["season"] == 0:
+            game = dict(parsed.extra)
+            if not all(game.get(key) for key in ("home_team", "away_team", "season", "game_date")):
                 continue
+            if not isinstance(game.get("is_home"), bool):
+                continue
+            game["contract_id"] = parsed.raw_id
             rows.append(
                 {
                     "contract_id": getattr(m, "ticker", ""),
                     "game": game,
+                    "is_home": game["is_home"],
                     "price_cents": int(
                         (int(getattr(m, "yes_bid", 0)) + int(getattr(m, "yes_ask", 0))) // 2
                     ),
@@ -136,12 +137,15 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         return rows
 
     def _extract(game: dict) -> dict[str, float]:
-        try:
-            result = extractor.extract(game)
-        except Exception:  # noqa: BLE001
-            log.debug("nhl extract failed", exc_info=True)
-            return {}
-        return {k: float(v) for k, v in result.items() if v is not None}
+        metadata = plugin.get_parser().parse(game["contract_id"])
+        if metadata is None:
+            raise ValueError("unrecognized nhl cohort contract")
+        context = plugin.get_prediction_context(metadata)
+        games_df = context.get("games_df")
+        if games_df is None or games_df.empty:
+            raise ValueError("nhl cohort has no game history")
+        result = feature_model._extract_features(game, context)
+        return {k: float(v) if v is not None else float("nan") for k, v in result.items()}
 
     return _scan, _extract
 

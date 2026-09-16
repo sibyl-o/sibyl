@@ -256,7 +256,9 @@ class TabularSingleExpertPredictor:
         features
             Feature name → value dict for this row. Caller is
             responsible for producing every feature the trained model
-            expects; missing features are zero-filled with a warning.
+            expects. XGBoost receives NaN for missing inputs, as in sports
+            training/serving, and refuses vectors below the shared feature
+            availability floor.
 
         Returns
         -------
@@ -286,11 +288,17 @@ class TabularSingleExpertPredictor:
     def _predict_xgboost(self, features: dict[str, float]) -> float:
         import numpy as np
 
+        from sibyl.domains.shared.starvation_guard import is_starved
+
         ordered = self._feature_names or sorted(features.keys())
         vector = np.array(
-            [[float(features.get(name, 0.0)) for name in ordered]],
+            [[features.get(name, np.nan) for name in ordered]],
             dtype=np.float32,
         )
+        vector[~np.isfinite(vector)] = np.nan
+        starved, nan_ratio = is_starved(vector)
+        if starved:
+            raise ValueError(f"{self.model_id} feature vector is starved ({nan_ratio:.0%} missing)")
         try:
             probs = self._model.predict_proba(vector)
         except Exception as exc:  # noqa: BLE001
