@@ -2442,7 +2442,10 @@ class LiveTrader:
             # no-orderbook path, typically a permissive default for futures
             # where the orderbook abstraction doesn't fit IBKR semantics).
             result = self._risk_manager.check_signal(
-                signal, positions=positions or [], orderbook=None
+                signal,
+                positions=positions or [],
+                orderbook=None,
+                features=self._signal_features(signal),
             )
 
             # Audit: log risk check result
@@ -2586,16 +2589,9 @@ class LiveTrader:
                 logger.debug("Audit market snapshot failed", exc_info=True)
 
         # Use strategy selector (bandit) if available, else primary strategy
+        # Strategy composition owns arm selection and lifecycles. Keeping the
+        # outer wrapper here preserves domain preparation (e.g. weather feeds).
         active_strategy = self._strategy
-        if self._strategy_selector is not None:
-            try:
-                selector_ctx = self._build_selector_context(md, ob)
-                selected = self._strategy_selector.select(context=selector_ctx)
-                if selected is not None:
-                    active_strategy = selected
-            except Exception:
-                logger.debug("Strategy selector failed, using primary", exc_info=True)
-
         signals = await active_strategy.on_market_data(
             contract_id,
             md,
@@ -2623,7 +2619,9 @@ class LiveTrader:
         for pair_id, pair_legs in _arb_pair_groups.items():
             all_ok = True
             for leg in pair_legs:
-                r = self._risk_manager.check_signal(leg, positions=positions, orderbook=ob)
+                r = self._risk_manager.check_signal(
+                    leg, positions=positions, orderbook=ob, features=self._signal_features(leg)
+                )
                 if not r.approved:
                     all_ok = False
                     break
@@ -2770,7 +2768,9 @@ class LiveTrader:
 
             # Risk check (includes liquidity gate via order book)
             # Reuse positions fetched above to avoid TOCTOU race
-            result = self._risk_manager.check_signal(signal, positions=positions, orderbook=ob)
+            result = self._risk_manager.check_signal(
+                signal, positions=positions, orderbook=ob, features=self._signal_features(signal)
+            )
 
             # Cache state-bound rejections so the next cycle short-circuits.
             # Excluded layers (kill_switch, liquidity) per the rationale above.
@@ -3558,6 +3558,13 @@ class LiveTrader:
         # Notify strategy (fire-and-forget async)
         try:
             loop = asyncio.get_running_loop()
+            if self._strategy_selector is not None:
+                arm = signal.metadata.get("contextual_arm")
+                context = signal.metadata.get("contextual_context")
+                if isinstance(arm, str) and isinstance(context, dict):
+                    self._strategy_selector.record_trade_with_context(
+                        signal.contract_id, arm, context
+                    )
             task = loop.create_task(
                 self._strategy.on_fill(
                     order.contract_id,
@@ -7077,6 +7084,18 @@ class LiveTrader:
             if regime is not None:
                 return int(regime)
         return 1  # default: neutral
+
+    def _signal_features(self, signal: Signal) -> dict[str, float] | None:
+        """Read the frozen prediction vector; never refresh model state at risk time."""
+        metadata = signal.metadata or {}
+        if not signal.domain:
+            signal.domain = (
+                metadata.get("prediction_domain", "")
+                or self._ledger_domain_for(signal.contract_id)
+                or ""
+            )
+        features = metadata.get("prediction_features")
+        return dict(features) if isinstance(features, dict) else None
 
     def _build_selector_context(
         self,

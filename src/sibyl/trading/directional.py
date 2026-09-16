@@ -1695,6 +1695,10 @@ class DirectionalStrategy(TradingStrategy):
             "top_features": out.get("top_features", {}),
         }
 
+        if isinstance(out.get("features"), dict):
+            meta["prediction_features"] = dict(out["features"])
+        meta["prediction_domain"] = out.get("domain", "")
+
         # Enrich with cross-exchange data when available
         if contract_id and self._contract_registry is not None:
             entry = self._contract_registry.get_by_exchange_id(contract_id)
@@ -1744,6 +1748,10 @@ class DirectionalStrategy(TradingStrategy):
                 domain_ctx = plugin.get_prediction_context(metadata) if plugin else {}
                 context = {**self._context, **domain_ctx}
                 result = model.predict_full(contract_id, metadata, **context)
+                result = {**result, "domain": metadata.domain}
+                snapshot = result.get("features", result.get("_features"))
+                if isinstance(snapshot, dict):
+                    result["features"] = dict(snapshot)
 
                 # Phase-1 shadow forecaster (ADR-023 Option B): run the domain's
                 # shadow_production model on the IDENTICAL context object built

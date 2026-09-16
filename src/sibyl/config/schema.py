@@ -430,6 +430,8 @@ class ContextualBanditStrategyConfig:
     """Contextual bandit strategy selector parameters."""
 
     enabled: bool = False  # Off by default (requires market data)
+    # Additional opt-in arms. Empty means the primary strategy alone.
+    strategy_names: list[str] = field(default_factory=list)
     alpha: float = 1.0
     context_dim: int = 7
     fallback_to_thompson: bool = True

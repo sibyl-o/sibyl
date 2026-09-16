@@ -241,6 +241,23 @@ class RiskManager:
             psi_monitor=psi_monitor,
             online_selector=online_selector,
         )
+        # Factory groups carry their domain; never apply another domain's
+        # requirements or drift distribution to this prediction.
+        from dataclasses import replace
+
+        self._domain_health_checkers = {
+            name: FeatureHealthChecker(
+                replace(self.config.health_config, block_on_low_count=False),
+                feature_groups={
+                    k: v
+                    for k, v in (feature_groups or {}).items()
+                    if v.get("domain") == name or not v.get("domain")
+                },
+            )
+            for name in {v["domain"] for v in (feature_groups or {}).values() if v.get("domain")}
+        }
+        self._last_health_scope: tuple[str, str] | None = None
+        self._last_health_features: str | None = None
         self._last_health_result: HealthCheckResult | None = None
         self._last_health_check_time: float | None = None  # monotonic seconds
 
@@ -950,14 +967,9 @@ class RiskManager:
     ) -> RiskCheckResult | None:
         """Layer 4: Verify feature pipeline is healthy.
 
-        Cache-first design (May 2 audit P1.6): TTL is checked BEFORE
-        running the full PSI/PCA/AE pipeline. Pre-fix, this method ran
-        the full health check on every call where features were
-        provided — i.e. on every signal in every cycle, ignoring the
-        cache entirely. With 50 contracts/cycle that meant 50 PSI
-        computations per cycle. Now: a fresh cached result short-
-        circuits the work and we only refresh when the cache has
-        expired (or no cache exists yet).
+        Cache only within one contract/domain and an unchanged feature vector.
+        Domain-specific critical groups replace the legacy NFL-sized total-count
+        rule. Missing features cannot borrow another contract's healthy result.
 
         Returns RiskCheckResult if blocked, None if passed.
         """
@@ -983,10 +995,26 @@ class RiskManager:
         except Exception:  # noqa: BLE001 — a shadow-counter fault must NOT fail-closed into the score path
             logger.warning("feature_starvation gate check failed (continuing)", exc_info=True)
 
+        if features is None and not self._health_checker._feature_groups:
+            return None  # Explicit no-feature opt-out; no cached approval needed.
+        scope = (signal.domain, signal.contract_id)
+        # repr preserves NaN/inf and absent values; no cleaning may hide missing
+        # data before the health checker sees it.
+        fingerprint = repr(sorted(features.items())) if features is not None else None
+        if self._domain_health_checkers and signal.domain not in self._domain_health_checkers:
+            return RiskCheckResult(
+                approved=False,
+                signal=signal,
+                layer="feature_health",
+                reason="Feature health: no requirements for prediction domain",
+                original_quantity=signal.quantity,
+            )
         ttl_s = self.config.health_check_cache_seconds
         now = time.monotonic()
         cache_fresh = (
             self._last_health_result is not None
+            and scope == self._last_health_scope
+            and fingerprint == self._last_health_features
             and self._last_health_check_time is not None
             and (now - self._last_health_check_time) <= ttl_s
         )
@@ -998,7 +1026,9 @@ class RiskManager:
 
         # Cache miss or stale → need to refresh.
         if features is not None:
-            self._run_health_check(features)
+            self._run_health_check(features, domain=signal.domain)
+            self._last_health_scope = scope
+            self._last_health_features = fingerprint
             return self._evaluate_cached_health(signal)
 
         # No features available to refresh with — handle stale + first-run
@@ -1052,10 +1082,11 @@ class RiskManager:
             )
         return None
 
-    def _run_health_check(self, features: dict[str, float]) -> None:
+    def _run_health_check(self, features: dict[str, float], *, domain: str = "") -> None:
         """Execute a feature health check and cache the result."""
         with log_timing(logger, "health_check"):
-            self._last_health_result = self._health_checker.check_features(features)
+            checker = self._domain_health_checkers.get(domain, self._health_checker)
+            self._last_health_result = checker.check_features(features)
         self._last_health_check_time = time.monotonic()
 
     def _check_kill_switch(self, signal: Signal) -> RiskCheckResult | None:

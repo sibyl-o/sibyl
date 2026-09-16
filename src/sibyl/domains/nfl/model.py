@@ -503,6 +503,7 @@ class NFLPredictionModel(PredictionModel):
                 "prob_lower": prob_lower,
                 "prob_upper": prob_upper,
                 "drift_scale": drift_scale_for(self._psi_monitor, features),
+                "features": dict(features),
                 "home_spread": round(home_spread, 1),
                 "total_points": round(total_points, 1),
                 "home_win_probability": round(home_win_prob, 3),

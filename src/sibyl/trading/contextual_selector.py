@@ -165,6 +165,7 @@ class ContextualStrategySelector(ThompsonStrategySelector):
         self._linucb_arms: dict[str, LinUCBArm] = {}
         # Maps contract_id -> context dict for deferred LinUCB settlement updates.
         self._contract_context: dict[str, dict[str, float]] = {}
+        self._ambiguous_contracts: set[str] = set()
 
         if linucb_arms is not None:
             for arm in linucb_arms:
@@ -274,6 +275,17 @@ class ContextualStrategySelector(ThompsonStrategySelector):
         LinUCB update if context was stored for this contract via
         :meth:`record_trade_with_context`.
         """
+        # One contract-level PnL cannot be attributed to two filled arms.
+        # Keep such rewards unscored instead of assigning the entire book to the
+        # last fill. Measurement-only events are not execution rewards.
+        contract_id = getattr(event, "contract_id", "")
+        if getattr(event, "measurement_only", False):
+            return
+        if contract_id in self._ambiguous_contracts:
+            self._ambiguous_contracts.discard(contract_id)
+            self._contract_context.pop(contract_id, None)
+            self._contract_strategy.pop(contract_id, None)
+            return
         # Read context and strategy name BEFORE calling super(), because
         # the parent's on_settlement() pops contract_id from
         # _contract_strategy.
@@ -310,8 +322,13 @@ class ContextualStrategySelector(ThompsonStrategySelector):
         stores the context dict so that :meth:`on_settlement` can perform
         a deferred LinUCB update.
         """
+        previous = self._contract_strategy.get(contract_id)
+        if previous is not None and previous != strategy_name:
+            self._ambiguous_contracts.add(contract_id)
+            self._contract_context.pop(contract_id, None)
+            return
         self.record_trade(contract_id, strategy_name)
-        self._contract_context[contract_id] = context
+        self._contract_context.setdefault(contract_id, dict(context))
 
     # -- Persistence ----------------------------------------------------------
 

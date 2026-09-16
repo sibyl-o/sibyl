@@ -793,6 +793,24 @@ class TestStrategySelector:
         selector = trader._strategy_selector
         assert "directional" in selector._arms
 
+    def test_selector_does_not_activate_unrequested_arms(self):
+        strategies = StrategyConfigs()
+        strategies.contextual_bandit = ContextualBanditStrategyConfig(enabled=True)
+        trader = create_live_trader(_cfg(strategies=strategies), paper=True, strategy="directional")
+        assert trader._strategy_selector.strategy_names == ["directional"]
+
+    def test_requested_arm_is_constructed_and_routed(self):
+        from sibyl.trading.contextual_router import ContextualStrategyRouter
+
+        strategies = StrategyConfigs()
+        strategies.contextual_bandit = ContextualBanditStrategyConfig(
+            enabled=True, strategy_names=["mean_reversion"]
+        )
+        trader = create_live_trader(_cfg(strategies=strategies), paper=True, strategy="directional")
+        assert isinstance(trader._strategy, ContextualStrategyRouter)
+        assert len(trader._strategy.strategies) == 2
+        assert callable(trader._strategy.context_provider)
+
 
 class TestPaperExecutorCostModel:
     """Tests for zero-slippage executor in paper mode."""

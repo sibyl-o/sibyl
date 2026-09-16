@@ -270,6 +270,13 @@ class HybridStrategy(TradingStrategy):
                     fair_value_cents,
                     market_price_cents,
                 )
+            for signal in signals:
+                signal.domain = contract_domain or ""
+                if isinstance(prediction.full_output.get("features"), dict):
+                    signal.metadata["prediction_features"] = dict(
+                        prediction.full_output["features"]
+                    )
+                signal.metadata["prediction_domain"] = signal.domain
             return signals
         else:
             self._mm.set_fair_value(contract_id, fair_value_cents, confidence)
@@ -281,6 +288,13 @@ class HybridStrategy(TradingStrategy):
             )
             if signals:
                 self._stats["mm_signals"] += len(signals)
+            for signal in signals:
+                signal.domain = contract_domain or ""
+                if isinstance(prediction.full_output.get("features"), dict):
+                    signal.metadata["prediction_features"] = dict(
+                        prediction.full_output["features"]
+                    )
+                signal.metadata["prediction_domain"] = signal.domain
             return signals
 
     async def on_fill(self, contract_id: str, side: str, price_cents: int, quantity: int) -> None:
@@ -323,6 +337,10 @@ class HybridStrategy(TradingStrategy):
                 domain_ctx = plugin.get_prediction_context(metadata) if plugin else {}
                 context = {**self._context, **domain_ctx}
                 result = model.predict_full(contract_id, metadata, **context)
+                result = {**result, "domain": metadata.domain}
+                snapshot = result.get("features", result.get("_features"))
+                if isinstance(snapshot, dict):
+                    result["features"] = dict(snapshot)
 
                 # Phase-1 shadow forecaster (ADR-023 Option B): mirror of
                 # DirectionalStrategy._get_prediction's hook — run the domain's

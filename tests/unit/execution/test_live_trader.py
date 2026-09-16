@@ -3974,3 +3974,25 @@ class TestCryptoBracketSettlement:
         trader = _make_bare_trader("PaperMarketClient", "paper")
         assert trader._crypto_event_expired([]) is True  # no rows → fetch + let Kalshi gate
         assert trader._crypto_event_expired([{"contract_id": "garbage"}]) is True  # unparseable
+
+
+async def test_market_risk_receives_prediction_snapshot():
+    sig = _make_signal(
+        metadata={"prediction_features": {"qbr_value": 2.0}, "prediction_domain": "nfl"}
+    )
+    trader, mocks = _make_trader(signals=[sig])
+    trader._cycle_signals = []
+    await trader._handle_market_data(sig.contract_id, _make_market_data(), _make_orderbook())
+    kwargs = mocks["risk_manager"].check_signal.call_args.kwargs
+    assert kwargs["features"] == {"qbr_value": 2.0}
+    assert sig.domain == "nfl"
+
+
+async def test_cycle_risk_receives_prediction_snapshot():
+    sig = _make_signal(
+        metadata={"prediction_features": {"rate_value": 2.0}, "prediction_domain": "economics"}
+    )
+    trader, mocks = _make_trader(signals=[sig])
+    trader._cycle_signals = []
+    await trader._process_cycle_signals([sig], [])
+    assert mocks["risk_manager"].check_signal.call_args.kwargs["features"] == {"rate_value": 2.0}

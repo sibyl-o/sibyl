@@ -442,6 +442,7 @@ class NHLPredictionModel(PredictionModel):
             "prob_lower": prob_lower,
             "prob_upper": prob_upper,
             "drift_scale": drift_scale_for(self._psi_monitor, features),
+            "features": dict(features),
         }
         if bayesian_prob is not None:
             result["bayesian_prob"] = round(bayesian_prob, 6)

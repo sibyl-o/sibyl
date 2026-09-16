@@ -955,6 +955,40 @@ def _wrap_with_mean_reversion(
     return ensemble
 
 
+def _create_contextual_strategy(
+    primary_name: str,
+    primary: TradingStrategy,
+    config: SibylConfig,
+    registry: DomainRegistry,
+) -> tuple[TradingStrategy, Any]:
+    """Construct only explicitly requested tick-driven arms; fail on bad config."""
+    cfg = config.strategies.contextual_bandit
+    if not cfg.enabled:
+        return primary, None
+    from sibyl.trading.contextual_router import ContextualStrategyRouter
+    from sibyl.trading.contextual_selector import ContextualBanditConfig, ContextualStrategySelector
+
+    allowed = {"directional", "market_maker", "hybrid", "longshot_fader", "mean_reversion"}
+    names = [primary_name, *cfg.strategy_names]
+    if any(name not in allowed for name in names) or config.strategies.equities_value.enabled:
+        raise ValueError("contextual bandit requires explicitly configured tick-driven arms")
+    if len(names) != len(set(names)):
+        raise ValueError("contextual bandit has duplicate strategy names")
+    arms = {primary_name: primary}
+    for name in cfg.strategy_names:
+        arms[name] = create_strategy(name, config, registry=registry, _skip_ensemble_wrap=True)
+    selector = ContextualStrategySelector(
+        names,
+        config=ContextualBanditConfig(
+            alpha=cfg.alpha,
+            context_dim=cfg.context_dim,
+            fallback_to_thompson=cfg.fallback_to_thompson,
+            min_context_updates=cfg.min_context_updates,
+        ),
+    )
+    return ContextualStrategyRouter(arms, selector), selector
+
+
 def create_strategy(
     name: str,
     config: SibylConfig,
@@ -1478,8 +1512,11 @@ def _find_directional_config(strategy: Any) -> Any:
 
         if isinstance(strategy._config, DirectionalConfig):
             return strategy._config
-    if hasattr(strategy, "_strategies"):
-        for child in strategy._strategies:
+    children = getattr(strategy, "strategies", getattr(strategy, "_strategies", []))
+    if not children and hasattr(strategy, "_child"):
+        children = [strategy._child]
+    if children:
+        for child in children:
             result = _find_directional_config(child)
             if result is not None:
                 return result
@@ -2927,6 +2964,16 @@ def _wire_optional_modules(
 
     if strategy_selector is not None:
         trader._strategy_selector = strategy_selector
+        # Domain wrappers expose `_child`; preserve them while installing the
+        # context provider on the inner router.
+        from sibyl.trading.contextual_router import ContextualStrategyRouter
+
+        routed = trader._strategy
+        while not isinstance(routed, ContextualStrategyRouter) and hasattr(routed, "_child"):
+            routed = routed._child
+        if not isinstance(routed, ContextualStrategyRouter):
+            raise ValueError("contextual selector has no constructed router")
+        routed.context_provider = trader._build_selector_context
 
     if dd_predictor is not None:
         trader._drawdown_predictor = dd_predictor
@@ -3230,10 +3277,11 @@ def create_live_trader(
             domain_groups = plugin.get_feature_groups()
             for group_name, group_def in domain_groups.items():
                 # Prefix with domain name to avoid collisions across domains
-                feature_groups[f"{dname}_{group_name}"] = group_def
+                feature_groups[f"{dname}_{group_name}"] = {**group_def, "domain": dname}
 
     # Strategy (with registry)
     strat = create_strategy(strategy, config, registry=registry)
+    strat, strategy_selector = _create_contextual_strategy(strategy, strat, config, registry)
 
     # Weather feeder wrap: drive WeatherForecastService.refresh() each cycle.
     # Controlled by config.strategies.weather.use_forecast_feeder (default True).
@@ -3270,48 +3318,8 @@ def create_live_trader(
         registry=registry,
     )
 
-    # Strategy selector: contextual bandit (learns from settlements)
-    strategy_selector = None
-    bandit_cfg = config.strategies.contextual_bandit
-    if bandit_cfg.enabled:
-        try:
-            from sibyl.trading.contextual_selector import (
-                ContextualBanditConfig,
-                ContextualStrategySelector,
-            )
-
-            strategy_names = [strategy]  # Primary strategy always included
-            # Add other enabled strategies for multi-armed selection
-            for candidate in (
-                "directional",
-                "market_maker",
-                "hybrid",
-                "longshot_fader",
-                "mean_reversion",
-            ):
-                if candidate != strategy and candidate not in strategy_names:
-                    strategy_names.append(candidate)
-
-            cb_config = ContextualBanditConfig(
-                alpha=bandit_cfg.alpha,
-                context_dim=bandit_cfg.context_dim,
-                fallback_to_thompson=bandit_cfg.fallback_to_thompson,
-                min_context_updates=bandit_cfg.min_context_updates,
-            )
-            strategy_selector = ContextualStrategySelector(
-                strategy_names=strategy_names,
-                config=cb_config,
-            )
-            settlement_bus.subscribe(strategy_selector)
-            logger.info(
-                "Contextual strategy selector subscribed to settlement bus (strategies: %s)",
-                strategy_names,
-            )
-        except Exception:
-            logger.warning(
-                "Failed to create contextual strategy selector",
-                exc_info=True,
-            )
+    if strategy_selector is not None:
+        settlement_bus.subscribe(strategy_selector)
 
     # Subscribe Dirichlet stacker to settlement bus for online weight updates
     if "crypto" in domain_names:
