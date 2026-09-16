@@ -657,6 +657,35 @@ def _effective_tournament_model_id(domain: str | None, config: SibylConfig) -> s
     return configured
 
 
+def _served_model_paths(registry: DomainRegistry) -> dict[str, str]:
+    """Keep the selected paths available even if measurement lookup is offline."""
+    paths = {}
+    for domain in registry.registered_domains:
+        plugin = registry.get_plugin_by_name(domain)
+        path = getattr(plugin, "_model_dir", "")
+        paths[domain] = (
+            str(Path(path).resolve()) if path and path not in _REGISTRY_MODEL_DIR_SENTINELS else ""
+        )
+    return paths
+
+
+def _resolve_served_model_identities(
+    registry: DomainRegistry,
+) -> dict[str, tuple[str, int, str] | None]:
+    """Snapshot identity from each plugin's selected path, never a later label.
+
+    Pinned artifacts remain measurable even after losing a production label.
+    Unknown or ambiguous paths stay explicitly unresolved, preventing a
+    multi-domain trader from assigning its primary model to another domain.
+    """
+    from sibyl.models.registry import resolve_artifact_identity
+
+    return {
+        domain: resolve_artifact_identity(domain, path) if path else None
+        for domain, path in _served_model_paths(registry).items()
+    }
+
+
 def create_domain_plugin(
     domain: str,
     config: SibylConfig,
@@ -831,6 +860,9 @@ def create_domain_registry(
 
     Returns:
         A configured DomainRegistry.
+
+    Raises:
+        ValueError: A requested domain is unknown or cannot be configured.
     """
     registry = DomainRegistry()
 
@@ -839,16 +871,16 @@ def create_domain_registry(
         domains = [name for name, dcfg in config.domains.items() if dcfg.enabled]
 
     for domain_name in domains:
-        try:
-            plugin = create_domain_plugin(
-                domain_name,
-                config,
-                price_service=price_service,
-                data_store=data_store,
-            )
-            registry.register(plugin)
-        except ValueError:
-            logger.warning("Unknown domain %r, skipping", domain_name)
+        # A missing artifact, schema error, or live-independence violation is
+        # a startup failure. Silently dropping that domain leaves a partial
+        # trader running and misreports the actual cause as an unknown domain.
+        plugin = create_domain_plugin(
+            domain_name,
+            config,
+            price_service=price_service,
+            data_store=data_store,
+        )
+        registry.register(plugin)
 
     return registry
 
@@ -3640,6 +3672,8 @@ def create_live_trader(
         # ADR-021 PR-3b: @production model_id source for binary sports books that
         # have no [tournament] block (mlb/nhl). Sentinel-gated, fail-soft.
         production_model_id=_resolve_production_model_id(primary_domain, config),
+        domain_model_identities=_resolve_served_model_identities(registry),
+        domain_model_paths=_served_model_paths(registry),
         # Mid-band trade filter plumb-through ([trader.market_band_filter] →
         # LiveTraderConfig.market_band_filter_*). Same rationale as
         # reconciliation_escalation_threshold above: a TOML knob with no

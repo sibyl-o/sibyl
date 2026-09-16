@@ -20,6 +20,34 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def resolve_artifact_identity(domain: str, model_path: str) -> tuple[str, int, str] | None:
+    """Find one identity for a selected artifact, independent of registry status.
+
+    A loaded model can be pinned to a deprecated artifact. Following a production
+    label here would assign its predictions to different weights. Ambiguity and
+    outages fail soft; callers can retry without changing the selected path.
+    """
+    try:
+        path = Path(model_path).resolve()
+        matches = [
+            entry
+            for entry in ModelRegistry().list_all(domain=domain)
+            if entry.path and Path(entry.path).resolve() == path
+        ]
+        if len(matches) == 1:
+            entry = matches[0]
+            return entry.model_id, int(entry.version), entry.path
+        logger.warning(
+            "No unique measurement identity for %s artifact %s (%d registry matches)",
+            domain,
+            model_path,
+            len(matches),
+        )
+    except Exception:  # noqa: BLE001 — measurement failure must not block trading
+        logger.warning("Served-model identity unavailable for %s", domain, exc_info=True)
+    return None
+
+
 @dataclass
 class ModelEntry:
     """A single registered model with full metadata and metrics."""

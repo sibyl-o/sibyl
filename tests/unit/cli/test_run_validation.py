@@ -100,6 +100,27 @@ class TestDomainValidation:
         assert result.exit_code == 1
         assert "Invalid domain" in result.output
 
+    @pytest.mark.parametrize("value", ["nfl,weather", " nfl , weather "])
+    def test_domain_list_reaches_factory(self, monkeypatch, value):
+        from unittest.mock import Mock
+
+        factory = Mock(side_effect=RuntimeError("factory reached"))
+        monkeypatch.setattr("sibyl.cli.factory.create_live_trader", factory)
+        result = runner.invoke(app, ["run", "--domain", value, "--paper"])
+        assert "factory reached" in result.output
+        assert factory.call_args.kwargs["domain"] == "nfl,weather"
+
+    @pytest.mark.parametrize("value", ["nfl,bogus", "nfl,", ",weather", "nfl,,weather"])
+    def test_invalid_domain_list_never_reaches_factory(self, monkeypatch, value):
+        from unittest.mock import Mock
+
+        factory = Mock()
+        monkeypatch.setattr("sibyl.cli.factory.create_live_trader", factory)
+        result = runner.invoke(app, ["run", "--domain", value, "--paper"])
+        assert result.exit_code == 1
+        assert "Invalid domain" in result.output
+        factory.assert_not_called()
+
 
 class TestExchangeValidation:
     """Fix 2: Invalid exchange values are caught early."""

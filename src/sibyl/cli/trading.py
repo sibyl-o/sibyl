@@ -114,7 +114,13 @@ def run_impl(
 
     # Fix 2: Validate CLI option values
     _validate_option(strategy, VALID_STRATEGIES, "strategy")
-    _validate_option(domain, VALID_DOMAINS, "domain")
+    domain_names = [name.strip() for name in domain.split(",")]
+    if not all(domain_names):
+        console.print(f"[red]Invalid domain list: {domain!r} (empty member)[/]")
+        raise typer.Exit(1)
+    for name in domain_names:
+        _validate_option(name, VALID_DOMAINS, "domain")
+    domain = ",".join(domain_names)
     _validate_option(exchange, VALID_EXCHANGES, "exchange")
 
     # Fix 3: Detect incompatible flags

@@ -175,6 +175,143 @@ def _make_trader(
     return lt
 
 
+def test_domain_identity_does_not_inherit_primary_domain_model():
+    db = _FakeLedgerDb()
+    trader = _make_trader(db, tournament_model_id="crypto_v16b")
+    trader._config.domain_model_identities = {
+        "crypto": ("crypto_v16b", 1, "models/crypto_v16b"),
+        "economics": ("econ_pinned", 3, "models/econ_pinned"),
+    }
+    trader._record_alpha_prediction(_sig("KXFEDDECISION-26MAR-H0", domain="economics"))
+    assert len(db.rows) == 1
+    assert db.rows[0]["model_id"] == "econ_pinned"
+    assert db.rows[0]["model_version"] == 3
+
+
+def test_unresolved_domain_identity_cannot_borrow_another_domain_model():
+    db = _FakeLedgerDb()
+    trader = _make_trader(db, tournament_model_id="crypto_v16b")
+    trader._config.domain_model_identities = {"economics": None}
+    assert (
+        trader._record_alpha_prediction(_sig("KXFEDDECISION-26MAR-H0", domain="economics")) is None
+    )
+    assert db.rows == []
+
+
+def test_failed_identity_lookup_retries_after_registry_recovers(monkeypatch):
+    from unittest.mock import Mock
+
+    trader = _make_trader(_FakeLedgerDb())
+    trader._alpha_model_cache = {}
+    registry = Mock()
+    registry.get.side_effect = [None, SimpleNamespace(version=2, path="models/recovered")]
+    monkeypatch.setattr("sibyl.models.registry.ModelRegistry", lambda: registry)
+    assert trader._resolve_alpha_model_identity("recovered") == (None, None)
+    assert trader._resolve_alpha_model_identity("recovered") == (2, "models/recovered")
+
+
+def test_factory_identity_retries_selected_artifact_after_registry_recovers(monkeypatch):
+    from unittest.mock import Mock
+
+    db = _FakeLedgerDb()
+    trader = _make_trader(db, tournament_model_id="crypto_v16b")
+    trader._config.domain_model_identities = {"economics": None}
+    trader._config.domain_model_paths = {"economics": "models/econ_pinned"}
+    registry = Mock()
+    registry.list_all.side_effect = [
+        ConnectionError("temporary outage"),
+        [
+            SimpleNamespace(model_id="econ_pinned", version=3, path="models/econ_pinned"),
+            SimpleNamespace(model_id="econ_new", version=4, path="models/econ_new"),
+        ],
+    ]
+    monkeypatch.setattr("sibyl.models.registry.ModelRegistry", lambda: registry)
+    now = [100.0]
+    monkeypatch.setattr("sibyl.execution.live_trader.time.monotonic", lambda: now[0])
+    signal = _sig("KXFEDDECISION-26MAR-H0", domain="economics")
+    assert trader._record_alpha_prediction(signal) is None
+    assert trader._record_alpha_prediction(signal) is None
+    assert registry.list_all.call_count == 1  # bounded retries during an outage
+    now[0] += 61
+    assert trader._record_alpha_prediction(signal) is not None
+    assert db.rows[0]["model_id"] == "econ_pinned"
+    assert db.rows[0]["model_version"] == 3
+    registry.get_production.assert_not_called()
+
+
+def test_minted_identity_replaces_primary_identity_in_settlement_registry():
+    trader = _make_trader(_FakeLedgerDb(), tournament_model_id="crypto_v16b")
+    trader._config.domain_model_identities = {"economics": ("econ_pinned", 3, "models/econ_pinned")}
+    signal = _sig("KXFEDDECISION-26MAR-H0", domain="economics")
+    trader._signal_registry[signal.contract_id] = {"model_id": "crypto_v16b"}
+    assert trader._record_alpha_prediction(signal) is not None
+    assert trader._signal_registry[signal.contract_id]["model_id"] == "econ_pinned"
+
+
+def test_prediction_and_settlement_sinks_use_one_domain_identity(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from sibyl.learning.settlement_bus import SettlementBus
+
+    from .test_live_trader import _make_trader as full_trader
+
+    monkeypatch.chdir(tmp_path)
+    signal = _sig("KXFEDDECISION-26SEP-H0", domain="economics")
+    trader, mocks = full_trader(contract_ids=[signal.contract_id])
+    trader._cycle_signals = []
+    trader._config.tournament_model_id = "crypto_primary"
+    trader._config.domain_model_identities = {"economics": ("econ_pinned", 3, "models/econ_pinned")}
+    db = _FakeLedgerDb()
+    trader._alpha_ledger = AlphaEventLedger(db=db)
+    events = []
+    trader._settlement_bus = SettlementBus()
+    trader._settlement_bus.subscribe(SimpleNamespace(on_settlement=events.append))
+    trader._signal_registry[signal.contract_id] = {
+        "model_id": "crypto_primary",
+        "domain": signal.domain,
+        "model_prob": signal.model_prob,
+        "side": signal.side.value,
+        "price_cents": signal.price_cents,
+        "quantity": signal.quantity,
+        "metadata": {},
+    }
+    assert trader._record_alpha_prediction(signal) is not None
+    trader._contract_settler = lambda ids: [(signal.contract_id, True)]
+    mocks["pnl_tracker"].open_position_ids = {signal.contract_id}
+    mocks["pnl_tracker"].settle_contract.return_value = 100
+    mocks["pnl_tracker"]._positions = {}
+    for name in (
+        "_write_validator_outcome_row",
+        "_append_settlement_record",
+        "_save_full_checkpoint",
+        "_save_settled_ids",
+        "_shadow_ledger_settlement",
+    ):
+        monkeypatch.setattr(trader, name, Mock())
+    trader._settle_expired()
+    assert {
+        db.rows[0]["model_id"],
+        events[0].model_id,
+        trader._write_validator_outcome_row.call_args.kwargs["model_id"],
+        trader._append_settlement_record.call_args.args[0]["model_id"],
+    } == {"econ_pinned"}
+
+
+def test_decision_identity_survives_record_once_suppression():
+    trader = _make_trader(_FakeLedgerDb(), tournament_model_id="crypto_primary")
+    trader._config.domain_model_identities = {"economics": ("econ_pinned", 3, "models/econ_pinned")}
+    signal = _sig("KXFEDDECISION-26SEP-H0", domain="economics")
+    trader._forecast_seen.add(signal.contract_id)
+    assert trader._record_alpha_prediction(signal) is None
+    assert trader._decision_model_id(signal) == "econ_pinned"
+
+
+def test_unresolved_settlement_cannot_borrow_primary_identity():
+    trader = _make_trader(_FakeLedgerDb(), tournament_model_id="crypto_primary")
+    trader._config.domain_model_identities = {"economics": None}
+    assert trader._settlement_model_id({"domain": "economics", "metadata": {}}) == ""
+
+
 def test_record_alpha_prediction_stamps_crypto_geometry_regime_horizon():
     db = _FakeLedgerDb()
     lt = _make_trader(db)

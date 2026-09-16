@@ -345,14 +345,8 @@ def test_a_second_unmoved_cycle_writes_no_duplicate_observations(composed):
 
 
 def test_a_book_without_a_ledger_identity_records_nothing_loudly(tmp_path, monkeypatch, caplog):
-    """The live `sibyl-paper-weather-ensemble.service` shape: `model_dir` pinned
-    to a path and NO `[tournament]` block, so `_record_alpha_prediction` has no
-    `model_id` to attribute to and returns None for every row — decision rows
-    included, which is why every weather row on gmk is `directional`. The
-    recorder cannot repair that (attribution is the operator's call: arming a
-    tournament id also arms the validator-outcome bridge), but it must not fail
-    silently: the funnel must show built > written and warn.
-    """
+    """An unresolved artifact identity still warns and retries without guessing."""
+    monkeypatch.setattr("sibyl.models.registry.resolve_artifact_identity", lambda *args: None)
     trader, db, _hits = _compose(tmp_path, monkeypatch, tournament_model_id="")
     with caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"):
         _run_cycles(trader, 1)
@@ -368,3 +362,13 @@ def test_a_book_without_a_ledger_identity_records_nothing_loudly(tmp_path, monke
     assert any(f"0/{len(CONTRACTS)}" in msg and "retry" in msg for msg in baseline_warnings), (
         baseline_warnings
     )
+
+
+def test_registered_pin_records_without_a_tournament_label(tmp_path, monkeypatch):
+    """A unique artifact path provides provenance independently of tournament settings."""
+    trader, db, _hits = _compose(tmp_path, monkeypatch, tournament_model_id="")
+    _run_cycles(trader, 1)
+    rows = _observations(db)
+    assert len(rows) == len(CONTRACTS)
+    assert {row["model_id"] for row in rows} == {MODEL_ID}
+    assert trader._config.tournament_model_id == ""

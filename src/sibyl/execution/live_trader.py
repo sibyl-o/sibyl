@@ -717,6 +717,11 @@ class LiveTraderConfig:
     # tournament_model_id it is scoreboard-scoped and does NOT arm the
     # validator-outcome/flywheel bridge.
     production_model_id: str = ""
+    # Factory snapshots each actual plugin artifact's identity independently.
+    # None is an explicit unresolved domain; an empty map retains the legacy
+    # direct-construction contract used by standalone callers.
+    domain_model_identities: dict[str, tuple[str, int, str] | None] = field(default_factory=dict)
+    domain_model_paths: dict[str, str] = field(default_factory=dict)
     # Consecutive critical reconciliation rounds before escalating to a kill
     # switch. Mirrors TraderConfig.reconciliation_escalation_threshold so the
     # [trader] TOML knob actually reaches the running trader (previously absent
@@ -2480,10 +2485,9 @@ class LiveTrader:
                 if rec_id:
                     signal.metadata["rec_request_id"] = rec_id
                     self._signal_registry[signal.contract_id]["rec_request_id"] = rec_id
-                if self._config.tournament_model_id:
-                    self._signal_registry[signal.contract_id]["model_id"] = (
-                        self._config.tournament_model_id
-                    )
+                self._signal_registry[signal.contract_id]["model_id"] = self._decision_model_id(
+                    signal
+                )
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
                 # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
                 # end-of-cycle single-writer's job — suppress the mid-loop write so
@@ -2822,10 +2826,9 @@ class LiveTrader:
                 if rec_id:
                     signal.metadata["rec_request_id"] = rec_id
                     self._signal_registry[signal.contract_id]["rec_request_id"] = rec_id
-                if self._config.tournament_model_id:
-                    self._signal_registry[signal.contract_id]["model_id"] = (
-                        self._config.tournament_model_id
-                    )
+                self._signal_registry[signal.contract_id]["model_id"] = self._decision_model_id(
+                    signal
+                )
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
                 # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
                 # end-of-cycle single-writer's job — suppress the mid-loop write so
@@ -4636,9 +4639,7 @@ class LiveTrader:
                 # read data/validator_outcomes.jsonl; without this bridge
                 # they returned ic=None forever because nothing in the
                 # LiveTrader path wrote that file.
-                _model_id_for_bridge = (
-                    sig_data.get("model_id", "") or self._config.tournament_model_id
-                )
+                _model_id_for_bridge = self._settlement_model_id(sig_data)
                 if _model_id_for_bridge and domain in {
                     "nfl",
                     "mlb",
@@ -4711,9 +4712,7 @@ class LiveTrader:
                     # Carry model_id so the per-domain settlement poller
                     # (settle_binary_outcomes) attributes the outcome row to the
                     # model that predicted it, rather than the domain default.
-                    "model_id": sig_data.get("model_id")
-                    or self._config.tournament_model_id
-                    or None,
+                    "model_id": self._settlement_model_id(sig_data) or None,
                 }
                 self._append_settlement_record(record)
 
@@ -5505,8 +5504,55 @@ class LiveTrader:
                 model_dir = entry.path
         except Exception:
             logger.debug("alpha ledger: registry lookup failed for %s", model_id, exc_info=True)
-        self._alpha_model_cache[model_id] = (version, model_dir)
+        if version is not None and model_dir:
+            self._alpha_model_cache[model_id] = (version, model_dir)
         return version, model_dir
+
+    def _resolve_served_model_identity(self, domain: str) -> tuple[str, int, str] | None:
+        """Retry unresolved artifact identities at most once per minute/domain."""
+        identities = getattr(self._config, "domain_model_identities", {})
+        identity = identities.get(domain)
+        if identity is not None:
+            return identity
+        path = getattr(self._config, "domain_model_paths", {}).get(domain)
+        if not path:
+            return None
+        retry_at = getattr(self, "_alpha_artifact_retry_at", None)
+        if retry_at is None:
+            self._alpha_artifact_retry_at = retry_at = {}
+        now = time.monotonic()
+        if now < retry_at.get(domain, 0.0):
+            return None
+        retry_at[domain] = now + 60.0
+        from sibyl.models.registry import resolve_artifact_identity
+
+        identity = resolve_artifact_identity(domain, path)
+        if identity is not None:
+            identities[domain] = identity
+        return identity
+
+    def _decision_model_id(self, signal: Any) -> str:
+        """Keep the decision registry on the same artifact as the alpha ledger."""
+        if getattr(self._config, "domain_model_identities", {}):
+            identity = self._resolve_served_model_identity(self._resolve_signal_domain(signal))
+            return identity[0] if identity is not None else ""
+        return (
+            self._config.tournament_model_id
+            or self._config.production_model_id
+            or (signal.metadata or {}).get("model_id", "")
+        )
+
+    def _settlement_model_id(self, signal_data: dict[str, Any]) -> str:
+        """Decision-time provenance wins over process-wide tournament settings."""
+        return (
+            (signal_data.get("metadata") or {}).get("model_id")
+            or signal_data.get("model_id")
+            or (
+                self._config.tournament_model_id
+                if not getattr(self._config, "domain_model_identities", {})
+                else ""
+            )
+        )
 
     def _recover_ledger_identity(self, contract_id: str) -> dict[str, Any] | None:
         """Recover settlement identity from the crash-durable PG ledger (ADR-021).
@@ -6535,19 +6581,23 @@ class LiveTrader:
                             self._record_skipped_game_started, domain, signal, "post-start"
                         )
                         return None
-            # model_id source, in priority order: the tournament id (which ALSO
-            # arms the validator-outcome/flywheel bridge — crypto/nfl set it), then
-            # the @production-resolved id (scoreboard-scoped; sports paper configs
-            # use model_dir="@production" with NO [tournament] block, so this is
-            # their only source), then any id the signal itself carries.
-            model_id = (
-                self._config.tournament_model_id
-                or self._config.production_model_id
-                or ((signal.metadata or {}).get("model_id") if signal.metadata else None)
-            )
-            if not model_id:
-                return None
-            version, model_dir = self._resolve_alpha_model_identity(model_id)
+            identities = getattr(self._config, "domain_model_identities", {})
+            if identities:
+                identity = self._resolve_served_model_identity(domain)
+                if identity is None:
+                    return None
+                model_id, version, model_dir = identity
+            else:
+                # Legacy direct construction: retain the single-book identity
+                # precedence. Factory-created traders use the domain snapshot.
+                model_id = (
+                    self._config.tournament_model_id
+                    or self._config.production_model_id
+                    or ((signal.metadata or {}).get("model_id") if signal.metadata else None)
+                )
+                if not model_id:
+                    return None
+                version, model_dir = self._resolve_alpha_model_identity(model_id)
 
             from sibyl.learning.alpha_event_ledger import (
                 AlphaEventLedger,
@@ -6637,6 +6687,7 @@ class LiveTrader:
                 reg = self._signal_registry.get(signal.contract_id)
                 if reg is not None:
                     reg["metadata"] = signal.metadata
+                    reg["model_id"] = model_id
                     reg["created_at"] = signal.created_at.isoformat()
             # `record_prediction` is typed loosely; narrow at the boundary so the
             # caller's "did a row land?" test is a real string check.
