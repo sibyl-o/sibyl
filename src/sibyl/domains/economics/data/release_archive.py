@@ -27,6 +27,7 @@ Release = CPIRelease | FedDecisionRelease
 
 
 def _canonical(release: Release) -> Release:
+    parsed: Release | None
     if isinstance(release, CPIRelease):
         parsed = parse_cpi_release(
             release.source_html, release.source_url, release.year, release.month
@@ -99,6 +100,7 @@ class ReleaseArchive:
         if envelope.get("schema_version") != 1:
             raise ValueError("Unsupported original-release archive schema")
         row = envelope["release"]
+        release: Release | None
         if identity[0] == "CPI":
             release = parse_cpi_release(
                 row["source_html"], row["source_url"], identity[1], identity[2]
