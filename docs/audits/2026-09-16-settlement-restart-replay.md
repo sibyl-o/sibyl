@@ -132,5 +132,20 @@ Red evidence: one valid-shape regression failed with zero recovered deliveries;
 seven malformed-side cases passed. The repaired focused suite, including the
 existing producer-side tests, reports **247 passed, 4 integration deselected**.
 The helper's stale docstring claiming the caller skips publication is corrected;
-LiveTrader behavior is unchanged. Follow-up review and full verification are
-recorded below when complete.
+LiveTrader behavior is unchanged.
+
+Independent re-review of `82a21f3fb1539aaec68d4d4c67ad7d00faa872ee`
+closed this compatibility finding with **98 focused tests passed** and no new
+blocking findings. The reviewer also exercised the actual
+`LiveTrader._settle_expired` producer using local broker/PnL fixtures, a non-KX
+crypto token, and a signal registry entry missing its side. After restart, the
+counting target received the emitted `side=""`, `side_known=False`, PnL −10¢
+event exactly once in the tested repeated-replay sequence; calibration had zero
+updates, zero rows remained unclaimed, and the file was acknowledged.
+
+The complete `just pre-push` gate passed again on that source checkpoint against
+the same prior-draft base: **4,457 execution/learning tests plus 52 serial tests
+passed** (144 skipped), Ruff, mypy for both affected source files, all repository
+checks, 90 session-guard assertions, and OCaml build/test. Local execution log:
+`/private/tmp/settlement-restart-prepush-side.log`. The final follow-up commit
+records only this verification evidence and the completed plan.

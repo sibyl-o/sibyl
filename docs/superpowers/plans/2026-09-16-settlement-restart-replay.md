@@ -63,4 +63,4 @@ Files: same bus and restart test module.
 - [x] Allow only that exact shape, preserving strict malformed-scalar rejection.
 - [x] Verify recovery retains PnL while real calibration skips unknown-side data.
 - [x] Correct the producer helper's stale docstring without behavior changes.
-- [ ] Obtain quick independent re-review and rerun the full pre-push gate.
+- [x] Obtain quick independent re-review and rerun the full pre-push gate.
