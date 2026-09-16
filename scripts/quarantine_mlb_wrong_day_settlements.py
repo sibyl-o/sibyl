@@ -93,13 +93,19 @@ The population is only knowable if every lookup succeeded. A partial answer here
 is worse than none: the rows that failed to resolve stay in measurement while the
 operator reads a number that looks like the whole population. So if
 ``_Schedule.failed_days`` is non-empty after the scan, the script REFUSES —
-flagging nothing, restoring nothing, exit 1 — and names the days. This mirrors
+flagging nothing, exit 1 — and names the days. That refusal governs the FLAG
+path, which is the only one that reaches statsapi: ``--restore`` returns before
+the schedule is ever built, so an outage neither blocks it nor affects it. (An
+earlier wording said "restoring nothing", which reads as a claim about restore
+mode — panel round 6, Grok and GLM.) This mirrors
 the audit's own BROKEN exit, and it is the same lesson: an outage must not be
 able to wear a measurement's clothes.
 
 Rows the audit cannot resolve for a NON-outage reason (``not_found``,
-``ambiguous_doubleheader``, ``not_final``, ``tied``, ``no_score``, ``non_team``,
-``unparsed``) are counted and reported, and are NOT flagged. An unverifiable row
+``ambiguous_doubleheader``, ``not_final``, ``tied``, ``no_score``,
+``no_outcome``, ``non_team``, ``unparsed`` — all eight buckets ``classify``
+writes; the earlier list omitted ``no_outcome`` while presenting itself as
+complete, panel round 6, GLM) are counted and reported, and are NOT flagged. An unverifiable row
 is not evidence of correctness, but it is also not evidence of contamination, and
 this pass only flags what it can prove.
 
@@ -108,7 +114,11 @@ OPERATIONAL
 Idempotent: the population SELECT carries ``AND NOT COALESCE(quarantined,
 FALSE)``, so a row another pass already flagged is neither re-examined nor
 re-stamped — its provenance belongs to the pass that wrote it — and a second run
-of this one flags zero. Dry-run is the default. ``--restore`` clears exactly the
+of this one flags none of the rows it flagged before. That is not the same as
+"flags zero": a row whose game was ``not_final`` when the first run looked and
+is Final when the second one does becomes flaggable then. That is the intended
+behaviour, not a break in idempotency, and the earlier absolute overstated it
+(panel round 6, Kimi). Dry-run is the default. ``--restore`` clears exactly the
 rows THIS script flagged, matched on ``quarantine_reason``. Nothing is deleted or
 moved; the rows stay readable throughout.
 
@@ -169,8 +179,23 @@ def load_audit() -> Any:
     the ticker grammar, the team-alias table, the statsapi lookup and its
     ``ok``/``not_found``/``tied``/... verdicts — already exists there, reviewed,
     and a second copy would be free to disagree with the audit about which rows
-    are wrong. The audit prints that number; this script acts on it. They must be
-    the same number.
+    are wrong.
+
+    What is shared is the PER-ROW VERDICT, not the total, and the distinction is
+    not pedantry: the audit's ``_SETTLED_SQL`` carries no ``quarantined``
+    predicate while this script's ``_SCAN`` does. The audit therefore measures
+    every settled row (1,283 on gmk today) while this pass examines only the
+    un-quarantined ones (574). The two totals agree today only because none of
+    the audit's 20 disagreements sits inside the 709 rows the lookahead pass
+    already flagged — measured 2026-09-16, not assumed — and they diverge
+    permanently the moment this pass runs, because the audit keeps reporting the
+    newly flagged rows as WRONG while a second run here flags none of them. An
+    operator reconciling ``wrong: N`` against ``TO FLAG: M`` should expect
+    M <= N, and the gap is the already-quarantined rows.
+
+    (An earlier wording said the two "must be the same number", which this
+    file's own SQL refutes — panel round 6: Grok, GLM and Kimi, independently,
+    the sixth consecutive round in which the defect was the prose.)
     """
     spec = importlib.util.spec_from_file_location("_mlb_settle_audit", _AUDIT_PATH)
     if spec is None or spec.loader is None:  # pragma: no cover — packaging failure

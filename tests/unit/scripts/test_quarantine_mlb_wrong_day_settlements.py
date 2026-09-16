@@ -333,9 +333,21 @@ def test_the_reason_stamp_is_distinct_from_the_mlb_lookahead_passs():
     stamp. ``--restore`` matches on ``quarantine_reason`` alone, so if these two
     strings were ever equal, restoring this pass would re-admit that one's rows
     as well — silently, and into the same scoreboard.
+
+    The other pass's constant is LOADED, not transcribed. A local literal
+    catches only this script's reason drifting into a collision; the hazard is
+    symmetric, and the lookahead script is just as free to be edited (panel
+    round 6, Kimi F6).
     """
-    lookahead_reason = "predicted_at>=game_start (MLB lookahead, migration 052)"
-    assert script.REASON != lookahead_reason
+    spec = importlib.util.spec_from_file_location(
+        "_q_mlb_lookahead", _ROOT / "scripts" / "quarantine_mlb_lookahead_rows.py"
+    )
+    assert spec and spec.loader
+    lookahead = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lookahead)
+
+    assert lookahead._REASON, "the lookahead pass's reason constant moved or was renamed"
+    assert script.REASON != lookahead._REASON
     assert script.DOMAIN == "mlb"
 
 
@@ -363,3 +375,23 @@ def test_restore_is_scoped_to_this_passs_reason_and_nothing_else():
         "scoping restore by domain as well would strand rows flagged under an "
         "earlier domain spelling; the reason stamp is the exact record"
     )
+
+
+def test_the_late_start_flag_is_2000_ET_and_INCLUSIVE():
+    """`late_start` is REPORTED, and nothing pinned its boundary.
+
+    The only assertions on it were at 21:45 (late) and 14:10 (early), so shifting
+    `>= "2000"` to `>= "2100"` SURVIVED the complete 89-test suite (panel round 6,
+    Kimi mutation 2). 20:00 ET is 00:00 UTC the next day — the exact shift
+    `ingest_games.R` made — so a boundary free to drift makes the detail the
+    operator reads understate the defect's signature.
+    """
+    sched = _FakeSchedule({_WRONG_KEY: ("ok", _game(home_score=2, away_score=8))})
+    at_2000 = script.classify([_row("p1", "KXMLBGAME-26JUL282000MILSF-MIL", False)], audit, sched)
+    at_1959 = script.classify([_row("p2", "KXMLBGAME-26JUL281959MILSF-MIL", False)], audit, sched)
+
+    # Both are flagged either way — only the reported signature differs.
+    assert at_2000["to_flag"] == ["p1"] and at_1959["to_flag"] == ["p2"]
+    assert at_2000["detail"][0]["et_start"] == "2000"
+    assert at_2000["detail"][0]["late_start"] is True, "20:00 ET must be INSIDE the boundary"
+    assert at_1959["detail"][0]["late_start"] is False, "19:59 ET must be OUTSIDE it"

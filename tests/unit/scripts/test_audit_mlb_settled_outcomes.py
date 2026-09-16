@@ -320,7 +320,7 @@ class TestASettledRowThatRecordsNoOutcomeIsNotAVerdict:
         assert audit.read_recorded_outcome("f") is False
         assert audit.read_recorded_outcome("t") is True
 
-    def test_a_NULL_outcome_row_exits_CLEAN_not_as_a_disagreement(self, drive):
+    def test_a_NULL_outcome_row_exits_BROKEN_on_an_empty_denominator(self, drive):
         """The side WON. Reading NULL as False would mint a DISAGREE (exit 2)."""
         rc = drive(
             [("mlb_v1", "1", _DET_AT_SEA, None)],
@@ -366,4 +366,87 @@ class TestASettledRowThatRecordsNoOutcomeIsNotAVerdict:
             "printed breakdown — drop `no_outcome` from that tuple and the count "
             "becomes invisible"
         )
-        assert "  no_outcome              1" in out or "no_outcome" in out
+        # Exact, not `X in out or "no_outcome" in out`: the second disjunct
+        # subsumed the first, so the column check was dead (panel round 6, Kimi
+        # F5) — AND the literal it guarded was wrong, one space short of the
+        # `{reason:<24}` the breakdown actually prints. A dead assertion does
+        # not merely fail to catch a regression; it can be false already and
+        # nothing says so. Written through the same width so a reformatted
+        # breakdown reddens here instead of detaching.
+        assert f"  {'no_outcome':<24} 1" in out
+
+
+class TestTheReportedNumbersAreNotFreeToDrift:
+    """The columns an operator reads are as load-bearing as the flag decision.
+
+    Panel round 6 named three mutations that SURVIVED the complete 89-test suite
+    because nothing asserted a printed number, and all three understate harm in
+    the direction that matters: the defect's own signature stops being counted
+    (`late` / `WRONG@late`), the unmeasured tail reads as zero (the ceiling
+    collapsed onto its floor), and an unreadable ticker becomes a silent guess
+    (`_split_blob`'s uniqueness rule). Each is RED here.
+    """
+
+    #: 20:00 ET exactly, and one minute before it. A game starting at 20:00 ET
+    #: is 00:00 UTC the next day, which is precisely the shift `ingest_games.R`
+    #: made — so this boundary IS the defect's signature, and the audit's own
+    #: comment calls `WRONG@late` "the single most diagnostic number in the run".
+    _AT_2000 = "KXMLBGAME-26AUG052000DETSEA-DET"
+    _AT_1959 = "KXMLBGAME-26AUG051959DETSEA-DET"
+
+    def test_the_late_boundary_is_2000_ET_and_INCLUSIVE(self, drive, capsys):
+        """Shift it to 21:00 and every 20:00-20:59 game stops counting as late.
+
+        Verified before this test existed: `late = p["et_hhmm"] >= "2100"` left
+        all 89 tests green (panel round 6, Kimi mutation 1).
+        """
+        rc = drive(
+            [("mlb_v1", "1", self._AT_2000, "t"), ("mlb_v1", "1", self._AT_1959, "f")],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+        )
+        out = capsys.readouterr().out
+        (row,) = [ln for ln in out.splitlines() if ln.startswith("mlb_v1 v1")]
+        assert rc == 2
+        # settled, checked, agree, WRONG, WRONG@late, late, unresolved
+        assert row.split()[2:] == ["2", "2", "1", "1", "1", "1", "0"], (
+            f"the late boundary or the counters moved: {row!r}"
+        )
+
+    def test_the_ceiling_counts_the_unmeasured_tail_and_the_floor_does_not(self, drive, capsys):
+        """`hi = lo` — the ceiling collapsed onto the floor — survived 89 tests.
+
+        Six of seven panel legs asked for that RANGE in an earlier round,
+        because `unresolved` is correlated with the defect rather than
+        independent of it. Collapsing it asserts the unmeasured tail is empty on
+        every run (panel round 6, GLM).
+        """
+        rc = drive(
+            [
+                ("mlb_v1", "1", _DET_AT_SEA, "f"),
+                ("mlb_v1", "1", "KXMLBGAME-26AUG062140DETSEA-DET", "f"),
+            ],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+        )
+        out = capsys.readouterr().out
+        assert rc == 0
+        # One row verified and agreeing, one unresolvable: floor 0%, ceiling 50%.
+        assert "floor 0.0%, ceiling 50.0%" in out, f"the reported range moved: {out!r}"
+
+    def test_an_AMBIGUOUS_split_is_refused_rather_than_guessed(self, monkeypatch):
+        """Two valid readings of one blob must yield None, not the first hit.
+
+        Today's vocabulary admits no ambiguity: every concatenation of two of the
+        30 team codes and 8 aliases was enumerated and none has two valid splits
+        (measured 2026-09-16). That is exactly why the rule was unpinned — and
+        why `return hits[0] if hits else None` survived all 89 tests (panel round
+        6, DeepSeek). The alias table is itself evidence the vocabulary changes
+        (Oakland became ATH), so the rule guards the NEXT vocabulary, and a test
+        for it has to state one.
+
+        `ABMAB` under `{AB, ABM, MAB}` splits two ways with the same side: cut 2
+        gives `AB|MAB`, cut 3 gives `ABM|AB`, and `AB` is a half of both.
+        """
+        monkeypatch.setattr(audit, "_KNOWN", {"AB", "ABM", "MAB"})
+        assert audit._split_blob("ABMAB", "AB") is None, "an ambiguous blob was guessed"
+        # Not vacuous: the same vocabulary resolves a UNIQUE split normally.
+        assert audit._split_blob("ABMAB", "ABM") == ("ABM", "AB")

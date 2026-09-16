@@ -146,7 +146,8 @@ convention.)
 
 One statement, no day-partition batching. ``quarantine_fabricated_ledger_prices``
 batches by day because it rewrites ~1.03M rows and a single statement would hold
-a long lock and burst WAL. 1,816 rows is three orders of magnitude smaller; one
+a long lock and burst WAL. 1,816 rows is ~570x smaller — an earlier draft said
+"three orders of magnitude", which overstates the ratio (panel round 6, GLM); one
 transaction is both faster and atomic, which is the better property when the
 alternative is a half-flagged population.
 
