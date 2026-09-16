@@ -4,27 +4,17 @@
 # PIT convention (verbatim, plan-mandated): decision t: inputs <= t-1; earns
 # r[t+1].
 #
-# Theme "xsec" note -- NEW hypothesis vs the retired `pca_residual_reversal.R`
-# (`r_strategies/retired/pca_residual_reversal.R`, READ-ONLY reference, amnestied
-# 2026-07-18; the xsec theme lost that member and this is a genuinely distinct
-# entrant, not a rebuild). Both are cross-sectional stat-arb "fade the residual"
-# sleeves, but the factor-extraction statistic is fundamentally different:
-#   - The retired sleeve (Avellaneda-Lee) extracts PCA eigenportfolios: linear,
-#     SECOND-MOMENT directions of maximum cross-sectional VARIANCE from the
-#     correlation matrix, with the factor COUNT itself chosen by a
-#     Marchenko-Pastur random-matrix threshold (`rstrat_mp_edge`) -- "keep
-#     every eigenvalue that stands above the random-matrix noise bulk". Its
-#     residual is then modeled as an OU/mean-reverting process and faded via
-#     an s-score (entry-banded, `ENTRY_S`).
-#   - THIS sleeve extracts fastICA independent components: linear directions
-#     chosen to maximize NON-GAUSSIANITY / statistical independence (a
-#     HIGHER-MOMENT, non-Gaussian latent-factor criterion -- fundamentally not
-#     a covariance-eigenvalue decomposition), with a FIXED `n.comp = 5` factor
-#     count (not random-matrix-selected). Its residual is faded directly via a
-#     cross-sectional z-score (no OU/s-score modeling, no entry band -- every
-#     rebalance trades the full cross-section).
-#   Same broad "cross-sectional residual reversal" theme, genuinely distinct
-#   factor-recovery mechanism and residual-modeling choice -- not a rebuild.
+# Theme "xsec": fixed-rank residual reversal. fastICA first projects onto five
+# principal components. Reconstructing ALL five components below cancels the
+# ICA rotation: K %*% W %*% A is the rank-five PCA projector (up to numerical
+# error). The residual signal therefore does not use ICA's higher-moment
+# distinction. See docs/audits/2026-09-14-r-strategy-correctness-review.md.
+#
+# This still differs from the retired pca_residual_reversal.R in factor count
+# (fixed five versus MP-selected), covariance versus correlation preprocessing,
+# and direct residual z-score versus OU entry bands. Those differences require
+# a matched PCA ablation; the package name is not evidence of diversification.
+# A component-specific ICA strategy would be a separately specified hypothesis.
 #
 # Complete-case rule (panel-mandated -- fastICA rejects NA): fastICA's C
 # backend cannot accept missing values, so each rolling window is restricted
