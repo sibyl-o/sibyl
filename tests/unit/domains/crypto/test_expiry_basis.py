@@ -18,7 +18,7 @@ real entry points that consumed it.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -27,7 +27,6 @@ import pytest
 
 from sibyl.civil import Basis
 from sibyl.domains.base import ContractMetadata
-from sibyl.domains.crypto import expiry as crypto_expiry
 from sibyl.domains.crypto.expiry import (
     SYNTHETIC_BASIS,
     VENUE_BASIS,
@@ -93,6 +92,20 @@ def test_an_et_evening_contract_belongs_to_the_previous_utc_day() -> None:
     assert (stand_in - contract_expiry(extra)) == timedelta(hours=23, minutes=59, seconds=59)
 
 
+def test_a_23_utc_venue_hour_is_not_the_day_placeholder() -> None:
+    """19:00 ET in EDT is 23:00:00Z — a real hour, not the 23:59 placeholder.
+
+    76,574 recorded rows carry ET hour 19 (gmk 2026-09-16). The placeholder
+    rule keys on BOTH 23 and 59, and nothing else in this file resolves to
+    hour 23, so without this case an `and` -> `or` edit would stamp every one
+    of those contracts 23:00:59 with a green suite.
+    """
+    extra = _extra("KXBTC-26SEP1719-T80000")
+    assert (extra["expiry_hour_utc"], extra["expiry_minute_utc"]) == (23, 0)
+    assert contract_expiry(extra) == datetime(2026, 9, 17, 23, 0, 0, tzinfo=UTC)
+    assert contract_expiry(extra).second == 0
+
+
 def test_synthetic_metadata_keeps_its_historical_instant() -> None:
     """No hour keys -> end of the INTERNAL_UTC day, byte-identical to history.
 
@@ -141,6 +154,60 @@ def test_unknowable_expiry_is_none_not_a_substitute_date() -> None:
     assert contract_expiry({"expiry_year": 2026, "expiry_month": None, "expiry_day": 15}) is None
     assert contract_expiry({"expiry_year": "x", "expiry_month": 2, "expiry_day": 3}) is None
     assert time_to_expiry_days({}, datetime(2026, 1, 1, tzinfo=UTC)) is None
+
+
+def test_a_corrupt_hour_is_refused_not_replaced_by_the_day_placeholder() -> None:
+    """A venue row with a real day and an unusable hour must get None.
+
+    Giving it the end-of-day stand-in would hand it the same instant a
+    synthetic training row gets — the 28.5x error this module removes, wearing
+    a different hat — and nothing downstream could tell the two apart.
+    """
+    day = {"expiry_year": 2026, "expiry_month": 9, "expiry_day": 17}
+    assert contract_expiry({**day, "expiry_hour_utc": "21Z", "expiry_minute_utc": 0}) is None
+    assert contract_expiry({**day, "expiry_hour_utc": 21}) is None  # minute missing
+    assert contract_expiry({**day, "expiry_minute_utc": 0}) is None  # hour missing
+    assert contract_expiry({**day, "expiry_hour_utc": 24, "expiry_minute_utc": 0}) is None
+    assert contract_expiry({**day, "expiry_hour_utc": 21, "expiry_minute_utc": 60}) is None
+    # int() would TRUNCATE this to a confident 21:00:00Z.
+    assert contract_expiry({**day, "expiry_hour_utc": 21.9, "expiry_minute_utc": 0}) is None
+    # ...but an integral float is still an integer.
+    assert contract_expiry({**day, "expiry_hour_utc": 21.0, "expiry_minute_utc": 0.0}) == datetime(
+        2026, 9, 17, 21, 0, 0, tzinfo=UTC
+    )
+    # Only BOTH-absent reaches the stand-in.
+    assert contract_expiry(day) == datetime(2026, 9, 17, 23, 59, 59, tzinfo=UTC)
+
+
+def test_the_calendar_edge_returns_none_rather_than_raising() -> None:
+    """day_bounds steps a day past `day`, which overflows on 9999-12-31."""
+    assert contract_expiry({"expiry_year": 9999, "expiry_month": 12, "expiry_day": 31}) is None
+
+
+def test_a_generic_ticker_carries_no_expiry_and_gets_none() -> None:
+    """The parser's third branch returns metadata with no expiry_* keys."""
+    meta = _PARSER._parse_string("KXBTC-SOMETHING-ODD")
+    assert meta is not None and meta.contract_type == "generic"
+    assert not any(k.startswith("expiry_") for k in meta.extra)
+    assert contract_expiry(meta.extra) is None
+
+
+def test_a_degenerate_tzinfo_is_treated_as_naive_not_left_to_raise() -> None:
+    """tzinfo present but utcoffset() None — the case civil_day also rejects."""
+
+    class _NoOffset(tzinfo):
+        def utcoffset(self, dt):  # noqa: ANN001, ANN201
+            return None
+
+        def dst(self, dt):  # noqa: ANN001, ANN201
+            return None
+
+        def tzname(self, dt):  # noqa: ANN001, ANN201
+            return None
+
+    extra = _extra("KXBTC-26FEB2017-B69000")  # settles 2026-02-20T22:00:00Z
+    got = time_to_expiry_days(extra, datetime(2026, 2, 20, 21, 0, tzinfo=_NoOffset()))
+    assert got == pytest.approx(1.0 / 24.0)
 
 
 def test_time_to_expiry_clamps_at_zero_and_reads_naive_as_utc() -> None:
@@ -342,8 +409,78 @@ def test_paper_price_feed_prices_the_venue_hour(monkeypatch: pytest.MonkeyPatch)
     assert abs(priced_at_venue_hour - 50) > abs(priced_at_end_of_utc_day - 50)
 
 
-def test_model_time_to_expiry_still_reads_the_hour(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The pricer's convention is unchanged — it is now the shared one."""
-    extra = _extra("KXBTC-26FEB2017-B69000")
-    assert crypto_expiry.contract_expiry(extra) == datetime(2026, 2, 20, 22, 0, tzinfo=UTC)
-    assert time_to_expiry_days(extra, datetime(2026, 2, 20, 22, 0, tzinfo=UTC)) == 0.0
+def test_model_time_to_expiry_reads_the_venue_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Call the pricer's method, not the helper it delegates to.
+
+    The earlier version of this test asserted on `contract_expiry` and named
+    itself after `_time_to_expiry`, so `return days / 365.25` -> `/ 365.0` (the
+    constant `sample_generation.py` uses two files away) survived it.
+    """
+    from sibyl.domains.crypto import model as crypto_model
+
+    monkeypatch.setattr(crypto_model, "datetime", _frozen(datetime(2026, 2, 20, 21, 0, tzinfo=UTC)))
+    m = crypto_model.CryptoPredictionModel()
+    meta = _PARSER._parse_string("KXBTC-26FEB2017-B69000")  # settles 22:00:00Z
+
+    assert m._time_to_expiry(meta) == pytest.approx((1.0 / 24.0) / 365.25, rel=1e-12)
+
+    # Missing expiry metadata is treated as expired (audit C-8), not guessed.
+    no_expiry = ContractMetadata(
+        domain="crypto", contract_type="price_above", raw_id="x", extra={"asset": "BTC"}
+    )
+    assert m._time_to_expiry(no_expiry) == 0.0
+
+
+def test_the_implied_prior_half_reads_the_same_instant(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drive _implied_prior_features and catch the horizon it actually passes.
+
+    Nothing in this tree drove it before, so the dual-horizon bug this change
+    exists to remove could be reintroduced on THIS half of the feature vector
+    with a green suite. The surface is a sentinel; only the horizon matters.
+    """
+    from sibyl.domains.crypto import implied_density
+
+    seen: dict[str, float] = {}
+
+    def _capture_single(surface, **kw):  # noqa: ANN001, ANN003, ARG001
+        seen["single"] = kw["horizon_hours"]
+        return 0.42
+
+    def _capture_entropy(surface, **kw):  # noqa: ANN001, ANN003, ARG001
+        seen["entropy"] = kw["horizon_hours"]
+        return 0.5
+
+    monkeypatch.setattr(implied_density, "implied_prob_single", _capture_single)
+    monkeypatch.setattr(implied_density, "implied_ladder_entropy", _capture_entropy)
+
+    extractor = CryptoFeatureExtractor()
+    meta = _PARSER._parse_string("KXBTC-26FEB2017-B69000")  # settles 22:00:00Z
+    as_of = datetime(2026, 2, 20, 21, 0, 0, tzinfo=UTC)
+
+    out = extractor._implied_prior_features(object(), meta, 67000.0, as_of, None)
+
+    assert out["implied_bracket_prob"] == 0.42
+    assert seen["single"] == pytest.approx(1.0)  # one hour, not 2.9983
+    assert seen["entropy"] == pytest.approx(1.0)
+    # The point of the fix: both halves of one feature vector, one horizon.
+    contract_half = extractor._contract_features(67000.0, meta, as_of)
+    assert seen["single"] == pytest.approx(contract_half["tte_days"] * 24.0)
+
+
+def test_the_implied_prior_half_refuses_a_settled_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sibyl.domains.crypto import implied_density
+
+    def _boom(*a, **k):  # noqa: ANN002, ANN003, ANN202, ARG001
+        raise AssertionError("must not price a settled contract")
+
+    monkeypatch.setattr(implied_density, "implied_prob_single", _boom)
+    monkeypatch.setattr(implied_density, "implied_ladder_entropy", _boom)
+
+    extractor = CryptoFeatureExtractor()
+    meta = _PARSER._parse_string("KXBTC-26FEB2017-B69000")
+    out = extractor._implied_prior_features(
+        object(), meta, 67000.0, datetime(2026, 2, 20, 23, 0, tzinfo=UTC), None
+    )
+    assert all(np.isnan(v) for v in out.values()), out

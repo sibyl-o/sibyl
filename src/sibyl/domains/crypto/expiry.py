@@ -1,4 +1,5 @@
-"""When a Kalshi crypto contract settles — the one place that question is answered.
+"""When a Kalshi crypto contract settles — the one answer the feature vector and
+the pricer share.
 
 The venue rule, quoted from Kalshi's own market object for
 ``KXBTC-26SEP1717-T85249.99`` (public read of
@@ -30,16 +31,31 @@ Three facts follow from that one object, and they are the whole of this module:
    (ET -> UTC, DST-aware) and stores it as ``expiry_hour_utc`` /
    ``expiry_minute_utc`` beside the UTC ``expiry_year/month/day``. Verified
    against the object above: the parser returns ``2026-09-17T21:00:00Z`` for
-   that ticker, which is ``close_time`` exactly. The keys are set
-   **unconditionally** for every ticker the parser recognises, so a real venue
-   contract never reaches the stand-in below.
+   that ticker, which is ``close_time`` exactly. Both keys are set for every
+   EXPIRY-BEARING ticker form — the numeric and the alpha branches. The
+   parser's third branch, the generic ``KX(BTC|ETH|SOL|AVAX)-<anything>``
+   fallback, also returns metadata, with ``contract_type="generic"`` and no
+   ``expiry_*`` keys at all; that shape takes the ``None`` path below, not the
+   stand-in.
+
+``close_time`` is the instant this module targets, not ``expected_expiration_time``
+(``2026-09-17T21:05:00Z`` on the same object). The venue samples its index in
+the sixty seconds BEFORE ``close_time`` and the extra five minutes are
+settlement processing, so the payoff is decided at ``close_time``. For a
+median true horizon of 24.9 minutes that choice is worth ~20%, which is why it
+is stated rather than assumed.
 
 What this module replaces
 -------------------------
 
 ``datetime(year, month, day, 23, 59, 59, tzinfo=UTC)``, written twice
 (``features/extractor.py`` in the trained feature vector,
-``execution/price_feed.py`` in the paper price feed). That expression reads
+``execution/price_feed.py`` in the paper price feed). Two OTHER readers of the
+same keys still build their own instant and are not routed here:
+``execution/crypto_bracket_fields.py::crypto_horizon_bucket`` (which does read
+the hour, so it does not carry this defect) and
+``contract_matcher.kalshi_to_canonical`` (which uses the UTC day as the
+contract's day, and so names the wrong venue day for the 17.1% above). That expression reads
 three of the five expiry keys and silently discards the two that carry the
 hour, so it answers "the end of some UTC day" to a question about an Eastern
 hour. Measured on gmk 2026-09-16 over all 1,875,551 recorded crypto rows: it
@@ -92,17 +108,38 @@ SYNTHETIC_BASIS: Final = Basis.INTERNAL_UTC
 _LAST_SECOND: Final = _dt.timedelta(seconds=1)
 
 
+def _as_int(value: object) -> int | None:
+    """An exact integer, or ``None``. A bool is not an integer here.
+
+    ``int()`` alone TRUNCATES — ``int(21.9)`` is ``21`` — so a corrupted
+    ``expiry_hour_utc`` of ``21.9`` would become a confident 21:00:00Z. This
+    module's whole position is that a plausible instant built from bad input is
+    worse than no instant, so a non-integral value is refused, not floored.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    try:
+        as_int = int(value)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return None
+    return as_int if as_int == value else None
+
+
 def _end_of_unresolved_day(year: int, month: int, day: int) -> _dt.datetime | None:
     """Close an expiry day whose hour was never resolved.
 
     Named, not implied: ``Basis.INTERNAL_UTC``. Returns ``None`` rather than a
-    substitute when the day itself is not a real date.
+    substitute when the day itself is not a real date. ``OverflowError`` is
+    caught beside ``ValueError`` because ``day_bounds`` steps one day past
+    ``day`` to reach the exclusive end, which overflows on ``9999-12-31``.
     """
     try:
         d = _dt.date(year, month, day)
-    except ValueError:
+        _, end = day_bounds(d, SYNTHETIC_BASIS)
+    except (ValueError, OverflowError):
         return None
-    _, end = day_bounds(d, SYNTHETIC_BASIS)
     return end - _LAST_SECOND
 
 
@@ -111,32 +148,35 @@ def contract_expiry(extra: dict[str, Any]) -> _dt.datetime | None:
 
     ``extra`` is a :class:`~sibyl.domains.base.ContractMetadata` ``extra`` dict.
 
-    ``None`` — never a substitute date — when ``expiry_year/month/day`` are
-    absent or do not form a real date. A fabricated expiry is the silencing
-    failure: it makes an unparseable contract look like a well-specified one
-    with a plausible horizon, and nothing downstream can tell the two apart.
+    ``None`` — never a substitute date — whenever any expiry field is present
+    but unusable. A fabricated expiry is the silencing failure: it makes an
+    unparseable contract look like a well-specified one with a plausible
+    horizon, and nothing downstream can tell the two apart.
+
+    The end-of-day stand-in is reached on exactly ONE shape: both hour keys
+    ABSENT, which is the synthetic training/backtest metadata that no venue
+    issued. A venue row whose hour arrived corrupted must not be given the same
+    instant as a synthetic row that never had one — that is the 28.5x error
+    this module exists to remove, wearing a different hat.
     """
-    year = extra.get("expiry_year")
-    month = extra.get("expiry_month")
-    day = extra.get("expiry_day")
+    year = _as_int(extra.get("expiry_year"))
+    month = _as_int(extra.get("expiry_month"))
+    day = _as_int(extra.get("expiry_day"))
     if year is None or month is None or day is None:
         return None
 
-    try:
-        year, month, day = int(year), int(month), int(day)
-    except (TypeError, ValueError):
-        return None
-
-    hour = extra.get("expiry_hour_utc")
-    minute = extra.get("expiry_minute_utc")
-    if hour is None or minute is None:
+    has_hour = "expiry_hour_utc" in extra and extra["expiry_hour_utc"] is not None
+    has_minute = "expiry_minute_utc" in extra and extra["expiry_minute_utc"] is not None
+    if not has_hour and not has_minute:
         # No venue behind this contract — synthetic training/backtest metadata.
         return _end_of_unresolved_day(year, month, day)
 
-    try:
-        hour, minute = int(hour), int(minute)
-    except (TypeError, ValueError):
-        return _end_of_unresolved_day(year, month, day)
+    hour = _as_int(extra.get("expiry_hour_utc"))
+    minute = _as_int(extra.get("expiry_minute_utc"))
+    if hour is None or minute is None:
+        # Half an hour, or an hour that is not a number. The DAY is real and the
+        # INSTANT is not, so the instant is what we refuse.
+        return None
 
     # 23:59 is the parser's own placeholder for a ticker that carries no hour
     # (the numeric KXBTC-YYMMDD form). Close it on the same whole second the
@@ -152,10 +192,18 @@ def contract_expiry(extra: dict[str, Any]) -> _dt.datetime | None:
 def time_to_expiry_days(extra: dict[str, Any], as_of: _dt.datetime) -> float | None:
     """Days from ``as_of`` to settlement, clamped at 0. ``None`` if unknowable.
 
-    A naive ``as_of`` is read as UTC, matching every caller in this tree.
+    A naive ``as_of`` is ASSUMED to be UTC — the convention
+    ``_implied_prior_features`` already carried, kept rather than tightened
+    because it sits inside ``extract()``, where a raise would take the whole
+    feature vector down for a parquet with tz-naive timestamps. The assumption
+    is the caller's to honour; this function cannot check it. A tz-aware
+    ``as_of`` is CONVERTED, never relabelled, and a degenerate ``tzinfo`` whose
+    ``utcoffset`` is ``None`` is treated as naive rather than left to raise
+    ``TypeError`` inside the subtraction.
     """
     expiry = contract_expiry(extra)
     if expiry is None:
         return None
-    ref = as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=_dt.UTC)
+    aware = as_of.tzinfo is not None and as_of.tzinfo.utcoffset(as_of) is not None
+    ref = as_of if aware else as_of.replace(tzinfo=_dt.UTC)
     return max(0.0, (expiry - ref).total_seconds()) / 86400.0

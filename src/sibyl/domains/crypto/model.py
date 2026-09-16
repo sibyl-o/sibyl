@@ -2132,8 +2132,17 @@ class CryptoPredictionModel(PredictionModel):
 
         Delegates to the one crypto expiry contract (``domains/crypto/expiry.py``)
         so the pricer, the trained feature vector and the paper price feed all
-        read the same settlement instant. Behaviour is unchanged: that module
-        was written from the convention this method already had.
+        read the same settlement instant. That module was written from the
+        convention this method already had — the old body, ``6c835ae7b``, is
+        the same ``second = 59 if (hour == 23 and minute == 59) else 0`` rule,
+        the same ``max(0.0, days / 365.25)``, and the same 0.0 on missing
+        ``expiry_year/month/day``.
+
+        ONE input changes answer. The old body passed the raw ``extra`` values
+        to ``datetime()`` and caught only ``ValueError``, so a non-numeric
+        ``expiry_hour_utc`` raised ``TypeError`` out of this method; it now
+        returns 0.0 with the warning below. Refusing to price beats crashing
+        the caller, and the warning is the record either way.
         """
         # No hardcoded defaults — missing expiry metadata → treat as expired (audit C-8)
         days = time_to_expiry_days(metadata.extra, datetime.now(UTC))
