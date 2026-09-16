@@ -58,8 +58,11 @@ let rec create ?(base_dir = default_base_dir) () =
 
 (* ── Stale file cleanup ──────────────────────── *)
 
-(** Remove .json files in base_dir older than max_age_s seconds.
+(** Remove owned transient JSON files older than max_age_s seconds.
     Called from [create] to prevent stale IPC state from previous runs.
+
+    [halt.json] is latched control state, not an expiring message. Only
+    [clear_halt] may remove it; a new bridge must not release a risk halt.
 
     Producer-id guard: when the JSON contains a "source" field, only delete
     if source matches self ("dx"). This prevents a restart of one side from
@@ -67,15 +70,14 @@ let rec create ?(base_dir = default_base_dir) () =
     delete an `order_request.json` that OCaml had just written but Python
     hadn't processed, causing silent order loss.
 
-    Files without a "source" field fall through to mtime-only cleanup
-    (safe default — bounds memory). *)
+    Files without a "source" field are preserved. *)
 and cleanup_stale ~base_dir ~max_age_s =
   let my_source = "dx" in
   try
     let now = Time_float.now () in
     let entries = Sys_unix.ls_dir base_dir in
     List.iter entries ~f:(fun name ->
-      if String.is_suffix name ~suffix:".json" then begin
+      if String.is_suffix name ~suffix:".json" && not (String.equal name "halt.json") then begin
         let path = base_dir ^/ name in
         try
           let st = Core_unix.stat path in

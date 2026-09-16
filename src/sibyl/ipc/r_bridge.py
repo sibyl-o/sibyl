@@ -21,12 +21,13 @@ from __future__ import annotations
 
 import json
 import os
-import select
 import shutil
 import subprocess
 import threading
 from pathlib import Path
 from typing import Any
+
+from sibyl.ipc.json_rpc import read_json_response
 
 __all__ = [
     "RBridge",
@@ -119,7 +120,8 @@ class RBridge:
         if self._proc is not None:
             try:
                 self._proc.kill()
-            except OSError:
+                self._proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
                 pass
             self._proc = None
 
@@ -145,27 +147,11 @@ class RBridge:
                     line = json.dumps({"id": rid, "method": method, "params": params or {}})
                     proc.stdin.write(line + "\n")
                     proc.stdin.flush()
-                    ready, _, _ = select.select([proc.stdout], [], [], timeout)
-                    if not ready:
-                        raise RWorkerError(f"R worker: '{method}' timed out after {timeout}s")
-                    # Skip non-JSON preamble. Under renv (the correct mode on
-                    # gmk) R prints an activation banner to stdout on the first
-                    # request; it contaminated the JSON channel so EVERY t-copula
-                    # call failed "R worker unavailable" and Risk Lens fell back to
-                    # Gaussian-only. Read past any non-`{` line to the JSON reply.
-                    resp = None
-                    for _ in range(8):
-                        resp_line = proc.stdout.readline()
-                        if not resp_line:
-                            raise RWorkerError("R worker closed stdout (died — deps missing?)")
-                        stripped = resp_line.strip()
-                        if stripped.startswith("{"):
-                            resp = json.loads(stripped)
-                            break
-                    if resp is None:
-                        raise RWorkerError(
-                            f"R worker: no JSON reply for '{method}' (preamble noise)"
-                        )
+                    # renv's activation banner shares the response deadline;
+                    # neither chatter nor a partial line may stall this client.
+                    resp = read_json_response(
+                        proc.stdout, request_id=rid, timeout=timeout, max_preamble_lines=7
+                    )
                     if resp.get("error"):
                         # Handler-level error — a real result, not a transport
                         # failure. Surface without restarting the worker.

@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import json
 import os
-import select
 import socket
 import subprocess
 import threading
 from pathlib import Path
 from typing import IO, Any
+
+from sibyl.ipc.json_rpc import read_json_response
 
 __all__ = [
     "DxKernel",
@@ -314,14 +315,7 @@ class DxKernel:
                     line = json.dumps({"id": rid, "method": method, "params": params or {}})
                     wfile.write(line + "\n")
                     wfile.flush()
-                    # Bound the blocking readline so a wedged daemon can't hang us.
-                    ready, _, _ = select.select([rfile], [], [], timeout)
-                    if not ready:
-                        raise KernelError(f"sibyl-dx serve: '{method}' timed out after {timeout}s")
-                    resp_line = rfile.readline()
-                    if not resp_line:
-                        raise KernelError("sibyl-dx serve closed connection (daemon died)")
-                    resp = json.loads(resp_line)
+                    resp = read_json_response(rfile, request_id=rid, timeout=timeout)
                     if resp.get("error"):
                         # A handler-level error is a real result, not a transport
                         # failure — surface it without tearing down the transport.

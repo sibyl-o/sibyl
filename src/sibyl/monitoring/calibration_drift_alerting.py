@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 class _DomainState:
     """Per-domain rolling calibration tracking."""
 
-    # Fixed-size deque of recent settlement (predicted_prob, outcome) pairs.
+    # Fixed-size deque of recent settlement (prob_yes, outcome) pairs.
     # 200 is small enough to react within ~1 day at typical settlement rates,
     # large enough to dampen single-event noise.
     history: deque = field(default_factory=lambda: deque(maxlen=200))
@@ -112,8 +112,12 @@ class CalibrationDriftAutoRefitSubscriber:
         if domain not in self.config.enabled_domains:
             return
 
+        p_yes = event.prob_yes
+        if p_yes is None:
+            return
+
         state = self._states.setdefault(domain, _DomainState())
-        state.history.append((float(event.predicted_prob), int(bool(event.outcome))))
+        state.history.append((float(p_yes), int(bool(event.outcome))))
 
         if len(state.history) < self.config.min_window:
             return
@@ -148,7 +152,7 @@ class CalibrationDriftAutoRefitSubscriber:
     # -- Drift detection ------------------------------------------------
 
     def _compute_metrics(self, state: _DomainState) -> dict[str, float]:
-        """Rolling-window metrics on (predicted_prob, outcome) history."""
+        """Rolling-window metrics on (prob_yes, outcome) history."""
         n = len(state.history)
         sum_pred = 0.0
         sum_outcome = 0.0

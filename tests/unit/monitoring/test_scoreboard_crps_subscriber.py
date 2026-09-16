@@ -233,6 +233,29 @@ def test_crps_branch_persists_a_crps_series_row(tmp_path):
     assert rec["health"]["n_fallback_y"] == 0
 
 
+def test_same_weather_event_scores_each_model_and_version(tmp_path):
+    db = WeatherLedgerFakeDb()
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=ScoreboardConfig(data_root=tmp_path))
+    identities = [(_MODEL_ID, 1), (_MODEL_ID, 2), ("weather_shadow", 1)]
+    events = []
+    for model_id, version in identities:
+        for cid, prob, outcome in _ladder():
+            sig = _signal(cid, prob)
+            sig.metadata.update(model_id=model_id, model_version=version)
+            ledger.record_prediction(
+                sig, event_ticker=scalar_bracket_event_id(cid), horizon_bucket="all"
+            )
+            events.append(_settlement(sig, outcome=outcome, realized=80.5))
+
+    for event in events:
+        ledger.mark_settled(event)
+        scoreboard.on_settlement(event)
+
+    assert [(row["model_id"], row["model_version"]) for row in db.series] == identities
+    assert scoreboard.computed == 3
+
+
 def test_crps_branch_inert_when_weather_not_in_crps_domains(tmp_path):
     # With weather explicitly OUT of crps_domains the branch is never reached — proves
     # routing (not some incidental gate) is what activates it. (The default now DOES

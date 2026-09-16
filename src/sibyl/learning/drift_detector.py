@@ -1,6 +1,6 @@
 """Calibration drift detector — ADWIN-based distribution shift monitor.
 
-Feeds absolute prediction error ``|predicted_prob - outcome|`` into River's
+Feeds absolute YES-space prediction error ``|prob_yes - outcome|`` into River's
 ADWIN algorithm.  When the error stream's mean shifts upward, ``is_drifting``
 becomes True and ``scale_factor`` drops to the configured value (default 0.5).
 
@@ -48,7 +48,12 @@ class CalibrationDriftDetector:
     # -- SettlementSubscriber protocol ------------------------------------
 
     def on_settlement(self, event: SettlementEvent) -> None:
-        error = abs(event.predicted_prob - float(event.outcome))
+        # The wire confidence is side-relative; the outcome is always YES-space.
+        # A side change alone must not look like a calibration regime change.
+        p_yes = event.prob_yes
+        if p_yes is None:
+            return
+        error = abs(p_yes - float(event.outcome))
         self._adwin.update(error)
         if self._adwin.drift_detected:
             if not self._is_drifting:
@@ -95,7 +100,7 @@ class CalibrationDriftDetector:
             return
         # ADR-021 P0-F (real drift→ticket, no fabricated number): ADWIN genuinely
         # detected drift on the calibration-error stream, but its running
-        # estimation is a mean ``|predicted_prob - outcome|``, NOT a
+        # estimation is a mean ``|prob_yes - outcome|``, NOT a
         # population-stability index. The old ``max(float(estimation), 0.31)``
         # floor relabeled that mean as a PSI and forced it above the router's
         # ``psi > 0.3`` gate — fabricating a severity the detector never measured.

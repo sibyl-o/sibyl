@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -47,6 +48,26 @@ class TestStableStream:
             detector.on_settlement(_event(predicted_prob=0.65, outcome=outcome))
         assert not detector.is_drifting
         assert detector.n_updates == 200
+
+    def test_switch_to_equally_accurate_no_trades_does_not_signal_drift(self):
+        """A side change alone must not create a calibration error regime."""
+        detector = CalibrationDriftDetector(delta=0.01)
+        for _ in range(100):
+            detector.on_settlement(_event(predicted_prob=0.9, outcome=True))
+        for _ in range(100):
+            detector.on_settlement(replace(_event(predicted_prob=0.9, outcome=False), side="no"))
+
+        assert detector.drift_count == 0
+        assert not detector.is_drifting
+        assert detector.scale_factor == 1.0
+        assert detector.n_updates == 200
+
+    def test_unknown_side_does_not_update_the_error_stream(self):
+        detector = CalibrationDriftDetector()
+        detector.on_settlement(replace(_event(), side="", side_known=False))
+
+        assert detector.n_updates == 0
+        assert detector.non_drift_streak == 0
 
 
 class TestDriftDetection:

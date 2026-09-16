@@ -281,6 +281,36 @@ def test_crypto_two_events_writes_rps_series_and_sidecar(tmp_path):
     assert sc["ci_metric"] == "rps"
 
 
+def test_same_crypto_event_scores_each_model_and_version(tmp_path):
+    """An incumbent's event memo must not suppress same-tick shadow evidence."""
+    from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
+
+    db = ScalarLedgerFakeDb()
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=ScoreboardConfig(data_root=tmp_path))
+    identities = [(_MODEL_ID, 1), (_MODEL_ID, 2), ("crypto_shadow", 1)]
+    events = []
+    for model_id, version in identities:
+        for cid, prob, st, floor, cap, outcome in _event_brackets("KXBTC-26JUN0508"):
+            sig = _signal(cid, prob)
+            sig.metadata.update(model_id=model_id, model_version=version)
+            ledger.record_prediction(
+                sig,
+                event_ticker=scalar_bracket_event_id(cid),
+                strike_type=st,
+                floor_strike=floor,
+                cap_strike=cap,
+            )
+            events.append(_settlement(sig, outcome=outcome, st=st, floor=floor, cap=cap))
+
+    for event in events:
+        ledger.mark_settled(event, settle_reason="forecast")
+        scoreboard.on_settlement(event)
+
+    assert [(row["model_id"], row["model_version"]) for row in db.series] == identities
+    assert scoreboard.computed == 3
+
+
 def test_crypto_batch_by_event_dedup_skips_redundant_recompute(tmp_path):
     # A completed event re-delivered (replay / late co-settling bracket) must NOT
     # trigger a second scoring recompute for that event.
@@ -301,8 +331,13 @@ def test_crypto_batch_by_event_dedup_skips_redundant_recompute(tmp_path):
     scoreboard.on_settlement(ev)
     assert len(db.series) == n_series
     assert scoreboard.computed == computed
-    # The event id is recorded as scored.
-    assert scalar_bracket_event_id("KXBTC-26JUN0508-T110") in scoreboard._scored_events
+    # The event memo is scoped to the scored model identity.
+    assert (
+        "crypto",
+        _MODEL_ID,
+        _VERSION,
+        scalar_bracket_event_id("KXBTC-26JUN0508-T110"),
+    ) in scoreboard._scored_events
 
 
 def test_crypto_incomplete_event_writes_nothing(tmp_path):

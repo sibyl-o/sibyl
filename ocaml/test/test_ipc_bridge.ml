@@ -121,6 +121,30 @@ let test_read_halt_missing () =
   | Ok (Some _) -> Alcotest.fail "expected None"
   | Error e -> Alcotest.fail e
 
+let test_restart_preserves_aged_halt () =
+  let bridge = make_bridge () in
+  (match Sibyl_ipc.Bridge.write_halt bridge ~reason:"operator risk review required" with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  let halt_path = bridge.base_dir ^/ "halt.json" in
+  Core_unix.utimes halt_path ~access:1.0 ~modif:1.0;
+  (* A stale ordinary message still expires in this same startup. *)
+  let stale_path = bridge.base_dir ^/ "order_request.json" in
+  Out_channel.write_all stale_path ~data:"{\"source\":\"dx\",\"request_id\":\"old\"}";
+  Core_unix.utimes stale_path ~access:1.0 ~modif:1.0;
+  let restarted = Sibyl_ipc.Bridge.create ~base_dir:bridge.base_dir () in
+  (match Sibyl_ipc.Bridge.read_halt restarted with
+   | Ok (Some halt) ->
+     Alcotest.(check bool) "halt survives restart" true halt.halted;
+     Alcotest.(check string) "reason preserved" "operator risk review required" halt.reason
+   | Ok None -> Alcotest.fail "restart cleared the risk halt"
+   | Error e -> Alcotest.fail e);
+  Alcotest.(check bool) "ordinary message expired" false (Sys_unix.file_exists_exn stale_path);
+  (match Sibyl_ipc.Bridge.clear_halt restarted with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  Alcotest.(check bool) "explicit clear still works" false (Sys_unix.file_exists_exn halt_path)
+
 (* ── Test 8: Write/read signals ──────────────── *)
 
 let test_write_read_signals () =
@@ -663,6 +687,7 @@ let () =
       , [ Alcotest.test_case "write_read" `Quick test_write_read_halt
         ; Alcotest.test_case "clear" `Quick test_clear_halt
         ; Alcotest.test_case "missing" `Quick test_read_halt_missing
+        ; Alcotest.test_case "restart_preserves_aged_halt" `Quick test_restart_preserves_aged_halt
         ] )
     ; ( "signals"
       , [ Alcotest.test_case "write_read" `Quick test_write_read_signals

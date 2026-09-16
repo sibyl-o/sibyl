@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 from sibyl.learning.drift_detector import CalibrationDriftDetector
+from sibyl.learning.pg_event_bus import _deserialize_settlement, _serialize_settlement
+from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 from sibyl.markets.base import Side
 from sibyl.monitoring.alert_manager import AlertLevel
 from sibyl.research.queue import VALID_KINDS
@@ -44,6 +47,31 @@ def _signal() -> Signal:
 
 
 class TestNoDrift:
+    def test_no_side_mix_cannot_reduce_sizing_or_enqueue_retrain(self):
+        """The bus wire's side-relative confidence must stay coherent at the gate."""
+        detector = CalibrationDriftDetector(delta=0.01)
+        bus = SettlementBus()
+        bus.subscribe(detector)
+        queue = _FakeQueue()
+        gate = DriftGate(detector=detector, research_queue=queue)
+
+        for i in range(200):
+            event = SettlementEvent(
+                contract_id=f"game-{i}",
+                predicted_prob=0.9,
+                outcome=i < 100,
+                realized_pnl_cents=100,
+                side="yes" if i < 100 else "no",
+                domain="nfl",
+                settled_at=datetime(2026, 9, 15, tzinfo=UTC),
+            )
+            bus.publish(_deserialize_settlement(_serialize_settlement(event)))
+
+        result = gate.check(_signal())
+        assert result.scale == 1.0
+        assert result.is_drifting is False
+        assert queue.enqueued == []
+
     def test_approved_with_scale_1(self):
         detector = MagicMock(spec=CalibrationDriftDetector)
         detector.is_drifting = False

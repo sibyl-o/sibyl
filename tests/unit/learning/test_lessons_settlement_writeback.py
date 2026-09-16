@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
@@ -14,23 +13,10 @@ from sibyl.learning.lessons_settlement_writeback import (
     SOURCE_TAG,
     LessonsWritebackSubscriber,
 )
+from sibyl.learning.settlement_bus import SettlementEvent
 
 
-@dataclass(frozen=True)
-class _FakeSettlementEvent:
-    """Mirror of SettlementEvent shape — avoids the real import chain."""
-
-    contract_id: str
-    predicted_prob: float
-    outcome: bool
-    realized_pnl_cents: int
-    side: str
-    domain: str
-    settled_at: datetime
-    trace_id: str | None = None
-
-
-def _make_event(**overrides) -> _FakeSettlementEvent:
+def _make_event(**overrides) -> SettlementEvent:
     defaults = dict(
         contract_id="KXNFLGAME-25SEP07-KC",
         predicted_prob=0.65,
@@ -42,7 +28,7 @@ def _make_event(**overrides) -> _FakeSettlementEvent:
         trace_id="abcd1234ef56",
     )
     defaults.update(overrides)
-    return _FakeSettlementEvent(**defaults)
+    return SettlementEvent(**defaults)
 
 
 def test_constants_present():
@@ -146,6 +132,28 @@ def test_prediction_error_computed():
     sub.on_settlement(event2)
     detail2 = store.write.call_args.kwargs["detail"]
     assert detail2["prediction_error"] == pytest.approx(0.6)
+
+
+@pytest.mark.parametrize("outcome, expected_error", [(False, 0.1), (True, -0.9)])
+def test_no_trade_lesson_error_uses_yes_probability(outcome, expected_error):
+    store = MagicMock()
+    sub = LessonsWritebackSubscriber(store=store)
+    sub.on_settlement(_make_event(side="no", predicted_prob=0.9, outcome=outcome))
+
+    detail = store.write.call_args.kwargs["detail"]
+    assert detail["prediction_error"] == pytest.approx(expected_error)
+    assert detail["predicted_prob"] == 0.9  # the wire value remains side-relative
+
+
+def test_unknown_side_still_writes_money_lesson_without_fabricated_error():
+    store = MagicMock()
+    sub = LessonsWritebackSubscriber(store=store)
+    sub.on_settlement(_make_event(side="", side_known=False))
+
+    detail = store.write.call_args.kwargs["detail"]
+    assert detail["prediction_error"] is None
+    assert detail["realized_pnl_cents"] == 1200
+    assert sub.stats["writes"] == 1
 
 
 def test_store_unavailable_does_not_raise():

@@ -164,6 +164,34 @@ def test_read_halt_missing(bridge: DXBridge) -> None:
     assert bridge.read_halt() is None
 
 
+@pytest.mark.parametrize("source", ["sibyl", "dx"])
+def test_restart_preserves_aged_halt(ipc_dir: Path, source: str) -> None:
+    """A new bridge must not turn an active risk halt into permission to trade."""
+    bridge = DXBridge(base_dir=str(ipc_dir))
+    bridge.write_halt("operator risk review required")
+    halt_path = ipc_dir / "halt.json"
+    payload = json.loads(halt_path.read_text())
+    payload["source"] = source
+    halt_path.write_text(json.dumps(payload))
+    os.utime(halt_path, (1, 1))
+
+    # Expired ordinary messages still get collected during this same startup.
+    stale_message = ipc_dir / "order_response.json"
+    stale_message.write_text(json.dumps({"source": "sibyl", "request_id": "old"}))
+    os.utime(stale_message, (1, 1))
+
+    restarted = DXBridge(base_dir=str(ipc_dir))
+
+    halt = restarted.read_halt()
+    assert halt is not None
+    assert halt.halted is True
+    assert halt.reason == "operator risk review required"
+    assert halt.source == source
+    assert not stale_message.exists()
+    restarted.clear_halt()
+    assert restarted.read_halt() is None
+
+
 # ── 9. Write heartbeat ───────────────────────────────────────
 
 

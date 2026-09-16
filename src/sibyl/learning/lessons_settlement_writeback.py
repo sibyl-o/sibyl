@@ -153,6 +153,7 @@ class LessonsWritebackSubscriber:
 
     @staticmethod
     def _compose_detail(event: SettlementEvent) -> dict[str, object]:
+        p_yes = event.prob_yes
         return {
             "contract_id": event.contract_id,
             "predicted_prob": float(event.predicted_prob),
@@ -163,7 +164,7 @@ class LessonsWritebackSubscriber:
             "settled_at": event.settled_at.isoformat()
             if hasattr(event.settled_at, "isoformat")
             else str(event.settled_at),
-            "prediction_error": float(event.predicted_prob) - (1.0 if event.outcome else 0.0),
+            "prediction_error": p_yes - float(event.outcome) if p_yes is not None else None,
         }
 
     @staticmethod

@@ -495,6 +495,37 @@ def test_mark_settled_dedup_replayed_duplicate():
     assert db.execute_returning_calls == calls_after_first
 
 
+@pytest.mark.parametrize("outage", ["unavailable", "write_failed"])
+def test_failed_settlement_can_be_replayed_after_database_recovery(outage):
+    class RecoveringDb(FakeDb):
+        fail = False
+
+        def execute_returning(self, query, params=None):
+            if self.fail:
+                raise RuntimeError("temporary database outage")
+            return super().execute_returning(query, params)
+
+    db = RecoveringDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    pid = ledger.record_prediction(sig)
+    event = _settlement_for(sig, pnl=400)
+    if outage == "unavailable":
+        ledger._db_explicit = None  # the module fixture disables ambient DB resolution
+    else:
+        db.fail = True
+
+    assert ledger.mark_settled(event) is False
+    assert db.rows[pid]["settled_at"] is None
+    ledger._db_explicit = db
+    db.fail = False
+
+    assert ledger.mark_settled(event) is True
+    assert db.rows[pid]["gross_pnl_cents"] == 400
+    assert db.rows[pid]["settled_at"] == event.settled_at
+    assert ledger.mark_settled(event) is False  # successful work stays deduplicated
+
+
 def test_mark_settled_is_backtest_gate():
     db = FakeDb()
     ledger = AlphaEventLedger(db=db)

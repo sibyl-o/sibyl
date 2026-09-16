@@ -60,7 +60,7 @@ import queue
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Iterable, Sequence
+from collections.abc import Hashable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1808,22 +1808,22 @@ class _BoundedSet:
     __slots__ = ("_d", "_max")
 
     def __init__(self, max_size: int = 100_000) -> None:
-        self._d: OrderedDict[str, None] = OrderedDict()
+        self._d: OrderedDict[Hashable, None] = OrderedDict()
         self._max = max_size
 
-    def __contains__(self, key: str) -> bool:
+    def __contains__(self, key: Hashable) -> bool:
         return key in self._d
 
     def __len__(self) -> int:
         return len(self._d)
 
-    def add(self, key: str) -> None:
+    def add(self, key: Hashable) -> None:
         self._d[key] = None
         self._d.move_to_end(key)
         while len(self._d) > self._max:
             self._d.popitem(last=False)  # evict oldest
 
-    def update(self, keys: Iterable[str]) -> None:
+    def update(self, keys: Iterable[Hashable]) -> None:
         for key in keys:
             self.add(key)
 
@@ -1882,8 +1882,10 @@ class ScoreboardSubscriber:
         # the real idempotency backstop, so an evicted key only risks a harmless
         # redundant recompute, never a double-counted point.
         self._seen = _BoundedSet()
-        # Per-event recompute dedup: an event id lands here once it has been scored
-        # COMPLETE, so a later co-settling leg (or a replay) of the SAME event is a
+        # Per-event recompute dedup: (domain, model_id, version, event_id) lands
+        # here once its complete partition has been scored. A production score
+        # must never suppress the shadow model's same-event evidence.
+        # A later co-settling leg (or a replay) of the SAME event is a
         # no-op (panel: batch-by-event, not N redundant recomputes). A still-incomplete
         # event is NOT added, so its eventual completion still triggers exactly one
         # scoring recompute. Bounded for the same reason as ``_seen``.
@@ -2095,7 +2097,6 @@ class ScoreboardSubscriber:
         if key in self._seen:
             logger.debug("ScoreboardSubscriber: duplicate settlement %s ignored", key)
             return
-        self._seen.add(key)
 
         model_id = getattr(event, "model_id", None)
         model_version = getattr(event, "model_version", None)
@@ -2117,11 +2118,13 @@ class ScoreboardSubscriber:
             return
 
         if is_crps:
-            self._on_settlement_crps(event, db, domain, str(model_id), int(model_version))
+            if self._on_settlement_crps(event, db, domain, str(model_id), int(model_version)):
+                self._seen.add(key)
             return
 
         if is_scalar:
-            self._on_settlement_scalar(event, db, domain, str(model_id), int(model_version))
+            if self._on_settlement_scalar(event, db, domain, str(model_id), int(model_version)):
+                self._seen.add(key)
             return
 
         # Panel F3 (2026-08-06): a settlement for a contract the domain's series
@@ -2143,7 +2146,8 @@ class ScoreboardSubscriber:
 
         # Binary (NFL/MLB) recompute — shared with the on-demand rescore so the two
         # paths can never diverge (the #1133 dedup must apply identically to both).
-        self._recompute_binary(db, domain, str(model_id), int(model_version))
+        if self._recompute_binary(db, domain, str(model_id), int(model_version)):
+            self._seen.add(key)
 
     def _recompute_binary(
         self, db: _DbLike, domain: str, model_id: str, model_version: int
@@ -2469,7 +2473,7 @@ class ScoreboardSubscriber:
         domain: str,
         model_id: str,
         model_version: int,
-    ) -> None:
+    ) -> bool:
         """Compute + persist an event-level RPS series point for a scalar-bracket
         (crypto) settlement. Reached only after the shared gates (backtest, replay
         dedup, identity, db) pass. Fail-soft via the ``on_settlement`` wrapper.
@@ -2496,14 +2500,14 @@ class ScoreboardSubscriber:
         if eid is None:
             # Not a recognised scalar-bracket leg — it does not belong to the RPS
             # scoreboard (e.g. a non-bracket crypto contract). Skip cleanly.
-            return
-        if eid in self._scored_events:
+            return False
+        if (domain, model_id, model_version, eid) in self._scored_events:
             logger.debug("scoreboard scalar: event %s already scored — skip recompute", eid)
-            return
+            return False
         if self._partition_incomplete(db, eid, model_id, model_version, domain):
             logger.debug("scoreboard scalar: event %s partition incomplete — skip read", eid)
             self.skipped_incomplete_partition += 1
-            return
+            return False
 
         rows = db.fetch_all_dicts(
             _SCALAR_LEDGER_SELECT,
@@ -2518,7 +2522,7 @@ class ScoreboardSubscriber:
             ),
         )
         if not rows:
-            return
+            return False
 
         result = compute_scalar_bracket_scoreboard(
             rows,
@@ -2528,14 +2532,14 @@ class ScoreboardSubscriber:
             config=self._config,
         )
         if result.n_events < 1:
-            return  # no complete partition yet — wait for the event to finish.
+            return False  # no complete partition yet — wait for the event to finish.
 
         scored = {str(s) for s in (result.health.get("scored_event_ids") or ())}
         if eid not in scored:
             # n_events>0 was driven by OTHER (already-complete) events, not this
             # settlement's partition — don't write a redundant point for an
             # unrelated settlement, and don't mark this still-partial event done.
-            return
+            return False
 
         result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
@@ -2550,7 +2554,7 @@ class ScoreboardSubscriber:
 
         self._persist_scalar_series(db, result)
         self._append_sidecar(result.domain, scalar_bracket_sidecar_record(result))
-        self._scored_events.update(scored)
+        self._scored_events.update((domain, model_id, model_version, s) for s in scored)
         self.computed += 1
         self.last_scalar_result = result
         n_incomplete = int(result.health.get("n_incomplete_events") or 0)
@@ -2588,6 +2592,7 @@ class ScoreboardSubscriber:
                 n_incomplete,
                 result.n_events,
             )
+        return True
 
     def _persist_scalar_series(self, db: _DbLike, result: ScalarBracketResult) -> None:
         """Persist an RPS series row (migration-040 columns). ``n_observations`` =
@@ -2645,7 +2650,7 @@ class ScoreboardSubscriber:
         domain: str,
         model_id: str,
         model_version: int,
-    ) -> None:
+    ) -> bool:
         """Compute + persist an event-level CRPS series point for a weather (cumulative
         threshold-ladder) settlement. Reached only after the shared gates (backtest,
         replay dedup, identity, db). Fail-soft via the ``on_settlement`` wrapper.
@@ -2674,14 +2679,14 @@ class ScoreboardSubscriber:
         metric = meta.contract_type if meta is not None else None
         if metric is None or eid is None:
             # Not a recognised weather ladder leg (e.g. a wind contract we don't score).
-            return
-        if eid in self._scored_events:
+            return False
+        if (domain, model_id, model_version, eid) in self._scored_events:
             logger.debug("scoreboard crps: event %s already scored — skip recompute", eid)
-            return
+            return False
         if self._partition_incomplete(db, eid, model_id, model_version, domain):
             logger.debug("scoreboard crps: event %s partition incomplete — skip read", eid)
             self.skipped_incomplete_partition += 1
-            return
+            return False
 
         rows = db.fetch_all_dicts(
             _CRPS_LEDGER_SELECT,
@@ -2696,7 +2701,7 @@ class ScoreboardSubscriber:
             ),
         )
         if not rows:
-            return
+            return False
 
         result = compute_weather_crps_scoreboard(
             rows,
@@ -2744,13 +2749,13 @@ class ScoreboardSubscriber:
                     h.get("n_unparseable_rows"),
                     h.get("n_legs_scored"),
                 )
-            return  # no complete coherent ladder for this family yet.
+            return False  # no complete coherent ladder for this family yet.
 
         scored = {str(s) for s in (result.health.get("scored_event_ids") or ())}
         if eid not in scored:
             # n_events>0 was driven by OTHER (already-complete) events, not this
             # settlement — don't write a redundant point or mark this event done.
-            return
+            return False
 
         result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
@@ -2765,7 +2770,7 @@ class ScoreboardSubscriber:
 
         self._persist_crps_series(db, result)
         self._append_sidecar(result.domain, weather_crps_sidecar_record(result))
-        self._scored_events.update(scored)
+        self._scored_events.update((domain, model_id, model_version, s) for s in scored)
         self.computed += 1
         n_fallback = int(result.health.get("n_fallback_y") or 0)
         n_incomplete = int(result.health.get("n_incomplete_events") or 0)
@@ -2797,6 +2802,7 @@ class ScoreboardSubscriber:
                 n_incomplete,
                 result.n_events,
             )
+        return True
 
     def _persist_crps_series(self, db: _DbLike, result: WeatherCrpsResult) -> None:
         """Persist a CRPS series row (migration-046 ``crps`` columns). ``n_observations``

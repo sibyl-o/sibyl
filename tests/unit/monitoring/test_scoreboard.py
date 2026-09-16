@@ -773,6 +773,47 @@ def test_scoreboard_write_failure_is_fail_soft(tmp_path):
     assert scoreboard.last_result is None or scoreboard.computed == 0
 
 
+@pytest.mark.parametrize("outage", ["unavailable", "write_failed"])
+def test_failed_scoring_can_be_replayed_after_database_recovery(tmp_path, monkeypatch, outage):
+    class RecoveringDb(LedgerScoreboardFakeDb):
+        fail = False
+
+        def execute(self, query, params=None):
+            if self.fail and query.lstrip().startswith("INSERT INTO model_performance_series"):
+                raise RuntimeError("temporary database outage")
+            return super().execute(query, params)
+
+    db = RecoveringDb()
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(
+        db=db, config=ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    )
+    sig = _signal("KXNFLGAME-26-KC", 0.7, 60)
+    ledger.record_prediction(sig)
+    event = _settlement(sig, outcome=True, pnl=400)
+    ledger.mark_settled(event)
+    if outage == "unavailable":
+        import sibyl.db
+
+        def unavailable():
+            raise RuntimeError("temporary database outage")
+
+        monkeypatch.setattr(sibyl.db, "get_db", unavailable)
+        scoreboard._db_explicit = None
+    else:
+        db.fail = True
+    scoreboard.on_settlement(event)
+    assert db.series == []
+
+    scoreboard._db_explicit = db
+    db.fail = False
+    scoreboard.on_settlement(event)
+    assert scoreboard.computed == 1
+    assert len(db.series) == 1
+    scoreboard.on_settlement(event)
+    assert len(db.series) == 1
+
+
 # ── Task #54: paper-daemon re-emission dedup (measurement-correctness) ───────
 
 

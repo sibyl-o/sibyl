@@ -9,6 +9,8 @@ tests/unit/risk/test_tail_risk_rbridge.py.
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pytest
 
@@ -55,21 +57,16 @@ def test_request_skips_renv_banner_preamble(monkeypatch) -> None:
     """
     from unittest.mock import MagicMock
 
-    class _FakeStdout:
-        def __init__(self, lines):
-            self._lines = list(lines)
-
-        def readline(self):
-            return self._lines.pop(0) if self._lines else ""
-
     proc = MagicMock()
     proc.stdin = MagicMock()
-    proc.stdout = _FakeStdout(
-        [
-            "- Project '/home/sibyl/sibyl' loaded. [renv 1.0.3]\n",  # banner noise
-            '{"id": 1, "result": {"nu": 13725.12, "n": 120, "d": 4}}\n',
-        ]
+    read_fd, write_fd = os.pipe()
+    os.write(
+        write_fd,
+        b"- Project '/home/sibyl/sibyl' loaded. [renv 1.0.3]\n"
+        b'{"id": 1, "result": {"nu": 13725.12, "n": 120, "d": 4}}\n',
     )
+    os.close(write_fd)
+    proc.stdout = os.fdopen(read_fd)
 
     import threading
 
@@ -81,11 +78,11 @@ def test_request_skips_renv_banner_preamble(monkeypatch) -> None:
     br._unavailable = False
     monkeypatch.setattr(br, "_ensure_proc", lambda: proc, raising=False)
     monkeypatch.setattr(br, "_kill_proc", lambda: None, raising=False)
-    # select() reports stdout ready immediately.
-    monkeypatch.setattr(r_bridge.select, "select", lambda *a, **k: ([proc.stdout], [], []))
-
-    result = br.request("fit_copula", {"x": [1, 2, 3]})
-    assert result == {"nu": 13725.12, "n": 120, "d": 4}
+    try:
+        result = br.request("fit_copula", {"x": [1, 2, 3]})
+        assert result == {"nu": 13725.12, "n": 120, "d": 4}
+    finally:
+        proc.stdout.close()
 
 
 def test_ping(rb) -> None:
@@ -155,18 +152,14 @@ def test_restart_on_crash(rb) -> None:
 
 
 def _hermetic_bridge(readline_fn, restart_limit=3, ever_ok=False):
-    """Build an RBridge with no real R: a fake proc whose stdout.readline is
-    ``readline_fn``. Returns (bridge, spawn_counter) — spawn_counter['n'] counts
-    _ensure_proc calls so a test can assert how many times the worker was spawned.
-    """
+    """Replace process spawning with real pipes carrying controlled replies."""
     import threading
     from unittest.mock import MagicMock
 
     spawns = {"n": 0}
     proc = MagicMock()
     proc.stdin = MagicMock()
-    proc.stdout = MagicMock()
-    proc.stdout.readline = readline_fn
+    proc.stdout = None
 
     br = r_bridge.RBridge.__new__(r_bridge.RBridge)
     br._lock = threading.Lock()
@@ -177,19 +170,22 @@ def _hermetic_bridge(readline_fn, restart_limit=3, ever_ok=False):
 
     def _ensure():
         spawns["n"] += 1
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, readline_fn().encode())
+        os.close(write_fd)
+        proc.stdout = os.fdopen(read_fd)
         return proc
 
     br._ensure_proc = _ensure  # type: ignore[method-assign]
-    br._kill_proc = lambda: None  # type: ignore[method-assign]
+    br._kill_proc = lambda: proc.stdout.close()  # type: ignore[method-assign]
     return br, spawns, proc
 
 
-def test_startup_death_fails_fast_and_latches(monkeypatch) -> None:
+def test_startup_death_fails_fast_and_latches() -> None:
     """#758: a worker that dies before EVER succeeding must NOT burn the full
     restart budget — one spawn, then latch unavailable. (The 3x re-spawn of a
     dead R env is what amplified into the 60s test-timeout.)"""
-    br, spawns, proc = _hermetic_bridge(lambda: "")  # stdout closed immediately
-    monkeypatch.setattr(r_bridge.select, "select", lambda *a, **k: ([proc.stdout], [], []))
+    br, spawns, _ = _hermetic_bridge(lambda: "")  # stdout closed immediately
 
     with pytest.raises(r_bridge.RWorkerError):
         br.request("ping")
@@ -202,7 +198,7 @@ def test_startup_death_fails_fast_and_latches(monkeypatch) -> None:
     assert spawns["n"] == 1
 
 
-def test_death_after_success_still_retries(monkeypatch) -> None:
+def test_death_after_success_still_retries() -> None:
     """A worker that crashes AFTER a successful exchange is treated as transient:
     it keeps the full restart budget and does NOT latch (preserves
     test_restart_on_crash semantics under the new fail-fast path)."""
@@ -213,14 +209,16 @@ def test_death_after_success_still_retries(monkeypatch) -> None:
         # First spawn's read → dead; after respawn → valid JSON.
         if state["calls"] == 1:
             return ""
-        return '{"id": 1, "result": {"pong": true}}\n'
+        return '{"id": 2, "result": {"pong": true}}\n'
 
-    br, spawns, proc = _hermetic_bridge(readline, ever_ok=True)
-    monkeypatch.setattr(r_bridge.select, "select", lambda *a, **k: ([proc.stdout], [], []))
+    br, spawns, _ = _hermetic_bridge(readline, ever_ok=True)
 
-    assert br.request("ping") == {"pong": True}
-    assert br._unavailable is False
-    assert spawns["n"] == 2, "retried once after the transient death"
+    try:
+        assert br.request("ping") == {"pong": True}
+        assert br._unavailable is False
+        assert spawns["n"] == 2, "retried once after the transient death"
+    finally:
+        br.close()
 
 
 def test_get_rbridge_returns_none_after_worker_latches(monkeypatch) -> None:

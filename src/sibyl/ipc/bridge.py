@@ -205,13 +205,16 @@ class DXBridge:
     # ── Stale file cleanup ──────────────────────────────────
 
     def cleanup_stale(self, max_age_s: float = 300.0) -> int:
-        """Remove .json files in base_dir older than *max_age_s* seconds.
+        """Remove owned transient JSON files older than *max_age_s* seconds.
+
+        ``halt.json`` is latched control state, not an expiring message. Only
+        ``clear_halt`` may remove it; a new bridge must not release a risk halt.
 
         Producer-id guard: if the file's JSON has a "source" field not equal
         to "sibyl" (e.g. "dx" means written by OCaml), PRESERVE it — otherwise
         a Python restart would wipe a freshly-written OCaml order_response.json
-        that Python hasn't consumed yet.  Files without a "source" field fall
-        through to mtime-only cleanup.
+        that Python hasn't consumed yet. Files without a "source" field are
+        preserved.
 
         Returns the number of files removed.  Called automatically on init
         to prevent stale IPC state from previous runs.
@@ -220,7 +223,7 @@ class DXBridge:
         removed = 0
         try:
             for entry in self.base_dir.iterdir():
-                if entry.suffix != ".json":
+                if entry.suffix != ".json" or entry.name == "halt.json":
                     continue
                 try:
                     age = time.time() - entry.stat().st_mtime

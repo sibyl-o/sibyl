@@ -87,8 +87,10 @@ Two exception types, so callers can fall back to a Python implementation rather 
 
 `DxKernel.request()` is **self-healing and fail-soft**:
 
-- **Bounded reads.** A `select`-bounded `readline` (default `timeout=30.0`) means a wedged
-  daemon raises `KernelError` instead of hanging the caller.
+- **Bounded, correlated reads.** Each attempt has one response deadline (default
+  `timeout=30.0`), including partial lines. The shared `ipc.json_rpc` reader uses
+  ready descriptor bytes and requires the response ID to match the pending
+  request. A timeout or mismatched reply resets the transport before retrying.
 - **Transport vs. handler errors.** A dropped connection / broken pipe / non-JSON line is a
   *transport* failure: the transport is torn down and rebuilt, up to `restart_limit` (default 3)
   attempts per call. A `{"error": ...}` from the handler is a *real result*, not a transport

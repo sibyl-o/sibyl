@@ -1057,7 +1057,6 @@ class AlphaEventLedger:
         if key in self._seen:
             logger.debug("AlphaEventLedger: duplicate settlement %s ignored", key)
             return False
-        self._seen.add(key)
 
         db = self._db
         if db is None:
@@ -1134,6 +1133,7 @@ class AlphaEventLedger:
                 (*settle_fields, prediction_id),
             )
             if row is not None:
+                self._seen.add(key)
                 return True
 
         # 2) Fall back to the natural key when the event carries model identity.
@@ -1156,6 +1156,7 @@ class AlphaEventLedger:
                 ),
             )
             if row is not None:
+                self._seen.add(key)
                 return True
 
         # 3) No open prediction row to back-fill (legacy / un-minted signal / a

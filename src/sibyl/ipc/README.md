@@ -13,6 +13,7 @@ when the other process is absent (the *no-runtime-dependency* guarantee).
 | `schema_versions.py` | startup version compatibility check | reads `schema_versions.json` | mirrors OCaml `lib/ipc/schema_versions.ml` |
 | `festina_artifacts.py` | read-only accessors for OCaml-written Festina artifacts | file reads | OCaml `festina-write` CLI |
 | `r_bridge.py` | `RBridge` | warm `Rscript` worker, newline-JSON-RPC over stdio | `src/sibyl/domains/_shared/r_worker.R` |
+| `json_rpc.py` | correlated reply reader shared by `RBridge` and `DxKernel` | deadline-bound reads from pipes or sockets | newline-JSON-RPC response ID must match request |
 
 > **Related but separate:** the *synchronous call* path to OCaml — issue a
 > request and block for a return value — is `src/sibyl/ocaml/` (`DxKernel`,
@@ -77,6 +78,8 @@ Each file has a single writer and one or more readers. `source: "sibyl"`
   — but only files we are the *confirmed* owner of (`source == "sibyl"`).
   Files written by OCaml, or whose JSON can't be read, are preserved
   (conservative: never delete another producer's unconsumed message).
+  `halt.json` is latched control state and is always preserved, regardless of
+  age or producer; clearing it requires the explicit halt-clear path.
 
 ### Schema versioning (`schema_versions.py`)
 
@@ -120,6 +123,10 @@ warm session rather than a fire-and-forget subprocess.
 ### Properties
 
 - **Thread-safe.** Requests are lock-serialized over the single stdio channel.
+- **Correlated, bounded replies.** Each attempt has one response deadline,
+  including R activation chatter and partial lines. The response ID must match
+  the request. A timeout or malformed/mismatched reply kills and reaps the worker
+  before another request, preventing a delayed response from being reused.
 - **Self-healing.** On a transport failure the worker is killed and re-spawned,
   up to `restart_limit` attempts. A handler-level error (R ran but returned an
   error payload) is surfaced as `RWorkerError` *without* restarting.

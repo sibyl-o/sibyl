@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -84,6 +85,38 @@ class TestMinWindow:
 
 
 class TestDriftTriggers:
+    def test_calibrated_no_trades_do_not_trigger_refit(self, tmp_path: Path) -> None:
+        """90% NO confidence with 10% YES outcomes is calibrated, not drift."""
+        runs: list = []
+        cfg = CalibrationDriftAutoRefitConfig(
+            min_window=100,
+            enabled_domains=frozenset({"nhl"}),
+            audit_log_path=tmp_path / "audit.jsonl",
+        )
+        sub = CalibrationDriftAutoRefitSubscriber(config=cfg, runner=_runner_recording(runs))
+        for i in range(100):
+            sub.on_settlement(
+                replace(_event("nhl", predicted_prob=0.9, outcome=i % 10 == 0), side="no")
+            )
+
+        assert runs == []
+        assert not cfg.audit_log_path.exists()
+
+    def test_unknown_side_cannot_trigger_refit(self, tmp_path: Path) -> None:
+        runs: list = []
+        cfg = CalibrationDriftAutoRefitConfig(
+            min_window=2,
+            enabled_domains=frozenset({"nhl"}),
+            audit_log_path=tmp_path / "audit.jsonl",
+        )
+        sub = CalibrationDriftAutoRefitSubscriber(config=cfg, runner=_runner_recording(runs))
+        for _ in range(2):
+            sub.on_settlement(
+                replace(_event("nhl", predicted_prob=0.9, outcome=False), side="", side_known=False)
+            )
+
+        assert runs == []
+
     def test_mean_pred_delta_triggers(self, tmp_path: Path) -> None:
         """Mean predicted prob diverging from base rate triggers refit."""
         runs: list = []
