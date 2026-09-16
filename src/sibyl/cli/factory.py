@@ -4680,53 +4680,29 @@ def _read_fed_decision(macro: Any, meeting: Any) -> tuple[str, int | None, str]:
 
 
 def _make_economics_settler():
-    """Settler for paper economics contracts.
+    """Settle CPI and Fed contracts from validated original official releases.
 
-    Handles four contract types via MacroDataProvider's FRED parquet:
-      * KXCPI-{YY}{MON}-T{strike}     — MoM% threshold (CPIAUCSL)
-      * KXPAYROLLS-{YY}{MON}-T{N}     — absolute jobs-added threshold (PAYEMS)
-      * KXFEDDECISION-{YY}{MON}-X{N}  — Fed rate-change category (DFF before/after)
-      * KXRATECUTCOUNT-{YY}{MON}{DD}-T{N} — count of >=25bp Fed cuts via DFF
-        before/after every FOMC meeting between today and the horizon day.
-
-    Other types (KXFEDCOMBO, KXLCPIMAXYOY) are skipped — they need per-type
-    semantics not blocking the flywheel. See TODOs in the dispatch loop below.
-    (KXGDP settles too — annualized QoQ growth from GDPC1 levels; an earlier
-    version of this docstring listed it as skipped.)
-
-    KXFEDDECISION ticker convention (verified against live Kalshi titles
-    2026-05-09): the parser's "digit × 25 = bps" docstring is misleading.
-    Real Kalshi semantics are simpler — the digit IS basis points, with a
-    `+1` convention for the ">N" outcome:
-        H0  → "Hike rates by 0 bps"   (== Fed holds, delta_bps == 0)
-        H25 → "Hike rates by 25 bps"  (delta == +25)
-        H26 → "Hike rates by >25 bps" (delta > +25)
-        C25 → "Cut rates by 25 bps"   (delta == -25)
-        C26 → "Cut rates by >25 bps"  (delta < -25)
-    The five outcomes are a mutually-exclusive partition of every meeting,
-    so exactly one resolves YES per (year, month) event. The settler
-    re-parses the contract_id directly to bypass parser.basis_points
-    (which encodes the wrong interpretation).
-
-    Returns a function: (position_ids: set[str]) -> list of
-    (contract_id, favorable_outcome, realized_value) — the 3rd element is the
-    TRUE observed scalar the outcome was decided from (Fed: delta in bps;
-    rate_cuts: cut count; gdp: annualized QoQ growth %; cpi: MoM %; payrolls:
-    jobs added in thousands), mirroring the weather settler (ADR-021
-    #52-weather). It lands on alpha_event_ledger.realized_value at settle and
-    is what the economics ladder-CRPS scorer (E3 Phase B) scores against —
-    the generic consumer reads it positionally and tolerates 2-tuples.
+    CPI uses the published one-decimal monthly headline and a strict strike;
+    Fed decisions use the signed target-range move and the parser's category.
+    Missing or ambiguous official evidence remains pending. PAYROLLS, GDP and
+    RATECUTCOUNT retain their existing FRED paths; those proxies do not become
+    evidence for the two original-release contracts.
     """
-    import re as _re
-
-    _FED_RE = _re.compile(r"^KXFEDDECISION-(\d{2})([A-Z]{3})-([HCI])(\d+)$", _re.IGNORECASE)
     from datetime import UTC, datetime
 
+    from sibyl.domains.economics.data.official_releases import OfficialReleaseProvider
     from sibyl.domains.economics.parser import EconomicsContractParser
+    from sibyl.domains.economics.targets import (
+        CPI_MOM_TARGET,
+        FED_DELTA_TARGET,
+        cpi_matches,
+        fed_decision_matches,
+    )
     from sibyl.domains.shared.macro_provider import MacroDataProvider
 
     parser = EconomicsContractParser()
     provider = MacroDataProvider()
+    official = OfficialReleaseProvider()
 
     def _monthly_levels(
         macro: Any, series_id: str, year: int, month: int
@@ -4828,7 +4804,9 @@ def _make_economics_settler():
         # print not published, horizon not passed): reported so the forecast sweep
         # retries them instead of counting them toward dead-letter.
         pending: set[str] = set()
-        today = datetime.now(UTC).date()
+        now = datetime.now(UTC)
+        today = civil_day(now, Basis.KALSHI_ET)
+        official_reads: dict[tuple, Any] = {}
         macro = None  # lazy-load on first matching contract
 
         def _finish() -> SettlementBatch:
@@ -4858,98 +4836,60 @@ def _make_economics_settler():
             return _finish()
 
         for cid in position_ids:
-            # ─── KXFEDDECISION: re-parse directly (parser.basis_points is wrong) ───
-            fm = _FED_RE.match(cid)
-            if fm:
-                yy, mon_str, letter, digit_str = (
-                    fm.group(1),
-                    fm.group(2).upper(),
-                    fm.group(3).upper(),
-                    fm.group(4),
-                )
-                year = 2000 + int(yy)
-                # Reuse the parser's month map by parsing a dummy moneyline-style date.
-                month_map = {
-                    "JAN": 1,
-                    "FEB": 2,
-                    "MAR": 3,
-                    "APR": 4,
-                    "MAY": 5,
-                    "JUN": 6,
-                    "JUL": 7,
-                    "AUG": 8,
-                    "SEP": 9,
-                    "OCT": 10,
-                    "NOV": 11,
-                    "DEC": 12,
-                }
-                month = month_map.get(mon_str)
-                digit = int(digit_str)
-                meeting = _fomc_meeting_for(year, month) if month else None
-                if meeting is None:
-                    continue
-
-                if macro is None:
-                    try:
-                        macro = provider.load()
-                    except Exception:
-                        logger.warning("economics_settler: macro load failed", exc_info=True)
-                        return _abandon_sweep()
-
-                # Gate on the DATA, not on a calendar offset.
-                #
-                # This used to open at `today >= meeting + 2 days`, on the comment
-                # "DFF settles to new target by then". It does not. A new target is
-                # effective the day AFTER the announcement, the New York Fed
-                # publishes EFFR a business day late, and FRED's own store lags
-                # further — measured on the live macro store, 5 days.
-                #
-                # So at meeting+2 the newest DFF row available is from BEFORE the
-                # decision, and `latest_value` (at-or-before) silently returned it
-                # for BOTH sides. Measured across every 2026 meeting with the store
-                # truncated to its real lag: pre and post resolved to the same
-                # pre-decision row every time, delta_bps was 0 every time, and every
-                # KXFEDDECISION contract settled "the Fed held" — with no error, no
-                # NaN and no warning — regardless of what the Fed actually did.
-                #
-                # `_read_fed_decision` waits for the effective-day row itself and
-                # reports PENDING until it exists; the sweep retries a pending id
-                # every cycle and never dead-letters it. Waiting is recoverable;
-                # writing a fabricated "held" into the append-only ledger is not.
-                status, delta, detail = _read_fed_decision(macro, meeting)
-                _log_fed_read(cid, meeting, status, detail, today)
-                if status == _FED_STATUS_PENDING:
-                    pending.add(cid)
-                    continue
-                if status != _FED_STATUS_RESOLVED or delta is None:
-                    continue  # unresolvable from this store: counts toward dead-letter
-                delta_bps = delta
-
-                # Map (letter, digit) → outcome match
-                # H0 = hold (delta == 0); H25 = +25 exact; H26 = >+25;
-                # C25 = -25 exact;       C26 = <-25.
-                if digit == 0:
-                    outcome_yes = delta_bps == 0
-                elif digit % 25 == 0:  # exact match: 25, 50, 75, ...
-                    sign = +1 if letter in ("H", "I") else -1
-                    outcome_yes = delta_bps == sign * digit
-                else:  # ">N" pattern: 26, 51, 76 ...  (digit-1 is the threshold)
-                    threshold = digit - 1
-                    if letter in ("H", "I"):
-                        outcome_yes = delta_bps > threshold
-                    else:
-                        outcome_yes = delta_bps < -threshold
-
-                settlements.append((cid, outcome_yes, float(delta_bps)))
-                continue
-
-            # ─── KXCPI / KXPAYROLLS / KXRATECUTCOUNT via parser ───
             meta = parser.parse(cid)
-            if meta is None:
+            if meta is None or meta.extra.get("target_error"):
                 continue
+            extra = meta.extra
+            ctype = meta.contract_type
+            if ctype in {"cpi", "fed_decision"}:
+                year, month = extra["year"], extra["month"]
+                meeting = _fomc_meeting_for(year, month) if ctype == "fed_decision" else None
+                if ctype == "fed_decision" and meeting is None:
+                    continue
+                key = (ctype, year, month)
+                try:
+                    if key not in official_reads:
+                        # Cache even misses within one batch; a transport failure
+                        # for one release must not abandon other settled events.
+                        official_reads[key] = None
+                        official_reads[key] = (
+                            official.fed(meeting)
+                            if ctype == "fed_decision"
+                            else official.cpi(year, month)
+                        )
+                    release = official_reads[key]
+                    if release is None or release.published_at > now:
+                        pending.add(cid)
+                        continue
+                    if ctype == "fed_decision":
+                        if (
+                            release.target_contract != FED_DELTA_TARGET
+                            or release.meeting_date != meeting
+                        ):
+                            pending.add(cid)
+                            continue
+                        actual = release.delta_bps
+                        outcome = fed_decision_matches(extra["category"], actual)
+                    else:
+                        if release.target_contract != CPI_MOM_TARGET or (
+                            release.year,
+                            release.month,
+                        ) != (year, month):
+                            pending.add(cid)
+                            continue
+                        actual = release.value
+                        outcome = cpi_matches(extra["threshold"], actual)
+                    settlements.append((cid, outcome, float(actual)))
+                except Exception:
+                    logger.warning(
+                        "economics_settler: official release unavailable for %s", cid, exc_info=True
+                    )
+                    pending.add(cid)
+                continue
+
             ctype = meta.contract_type
             # TODO(stream-N): handle KXFEDCOMBO/KXLCPIMAXYOY — see plan
-            if ctype not in ("cpi", "payrolls", "rate_cuts", "gdp"):
+            if ctype not in ("payrolls", "rate_cuts", "gdp"):
                 continue
 
             extra = meta.extra
@@ -5019,9 +4959,10 @@ def _make_economics_settler():
                         logger.warning("economics_settler: macro load failed", exc_info=True)
                         return _abandon_sweep()
 
-                # Every meeting inside the horizon is read the SAME way as a
-                # KXFEDDECISION contract (`_read_fed_decision`): the effective-day
-                # row, waited for. This block used to read `latest_value` at
+                # This legacy count family retains its effective-rate proxy,
+                # waiting for each effective-day row. It is not used to resolve
+                # the original target-range decision contracts above.
+                # This block used to read `latest_value` at
                 # meeting-1 and meeting+2 — the identical publication-lag defect
                 # (both sides the same pre-decision row, delta 0), so every cut
                 # count was computed from pre-decision data. One meeting still
@@ -5116,25 +5057,14 @@ def _make_economics_settler():
                 settlements.append((cid, outcome_yes, float(actual)))
                 continue
 
-            series_id = "PAYEMS" if ctype == "payrolls" else "CPIAUCSL"
-            levels = _monthly_levels(macro, series_id, year, month)
+            levels = _monthly_levels(macro, "PAYEMS", year, month)
             if levels is None:
-                pending.add(cid)  # wait for both exact monthly levels to be available
+                pending.add(cid)
                 continue
             curr, prev = levels
-
-            if ctype == "payrolls":
-                # Strike is in thousands of jobs ADDED (MoM change), per
-                # Kalshi convention. PAYEMS is total nonfarm payrolls in
-                # thousands; change over 1 observation == jobs added.
-                actual = curr - prev
-
-            else:  # cpi
-                # MoM% = (curr - prev) / prev * 100
-                if prev <= 0:
-                    pending.add(cid)
-                    continue
-                actual = ((curr - prev) / prev) * 100.0
+            # PAYEMS is total payrolls in thousands; this family's target is
+            # jobs added. CPI never reaches this revised-level fallback.
+            actual = curr - prev
 
             outcome_yes = (actual >= threshold) if direction == "above" else (actual <= threshold)
             settlements.append((cid, outcome_yes, float(actual)))

@@ -1,4 +1,4 @@
-"""Monthly settlements must use the contract's reference period, even on replay."""
+"""Payrolls must use exact reference labels; CPI now requires the original release."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from sibyl.domains.shared.macro_provider import MacroDataProvider
 @pytest.mark.parametrize(
     "series,cid,values,want",
     [
-        ("CPIAUCSL", "KXCPI-26JUL-T0.3", [300.0, 300.3, 303.303], 0.1),
         ("PAYEMS", "KXPAYROLLS-26JUL-T150000", [160000.0, 160100.0, 160600.0], 100.0),
     ],
 )
@@ -41,7 +40,6 @@ def test_backlog_settlement_reads_reference_month(monkeypatch, series, cid, valu
 @pytest.mark.parametrize(
     "series,cid",
     [
-        ("CPIAUCSL", "KXCPI-26JUL-T0.3"),
         ("PAYEMS", "KXPAYROLLS-26JUL-T150000"),
     ],
 )
@@ -60,7 +58,6 @@ def test_shifted_reference_labels_remain_pending(monkeypatch, series, cid, clock
 @pytest.mark.parametrize(
     "series,cid",
     [
-        ("CPIAUCSL", "KXCPI-26JUL-T0.3"),
         ("PAYEMS", "KXPAYROLLS-26JUL-T150000"),
     ],
 )
@@ -78,7 +75,6 @@ def test_untyped_reference_labels_remain_pending(monkeypatch, series, cid, stamp
 @pytest.mark.parametrize(
     "series,cid",
     [
-        ("CPIAUCSL", "KXCPI-26JUL-T0.3"),
         ("PAYEMS", "KXPAYROLLS-26JUL-T150000"),
     ],
 )
@@ -94,14 +90,14 @@ def test_missing_reference_or_prior_month_remains_pending(monkeypatch, series, c
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 def test_invalid_monthly_value_does_not_fabricate_outcome(monkeypatch, value):
-    cid = "KXCPI-26JUL-T0.3"
+    cid = "KXPAYROLLS-26JUL-T150000"
     df = pd.DataFrame(
         {
             "timestamp": pd.to_datetime(["2026-06-01", "2026-07-01"]),
             "value": [300.0, value],
         }
     )
-    monkeypatch.setattr(MacroDataProvider, "load", lambda _: {"CPIAUCSL": df})
+    monkeypatch.setattr(MacroDataProvider, "load", lambda _: {"PAYEMS": df})
     result = _make_economics_settler()({cid})
     assert result == []
     assert result.pending == frozenset({cid})

@@ -1,59 +1,9 @@
-"""A "hold" must come from the Fed, not from the publication lag.
+"""FRED observation and legacy rate-cut-count proxy regressions.
 
-`KXFEDDECISION-{YY}{MON}-{L}{N}` contracts are settled by comparing the effective
-federal funds rate before the meeting against the rate after it. The settler used
-to open its gate on a calendar offset — ``today >= meeting + 2 days`` — on the
-comment *"DFF settles to new target by then"*.
-
-It does not. Three lags stack:
-
-* the new target is effective the day **after** the announcement (the FOMC
-  implementation note: "Effective <next business day>, the Committee directs the
-  Desk to ... maintain the federal funds rate in a target range of ...");
-* the New York Fed publishes EFFR one business day late;
-* FRED's store lags further still — measured on the live macro store, **5 days**.
-
-And ``latest_value`` is an at-or-before lookup, so asking it for a date inside
-that lag returns a row from *before* it with nothing to signal that it did. Both
-sides of the comparison therefore resolved to the same pre-decision row.
-
-Measured across every 2026 meeting, with the store truncated to its real lag at
-the moment the gate opens::
-
-    meeting      store cutoff      pre     post   delta   newest row
-    2026-01-28   2026-01-25     3.6400   3.6400       0   2026-01-25 (PRE-decision)
-    2026-03-18   2026-03-15     3.6400   3.6400       0   2026-03-15 (PRE-decision)
-    2026-04-29   2026-04-26     3.6400   3.6400       0   2026-04-26 (PRE-decision)
-    2026-06-17   2026-06-14     3.6200   3.6200       0   2026-06-14 (PRE-decision)
-    2026-07-29   2026-07-26     3.6300   3.6300       0   2026-07-26 (PRE-decision)
-
-Every meeting, ``delta_bps = 0``, every contract settles "the Fed held" — written
-into the append-only ledger with no error, no NaN and no warning. That is the
-silencing direction: a fabricated outcome is indistinguishable from a real one,
-and it becomes the ground truth the economics model is scored against.
-
-The gate is now on the DATA: the settler waits for the observation dated ON the
-effective date and reports the contract PENDING until that row exists (the
-forecast sweep retries a pending id every cycle and never dead-letters it — see
-``SettlementBatch``). Waiting is recoverable; a fabricated "held" is not.
-
-There are 45 unsettled KXFEDDECISION predictions on the live ledger waiting for
-the 2026-09-16 meeting.
-
-How the store is modelled here (PR #2162 panel, OpenAI): FRED rows carry their
-OBSERVATION date — ``macro_fetcher`` stamps ``obs.date`` — however late they reach
-the parquet. "Late data" is therefore a store whose CONTENTS change between
-sweeps while every row keeps its own date: ``_Store.arrive`` appends rows to a
-live store the same settler instance reads on its next call. A fixture dated
-``meeting + 6`` is not late data; it is a different day's observation.
-
-On clocks: the settler tests use the PAST 2026-07-29 meeting so nothing needs
-freezing — the outcome is a pure function of the store (``today`` only chooses a
-log level). Where a calendar gate must be exercised (a RATECUTCOUNT horizon, a CPI
-release date) ``datetime.datetime`` IS patched before the factory call: the
-factory's inner ``from datetime import UTC, datetime`` executes at construction
-time, so the patch reaches it. (An earlier docstring here claimed it could not;
-that was wrong — Kimi, PR #2162 panel.)
+KXFEDDECISION now requires an original FOMC statement; its outcome and retry
+regressions live in test_economics_official_settlement.py. These tests preserve
+lag, gap, UTC observation-label and quantization checks for _read_fed_decision,
+which remains the explicitly limited KXRATECUTCOUNT proxy reader.
 """
 
 from __future__ import annotations
@@ -65,8 +15,16 @@ import pandas as pd
 import pytest
 
 from sibyl.cli import factory
+from sibyl.domains.economics.data.official_releases import OfficialReleaseProvider
 from sibyl.domains.shared.macro_provider import MacroDataProvider
 from sibyl.execution.live_trader import SettlementBatch
+
+
+@pytest.fixture(autouse=True)
+def no_official_release(monkeypatch):
+    monkeypatch.setattr(OfficialReleaseProvider, "cpi", lambda *args: None)
+    monkeypatch.setattr(OfficialReleaseProvider, "fed", lambda *args: None)
+
 
 MEETING = dt.date(2026, 9, 16)
 EFFECTIVE = MEETING + dt.timedelta(days=1)
@@ -206,419 +164,90 @@ class TestFirstObservationOnOrAfter:
         assert MacroDataProvider.first_observation_on_or_after(None, "DFF", MEETING) is None
 
 
-class TestTheSettlerWaitsForTheEffectiveDayRow:
-    """These run the real ``_make_economics_settler`` against a live fake store.
+class TestLegacyEffectiveRateReader:
+    @pytest.mark.parametrize(
+        "rows,status,delta",
+        [
+            ([("2026-07-24", 3.63), ("2026-07-26", 3.63)], "pending", None),
+            ([("2026-07-26", 3.63), ("2026-07-29", 3.63)], "pending", None),
+            ([("2026-07-28", 3.63), ("2026-07-30", 3.63)], "resolved", 0),
+            ([("2026-07-28", 3.63), ("2026-07-30", 3.38)], "resolved", -25),
+            ([("2026-07-28", 3.63), ("2026-07-30", 3.63), ("2026-08-20", 3.88)], "resolved", 0),
+            ([("2026-07-28", 3.63), ("2026-08-20", 3.88)], "unresolvable", None),
+            ([("2026-07-28", 3.63), ("2026-07-29", 3.88), ("2026-07-30", 3.88)], "resolved", 25),
+            ([("2026-07-30", 3.88)], "unresolvable", None),
+            ([("2026-06-01", 3.63), ("2026-07-30", 3.63)], "unresolvable", None),
+        ],
+    )
+    def test_lag_and_gaps_are_not_policy_observations(self, rows, status, delta):
+        actual = factory._read_fed_decision(_series(rows), MEETING_JUL)
+        assert actual[:2] == (status, delta)
 
-    Mutation testing on the first version of this PR found that every test
-    exercised ``latest_observation`` and the arithmetic but never drove the
-    settler — removing the gate entirely left them all green. A gate nothing
-    drives is not a gate. Every test here drives it.
-    """
-
-    def _only(self, result, cid):
-        return [s for s in result if s[0] == cid]
-
-    def test_only_pre_decision_rows_are_PENDING_not_settled(self, build):
-        """The measured production condition: the store lags, so the newest row
-        predates the decision. The old code answered 'held'; this answers
-        'not yet' — and says so, so the sweep does not count it as a miss."""
-        settle, _ = build([("2026-07-24", 3.63), ("2026-07-26", 3.63)])
-        result = settle({H0})
-        assert self._only(result, H0) == [], (
-            "settled a Fed decision from rows that all predate it — a 'hold' here "
-            "is the publication lag, not the Fed"
-        )
-        assert isinstance(result, SettlementBatch) and H0 in result.pending, (
-            "a not-yet-published print must be reported PENDING, or the forecast "
-            "sweep dead-letters the row after three misses and never asks again"
-        )
-
-    def test_a_row_dated_ON_the_meeting_is_still_pending(self, build):
-        """The new target is effective the day AFTER the announcement, so a row
-        stamped with the meeting date cannot show the move."""
-        settle, _ = build([("2026-07-26", 3.63), ("2026-07-29", 3.63)])
-        result = settle({H0})
-        assert self._only(result, H0) == [] and H0 in result.pending
-
-    def test_a_meeting_still_ahead_is_pending_not_unresolvable(self, build):
-        """The 45 live rows on 2026-09-09: the September meeting has not happened.
-        Under the old sweep accounting they would be dead-lettered in three
-        sweeps (three minutes at a 60s poll) a week before the decision."""
-        sep_h0 = "KXFEDDECISION-26SEP-H0"
-        settle, _ = build([("2026-09-07", 3.63), ("2026-09-08", 3.63)])
-        result = settle({sep_h0})
-        assert result == [] and sep_h0 in result.pending
-
-    def test_the_effective_day_row_settles_a_hold(self, build):
-        settle, _ = build([("2026-07-28", 3.63), ("2026-07-30", 3.63)])
-        got = self._only(settle({H0}), H0)
-        assert got == [(H0, True, 0.0)], "flat rate across the meeting = the Fed held = H0 yes"
-
-    def test_data_arriving_LATE_settles_once_it_arrives(self, build):
-        """The realistic production case, modelled as the ingest actually behaves.
-
-        Sweep 1: the store holds only the pre-decision row — the effective-day
-        observation has not been published. PENDING. Then the 2026-07-30 row
-        ARRIVES (still dated 07-30: a late row keeps its observation date) and
-        the SAME settler instance — no restart — settles on its next call.
-        """
-        settle, store = build([("2026-07-28", 3.63)])
-        first = settle({H0})
-        assert first == [] and H0 in first.pending
+    def test_late_arrival_is_read_without_changing_its_reference_day(self):
+        store = _Store([("2026-07-28", 3.63)])
+        assert factory._read_fed_decision(store.macro(), MEETING_JUL)[0] == "pending"
         store.arrive(("2026-07-30", 3.88))
-        got = self._only(settle({H0}), H0)
-        assert got == [(H0, False, 25.0)], "rate moved 25bps; 'the Fed holds' is NO"
-
-    def test_post_is_the_effective_day_row_not_the_newest_row(self, build):
-        """After a pause the store can hold rows well past the meeting — a later
-        meeting's print, an intermeeting move. The decision is read from the
-        row ON the effective date; a move three weeks later is not this meeting's.
-        (Grok, Kimi, OpenAI — PR #2162 panel.)"""
-        settle, _ = build([("2026-07-28", 3.63), ("2026-07-30", 3.63), ("2026-08-20", 3.88)])
-        got = self._only(settle({H0}), H0)
-        assert got == [(H0, True, 0.0)], (
-            "the Fed held on 07-29 (07-28 → 07-30 flat); the 08-20 move belongs to "
-            "something else and must not be attributed to this meeting"
-        )
-
-    def test_a_hole_across_the_effective_date_is_unresolvable_not_answered_later(
-        self, build, caplog
-    ):
-        """No row on/near the effective date, next row three weeks on: the store
-        has a hole. That row may be a different event's print, so the read is
-        UNRESOLVABLE (a WARNING, and it counts toward dead-letter) — it is
-        neither settled from the later row nor reported as merely pending."""
-        settle, _ = build([("2026-07-28", 3.63), ("2026-08-20", 3.88)])
-        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
-            result = settle({H0})
-        assert self._only(result, H0) == []
-        assert H0 not in result.pending
-        assert any(
-            "UNRESOLVABLE" in r.getMessage() and "hole" in r.getMessage() for r in caplog.records
-        )
-
-    def test_pre_is_the_row_before_the_meeting_not_the_meeting_day_row(self, build):
-        """The pre side is gated too (the panel found ``_pre_ts`` was read by no
-        gate). A meeting-day print differing from the day before must not become
-        'pre': the comparison is meeting-1 → effective."""
-        settle, _ = build([("2026-07-28", 3.63), ("2026-07-29", 3.88), ("2026-07-30", 3.88)])
-        got = self._only(settle({H25}), H25)
-        assert got == [(H25, True, 25.0)], "pre is the 07-28 row (3.63): a 25bp hike"
-
-    def test_a_missing_pre_row_is_unresolvable_never_a_crash(self, build):
-        """DeepSeek's mutation: an unguarded unpack of a missing pre row raised
-        ``TypeError``, which ``_settle_expired`` swallows — taking the WHOLE
-        batch down with it. Missing pre is unresolvable for that contract only."""
-        settle, _ = build([("2026-07-30", 3.88)])
-        result = settle({H0})
-        assert self._only(result, H0) == [] and H0 not in result.pending
-
-    def test_a_pre_row_far_before_the_meeting_is_unresolvable(self, build):
-        """A gappy store (…June 1, then the effective date) would otherwise compute
-        a 'move' across two months of missing prints."""
-        settle, _ = build([("2026-06-01", 3.63), ("2026-07-30", 3.63)])
-        result = settle({H0})
-        assert self._only(result, H0) == [] and H0 not in result.pending
+        assert factory._read_fed_decision(store.macro(), MEETING_JUL)[:2] == ("resolved", 25)
 
     @pytest.mark.parametrize(
-        ("post_date", "expect_resolved"),
+        "post_date,status",
         [
-            ("2026-07-30", True),   # gap 0 — the effective day itself
-            ("2026-07-31", True),   # gap 1 — one skipped '.' row
-            ("2026-08-02", True),   # gap 3 — the documented bound, inclusive
-            ("2026-08-03", False),  # gap 4 — past the bound: a hole
-        ],
-    )  # fmt: skip
-    def test_the_post_gap_bound_is_exactly_three_days(self, build, post_date, expect_resolved):
-        """`_FED_POST_MAX_GAP_DAYS = 3` was pinned only from ONE side: every
-        resolving fixture had its post row ON the effective date (gap 0) and the
-        hole fixture was 21 days out, so tightening the bound to `>= 1` — which
-        rejects a store with a single skipped print — survived the suite (Kimi,
-        Grok, round 2). Both sides of the boundary now have a case.
-        """
-        settle, _ = build([("2026-07-28", 3.63), (post_date, 3.88)])
-        got = [s for s in settle({H25}) if s[0] == H25]
-        assert bool(got) is expect_resolved, (
-            f"a post row at {post_date} must {'resolve' if expect_resolved else 'be a hole'}"
-        )
-
-    def test_still_pending_long_after_the_meeting_escalates_to_a_WARNING(
-        self, build, monkeypatch, caplog
-    ):
-        """`_FED_SETTLE_STALE_DAYS` is the ONLY persistent operator signal for a
-        dead ingest — the condition the production pause record is built around
-        ("check sibyl-macro ingest ... before this becomes 'never settled'"). Round
-        2 (Kimi) found that deleting the escalation branch left the whole suite
-        green: caplog was only ever used on the UNRESOLVABLE line.
-
-        Waiting is not a miss, so nothing else will ever page anyone.
-        """
-        _pin_today(monkeypatch, 2026, 8, 15)  # 17 days after the 07-29 meeting
-        settle, _ = build([("2026-07-28", 3.63)])  # the print never arrived
-        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
-            result = settle({H0})
-        assert H0 in result.pending, "a missing print stays pending — it is never a hold"
-        assert any(
-            "STILL pending" in r.getMessage() and "ingest has not caught up" in r.getMessage()
-            for r in caplog.records
-        ), "a print still missing 17 days after the FOMC must escalate past INFO"
-
-    def test_it_does_NOT_escalate_while_the_wait_is_still_normal(self, build, monkeypatch, caplog):
-        """The other side of the threshold. Without this, "escalate immediately"
-        is a surviving mutation and the WARNING stops meaning "something is wrong"
-        (round 3: Kimi). FRED's measured lag is 5 days; `_FED_SETTLE_STALE_DAYS`
-        is 10, so day 5 must stay quiet."""
-        _pin_today(monkeypatch, 2026, 8, 3)  # 5 days after the 07-29 meeting
-        settle, _ = build([("2026-07-28", 3.63)])
-        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
-            result = settle({H0})
-        assert H0 in result.pending
-        assert not any("STILL pending" in r.getMessage() for r in caplog.records), (
-            "a normal publication lag must not page anyone"
-        )
-
-    def test_the_sign_of_the_move_is_settled_not_only_its_magnitude(self, build):
-        """Kimi's surviving mutation: swapping pre and post negates the delta and
-        H0 alone (``delta == 0``) cannot see it. C25 and H25 can."""
-        settle, _ = build([("2026-07-28", 3.63), ("2026-07-30", 3.38)])
-        result = settle({H25, C25})
-        assert {s[0]: (s[1], s[2]) for s in result} == {C25: (True, -25.0), H25: (False, -25.0)}
-
-
-class TestTheObservationDayNamesItsBasis:
-    """ADR-029: the day a DFF row is observed on must not be a property of the
-    PARQUET's timezone.
-
-    ``post_ts.date()`` / ``pre_ts.date()`` read a tz-aware ``pd.Timestamp`` in
-    **whatever zone the frame happens to carry** — Python returns the LOCAL date of
-    an aware datetime, it does not convert. The production path stamps UTC twice
-    over (``macro_fetcher`` writes ``strptime(obs.date).replace(tzinfo=UTC)``;
-    ``MacroDataProvider._load_uncached`` then forces ``pd.to_datetime(..., utc=True)``),
-    so today both spellings agree — which is exactly why nothing here noticed that
-    the *rule* was "inherit the storage layer's zone", the one basis ADR-029 names
-    as never correct.
-
-    The gap it opens is a real settlement outcome, not a cosmetic one:
-    ``_FED_POST_MAX_GAP_DAYS`` is counted in days from the derived day, so a row one
-    day either side of the boundary is the difference between RESOLVED and
-    "a hole in the store". These tests pin the derivation on one named basis,
-    ``Basis.INTERNAL_UTC`` — the basis the ingest actually writes, declared rather
-    than inherited — and they fail on the previous ``.date()`` spelling.
-    """
-
-    @staticmethod
-    def _zoned(rows: list[tuple[str, float]], tz: str | None) -> dict[str, pd.DataFrame]:
-        """A DFF frame carrying *tz*, or tz-naive when *tz* is ``None``.
-
-        ``_series`` above always forces UTC, so it cannot express the question:
-        the two zones have to disagree for the derivation to be observable at all.
-        """
-        stamps = pd.to_datetime([r[0] for r in rows])
-        if tz is not None:
-            stamps = stamps.tz_localize(tz)
-        return {"DFF": pd.DataFrame({"timestamp": stamps, "value": [r[1] for r in rows]})}
-
-    def _settle(self, monkeypatch, macro: dict[str, pd.DataFrame], ids: set[str]):
-        monkeypatch.setattr(MacroDataProvider, "load", lambda self: macro)
-        return factory._make_economics_settler()(ids)
-
-    # The 2026-07-29 meeting is effective 2026-07-30, and _FED_POST_MAX_GAP_DAYS is
-    # 3 — so 2026-08-02 is the last day a post row may be dated and still resolve,
-    # and 2026-08-03 is the first that is a hole. A stamp at 23:30 ET on 08-02 is
-    # 03:30 UTC on 08-03; a stamp at 00:30 ET the same ET day is 04:30 UTC on 08-02.
-    # One ET day, two UTC days, straddling the gate.
-    _PRE = ("2026-07-27 12:00", 3.63)  # mid-day: the same day in both zones
-
-    @pytest.mark.parametrize(
-        ("clock", "expect_settled", "expect_day"),
-        [
-            pytest.param("00:30", True, "2026-08-02", id="0030-ET-is-still-2026-08-02-in-UTC"),
-            pytest.param("23:30", False, "2026-08-03", id="2330-ET-is-already-2026-08-03-in-UTC"),
+            ("2026-07-30", "resolved"),
+            ("2026-07-31", "resolved"),
+            ("2026-08-02", "resolved"),
+            ("2026-08-03", "unresolvable"),
         ],
     )
-    def test_two_stamps_on_one_ET_day_are_two_UTC_observation_days(
-        self, monkeypatch, clock, expect_settled, expect_day
-    ):
-        """The discriminating pair. Under ``.date()`` on an ET-zoned frame BOTH
-        stamps derive 2026-08-02 and both settle — the 23:30 row's extra day is
-        invisible, because the day was read in the frame's zone.
-        """
-        macro = self._zoned([self._PRE, (f"2026-08-02 {clock}", 3.88)], "America/New_York")
-
-        status, delta, detail = factory._read_fed_decision(macro, MEETING_JUL)
-        assert expect_day in detail, (
-            f"a row stamped {clock} ET on 2026-08-02 is {expect_day} in UTC; the "
-            f"settler reported {detail!r} — it read the day in the frame's zone"
+    def test_post_gap_bound_is_three_days(self, post_date, status):
+        assert (
+            factory._read_fed_decision(
+                _series([("2026-07-28", 3.63), (post_date, 3.88)]), MEETING_JUL
+            )[0]
+            == status
         )
-
-        result = self._settle(monkeypatch, macro, {H25})
-        if expect_settled:
-            assert list(result) == [(H25, True, 25.0)]
-            assert status == "resolved" and delta == 25
-        else:
-            assert list(result) == [], (
-                "a post row 4 days after the effective date is past "
-                "_FED_POST_MAX_GAP_DAYS — settling it attributes a possibly "
-                "different event's print to this meeting"
-            )
-            assert H25 not in result.pending, "a hole in the store is not a wait"
-            assert status == "unresolvable" and delta is None
-
-    def test_one_instant_settles_the_same_whatever_zone_the_frame_carries(self, monkeypatch):
-        """The rule, stated directly: the answer is a function of the INSTANT, not
-        of how the parquet spells it.
-
-        ``2026-08-03 03:30Z`` and ``2026-08-02 23:30-04:00`` are the same instant.
-        Under ``.date()`` the UTC frame refuses and the ET frame settles — the same
-        row, two answers, decided by a storage detail no caller can see.
-        """
-        answers = {
-            zone: factory._read_fed_decision(
-                self._zoned([self._PRE, (stamp, 3.88)], zone), MEETING_JUL
-            )
-            for zone, stamp in (
-                ("UTC", "2026-08-03 03:30"),
-                ("America/New_York", "2026-08-02 23:30"),
-            )
-        }
-        assert len({(a[0], a[1]) for a in answers.values()}) == 1, (
-            f"one instant, two frames, two settlement outcomes: {answers}"
-        )
-        # And both of them refuse, rather than both resolving: the instant really
-        # is 4 days past the effective date.
-        assert {a[0] for a in answers.values()} == {"unresolvable"}
-
-        # Drives the settler for each zone too — a pure-function assertion cannot
-        # see a gate the dispatch loop applies.
-        for zone, stamp in (("UTC", "2026-08-03 03:30"), ("America/New_York", "2026-08-02 23:30")):
-            result = self._settle(monkeypatch, self._zoned([self._PRE, (stamp, 3.88)], zone), {H25})
-            assert list(result) == [] and H25 not in result.pending, f"frame zone {zone}"
-
-    def test_a_zoneless_frame_settles_rather_than_abandoning_the_whole_sweep(self, monkeypatch):
-        """``civil_day`` raises on a naive instant, and a raise HERE is not a local
-        failure.
-
-        A tz-naive DFF frame is a shape this tree pins as supported —
-        ``TestFirstObservationOnOrAfter.test_it_handles_a_tz_naive_frame`` above, and
-        ``MacroDataProvider._series_and_stamp``'s own ``tz_localize(None)`` branch.
-        Both settler call sites catch ``Exception`` and ``return`` with no batch
-        (``live_trader.py:4432`` and ``:5009``), so one raise inside
-        ``_read_fed_decision`` makes EVERY id in the sweep a miss — three sweeps and
-        all 45 September rows are dead-lettered until a daemon restart. That is
-        round 2's defect (``TestATransientStoreFailureIsNotAContractFact``) through a
-        new door, so the naive stamp is restored to the basis the ingest wrote
-        rather than refused.
-        """
-        macro = self._zoned([("2026-07-27", 3.63), ("2026-07-30", 3.88)], None)
-        result = self._settle(monkeypatch, macro, PARTITION)
-        assert {s[0]: (s[1], s[2]) for s in result} == {
-            H0: (False, 25.0),
-            H25: (True, 25.0),
-            H26: (False, 25.0),
-            C25: (False, 25.0),
-            C26: (False, 25.0),
-        }, "a zoneless frame carries the same labels with the zone dropped, not no answer"
-
-    def test_the_zoneless_stamp_is_restored_to_UTC_and_not_to_some_other_zone(self, monkeypatch):
-        """Round 5 (GLM): the test above uses MIDNIGHT stamps, and a midnight stamp
-        restored to ANY zone lands on the same UTC day — so mutating
-        ``replace(tzinfo=UTC)`` to ``replace(tzinfo=ZoneInfo("America/New_York"))``
-        survived all 57 tests. Measured, not reasoned: the mutated tree ran
-        ``57 passed``.
-
-        A non-midnight zoneless stamp on the gate boundary separates them. The post
-        row is 22:00 on 2026-08-02, the last day inside ``_FED_POST_MAX_GAP_DAYS``:
-        restored to UTC it stays 2026-08-02 and resolves; restored to ET it becomes
-        2026-08-03 02:00Z — one day past the gate — and the contract would be
-        refused as a hole. UTC is the restoration the ingest's own convention
-        implies, so RESOLVED is the correct side.
-        """
-        macro = self._zoned([("2026-07-27 12:00", 3.63), ("2026-08-02 22:00", 3.88)], None)
-        result = self._settle(monkeypatch, macro, {H25})
-        assert list(result) == [(H25, True, 25.0)], (
-            "a zoneless 22:00 stamp restored to anything east of UTC crosses into "
-            "the next UTC day and falls outside _FED_POST_MAX_GAP_DAYS"
-        )
-
-    def test_the_PRE_side_is_converted_too_and_it_moves_a_settlement(self, monkeypatch):
-        """Round 5, 7/7 legs: every fixture above pins only the POST site.
-
-        ``_PRE`` is deliberately midday, so reverting ONLY
-        ``pre_day = _observation_day(pre_ts)`` to ``pre_ts.date()`` survived the whole
-        file. Measured, not reasoned: the mutated tree ran ``57 passed``.
-
-        The discriminating pre input is the ``_FED_PRE_MAX_GAP_DAYS`` boundary
-        (OpenAI's case, verified against the real provider). A pre row at
-        2026-07-21 23:30 ET is 2026-07-22 03:30Z:
-
-        * old ``.date()`` → 2026-07-21, gap to the 07-29 meeting is 8 > 7 →
-          UNRESOLVABLE, "a hole in the store";
-        * ``civil_day(..., INTERNAL_UTC)`` → 2026-07-22, gap 7 → RESOLVED, +25bp.
-
-        NOT the other pre gate. Two legs proposed pinning ``pre_day < meeting`` with a
-        23:30 stamp dated ``meeting - 1``; that gate is structurally immune and their
-        fixture is unreachable. ``_series_and_stamp`` localises the naive ``as_of``
-        into the FRAME's zone, so the pre cutoff is ``(meeting-1) 00:00`` frame-local
-        and an evening stamp on ``meeting-1`` is filtered out before any derivation
-        happens — ``latest_observation`` returns None for it, measured. Every row
-        that survives the cutoff has a UTC day of at most ``meeting-1``, so the UTC
-        reading can never push ``pre_day`` up onto the meeting.
-        """
-        macro = self._zoned(
-            [("2026-07-21 23:30", 3.63), ("2026-07-30 12:00", 3.88)], "America/New_York"
-        )
-        result = self._settle(monkeypatch, macro, {H25})
-        assert list(result) == [(H25, True, 25.0)], (
-            "the pre row is 2026-07-22 in UTC — exactly _FED_PRE_MAX_GAP_DAYS before "
-            "the meeting. Read in the frame's own zone it is 2026-07-21, one day too "
-            "far, and the contract is refused as a hole that is not there"
-        )
-
-
-class TestTheQuantizationBoundaryDoesNotSettleWrong:
-    """The `.625` boundary — decided, not pinned (PR #2162 panel, 7/7).
-
-    Rounding each LEVEL to the 25bp grid put the decision boundary at x.625 and
-    x.875 — exactly where the effective rate sits (a few bp under the top of its
-    range: 3.62-3.63 inside 3.50-3.75, ~3.87 after a 25bp hike). So a 1bp wobble
-    across a hold read as a 25bp move (3.62→3.50, 3.63→3.75: H0 NO, H25 YES) and a
-    real 24bp hike read as a hold (3.63→3.75, 3.87→3.75: H0 YES). Kimi's point,
-    verified: after a real hike the target mid is itself a boundary, so every
-    contract code is exposed at some meeting.
-
-    The move is now the RAW basis-point delta quantized to the nearest 25, which
-    puts the boundaries at ±12.5bp and ±37.5bp — where the rate never sits across
-    one meeting absent a policy move. Each case below drives all five contracts
-    of the partition through the settler and asserts the ONE code that settles
-    YES plus the realized delta every row carries.
-    """
 
     @pytest.mark.parametrize(
-        ("pre", "post", "yes_code", "delta"),
+        "pre,post,delta",
         [
-            pytest.param(3.62, 3.63, H0, 0.0, id="hold-1bp-wobble-up-across-.625"),
-            pytest.param(3.63, 3.62, H0, 0.0, id="hold-1bp-wobble-down-across-.625"),
-            pytest.param(3.63, 3.63, H0, 0.0, id="hold-flat"),
-            pytest.param(3.63, 3.87, H25, 25.0, id="hike-25-landing-under-3.875"),
-            pytest.param(3.63, 3.88, H25, 25.0, id="hike-25-landing-over-3.875"),
-            pytest.param(3.62, 3.88, H25, 25.0, id="hike-26bp-raw"),
-            pytest.param(3.63, 3.38, C25, -25.0, id="cut-25"),
-            pytest.param(3.63, 3.37, C25, -25.0, id="cut-26bp-raw-was-read-as-50"),
-            pytest.param(3.63, 4.13, H26, 50.0, id="hike-50"),
-            pytest.param(3.63, 3.12, C26, -50.0, id="cut-51bp-raw"),
+            (3.62, 3.63, 0),
+            (3.63, 3.62, 0),
+            (3.63, 3.63, 0),
+            (3.63, 3.87, 25),
+            (3.63, 3.88, 25),
+            (3.62, 3.88, 25),
+            (3.63, 3.38, -25),
+            (3.63, 3.37, -25),
+            (3.63, 4.13, 50),
+            (3.63, 3.12, -50),
         ],
     )
-    def test_exactly_one_code_settles_yes_and_it_is_the_right_one(
-        self, build, pre, post, yes_code, delta
-    ):
-        settle, _ = build([("2026-07-28", pre), ("2026-07-30", post)])
-        result = {s[0]: (s[1], s[2]) for s in settle(PARTITION)}
-        assert set(result) == PARTITION, "every leg of the partition settles together"
-        assert {cid for cid, (yes, _) in result.items() if yes} == {yes_code}, (
-            f"{pre} → {post}: the partition must resolve exactly {yes_code} YES, got "
-            f"{[cid for cid, (yes, _) in result.items() if yes]}"
+    def test_delta_quantization_preserves_the_legacy_count_proxy(self, pre, post, delta):
+        assert factory._read_fed_decision(
+            _series([("2026-07-28", pre), ("2026-07-30", post)]), MEETING_JUL
+        )[:2] == ("resolved", delta)
+
+    @pytest.mark.parametrize(
+        "post,zone,status",
+        [
+            ("2026-08-02 00:30", "America/New_York", "resolved"),
+            ("2026-08-02 23:30", "America/New_York", "unresolvable"),
+            ("2026-08-03 03:30", "UTC", "unresolvable"),
+            ("2026-08-02 22:00", None, "resolved"),
+        ],
+    )
+    def test_observation_label_uses_ingest_utc_basis(self, post, zone, status):
+        stamps = pd.to_datetime(["2026-07-27 12:00", post])
+        if zone:
+            stamps = stamps.tz_localize(zone)
+        macro = {"DFF": pd.DataFrame({"timestamp": stamps, "value": [3.63, 3.88]})}
+        assert factory._read_fed_decision(macro, MEETING_JUL)[0] == status
+
+    def test_pre_observation_is_also_converted_to_utc(self):
+        stamps = pd.to_datetime(["2026-07-21 23:30", "2026-07-30 12:00"]).tz_localize(
+            "America/New_York"
         )
-        assert {rv for _, rv in result.values()} == {delta}
+        macro = {"DFF": pd.DataFrame({"timestamp": stamps, "value": [3.63, 3.88]})}
+        assert factory._read_fed_decision(macro, MEETING_JUL)[:2] == ("resolved", 25)
 
 
 class TestRateCutCountUsesTheSameGate:
@@ -626,7 +255,8 @@ class TestRateCutCountUsesTheSameGate:
     version of this PR (Gemini, Grok, GLM): ``latest_value`` at meeting-1 and
     meeting+2, both the same pre-decision row, so every cut count was computed
     from data that could not show a cut. Every meeting inside the horizon is now
-    read exactly as a KXFEDDECISION contract is — the effective-day row, waited for.
+    read by the legacy effective-day proxy helper, waited for. Target-range
+    decisions use official statements in a separate test module.
     """
 
     T3 = "KXRATECUTCOUNT-26DEC31-T3"
@@ -813,48 +443,30 @@ class TestATransientStoreFailureIsNotAContractFact:
     """
 
     def test_a_load_failure_reports_pending_never_a_miss(self, build, caplog):
-        settle, store = build([("2026-07-28", 3.63), ("2026-07-30", 3.88)])
+        settle, store = build([])
         store.break_ingest(OSError("parquet is being replaced"))
+        ids = {f"KXRATECUTCOUNT-26JAN15-T{n}" for n in (1, 2, 3)}
         with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
-            result = settle(PARTITION)
-        assert list(result) == [], "nothing may settle from a store that did not load"
-        assert result.pending == PARTITION, (
-            "every id the settler was asked about must be PENDING while the store is "
-            "unreadable — anything else is a miss, and three misses dead-letter the row"
-        )
+            result = settle(ids)
+        assert result == [] and result.pending == ids
         assert any("macro load failed" in r.getMessage() for r in caplog.records)
 
     def test_it_settles_normally_once_the_store_comes_back(self, build):
-        settle, store = build([("2026-07-28", 3.63), ("2026-07-30", 3.88)])
+        settle, store = build([])
+        cid = "KXRATECUTCOUNT-26JAN15-T1"
         store.break_ingest(OSError("parquet is being replaced"))
-        assert settle({H25}).pending == {H25}
+        assert settle({cid}).pending == {cid}
         store.break_ingest(None)
-        assert settle({H25}) == [(H25, True, 25.0)]
+        assert settle({cid}) == [(cid, False, 0.0)]
 
     @pytest.mark.parametrize(
-        ("cid", "today"),
-        [
-            pytest.param(H0, (2026, 8, 20), id="KXFEDDECISION"),
-            pytest.param("KXRATECUTCOUNT-26DEC31-T3", (2027, 1, 5), id="KXRATECUTCOUNT"),
-            pytest.param("KXCPI-26JUL-T0.3", (2026, 8, 20), id="KXCPI"),
-        ],
+        "cid", ["KXRATECUTCOUNT-26JAN15-T1", "KXPAYROLLS-26JUL-T150000", "KXGDP-26Q1-T2"]
     )
-    def test_every_load_site_reports_pending(self, build, monkeypatch, cid, today):
-        """The fold changed THREE `provider.load()` sites — the KXFEDDECISION
-        branch, the KXRATECUTCOUNT branch and the CPI/PAYROLLS branch. Round 3
-        (Kimi) noted the store-failure tests drove only the first, so reverting
-        any ONE of the other two to the old partial-batch return would survive.
-        Each contract family reaches its own load site here.
-        """
-        _pin_today(monkeypatch, *today)
-        settle, store = build([("2026-07-28", 3.63), ("2026-07-30", 3.88)])
+    def test_every_remaining_macro_load_site_reports_pending(self, build, cid):
+        settle, store = build([])
         store.break_ingest(OSError("parquet is being replaced"))
         result = settle({cid})
-        assert list(result) == []
-        assert cid in result.pending, (
-            f"the load site reached by {cid} still returns a partial batch — that id "
-            "is a miss, and three misses dead-letter it until a daemon restart"
-        )
+        assert result == [] and cid in result.pending
 
 
 class TestCalendarGatesReportPending:

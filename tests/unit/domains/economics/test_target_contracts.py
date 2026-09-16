@@ -80,7 +80,9 @@ def test_fed_predicates_form_one_partition_on_supported_policy_moves():
 @pytest.mark.parametrize(
     "threshold,actual,expected", [(0.3, 0.3, False), (0.3, 0.4, True), (-0.1, -0.1, False)]
 )
-def test_cpi_payout_uses_the_reported_signed_value_and_strict_threshold(threshold, actual, expected):
+def test_cpi_payout_uses_the_reported_signed_value_and_strict_threshold(
+    threshold, actual, expected
+):
     from sibyl.domains.economics.targets import cpi_matches
 
     assert cpi_matches(threshold, actual) is expected
