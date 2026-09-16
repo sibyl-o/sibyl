@@ -176,6 +176,29 @@ STREAM_TOTAL_TIMEOUT = 1500.0
 # ---------------------------------------------------------------------------
 
 
+def _norm_effort(effort) -> str:
+    """Canonical form of a caller-supplied effort: trimmed, lower-cased, never None.
+
+    ONE definition, called by every leg that reads `effort`. The panel's effort vocabulary
+    (off | minimal | low | medium | high | xhigh | max) is matched by EXACT string equality in
+    `_reasoning_on` and by exact key lookup in each leg's table, so an un-normalised argument
+    does not fail — it MISSES, and a miss lands on the table's default, which is the expensive
+    end on every leg but codex. `_grok_extra("grok-4.6", "OFF")` returned
+    `{"reasoning_effort": "high"}` (#2181): a request to switch thinking off, answered at the
+    leg's ceiling.
+
+    Each leg normalises at its own entry rather than trusting one upstream call, because there
+    is no single choke point: `panel_consult`/`panel_review` reach the legs through
+    `_gather_panel`, the `ask_*` tools call `_*_respond` directly, and the tests call the pure
+    helpers directly again. `_cap_effort` LOOKS like the choke point and is not — it runs only
+    for the two capped providers, which is exactly how #2181 survived #2180.
+
+    `str()` keeps a non-string argument on the graceful path (it becomes an unrecognised key)
+    rather than raising AttributeError out of a pure helper and losing the leg.
+    """
+    return str(effort or "").strip().lower()
+
+
 def _exc_str(exc: BaseException) -> str:
     """Render an exception with its type name — httpx timeout classes str() to ''
     which produced the historical blank '[ERROR] ... request failed: ' messages."""
@@ -346,12 +369,12 @@ _CODEX_ACCEPTED_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 def _codex_effort(effort: str | None) -> str:
     """Map a panel effort onto a value `_CODEX_PROBED_MODEL` accepts, and say so out loud.
 
-    Normalised HERE because nothing upstream does it for this leg: `_cap_effort` does the
-    same `.strip().lower()`, but it is only CALLED from the capped providers' respond
-    functions (DeepSeek, Mistral) and codex is not one of them. Without it, "MAX" misses the
-    table and silently lands on "medium" — the same bug class #2180 closed for GLM. `str()`
-    keeps a non-string argument on the graceful path (it becomes an unrecognised key) rather
-    than raising AttributeError out of a pure helper and losing the leg.
+    Normalised HERE because nothing upstream does it for this leg: `_cap_effort` normalises
+    too, but it is only CALLED from the capped providers' respond functions (DeepSeek,
+    Mistral) and codex is not one of them. Without it, "MAX" misses the table and silently
+    lands on "medium" — the same bug class #2180 closed for GLM and #2181 closed for Grok and
+    Gemini. The shared `_norm_effort` is what every leg now calls; see its docstring for why
+    each entry point normalises instead of one upstream caller doing it once.
 
     Prints whenever the value sent differs from the value asked for, mirroring `_cap_effort`'s
     "[effort-cap]" line: a leg running at an effort nobody asked for, with nothing printed
@@ -359,7 +382,7 @@ def _codex_effort(effort: str | None) -> str:
     on every unrecognised string, so the print is not a rare path — and it logs the RAW
     argument, not the normalised key, because what the caller sent is the diagnostic.
     """
-    asked = str(effort or "").strip().lower()
+    asked = _norm_effort(effort)
     mapped = _CODEX_EFFORT.get(asked, "medium")
     if mapped != asked:
         print(f"[effort-map] OpenAI: {effort!r} -> {mapped!r}", flush=True)
@@ -461,11 +484,88 @@ async def _reap(proc) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Panel semantic effort -> Gemini 3.x thinkingLevel. PROBED live 2026-09-16 against
+# GEMINI_DEFAULT (gemini-3.1-pro-preview), one fixed prompt, one request per case,
+# thought tokens billed by Google:
+#     thinkingConfig OMITTED -> HTTP 200, thoughtsTokenCount=114
+#     thinkingLevel=low      -> HTTP 200, thoughtsTokenCount=112
+#     thinkingLevel=high     -> HTTP 200, thoughtsTokenCount=160
+#     thinkingBudget=0       -> HTTP 400 {"code":400,"message":"Budget 0 is invalid. This
+#                               model only works in thinking mode.","status":
+#                               "INVALID_ARGUMENT"}
+#
+# Two measured facts decide this table, and they are the #2181 hole on this leg:
+#   1. OMITTING thinkingConfig does NOT disable thinking — 114 thought tokens, not 0. The
+#      old code implemented "off" by leaving the param out (`if effort and effort != "off"`),
+#      so the one value that is supposed to stop the leg thinking was the only value that
+#      left the dial to the model. "Off" never reached the wire as anything.
+#   2. A 3.x model has NO off switch to reach for: thinkingBudget=0 is refused outright, in
+#      the model's own words. So the honest floor is thinkingLevel="low" — the same clamp
+#      `_CODEX_EFFORT` makes for the same reason ("off": "low"), on the same evidence shape.
+#
+# The n=1 caveat, stated rather than hidden: 114 (omitted) vs 112 (low) vs 160 (high) is ONE
+# trivial prompt, so it is evidence that the omitted default sits near the low rung, and it
+# is NOT a measurement of what the default IS. Nothing here rests on that reading — fact (1)
+# needs only thoughts > 0, which is categorical.
+#
+# xhigh mapped to the FLOOR before this table existed: the old expression was
+# `"high" if level in ("high", "max") else "low"`, and xhigh ranks ABOVE high in
+# `_EFFORT_RANK`, so the panel's second-strongest rung ran this leg at its weakest — the
+# #1431 injury (a leg silently weaker than asked) with no bump required to cause it.
+#
+# Unknown strings resolve to "high", matching `_GROK_EFFORT`/`_GLM_EFFORT`: an unrecognised
+# effort must not be the one that makes the panel quieter. (`_CODEX_EFFORT` lands unknowns on
+# "medium" instead because that leg spends an exhaustible subscription quota; this one is
+# metered per token.)
+_GEMINI_THINKING_LEVEL = {
+    "max": "high",
+    "xhigh": "high",
+    "high": "high",
+    "medium": "low",
+    "low": "low",
+    "minimal": "low",
+    "off": "low",
+}
+# The probed codomain, beside the model it was probed against — same shape as
+# `_CODEX_PROBED_MODEL`/`_CODEX_ACCEPTED_EFFORTS`. Gemini 3.x may well accept other level
+# names; none were probed, so none may be emitted. This leg had NO #1431 bump guard at all
+# before #2181: every other leg's gate is a model tuple that `test_default_models_pass_
+# reasoning_gates` can check, and Gemini's gate is this table, so the equality below is what
+# a default bump to an unprobed model now has to argue with.
+_GEMINI_PROBED_MODEL = "gemini-3.1-pro-preview"
+_GEMINI_ACCEPTED_LEVELS = frozenset({"low", "high"})
+
+
 def _gemini_thinking_config(model: str, level: str) -> dict:
-    """Gemini 3.x: thinkingLevel (low|high). 2.5: thinkingBudget (-1 = dynamic max)."""
+    """Gemini thinkingConfig for an ALREADY-NORMALISED level (see `_norm_effort`).
+
+    3.x: thinkingLevel (low|high), table above. 2.5/2.0: thinkingBudget, where 0 is a real
+    off — that branch is why the model test comes first, and it is now REACHABLE. It was
+    dead code from the day it was written: 996f2f9b9 (2026-06-28) introduced it in the same
+    commit that set GEMINI_DEFAULT to gemini-3.1-pro-preview, and its only caller guarded
+    `effort != "off"`, so `level == "off"` could never be true. Sending it to a 3.x model is
+    a 400 that loses the leg for the round (probed above), so the branch order is load-bearing.
+    """
     if "2.5" in model or "2.0" in model:
         return {"thinkingBudget": 0 if level == "off" else -1}
-    return {"thinkingLevel": "high" if level in ("high", "max") else "low"}
+    return {"thinkingLevel": _GEMINI_THINKING_LEVEL.get(level, "high")}
+
+
+def _gemini_level_codomain_is_probed() -> bool:
+    """Every level this leg can send is in the RECORDED probe result above. Suite-asserted.
+
+    Bookkeeping, not a live probe: it checks the table's codomain and the unknown-string
+    fallback, and says nothing about a caller-pinned model. Asked against
+    `_GEMINI_PROBED_MODEL`, never `GEMINI_DEFAULT` — a default bumped to a 2.5 id would take
+    the thinkingBudget branch, and a `["thinkingLevel"]` subscript on that dict is a KeyError
+    raised out of a suite-asserted predicate, which fails for the wrong reason and names the
+    wrong problem. The default/probed equality is asserted separately, where it reads as the
+    bump guard it is.
+    """
+    return set(_GEMINI_THINKING_LEVEL.values()) <= _GEMINI_ACCEPTED_LEVELS and (
+        _gemini_thinking_config(_GEMINI_PROBED_MODEL, "no-such-effort")["thinkingLevel"]
+        in _GEMINI_ACCEPTED_LEVELS
+    )
 
 
 async def _gemini_respond(
@@ -475,7 +575,13 @@ async def _gemini_respond(
     if not api_key:
         return "[ERROR] GEMINI_API_KEY not set"
     gen: dict = {"maxOutputTokens": max_tokens}
-    if effort and effort != "off":
+    # Normalised here for the same reason as every other leg (see `_norm_effort`). The guard
+    # keeps ONLY its falsy arm: "the caller named no effort, so send no thinkingConfig and
+    # leave the dial to the model". The `!= "off"` arm is gone — that arm was the bug, not
+    # the safety: it routed the one value meaning "stop thinking" into the one branch that
+    # sends nothing, and omitting the param measured 114 thought tokens (probe above).
+    effort = _norm_effort(effort)
+    if effort:
         gen["thinkingConfig"] = _gemini_thinking_config(model, effort)
     body: dict = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -673,6 +779,16 @@ async def _chat_compat_respond(
 
 
 def _reasoning_on(effort) -> bool:
+    """True unless the caller asked for no reasoning. Argument must ALREADY be normalised.
+
+    This is an exact `!= "off"` test and deliberately stays one. Folding `_norm_effort` in
+    here would be the wrong repair: it would make a leg that forgot to normalise LOOK fixed —
+    its off-switch would start working — while its table lookup stayed case-sensitive, so
+    "LOW" would still resolve to the leg's expensive default. That is half a fix wearing the
+    costume of a whole one, and it would have hidden #2181 rather than surfaced it. Every
+    caller normalises at its own entry; the cross-leg test in test_server.py is what notices
+    when one does not.
+    """
     return bool(effort) and effort != "off"
 
 
@@ -698,7 +814,7 @@ def _cap_effort(provider: str, effort: str) -> str:
     # Normalize before ranking so "High"/" low " don't dodge or over-trip the
     # ceiling. Unknown strings rank as max — fail-CLOSED toward the cap: on a
     # cost ceiling the safe direction for garbage input is cheap, not expensive.
-    effort = (effort or "").strip().lower()
+    effort = _norm_effort(effort)
     cap = _EFFORT_CAP.get(provider)
     if cap is None:
         return effort
@@ -740,7 +856,17 @@ _GROK_REASONING_MODELS = ("grok-4.3", "grok-4.5", "grok-4.6")
 
 
 def _grok_extra(model: str, effort: str) -> dict | None:
-    """reasoning_effort extra_body for Grok, or None when gated off/unsupported."""
+    """reasoning_effort extra_body for Grok, or None when gated off/unsupported.
+
+    `effort` is normalised here because nothing downstream of this leg cleans it up — the
+    #2181 hole, and the one `_glm_extra`'s docstring named as still open when #2180 shipped.
+    Grok is uncapped, so `_cap_effort` never runs for it; without normalisation
+    `_reasoning_on` read "OFF" as reasoning-ON and `_GROK_EFFORT.get("OFF", "high")` missed
+    the table, so a request to switch thinking off ran the leg at its ceiling. Measured on
+    `main` at 6c835ae7b before this change: "off" -> None, but "OFF" / " off " / "Off" ->
+    {"reasoning_effort": "high"}.
+    """
+    effort = _norm_effort(effort)
     if not (_reasoning_on(effort) and any(v in model for v in _GROK_REASONING_MODELS)):
         return None
     return {"reasoning_effort": _GROK_EFFORT.get(effort, "high")}
@@ -815,17 +941,18 @@ def _glm_extra(model: str, effort: str) -> dict | None:
     models: an unknown ID gets nothing rather than a 400 mid-panel.
 
     `effort` is normalised here because nothing downstream of this leg cleans it up:
-    _cap_effort does the same `.strip().lower()`, but it is only CALLED from the capped
-    providers' respond functions (DeepSeek, Mistral) and GLM is not one of them. Without it
-    `_reasoning_on` — an exact `!= "off"` test — reads "OFF" as reasoning-on and the table
-    miss sends "max", turning a request to switch thinking OFF into the most expensive
-    setting on offer.
+    _cap_effort normalises too, but it is only CALLED from the capped providers' respond
+    functions (DeepSeek, Mistral) and GLM is not one of them. Without it `_reasoning_on` — an
+    exact `!= "off"` test — reads "OFF" as reasoning-on and the table miss sends "max",
+    turning a request to switch thinking OFF into the most expensive setting on offer.
 
-    GLM is NOT the only leg in that position, and this docstring is not a claim that it was:
-    _grok_extra is uncapped and un-normalised too, so `_grok_extra("grok-4.6", "OFF")` still
-    returns {"reasoning_effort": "high"} today. Pre-existing, out of scope for this change.
+    GLM was NOT the only leg in that position, and this docstring never claimed it was: it
+    named `_grok_extra` as still holed, which was #2181. That issue's own blast-radius
+    reading ("uncapped legs only. Grok is the remaining one") was short by one — `_gemini_respond`
+    is uncapped too and had the same hole, in a different shape. Both are closed now, and the
+    shared `_norm_effort` is the single definition all of them call.
     """
-    effort = (effort or "").strip().lower()
+    effort = _norm_effort(effort)
     if not (_reasoning_on(effort) and model in _GLM_REASONING_MODELS):
         return None
     return {
@@ -853,7 +980,16 @@ def _mistral_extra(model: str, effort: str) -> dict | None:
     none=375, omitted=307 — so "none" ≈ omitted, both ~5x cheaper than high;
     absent does NOT default to high. Capped efforts send an EXPLICIT "none"
     (self-documenting in request logs; immune to a future absent⇒high change).
+
+    Normalised here too, although `_mistral_respond` runs `_cap_effort` first and so already
+    hands this function a canonical string. That upstream safety is INCIDENTAL — it is a side
+    effect of this leg being in `_EFFORT_CAP`, a dict the module's own comment says is an
+    operator-only decision that could be revised. Taking Mistral out of the cap would silently
+    re-open #2181 on this leg with no other edit anywhere. One line makes the guarantee local
+    instead of borrowed; the cross-leg test in test_server.py is what would catch the
+    regression either way.
     """
+    effort = _norm_effort(effort)
     if not (_reasoning_on(effort) and "mistral-medium" in model):
         return None
     if _EFFORT_RANK.get(effort, _EFFORT_RANK["max"]) <= _EFFORT_RANK["medium"]:

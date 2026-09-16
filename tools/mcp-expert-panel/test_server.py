@@ -261,6 +261,140 @@ def test_glm_extra_gate_is_exact_not_a_substring_match():
 
 
 # ---------------------------------------------------------------------------
+# #2181 — "off" is matched by EXACT string equality, so any other spelling of it
+# missed the leg's table and resolved to that table's default: the leg's ceiling.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("effort", ["OFF", "Off", " off ", "oFf", "\toff\n", ""])
+def test_grok_extra_honours_a_request_to_turn_thinking_off_however_it_is_written(effort):
+    # The #2181 defect, measured on 6c835ae7b before the fix: "off" -> None, but every other
+    # spelling -> {"reasoning_effort": "high"}. Grok is uncapped, so _cap_effort — the one
+    # place that normalised — never ran for it.
+    assert server._grok_extra("grok-4.6", effort) is None
+
+
+@pytest.mark.parametrize("effort", [" medium ", "MEDIUM", "Low", "MINIMAL", "  max"])
+def test_grok_extra_reads_case_and_whitespace_variants_as_the_effort_they_name(effort):
+    # Normalising ONLY the off rung would leave the dearer half of the bug live: an
+    # un-normalised "LOW" misses _GROK_EFFORT and resolves to the "high" default, which is
+    # the leg's ceiling — an economy request answered at full price, silently.
+    expected = {"medium": "medium", "low": "low", "minimal": "low", "max": "high"}[
+        effort.strip().lower()
+    ]
+    assert server._grok_extra("grok-4.6", effort) == {"reasoning_effort": expected}
+
+
+@pytest.mark.parametrize("effort", ["BOGUS", "meduim", "turbo", "9"])
+def test_grok_extra_pins_an_unrecognised_effort_to_the_expensive_end(effort):
+    # Pin the VALUE, not membership: "high" and "low" are both valid Grok values, so
+    # `.get(effort, "high")` -> `.get(effort, "low")` is a one-word edit that would leave
+    # every typo'd effort running the leg weaker than asked — the #1431 injury — with the
+    # suite still green. Mirrors the equivalent GLM test above.
+    assert server._grok_extra("grok-4.6", effort) == {"reasoning_effort": "high"}
+
+
+def test_grok_extra_non_string_effort_stays_on_the_graceful_path():
+    # A pure helper on a never-raises path must not AttributeError on a bad argument; an
+    # unrecognised value resolves through the table's default instead.
+    assert server._grok_extra("grok-4.6", None) is None
+    assert server._grok_extra("grok-4.6", 3) == {"reasoning_effort": "high"}
+
+
+@pytest.mark.parametrize("effort", ["off", "OFF", " off ", "Off"])
+def test_gemini_sends_the_lowest_thinking_this_model_allows_when_asked_for_off(effort):
+    # Gemini's half of #2181, which that issue's blast-radius reading missed. The old guard
+    # was `if effort and effort != "off"`, so "off" was implemented by OMITTING
+    # thinkingConfig — and omitting it does not disable thinking. Probed live 2026-09-16 on
+    # gemini-3.1-pro-preview, one fixed prompt: omitted -> 114 thought tokens, not 0.
+    # There is no off to send: thinkingBudget=0 on a 3.x model is HTTP 400 "Budget 0 is
+    # invalid. This model only works in thinking mode." So "off" means the floor.
+    assert server._gemini_thinking_config(server.GEMINI_DEFAULT, server._norm_effort(effort)) == {
+        "thinkingLevel": "low"
+    }
+
+
+def test_gemini_25_override_still_gets_a_real_off_and_it_is_now_reachable():
+    # The thinkingBudget=0 branch was dead from the day it was written: 996f2f9b9 (2026-06-28)
+    # added it in the same commit that set GEMINI_DEFAULT to gemini-3.1-pro-preview, and its
+    # only caller guarded `effort != "off"` — so `level == "off"` could never be true. 2.5
+    # does support a real off, so the branch is correct; it was simply unreachable.
+    assert server._gemini_thinking_config("gemini-2.5-flash", "off") == {"thinkingBudget": 0}
+    assert server._gemini_thinking_config("gemini-2.5-flash", "max") == {"thinkingBudget": -1}
+
+
+def test_gemini_never_sends_a_thinking_budget_of_zero_to_a_model_that_refuses_it():
+    # Branch order is load-bearing: a 3.x model 400s on thinkingBudget=0 (probed), which
+    # loses the leg for the whole round. No effort, recognised or not, may produce it.
+    for effort in ("max", "xhigh", "high", "medium", "low", "minimal", "off", "", "BOGUS"):
+        assert "thinkingBudget" not in server._gemini_thinking_config(server.GEMINI_DEFAULT, effort)
+
+
+def test_gemini_does_not_answer_the_second_strongest_rung_at_its_weakest():
+    # xhigh ranks ABOVE high in _EFFORT_RANK, and the old expression was
+    # `"high" if level in ("high", "max") else "low"` — so the panel's second-strongest
+    # effort ran this leg at its floor. No model bump was needed to cause it.
+    assert server._EFFORT_RANK["xhigh"] > server._EFFORT_RANK["high"]
+    assert server._gemini_thinking_config(server.GEMINI_DEFAULT, "xhigh") == {
+        "thinkingLevel": "high"
+    }
+
+
+@pytest.mark.parametrize("effort", ["BOGUS", "meduim", "turbo"])
+def test_gemini_pins_an_unrecognised_effort_to_the_expensive_end(effort):
+    # Same reasoning as the Grok/GLM equivalents: "low" and "high" are both valid, so a
+    # membership check alone would not notice the default being flipped to the quiet one.
+    assert server._gemini_thinking_config(server.GEMINI_DEFAULT, effort) == {
+        "thinkingLevel": "high"
+    }
+
+
+def test_gemini_level_table_can_only_emit_levels_that_were_probed():
+    assert server._gemini_level_codomain_is_probed()
+    assert server._GEMINI_ACCEPTED_LEVELS == {"low", "high"}
+
+
+def test_gemini_codomain_check_survives_a_default_bumped_to_a_thinking_budget_model(monkeypatch):
+    # The predicate asks _GEMINI_PROBED_MODEL, not GEMINI_DEFAULT, precisely so that a
+    # default bumped onto a 2.5 id fails the bump guard (which names the problem) instead of
+    # raising KeyError out of the codomain predicate (which does not).
+    monkeypatch.setattr(server, "GEMINI_DEFAULT", "gemini-2.5-flash")
+    assert server._gemini_level_codomain_is_probed()
+    assert server.GEMINI_DEFAULT != server._GEMINI_PROBED_MODEL
+
+
+def test_gemini_level_codomain_helper_can_say_no(monkeypatch):
+    # The helper must be able to FAIL — a predicate that cannot return False is decoration.
+    monkeypatch.setitem(server._GEMINI_THINKING_LEVEL, "max", "ultra")
+    assert not server._gemini_level_codomain_is_probed()
+
+
+@pytest.mark.parametrize("effort", ["OFF", " off ", "Off"])
+def test_mistral_extra_is_locally_correct_not_merely_incidentally_safe(effort):
+    # On the production path _mistral_respond runs _cap_effort first, so this leg was never
+    # reachable with a non-canonical string and the wire test cannot tell whether the local
+    # normalisation exists. That is precisely why this test does: removing the line leaves
+    # the whole suite green (verified — mutation M9 survived before this test), while the
+    # guarantee quietly becomes a loan from _EFFORT_CAP, a dict the module's own comment
+    # calls an operator-only decision that could be revised. Taking Mistral out of the cap
+    # would then re-open #2181 on this leg with no edit anywhere near it.
+    assert server._mistral_extra("mistral-medium-3.5", effort) is None
+
+
+def test_reasoning_on_is_an_exact_test_and_is_meant_to_stay_one():
+    # Deliberate: folding _norm_effort in HERE would make a leg that forgot to normalise look
+    # fixed (its off switch would start working) while its table lookup stayed case-sensitive,
+    # so "LOW" would still resolve to that leg's expensive default. Half a fix wearing the
+    # costume of a whole one. Pin the contract so a future tidy-up has to argue with it.
+    assert server._reasoning_on("off") is False
+    assert server._reasoning_on("OFF") is True
+    assert server._reasoning_on("") is False
+    assert server._norm_effort("  OFF\t") == "off"
+    assert server._norm_effort(None) == ""
+    assert server._norm_effort(7) == "7"
+
+
+# ---------------------------------------------------------------------------
 # _chat_compat_respond — real client code over a fake SSE wire
 # ---------------------------------------------------------------------------
 
@@ -427,6 +561,11 @@ def test_default_models_pass_reasoning_gates():
     assert server._codex_effort_codomain_is_probed()
     assert server.OPENAI_DEFAULT == server._CODEX_PROBED_MODEL
     assert server.OPENAI_CODE_DEFAULT == server._CODEX_PROBED_MODEL
+    # Gemini had NO entry in this guard before #2181, because it had nothing to check: its
+    # dial was an inline membership expression, not a table, so a default bump to a model
+    # nobody probed was invisible here. Its analogue is now the same pair codex uses.
+    assert server._gemini_level_codomain_is_probed()
+    assert server.GEMINI_DEFAULT == server._GEMINI_PROBED_MODEL
 
 
 def test_delta_text_null_text_block_is_safe():
@@ -1360,3 +1499,109 @@ def test_the_cap_is_measured_on_the_bytes_handed_over_not_a_stripped_copy():
     status, reason, _m, _s = server.validate_state_brief(oversized)
     assert status == "INVALID"
     assert f"over the {server.STATE_MAX_BYTES} cap" in reason
+
+
+# ---------------------------------------------------------------------------
+# #2181, the durable half: the contract asserted at the WIRE, over every leg the
+# registry knows about, by driving the real _gather_panel. The pure-helper tests
+# above pin the legs that were broken; these pin the ones that are not, and the
+# one that gets added next.
+# ---------------------------------------------------------------------------
+
+# Derived from the registry, not typed out: a leg added to _PROVIDERS without normalising its
+# effort is covered the moment it exists. `openai` is the codex CLI — a subprocess, not an
+# httpx call — so it cannot be driven through MockTransport; its equivalent coverage is
+# test_codex_effort_normalises_case_and_whitespace and
+# test_codex_respond_unknown_effort_never_reaches_the_child_verbatim, and the test below
+# makes that exclusion an assertion rather than a silent gap.
+_WIRE_LEGS = tuple(n for n in server._PROVIDERS if n != "openai")
+_OFF_SPELLINGS = ["OFF", "Off", " off ", "oFf", "\toff\n"]
+
+
+def _wire_bodies(monkeypatch, provider: str, *efforts) -> list[dict]:
+    """Drive the REAL respond coroutine once per effort; return the JSON bodies it sent.
+
+    ONE transport install for the whole call. Installing it twice nests the factory, and the
+    outer one's `transport=` wins — so a second install's handler never runs and its captures
+    land in the first closure's list. That produced "expected one request, got 0" on every
+    leg including the dial-less one, i.e. a harness fault wearing the costume of a universal
+    product bug. Worth the paragraph: the failure looked exactly like the thing under test.
+    """
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        if "generativelanguage" in str(request.url):
+            return httpx.Response(
+                200, json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=_sse_bytes(json.dumps(_chunk({"content": "ok"}, finish="stop")), "[DONE]"),
+        )
+
+    for key in server._KEY_NAMES:
+        monkeypatch.setenv(key, "test-key")
+    _install_transport(monkeypatch, handler)
+    for effort in efforts:
+        before = len(sent)
+        asyncio.run(server._gather_panel("", "hi", [provider], {}, effort))
+        assert len(sent) == before + 1, f"{provider}/{effort!r}: {len(sent) - before} requests"
+    return sent
+
+
+@pytest.mark.parametrize("effort", _OFF_SPELLINGS)
+@pytest.mark.parametrize("provider", _WIRE_LEGS)
+def test_no_leg_reads_a_request_for_off_as_a_request_for_thinking(monkeypatch, provider, effort):
+    """Every spelling of off must put the SAME bytes on the wire as the canonical "off".
+
+    Leg-agnostic on purpose: it knows nothing about reasoning_effort, thinkingConfig or
+    thinking, so it keeps holding when a leg's dial is renamed and it covers a leg added
+    after it was written. #2181 was exactly this invariant failing on one leg while the
+    suite stayed green, because every test of the effort tables called them with values that
+    were already canonical.
+    """
+    variant, canonical = _wire_bodies(monkeypatch, provider, effort, "off")
+    assert variant == canonical
+
+
+@pytest.mark.parametrize("provider", _WIRE_LEGS)
+def test_what_off_itself_sends_is_pinned_per_leg(monkeypatch, provider):
+    """The equivalence test above is satisfiable by making every spelling equally WRONG.
+
+    So pin the canonical value too, per leg, by name. The chat-compat legs merge their extra
+    into the top-level body (`body.update(extra_body)`), so "off" means the dial keys are
+    absent outright. Gemini has no off to send — thinkingBudget=0 is a 400 on a 3.x model —
+    so "off" means its floor, sent explicitly rather than left to the model's default (which
+    measured 114 thought tokens on 2026-09-16, i.e. not off at all).
+    """
+    (body,) = _wire_bodies(monkeypatch, provider, "off")
+    if provider == "gemini":
+        assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    else:
+        assert "reasoning_effort" not in body
+        assert "thinking" not in body
+
+
+@pytest.mark.parametrize("provider", _WIRE_LEGS)
+def test_a_dial_asked_for_at_max_actually_reaches_the_wire(monkeypatch, provider):
+    """The two-sided test: a gate that says None to everything would pass every assertion
+    above. Kimi is the one leg with no dial at all (kimi-k3 forces full thinking and 400s on
+    thinking=disabled), and DeepSeek/Mistral are clamped to low by _EFFORT_CAP — an operator
+    decision — so what is asserted is that each leg's dial is present iff the leg HAS one.
+    """
+    (body,) = _wire_bodies(monkeypatch, provider, "max")
+    if provider == "gemini":
+        assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "high"}
+    elif provider == "kimi":
+        assert "reasoning_effort" not in body
+    else:
+        assert body["reasoning_effort"], f"{provider} sent no reasoning_effort at max"
+
+
+def test_the_wire_gate_accounts_for_every_provider_in_the_registry():
+    # An allowlist that silently drops a provider is the `testpaths` trap: green, and
+    # measuring nothing. Adding a leg must force a decision here.
+    assert set(_WIRE_LEGS) | {"openai"} == set(server._PROVIDERS)
+    assert set(_WIRE_LEGS) == set(server._PROVIDERS) - {"openai"}
