@@ -163,7 +163,11 @@ ANCHORS: tuple[str, ...] = (
     # The ADR-029 contract itself.
     "tests/unit/test_civil.py",
     "tests/unit/risk/test_civil_vectors.py",
-    # The FIVE defects of the week of 2026-09-05, one file each.
+    # The FOUR defects of the week of 2026-09-05, one file each. Four, not
+    # five: the fifth of the programme is MLB, which landed a week later and is
+    # anchored separately just below. This line read "FIVE" with four files
+    # under it — the same miscount ci.yml carried, corrected there in round 4
+    # and missed here.
     "tests/unit/risk/test_daily_loss_day_boundary.py",  # kill-switch day
     "tests/unit/domains/shared/test_fomc_train_serve_parity.py",  # FOMC features
     "tests/unit/domains/nfl/test_season_week_resolution.py",  # NFL week
@@ -184,12 +188,12 @@ ANCHORS: tuple[str, ...] = (
     "tests/unit/test_host_clock_basis.py",
 )
 
-#: Re-measured 2026-09-12 after merging main at 233af9fd9: the token scan
-#: selects 79 files, which collect 2936 tests (0 of them serial-marked).
+#: Re-measured 2026-09-16 after merging main at dfc3aefc1: the token scan
+#: selects 82 files, which collect 3058 tests (0 of them serial-marked).
 #:
-#: The count MOVED on its own (77 -> 79), which is the point of grepping rather
-#: than listing. Merging main at 233af9fd9 brought in TWO newly-matching files
-#: with no edit to this file:
+#: The count MOVED on its own — 77 -> 79 -> 82 across two merges of main, with
+#: no edit to this file either time. That is the point of grepping rather than
+#: listing. 233af9fd9 brought in:
 #:
 #:   tests/unit/domains/mlb/test_game_date_is_the_local_day.py
 #:       the MLB game_date fix — a fifth time-basis defect of the same ADR-029
@@ -198,10 +202,23 @@ ANCHORS: tuple[str, ...] = (
 #:   tests/unit/scripts/test_runner_disk_check_shell.py
 #:       matched on the date-only ``%Y-%m-%d`` token. A disk-check test is not
 #:       time-basis work; it is the superset doing what a superset does, and it
-#:       costs a second. Named here so the 77 -> 79 arithmetic closes for a
-#:       reader instead of looking like an off-by-one. (Panel round 4, Kimi.)
+#:       costs a second. Named here so the arithmetic closes for a reader
+#:       instead of looking like an off-by-one. (Panel round 4, Kimi.)
 #:
-#: A hand list would have needed an edit for the first and would not have got it.
+#: and dfc3aefc1 brought in three more, two of them squarely ADR-029 work that
+#: nobody told this file about:
+#:
+#:   tests/unit/domains/weather/test_local_day_closed.py     (#2134, station-local day)
+#:   tests/unit/domains/equities/test_labeling_basis.py      (#2201, FF5 two-clock join)
+#:   tests/unit/cli/test_copy_cli_risk_pipeline.py           (#2186, superset again)
+#:
+#: A hand list would have needed five edits and would have got none of them.
+#:
+#: The number a CI run prints can legitimately EXCEED the number measured on
+#: the branch: a `pull_request` run checks out `refs/pull/N/merge`, so it sees
+#: main's tip rather than the branch's merge base. Run 34696826667 printed
+#: "selected 80 files" at a head whose own tree selects 79. Not drift — just a
+#: different tree. Do not reconcile the two by editing this comment.
 #:
 #: The floor sits below that so ordinary churn — a test file merged into
 #: another, one token dropped from one file — does not red the gate, while a
@@ -213,11 +230,12 @@ ANCHORS: tuple[str, ...] = (
 #:
 #: RAISED 45 -> 65 on 2026-09-12. 45 was set against a 77-file selection and
 #: meant 42% of the leg could evaporate silently; four panel legs independently
-#: called that a tripwire set too low to trip. 65 still leaves 14 files of
-#: headroom against today's 79 — more than any single directory's worth of
-#: time-basis tests — so a genuine deletion does not page, while a collapse to
+#: called that a tripwire set too low to trip. 65 leaves 17 files of headroom
+#: against today's 82 — so a genuine deletion does not page, while a collapse to
 #: half the suite does. Read it as a TRIPWIRE, never as "healthy": the number
-#: that says the leg is doing its job is ANCHORS, not this.
+#: that says the leg is doing its job is ANCHORS, not this. Left at 65 rather
+#: than re-raised with the count: chasing the selection upward is how a
+#: tripwire quietly becomes a ratchet, and this one is explicitly not one.
 FLOOR = 65
 
 

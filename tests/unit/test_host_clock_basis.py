@@ -11,21 +11,34 @@ because CI only ever ran a single calendar.
 WHICH calendar is the part that is easy to get backwards, and getting it
 backwards makes the whole exercise theatre. No workflow set ``TZ``, which on a
 GitHub-hosted runner would mean UTC. These runners are **self-hosted on gmk**,
-and gmk is ``America/New_York``, so an unset ``TZ`` inherits Eastern. Verified
-2026-09-11: ``timedatectl show -p Timezone`` on gmk returns
-``America/New_York``; ``systemctl --user show -p Environment
-gh-runner-2.service`` lists no ``TZ``; the live runner's
-``/proc/<MainPID>/environ`` contains no ``TZ`` entry. CI, production and the
-operator's laptop are therefore all on the SAME calendar, and the one nothing
-runs is UTC.
+and gmk is ``America/New_York``, so an unset ``TZ`` inherits Eastern.
+
+An unset ``TZ`` proves only that ``TZ`` is unset; it says nothing about what
+unset RESOLVES to, and only a reading taken INSIDE a job settles that.
+Re-verified 2026-09-16: ``timedatectl`` on gmk reports ``America/New_York
+(EDT, -0400)``; ``systemctl --user show -p Environment gh-runner-2.service``
+lists no ``TZ`` (``--user`` is load-bearing — units with the same names exist
+in system scope and are all ``inactive (dead)``); each listener's
+``/proc/<MainPID>/environ`` contains no ``TZ``; and the environment of a
+RUNNING job step — the ``bash -e`` process under ``Runner.Worker``, with
+``GITHUB_JOB=test`` and ``GITHUB_WORKFLOW=CI`` — has no ``TZ`` either, where
+``date +%Z`` is ``EDT``, ``datetime.now().astimezone().tzname()`` is ``EDT``
+and ``time.tzname`` is ``('EST', 'EDT')``. There is no ``container:`` or
+``services:`` block in ci.yml to change that between the host and the step. CI,
+production and the operator's laptop are therefore all on the SAME calendar,
+and the one nothing runs is UTC.
 
 The week's fixes removed host-clock dependence by threading explicit instants
 through the code. That worked, and it was measured rather than assumed: on
-2026-09-12 the time-basis selection was run under ``TZ=UTC`` and under
-``TZ=America/New_York``; both reported *2931 passed, 5 skipped*, and a
+2026-09-16 the time-basis selection (82 files) was run under ``TZ=UTC`` and
+under ``TZ=America/New_York``; both reported *3052 passed, 6 skipped*, and a
 testcase-by-testcase comparison of the two JUnit reports found **0 differing
-outcomes across 2936 testcases**. So a second-calendar CI leg containing only the
-PRE-EXISTING tests would be defending nothing whatsoever.
+outcomes across 3058 testcases**. Repeated under two zones a full 26 hours
+apart, which really were on different civil days at the time of the run
+(``Pacific/Kiritimati`` 2026-09-17 vs ``Etc/GMT+12`` 2026-09-16), so that the
+result is not an artefact of running in the twenty hours a day when UTC and
+Eastern agree: *3051 passed, 7 skipped* both ways. So a second-calendar CI leg
+containing only the PRE-EXISTING tests would be defending nothing whatsoever.
 
 This file is what it defends. It is deliberately the one place in the suite whose
 *inputs* run through the host zone, so that any regression of a day derivation
@@ -104,11 +117,16 @@ ET_DAY = dt.date(2026, 9, 10)
 #: instant falls in the [04:00, 05:00) UTC window, so the winter row asserted
 #: nothing about the defect it was written for and the docstring saying it "fails
 #: this one" was false. Measured, not reasoned: with `civil_day`'s New_York zone
-#: replaced by a fixed -4, this whole file was 13 passed under BOTH calendars at
-#: 02:30, and 2 failed / 11 passed under both at 04:30 —
+#: replaced by a fixed -4, this whole file was fully green under BOTH calendars
+#: at 02:30 and reds exactly TWO tests under both at 04:30 —
 #: `test_the_seam_holds_in_EST_too` and the production-surface
 #: `test_a_kill_switch_book_rolls_on_the_winter_day`. Panel round 3 (OpenAI, GLM,
-#: Kimi independently, each showing the arithmetic).
+#: Kimi independently, each showing the arithmetic). Re-run on the merged head
+#: 2026-09-16: `2 failed, 12 passed` under TZ=UTC and under TZ=America/New_York
+#: alike — the defect is invisible to the CHOICE of clock and visible only to
+#: this instant, which is why it needs its own row rather than a second leg.
+#: (The pass count moves whenever a test is added to this file; the two NAMED
+#: failures are the claim, not the total.)
 #:
 #:     04:30Z - 5h (true EST)  = 23:30 Jan 14  -> 2027-01-14   <- expected
 #:     04:30Z - 4h (the defect)= 00:30 Jan 15  -> 2027-01-15   <- red
@@ -225,13 +243,17 @@ class TestTheTwoCalendarsDisagree:
     def test_the_winter_probe_sits_where_a_fixed_offset_is_visible(self):
         """The constant's comment, made executable.
 
-        Everything the winter row is worth depends on one number: the HOUR. Move
-        ``WINTER_DISAGREEMENT`` to 01:30Z or 03:30Z and this whole file stays
-        13/13 green in both legs — ``WINTER_UTC_DAY`` is still Jan 15,
-        ``WINTER_ET_DAY`` is still Jan 14, and the ``utcoffset() == -5``
-        assertion passes at any January hour — while the row silently stops
-        discriminating a fixed -4. That is exactly how the defect got in the
-        first time, and a comment cannot fail.
+        Everything the winter row is worth depends on one number: the HOUR.
+        Before this test existed, moving ``WINTER_DISAGREEMENT`` to 01:30Z or
+        03:30Z left every other test in this file green in both legs —
+        ``WINTER_UTC_DAY`` is still Jan 15, ``WINTER_ET_DAY`` is still Jan 14,
+        and the ``utcoffset() == -5`` assertion passes at any January hour —
+        while the row silently stopped discriminating a fixed -4. That is
+        exactly how the defect got in the first time, and a comment cannot fail.
+
+        Measured both ways on 2026-09-16: with the hour moved to 03:30Z, and
+        again to 01:30Z, this test is the ONLY one that reds (`1 failed, 13
+        passed` each time). Restored, the file is green.
 
         So assert the property directly: at this instant a -4 shift and a -5
         shift must land on DIFFERENT civil days. That is true precisely on

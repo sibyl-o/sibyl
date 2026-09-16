@@ -331,12 +331,29 @@ jobs:
   # .github/workflows/` returning no matches proves `TZ` is UNSET; it says
   # nothing about what unset RESOLVES to. On a GitHub-hosted runner unset is
   # UTC. This pool is `runs-on: self-hosted` on gmk, and gmk is Eastern, so
-  # every shard above has always run on Eastern. Verified 2026-09-11:
+  # every shard above has always run on Eastern. Verified 2026-09-11 and
+  # re-verified 2026-09-16 — the last line is the one that settles it, because
+  # it reads the environment of a LIVE job step rather than of a login shell:
   #
-  #   ssh gmk 'timedatectl show -p Timezone'            -> America/New_York
+  #   ssh gmk timedatectl        -> Time zone: America/New_York (EDT, -0400)
   #   ssh gmk 'systemctl --user show -p Environment gh-runner-2.service'
-  #                                                     -> PATH/TMPDIR/TEMP/TMP only, no TZ
+  #                              -> PATH/TMPDIR/TEMP/TMP only, no TZ
   #   ssh gmk 'tr "\0" "\n" < /proc/<MainPID>/environ | grep -c "^TZ="'  -> 0
+  #   the same read on the `bash -e .../<uuid>.sh` PROCESS of a running job
+  #   (GITHUB_JOB=test, GITHUB_WORKFLOW=CI, RUNNER_NAME=gmk-nucbox-4):
+  #     TZ present -> 0 ; date +%Z -> EDT -0400 ;
+  #     datetime.now().astimezone().tzname() -> EDT ; time.tzname -> ('EST','EDT')
+  #
+  # --user, not system scope, and that word is load-bearing: units with the
+  # SAME NAMES (`gh-runner.service`, `gh-runner-2..8`) also exist in system
+  # scope on gmk and are all `inactive (dead)`. A system-scope reading of them
+  # returns an empty `Environment=` and looks like a confirmation while
+  # describing a unit that is not running. Ask the scope that owns the PID.
+  #
+  # There is no `container:` or `services:` block in this workflow, so a step
+  # runs directly on the host and inherits /etc/localtime with nothing in
+  # between. (`workflow-lint` is the one job on `ubuntu-latest`; it is
+  # GitHub-hosted, therefore UTC, and it runs no pytest.)
   #
   # So the calendar CI has NEVER run is UTC, and this job runs it. `test` above
   # now pins TZ=America/New_York to declare the clock it already had, so the two
@@ -355,12 +372,28 @@ jobs:
   # per the timeout comment above) on a pool of 8 self-hosted runners that share
   # ONE NucBox WITH PRODUCTION, and that pool already has a documented
   # contention tail — one run pinned at the old 25-minute cap on a docs-only
-  # PR. A `tz` dimension would make it 4 jobs and add ~26 runner-minutes per PR,
-  # roughly doubling the heaviest thing in CI; the repo deliberately went the
-  # other way on 2026-05-20, collapsing 3 shards to 2 for exactly this headroom.
-  # The scoped selection below is 2936 tests against the 35,014 the two shards
-  # collect between them (~8.4%), and ran in 82s under TZ=UTC / 78s under
-  # TZ=America/New_York locally at -n 2. That is a fraction of ONE shard.
+  # PR. A `tz` dimension would make it 4 jobs and roughly double the heaviest
+  # thing in CI; the repo deliberately went the other way on 2026-05-20,
+  # collapsing 3 shards to 2 for exactly this headroom.
+  #
+  # The cost of the shape actually chosen, from a REAL run of this job rather
+  # than from a local estimate — run 34696826667 on gmk-nucbox, 2026-09-12:
+  #
+  #   tz-utc                                   4m21s   (2980 tests, 229s of pytest)
+  #   test (domains)                           7m10s
+  #   test (non-domains)                      33m25s
+  #   -> the two gating shards                40m35s
+  #
+  # So this job costs ~4.4 runner-minutes, about a TENTH of the shards it sits
+  # beside. The `tz` matrix dimension it replaces would have cost another
+  # ~40m35s of the same box that runs production. Locally the same selection is
+  # 64s under TZ=UTC / 72s under TZ=America/New_York at -n 2 (2026-09-16).
+  #
+  # And it is ADVISORY, not required — `gh api .../branches/main/protection`
+  # lists six required contexts and `tz-utc` is not one of them (read again
+  # 2026-09-16, unchanged). A red here does not block a merge until an operator
+  # adds it; see docs/CI_GATES.md, which states that as an open operator action
+  # rather than letting the leg be mistaken for a gate.
   #
   # WHAT IT RUNS, AND WHY THAT IS NOT A HAND LIST.
   # `scripts/select_tz_sensitive_tests.py` greps tests/unit for the time-basis
@@ -370,13 +403,23 @@ jobs:
   # only in the non-paging nightly (see check_shard_coverage.py). A new
   # time-sensitive test joins this leg the day it lands, with nothing to update.
   #
-  # HONESTY ABOUT WHAT IT CATCHES TODAY. Re-measured 2026-09-12 after merging
-  # main at 233af9fd9: the selection was run under TZ=UTC and under
-  # TZ=America/New_York; both report 2931 passed / 5 skipped with 0 differing
-  # outcomes across 2936 JUnit testcases. The week's fixes threaded explicit
+  # HONESTY ABOUT WHAT IT CATCHES TODAY. Re-measured 2026-09-16 after merging
+  # main at dfc3aefc1: the selection (82 files) was run under TZ=UTC and under
+  # TZ=America/New_York; both report 3052 passed / 6 skipped with 0 differing
+  # outcomes across 3058 JUnit testcases. The week's fixes threaded explicit
   # instants through the code, so the PRE-EXISTING tests discriminate NOTHING
   # between the two calendars and this leg would be theatre with only them in
   # it. Stated rather than papered over.
+  #
+  # That comparison used to carry a caveat worth closing: UTC and Eastern name
+  # the SAME date for twenty hours a day, so running it outside the 20:00-24:00
+  # ET seam made "0 differences" weak evidence. Closed by re-running the same
+  # selection under two zones 26 hours apart, which were on genuinely different
+  # civil days at the moment of the run (Pacific/Kiritimati = 2026-09-17,
+  # Etc/GMT+12 = 2026-09-16): 3051 passed / 7 skipped BOTH ways. The seventh
+  # skip is test_the_host_spelling_does_not, which is scoped to the two CI
+  # zones by design. The pre-existing tests are calendar-blind at a real seam,
+  # not merely in the agreement window.
   #
   # tests/unit/test_host_clock_basis.py is what it defends. It freezes an
   # instant inside the 20:00-24:00 ET window where the calendars name different
@@ -391,9 +434,27 @@ jobs:
   #                      test_a_venue_utc_book_rolls_on_the_utc_day
   #
   # The first pair is this job's entire reason to exist; the second is why it is
-  # an addition and not a replacement. The ten failures common to both are
-  # pre-existing tests, which pin instants explicitly and so are calendar-blind.
-  # Commands and raw output are in the PR body.
+  # an addition and not a replacement. Of the TEN failures common to both, NINE
+  # are pre-existing (all of tests/unit/risk/test_daily_loss_day_boundary.py,
+  # which pins instants explicitly and so is calendar-blind); the tenth,
+  # test_the_two_books_disagree_at_this_instant, is in this PR's own file and is
+  # deliberately written as a relation so that NEITHER leg can satisfy it by
+  # accident. An earlier version of this comment called all ten pre-existing,
+  # which flattered the pre-existing suite by one test.
+  #
+  # Re-measured on the merged head 2026-09-16: 12 failures under each clock,
+  # 10 shared, 2 unique each way — unchanged. Reduced to a single test, run
+  # twice with nothing different but the zone:
+  #
+  #   TZ=America/New_York  ...::test_an_eastern_book_rolls_on_the_eastern_day -> 1 passed
+  #   TZ=UTC               ...::test_an_eastern_book_rolls_on_the_eastern_day -> 1 failed
+  #   TZ=America/New_York  ...::test_a_utc_book_rolls_on_the_utc_day          -> 1 failed
+  #   TZ=UTC               ...::test_a_utc_book_rolls_on_the_utc_day          -> 1 passed
+  #
+  # On UNMUTATED code no test in the selection changes outcome with the zone,
+  # and that is the correct state for a regression guard: the split is what the
+  # leg buys WHEN the defect is present, not a difference it shows every day.
+  # Mutation reverted; `git status --porcelain src/` empty.
   tz-utc:
     runs-on: self-hosted
     # SEC-1: fork PRs must not run on the prod-host pool.
@@ -531,7 +592,7 @@ jobs:
           # not be. (Panel round 3, Kimi.)
           #
           # "every line exists", not "is a set": duplicates are NOT rejected, so
-          # a selector bug printing one real file 79 times would pass here. The
+          # a selector bug printing one real file N times would pass here. The
           # earlier wording said "set" and overstated it. Left unenforced on
           # purpose — `--check` plus ANCHORS is what establishes that the
           # selection has the right CONTENT; this block only establishes that

@@ -113,7 +113,7 @@ def test_the_pytest_step_does_not_reassign_the_clock_inline(jobs):
     the SAME calendar as the `test` shards while every other check stays green:
     the guard ran in an earlier process and saw the job env, there is no
     step-level ``env:`` for ``test_no_step_overrides_the_utc_leg_clock`` to
-    catch, and the selection still has 79 files. The leg would run, cost its
+    catch, and the selection is still its full size. The leg would run, cost its
     runner minutes, report success, and compare nothing. (Panel round 3,
     OpenAI; widened to `export`/`env`/post-separator forms in round 4.)
     """
