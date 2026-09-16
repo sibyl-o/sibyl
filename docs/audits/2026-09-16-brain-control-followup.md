@@ -76,6 +76,13 @@ PYTHONPATH="$PWD/src:/private/tmp/sibyl-audit-duckdb" \
  -q -o addopts= --disable-socket --allow-unix-socket
 ```
 
-Focused validation: **654 passed, 3 pre-existing AsyncMock reconciliation warnings**.
+Focused validation: **657 passed, 3 pre-existing AsyncMock reconciliation warnings**.
 Independent review disposition will be recorded in the draft description after review. The inherited NFL `season_week.py` documentation omission is corrected with
 the same README inventory entry used by the sports successor.
+
+Independent review found the CLI still expected the old deployed status. Three
+new regressions reproduced dropped staging/promotion explanations; the CLI now
+renders candidate identity, gate reason, restart outcome and explicit loaded
+model confirmation. The initial full pre-push passed 2,635 package tests and all
+repository checks after selecting the project Python (system Python 3.9 cannot
+import datetime.UTC used by hook tests). No source workaround or bypass was used.

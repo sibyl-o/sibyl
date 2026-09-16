@@ -306,8 +306,16 @@ def retrain_impl(dry_run: bool) -> None:
     result = retrainer.process_queue()
 
     status_str = result.get("status", "unknown")
-    if status_str == "deployed":
-        console.print(f"[green]Deployed new model for {result['domain']}[/]")
+    if status_str in {"staged", "promoted"}:
+        verb = "Staged" if status_str == "staged" else "Promoted in registry"
+        console.print(f"{verb}: {result.get('model_id')} ({result.get('domain')})", markup=False)
+        console.print(f"  Reason: {result.get('reason', 'not reported')}", markup=False)
+        restart = result.get("serving_restart")
+        console.print(
+            f"  Serving restart: {restart if restart is not None else 'not reported'}", markup=False
+        )
+        loaded = "confirmed" if result.get("serving_confirmed") is True else "unconfirmed"
+        console.print(f"  Loaded model: {loaded}")
     elif status_str == "dry_run":
         console.print(
             f"[yellow]DRY RUN: would retrain {result['domain']}[/]\n"
