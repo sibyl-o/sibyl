@@ -809,3 +809,85 @@ def test_a_leg_that_regresses_beside_a_leg_that_progresses_keeps_its_high_water(
     # B comes back at its true 3. It must book NOTHING — those 3 are already on.
     ledger.replay([line(2, 3, 200)])
     assert s.positions == {LONG: 2, SHORT: 3}
+
+
+def test_the_anchor_is_erased_by_a_mid_and_not_reused_by_the_print_after_it():
+    """The erase is only OBSERVABLE when an anchor already exists.
+
+    Both mid tests above book the mid FIRST, so there is nothing to erase and
+    "never recorded" is indistinguishable from "recorded then popped". Two
+    mutations survived the whole 426-test sleeves suite on that blind spot:
+    deleting ``leg_notionals[symbol] = None``, and replacing the ``pop`` with
+    ``pass``. This is the sequence that sees them — cumulative average, then a
+    mid, then a cumulative average again.
+    """
+    leg = {"symbol": LONG, "side": "buy", "qty": 3}
+    e1 = _entry("lc", [dict(leg)], status="partial", fill_price_cents=100, filled_quantity=1)
+    e2 = _entry("lc", [dict(leg)], status="partial", filled_quantity=2)
+    e2.update(bid_cents=248, ask_cents=252)  # mid 250
+    e3 = _entry("lc", [dict(leg)], status="filled", fill_price_cents=90, filled_quantity=3)
+
+    ledger = OptionsSleeveLedger()
+    ledger.replay([e1])
+    s = ledger.states["arm"]
+    assert s.notional_by_request == {f"lc::{LONG}": 100}  # anchor RECORDED
+
+    ledger.replay([e2])
+    assert s.notional_by_request == {}  # anchor ERASED, not merely left alone
+    assert s.positions == {LONG: 2}
+
+    ledger.replay([e3])
+    # Reconstructed prior 2 x 90 = 180, so the third contract books 270 - 180 = 90.
+    # A surviving stale anchor of 100 would book 270 - 100 = 170 instead: 8,000c
+    # of over-debit on one contract.
+    assert -s.cash_cents == (100 + 250 + 90) * 100 + _opt_cost(100, 1) + _opt_cost(250, 1) + (
+        _opt_cost(90, 1)
+    )
+    assert s.notional_by_request == {f"lc::{LONG}": 3 * 90}
+    assert s.positions == {LONG: 3}
+
+
+def test_a_unique_leg_keeps_its_anchor_when_a_DUPLICATED_pair_shares_the_entry():
+    """The duplicate opt-out is per SYMBOL, not per line.
+
+    Measured with an entry-wide flag on legs [A buy, A sell, B buy] where B's
+    symbol is unique: B booked 45,000c against the venue's 50,000c — 5,000c
+    short on two contracts — while ``positions`` reconciled exactly, so nothing
+    downstream of a position check would ever have seen it. B's key never
+    collided; only A's did.
+    """
+
+    def line(cum, a_buy, a_sell, b_buy):
+        return _entry(
+            "rq1",
+            [
+                {"symbol": LONG, "side": "buy", "qty": 2, "fill_price_cents": a_buy},
+                {"symbol": LONG, "side": "sell", "qty": 2, "fill_price_cents": a_sell},
+                {"symbol": SHORT, "side": "buy", "qty": 2, "fill_price_cents": b_buy},
+            ],
+            status="partial" if cum < 2 else "filled",
+            filled_quantity=cum,
+        )
+
+    ledger = OptionsSleeveLedger()
+    ledger.replay([line(1, 100, 50, 200)])
+    s = ledger.states["arm"]
+    # Only the UNIQUE symbol is anchored; the duplicated one records nothing.
+    assert s.notional_by_request == {f"rq1::{SHORT}": 200}
+
+    ledger.replay([line(2, 150, 40, 250)])
+    # B telescopes exactly to the venue's cumulative notional.
+    assert s.notional_by_request == {f"rq1::{SHORT}": 2 * 250}
+    assert s.positions == {SHORT: 2}  # A's buy and sell net to zero
+    b_gross = 2 * 250 * 100
+    assert b_gross == 50_000
+    a_gross = -(1 * 100 + 1 * 150) * 100 + (1 * 50 + 1 * 40) * 100
+    cost = (
+        _opt_cost(100, 1)
+        + _opt_cost(150, 1)
+        + _opt_cost(50, 1)
+        + _opt_cost(40, 1)
+        + _opt_cost(200, 1)
+        + _opt_cost(2 * 250 - 200, 1)
+    )
+    assert s.cash_cents == a_gross - b_gross - cost

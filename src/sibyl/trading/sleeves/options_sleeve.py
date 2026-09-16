@@ -265,7 +265,20 @@ class OptionsSleeveLedger:
             # collides on the notional key even when the entry-level path is
             # the one running. The quantity fallback below is not enough on its
             # own — see the cumulative-average opt-out at the booking site.
-            dup_symbols = len({str(leg.get("symbol") or "") for leg in legs}) != len(legs)
+            #
+            # The duplicated SET, not a boolean: only a symbol that actually
+            # repeats has a colliding key. A leg whose symbol is unique on the
+            # line has a collision-free key and an honest venue average, and an
+            # entry-wide flag would deny it the cumulative-average model for its
+            # neighbours' sake. Measured on legs [A buy, A sell, B buy] with B
+            # unique, prints at cum 1 then cum 2: B booked 45,000c against the
+            # venue's 50,000c, while ``positions`` reconciled exactly — so
+            # position-level reconciliation would never have surfaced it.
+            # (Duplicates still disable the per-leg QUANTITY path line-wide,
+            # which is why the ``bare_mirror`` write below cannot be reached
+            # with duplicates present.)
+            _symbols = [str(leg.get("symbol") or "") for leg in legs]
+            dup_symbols = {s for s in _symbols if _symbols.count(s) > 1}
             if per_leg_fills and dup_symbols:
                 # Duplicate symbols would collide on the request_id::symbol
                 # cumulative key — never corrupt silently; the legacy path's
@@ -423,8 +436,8 @@ class OptionsSleeveLedger:
                     price_is_cum_avg = price_cents > 0
                     if not price_is_cum_avg:
                         price_cents = int(leg.get("limit_price_cents") or 0)
-                if dup_symbols:
-                    # TWO legs of one symbol share one ``request_id::symbol``
+                if symbol in dup_symbols:
+                    # TWO legs of THIS symbol share one ``request_id::symbol``
                     # key, so no honest cumulative notional exists for either —
                     # whichever leg resolved last would overwrite the other, and
                     # the next print would difference against a number that
@@ -434,7 +447,9 @@ class OptionsSleeveLedger:
                     # 500c, moving 57,200c of cash where 28,700c was right. So
                     # a duplicated symbol opts OUT of the cumulative-average
                     # model and books the pre-#1881 arithmetic — exactly what
-                    # the quantity fallback above already does.
+                    # the quantity fallback above already does. Per SYMBOL, not
+                    # per line: a unique leg sharing the entry keeps its exact
+                    # anchor (see the note on ``dup_symbols`` above).
                     price_is_cum_avg = False
                 if price_cents <= 0:
                     invalid_symbol = symbol
@@ -474,8 +489,15 @@ class OptionsSleeveLedger:
                     incr_notional = cum_leg * price_cents - prior_notional
                     leg_notionals[symbol] = prior_notional + incr_notional
                 else:
-                    prior_notional = prior_leg * price_cents  # for the log line only
+                    # book_qty > 0 and price_cents > 0 here, so this branch can
+                    # never reach the non-positive guard below; prior_notional
+                    # exists only to keep the two branches' locals aligned.
+                    prior_notional = prior_leg * price_cents
                     incr_notional = book_qty * price_cents
+                    # One slot per SYMBOL. Two legs of a duplicated symbol both
+                    # land here (they are forced off the cumulative-average
+                    # basis above), so the second's None overwrites the first's
+                    # None — harmless only because both are None.
                     leg_notionals[symbol] = None
                 if incr_notional <= 0:
                     # book_qty > 0 and price_cents > 0, so a well-formed
