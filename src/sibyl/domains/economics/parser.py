@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 
 from sibyl.domains.base import ContractMetadata, ContractParser
+from sibyl.domains.economics.targets import CPI_MOM_TARGET, FED_CATEGORIES, fed_category_fields
 
 ECONOMICS_PREFIXES = (
     "KXCPI",
@@ -55,10 +56,11 @@ _MONTH_MAP = {
     "DEC": 12,
 }
 
-# KXCPI-26FEB  or  KXCPI-26FEB-T3.5  (with threshold)
+# KXCPI-26FEB-T0.3: strictly above the signed monthly reported percentage.
+# Bare and B tickers have no supported outcome contract here.
 _CPI_PATTERN = re.compile(
     r"KXCPI-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
-    r"(?:-([TB])?([\d.]+))?$",
+    r"-(T)([+-]?(?:\d+(?:\.\d+)?|\.\d+))$",
     re.IGNORECASE,
 )
 
@@ -128,10 +130,7 @@ _MONTHS_RE = r"(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
 #   C25  → "Cut rates by 25 bps"   (delta == -25)
 #   C26  → "Cut rates by >25 bps"  (delta < -25)
 # The five outcomes are mutually exclusive — exactly one resolves YES per
-# (year, month) FOMC event. ContractMetadata.extra["basis_points"] still
-# encodes the older "digit × 25" convention for back-compat with model
-# code; settlement code (cli/factory._make_economics_settler) re-parses
-# the contract_id directly to get the correct outcome category.
+# (year, month) FOMC event. Parser, model and settler share these categories.
 _FEDDECISION_PATTERN = re.compile(
     rf"KXFEDDECISION-(\d{{2}})({_MONTHS_RE})-([HCI])(\d+)$",
     re.IGNORECASE,
@@ -182,6 +181,7 @@ class EconomicsContractParser(ContractParser):
                 month,
                 direction=direction,
                 threshold=threshold,
+                extra_fields={"target_contract": CPI_MOM_TARGET, "comparison": "greater"},
             )
 
         # GDP contracts
@@ -328,12 +328,9 @@ class EconomicsContractParser(ContractParser):
 
         # Fed decision contracts (hold/cut/hike)
         m = _FEDDECISION_PATTERN.match(upper)
-        if m:
+        if m and m.group(3) + m.group(4) in FED_CATEGORIES:
             year = 2000 + int(m.group(1))
             month = _MONTH_MAP[m.group(2)]
-            action_code = m.group(3).upper()
-            basis_points = int(m.group(4)) * 25
-            action_map = {"H": "hold", "C": "cut", "I": "hike"}
             return ContractMetadata(
                 domain="economics",
                 contract_type="fed_decision",
@@ -342,8 +339,7 @@ class EconomicsContractParser(ContractParser):
                     "indicator": "FED_DECISION",
                     "year": year,
                     "month": month,
-                    "action": action_map[action_code],
-                    "basis_points": basis_points,
+                    **fed_category_fields(m.group(3) + m.group(4)),
                 },
             )
 
@@ -408,6 +404,11 @@ class EconomicsContractParser(ContractParser):
                 extra={
                     "indicator": indicator_map.get(prefix, prefix),
                     "suffix": suffix,
+                    **(
+                        {"target_error": "unsupported_contract"}
+                        if prefix in {"KXCPI", "KXFEDDECISION"}
+                        else {}
+                    ),
                 },
             )
 

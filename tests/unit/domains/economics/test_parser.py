@@ -40,7 +40,7 @@ class TestCanHandle:
 
 class TestParseCPI:
     def test_basic_cpi(self, parser):
-        meta = parser.parse("KXCPI-26FEB")
+        meta = parser.parse("KXCPI-26FEB-T0.3")
         assert meta is not None
         assert meta.domain == "economics"
         assert meta.contract_type == "cpi"
@@ -57,8 +57,7 @@ class TestParseCPI:
     def test_cpi_below_threshold(self, parser):
         meta = parser.parse("KXCPI-26MAR-B2.0")
         assert meta is not None
-        assert meta.extra["threshold"] == 2.0
-        assert meta.extra["direction"] == "below"
+        assert meta.extra["target_error"] == "unsupported_contract"
 
     def test_payrolls_threshold_scaled_to_thousands(self, parser):
         # Kalshi encodes the NFP strike in raw jobs (T20000 = 20,000); the model
@@ -97,7 +96,7 @@ class TestParseCPI:
             "DEC",
         ]
         for i, month in enumerate(months, 1):
-            meta = parser.parse(f"KXCPI-26{month}")
+            meta = parser.parse(f"KXCPI-26{month}-T0.3")
             assert meta is not None
             assert meta.extra["month"] == i
 
@@ -224,19 +223,20 @@ class TestParseFedDecision:
         assert meta.extra["basis_points"] == 0
 
     def test_cut_25bp(self, parser):
-        meta = parser.parse("KXFEDDECISION-26MAR-C1")
+        meta = parser.parse("KXFEDDECISION-26MAR-C25")
         assert meta is not None
         assert meta.extra["action"] == "cut"
         assert meta.extra["basis_points"] == 25
 
-    def test_cut_50bp(self, parser):
-        meta = parser.parse("KXFEDDECISION-26JUN-C2")
+    def test_cut_greater_than_25bp(self, parser):
+        meta = parser.parse("KXFEDDECISION-26JUN-C26")
         assert meta is not None
         assert meta.extra["action"] == "cut"
-        assert meta.extra["basis_points"] == 50
+        assert meta.extra["basis_points"] == 25
+        assert meta.extra["comparison"] == "greater"
 
     def test_hike(self, parser):
-        meta = parser.parse("KXFEDDECISION-26SEP-I1")
+        meta = parser.parse("KXFEDDECISION-26SEP-H25")
         assert meta is not None
         assert meta.extra["action"] == "hike"
         assert meta.extra["basis_points"] == 25
