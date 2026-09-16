@@ -55,3 +55,18 @@ Initial archive API tests: five failures before implementation. Factory evidence
 handoff/write-failure regressions: two failures before wiring. Focused real
 factory/LiveTrader/ledger suites: 367 passed, four integration tests deselected.
 No live DB or external HTTP used. Final gate/review results follow below.
+
+Independent review found two gaps: pytest-entry-point imports of other test
+modules, and cached proof surviving archive loss. Both were reproduced and
+corrected. Tests now run from the actual pytest entry point; every provenance
+issuance revalidates archive contents and compares the original snapshot.
+Reviewer follow-up: 121 passed, four skipped, plus seven independent corruption,
+conflict, missing-file, write-failure and restoration probes. Raw initial and
+follow-up reviews are retained in `docs/audits/reviews/2026-09-16-economics-source-lineage-*.md`.
+
+Full `just pre-push` exited 0 on source represented by `c4a3391a`: 5,997 Python
+tests passed, 148 skipped; mypy seven changed sources; repository checks and
+88 session guards passed; OCaml 1,538 cases across 117 suites. Log:
+`/private/tmp/economics-lineage-prepush2.log`. The initial gate stopped on two
+missing union annotations; the successful rerun includes those corrections.
+No production services, external network or database integration were exercised.
