@@ -5,8 +5,10 @@ day** (the same basis as the IEM ASOS daily archive rows that
 ``nws_fetcher._maybe_iem_fallback`` joins on by date string). Any code that
 turns a stream of UTC-stamped observations into a "daily high/low" therefore
 has to know which timezone draws the day boundary — and it is NOT one shared
-timezone: our 15 stations span five distinct zones, one of which
-(America/Phoenix) does not observe DST at all.
+timezone: our 15 stations span six distinct IANA zones (New_York, Chicago,
+Denver, Phoenix, Los_Angeles, Detroit — five offset behaviours, because Detroit
+keeps Eastern rules in its own zone), one of which (America/Phoenix) does not
+observe DST at all.
 
 Uses the stdlib ``zoneinfo`` (already the repo's convention — see
 ``trading/festina/nyse_calendar.py``, ``positions/regime.py``); no new
@@ -25,6 +27,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+from datetime import date, datetime, time, timedelta
 from functools import cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -83,3 +86,107 @@ def city_timezone(city: str) -> ZoneInfo | None:
     except ZoneInfoNotFoundError:  # pragma: no cover — host tzdata missing
         logger.warning("Timezone %s unavailable on this host (city %s)", name, city)
         return None
+
+
+#: How long after local midnight the settlement gate waits.
+#:
+#: The last routine METAR of a local civil day is typically stamped :53 and is
+#: published after it, so opening the gate at exactly local midnight races the
+#: final observation of the day being settled. An hour is generous against that
+#: without materially delaying settlement, and it errs toward WAITING — which is
+#: the safe direction, because a day settled early writes an irreversible wrong
+#: `realized_value` while a day settled late writes the right one.
+LOCAL_DAY_CLOSE_MARGIN_MINUTES = 60
+
+
+def local_day_has_closed(
+    city: str,
+    target_date: date,
+    *,
+    now: datetime,
+    margin_minutes: int = LOCAL_DAY_CLOSE_MARGIN_MINUTES,
+) -> bool | None:
+    """Has ``city``'s local civil day for ``target_date`` finished?
+
+    ``True`` yes, ``False`` still running, ``None`` the station's timezone could
+    not be resolved. Those are three different claims and the caller must not
+    collapse them: ``False`` says the day is live, ``None`` says the instrument
+    cannot answer, and settling on either is wrong for different reasons.
+
+    This exists because the settlement sweep asked ``datetime.now(UTC).date()``
+    instead. Kalshi weather settles on the OBSERVING STATION's local civil day —
+    this module's opening docstring says exactly that — so a UTC rule opens the
+    gate by that station's own UTC offset: 4h Eastern under EDT, 5h Central under
+    CDT, 6h Mountain under MDT, 7h Pacific under PDT, 7h year-round for Phoenix
+    (an hour more for each in winter, except Phoenix). **This is the one place
+    the measured figures live**; other files reference it rather than restating
+    it. On the live ledger, 2026-09-11, the maximum hours-early per series lands
+    WITHIN A MINUTE of that station's offset — NY 3.986h, MIA 3.989h, CHI
+    4.989h, DEN 5.999h, LAX 6.986h — i.e. ten to fifty seconds short of the
+    round number, not exactly on it.
+    `_local_day_features` then aggregates a truncated day, and truncation can
+    only shrink an observed range and a precipitation SUM, so a late-evening
+    storm records as not-having-happened. That value becomes CRPS ground truth in
+    `alpha_event_ledger`, and the write is irreversible.
+
+    The end of ``target_date`` is midnight at the START of the following local
+    day, resolved through the tz database rather than a fixed offset — so a
+    spring-forward day correctly ends an hour earlier in UTC and a fall-back day
+    an hour later, and Phoenix never shifts at all. A fixed-offset table gets
+    each of those wrong.
+
+    Why this is not ``sibyl.civil.day_has_closed(day, Basis.X, ...)``
+    ----------------------------------------------------------------
+    ADR-029 settles WHERE the decision lives, and in this module's favour. Its
+    R3 table routes "a weather station's settlement day" to "that station's zone,
+    via ``weather/station_tz.py``", and says the row is deliberately **not** a
+    ``Basis`` member: a station's zone is DATA — fifteen cities across six IANA
+    zones, growing whenever a city ships — while ``Basis`` is a closed
+    enumeration of RULES that a test pins at five members. Adding a member per
+    station would break that test on every new city and would model a zone as a
+    rule, which is the mistake R4 exists to prevent.
+
+    What ADR-029 does NOT settle is whether the boundary ARITHMETIC should be
+    shared. ``civil.day_bounds`` — hence ``civil.day_has_closed`` — takes a
+    ``Basis`` and nothing else, so as written it cannot be handed
+    ``America/Phoenix``; that is a property of the current signature, not a
+    constraint the ADR imposes. A ``civil`` entry point taking a ``ZoneInfo``
+    would let this function delegate and keep only the city resolution and the
+    tri-state, which is the shape the 2026-09-11 panel round preferred 4 legs to
+    0 and which is filed as a follow-up rather than done here: it widens an
+    ADR-029 surface, and this PR is a measurement fix.
+
+    Until then this is the zone-parameterised TWIN of ``civil.day_has_closed``
+    for the one row ADR-029 assigns here, and the two must not drift:
+    ``tests/unit/domains/weather/test_local_day_closed.py::TestAgreesWithCivilDayHasClosed``
+    pins that they return the same answer at the one overlap available — a
+    station whose zone is a ``Basis`` zone (NYC / ``KALSHI_ET``). That catches a
+    convention change on either side (it fails on ``>=`` → ``>``); it does not
+    and cannot pin the other five zones, which have no ``Basis`` counterpart.
+    The tri-state return is the part ``civil`` cannot supply and its own
+    docstring says so — "callers that also need 'the instrument cannot answer'
+    ... must model that themselves and must not collapse it into ``False``"
+    names this caller.
+    """
+    if now.tzinfo is None or now.tzinfo.utcoffset(now) is None:
+        raise ValueError(
+            "local_day_has_closed requires a tz-aware `now`; a naive timestamp has "
+            "no basis, and guessing one is how this class of defect begins"
+        )
+
+    tz = city_timezone(city)
+    if tz is None:
+        return None
+
+    # Midnight starting the NEXT local day == the instant this one ends. Under
+    # CURRENT tzdata every zone in CITY_TIMEZONES that transitions at all does so
+    # at 02:00 local (America/Phoenix does not transition), so local midnight is
+    # never the ambiguous or the non-existent wall time and `fold` never has to
+    # be chosen — that is a property of today's US rules, not of this function.
+    # A zone that ever transitioned AT midnight (America/Havana does) would
+    # silently take `fold=0` here.
+    closes_at = datetime.combine(target_date + timedelta(days=1), time.min, tzinfo=tz)
+    # Both sides are tz-AWARE, so this compares INSTANTS rather than wall clocks
+    # — the comparison the old gate could not make, having reduced both sides to
+    # a bare civil date first.
+    return now >= closes_at + timedelta(minutes=margin_minutes)
