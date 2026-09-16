@@ -15,11 +15,14 @@ and gmk is ``America/New_York``, so an unset ``TZ`` inherits Eastern.
 
 An unset ``TZ`` proves only that ``TZ`` is unset; it says nothing about what
 unset RESOLVES to, and only a reading taken INSIDE a job settles that.
-Re-verified 2026-09-16: ``timedatectl`` on gmk reports ``America/New_York
-(EDT, -0400)``; ``systemctl --user show -p Environment gh-runner-2.service``
-lists no ``TZ`` (``--user`` is load-bearing — units with the same names exist
-in system scope and are all ``inactive (dead)``); each listener's
-``/proc/<MainPID>/environ`` contains no ``TZ``; and the environment of a
+Re-verified 2026-09-16, from process environments rather than unit files
+(``systemctl --user show -p Environment`` prints only DECLARED directives and
+cannot see a ``set-environment`` export, so it is not the citation):
+``timedatectl`` on gmk reports ``America/New_York (EDT, -0400)``; all eight
+user-scope ``gh-runner*`` listeners have no ``TZ`` in
+``/proc/<MainPID>/environ`` (``--user`` is load-bearing — units with the same
+names exist in system scope and are all ``inactive (dead)``); neither the user
+nor the system manager environment carries one; and the environment of a
 RUNNING job step — the ``bash -e`` process under ``Runner.Worker``, with
 ``GITHUB_JOB=test`` and ``GITHUB_WORKFLOW=CI`` — has no ``TZ`` either, where
 ``date +%Z`` is ``EDT``, ``datetime.now().astimezone().tzname()`` is ``EDT``
@@ -56,9 +59,22 @@ host clock, with basis ...         (`test` shards)      (the new `tz-utc`)
 
 The top row is why the new leg exists. Every machine in this project — CI, gmk,
 the operator's Mac — is Eastern, so an Eastern-basis day quietly taken from the
-ambient clock agrees with all of them and is invisible *forever*. The bottom row
-is why the leg is an ADDITION and not a replacement: neither calendar alone sees
-both rows. (Two-sided, always.)
+ambient clock agrees with all of them. The bottom row is why the leg is an
+ADDITION and not a replacement: neither calendar alone sees both rows.
+(Two-sided, always.)
+
+"Invisible" is doing precise work in that table and is easy to overstate, so:
+it means a derivation that KEEPS the instant and resolves it through the
+ambient zone. A derivation that also discards the instant — the plain
+``day = _date.today()`` — is caught by the Eastern shards anyway, because the
+tests that pin instants explicitly stop agreeing with it (twelve of them do).
+Measured 2026-09-16 on the narrower, genuinely invisible shape, ``_day_key``
+resolving only the ``KALSHI_ET`` branch as ``(now or datetime.now(UTC))
+.astimezone().date()``: ``test (domains)`` 9797 passed / 0 failed and
+``test (non-domains)`` 24638 passed / 0 failed under ``TZ=America/New_York``,
+while this selection under ``TZ=UTC`` reds 7. Both required shards green, this
+leg red — which is the only form of evidence that establishes the leg adds
+coverage rather than repeating it.
 
 WHY THE CLOCK IS FROZEN
 -----------------------
@@ -78,12 +94,17 @@ steps and the prod extra, which is a large bill for a nine-line class.
 from __future__ import annotations
 
 import datetime as dt
+import os
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+import yaml
 
 from sibyl.civil import Basis, civil_day
 from sibyl.risk.kill_switch import KillSwitch
+
+CI_YML = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
 
 ET = ZoneInfo("America/New_York")
 UTC = dt.UTC
@@ -143,7 +164,15 @@ class _HostClock:
     Faithful is the load-bearing word. The no-argument spellings — ``now()``,
     ``today()`` — are exactly the ones that read the HOST zone in CPython, and
     they are the whole defect class. A fake that quietly returned UTC for them
-    would make this file green under every ``TZ`` and prove nothing.
+    would collapse this file's entire model of the defect.
+
+    It would not, however, go unnoticed, and an earlier version of this line
+    claimed it would ("...would make this file green under every ``TZ`` and
+    prove nothing"). Measured 2026-09-16 with ``now()`` returning naive UTC:
+    ``14 passed`` under ``TZ=UTC`` and ``1 failed`` under
+    ``TZ=America/New_York`` — :class:`TestTheFakeIsFaithful` catches it, on the
+    Eastern shards, which is precisely what that class is for. Saying otherwise
+    understated the suite in the course of praising it.
     """
 
     def __init__(self, instant: dt.datetime) -> None:
@@ -337,6 +366,59 @@ class TestTheTwoCalendarsDisagree:
         if offset not in _CI_LEGS:
             pytest.skip(f"host offset {offset} is neither CI leg (UTC or EDT)")
         assert _host_day_of(DISAGREEMENT) == _CI_LEGS[offset]
+
+    def test_this_job_runs_on_the_clock_its_workflow_declared(self):
+        """The declaration and the observation, checked against each other.
+
+        Every other guard on this job's clock reads TEXT — the job's ``env:``
+        block, or the characters of a step's ``run:`` body. Text is the wrong
+        instrument, and five different one-line edits were demonstrated that
+        put pytest back on Eastern while every one of those checks stayed
+        green (each verified by running it, 2026-09-16):
+
+            env SIBYL_TEST_MODE=1 TZ=America/New_York uv run pytest …
+            declare -x TZ=America/New_York
+            uv run env TZ=America/New_York pytest …
+            echo TZ=America/New_York >> "$GITHUB_ENV"        (an EARLIER step)
+            os.environ.pop("TZ"); time.tzset()               (in a conftest)
+
+        The first four slip past a regex that has to guess at shell grammar;
+        widening it just moves the hole (``timeout``, ``IFS=``, ``nice``, …).
+        The fifth is not shell at all and no regex could ever see it.
+
+        So stop parsing and MEASURE. This assertion runs in the pytest process
+        itself — and, under xdist, in each worker — and compares the clock this
+        process is actually on against the one ``ci.yml`` says this job runs.
+        All five edits above red it, because all five change the thing it
+        looks at rather than the thing the others read.
+
+        The expected zone is READ FROM ci.yml, keyed by ``GITHUB_JOB``, and is
+        never written down here: a second copy of the answer is a copy that can
+        drift from the one the workflow enforces — the same reason the job
+        reads ``--floor`` from the script instead of retyping the number.
+
+        Skips off CI and for any job that declares no clock, because the value
+        is a property of the runner, not of the code. Deleting the declaration
+        does not slip through that skip: ``tests/unit/ci/test_two_clocks_declared.py``
+        reds when a job stops declaring one.
+        """
+        job = os.environ.get("GITHUB_JOB")
+        if not job:
+            pytest.skip("not running inside a GitHub Actions job")
+        jobs = (yaml.safe_load(CI_YML.read_text(encoding="utf-8")) or {}).get("jobs") or {}
+        declared = ((jobs.get(job) or {}).get("env") or {}).get("TZ")
+        if declared is None:
+            pytest.skip(f"ci.yml job {job!r} declares no TZ, so there is nothing to check")
+
+        expected = DISAGREEMENT.astimezone(ZoneInfo(declared)).utcoffset()
+        actual = DISAGREEMENT.astimezone().utcoffset()
+        assert actual == expected, (
+            f"job {job!r} declares TZ={declared!r} in ci.yml, but the pytest process is "
+            f"on a clock whose offset at {DISAGREEMENT.isoformat()} is {actual} rather "
+            f"than {expected}. Something between the job env and this process reassigned "
+            "the zone — an inline TZ= on the command, an export, a $GITHUB_ENV write, or "
+            "a tzset() in test setup. The leg is running the wrong calendar."
+        )
 
 
 # ----------------------------------------------------------------------------

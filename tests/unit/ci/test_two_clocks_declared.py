@@ -4,10 +4,17 @@ The premise that nearly shipped here was that CI runs UTC, on the evidence that
 no workflow set ``TZ``. That inference is sound on a GitHub-hosted runner and
 false on this repo's pool: the runners are ``runs-on: self-hosted`` on gmk, gmk
 is ``America/New_York``, and an unset ``TZ`` simply inherits it. Verified
-2026-09-11 — ``timedatectl show -p Timezone`` on gmk returns
-``America/New_York``; ``systemctl --user show -p Environment
-gh-runner-2.service`` lists PATH/TMPDIR/TEMP/TMP and no ``TZ``; the live
-runner's ``/proc/<MainPID>/environ`` contains no ``TZ`` entry.
+2026-09-16 by reading process environments rather than unit files —
+``systemctl --user show -p Environment`` prints only what the unit DECLARES and
+is blind to a ``set-environment`` export, so it is not cited as proof here
+(``scripts/select_tz_sensitive_tests.py`` retracted it and two sibling files
+went on quoting it; this is that retraction applied). What was read:
+``timedatectl`` on gmk reports ``America/New_York (EDT, -0400)``; all eight
+user-scope ``gh-runner*`` listeners have no ``TZ`` in
+``/proc/<MainPID>/environ``; neither manager environment carries one
+(``systemctl --user show-environment`` and ``systemctl show-environment``,
+``grep -c '^TZ='`` -> 0 both); and the step shell of a job running at the time
+had none either, with ``date +%Z`` -> ``EDT``.
 
 So an "Eastern leg" would have duplicated the clock CI already had and tested
 nothing. The gate that exists now is the reverse: ``test`` pins Eastern (the
@@ -86,8 +93,47 @@ def _tz_utc_run_body(jobs) -> str:
 #: direction: the step legitimately logs ``echo "… under TZ=$TZ"`` and would red
 #: on its own log line forever. So: start-of-line or after a command separator,
 #: optionally through ``export``/``env``. Verified against the real step body:
-#: zero false positives, and every one of the nine override spellings caught.
+#: zero false positives on the three lines pinned below, and all SEVEN override
+#: spellings caught. (Seven — the count of the parametrize list under
+#: :func:`test_the_tz_assignment_pattern_catches_every_override_spelling`. This
+#: comment said "nine" from 2026-09-12 until it was counted on 2026-09-16, in
+#: the very sentence that presented itself as the verification of a fix.)
+#:
+#: AND IT IS STILL NOT ENOUGH, which is the honest part. Four more spellings
+#: were demonstrated on 2026-09-16 that this pattern does not match and that do
+#: override the clock — ``env FOO=1 TZ=…``, ``declare -x TZ=…``,
+#: ``uv run env TZ=…``, and ``echo TZ=… >> "$GITHUB_ENV"`` in an earlier step —
+#: plus one, ``os.environ.pop("TZ"); time.tzset()`` in a conftest, that is not
+#: shell at all. Widening this regex again would just move the hole; a regex
+#: cannot become a shell parser. What actually closes the class is observing
+#: the clock from inside pytest, which
+#: ``tests/unit/test_host_clock_basis.py::…::test_this_job_runs_on_the_clock_its_workflow_declared``
+#: now does. This pattern is kept as the cheap, early, reviewer-facing half:
+#: it catches the obvious spelling in review, in a file a human reads.
 _TZ_ASSIGNMENT = re.compile(r"(?:^|[;&|])\s*(?:export\s+|env\s+)?TZ=")
+
+
+def _branch_body(body: str, condition: str) -> str:
+    """The lines of the ``if`` block whose condition contains ``condition``.
+
+    Deliberately a small, dumb scanner rather than a shell parser: it takes the
+    first line containing the condition and returns everything up to the next
+    line whose stripped text is exactly ``fi``. The blocks it is pointed at are
+    flat (no nesting), which is checked by the assertion that a block is found
+    at all — a future nested rewrite makes this return too little and reds the
+    caller, which is the safe direction for a gate.
+    """
+    lines = body.splitlines()
+    for i, line in enumerate(lines):
+        if condition in line:
+            for j in range(i + 1, len(lines)):
+                if lines[j].strip() == "fi":
+                    return "\n".join(lines[i : j + 1])
+            break
+    raise AssertionError(
+        f"no `if ... {condition} ...; then ... fi` block found in the tz-utc run body — "
+        "the guard this test pins has been restructured or removed"
+    )
 
 
 def _pytest_step_bodies(jobs) -> list[str]:
@@ -204,7 +250,18 @@ def test_the_floor_is_compared_and_not_merely_fetched(jobs):
         "the floor must be validated as numeric before the comparison, or a "
         "blank floor silently skips the rejection branch"
     )
-    assert "exit 1" in body, "the rejection branch must fail the step"
+    # NOT a bare `"exit 1" in body`. That was the assertion here until
+    # 2026-09-16, and it is satisfied by the OTHER two rejection branches: with
+    # the below-floor branch changed to `exit 0`, a short selection ended the
+    # step successfully and all 18 tests in this file stayed green (measured
+    # before fixing). A gate that accepts a string from somewhere else in the
+    # file is checking that the word appears, not that the branch rejects.
+    rejection = _branch_body(body, '-lt "$floor"')
+    assert "exit 1" in rejection, (
+        "the BELOW-FLOOR branch must exit non-zero. Found instead:\n"
+        f"{rejection}\nA rejection branch that returns 0 is not a rejection — the "
+        "step would go on to run a selection it had just declared too small."
+    )
 
 
 def test_the_utc_guard_still_asserts_the_offset(jobs):

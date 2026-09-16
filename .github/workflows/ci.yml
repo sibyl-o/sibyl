@@ -243,9 +243,11 @@ jobs:
       # IS America/New_York, so these shards have always run on Eastern. Nothing
       # said so, and `rg -n "TZ" .github/workflows/` returning nothing was read
       # for years as "CI is UTC" — true of a GitHub-hosted runner, false of this
-      # pool. Verified 2026-09-11: `systemctl --user show -p Environment
-      # gh-runner-2.service` lists no TZ, /proc/<MainPID>/environ has no TZ, and
-      # `timedatectl show -p Timezone` on gmk says America/New_York.
+      # pool. Verified 2026-09-16 from process environments: no TZ in any of the
+      # eight runners' /proc/<MainPID>/environ, none in either manager
+      # environment, none in a live job step (`date +%Z` -> EDT), and
+      # `timedatectl` on gmk says America/New_York. See the tz-utc block below
+      # for why the unit-file reading is not the citation.
       #
       # Pinning it makes the PAIR of clocks explicit: this job is the Eastern
       # one, `tz-utc` below is the UTC one. Without the pin, re-imaging gmk to
@@ -336,13 +338,20 @@ jobs:
   # it reads the environment of a LIVE job step rather than of a login shell:
   #
   #   ssh gmk timedatectl        -> Time zone: America/New_York (EDT, -0400)
-  #   ssh gmk 'systemctl --user show -p Environment gh-runner-2.service'
-  #                              -> PATH/TMPDIR/TEMP/TMP only, no TZ
-  #   ssh gmk 'tr "\0" "\n" < /proc/<MainPID>/environ | grep -c "^TZ="'  -> 0
+  #   ssh gmk 'tr "\0" "\n" < /proc/<MainPID>/environ | grep -c "^TZ="'
+  #                              -> 0, for all EIGHT gh-runner* listeners
+  #   ssh gmk 'systemctl --user show-environment | grep -c "^TZ="'   -> 0
+  #   ssh gmk 'systemctl show-environment | grep -c "^TZ="'          -> 0
   #   the same read on the `bash -e .../<uuid>.sh` PROCESS of a running job
   #   (GITHUB_JOB=test, GITHUB_WORKFLOW=CI, RUNNER_NAME=gmk-nucbox-4):
   #     TZ present -> 0 ; date +%Z -> EDT -0400 ;
   #     datetime.now().astimezone().tzname() -> EDT ; time.tzname -> ('EST','EDT')
+  #
+  # `systemctl --user show -p Environment <unit>` is DELIBERATELY not in that
+  # list, though earlier drafts cited it: it prints only what the unit FILE
+  # declares and cannot see a `systemctl --user set-environment TZ=…`, which
+  # every service would inherit. It was the right answer for the wrong reason.
+  # The two `show-environment` reads above are what actually close that gap.
   #
   # --user, not system scope, and that word is load-bearing: units with the
   # SAME NAMES (`gh-runner.service`, `gh-runner-2..8`) also exist in system
@@ -359,13 +368,37 @@ jobs:
   # now pins TZ=America/New_York to declare the clock it already had, so the two
   # jobs are a matched pair instead of an accident of /etc/timezone.
   #
-  # WHAT THAT BUYS. Python `date.today()` is Eastern on gmk, on this CI pool and
-  # on the operator's Mac; Postgres (`SHOW TimeZone` on sibyl-db-1 and on the
-  # dev container) is UTC. An EASTERN-basis day accidentally taken from the
-  # ambient clock is therefore invisible to every Python gate that exists —
-  # every machine that runs the suite agrees with the bug. This job is the only
-  # place that disagrees. (The Postgres half of ADR-029 is a different gate;
-  # this job never starts Postgres and makes no claim about it.)
+  # WHAT THAT BUYS, stated as narrowly as the measurement supports. Python
+  # `date.today()` is Eastern on gmk, on this CI pool and on the operator's
+  # Mac; Postgres (`SHOW TimeZone` on sibyl-db-1 and on the dev container) is
+  # UTC. An earlier version of this comment concluded from that that an
+  # Eastern-basis day taken from the ambient clock is "invisible to every
+  # Python gate that exists". That is too strong, and the PR's own headline
+  # mutation disproves it: `_day_key` -> `_date.today()` reds TWELVE tests
+  # under the Eastern shards, because it also throws away the INSTANT and the
+  # instant-pinning tests notice.
+  #
+  # The real blind spot is narrower and worse: a derivation that keeps the
+  # instant and resolves it through the AMBIENT zone. Measured 2026-09-16 with
+  # `_day_key` changed to
+  #
+  #     if self._basis is Basis.KALSHI_ET:
+  #         day = (now or datetime.now(UTC)).astimezone().date()
+  #
+  #   test (domains)      TZ=America/New_York -> 9797 passed, 0 failed
+  #   test (non-domains)  TZ=America/New_York -> 24638 passed, 0 failed
+  #   tz-utc              TZ=UTC              -> 7 failed
+  #
+  # BOTH required shards fully green; this job red. That is the whole argument
+  # for the job, and it is the one experiment the earlier write-up had not
+  # run — it leaned on a mutation that the existing gate already caught. The
+  # seven reds are four in tests/unit/risk/test_daily_loss_day_boundary.py
+  # (PRE-EXISTING, and green under Eastern) and three in
+  # tests/unit/test_host_clock_basis.py. Mutation reverted; `git status
+  # --porcelain src/` empty.
+  #
+  # (The Postgres half of ADR-029 is a different gate; this job never starts
+  # Postgres and makes no claim about it.)
   #
   # WHY A SEPARATE JOB AND NOT A `tz` DIMENSION ON THE `test` MATRIX.
   # Runner cost, measured. The two `test` shards run 8-16 min each (median ~13,
@@ -406,10 +439,17 @@ jobs:
   # HONESTY ABOUT WHAT IT CATCHES TODAY. Re-measured 2026-09-16 after merging
   # main at dfc3aefc1: the selection (82 files) was run under TZ=UTC and under
   # TZ=America/New_York; both report 3052 passed / 6 skipped with 0 differing
-  # outcomes across 3058 JUnit testcases. The week's fixes threaded explicit
-  # instants through the code, so the PRE-EXISTING tests discriminate NOTHING
-  # between the two calendars and this leg would be theatre with only them in
-  # it. Stated rather than papered over.
+  # outcomes across 3058 JUnit testcases. On HEALTHY code this leg therefore
+  # shows no difference at all, which is the correct steady state for a
+  # regression guard and is stated rather than papered over.
+  #
+  # What that does NOT mean — and four reviewers read it that way, so it is
+  # worth being exact — is that the pre-existing tests are dead weight here.
+  # Under the ambient-ET mutation above, four of the seven reds are in
+  # tests/unit/risk/test_daily_loss_day_boundary.py, a PRE-EXISTING file, and
+  # they are green under Eastern. The scope beyond the one host-clock file is
+  # not zero-signal; it is zero-signal ON A HEALTHY TREE, which is a different
+  # claim and the only one the 0/3058 number supports.
   #
   # That comparison used to carry a caveat worth closing: UTC and Eastern name
   # the SAME date for twenty hours a day, so running it outside the 20:00-24:00
@@ -459,10 +499,11 @@ jobs:
     runs-on: self-hosted
     # SEC-1: fork PRs must not run on the prod-host pool.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # Measured 82s (UTC) / 78s (ET) locally at -n 2 with no contention. 15
-    # absorbs the same contention tail the `test` job documents (an unlucky
-    # overlap on the shared NucBox roughly doubles wall-clock) without hiding a
-    # genuine hang.
+    # The only real run of this job took 4m21s end to end, of which 229s was
+    # pytest (run 34696826667); locally the same selection is 64s (UTC) / 72s
+    # (ET) at -n 2 with no contention. 15 absorbs the same contention tail the
+    # `test` job documents (an unlucky overlap on the shared NucBox roughly
+    # doubles wall-clock) without hiding a genuine hang.
     timeout-minutes: 15
     env:
       # The entire point of the job: the one calendar this pool never runs.
