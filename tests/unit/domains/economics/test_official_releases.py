@@ -154,3 +154,19 @@ def test_provider_never_exposes_an_embargoed_release():
         now=lambda: datetime(2024, 9, 18, 17, 59, tzinfo=UTC),
     )
     assert provider.fed(date(2024, 9, 18)) is None
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "in July on a not seasonally adjusted basis.",
+        "in July. The core index was seasonally adjusted.",
+    ],
+)
+def test_cpi_monthly_seasonal_basis_must_belong_to_the_headline(clause):
+    from sibyl.domains.economics.data.official_releases import parse_cpi_release
+
+    html = cpi_html().replace(
+        "on a seasonally adjusted basis in July, the Bureau reported today.", clause
+    )
+    assert parse_cpi_release(html, CPI_URL, 2025, 7) is None

@@ -115,6 +115,7 @@ All scripts use delete-season-then-insert for idempotent loads.
 |------|---------|
 | `plugin.py` | `NFLDomainPlugin` -- bundles parser + model, 12 feature health groups |
 | `parser.py` | `NFLContractParser` -- 10 regex patterns for Kalshi NFL tickers |
+| `season_week.py` | Canonical schedule-based NFL season/week resolution, including January's prior-season games; shared by serving and cohort context |
 | `model.py` | `NFLPredictionModel` -- 3 XGBoost models, 5-seed ensemble, beta+Venn-ABERS |
 | `db.py` | `NFLDatabase` -- psycopg2 threaded connection pool |
 | `trainer.py` | `NFLModelTrainer` -- temporal split, 3-model training, nested CV pruning |

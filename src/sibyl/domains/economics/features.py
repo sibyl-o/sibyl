@@ -121,6 +121,8 @@ class EconomicsFeatureExtractor:
         equity_signals: dict | None = None,
         crypto_signals: dict | None = None,
         analyst_aggregate: dict | None = None,
+        cpi_reference_period: tuple[int, int] | None = None,
+        cpi_prior_release: object | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -154,6 +156,11 @@ class EconomicsFeatureExtractor:
         features.update(self._nowcast_features(nowcast_data))
         features.update(self._consensus_v2_features(consensus_data))
         features.update(self._prior_actuals_features(macro, as_of))
+        features.update(
+            self._monthly_cpi_features(
+                as_of, cpi_reference_period, cpi_prior_release, nowcast_data, consensus_data
+            )
+        )
         features.update(self._fedwatch_features(fedwatch_data))
         features.update(self._fed_llm_features(fed_llm_data))
         features.update(self._fmp_macro_features(fmp_macro_data))
@@ -214,6 +221,9 @@ class EconomicsFeatureExtractor:
             "gdpnow_change",
             "cpinow_estimate",
             "cpinow_change",
+            "cpinow_mom_estimate",
+            "consensus_cpi_mom",
+            "prior_cpi_mom",
             # Consensus V2 (4)
             "consensus_estimate",
             "consensus_surprise_z",
@@ -711,6 +721,59 @@ class EconomicsFeatureExtractor:
             features["unemployment_level"] = unemp
 
         return features
+
+    @staticmethod
+    def _monthly_cpi_features(
+        as_of, period, prior, nowcast_data, consensus_data
+    ) -> dict[str, float]:
+        """Explicit monthly, period-matched inputs; annual feeds keep their meaning.
+
+        Prior CPI is an original release, not a revised-index reconstruction.
+        Monthly nowcast/consensus adapters must also supply target identity,
+        reference year/month, and an aware observed_at timestamp.
+        """
+        import math
+
+        from sibyl.domains.economics.targets import CPI_MOM_TARGET
+
+        out = dict.fromkeys(
+            ("cpinow_mom_estimate", "consensus_cpi_mom", "prior_cpi_mom"), float("nan")
+        )
+        if period is None:
+            return out
+        year, month = period
+        previous = (year - 1, 12) if month == 1 else (year, month - 1)
+        if prior is not None:
+            try:
+                if (
+                    prior.target_contract == CPI_MOM_TARGET
+                    and (prior.year, prior.month) == previous
+                    and prior.published_at <= as_of
+                    and math.isfinite(prior.value)
+                ):
+                    out["prior_cpi_mom"] = prior.value
+            except (AttributeError, TypeError, ValueError):
+                pass
+        monthly = (nowcast_data or {}).get("cpinow_mom")
+        sources = [
+            (
+                "cpinow_mom_estimate",
+                vars(monthly) if monthly is not None and hasattr(monthly, "__dict__") else {},
+            ),
+            ("consensus_cpi_mom", consensus_data or {}),
+        ]
+        for name, source in sources:
+            try:
+                if (
+                    source.get("target_contract") == CPI_MOM_TARGET
+                    and (source.get("reference_year"), source.get("reference_month")) == period
+                    and source["observed_at"] <= as_of
+                    and math.isfinite(float(source["estimate"]))
+                ):
+                    out[name] = float(source["estimate"])
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
 
     def _fedwatch_features(
         self,

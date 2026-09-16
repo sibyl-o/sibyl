@@ -222,6 +222,10 @@ class EconomicsBayesianExpert(BayesianExpert):
         regime_sigma_intercept_draws: list[np.ndarray] | None = None,
         is_distributional: bool = False,
         indicator: str = "",
+        target_contract: str = "",
+        training_provenance: str = "",
+        training_release_hashes: list[str] | None = None,
+        feature_vintage: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -230,6 +234,10 @@ class EconomicsBayesianExpert(BayesianExpert):
         #: this expert's entry in :data:`INDICATOR_MU_PLAUSIBLE_RANGE` — without
         #: it the units of ``mu`` are unknown and no bound can be applied.
         self.indicator = (indicator or "").strip().upper()
+        self.target_contract = target_contract
+        self.training_provenance = training_provenance
+        self.training_release_hashes = list(training_release_hashes or [])
+        self.feature_vintage = feature_vintage
         self._regime_coef_draws = regime_coef_draws or []
         self._regime_intercept_draws = regime_intercept_draws or []
         self._transition_matrix = transition_matrix
@@ -492,6 +500,12 @@ class EconomicsBayesianExpert(BayesianExpert):
         if not self.is_fitted:
             return
 
+        from sibyl.domains.economics.targets import BINARY_UPDATE_UNSUPPORTED
+
+        if self.target_contract or indicator in BINARY_UPDATE_UNSUPPORTED:
+            logger.debug("Binary regime update refused for exact economics target %s", indicator)
+            return
+
         # Compute the likelihood BEFORE mutating any state. A malformed
         # observation must leave the learned regime posterior untouched:
         # previously a NaN likelihood made `total > 0` False and the update
@@ -646,6 +660,10 @@ class EconomicsBayesianExpert(BayesianExpert):
             # the bound — the exact "silently unbounded" failure the fallback in
             # ``load`` also guards.
             "indicator": self.indicator,
+            "target_contract": self.target_contract,
+            "training_provenance": self.training_provenance,
+            "training_release_hashes": self.training_release_hashes,
+            "feature_vintage": self.feature_vintage,
             "version": 2 if self._is_distributional else 1,
             "is_distributional": self._is_distributional,
             "n_draws": self._n_draws,
@@ -721,6 +739,7 @@ class EconomicsBayesianExpert(BayesianExpert):
         is_distributional = artifact.get("is_distributional", False)
         regime_sigma_coef_draws: list[np.ndarray] = []
         regime_sigma_intercept_draws: list[np.ndarray] = []
+        sigma_constant = artifact.get("sigma_constant", False)
 
         if is_distributional and "sigma_regimes" in artifact:
             sigma_constant = artifact.get("sigma_constant", False)
@@ -752,6 +771,10 @@ class EconomicsBayesianExpert(BayesianExpert):
             model_type=artifact.get("model_type", "stan_regime_switching"),
             domain="economics",
             indicator=indicator,
+            target_contract=str(artifact.get("target_contract") or ""),
+            training_provenance=str(artifact.get("training_provenance") or ""),
+            training_release_hashes=artifact.get("training_release_hashes") or [],
+            feature_vintage=str(artifact.get("feature_vintage") or ""),
             n_draws=n_draws,
             feature_names=feature_names,
             regime_coef_draws=regime_coef_draws,

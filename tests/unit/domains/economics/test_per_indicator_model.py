@@ -472,35 +472,21 @@ class TestPerIndicatorModelLoading:
 class TestPerIndicatorRouting:
     """Test that predict_full routes to per-indicator expert correctly."""
 
-    def test_cpi_bracket_routes_to_per_indicator(self, model_dir: Path) -> None:
-        """CPI bracket contract should use the CPI-specific expert."""
-        from sibyl.domains.base import ContractMetadata
+    def test_legacy_annual_cpi_artifact_is_not_routed_to_monthly_contract(
+        self, model_dir: Path
+    ) -> None:
         from sibyl.domains.economics.model import EconomicsPredictionModel
+        from sibyl.domains.economics.parser import EconomicsContractParser
 
         model = EconomicsPredictionModel(model_dir=str(model_dir))
-
-        metadata = ContractMetadata(
-            domain="economics",
-            contract_type="binary",
-            raw_id="KXCPI-26MAR-T3.3",
-            extra={"indicator": "CPI", "threshold": 3.3, "direction": "above"},
-        )
-
-        # Mock context to avoid needing full plugin infrastructure
-        context = {
-            "macro_data": {},
-            "nowcast_data": {},
-            "fedwatch_data": None,
-            "fed_llm_data": None,
-        }
-
+        metadata = EconomicsContractParser().parse("KXCPI-26MAR-T0.3")
         with patch.object(
             model._extractor, "extract", return_value={name: 0.0 for name in CPI_FEATURE_NAMES}
         ):
-            result = model.predict_full("KXCPI-26MAR-T3.3", metadata, context=context)
-
-        assert result is not None
-        assert "per_indicator_bayesian_cpi" in result.get("model_type", "")
+            result = model.predict_full(metadata.raw_id, metadata)
+        assert result["model_type"] == "abstained"
+        assert result["refusal_reason"] == "incompatible_target_artifact"
+        assert result["confidence"] == 0.0
 
     def test_payrolls_bracket_routes_to_per_indicator(self, model_dir: Path) -> None:
         """PAYROLLS bracket contract should use the PAYROLLS-specific expert."""

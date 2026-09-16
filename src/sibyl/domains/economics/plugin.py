@@ -31,6 +31,10 @@ class EconomicsDomainPlugin(DomainPlugin):
         self._parser = EconomicsContractParser()
         self._model: PredictionModel | None = None
         self._macro_data = macro_data
+        self._macro_provider: Any = None
+        from sibyl.domains.economics.data.official_releases import OfficialReleaseProvider
+
+        self._official_releases = OfficialReleaseProvider()
         # Data fetchers (lazily initialized)
         self._nowcast_fetcher: Any = None
         self._consensus_fetcher: Any = None
@@ -119,11 +123,25 @@ class EconomicsDomainPlugin(DomainPlugin):
             "as_of": as_of,
         }
 
+        if self._macro_provider is not None:
+            try:
+                self._macro_data = self._macro_provider.load()
+            except Exception:
+                # The previous snapshot has expired; do not silently relabel it
+                # as current context after an I/O failure.
+                self._macro_data = None
+                logger.warning("Economics macro refresh failed", exc_info=True)
         if self._macro_data is not None:
             ctx["macro"] = self._macro_data
 
         # Pass through any prior release info from config
         indicator = metadata.extra.get("indicator", "")
+        if indicator == "CPI" and metadata.extra.get("target_contract"):
+            year, month = metadata.extra["year"], metadata.extra["month"]
+            previous = (year - 1, 12) if month == 1 else (year, month - 1)
+            prior = self._official_releases.cpi(*previous)
+            if prior is not None:
+                ctx["cpi_prior_release"] = prior
         prior_key = f"prior_{indicator.lower()}"
         if prior_key in self._config:
             ctx["prior_value"] = self._config[prior_key]
@@ -141,7 +159,21 @@ class EconomicsDomainPlugin(DomainPlugin):
                 logger.debug("Nowcast fetch failed", exc_info=True)
 
         # Consensus estimates
-        if self._consensus_fetcher is not None and indicator:
+        if indicator == "CPI":
+            # An explicit monthly override must carry its period and observation
+            # time. The legacy scalar consensus_cpi / broad FMP CPI name match
+            # does not establish MoM, headline, seasonal adjustment or period.
+            monthly = self._config.get("consensus_cpi_mom")
+            if isinstance(monthly, dict):
+                monthly = dict(monthly)
+                observed = monthly.get("observed_at")
+                if isinstance(observed, str):
+                    try:
+                        monthly["observed_at"] = datetime.fromisoformat(observed)
+                    except ValueError:
+                        monthly.pop("observed_at", None)
+                ctx["consensus_data"] = monthly
+        elif self._consensus_fetcher is not None and indicator:
             try:
                 consensus = self._consensus_fetcher.get_consensus(
                     indicator,
@@ -172,6 +204,10 @@ class EconomicsDomainPlugin(DomainPlugin):
                 fedwatch = self._fedwatch_fetcher.get_fedwatch()
                 if fedwatch is not None:
                     ctx["fedwatch_data"] = fedwatch.features()
+                    if indicator == "FED_DECISION":
+                        categories = fedwatch.for_event(metadata.raw_id.upper().rsplit("-", 1)[0])
+                        if categories is not None:
+                            ctx["fedwatch_categories"] = categories
             except Exception:
                 logger.debug("FedWatch CME fetch failed", exc_info=True)
 
@@ -361,6 +397,11 @@ class EconomicsDomainPlugin(DomainPlugin):
     def set_macro_data(self, macro: dict[str, Any]) -> None:
         """Update macro data (called by factory after FRED fetch)."""
         self._macro_data = macro
+        self._macro_provider = None
+
+    def set_macro_provider(self, provider: Any) -> None:
+        """Use the shared TTL reader at every prediction context boundary."""
+        self._macro_provider = provider
 
     def set_scanner_prices(self, prices: dict[str, int]) -> None:
         """Cache the latest scanner prices for FedWatch derivation.

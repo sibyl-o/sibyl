@@ -72,11 +72,11 @@ class TestBacktesterRun:
     def test_by_indicator_breakdown(self, backtester: EconomicsBacktester) -> None:
         events = [
             _make_event("KXFEDDECISION-25MAR-H0", outcome=1),
-            _make_event("KXCPI-25FEB-T3.5", outcome=0),
+            _make_event("KXGDP-25Q1-T3.5", outcome=0),
         ]
         result = backtester.run(events)
         assert "FED_DECISION" in result.by_indicator
-        assert "CPI" in result.by_indicator
+        assert "GDP" in result.by_indicator
 
 
 class TestPnLSimulation:
@@ -139,7 +139,7 @@ class TestCalibration:
         events = [
             _make_event("KXFEDDECISION-25MAR-H0", outcome=1),
             _make_event("KXFEDDECISION-25JAN-H0", outcome=1),
-            _make_event("KXFEDDECISION-24SEP-C2", outcome=1),
+            _make_event("KXFEDDECISION-24SEP-C26", outcome=1),
         ]
         result = backtester.run(events)
         assert len(result.calibration_bins) > 0

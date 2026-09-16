@@ -3,35 +3,33 @@
 #
 # Key design decisions:
 #   - K=1: monthly CPI gives ~72 observations — insufficient for 2 regimes
-#   - y = CPI YoY% (from CPIAUCSL), not rate changes
+#   - y = original BLS headline CPI-U SA MoM%, as reported to one decimal
 #   - 6 features focused on inflation expectations (breakevens, DXY, HY spread)
 #   - Uses single_regime_distributional.stan (simpler posterior geometry)
 #
 # Parameters: alpha_mu + 6 betas + log_sigma = 8 params / 72 obs ≈ 9 obs/param
 #
 # Usage:
-#   Rscript train_economics_cpi.R --output models/economics_bayesian_v3/bayesian/per_indicator/cpi
+#   SIBYL_PYTHON=.venv/bin/python Rscript train_economics_cpi.R --original-releases releases.json
 #   Rscript train_economics_cpi.R --test  # Smoke test with synthetic data
 #
 # Dependencies:
 #   install.packages(c("cmdstanr", "posterior", "jsonlite", "arrow"))
 #   cmdstanr::install_cmdstan()
 
-suppressPackageStartupMessages({
-  library(cmdstanr)
-  library(posterior)
-  library(jsonlite)
-})
-
 # --- Argument parsing ---
 args <- commandArgs(trailingOnly = TRUE)
-output_dir <- "models/economics_bayesian_v3/bayesian/per_indicator/cpi"
+output_dir <- "models/economics_cpi_mom_v1/bayesian/per_indicator/cpi"
+original_releases_path <- NULL
 test_mode <- FALSE
 
 i <- 1
 while (i <= length(args)) {
   if (args[i] == "--output" && i < length(args)) {
     output_dir <- args[i + 1]
+    i <- i + 2
+  } else if (args[i] == "--original-releases" && i < length(args)) {
+    original_releases_path <- args[i + 1]
     i <- i + 2
   } else if (args[i] == "--test") {
     test_mode <- TRUE
@@ -41,11 +39,21 @@ while (i <= length(args)) {
   }
 }
 
+if (!test_mode && is.null(original_releases_path)) {
+  stop("--original-releases is required; revised FRED CPI cannot define this target")
+}
+
+suppressPackageStartupMessages({
+  library(cmdstanr)
+  library(posterior)
+  library(jsonlite)
+})
+
 # --- CPI-specific features (6 total) ---
 CPI_FEATURE_NAMES <- c(
   "breakeven_10y",      # Market-implied inflation expectations (10Y TIPS spread)
   "breakeven_5y5y",     # 5Y5Y forward inflation expectations
-  "prior_cpi_yoy",      # Previous CPI YoY reading (momentum/persistence)
+  "prior_cpi_mom",      # Previous original monthly CPI release
   "dxy",                # Dollar index (strong $ → lower imported inflation)
   "hy_spread",          # High-yield spread (credit stress → demand-side disinflation)
   "vix"                 # VIX (uncertainty, correlated with commodity price swings)
@@ -53,7 +61,6 @@ CPI_FEATURE_NAMES <- c(
 
 # --- FRED series needed ---
 CPI_FRED_SERIES <- c(
-  "CPIAUCSL",  # CPI-U (All Urban, SA) — for both y and prior_cpi_yoy feature
   "T10YIE",    # 10Y Breakeven Inflation Rate
   "T5YIFR",    # 5Y5Y Forward Inflation Rate
   "DTWEXBGS",  # Broad Dollar Index (DXY proxy)
@@ -73,9 +80,6 @@ load_cpi_fred_data <- function(data_dir = "data/crypto") {
     } else {
       cat(sprintf("  WARNING: Missing %s at %s\n", series_id, path))
     }
-  }
-  if (!"CPIAUCSL" %in% names(macro_data)) {
-    stop("CPIAUCSL is required for CPI model training")
   }
   return(macro_data)
 }
@@ -109,65 +113,20 @@ change_value <- function(df, target_date, lookback) {
 }
 
 # --- Build CPI-specific feature matrix (monthly) ---
-build_cpi_feature_matrix <- function(macro_data) {
-  cpi_df <- macro_data[["CPIAUCSL"]]
-  colnames(cpi_df) <- tolower(colnames(cpi_df))
-  date_col <- intersect(c("timestamp", "date"), colnames(cpi_df))[1]
-  val_col <- intersect(c("value"), colnames(cpi_df))[1]
-
-  cpi_dates <- as.Date(cpi_df[[date_col]])
-  cpi_vals <- as.numeric(cpi_df[[val_col]])
-
-  # We need 13+ rows for YoY calculation
-  if (length(cpi_vals) < 14) stop("Need at least 14 months of CPIAUCSL data")
-
-  # Build monthly observations starting from row 13 (need 12-month lookback)
-  n_obs <- length(cpi_vals) - 13
-  dates <- cpi_dates[14:length(cpi_dates)]
-
-  # Outcome: CPI YoY% for each month
-  y <- numeric(n_obs)
-  for (i in 1:n_obs) {
-    idx <- i + 13
-    cpi_now <- cpi_vals[idx]
-    cpi_12m_ago <- cpi_vals[idx - 12]
-    if (cpi_12m_ago > 0) {
-      y[i] <- (cpi_now / cpi_12m_ago - 1.0) * 100.0
-    }
-  }
-
-  cat(sprintf("  CPI YoY range: %.2f%% to %.2f%%, mean=%.2f%%\n",
-              min(y), max(y), mean(y)))
-
-  # Build feature matrix
+build_cpi_feature_matrix <- function(macro_data, original_releases) {
+  observations <- prepare_cpi_targets(original_releases)
+  y <- observations$value
+  dates <- observations$feature_date
+  n_obs <- length(y)
   X <- matrix(NA_real_, nrow = n_obs, ncol = length(CPI_FEATURE_NAMES))
   colnames(X) <- CPI_FEATURE_NAMES
-
-  cat("  Computing CPI features per month...\n")
-  for (i in 1:n_obs) {
+  for (i in seq_len(n_obs)) {
     d <- dates[i]
-    idx <- i + 13
-
-    # breakeven_10y
     X[i, "breakeven_10y"] <- latest_value(macro_data[["T10YIE"]], d)
-    # breakeven_5y5y
     X[i, "breakeven_5y5y"] <- latest_value(macro_data[["T5YIFR"]], d)
-    # prior_cpi_yoy (1-month lag of our own y)
-    if (i > 1) {
-      X[i, "prior_cpi_yoy"] <- y[i - 1]
-    } else {
-      # For first obs, compute from available data
-      cpi_prev <- cpi_vals[idx - 1]
-      cpi_13m_ago <- cpi_vals[idx - 13]
-      if (cpi_13m_ago > 0) {
-        X[i, "prior_cpi_yoy"] <- (cpi_prev / cpi_13m_ago - 1.0) * 100.0
-      }
-    }
-    # dxy
+    X[i, "prior_cpi_mom"] <- observations$prior_cpi_mom[i]
     X[i, "dxy"] <- latest_value(macro_data[["DTWEXBGS"]], d)
-    # hy_spread
     X[i, "hy_spread"] <- latest_value(macro_data[["BAMLH0A0HYM2"]], d)
-    # vix
     X[i, "vix"] <- latest_value(macro_data[["VIXCLS"]], d)
   }
 
@@ -199,7 +158,11 @@ build_cpi_feature_matrix <- function(macro_data) {
     X = X_std, y = y_std, N = length(y), P = length(CPI_FEATURE_NAMES),
     X_means = X_means, X_sds = X_sds,
     y_mean = y_mean, y_sd = y_sd,
-    dates = dates
+    dates = dates,
+    target_contract = CPI_MOM_TARGET,
+    training_provenance = "bls_original_release",
+    training_release_hashes = observations$content_sha256[complete],
+    feature_vintage = "revised_fred_history_not_original_release_vintages"
   )
 }
 
@@ -211,12 +174,13 @@ generate_cpi_synthetic <- function(n = 72) {
   colnames(X) <- CPI_FEATURE_NAMES
 
   beta <- c(0.3, 0.2, 0.5, -0.2, 0.1, 0.05)  # breakeven strongest
-  mu <- X %*% beta + 2.5  # ~2.5% baseline
+  mu <- X %*% beta + 0.2  # synthetic monthly scale; never serving-compatible
   y <- rnorm(n, mean = mu, sd = 0.3)
 
   list(X = X, y = as.numeric(y), N = n, P = P,
        X_means = colMeans(X), X_sds = apply(X, 2, sd),
-       y_mean = mean(y), y_sd = sd(y))
+       y_mean = mean(y), y_sd = sd(y),
+       target_contract = CPI_MOM_TARGET, training_provenance = "synthetic")
 }
 
 # --- Resolve script directory ---
@@ -231,6 +195,8 @@ SCRIPT_DIR <- tryCatch({
     normalizePath("src/sibyl/domains/economics/bayesian")
   }
 })
+
+source(file.path(SCRIPT_DIR, "cpi_original_releases.R"))
 
 # --- Model fitting ---
 fit_cpi_model <- function(stan_data) {
@@ -276,10 +242,11 @@ if (test_mode) {
   cat("Running in TEST mode with synthetic data\n\n")
   stan_data <- generate_cpi_synthetic(n = 72)
 } else {
-  cat("Loading CPI-relevant FRED series...\n")
+  original_releases <- load_cpi_original_releases(original_releases_path)
+  cat("Loading CPI-relevant FRED covariates (revised historical vintages)...\n")
   macro_data <- load_cpi_fred_data()
   cat("Building CPI feature matrix...\n")
-  stan_data <- build_cpi_feature_matrix(macro_data)
+  stan_data <- build_cpi_feature_matrix(macro_data, original_releases)
 }
 
 cat(sprintf("\nData: N=%d, P=%d\n", stan_data$N, stan_data$P))

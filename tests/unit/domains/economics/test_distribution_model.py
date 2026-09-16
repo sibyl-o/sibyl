@@ -150,10 +150,10 @@ class TestSetEstimateFromFeatures:
         return DistributionModel()
 
     def test_cpi_from_nowcast(self, model):
-        features = {"cpinow_estimate": 3.1}
+        features = {"cpinow_mom_estimate": 0.31}
         model.set_estimate_from_features("CPI", features)
         dist = model.get_distribution("CPI")
-        assert dist.mu == 3.1
+        assert dist.mu == 0.31
         # Nowcast reduces sigma by 0.7x
         assert dist.sigma < 0.12
 
@@ -180,7 +180,7 @@ class TestSetEstimateFromFeatures:
         features = {}  # No relevant features
         model.set_estimate_from_features("CPI", features)
         dist = model.get_distribution("CPI")
-        assert dist.mu == 2.5  # _DEFAULT_MU["CPI"]
+        assert dist.mu == 0.2  # _DEFAULT_MU["CPI"]
 
 
 class TestIndicatorDistribution:

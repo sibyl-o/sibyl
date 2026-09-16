@@ -4154,6 +4154,13 @@ def _wire_economics_macro(
             data_dir,
         )
 
+    # Attach even after an empty startup so later ingestion becomes visible
+    # without restarting the trader. Keep the existing complete series union.
+    if hasattr(plugin, "set_macro_provider"):
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+        plugin.set_macro_provider(MacroDataProvider(data_dir, series_ids=all_series))
+
 
 def _kalshi_results_detailed(
     contract_ids: list[str],

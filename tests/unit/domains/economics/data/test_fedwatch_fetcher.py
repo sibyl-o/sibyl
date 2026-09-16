@@ -259,7 +259,7 @@ class TestParseKalshiFedDecision:
         assert m.hold_prob == pytest.approx(0.545)  # mid(0.46,0.63)
         assert m.cut_25_prob == pytest.approx(0.085)
         assert m.cut_50_prob == pytest.approx(0.045)  # C26 → cut_50 slot (>25bps)
-        assert m.hike_25_prob == pytest.approx(0.355 + 0.04)  # H25 mid + H26 mid
+        assert m.hike_25_prob == pytest.approx(0.355)  # H25 mid + H26 mid
         assert m.any_cut_prob == pytest.approx(0.085 + 0.045)
 
     def test_meetings_sorted_by_close_time(self):

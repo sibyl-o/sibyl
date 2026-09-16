@@ -20,6 +20,7 @@ import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -43,6 +44,12 @@ class NowcastData:
     previous: float | None = None  # Prior estimate for computing change
     as_of_date: str = ""  # Date the nowcast was last updated
     model_version: str = ""
+    # Required for a monthly adapter; the existing yearly endpoint stays untyped
+    # for KXCPI and continues to serve the annual CPI consumers.
+    target_contract: str = ""
+    reference_year: int | None = None
+    reference_month: int | None = None
+    observed_at: datetime | None = None
 
 
 # GDPNow moved off the old JSON API to an RSS feed (XML, regex-parsed).

@@ -75,7 +75,8 @@ class TestPredictBasic:
         assert "features" in result
         assert "indicator" in result
         assert "model_type" in result
-        assert result["model_type"] == "rule_based"
+        assert result["model_type"] == "abstained"
+        assert result["refusal_reason"] == "unsupported_contract"
 
     def test_probability_clamped(self, model):
         """Probability should always be in [0.02, 0.98]."""
@@ -299,49 +300,38 @@ class TestConfidence:
 
 
 class TestFedDecisionPrediction:
-    def test_hold_returns_valid(self, model):
-        macro = _make_macro()
-        meta = _make_meta("FED_DECISION", action="hold", basis_points=0)
-        prob = model.predict("KXFEDDECISION-26MAR-H0", meta, macro=macro, as_of=_AS_OF)
-        assert 0.02 <= prob <= 0.98
+    @pytest.mark.parametrize("suffix", ["H0", "H25", "H26", "C25", "C26"])
+    def test_supported_category_returns_valid(self, model, suffix):
+        from sibyl.domains.economics.parser import EconomicsContractParser
 
-    def test_cut_returns_valid(self, model):
-        macro = _make_macro()
-        meta = _make_meta("FED_DECISION", action="cut", basis_points=25)
-        prob = model.predict("KXFEDDECISION-26MAR-C1", meta, macro=macro, as_of=_AS_OF)
-        assert 0.02 <= prob <= 0.98
+        cid = f"KXFEDDECISION-26MAR-{suffix}"
+        meta = EconomicsContractParser().parse(cid)
+        prob = model.predict(cid, meta, macro=_make_macro(), as_of=_AS_OF)
+        assert 0.0 <= prob <= 1.0
 
-    def test_hike_returns_valid(self, model):
-        macro = _make_macro()
-        meta = _make_meta("FED_DECISION", action="hike", basis_points=25)
-        prob = model.predict("KXFEDDECISION-26MAR-I1", meta, macro=macro, as_of=_AS_OF)
-        assert 0.02 <= prob <= 0.98
+    def test_tail_cut_weight_is_less_than_exact_25bp(self, model):
+        from sibyl.domains.economics.parser import EconomicsContractParser
 
-    def test_50bp_cut_less_likely_than_25bp(self, model):
-        """50bp cut should be less likely than 25bp cut."""
-        macro = _make_macro()
-        meta_25 = _make_meta("FED_DECISION", action="cut", basis_points=25)
-        meta_50 = _make_meta("FED_DECISION", action="cut", basis_points=50)
-        prob_25 = model.predict("KXTEST-C1", meta_25, macro=macro, as_of=_AS_OF)
-        prob_50 = model.predict("KXTEST-C2", meta_50, macro=macro, as_of=_AS_OF)
-        assert prob_25 > prob_50
+        cids = ["KXFEDDECISION-26MAR-C25", "KXFEDDECISION-26MAR-C26"]
+        probabilities = [
+            model.predict(
+                cid, EconomicsContractParser().parse(cid), macro=_make_macro(), as_of=_AS_OF
+            )
+            for cid in cids
+        ]
+        assert probabilities[0] > probabilities[1]
 
 
 class TestFedComboPrediction:
-    def test_combo_returns_valid(self, model):
-        macro = _make_macro()
-        meta = _make_meta("FED_COMBO", rate_change=0, dissent_threshold=0)
-        prob = model.predict("KXFEDCOMBO-26MAR-0-T0", meta, macro=macro, as_of=_AS_OF)
-        assert 0.02 <= prob <= 0.98
+    def test_unsupported_joint_settlement_target_abstains_at_serving_boundary(self, model):
+        from sibyl.domains.economics.parser import EconomicsContractParser
 
-    def test_combo_leq_decision(self, model):
-        """Joint probability (combo) should be ≤ marginal (decision only)."""
-        macro = _make_macro()
-        meta_decision = _make_meta("FED_DECISION", action="hold", basis_points=0)
-        meta_combo = _make_meta("FED_COMBO", rate_change=0, dissent_threshold=0)
-        prob_decision = model.predict("KXTEST-D", meta_decision, macro=macro, as_of=_AS_OF)
-        prob_combo = model.predict("KXTEST-C", meta_combo, macro=macro, as_of=_AS_OF)
-        assert prob_combo <= prob_decision + 0.01  # Small tolerance for clamp/blend
+        cid = "KXFEDCOMBO-26MAR-0-T0"
+        result = model.predict_full(
+            cid, EconomicsContractParser().parse(cid), macro=_make_macro(), as_of=_AS_OF
+        )
+        assert result["confidence"] == 0.0
+        assert result["refusal_reason"] == "unsupported_contract"
 
 
 class TestCPIMaxYoYPrediction:

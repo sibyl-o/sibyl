@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from sibyl.domains.economics.targets import BINARY_UPDATE_UNSUPPORTED
 from sibyl.learning.settlement_bus import SettlementEvent
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,13 @@ class BayesianUpdateSubscriber:
             return
 
         indicator = metadata.extra.get("indicator", "")
+        if indicator in BINARY_UPDATE_UNSUPPORTED or getattr(self._expert, "target_contract", ""):
+            # Never update an original-release target from binary per-contract
+            # events. A future scalar path needs verified source lineage and
+            # one update per release, neither of which this bus payload carries.
+            return
+        if metadata.extra.get("target_error"):
+            return
         threshold = metadata.extra.get("threshold")
         direction = metadata.extra.get("direction")
 

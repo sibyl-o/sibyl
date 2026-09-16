@@ -4,7 +4,7 @@
 
 The user authorized completing the remaining economics audit gaps as reviewable
 draft changes. This successor starts at `a2b47911120e978723e5504d576c60a486207653`
-(draft #2217). GitHub reports current main `6e68988b542b45ba86508c3dc58ce1889c325325`;
+(draft #2217). At initial inspection GitHub reported main `6e68988b542b45ba86508c3dc58ce1889c325325`;
 its economics/factory paths have no changes since the original audit base.
 No training, model promotion, deployment, or historical evidence rewrite is part
 of this work. The root owns publishing and shared integration. Economics-only
@@ -49,8 +49,9 @@ unusable; prediction returns zero confidence rather than a plausible default.
 ### 2. CPI prediction and artifact compatibility
 
 Existing YoY features retain their meaning for `CPI_MAX_YOY`. Monthly pricing
-uses explicitly named MoM estimates/priors. The Cleveland monthly endpoint and
-unambiguously monthly headline consensus populate separate fields; generic or
+uses explicitly named MoM estimates/priors. Only target/period/time-qualified monthly nowcast and consensus objects populate
+separate fields; no unverified Cleveland monthly or FMP adapter is enabled.
+The original prior BLS release supplies the automatic monthly lag. Generic or
 YoY estimates cannot be used as a monthly mean. With no finite monthly input,
 the rule model abstains. Continuous forecast distributions use the midpoint
 between adjacent one-decimal reported outcomes for strict-threshold pricing.
@@ -98,9 +99,16 @@ cannot become a compatible serving artifact. No fitting is run in this task.
 CPI backtest event construction takes explicit original-release observations;
 without them it emits no CPI evaluation rows. It uses strict threshold outcomes
 and a prediction time before publication. Fed examples emit the modern
-five-category partition. Zero-confidence/refused predictions are skipped, not
-converted into neutral synthetic evidence. Revised macro feature vintages and
-market-price provenance remain separate research limitations.
+five-category partition. Refused/failed predictions are skipped, not converted into neutral synthetic
+evidence; a valid even-odds forecast remains scoreable. Revised FRED covariates
+are explicitly stamped, even though CPI labels are original releases. Generated
+prices/default 50-cent assumptions across families are simulated, not historical
+executable market prices.
+
+Binary settlement events cannot update CPI/Fed posteriors: they lack original
+scalar source provenance and release-level deduplication. The subscriber and
+expert both refuse these updates; implementing a scalar update protocol is
+separate work.
 
 ### 6. Macro refresh
 

@@ -57,7 +57,7 @@ class TestOnObservationWithFeatures:
             observed=1.0,
             predicted=0.5,
             features=features,
-            indicator="CPI",
+            indicator="GDP",
             threshold=0.0,
             direction="above",
         )
@@ -75,7 +75,7 @@ class TestOnObservationWithFeatures:
                 observed=1.0,
                 predicted=0.6,
                 features=features,
-                indicator="CPI",
+                indicator="GDP",
                 threshold=0.0,
                 direction="above",
             )
@@ -116,7 +116,7 @@ class TestOnObservationWithFeatures:
             observed=1.0,
             predicted=0.5,
             features=features,
-            indicator="CPI",
+            indicator="GDP",
             threshold=3.0,
             direction="below",
         )
@@ -168,7 +168,7 @@ class TestBayesianUpdateSubscriber:
 
         # Threshold=0.0 is between regime means for differentiated likelihoods
         event = SettlementEvent(
-            contract_id="KXCPI-26MAR-T0.0",
+            contract_id="KXGDP-26Q1-T0.0",
             predicted_prob=0.6,
             outcome=True,
             realized_pnl_cents=50,
@@ -218,7 +218,7 @@ class TestBayesianUpdateSubscriber:
 
         initial = expert.regime_probs.copy()
         event = SettlementEvent(
-            contract_id="KXCPI-26MAR",
+            contract_id="KXGDP-26Q1-T0.0",
             predicted_prob=0.6,
             outcome=False,
             realized_pnl_cents=-30,
@@ -246,7 +246,7 @@ class TestBayesianUpdateSubscriber:
         )
 
         event = SettlementEvent(
-            contract_id="KXCPI-26MAR",
+            contract_id="KXGDP-26Q1-T0.0",
             predicted_prob=0.5,
             outcome=True,
             realized_pnl_cents=0,
@@ -266,7 +266,7 @@ class TestBayesianUpdateSubscriber:
             expert=expert,
         )
         event = SettlementEvent(
-            contract_id="KXCPI-26JUL-T0.3",
+            contract_id="KXGDP-26Q1-T0.3",
             predicted_prob=predicted,
             outcome=True,
             realized_pnl_cents=0,
@@ -286,7 +286,7 @@ class TestBayesianUpdateSubscriber:
             expert=expert,
         )
         event = SettlementEvent(
-            contract_id="KXCPI-26JUL-T0.3",
+            contract_id="KXGDP-26Q1-T0.3",
             predicted_prob=0.8,
             outcome=True,
             realized_pnl_cents=0,

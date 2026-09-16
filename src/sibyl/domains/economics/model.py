@@ -32,6 +32,13 @@ from typing import Any
 from sibyl.domains.base import ContractMetadata, PredictionModel
 from sibyl.domains.economics.bayesian_expert import ImplausibleForecastError
 from sibyl.domains.economics.features import EconomicsFeatureExtractor
+from sibyl.domains.economics.targets import (
+    CPI_MOM_TARGET,
+    FED_CATEGORIES,
+    FED_DELTA_TARGET,
+    cpi_forecast_cutoff,
+    fed_category_fields,
+)
 from sibyl.learning.calibration import BayesianCalibrationTracker
 
 
@@ -64,15 +71,7 @@ logger = logging.getLogger(__name__)
 # these names stay a strict subset of what the extractor emits.
 _RULE_BASED_INPUTS: dict[str, tuple[str, ...]] = {
     "RATE_CUTS": ("fed_funds_rate", "yield_curve", "rate_momentum", "vix"),
-    "CPI": (
-        "breakeven_10y",
-        "breakeven_change_30d",
-        "cpinow_estimate",
-        "prior_cpi_yoy",
-        "dxy",
-        "dxy_change_30d",
-        "surprise_direction",
-    ),
+    "CPI": ("cpinow_mom_estimate", "consensus_cpi_mom", "prior_cpi_mom"),
     "GDP": (
         "gdpnow_estimate",
         "yield_curve",
@@ -134,6 +133,7 @@ class EconomicsPredictionModel(PredictionModel):
         self._bayesian_expert: Any = None
         self._distribution_model: Any = None
         self._per_indicator_experts: dict[str, Any] = {}
+        self._artifact_load_failures: set[str] = set()
         # Cache features at prediction time for settlement-time Bayes updates
         self._prediction_cache: dict[str, tuple[float, dict[str, float]]] = {}
         # Phase B #22 / audit F3: predict-time drift guard. Economics has no
@@ -170,17 +170,15 @@ class EconomicsPredictionModel(PredictionModel):
         if not self._model_dir:
             return
         bayesian_dir = Path(self._model_dir) / "bayesian"
-        if not (bayesian_dir / "posterior.json").exists():
-            return
-        try:
-            from sibyl.domains.economics.bayesian_expert import (
-                EconomicsBayesianExpert,
-            )
+        if (bayesian_dir / "posterior.json").exists():
+            try:
+                from sibyl.domains.economics.bayesian_expert import EconomicsBayesianExpert
 
-            self._bayesian_expert = EconomicsBayesianExpert.load(bayesian_dir)
-            logger.info("Loaded economics Bayesian expert from %s", bayesian_dir)
-        except Exception:
-            logger.warning("Failed to load economics Bayesian expert", exc_info=True)
+                self._bayesian_expert = EconomicsBayesianExpert.load(bayesian_dir)
+                logger.info("Loaded economics Bayesian expert from %s", bayesian_dir)
+            except Exception:
+                self._artifact_load_failures.add("global")
+                logger.warning("Failed to load economics Bayesian expert", exc_info=True)
 
         # Load per-indicator experts
         per_ind_dir = bayesian_dir / "per_indicator"
@@ -204,6 +202,7 @@ class EconomicsPredictionModel(PredictionModel):
                         ind_dir,
                     )
                 except Exception:
+                    self._artifact_load_failures.add(indicator)
                     logger.warning(
                         "Failed to load per-indicator expert for %s",
                         indicator,
@@ -313,6 +312,10 @@ class EconomicsPredictionModel(PredictionModel):
             fed_llm_data=context.get("fed_llm_data"),
             fmp_macro_data=context.get("fmp_macro_data"),
             equity_signals=context.get("equity_signals"),
+            cpi_reference_period=(metadata.extra.get("year"), metadata.extra.get("month"))
+            if metadata.extra.get("indicator") == "CPI" and "year" in metadata.extra
+            else None,
+            cpi_prior_release=context.get("cpi_prior_release"),
         )
 
         # Phase B #22 / audit F3: predict-time feature_schema drift guard.
@@ -337,6 +340,22 @@ class EconomicsPredictionModel(PredictionModel):
 
         # Cache features for settlement-time Bayes updates
         self.cache_features(contract_id, features)
+
+        if indicator in {"CPI", "FED_DECISION"}:
+            return self._predict_exact_target(contract_id, metadata, features, context)
+        if indicator == "FED_COMBO":
+            # No supported exact joint decision/dissent settlement contract is
+            # wired. The legacy research helper must not become a tradable quote.
+            return {
+                "probability": 0.5,
+                "confidence": 0.0,
+                "features": features,
+                "_features": features,
+                "_model_feature_names": self._model_feature_names(indicator),
+                "indicator": indicator,
+                "model_type": "abstained",
+                "refusal_reason": "unsupported_contract",
+            }
 
         # Try per-indicator Bayesian expert first (e.g. CPI-specific model)
         per_ind_expert = self._per_indicator_experts.get(indicator)
@@ -387,11 +406,7 @@ class EconomicsPredictionModel(PredictionModel):
                 )
 
         # Non-bracket indicators: route directly (not CDF-priceable)
-        if indicator == "FED_DECISION":
-            prob = self._predict_fed_decision(features, metadata.extra)
-        elif indicator == "FED_COMBO":
-            prob = self._predict_fed_combo(features, metadata.extra)
-        elif indicator == "CPI_MAX_YOY":
+        if indicator == "CPI_MAX_YOY":
             prob = self._predict_cpi_max_yoy(features, metadata.extra)
         else:
             # Try distribution-based pricing first (for bracket contracts)
@@ -407,8 +422,6 @@ class EconomicsPredictionModel(PredictionModel):
             # Fall back to rule-based estimators
             elif indicator == "RATE_CUTS":
                 prob = self._predict_rate_cuts(features, threshold)
-            elif indicator == "CPI":
-                prob = self._predict_cpi(features, threshold, direction)
             elif indicator == "GDP":
                 prob = self._predict_gdp(features, threshold, direction)
             elif indicator == "PAYROLLS":
@@ -429,17 +442,6 @@ class EconomicsPredictionModel(PredictionModel):
             if not math.isnan(fedwatch_cut):
                 # Blend: 40% our model + 60% FedWatch (market is usually right)
                 prob = 0.4 * prob + 0.6 * fedwatch_cut
-        elif indicator == "FED_DECISION":
-            action = metadata.extra.get("action", "hold")
-            if action == "hold":
-                fw_hold = features.get("fedwatch_hold_prob", float("nan"))
-                if not math.isnan(fw_hold):
-                    prob = 0.3 * prob + 0.7 * fw_hold
-            elif action == "cut":
-                fw_cut = features.get("fedwatch_cut_prob", float("nan"))
-                if not math.isnan(fw_cut):
-                    prob = 0.3 * prob + 0.7 * fw_cut
-
         # Clamp to [0.02, 0.98] — never be absolutely certain about macro events
         prob = _safe_clamp(prob)
 
@@ -489,6 +491,121 @@ class EconomicsPredictionModel(PredictionModel):
         if bayesian_prob is not None:
             result["bayesian_prob"] = bayesian_prob
         return result
+
+    def _predict_exact_target(self, contract_id, metadata, features, context) -> dict[str, Any]:
+        """Price supported CPI/Fed targets without untyped binary blend fallbacks."""
+        indicator = metadata.extra["indicator"]
+        target = CPI_MOM_TARGET if indicator == "CPI" else FED_DELTA_TARGET
+        result = {
+            "probability": 0.5,
+            "confidence": 0.0,
+            "features": features,
+            "_features": features,
+            "_model_feature_names": self._model_feature_names(indicator),
+            "indicator": indicator,
+            "target_contract": target,
+            "model_type": "abstained",
+        }
+
+        def refuse(reason):
+            return {**result, "refusal_reason": reason}
+
+        if metadata.extra.get("target_contract") != target:
+            return refuse("unsupported_contract")
+        expert = self._per_indicator_experts.get(indicator)
+        if indicator in self._artifact_load_failures:
+            return refuse("incompatible_target_artifact")
+        if expert is None:
+            expert = self._bayesian_expert
+            if "global" in self._artifact_load_failures:
+                return refuse("incompatible_target_artifact")
+        if expert is not None and not (
+            indicator == "CPI"
+            and expert.indicator == "CPI"
+            and expert.is_distributional
+            and expert.target_contract == CPI_MOM_TARGET
+            and expert.training_provenance == "bls_original_release"
+        ):
+            # A generic binary posterior has no five-category Fed output, even
+            # if somebody relabels its artifact. No model is retrained here.
+            return refuse("incompatible_target_artifact")
+
+        if indicator == "CPI":
+            cutoff = cpi_forecast_cutoff(metadata.extra["threshold"])
+            if expert is not None:
+                try:
+                    prob = expert.predict_bracket(features, expert.feature_names, lower=cutoff)
+                except Exception:
+                    logger.warning("Monthly CPI expert refused prediction", exc_info=True)
+                    return refuse("target_expert_failed")
+                names = tuple(expert.feature_names)
+                model_type = "per_indicator_bayesian_cpi"
+            else:
+                names = tuple(
+                    name
+                    for name in _RULE_BASED_INPUTS["CPI"]
+                    if isinstance(features.get(name), (float, int))
+                    and math.isfinite(features[name])
+                )[:1]
+                if not names:
+                    return refuse("missing_monthly_cpi_inputs")
+                prob = self._predict_distribution("CPI", features, cutoff, "above")
+                if prob is None:
+                    return refuse("monthly_distribution_unavailable")
+                model_type = "monthly_cpi_rule_baseline"
+            if not math.isfinite(prob):
+                return refuse("invalid_target_probability")
+            prob = _safe_clamp(prob)
+            return {
+                **result,
+                "probability": prob,
+                "confidence": min(abs(prob - 0.5) * 2, _MAX_CONFIDENCE),
+                "model_type": model_type,
+                "_model_feature_names": names,
+            }
+
+        category = metadata.extra.get("category")
+        if category not in FED_CATEGORIES:
+            return refuse("unsupported_contract")
+        weights = {}
+        for suffix in FED_CATEGORIES:
+            fields = fed_category_fields(suffix)
+            # Preserve the existing heuristic tail weight, then normalize all
+            # five weights together. The 26 suffix means >25, never 650bp.
+            if fields["comparison"] == "greater":
+                fields["basis_points"] = 50
+            weights[suffix] = max(0.0, self._predict_fed_decision(features, fields))
+        total = sum(weights.values())
+        if not math.isfinite(total) or total <= 0:
+            return refuse("invalid_target_probability")
+        probabilities = {suffix: weight / total for suffix, weight in weights.items()}
+        quote = context.get("fedwatch_categories") or {}
+        if (
+            quote.get("event_ticker") == contract_id.upper().rsplit("-", 1)[0]
+            and quote.get("target_contract") == FED_DELTA_TARGET
+        ):
+            quoted = quote.get("probabilities") or {}
+            if (
+                set(quoted) == set(FED_CATEGORIES)
+                and all(
+                    isinstance(p, (float, int)) and math.isfinite(p) and 0 <= p <= 1
+                    for p in quoted.values()
+                )
+                and math.isclose(sum(quoted.values()), 1.0, abs_tol=1e-6)
+            ):
+                probabilities = {
+                    s: 0.3 * probabilities[s] + 0.7 * quoted[s] for s in FED_CATEGORIES
+                }
+        # No independent binary calibration/clipping: it would destroy the
+        # partition. The rule and market vectors have each already normalized.
+        prob = probabilities[category]
+        return {
+            **result,
+            "probability": prob,
+            "confidence": min(abs(prob - 0.5) * 2, _MAX_CONFIDENCE),
+            "model_type": "fed_category_rule_baseline",
+            "category_probabilities": probabilities,
+        }
 
     def _predict_rate_cuts(
         self,
@@ -546,82 +663,6 @@ class EconomicsPredictionModel(PredictionModel):
 
         for adj in adjustments:
             prob += adj
-
-        return prob
-
-    def _predict_cpi(
-        self,
-        features: dict[str, float],
-        threshold: float | None,
-        direction: str | None,
-    ) -> float:
-        """Predict CPI binary outcome.
-
-        Uses breakeven inflation (10Y TIPS), CPI nowcast, prior CPI momentum,
-        DXY trend, and surprise persistence.
-        """
-        prob = _BASE_PROB
-        adjustments: list[float] = []
-
-        dxy = features.get("dxy", float("nan"))
-        breakeven_10y = features.get("breakeven_10y", float("nan"))
-        cpinow = features.get("cpinow_estimate", float("nan"))
-        prior_cpi = features.get("prior_cpi_yoy", float("nan"))
-
-        # Breakeven 10Y: the #1 CPI predictor in the Bayesian expert.
-        # Rising breakevens = market expects higher inflation.
-        if not math.isnan(breakeven_10y):
-            if breakeven_10y > 2.8:
-                adjustments.append(0.08)  # Elevated inflation expectations
-            elif breakeven_10y > 2.4:
-                adjustments.append(0.04)  # Above-target expectations
-            elif breakeven_10y < 1.8:
-                adjustments.append(-0.06)  # Well-anchored expectations
-
-            # Breakeven change adds momentum signal
-            be_change = features.get("breakeven_change_30d", float("nan"))
-            if not math.isnan(be_change):
-                if be_change > 0.15:
-                    adjustments.append(0.04)  # Rising inflation expectations
-                elif be_change < -0.15:
-                    adjustments.append(-0.04)  # Falling inflation expectations
-
-        # CPI nowcast: direct CDF-like reasoning
-        if not math.isnan(cpinow):
-            if cpinow > 3.5:
-                adjustments.append(0.08)
-            elif cpinow > 3.0:
-                adjustments.append(0.04)
-            elif cpinow < 2.0:
-                adjustments.append(-0.06)
-
-        # Prior CPI YoY momentum — CPI is autocorrelated at monthly freq
-        if not math.isnan(prior_cpi):
-            if prior_cpi > 3.5:
-                adjustments.append(0.05)
-            elif prior_cpi < 2.0:
-                adjustments.append(-0.04)
-
-        # Strong dollar → lower CPI
-        if not math.isnan(dxy):
-            dxy_change = features.get("dxy_change_30d", float("nan"))
-            if not math.isnan(dxy_change):
-                if dxy_change > 2.0:
-                    adjustments.append(-0.06)  # Dollar strengthening → lower CPI
-                elif dxy_change < -2.0:
-                    adjustments.append(0.06)  # Dollar weakening → higher CPI
-
-        # Prior surprise persistence — CPI surprises tend to cluster
-        surprise = features.get("surprise_direction", float("nan"))
-        if not math.isnan(surprise):
-            adjustments.append(surprise * 0.05)
-
-        for adj in adjustments:
-            prob += adj
-
-        # Adjust for direction (above/below threshold)
-        if direction == "below":
-            prob = 1.0 - prob
 
         return prob
 

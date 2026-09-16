@@ -12,6 +12,9 @@ from decimal import ROUND_FLOOR, Decimal
 CPI_MOM_TARGET = "us_cpi_u_sa_mom_pct_reported_1dp_v1"
 FED_DELTA_TARGET = "us_fomc_target_range_change_bps_v1"
 FED_CATEGORIES = ("H0", "H25", "H26", "C25", "C26")
+# SettlementEvent's binary outcome/optional scalar does not establish original
+# source lineage or deduplicate multiple strikes on one release.
+BINARY_UPDATE_UNSUPPORTED = frozenset({"CPI", "FED_DECISION", "FED_COMBO"})
 
 
 def fed_category_fields(category: str) -> dict:

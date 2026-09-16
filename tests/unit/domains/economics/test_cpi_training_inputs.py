@@ -1,0 +1,87 @@
+"""Run only base-R data preparation, never Stan training or artifact promotion."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+
+from sibyl.domains.economics.data.official_releases import parse_cpi_release
+
+ROOT = Path(__file__).resolve().parents[4]
+TRAIN_DIR = ROOT / "src/sibyl/domains/economics/bayesian"
+
+
+def _dataset(path):
+    rows = []
+    for month, name, pub_month, pub_name, day, value in [
+        (5, "MAY", 6, "June", 11, 0.1),
+        (6, "JUNE", 7, "July", 15, 0.3),
+        (7, "JULY", 8, "August", 12, 0.2),
+    ]:
+        html = f"""<pre>8:30 a.m. (ET) {pub_name} {day}, 2025
+        CONSUMER PRICE INDEX - {name} 2025
+        The Consumer Price Index for All Urban Consumers (CPI-U) increased {value:.1f} percent
+        on a seasonally adjusted basis in {name.title()}.</pre>"""
+        release = parse_cpi_release(
+            html,
+            f"https://www.bls.gov/news.release/archives/cpi_{pub_month:02d}{day:02d}2025.htm",
+            2025,
+            month,
+        )
+        row = asdict(release)
+        row["published_at"] = release.published_at.isoformat()
+        rows.append(row)
+    path.write_text(json.dumps(rows))
+
+
+def test_r_preparation_uses_original_monthly_targets_and_exact_prior_period(tmp_path):
+    rscript = shutil.which("Rscript")
+    if not rscript:
+        pytest.skip("Rscript unavailable; original-release Python tests still run")
+    dataset = tmp_path / "original.json"
+    _dataset(dataset)
+    script = tmp_path / "prepare.R"
+    helper = TRAIN_DIR / "cpi_original_releases.R"
+    script.write_text(f"""source({json.dumps(str(helper))})
+rows <- load_cpi_original_releases({json.dumps(str(dataset))})
+prepared <- prepare_cpi_targets(rows)
+stopifnot(identical(prepared$value, c(0.3, 0.2)))
+stopifnot(identical(prepared$prior_cpi_mom, c(0.1, 0.3)))
+stopifnot(all(prepared$feature_date < as.Date(prepared$published_at)))
+# Removing the reference predecessor cannot create a multi-month lag feature.
+stopifnot(nrow(prepare_cpi_targets(rows[c(1, 3), ])) == 0)
+cat("original-targets-ok\\n")
+""")
+    env = {**os.environ, "RENV_CONFIG_AUTOLOADER_ENABLED": "false", "SIBYL_PYTHON": sys.executable}
+    result = subprocess.run(
+        [rscript, "--vanilla", str(script)],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "original-targets-ok" in result.stdout
+
+
+def test_r_trainer_requires_original_records_before_loading_stan():
+    rscript = shutil.which("Rscript")
+    if not rscript:
+        pytest.skip("Rscript unavailable; original-release Python tests still run")
+    result = subprocess.run(
+        [rscript, "--vanilla", str(TRAIN_DIR / "train_economics_cpi.R")],
+        cwd=ROOT,
+        env={**os.environ, "RENV_CONFIG_AUTOLOADER_ENABLED": "false"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert "--original-releases is required" in result.stderr
+    assert "Compiling Stan" not in result.stdout

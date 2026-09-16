@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -74,15 +75,22 @@ class MacroDataProvider:
         Defaults to ``data/crypto`` where FRED parquets are stored.
     ttl_seconds:
         Cache TTL in seconds.  Parquets are re-read after this interval.
+    series_ids:
+        Optional explicit series inventory. Defaults to ALL_FRED_SERIES.
     """
 
     def __init__(
         self,
         data_dir: str | Path = "data/crypto",
         ttl_seconds: int = _DEFAULT_TTL,
+        *,
+        series_ids: Sequence[str] | None = None,
     ) -> None:
         self._data_dir = Path(data_dir)
         self._ttl = ttl_seconds
+        self._series_ids = tuple(
+            dict.fromkeys(ALL_FRED_SERIES if series_ids is None else series_ids)
+        )
         self._cache: dict[str, pd.DataFrame] | None = None
         self._cache_time: float = 0.0
         self._lock = threading.Lock()
@@ -115,7 +123,7 @@ class MacroDataProvider:
         First match wins; if neither exists, the series is skipped.
         """
         macro: dict[str, pd.DataFrame] = {}
-        for series_id in ALL_FRED_SERIES:
+        for series_id in self._series_ids:
             candidates = [
                 self._data_dir / f"macro_{series_id}.parquet",
                 self._data_dir / "macro" / f"{series_id}.parquet",
@@ -155,7 +163,9 @@ class MacroDataProvider:
 
         self._cache = macro
         self._cache_time = time.monotonic()
-        logger.debug("MacroDataProvider loaded %d/%d FRED series", len(macro), len(ALL_FRED_SERIES))
+        logger.debug(
+            "MacroDataProvider loaded %d/%d FRED series", len(macro), len(self._series_ids)
+        )
         return macro
 
     def invalidate(self) -> None:

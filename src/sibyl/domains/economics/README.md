@@ -1,87 +1,80 @@
 # Economics Domain
 
-Macro indicator contracts on Kalshi: Fed rate decisions, CPI, GDP, and payrolls. Uses a **hybrid rule-based + Bayesian** model because economic events are too infrequent for pure ML (8-12x/year). Three Bayesian expert versions: v1 (2-regime HMM, production), v2 (distributional, deprecated), v3 (improved MCMC + per-indicator CPI, staging). Online Bayesian updating via SettlementBus. Primary data sources: FRED API, FMP, Kalshi (FedWatch fallback).
+Macro contracts on Kalshi use rule baselines and optional Bayesian artifacts.
+CPI and individual FOMC decisions have explicit versioned target contracts;
+other families retain their existing models and settlement limitations.
 
-## Model Architecture
+## CPI and Fed target contracts
 
-```
-Contract ID ──▶ EconomicsContractParser
-                     │
-        ┌──────┬─────┼──────┬────────────┬───────────────┐
-        ▼      ▼     ▼      ▼            ▼               ▼
-    KXCPI-* KXGDP-* KXRATE* KXPAYROLLS-* KXFEDDECISION-* KXFEDCOMBO-*
-    cpi     gdp     rate_cuts payrolls    fed_decision     fed_combo
-        │      │     │      │            │               │
-        │      │     │      │    ┌───────┘  KXLCPIMAXYOY-*
-        │      │     │      │    │          cpi_max_yoy
-        └──────┴─────┼──────┴────┴──────────┘
-                     ▼
-          EconomicsPredictionModel
-          (rule-based + Bayesian, 50/50 blend)
-                     │
-            ┌────────┴────────┐
-            ▼                 ▼
-     Rule-based logic    EconomicsBayesianExpert
-     (thresholds)        (2-regime HMM Stan)
-            │                 │
-            └────────┬────────┘
-                     ▼
-          EconomicsFeatureExtractor
-          (57 features, 12 groups)
-                     │
-    ┌────────────────┼────────────────┐
-    ▼                ▼                ▼
-  FRED API      FMP API      CrossDomainSignalProvider
-  (17 series)   (macro)      (equity-derived signals)
-```
+| Family | Supported outcome | Prediction and settlement |
+|--------|-------------------|---------------------------|
+| `KXCPI-{YY}{MON}-T{signed strike}` | Original BLS headline CPI-U, seasonally adjusted monthly change, reported to one decimal; strictly greater than strike | Named monthly inputs and a rounded-value CDF cutoff; original archived BLS release |
+| `KXFEDDECISION-{YY}{MON}-H0` | No change to the target range | One normalized five-category distribution; dated FOMC Committee statement |
+| `...-H25` / `...-H26` | Exactly +25bp / greater than +25bp | Same distribution and source |
+| `...-C25` / `...-C26` | Exactly -25bp / less than -25bp | Same distribution and source |
 
-**Bayesian expert**: 2-regime (hawkish/dovish) switching logistic regression via Stan HMM. Trained on 310 weekly FRED observations (2020-2026). 4000 posterior draws, Rhat max 1.003, 0 divergences. Regime-marginalized: P(Y=1) = Σ_k P(regime=k) * E[sigmoid(X @ β_k)]. Online regime updating via softmax re-weighting after each observation.
+`targets.py` defines the predicates and versioned IDs. CPI equal to its strike
+settles NO. Revised `CPIAUCSL` levels and effective `DFF` changes do not establish
+these original contract outcomes. Unsupported bare/B CPI shapes, old Fed C1/C2/I
+forms and FEDCOMBO serving return zero confidence with a refusal reason.
+Missing, corrected, delayed or ambiguous official releases remain pending;
+no-publication/cancelled-meeting contingency rules are not implemented.
 
-Max confidence capped at 0.65 -- macro events have high inherent uncertainty.
+Monthly CPI accepts only target/period/time-qualified nowcast or consensus data,
+or the previous original BLS monthly release. Existing Cleveland/FRED YoY
+fallbacks still serve annual consumers and cannot become monthly inputs. No
+automatic Cleveland monthly or monthly FMP consensus adapter is enabled.
 
-## Feature Extractor (57 features, 12 groups)
+CPI artifacts must declare `us_cpi_u_sa_mom_pct_reported_1dp_v1`, original BLS
+training provenance, indicator CPI and a distributional output. Existing YoY or
+global binary artifacts are incompatible. Global binary Fed artifacts cannot
+price the five categories. Their presence causes refusal rather than fallback.
+No compatible replacement was trained, promoted or deployed by this change.
 
-| Group | Count | Features |
-|-------|-------|----------|
-| Rates | 5 | fed_funds_rate, yield_10y, yield_2y, yield_curve, rate_momentum |
-| Volatility | 3 | vix, vix_change_7d, vix_level (categorical) |
-| Calendar | 4 | days_to_fomc, is_fomc_week, days_to_cpi, post_fomc_hours |
-| Trend | 3 | dxy, dxy_change_30d, rate_trend_90d |
-| Consensus | 2 | prior_value, surprise_direction |
-| Leading | 7 | icsa_4wk_avg, icsa_change_4w, ccsa_level, ism_pmi, ism_change, mfg_employment, hy_spread |
-| Inflation Expectations | 4 | breakeven_10y, breakeven_5y5y, breakeven_change_30d, real_rate |
-| Nowcast | 4 | gdpnow_estimate, gdpnow_change, cpinow_estimate, cpinow_change |
-| Consensus V2 | 4 | consensus_estimate, consensus_surprise_z, revision_direction, actual_vs_prior |
-| Prior Actuals | 4 | prior_cpi_yoy, prior_gdp_qoq, prior_payrolls_k, prior_unemployment |
-| FedWatch | 4 | fedwatch_hold_prob, fedwatch_cut_prob, fedwatch_year_end_cuts, fedwatch_vs_model_divergence |
-| Fed LLM | 6 | fed_hawkish_score, fed_confidence, fed_dissent_count, fed_data_dependent, fed_stance_shift, fed_risk_tilt |
-| FMP Macro | 3 | treasury_10y_realtime, sector_rotation_score, market_risk_premium |
-| Equity-derived | 4 | equity_sector_rotation_score, equity_credit_spread_proxy, equity_market_breadth, equity_vix_term_structure |
+Fed rule scores are normalized as a complete partition; a complete valid quote
+vector from the same event can be blended. This is a heuristic baseline, with
+no new calibration claim. Independent per-category calibration is excluded
+because it would destroy the partition. Maximum confidence remains 0.65.
 
-FRED series used (17): DFF, DGS10, DGS2, VIXCLS, DTWEXBGS, ICSA, CCSA, MANEMP, IPMAN, T10YIE, T5YIFR, BAMLH0A0HYM2, UNRATE, CPIAUCSL, GDPC1, PAYEMS, PCE
+## Features and data refresh
 
-## Contract Parser Patterns (7 + generic fallback)
+`EconomicsFeatureExtractor` emits 88 features. The new monthly fields are
+`cpinow_mom_estimate`, `consensus_cpi_mom` and `prior_cpi_mom`; annual CPI features
+retain their original meaning. See `features.py` for the current inventory.
+The plugin reads a TTL-cached `MacroDataProvider` on each context request and
+passes the same snapshot to nowcast fallback code. An expired cache sees newly
+written parquet data, including after empty startup. This does not guarantee
+that the upstream ingestion process wrote fresh observations.
 
-| Pattern | Type | Example |
-|---------|------|---------|
-| `KXCPI-{YY}{MON}` | cpi | `KXCPI-26FEB` |
-| `KXCPI-{YY}{MON}-{T\|B}{VALUE}` | cpi (threshold) | `KXCPI-26FEB-T3.5` |
-| `KXGDP-{YY}Q{1-4}` | gdp | `KXGDP-26Q1` |
-| `KXGDP-{YY}Q{1-4}-{T\|B}{VALUE}` | gdp (threshold) | `KXGDP-26Q1-T2.0` |
-| `KXRATECUTCOUNT-{YY}{MON}{DD}` | rate_cuts | `KXRATECUTCOUNT-26DEC31` |
-| `KXPAYROLLS-{YY}{MON}` | payrolls | `KXPAYROLLS-26FEB` |
-| `KXPAYROLLS-{YY}{MON}-{T\|B}{VALUE}` | payrolls (threshold) | `KXPAYROLLS-26FEB-T200` |
-| `KXFEDDECISION-{YY}{MON}-{H\|C\|I}{N}` | fed_decision | `KXFEDDECISION-26MAR-H0` |
-| `KXFEDCOMBO-{YY}{MON}-{CHG}-T{N}` | fed_combo | `KXFEDCOMBO-26MAR-0-T0` |
-| `KXLCPIMAXYOY-{YY}-P{VALUE}` | cpi_max_yoy | `KXLCPIMAXYOY-27-P3.5` |
+## Training, evaluation and online updates
 
-Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut, `I` = hike (N × 25bp). Fed combo: rate change (N × 25bp, signed) + dissent threshold. CPI max YoY: annual ceiling exceedance. Generic fallback catches any unrecognized suffix.
+`bayesian/train_economics_cpi.R --original-releases releases.json` requires
+original HTML, source URL, publication time, reference period, value and digest.
+Python revalidates each source body before R uses it. The response and lag are
+original monthly prints; other FRED covariates remain revised history, explicitly
+stamped as `feature_vintage=revised_fred_history_not_original_release_vintages`.
+This is not an original-vintage out-of-sample skill claim. Synthetic output is
+marked synthetic and is incompatible with serving.
+
+`EconomicsBacktester.generate_cpi_events()` returns no rows without explicit
+validated release records. Refused/failed predictions produce no quality or PnL
+row; a valid 50% forecast can still be scored. Generated events use default or
+synthetic prices, including default 50 cents for CPI: simulated PnL is not
+historical executable market performance across any family.
+
+The settlement bus lacks authenticated scalar release evidence and release-level
+deduplication for posterior updates. CPI, FED_DECISION, FED_COMBO and all explicit
+target-specific experts therefore refuse binary online updates. Historical
+rows and on-disk legacy posteriors are not rewritten.
+
+See [the successor audit](../../../../docs/audits/2026-09-16-economics-target-contracts-audit.md)
+for source links, regressions and activation limits.
 
 ## Contract Generator
 
 `generate_paper_contracts()` creates Kalshi-format contract IDs for upcoming macro events (90-day horizon):
 - Year-end rate cut count: `KXRATECUTCOUNT-{YY}DEC31`
-- Monthly CPI: `KXCPI-{YY}{MON}`
+- Monthly CPI: legacy bare `KXCPI-{YY}{MON}` IDs are still generated; exact-target serving rejects them until explicit venue strikes are supplied.
 - Monthly payrolls: `KXPAYROLLS-{YY}{MON}`
 - Quarterly GDP: `KXGDP-{YY}Q{N}`
 
@@ -117,14 +110,16 @@ Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut
 |------|---------|
 | `plugin.py` | `EconomicsDomainPlugin` -- feature health groups, macro data injection |
 | `parser.py` | `EconomicsContractParser` -- 7 indicator patterns + generic fallback (10 prefixes) |
-| `model.py` | `EconomicsPredictionModel` -- rule-based + Bayesian blend, distribution model, fed_decision/fed_combo/cpi_max_yoy |
-| `features.py` | `EconomicsFeatureExtractor` -- 57 features across 12 groups |
+| `model.py` | Exact CPI/Fed target pricing and artifact refusal; legacy models for other families |
+| `features.py` | `EconomicsFeatureExtractor` -- 88 features with isolated monthly CPI inputs |
+| `targets.py` | Versioned CPI/Fed outcomes, strict CPI predicates and exact/tail Fed categories |
 | `contract_generator.py` | `generate_paper_contracts()` -- upcoming macro event IDs |
 | `bayesian_expert.py` | `EconomicsBayesianExpert` -- regime-switching Stan model, online updating |
 | `bayesian_update_subscriber.py` | `BayesianUpdateSubscriber` -- SettlementBus subscriber for online regime learning |
 | `backtest.py` | `EconomicsBacktester` -- historical event replay with Brier/calibration/PnL scoring |
 | `prediction_cache.py` | Feature cache with 48h TTL for expensive API calls |
-| `data/nowcast_fetcher.py` | GDPNow + CPI nowcast with FRED fallbacks |
+| `data/official_releases.py` | Original BLS/FOMC source parsing, process cache and offline CPI dataset validation |
+| `data/nowcast_fetcher.py` | Existing GDP/annual CPI fetching plus explicit monthly target metadata |
 | `data/fedwatch_fetcher.py` | FedWatch probabilities with Kalshi fallback |
 | `data/consensus_fetcher.py` | Consensus estimates for macro indicators |
 | `data/fed_statement_fetcher.py` | FOMC statement text scraping + local cache |
@@ -141,11 +136,16 @@ Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut
 | `bayesian/train_economics_v2.R` | v2/v3 training (32→15 features, distributional outcome) |
 | `bayesian/export_posterior_v2.R` | v2/v3 export (un-standardizes coefficients, sigma_regimes) |
 | `bayesian/train_economics_v3.R` | v3 training (treedepth=14, adapt_delta=0.97) |
-| `bayesian/train_cpi_model.R` | Per-indicator CPI model (K=1, 6 features) |
+| `bayesian/train_economics_cpi.R` | Original monthly CPI model input path (K=1, 6 features), no revised-index labels |
+| `bayesian/cpi_original_releases.R` | Shared Python source validation and exact previous-month data preparation |
+| `bayesian/export_posterior_cpi.R` | Target, source-digest and feature-vintage metadata export |
 
-## Trained Bayesian Experts
+## Historical Bayesian Experts
 
-### v1 (Production)
+The labels and metrics below describe existing artifacts; they do not override
+the CPI/Fed compatibility checks above or establish the current registry state.
+
+### v1 (Historical production label)
 
 | Metric | Value |
 |--------|-------|
@@ -172,7 +172,7 @@ Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut
 | Sigma | Regime 1: 6.15 (high var) vs Regime 2: 1.63 (low var) |
 | Transition | [[0.987, 0.013], [0.008, 0.992]] |
 
-### v3 (Staging)
+### v3 (Historical staging label)
 
 | Metric | Value |
 |--------|-------|

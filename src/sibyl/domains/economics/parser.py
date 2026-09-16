@@ -3,7 +3,7 @@ Economics contract ID parser for Kalshi prediction markets.
 
 Parses Kalshi economics contract IDs across four categories:
 
-1. CPI:          KXCPI-{YYMM}           e.g., KXCPI-26FEB
+1. CPI:          KXCPI-{YYMON}-T{X}     e.g., KXCPI-26FEB-T0.3
 2. Rate cuts:    KXRATECUTCOUNT-{DATE}   e.g., KXRATECUTCOUNT-26DEC31
 3. GDP:          KXGDP-{YYQ}            e.g., KXGDP-26Q1
 4. Payrolls:     KXPAYROLLS-{YYMM}      e.g., KXPAYROLLS-26FEB
@@ -15,8 +15,8 @@ Usage:
     from sibyl.domains.economics.parser import EconomicsContractParser
 
     parser = EconomicsContractParser()
-    if parser.can_handle("KXCPI-26FEB"):
-        meta = parser.parse("KXCPI-26FEB")
+    if parser.can_handle("KXCPI-26FEB-T0.3"):
+        meta = parser.parse("KXCPI-26FEB-T0.3")
         print(meta.contract_type)  # "cpi"
         print(meta.extra["indicator"])  # "CPI"
 """

@@ -431,7 +431,7 @@ class TestGDPWithLeadingIndicators:
 # -- Phase 2C: Breakeven/CPINow wired into CPI model -------------------------
 
 
-class TestCPIWithInflationExpectations:
+class TestAnnualCPIWithInflationExpectations:
     def test_high_breakeven_raises_cpi(self, model):
         """High breakeven 10Y → higher CPI expectation."""
         macro_low = _make_macro()
@@ -450,7 +450,7 @@ class TestCPIWithInflationExpectations:
             }
         )
 
-        meta = _make_meta("CPI")
+        meta = _make_meta("CPI_MAX_YOY", year=2026, threshold=3.0, direction="above")
 
         prob_low = model.predict("KXTEST", meta, macro=macro_low, as_of=_AS_OF)
         prob_high = model.predict("KXTEST", meta, macro=macro_high, as_of=_AS_OF)
@@ -460,7 +460,7 @@ class TestCPIWithInflationExpectations:
     def test_cpinow_high_raises_prob(self, model):
         """High CPI nowcast → higher CPI probability."""
         macro = _make_macro()
-        meta = _make_meta("CPI")
+        meta = _make_meta("CPI_MAX_YOY", year=2026, threshold=3.0, direction="above")
 
         prob_low = model.predict(
             "KXTEST",
@@ -489,7 +489,7 @@ class TestCPIWithInflationExpectations:
         cpi_vals = [290.0 + i * 0.5 for i in range(n)]
         macro["CPIAUCSL"] = pd.DataFrame({"timestamp": ts, "value": cpi_vals})
 
-        meta = _make_meta("CPI")
+        meta = _make_meta("CPI_MAX_YOY", year=2026, threshold=3.0, direction="above")
         result = model.predict_full("KXTEST", meta, macro=macro, as_of=_AS_OF)
         features = result["features"]
 
@@ -598,7 +598,7 @@ class TestFeatureCounts:
         ``test_train_serve_feature_contract.py``).
         """
         names = extractor.feature_names()
-        assert len(names) == 85
+        assert len(names) == 88
 
     def test_new_fmp_features_present(self, extractor):
         names = extractor.feature_names()
@@ -616,7 +616,7 @@ class TestFeatureCounts:
             macro=None,
             as_of=_AS_OF,
         )
-        assert len(features) == 85
+        assert len(features) == 88
         assert "fmp_defensive_rotation" in features
         assert "fmp_sector_dispersion" in features
         assert "equity_earnings_beat_ratio" in features

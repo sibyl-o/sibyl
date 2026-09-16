@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sibyl.domains.economics.parser import EconomicsContractParser
@@ -43,6 +43,8 @@ class EconomicsBacktestEvent:
     event_date: datetime
     market_mid_cents: int = 50  # Default 50/50 if no market data
     description: str = ""
+    source_url: str = ""
+    target_contract: str = ""
 
 
 @dataclass
@@ -171,7 +173,7 @@ class EconomicsBacktester:
     ) -> EconomicsBacktestTrade | None:
         """Evaluate a single event against the model."""
         parsed = self._parser.parse(event.contract_id)
-        if parsed is None:
+        if parsed is None or parsed.extra.get("target_error"):
             logger.debug("Cannot parse: %s", event.contract_id)
             return None
 
@@ -183,9 +185,16 @@ class EconomicsBacktester:
                 **context,
             )
             model_prob = prediction.get("probability", 0.5)
+            if (
+                prediction.get("refusal_reason")
+                or not isinstance(model_prob, (int, float))
+                or not math.isfinite(model_prob)
+                or not 0 <= model_prob <= 1
+            ):
+                return None
         except Exception as e:
             logger.debug("Prediction failed for %s: %s", event.contract_id, e)
-            model_prob = 0.5
+            return None
 
         market_prob = event.market_mid_cents / 100.0
         model_cents = model_prob * 100.0
@@ -320,111 +329,77 @@ class EconomicsBacktester:
             yy = dt.year % 100
             mon = month_map[dt.month]
 
-            # Generate HOLD contract — settled YES when action == "hold"
-            hold_ticker = f"KXFEDDECISION-{yy}{mon}-H0"
-            events.append(
-                EconomicsBacktestEvent(
-                    contract_id=hold_ticker,
-                    outcome=1 if action == "hold" else 0,
-                    event_date=dt,
-                    description=desc,
-                )
+            from sibyl.domains.economics.targets import (
+                FED_CATEGORIES,
+                FED_DELTA_TARGET,
+                fed_decision_matches,
             )
 
-            # Generate CUT contracts if applicable
-            if action == "cut":
-                cut_n = bps // 25
-                cut_ticker = f"KXFEDDECISION-{yy}{mon}-C{cut_n}"
+            delta = -bps if action == "cut" else bps
+            for category in FED_CATEGORIES:
                 events.append(
                     EconomicsBacktestEvent(
-                        contract_id=cut_ticker,
-                        outcome=1,
+                        contract_id=f"KXFEDDECISION-{yy}{mon}-{category}",
+                        outcome=int(fed_decision_matches(category, delta)),
                         event_date=dt,
-                        description=f"{desc} (cut {bps}bp)",
+                        description=desc,
+                        source_url="https://www.federalreserve.gov/newsevents/pressreleases/monetary"
+                        + date_str.replace("-", "")
+                        + "a.htm",
+                        target_contract=FED_DELTA_TARGET,
                     )
                 )
 
         return events
 
     @staticmethod
-    def generate_cpi_events() -> list[EconomicsBacktestEvent]:
-        """Generate historical CPI release events (2024-2025).
+    def generate_cpi_events(releases=None, *, thresholds=None) -> list[EconomicsBacktestEvent]:
+        """Generate strict monthly CPI outcomes only from original release evidence.
 
-        Uses threshold contracts: KXCPI-YYMM-T{X} settles YES if CPI YoY >= X%.
-        Actual CPI YoY values sourced from BLS.
+        No built-in annual/revised history is relabeled. The default 50-cent
+        price is an explicit simulation placeholder, not a historical quote and
+        never a function of the realized outcome. Original labels alone do not
+        establish point-in-time macro features for an OOS performance claim.
         """
-        # (release_date, report_month, actual_yoy_pct, description)
-        # report_month is the month the CPI data covers, NOT the release month.
-        # CPI released in month X reports month (X-1) data.
-        cpi_history = [
-            ("2024-01-11", "DEC", 3.1, "Dec 2023 CPI: 3.1% YoY"),
-            ("2024-02-13", "JAN", 3.2, "Jan 2024 CPI: 3.2% YoY"),
-            ("2024-03-12", "FEB", 3.5, "Feb 2024 CPI: 3.5% YoY"),
-            ("2024-04-10", "MAR", 3.5, "Mar 2024 CPI: 3.5% YoY"),
-            ("2024-05-15", "APR", 3.4, "Apr 2024 CPI: 3.4% YoY"),
-            ("2024-06-12", "MAY", 3.3, "May 2024 CPI: 3.3% YoY"),
-            ("2024-07-11", "JUN", 3.0, "Jun 2024 CPI: 3.0% YoY"),
-            ("2024-08-14", "JUL", 2.9, "Jul 2024 CPI: 2.9% YoY"),
-            ("2024-09-11", "AUG", 2.5, "Aug 2024 CPI: 2.5% YoY"),
-            ("2024-10-10", "SEP", 2.4, "Sep 2024 CPI: 2.4% YoY"),
-            ("2024-11-13", "OCT", 2.6, "Oct 2024 CPI: 2.6% YoY"),
-            ("2024-12-11", "NOV", 2.7, "Nov 2024 CPI: 2.7% YoY"),
-            ("2025-01-15", "DEC", 2.9, "Dec 2024 CPI: 2.9% YoY"),
-            ("2025-02-12", "JAN", 3.0, "Jan 2025 CPI: 3.0% YoY"),
-            ("2025-03-12", "FEB", 2.8, "Feb 2025 CPI: 2.8% YoY"),
-        ]
+        from sibyl.domains.economics.data.official_releases import validate_cpi_release
+        from sibyl.domains.economics.targets import CPI_MOM_TARGET, cpi_matches
 
-        # Standard Kalshi CPI thresholds
-        thresholds = [2.0, 2.5, 3.0, 3.5, 4.0]
-
-        # Month abbreviation to number for year offset calculation
-        _month_num = {
-            "JAN": 1,
-            "FEB": 2,
-            "MAR": 3,
-            "APR": 4,
-            "MAY": 5,
-            "JUN": 6,
-            "JUL": 7,
-            "AUG": 8,
-            "SEP": 9,
-            "OCT": 10,
-            "NOV": 11,
-            "DEC": 12,
-        }
-
-        events: list[EconomicsBacktestEvent] = []
-        for date_str, month, actual, desc in cpi_history:
-            dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=UTC)
-            # Use the report month's year, not the release date year.
-            # When report_month (e.g. DEC) > release month (e.g. JAN),
-            # the report is from the previous year.
-            report_month_num = _month_num[month]
-            report_year = dt.year if report_month_num <= dt.month else dt.year - 1
-            yy = report_year % 100
-
-            for thresh in thresholds:
-                ticker = f"KXCPI-{yy}{month}-T{thresh}"
-                outcome = 1 if actual >= thresh else 0
-                # Market mid: higher for lower thresholds (more likely YES)
-                if actual - thresh > 0.5:
-                    mid = 85
-                elif actual - thresh > 0:
-                    mid = 65
-                elif actual - thresh > -0.3:
-                    mid = 40
-                else:
-                    mid = 15
+        if thresholds is None:
+            thresholds = [-0.1, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5]
+        months = (
+            "JAN",
+            "FEB",
+            "MAR",
+            "APR",
+            "MAY",
+            "JUN",
+            "JUL",
+            "AUG",
+            "SEP",
+            "OCT",
+            "NOV",
+            "DEC",
+        )
+        events = []
+        for record in releases or []:
+            release = validate_cpi_release(record)
+            for threshold in thresholds:
                 events.append(
                     EconomicsBacktestEvent(
-                        contract_id=ticker,
-                        outcome=outcome,
-                        event_date=dt,
-                        market_mid_cents=mid,
-                        description=f"{desc} (>={thresh}%?)",
+                        contract_id=(
+                            f"KXCPI-{release.year % 100:02d}"
+                            f"{months[release.month - 1]}-T{threshold}"
+                        ),
+                        outcome=int(cpi_matches(threshold, release.value)),
+                        event_date=release.published_at - timedelta(seconds=1),
+                        description=(
+                            f"Original monthly CPI {release.value:.1f}%, "
+                            f"strictly above {threshold}%"
+                        ),
+                        source_url=release.source_url,
+                        target_contract=CPI_MOM_TARGET,
                     )
                 )
-
         return events
 
     @staticmethod

@@ -8,13 +8,15 @@ cache is process-local: successful immutable records are reused; misses retry.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import urljoin
 
 import httpx
@@ -141,18 +143,16 @@ def parse_cpi_release(html: str, source_url: str, year: int, month: int) -> CPIR
     headlines = re.findall(
         r"The Consumer Price Index for All Urban Consumers \(CPI-U\)\s+"
         r"(?:(increased|rose|decreased|declined|fell)\s+(\d+\.\d)\s+percent|was (unchanged))"
-        r"\s+(?:on a seasonally adjusted basis in|in)\s+([A-Za-z]+)",
+        r"\s+(?:on a seasonally adjusted basis in\s+([A-Za-z]+)|"
+        r"in\s+([A-Za-z]+),?\s+on a seasonally adjusted basis)",
         text,
         re.I,
     )
     if len(headlines) != 1:
         return None
-    action, number, unchanged, reference_month = headlines[0]
+    action, number, unchanged, month_before, month_after = headlines[0]
+    reference_month = month_before or month_after
     if reference_month.lower() != _MONTHS[month - 1].lower():
-        return None
-    # The alternative word order must still explicitly identify seasonal adjustment.
-    headline_start = text.find("The Consumer Price Index for All Urban Consumers")
-    if "seasonally adjusted" not in text[headline_start : headline_start + 350].lower():
         return None
     value = 0.0 if unchanged else float(number)
     if action.lower() in {"decreased", "declined", "fell"}:
@@ -270,3 +270,67 @@ class OfficialReleaseProvider:
     def fed(self, meeting: date) -> FedDecisionRelease | None:
         url = _fed_url(meeting)
         return self._read(("FED", meeting), lambda: parse_fed_release(self._get(url), url, meeting))
+
+
+def validate_cpi_release(release: CPIRelease) -> CPIRelease:
+    """Re-parse stored source evidence before it can become training/evaluation truth."""
+    parsed = parse_cpi_release(release.source_html, release.source_url, release.year, release.month)
+    if parsed is None or parsed != release:
+        raise ValueError("CPI record does not match its original BLS source evidence")
+    return parsed
+
+
+def load_cpi_releases(path: str | Path) -> list[CPIRelease]:
+    """Load JSON records with raw archived HTML and verify every declared field.
+
+    A target/provenance label alone is insufficient. Missing evidence, duplicate
+    periods, changed values, wrong hashes or corrected source pages fail closed.
+    """
+    records = json.loads(Path(path).read_text())
+    if not isinstance(records, list) or not records:
+        raise ValueError("Expected a nonempty list of original CPI release records")
+    releases = []
+    periods = set()
+    for row in records:
+        try:
+            if row["target_contract"] != CPI_MOM_TARGET:
+                raise ValueError("Incompatible CPI target")
+            release = CPIRelease(
+                year=row["year"],
+                month=row["month"],
+                value=row["value"],
+                published_at=datetime.fromisoformat(row["published_at"]),
+                source_url=row["source_url"],
+                content_sha256=row["content_sha256"],
+                source_html=row["source_html"],
+            )
+            validate_cpi_release(release)
+            period = (release.year, release.month)
+            if period in periods:
+                raise ValueError("Duplicate CPI reference period")
+            periods.add(period)
+            releases.append(release)
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError("Incomplete original CPI release evidence") from exc
+    return sorted(releases, key=lambda release: (release.year, release.month))
+
+
+def _main() -> None:
+    # Data validation only: the R trainer consumes this normalized output before
+    # loading/fitting a model. The module never trains, promotes or fetches here.
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Validate original CPI release evidence")
+    parser.add_argument("--validate", type=Path, required=True)
+    args = parser.parse_args()
+    rows = []
+    for release in load_cpi_releases(args.validate):
+        row = asdict(release)
+        row.pop("source_html")
+        row["published_at"] = release.published_at.isoformat()
+        rows.append(row)
+    print(json.dumps(rows))
+
+
+if __name__ == "__main__":
+    _main()

@@ -21,9 +21,12 @@ Cached with 1-hour TTL since the markets update intraday.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any
+
+from sibyl.domains.economics.targets import FED_CATEGORIES, FED_DELTA_TARGET
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,9 @@ class MeetingProbabilities:
     hike_25_prob: float  # P(25bp hike)
     any_cut_prob: float  # P(any cut) = 1 - hold - hike
     current_rate: float  # Current target rate midpoint
+    hike_gt25_prob: float = 0.0
+    event_ticker: str = ""
+    category_probabilities: dict[str, float] | None = None
 
 
 @dataclass
@@ -75,6 +81,17 @@ class FedWatchData:
             f["fedwatch_cut_prob"] = nm.any_cut_prob
         f["fedwatch_year_end_cuts"] = self.year_end_expected_cuts
         return f
+
+    def for_event(self, event_ticker: str) -> dict | None:
+        """Return a complete exact/tail prior for this one named meeting only."""
+        matches = [m for m in self.meetings if m.event_ticker == event_ticker]
+        if len(matches) != 1 or matches[0].category_probabilities is None:
+            return None
+        return {
+            "event_ticker": event_ticker,
+            "target_contract": FED_DELTA_TARGET,
+            "probabilities": dict(matches[0].category_probabilities),
+        }
 
 
 # DEAD (2026-06-04): ReadTimeouts server-side; CME's current API is OAuth-paid.
@@ -235,15 +252,19 @@ class FedWatchFetcher:
             if not markets:
                 return None
 
-            def _prob(m: dict) -> float:
+            def _prob(m: dict) -> float | None:
                 try:
-                    bid = float(m.get("yes_bid_dollars") or 0.0)
-                    ask = float(m.get("yes_ask_dollars") or 0.0)
-                    if bid > 0.0 and ask > 0.0:
-                        return (bid + ask) / 2.0
-                    return float(m.get("last_price_dollars") or 0.0)
-                except (TypeError, ValueError):
-                    return 0.0
+                    bid, ask = m.get("yes_bid_dollars"), m.get("yes_ask_dollars")
+                    if bid not in (None, "") and ask not in (None, ""):
+                        bid, ask = float(bid), float(ask)
+                        if not (math.isfinite(bid) and math.isfinite(ask) and 0 <= bid <= ask <= 1):
+                            return None
+                        if ask > 0:
+                            return (bid + ask) / 2
+                    value = float(m["last_price_dollars"])
+                    return value if math.isfinite(value) and 0 <= value <= 1 else None
+                except (KeyError, TypeError, ValueError):
+                    return None
 
             by_meeting: dict[str, dict[str, Any]] = {}
             for m in markets:
@@ -253,6 +274,12 @@ class FedWatchFetcher:
                     continue
                 suffix = tk.rsplit("-", 1)[-1]  # H0 / C25 / C26 / H25 / H26
                 d = by_meeting.setdefault(et, {"_close": m.get("close_time", "")})
+                if not et.startswith("KXFEDDECISION-") or tk != f"{et}-{suffix}":
+                    d["_invalid"] = True
+                    continue
+                if suffix not in FED_CATEGORIES or suffix in d:
+                    d["_invalid"] = True
+                    continue
                 d[suffix] = _prob(m)
                 if not d.get("_close"):
                     d["_close"] = m.get("close_time", "")
@@ -262,11 +289,17 @@ class FedWatchFetcher:
 
             meetings: list[MeetingProbabilities] = []
             for et, d in sorted(by_meeting.items(), key=lambda kv: kv[1].get("_close", "")):
-                hold = float(d.get("H0", 0.0))
-                cut25 = float(d.get("C25", 0.0))
-                cut50 = float(d.get("C26", 0.0))  # Kalshi "Cut >25bps" → 50bp slot
-                hike25 = float(d.get("H25", 0.0)) + float(d.get("H26", 0.0))
+                hold = float(d.get("H0") or 0.0)
+                cut25 = float(d.get("C25") or 0.0)
+                cut50 = float(d.get("C26") or 0.0)  # Legacy count proxy treats tail as 50bp.
+                hike25 = float(d.get("H25") or 0.0)
+                hike_gt25 = float(d.get("H26") or 0.0)
                 any_cut = max(0.0, min(1.0, cut25 + cut50))
+                categories = None
+                if not d.get("_invalid") and all(d.get(s) is not None for s in FED_CATEGORIES):
+                    total = sum(d[s] for s in FED_CATEGORIES)
+                    if total > 0:
+                        categories = {s: d[s] / total for s in FED_CATEGORIES}
                 meetings.append(
                     MeetingProbabilities(
                         meeting_date=et.replace("KXFEDDECISION-", ""),
@@ -276,6 +309,9 @@ class FedWatchFetcher:
                         hike_25_prob=hike25,
                         any_cut_prob=any_cut,
                         current_rate=0.0,  # not exposed by Kalshi; backfill from FRED if needed
+                        hike_gt25_prob=hike_gt25,
+                        event_ticker=et,
+                        category_probabilities=categories,
                     )
                 )
             if not meetings:

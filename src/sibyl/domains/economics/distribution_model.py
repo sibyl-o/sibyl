@@ -6,16 +6,16 @@ then prices ANY bracket via CDF.  This is the key upgrade — one model
 prices all brackets for a given indicator + release date.
 
 Distributions:
-    - CPI YoY%:      Normal(μ, σ)  — μ from nowcast, σ from historical forecast error
+    - CPI MoM%:      Normal(μ, σ)  — explicit monthly inputs; heuristic uncertainty
     - GDP QoQ%:      Normal(μ, σ)  — μ from GDPNow, σ from revision history
     - Payrolls (K):  Normal(μ, σ)  — heavier tails (payrolls are noisy)
     - Rate cuts:     Poisson(λ)    — count data (0, 1, 2, ... cuts)
 
 Usage:
     model = DistributionModel()
-    model.set_estimate("CPI", mu=3.2, sigma=0.15)
-    p = model.price_bracket("CPI", lower=3.0, upper=3.5)  # P(3.0 < CPI < 3.5)
-    p_above = model.price_above("CPI", 3.5)               # P(CPI > 3.5)
+    model.set_estimate("CPI", mu=0.2, sigma=0.12)
+    p = model.price_bracket("CPI", lower=0.15, upper=0.35)  # Latent monthly values
+    p_above = model.price_above("CPI", 0.35)              # Reported CPI > 0.3
 """
 
 from __future__ import annotations
@@ -41,10 +41,10 @@ class IndicatorDistribution:
             self.sigma = _DEFAULT_SIGMA.get(self.indicator, 0.5)
 
 
-# Historical forecast error standard deviations from BLS/BEA data.
-# These calibrate the width of the predictive distribution.
+# Baseline distribution widths. CPI is explicitly heuristic; no fit is claimed.
+# Other families retain their existing widths.
 _DEFAULT_SIGMA: dict[str, float] = {
-    "CPI": 0.12,  # CPI YoY% — typical forecast miss ~12bp
+    "CPI": 0.12,  # Monthly baseline width, heuristic; not a trained calibration claim.
     "GDP": 1.0,  # GDP QoQ% annualized — typical miss ~100bp
     "PAYROLLS": 80.0,  # NFP thousands — typical miss ~80K
     "RATE_CUTS": 0.8,  # Rate cut count — wide uncertainty
@@ -56,7 +56,7 @@ _DEFAULT_SIGMA: dict[str, float] = {
 # Default location estimates when no nowcast/consensus is available.
 # These are conservative — roughly the long-run average.
 _DEFAULT_MU: dict[str, float] = {
-    "CPI": 2.5,
+    "CPI": 0.2,
     "GDP": 2.0,
     "PAYROLLS": 175.0,
     "RATE_CUTS": 2.0,
@@ -152,19 +152,20 @@ class DistributionModel:
         sigma = _DEFAULT_SIGMA.get(indicator, 0.5)
 
         if indicator == "CPI":
-            # Priority: cpinow → consensus → prior_cpi_yoy
-            cpinow = features.get("cpinow_estimate", float("nan"))
-            if not math.isnan(cpinow):
+            # These names have explicit monthly semantics. Legacy annual and
+            # untyped consensus fields never enter KXCPI pricing.
+            cpinow = features.get("cpinow_mom_estimate", float("nan"))
+            if math.isfinite(cpinow):
                 mu = cpinow
                 sigma *= 0.7  # Nowcast reduces uncertainty
             else:
-                consensus = features.get("consensus_estimate", float("nan"))
-                if not math.isnan(consensus):
+                consensus = features.get("consensus_cpi_mom", float("nan"))
+                if math.isfinite(consensus):
                     mu = consensus
                     sigma *= 0.8
                 else:
-                    prior = features.get("prior_cpi_yoy", float("nan"))
-                    if not math.isnan(prior):
+                    prior = features.get("prior_cpi_mom", float("nan"))
+                    if math.isfinite(prior):
                         mu = prior
 
         elif indicator == "GDP":
