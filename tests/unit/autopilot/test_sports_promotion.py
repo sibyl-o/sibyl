@@ -138,10 +138,12 @@ def _make_entry(
     n_val: int = 500,
     features: dict[str, float] | None = None,
 ) -> ModelEntry:
-    """Create a temp model dir with a dummy artifact + a registry entry."""
+    """Create a temp model dir with the serving bundle's files + a registry entry."""
     mdir = tmp_path / "models" / model_id
     mdir.mkdir(parents=True, exist_ok=True)
-    (mdir / "win_prob_model.json").write_text(json.dumps({"dummy": True}))
+    for name in ("win_prob_model.json", "spread_model.json", "total_model.json"):
+        (mdir / name).write_text(json.dumps({"dummy": True}))
+    (mdir / "feature_names.json").write_text(json.dumps(list(features or {"f0": 1.0})))
     return ModelEntry(
         model_id=model_id,
         domain=domain,
@@ -163,6 +165,64 @@ def registry(tmp_path, monkeypatch) -> ModelRegistry:
     # isolate the ADR-025 min-incumbent-window threshold from the ambient env
     monkeypatch.delenv("SIBYL_SPORTS_MIN_INCUMBENT_LIVE_N", raising=False)
     return ModelRegistry(path=tmp_path / "models" / "registry.json")
+
+
+@pytest.mark.parametrize("domain", ["nfl", "nhl", "mlb"])
+@pytest.mark.parametrize(
+    "missing",
+    ["win_prob_model.json", "spread_model.json", "total_model.json", "feature_names.json"],
+)
+def test_incomplete_serve_bundle_cannot_promote(tmp_path, registry, domain, missing):
+    """A metric winner must not displace production with an unloadable bundle."""
+    from pathlib import Path
+
+    prod = _make_entry(tmp_path, f"{domain}_prod", domain, "production", PROD)
+    cand = _make_entry(
+        tmp_path,
+        f"{domain}_partial",
+        domain,
+        "experimental",
+        {"win_accuracy": 0.60, "win_auc": 0.61, "win_brier": 0.23},
+    )
+    bundle = Path(cand.path)
+    for name in (
+        "win_prob_model.json",
+        "spread_model.json",
+        "total_model.json",
+        "feature_names.json",
+    ):
+        (bundle / name).write_text("[]" if name == "feature_names.json" else "{}")
+    (bundle / missing).unlink()
+    # Metadata and an experimental multi-target file cannot substitute for the
+    # three independent heads required by each sports PredictionModel.load.
+    (bundle / "metadata.json").write_text("{}")
+    (bundle / "multi_target_model.json").write_text("{}")
+    registry.register(prod)
+    registry.register(cand)
+
+    result = auto_promote_domain(
+        domain,
+        candidate_id=cand.model_id,
+        registry=registry,
+        incumbent_live_counter=_counter(999),
+    )
+    assert result.promote is False
+    assert "artifacts" in result.reason
+    assert registry.get_production(domain).model_id == prod.model_id
+
+
+def test_empty_head_cannot_promote(tmp_path, registry):
+    from pathlib import Path
+
+    cand = _make_entry(tmp_path, "nfl_partial", "nfl", "experimental", PROD)
+    bundle = Path(cand.path)
+    (bundle / "spread_model.json").write_text("")
+    (bundle / "total_model.json").write_text("{}")
+    (bundle / "feature_names.json").write_text('["f0"]')
+    registry.register(cand)
+    result = auto_promote_domain("nfl", candidate_id=cand.model_id, registry=registry)
+    assert result.promote is False
+    assert "artifacts" in result.reason
 
 
 def test_auto_promote_flips_production(tmp_path, registry) -> None:

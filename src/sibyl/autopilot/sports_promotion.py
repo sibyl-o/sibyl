@@ -268,15 +268,25 @@ def evaluate_sports_promotion(
 
 
 def _artifacts_ok(entry: ModelEntry) -> bool:
-    """True iff the candidate's model dir exists and holds at least one model
-    artifact — a half-written / cleaned-up dir must never be promotable."""
+    """Require the complete nonempty bundle the sports serving loaders read.
+
+    A metadata/feature JSON or a research-only multi-target model is not a
+    substitute for the three separate heads. This checks completeness, not
+    XGBoost deserialization or feature-schema compatibility.
+    """
     path = getattr(entry, "path", None) or getattr(entry, "model_dir", None)
     if not path:
         return False
     p = Path(path)
     if not p.is_dir():
         return False
-    return any(p.glob("*model*.json")) or any(p.glob("*.json"))
+    required = (
+        "win_prob_model.json",
+        "spread_model.json",
+        "total_model.json",
+        "feature_names.json",
+    )
+    return all((p / name).is_file() and (p / name).stat().st_size > 0 for name in required)
 
 
 def _feature_names(entry: ModelEntry | None) -> set[str]:

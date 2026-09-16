@@ -507,7 +507,8 @@ class MLBPredictionModel(PredictionModel):
                     self._starvation_warned_count += 1
                     extracted = False
                 else:
-                    home_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
+                    raw_home_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
+                    home_win_prob = raw_home_win_prob
                     home_spread = float(self._spread_model.predict(X)[0])
                     total_runs = float(self._total_model.predict(X)[0])
             except Exception:
@@ -579,12 +580,16 @@ class MLBPredictionModel(PredictionModel):
         if self.calibration_tracker is not None:
             prob = self.calibration_tracker.adjusted_prob(prob)
 
-        # Conformal prediction interval from Venn-ABERS
+        # VA was fitted on raw home-win classifier scores, independently of
+        # beta calibration. Only win contracts share that target; an away
+        # contract needs the complemented interval with swapped endpoints.
         prob_lower = None
         prob_upper = None
-        if self._venn_abers is not None:
+        if extracted and self._venn_abers is not None and metadata.contract_type == "win":
             try:
-                prob_lower, prob_upper = self._venn_abers.predict_interval(prob)
+                prob_lower, prob_upper = self._venn_abers.predict_interval(raw_home_win_prob)
+                if metadata.extra.get("is_home") is False:
+                    prob_lower, prob_upper = 1.0 - prob_upper, 1.0 - prob_lower
             except Exception:
                 logger.debug("Venn-ABERS interval failed", exc_info=True)
 
@@ -654,7 +659,9 @@ class MLBPredictionModel(PredictionModel):
             Probability (0.01-0.99) clamped to avoid extremes.
         """
         if contract_type == "win":
-            raw = home_win_prob
+            # KXMLBGAME lists a contract for each team. Legacy/backtest win
+            # metadata omits is_home and denotes the home-team target.
+            raw = 1.0 - home_win_prob if extra.get("is_home") is False else home_win_prob
 
         elif contract_type == "spread":
             # P(home covers line): home_spread > line
