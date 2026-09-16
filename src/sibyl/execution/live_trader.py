@@ -593,9 +593,10 @@ class SettlementBatch(list[SettlementItem]):
     "Settled wrong" had become "never settled".
     """
 
-    def __init__(self, items: Any = (), *, pending: Any = ()) -> None:
+    def __init__(self, items: Any = (), *, pending: Any = (), provenance: Any = None) -> None:
         super().__init__(items)
         self.pending: frozenset[str] = frozenset(str(c) for c in pending)
+        self.provenance: dict[str, dict[str, Any]] = dict(provenance or {})
 
 
 def settlement_pending_ids(settlements: Any) -> frozenset[str]:
@@ -4456,6 +4457,7 @@ class LiveTrader:
             # not a ladder-density-dependent boundary reconstruction.
             contract_id, favorable = _settlement_item[0], _settlement_item[1]
             realized_value = _settlement_item[2] if len(_settlement_item) > 2 else None
+            settlement_proof = getattr(settlements, "provenance", {}).get(contract_id, {})
             # Futures settle to a PRICE, not a binary 0/100¢ payout. record_settlement
             # deliberately rejects BUY/SELL, so the binary settle path below would leave
             # the tracker position open (drift at expiry) while the client drops it at a
@@ -4849,6 +4851,7 @@ class LiveTrader:
                             # derive-from-decision-price fabrication downstream.
                             cost_cents=_entry_fee,
                             realized_value=realized_value,
+                            realized_source=settlement_proof.get("realized_source"),
                             quantity=filled_qty if _entry_fee is not None else None,
                         )
                     )
@@ -5061,6 +5064,7 @@ class LiveTrader:
             cid = str(item[0])
             favorable = bool(item[1])
             realized_value = item[2] if len(item) > 2 else None
+            settlement_proof = getattr(settlements, "provenance", {}).get(cid, {})
             # Settle + publish PER LEDGER IDENTITY — one contract can hold open rows
             # from several (model, version) cohorts; each is its own scoreboard series.
             for ident in idents_by_cid.get(cid, []):
@@ -5078,6 +5082,11 @@ class LiveTrader:
                         outcome=favorable,
                         realized_value=realized_value,
                         settled_at=now,
+                        **(
+                            {"realized_source": settlement_proof["realized_source"]}
+                            if settlement_proof.get("realized_source")
+                            else {}
+                        ),
                     )
                 except Exception:
                     logger.warning(
@@ -5105,6 +5114,7 @@ class LiveTrader:
                         model_version=ident.get("model_version"),
                         regime_id=ident.get("regime_id"),
                         realized_value=realized_value,
+                        realized_source=settlement_proof.get("realized_source"),
                     )
                 )
                 n_published += 1

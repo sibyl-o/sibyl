@@ -22,6 +22,15 @@ exposure even when their target geometry is unsupported.
 Missing, corrected, delayed or ambiguous official releases remain pending;
 no-publication/cancelled-meeting contingency rules are not implemented.
 
+The settlement factory admits original CPI/FOMC records to `data/economics/original_releases`
+(override with `SIBYL_ECONOMICS_RELEASE_ARCHIVE`) before resolving. `data/release_archive.py`
+preserves the parsed HTML and checks it on reads; conflicting records cannot overwrite
+the first source. `realized_source` carries the compact source snapshot through both
+settlement paths and the ledger, using the shared nullable migration 068 from the
+weather draft. Source issuance checks the archive again even for cached observations.
+Keep this directory on retained storage; it is not automatically backed up or replicated.
+See [the source-lineage audit](../../../../docs/audits/2026-09-16-economics-source-lineage.md).
+
 Monthly CPI accepts only target/period/time-qualified nowcast or consensus data,
 or the previous original BLS monthly release. Existing Cleveland/FRED YoY
 fallbacks still serve annual consumers and cannot become monthly inputs. No

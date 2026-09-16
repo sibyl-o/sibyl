@@ -3259,7 +3259,15 @@ class TestWeatherForecastSettlement:
                 return list(rows)
 
             def mark_settled_forecasts(
-                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+                self,
+                *,
+                contract_id,
+                model_id,
+                model_version,
+                outcome,
+                realized_value,
+                settled_at,
+                realized_source=None,
             ):
                 settled.append((contract_id, model_id, model_version, outcome))
                 return 1
@@ -3489,7 +3497,9 @@ class TestWeatherForecastSettlement:
         assert trader._forecast_settle_pending["economics"] == {cid}
         assert settled == []
 
-    def test_real_economics_settler_pending_rows_survive_the_sweep_then_settle(self, monkeypatch):
+    def test_real_economics_settler_pending_rows_survive_the_sweep_then_settle(
+        self, monkeypatch, tmp_path
+    ):
         """Pending original Fed evidence survives repeated real consumer sweeps.
 
         Exercise the real provider's miss cache, then let the official statement
@@ -3536,8 +3546,11 @@ class TestWeatherForecastSettlement:
                 client=client,
                 monotonic=lambda: clock[0],
                 now=lambda: datetime(2026, 8, 1, tzinfo=UTC),
+                archive_dir=tmp_path / "releases",
             )
-            monkeypatch.setattr(official_releases, "OfficialReleaseProvider", lambda: provider)
+            monkeypatch.setattr(
+                official_releases, "OfficialReleaseProvider", lambda **kwargs: provider
+            )
             trader._contract_settler = factory._make_economics_settler()
 
             for _ in range(_FORECAST_DEAD_LETTER_MISSES + 2):

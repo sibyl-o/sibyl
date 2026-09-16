@@ -1376,25 +1376,21 @@ class TestEconomicsSettlerGDP:
         # 23517 -> 23635 = +0.5% QoQ ~= +2.02% annualized >= 1.5 -> YES
         assert settle({"KXGDP-26Q4-T1.5"})[0][:2] == ("KXGDP-26Q4-T1.5", True)
 
-    def test_fed_cut_realized_scalar_is_negative_bps(self, monkeypatch):
+    def test_fed_cut_realized_scalar_is_negative_bps(self, monkeypatch, tmp_path):
         """Fix-forward semantics lock (panel): a CUT's realized_value must be
         the SIGNED delta (-25.0), never a magnitude — settled rows are never
         rewritten, so a sign error would be baked into the ledger forever."""
-        from datetime import UTC, date, datetime
+        import httpx
 
-        from sibyl.domains.economics.data.official_releases import (
-            FedDecisionRelease,
-            OfficialReleaseProvider,
+        source = """<time>July 29, 2026</time><p>For release at 2:00 p.m. EDT</p>
+        <p>The Committee decided to lower the target range for the federal funds
+        rate by 1/4 percentage point.</p>"""
+        monkeypatch.setenv("SIBYL_ECONOMICS_RELEASE_ARCHIVE", str(tmp_path / "releases"))
+        monkeypatch.setattr(
+            httpx,
+            "get",
+            lambda url, **kw: httpx.Response(200, text=source, request=httpx.Request("GET", url)),
         )
-
-        release = FedDecisionRelease(
-            date(2026, 7, 29),
-            -25,
-            datetime(2026, 7, 29, 18, tzinfo=UTC),
-            "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260729a.htm",
-            "0" * 64,
-        )
-        monkeypatch.setattr(OfficialReleaseProvider, "fed", lambda *args: release)
         self._pin_today(monkeypatch, 2026, 8, 5)
         # The official decision, not DFF, supplies the signed -25bp scalar.
         macro = {

@@ -868,6 +868,10 @@ def _serialize_settlement(event: SettlementEvent) -> dict:
     # None so forecast/record-only events stay compact.
     if event.quantity is not None:
         payload["quantity"] = event.quantity
+    if event.weather_target is not None:
+        payload["weather_target"] = event.weather_target
+    if event.realized_source is not None:
+        payload["realized_source"] = event.realized_source
     return payload
 
 
@@ -911,6 +915,8 @@ def _deserialize_settlement(payload: dict) -> SettlementEvent:
         cost_cents=payload.get("cost_cents"),
         # ADR-021 #52-weather: absent in legacy/non-weather rows → None (dataclass default).
         realized_value=payload.get("realized_value"),
+        weather_target=payload.get("weather_target"),
+        realized_source=payload.get("realized_source"),
         # WS-3: absent in legacy rows → None; corrupt store bytes coerced to
         # None (panel backfill: the durable path must match the live guard).
         quantity=coerce_quantity(payload.get("quantity")),

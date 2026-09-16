@@ -4695,6 +4695,7 @@ def _make_economics_settler():
     RATECUTCOUNT retain their existing FRED paths; those proxies do not become
     evidence for the two original-release contracts.
     """
+    import os
     from datetime import UTC, datetime
 
     from sibyl.domains.economics.data.official_releases import OfficialReleaseProvider
@@ -4709,7 +4710,11 @@ def _make_economics_settler():
 
     parser = EconomicsContractParser()
     provider = MacroDataProvider()
-    official = OfficialReleaseProvider()
+    official = OfficialReleaseProvider(
+        archive_dir=os.environ.get(
+            "SIBYL_ECONOMICS_RELEASE_ARCHIVE", "data/economics/original_releases"
+        )
+    )
 
     def _monthly_levels(
         macro: Any, series_id: str, year: int, month: int
@@ -4886,6 +4891,9 @@ def _make_economics_settler():
                             continue
                         actual = release.value
                         outcome = cpi_matches(extra["threshold"], actual)
+                    # No original-release settlement without admitted durable source.
+                    proof = official.provenance(release)
+                    settlements.provenance[cid] = {"realized_source": proof}
                     settlements.append((cid, outcome, float(actual)))
                 except Exception:
                     logger.warning(

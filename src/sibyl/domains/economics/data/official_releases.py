@@ -2,7 +2,8 @@
 
 Unsupported wording, corrected releases and transport failures return unknown.
 No effective-rate or revised-index fallback is a settlement observation. The
-cache is process-local: successful immutable records are reused; misses retry.
+cache is process-local unless an archive directory is supplied. The settlement
+factory opts into durable original-source admission; misses remain retryable.
 """
 
 from __future__ import annotations
@@ -221,11 +222,33 @@ class OfficialReleaseProvider:
         client: httpx.Client | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        archive_dir: str | Path | None = None,
     ):
+        from sibyl.domains.economics.data.release_archive import ReleaseArchive
+
         self._client = client
         self._clock = monotonic
         self._now = now
         self._cache: dict[tuple, tuple[float, CPIRelease | FedDecisionRelease | None]] = {}
+        self._archive = ReleaseArchive(archive_dir) if archive_dir is not None else None
+        self._provenance: dict[tuple, dict] = {}
+
+    def provenance(self, release: CPIRelease | FedDecisionRelease) -> dict:
+        """Return only the source snapshot admitted by this archived provider."""
+        from sibyl.domains.economics.data.release_archive import identity_for
+
+        identity = identity_for(release)
+        cached = self._cache.get(identity)
+        if cached is None or cached[1] != release or identity not in self._provenance:
+            raise ValueError("Release has no admitted durable source evidence")
+        archived = self._archive.read(identity) if self._archive is not None else None
+        if (
+            archived is None
+            or archived.release != release
+            or archived.provenance() != self._provenance[identity]
+        ):
+            raise ValueError("Admitted original-release archive changed or disappeared")
+        return dict(self._provenance[identity])
 
     def _get(self, url: str) -> str:
         if self._client is not None:
@@ -240,11 +263,16 @@ class OfficialReleaseProvider:
     ) -> CPIRelease | FedDecisionRelease | None:
         cached = self._cache.get(key)
         if cached and (cached[1] is not None or self._clock() - cached[0] < 300):
-            return cached[1]
+            return cached[1] if cached[1] is None or cached[1].published_at <= self._now() else None
         try:
-            result = load()
+            archived = self._archive.read(key) if self._archive is not None else None
+            result = archived.release if archived is not None else load()
             if result is not None and result.published_at > self._now():
                 result = None
+            if result is not None and self._archive is not None:
+                archived = archived or self._archive.store(result, captured_at=self._now())
+                result = archived.release
+                self._provenance[key] = archived.provenance()
         except Exception:
             logger.warning("Official economics release unavailable for %s", key, exc_info=True)
             result = None
