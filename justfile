@@ -184,6 +184,10 @@ pre-push: check
     uv run python scripts/check_observability_pairs.py
     uv run python scripts/check_risk_pct_units.py
     uv run python scripts/check_civil_day_basis.py
+    # #2117: the deploy-side twin. It shipped in #2129 and was never wired into
+    # this recipe or CI, while deploy/README.md said it was — so 42 untokenized
+    # timers sat behind a gate nobody ran.
+    uv run python scripts/check_timer_timezones.py
     uv run python scripts/check_day_basis_declared.py --quiet
     # ADR-029 second clock: the ci.yml `tz-utc` job's file selection is
     # grep-derived, so the way it rots is by SHRINKING. This predicate is

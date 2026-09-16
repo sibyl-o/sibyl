@@ -69,21 +69,223 @@ class TestItAcceptsTheCorrectForms:
         assert not contradicting
 
 
-class TestItDoesNotFlagWhatItCannotMisplace:
-    def test_a_unit_with_no_time_of_day_is_ignored(self, tmp_path):
-        """`OnCalendar=daily` carries no wall-clock rule to put in the wrong zone."""
-        _timer(tmp_path, "f.timer", "# UTC somewhere in here\n[Timer]\nOnCalendar=daily\n")
+class TestEveryOnCalendarNamesAZone:
+    """#2117 inverted the rule this class used to assert. The old contract
+    excused any spec with no `H:MM` in it, which is how 17 of the 42 untokenized
+    units — every `hourly`, every `*:0/N`, and `daily` — stayed invisible to
+    their own gate for ten days."""
+
+    def test_daily_shorthand_is_a_finding(self, tmp_path):
+        """`daily` IS `*-*-* 00:00:00`: a civil-day boundary, read host-local."""
+        _timer(tmp_path, "f.timer", "[Timer]\nOnCalendar=daily\n")
+        missing, _ = mod.scan(tmp_path)
+        assert [e["unit"] for e in missing] == ["f.timer"]
+
+    def test_hourly_shorthand_is_a_finding(self, tmp_path):
+        _timer(tmp_path, "h.timer", "[Timer]\nOnCalendar=hourly\n")
+        missing, _ = mod.scan(tmp_path)
+        assert [e["unit"] for e in missing] == ["h.timer"]
+
+    def test_a_bare_cadence_is_a_finding(self, tmp_path):
+        """A host-local cadence skips the hour DST repeats; it names a zone."""
+        _timer(tmp_path, "i.timer", "[Timer]\nOnCalendar=*:0/15\n")
+        missing, _ = mod.scan(tmp_path)
+        assert [e["unit"] for e in missing] == ["i.timer"]
+
+    @pytest.mark.parametrize("spec", ["daily America/New_York", "hourly UTC", "*:0/15 UTC"])
+    def test_a_zoned_shorthand_or_cadence_passes(self, tmp_path, spec):
+        """systemd 257 accepts a zone suffix on the shorthands — verified with
+        `systemd-analyze calendar` on gmk before this rule was written, because
+        a gate demanding a syntax the target systemd rejects is worse than none."""
+        _timer(tmp_path, "j.timer", f"[Timer]\nOnCalendar={spec}\n")
         missing, contradicting = mod.scan(tmp_path)
         assert not missing and not contradicting
 
     def test_a_unit_claiming_nothing_is_not_a_contradiction(self, tmp_path):
-        """It lacks a zone, but nothing in it disagrees — that is the --strict
-        set, not the shipped defect. Conflating them would make the gate fire on
-        94 units and get bypassed."""
+        """It lacks a zone, but nothing in it disagrees. Both fail now, but they
+        stay separate findings: only `missing` is baselineable."""
         _timer(tmp_path, "g.timer", "[Timer]\nOnCalendar=*-*-* 03:00:00\n")
         missing, contradicting = mod.scan(tmp_path)
         assert [e["unit"] for e in missing] == ["g.timer"]
         assert not contradicting
+
+
+class TestItReadsBothHalvesOfAUnit:
+    """Three units carried their UTC claim in the `.service` Description and
+    nowhere else, invisible to a checker that globs `*.timer`."""
+
+    def test_a_UTC_claim_in_the_paired_service_is_found(self, tmp_path):
+        _timer(tmp_path, "k.timer", "[Timer]\nOnCalendar=*-*-* 10:30:00 America/New_York\n")
+        (tmp_path / "k.service").write_text(
+            "[Unit]\nDescription=daily lessons synthesizer (10:30 UTC)\n"
+        )
+        _, contradicting = mod.scan(tmp_path)
+        assert [e["unit"] for e in contradicting] == ["k.timer"]
+        assert contradicting[0]["claims"] == "UTC"
+
+    def test_the_service_named_by_Unit_is_the_one_read(self, tmp_path):
+        """`Unit=` wins over the basename; several timers drive a service whose
+        name is not their own."""
+        _timer(
+            tmp_path,
+            "l.timer",
+            "[Timer]\nOnCalendar=*-*-* 10:30:00 America/New_York\nUnit=other.service\n",
+        )
+        (tmp_path / "l.service").write_text("[Unit]\nDescription=innocent\n")
+        (tmp_path / "other.service").write_text("[Unit]\nDescription=runs at 10:30 UTC\n")
+        _, contradicting = mod.scan(tmp_path)
+        assert [e["unit"] for e in contradicting] == ["l.timer"]
+
+    def test_an_agreeing_service_passes(self, tmp_path):
+        _timer(tmp_path, "m.timer", "[Timer]\nOnCalendar=*-*-* 10:30:00 America/New_York\n")
+        (tmp_path / "m.service").write_text("[Unit]\nDescription=synthesizer (10:30 ET)\n")
+        missing, contradicting = mod.scan(tmp_path)
+        assert not missing and not contradicting
+
+    def test_a_missing_service_is_not_an_error(self, tmp_path):
+        _timer(tmp_path, "n.timer", "[Timer]\nOnCalendar=*-*-* 10:30:00 America/New_York\n")
+        missing, contradicting = mod.scan(tmp_path)
+        assert not missing and not contradicting
+
+
+class TestTheRatchet:
+    """A baseline of content fingerprints, not an allowlist of names."""
+
+    def test_a_recorded_site_does_not_fail(self, tmp_path):
+        _timer(tmp_path, "o.timer", "[Timer]\nOnCalendar=*-*-* 03:00:00\n")
+        missing, _ = mod.scan(tmp_path)
+        fp = missing[0]["fps"]["*-*-* 03:00:00"]
+        base = tmp_path / "base.txt"
+        base.write_text(f"# recorded\n{fp}\n")
+        assert mod.main(["--root", str(tmp_path), "--baseline", str(base)]) == 0
+
+    def test_an_unrecorded_site_fails(self, tmp_path):
+        _timer(tmp_path, "p.timer", "[Timer]\nOnCalendar=*-*-* 03:00:00\n")
+        base = tmp_path / "base.txt"
+        base.write_text("# empty\n")
+        assert mod.main(["--root", str(tmp_path), "--baseline", str(base)]) == 2
+
+    def test_renaming_the_unit_does_not_carry_the_waiver(self, tmp_path):
+        """The fingerprint binds the FILE, so a rename is a new site and fails.
+        That is what separates a ratchet from an allowlist of names."""
+        _timer(tmp_path, "q.timer", "[Timer]\nOnCalendar=*-*-* 03:00:00\n")
+        missing, _ = mod.scan(tmp_path)
+        fp = missing[0]["fps"]["*-*-* 03:00:00"]
+        (tmp_path / "q.timer").rename(tmp_path / "q-renamed.timer")
+        base = tmp_path / "base.txt"
+        base.write_text(f"{fp}\n")
+        assert mod.main(["--root", str(tmp_path), "--baseline", str(base)]) == 2
+
+    def test_changing_the_spec_does_not_carry_the_waiver(self, tmp_path):
+        """A recorded site cannot be reworded out of the baseline: changing the
+        spec makes a new fingerprint, which fails as new."""
+        p = _timer(tmp_path, "r.timer", "[Timer]\nOnCalendar=*-*-* 03:00:00\n")
+        missing, _ = mod.scan(tmp_path)
+        fp = missing[0]["fps"]["*-*-* 03:00:00"]
+        p.write_text("[Timer]\nOnCalendar=*-*-* 04:00:00\n")
+        base = tmp_path / "base.txt"
+        base.write_text(f"{fp}\n")
+        assert mod.main(["--root", str(tmp_path), "--baseline", str(base)]) == 2
+
+    def test_a_comment_above_a_recorded_site_does_not_rotate_it(self, tmp_path):
+        """Identity is rule+file+spec, never path:line."""
+        p = _timer(tmp_path, "s.timer", "[Timer]\nOnCalendar=*-*-* 03:00:00\n")
+        missing, _ = mod.scan(tmp_path)
+        fp = missing[0]["fps"]["*-*-* 03:00:00"]
+        p.write_text("# a new explanatory comment\n[Timer]\nOnCalendar=*-*-* 03:00:00\n")
+        base = tmp_path / "base.txt"
+        base.write_text(f"{fp}\n")
+        assert mod.main(["--root", str(tmp_path), "--baseline", str(base)]) == 0
+
+    def test_two_units_with_the_same_spec_are_two_entries(self, tmp_path):
+        """Fingerprinting the spec text alone would let one waiver cover both."""
+        _timer(tmp_path, "t1.timer", "[Timer]\nOnCalendar=hourly\n")
+        _timer(tmp_path, "t2.timer", "[Timer]\nOnCalendar=hourly\n")
+        missing, _ = mod.scan(tmp_path)
+        fps = {fp for e in missing for fp in e["fps"].values()}
+        assert len(fps) == 2
+        base = tmp_path / "base.txt"
+        base.write_text(f"{sorted(fps)[0]}\n")
+        assert mod.main(["--root", str(tmp_path), "--baseline", str(base)]) == 2
+
+    def test_a_contradiction_is_never_baselineable(self, tmp_path):
+        """The ratchet bounds the missing-zone inventory only. A unit that
+        documents a zone its schedule does not is always a hard fail."""
+        p = _timer(tmp_path, "u.timer", "# 21:45 UTC\n[Timer]\nOnCalendar=*-*-* 21:45:00\n")
+        missing, contradicting = mod.scan(tmp_path)
+        assert contradicting and not missing
+        base = tmp_path / "base.txt"
+        base.write_text(mod.fingerprint("missing-zone", str(p), "*-*-* 21:45:00") + "\n")
+        assert mod.main(["--root", str(tmp_path), "--baseline", str(base)]) == 2
+
+    def test_a_missing_baseline_file_fails_closed(self, tmp_path):
+        """Deleting the file is how a ratchet is made to stop ratcheting. An
+        absent baseline records nothing, so every site reads as new."""
+        _timer(tmp_path, "v.timer", "[Timer]\nOnCalendar=*-*-* 03:00:00\n")
+        assert mod.load_baseline(tmp_path / "nope.txt") == set()
+        assert mod.main(["--root", str(tmp_path), "--baseline", str(tmp_path / "nope.txt")]) == 2
+
+    def test_emit_baseline_prints_the_live_fingerprints_and_exits_0(self, tmp_path, capsys):
+        _timer(tmp_path, "w.timer", "[Timer]\nOnCalendar=hourly\n")
+        assert mod.main(["--root", str(tmp_path), "--emit-baseline"]) == 0
+        out = capsys.readouterr().out
+        missing, _ = mod.scan(tmp_path)
+        assert missing[0]["fps"]["hourly"] in out
+
+    def test_a_bare_spec_beside_a_prose_zone_is_reported_as_a_contradiction(self, tmp_path):
+        """Not as `missing`, and therefore NOT baselineable.
+
+        `missing` and `contradicting` turn out to be mutually exclusive per unit:
+        a bare spec is routed to `conflicts` whenever the file names ANY zone in
+        prose, and when it names none there is nothing for a zoned spec to
+        contradict. So the stricter classification wins, which is the safe
+        direction — a bare spec in a file that talks about zones cannot be
+        waived into the baseline. Asserted here because it is not obvious from
+        either branch on its own, and because the `if unzoned:` in `scan` reads
+        like it is guarding a case that this invariant makes unreachable."""
+        _timer(
+            tmp_path,
+            "x.timer",
+            "# 21:45 UTC\n[Timer]\nOnCalendar=*-*-* 21:45:00 America/New_York\nOnCalendar=*:0/15\n",
+        )
+        missing, contradicting = mod.scan(tmp_path)
+        assert [e["unit"] for e in contradicting] == ["x.timer"]
+        assert missing == []
+        assert len(contradicting[0]["specs"]) == 2
+        base = tmp_path / "base.txt"
+        base.write_text("# nothing recorded\n")
+        assert mod.main(["--root", str(tmp_path), "--baseline", str(base)]) == 2
+
+    def test_several_bare_specs_in_one_unit_are_all_recorded(self, tmp_path):
+        """With no prose zone, every bare spec is its own fingerprint — waiving
+        one must not waive its siblings."""
+        _timer(
+            tmp_path,
+            "y.timer",
+            "[Timer]\nOnCalendar=*-*-* 03:00:00\nOnCalendar=*-*-* 04:00:00\n",
+        )
+        missing, contradicting = mod.scan(tmp_path)
+        assert not contradicting
+        assert len(missing) == 1 and len(missing[0]["fps"]) == 2
+        base = tmp_path / "base.txt"
+        base.write_text(missing[0]["fps"]["*-*-* 03:00:00"] + "\n")
+        assert mod.main(["--root", str(tmp_path), "--baseline", str(base)]) == 2
+
+
+class TestTheFleetItself:
+    """The gate is only real if it runs against the tree it ships with."""
+
+    def test_the_repo_has_no_untokenized_timer(self):
+        root = Path(__file__).resolve().parents[3] / "deploy"
+        missing, contradicting = mod.scan(root)
+        assert not missing, [e["unit"] for e in missing]
+        assert not contradicting, [e["unit"] for e in contradicting]
+
+    def test_the_shipped_baseline_is_empty(self):
+        """All 42 were fixed, not recorded. A non-empty baseline arriving without
+        a PR that explains it is the thing to notice."""
+        base = Path(__file__).resolve().parents[3] / "scripts" / "timer_zone_baseline.txt"
+        assert mod.load_baseline(base) == set()
 
 
 class TestTheExitContract:

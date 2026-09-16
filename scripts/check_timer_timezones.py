@@ -12,11 +12,59 @@ token, and 31 of those stated UTC in their own Description or comments.
 ``sibyl-paper-futures`` says "09:30 ET ≈ 14:30 UTC (ES regular cash session
 open)" and fires 14:30 ET — five hours after the open it exists to hit.
 
+Re-measured 2026-09-16 (#2117): **42** of 189 still carried no zone token — and
+the same 42 carried none at the moment #2129 merged, whose commit message read
+"every timer now names its zone — 189 of 189". It was never a regression; those
+42 were simply never covered, and this gate stayed green over them for ten days
+because the missing-zone finding sat behind ``--strict`` and nothing in
+``just pre-push`` or CI passed it. Presence is now checked BY DEFAULT.
+
 WHY A CHECK RATHER THAN A ONE-OFF SWEEP
     The comments were already right. Being right in prose is what failed — the
     same thing that made `model.py`'s "identical to training" and
     `sibyl-mtm-settle`'s "21:45 UTC" both false. A fix without a gate is one
     more comment.
+
+WHY PRESENCE IS NOT SHAPE-FILTERED
+    The 2026-09-05 version only treated a spec as ambiguous when a
+    ``\\d{1,2}:\\d{2}`` fell out of it, reasoning that a cadence has no
+    time-of-day to misplace. That let ``OnCalendar=daily`` through — which is
+    ``*-*-* 00:00:00``, a civil-day boundary and the most basis-sensitive spec
+    in the fleet — along with ``hourly`` and the whole ``*:0/N`` family.
+    Seventeen of the 42 were invisible for exactly that reason. The rule is now
+    unconditional: EVERY ``OnCalendar=`` names a zone. A rule with no shape
+    exception is also a rule no future author has to adjudicate.
+
+    A cadence still takes ``UTC``, and not as a formality. Measured on gmk with
+    ``systemd-analyze calendar`` across 2026-11-01: a host-local ``*:0/1`` jumps
+    05:59 UTC → 07:00 UTC at fall-back, skipping the repeated local hour — sixty
+    real minutes in which the kill-switch monitor does not run. The ``UTC`` form
+    covers that hour. At spring-forward the two are identical (both 01:59 EST →
+    03:00 EDT, 60 fires each in the window), so this is a one-way improvement.
+
+WHAT IT READS — BOTH HALVES OF A UNIT
+    A zone claim lives in the ``.service`` Description as readily as in the
+    ``.timer``. ``sibyl-lessons-daily-synth.service`` said "(10:30 UTC)" over a
+    timer that had fired 10:30 ET since May, and a checker that globs
+    ``*.timer`` cannot see it — three units hid there. The paired service is
+    resolved through ``Unit=`` when the timer sets one, else by basename.
+
+THE BASELINE IS A RATCHET, NOT AN ALLOWLIST
+    ``scripts/timer_zone_baseline.txt`` holds one content fingerprint per line,
+    sorted. A NEW fingerprint fails; a retired one is reported only. Identity is
+    ``rule + FILE + the offending spec text`` — never ``path:line`` — so adding a
+    comment above a recorded site does not disturb it, and *changing* the spec
+    produces a new fingerprint, which fails as new. A unit cannot be renamed or
+    reworded out of the baseline; it leaves only by naming a zone.
+
+    The file ships EMPTY, because all 42 were fixed rather than recorded. An
+    empty ratchet and a flat prohibition agree today and diverge the first time
+    someone genuinely cannot resolve one: the mechanism makes that a reviewable
+    line in a tracked file instead of a bypassed gate.
+
+    Contradictions are NOT baselineable. A unit whose own text names a zone its
+    schedule does not is always a hard fail — that is the defect the script was
+    written for, and there are currently zero.
 
 WHAT COUNTS AS A CONTRADICTION
     A comment names a zone for two different reasons, and only one of them is a
@@ -64,13 +112,17 @@ A finding is a DETECTION, not a crash.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import sys
 from datetime import date
 from pathlib import Path
 
+BASELINE = Path("scripts/timer_zone_baseline.txt")
+
 _ONCALENDAR = re.compile(r"^\s*OnCalendar\s*=\s*(?P<spec>.+?)\s*$", re.MULTILINE)
 _TIMEZONE_DIRECTIVE = re.compile(r"^\s*Timezone\s*=\s*(?P<tz>\S+)", re.MULTILINE)
+_UNIT_DIRECTIVE = re.compile(r"^\s*Unit\s*=\s*(?P<unit>\S+)\s*$", re.MULTILINE)
 
 #: An IANA zone is `Area/City` with a REAL tz-database area. Accepting any
 #: slash-separated pair made "STOP/GO", "NaN/anomaly", "I/O" and
@@ -135,12 +187,64 @@ def _family(zone: str) -> str:
     return _FAMILY.get(zone.upper(), zone.upper())
 
 
+def fingerprint(rule: str, path: str, spec: str) -> str:
+    """Identity of a finding: rule + FILE + offending text. Never path:line.
+
+    Not the line, so a comment added above a recorded site does not rotate its
+    fingerprint out of the baseline and fail as "new". Not the text alone, so
+    two units sharing ``OnCalendar=hourly`` are two entries and fixing one does
+    not silently cover the other.
+    """
+    digest = hashlib.sha256(f"{rule}\0{path}\0{spec}".encode()).hexdigest()
+    return digest[:16]
+
+
+def load_baseline(path: Path) -> set[str]:
+    """Recorded fingerprints. A missing file is an EMPTY baseline, not a pass.
+
+    Fail-open would be the wrong default here: deleting the file is exactly how
+    someone makes a ratchet stop ratcheting, and an empty set means every site
+    reads as new, which fails loudly rather than quietly.
+    """
+    if not path.exists():
+        return set()
+    out: set[str] = set()
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            out.add(line.split()[0])
+    return out
+
+
 def _schedule_zone(spec: str) -> str | None:
     """The zone a spec names, or ``None`` when it inherits the host's."""
     m = _ZONE_TOKEN.search(spec)
     if not m:
         return None
     return m.group("utc") or m.group("iana")
+
+
+def _paired_service_text(timer: Path, timer_text: str) -> str:
+    """The .service this timer drives, as text, or "" when there is none.
+
+    `Unit=` wins when the timer sets one — several units drive a service whose
+    name is not the timer's basename. A template's `%i` is not resolvable from
+    the repo (the instance is chosen at enable time), so the literal
+    `foo@.service` on disk is the right read.
+    """
+    directive = _UNIT_DIRECTIVE.search(timer_text)
+    candidates = []
+    if directive:
+        candidates.append(directive.group("unit").replace("%i", ""))
+    candidates.append(timer.name[: -len(".timer")] + ".service")
+    for name in candidates:
+        svc = timer.parent / name
+        if svc.is_file():
+            try:
+                return svc.read_text()
+            except OSError:
+                return ""
+    return ""
 
 
 def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dict]]:
@@ -164,11 +268,10 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
         if not specs:
             continue
 
-        # Only wall-clock forms are ambiguous. `OnCalendar=daily` and monotonic
-        # forms carry no time-of-day rule to misplace.
-        specs = [s for s in specs if _SPEC_TIME.search(s)]
-        if not specs:
-            continue
+        # NO shape filter. The 2026-09-05 version kept only specs containing a
+        # `H:MM`, which excused `daily` (= `*-*-* 00:00:00`, a civil-day
+        # boundary), `hourly`, and every `*:0/N` — 17 of the 42 found in #2117.
+        # Every OnCalendar names a zone; see the module docstring.
 
         # A unit-level `Timezone=` applies to every spec in the file.
         directive = _TIMEZONE_DIRECTIVE.search(text)
@@ -185,8 +288,13 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
         # Every (time, zone) pair the PROSE asserts. Comments and Description
         # only — never the OnCalendar lines themselves, which would compare each
         # spec against itself and always agree.
+        #
+        # The paired .service counts as this unit's prose: three units carried
+        # their UTC claim there and nowhere else, invisible to a *.timer glob.
         prose = "\n".join(
-            ln for ln in text.splitlines() if not ln.lstrip().startswith("OnCalendar")
+            ln
+            for ln in (text + "\n" + _paired_service_text(path, text)).splitlines()
+            if not ln.lstrip().startswith("OnCalendar")
         )
         claims = {
             (int(m.group("h")), int(m.group("m"))): m.group("zone")
@@ -201,10 +309,11 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
         claimed_zone: str | None = None
         for spec in specs:
             zone = _schedule_zone(spec) or unit_tz
+            # A cadence (`hourly`, `*:0/15`) has no clock time, so it can
+            # contradict no prose claim — but it still has to NAME a zone, which
+            # is the branch below and does not depend on `tm`.
             tm = _SPEC_TIME.search(spec)
-            assert tm is not None  # filtered above
-            key = (int(tm.group("h")), int(tm.group("m")))
-            claimed = claims.get(key)
+            claimed = claims.get((int(tm.group("h")), int(tm.group("m")))) if tm else None
 
             if zone is None:
                 # A bare schedule inherits whatever the host happens to be set
@@ -242,8 +351,23 @@ def scan(root: Path, *, today: date | None = None) -> tuple[list[dict], list[dic
             if deferred_until is not None:
                 entry["expired_deferral"] = deferral.group("date")  # type: ignore[union-attr]
             contradicting.append(entry)
-        elif unzoned:
-            missing.append({"unit": path.name, "path": str(path), "specs": unzoned})
+        # `if`, not the `elif` this replaces. The two lists turn out to be
+        # mutually exclusive per unit — a bare spec is routed to `conflicts`
+        # whenever the file names ANY zone in prose, and when it names none
+        # there is nothing for a zoned spec to contradict — so this is not a
+        # bug fix and no reachable input distinguishes them today. It is here
+        # because the `elif` made the report depend on that invariant, and the
+        # invariant lives in a different branch fifteen lines up. Asserted in
+        # test_a_bare_spec_beside_a_prose_zone_is_reported_as_a_contradiction.
+        if unzoned:
+            missing.append(
+                {
+                    "unit": path.name,
+                    "path": str(path),
+                    "specs": unzoned,
+                    "fps": {s: fingerprint("missing-zone", str(path), s) for s in unzoned},
+                }
+            )
 
     return missing, contradicting
 
@@ -252,9 +376,15 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", default="deploy", help="directory to scan")
     ap.add_argument(
-        "--strict",
+        "--baseline",
+        default=str(BASELINE),
+        help="recorded missing-zone fingerprints (a ratchet, not an allowlist)",
+    )
+    ap.add_argument(
+        "--emit-baseline",
         action="store_true",
-        help="also fail on units that merely lack a zone without claiming one",
+        help="print the baseline for the CURRENT tree and exit 0; never run to "
+        "silence a finding you introduced",
     )
     args = ap.parse_args(argv)
 
@@ -265,9 +395,21 @@ def main(argv: list[str] | None = None) -> int:
 
     missing, contradicting = scan(root)
 
+    if args.emit_baseline:
+        print("# OnCalendar= specs that name no timezone.")
+        print("# One content fingerprint per line, sorted. A NEW fingerprint")
+        print("# fails the gate; a retired one is reported only.")
+        print("# Regenerate: python scripts/check_timer_timezones.py --emit-baseline")
+        for fp in sorted({fp for e in missing for fp in e["fps"].values()}):
+            print(fp)
+        return 0
+
+    recorded = load_baseline(Path(args.baseline))
+    live = {fp for e in missing for fp in e["fps"].values()}
+
     # A unit whose own text names a zone its schedule does not is the shipped
     # defect: two statements about one instant, and the one that executes is the
-    # one nobody reads.
+    # one nobody reads. Never baselineable.
     for e in contradicting:
         if "expired_deferral" in e:
             print(f"EXPIRED DEFERRAL: {e['unit']} (TZ-DEFERRED {e['expired_deferral']} has passed)")
@@ -275,26 +417,41 @@ def main(argv: list[str] | None = None) -> int:
             print(f"CONTRADICTS: {e['unit']}")
         for s in e["specs"]:
             print(f"    OnCalendar={s}")
-    if args.strict:
-        for e in missing:
-            print(f"NO ZONE: {e['unit']}")
-            for s in e["specs"]:
-                print(f"    OnCalendar={s}")
 
-    total = len(contradicting) + (len(missing) if args.strict else 0)
+    new_units = 0
+    for e in missing:
+        fresh = [s for s in e["specs"] if e["fps"][s] not in recorded]
+        if not fresh:
+            continue
+        new_units += 1
+        print(f"NO ZONE: {e['unit']}")
+        for s in fresh:
+            print(f"    OnCalendar={s}      [{e['fps'][s]}]")
+
+    # Retired sites are reported, never fatal — the ratchet bounds growth.
+    for fp in sorted(recorded - live):
+        print(f"retired (no longer present, drop from the baseline): {fp}")
+
+    total = len(contradicting) + new_units
     if total:
         print(
             f"\n{total} unit(s). Add the zone the unit MEANS, e.g.\n"
             "    OnCalendar=Tue 09:00 America/Chicago      (a market boundary)\n"
-            "    OnCalendar=*-*-* 06:30:00 UTC             (a genuine UTC instant)\n"
+            "    OnCalendar=*-*-* 06:30:00 UTC             (a cadence, or a\n"
+            "                                               genuine UTC instant)\n"
             "A market/session rule takes the IANA zone, never a UTC approximation:\n"
             "'09:30 ET ≈ 14:30 UTC' is true for part of the year only.\n"
+            "A CADENCE (`hourly`, `*:0/15`) takes UTC: a host-local cadence skips\n"
+            "the hour DST repeats, and that hour is 60 minutes of no runs.\n"
             "Cannot resolve one yet? Hold it with an EXPIRING waiver, not a comment:\n"
             "    # TZ-DEFERRED(2026-10-15): upstream feed timing unmeasured",
             file=sys.stderr,
         )
         return 2
-    print(f"all timers under {root} agree with their own documentation")
+    print(
+        f"all {sum(1 for _ in root.rglob('*.timer'))} timer files under {root}: "
+        "every OnCalendar names a zone, and none contradicts its own documentation"
+    )
     return 0
 
 

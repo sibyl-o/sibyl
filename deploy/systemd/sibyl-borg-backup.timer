@@ -1,10 +1,10 @@
 [Unit]
-Description=Daily Sibyl borgbackup (03:30 local, +/- 5m jitter)
+Description=Daily Sibyl borgbackup (03:30 ET, +/- 5m jitter)
 Documentation=file:///home/sibyl/sibyl/docs/runbooks/restore_from_borg.md
 
 [Timer]
-# Daily at 03:30 local time.
-OnCalendar=*-*-* 03:30:00
+# Daily at 03:30 ET.
+OnCalendar=*-*-* 03:30:00 America/New_York
 # Catch up if the box was off when the timer should have fired.
 Persistent=true
 # Spread load if multiple boxes share infrastructure.

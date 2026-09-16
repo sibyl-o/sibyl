@@ -2,10 +2,10 @@
 Description=Daily prune of gh-runner _diag logs (oneshot)
 
 [Timer]
-# Daily at 03:30 local. ``Persistent=true`` runs it on next boot if the
+# Daily at 03:30 ET. ``Persistent=true`` runs it on next boot if the
 # machine was off at the scheduled time — important for a dev box that
 # may be powered down.
-OnCalendar=*-*-* 03:30:00
+OnCalendar=*-*-* 03:30:00 America/New_York
 Persistent=true
 Unit=sibyl-gh-runner-log-rotate.service
 
