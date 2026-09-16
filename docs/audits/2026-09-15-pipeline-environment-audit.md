@@ -38,6 +38,8 @@ The regressions write real miniature model artifacts, resolve them through each 
 
 `create_live_trader` only applied `WeatherStrategyWrapper` when the unsplit argument equaled `"weather"`. For `"nfl,weather"` or `"weather,nfl"`, the plugin existed but its forecast service was never refreshed. Both new tests reached the real plugin context at the child scoring boundary and failed with missing `forecast_high_f`. Membership in the already-parsed domain list now selects the existing wrapper.
 
+Independent review then found a composition regression: the wrapper hid the child's `set_shadow_forecaster` hook. In a mixed crypto/weather book, the trader retained the crypto shadow forecaster while the child strategy never received it. The wrapper now forwards attachment and explicit `None` detachment to a supporting child. Four factory regressions using the real wrapper, forecaster, and directional/hybrid strategies in both domain orderings failed before this follow-up and pass after it. Unsupported children retain an explicit warning.
+
 ### ENV-3 — Monthly economics settlement used the wrong reference period
 
 The prior implementation checked that a series extended at least through the data month, then called `latest_value` / `change_value` using the **following month's release date**. On replay after another print arrived, July contracts read August changes. A hole in July also passed the old latest-date check.
@@ -112,5 +114,16 @@ PYTHONPATH=/private/tmp/sibyl-pipeline-environment-20260915/src \
 ```
 
 Result: **1,677 passed, 56 warnings in 22.23s**. Warnings were existing network-attempt guards in optional-data tests and NumPy constant-series correlation warnings. The targeted new cases were observed failing before implementation: 21 artifact/monthly failures, two multi-domain context failures, and two probability-side failures. Explicit-path and YES-side controls passed before the fix. The first async test invocation omitted `--allow-unix-socket` and failed event-loop setup; rerunning with that repository-compatible socket allowance produced the expected two missing-context assertions before the implementation changed.
+
+After the wrapper/shadow composition follow-up, the four environment regression modules plus `tests/unit/domains/weather/test_strategy_wrapper.py` and `tests/unit/execution/test_shadow_forecaster.py` passed: **100 passed in 6.19s**. This run used the same interpreter, `PYTHONPATH`, and socket flags above, with these test paths:
+
+```text
+tests/unit/cli/test_environment_pipeline_artifacts.py
+tests/unit/cli/test_economics_monthly_settlement.py
+tests/unit/cli/test_weather_strategy_wiring.py
+tests/unit/domains/economics/test_bayesian_update_subscriber.py
+tests/unit/domains/weather/test_strategy_wrapper.py
+tests/unit/execution/test_shadow_forecaster.py
+```
 
 Changed Python files pass Ruff; `git diff --check` passes. Broad tests do not include R/Stan execution, live feeds, a live database, real model artifacts, or replay/migration of existing settlement and performance rows. No deployment, service mutation, model promotion or historical rewrite was performed by this sub-audit.

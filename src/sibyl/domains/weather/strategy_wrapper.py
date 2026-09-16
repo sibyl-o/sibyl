@@ -49,6 +49,16 @@ class WeatherStrategyWrapper(TradingStrategy):
         subs = getattr(self._child, "strategies", None)
         return list(subs) if subs else [self._child]
 
+    def set_shadow_forecaster(self, forecaster: Any) -> None:
+        """Preserve the child's same-tick shadow seam, including explicit detach."""
+        if hasattr(self._child, "set_shadow_forecaster"):
+            self._child.set_shadow_forecaster(forecaster)
+        elif forecaster is not None:
+            logger.warning(
+                "weather wrapper child %r does not accept a shadow forecaster",
+                getattr(self._child, "name", type(self._child).__name__),
+            )
+
     def _observe(self, contract_id: str) -> None:
         if contract_id in self._observed:
             return

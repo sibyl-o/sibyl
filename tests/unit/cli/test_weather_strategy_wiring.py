@@ -199,6 +199,36 @@ def test_create_live_trader_no_wrap_for_non_weather_domain():
     assert not isinstance(trader._strategy, WeatherStrategyWrapper)
 
 
+@pytest.mark.parametrize("domain", ["crypto,weather", "weather,crypto"])
+@pytest.mark.parametrize("strategy", ["directional", "hybrid"])
+def test_multi_domain_weather_wrapper_preserves_shadow_attachment(
+    monkeypatch, tmp_path, domain, strategy
+):
+    from sibyl.cli.factory import create_live_trader
+    from sibyl.config.schema import DomainConfig, SibylConfig
+    from sibyl.domains.weather.plugin import WeatherDomainPlugin
+    from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+    from sibyl.execution.shadow_forecaster import ShadowForecaster
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(
+        WeatherDomainPlugin, "get_forecast_service", lambda self: _StubForecastSvc()
+    )
+    cfg = SibylConfig(domains={"crypto": DomainConfig(), "weather": DomainConfig()})
+    cfg.trader.auto_generate_contracts = False
+    cfg.trader.shadow_predictor.enabled = True
+    trader = create_live_trader(cfg, strategy=strategy, domain=domain, exchange="paper", paper=True)
+
+    assert isinstance(trader._strategy, WeatherStrategyWrapper)
+    forecaster = trader._shadow_forecaster
+    assert isinstance(forecaster, ShadowForecaster)
+    assert trader._strategy._child._shadow_forecaster is forecaster
+
+    trader.set_shadow_forecaster(None)
+    assert trader._strategy._child._shadow_forecaster is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("domain", ["nfl,weather", "weather,nfl"])
 async def test_multi_domain_weather_forecast_is_warm_before_scoring(monkeypatch, tmp_path, domain):
