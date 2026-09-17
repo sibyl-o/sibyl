@@ -304,3 +304,136 @@ def test_the_bucket_partition_closes_over_a_mixed_batch(monkeypatch):
         2,
         1,
     )
+
+
+# ── driving main(): the exit-code matrix and the gate ORDERING ──────────────────
+#
+# Panel round 3 named three more surviving mutations, all with one root cause — nothing
+# drove `main()`, so its exit contract and its gate/write ordering were enforced by
+# reading alone:
+#   * move `if unmeasured or starved: return 1` back ABOVE the write (re-creating the
+#     round-2 defect: mutate the ledger, then declare the run BROKEN)
+#   * `return 2 if total_disagree else 0` -> `return 0` (the script's most important
+#     signal, "I measured and the ledger is wrong", silently becomes success)
+#   * drop the `no_score` term from `unmeasured` (passes every test AND a production dry
+#     run, because production currently holds zero `no_score` rows — it fails only when
+#     the edge case finally appears)
+
+
+class _RecordingDB:
+    """Captures whether a write was ATTEMPTED, so gate ordering is testable."""
+
+    def __init__(self):
+        self.executed: list = []
+
+    def transaction(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _cm():
+            yield self
+
+        return _cm()
+
+    def cursor(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _cm():
+            yield self
+
+        return _cm()
+
+    def execute(self, _sql, params):
+        self.executed.append(params)
+
+    rowcount = 1
+
+
+def _result(domain="nfl", counts=None, updates=()):
+    return {
+        "domain": domain,
+        "counts": dict(counts or {}),
+        "disagreements": [],
+        "updates": list(updates),
+    }
+
+
+def _main_with(monkeypatch, results, argv):
+    """Run main() against canned _process_domain output and a recording DB."""
+    import sibyl.db as sibyl_db
+
+    db = _RecordingDB()
+    monkeypatch.setattr(sibyl_db.SibylDatabase, "from_env", classmethod(lambda cls: db))
+    it = iter(results)
+    monkeypatch.setattr(mod, "_process_domain", lambda *a, **k: next(it))
+    return mod.main(argv), db
+
+
+_CLEAN = {"settled": 3, "resolved": 3, "agree": 3}
+_DISAGREE = {"settled": 3, "resolved": 3, "agree": 2, "disagree": 1}
+
+
+def test_a_clean_run_exits_zero(monkeypatch):
+    rc, _ = _main_with(monkeypatch, [_result(counts=_CLEAN)], ["--domain", "nfl"])
+    assert rc == 0
+
+
+def test_a_disagreeing_run_exits_two_not_zero(monkeypatch):
+    """Kills `return 2 if total_disagree else 0` -> `return 0`."""
+    rc, _ = _main_with(monkeypatch, [_result(counts=_DISAGREE)], ["--domain", "nfl"])
+    assert rc == 2, "a found disagreement is the whole point; it must not report success"
+
+
+def test_a_failed_fetch_exits_one_not_zero(monkeypatch):
+    counts = {"settled": 3, "resolved": 2, "agree": 2, "fetch_failed": 1}
+    rc, _ = _main_with(monkeypatch, [_result(counts=counts)], ["--domain", "nfl"])
+    assert rc == 1
+
+
+def test_no_score_counts_as_unmeasured(monkeypatch):
+    """Kills the 'drop the no_score term' mutation, which no production row exercises."""
+    counts = {"settled": 3, "resolved": 2, "agree": 2, "no_score": 1}
+    rc, _ = _main_with(monkeypatch, [_result(domain="mlb", counts=counts)], ["--domain", "mlb"])
+    assert rc == 1, "a game called final carrying no score is a source failure, not an absence"
+
+
+def test_a_domain_that_resolved_nothing_is_broken(monkeypatch):
+    counts = {"settled": 3, "not_found": 3}
+    rc, _ = _main_with(monkeypatch, [_result(counts=counts)], ["--domain", "nfl"])
+    assert rc == 1
+
+
+def test_a_truthful_absence_alone_does_not_break_the_run(monkeypatch):
+    """`not_found` beside real verdicts is a measured absence, not a failure to measure."""
+    counts = {"settled": 3, "resolved": 2, "agree": 2, "not_found": 1}
+    rc, _ = _main_with(monkeypatch, [_result(counts=counts)], ["--domain", "nfl"])
+    assert rc == 0
+
+
+def test_a_broken_partition_exits_one_and_WRITES_NOTHING(monkeypatch):
+    """Kills the 'move the gate above the write' mutation.
+
+    The partition not closing means the accounting that produced `updates` is itself
+    wrong, so the write must not be attempted at all — not merely reported afterwards.
+    """
+    counts = {"settled": 9, "resolved": 1, "agree": 1}  # 9 != 0 + 1 + 0
+    rc, db = _main_with(
+        monkeypatch, [_result(counts=counts, updates=[(1.0, "p1")])], ["--domain", "nfl", "--apply"]
+    )
+    assert rc == 1
+    assert db.executed == [], "a run with untrustworthy accounting must not touch the ledger"
+
+
+def test_an_incomplete_run_still_writes_its_resolved_rows_and_still_exits_one(monkeypatch):
+    """The deliberate asymmetry: unmeasured does NOT block the write, but does set exit 1.
+
+    Each resolved row's margin is correct regardless of another row's fetch failing, and
+    the UPDATE is IS NULL-guarded, so partial progress is safe and re-runnable.
+    """
+    counts = {"settled": 3, "resolved": 2, "agree": 2, "fetch_failed": 1}
+    rc, db = _main_with(
+        monkeypatch, [_result(counts=counts, updates=[(1.0, "p1")])], ["--domain", "nfl", "--apply"]
+    )
+    assert rc == 1
+    assert db.executed == [(1.0, "p1")], "resolved rows are still correct and must land"

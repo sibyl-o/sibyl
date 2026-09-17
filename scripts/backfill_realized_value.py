@@ -233,7 +233,14 @@ class _EspnScoreboard:
             # `data.get("events", [])` turns a payload rename into "no games that day"
             # -> every row `not_found` -> no WARN at all -> a clean-looking exit 0.
             if not isinstance(data, dict) or not isinstance(data.get("events"), list):
-                raise ValueError(f"unexpected payload keys: {sorted(data)[:8]}")
+                # repr, NOT sorted(data): when `data` is a top-level JSON ARRAY -- the
+                # exact shape this guard was added for -- sorted() raises TypeError on
+                # unorderable elements, and TypeError is not in the except tuple below.
+                # The guard would defeat itself, escaping as a traceback instead of
+                # becoming the `fetch_failed` it is supposed to become.
+                raise ValueError(
+                    f"unexpected payload shape: {type(data).__name__} {repr(data)[:120]}"
+                )
         except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
             # Say WHY on stderr. A swallowed error becomes an empty bucket that
             # reads exactly like "no games that day", and the run reports a clean
@@ -307,6 +314,17 @@ def _margin_for(side: str, away: str, home: str, away_score: int, home_score: in
     return away_score - home_score
 
 
+def _settled_yes(outcome: Any) -> bool:
+    """Did this contract settle YES? ONE predicate, every call site.
+
+    psycopg2 hands back a bool, but the column has carried ``'t'``/``'f'`` text through
+    enough paths that the string forms are accepted. It lives here because the tie path
+    and the generic path each had their own copy, and two implementations of one
+    predicate is precisely the drift `_record_tie` was written to eliminate.
+    """
+    return str(outcome).lower() in ("t", "true", "1", "yes")
+
+
 def _record_tie(
     *,
     pred_id: Any,
@@ -339,8 +357,7 @@ def _record_tie(
     if outcome is None:
         counts["outcome_null"] += 1
         return
-    recorded = str(outcome).lower() in ("t", "true", "1", "yes")
-    if not recorded:
+    if not _settled_yes(outcome):
         counts["tie"] += 1
         return
     counts["disagree"] += 1
@@ -449,7 +466,7 @@ def _process_domain(domain: str, db: Any, limit: int) -> dict[str, Any]:
         if outcome is None:
             counts["outcome_null"] += 1
             continue
-        recorded = str(outcome).lower() in ("t", "true", "1", "yes")
+        recorded = _settled_yes(outcome)
         if recorded == (margin > 0):
             counts["agree"] += 1
         else:
@@ -599,7 +616,12 @@ def main(argv: list[str] | None = None) -> int:
     # carried no score, which is a source-integrity failure of the same kind. `not_found`
     # / `ambiguous*` / `not_final` / `non_team` are TRUTHFUL answers from a successful
     # fetch — a measured absence, not a failure to measure — and are deliberately not
-    # counted here. The ESPN payload-shape guard is what keeps `not_found` trustworthy.
+    # counted as `unmeasured`. The ESPN payload-shape guard keeps `not_found` trustworthy.
+    #
+    # `starved` below is a SEPARATE and stricter test, and the two are not in tension: a
+    # domain holding settled rows that produced not one verdict has told us nothing,
+    # whatever its statuses say. A whole domain of `not_found` means every ticker we hold
+    # names a game the source says does not exist — alarming, not clean.
     unmeasured = 0
     starved = []
     for r in results:
@@ -634,34 +656,50 @@ def main(argv: list[str] | None = None) -> int:
         # IS NULL-guarded so a later run completes the remainder. The exit code still
         # reports the run as incomplete.
         if pending_rows:
-            with db.transaction() as conn:
-                with conn.cursor() as cur:
-                    for value, pred_id in pending_rows:
-                        cur.execute(_UPDATE_SQL, (value, pred_id))
-                        # rowcount, not len(pending_rows): the `IS NULL` guard makes an
-                        # UPDATE a legitimate no-op if a concurrent writer filled the row,
-                        # and reporting statements-issued as rows-written is a lie that
-                        # reads like success.
-                        if cur.rowcount == 1:
-                            total_written += 1
-                        elif cur.rowcount == 0:
-                            total_skipped += 1
-                        else:
-                            # prediction_id is the PRIMARY KEY, so >1 is impossible unless
-                            # the constraint is gone. Never silently fold that into
-                            # "skipped (already non-NULL)".
-                            raise RuntimeError(
-                                f"UPDATE touched {cur.rowcount} rows for prediction_id="
-                                f"{pred_id!r}; the primary key is not unique"
-                            )
-        # The apply-side analogue of the bucket partition. Without it, an unconditional
-        # `total_written += 1` is a mutation that survives every check.
+            try:
+                with db.transaction() as conn:
+                    with conn.cursor() as cur:
+                        for value, pred_id in pending_rows:
+                            cur.execute(_UPDATE_SQL, (value, pred_id))
+                            # rowcount, not len(pending_rows): the `IS NULL` guard makes an
+                            # UPDATE a legitimate no-op if a concurrent writer filled the row,
+                            # and reporting statements-issued as rows-written is a lie that
+                            # reads like success.
+                            if cur.rowcount == 1:
+                                total_written += 1
+                            elif cur.rowcount == 0:
+                                total_skipped += 1
+                            else:
+                                # prediction_id is the PRIMARY KEY, so >1 is impossible unless
+                                # the constraint is gone. Never silently fold that into
+                                # "skipped (already non-NULL)".
+                                raise RuntimeError(
+                                    f"UPDATE touched {cur.rowcount} rows for prediction_id="
+                                    f"{pred_id!r}; the primary key is not unique"
+                                )
+            except Exception as exc:  # noqa: BLE001
+                # The transaction rolled back, so the ledger is clean -- but without this the
+                # run died with a bare traceback: no BROKEN line, no JSON record, and exit 1
+                # only by interpreter accident rather than by contract.
+                print(
+                    f"BROKEN: apply failed, transaction rolled back — {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                )
+                _dump_json(args.json_out, results)
+                return 1
+        # A tripwire, not a proof. Every iteration increments exactly one counter or
+        # raises, so as written this can only fire if the loop above is later edited to
+        # skip a row -- it does NOT catch an unconditional `total_written += 1`, which
+        # still sums to len(pending_rows). The real guards are the rowcount>1 RuntimeError
+        # above and the `of m attempted` in the line below, which puts the denominator on
+        # screen where a wrong numerator is visible.
         if total_written + total_skipped != len(pending_rows):
             print(
                 f"BROKEN: apply accounting does not close — {total_written} written + "
                 f"{total_skipped} skipped != {len(pending_rows)} attempted",
                 file=sys.stderr,
             )
+            _dump_json(args.json_out, results)
             return 1
         print(
             f"\nWROTE {total_written} realized_value(s) of {len(pending_rows)} attempted"
