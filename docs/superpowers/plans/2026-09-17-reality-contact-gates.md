@@ -58,8 +58,12 @@ Nothing else in this phase is real until this exists. The previous draft declare
 anchoring a precondition and then specified five scripts, none of which provided it.
 
 - [ ] A second writer records the venue's **determination** — settled YES/NO, official
-      observation, and the vintage of the series resolved against — through a **different module**
-      than the ticker parser that priced the contract.
+      observation, and the vintage of the series resolved against — **transcribed from the venue,
+      never recomputed from anything we parsed.** Independence is a property of the DERIVATION
+      PATH, not of the file: a separate module that imports the ticker parser, reuses its
+      geometry, or re-derives the outcome from our own recorded fields is not a second record.
+      The acceptance question is *"if our parser is wrong about what this contract settles, does
+      this column still hold the right answer?"*
 - [ ] Written **at settlement time**, while the venue still serves it. Settled Kalshi markets
       rotate out after ~2–3 months.
 - [ ] Append-only, joined to the existing ledger row.

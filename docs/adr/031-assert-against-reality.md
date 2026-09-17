@@ -56,18 +56,37 @@ form was specified without it — so an operator could ship all of them and have
 That is the 34,000-test situation rebuilt one layer up, and it is the failure this ADR exists to
 prevent. So the precondition is now the first thing built:
 
-**A second writer records the venue's DETERMINATION, through a different module than the ticker
-parser, at settlement time.** Not the contract spec — the determination: the venue's settled
-YES/NO, its official observation, and the vintage of the series it resolved against.
+**A second writer records the venue's DETERMINATION at settlement time, read from the venue and
+never recomputed from anything we parsed.** Not the contract spec — the determination: the venue's
+settled YES/NO, its official observation, and the vintage of the series it resolved against.
 
 Three properties, each load-bearing:
 
-- **Different module.** If the parser that priced the contract also writes the outcome, every
-  check below compares us to us. This column is the only thing that makes any of them real.
+- **Independent by DERIVATION PATH, not by file.** Living in a different module proves nothing:
+  a separate file that imports the same ticker parser, reuses its geometry, or re-derives the
+  outcome from our own recorded fields satisfies "different module" and fails this requirement
+  completely. The test is the provenance of the value, and it has one question:
+
+  > If our parser is wrong about what this contract settles, does this column still hold the
+  > right answer?
+
+  If the answer is no, the column is not a second record — it is the first record with a second
+  name, and every check built on it compares us to us.
+
+  The concrete failure this exists to catch: a contract pays YES when the away team wins; we
+  predict the home team and also record home-wins-as-YES. Prediction, settlement code and tests
+  all agree with each other and all are wrong. Only the venue's own determination exposes it.
+  (Not hypothetical — #2215 found MLB away contracts scored with the home-win probability.)
+
+  In practice: the value is transcribed from the venue's settlement response or its published
+  official observation. It may be parsed for transport, but no field of it may be *computed* from
+  our contract model, our strike geometry, our side convention, or our settled outcome.
+
 - **At settlement time.** Settled Kalshi markets leave the public API after ~2–3 months. Most of
   the existing ledger therefore *cannot be re-identified at all* — that history is unrecoverable
   and should be treated as such rather than checked against a source that no longer exists.
-  Capture while the venue still has it; later checks replay the record.
+  Capture while the venue still has it; later checks replay the record. A checker that fetches at
+  audit time is not a substitute: it cannot reach the window where the damage already is.
 - **Append-only.** It joins the existing ledger's contract, so a later disagreement is evidence
   rather than a memory.
 
