@@ -181,3 +181,16 @@ GARCH vol, stat-arb cointegration) passes `rbridge=get_rbridge()` and treats
 - OCaml side: `ocaml/lib/ipc/{bridge,message,schema_versions}.ml`.
 </content>
 </invoke>
+
+### Shared heartbeat lock and meaning
+
+Both runtime writers serialize the complete `heartbeat.json` update using native
+`flock` on stable `.heartbeat.lock` (fresh descriptor per operation, bounded 250 ms
+contention, no unlocked fallback). Do not unlink the lock during cleanup or lock
+the atomically replaced JSON inode itself. Both runtimes must use the protocol;
+old loaded daemons are not made safe by a repository update alone.
+
+`check_dx_alive` / `check_sibyl_alive` reject invalid TTLs, timestamps without a
+zone, and future timestamps. These checks mean aggregate role liveness, not health
+of a required book or producer. Full evidence and remaining direct-monitor gaps:
+[heartbeat audit](../../../docs/audits/2026-09-17-ipc-heartbeat-serialization.md).

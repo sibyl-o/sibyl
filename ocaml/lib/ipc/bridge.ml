@@ -268,38 +268,86 @@ let clear_signals t =
 
 (* ── Heartbeat ───────────────────────────────── *)
 
-let write_heartbeat t =
-  let hb_path = path_of t "heartbeat.json" in
-  (* Read existing to preserve sibyl's timestamp *)
-  let existing =
-    match read_json ~path:hb_path ~of_yojson:Message.heartbeat_of_yojson with
-    | Ok (Some hb) -> hb
-    | _ -> { dx_last_seen = None; sibyl_last_seen = None; correlation_id = None }
-  in
-  let updated : Message.heartbeat =
-    { dx_last_seen = Some (now_iso ())
-    ; sibyl_last_seen = existing.sibyl_last_seen
-    ; correlation_id = existing.correlation_id  (* preserve any trace ID
-                                                   that was set on the prior
-                                                   heartbeat (e.g. by a
-                                                   Python-side writer). *)
-    }
-  in
-  let json = Message.yojson_of_heartbeat updated in
-  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
-  atomic_write ~path:hb_path ~content
+(** A missing entry initializes; an existing unreadable/nonregular heartbeat
+    must never be silently reset, which would erase the peer's evidence. *)
+let read_heartbeat t =
+  let path = path_of t "heartbeat.json" in
+  try
+    let entry = try Some (Core_unix.lstat path) with
+      | Core_unix.Unix_error (Core_unix.ENOENT, _, _) -> None in
+    match entry with
+    | None -> Ok None
+    | Some info ->
+      (match info.st_kind with S_REG -> () | _ -> failwith "heartbeat must be regular");
+      let content = Core_unix.with_file path ~mode:[O_RDONLY; O_NONBLOCK; O_CLOEXEC]
+        ~f:(fun fd ->
+          (match (Core_unix.fstat fd).st_kind with
+           | S_REG -> () | _ -> failwith "heartbeat must be regular");
+          let buffer = Bytes.create 65537 in
+          let rec read position =
+            if position = Bytes.length buffer then failwith "heartbeat exceeds 64KiB";
+            let count = Core_unix.read fd ~buf:buffer ~pos:position
+              ~len:(Bytes.length buffer - position) in
+            if count = 0 then Bytes.to_string (Bytes.sub buffer ~pos:0 ~len:position)
+            else read (position + count) in
+          read 0) in
+      Ok (Some (Message.heartbeat_of_yojson (Yojson.Safe.from_string content)))
+  with exn -> Error (sprintf "heartbeat read failed: %s" (Exn.to_string exn))
 
-(** Check if Sibyl's heartbeat is within max_age_s seconds. *)
+(** Native flock in BOTH runtimes, never lockf/fcntl. Fresh opens are independent
+    across domains/threads as well as processes; duplicate descriptors are not.
+    Keep this stable non-JSON inode through cleanup and never unlink on release. *)
+let with_heartbeat_lock t ~f =
+  try
+    let path = path_of t ".heartbeat.lock" in
+    (try match (Core_unix.lstat path).st_kind with
+      | S_REG -> () | _ -> failwith "heartbeat lock must be regular"
+     with Core_unix.Unix_error (Core_unix.ENOENT, _, _) -> ());
+    Core_unix.with_file path ~mode:[O_RDWR; O_CREAT; O_NONBLOCK; O_CLOEXEC] ~perm:0o600
+      ~f:(fun fd ->
+        let info = Core_unix.fstat fd in
+        (match info.st_kind with S_REG -> () | _ -> failwith "heartbeat lock must be regular");
+        if info.st_uid <> Core_unix.getuid () then failwith "heartbeat lock owner mismatch";
+        let monotonic () = Int63.to_float
+          ((Or_error.ok_exn Core_unix.Clock.gettime) Core_unix.Clock.Monotonic) /. 1e9 in
+        let deadline = monotonic () +. 0.25 in
+        let rec acquire () =
+          if Core_unix.flock fd Core_unix.Flock_command.lock_exclusive then ()
+          else if Float.(monotonic () >= deadline) then failwith "heartbeat lock busy beyond 250ms"
+          else (ignore (Core_unix.nanosleep 0.005 : float); acquire ()) in
+        acquire ();
+        let linked = Core_unix.lstat path in
+        (match linked.st_kind with S_REG -> () | _ -> failwith "heartbeat lock path replaced");
+        if linked.st_dev <> info.st_dev || linked.st_ino <> info.st_ino then
+          failwith "heartbeat lock path changed during acquisition";
+        Ok (f ()))
+  with exn -> Error (sprintf "heartbeat write failed: %s" (Exn.to_string exn))
+
+let write_heartbeat t =
+  with_heartbeat_lock t ~f:(fun () ->
+    let existing = match read_heartbeat t with
+      | Ok (Some hb) -> hb
+      | Ok None -> { Message.dx_last_seen = None; sibyl_last_seen = None; correlation_id = None }
+      | Error reason -> failwith reason in
+    let updated : Message.heartbeat =
+      { dx_last_seen = Some (now_iso ())
+      ; sibyl_last_seen = existing.sibyl_last_seen
+      ; correlation_id = existing.correlation_id } in
+    let content = Yojson.Safe.pretty_to_string (Message.yojson_of_heartbeat updated) ^ "\n" in
+    match atomic_write ~path:(path_of t "heartbeat.json") ~content with
+    | Ok () -> () | Error reason -> failwith reason)
+
+(** Aggregate Python-role liveness only. Future/invalid evidence never passes. *)
 let check_sibyl_alive t ~max_age_s =
-  let hb_path = path_of t "heartbeat.json" in
-  match read_json ~path:hb_path ~of_yojson:Message.heartbeat_of_yojson with
+  if not (Float.is_finite max_age_s) || Float.(max_age_s <= 0.) then false
+  else match read_heartbeat t with
   | Ok (Some hb) ->
     (match hb.sibyl_last_seen with
      | Some ts ->
        (try
           let seen = Time_float.of_string_with_utc_offset ts in
-          let age = Time_float.diff (Time_float.now ()) seen in
-          Float.(Time_float.Span.to_sec age < max_age_s)
+          let age = Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) seen) in
+          Float.is_finite age && Float.(age >= 0. && age < max_age_s)
         with _ -> false)
      | None -> false)
   | _ -> false

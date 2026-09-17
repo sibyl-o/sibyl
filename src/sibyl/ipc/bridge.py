@@ -15,13 +15,17 @@ Protocol files in base_dir (default /tmp/sibyl-dx/):
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
+import math
 import os
 import stat
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -405,28 +409,92 @@ class DXBridge:
 
     # ── Heartbeat ─────────────────────────────────────────
 
-    def write_heartbeat(self) -> None:
-        """Update sibyl_last_seen, preserving dx_last_seen from existing file."""
-        existing = self._read_json("heartbeat.json")
-        hb = Heartbeat(
-            dx_last_seen=existing.get("dx_last_seen") if existing else None,
-            sibyl_last_seen=_now_iso(),
+    @contextmanager
+    def _heartbeat_lock(self) -> Iterator[None]:
+        """Native flock shared with OCaml; fresh descriptor also excludes threads.
+
+        The stable lock inode is never renamed/unlinked. Lock ownership covers
+        the full transaction and ends on close, exception or process death.
+        """
+        path = self._path(".heartbeat.lock")
+        fd = os.open(
+            path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
         )
-        self._atomic_write("heartbeat.json", to_json(hb) + "\n")
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise ValueError("heartbeat lock must be an owned regular file")
+            deadline = time.monotonic() + 0.25
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("heartbeat lock busy beyond 250ms") from None
+                    time.sleep(0.005)
+            linked = path.lstat()
+            if not stat.S_ISREG(linked.st_mode) or (linked.st_dev, linked.st_ino) != (
+                info.st_dev,
+                info.st_ino,
+            ):
+                raise ValueError("heartbeat lock path changed during acquisition")
+            yield
+        finally:
+            os.close(fd)
+
+    def _read_heartbeat(self) -> dict | None:
+        path = self._path("heartbeat.json")
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("heartbeat must be a regular file")
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode):
+                raise ValueError("heartbeat must be a regular file")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                raw = stream.read(65537)
+            if len(raw) > 65536:
+                raise ValueError("heartbeat exceeds 64KiB")
+            data = json.loads(raw)
+        finally:
+            os.close(fd)
+        if not isinstance(data, dict) or any(
+            data.get(key) is not None and not isinstance(data[key], str)
+            for key in ("dx_last_seen", "sibyl_last_seen", "correlation_id")
+        ):
+            raise ValueError("malformed heartbeat fields")
+        return data
+
+    def write_heartbeat(self) -> None:
+        """Publish aggregate Python-role liveness; no individual owner proof."""
+        with self._heartbeat_lock():
+            existing = self._read_heartbeat() or {}
+            hb = Heartbeat(
+                dx_last_seen=existing.get("dx_last_seen"),
+                sibyl_last_seen=_now_iso(),
+                correlation_id=existing.get("correlation_id"),
+            )
+            self._atomic_write("heartbeat.json", to_json(hb) + "\n")
 
     def check_dx_alive(self, max_age_s: float = 30.0) -> bool:
-        """Check if OCaml DX heartbeat is within max_age_s seconds."""
-        data = self._read_json("heartbeat.json")
-        if data is None:
-            return False
-        dx_ts = data.get("dx_last_seen")
-        if dx_ts is None:
-            return False
+        """Check aggregate DX-role freshness; invalid evidence is never alive."""
         try:
-            seen = _parse_iso(dx_ts)
+            if isinstance(max_age_s, bool) or not math.isfinite(max_age_s) or max_age_s <= 0:
+                return False
+            data = self._read_heartbeat()
+            if data is None or data.get("dx_last_seen") is None:
+                return False
+            seen = _parse_iso(data["dx_last_seen"])
+            if seen.tzinfo is None or seen.utcoffset() is None:
+                return False
             age = (datetime.now(UTC) - seen).total_seconds()
-            return age < max_age_s
-        except (ValueError, TypeError):
+            return math.isfinite(age) and 0 <= age < max_age_s
+        except (OSError, ValueError, TypeError, OverflowError):
             return False
 
     # ── Regime (Python writes, OCaml reads) ───────────────

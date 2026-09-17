@@ -9,7 +9,7 @@ let tmp_base () =
      collided with stale /tmp dirs from earlier CI runs on the same
      gh-runner — test_*_corrupt's malformed JSON would be seen by
      test_*_missing's "read returns None" assertion, flaking the suite. *)
-  Core_unix.mkdtemp "/tmp/sibyl_dx_test_ipc_"
+  Core_unix.mkdtemp (Stdlib.Filename.get_temp_dir_name () ^/ "sibyl_dx_test_ipc_")
 
 let make_bridge () =
   let base_dir = tmp_base () in
@@ -679,7 +679,76 @@ let test_spot_prices_filters_non_positive () =
 
 (* ── Runner ─────────────────────────────────── *)
 
+let test_heartbeat_reader_invalid () =
+  let bridge = make_bridge () in
+  let path = bridge.base_dir ^/ "heartbeat.json" in
+  List.iter ["2099-01-01T00:00:00Z"; "bad"; "2026-09-17T12:00:00"] ~f:(fun stamp ->
+    Out_channel.write_all path ~data:(Yojson.Safe.to_string (`Assoc ["sibyl_last_seen", `String stamp]));
+    Alcotest.(check bool) "invalid/future timestamp" false
+      (Sibyl_ipc.Bridge.check_sibyl_alive bridge ~max_age_s:60.));
+  Out_channel.write_all path ~data:(Yojson.Safe.to_string (`Assoc ["sibyl_last_seen", `String (now_iso ())]));
+  List.iter [0.; -1.; Float.nan; Float.infinity] ~f:(fun max_age_s ->
+    Alcotest.(check bool) "invalid TTL" false (Sibyl_ipc.Bridge.check_sibyl_alive bridge ~max_age_s))
+
+let test_heartbeat_corrupt_refused () =
+  let bridge = make_bridge () in
+  let path = bridge.base_dir ^/ "heartbeat.json" in
+  List.iter ["broken"; "[]"; {|{"sibyl_last_seen":42}|}] ~f:(fun payload ->
+    Out_channel.write_all path ~data:payload;
+    Alcotest.(check bool) "write refuses corrupt peer proof" true
+      (Result.is_error (Sibyl_ipc.Bridge.write_heartbeat bridge));
+    Alcotest.(check string) "unchanged" payload (In_channel.read_all path);
+    Alcotest.(check bool) "corrupt never alive" false
+      (Sibyl_ipc.Bridge.check_sibyl_alive bridge ~max_age_s:60.));
+  Core_unix.unlink path;
+  Core_unix.mkfifo path ~perm:0o600;
+  Alcotest.(check bool) "FIFO refused without opening" true
+    (Result.is_error (Sibyl_ipc.Bridge.write_heartbeat bridge));
+  Alcotest.(check bool) "FIFO never alive" false
+    (Sibyl_ipc.Bridge.check_sibyl_alive bridge ~max_age_s:60.)
+
+let test_heartbeat_domains_and_exception_release () =
+  let bridge = make_bridge () in
+  let first_inside = Atomic.make false and release = Atomic.make false in
+  let owner = Domain.spawn (fun () -> Sibyl_ipc.Bridge.with_heartbeat_lock bridge ~f:(fun () ->
+    Atomic.set first_inside true;
+    while not (Atomic.get release) do ignore (Core_unix.nanosleep 0.001 : float) done)) in
+  let ready_deadline = Time_float.add (Time_float.now ()) (Time_float.Span.of_sec 2.) in
+  while not (Atomic.get first_inside) && Time_float.(now () < ready_deadline) do
+    ignore (Core_unix.nanosleep 0.001 : float) done;
+  if not (Atomic.get first_inside) then begin
+    Atomic.set release true;
+    ignore (Domain.join owner : (unit, string) Result.t);
+    Alcotest.fail "lock holder did not enter within 2s"
+  end;
+  let before = Time_float.now () in
+  let blocked = Sibyl_ipc.Bridge.write_heartbeat bridge in
+  Atomic.set release true;
+  ignore (Domain.join owner : (unit, string) Result.t);
+  Alcotest.(check bool) "separate domain cannot bypass held lock" true (Result.is_error blocked);
+  Alcotest.(check bool) "bounded wait" true
+    Float.(Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) before) < 2.);
+  Alcotest.(check bool) "no publication on timeout" false
+    (Sys_unix.file_exists_exn (bridge.base_dir ^/ "heartbeat.json"));
+  Alcotest.(check bool) "exception returns error" true
+    (Result.is_error (Sibyl_ipc.Bridge.with_heartbeat_lock bridge ~f:(fun () -> failwith "injected")));
+  Alcotest.(check bool) "exception releases lock" true
+    (Result.is_ok (Sibyl_ipc.Bridge.write_heartbeat bridge));
+  let lock = bridge.base_dir ^/ ".heartbeat.lock" in
+  let inode = (Core_unix.stat lock).st_ino in
+  Core_unix.utimes lock ~access:0. ~modif:0.;
+  Sibyl_ipc.Bridge.cleanup_stale ~base_dir:bridge.base_dir ~max_age_s:1.;
+  Alcotest.(check int) "cleanup preserves lock inode" inode (Core_unix.stat lock).st_ino
+
 let () =
+  let args = Sys.get_argv () in
+  if Array.length args = 3 && String.equal args.(1) "heartbeat-write" then begin
+    let bridge = Sibyl_ipc.Bridge.create ~base_dir:args.(2) () in
+    printf "ATTEMPT\n%!";
+    match Sibyl_ipc.Bridge.write_heartbeat bridge with
+    | Ok () -> printf "WRITTEN\n%!"
+    | Error reason -> eprintf "%s\n%!" reason; exit 1
+  end else
   Alcotest.run
     "ipc_bridge"
     [ ( "setup"
@@ -706,6 +775,9 @@ let () =
         ; Alcotest.test_case "alive_true" `Quick test_sibyl_alive_true
         ; Alcotest.test_case "alive_stale" `Quick test_sibyl_alive_stale
         ; Alcotest.test_case "alive_missing" `Quick test_sibyl_alive_missing
+        ; Alcotest.test_case "invalid_reader" `Quick test_heartbeat_reader_invalid
+        ; Alcotest.test_case "corrupt_nonregular" `Quick test_heartbeat_corrupt_refused
+        ; Alcotest.test_case "domains_timeout_release" `Quick test_heartbeat_domains_and_exception_release
         ] )
     ; ( "integration"
       , [ Alcotest.test_case "halt_trips_ks" `Quick test_halt_trips_kill_switch
