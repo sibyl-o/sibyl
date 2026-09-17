@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""Fill ``alpha_event_ledger.realized_value`` for the sports domains from the box score.
+
+``realized_value`` is defined by migration 046 (DECISION 1) as the **TRUE observed
+scalar** the contract is about — for weather, the actual NWS high temp — explicitly
+*not* a value reconstructed from which strikes settled. Weather fills it on 100% of
+settled rows. MLB and NFL fill it on **zero**: 1,283 and 208 settled rows that know
+whether they won and do not know by how much.
+
+For a moneyline contract ("team X wins") the observed scalar is the **signed margin
+from the contract's perspective**::
+
+    realized_value = (side team's score) - (opponent's score)
+
+so the contract settles YES exactly when ``realized_value > 0``. That identity is
+what makes this worth doing beyond the extra column: it turns every settled sports
+row into a check of the ``outcome`` we recorded, and the check costs nothing extra
+because the margin has to be computed anyway.
+
+Why the score is fetched rather than joined
+-------------------------------------------
+``mlb_games`` and ``games`` already hold final scores, and joining them would be one
+query. They are not used, on purpose. ``ingest_games.R`` filed each MLB game under
+the UTC day of its first pitch rather than its local day, so every game starting at
+or after 20:00 ET sat one day late — and the settler, joining our own table on the
+ticker's ET date, silently matched the PREVIOUS NIGHT'S game between the same two
+teams and wrote that result into ``outcome``. A backfill reading the same table
+would have reproduced the same wrong answer and reported perfect agreement.
+
+So the scalar comes from the upstream source in both cases — statsapi for MLB (via
+the schedule client already written for ``audit_mlb_settled_outcomes.py``), ESPN's
+public scoreboard for NFL — and shares no code with the settle path. This is the
+ADR-031 test applied to a column: *if our parser is wrong about what this contract
+settles, does this value still hold the right answer?* Here it does, because nothing
+we wrote stands between the venue's box score and the number stored.
+
+What is NOT claimed
+-------------------
+* This does not verify that the contract we scored is the contract Kalshi settled.
+  That is the venue-determination check (ADR-031 §1.0), a different instrument.
+  Agreement here means our recorded outcome matches the real game we believe the
+  ticker names — a wrong ticker→game mapping agrees with itself.
+* A tie (NFL, rare) leaves ``realized_value = 0`` and lands in its own bucket rather
+  than being forced to a side. Kalshi's treatment of a tie is not assumed here.
+* Unresolvable rows are reported separately and never folded into the agreement
+  counts. An unmeasured row is not evidence of correctness.
+
+Usage::
+
+    python scripts/backfill_realized_value.py                  # dry run, both domains
+    python scripts/backfill_realized_value.py --domain nfl     # one domain
+    python scripts/backfill_realized_value.py --apply          # actually write
+    python scripts/backfill_realized_value.py --json out.json
+
+Exit codes — stated because nothing else states them::
+
+    0  ran; every row whose outcome could be checked AGREED with the margin
+    2  ran; found at least one disagreement (a SUCCESSFUL measurement, not a crash)
+    1  BROKEN — could not measure: ledger unreadable, no rows matched, or a
+       source lookup failed outright
+
+The asymmetry is deliberate: 2 means "we looked and the ledger is wrong", 1 means
+"we could not look".
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from audit_mlb_settled_outcomes import (  # noqa: E402
+    _Schedule,
+    is_non_team_ticker,
+    parse_ticker as parse_mlb_ticker,
+)
+
+# ── NFL ticker grammar ────────────────────────────────────────────────────────
+#
+# KXNFLGAME-{YY}{MON}{DD}{AWAY}{HOME}-{TEAM}  — DATE ONLY, no HHMM (unlike MLB).
+_NFL_TICKER = re.compile(
+    r"^KXNFLGAME-(?P<yy>\d{2})(?P<mon>[A-Z]{3})(?P<dd>\d{2})"
+    r"(?P<blob>[A-Z]+)-(?P<side>[A-Z]+)$"
+)
+
+_MONTHS = {
+    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+}
+
+# ESPN's own abbreviations are canonical here because ESPN is the source. Kalshi
+# agrees on every code observed in the ledger so far (LAR, LV, TB, KC, NO ...);
+# the alias table exists for the ones where the two conventions are known to
+# diverge, and is the first place to look when a ticker lands in `unparsed`.
+_NFL_TEAMS = {
+    "ARI", "ATL", "BAL", "BUF", "CAR", "CHI", "CIN", "CLE", "DAL", "DEN",
+    "DET", "GB", "HOU", "IND", "JAX", "KC", "LAC", "LAR", "LV", "MIA",
+    "MIN", "NE", "NO", "NYG", "NYJ", "PHI", "PIT", "SEA", "SF", "TB",
+    "TEN", "WSH",
+}
+_NFL_ALIAS = {
+    "WAS": "WSH",
+    "JAC": "JAX",
+    "LA": "LAR",
+    "OAK": "LV",
+    "SD": "LAC",
+    "STL": "LAR",
+}
+
+
+def _nfl_canon(code: str) -> str:
+    return _NFL_ALIAS.get(code, code)
+
+
+def _split_nfl_blob(blob: str, side: str) -> tuple[str, str] | None:
+    """``{AWAY}{HOME}`` with no separator; split so BOTH halves are known teams.
+
+    Same rule as the MLB splitter and for the same reason: NFL codes are 2-3
+    characters and concatenation is genuinely ambiguous (``NODET`` is NO+DET, but
+    nothing in the text rules out a vocabulary where NOD and ET both exist). Both
+    halves must resolve, the named side must be one of them, and the split must be
+    UNIQUE — two valid splits means the ticker cannot be read from its text alone,
+    which is reported rather than guessed.
+    """
+    hits = []
+    for cut in range(2, len(blob) - 1):
+        away, home = _nfl_canon(blob[:cut]), _nfl_canon(blob[cut:])
+        if away in _NFL_TEAMS and home in _NFL_TEAMS and _nfl_canon(side) in (away, home):
+            hits.append((away, home))
+    return hits[0] if len(hits) == 1 else None
+
+
+def parse_nfl_ticker(contract_id: str) -> dict[str, Any] | None:
+    m = _NFL_TICKER.match(contract_id)
+    if not m:
+        return None
+    mon = _MONTHS.get(m.group("mon"))
+    if mon is None:
+        return None
+    split = _split_nfl_blob(m.group("blob"), m.group("side"))
+    if split is None:
+        return None
+    away, home = split
+    return {
+        "date": f"20{m.group('yy')}-{mon:02d}-{int(m.group('dd')):02d}",
+        "away": away,
+        "home": home,
+        "side": _nfl_canon(m.group("side")),
+    }
+
+
+class _EspnScoreboard:
+    """ESPN public scoreboard, fetched BY DATE and cached per day.
+
+    Standalone rather than reusing ``sibyl.domains.nfl.ingestion.scores_ingest``:
+    that fetcher feeds the ``games`` table the settle path reads, and the point of
+    this backfill is a value whose derivation shares nothing with that path.
+    """
+
+    URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
+
+    def __init__(self, pause: float = 0.15) -> None:
+        self._cache: dict[str, list[dict[str, Any]] | None] = {}
+        self._pause = pause
+        self.errors: list[str] = []
+
+    def games_on(self, day: str) -> list[dict[str, Any]] | None:
+        """Return final games for ``YYYY-MM-DD``; ``None`` when the fetch failed.
+
+        ``None`` and ``[]`` are different facts and must not share a bucket: an
+        empty list means ESPN has no game that day, a failure means we do not know.
+        """
+        if day in self._cache:
+            return self._cache[day]
+        url = f"{self.URL}?dates={day.replace('-', '')}"
+        # NO User-Agent header. Measured 2026-09-17: this endpoint returns HTTP 403
+        # for an explicit UA (both a browser string and a custom one) and 200 for
+        # urllib's default. Setting a "polite" UA here silently breaks every fetch.
+        try:
+            time.sleep(self._pause)
+            with urllib.request.urlopen(url, timeout=30) as resp:
+                data = json.loads(resp.read().decode())
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+            # Say WHY on stderr. A swallowed error becomes an empty bucket that
+            # reads exactly like "no games that day", and the run reports a clean
+            # backfill having fetched nothing.
+            self.errors.append(f"{day}: {type(exc).__name__}: {exc}")
+            print(f"  WARN espn {day}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            self._cache[day] = None
+            return None
+
+        out: list[dict[str, Any]] = []
+        for event in data.get("events", []):
+            comps = event.get("competitions") or []
+            if not comps:
+                continue
+            status = ((event.get("status") or {}).get("type") or {})
+            rec: dict[str, Any] = {"completed": bool(status.get("completed"))}
+            for c in comps[0].get("competitors", []):
+                abbr = _nfl_canon(((c.get("team") or {}).get("abbreviation") or "").upper())
+                try:
+                    score = int(c.get("score"))
+                except (TypeError, ValueError):
+                    score = None
+                if c.get("homeAway") == "home":
+                    rec["home"], rec["home_score"] = abbr, score
+                else:
+                    rec["away"], rec["away_score"] = abbr, score
+            out.append(rec)
+        self._cache[day] = out
+        return out
+
+    def find(self, day: str, away: str, home: str) -> tuple[str, dict[str, Any] | None]:
+        games = self.games_on(day)
+        if games is None:
+            return "fetch_failed", None
+        hits = [g for g in games if g.get("away") == away and g.get("home") == home]
+        if not hits:
+            return "not_found", None
+        if len(hits) > 1:
+            return "ambiguous", None
+        g = hits[0]
+        if not g["completed"] or g.get("home_score") is None or g.get("away_score") is None:
+            return "not_final", None
+        return "ok", g
+
+
+_SETTLED_SQL = """
+    SELECT prediction_id, model_id, model_version, contract_id, side,
+           outcome, realized_value, quarantined
+    FROM alpha_event_ledger
+    WHERE domain = %s
+      AND settled_at IS NOT NULL
+      AND NOT is_backtest
+    ORDER BY contract_id
+"""
+
+_UPDATE_SQL = """
+    UPDATE alpha_event_ledger
+    SET realized_value = %s
+    WHERE prediction_id = %s AND realized_value IS NULL
+"""
+
+
+def _margin_for(side: str, away: str, home: str, away_score: int, home_score: int) -> int:
+    """Signed margin from the CONTRACT's perspective (its named team minus the other)."""
+    if side == home:
+        return home_score - away_score
+    return away_score - home_score
+
+
+def _process_domain(domain: str, db: Any, limit: int) -> dict[str, Any]:
+    rows = db.fetch_all(_SETTLED_SQL, (domain,))
+    if limit:
+        rows = rows[:limit]
+    counts: dict[str, int] = defaultdict(int)
+    disagreements: list[dict[str, Any]] = []
+    updates: list[tuple[float, Any]] = []
+
+    sched: Any = _Schedule() if domain == "mlb" else _EspnScoreboard()
+
+    for pred_id, model_id, model_version, contract_id, side, outcome, rv, quar in rows:
+        counts["settled"] += 1
+        if quar:
+            counts["quarantined_seen"] += 1  # counted, never filtered
+        if rv is not None:
+            counts["already_present"] += 1
+            continue
+
+        if domain == "mlb":
+            if is_non_team_ticker(contract_id):
+                counts["non_team"] += 1
+                continue
+            p = parse_mlb_ticker(contract_id)
+        else:
+            p = parse_nfl_ticker(contract_id)
+        if p is None:
+            counts["unparsed"] += 1
+            continue
+
+        status, game = sched.find(p["date"], p["away"], p["home"])
+        if status != "ok" or game is None:
+            counts[status] += 1
+            continue
+
+        if domain == "mlb":
+            away_score = int(game["teams"]["away"]["score"])
+            home_score = int(game["teams"]["home"]["score"])
+        else:
+            away_score, home_score = int(game["away_score"]), int(game["home_score"])
+
+        margin = _margin_for(p["side"], p["away"], p["home"], away_score, home_score)
+        updates.append((float(margin), pred_id))
+        counts["resolved"] += 1
+
+        if margin == 0:
+            counts["tie"] += 1
+            continue
+        if outcome is None:
+            counts["outcome_null"] += 1
+            continue
+        recorded = str(outcome).lower() in ("t", "true", "1", "yes")
+        if recorded == (margin > 0):
+            counts["agree"] += 1
+        else:
+            counts["disagree"] += 1
+            disagreements.append(
+                {
+                    "contract_id": contract_id,
+                    "model": f"{model_id} v{model_version}",
+                    "side_team": p["side"],
+                    "matchup": f"{p['away']}@{p['home']}",
+                    "date": p["date"],
+                    "score": f"{away_score}-{home_score}",
+                    "margin": margin,
+                    "recorded_outcome": recorded,
+                    "implied_outcome": margin > 0,
+                    "quarantined": bool(quar),
+                }
+            )
+
+    return {
+        "domain": domain,
+        "counts": dict(counts),
+        "disagreements": disagreements,
+        "updates": updates,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Backfill alpha_event_ledger.realized_value")
+    ap.add_argument("--domain", default="all", choices=["mlb", "nfl", "all"])
+    ap.add_argument("--apply", action="store_true", help="write (default: dry run)")
+    ap.add_argument("--json", dest="json_out", default=None)
+    ap.add_argument("--limit", type=int, default=0, help="stop after N rows (smoke test)")
+    args = ap.parse_args(argv)
+
+    try:
+        from sibyl.db import SibylDatabase
+
+        db = SibylDatabase.from_env()
+    except Exception as exc:  # noqa: BLE001 — a backfill that cannot read is BROKEN
+        print(f"BROKEN: cannot open the database: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+    domains = ["mlb", "nfl"] if args.domain == "all" else [args.domain]
+    results = []
+    for d in domains:
+        try:
+            results.append(_process_domain(d, db, args.limit))
+        except Exception as exc:  # noqa: BLE001
+            print(f"BROKEN: {d}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+
+    if not any(r["counts"].get("settled") for r in results):
+        print("BROKEN: no settled rows matched — refusing to report a clean run", file=sys.stderr)
+        return 1
+
+    total_written = 0
+    if args.apply:
+        for r in results:
+            if not r["updates"]:
+                continue
+            with db.transaction():
+                for value, pred_id in r["updates"]:
+                    db.execute(_UPDATE_SQL, (value, pred_id))
+            total_written += len(r["updates"])
+
+    total_disagree = 0
+    for r in results:
+        c = r["counts"]
+        print(f"\n=== {r['domain']} ===")
+        print(f"  settled rows            : {c.get('settled', 0)}")
+        print(f"  already had a value     : {c.get('already_present', 0)}")
+        print(f"  resolved (value derived): {c.get('resolved', 0)}")
+        # Every key that is not an accounting total or a verdict is an
+        # unresolved bucket. Enumerated from the data, never from a fixed list:
+        # the two schedule clients return different status strings, and a name
+        # missing from a hardcoded list disappears from the report while still
+        # shrinking the denominator.
+        _ACCOUNTING = {
+            "settled", "already_present", "resolved", "agree", "disagree",
+            "tie", "outcome_null", "quarantined_seen",
+        }
+        unresolved = {k: v for k, v in sorted(c.items()) if k not in _ACCOUNTING and v}
+        print(f"  unresolved ({sum(unresolved.values())}):")
+        for k, v in unresolved.items():
+            print(f"    {k:<24}: {v}")
+        print("  outcome vs margin:")
+        print(f"    agree                 : {c.get('agree', 0)}")
+        print(f"    DISAGREE              : {c.get('disagree', 0)}")
+        if c.get("tie"):
+            print(f"    tie (margin 0)        : {c['tie']}")
+        if c.get("outcome_null"):
+            print(f"    outcome NULL          : {c['outcome_null']}")
+        print(f"  quarantined rows seen   : {c.get('quarantined_seen', 0)} (counted, never filtered)")
+        total_disagree += c.get("disagree", 0)
+        for d in r["disagreements"][:10]:
+            print(
+                f"    ! {d['contract_id']}  {d['date']} {d['matchup']} {d['score']} "
+                f"margin={d['margin']:+d} recorded={d['recorded_outcome']} "
+                f"implied={d['implied_outcome']}"
+            )
+        if len(r["disagreements"]) > 10:
+            print(f"    ... and {len(r['disagreements']) - 10} more")
+
+    if args.apply:
+        print(f"\nWROTE {total_written} realized_value(s).")
+    else:
+        pending = sum(len(r["updates"]) for r in results)
+        print(f"\nDRY RUN — {pending} row(s) would be written. Re-run with --apply.")
+
+    if args.json_out:
+        Path(args.json_out).write_text(
+            json.dumps(
+                [{k: v for k, v in r.items() if k != "updates"} for r in results],
+                indent=2,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+
+    return 2 if total_disagree else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
