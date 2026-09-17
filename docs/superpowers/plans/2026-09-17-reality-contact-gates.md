@@ -120,8 +120,34 @@ is reserved for the script itself failing, so a crash can never be read as a ver
       them needs the observation the venue does not publish.
 - [x] Read-only, and it sees quarantined rows: no `AND NOT COALESCE(quarantined, FALSE)` in any
       query, flagged rows are compared like any other and counted separately.
-- [ ] **Still to do:** a systemd timer, a `sibyl doctor` surface (§1.6), and domains other than
-      weather. Nothing runs this on a schedule yet.
+- [x] A panel round on the built head named SIX mutations that survived, every one of them below
+      `evaluate_agreement` — the pure comparison was well pinned and the DB/CLI boundary was not.
+      All six were RUN and confirmed surviving, then closed: the `_LEDGER_SQL` WHERE clause is
+      pinned as an exact predicate list, `_load` and `main()` are exercised against a fake DB, the
+      reader's own import closure is asserted, a mixed-case verdict is UNREADABLE in the reader
+      too, and the independence guard now sees `import_module("…")` as an import.
+- [x] Four fail-open paths the same round constructed were also closed: freshness is measured over
+      USABLE captures only (a heartbeat of failed fetches no longer certifies a dead decode path);
+      an unmeasurable capture age is INSUFFICIENT rather than silence; a stale SETTLE path is
+      INSUFFICIENT (old rows agreeing with old determinations is not evidence that anything is
+      being scored today); and the kill switch logs once instead of disabling the instrument
+      invisibly.
+- [x] **Capture eligibility is no longer open-rows-only.** A contract leaves the open set the
+      instant our settler resolves it, and our settler resolves on an NWS observation that can be
+      published BEFORE the venue finalises — so the row settled carrying only `result=''` and
+      nothing ever re-asked, a permanent unhealable failure. A backfill leg (`uncaptured_settled_
+      tickers`) adds settled ledger contracts with no usable determination, which also reaches the
+      two populations the sweep never offered: contracts held as POSITIONS (the rows with real
+      money on them) and contracts dead-lettered after three misses.
+- [x] The capture pass is bounded in WALL CLOCK, not only in exceptions. It is synchronous on the
+      settle path and 25 tickers × 4 attempts × a 10s venue timeout is ~16 minutes of stalled
+      weather settlement.
+- [ ] **Still to do, named:** a systemd timer + alerting on exit 2 AND 3 (INSUFFICIENT is the
+      dead-path signature), the `sibyl doctor` per-domain coverage column (§1.6), promoting
+      `venue_settled_ledger_open` to a verdict state behind an expected-skip allowlist (an
+      operator decision — `KXWIND` never settles by construction), and domains other than weather.
+      **Nothing runs this on a schedule yet**, so every verdict above is one that something must
+      still be asked for.
 
 ### 1.2 Account reconciliation — `scripts/check_venue_reconciliation.py`
 

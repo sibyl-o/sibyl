@@ -25,7 +25,9 @@ an identity check.
                          determination, an unreadable verdict, or two captures of
                          one market that contradict each other
         3  INSUFFICIENT  nothing to compare, only one arm of the contrast sampled,
-                         or the newest capture is stale
+                         the newest USABLE capture is stale, the newest COMPARED
+                         settlement is stale (a dead settler reads green over old
+                         agreeing rows), or capture age could not be measured at all
         1  (reserved)    the script itself failed — never a verdict
 
 THE FOUR PROPERTIES THAT MAKE THIS MORE THAN A GREEN LIGHT
@@ -40,9 +42,13 @@ happened to succeed, and the report says ``mismatches: 0`` forever over a
 survivorship-biased subset. The join is written as a dictionary lookup with an
 explicit "absent" branch precisely so that narrowing cannot be expressed.
 
-**Three states, never two.** An empty sample, a one-armed sample and a stale
-capture path are INSUFFICIENT. A check that returns green on those converts
-"unknown" into "verified", which is what 34,000 passing tests did.
+**Three states, never two.** An empty sample, a one-armed sample, a stale capture
+path, a stale SETTLE path and an unmeasurable capture age are all INSUFFICIENT. A
+check that returns green on those converts "unknown" into "verified", which is what
+34,000 passing tests did. Two of those five exist because a review of this file
+constructed the green run they permit: freshness measured over failed captures lets
+a heartbeat of errors certify a dead decode path, and a settler that stops resolving
+anything leaves old rows agreeing with their old determinations forever.
 
 **The disagreement region is reported, not assumed.** A home/away transposition
 disagrees on nearly every settlement; a wrong station with correlated readings
@@ -199,10 +205,23 @@ class AgreementReport:
     ours_yes: int = 0
     ours_no: int = 0
 
-    # Freshness of the capture path itself.
+    # Freshness of the capture path itself. Measured over USABLE captures only:
+    # a capture path whose every fetch fails still writes rows (deliberately —
+    # see the store), and counting those as freshness would let a heartbeat of
+    # failures certify a decode path that has not produced a verdict in a month.
     newest_capture_at: datetime | None = None
     capture_age_hours: float | None = None
     determinations_seen: int = 0
+    #: True when usable captures exist but none carried a ``fetched_at`` this
+    #: check could read. The staleness gate would otherwise disable ITSELF in
+    #: silence — the one shape that turns a dead capture path green.
+    capture_age_unmeasurable: bool = False
+
+    # Freshness of the SETTLE path. A dead settler leaves old rows in the window
+    # that still agree with their old determinations, and without this the run
+    # reports PASS while nothing new has been scored for a month.
+    newest_settlement_at: datetime | None = None
+    settlement_age_hours: float | None = None
 
     # Informational, NOT part of the verdict: markets the venue has settled for
     # which we hold no settled ledger row in this window. In-flight settlements
@@ -212,13 +231,13 @@ class AgreementReport:
     venue_settled_ledger_open: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        out = {
-            k: v
-            for k, v in self.__dict__.items()
-            if k not in {"newest_capture_at", "mismatch_examples"}
-        }
+        skip = {"newest_capture_at", "newest_settlement_at", "mismatch_examples"}
+        out = {k: v for k, v in self.__dict__.items() if k not in skip}
         out["newest_capture_at"] = (
             self.newest_capture_at.isoformat() if self.newest_capture_at else None
+        )
+        out["newest_settlement_at"] = (
+            self.newest_settlement_at.isoformat() if self.newest_settlement_at else None
         )
         out["mismatch_examples"] = self.mismatch_examples
         return out
@@ -298,6 +317,7 @@ def evaluate_agreement(
     now: datetime,
     min_arm: int = 1,
     max_capture_age_hours: float = 48.0,
+    max_settlement_age_hours: float = 48.0,
 ) -> AgreementReport:
     """Compare, count coverage and the disagreement region, and return a verdict.
 
@@ -319,11 +339,24 @@ def evaluate_agreement(
         if ticker:
             by_ticker.setdefault(ticker, []).append(det)
 
-    fetched = [d["fetched_at"] for d in determinations if isinstance(d.get("fetched_at"), datetime)]
+    # Freshness over USABLE captures only. A capture path whose every fetch
+    # fails still appends rows — that is deliberate, so attrition is visible —
+    # but counting those rows as freshness would let a heartbeat of failures
+    # certify a decode path that has produced no verdict in a month.
+    usable_determinations = [d for d in determinations if _usable(d)]
+    fetched = [
+        d["fetched_at"] for d in usable_determinations if isinstance(d.get("fetched_at"), datetime)
+    ]
     if fetched:
         newest: datetime = max(fetched)
         report.newest_capture_at = newest
         report.capture_age_hours = (now - newest).total_seconds() / 3600.0
+    elif usable_determinations:
+        # Usable captures exist and NONE carried a readable ``fetched_at``. The
+        # staleness gate below is `capture_age_hours is not None and ...`, so an
+        # `isinstance` filter that quietly emptied this list would switch the
+        # gate off without a sound. Record it and refuse to pass instead.
+        report.capture_age_unmeasurable = True
 
     report.expected_rows = len(ledger_rows)
     report.distinct_contracts = len({str(r.get("contract_id") or "") for r in ledger_rows})
@@ -401,6 +434,21 @@ def evaluate_agreement(
     report.region_always_no = report.venue_yes
     report.region_always_yes = report.venue_no
 
+    # How recently the SETTLE path produced one of the rows being compared. A
+    # settler that silently stops resolving contracts leaves the window holding
+    # only old rows, which still agree with their old determinations — a green
+    # run over a system that has scored nothing new for a month.
+    compared_ids = {id(v) for v in verdicts if v.state in (AGREE, MISMATCH)}
+    settled = [
+        row["settled_at"]
+        for row, v in zip(ledger_rows, verdicts, strict=True)
+        if id(v) in compared_ids and isinstance(row.get("settled_at"), datetime)
+    ]
+    if settled:
+        newest_settled: datetime = max(settled)
+        report.newest_settlement_at = newest_settled
+        report.settlement_age_hours = (now - newest_settled).total_seconds() / 3600.0
+
     # ---- Verdict -------------------------------------------------------------
     failing = sum(report.state_counts.get(state, 0) for state in _FAILING_STATES)
     if failing:
@@ -440,12 +488,34 @@ def evaluate_agreement(
         )
         return report
 
+    if report.capture_age_unmeasurable:
+        report.verdict = INSUFFICIENT
+        report.reasons.append(
+            "usable captures exist but none carried a readable `fetched_at`: the "
+            "staleness gate cannot run, and a gate that silently switches itself "
+            "off is the one shape that turns a dead capture path green"
+        )
+        return report
+
     if report.capture_age_hours is not None and report.capture_age_hours > max_capture_age_hours:
         report.verdict = INSUFFICIENT
         report.reasons.append(
-            f"newest capture is {report.capture_age_hours:.1f}h old (limit "
+            f"newest USABLE capture is {report.capture_age_hours:.1f}h old (limit "
             f"{max_capture_age_hours:.0f}h): the capture path may be dead, and a "
             "domain with no new settlements would otherwise read as green forever"
+        )
+        return report
+
+    if (
+        report.settlement_age_hours is not None
+        and report.settlement_age_hours > max_settlement_age_hours
+    ):
+        report.verdict = INSUFFICIENT
+        report.reasons.append(
+            f"newest COMPARED settlement is {report.settlement_age_hours:.1f}h old "
+            f"(limit {max_settlement_age_hours:.0f}h): the settle path may be dead. "
+            "Old rows agreeing with their old determinations is not evidence that "
+            "anything is being scored today"
         )
         return report
 
@@ -499,6 +569,7 @@ SELECT DISTINCT d.requested_ticker
   LEFT JOIN alpha_event_ledger l
     ON l.contract_id = d.requested_ticker
    AND l.settled_at IS NOT NULL
+   AND NOT COALESCE(l.is_backtest, FALSE)
  WHERE d.domain = %s
    AND d.fetched_at >= %s
    AND d.fetch_error IS NULL
@@ -553,10 +624,14 @@ def _render(report: AgreementReport, *, window_hours: float) -> str:
         f"    wrong station/geometry  : {report.region_boundary}",
         f"    venue YES/NO            : {report.venue_yes}/{report.venue_no}",
         f"    ours  YES/NO            : {report.ours_yes}/{report.ours_no}",
-        "  capture path:",
+        "  capture path (usable captures only):",
         f"    determinations seen     : {report.determinations_seen}",
-        f"    newest capture          : {report.newest_capture_at}",
-        f"    age (hours)             : {report.capture_age_hours}",
+        f"    newest usable capture   : {report.newest_capture_at}",
+        f"    age (hours)             : {report.capture_age_hours}"
+        + ("  [UNMEASURABLE]" if report.capture_age_unmeasurable else ""),
+        "  settle path:",
+        f"    newest compared settle  : {report.newest_settlement_at}",
+        f"    age (hours)             : {report.settlement_age_hours}",
         f"    venue-settled, ledger open: {report.venue_settled_ledger_open} (informational)",
     ]
     if report.mismatch_examples:
@@ -589,7 +664,14 @@ def main(argv: list[str] | None = None) -> int:
         "--max-capture-age-hours",
         type=float,
         default=48.0,
-        help="INSUFFICIENT when the newest capture is older than this",
+        help="INSUFFICIENT when the newest USABLE capture is older than this",
+    )
+    parser.add_argument(
+        "--max-settlement-age-hours",
+        type=float,
+        default=48.0,
+        help="INSUFFICIENT when the newest COMPARED settlement is older than this "
+        "— a dead settler otherwise reads green over old agreeing rows",
     )
     parser.add_argument("--json", dest="json_path", default=None)
     args = parser.parse_args(argv)
@@ -608,8 +690,19 @@ def main(argv: list[str] | None = None) -> int:
         now=now,
         min_arm=args.min_arm,
         max_capture_age_hours=args.max_capture_age_hours,
+        max_settlement_age_hours=args.max_settlement_age_hours,
     )
     report.venue_settled_ledger_open = orphans
+    if orphans and report.verdict == PASS:
+        # Not a verdict state — see the field's docstring — but a green run must
+        # carry the caveat rather than print it under a heading nobody reads.
+        report.reasons.append(
+            f"CAVEAT: {orphans} market(s) the venue settled carry no settled ledger "
+            "row in this window. In-flight settlements land here legitimately; a "
+            "persistently large value means our settler is not resolving markets "
+            "the venue has resolved. Promoting this to a verdict state is an "
+            "operator decision (see src/sibyl/reality/README.md)"
+        )
 
     print(_render(report, window_hours=args.since_hours))
     if args.json_path:

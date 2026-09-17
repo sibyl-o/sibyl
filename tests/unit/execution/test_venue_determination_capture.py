@@ -296,3 +296,160 @@ class TestFailSoft:
         trader = _weather_trader([_row(WX1), _row(WX2)], events)
         trader._settle_signal_forecasts()
         assert trader._determination_terminal == set()
+
+
+# ---------------------------------------------------------------------------
+# Added after a panel round: capture driven from OPEN rows alone leaks three
+# populations, and a synchronous fetch on the settle path is only "non-blocking"
+# for exceptions.
+# ---------------------------------------------------------------------------
+
+
+class TestBackfill:
+    """Open rows are not the population; settled-without-a-verdict is."""
+
+    @staticmethod
+    def _patch_backfill(monkeypatch, tickers, *, calls=None):
+        import sibyl.reality.determination_store as store_mod
+
+        def _uncaptured(domain, *, since, limit, db=None):
+            if calls is not None:
+                calls.append((domain, since, limit))
+            return list(tickers)
+
+        monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", _uncaptured)
+
+    def test_a_settled_contract_with_no_verdict_is_re_asked(self, monkeypatch):
+        # The permanent hole: our settler resolves on an NWS observation that can
+        # land BEFORE the venue finalises, so the row settles carrying only a
+        # `result=""` capture and leaves the open set forever.
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        self._patch_backfill(monkeypatch, ["KXHIGHCHI-26SEP10-T80"])
+        trader = _weather_trader([_row(WX1)], events)
+        trader._settle_signal_forecasts()
+        assert batches == [tuple(sorted(("KXHIGHCHI-26SEP10-T80", WX1)))]
+
+    def test_the_backfill_window_and_limit_are_passed_through(self, monkeypatch):
+        import sibyl.execution.live_trader as lt
+
+        events: list = []
+        calls: list = []
+        _patch_capture(monkeypatch, events, captured_batches=[])
+        self._patch_backfill(monkeypatch, [], calls=calls)
+        trader = _weather_trader([_row(WX1)], events)
+        trader._settle_signal_forecasts()
+        domain, since, limit = calls[0]
+        assert domain == "weather"
+        assert limit == lt._DETERMINATION_BACKFILL_LIMIT
+        age_days = (__import__("datetime").datetime.now(__import__("datetime").UTC) - since).days
+        assert age_days == lt._DETERMINATION_BACKFILL_DAYS
+
+    def test_a_raising_backfill_lookup_never_breaks_the_sweep(self, monkeypatch):
+        import sibyl.reality.determination_store as store_mod
+
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+
+        def _boom(domain, *, since, limit, db=None):
+            raise RuntimeError("table missing")
+
+        monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", _boom)
+        trader = _weather_trader([_row(WX1)], events)
+        trader._settle_signal_forecasts()
+        assert batches == [(WX1,)]  # open rows still captured
+        assert any(e[0] == "settle" for e in events)
+
+    def test_a_terminal_backfill_ticker_is_not_re_asked(self, monkeypatch):
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        self._patch_backfill(monkeypatch, ["OLD-1"])
+        trader = _weather_trader([_row(WX1)], events)
+        trader._settle_signal_forecasts()
+        trader._settle_signal_forecasts()
+        assert batches == [tuple(sorted(("OLD-1", WX1)))]
+
+
+class TestWallClockBudget:
+    """A synchronous fetch on the settle path must be bounded in TIME, not only
+    in exceptions: 25 tickers x 4 attempts x a 10s venue timeout is ~16 minutes
+    of stalled weather settlement."""
+
+    def test_the_pass_stops_consuming_once_the_budget_is_spent(self, monkeypatch):
+        import sibyl.execution.live_trader as lt
+
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_SECONDS_PER_SWEEP", 0.0)
+        consumed: list = []
+
+        def _gen():
+            for i in range(10):
+                consumed.append(i)
+                yield i
+
+        out = list(lt.LiveTrader._budgeted(_gen()))
+        # Budget 0 → stops after the first item; the rest is deferred, not lost.
+        assert out == [0]
+        assert consumed == [0]
+
+    def test_a_generous_budget_consumes_everything(self, monkeypatch):
+        import sibyl.execution.live_trader as lt
+
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_SECONDS_PER_SWEEP", 3600.0)
+        assert list(lt.LiveTrader._budgeted(iter(range(5)))) == [0, 1, 2, 3, 4]
+
+    def test_the_budget_is_applied_to_the_real_capture_pass(self, monkeypatch):
+        import sibyl.execution.live_trader as lt
+        import sibyl.reality.determination_store as store_mod
+        import sibyl.reality.kalshi_determination as fetch_mod
+
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_SECONDS_PER_SWEEP", 0.0)
+        pulled: list = []
+
+        def _fetch(tickers, **_kw):
+            for ticker in sorted(tickers):
+                pulled.append(ticker)
+                yield fetch_mod.VenueDetermination(
+                    requested_ticker=ticker,
+                    venue_ticker=ticker,
+                    venue_result="no",
+                    venue_status="finalized",
+                    fetched_at=__import__("datetime").datetime.now(__import__("datetime").UTC),
+                    source_url="u",
+                )
+
+        class _Store:
+            def __init__(self, db=None):
+                pass
+
+            def record_many(self, determinations, *, domain):
+                s = store_mod.CaptureSummary(domain=domain)
+                for det in determinations:
+                    s.n_attempted += 1
+                    s.n_recorded += 1
+                    s.terminal_tickers.add(det.requested_ticker)
+                return s
+
+        monkeypatch.setattr(fetch_mod, "fetch_determinations", _fetch)
+        monkeypatch.setattr(store_mod, "DeterminationStore", _Store)
+        rows = [_row(f"KXHIGHCHI-26SEP16-T{n}") for n in (70, 71, 72, 73)]
+        trader = _weather_trader(rows, [])
+        trader._settle_signal_forecasts()
+        assert len(pulled) == 1, "the budget did not stop the pass"
+
+
+class TestTheKillSwitchIsNotSilent:
+    def test_disabling_the_capture_logs_once(self, monkeypatch, caplog):
+        import logging
+
+        events: list = []
+        _patch_capture(monkeypatch, events, captured_batches=[])
+        monkeypatch.setenv("SIBYL_VENUE_DETERMINATION_CAPTURE", "0")
+        trader = _weather_trader([_row(WX1)], events)
+        with caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"):
+            trader._settle_signal_forecasts()
+            trader._settle_signal_forecasts()
+        disabled = [r for r in caplog.records if "capture DISABLED" in r.getMessage()]
+        assert len(disabled) == 1, "a silent producer is indistinguishable from a working one"

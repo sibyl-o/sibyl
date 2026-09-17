@@ -14,7 +14,7 @@ from pathlib import Path
 
 from sibyl.reality.determination_store import (
     DeterminationStore,
-    capture_determinations,
+    uncaptured_settled_tickers,
 )
 from sibyl.reality.kalshi_determination import VenueDetermination
 
@@ -143,28 +143,61 @@ class TestTerminality:
         assert summary.terminal_tickers == set()
 
 
-class TestCaptureDeterminations:
-    def test_empty_input_is_a_no_op(self):
-        db = _FakeDb()
-        summary = capture_determinations([], domain="weather", db=db)
-        assert summary.n_attempted == 0
-        assert db.calls == []
+class TestTheBackfillQuery:
+    """Which SETTLED contracts still need asking about.
 
-    def test_a_raising_fetcher_never_escapes(self):
-        def _boom(_tickers):
-            raise RuntimeError("network gone")
+    Added after a panel round: capture eligibility drawn from OPEN rows alone
+    leaks three populations — contracts settled before the venue finalised,
+    contracts held as positions (the sweep skips them), and contracts the settler
+    dead-lettered. This query is the second leg of the eligibility set. It returns
+    QUESTIONS, never answers.
+    """
 
-        summary = capture_determinations(["A", "B"], domain="weather", db=_FakeDb(), fetcher=_boom)
-        assert summary.n_attempted == 2
-        assert summary.n_failed == 2
+    def test_it_returns_the_contract_ids_the_db_yields(self):
+        class _Reader:
+            def __init__(self):
+                self.calls = []
 
-    def test_fetcher_output_is_appended(self):
-        db = _FakeDb()
-        summary = capture_determinations(
-            ["A", "B"],
-            domain="weather",
-            db=db,
-            fetcher=lambda tickers: (_det(t) for t in tickers),
+            def execute(self, q, p=None):  # pragma: no cover - unused
+                raise AssertionError("the backfill must not write")
+
+            def fetch_all_dicts(self, q, p=None):
+                self.calls.append((q, p))
+                return [{"contract_id": "A"}, {"contract_id": "B"}, {"contract_id": None}]
+
+        db = _Reader()
+        out = uncaptured_settled_tickers(
+            "weather", since=datetime(2026, 8, 1, tzinfo=UTC), limit=50, db=db
         )
-        assert summary.n_recorded == 2
-        assert summary.terminal_tickers == {"A", "B"}
+        assert out == ["A", "B"]
+        assert db.calls[0][1] == ("weather", datetime(2026, 8, 1, tzinfo=UTC), 50)
+
+    def test_the_query_is_read_only_and_does_not_hide_quarantined_rows(self):
+        from sibyl.reality import determination_store as mod
+
+        sql = mod._UNCAPTURED_SETTLED.upper()
+        for verb in ("INSERT", "UPDATE", "DELETE", "DROP", "ALTER"):
+            assert verb not in sql
+        assert "QUARANTINED" not in sql
+        # It must select only SETTLED, non-backtest rows lacking a USABLE capture.
+        for needed in (
+            "SETTLED_AT IS NOT NULL",
+            "NOT COALESCE(L.IS_BACKTEST, FALSE)",
+            "NOT EXISTS",
+            "D.FETCH_ERROR IS NULL",
+            "D.ATTACHMENT = 'CONFIRMED'",
+        ):
+            assert needed in sql, needed
+
+    def test_a_failing_lookup_returns_empty_rather_than_raising(self):
+        class _Boom:
+            def execute(self, q, p=None):  # pragma: no cover - unused
+                raise AssertionError
+
+            def fetch_all_dicts(self, q, p=None):
+                raise RuntimeError("relation does not exist")
+
+        out = uncaptured_settled_tickers(
+            "weather", since=datetime(2026, 8, 1, tzinfo=UTC), limit=50, db=_Boom()
+        )
+        assert out == []

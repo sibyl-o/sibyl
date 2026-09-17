@@ -82,8 +82,20 @@ class TestDerivationPathIndependence:
         assert "sibyl.domains.weather.parser" in offenders
 
 
+#: Callables that import by NAME rather than by statement. An AST walk that only
+#: looks at `ast.Import`/`ast.ImportFrom` is blind to
+#: `import_module("sibyl.domains.weather.parser")` inside a function — the module's
+#: import closure stays clean and the settle path is reached at call time. A panel
+#: round constructed exactly this and the suite stayed green.
+_DYNAMIC_IMPORTERS = {"import_module", "__import__", "find_spec", "load_module"}
+
+
 def _every_import(path: Path) -> set[str]:
-    """Every module named by an import ANYWHERE in the file, nested ones included."""
+    """Every module this file names as an import, at ANY nesting level.
+
+    Covers three shapes: `import x`, `from x import y`, and a call to a dynamic
+    importer with a constant string argument.
+    """
     import ast
 
     names: set[str] = set()
@@ -93,6 +105,23 @@ def _every_import(path: Path) -> set[str]:
         elif isinstance(node, ast.ImportFrom) and node.module:
             names.add(node.module)
             names.update(f"{node.module}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.Call):
+            func = node.func
+            called = (
+                func.id
+                if isinstance(func, ast.Name)
+                else func.attr
+                if isinstance(func, ast.Attribute)
+                else None
+            )
+            if called in _DYNAMIC_IMPORTERS:
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                        names.add(arg.value)
+                    else:
+                        # A non-constant argument cannot be resolved statically, so
+                        # the guard refuses it outright rather than passing blind.
+                        names.add("<dynamic import with a non-constant module name>")
     return names
 
 
@@ -110,6 +139,11 @@ class TestNoLazyImportDodge:
             imported = _every_import(REPO / "src" / "sibyl" / "reality" / name)
             offenders = sorted(m for m in imported if m.startswith(FORBIDDEN_PREFIXES))
             assert offenders == [], f"{name} imports {offenders}"
+            # A dynamic import whose target cannot be read statically is refused
+            # outright: "we cannot tell what this imports" is not a pass.
+            assert not any("non-constant" in m for m in imported), (
+                f"{name} imports by a computed module name, which no static guard can resolve"
+            )
 
     def test_the_only_sibyl_imports_are_storage_and_this_package(self):
         # `sibyl.db` is the storage layer — the place the row lands, not a value
@@ -123,3 +157,24 @@ class TestNoLazyImportDodge:
                 if not (m == "sibyl.db" or m.startswith(("sibyl.db.", "sibyl.reality")))
             }
             assert unexpected == set(), f"{name} imports {sorted(unexpected)}"
+
+    def test_a_dynamic_import_of_the_settle_path_is_caught(self, tmp_path):
+        # The dodge the statement-only walk misses. Written to a temp file so the
+        # guard is tested on the shape, not on the real module.
+        probe = tmp_path / "probe.py"
+        probe.write_text(
+            "from importlib import import_module\n\n"
+            "def f():\n"
+            "    return import_module('sibyl.domains.weather.parser')\n"
+        )
+        imported = _every_import(probe)
+        assert "sibyl.domains.weather.parser" in imported
+        assert sorted(m for m in imported if m.startswith(FORBIDDEN_PREFIXES)) != []
+
+    def test_an_unresolvable_dynamic_import_is_refused_rather_than_passed(self, tmp_path):
+        probe = tmp_path / "probe.py"
+        probe.write_text(
+            "from importlib import import_module\n\ndef f(name):\n    return import_module(name)\n"
+        )
+        imported = _every_import(probe)
+        assert any("non-constant" in m for m in imported)

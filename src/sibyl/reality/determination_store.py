@@ -37,6 +37,7 @@ import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol
 
 from sibyl.reality.kalshi_determination import VenueDetermination
@@ -52,8 +53,49 @@ INSERT INTO venue_determination (
 """
 
 
+# Which SETTLED contracts still have no usable determination. This is a query for
+# the next QUESTION to ask the venue — never for an answer — so nothing it returns
+# reaches a stored column; the venue's own bytes still do.
+#
+# It exists because capture eligibility otherwise comes only from OPEN ledger rows,
+# and a contract leaves that set the moment our settler resolves it. Our weather
+# settler resolves on an NWS observation, which can be published BEFORE the venue
+# finalises; the last capture then shows ``result=''``, the row settles, and nothing
+# ever re-asks — a permanent, unhealable ``missing:venue_reported_no_verdict`` for
+# every such contract. The same leak covers contracts held as positions (the sweep
+# skips those, and they are the ones with real money on them) and contracts the
+# settler dead-lettered after three misses.
+#
+# Deliberately NOT filtered on ``quarantined``: a flagged row still needs its
+# determination, and a capture path that cannot see flagged rows is the same
+# erasure the agreement check refuses.
+_UNCAPTURED_SETTLED = """
+SELECT DISTINCT l.contract_id
+  FROM alpha_event_ledger l
+ WHERE l.domain = %s
+   AND l.settled_at IS NOT NULL
+   AND NOT COALESCE(l.is_backtest, FALSE)
+   AND l.settled_at >= %s
+   AND NOT EXISTS (
+       SELECT 1
+         FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id
+          AND d.fetch_error IS NULL
+          AND d.attachment = 'confirmed'
+          AND d.venue_result IS NOT NULL
+          AND d.venue_result <> ''
+   )
+ ORDER BY l.contract_id
+ LIMIT %s
+"""
+
+
 class _DbLike(Protocol):
     def execute(self, query: str, params: tuple[Any, ...] | None = ...) -> None: ...
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = ...
+    ) -> list[dict[str, Any]]: ...
 
 
 @dataclass
@@ -164,36 +206,28 @@ class DeterminationStore:
         return summary
 
 
-def capture_determinations(
-    requested_tickers: Iterable[str],
-    *,
+def uncaptured_settled_tickers(
     domain: str,
+    *,
+    since: datetime,
+    limit: int,
     db: _DbLike | None = None,
-    fetcher: Any | None = None,
-) -> CaptureSummary:
-    """Fetch and append determinations for ``requested_tickers``. Never raises.
+) -> list[str]:
+    """Settled ledger contracts with no usable determination — the BACKFILL set.
 
-    The one call the settlement sweep makes. ``fetcher`` defaults to
-    :func:`sibyl.reality.kalshi_determination.fetch_determinations` and is injected
-    in tests; it must yield one determination per ticker, including for failures.
+    Returns venue identifiers to ASK about, never answers. See ``_UNCAPTURED_SETTLED``
+    for why capture cannot be driven from open rows alone. Fail-soft: any error (no
+    DB, table absent before the migration runs) returns ``[]``, because a backfill
+    that raised would take the settlement sweep with it.
     """
-    tickers = [t for t in requested_tickers if t]
-    if not tickers:
-        return CaptureSummary(domain=domain)
-    if fetcher is None:
-        from sibyl.reality.kalshi_determination import fetch_determinations
-
-        fetcher = fetch_determinations
-
-    store = DeterminationStore(db)
+    handle = db if db is not None else DeterminationStore()._db
+    if handle is None:
+        return []
     try:
-        return store.record_many(fetcher(tickers), domain=domain)
-    except Exception:  # noqa: BLE001 — the fetcher is arbitrary caller-supplied
-        # code over the network; a capture pass must never abort a settlement.
+        rows = handle.fetch_all_dicts(_UNCAPTURED_SETTLED, (domain, since, int(limit)))
+    except Exception:  # noqa: BLE001 — a backfill lookup must never break a settle
         logger.warning(
-            "capture_determinations: capture pass failed (domain=%s, n=%d)",
-            domain,
-            len(tickers),
-            exc_info=True,
+            "uncaptured_settled_tickers: lookup failed (domain=%s)", domain, exc_info=True
         )
-        return CaptureSummary(domain=domain, n_attempted=len(tickers), n_failed=len(tickers))
+        return []
+    return [str(r["contract_id"]) for r in rows if r.get("contract_id")]

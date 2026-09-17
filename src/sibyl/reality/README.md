@@ -81,6 +81,38 @@ Weather Company's own observation for the station the venue names — compared a
 the scalar we scored. That is a different anchor from anything ADR-031 currently
 specifies, it needs a feed we do not have, and it is not designed.
 
+## Verdict agreement is not event agreement — the residual, stated plainly
+
+An external review round asked the question this package is named for: *what would
+make this column agree with a wrong parser?* The answer is not "nothing", and the
+honest version is worth having in front of anyone reading a green run.
+
+The check compares two **booleans**. Two different event definitions — ours and the
+venue's — evaluated at the same realized weather produce the same boolean whenever
+the observation falls outside the region where they diverge:
+
+* **Wrong station.** We read `KORD` (O'Hare); the venue settles `CLIMDW` (Midway).
+  On any day the two readings sit on the same side of the strike, the verdicts agree
+  and the check says `agree`, while we scored a different event.
+* **Interval read as a bound.** The venue's `B75.5` is `[75, 76]`; we read
+  "below 75.5". They disagree only for a high in `[75.5, 76)` — a half-degree
+  window. Most days, this bug is invisible.
+* **The one it always catches:** the `T` letter-direction inversion. The venue's
+  `T71` is "less than 71" and we read "at or above 71", which is the exact
+  complement — so it disagrees on *every* settlement with a verdict on both sides.
+
+That is why the check reports the disagreement-region sample sizes rather than only
+`mismatches: 0`, and why the boundary-shaped hypotheses report `UNSAMPLED`. Volume
+plus the both-arms gate is the protection; no single green row is evidence.
+
+**Attachment has a residual too.** The echo proves the venue answered about the
+identifier *we asked with*. It cannot prove that identifier names the position we
+actually hold: if the `contract_id` written into the ledger at prediction time is
+itself wrong, the capture faithfully records the wrong market's genuine verdict, our
+settler scores the same wrong market, attachment reads `confirmed`, and everything
+agrees. Closing that needs an anchor on the position side (the venue's own
+fills/positions record), not the market endpoint.
+
 ## What else this cannot do
 
 * **Contracts our parser misparsed into invisibility** never enter the ledger, so they
@@ -93,3 +125,14 @@ specifies, it needs a feed we do not have, and it is not designed.
 * **Payoff defects are invisible.** A dropped contract multiplier gets the event right,
   the outcome right, and only the money wrong. That needs the account reconciliation
   form (ADR-031 §1.2), not this one.
+* **A contract our parser refuses is not in the denominator.** A ticker
+  `WeatherContractParser.parse` returns `None` for, a city outside `CITY_STATIONS`,
+  or a wind contract (skipped by construction) never gets a settled ledger row, so
+  it is never compared. The check reports `venue_settled_ledger_open` — venue-settled
+  markets with no settled row — but that count is **informational, not a verdict
+  state**, because in-flight settlements land there legitimately and a blanket fail
+  would make the gate permanently red. Promoting it (with an expected-skip allowlist
+  for families such as `KXWIND`) is an open operator decision.
+* **Nothing runs this on a schedule yet.** No systemd unit, no CI job, no
+  `sibyl doctor` column. Until one exists, every verdict above is a verdict that
+  something must be asked for. That is ADR-031 §1.6 and it is not in this change.

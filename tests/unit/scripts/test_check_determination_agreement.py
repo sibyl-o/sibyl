@@ -113,7 +113,19 @@ class _Obs:
 
 
 class TestItCanActuallyFail:
-    """Real settler, real venue determinations, synthetic observation."""
+    """Real settler, real venue determinations, synthetic observation.
+
+    **This class pins the CURRENT, BUGGY settler.** ``assert report.mismatches == 3``
+    is a statement about ``_make_weather_settler`` as it stands at this commit: it
+    reads ``T`` as "at or above" where the venue's ``T71`` settles "less than 71",
+    and ``B75.5`` as a bound where the venue's is the interval [75, 76].
+
+    When the parser is fixed this test MUST go red, and it MUST be updated in the
+    SAME PR as the fix — the expected mismatch set becomes empty and the fixture
+    becomes a regression guard. Do not "repair" it by stubbing the settler or
+    relaxing the assertion: that deletes the only evidence in this repository that
+    the instrument would have caught part of the 2026-09-17 audit.
+    """
 
     @staticmethod
     def _our_outcomes(monkeypatch):
@@ -410,10 +422,250 @@ class TestOutputShape:
             "disagreement region",
             "scorer stuck on NO",
             "wrong station/geometry",
-            "newest capture",
+            "newest usable capture",
+            "newest compared settle",
         ):
             assert needle in text
 
     def test_to_dict_is_json_serialisable(self):
         _, report = _evaluate([_row("A", True)], [_det("A", "yes")])
         json.dumps(report.to_dict(), default=str)
+
+
+# ---------------------------------------------------------------------------
+# The DB / CLI boundary — added after a panel round in which SIX named mutations
+# survived, every one of them living below `evaluate_agreement`. The pure
+# comparison was well pinned; nothing exercised `_LEDGER_SQL`, `_load` or
+# `main()`, so a narrowed denominator or a flipped CLI default was invisible.
+# ---------------------------------------------------------------------------
+
+
+class _FakeDb:
+    """Records every query and replays canned rows by SQL identity."""
+
+    def __init__(self, ledger=None, determinations=None, freshness=None, orphans=None):
+        self.queries: list[tuple[str, tuple]] = []
+        self._ledger = ledger or []
+        self._determinations = determinations or []
+        self._freshness = freshness if freshness is not None else []
+        self._orphans = orphans or []
+
+    def fetch_all_dicts(self, query, params=None):
+        self.queries.append((query, params))
+        mod = _mod()
+        if query is mod._LEDGER_SQL:
+            return list(self._ledger)
+        if query is mod._DETERMINATION_SQL:
+            return list(self._determinations)
+        if query is mod._FRESHNESS_SQL:
+            return list(self._freshness)
+        if query is mod._VENUE_SETTLED_SQL:
+            return list(self._orphans)
+        raise AssertionError(f"unexpected query: {query[:60]}")
+
+
+class TestTheLedgerQueryIsThePopulation:
+    """`_LEDGER_SQL` IS the denominator, so its predicates are part of the claim.
+
+    Pinned as an exact clause list: a future edit that adds `AND outcome IS NOT
+    NULL` or `AND settle_reason = 'forecast'` or a `LIMIT` narrows the denominator
+    at the only layer that matters — production — while every test that calls
+    `evaluate_agreement` with hand-built rows stays green.
+    """
+
+    @staticmethod
+    def _clauses(sql: str) -> list[str]:
+        body = " ".join(sql.upper().split("WHERE", 1)[1].split())
+        return [c.strip() for c in body.split("AND") if c.strip()]
+
+    def test_the_ledger_where_clause_is_exactly_these_predicates(self):
+        clauses = self._clauses(_mod()._LEDGER_SQL)
+        assert clauses == [
+            "DOMAIN = %S",
+            "SETTLED_AT IS NOT NULL",
+            "NOT COALESCE(IS_BACKTEST, FALSE)",
+            "SETTLED_AT >= %S ORDER BY SETTLED_AT",
+        ], (
+            "the denominator changed. Every predicate here narrows what the check "
+            "can see; adding one is the untested inner join one layer down."
+        )
+
+    def test_the_ledger_query_has_no_limit_and_no_join(self):
+        sql = _mod()._LEDGER_SQL.upper()
+        assert "LIMIT" not in sql
+        assert "JOIN" not in sql
+        assert "VENUE_DETERMINATION" not in sql
+
+    def test_the_orphan_query_ignores_backtest_rows(self):
+        # Without this a backtest row suppresses a real orphan.
+        sql = _mod()._VENUE_SETTLED_SQL.upper()
+        assert "NOT COALESCE(L.IS_BACKTEST, FALSE)" in sql
+
+
+class TestLoadDoesNotNarrow:
+    def test_every_ledger_row_survives_load_even_with_no_determination(self):
+        # The inner join pushed one function UP from `_classify` — a panel-named
+        # mutation that the pure-function tests could not see.
+        mod = _mod()
+        rows = [_row(f"C{i}", True, prediction_id=f"p{i}") for i in range(5)]
+        db = _FakeDb(ledger=rows, determinations=[_det("C0", "yes")])
+        ledger_rows, dets, orphans = mod._load(db, "weather", NOW - timedelta(hours=720))
+        assert len(ledger_rows) == 5
+        assert {r["contract_id"] for r in ledger_rows} == {f"C{i}" for i in range(5)}
+        assert orphans == 0
+
+    def test_load_issues_the_ledger_query_first_and_keys_determinations_off_it(self):
+        mod = _mod()
+        rows = [_row("A", True), _row("B", False)]
+        db = _FakeDb(ledger=rows, determinations=[])
+        mod._load(db, "weather", NOW - timedelta(hours=720))
+        assert db.queries[0][0] is mod._LEDGER_SQL
+        assert db.queries[0][1] == ("weather", NOW - timedelta(hours=720))
+        # The determination lookup is keyed on the ledger's own contract ids.
+        assert db.queries[1][0] is mod._DETERMINATION_SQL
+        assert db.queries[1][1] == (["A", "B"],)
+
+    def test_freshness_rows_are_deduped_on_the_primary_key(self):
+        mod = _mod()
+        shared = _det("A", "yes", determination_id="d1")
+        db = _FakeDb(ledger=[_row("A", True)], determinations=[shared], freshness=[dict(shared)])
+        _, dets, _ = mod._load(db, "weather", NOW - timedelta(hours=720))
+        assert len(dets) == 1
+
+    def test_freshness_rows_for_other_contracts_are_added(self):
+        mod = _mod()
+        db = _FakeDb(
+            ledger=[_row("A", True)],
+            determinations=[_det("A", "yes", determination_id="d1")],
+            freshness=[_det("Z", "", determination_id="d2")],
+        )
+        _, dets, _ = mod._load(db, "weather", NOW - timedelta(hours=720))
+        assert {d["determination_id"] for d in dets} == {"d1", "d2"}
+
+
+class TestMainEndToEnd:
+    """`main()` was never invoked by any test, so its CLI defaults were unpinned."""
+
+    @staticmethod
+    def _run(monkeypatch, db, argv=None):
+        import sibyl.db as sibyl_db
+
+        monkeypatch.setattr(sibyl_db, "get_db", lambda: db)
+        return _mod().main(argv or [])
+
+    def test_main_returns_two_on_a_disagreement(self, monkeypatch):
+        db = _FakeDb(ledger=[_row("A", True)], determinations=[_det("A", "no")])
+        assert self._run(monkeypatch, db) == 2
+
+    def test_main_returns_three_on_a_one_armed_sample(self, monkeypatch):
+        # The CLI default for --min-arm must be 1. At 0 this run would be PASS.
+        rows = [_row(f"C{i}", False, prediction_id=f"p{i}") for i in range(4)]
+        dets = [_det(f"C{i}", "no") for i in range(4)]
+        assert self._run(monkeypatch, _FakeDb(ledger=rows, determinations=dets)) == 3
+
+    def test_main_returns_zero_when_both_arms_agree(self, monkeypatch):
+        rows = [_row("A", True), _row("B", False)]
+        dets = [_det("A", "yes"), _det("B", "no")]
+        assert self._run(monkeypatch, _FakeDb(ledger=rows, determinations=dets)) == 0
+
+    def test_main_returns_three_on_an_empty_window(self, monkeypatch):
+        assert self._run(monkeypatch, _FakeDb()) == 3
+
+    def test_main_writes_the_json_artifact(self, monkeypatch, tmp_path):
+        out = tmp_path / "r.json"
+        db = _FakeDb(ledger=[_row("A", True)], determinations=[_det("A", "yes")])
+        self._run(monkeypatch, db, ["--json", str(out)])
+        payload = json.loads(out.read_text())
+        assert payload["verdict"] in {"PASS", "FAIL", "INSUFFICIENT"}
+        assert "expected_rows" in payload and "region_inversion" in payload
+
+
+class TestTheReaderDoesNotInterpretVenueBytes:
+    def test_a_mixed_case_verdict_is_unreadable_not_silently_folded(self):
+        # Case folding in the READER would let a venue rebrand to "Yes" pass
+        # silently instead of failing loudly — the fetcher's verbatim-case tests
+        # do not reach this code path.
+        _, report = _evaluate(
+            [_row("A", True), _row("B", False)], [_det("A", "Yes"), _det("B", "no")]
+        )
+        assert report.verdict == "FAIL"
+        assert report.state_counts["unreadable_verdict"] == 1
+
+    def test_the_reader_imports_nothing_that_decides_a_settlement(self):
+        # A reader that reuses the crypto settle path's resolver is the same
+        # circularity as a decode path that does.
+        import ast
+
+        names: set[str] = set()
+        for node in ast.walk(ast.parse(_SCRIPT.read_text())):
+            if isinstance(node, ast.Import):
+                names.update(a.name for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names.add(node.module)
+        forbidden = (
+            "sibyl.domains",
+            "sibyl.exchanges",
+            "sibyl.markets",
+            "sibyl.learning",
+            "sibyl.execution",
+            "sibyl.cli",
+            "sibyl.monitoring",
+            "sibyl.reality",
+        )
+        assert sorted(n for n in names if n.startswith(forbidden)) == []
+
+
+class TestFreshnessIsMeasuredOverUsableCaptures:
+    def test_a_recent_failed_capture_does_not_rescue_stale_successes(self):
+        # A capture path whose every fetch fails still writes rows. Counting them
+        # as freshness would let a heartbeat of errors certify a dead decode path.
+        old = NOW - timedelta(days=30)
+        rows = [_row("A", True), _row("B", False)]
+        dets = [
+            _det("A", "yes", fetched_at=old, determination_id="d1"),
+            _det("B", "no", fetched_at=old, determination_id="d2"),
+            _det("Z", None, fetch_error="HTTP 503", fetched_at=FRESH, determination_id="d3"),
+        ]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "INSUFFICIENT"
+        assert report.capture_age_hours is not None and report.capture_age_hours > 700
+
+    def test_an_unmeasurable_capture_age_is_insufficient_not_silence(self):
+        # The staleness gate is `capture_age_hours is not None and ...`. A driver
+        # that hands back strings would empty the isinstance filter and switch the
+        # gate off without a sound.
+        rows = [_row("A", True), _row("B", False)]
+        dets = [
+            _det("A", "yes", fetched_at="2026-09-17T16:00:00Z"),
+            _det("B", "no", fetched_at="2026-09-17T16:00:00Z"),
+        ]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "INSUFFICIENT"
+        assert report.capture_age_unmeasurable is True
+        assert "staleness gate cannot run" in " ".join(report.reasons)
+
+
+class TestADeadSettlerIsNotGreen:
+    def test_old_agreeing_rows_are_insufficient_not_pass(self):
+        # The settler stops resolving anything; capture stays alive, so the
+        # capture-age gate is satisfied by fresh captures of still-open markets.
+        # Without the settlement-age gate this is PASS over a dead scorer.
+        old = NOW - timedelta(days=20)
+        rows = [_row("A", True), _row("B", False)]
+        for row in rows:
+            row["settled_at"] = old
+        dets = [
+            _det("A", "yes"),
+            _det("B", "no"),
+            _det("OPEN-1", "", determination_id="d9"),  # a live capture of an open market
+        ]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "INSUFFICIENT"
+        assert report.settlement_age_hours is not None and report.settlement_age_hours > 400
+        assert "settle path may be dead" in " ".join(report.reasons)
+
+    def test_a_recent_settlement_still_passes(self):
+        rows = [_row("A", True), _row("B", False)]
+        _, report = _evaluate(rows, [_det("A", "yes"), _det("B", "no")])
+        assert report.verdict == "PASS"
+        assert report.settlement_age_hours is not None and report.settlement_age_hours < 2
