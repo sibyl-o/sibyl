@@ -60,6 +60,10 @@ class WeatherDomainPlugin(DomainPlugin):
     def get_parser(self) -> WeatherContractParser:
         return self._parser
 
+    def prepare_forecast_sources(self) -> None:
+        """Load the admitted model before the wrapper's first source refresh."""
+        self.get_model()
+
     def get_forecast_service(self):
         """The WeatherForecastService (or None) — used by the feeder."""
         return self._forecast_service

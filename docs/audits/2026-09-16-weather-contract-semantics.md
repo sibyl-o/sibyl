@@ -255,8 +255,17 @@ admissible original capture before attempting the network. Regression tests fail
 on the original code and pass after correction for loader swap, later bias mutation,
 forced disk-sync failure and restart without network.
 
-The review's cold-start observation remains a separate bounded follow-up: ensure
-actual wrapper initialization configures the source producer before its first
-refresh, including when a regular forecast cache already exists. The source-service
-composition test initializes the plugin model explicitly and does not claim proof
-of every factory/wrapper lifecycle ordering.
+The cold-start correction now initializes the admitted source configuration when
+the actual weather wrapper first observes a contract, before its feeder warms the
+forecast cache. Source-backed models require a verified capture even when the
+ordinary forecast cache is populated. Two actual wrapper → feeder → service →
+raw-source capture → plugin → model regressions start with no model preload and
+cover empty and warm ordinary caches; both failed before the correction and pass
+after it. HTTP transport and ordinary forecast fetches are isolated fixtures;
+artifact validation, source parsing, capture persistence and prediction are real.
+
+Full `just pre-push` at `6f3f044e` completed with exit 0, 956 weather tests and
+OCaml checks passing (`/private/tmp/weather-corpus-pre-push-reviewed.log`). The
+final cold-start delta receives a separate gate receipt below. The captured public
+packet still contains **zero eligible historical pairs**, and this work supplies no
+production model or empirical skill claim.

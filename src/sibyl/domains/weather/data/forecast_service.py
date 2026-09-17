@@ -80,6 +80,12 @@ class WeatherForecastService:
             else self._verified_sources.get(city, target_date)
         )
 
+    def has_prediction_forecast(self, city: str, target_date: str) -> bool:
+        """An ordinary forecast cache cannot satisfy an admitted source basis."""
+        if self._verified_sources is not None:
+            return self.get_verified_source(city, target_date) is not None
+        return self.get_forecast(city, target_date) is not None
+
     @property
     def horizon_days(self) -> int:
         """Days ahead ``refresh()`` fetches (``today .. today + horizon_days - 1``).

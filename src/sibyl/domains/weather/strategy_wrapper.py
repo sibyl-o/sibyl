@@ -63,6 +63,9 @@ class WeatherStrategyWrapper(TradingStrategy):
         if contract_id in self._observed:
             return
         plugin = self._registry.get_plugin_by_name("weather") if self._registry else None
+        prepare_sources = getattr(plugin, "prepare_forecast_sources", None)
+        if callable(prepare_sources):
+            prepare_sources()
         parser = plugin.get_parser() if plugin else None
         meta = parser.parse(contract_id) if parser else None
         if meta is None:

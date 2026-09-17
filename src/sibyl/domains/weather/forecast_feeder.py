@@ -100,7 +100,13 @@ class WeatherForecastFeeder:
         attribute, or an unparseable date, keeps the old always-attempt
         behavior (fail-open).
         """
-        if self._svc.get_forecast(norm_city, date) is not None:
+        readiness = getattr(self._svc, "has_prediction_forecast", None)
+        ready = (
+            readiness(norm_city, date)
+            if callable(readiness)
+            else self._svc.get_forecast(norm_city, date) is not None
+        )
+        if ready:
             return False
         if self._beyond_refresh_horizon(date):
             logger.debug(

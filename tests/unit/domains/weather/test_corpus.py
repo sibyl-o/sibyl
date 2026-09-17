@@ -464,3 +464,88 @@ async def test_capture_service_recovers_retained_vintage_on_restart(tmp_path):
             ["2026-06-11"], now=datetime(2026, 6, 10, 6, tzinfo=UTC), client=client
         )
     assert restarted.get("CHI", "2026-06-11") == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ordinary_cache_warm", [False, True])
+async def test_cold_wrapper_configures_and_fetches_verified_source(
+    tmp_path, monkeypatch, ordinary_cache_warm
+):
+    """Actual wrapper/feeder/plugin path must work without preloading the model."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from sibyl.domains.weather import model as model_module
+    from sibyl.domains.weather import source_capture, verified_forecast_service
+    from sibyl.domains.weather.bias_trainer import train_bias_from_corpus
+    from sibyl.domains.weather.contract_geometry import clear_targets, register_market
+    from sibyl.domains.weather.data import forecast_service
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+    from sibyl.domains.weather.plugin import WeatherDomainPlugin
+    from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+
+    path = tmp_path / "corpus.json"
+    path.write_text(
+        json.dumps({"version": corpus.VERSION, "pairs": [sources(i) for i in range(1, 11)]})
+    )
+    train_bias_from_corpus(path, tmp_path / "model")
+    pair = sources(11)
+    now = datetime(2026, 6, 10, 5, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    for module in (source_capture, model_module, verified_forecast_service, forecast_service):
+        monkeypatch.setattr(module, "datetime", Clock)
+    clear_targets()
+    target = register_market(json.loads(base64.b64decode(pair["venue"]["body_base64"]))["market"])
+    raw = base64.b64decode(pair["forecast"]["body_base64"])
+    requests = []
+
+    def respond(request):
+        requests.append(str(request.url))
+        return httpx.Response(200, content=raw)
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        source_capture.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    service = forecast_service.WeatherForecastService(
+        cache_dir=tmp_path / "cache", horizon_days=2, ensemble=False
+    )
+    forecast = SimpleNamespace(forecast_high_f=79)
+    for field in ("_fetcher", "_ecmwf_fetcher", "_hrrr_fetcher"):
+        setattr(service, field, SimpleNamespace(fetch_forecast=AsyncMock(return_value=forecast)))
+    if ordinary_cache_warm:
+        service._forecasts["CHI_2026-06-11"] = forecast
+    plugin = WeatherDomainPlugin(model_dir=str(tmp_path / "model"), forecast_service=service)
+    assert plugin._model is None
+    assert service._verified_sources is None
+    results = []
+
+    class Child:
+        async def on_cycle_start(self, positions=None):
+            pass
+
+        async def on_market_data(self, contract_id, *args):
+            model = plugin.get_model()
+            metadata = plugin.get_parser().parse(contract_id)
+            results.append(
+                model.predict_full(contract_id, metadata, **plugin.get_prediction_context(metadata))
+            )
+            return []
+
+    registry = SimpleNamespace(get_plugin_by_name=lambda name: plugin)
+    wrapper = WeatherStrategyWrapper(Child(), WeatherForecastFeeder(service), registry)
+    await wrapper.on_cycle_start()
+    await wrapper.on_market_data(target.contract_id, object())
+    assert len(requests) == 2
+    assert results[0]["confidence"] > 0
+    assert results[0]["features"]["forecast_high_f"] == 79
+    assert list((tmp_path / "cache" / "verified_sources").glob("*.json"))
