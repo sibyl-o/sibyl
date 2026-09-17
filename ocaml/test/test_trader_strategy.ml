@@ -61,7 +61,8 @@ let test_kill_switch_blocks () =
 (* Real halt-file failures must block the actual cycle before on_tick. *)
 let test_ipc_halt_file case =
   run_async (fun () ->
-    let base_dir = Core_unix.mkdtemp "/private/tmp/sibyl_halt_cycle_" in
+    let base_dir = Core_unix.mkdtemp
+      (Filename.concat (Stdlib.Filename.get_temp_dir_name ()) "sibyl_halt_cycle_") in
     let bridge = Sibyl_ipc.Bridge.create ~base_dir () in
     let path = Filename.concat base_dir "halt.json" in
     (match case with

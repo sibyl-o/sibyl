@@ -446,7 +446,8 @@ let test_log_event_level_filter () =
 
 let test_shutdown_preserves_risk_halt () =
   run_async (fun () ->
-    let base_dir = Core_unix.mkdtemp "/private/tmp/sibyl_halt_restart_" in
+    let base_dir = Core_unix.mkdtemp
+      (Filename.concat (Stdlib.Filename.get_temp_dir_name ()) "sibyl_halt_restart_") in
     let path = Filename.concat base_dir "checkpoint.json" in
     let%bind result = Sibyl_exchange.Paper.connect () in
     let conn = Result.ok_exn result in

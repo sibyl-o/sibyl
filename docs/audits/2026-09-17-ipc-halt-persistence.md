@@ -52,3 +52,12 @@ new halt cases. The scoped gate correctly skipped mypy/Python tests because this
 slice changes no Python source. The targeted halt group now has 8 cases; the full
 trader suite has 41, shutdown 16, and #2199 preflight 50. No production proof is
 inferred from these hermetic regressions.
+
+## Independent review portability correction
+
+Review of f6e9feb9 found macOS-only `/private/tmp` prefixes in two new tests.
+Both now use the platform temporary directory plus unique mkdtemp creation.
+Focused checks with a distinct TMPDIR passed (8 halt cases, 4 shutdown cases),
+and files were observed under that selected directory. Fresh full `just pre-push`
+exited 0; log: /private/tmp/ipc-halt-portable-prepush-20260917.log. Production code
+is unchanged by this correction. Parent retains exact-head publication review.
