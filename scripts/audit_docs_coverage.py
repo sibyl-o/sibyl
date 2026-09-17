@@ -162,12 +162,20 @@ def _write_baseline(entries: dict[str, dict]) -> None:
     `json.dumps(..., indent=2)` would explode each entry across 3 lines, burying a
     single added/removed module inside brace noise. One line per key keeps `git diff`
     on the baseline file legible (and growth visually obvious, which is the point).
+
+    ``ensure_ascii=False`` because every note contains an em-dash: the default would
+    write ``\\u2014``, so the first run after this writer landed would escape every
+    note in the file on top of the pending one-time reformat. The file is UTF-8 and
+    ``load_baseline`` reads it as UTF-8, so escaping buys nothing and costs
+    legibility in exactly the diff this function exists to keep legible.
     """
     items = sorted(entries.items())
     lines = ["{"]
     for i, (k, v) in enumerate(items):
         comma = "," if i < len(items) - 1 else ""
-        lines.append(f"  {json.dumps(k)}: {json.dumps(v)}{comma}")
+        lines.append(
+            f"  {json.dumps(k, ensure_ascii=False)}: {json.dumps(v, ensure_ascii=False)}{comma}"
+        )
     lines.append("}")
     BASELINE_PATH.write_text("\n".join(lines) + "\n")
 
