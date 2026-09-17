@@ -302,11 +302,57 @@ def test_baseline_writer_keeps_non_ascii_unescaped_on_disk(tmp_path, monkeypatch
     )
     assert mod.BASELINE_PATH.read_bytes() == expected.encode("utf-8")
 
-    # no \uXXXX escape anywhere, not merely no em-dash escape
+    # no \uXXXX escape anywhere, not merely no em-dash escape. The negative
+    # lookbehind matters: a note containing the LITERAL six characters —
+    # serializes as \\u2014, and a bare pattern would match at the second
+    # backslash and fail a correctly-written file.
     raw = mod.BASELINE_PATH.read_text(encoding="utf-8")
-    assert re.search(r"\\u[0-9a-fA-F]{4}", raw) is None, (
+    assert re.search(r"(?<!\\)\\u[0-9a-fA-F]{4}", raw) is None, (
         "a character was escaped; the live baseline would churn on the next run"
     )
 
     # still valid JSON, and still the same object after a round trip
     assert mod.load_baseline() == entries
+
+
+def test_baseline_io_pins_encoding_and_newline_explicitly(tmp_path, monkeypatch):
+    """Assert the CALL, not the bytes -- the pins are invisible to a byte test here.
+
+    `encoding="utf-8"` and `newline="\\n"` are this platform's defaults, so deleting
+    them leaves the output byte-identical and every byte-equality assertion green.
+    Measured, not assumed: with both pins removed from `_write_baseline` and the one
+    in `load_baseline` removed too, the whole suite still passed 11/11. The failure
+    those pins prevent -- a cp1252 host writing 0x97 for the em-dash, or `newline=None`
+    committing CRLF and reformatting all 271 lines on the next run from another OS --
+    only materializes on a host that cannot run this suite.
+
+    So this test spies on the kwargs instead. It is coupled to the call shape rather
+    than to behaviour, which is the right trade for a pin whose effect is
+    platform-conditional: the alternative is a guarantee nothing checks.
+    """
+    mod = _load_module()
+    _patch_root(monkeypatch, mod, tmp_path)
+
+    seen: dict[str, dict] = {}
+    real_write, real_read = Path.write_text, Path.read_text
+
+    def spy_write(self, data, *args, **kwargs):
+        if self == mod.BASELINE_PATH:
+            seen["write"] = kwargs
+        return real_write(self, data, *args, **kwargs)
+
+    def spy_read(self, *args, **kwargs):
+        if self == mod.BASELINE_PATH:
+            seen["read"] = kwargs
+        return real_read(self, *args, **kwargs)
+
+    mod.BASELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Path, "write_text", spy_write)
+    monkeypatch.setattr(Path, "read_text", spy_read)
+
+    mod._write_baseline({"src/sibyl/x/y.py": {"note": "pinned — or not"}})
+    mod.load_baseline()
+
+    assert seen["write"].get("encoding") == "utf-8", "write encoding not pinned"
+    assert seen["write"].get("newline") == "\n", "write newline not pinned (CRLF risk)"
+    assert seen["read"].get("encoding") == "utf-8", "read encoding not pinned"
