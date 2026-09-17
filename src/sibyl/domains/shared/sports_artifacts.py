@@ -276,3 +276,25 @@ def load_sports_artifact(
     if not set(feature_names).issubset(known):
         raise ValueError("sports artifact is missing trained feature definitions")
     return data
+
+
+def static_prediction_metadata(
+    *, calibration_tracker: Any = None, bayesian_blend: float = 0.0
+) -> dict[str, Any]:
+    """Describe the admitted runtime composition, including refused overlays.
+
+    Sports validation scores the static heads and their saved calibrators. Neither
+    a separately trained sibling posterior nor domain-global mutable calibration
+    state has evidence for that composition. Trackers may collect observations,
+    but may not change these serving classes' probabilities or intervals.
+    """
+    refused = []
+    if bayesian_blend != 0.0:
+        refused.append("bayesian_blend_unadmitted")
+    if calibration_tracker is not None:
+        refused.append("adaptive_calibration_unadmitted")
+    return {
+        "prediction_contract": "sports_xgboost_static:v1",
+        "postprocessing_policy": "static_only",
+        "refused_overlays": refused,
+    }

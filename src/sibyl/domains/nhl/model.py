@@ -60,6 +60,10 @@ def _normal_cdf(x: float, loc: float = 0.0, scale: float = 1.0) -> float:
     return 0.5 * math.erfc(-z / math.sqrt(2))
 
 
+class NHLModelLoadError(RuntimeError):
+    """An explicitly configured sports artifact could not be loaded."""
+
+
 class NHLPredictionModel(PredictionModel):
     """Self-contained XGBoost model skeleton for NHL game outcome predictions.
 
@@ -83,11 +87,8 @@ class NHLPredictionModel(PredictionModel):
     def __init__(self, model_dir: str = "", db: Any = None, bayesian_blend: float = 0.0) -> None:
         self._model_dir = model_dir
         self._db = db
-        # 0.0 = XGBoost only, 1.0 = Bayes only. Default 0.4 preserves the
-        # historical hardcoded blend; now configurable for parity with MLB so
-        # the blend can be dialed down without a code change. NHL goalie ids
-        # appear to be real player ids (unlike MLB's synthetic pitcher ids), so
-        # 0.4 is kept as the default.
+        # Retain the requested weight for admission diagnostics. Runtime XGBoost
+        # serving remains static until an overlay has its own scored contract.
         self._bayesian_blend = bayesian_blend
         self._win_prob_model: Any = None
         self._spread_model: Any = None
@@ -134,7 +135,7 @@ class NHLPredictionModel(PredictionModel):
         Loads 3 JSON models (win_prob, spread, total), feature names,
         and optional metadata with uncertainty estimates.
 
-        No-op if model_dir is missing or does not exist.
+        Empty configuration is an intentional no-op; pinned failures raise.
         """
         if self._loaded:
             return
@@ -145,14 +146,16 @@ class NHLPredictionModel(PredictionModel):
 
         model_path = Path(self._model_dir)
         if not model_path.exists():
-            logger.info("NHL model directory %s not found, model not loaded", model_path)
-            return
+            self.unload()
+            raise NHLModelLoadError(f"configured NHL model_dir {model_path} does not exist")
 
         try:
             import xgboost as xgb
-        except ImportError:
-            logger.warning("xgboost not installed. Install with: pip install xgboost")
-            return
+        except ImportError as exc:
+            self.unload()
+            raise NHLModelLoadError(
+                f"configured NHL model_dir {model_path} failed: xgboost unavailable"
+            ) from exc
 
         try:
             self._win_prob_model = xgb.XGBClassifier()
@@ -212,27 +215,9 @@ class NHLPredictionModel(PredictionModel):
                     type(self._conformal).__name__,
                 )
 
-            # Load Bayesian expert if available. The artifact may live
-            # alongside the XGBoost model (<model_dir>/bayesian/) or in a
-            # sibling models/nhl_bayesian_v* directory — find_bayesian_artifact
-            # checks both. Names exposed by the Bayesian artifact use a
-            # different convention than the current extractor; the
-            # adapt_extractor_features helper bridges the two at predict time.
-            from sibyl.learning.bayesian_expert import find_bayesian_artifact
-
-            bayesian_dir = find_bayesian_artifact(model_path, sibling_dirs=("nhl_bayesian_v1",))
-            if bayesian_dir is not None:
-                try:
-                    from sibyl.domains.nhl.bayesian_expert import NHLBayesianExpert
-
-                    self._bayesian_expert = NHLBayesianExpert.load(bayesian_dir)
-                    logger.info("NHL Bayesian expert loaded from %s", bayesian_dir)
-                except Exception:
-                    logger.warning(
-                        "Failed to load NHL Bayesian expert from %s",
-                        bayesian_dir,
-                        exc_info=True,
-                    )
+            # Sibling Bayesian artifacts are not part of the validated static
+            # score. Offline experts remain available via their own load APIs.
+            self._bayesian_expert = None
 
             # Validate feature schema against loaded model
             if self._feature_names:
@@ -261,8 +246,11 @@ class NHLPredictionModel(PredictionModel):
                 self._total_std,
             )
 
-        except Exception:
-            logger.exception("Failed to load NHL models from %s", model_path)
+        except Exception as exc:
+            self.unload()
+            raise NHLModelLoadError(
+                f"configured NHL model_dir {model_path} failed to load: {exc}"
+            ) from exc
 
     def unload(self) -> None:
         """Release model resources."""
@@ -274,6 +262,12 @@ class NHLPredictionModel(PredictionModel):
         self._venn_abers = None
         self._feature_extractor = None
         self._bayesian_expert = None
+        self._sports_artifact = None
+        self._feature_schema = None
+        self._psi_monitor = None
+        self._conformal = None
+        self._puck_std = _DEFAULT_PUCK_STD
+        self._total_std = _DEFAULT_TOTAL_STD
         self._loaded = False
 
     def predict_full(
@@ -397,39 +391,8 @@ class NHLPredictionModel(PredictionModel):
         if self._beta_cal is not None:
             home_win_prob = self._beta_cal.transform(home_win_prob)
 
-        # Blend with Bayesian expert if available (60/40 XGBoost/Bayesian).
-        # The artifact's feature schema differs from the current extractor —
-        # adapt_extractor_features handles renames and derived features so
-        # the linear combination sees real values instead of zeros.
-        bayesian_prob = None
-        if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
-            try:
-                from sibyl.domains.nhl.bayesian_expert import adapt_extractor_features
-
-                base_features = dict(features) if extracted else {}
-                base_features["_home_team"] = game["home_team"]
-                base_features["_away_team"] = game["away_team"]
-                base_features["_goalie_home"] = game.get("home_starter_id", "")
-                base_features["_goalie_away"] = game.get("away_starter_id", "")
-                bay_features = adapt_extractor_features(base_features)
-                bayesian_prob = self._bayesian_expert.predict_single(
-                    bay_features,
-                    self._bayesian_expert.feature_names,
-                )
-                # Skip the blend if the Bayesian expert returned NaN (e.g.
-                # adapter couldn't supply a needed feature for this game).
-                # Without this guard, NaN propagated through the 60/40
-                # combination and the downstream clamp at line 616 silently
-                # pinned the result to 0.99 — a "looks like a confident
-                # prediction" failure mode that's worse than no signal.
-                if bayesian_prob is None or math.isnan(bayesian_prob):
-                    bayesian_prob = None
-                else:
-                    w = self._bayesian_blend
-                    home_win_prob = (1.0 - w) * home_win_prob + w * bayesian_prob
-            except Exception:
-                logger.warning("NHL Bayesian prediction failed", exc_info=True)
-
+        # Static serving score only. Optional Bayesian and mutable adaptive
+        # compositions require separate identity and evaluation evidence.
         prob = self._contract_probability(
             metadata.contract_type,
             home_win_prob,
@@ -437,9 +400,6 @@ class NHLPredictionModel(PredictionModel):
             total_goals,
             metadata.extra,
         )
-
-        if self.calibration_tracker is not None:
-            prob = self.calibration_tracker.adjusted_prob(prob)
 
         # VA was fitted on raw home-win classifier scores, independently of
         # beta calibration. Only moneylines share that target; an away
@@ -466,9 +426,15 @@ class NHLPredictionModel(PredictionModel):
             "prob_lower": prob_lower,
             "prob_upper": prob_upper,
             "drift_scale": drift_scale_for(self._psi_monitor, features),
+            "features": dict(features),
         }
-        if bayesian_prob is not None:
-            result["bayesian_prob"] = round(bayesian_prob, 6)
+        from sibyl.domains.shared.sports_artifacts import static_prediction_metadata
+
+        result.update(
+            static_prediction_metadata(
+                calibration_tracker=self.calibration_tracker, bayesian_blend=self._bayesian_blend
+            )
+        )
         return result
 
     def _get_futures_model(self) -> Any:

@@ -108,3 +108,10 @@ API: `api-web.nhle.com` (no authentication required). Ingestion: delete-season-t
 | `data/fetcher.py` | `NHLFetcher` -- NHL Stats API client (32 teams mapped) |
 | `data/ingestion.py` | Ingestion pipeline (delete-season-then-insert) |
 | `market_scanner.py` | `NHLMarketScanner` -- discovers KXNHLGAME/KXNHL contracts on Kalshi |
+
+### Static predictor admission
+
+XGBoost serving preserves the saved static score, beta calibration and VA
+intervals. Sibling Bayesian and domain-global adaptive calibration cannot change
+these predictions; adaptive trackers collect observations only. See the
+[sports admission audit](../../../../docs/audits/2026-09-17-sports-static-admission.md).

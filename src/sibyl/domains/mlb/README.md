@@ -118,3 +118,10 @@ Ingestion pattern: delete-season-then-insert (idempotent). Use `--include-boxsco
 | `data/ingestion.py` | Ingestion pipeline (delete-season-then-insert) |
 | `data/statcast.py` | pybaseball Statcast wrapper |
 | `market_scanner.py` | `MLBMarketScanner` -- discovers KXMLB contracts on Kalshi |
+
+### Static predictor admission
+
+XGBoost serving preserves the saved static score, beta calibration and VA
+intervals. Sibling Bayesian and domain-global adaptive calibration cannot change
+these predictions; adaptive trackers collect observations only. See the
+[sports admission audit](../../../../docs/audits/2026-09-17-sports-static-admission.md).

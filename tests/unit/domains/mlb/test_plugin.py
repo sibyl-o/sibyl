@@ -267,10 +267,10 @@ class TestPredictionContextWithDB:
         assert model._bayesian_blend == 0.6
 
     def test_get_model_bayesian_blend_default(self) -> None:
-        """Default bayesian_blend is 0.4 when not configured."""
+        """Runtime Bayesian blending defaults to disabled."""
         plugin = MLBDomainPlugin()
         model = plugin.get_model()
-        assert model._bayesian_blend == 0.4
+        assert model._bayesian_blend == 0.0
 
     def test_configure_resets_context_cache(self) -> None:
         """configure() should invalidate the cached context."""

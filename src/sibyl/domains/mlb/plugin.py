@@ -77,7 +77,7 @@ class MLBDomainPlugin(DomainPlugin):
             self._model = MLBPredictionModel(
                 model_dir=self._model_dir,
                 db=self._db,
-                bayesian_blend=self._config.get("bayesian_blend", 0.4),
+                bayesian_blend=self._config.get("bayesian_blend", 0.0),
             )
         return self._model
 

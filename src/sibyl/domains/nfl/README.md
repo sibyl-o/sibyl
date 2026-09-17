@@ -167,3 +167,10 @@ All scripts use delete-season-then-insert for idempotent loads.
 | `ingestion/scrape_coaching.py` | Coaching staff scraper |
 | `ingestion/ingest_news.py` | News ingestion |
 | `models/` | Model artifact directory (game_outcome_v2) |
+
+### Static predictor admission
+
+XGBoost serving preserves the saved static score, beta calibration and VA
+intervals. Sibling Bayesian and domain-global adaptive calibration cannot change
+these predictions; adaptive trackers collect observations only. See the
+[sports admission audit](../../../../docs/audits/2026-09-17-sports-static-admission.md).

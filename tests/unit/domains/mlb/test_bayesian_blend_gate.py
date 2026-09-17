@@ -1,11 +1,7 @@
-"""Tripwire tests for the MLB/NHL Bayesian blend defensive gate (Item 5).
+"""Unadmitted Bayesian composition cannot alter the sports serving classes.
 
-MLB defaults to ``bayesian_blend=0.0`` because the shipped posterior was trained
-on synthetic pitcher ids — the starter random effect (the largest variance
-component) is dead at inference, so blending it in could only hurt. These tests
-lock that default and prove the blend is genuinely CONSULTED when enabled, so it
-can never silently no-op (the gap the investigator flagged: no test asserted the
-blend actually moved the prediction).
+Offline Bayesian expert APIs remain available; a runtime blend weight does not
+constitute evaluation evidence for the composed score.
 """
 
 from __future__ import annotations
@@ -86,7 +82,7 @@ def test_blend_zero_with_expert_equals_no_expert():
     assert _predict(with_expert)["probability"] == _predict(no_expert)["probability"]
 
 
-def test_blend_consulted_when_enabled():
+def test_requested_blend_is_refused_without_composition_evidence():
     expert = _high_prob_expert()
     off = MLBPredictionModel(bayesian_blend=0.0)
     off._loaded = True
@@ -96,6 +92,7 @@ def test_blend_consulted_when_enabled():
     on._loaded = True
     on._bayesian_expert = expert
 
-    # The fitted high-probability expert moves the prediction ONLY when the
-    # blend weight is positive — proving the blend is actually consulted.
-    assert _predict(off)["probability"] != _predict(on)["probability"]
+    assert _predict(off)["probability"] == _predict(on)["probability"]
+    assert "bayesian_blend_unadmitted" in _predict(on)["refused_overlays"]
+    # The independent offline API is still usable.
+    assert expert.predict_single({name: 0.0 for name in _FEATS}, _FEATS) > 0.9

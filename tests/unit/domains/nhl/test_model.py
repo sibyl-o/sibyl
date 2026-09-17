@@ -119,9 +119,10 @@ class TestFuturesContracts:
 
 
 class TestLoadMissingDir:
-    def test_load_missing_dir_is_noop(self) -> None:
+    def test_load_missing_pinned_dir_raises(self) -> None:
         model = NHLPredictionModel(model_dir="/nonexistent/path")
-        model.load()
+        with pytest.raises(RuntimeError, match="configured.*not exist"):
+            model.load()
         assert not model._loaded
 
     def test_load_empty_model_dir_is_noop(self) -> None:
@@ -131,7 +132,8 @@ class TestLoadMissingDir:
 
     def test_unloaded_after_failed_load(self) -> None:
         model = NHLPredictionModel(model_dir="/nonexistent")
-        model.load()
+        with pytest.raises(RuntimeError, match="configured.*not exist"):
+            model.load()
         meta = _make_meta("moneyline", is_home=True)
         assert model.predict("test", meta) == pytest.approx(0.5)
 

@@ -467,10 +467,8 @@ class NFLPredictionModel(PredictionModel):
             # Beta calibration is the final STATIC transform on the win
             # probability (v5, panel-ruled): with the 60/40 Bayesian blend
             # removed, nothing uncalibrated mixes in behind the calibrator.
-            # The BayesianCalibrationTracker below is a separate ADAPTIVE
-            # live-drift layer — it adjusts the CONTRACT probability and is
-            # fit on live contract-settlement feedback (its own domain), a
-            # recalibration cascade rather than the blend's domain mixing.
+            # Domain-global adaptive calibration collects observations only;
+            # applying it would replace this independently validated static score.
             if self._beta_cal is not None:
                 home_win_prob = self._beta_cal.transform(home_win_prob)
 
@@ -482,9 +480,6 @@ class NFLPredictionModel(PredictionModel):
                 home_spread,
                 total_points,
             )
-
-            if self.calibration_tracker is not None:
-                prob = self.calibration_tracker.adjusted_prob(prob)
 
             # Conformal interval from Venn-ABERS — WIN contracts only, and
             # from the RAW pre-calibration score (v5, panel-ruled): VA is
@@ -518,12 +513,16 @@ class NFLPredictionModel(PredictionModel):
                 "prob_lower": prob_lower,
                 "prob_upper": prob_upper,
                 "drift_scale": drift_scale_for(self._psi_monitor, features),
+                "features": dict(features),
                 "home_spread": round(home_spread, 1),
                 "total_points": round(total_points, 1),
                 "home_win_probability": round(home_win_prob, 3),
                 "spread_std": round(self._spread_std, 2),
                 "total_std": round(self._total_std, 2),
             }
+            from sibyl.domains.shared.sports_artifacts import static_prediction_metadata
+
+            result.update(static_prediction_metadata(calibration_tracker=self.calibration_tracker))
             if ensemble_std is not None:
                 result["ensemble_std"] = round(ensemble_std, 6)
                 result["ensemble_uncertainty"] = round(ensemble_std, 6)

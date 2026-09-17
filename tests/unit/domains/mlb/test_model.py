@@ -127,9 +127,10 @@ class TestFuturesContracts:
 
 
 class TestLoadMissingDir:
-    def test_load_missing_dir_is_noop(self) -> None:
+    def test_load_missing_pinned_dir_raises(self) -> None:
         model = MLBPredictionModel(model_dir="/nonexistent/path/that/doesnt/exist")
-        model.load()  # Should not raise
+        with pytest.raises(RuntimeError, match="configured.*not exist"):
+            model.load()
         assert not model._loaded
 
     def test_load_empty_model_dir_is_noop(self) -> None:
@@ -139,7 +140,8 @@ class TestLoadMissingDir:
 
     def test_unloaded_after_failed_load(self) -> None:
         model = MLBPredictionModel(model_dir="/nonexistent")
-        model.load()
+        with pytest.raises(RuntimeError, match="configured.*not exist"):
+            model.load()
         # Still not loaded — predict should still return 0.5
         meta = _make_meta("win")
         assert model.predict("KXMLB-26-WIN-NYY", meta) == pytest.approx(0.5)
