@@ -59,13 +59,13 @@ that the upstream ingestion process wrote fresh observations.
 
 ## Training, evaluation and online updates
 
-`bayesian/train_economics_cpi.R --original-releases releases.json` requires
-original HTML, source URL, publication time, reference period, value and digest.
-Python revalidates each source body before R uses it. The response and lag are
-original monthly prints; other FRED covariates remain revised history, explicitly
-stamped as `feature_vintage=revised_fred_history_not_original_release_vintages`.
-This is not an original-vintage out-of-sample skill claim. Synthetic output is
-marked synthetic and is incompatible with serving.
+`bayesian/train_economics_cpi.R --original-releases releases.json --vintage-dir vintages --fit-before <UTC-cutoff>` requires retained original BLS releases and explicit daily FRED vintages. `data/vintage_archive.py` captures/imports bounded official responses with request identity, raw bytes, hashes and actual capture time. It never represents a later retrieval of an old upstream vintage as a contemporaneous capture.
+
+`historical_context.py` constructs original monthly CPI inputs with the same serving feature extractor, using the previous New York date's FRED vintage and preceding original CPI release. The R preparation helper calls this Python path; fitted-row standardization is reversed on export, and cutoff/input metadata survives artifact save/load. Synthetic output remains incompatible with serving.
+
+`evaluation.py` freezes one explicit CPI holdout and separate event contexts before either autopilot contender runs. Set `SIBYL_ECONOMICS_EVALUATION_PLAN` to a `cpi_pit_holdout_v1` plan with retained source paths, periods and thresholds. Both artifacts must reproduce their declared training inputs, satisfy `trained_through < fit_before < first holdout decision`, and share the same evaluation cohort/input hashes. Missing proof and unevaluated economics bootstrap are refused. This binds declared metadata to retained inputs; it does not attest when a training process ran or establish empirical skill. Other economics families retain separate evaluation gaps.
+
+See [the historical evaluation audit](../../../../docs/audits/2026-09-17-economics-pit-evaluation.md) for the plan format and limits. No real captures, training, promotion or deployment were performed; the generic retraining schedule is not configured to produce these CPI artifacts automatically.
 
 `EconomicsBacktester.generate_cpi_events()` returns no rows without explicit
 validated release records. Refused/failed predictions produce no quality or PnL
@@ -83,11 +83,7 @@ for source links, regressions and activation limits.
 
 ## Contract Generator
 
-`generate_paper_contracts()` creates Kalshi-format contract IDs for upcoming macro events (90-day horizon):
-- Year-end rate cut count: `KXRATECUTCOUNT-{YY}DEC31`
-- Monthly CPI: legacy bare `KXCPI-{YY}{MON}` IDs are still generated; exact-target serving rejects them until explicit venue strikes are supplied.
-- Monthly payrolls: `KXPAYROLLS-{YY}{MON}`
-- Quarterly GDP: `KXGDP-{YY}Q{N}`
+`generate_paper_contracts()` currently returns an empty list. The retired strike-less event tickers cannot establish actual market outcomes. Configured contracts remain the input until a real venue strike-discovery path is implemented; the generator does not invent a current strike ladder.
 
 ## Data Sources
 
