@@ -78,9 +78,36 @@ Three properties, each load-bearing:
   all agree with each other and all are wrong. Only the venue's own determination exposes it.
   (Not hypothetical — #2215 found MLB away contracts scored with the home-win probability.)
 
-  In practice: the value is transcribed from the venue's settlement response or its published
-  official observation. It may be parsed for transport, but no field of it may be *computed* from
-  our contract model, our strike geometry, our side convention, or our settled outcome.
+  **Three ways to satisfy the words and fail the purpose.** External review of a draft that
+  stopped at the paragraph above constructed all three; each is now excluded explicitly.
+
+  1. **The transformation, not just its inputs.** A draft said the value "may be parsed for
+     transport, but no field of it may be computed from our contract model, strike geometry, side
+     convention, or settled outcome." That constrains the *provenance of inputs* and says nothing
+     about the *identity of the function*. `venue_outcome = OutcomeCodec.parse(raw).result` is a
+     pure function of venue bytes and satisfies every word — while `OutcomeCodec` is the parser
+     under suspicion, so both columns are outputs of the same wrong function and agree forever.
+     "Transport" is undefined and the entire settlement-semantic decode fits inside it.
+     **Requirement: the decode path shares no code with the settle path.** The stored value is the
+     venue's own field, untransformed; anything richer needs a second implementation that does not
+     import the first.
+
+  2. **Attachment, not just fields.** `get_settlement(contract.ticker)` sources every field from
+     the venue and still answers the wrong question if our ticker mapping is wrong: we capture the
+     venue's genuine, immaculate record for a different market, and it agrees with our wrong
+     scoring because both were keyed off the same wrong mapping. **Requirement: the join key is
+     part of the claim.** Record the venue's own identifier as the venue returns it, and treat a
+     contract whose attachment cannot be independently confirmed as unverifiable rather than
+     verified.
+
+  3. **The list of forbidden sources was not exhaustive.** Beyond our contract model, strike
+     geometry, side convention and settled outcome, a value must also not be computed from: **our
+     ticker→event resolution table** (the artifact that was wrong in the letter-direction bug, and
+     the most seductive because it looks like neutral infrastructure); **our mapping of a contract
+     to a data vendor, series or release vintage** (the artifact that was wrong in the
+     monthly-vs-annual CPI bug); the contract's **last traded price or terminal book**; or our own
+     **ledger cash movement**. The rule the list approximates: *no code or table of ours may stand
+     between the venue's bytes and the stored column.*
 
 - **At settlement time.** Settled Kalshi markets leave the public API after ~2–3 months. Most of
   the existing ledger therefore *cannot be re-identified at all* — that history is unrecoverable
@@ -92,6 +119,44 @@ Three properties, each load-bearing:
 
 **Every form below names this column as its realize leg. A form that reads the parser's own
 outcome is void, and a script that does not read this column is not done.**
+
+### A green check is not evidence until the disagreement region is sampled
+
+The away-team example above is the *loudest* possible failure: a home/away transposition disagrees
+with the venue on essentially every settlement and reveals itself on the first comparison. Read
+alone it teaches the wrong intuition, because most of the seven defects are the opposite shape.
+
+For a **wrong station** with correlated readings, a **wrong vintage** differing by basis points, an
+**interval read as a bound** on mid-ladder strikes, or a **letter convention** that agrees except
+on edge prints, `P(our outcome ≠ venue outcome | the bug is present)` is near zero on any given
+settlement. Agreement is the default state and mismatch is a tail event. **Six months of green
+checks against a bug of that shape carry almost no evidential weight.**
+
+So a check reports not only mismatches but the **size and composition of the sample that could
+have produced one** — how many settlements fell in the region where the two interpretations
+diverge. A domain whose disagreement region has never been sampled is `INSUFFICIENT`, not `pass`,
+however long it has been green.
+
+And one class is invisible to outcome equality entirely: the dropped contract multiplier, where
+the event is right, the outcome is right, and only the money is wrong. That is why the statement
+reconciliation is a separate form and not an optimisation of this one.
+
+### Coverage is part of the result, or the check rots into a green light
+
+The most likely way this degrades is not a wrong answer — it is a shrinking denominator. Fetches
+start failing intermittently, failures become nulls, the comparison runs as an inner join, and the
+report says `mismatches: 0` because it never tracked `expected: N, present: N−k`. In an append-only
+ledger where quarantine guards reads only, **the absence of a row is not an error and nothing
+alerts.** Coverage narrows to a survivorship-biased subset, the column still exists, the report
+still renders, and the system has quietly returned to comparing code with code.
+
+Therefore: every run reports expected-versus-present counts; a missing determination for a settled
+contract is a **failure of the check**, not an excluded row; and no comparison may be expressed as
+an inner join.
+
+The same argument applies one level up, and is not solved here: the watchdog's notion of *which
+records should exist* derives from our own contract table, so a contract our model misparsed into
+invisibility never raises a missing-record alarm. Recorded as an open limit.
 
 1. **Account reconciliation against the venue's own statement.** Positions, fills, cash and
    realized P&L compared to the venue's record of the same. This is first because it is the
