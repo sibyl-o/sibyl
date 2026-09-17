@@ -13,6 +13,7 @@ import json
 import logging
 from pathlib import Path
 
+from sibyl.atomic_io import atomic_write_text
 from sibyl.learning.settlement_bus import SettlementEvent
 
 logger = logging.getLogger(__name__)
@@ -130,7 +131,7 @@ class BayesianCalibrationTracker:
             "buckets": {str(k): v for k, v in self.buckets.items()},
             "n_updates": self.n_updates,
         }
-        path.write_text(json.dumps(data, indent=2))
+        atomic_write_text(path, json.dumps(data, indent=2))
 
     @classmethod
     def load(cls, path: Path) -> BayesianCalibrationTracker:

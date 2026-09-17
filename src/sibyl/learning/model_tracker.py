@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
+from sibyl.atomic_io import atomic_write_text
 from sibyl.learning.settlement_bus import SettlementEvent
 
 logger = logging.getLogger(__name__)
@@ -63,6 +65,7 @@ class PerModelTracker:
         # idempotent across replays + retries.
         self._seen: set[str] = set()
         self._persist_path: Path | None = Path(persist_path) if persist_path else None
+        self._hydrate_failed = False
         if self._persist_path is not None and self._persist_path.exists():
             try:
                 hydrated = PerModelTracker.load(self._persist_path)
@@ -75,6 +78,7 @@ class PerModelTracker:
                     len(self._seen),
                 )
             except Exception:
+                self._hydrate_failed = True
                 logger.warning(
                     "PerModelTracker hydrate failed, starting empty",
                     exc_info=True,
@@ -93,6 +97,34 @@ class PerModelTracker:
         return f"{event.contract_id}|{settled_s}"
 
     # -- SettlementSubscriber protocol ------------------------------------
+
+    def on_settlement_durable(self, event: SettlementEvent) -> bool:
+        """Complete only after metrics and the existing seen key are saved.
+
+        Single-writer file semantics only: this does not strengthen the legacy
+        contract/time identity or arbitrate multiple books sharing one path.
+        Alerts remain advisory and are excluded from completion.
+        """
+        if self._persist_path is None:
+            return False
+        if self._hydrate_failed:
+            # Never overwrite unreadable history with the legacy empty fallback.
+            hydrated = self.load(self._persist_path)
+            self._domains, self._seen = hydrated._domains, hydrated._seen
+            self._hydrate_failed = False
+        candidate = copy(self)
+        candidate._domains = deepcopy(self._domains)
+        candidate._seen = set(self._seen)
+        candidate._persist_path = None
+        candidate._alert_manager = None
+        already_seen = self._settlement_key(event) in self._seen
+        candidate.on_settlement(event)
+        self._persist_path.parent.mkdir(parents=True, exist_ok=True)
+        candidate.save(self._persist_path)
+        self._domains, self._seen = candidate._domains, candidate._seen
+        if not already_seen and event.prob_yes is not None:
+            self._maybe_alert(self._domains[event.domain or "unknown"])
+        return True
 
     def on_settlement(self, event: SettlementEvent) -> None:
         # Idempotency guard (HIGH-2): skip a settlement already folded in.
@@ -143,7 +175,22 @@ class PerModelTracker:
         else:
             metrics.beta += 1
 
-        # Alert on poor accuracy
+        self._maybe_alert(metrics)
+
+        # Persist after every settlement so restarts don't lose
+        # accumulated rolling state. Best-effort — never crash the bus.
+        if self._persist_path is not None:
+            try:
+                self._persist_path.parent.mkdir(parents=True, exist_ok=True)
+                self.save(self._persist_path)
+            except OSError:
+                logger.debug(
+                    "PerModelTracker persist failed",
+                    exc_info=True,
+                )
+
+    def _maybe_alert(self, metrics: DomainMetrics) -> None:
+        domain = metrics.domain
         if (
             self._alert_manager is not None
             and metrics.n_predictions >= self._min_predictions_for_alert
@@ -158,18 +205,6 @@ class PerModelTracker:
                     )
                 except Exception:
                     logger.debug("Alert manager call failed for %s", domain)
-
-        # Persist after every settlement so restarts don't lose
-        # accumulated rolling state. Best-effort — never crash the bus.
-        if self._persist_path is not None:
-            try:
-                self._persist_path.parent.mkdir(parents=True, exist_ok=True)
-                self.save(self._persist_path)
-            except OSError:
-                logger.debug(
-                    "PerModelTracker persist failed",
-                    exc_info=True,
-                )
 
     # -- Query methods ----------------------------------------------------
 
@@ -214,7 +249,7 @@ class PerModelTracker:
                 for name, m in self._domains.items()
             },
         }
-        path.write_text(json.dumps(data, indent=2))
+        atomic_write_text(path, json.dumps(data, indent=2))
 
     @classmethod
     def load(cls, path: Path) -> PerModelTracker:

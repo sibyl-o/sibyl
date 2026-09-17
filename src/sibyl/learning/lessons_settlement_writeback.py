@@ -109,15 +109,24 @@ class LessonsWritebackSubscriber:
         Defensive — catches every exception. ``SettlementBus`` isolates
         subscriber failures but the trader thread should never see one.
         """
+        self.on_settlement_durable(event)
+
+    def on_settlement_durable(self, event: SettlementEvent) -> bool:
+        """Require a committed lesson, or an explicit below-threshold skip.
+
+        LessonsStore.write returns after the PG transaction commits; its vector
+        sidecar is best effort. There is no effect idempotency key: a crash after
+        commit but before the bus receipt may insert another lesson on replay.
+        """
         try:
             if abs(int(event.realized_pnl_cents)) <= self.threshold_cents:
                 self._skipped_below_threshold += 1
-                return
+                return True
 
             store = self._get_store()
             if store is None:
                 self._errors += 1
-                return
+                return False
 
             summary = self._compose_summary(event)
             detail = self._compose_detail(event)
@@ -135,9 +144,11 @@ class LessonsWritebackSubscriber:
                 links=links,
             )
             self._writes += 1
+            return True
         except Exception:  # noqa: BLE001 - defense in depth, must not propagate
             logger.warning("lessons writeback failed", exc_info=True)
             self._errors += 1
+            return False
 
     @staticmethod
     def _compose_summary(event: SettlementEvent) -> str:
