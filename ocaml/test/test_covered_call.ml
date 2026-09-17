@@ -85,12 +85,48 @@ let test_earnings_block_suppresses () =
   in
   Alcotest.(check bool) "suppressed across an earnings date" true (Option.is_none blocked)
 
+let test_real_reader_rejects_stale_signal () =
+  let base_dir = Core_unix.mkdtemp
+      (Stdlib.Filename.get_temp_dir_name () ^/ "sibyl_cc_admission_") in
+  let bridge = Sibyl_ipc.Bridge.create ~base_dir () in
+  let current_stamp = "2026-09-17T12:00:00Z" in
+  let clock () = Time_ns.of_string_with_utc_offset current_stamp in
+  let timestamp seconds = Time_float.(to_string_iso8601_basic
+    (sub (of_string_with_utc_offset current_stamp) (Span.of_sec seconds)) ~zone:Zone.utc) in
+  let market : Sibyl_ipc.Message.options_market_data =
+    { ticker = "AAPL"; spot_price_cents = 10000; iv_30d = 0.30; rv_30d = 0.2
+    ; iv_rank = 50.; iv_rv_spread = 0.1; gex_sign = 1; gex_zscore = 0.; max_pain_cents = 10000
+    ; si_float_pct = 0.; squeeze_score = 0.; pc_ratio = 1.; inst_net_buying = 0.
+    ; insider_conviction = 0.; analyst_consensus = 0.; seasonal_return = 0.; dcf_upside = 0.
+    ; conviction = 0.2; shares_held = 100; updated_at = current_stamp; chain_greeks = [] } in
+  let markets : Sibyl_ipc.Message.options_market_data_queue = { tickers = [market]; updated_at = current_stamp } in
+  Out_channel.write_all (base_dir ^/ "options_market_data.json")
+    ~data:(Yojson.Safe.to_string (Sibyl_ipc.Message.yojson_of_options_market_data_queue markets));
+  let config = { Sibyl_trading.Covered_call_strategy.default_config with signal_max_age_s = 90. } in
+  let strategy = Sibyl_trading.Covered_call_strategy.create_strategy ~now:clock ~config ~bridge () in
+  List.iter [("2000-01-01T00:00:00Z", current_stamp, 0.2, 0); ("bad", current_stamp, 0.2, 0);
+             ("2099-01-01T00:00:00Z", current_stamp, 0.2, 0); (current_stamp, current_stamp, 0.2, 1);
+             (current_stamp, current_stamp, -0.1, 0); (current_stamp, "bad", 0.2, 0);
+             (current_stamp, timestamp 1., 0.2, 0); (timestamp 91., current_stamp, 0.2, 0);
+             (timestamp 90., current_stamp, 0.2, 1)]
+    ~f:(fun (created_at, updated_at, confidence, expected) ->
+    let queue : Sibyl_ipc.Message.signal_queue =
+      { signals = [{ instrument = "AAPL"; side = "BUY"; confidence
+                   ; regime = 0; source = "test"; created_at }]
+      ; updated_at; correlation_id = None } in
+    Out_channel.write_all (base_dir ^/ "signals.json")
+      ~data:(Yojson.Safe.to_string (Sibyl_ipc.Message.yojson_of_signal_queue queue));
+    Alcotest.(check int) "actual reader requires fresh signal"
+      expected
+      (List.length (strategy.on_tick [] None)))
+
 (* ── Runner ─────────────────────────── *)
 
 let () =
   Alcotest.run
     "covered_call"
-    [ ( "strike"
+    [ ( "admission", [Alcotest.test_case "real_reader" `Quick test_real_reader_rejects_stale_signal] )
+    ; ( "strike"
       , [ Alcotest.test_case "otm" `Quick test_optimal_strike_otm
         ; Alcotest.test_case "higher_vol" `Quick test_higher_vol_higher_strike
         ; Alcotest.test_case "atm_factor" `Quick test_atm_strike

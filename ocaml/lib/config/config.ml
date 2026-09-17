@@ -948,27 +948,33 @@ let load (path : string) : Schema.t =
     | Some s -> (try Float.of_string s with _ -> default.ipc_heartbeat_timeout_s)
     | None -> default.ipc_heartbeat_timeout_s
   in
-  (* Signal consumer config *)
+  (* Shared ML-signal admission. The TTL also applies to covered call when
+     the optional general signal consumer is disabled. Explicit bad values fail. *)
   let sc_default = Schema.default_signal_consumer in
   let signal_consumer =
     let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "signal_consumer") in
     if has_key then
-      let default_quantity =
-        match find ~section:"signal_consumer" ~key:"default_quantity" with
-        | Some s -> (try Int.of_string s with _ -> sc_default.default_quantity)
-        | None -> sc_default.default_quantity
-      in
-      let max_quantity =
-        match find ~section:"signal_consumer" ~key:"max_quantity" with
-        | Some s -> (try Int.of_string s with _ -> sc_default.max_quantity)
-        | None -> sc_default.max_quantity
-      in
+      let integer key default =
+        match find ~section:"signal_consumer" ~key with
+        | None -> default
+        | Some raw -> (try Int.of_string raw with _ ->
+            failwith (sprintf "config [signal_consumer] %s must be an integer" key)) in
+      let default_quantity = integer "default_quantity" sc_default.default_quantity in
+      let max_quantity = integer "max_quantity" sc_default.max_quantity in
+      if default_quantity <= 0 || max_quantity < default_quantity then
+        failwith "config [signal_consumer] requires 0 < default_quantity <= max_quantity";
+      let max_age_s = match find ~section:"signal_consumer" ~key:"max_age_s" with
+        | None -> sc_default.max_age_s
+        | Some raw -> (try Float.of_string raw with _ ->
+            failwith "config [signal_consumer] max_age_s must be finite and positive") in
+      if not (Float.is_finite max_age_s) || Float.(max_age_s <= 0.) then
+        failwith "config [signal_consumer] max_age_s must be finite and positive";
       let enabled =
         match find ~section:"signal_consumer" ~key:"enabled" with
         | Some s -> (try Bool.of_string s with _ -> sc_default.enabled)
         | None -> sc_default.enabled
       in
-      Some Schema.{ default_quantity; max_quantity; enabled }
+      Some Schema.{ default_quantity; max_quantity; max_age_s; enabled }
     else None
   in
   (* Reconciliation config *)

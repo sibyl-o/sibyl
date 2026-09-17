@@ -726,9 +726,12 @@ let build_trading_context
       (strat, Time_float.Span.of_sec 60.0)
     | "covered_call" ->
       let bridge = Sibyl_ipc.Bridge.create () in
+      let cc_config = { Sibyl_trading.Covered_call_strategy.default_config with
+        signal_max_age_s = Option.value_map config.signal_consumer
+          ~default:Sibyl_ipc.Signal_admission.default_max_age_s ~f:(fun sc -> sc.max_age_s) } in
       let strat =
         Sibyl_trading.Covered_call_strategy.create_strategy
-          ~config:Sibyl_trading.Covered_call_strategy.default_config ~bridge ()
+          ~config:cc_config ~bridge ()
       in
       (strat, Time_float.Span.of_sec 60.0)  (* 60s tick — options are slow *)
     | "csp" | "cash_secured_put" ->
@@ -1035,7 +1038,7 @@ let build_trading_context
     if sc.enabled then
       Some (Sibyl_trading.Signal_consumer.create bridge
         ~default_quantity:sc.default_quantity
-        ~max_quantity:sc.max_quantity)
+        ~max_quantity:sc.max_quantity ~max_age_s:sc.max_age_s)
     else None) in
   let reconciliation_config = config.reconciliation in
   let pnl_tracker =

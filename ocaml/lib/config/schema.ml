@@ -188,7 +188,8 @@ type regime_config =
 [@@deriving sexp]
 
 type signal_consumer_config =
-  { default_quantity : int        (** Default quantity for low-confidence signals *)
+  { max_age_s : float             (** Shared ML-signal TTL incl. covered call, default300s *)
+  ; default_quantity : int        (** Default quantity for low-confidence signals *)
   ; max_quantity : int            (** Max quantity scaled from confidence *)
   ; enabled : bool                (** Enable IPC signal consumption, default false *)
   }
@@ -393,7 +394,7 @@ let default_regime =
   { max_stale_s = 30.0; vol_short_window = 30; vol_long_window = 720; enabled = false }
 
 let default_signal_consumer =
-  { default_quantity = 1; max_quantity = 10; enabled = false }
+  { max_age_s = 300.; default_quantity = 1; max_quantity = 10; enabled = false }
 
 let default_reconciliation =
   { interval = 10; flatten_mismatches = false }

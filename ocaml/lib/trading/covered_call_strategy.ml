@@ -24,7 +24,8 @@ open Sibyl_contract.Greeks
 
 (** Covered call strategy configuration. *)
 type config =
-  { iv_rank_min : float          (** Min IV rank to sell calls, default 30.0 *)
+  { signal_max_age_s : float     (** Shared ML envelope/signal TTL, default300s *)
+  ; iv_rank_min : float          (** Min IV rank to sell calls, default 30.0 *)
   ; conviction_max : float       (** Max conviction to overlay, default 0.50 *)
   ; otm_factor : float           (** Israelov sigma multiplier, default 0.50 *)
   ; target_dte_days : int        (** Target days to expiry, default 30 *)
@@ -37,7 +38,8 @@ type config =
   }
 
 let default_config =
-  { iv_rank_min = 30.0
+  { signal_max_age_s = Sibyl_ipc.Signal_admission.default_max_age_s
+  ; iv_rank_min = 30.0
   ; conviction_max = 0.50
   ; otm_factor = 0.50
   ; target_dte_days = 30
@@ -154,7 +156,9 @@ let evaluate_candidate ?(earnings_within_tenor = false) (config : config) (c : c
 
     Reads IPC signals to identify eligible positions, generates sell-call
     signals that the Python order proxy will execute on Public.com. *)
-let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strategy_intf.strategy =
+let create_strategy ?(now = Time_ns.now) ~(config : config)
+    ~(bridge : Sibyl_ipc.Bridge.t) () : Strategy_intf.strategy =
+  Sibyl_ipc.Signal_admission.validate_max_age_s config.signal_max_age_s;
   (* Track active covered call positions *)
   let active_ccs : (string, cc_position) Hashtbl.t =
     Hashtbl.create (module String) ~size:32
@@ -167,7 +171,10 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     (* Read ML signals from Python for conviction scores *)
     let signals =
       match Sibyl_ipc.Bridge.read_signals bridge with
-      | Ok (Some sq) -> sq.signals
+      | Ok (Some sq) ->
+        Sibyl_ipc.Signal_admission.admit_queue ~now:(now ())
+          ~max_age_s:config.signal_max_age_s sq
+        |> List.map ~f:(fun accepted -> accepted.signal)
       | _ -> []
     in
 
@@ -213,7 +220,8 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
           | Some omd ->
             let conviction = omd.conviction in
             let spot = Float.of_int omd.spot_price_cents /. 100.0 in
-            if Float.(spot <= 0.0) then None  (* invalid spot — skip *)
+            if not (Sibyl_ipc.Signal_admission.valid_confidence conviction) then None
+            else if Float.(spot <= 0.0) then None  (* invalid spot — skip *)
             else if Float.(conviction > config.conviction_max) then None
             (* Block if squeeze risk too high *)
             else if Float.(omd.squeeze_score > 2.0) then None

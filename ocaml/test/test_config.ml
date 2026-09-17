@@ -311,10 +311,30 @@ let test_the_shipped_dx_configs_all_declare_a_basis () =
          (Sibyl_risk.Civil.of_name_exn basis)
          (Sibyl_risk.Civil.of_declared config.risk.day_basis)))
 
+let test_signal_admission_config () =
+  let base = Core_unix.mkdtemp
+      (Stdlib.Filename.get_temp_dir_name () ^/ "sibyl_signal_config_") in
+  let path = base ^/ "config.toml" in
+  let load text = Out_channel.write_all path ~data:("[signal_consumer]\nenabled = false\n" ^ text);
+    Sibyl_config.Config.load path in
+  let config = load "max_age_s = 90.0\ndefault_quantity = 2\nmax_quantity = 4\n" in
+  let sc = Option.value_exn config.signal_consumer in
+  Alcotest.(check (float 0.)) "explicit TTL retained even while disabled" 90. sc.max_age_s;
+  Alcotest.(check bool) "still disabled" false sc.enabled;
+  Alcotest.(check (float 0.)) "default TTL" 300.
+    (Option.value_exn (load "").signal_consumer).max_age_s;
+  List.iter ["max_age_s = 0"; "max_age_s = -1"; "max_age_s = nan";
+             "max_age_s = inf"; "max_age_s = bad"; "default_quantity = 0";
+             "default_quantity = bad"; "max_quantity = -1";
+             "default_quantity = 11\nmax_quantity = 10"] ~f:(fun text ->
+    Alcotest.(check bool) ("refused " ^ text) true
+      (Result.is_error (Result.try_with (fun () -> load text))))
+
 let () =
   Alcotest.run
     "config"
-    [ ( "parsing"
+    [ ( "signal_admission", [Alcotest.test_case "config" `Quick test_signal_admission_config] )
+    ; ( "parsing"
       , [ Alcotest.test_case "valid_toml" `Quick test_parse_valid_toml
         ; Alcotest.test_case "invalid_toml" `Quick test_invalid_toml
         ] )
