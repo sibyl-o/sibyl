@@ -38,29 +38,41 @@ from sibyl.ipc.bridge import DXBridge, ProductionIPCWriteRefused
 PRODUCTION_CONVICTION = Path(IPC_BASE_DIR) / "festina_conviction.json"
 
 
-def _snapshot(path: Path) -> tuple[bool, int, bytes]:
-    """(exists, mtime_ns, bytes) — enough to detect any write, including a
-    rewrite of identical content followed by a rename (DXBridge writes
-    atomically via mkstemp + os.rename, which always moves mtime)."""
+def _production_bytes() -> bytes:
+    """The production conviction file's bytes, or b"" if absent."""
     try:
-        st = path.stat()
+        return PRODUCTION_CONVICTION.read_bytes()
     except FileNotFoundError:
-        return (False, 0, b"")
-    return (True, st.st_mtime_ns, path.read_bytes())
+        return b""
 
 
-def _production_listing() -> list[tuple[str, int]]:
-    """Every name in the production IPC dir with its mtime, or [] if absent.
-
-    Used to prove the seal fires BEFORE any filesystem mutation. ``__init__``
-    does ``mkdir``/``chmod``/``cleanup_stale()`` after the guard, and
-    ``cleanup_stale`` deletes peer files — so "it raised" is not by itself
-    proof that nothing happened.
-    """
+def _production_names() -> set[str]:
+    """Names in the production IPC dir, or an empty set if it is absent."""
     try:
-        return sorted((p.name, p.stat().st_mtime_ns) for p in Path(IPC_BASE_DIR).iterdir())
+        return {p.name for p in Path(IPC_BASE_DIR).iterdir()}
     except FileNotFoundError:
-        return []
+        return set()
+
+
+# Why these two helpers are ONE-SIDED rather than "snapshot and compare equal".
+#
+# `/tmp/sibyl-dx` is a single shared directory per host, and this defect is
+# exactly the kind that other processes on the same host still have: gmk runs
+# eight self-hosted runners against one /tmp, and on a developer box several
+# checkouts share it. Observed while writing this file — a sibling checkout
+# without the fix rewrote /tmp/sibyl-dx/festina_conviction.json mid-run.
+#
+# A strict before/after equality would therefore go red when SOMEONE ELSE
+# writes during the window: a flaky test that blames this code for a neighbour's
+# behaviour, in a suite whose whole subject is not trusting shared state.
+#
+# So each assertion is one-sided, in the direction that is actually about us:
+#   * "the production file does not contain OUR unique marker" — immune to a
+#     concurrent writer's bytes, and a stronger claim than "unchanged": it says
+#     our write is not there, rather than that nothing happened.
+#   * "no file that existed before is MISSING after" — `cleanup_stale` DELETES,
+#     so deletion is the failure mode to catch; a concurrent process adding or
+#     updating a file is not our defect and must not redden us.
 
 
 class TestDXBridgeRefusesProduction:
@@ -71,11 +83,12 @@ class TestDXBridgeRefusesProduction:
         moving ``cleanup_stale()`` above the guard would delete peer IPC files
         and then raise, which a bare ``pytest.raises`` would call a pass.
         """
-        before = _production_listing()
+        before = _production_names()
         with pytest.raises(ProductionIPCWriteRefused):
             DXBridge(IPC_BASE_DIR)
-        assert _production_listing() == before, (
-            "the constructor mutated the production IPC directory before raising"
+        assert before <= _production_names(), (
+            "the constructor DELETED from the production IPC directory before raising — "
+            f"missing: {sorted(before - _production_names())}"
         )
 
     def test_trailing_slash_form_is_refused(self):
@@ -184,7 +197,7 @@ class TestChildProcessIsolation:
         environment and read back where its no-argument bridge landed."""
         import subprocess
 
-        before = _production_listing()
+        before = _production_names()
         code = (
             "import json,sys;"
             "from sibyl.ipc.bridge import DXBridge;"
@@ -201,11 +214,12 @@ class TestChildProcessIsolation:
             f"a child process of this test resolved the production IPC dir: {landed}"
         )
         assert os.path.realpath(landed) == os.path.realpath(os.environ[bridge_mod.TEST_IPC_DIR_ENV])
-        # The reported path is a claim; the production directory is the fact.
-        # A child that reported a temp dir but still swept production would
-        # pass the assertions above.
-        assert _production_listing() == before, (
-            "the child process mutated the production IPC directory"
+        # The reported path is a claim; the production directory is the fact. A
+        # child that reported a temp dir but still ran cleanup_stale on
+        # production would pass the assertions above.
+        assert before <= _production_names(), (
+            "the child process DELETED from the production IPC directory — "
+            f"missing: {sorted(before - _production_names())}"
         )
 
     def test_a_subprocess_naming_production_explicitly_is_refused(self):
@@ -278,16 +292,19 @@ class TestFestinaPublisherCannotTouchProduction:
     """The exact call site from the incident: festina_cli.py's
     ``_publish_festina_conviction_ipc`` → ``DXBridge()``."""
 
-    def test_publisher_leaves_production_byte_identical(self, _isolate_dx_ipc):
+    def test_publisher_output_never_reaches_production(self, _isolate_dx_ipc):
         from datetime import UTC, datetime
 
         from sibyl.cli.festina_cli import _publish_festina_conviction_ipc
         from sibyl.trading.festina import ConvictionScore
 
-        before = _snapshot(PRODUCTION_CONVICTION)
+        # A marker no other writer on this host would ever produce, so "our
+        # bytes are not in the production file" is decidable regardless of what
+        # a concurrent, unfixed process is doing to the same directory.
+        marker_run_id = 918_249_001
 
         _publish_festina_conviction_ipc(
-            run_id=9,
+            run_id=marker_run_id,
             scores={
                 "AAPL": ConvictionScore(
                     ticker="AAPL",
@@ -305,8 +322,8 @@ class TestFestinaPublisherCannotTouchProduction:
             run_at=None,
         )
 
-        # Half 1: production untouched.
-        assert _snapshot(PRODUCTION_CONVICTION) == before, (
+        # Half 1: our write did not land in production.
+        assert f'"run_id":{marker_run_id}'.encode() not in _production_bytes(), (
             f"a test process wrote {PRODUCTION_CONVICTION} — the IPC isolation "
             "in tests/conftest.py and/or the DXBridge seal is not holding"
         )
@@ -314,6 +331,7 @@ class TestFestinaPublisherCannotTouchProduction:
         isolated = Path(_isolate_dx_ipc) / "festina_conviction.json"
         assert isolated.exists(), "the publisher never wrote anywhere — half 1 above proves nothing"
         payload = json.loads(isolated.read_text())
+        assert payload["run_id"] == marker_run_id
         assert payload["tickers"][0]["ticker"] == "AAPL"
         # And the honest-empty-string half of the staleness fix: a caller that
         # cannot name the allocation's time must write "", which the OCaml
@@ -350,7 +368,7 @@ class TestFestinaExecuteCliCannotTouchProduction:
     """The regression itself: drive the real CLI the way the 2026-09-16 test
     did, and measure the production path."""
 
-    def test_execute_cli_leaves_production_byte_identical(self, tmp_path, _isolate_dx_ipc):
+    def test_execute_cli_output_never_reaches_production(self, tmp_path, _isolate_dx_ipc):
         from datetime import UTC, datetime
         from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -360,11 +378,14 @@ class TestFestinaExecuteCliCannotTouchProduction:
         from sibyl.markets.base import MarketData, OrderStatus
 
         now = datetime(2026, 4, 18, 12, 0, 0, tzinfo=UTC)
-        before = _snapshot(PRODUCTION_CONVICTION)
+        # See the note on the one-sided helpers above: a unique run_id makes
+        # "our write is not in production" decidable even while another,
+        # unfixed process on this host is writing the same directory.
+        marker_run_id = 918_249_002
 
         fake_repo = MagicMock()
         fake_repo.get_latest.return_value = {
-            "run_id": 9,
+            "run_id": marker_run_id,
             "run_at": now,
             "scores": {
                 "AAPL": {
@@ -423,8 +444,8 @@ class TestFestinaExecuteCliCannotTouchProduction:
             )
 
         assert result.exit_code == 0, result.output
-        # Half 1: the production IPC is untouched.
-        assert _snapshot(PRODUCTION_CONVICTION) == before, (
+        # Half 1: this run's bytes are not in the production IPC.
+        assert f'"run_id":{marker_run_id}'.encode() not in _production_bytes(), (
             f"`festina execute` under pytest wrote {PRODUCTION_CONVICTION}"
         )
         # Half 2: the publisher DID run — into the isolated dir — so half 1 is
@@ -434,3 +455,4 @@ class TestFestinaExecuteCliCannotTouchProduction:
             "festina execute never published a conviction IPC anywhere; half 1 "
             "of this test proves nothing"
         )
+        assert json.loads(isolated.read_text())["run_id"] == marker_run_id
