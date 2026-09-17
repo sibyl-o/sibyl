@@ -87,3 +87,43 @@ preserve rows until all intended consumers have durable admission. Local-disk
 loss remains outside SQLite crash durability; journal backups are operational
 work, not performed here. Long-running callbacks retain file ownership when stop
 cannot join them; callers must not start a second owner.
+
+## Cache compatibility follow-up
+
+Durable factory mode also polls the existing cross-domain **cache only**. This
+query cannot dispatch a settlement consumer. It reloads only snapshots younger
+than300 seconds, carries their original age into the monotonic cache, and never
+replaces a newer local signal with an older PG snapshot. Initial connect and
+later read failures use the same reconnect loop. Start/stop and both outage
+boundaries have a failing-then-passing threaded regression; a second regression
+first reproduced the older-snapshot overwrite and now preserves the newer value.
+The actual temporary-PG integration suite now passes2 tests, including cache SQL
+and freshness semantics.
+
+The first broad gate reached **9,435 passed, 141 skipped** with2 failures, both
+obsolete source-text assertions (exact anonymous factory call text and inline
+side-known placement), plus **52 serial passed**. They now exercise actual
+factory target ordering and the real unknown-side producer/validator path.
+Those repaired paths plus journal/PG tests passed225 tests. A final gate is
+required on the completed reviewed source below.
+
+## Independent review repairs (2026-09-17)
+
+Raw independent review of `e75ed070`:
+`/private/tmp/durable-delivery-weather-independent-review.md`.
+
+- Required ledger or scoreboard construction/registration failure previously
+  returned a usable bus with a permanently incomplete target snapshot. Two
+  regressions reproduced both omissions. Factory startup now closes the journal
+  and raises before any producer can admit work; a repaired subsequent startup
+  can reclaim ownership.
+- A forecast completion adapter previously accepted matching binary settlement
+  without proving its admitted scalar persisted. Missing and conflicting scalar
+  regressions both failed. Completion now reads all matching rows even after a
+  positive update count, and requires settled state, matching outcome, and the
+  admitted scalar when present. Missing/conflicting values keep ledger and scorer
+  obligations pending; this slice does not overwrite conflicting historical data.
+
+Weather target/source proof fields are a required composition check with the
+provenance draft; this base predates their event/method signatures. Root owns that
+composition and must extend this completion predicate to their proof fields.

@@ -34,3 +34,10 @@ no class-name guessing or global broadcast is allowed.
 Use real SQLite restart/failure tests, targeted factory registration tests, and injected PG
 transport tests for scoped paging, lower-ID late commit, duplicate publish and outages. No real
 DB migrations, replay, deployments, services, training, orders or promotions are authorized.
+
+## Existing cache compatibility
+
+The relay separately polls latest cross-domain signal snapshots younger than300
+seconds. These only populate the existing cache; they never enter settlement
+fanout. Original age is preserved, newer local values win, and the same reconnect
+loop heals initial connection and subsequent query failure.

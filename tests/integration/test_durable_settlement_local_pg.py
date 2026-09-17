@@ -58,7 +58,7 @@ def local_pg(tmp_path):
             connection.autocommit = True
             with connection.cursor() as cur:
                 cur.execute(
-                    "CREATE TABLE sibyl_events (id BIGSERIAL PRIMARY KEY, channel TEXT, event_type TEXT, domain TEXT, payload JSONB, producer_id TEXT)"
+                    "CREATE TABLE sibyl_events (id BIGSERIAL PRIMARY KEY, channel TEXT, event_type TEXT, domain TEXT, payload JSONB, producer_id TEXT, created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP)"
                 )
                 migration = (
                     Path(__file__).resolve().parents[2]
@@ -151,4 +151,31 @@ def test_real_pg_outbox_unique_identity_and_commit_order_recovery(local_pg, tmp_
         delayed.close()
         immediate.close()
         relay.stop()
+        bus.stop()
+
+
+def test_real_pg_cache_only_recovery_preserves_snapshot_age(local_pg, tmp_path):
+    from sibyl.learning.pg_event_bus import PgEventBus
+
+    connection = local_pg()
+    connection.autocommit = True
+    with connection.cursor() as cur:
+        cur.execute(
+            "INSERT INTO sibyl_events(channel,event_type,domain,payload,created_at) "
+            "VALUES ('cross_domain','regime','economics','{\"risk\":0.2}', "
+            "CURRENT_TIMESTAMP - INTERVAL '25 seconds')"
+        )
+    bus = PgEventBus(
+        dsn=connection.dsn,
+        durable_path=tmp_path / "cache.sqlite",
+        delivery_scope="paper/weather",
+        domain_scope=["weather"],
+    )
+    connection.close()
+    try:
+        bus._relay.tick()
+        assert bus.get_cached_signal("regime", "economics") == {"risk": 0.2}
+        assert bus.get_cached_signal("regime", "economics", max_age_seconds=10) is None
+        assert bus.stats()["durable_pending"] == 0
+    finally:
         bus.stop()

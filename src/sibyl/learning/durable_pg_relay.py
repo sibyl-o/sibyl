@@ -17,10 +17,19 @@ logger = logging.getLogger(__name__)
 
 
 class DurablePgRelay:
-    def __init__(self, bus: DurableSettlementBus, connect: Callable[[], Any], producer_id: str):
+    POLL_SECONDS = 5.0
+
+    def __init__(
+        self,
+        bus: DurableSettlementBus,
+        connect: Callable[[], Any],
+        producer_id: str,
+        cache_callback: Callable[[str, str | None, dict, float], None] | None = None,
+    ):
         self.bus = bus
         self.connect = connect
         self.producer_id = producer_id
+        self.cache_callback = cache_callback
         self._conn: Any = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -97,6 +106,22 @@ class DurablePgRelay:
                     except (ValueError, TypeError, KeyError, AttributeError):
                         logger.error("incompatible scoped PG event id=%s; retained", row_id)
 
+            # Cache snapshots are allowed across domains, but never dispatched
+            # into settlement consumers. Preserve their ORIGINAL age on recovery.
+            if self.cache_callback is not None:
+                with self._conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT DISTINCT ON (event_type, domain) event_type, domain, payload, "
+                        "EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP-created_at)) "
+                        "FROM sibyl_events WHERE channel='cross_domain' "
+                        "AND created_at >= CURRENT_TIMESTAMP - INTERVAL '300 seconds' "
+                        "ORDER BY event_type, domain, created_at DESC, id DESC"
+                    )
+                    snapshots = cur.fetchall()
+                for event_type, domain, payload, age in snapshots:
+                    if isinstance(payload, dict):
+                        self.cache_callback(event_type, domain, payload, float(age))
+
         except Exception:
             if self._conn is not None:
                 try:
@@ -118,7 +143,7 @@ class DurablePgRelay:
                 self.tick()
             except Exception:
                 logger.warning("scoped PG recovery failed; will retry", exc_info=True)
-            self._stop.wait(5)
+            self._stop.wait(self.POLL_SECONDS)
 
     def stop(self) -> None:
         self._stop.set()

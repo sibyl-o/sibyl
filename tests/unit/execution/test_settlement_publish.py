@@ -135,25 +135,5 @@ class TestSettlementSideFallback:
 # ── B2: validator-outcome write ordering (audit GAP 3 confirmed-negative) ──
 
 
-def test_validator_outcome_bridge_precedes_settlement_suppression() -> None:
-    """Audit GAP 3 / B2: the MEDIUM-3 fix claimed validator_outcomes.jsonl is
-    unaffected by the side-less settlement suppression because the §2 bridge
-    write runs BEFORE the bus-publish/side_known block. Pin that ordering
-    structurally (source position) so a future refactor can't move the bridge
-    below the suppression and silently starve the tournament scorers.
-    """
-    import inspect
-
-    from sibyl.execution.live_trader import LiveTrader
-
-    src = inspect.getsource(LiveTrader._settle_expired)
-    bridge_pos = src.find("_write_validator_outcome_row(")
-    side_known_pos = src.find("side_known = bool(")
-    publish_pos = src.find("_settlement_bus.publish(")
-
-    assert bridge_pos != -1, "validator-outcome bridge call not found in _settle_expired"
-    assert side_known_pos != -1, "side_known suppression logic not found"
-    assert publish_pos != -1, "settlement bus publish not found"
-    # The inline bridge must precede BOTH the side_known gate and the publish.
-    assert bridge_pos < side_known_pos, "validator bridge must run before side_known suppression"
-    assert bridge_pos < publish_pos, "validator bridge must run before the bus publish"
+# The unknown-side validator/settlement integration is exercised through the real
+# producer in test_live_trader.test_unknown_side_reaches_validator_and_bus.

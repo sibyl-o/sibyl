@@ -128,8 +128,9 @@ def create_settlement_subscribers(
         # Forecast intents are committed before the producer mutates the ledger;
         # the measurement adapter completes idempotent backfill after restart.
         subscribers.append(alpha_ledger)
-    except Exception:
-        logger.debug("AlphaEventLedger settlement subscriber not wired", exc_info=True)
+    except Exception as exc:
+        bus.stop()
+        raise RuntimeError("required settlement ledger target could not be registered") from exc
 
     try:
         from sibyl.monitoring.scoreboard import ScoreboardSubscriber
@@ -147,8 +148,9 @@ def create_settlement_subscribers(
         # measurement channel is excluded from the main money/learning/domain fanout.
         bus.subscribe_measurement(scoreboard, subscriber_id="scoreboard/v1")
         subscribers.append(scoreboard)
-    except Exception:
-        logger.debug("ScoreboardSubscriber not wired", exc_info=True)
+    except Exception as exc:
+        bus.stop()
+        raise RuntimeError("required settlement scoreboard target could not be registered") from exc
 
     # Domain-specific refit triggers
     for domain in domain_names:

@@ -609,34 +609,26 @@ def test_prefilter_skips_only_when_provably_incomplete(tmp_path):
     assert sub._partition_incomplete(Fake(0, 0), "e", "m", 1, "crypto") is False
 
 
-def test_ledger_is_subscribed_before_scoreboard():
-    """Lock the ordering invariant the partition pre-filter depends on.
+def test_ledger_is_subscribed_before_scoreboard(monkeypatch, tmp_path):
+    """Actual durable target order preserves backfill-before-scoring on both channels."""
+    from datetime import UTC, datetime
 
-    `_partition_incomplete` COUNTs settled legs to decide whether to skip the
-    expensive read. That COUNT must see the settlement that triggered the
-    callback. It does only because `SettlementBus.publish` dispatches subscribers
-    synchronously in subscription order and the ledger — which commits
-    `mark_settled` — is subscribed FIRST.
+    from sibyl.cli.factory import create_settlement_subscribers
+    from sibyl.learning.settlement_bus import SettlementEvent
 
-    Reverse the two `bus.subscribe(...)` calls in cli/factory.py and the last leg
-    of every partition would COUNT itself as unsettled, skip, memoise nothing, and
-    never be re-triggered by anything: silent permanent starvation of the
-    measurement series. An implicit invariant nobody can see is worth a test.
-    """
-    import re
-    from pathlib import Path
-
-    src = Path(__file__).resolve().parents[3] / "src" / "sibyl" / "cli" / "factory.py"
-    text = src.read_text()
-    ledger_at = text.index("bus.subscribe(alpha_ledger)")
-    scoreboard_at = text.index("bus.subscribe(scoreboard)")
-    assert ledger_at < scoreboard_at, (
-        "AlphaEventLedger must be subscribed BEFORE ScoreboardSubscriber — the "
-        "partition pre-filter's COUNT would otherwise miss its own settlement"
+    monkeypatch.setenv("SIBYL_SETTLEMENT_STATE_DIR", str(tmp_path))
+    bus, subscribers = create_settlement_subscribers(["crypto"], enable_pg_bus=False)
+    event = SettlementEvent(
+        "KXBTC-26JUN0117-T100", 0.6, True, 0, "yes", "crypto", datetime.now(UTC)
     )
-    # And the bus must still dispatch in order, synchronously.
-    bus = (src.parents[1] / "learning" / "settlement_bus.py").read_text()
-    assert re.search(r"for sub in subs:\s*\n\s*try:\s*\n\s*sub\.on_settlement\(event\)", bus), (
-        "SettlementBus.publish no longer dispatches synchronously in order — the "
-        "pre-filter's visibility assumption needs re-verifying"
-    )
+    try:
+        key = bus.publish(event).event_key
+        targets = bus._local_bus.publication_targets(key)
+        assert targets.index("alpha-ledger/v1") < targets.index("scoreboard/v1")
+        key = bus.publish_measurement(event).event_key
+        assert bus._local_bus.publication_targets(key) == ["forecast-ledger/v1", "scoreboard/v1"]
+    finally:
+        bus.stop()
+        for subscriber in subscribers:
+            if isinstance(subscriber, ScoreboardSubscriber):
+                subscriber.close()

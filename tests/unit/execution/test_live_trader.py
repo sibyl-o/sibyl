@@ -4042,3 +4042,31 @@ def test_crash_after_durable_admission_replays_prediction_without_repeating_deli
         assert tracker.position_quantity("TEST-01") == 0
     finally:
         recovered.stop()
+
+
+def test_unknown_side_reaches_validator_and_bus(monkeypatch):
+    """Unknown side must preserve both validator writeback and counting delivery."""
+    received, bridge = [], []
+
+    class Sink:
+        def on_settlement(self, event):
+            received.append(event)
+
+    bus = SettlementBus()
+    bus.subscribe(Sink())
+    trader, mocks = _make_trader(contract_ids=["opaque-token"], settlement_bus=bus)
+    trader._contract_settler = lambda ids: [("opaque-token", False)]
+    trader._signal_registry["opaque-token"] = {
+        "domain": "crypto",
+        "model_prob": 0.6,
+        "model_id": "crypto-test",
+    }
+    mocks["pnl_tracker"].open_position_ids = {"opaque-token"}
+    mocks["pnl_tracker"].settle_contract.return_value = -40
+    monkeypatch.setattr(
+        trader, "_write_validator_outcome_row", lambda **kwargs: bridge.append(kwargs)
+    )
+    trader._settle_expired()
+    assert len(bridge) == len(received) == 1
+    assert bridge[0]["realized_pnl_cents"] == received[0].realized_pnl_cents == -40
+    assert received[0].side == "" and received[0].side_known is False

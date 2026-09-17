@@ -947,7 +947,7 @@ class AlphaEventLedger:
             raise RuntimeError("forecast settlement database unavailable")
         if not event.model_id or event.model_version is None:
             raise ValueError("forecast settlement requires model identity")
-        n = self.mark_settled_forecasts(
+        self.mark_settled_forecasts(
             contract_id=event.contract_id,
             model_id=event.model_id,
             model_version=event.model_version,
@@ -955,15 +955,16 @@ class AlphaEventLedger:
             realized_value=event.realized_value,
             settled_at=event.settled_at,
         )
-        if n > 0:
-            return True
         rows = db.fetch_all_dicts(
-            "SELECT outcome, settled_at FROM alpha_event_ledger "
+            "SELECT outcome, settled_at, realized_value FROM alpha_event_ledger "
             "WHERE contract_id=%s AND model_id=%s AND model_version=%s",
             (event.contract_id, event.model_id, event.model_version),
         )
         return bool(rows) and all(
-            row["settled_at"] is not None and row["outcome"] == event.outcome for row in rows
+            row["settled_at"] is not None
+            and row["outcome"] == event.outcome
+            and (event.realized_value is None or row.get("realized_value") == event.realized_value)
+            for row in rows
         )
 
     def on_settlement_durable(self, event: SettlementEvent) -> bool:

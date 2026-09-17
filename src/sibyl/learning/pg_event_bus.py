@@ -128,6 +128,7 @@ class PgEventBus:
 
         # Cross-domain signal cache: {(event_type, domain): (timestamp, payload)}
         self._cross_domain_cache: dict[tuple[str, str | None], tuple[float, dict]] = {}
+        self._cache_lock = threading.Lock()
 
         if enable_pg:
             self._try_connect()
@@ -143,7 +144,12 @@ class PgEventBus:
                         options="-c statement_timeout=10000",
                     )
 
-                self._relay = DurablePgRelay(self._local_bus, connect_relay, self._producer_id)
+                self._relay = DurablePgRelay(
+                    self._local_bus,
+                    connect_relay,
+                    self._producer_id,
+                    cache_callback=self._receive_cache_snapshot,
+                )
 
     def _try_connect(self) -> bool:
         """Connect to PG and publish the connection — two-phase (#1823).
@@ -303,7 +309,8 @@ class PgEventBus:
         """Publish a cross-domain signal snapshot to PG."""
         self._persist_event("cross_domain", event_type, domain, payload)
         # Also update local cache immediately
-        self._cross_domain_cache[(event_type, domain)] = (time.monotonic(), payload)
+        with self._cache_lock:
+            self._cross_domain_cache[(event_type, domain)] = (time.monotonic(), payload)
 
     def publish_kill_switch(
         self,
@@ -451,6 +458,22 @@ class PgEventBus:
         return cast(dict[str, int], self._local_bus.stats())
 
     # ── Cross-domain cache ────────────────────────────────────────
+
+    def _receive_cache_snapshot(
+        self,
+        event_type: str,
+        domain: str | None,
+        payload: dict,
+        age: float,
+    ) -> None:
+        """Recover a cache-only PG snapshot without refreshing stale data's age."""
+        if not 0 <= age <= 300:
+            return
+        timestamp = time.monotonic() - age
+        with self._cache_lock:
+            current = self._cross_domain_cache.get((event_type, domain))
+            if current is None or timestamp > current[0]:
+                self._cross_domain_cache[(event_type, domain)] = (timestamp, payload)
 
     def get_cached_signal(
         self,

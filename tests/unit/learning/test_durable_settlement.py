@@ -379,6 +379,7 @@ def make_payload(value):
 
 def test_durable_scoreboard_acknowledges_already_persisted_partition():
     from dataclasses import replace
+
     from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
     from sibyl.monitoring.scoreboard import ScoreboardSubscriber
 
@@ -394,3 +395,170 @@ def test_durable_scoreboard_acknowledges_already_persisted_partition():
     assert eid is not None
     scorer._scored_events.add(("crypto", "btc", 0, eid))
     assert scorer.on_settlement_durable(value) is True
+
+
+def test_durable_pg_lifecycle_recovers_cache_after_connect_and_read_outage(tmp_path, monkeypatch):
+    import threading
+
+    import psycopg2
+
+    from sibyl.learning.durable_pg_relay import DurablePgRelay
+    from sibyl.learning.pg_event_bus import PgEventBus
+
+    seen = threading.Event()
+    connections = []
+    attempts = []
+
+    class Cursor:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def execute(self, sql, args=None):
+            self.cache_query = "cross_domain" in sql
+            if self.cache_query and self.connection.fail:
+                self.connection.fail = False
+                raise OSError("lost reader")
+
+        def fetchall(self):
+            if self.cache_query:
+                seen.set()
+                return [("regime", "economics", {"risk": 0.2}, 25.0)]
+            return []
+
+    class Connection:
+        def __init__(self, fail):
+            self.fail, self.closed = fail, False
+
+        def cursor(self):
+            return Cursor(self)
+
+        def close(self):
+            self.closed = True
+
+    def connect(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise OSError("initial outage")
+        value = Connection(fail=len(attempts) == 2)
+        connections.append(value)
+        return value
+
+    monkeypatch.setattr(PgEventBus, "_try_connect", lambda self: False)
+    monkeypatch.setattr(psycopg2, "connect", connect)
+    monkeypatch.setattr(DurablePgRelay, "POLL_SECONDS", 0.01, raising=False)
+    bus = PgEventBus(
+        enable_pg=True,
+        dsn="unused",
+        durable_path=tmp_path / "bus.sqlite",
+        delivery_scope="paper/weather",
+        domain_scope=["weather"],
+    )
+    try:
+        bus.start()
+        bus.start()
+        assert seen.wait(2), "cache-only recovery did not reconnect"
+        # Callback executes immediately after fetch; wait for the actual cache observation.
+        import time
+
+        deadline = time.monotonic() + 1
+        while bus.get_cached_signal("regime", "economics") is None and time.monotonic() < deadline:
+            seen.wait(0.001)
+        assert bus.get_cached_signal("regime", "economics") == {"risk": 0.2}
+        assert bus.get_cached_signal("regime", "economics", max_age_seconds=10) is None
+    finally:
+        bus.stop()
+    assert len(attempts) >= 3
+    assert all(c.closed for c in connections)
+    assert not bus._relay._thread.is_alive()
+
+
+def test_cache_recovery_cannot_replace_newer_local_signal(tmp_path):
+    from sibyl.learning.pg_event_bus import PgEventBus
+
+    bus = PgEventBus(
+        enable_pg=False,
+        durable_path=tmp_path / "bus.sqlite",
+        delivery_scope="paper/weather",
+        domain_scope=["weather"],
+    )
+    try:
+        bus.publish_cross_domain("regime", "economics", {"risk": 0.7})
+        bus._receive_cache_snapshot("regime", "economics", {"risk": 0.2}, 25)
+        assert bus.get_cached_signal("regime", "economics") == {"risk": 0.7}
+    finally:
+        bus.stop()
+
+
+@pytest.mark.parametrize("target", ["ledger", "scoreboard"])
+def test_factory_refuses_admission_when_required_measurement_target_cannot_construct(
+    tmp_path, monkeypatch, target
+):
+    from sibyl.cli.factory import create_settlement_subscribers
+    from sibyl.learning import alpha_event_ledger
+    from sibyl.monitoring import scoreboard
+
+    monkeypatch.setenv("SIBYL_SETTLEMENT_STATE_DIR", str(tmp_path))
+    module, name = (
+        (alpha_event_ledger, "AlphaEventLedger")
+        if target == "ledger"
+        else (scoreboard, "ScoreboardSubscriber")
+    )
+    bus = None
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("required target unavailable")
+
+    try:
+        with monkeypatch.context() as local_patch:
+            local_patch.setattr(module, name, fail)
+            with pytest.raises(RuntimeError, match="required"):
+                bus, _ = create_settlement_subscribers(["weather"], enable_pg_bus=False)
+    finally:
+        if bus is not None:
+            bus.stop()
+    # Failed startup releases journal ownership; fixed startup can claim it.
+    recovered, subscribers = create_settlement_subscribers(["weather"], enable_pg_bus=False)
+    recovered.stop()
+    for subscriber in subscribers:
+        if isinstance(subscriber, scoreboard.ScoreboardSubscriber):
+            subscriber.close()
+
+
+@pytest.mark.parametrize("stored_scalar,complete", [(None, False), (84.0, False), (85.0, True)])
+def test_forecast_receipt_requires_admitted_scalar_to_be_persisted(
+    tmp_path, stored_scalar, complete
+):
+    from dataclasses import replace
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+    from sibyl.learning.durable_settlement import ForecastSettlementDelivery
+
+    class Db:
+        def execute_returning(self, sql, params):
+            return (0,)
+
+        def fetch_all_dicts(self, sql, params):
+            return [
+                {"outcome": True, "settled_at": event().settled_at, "realized_value": stored_scalar}
+            ]
+
+    bus = make(tmp_path / "scalar.sqlite")
+    bus.subscribe_measurement(
+        ForecastSettlementDelivery(AlphaEventLedger(db=Db())), subscriber_id="forecast-ledger/v1"
+    )
+    scorer = Sink()
+    bus.subscribe_measurement(scorer, subscriber_id="scoreboard/v1")
+    value = replace(event(), model_id="wx", model_version=0, realized_value=85.0)
+    try:
+        bus.publish_measurement(value)
+        bus.replay_pending()
+        assert bool(scorer.events) is complete
+        assert bus.stats()["durable_pending"] == (0 if complete else 2)
+    finally:
+        bus.stop()
