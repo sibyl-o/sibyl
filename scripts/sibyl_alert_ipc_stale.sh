@@ -80,40 +80,18 @@ emit_alert() {
     fi
 }
 
-if [ ! -f "$HEARTBEAT" ]; then
-    # File entirely missing is its own alert — different cause vs stale.
-    KEY="missing"
-    AGE_DESC="heartbeat.json MISSING"
-else
-    SIBYL_TS=$(python3 -c '
-import json, sys
-from datetime import datetime, UTC
-try:
-    d = json.load(open("'"$HEARTBEAT"'"))
-    ts = d.get("sibyl_last_seen")
-    if not ts:
-        print("missing")
-    else:
-        ago = (datetime.now(UTC) - datetime.fromisoformat(ts.replace("Z","+00:00"))).total_seconds()
-        print(f"{int(ago)}")
-except Exception as e:
-    print(f"parse-error:{type(e).__name__}")
-' 2>/dev/null) || SIBYL_TS="parse-error"
-
-    case "$SIBYL_TS" in
-        missing|parse-error*)
-            KEY="parse"
-            AGE_DESC="sibyl_last_seen $SIBYL_TS"
-            ;;
-        *)
-            if [ "$SIBYL_TS" -lt "$STALE_S" ]; then
-                exit 0
-            fi
-            KEY="stale"
-            AGE_DESC="sibyl_last_seen aged ${SIBYL_TS}s (threshold=${STALE_S}s)"
-            ;;
-    esac
-fi
+# Import the checkout's read-only diagnostic adapter. Never construct DXBridge:
+# its constructor performs directory permission changes and stale-file cleanup.
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+SIBYL_STATUS=$(PYTHONPATH="$SCRIPT_DIR/../src${PYTHONPATH:+:$PYTHONPATH}" \
+    python3 -m sibyl.monitoring.ipc_heartbeat "$HEARTBEAT" "$STALE_S")
+case "$SIBYL_STATUS" in
+    fresh*) exit 0 ;;
+    missing*) KEY="missing" ;;
+    stale*) KEY="stale" ;;
+    *) KEY="parse" ;;
+esac
+AGE_DESC="sibyl_last_seen $SIBYL_STATUS (threshold=${STALE_S}s)"
 
 if [ -f "$STATE" ]; then
     LAST_TS=$(awk 'NR==1 {print $1}' "$STATE" 2>/dev/null || echo 0)

@@ -1038,6 +1038,30 @@ class DashboardDataReader:
                 "stale_threshold_seconds": stale_threshold,
                 "missing_reason": missing_reason,
             }
+            if name == "heartbeat.json":
+                from sibyl.monitoring.ipc_heartbeat import read_heartbeat_status
+
+                snapshot = read_heartbeat_status(path, stale_threshold, now=now_utc)
+                peers = snapshot["peers"]
+                observed = [peer for peer in peers.values() if peer["state"] != "missing"]
+                ages = [peer["age_seconds"] for peer in observed if peer["age_seconds"] is not None]
+                info.update(
+                    exists=snapshot["state"] != "missing",
+                    scope=snapshot["scope"],
+                    peers=peers,
+                    snapshot_state=snapshot["state"],
+                    error=snapshot["error"],
+                    age_seconds=round(max(ages), 1) if ages else None,
+                    stale=snapshot["state"] != "missing"
+                    and (not observed or any(peer["state"] != "fresh" for peer in observed)),
+                    dx_last=peers["dx_last_seen"]["timestamp"],
+                    scanner_last=peers["sibyl_last_seen"]["timestamp"],
+                )
+                # Role timestamps are the freshness evidence. A recently rewritten
+                # shared file proves neither peer fresh. Missing peers remain
+                # explicit observations, without a new required-owner policy.
+                entries.append(info)
+                continue
             if path.is_file():
                 info["exists"] = True
                 try:
@@ -1062,9 +1086,6 @@ class DashboardDataReader:
                                     d = e.get("domain", "?")
                                     domains[d] = domains.get(d, 0) + 1
                                 info["domains"] = domains
-                        elif name == "heartbeat.json":
-                            info["dx_last"] = data.get("dx_last_seen")
-                            info["scanner_last"] = data.get("sibyl_last_seen")
                         elif name == "halt.json":
                             info["halted"] = data.get("halted", False)
                             info["stale"] = False  # halt doesn't age out

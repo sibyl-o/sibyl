@@ -7,7 +7,6 @@ use, so an audit failure here is real.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import time
@@ -243,11 +242,16 @@ def check_ipc_heartbeat() -> Finding:
     cfg = _load_audit_config()
     ipc_section = cfg.get("ipc", {}) if isinstance(cfg, dict) else {}
     path_str = ipc_section.get("heartbeat_path") or _DEFAULT_HEARTBEAT_PATH
-    max_age_s = int(ipc_section.get("sibyl_last_seen_max_age_s") or _DEFAULT_HEARTBEAT_MAX_AGE_S)
+    max_age_s = ipc_section.get("sibyl_last_seen_max_age_s", _DEFAULT_HEARTBEAT_MAX_AGE_S)
     path_str = os.environ.get("SIBYL_AUDIT_HEARTBEAT_PATH", path_str)
     path = Path(path_str)
 
-    if not path.is_file():
+    from sibyl.monitoring.ipc_heartbeat import read_heartbeat_status
+
+    snapshot = read_heartbeat_status(path, max_age_s)
+    peer = snapshot["peers"]["sibyl_last_seen"]
+    detail = {**snapshot, "max_age_s": str(max_age_s)}
+    if snapshot["state"] == "missing" and peer["state"] == "missing":
         return Finding(
             surface="ipc/heartbeat",
             check_id="ipc_heartbeat_freshness",
@@ -255,68 +259,22 @@ def check_ipc_heartbeat() -> Finding:
             ok=True,
             summary=f"heartbeat.json not present at {path} (off-host or DX not running)",
             actual="missing file",
+            detail=detail,
         )
 
-    try:
-        data = json.loads(path.read_text())
-    except Exception as exc:
-        return Finding(
-            surface="ipc/heartbeat",
-            check_id="ipc_heartbeat_freshness",
-            severity="warn",
-            ok=False,
-            summary=f"heartbeat.json unreadable: {type(exc).__name__}",
-            actual=str(exc)[:200],
-        )
-
-    sibyl_last_seen = data.get("sibyl_last_seen")
-    if not sibyl_last_seen:
-        return Finding(
-            surface="ipc/heartbeat",
-            check_id="ipc_heartbeat_freshness",
-            severity="warn",
-            ok=False,
-            summary="heartbeat.json missing sibyl_last_seen field",
-            expected="sibyl_last_seen ISO8601 string",
-            actual=f"keys={sorted(data.keys())}",
-        )
-
-    try:
-        ts = datetime.fromisoformat(str(sibyl_last_seen).replace("Z", "+00:00"))
-    except Exception:
-        return Finding(
-            surface="ipc/heartbeat",
-            check_id="ipc_heartbeat_freshness",
-            severity="warn",
-            ok=False,
-            summary="sibyl_last_seen not parseable as ISO8601",
-            actual=repr(sibyl_last_seen),
-        )
-
-    age_s = (datetime.now(UTC) - ts).total_seconds()
-    if age_s > max_age_s:
-        return Finding(
-            surface="ipc/heartbeat",
-            check_id="ipc_heartbeat_freshness",
-            severity="warn",
-            ok=False,
-            summary=f"sibyl_last_seen aged {age_s:.0f}s (threshold {max_age_s}s)",
-            expected=f"age < {max_age_s}s",
-            actual=f"{age_s:.0f}s",
-            detail={"sibyl_last_seen": sibyl_last_seen, "max_age_s": max_age_s},
-            remediation=(
-                "investigate the Python heartbeat writer — sibyl_dx_paper / "
-                "DX-paper IPC bridge. DX is operating blind to liveness."
-            ),
-        )
-
+    age = peer["age_seconds"]
+    age_description = f" ({age:.0f}s old)" if age is not None else ""
+    fresh = peer["state"] == "fresh"
     return Finding(
         surface="ipc/heartbeat",
         check_id="ipc_heartbeat_freshness",
-        severity="info",
-        ok=True,
-        summary=f"heartbeat fresh ({age_s:.0f}s old, threshold {max_age_s}s)",
-        detail={"age_s": int(age_s), "max_age_s": max_age_s},
+        severity="info" if fresh else "warn",
+        ok=fresh,
+        summary=f"sibyl_last_seen {peer['state']}{age_description} (threshold {max_age_s}s)",
+        expected=f"aware timestamp with 0 <= age < {max_age_s}s",
+        actual=peer["state"],
+        detail=detail,
+        remediation="" if fresh else "inspect the aggregate Python-role heartbeat writer/evidence",
     )
 
 

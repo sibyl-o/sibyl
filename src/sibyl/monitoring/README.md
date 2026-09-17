@@ -416,3 +416,14 @@ seed a synthetic row into gmk's production ledger to make it shepherdable.
 | `shepherd_pack.py` | `assemble()` → `Pack`. Deterministic, byte-budgeted (256 KiB, checked against raw file bytes only, never truncated — `PackTooLarge` on overflow), bare-mode context pack: a hardcoded per-campaign document allowlist (`CAMPAIGN_DOCS`) is Python-as-allowlist, never agent search. Every source is scanned for `TRADING_MARKERS` before assembly completes — a hit is `PackContaminated`, never a silent drop. |
 | `shepherd_memo.py` | `build_prompt()` / `lint_memo()` / `parse_decision_block()`. One decision-block schema, two moments: linted EMPTY at draft time (only the four identity fields pre-filled, stamped by Python from the verdict — never the LLM, so identity survives a transcription risk) and parsed FILLED at merge time (the four operator fields, filled via the GitHub UI before merging). The fence must occur exactly once — enforced at both the lint and the parse end, never anchor-to-last. |
 | `verdict_shepherd.py` | `draft_memo()` (the ONLY sanctioned bare-mode caller — `ClaudeCliClient(bare=True, cwd=<fresh tmpdir>)`, never `claude_print_invoker.call_llm`) → `open_adjudication_pr()` (throwaway git worktree, draft-only PR, empty body) → `page()`/`maybe_repage()` (Telegram, `parse_mode=None`) → `poll_merged_adjudications()` (`PollOutcome(rows, conflict_pages)`, one-terminal-decision-per-identity) composed by `tick()` (`flock`-exclusive `.shepherd.lock`, at most one draft per tick, per-phase containment) → `TickStats`. `pending_summary()` backs `scripts/rsi_launch_preflight.py` (read-only launch-time annotation, fail-open, always exits 0). |
+
+## IPC heartbeat diagnostics
+
+`ipc_heartbeat.py` reads a bounded regular-file snapshot without constructing a
+DXBridge or changing the IPC directory. The shell alert, runtime audit and ops
+IPC API use canonical timestamp parsing and finite positive TTL semantics;
+future, naive and malformed timestamps cannot appear fresh. The API exposes
+both `dx_last_seen` and `sibyl_last_seen` under `peers`, with state and age. These
+are aggregate role observations, not required-owner or book-health evidence.
+The dashboard's file status reflects observed peer freshness, not file mtime;
+a missing peer is reported without adding a both-peers-required policy.
