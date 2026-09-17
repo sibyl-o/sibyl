@@ -2219,8 +2219,9 @@ class TestConfigHotReload:
 
         trader._apply_config_reload()
 
-        # Risk updated
-        assert trader._sibyl_config.risk.bankroll_cents == 500_000
+        # Risk objects are not rebuilt by this reload; keep declared risk honest.
+        assert trader._sibyl_config.risk.bankroll_cents == 100_000
+        assert "risk.bankroll_cents" in trader._config_reload_report["restart_required"]
         # Exchange credentials preserved
         assert trader._sibyl_config.exchange_kalshi.api_key == "original_key"
 

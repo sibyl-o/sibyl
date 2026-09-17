@@ -69,3 +69,13 @@ stronger `confirmed` and `configuration_confirmed` remain false with
 `effective_configuration_unattested`, even when every artifact matches. Effective
 strategy/risk configuration adapters and revision-bound override acknowledgments
 remain required follow-up work; this slice does not certify those settings.
+
+
+`reloads` now carries per-book TOML and configured-sidecar observations with the
+original application time, source-content digest and applied/unapplied field
+paths. Unsupported TOML fields require restart. These are bounded application
+receipts; broad `configuration_confirmed` remains false. `config_digest` excludes
+private reload counters/timestamps: use this helper when preparing new expected
+book declarations, since hashes made by the older bookkeeping-inclusive helper
+are not interchangeable. See `execution/runtime_reload.py` and the execution
+README for supported recipients and limits.

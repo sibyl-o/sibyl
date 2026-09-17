@@ -29,7 +29,8 @@ def config_digest(config: Any) -> str:
     """Hash declared input config, excluding later strategy/risk overrides."""
     from dataclasses import asdict
 
-    payload = json.dumps(asdict(config), sort_keys=True, allow_nan=False, default=str)
+    declared = {key: value for key, value in asdict(config).items() if not key.startswith("_")}
+    payload = json.dumps(declared, sort_keys=True, allow_nan=False, default=str)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -163,6 +164,7 @@ class RuntimeReceipt:
         state: str = "running",
         models: dict[str, Any] | None = None,
         config_sha256: str | None = None,
+        reloads: dict[str, Any] | None = None,
         now: datetime | None = None,
     ) -> None:
         """Atomic heartbeat; failed writes cannot freshen an existing receipt."""
@@ -173,6 +175,8 @@ class RuntimeReceipt:
             self._payload["models"] = models
         if config_sha256 is not None:
             self._payload["config_sha256"] = config_sha256
+        if reloads is not None:
+            self._payload["reloads"] = reloads
         _atomic_write(self.path, self._payload)
 
 

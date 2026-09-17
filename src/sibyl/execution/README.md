@@ -61,7 +61,26 @@ while running:
 | Signal | Action |
 |--------|--------|
 | `SIGTERM` | Graceful shutdown: cancel orders, save checkpoint, stop |
-| `SIGUSR1` | Dump status to logs (positions, equity, risk state) |
+| `SIGUSR1` | Dump status and request a bounded configuration/sidecar reload after the current poll |
+
+`runtime_reload.py` applies TOML polling-interval changes to the actual loop.
+Other changed reloadable fields are reported as `restart_required`; risk and
+strategy objects are not rebuilt by a TOML reload. The stored declared config
+therefore retains those unapplied values. No daemon is restarted automatically.
+
+Sidecar reload reads the configured `monitor.overrides_path` once and reports its
+content SHA256. With monitoring enabled, finite validated `min_edge_cents` and
+`kelly_fraction_cap` values reach every directional leaf behind ensemble/child
+wrappers. Missing or cleared entries restore the declared TOML baseline. Invalid
+numeric input changes neither value; unsupported keys are reported as unapplied.
+A true `kill_switch_active` request can latch a stop; false cannot authorize reset.
+Other strategy classes have no implicit parameter adapter.
+
+Field-specific reports travel in the existing process/book runtime receipt.
+Their original observation time is retained as heartbeats continue. They do not
+attest all mutable runtime configuration, infer a loaded-model identity or prove
+that a later sidecar revision was applied. Broad effective-configuration
+confirmation remains unavailable.
 
 ### Configuration (`LiveTraderConfig`)
 

@@ -5651,7 +5651,7 @@ class LiveTrader:
             logger.warning("Runtime receipt initialization failed", exc_info=True)
 
     def _publish_runtime_receipt(self, *, state: str | None = None) -> None:
-        if self._runtime_receipt is None:
+        if getattr(self, "_runtime_receipt", None) is None:
             return
         try:
             from sibyl.supervisor.runtime_receipts import config_digest
@@ -5665,6 +5665,10 @@ class LiveTrader:
                 state=state or ("running" if self._running else "stopped"),
                 models=models,
                 config_sha256=config_digest(self._sibyl_config or self._config),
+                reloads={
+                    "toml": getattr(self, "_config_reload_report", None),
+                    "overrides": getattr(self, "_override_reload_report", None),
+                },
             )
         except Exception:
             logger.warning("Runtime receipt write failed", exc_info=True)
@@ -7291,78 +7295,29 @@ class LiveTrader:
             pass
 
     def _apply_config_reload(self) -> None:
-        """Re-read TOML config and hot-reload mutable fields.
+        """Apply supported runtime fields and report changes requiring restart."""
+        from sibyl.execution.runtime_reload import reload_toml
 
-        Called when SIGUSR1 sets ``_reload_requested``.  Requires both
-        ``_sibyl_config`` and ``_config_path`` to be set (done by the
-        factory at construction time).  If either is missing, this is
-        a no-op.  If the TOML is malformed, the error is logged and the
-        existing config is kept.
-        """
-        if self._sibyl_config is None or self._config_path is None:
-            return
-
-        logger.info("Config reload requested via SIGUSR1")
-        try:
-            from sibyl.config.loader import load_config
-
-            new_config = load_config(self._config_path)
-            changes = self._sibyl_config.reload_from(new_config)
-
-            if changes:
-                for change in changes:
-                    logger.info("  config change: %s", change)
-
-                # Propagate trader-level fields that LiveTraderConfig mirrors
-                self._config.poll_interval_seconds = self._sibyl_config.trader.poll_interval_seconds
-
-            logger.info("Config reload complete")
-        except Exception:
-            logger.error("Config reload failed — keeping existing config", exc_info=True)
+        self._config_reload_report = reload_toml(self)
+        logger.info(
+            "Config reload: status=%s applied=%s restart_required=%s",
+            self._config_reload_report["status"],
+            sorted(self._config_reload_report["applied"]),
+            self._config_reload_report["restart_required"],
+        )
 
     def _apply_override_reload(self) -> None:
-        """Re-read monitor overrides and apply to running strategy.
+        """Apply one validated configured sidecar to actual directional leaves."""
+        from sibyl.execution.runtime_reload import reload_overrides
 
-        Called when SIGUSR1 sets ``_reload_requested``.  Reads the
-        ConfigAdjuster sidecar and patches strategy parameters in place.
-        """
-        try:
-            from sibyl.monitoring.config_adjuster import ConfigAdjuster
-
-            adjuster = ConfigAdjuster()
-            overrides = adjuster.load()
-            if not overrides:
-                logger.info("No overrides to apply")
-                return
-
-            applied = []
-
-            # Patch strategy parameters if accessible
-            strategy = self._strategy
-            if hasattr(strategy, "_config"):
-                cfg = strategy._config
-                if "min_edge_cents" in overrides and hasattr(cfg, "min_edge_cents"):
-                    old = cfg.min_edge_cents
-                    cfg.min_edge_cents = int(overrides["min_edge_cents"])
-                    applied.append(f"min_edge_cents: {old}→{cfg.min_edge_cents}")
-                if "kelly_fraction_cap" in overrides and hasattr(cfg, "kelly_fraction_cap"):
-                    old = cfg.kelly_fraction_cap
-                    cfg.kelly_fraction_cap = float(overrides["kelly_fraction_cap"])
-                    applied.append(f"kelly_fraction_cap: {old}→{cfg.kelly_fraction_cap}")
-
-            # Check kill switch override
-            if overrides.get("kill_switch_active"):
-                if not self._risk_manager.kill_switch.is_triggered:
-                    self._risk_manager.kill_switch.trigger("supervisor emergency pause")
-                    applied.append("kill_switch: triggered")
-
-            if applied:
-                logger.info("Applied overrides: %s", ", ".join(applied))
-            else:
-                logger.info("Overrides present but no applicable fields")
-
-        except Exception:
-            logger.warning("Failed to reload overrides", exc_info=True)
+        self._override_reload_report = reload_overrides(self)
+        logger.info(
+            "Override reload: status=%s applied=%s unapplied=%s",
+            self._override_reload_report["status"],
+            sorted(self._override_reload_report["applied"]),
+            self._override_reload_report["unapplied"],
+        )
+        self._publish_runtime_receipt()
 
     # ------------------------------------------------------------------
     # Signal handlers
