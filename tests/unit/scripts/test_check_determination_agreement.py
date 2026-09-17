@@ -1,0 +1,723 @@
+"""scripts/check_determination_agreement.py — ADR-031 §1.1.
+
+The acceptance criterion for this check is not that it runs. It is that it is
+CAPABLE OF DISAGREEING: a parser/venue divergence must produce a FAIL rather than
+passing silently. ``TestItCanActuallyFail`` drives the REAL weather settler over
+the REAL venue determinations captured from Kalshi on 2026-09-17 and requires the
+check to go red.
+
+The rest of the file holds the properties ADR-031 says a check of this shape must
+have, each written so that removing the property turns the test red:
+
+* a settled row with no usable determination is a FAILURE, not an excluded row
+  (kills "make the comparison an inner join" and "make a missing determination an
+  excluded row")
+* INSUFFICIENT is not PASS (kills "make INSUFFICIENT return pass")
+* a one-armed sample is INSUFFICIENT however long it has been green (kills "drop
+  the disagreement-region counter")
+* quarantined rows are compared, never filtered (kills "let the check hide its own
+  evidence")
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+_SCRIPT = REPO / "scripts" / "check_determination_agreement.py"
+_FIXTURE = REPO / "tests" / "unit" / "reality" / "fixtures" / "kxhighchi_26sep16.json"
+
+NOW = datetime(2026, 9, 17, 18, 0, tzinfo=UTC)
+FRESH = NOW - timedelta(hours=2)
+
+
+def _mod():
+    name = "check_determination_agreement"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, _SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    # Registered BEFORE exec: `from __future__ import annotations` makes
+    # @dataclass resolve its field types through sys.modules[cls.__module__].
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _row(contract_id, outcome, *, quarantined=False, prediction_id="p1"):
+    return {
+        "prediction_id": prediction_id,
+        "contract_id": contract_id,
+        "model_id": "weather_v1",
+        "model_version": 1,
+        "outcome": outcome,
+        "settled_at": NOW - timedelta(hours=1),
+        "settle_reason": "forecast",
+        "quarantined": quarantined,
+        "quarantine_reason": None,
+    }
+
+
+def _det(
+    contract_id,
+    venue_result="no",
+    *,
+    attachment="confirmed",
+    fetch_error=None,
+    venue_ticker=None,
+    fetched_at=FRESH,
+    determination_id=None,
+):
+    return {
+        "determination_id": determination_id or f"{contract_id}:{venue_result}:{fetched_at}",
+        "requested_ticker": contract_id,
+        "venue_ticker": contract_id if venue_ticker is None else venue_ticker,
+        "venue_result": venue_result,
+        "venue_status": "finalized",
+        "attachment": attachment,
+        "fetched_at": fetched_at,
+        "http_status": 200,
+        "fetch_error": fetch_error,
+    }
+
+
+def _evaluate(rows, dets, **kw):
+    mod = _mod()
+    return mod, mod.evaluate_agreement(rows, dets, domain="weather", now=NOW, **kw)
+
+
+# ---------------------------------------------------------------------------
+# The acceptance criterion: it must be able to FAIL on real data
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Obs:
+    """The synthetic observation the venue's own ladder implies.
+
+    KXHIGHCHI-26SEP16 settled ``B75.5`` (the venue's interval [75, 76]) YES, and
+    ``B77.5`` ([77, 78]) and ``T78`` (">78") NO — so Chicago's high that day was in
+    [75, 76). 75.5°F is inside that interval and is the value driven through the
+    real settler below.
+    """
+
+    observed_high_f: float | None = 75.5
+    observed_low_f: float | None = 60.0
+    precipitation_in: float | None = 0.0
+    snowfall_in: float | None = 0.0
+
+
+class TestItCanActuallyFail:
+    """Real settler, real venue determinations, synthetic observation.
+
+    **This class pins the CURRENT, BUGGY settler.** ``assert report.mismatches == 3``
+    is a statement about ``_make_weather_settler`` as it stands at this commit: it
+    reads ``T`` as "at or above" where the venue's ``T71`` settles "less than 71",
+    and ``B75.5`` as a bound where the venue's is the interval [75, 76].
+
+    When the parser is fixed this test MUST go red, and it MUST be updated in the
+    SAME PR as the fix — the expected mismatch set becomes empty and the fixture
+    becomes a regression guard. Do not "repair" it by stubbing the settler or
+    relaxing the assertion: that deletes the only evidence in this repository that
+    the instrument would have caught part of the 2026-09-17 audit.
+    """
+
+    @staticmethod
+    def _our_outcomes(monkeypatch):
+        import sibyl.domains.weather.data.nws_fetcher as nws
+
+        class _FakeFetcher:
+            async def fetch_observation(self, city, target_date):
+                return _Obs()
+
+            async def close(self):
+                return None
+
+        # `_make_weather_settler` imports NWSFetcher inside the factory function,
+        # so patching the module attribute before constructing the settler is what
+        # reaches it. This drives the PRODUCTION settle path — the parser, the
+        # city→station map, the direction convention — with nothing stubbed but
+        # the weather observation itself.
+        monkeypatch.setattr(nws, "NWSFetcher", _FakeFetcher)
+        from sibyl.cli.factory import _make_weather_settler
+
+        settler = _make_weather_settler()
+        tickers = list(json.loads(_FIXTURE.read_text())["markets"])
+        return {cid: bool(outcome) for cid, outcome, *_ in settler(set(tickers))}
+
+    def test_the_real_settler_disagrees_with_the_real_venue_and_the_check_fails(self, monkeypatch):
+        venue = {
+            ticker: entry["market"]["result"]
+            for ticker, entry in json.loads(_FIXTURE.read_text())["markets"].items()
+        }
+        ours = self._our_outcomes(monkeypatch)
+        assert set(ours) == set(venue), "the settler resolved a different contract set"
+
+        rows = [_row(cid, ours[cid], prediction_id=f"p-{cid}") for cid in sorted(ours)]
+        dets = [_det(cid, venue[cid]) for cid in sorted(venue)]
+        _, report = _evaluate(rows, dets)
+
+        assert report.verdict == "FAIL"
+        assert report.mismatches == 3
+        assert report.agreements == 1
+        mismatched = {e["contract_id"] for e in report.mismatch_examples}
+        assert mismatched == {
+            "KXHIGHCHI-26SEP16-T71",  # we read `T` as ">= 71"; the venue settles "< 71"
+            "KXHIGHCHI-26SEP16-B75.5",  # we read `B75.5` as a bound; the venue's is [75, 76]
+            "KXHIGHCHI-26SEP16-B77.5",
+        }
+
+    def test_the_same_check_passes_when_our_outcomes_match_the_venue(self):
+        # The counterfactual: if our settler agreed with the venue on these very
+        # contracts, the check would be green. A check that fails on everything
+        # is as useless as one that passes on everything.
+        venue = {
+            ticker: entry["market"]["result"]
+            for ticker, entry in json.loads(_FIXTURE.read_text())["markets"].items()
+        }
+        rows = [_row(cid, venue[cid] == "yes", prediction_id=f"p-{cid}") for cid in sorted(venue)]
+        dets = [_det(cid, venue[cid]) for cid in sorted(venue)]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "PASS"
+        assert report.mismatches == 0
+        assert report.venue_yes == 1 and report.venue_no == 3
+
+
+# ---------------------------------------------------------------------------
+# Coverage — the predicted death
+# ---------------------------------------------------------------------------
+
+
+class TestCoverageIsPartOfTheResult:
+    def test_a_settled_row_with_no_capture_is_a_failure_not_an_excluded_row(self):
+        rows = [_row("A", True), _row("B", False)]
+        dets = [_det("A", "yes")]  # B was never captured
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "FAIL"
+        assert report.expected_rows == 2
+        assert report.present_rows == 1
+        assert report.missing_rows == 1
+        assert report.state_counts["missing:no_capture"] == 1
+
+    def test_every_fetch_failing_is_a_failure_named_as_such(self):
+        rows = [_row("A", True)]
+        dets = [_det("A", None, fetch_error="HTTP 503")]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "FAIL"
+        assert report.state_counts["missing:fetch_error"] == 1
+        # The operator's first question about a red run is "which contract, and
+        # why" — a bare count cannot tell a dead capture path from a redesign.
+        assert "HTTP 503" in report.failure_details["missing:fetch_error"]
+        assert "HTTP 503" in " ".join(report.reasons)
+
+    def test_an_unverifiable_attachment_is_not_evidence(self):
+        # Every field is venue-sourced and the record is still about a different
+        # market: ADR-031's second defeat.
+        rows = [_row("A", True)]
+        dets = [_det("A", "yes", attachment="unverifiable", venue_ticker="SOMETHING-ELSE")]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "FAIL"
+        assert report.state_counts["missing:unverifiable_attachment"] == 1
+
+    def test_we_settled_a_market_the_venue_had_not_is_a_failure(self):
+        rows = [_row("A", True)]
+        dets = [_det("A", "")]  # venue reports no verdict
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "FAIL"
+        assert report.state_counts["missing:venue_reported_no_verdict"] == 1
+
+    def test_coverage_counts_are_reported_even_on_a_green_run(self):
+        rows = [_row("A", True), _row("B", False)]
+        dets = [_det("A", "yes"), _det("B", "no")]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "PASS"
+        assert (report.expected_rows, report.present_rows, report.missing_rows) == (2, 2, 0)
+
+    def test_the_denominator_is_the_ledger_not_the_determinations(self):
+        # Ten settled rows, one determination: an inner join would report
+        # "1 compared, 0 mismatches" and go green. The denominator must stay 10.
+        rows = [_row(f"C{i}", True, prediction_id=f"p{i}") for i in range(10)]
+        dets = [_det("C0", "yes")]
+        _, report = _evaluate(rows, dets)
+        assert report.expected_rows == 10
+        assert report.missing_rows == 9
+        assert report.verdict == "FAIL"
+
+
+# ---------------------------------------------------------------------------
+# Three states
+# ---------------------------------------------------------------------------
+
+
+class TestThreeStates:
+    def test_empty_sample_is_insufficient_not_pass(self):
+        mod, report = _evaluate([], [])
+        assert report.verdict == "INSUFFICIENT"
+        assert mod._EXIT_FOR_VERDICT[report.verdict] == 3
+
+    def test_exit_codes_are_distinct_and_insufficient_is_not_zero(self):
+        mod = _mod()
+        assert mod._EXIT_FOR_VERDICT["PASS"] == 0
+        assert mod._EXIT_FOR_VERDICT["FAIL"] == 2
+        assert mod._EXIT_FOR_VERDICT["INSUFFICIENT"] == 3
+        assert len(set(mod._EXIT_FOR_VERDICT.values())) == 3
+
+    def test_a_stale_capture_path_is_insufficient_even_with_zero_mismatches(self):
+        old = NOW - timedelta(days=30)
+        rows = [_row("A", True), _row("B", False)]
+        dets = [_det("A", "yes", fetched_at=old), _det("B", "no", fetched_at=old)]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "INSUFFICIENT"
+        assert report.mismatches == 0
+        assert report.capture_age_hours is not None and report.capture_age_hours > 700
+
+    def test_a_failure_outranks_staleness(self):
+        old = NOW - timedelta(days=30)
+        rows = [_row("A", True), _row("B", False)]
+        dets = [_det("A", "no", fetched_at=old), _det("B", "no", fetched_at=old)]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "FAIL"
+
+    def test_an_unreadable_verdict_never_passes_silently(self):
+        rows = [_row("A", True), _row("B", False)]
+        dets = [_det("A", "void"), _det("B", "no")]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "FAIL"
+        assert report.state_counts["unreadable_verdict"] == 1
+
+    def test_two_captures_that_contradict_each_other_fail(self):
+        rows = [_row("A", True)]
+        dets = [
+            _det("A", "yes", determination_id="d1"),
+            _det("A", "no", determination_id="d2"),
+        ]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "FAIL"
+        assert report.state_counts["captures_contradict"] == 1
+
+    def test_a_null_outcome_on_a_settled_row_fails(self):
+        rows = [_row("A", None)]
+        dets = [_det("A", "yes")]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "FAIL"
+        assert report.state_counts["our_outcome_is_null"] == 1
+
+
+# ---------------------------------------------------------------------------
+# The disagreement region
+# ---------------------------------------------------------------------------
+
+
+class TestDisagreementRegion:
+    def test_a_one_armed_sample_is_insufficient_however_green(self):
+        # 50 settlements, all NO, all agreeing. A scorer that can only ever answer
+        # NO is indistinguishable from a correct one here, so this is not evidence.
+        rows = [_row(f"C{i}", False, prediction_id=f"p{i}") for i in range(50)]
+        dets = [_det(f"C{i}", "no") for i in range(50)]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "INSUFFICIENT"
+        assert report.agreements == 50
+        assert report.mismatches == 0
+        assert report.venue_yes == 0
+        assert report.region_always_no == 0
+        assert "both arms" in " ".join(report.reasons)
+
+    def test_one_settlement_on_the_other_arm_makes_it_evidence(self):
+        rows = [_row(f"C{i}", False, prediction_id=f"p{i}") for i in range(50)]
+        dets = [_det(f"C{i}", "no") for i in range(50)]
+        rows.append(_row("C50", True, prediction_id="p50"))
+        dets.append(_det("C50", "yes"))
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "PASS"
+        assert report.region_always_no == 1
+
+    def test_min_arm_raises_the_bar(self):
+        rows = [_row(f"C{i}", False, prediction_id=f"p{i}") for i in range(50)]
+        dets = [_det(f"C{i}", "no") for i in range(50)]
+        rows.append(_row("C50", True, prediction_id="p50"))
+        dets.append(_det("C50", "yes"))
+        _, report = _evaluate(rows, dets, min_arm=5)
+        assert report.verdict == "INSUFFICIENT"
+
+    def test_the_region_is_sized_over_distinct_contracts_not_rows(self):
+        # Three ledger identities settling ONE contract is one observation, not
+        # three. A row-weighted count would inflate the evidence by the number of
+        # models holding an opinion.
+        rows = [_row("A", True, prediction_id=f"p{i}") for i in range(3)]
+        rows.append(_row("B", False, prediction_id="pB"))
+        dets = [_det("A", "yes"), _det("B", "no")]
+        _, report = _evaluate(rows, dets)
+        assert report.expected_rows == 4
+        assert report.distinct_contracts == 2
+        assert report.region_inversion == 2
+        assert report.venue_yes == 1 and report.venue_no == 1
+
+    def test_the_boundary_region_is_reported_as_unsampled_not_as_zero(self):
+        # The observation gap, made visible in the output: whether a settlement
+        # fell close enough to the strike for a wrong station to flip it is a
+        # question about the observed value, which this venue does not publish.
+        rows = [_row("A", True), _row("B", False)]
+        dets = [_det("A", "yes"), _det("B", "no")]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "PASS"
+        assert "UNSAMPLED" in report.region_boundary
+        assert "observation" in report.region_boundary
+
+
+# ---------------------------------------------------------------------------
+# Read-only, quarantine-visible
+# ---------------------------------------------------------------------------
+
+
+class TestQuarantineCannotHideEvidence:
+    def test_quarantined_rows_are_compared_not_filtered(self):
+        rows = [_row("A", True, quarantined=True), _row("B", False)]
+        dets = [_det("A", "no"), _det("B", "no")]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "FAIL"
+        assert report.mismatches == 1
+        assert report.quarantined_rows == 1
+        assert report.mismatch_examples[0]["quarantined"] is True
+
+    def test_no_query_in_the_script_filters_on_quarantined(self):
+        # Asserted against the SQL CONSTANTS, not the file text: the module
+        # docstring quotes the forbidden clause in order to explain why it is
+        # absent, and a whole-file grep would fire on the explanation.
+        for sql_name in (
+            "_LEDGER_SQL",
+            "_DETERMINATION_SQL",
+            "_FRESHNESS_SQL",
+            "_VENUE_SETTLED_SQL",
+        ):
+            sql = getattr(_mod(), sql_name).upper()
+            assert "COALESCE(QUARANTINED" not in sql
+            assert "NOT QUARANTINED" not in sql
+            assert "QUARANTINED = FALSE" not in sql
+            assert "QUARANTINED IS" not in sql
+
+    def test_the_script_issues_no_writes(self):
+        source = _SCRIPT.read_text().upper()
+        for verb in ("INSERT INTO", "UPDATE ", "DELETE FROM", "DROP ", "ALTER "):
+            assert verb not in source, f"the check must be read-only; found {verb!r}"
+
+
+# ---------------------------------------------------------------------------
+# Rendering / JSON
+# ---------------------------------------------------------------------------
+
+
+class TestOutputShape:
+    def test_the_render_names_coverage_and_the_region(self):
+        mod, report = _evaluate([_row("A", True)], [_det("A", "yes")])
+        text = mod._render(report, window_hours=720)
+        for needle in (
+            "VERDICT:",
+            "expected rows",
+            "missing determination",
+            "disagreement region",
+            "scorer stuck on NO",
+            "wrong station/geometry",
+            "newest usable capture",
+            "newest compared settle",
+        ):
+            assert needle in text
+
+    def test_to_dict_is_json_serialisable(self):
+        _, report = _evaluate([_row("A", True)], [_det("A", "yes")])
+        json.dumps(report.to_dict(), default=str)
+
+
+# ---------------------------------------------------------------------------
+# The DB / CLI boundary — added after a panel round in which SIX named mutations
+# survived, every one of them living below `evaluate_agreement`. The pure
+# comparison was well pinned; nothing exercised `_LEDGER_SQL`, `_load` or
+# `main()`, so a narrowed denominator or a flipped CLI default was invisible.
+# ---------------------------------------------------------------------------
+
+
+class _FakeDb:
+    """Records every query and replays canned rows by SQL identity."""
+
+    def __init__(self, ledger=None, determinations=None, freshness=None, orphans=None):
+        self.queries: list[tuple[str, tuple]] = []
+        self._ledger = ledger or []
+        self._determinations = determinations or []
+        self._freshness = freshness if freshness is not None else []
+        self._orphans = orphans or []
+
+    def fetch_all_dicts(self, query, params=None):
+        self.queries.append((query, params))
+        mod = _mod()
+        if query is mod._LEDGER_SQL:
+            return list(self._ledger)
+        if query is mod._DETERMINATION_SQL:
+            return list(self._determinations)
+        if query is mod._FRESHNESS_SQL:
+            return list(self._freshness)
+        if query is mod._VENUE_SETTLED_SQL:
+            return list(self._orphans)
+        raise AssertionError(f"unexpected query: {query[:60]}")
+
+
+class TestTheLedgerQueryIsThePopulation:
+    """`_LEDGER_SQL` IS the denominator, so its predicates are part of the claim.
+
+    Pinned as an exact clause list: a future edit that adds `AND outcome IS NOT
+    NULL` or `AND settle_reason = 'forecast'` or a `LIMIT` narrows the denominator
+    at the only layer that matters — production — while every test that calls
+    `evaluate_agreement` with hand-built rows stays green.
+    """
+
+    @staticmethod
+    def _clauses(sql: str) -> list[str]:
+        body = " ".join(sql.upper().split("WHERE", 1)[1].split())
+        return [c.strip() for c in body.split("AND") if c.strip()]
+
+    def test_the_ledger_where_clause_is_exactly_these_predicates(self):
+        clauses = self._clauses(_mod()._LEDGER_SQL)
+        assert clauses == [
+            "DOMAIN = %S",
+            "SETTLED_AT IS NOT NULL",
+            "NOT COALESCE(IS_BACKTEST, FALSE)",
+            "SETTLED_AT >= %S ORDER BY SETTLED_AT",
+        ], (
+            "the denominator changed. Every predicate here narrows what the check "
+            "can see; adding one is the untested inner join one layer down."
+        )
+
+    def test_the_ledger_query_has_no_limit_and_no_join(self):
+        sql = _mod()._LEDGER_SQL.upper()
+        assert "LIMIT" not in sql
+        assert "JOIN" not in sql
+        assert "VENUE_DETERMINATION" not in sql
+
+    def test_the_orphan_query_ignores_backtest_rows(self):
+        # Without this a backtest row suppresses a real orphan.
+        sql = _mod()._VENUE_SETTLED_SQL.upper()
+        assert "NOT COALESCE(L.IS_BACKTEST, FALSE)" in sql
+
+
+class TestLoadDoesNotNarrow:
+    def test_every_ledger_row_survives_load_even_with_no_determination(self):
+        # The inner join pushed one function UP from `_classify` — a panel-named
+        # mutation that the pure-function tests could not see.
+        mod = _mod()
+        rows = [_row(f"C{i}", True, prediction_id=f"p{i}") for i in range(5)]
+        db = _FakeDb(ledger=rows, determinations=[_det("C0", "yes")])
+        ledger_rows, dets, orphans = mod._load(db, "weather", NOW - timedelta(hours=720))
+        assert len(ledger_rows) == 5
+        assert {r["contract_id"] for r in ledger_rows} == {f"C{i}" for i in range(5)}
+        assert orphans == 0
+
+    def test_load_issues_the_ledger_query_first_and_keys_determinations_off_it(self):
+        mod = _mod()
+        rows = [_row("A", True), _row("B", False)]
+        db = _FakeDb(ledger=rows, determinations=[])
+        mod._load(db, "weather", NOW - timedelta(hours=720))
+        assert db.queries[0][0] is mod._LEDGER_SQL
+        assert db.queries[0][1] == ("weather", NOW - timedelta(hours=720))
+        # The determination lookup is keyed on the ledger's own contract ids.
+        assert db.queries[1][0] is mod._DETERMINATION_SQL
+        assert db.queries[1][1] == (["A", "B"],)
+
+    def test_freshness_rows_are_deduped_on_the_primary_key(self):
+        mod = _mod()
+        shared = _det("A", "yes", determination_id="d1")
+        db = _FakeDb(ledger=[_row("A", True)], determinations=[shared], freshness=[dict(shared)])
+        _, dets, _ = mod._load(db, "weather", NOW - timedelta(hours=720))
+        assert len(dets) == 1
+
+    def test_freshness_rows_for_other_contracts_are_added(self):
+        mod = _mod()
+        db = _FakeDb(
+            ledger=[_row("A", True)],
+            determinations=[_det("A", "yes", determination_id="d1")],
+            freshness=[_det("Z", "", determination_id="d2")],
+        )
+        _, dets, _ = mod._load(db, "weather", NOW - timedelta(hours=720))
+        assert {d["determination_id"] for d in dets} == {"d1", "d2"}
+
+
+class TestMainEndToEnd:
+    """`main()` was never invoked by any test, so its CLI defaults were unpinned."""
+
+    @staticmethod
+    def _run(monkeypatch, db, argv=None):
+        import sibyl.db as sibyl_db
+
+        monkeypatch.setattr(sibyl_db, "get_db", lambda: db)
+        return _mod().main(argv or [])
+
+    def test_main_returns_two_on_a_disagreement(self, monkeypatch):
+        db = _FakeDb(ledger=[_row("A", True)], determinations=[_det("A", "no")])
+        assert self._run(monkeypatch, db) == 2
+
+    def test_main_returns_three_on_a_one_armed_sample(self, monkeypatch):
+        # The CLI default for --min-arm must be 1. At 0 this run would be PASS.
+        rows = [_row(f"C{i}", False, prediction_id=f"p{i}") for i in range(4)]
+        dets = [_det(f"C{i}", "no") for i in range(4)]
+        assert self._run(monkeypatch, _FakeDb(ledger=rows, determinations=dets)) == 3
+
+    def test_main_returns_zero_when_both_arms_agree(self, monkeypatch):
+        rows = [_row("A", True), _row("B", False)]
+        dets = [_det("A", "yes"), _det("B", "no")]
+        assert self._run(monkeypatch, _FakeDb(ledger=rows, determinations=dets)) == 0
+
+    def test_main_returns_three_on_an_empty_window(self, monkeypatch):
+        assert self._run(monkeypatch, _FakeDb()) == 3
+
+    def test_main_writes_the_json_artifact(self, monkeypatch, tmp_path):
+        out = tmp_path / "r.json"
+        db = _FakeDb(ledger=[_row("A", True)], determinations=[_det("A", "yes")])
+        self._run(monkeypatch, db, ["--json", str(out)])
+        payload = json.loads(out.read_text())
+        assert payload["verdict"] in {"PASS", "FAIL", "INSUFFICIENT"}
+        assert "expected_rows" in payload and "region_inversion" in payload
+
+
+class TestTheReaderDoesNotInterpretVenueBytes:
+    def test_a_mixed_case_verdict_is_unreadable_not_silently_folded(self):
+        # Case folding in the READER would let a venue rebrand to "Yes" pass
+        # silently instead of failing loudly — the fetcher's verbatim-case tests
+        # do not reach this code path.
+        _, report = _evaluate(
+            [_row("A", True), _row("B", False)], [_det("A", "Yes"), _det("B", "no")]
+        )
+        assert report.verdict == "FAIL"
+        assert report.state_counts["unreadable_verdict"] == 1
+
+    def test_the_reader_imports_nothing_that_decides_a_settlement(self):
+        # A reader that reuses the crypto settle path's resolver is the same
+        # circularity as a decode path that does.
+        import ast
+
+        names: set[str] = set()
+        for node in ast.walk(ast.parse(_SCRIPT.read_text())):
+            if isinstance(node, ast.Import):
+                names.update(a.name for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names.add(node.module)
+        forbidden = (
+            "sibyl.domains",
+            "sibyl.exchanges",
+            "sibyl.markets",
+            "sibyl.learning",
+            "sibyl.execution",
+            "sibyl.cli",
+            "sibyl.monitoring",
+            "sibyl.reality",
+        )
+        assert sorted(n for n in names if n.startswith(forbidden)) == []
+
+
+class TestFreshnessIsMeasuredOverUsableCaptures:
+    def test_a_recent_failed_capture_does_not_rescue_stale_successes(self):
+        # A capture path whose every fetch fails still writes rows. Counting them
+        # as freshness would let a heartbeat of errors certify a dead decode path.
+        old = NOW - timedelta(days=30)
+        rows = [_row("A", True), _row("B", False)]
+        dets = [
+            _det("A", "yes", fetched_at=old, determination_id="d1"),
+            _det("B", "no", fetched_at=old, determination_id="d2"),
+            _det("Z", None, fetch_error="HTTP 503", fetched_at=FRESH, determination_id="d3"),
+        ]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "INSUFFICIENT"
+        assert report.capture_age_hours is not None and report.capture_age_hours > 700
+
+    def test_an_unmeasurable_capture_age_is_insufficient_not_silence(self):
+        # The staleness gate is `capture_age_hours is not None and ...`. A driver
+        # that hands back strings would empty the isinstance filter and switch the
+        # gate off without a sound.
+        rows = [_row("A", True), _row("B", False)]
+        dets = [
+            _det("A", "yes", fetched_at="2026-09-17T16:00:00Z"),
+            _det("B", "no", fetched_at="2026-09-17T16:00:00Z"),
+        ]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "INSUFFICIENT"
+        assert report.capture_age_unmeasurable is True
+        assert "staleness gate cannot run" in " ".join(report.reasons)
+
+
+class TestADeadSettlerIsNotGreen:
+    def test_old_agreeing_rows_are_insufficient_not_pass(self):
+        # The settler stops resolving anything; capture stays alive, so the
+        # capture-age gate is satisfied by fresh captures of still-open markets.
+        # Without the settlement-age gate this is PASS over a dead scorer.
+        old = NOW - timedelta(days=20)
+        rows = [_row("A", True), _row("B", False)]
+        for row in rows:
+            row["settled_at"] = old
+        dets = [
+            _det("A", "yes"),
+            _det("B", "no"),
+            _det("OPEN-1", "", determination_id="d9"),  # a live capture of an open market
+        ]
+        _, report = _evaluate(rows, dets)
+        assert report.verdict == "INSUFFICIENT"
+        assert report.settlement_age_hours is not None and report.settlement_age_hours > 400
+        assert "settle path may be dead" in " ".join(report.reasons)
+
+    def test_a_recent_settlement_still_passes(self):
+        rows = [_row("A", True), _row("B", False)]
+        _, report = _evaluate(rows, [_det("A", "yes"), _det("B", "no")])
+        assert report.verdict == "PASS"
+        assert report.settlement_age_hours is not None and report.settlement_age_hours < 2
+
+
+class TestTheSettleGateCannotDisableItselfInSilence:
+    """The settle-side twin of `capture_age_unmeasurable`.
+
+    A second review round pointed out that shipping one staleness gate with a
+    silent-disable guard and its twin without one is the same hole with a shorter
+    reach. `_LEDGER_SQL` already requires `settled_at IS NOT NULL`, so a compared
+    row whose value is not a datetime is MORE anomalous than a missing capture
+    timestamp, not less.
+    """
+
+    def test_compared_rows_with_unreadable_settled_at_are_insufficient(self):
+        rows = [_row("A", True), _row("B", False)]
+        for row in rows:
+            row["settled_at"] = "2026-09-17T17:00:00Z"  # a string, not a datetime
+        _, report = _evaluate(rows, [_det("A", "yes"), _det("B", "no")])
+        assert report.verdict == "INSUFFICIENT"
+        assert report.settlement_age_unmeasurable is True
+        assert report.settlement_age_hours is None
+        assert "settle-path staleness gate cannot run" in " ".join(report.reasons)
+
+    def test_an_empty_compared_set_does_not_raise_the_flag(self):
+        # `compared == 0` is already INSUFFICIENT for its own reason; the
+        # unmeasurable flag must not fire on a sample that has nothing in it.
+        _, report = _evaluate([], [])
+        assert report.verdict == "INSUFFICIENT"
+        assert report.settlement_age_unmeasurable is False
+        assert "nothing to compare" in " ".join(report.reasons)
+
+    def test_the_render_flags_both_unmeasurable_ages(self):
+        mod = _mod()
+        rows = [_row("A", True), _row("B", False)]
+        for row in rows:
+            row["settled_at"] = "not-a-datetime"
+        _, report = _evaluate(rows, [_det("A", "yes"), _det("B", "no")])
+        text = mod._render(report, window_hours=720)
+        assert "[UNMEASURABLE]" in text
+
+    def test_the_report_counts_usable_determinations_separately(self):
+        # The header used to say "usable captures only" over a count of ALL rows.
+        rows = [_row("A", True), _row("B", False)]
+        dets = [
+            _det("A", "yes"),
+            _det("B", "no"),
+            _det("Z", None, fetch_error="HTTP 503", determination_id="d9"),
+        ]
+        _, report = _evaluate(rows, dets)
+        assert report.determinations_seen == 3
+        assert report.usable_determinations_seen == 2
+        text = _mod()._render(report, window_hours=720)
+        assert "3 (all rows, 2 usable)" in text

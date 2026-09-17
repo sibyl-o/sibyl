@@ -3008,6 +3008,10 @@ class TestWeatherForecastSettlement:
         trader._config.tournament_model_id = "weather_v2"
         trader._process_ledger_domain = lambda: "weather"  # type: ignore[method-assign]
         trader._resolve_alpha_model_identity = lambda _mid: (1, None)  # type: ignore[method-assign]
+        # ADR-031: see `_make_weather_trader` below — the weather sweep also
+        # captures the venue's determination, which this fixture has no venue or
+        # database for. Covered by test_venue_determination_capture.py.
+        trader._capture_venue_determinations = lambda *a, **k: None  # type: ignore[method-assign]
 
         held = "KXHIGHNY-26JUN29-T75"  # HELD → settles via _settle_expired, NOT here
         fc1 = "KXHIGHNY-26JUN29-T79"  # forecast-only
@@ -3076,6 +3080,12 @@ class TestWeatherForecastSettlement:
         trader._config.tournament_model_id = "weather_v2"
         trader._process_ledger_domain = lambda: "weather"  # type: ignore[method-assign]
         trader._resolve_alpha_model_identity = lambda _mid: (1, None)  # type: ignore[method-assign]
+        # ADR-031: the weather sweep now also captures the VENUE's determination
+        # (`_capture_venue_determinations`), which needs a venue and a database.
+        # These fixtures have neither and are about the settle sweep; the capture
+        # path has its own suite in test_venue_determination_capture.py, which
+        # covers ordering, selection and fail-soft behaviour.
+        trader._capture_venue_determinations = lambda *a, **k: None  # type: ignore[method-assign]
         cid = "KXHIGHNY-26JUN29-T79"
 
         def _mark(*, contract_id, model_id, model_version, outcome, realized_value, settled_at):
@@ -3256,6 +3266,10 @@ class TestWeatherForecastSettlement:
         trader._config.tournament_model_id = ""  # filesystem-pinned config: no identity
         trader._config.production_model_id = ""
         trader._process_ledger_domain = lambda: domain  # type: ignore[method-assign]
+        # ADR-031: see `_make_weather_trader` above — the weather sweep also
+        # captures the venue's determination, which this fixture has no venue or
+        # database for. Covered by test_venue_determination_capture.py.
+        trader._capture_venue_determinations = lambda *a, **k: None  # type: ignore[method-assign]
         settled: list = []
 
         class _Ledger:
