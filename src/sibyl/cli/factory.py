@@ -3103,7 +3103,7 @@ def _wire_optional_modules(
     # DXBridge IPC (opt-in \u2014 OCaml derivatives engine)
     if config.dx_bridge.enabled:
         try:
-            from sibyl.ipc.bridge import DXBridge
+            from sibyl.ipc.bridge import DXBridge, ProductionIPCWriteRefused
 
             dx_bridge = DXBridge(base_dir=config.dx_bridge.base_dir)
             trader._dx_bridge = dx_bridge
@@ -3114,6 +3114,15 @@ def _wire_optional_modules(
                 config.dx_bridge.base_dir,
                 config.dx_bridge.signal_instruments,
             )
+        except ProductionIPCWriteRefused:
+            # Never fail-QUIET on the test-isolation seal (#2249). This except
+            # chain exists so a broken bridge degrades to "no DX" in production;
+            # swallowing the seal instead turns "a test is reaching for the
+            # production IPC directory" into a log line nobody reads — which is
+            # the failure mode the seal exists to end. `DXBridgeConfig.base_dir`
+            # defaults to the production path, so this is the site most likely
+            # to hit it.
+            raise
         except Exception:
             logger.warning("Failed to create DXBridge", exc_info=True)
 

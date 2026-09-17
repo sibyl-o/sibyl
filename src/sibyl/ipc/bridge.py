@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import stat
+import sys
 import tempfile
 import time
 from datetime import UTC, datetime
@@ -71,6 +72,86 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_DIR = IPC_BASE_DIR
 
+#: Set by ``tests/conftest.py`` at IMPORT time to a session-scoped temp dir.
+#: It exists because the other two signals do not cross ``exec``: a test that
+#: shells out (135 test files import ``subprocess``; ``tests/unit/test_sibyl_main.py``
+#: runs ``python -m sibyl ...``) produces a child that inherits
+#: ``PYTEST_CURRENT_TEST`` but has no pytest in ``sys.modules`` and none of the
+#: parent's monkeypatching. An environment variable is the only thing a child
+#: inherits, so it carries both the redirect and the "this is a test process"
+#: fact. It is set only by the pytest process and its descendants and does not
+#: outlive them, so a systemd daemon (which gets its env from
+#: ``/etc/sibyl/env``) never sees it.
+TEST_IPC_DIR_ENV = "SIBYL_IPC_TEST_DIR"
+
+#: File the conftest drops inside that directory. The redirect is honoured only
+#: when it is present. Panel round 2 (2 legs, HIGH) found that redirecting on
+#: the bare env var re-opens the incident in mirror image: a production process
+#: that inherited a LEAKED ``SIBYL_IPC_TEST_DIR`` would have its writes silently
+#: diverted into a pytest temp dir — possibly one ``atexit`` already deleted —
+#: while the OCaml engine kept reading the real file until it aged out. Zero
+#: orders, no exception, exactly #2249 with the roles reversed. The sentinel
+#: makes the redirect provable: it exists only inside a live pytest session that
+#: owns that directory. A leaked marker with no sentinel does NOT redirect; it
+#: falls through to production and the seal below refuses, loudly.
+TEST_IPC_SENTINEL = ".sibyl-pytest-isolation"
+
+
+def _test_redirect_dir() -> str | None:
+    """The session IPC dir a test process should use, if one is provably live."""
+    candidate = os.environ.get(TEST_IPC_DIR_ENV)
+    if not candidate:
+        return None
+    if not os.path.isfile(os.path.join(candidate, TEST_IPC_SENTINEL)):
+        return None
+    return candidate
+
+
+def _in_test_process() -> bool:
+    """True inside a pytest run OR any process a pytest run spawned.
+
+    Two independent signals, either of which is sufficient:
+
+    * ``TEST_IPC_DIR_ENV`` — set by the root conftest at import time, so it is
+      live during collection (before any fixture) and is inherited across
+      ``fork``/``exec``.
+    * ``PYTEST_CURRENT_TEST`` AND ``"pytest" in sys.modules`` — the codebase's
+      existing idiom (``sibyl.db._under_pytest``). Both conjuncts are
+      load-bearing there: the env var alone can leak into a live daemon whose
+      unit inherited a dispatch-worker environment, and ``sys.modules`` alone
+      is true for any process that merely imported pytest.
+    """
+    if os.environ.get(TEST_IPC_DIR_ENV):
+        return True
+    return bool(os.environ.get("PYTEST_CURRENT_TEST") and "pytest" in sys.modules)
+
+
+def _is_production_ipc_dir(base_dir: str | os.PathLike[str]) -> bool:
+    """True when *base_dir* names the production IPC directory.
+
+    ``realpath`` on both sides so ``/tmp/sibyl-dx``, ``/tmp/sibyl-dx/`` and
+    macOS's ``/private/tmp/sibyl-dx`` all compare equal. ``realpath`` does not
+    require the path to exist.
+    """
+    return os.path.realpath(str(base_dir)) == os.path.realpath(IPC_BASE_DIR)
+
+
+class ProductionIPCWriteRefused(RuntimeError):
+    """A test process tried to open the production IPC directory.
+
+    Raised by ``DXBridge.__init__`` — i.e. in the callee, where a test's
+    patching cannot route around it. The seal has to live here because the
+    2026-09-16 incident (#2249) was caused by a test that patched only the
+    repository and the broker client: ``festina execute`` then ran for real
+    and ``DXBridge()`` wrote ``/tmp/sibyl-dx/festina_conviction.json`` on the
+    CI host, which runs as the same uid that owns that directory, so every
+    ownership guard passed. It clobbered a live 301-ticker allocation with an
+    empty one and the OCaml CSP strategy silently produced zero candidates for
+    weeks. ``DXBridge.__init__`` also calls ``cleanup_stale()``, so merely
+    CONSTRUCTING a bridge on the production directory can delete peer IPC
+    files — reads are not safe either.
+    """
+
 
 def _now_iso() -> str:
     """ISO 8601 UTC timestamp matching OCaml's Time_float.to_string_iso8601_basic."""
@@ -118,7 +199,38 @@ def hmm_regime_to_ocaml_direction(hmm_regime: float | int | None) -> int:
 class DXBridge:
     """File-based IPC bridge to OCaml Sibyl-DX derivatives engine."""
 
-    def __init__(self, base_dir: str = DEFAULT_BASE_DIR) -> None:
+    def __init__(self, base_dir: str | None = None) -> None:
+        # Resolve the default at CALL time, not at def time: binding
+        # DEFAULT_BASE_DIR into the signature made the production path
+        # unpatchable, so the root conftest's isolation fixture could not
+        # redirect it (#2249).
+        if base_dir is None:
+            base_dir = DEFAULT_BASE_DIR
+            # Last-resort redirect for a process the conftest's monkeypatch
+            # cannot reach — a subprocess a test spawned. Only consulted when
+            # the resolved default IS production, so the per-test
+            # DEFAULT_BASE_DIR patch still wins in-process; and only honoured
+            # when the sentinel proves a live pytest session owns the target,
+            # so a leaked env var cannot silently divert a production write.
+            if _is_production_ipc_dir(base_dir):
+                redirect = _test_redirect_dir()
+                if redirect:
+                    base_dir = redirect
+        # Fail closed: a test process must never open the production IPC dir.
+        # This is the only layer a test cannot bypass — the conftest fixture
+        # below it is ergonomics, this is the seal. See
+        # ProductionIPCWriteRefused for the incident. It runs BEFORE any
+        # filesystem mutation (mkdir/chmod/cleanup_stale) on purpose:
+        # constructing a bridge is itself destructive.
+        if _in_test_process() and _is_production_ipc_dir(base_dir):
+            raise ProductionIPCWriteRefused(
+                f"refusing to open the production IPC directory {base_dir!r} from a "
+                "test process or one it spawned (#2249: a unit test clobbered the "
+                "live Festina conviction IPC on the CI host). Pass an explicit "
+                "base_dir under tmp_path, or rely on the autouse `_isolate_dx_ipc` "
+                f"fixture in tests/conftest.py, which redirects the default and "
+                f"exports ${TEST_IPC_DIR_ENV} for child processes."
+            )
         self.base_dir = Path(base_dir)
         self.source = "sibyl"
 

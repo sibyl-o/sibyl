@@ -555,13 +555,18 @@ class TestIpcHeartbeatLoop:
 
         ipc_dir = tmp_path / "ipc"
         ipc_dir.mkdir()
-        # The loop reads IPC_BASE_DIR from sibyl.constants at runtime
-        # (via `from sibyl.constants import IPC_BASE_DIR`); patching
-        # the module attribute redirects writes to the temp dir.
-        monkeypatch.setattr(
-            "sibyl.constants.IPC_BASE_DIR",
-            str(ipc_dir),
-        )
+        # Patch the attribute that actually decides where a bridge lands:
+        # `DXBridge.__init__` resolves `sibyl.ipc.bridge.DEFAULT_BASE_DIR` at
+        # call time. Patching `sibyl.constants.IPC_BASE_DIR` only worked here
+        # by accident — the loop happened to `from sibyl.constants import
+        # IPC_BASE_DIR` inside the function body, so that late import saw the
+        # patch. It was never a redirect of the bridge: `bridge.py` binds
+        # `DEFAULT_BASE_DIR = IPC_BASE_DIR` at import, so every other caller
+        # still resolved the production path. #2249 removed the constant from
+        # the loop and the root conftest's autouse `_isolate_dx_ipc` now
+        # redirects DEFAULT_BASE_DIR for every test; this narrows it to a
+        # directory this test owns.
+        monkeypatch.setattr("sibyl.ipc.bridge.DEFAULT_BASE_DIR", str(ipc_dir))
 
         trader, _ = _make_trader()
         trader._config.ipc_heartbeat_interval_seconds = 0.01
