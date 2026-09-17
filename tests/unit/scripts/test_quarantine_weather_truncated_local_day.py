@@ -274,6 +274,71 @@ class TestSplitCityDays:
         assert len(out["splits_unresolved"]) == 2
         assert out["splits_resolved"] + len(out["splits_unresolved"]) == out["splits"]
 
+    def test_the_margin_only_counter_counts_exactly_the_margin_band(self) -> None:
+        """Four panel legs named the same uncaught mutation for this counter.
+
+        Dropping ``margin_minutes=0`` from the second oracle call makes it repeat
+        the first, which already returned False for every row that reaches it, so
+        ``margin_only`` becomes identically 0 — the report prints a plausible
+        number and the suite stays green. Nothing asserted it before.
+
+        NYC on 2026-09-08: local midnight is 04:00Z, the margin closes at 05:00Z.
+        03:59Z is before the day ended; 04:30Z is inside the band; 05:01Z is out
+        and is not flagged at all.
+        """
+        rows = [
+            _row("KXHIGHNY-26SEP08-T80", datetime(2026, 9, 9, 3, 59, tzinfo=UTC), 80.0),
+            _row("KXHIGHNY-26SEP08-T82", datetime(2026, 9, 9, 4, 30, tzinfo=UTC), 80.0),
+            _row("KXHIGHNY-26SEP08-T84", datetime(2026, 9, 9, 4, 59, tzinfo=UTC), 80.0),
+            _row("KXHIGHNY-26SEP08-T86", datetime(2026, 9, 9, 5, 1, tzinfo=UTC), 80.0),
+        ]
+        out = script.classify(rows)
+        assert len(out["to_flag"]) == 3
+        assert out["margin_only"] == 2  # 04:30Z and 04:59Z only
+        assert out["margin_minutes"] == 60
+
+    def test_margin_only_is_zero_when_every_flagged_row_precedes_local_midnight(
+        self,
+    ) -> None:
+        rows = [_row("KXHIGHNY-26SEP08-T80", datetime(2026, 9, 9, 1, 0, tzinfo=UTC))]
+        out = script.classify(rows)
+        assert len(out["to_flag"]) == 1
+        assert out["margin_only"] == 0
+
+    def test_a_city_day_losing_every_row_is_counted_named_and_row_counted(self) -> None:
+        """The emptied cohort: count, names, and row count.
+
+        Mutating ``if not v["survivors"]`` to ``if not v["all"]`` makes this
+        identically 0 — a bucket only exists once a row is in it — and no test
+        saw that either. The row count exists because a set of values cannot
+        recover one, which is why the "1,370 rows" figure had to come from
+        outside the file before this.
+        """
+        rows = [
+            # CHI 2026-09-08: both rows truncated -> emptied.
+            _row("KXHIGHCHI-26SEP08-T80", datetime(2026, 9, 9, 1, 0, tzinfo=UTC), 80.6),
+            _row("KXHIGHCHI-26SEP08-T82", datetime(2026, 9, 9, 2, 0, tzinfo=UTC), 80.6),
+            # MIA 2026-09-08: one truncated, one survivor -> NOT emptied.
+            _row("KXHIGHMIA-26SEP08-T88", datetime(2026, 9, 9, 1, 0, tzinfo=UTC), 93.2),
+            _row("KXHIGHMIA-26SEP08-T90", datetime(2026, 9, 10, 12, 0, tzinfo=UTC), 93.2),
+        ]
+        out = script.classify(rows)
+        assert out["city_days"] == 2
+        assert out["emptied_city_days"] == 1
+        assert out["emptied"] == [("CHI", date(2026, 9, 8))]
+        assert out["emptied_rows"] == 2
+        assert len(out["to_flag"]) == 3
+
+    def test_nothing_is_emptied_when_every_city_day_keeps_a_survivor(self) -> None:
+        rows = [
+            _row("KXHIGHMIA-26SEP08-T88", datetime(2026, 9, 9, 1, 0, tzinfo=UTC), 93.2),
+            _row("KXHIGHMIA-26SEP08-T90", datetime(2026, 9, 10, 12, 0, tzinfo=UTC), 93.2),
+        ]
+        out = script.classify(rows)
+        assert out["emptied_city_days"] == 0
+        assert out["emptied"] == []
+        assert out["emptied_rows"] == 0
+
     def test_one_value_across_many_strikes_is_not_a_split(self) -> None:
         rows = [
             _row("KXHIGHMIA-26SEP08-B88.5", datetime(2026, 9, 9, 3, 0, tzinfo=UTC), 93.2),
@@ -469,13 +534,30 @@ class _Cur:
 
 
 class _Conn:
-    def __init__(self, db: _FakeDB) -> None:
+    """A connection. When ``transactional``, it ROLLS BACK on an exception.
+
+    ``SibylDatabase.transaction`` is documented "auto-commit on success, rollback
+    on error" and does exactly that. The stand-in has to model the rollback half,
+    or a test asserting that a torn apply leaves nothing flagged would pass
+    against a fake that simply never undoes anything — it would assert the
+    harness, not the script.
+    """
+
+    def __init__(self, db: _FakeDB, *, transactional: bool = False) -> None:
         self._db = db
+        self._transactional = transactional
+        self._snapshot: list[dict] | None = None
 
     def __enter__(self) -> _Conn:
+        if self._transactional:
+            self._snapshot = [dict(r) for r in self._db.rows]
         return self
 
-    def __exit__(self, *a: Any) -> None:
+    def __exit__(self, exc_type: Any, *a: Any) -> None:
+        if exc_type is not None and self._snapshot is not None:
+            for row, saved in zip(self._db.rows, self._snapshot, strict=True):
+                row.clear()
+                row.update(saved)
         return None
 
     def cursor(self) -> _Cur:
@@ -505,7 +587,7 @@ class _FakeDB:
         return _Conn(self)
 
     def transaction(self) -> _Conn:
-        return _Conn(self)
+        return _Conn(self, transactional=True)
 
 
 def _ledger_row(
@@ -645,6 +727,71 @@ class TestMainIsDriven:
         assert script.main(["--execute"]) == 0
         assert rows[0]["quarantined"] is False
         assert rows[1]["quarantined"] is True
+
+    def test_a_torn_apply_rolls_back_and_exits_non_zero(self, wired, monkeypatch) -> None:
+        """The behaviour that diverges from both sibling passes, driven.
+
+        An earlier version of this fold COMMITTED the partial flag and exited 1,
+        and told the operator to "re-run the dry-run and reconcile" — which
+        ``_SCAN``'s ``NOT COALESCE(quarantined, FALSE)`` makes impossible, since
+        the rows just flagged are invisible to every later scan. Rolling back is
+        what makes that instruction true. Nothing exercised ``main()``'s torn
+        branch at all before.
+        """
+        rows = [
+            _ledger_row("KXHIGHLAX-26SEP08-B88.5", EARLY),
+            _ledger_row("KXHIGHLAX-26SEP08-B90.5", EARLY),
+        ]
+        wired(rows)
+
+        # Simulate the population shrinking between the scan and the write: the
+        # UPDATE matches fewer rows than the scan listed.
+        real_execute = _Cur.execute
+
+        def _short(self, sql, params):  # noqa: ANN001, ANN202
+            if sql == script._FLAG:
+                params = {**params, "ids": params["ids"][:1]}
+            return real_execute(self, sql, params)
+
+        monkeypatch.setattr(_Cur, "execute", _short)
+
+        assert script.main(["--execute"]) == 1
+        # Rolled back: the fake's transaction discards on the raise, so neither
+        # row is left flagged and the approved dry-run population still holds.
+        assert all(not r["quarantined"] for r in rows)
+
+    def test_a_torn_restore_exits_non_zero(self, wired, monkeypatch) -> None:
+        """The restore path's own mismatch, which survived a mutation to 0.
+
+        Unlike the apply, this does NOT roll back: ``_RESTORE`` is idempotent
+        (it matches on the reason, which it also clears), so a partial restore is
+        simply re-runnable, and rolling back would undo legitimate work in the
+        case where the count and the write legitimately disagree. What it must
+        not do is report success.
+        """
+        rows = [_ledger_row("KXHIGHLAX-26SEP08-B88.5", EARLY)]
+        wired(rows)
+        assert script.main(["--execute"]) == 0
+        assert rows[0]["quarantined"] is True
+
+        # The pre-count sees one more row than the UPDATE will touch.
+        real_execute = _Cur.execute
+
+        def _overcount(self, sql, params):  # noqa: ANN001, ANN202
+            real_execute(self, sql, params)
+            if sql == script._COUNT_RESTORABLE:
+                self._result = [(self._result[0][0] + 1,)]
+
+        monkeypatch.setattr(_Cur, "execute", _overcount)
+        assert script.main(["--restore", "--execute"]) == 1
+        # The row it COULD restore is still restored — no rollback here.
+        assert rows[0]["quarantined"] is False
+
+    def test_a_clean_apply_exits_zero(self, wired) -> None:
+        rows = [_ledger_row("KXHIGHLAX-26SEP08-B88.5", EARLY)]
+        wired(rows)
+        assert script.main(["--execute"]) == 0
+        assert rows[0]["quarantined"] is True
 
     def test_an_empty_population_returns_early_without_flagging(self, wired) -> None:
         db = wired([])

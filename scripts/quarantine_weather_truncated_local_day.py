@@ -91,19 +91,26 @@ file's own ``classify`` over those rows on 2026-09-16 prints exactly that, and
 with it the two numbers a review round added because the report was complete
 without them and misleading because of it:
 
-* **76 of 330 city-days lose EVERY row** (1,370 rows). Those are not "splits" —
-  their rows may agree perfectly — so the split census below cannot see them, and
-  after this pass they have no ground truth left in measurement at all. This is
-  the largest thing the pass does. It is still right to flag them: contamination
-  is a property of the row, not of whether a clean sibling happens to exist. But
-  an operator approving a run should see how much of the corpus goes dark, and
-  it is the real reason ``scripts/rescore_scoreboard.py`` is a decision and not a
-  footnote.
-* **18 of the 2,989 are flagged ONLY by the 60-minute publication margin** —
-  their civil day had ended and only the final METAR had not published. That is
-  the entire cost of adopting the settler's margin here rather than drawing the
-  line at local midnight, and it is what anyone who would draw it differently
-  needs in order to argue. Both numbers are recomputed on every run.
+* **76 of 330 city-days lose EVERY row this pass can judge** — 1,370 rows. They
+  are not necessarily "splits" (their rows may agree perfectly), so the split
+  census below cannot see them, and afterwards they have no ground truth left in
+  measurement. This is the largest thing the pass does. It is still right to flag
+  them: contamination is a property of the row, not of whether a clean sibling
+  happens to exist. But an operator approving a run should see how much of the
+  corpus goes dark, and it is the real reason ``scripts/rescore_scoreboard.py``
+  is a decision and not a footnote. The city-days are named in the report, and
+  the ROW count is computed here rather than asserted — an earlier draft carried
+  "1,370" from a separate script, which three reviewers correctly refused to
+  accept, because ``city_days`` holds sets of values and a row count cannot be
+  recovered from those.
+* **18 of the 2,989 are flagged ONLY by the publication margin** — their civil
+  day had ended and only the final METAR had not published. That is the entire
+  cost of adopting the settler's margin here rather than drawing the line at
+  local midnight, and it is what anyone who would draw it differently needs in
+  order to argue. The report interpolates the margin it actually used rather than
+  naming 60 in prose, so the sentence cannot outlive the constant.
+
+All of these are recomputed on every run.
 
 That third bucket is the fix's receipt. All 464 rows settled at a single instant,
 2026-09-16T15:36:30Z, and NOT ONE of them has a negative gap to its station's
@@ -292,9 +299,26 @@ from typing import Any
 
 from sibyl.domains.weather.city_codes import normalize_city
 from sibyl.domains.weather.parser import WeatherContractParser
-from sibyl.domains.weather.station_tz import local_day_has_closed
+from sibyl.domains.weather.station_tz import (
+    LOCAL_DAY_CLOSE_MARGIN_MINUTES,
+    local_day_has_closed,
+)
 
 logger = logging.getLogger("quarantine_weather_truncated_local_day")
+
+
+class _TornApply(RuntimeError):
+    """Raised inside the flag transaction to roll it back when the count is short.
+
+    ``rowcount`` can only come out LOWER than the scan's list — ``_FLAG``'s guard
+    is monotonic — so a mismatch always means rows left the population between
+    the two invocations. Raising discards the partial write.
+    """
+
+    def __init__(self, flagged: int) -> None:
+        super().__init__(f"flagged {flagged} row(s)")
+        self.flagged = flagged
+
 
 #: Stamped into ``quarantine_reason`` on every row this script flags, and the
 #: ONLY key ``--restore`` matches on.
@@ -417,7 +441,16 @@ def classify(rows: list[tuple]) -> dict[str, Any]:
 
     ``rows``: ``(prediction_id, model_id, model_version, contract_id, settled_at,
     realized_value)``. Returns the prediction_ids to flag, a per-model tally, the
-    reason breakdown for everything left alone, and the split-city-day census.
+    reason breakdown for everything left alone, and three censuses of what the
+    flag would do to the corpus:
+
+    * ``splits`` / ``splits_resolved`` / ``splits_unresolved`` — city-days holding
+      more than one ``realized_value``, and whether flagging the truncated rows
+      leaves exactly one standing.
+    * ``emptied_city_days`` / ``emptied`` / ``emptied_rows`` — city-days that lose
+      every row this pass can judge, by count, by name, and by row count.
+    * ``margin_only`` / ``margin_minutes`` — how many of the flagged rows are
+      flagged only because of the publication margin, and what that margin was.
 
     Pure — no database, no network, no clock. Every verdict is a function of the
     row's own ``contract_id`` and ``settled_at``, which is what makes this pass
@@ -430,6 +463,12 @@ def classify(rows: list[tuple]) -> dict[str, Any]:
     city_days: dict[tuple[str, date], dict[str, set[float]]] = defaultdict(
         lambda: {"all": set(), "survivors": set()}
     )
+    # Rows per city-day, so the emptied cohort can report a ROW count and not
+    # only a city-day count. `city_days` holds SETS of values, from which a row
+    # count is not recoverable — three reviewers said the "1,370 rows" figure had
+    # no producing mechanism in the file, and they were right: it came from a
+    # separate script. A number in this docstring must come out of this file.
+    rows_per_city_day: dict[tuple[str, date], int] = defaultdict(int)
     n_checked = 0
     n_margin_only = 0
 
@@ -469,6 +508,7 @@ def classify(rows: list[tuple]) -> dict[str, Any]:
         value = float(realized_value)
         bucket = city_days[(city, target_date)]
         bucket["all"].add(value)
+        rows_per_city_day[(city, target_date)] += 1
         if closed:
             # The day HAD closed: this row's window could see all of it, so it is
             # left in measurement AND it is a candidate truth for its city-day.
@@ -486,6 +526,12 @@ def classify(rows: list[tuple]) -> dict[str, Any]:
         if local_day_has_closed(city, target_date, now=settled_at, margin_minutes=0):
             n_margin_only += 1
 
+    # The margin this pass actually used, carried out so the report can name the
+    # number instead of hardcoding "60" in a sentence that would quietly become
+    # false if the gate's default ever moved. Three reviewers flagged the
+    # hardcoded literal for exactly that reason.
+    margin = LOCAL_DAY_CLOSE_MARGIN_MINUTES
+
     splits = {k: v for k, v in city_days.items() if len(v["all"]) > 1}
     resolved = {k: v for k, v in splits.items() if len(v["survivors"]) == 1}
     # The COMPLEMENT of `resolved`, not a second predicate over the same set.
@@ -497,13 +543,20 @@ def classify(rows: list[tuple]) -> dict[str, Any]:
     unresolved_splits = {k: v for k, v in splits.items() if k not in resolved}
 
     # City-days this pass empties. A city-day whose rows were ALL settled early is
-    # not a "split" — they may agree perfectly on one value — so the split census
-    # is blind to it, and after the flag it has ZERO rows left in measurement: its
-    # entire ground truth leaves the scoreboard. That is the largest thing this
-    # pass does and the report did not say it. On gmk 2026-09-16 it is 76 of 330
-    # city-days, 1,370 rows. Flagging them is still right — the provenance
-    # argument does not depend on a surviving sibling existing — but an operator
-    # approving a run deserves to see how much of the corpus goes dark.
+    # not necessarily a "split" — they may agree perfectly on one value — so the
+    # split census is blind to it, and after the flag it has ZERO rows left in
+    # measurement: its ground truth leaves the scoreboard. That is the largest
+    # thing this pass does and the report did not say it. Flagging them is still
+    # right — the provenance argument does not depend on a surviving sibling
+    # existing — but an operator approving a run deserves to see how much of the
+    # corpus goes dark, and by name, not just by count.
+    #
+    # "EVERY ROW THIS PASS COULD JUDGE", not every scanned row. A city-day also
+    # holding an unparseable or naive-timestamp row keeps that row in measurement
+    # while still counting as emptied here, because unresolvable rows never enter
+    # a bucket. The distinction is vacuous on the live corpus (0 unresolved of
+    # 6,892) and the wording is precise anyway, because the day it stops being
+    # vacuous is the day someone reads this number wrong.
     emptied = sorted(k for k, v in city_days.items() if not v["survivors"])
 
     return {
@@ -520,7 +573,10 @@ def classify(rows: list[tuple]) -> dict[str, Any]:
             for (city, day), v in unresolved_splits.items()
         ),
         "emptied_city_days": len(emptied),
+        "emptied": emptied,
+        "emptied_rows": sum(rows_per_city_day[k] for k in emptied),
         "margin_only": n_margin_only,
+        "margin_minutes": margin,
     }
 
 
@@ -636,23 +692,28 @@ def main(argv: list[str] | None = None) -> int:
         result["splits_resolved"],
     )
     logger.info(
-        "  of the %d to flag, flagged ONLY by the 60-minute publication margin "
+        "  of the %d to flag, flagged ONLY by the %d-minute publication margin "
         "(their civil day had ended): %d",
         len(to_flag),
+        result["margin_minutes"],
         result["margin_only"],
     )
     if result["emptied_city_days"]:
         logger.warning(
-            "  %d of %d city-day(s) lose EVERY row to this pass and will have NO ground "
-            "truth left in measurement. These are not 'splits' — their rows may agree "
-            "perfectly — so the census above cannot see them. Flagging them is still "
-            "right: a truncated day is contaminated whether or not a complete sibling "
-            "exists. But this is the largest effect this pass has on the corpus, and it "
-            "is why %s is an operator decision rather than a footnote.",
+            "  %d of %d city-day(s) (%d row(s)) lose EVERY row this pass could judge and "
+            "will have no ground truth left in measurement. They are not necessarily "
+            "'splits' — their rows may agree perfectly — so the census above cannot see "
+            "them. Flagging them is still right: a truncated day is contaminated whether "
+            "or not a complete sibling exists. But this is the largest effect this pass "
+            "has on the corpus, and it is why %s is an operator decision rather than a "
+            "footnote. Named below so the cohort can be inspected before approval.",
             result["emptied_city_days"],
             result["city_days"],
+            result["emptied_rows"],
             "scripts/rescore_scoreboard.py",
         )
+        for city, day in result["emptied"]:
+            logger.warning("      %-5s %s", city, day)
     if result["splits_unresolved"]:
         logger.warning(
             "    %d split city-day(s) do NOT resolve — after flagging, zero or several "
@@ -690,23 +751,40 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("nothing to do")
         return 0
 
-    with db.transaction() as conn, conn.cursor() as cur:
-        cur.execute(_FLAG, {**params, "ids": to_flag})
-        flagged = cur.rowcount or 0
-    logger.info("flagged %d row(s) quarantined (expected %d)", flagged, len(to_flag))
-    torn = flagged != len(to_flag)
-    if torn:
+    # A TORN APPLY ROLLS BACK. `db.transaction()` rolls back on any exception,
+    # so raising inside it discards the partial UPDATE.
+    #
+    # An earlier version of this fold committed the partial flag and then exited
+    # non-zero. Two reviewers independently showed why that is the worst of the
+    # three options: the warning told the operator to "re-run the dry-run and
+    # reconcile", and that is impossible — `_SCAN` carries `NOT
+    # COALESCE(quarantined, FALSE)`, so the rows just flagged are invisible to
+    # every subsequent scan, and the only route back would have been `--restore`.
+    # Rolling back keeps the approved dry-run population exactly valid, which is
+    # what makes a re-run a real instruction rather than a gesture.
+    torn = False
+    try:
+        with db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(_FLAG, {**params, "ids": to_flag})
+            flagged = cur.rowcount or 0
+            if flagged != len(to_flag):
+                torn = True
+                raise _TornApply(flagged)
+    except _TornApply as exc:
         # The approval model is "the operator reads a count, then runs the
         # write". The scan and the write are deliberately not one transaction —
         # the real flow is two invocations minutes apart, so no transaction can
-        # span the gap that matters. Detection is the honest closure.
-        logger.warning(
-            "MISMATCH: the scan identified %d row(s) but %d were flagged. The population "
-            "changed between the scan and the write. Re-run the dry-run and reconcile "
-            "before treating this pass as the approved one.",
+        # span the gap that matters. What one transaction CAN do is refuse to
+        # leave half of it applied.
+        logger.error(
+            "MISMATCH, ROLLED BACK: the scan identified %d row(s) but the UPDATE matched "
+            "%d. The population changed between the scan and the write. NOTHING was "
+            "flagged — re-run the dry-run, reconcile the new count, and apply again.",
             len(to_flag),
-            flagged,
+            exc.flagged,
         )
+        return 1
+    logger.info("flagged %d row(s) quarantined (expected %d)", flagged, len(to_flag))
     if n_series:
         logger.warning(
             "model_performance_series still holds %d point(s) for domain=%s. Quarantine is a "

@@ -309,3 +309,142 @@ emptied_city_days=76   margin_only=18
 
 The flagged population is **2,989** before and after this round. Every folded item
 was a report, a prose claim, an exit code or a test pin; none moved a row.
+
+---
+
+# ROUND 2 (scoped to the folds)
+
+The round-1 folds made the head unreviewed, so a second scoped round ran on the
+folded hunks only. Same seven legs. OpenAI capped again (verbatim: `codex exit 1:
+ERROR: You've hit your usage limit ... try again at Sep 23rd, 2026 12:04 PM.`),
+DeepSeek again `HTTP 402: Insufficient Balance`. Five substantive legs.
+
+## FOLDED
+
+### 13. CONFIRMED — both new counters had ZERO assertions (Grok, GLM, Kimi, Mistral — 4 legs)
+
+Four legs independently named the same mutation: drop `margin_minutes=0` from the
+second oracle call and it repeats the first, which already returned False for
+every row reaching that line, so `margin_only` becomes identically 0 — a
+plausible number, suite green. Same for `emptied_city_days` via
+`if not v["survivors"]` -> `if not v["all"]` (a bucket only exists once a row is
+in it, so it is never true). I had added two counters the whole fold existed to
+surface and asserted neither.
+
+Run before the fix:
+```
+SURVIVED N1 margin probe uses the default margin
+SURVIVED N2 emptied keys on 'all' not 'survivors'
+```
+Four new tests added; both now caught, along with `emptied_rows` and the
+interpolated margin.
+
+### 14. CONFIRMED — the torn apply COMMITTED, then exited 1 (Grok, GLM — 2 legs)
+
+A defect I introduced in round 1. The warning told the operator to "re-run the
+dry-run and reconcile", and `_SCAN`'s `NOT COALESCE(quarantined, FALSE)` makes
+that impossible: the rows just flagged are invisible to every later scan, so the
+only route back was `--restore`, which the warning never named. Exit 1 plus a
+committed partial state is the worst of the three options — it signals failure
+AND leaves a ledger that no longer matches the approved artifact.
+
+Now raises `_TornApply` inside `db.transaction()`, which is documented
+"auto-commit on success, rollback on error" and does exactly that (`src/sibyl/db.py:209`).
+Nothing is flagged, the instruction to re-run the dry-run becomes true, and
+`main()` still returns 1. Driven by `test_a_torn_apply_rolls_back_and_exits_non_zero`,
+which required teaching the in-memory stand-in to roll back — otherwise the test
+would have asserted the harness rather than the script.
+
+### 15. CONFIRMED — "1,370 rows" had no producing mechanism (Grok, GLM, Kimi — 3 legs)
+
+The figure was real — I measured it — but with a separate stdlib script, and
+`classify()` could not produce it, because `city_days` holds sets of values and a
+row count is not recoverable from a set. Three legs refused it on exactly that
+ground, one calling it "fabricated-adjacent". Correct refusal. `classify()` now
+carries `rows_per_city_day` and returns `emptied_rows`; the script prints 1,370
+itself, matching the independent measurement.
+
+### 16. CONFIRMED — `emptied` computed the names and discarded them (Grok, GLM — 2 legs)
+
+`sorted(...)` built an ordered list of `(city, date)` and only `len()` was
+returned — the dead `sort` being the tell. `splits_unresolved` logged identities;
+the larger cohort logged a bare count. The names are now returned and logged.
+
+### 17. CONFIRMED — "60-minute" hardcoded in prose beside a call using the default (Grok, GLM, Kimi — 3 legs)
+
+The report said "60-minute publication margin" while the oracle call took the
+gate's default. If the default ever moved, the count would follow it and the
+sentence would lie. `classify()` now returns `margin_minutes` and the report
+interpolates it.
+
+### 18. CONFIRMED — `emptied_city_days` said "scanned", means "checked" (GLM, Kimi — 2 legs)
+
+An unresolvable row is scanned but never enters a bucket and is never flagged, so
+a city-day holding one is counted as emptied while that row stays in measurement.
+Vacuous on this corpus (0 unresolved of 6,892) and now worded precisely. Also
+"These are not 'splits'" -> "not necessarily", since a zero-survivor split would
+be both.
+
+### 19. Torn RESTORE was untested (found by my own mutation, not by a leg)
+
+```
+SURVIVED N5 torn restore returns 0
+```
+Not rolled back, deliberately: `_RESTORE` is idempotent, so a partial restore is
+re-runnable, and rolling back would undo legitimate work in the benign
+over-count case Kimi described. It must simply not report success. Now tested.
+
+## REFUTED by a run
+
+### R-f. Kimi: "raw aware + timedelta PRESERVES the instant" — REFUTED
+
+Kimi argued my DST comment misattributes the mechanism, since adding a timedelta
+to an aware datetime is instant arithmetic. Not for `ZoneInfo`:
+
+```
+closes_at        : 2026-11-01 00:00:00-04:00 -> UTC 2026-11-01 04:00:00+00:00
+closes_at + 300m : 2026-11-01 05:00:00-05:00 -> UTC 2026-11-01 10:00:00+00:00
+elapsed would be : 2026-11-01 09:00:00+00:00
+'preserves the instant' -> False
+```
+The wall time is kept and the offset re-resolved (-04:00 -> -05:00), so the
+instant moves by an hour. That is exactly what the comment says. Kimi's claim
+holds for a fixed-offset tzinfo, not for `ZoneInfo`. Comment unchanged.
+
+### R-g. Gemini: SQL text pinning is "an anti-pattern"; constant pinning is "assert 2 == 2"
+
+The only leg to oppose the pins, and it did not engage the reason they exist: the
+in-memory stand-in dispatches on `sql == script._FLAG`, so the suite follows the
+constant wherever it moves — which is why R2/R9/R10 survived. Grok, GLM, Kimi and
+Mistral all independently judged the pins right *for this file* and named the same
+eventual replacement (a real-Postgres round trip). `REASON` is a wire format
+matched by `_RESTORE`; pinning it is protocol pinning, and the 171 orphaned rows
+are the existence proof. Pins kept; the integration-test path recorded as the way
+to loosen them later.
+
+Gemini also argued exit 1 "will crash pipelines that expect graceful
+degradation", then answered Q4 with "I would ship returning 1". Self-contradictory
+within one review; the four other legs were unanimous for exit 1.
+
+## NOTED, not folded
+
+- **Kimi: `_RESTORE` lacks `AND COALESCE(quarantined, FALSE)`**, so a row manually
+  un-flagged without clearing the reason inflates `rowcount` and false-positives
+  the tear. Real but speculative — it requires a hand-edit that clears one column
+  and not the other, and the fix changes a pinned statement whose current form
+  was reviewed. Recorded for the operator, not changed under a second fold.
+- **GLM/Kimi: assert the stand-in saw only the pinned statements.** Reasonable;
+  the golden pins already make an unrecognised statement an `AssertionError` in
+  the fake.
+- **Mistral: per-station publication lag.** No evidence any station differs.
+
+## Counts after round 2 — still unchanged
+
+```
+scanned=6721  TO FLAG=2989  left=3732
+city_days=330 splits=8 resolved=8 unresolved=0
+emptied_city_days=76  emptied_rows=1370  margin_only=18  margin_minutes=60
+```
+
+28 mutations across three rounds, all caught. No fold in either round moved a row.
+Per the standing rule, the verdict is posted on this head; no third round.
