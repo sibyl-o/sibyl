@@ -202,3 +202,75 @@ def test_sidecars_are_written_atomically(tmp_path: Path) -> None:
     assert (out / "rank_ic_per_period.json").exists() and (
         out / "test_predictions.parquet"
     ).exists()
+
+
+# --------------------------------------------------------------------------- #
+#  WHICH FEATURE CODE COMPUTED THIS ARTIFACT                                   #
+# --------------------------------------------------------------------------- #
+#  `metrics.basis` attests how the metric was SAMPLED. Nothing attested what the
+#  FEATURES were — and PR #2115 moves them (a naive `as_of` carrying a time now
+#  resolves to an exact-instant cut, so beta / beta_squared / coskewness /
+#  downside_beta gain a populated SPY block). The draw series pools artifacts
+#  either side of that into one `sd` unless the artifact says which build it is,
+#  and pooling is the NARROWING direction: TODOS VS-20 derives a halt floor as
+#  `reference - k*sd`, so narrower RAISES the floor and halts a healthy book.
+
+
+def test_build_sha_lands_in_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIBYL_BUILD_SHA", "f" * 40)
+    meta = json.loads((_save(_trainer(tmp_path)) / "metadata.json").read_text())
+    assert meta["build_sha"] == "f" * 40
+
+
+def test_an_unavailable_build_is_null_and_never_the_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`build_sha_pinned` (env only), NOT `build_sha`.
+
+    The display resolver falls back to the deploy stamp file and to
+    `git rev-parse HEAD`, both of which describe THE CHECKOUT: a fit started
+    before a deploy would stamp the sha that landed during it. Unknown is
+    recorded as unknown — the draw-series reader names it in `absent_fields`
+    rather than inventing a regime.
+    """
+    monkeypatch.delenv("SIBYL_BUILD_SHA", raising=False)
+    meta = json.loads((_save(_trainer(tmp_path)) / "metadata.json").read_text())
+    assert "build_sha" in meta, "the key must be present so its absence is a stated fact"
+    assert meta["build_sha"] is None
+
+
+def test_a_harvest_of_the_trainers_own_artifact_recovers_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loop that matters: the live append is fail-soft, so the harvester is
+    the back-fill — and it never stamps its own build. If the trainer did not
+    write the sha into the artifact, a back-filled row would be blind."""
+    from sibyl.domains.equities.draw_series import (
+        CODE_BUILD_FIELD,
+        CODE_BUILD_SOURCE_ARTIFACT,
+        CODE_BUILD_SOURCE_FIELD,
+        harvest,
+    )
+
+    monkeypatch.setenv("SIBYL_BUILD_SHA", "f" * 40)
+    models = tmp_path / "models"
+    # Named with the harvester's default `equities` prefix — `_trainer` always
+    # writes to `arm/`, which the walk correctly declines to consider.
+    _save(
+        EquitiesModelTrainer(
+            EquitiesTrainerConfig(
+                output_dir=str(models / "equities_v9_test"),
+                mode="cross_sectional",
+                model_type="lambdarank",
+            )
+        )
+    )
+
+    series = tmp_path / "series.jsonl"
+    monkeypatch.setenv("SIBYL_BUILD_SHA", "e" * 40)  # harvested later, under a DIFFERENT build
+    result = harvest(models, series)
+
+    assert result.appended_draws == 1, "the trainer's artifact was not admitted"
+    row = json.loads(series.read_text().splitlines()[0])
+    assert row[CODE_BUILD_FIELD] == "f" * 40, "the producer's build was lost"
+    assert row[CODE_BUILD_SOURCE_FIELD] == CODE_BUILD_SOURCE_ARTIFACT

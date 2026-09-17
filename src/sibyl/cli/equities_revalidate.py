@@ -323,6 +323,37 @@ HALT_ACTUATION_BASIS: dict[str, Any] = {
     #: below so the omission is a decision on the record rather than a gap.
     "population": "scheduled/weekly corrected-basis retrains (the statistic this gate reads)",
     "as_of": "2026-09-05",
+    #: THIS DICT POOLS FEATURE-CODE REGIMES, AND CANNOT STOP DOING SO ON ITS OWN.
+    #:
+    #: `population` scopes the draws by HOW they were produced (a scheduled
+    #: retrain) and `basis` scopes how the metric was SAMPLED. Neither scopes what
+    #: the FEATURES were. Every number in `recorded_draws` /
+    #: `draws_after_source` / `frozen_store_seed_draws` was hand-carried out of
+    #: the cited pre-registration and the gmk artifacts, and the series rows they
+    #: correspond to predate `draw_series.CODE_BUILD_FIELD` — so the code regime
+    #: behind each is UNATTESTED, exactly as `random_state` is unattested for the
+    #: four older weeklies. They are pooled into ONE `across_draw_sd` here.
+    #:
+    #: That is stated rather than fixed because fixing it means moving a number,
+    #: and moving a number is TODOS VS-20 with an operator-signed pre-registration
+    #: ID. Recording the limitation is in scope; re-deriving the sd is not.
+    #:
+    #: WHY IT MATTERS NOW: PR #2115 changes gkx market-relative feature values —
+    #: a naive `as_of` carrying a time resolves to an exact-instant cut instead of
+    #: being refused, so `beta`, `beta_squared`, `coskewness` and `downside_beta`
+    #: gain a populated SPY block. Draws recorded after it lands are a DIFFERENT
+    #: regime from every draw above. `rearm_requires` route (B) instructs a future
+    #: maintainer to APPEND scheduled draws to `recorded_draws` and re-derive the
+    #: band on their sd; doing that across the #2115 boundary without segmenting
+    #: mixes two populations in the statistic that sets a trading halt. Read
+    #: `code_build_sha` off `data/equities/draw_series.jsonl` (helper:
+    #: `sibyl.domains.equities.draw_series.code_regime_of`) and say, per draw,
+    #: which side of the boundary it is on before appending.
+    "code_regime_of_draws": (
+        "UNATTESTED for every draw in this dict — they predate draw_series' "
+        "code_build_sha field, so all regimes are pooled into one across_draw_sd. "
+        "Segment on code_build_sha before appending post-#2115 draws (VS-20)."
+    ),
     "excluded_from_population": {
         "models/equities_v7 (+0.0474)": (
             "a RE-SCORE, not a retrain: its metadata carries "
