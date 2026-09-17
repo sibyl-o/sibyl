@@ -232,7 +232,7 @@ class _EspnScoreboard:
             # A 200 carrying a CHANGED SHAPE is not an empty schedule. Without this,
             # `data.get("events", [])` turns a payload rename into "no games that day"
             # -> every row `not_found` -> no WARN at all -> a clean-looking exit 0.
-            if not isinstance(data.get("events"), list):
+            if not isinstance(data, dict) or not isinstance(data.get("events"), list):
                 raise ValueError(f"unexpected payload keys: {sorted(data)[:8]}")
         except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
             # Say WHY on stderr. A swallowed error becomes an empty bucket that
@@ -307,6 +307,59 @@ def _margin_for(side: str, away: str, home: str, away_score: int, home_score: in
     return away_score - home_score
 
 
+def _record_tie(
+    *,
+    pred_id: Any,
+    outcome: Any,
+    contract_id: str,
+    model_id: str,
+    model_version: int,
+    parsed: dict[str, Any],
+    score: str,
+    quar: Any,
+    counts: dict[str, int],
+    updates: list[tuple[float, Any]],
+    disagreements: list[dict[str, Any]],
+) -> None:
+    """Record a level final. ONE implementation, reached by both sports.
+
+    The two paths arrive here differently — MLB's client returns a dedicated ``"tied"``
+    status and never ``"ok"``, NFL's returns ``"ok"`` and the margin computes to zero —
+    and there is no tie in the production data or the fixtures, so a divergence between
+    them would surface months from now as a surprise. Sharing the body is what makes
+    them the same by construction rather than by two comments agreeing.
+
+    A tie is RESOLVED, not a gap: the margin is genuinely zero. That means the identity
+    ``outcome == (realized_value > 0)`` applies, and a contract recorded as having
+    settled YES on a level final is a real anomaly — it is reported as a disagreement
+    rather than absorbed into the ``tie`` bucket.
+    """
+    counts["resolved"] += 1
+    updates.append((0.0, pred_id))
+    if outcome is None:
+        counts["outcome_null"] += 1
+        return
+    recorded = str(outcome).lower() in ("t", "true", "1", "yes")
+    if not recorded:
+        counts["tie"] += 1
+        return
+    counts["disagree"] += 1
+    disagreements.append(
+        {
+            "contract_id": contract_id,
+            "model": f"{model_id} v{model_version}",
+            "side_team": parsed["side"],
+            "matchup": f"{parsed['away']}@{parsed['home']}",
+            "date": parsed["date"],
+            "score": score,
+            "margin": 0,
+            "recorded_outcome": True,
+            "implied_outcome": False,
+            "quarantined": bool(quar),
+        }
+    )
+
+
 def _process_domain(domain: str, db: Any, limit: int) -> dict[str, Any]:
     rows = db.fetch_all(_SETTLED_SQL, (domain,))
     if limit:
@@ -340,11 +393,24 @@ def _process_domain(domain: str, db: Any, limit: int) -> dict[str, Any]:
         if status == "tied":
             # The MLB client reports a level final as its own status and never returns
             # "ok" for it, so a tie would otherwise land in `unresolved` and never get
-            # the 0.0 the docstring promises. Honour it the same way an NFL tie is
-            # honoured below: the margin IS zero, which is an observation, not a gap.
-            updates.append((0.0, pred_id))
-            counts["resolved"] += 1
-            counts["tie"] += 1
+            # the 0.0 the docstring promises. Honour it exactly as the NFL `margin == 0`
+            # path below does -- including the `outcome` checks, because a tie is a
+            # RESOLVED observation and resolved rows are the ones subject to the
+            # identity. Bucketing every tie as `tie` unconditionally would make a
+            # contract that settled YES on a tied game -- a real anomaly -- invisible.
+            _record_tie(
+                pred_id=pred_id,
+                outcome=outcome,
+                contract_id=contract_id,
+                model_id=model_id,
+                model_version=model_version,
+                parsed=p,
+                score="tied",
+                quar=quar,
+                counts=counts,
+                updates=updates,
+                disagreements=disagreements,
+            )
             continue
         if status != "ok" or game is None:
             counts[status] += 1
@@ -357,12 +423,29 @@ def _process_domain(domain: str, db: Any, limit: int) -> dict[str, Any]:
             away_score, home_score = int(game["away_score"]), int(game["home_score"])
 
         margin = _margin_for(p["side"], p["away"], p["home"], away_score, home_score)
+
+        # The tie check comes BEFORE the generic record, not after: `_record_tie` does
+        # the whole job (resolved, the 0.0 update, and the verdict), so incrementing
+        # here first double-counted every tie — caught by
+        # test_a_tie_writes_zero_and_is_resolved, which is the reason these tests exist.
+        if margin == 0:
+            _record_tie(
+                pred_id=pred_id,
+                outcome=outcome,
+                contract_id=contract_id,
+                model_id=model_id,
+                model_version=model_version,
+                parsed=p,
+                score=f"{away_score}-{home_score}",
+                quar=quar,
+                counts=counts,
+                updates=updates,
+                disagreements=disagreements,
+            )
+            continue
+
         updates.append((float(margin), pred_id))
         counts["resolved"] += 1
-
-        if margin == 0:
-            counts["tie"] += 1
-            continue
         if outcome is None:
             counts["outcome_null"] += 1
             continue
@@ -394,6 +477,22 @@ def _process_domain(domain: str, db: Any, limit: int) -> dict[str, Any]:
     }
 
 
+def _dump_json(path: str | None, results: list[dict[str, Any]]) -> None:
+    """Write the run record. Called on EVERY terminating path, including BROKEN ones —
+    a run that mutated the ledger and then failed is exactly the run whose record
+    matters most."""
+    if not path:
+        return
+    Path(path).write_text(
+        json.dumps(
+            [{k: v for k, v in r.items() if k != "updates"} for r in results],
+            indent=2,
+            default=str,
+        ),
+        encoding="utf-8",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Backfill alpha_event_ledger.realized_value")
     ap.add_argument("--domain", default="all", choices=["mlb", "nfl", "all"])
@@ -422,28 +521,6 @@ def main(argv: list[str] | None = None) -> int:
     if not any(r["counts"].get("settled") for r in results):
         print("BROKEN: no settled rows matched — refusing to report a clean run", file=sys.stderr)
         return 1
-
-    total_written = 0
-    total_skipped = 0
-    if args.apply:
-        pending = [u for r in results for u in r["updates"]]
-        # ONE transaction across every domain. `db.execute` would take its own fresh
-        # connection and commit per statement -- so wrapping it in `db.transaction()`
-        # bought nothing, and a failure partway left the first domain committed with no
-        # report. `transaction()` YIELDS the connection; the writes have to ride it.
-        if pending:
-            with db.transaction() as conn:
-                with conn.cursor() as cur:
-                    for value, pred_id in pending:
-                        cur.execute(_UPDATE_SQL, (value, pred_id))
-                        # rowcount, not len(pending): the `IS NULL` guard makes an UPDATE
-                        # a legitimate no-op if a concurrent writer filled the row, and
-                        # reporting statements-issued as rows-written is a lie that reads
-                        # like success.
-                        if cur.rowcount == 1:
-                            total_written += 1
-                        else:
-                            total_skipped += 1
 
     total_disagree = 0
     partition_broken: list[str] = []
@@ -510,48 +587,104 @@ def main(argv: list[str] | None = None) -> int:
         if len(r["disagreements"]) > 10:
             print(f"    ... and {len(r['disagreements']) - 10} more")
 
-    # The docstring promises exit 1 = "could not measure". Before this, a total ESPN
-    # outage put every row in `fetch_failed`, leaving agree=0 and disagree=0, and the
-    # script returned 0 -- certifying success for a run that measured nothing. The
-    # stderr WARNs protect a human reader; the exit code is what automation reads.
+    # ── Gates, THEN the write. ────────────────────────────────────────────────────
+    #
+    # The previous ordering committed first and gated afterwards, so a run could mutate
+    # the ledger and then declare itself BROKEN — and because the early `return 1` sat
+    # above the WROTE line and the JSON dump, the only surviving artifact said BROKEN
+    # while the rows had already landed. Side effects happened; evidence did not.
+    #
+    # The docstring promises exit 1 = "could not measure". `fetch_failed`/`lookup_failed`
+    # mean the source gave NO answer; `no_score` means it called a game final and then
+    # carried no score, which is a source-integrity failure of the same kind. `not_found`
+    # / `ambiguous*` / `not_final` / `non_team` are TRUTHFUL answers from a successful
+    # fetch — a measured absence, not a failure to measure — and are deliberately not
+    # counted here. The ESPN payload-shape guard is what keeps `not_found` trustworthy.
     unmeasured = 0
     starved = []
     for r in results:
         c = r["counts"]
-        unmeasured += c.get("fetch_failed", 0) + c.get("lookup_failed", 0)
+        unmeasured += c.get("fetch_failed", 0) + c.get("lookup_failed", 0) + c.get("no_score", 0)
         if c.get("settled", 0) and not (c.get("resolved", 0) or c.get("already_present", 0)):
             starved.append(r["domain"])
+
+    # A broken partition means the bookkeeping itself is untrustworthy, so `updates` is
+    # not trustworthy either. This one blocks the write outright.
     if partition_broken:
         for msg in partition_broken:
             print(f"BROKEN: bucket partition does not close — {msg}", file=sys.stderr)
-        return 1
-    if unmeasured or starved:
         print(
-            f"BROKEN: measurement incomplete — {unmeasured} row(s) whose source lookup "
-            f"FAILED (not 'absent'){', starved domains: ' + ','.join(starved) if starved else ''}"
-            " — refusing to report success",
+            "REFUSING TO WRITE — the accounting that produced the updates is wrong.",
             file=sys.stderr,
         )
+        _dump_json(args.json_out, results)
         return 1
 
+    total_written = 0
+    total_skipped = 0
     if args.apply:
+        pending_rows = [u for r in results for u in r["updates"]]
+        # ONE transaction across every domain. `db.execute` would take its own fresh
+        # connection and commit per statement -- so wrapping it in `db.transaction()`
+        # bought nothing, and a failure partway left the first domain committed with no
+        # report. `transaction()` YIELDS the connection; the writes have to ride it.
+        #
+        # Writes are ALLOWED when `unmeasured` is non-zero: each resolved row's margin is
+        # correct regardless of another row's fetch failing, and the UPDATE is
+        # IS NULL-guarded so a later run completes the remainder. The exit code still
+        # reports the run as incomplete.
+        if pending_rows:
+            with db.transaction() as conn:
+                with conn.cursor() as cur:
+                    for value, pred_id in pending_rows:
+                        cur.execute(_UPDATE_SQL, (value, pred_id))
+                        # rowcount, not len(pending_rows): the `IS NULL` guard makes an
+                        # UPDATE a legitimate no-op if a concurrent writer filled the row,
+                        # and reporting statements-issued as rows-written is a lie that
+                        # reads like success.
+                        if cur.rowcount == 1:
+                            total_written += 1
+                        elif cur.rowcount == 0:
+                            total_skipped += 1
+                        else:
+                            # prediction_id is the PRIMARY KEY, so >1 is impossible unless
+                            # the constraint is gone. Never silently fold that into
+                            # "skipped (already non-NULL)".
+                            raise RuntimeError(
+                                f"UPDATE touched {cur.rowcount} rows for prediction_id="
+                                f"{pred_id!r}; the primary key is not unique"
+                            )
+        # The apply-side analogue of the bucket partition. Without it, an unconditional
+        # `total_written += 1` is a mutation that survives every check.
+        if total_written + total_skipped != len(pending_rows):
+            print(
+                f"BROKEN: apply accounting does not close — {total_written} written + "
+                f"{total_skipped} skipped != {len(pending_rows)} attempted",
+                file=sys.stderr,
+            )
+            return 1
         print(
-            f"\nWROTE {total_written} realized_value(s)"
+            f"\nWROTE {total_written} realized_value(s) of {len(pending_rows)} attempted"
             + (f"; {total_skipped} skipped (already non-NULL)." if total_skipped else ".")
         )
     else:
-        pending = sum(len(r["updates"]) for r in results)
-        print(f"\nDRY RUN — {pending} row(s) would be written. Re-run with --apply.")
+        would_write = sum(len(r["updates"]) for r in results)
+        print(f"\nDRY RUN — {would_write} row(s) would be written. Re-run with --apply.")
 
-    if args.json_out:
-        Path(args.json_out).write_text(
-            json.dumps(
-                [{k: v for k, v in r.items() if k != "updates"} for r in results],
-                indent=2,
-                default=str,
-            ),
-            encoding="utf-8",
+    _dump_json(args.json_out, results)
+
+    # Reported AFTER the write and its tally, so a BROKEN run still leaves a record of
+    # exactly what landed. exit 1 deliberately preempts exit 2: a run that could not
+    # measure has not earned the right to report its disagreement count as complete.
+    if unmeasured or starved:
+        detail = f"{unmeasured} row(s) whose source lookup FAILED (not 'absent')"
+        if starved:
+            detail += f"; domain(s) that resolved nothing: {','.join(starved)}"
+        print(
+            f"BROKEN: measurement incomplete — {detail} — refusing to report success",
+            file=sys.stderr,
         )
+        return 1
 
     return 2 if total_disagree else 0
 

@@ -122,3 +122,185 @@ def test_espn_fetch_sends_no_user_agent():
     assert "urllib.request.Request(" not in src, (
         "urlopen must be called with the bare URL; a Request with headers reintroduces the 403"
     )
+
+
+# ── driving _process_domain and main(), because the 19 tests above did not ──────
+#
+# Panel round 2 named three mutations that survived everything here:
+#   * replace the agreement branch with an unconditional `counts["agree"] += 1`
+#     -> partition still closes, exit 0 on a ledger that disagrees with the source
+#   * delete `updates.append((0.0, pred_id))` from the tie path
+#     -> ties certified "resolved" while nothing is written
+#   * make `total_written += 1` unconditional
+#     -> written+skipped never reconciled against attempted
+# All three survived because nothing drove the consumer. These tests drive it.
+
+
+class _FakeDB:
+    """Minimal stand-in: `fetch_all` returns rows, `transaction` yields a fake conn."""
+
+    def __init__(self, rows, rowcounts=None):
+        self._rows = rows
+        self._rowcounts = list(rowcounts or [])
+        self.executed: list[tuple] = []
+
+    def fetch_all(self, _sql, _params=None):
+        return self._rows
+
+    def transaction(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _cm():
+            yield self
+
+        return _cm()
+
+    # the fake connection is the db itself
+    def cursor(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _cm():
+            yield self
+
+        return _cm()
+
+    def execute(self, _sql, params):
+        self.executed.append(params)
+
+    @property
+    def rowcount(self):
+        return self._rowcounts.pop(0) if self._rowcounts else 1
+
+
+class _FakeSched:
+    """Returns a scripted (status, game) per lookup."""
+
+    def __init__(self, script):
+        self._script = script
+
+    def find(self, _day, _away, _home):
+        return self._script.pop(0)
+
+
+def _nfl_row(pred_id, outcome, rv=None, quar=False, cid="KXNFLGAME-26SEP13TBCIN-CIN"):
+    # matches _SETTLED_SQL's column order after `side` was dropped
+    return (pred_id, "m", 1, cid, outcome, rv, quar)
+
+
+def _espn_game(away_sc, home_sc):
+    return {
+        "completed": True,
+        "away": "TB",
+        "home": "CIN",
+        "away_score": away_sc,
+        "home_score": home_sc,
+    }
+
+
+def _run(monkeypatch, rows, script):
+    monkeypatch.setattr(mod, "_EspnScoreboard", lambda: _FakeSched(list(script)))
+    return mod._process_domain("nfl", _FakeDB(rows), 0)
+
+
+def test_a_disagreeing_row_is_counted_as_disagree_not_agree(monkeypatch):
+    """Kills the 'unconditional agree' mutation: CIN won by 6, ledger says NO."""
+    out = _run(monkeypatch, [_nfl_row("p1", False)], [("ok", _espn_game(27, 33))])
+    assert out["counts"]["disagree"] == 1
+    assert out["counts"].get("agree", 0) == 0
+    assert len(out["disagreements"]) == 1
+    assert out["disagreements"][0]["margin"] == 6
+
+
+def test_an_agreeing_row_is_counted_as_agree(monkeypatch):
+    out = _run(monkeypatch, [_nfl_row("p1", True)], [("ok", _espn_game(27, 33))])
+    assert out["counts"]["agree"] == 1
+    assert out["counts"].get("disagree", 0) == 0
+
+
+def test_a_tie_writes_zero_and_is_resolved(monkeypatch):
+    """Kills the 'delete updates.append' mutation: resolved implies a pending write."""
+    out = _run(monkeypatch, [_nfl_row("p1", False)], [("ok", _espn_game(17, 17))])
+    assert out["counts"]["tie"] == 1
+    assert out["counts"]["resolved"] == 1
+    assert out["updates"] == [(0.0, "p1")]
+
+
+def test_a_yes_settled_contract_on_a_tie_is_a_disagreement(monkeypatch):
+    """A level final cannot settle YES. This must not be absorbed by the tie bucket."""
+    out = _run(monkeypatch, [_nfl_row("p1", True)], [("ok", _espn_game(17, 17))])
+    assert out["counts"]["disagree"] == 1
+    assert out["counts"].get("tie", 0) == 0
+    assert out["updates"] == [(0.0, "p1")]
+
+
+def test_a_null_outcome_is_its_own_bucket_not_a_tie(monkeypatch):
+    out = _run(monkeypatch, [_nfl_row("p1", None)], [("ok", _espn_game(17, 17))])
+    assert out["counts"]["outcome_null"] == 1
+    assert out["counts"].get("tie", 0) == 0
+
+
+def test_an_existing_value_is_never_overwritten(monkeypatch):
+    out = _run(monkeypatch, [_nfl_row("p1", True, rv=6.0)], [])
+    assert out["counts"]["already_present"] == 1
+    assert out["updates"] == []
+
+
+def test_quarantined_rows_are_counted_and_never_filtered(monkeypatch):
+    """Kills the 'add a continue after the quarantined counter' mutation."""
+    out = _run(monkeypatch, [_nfl_row("p1", False, quar=True)], [("ok", _espn_game(27, 33))])
+    assert out["counts"]["quarantined_seen"] == 1
+    assert out["counts"]["disagree"] == 1, "a quarantined row must still be checked"
+
+
+@pytest.mark.parametrize("status", ["fetch_failed", "not_found", "ambiguous", "not_final"])
+def test_every_unresolved_status_lands_in_its_own_bucket(monkeypatch, status):
+    out = _run(monkeypatch, [_nfl_row("p1", True)], [(status, None)])
+    assert out["counts"][status] == 1
+    assert out["counts"].get("resolved", 0) == 0
+    assert out["updates"] == []
+
+
+def test_the_bucket_partition_closes_over_a_mixed_batch(monkeypatch):
+    rows = [
+        _nfl_row("p1", True),
+        _nfl_row("p2", False),
+        _nfl_row("p3", True),
+        _nfl_row("p4", None),
+        _nfl_row("p5", True, rv=1.0),
+    ]
+    script = [
+        ("ok", _espn_game(27, 33)),  # agree
+        ("ok", _espn_game(27, 33)),  # disagree
+        ("ok", _espn_game(17, 17)),  # tie-with-YES -> disagree
+        ("ok", _espn_game(17, 17)),  # outcome_null
+    ]  # p5 short-circuits on already_present
+    out = _run(monkeypatch, rows, script)
+    c = out["counts"]
+    unresolved = sum(
+        v
+        for k, v in c.items()
+        if k
+        not in {
+            "settled",
+            "already_present",
+            "resolved",
+            "agree",
+            "disagree",
+            "tie",
+            "outcome_null",
+            "quarantined_seen",
+        }
+    )
+    g = c.get
+    assert g("settled", 0) == g("already_present", 0) + g("resolved", 0) + unresolved
+    assert g("resolved", 0) == g("tie", 0) + g("outcome_null", 0) + g("agree", 0) + g("disagree", 0)
+    # and the shape is what the batch actually described, not merely self-consistent
+    assert (g("settled"), g("already_present"), g("agree"), g("disagree"), g("outcome_null")) == (
+        5,
+        1,
+        1,
+        2,
+        1,
+    )
