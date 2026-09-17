@@ -100,10 +100,30 @@ def create_settlement_subscribers(
 
     # Per-model tracker (always). Rolling Brier / accuracy survives
     # restart via per-domain-set persist file (May 2 audit P2B/P2E).
-    tracker = PerModelTracker(
-        alert_manager=alert_manager,
-        persist_path=Path("data") / "per_model_tracker" / f"{domain_key}.json",
-    )
+    from sibyl.learning.local_effect_store import LocalEffectStore
+
+    tracker_path = Path("data") / "per_model_tracker" / f"{domain_key}.json"
+    effect_path = tracker_path.parent / "effects.sqlite"
+    tracker_mode = os.environ.get("SIBYL_MODEL_TRACKER_MODE", "legacy")
+    try:
+        if tracker_mode not in ("legacy", "managed"):
+            raise ValueError("SIBYL_MODEL_TRACKER_MODE must be legacy or managed")
+        # A persisted shared-owner claim overrides a book's legacy default.
+        # Unreadable claims are errors, never permission to write anonymous JSON.
+        claims = LocalEffectStore.inspect_owners(effect_path)
+        managed = tracker_mode == "managed" or domain_key in claims
+        tracker = PerModelTracker(
+            alert_manager=alert_manager,
+            persist_path=tracker_path,
+            effect_store=LocalEffectStore(effect_path) if managed else None,
+            effect_owner=domain_key if managed else None,
+        )
+        logger.warning(
+            "model tracker owner=%s delivery_status=%s", domain_key, tracker.delivery_status
+        )
+    except Exception:
+        bus.stop()
+        raise
     bus.subscribe(tracker, subscriber_id="model-tracker/v1")
     subscribers.append(tracker)
 

@@ -52,6 +52,11 @@ def snapshot_one(tracker_path: Path, output_dir: Path, *, week: str) -> dict[str
         logger.exception("Failed to read tracker %s", tracker_path)
         return {}
 
+    return snapshot_state(data, output_dir, week=week)
+
+
+def snapshot_state(data: dict, output_dir: Path, *, week: str) -> dict[str, int]:
+    """Snapshot a committed tracker owner without depending on a JSON mirror."""
     appended: dict[str, int] = {}
     domains = data.get("domains", {})
     for domain, m in domains.items():
@@ -122,10 +127,30 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("No tracker dir at %s — nothing to snapshot", args.tracker_dir)
         return 0
 
+    from sibyl.learning.local_effect_store import LocalEffectStore
+
+    try:
+        owners = LocalEffectStore.inspect_owners(args.tracker_dir / "effects.sqlite")
+    except Exception:
+        logger.exception("Cannot read managed tracker claims; refusing stale JSON fallback")
+        return 1
+    managed = {Path(row["legacy_path"]).resolve(): row for row in owners.values()}
+    inputs = set(p.resolve() for p in args.tracker_dir.glob("*.json")) | set(managed)
     total_appended = 0
     total_skipped = 0
-    for tracker_file in sorted(args.tracker_dir.glob("*.json")):
-        result = snapshot_one(tracker_file, args.output_dir, week=week)
+    held = False
+    for tracker_file in sorted(inputs):
+        if tracker_file in managed:
+            row = managed[tracker_file]
+            if row["state"] is None:
+                logger.error(
+                    "Managed tracker %s held_baseline_required; no JSON fallback", tracker_file
+                )
+                held = True
+                continue
+            result = snapshot_state(row["state"], args.output_dir, week=week)
+        else:
+            result = snapshot_one(tracker_file, args.output_dir, week=week)
         for domain, n in result.items():
             if n:
                 total_appended += 1
@@ -139,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
         total_skipped,
         week,
     )
-    return 0
+    return 1 if held else 0
 
 
 if __name__ == "__main__":

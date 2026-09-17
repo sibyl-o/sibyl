@@ -95,3 +95,53 @@ operations. No admission epoch is introduced and no automatic cutover is claimed
 A new empty owner requires absence of legacy state and pending legacy proof;
 ambiguous factory initialization must report a held condition instead of silently
 omitting the subscriber or falling back to an anonymous writer.
+
+## Task 3: Explicitly managed tracker and baseline tooling
+
+**Files:** new `learning/local_effect_store.py`, `scripts/tracker_effect_baseline.py`,
+`tests/unit/learning/test_managed_model_tracker.py`; modify `model_tracker.py`,
+factory tracker registration only, `scripts/walkforward_snapshot.py` and focused
+factory/snapshot tests. Calibration and lessons remain untouched.
+
+**Interfaces:** `LocalEffectStore(path)`; `register_owner(owner_id, legacy_path)`
+creates visible held metadata only; `plan_baseline(owner_id, legacy_path,
+journal_paths)` is read only; `import_baseline(manifest)` validates source digest
+and explicit operation decisions. Empty mode requires absent JSON and an empty
+provided journal inventory. Classified mode allows only exact included/excluded
+operations; unknown operations always hold. `apply(owner, context, reducer)`
+commits candidate state and applied receipt in one transaction, returning the
+latest state even on duplicate. `read_state(owner)` always reads committed state.
+
+- [x] Red temporary-SQLite tests: two competing book processes retain both counts;
+  identical canonical operation applies once; unchanged shared weak contract/time
+  no longer collapses distinct scopes. Kill child after effect commit before bus
+  receipt, reopen journal and prove no double count.
+- [x] Red query/snapshot tests: pre-existing tracker instance and actual snapshot
+  script observe another book's committed update before any local callback.
+- [x] Red baseline tests: planner changes no state; pending legacy inventory rejects
+  empty mode; exact included/excluded operations map correctly; unknown or changed
+  payload stays held; source mismatch and attempted baseline replacement refuse.
+- [x] Implement SQLite owner/state/applied/classification tables, bounded busy
+  handling, strict metadata checks and schema version; state+applied update under
+  BEGIN IMMEDIATE. Connections are operation-scoped and always closed.
+- [x] Refactor tracker serialization into shared state conversion methods; managed
+  folding bypasses weak legacy `_seen`, keeps unknown-side money, publishes only
+  committed state. Managed anonymous callback raises; legacy mode stays unchanged
+  with `delivery_status='legacy_at_least_once'`.
+- [x] Wire explicit `SIBYL_MODEL_TRACKER_MODE=managed` to shared
+  `data/per_model_tracker/effects.sqlite`, owner `<domain_key>`. Default stays
+  legacy; held managed owners log explicit baseline-required status while remaining
+  registered. No runtime importer or automatic history conversion.
+- [x] Snapshot reader auto-detects effects.sqlite beside legacy JSON files; managed
+  owners use committed store state and never stale JSON fallback. Preserve legacy
+  owner ordering/partition behavior for unmanaged files.
+- [x] Run focused real-bus/store/subprocess/import/snapshot/factory tests, Ruff and
+  changed-source mypy. Freeze independent review delta; root runs combined gate.
+
+
+Ownership followup: factory defaults join any persisted managed claim. Legacy
+instances also discover new claims on callbacks/queries; anonymous saves take the
+same per-owner file lock as ownership registration and refuse after a claim.
+Standalone `load` and the snapshot CLI read managed state or surface held/error,
+never stale JSON. This protects updated processes; old binaries outside this
+protocol are not supported concurrent writers during an operational cutover.
