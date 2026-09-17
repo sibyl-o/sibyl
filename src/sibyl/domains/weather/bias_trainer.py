@@ -18,8 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.domains.weather.data.bias_correction import BiasCorrector, _get_season
-from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
+from sibyl.domains.weather.data.nws_fetcher import (
+    OBSERVATION_PUBLICATION_LAG_DAYS,
+    NWSFetcher,
+)
 from sibyl.domains.weather.data.openmeteo_fetcher import CITY_COORDS, OpenMeteoFetcher
+from sibyl.domains.weather.station_tz import latest_closed_local_day
 
 logger = logging.getLogger(__name__)
 
@@ -63,12 +67,31 @@ async def train_bias(
     total_fetched = 0
     skipped = 0
 
-    today = datetime.now(UTC).date()
+    # ONE ANCHOR PER CITY — see `trainer.train_from_api` for the full reasoning.
+    # `target_date` is read by both fetchers as the STATION's local calendar day,
+    # so it must be counted back from that station's own newest closed day, not
+    # from a single UTC day shared by six timezones. The old `range(2, ...)` was
+    # paying for the station's UTC offset AND for the observation publication lag
+    # with one number; `latest_closed_local_day` pays the first structurally and
+    # `OBSERVATION_PUBLICATION_LAG_DAYS` names the second.
+    now = datetime.now(UTC)
 
     try:
         for city in target_cities:
-            for day_offset in range(2, n_days + 2):  # Start 2 days ago (NWS needs settlement time)
-                target_date = (today - timedelta(days=day_offset)).isoformat()
+            anchor = latest_closed_local_day(city, now=now)
+            if anchor is None:
+                # Fail closed: no calendar for this station means no window.
+                logger.warning(
+                    "No station timezone for weather city %r — EXCLUDED from bias "
+                    "training rather than anchored on UTC",
+                    city,
+                )
+                continue
+            for day_offset in range(
+                OBSERVATION_PUBLICATION_LAG_DAYS,
+                n_days + OBSERVATION_PUBLICATION_LAG_DAYS,
+            ):
+                target_date = (anchor - timedelta(days=day_offset)).isoformat()
                 season = _get_season(target_date)
 
                 try:
