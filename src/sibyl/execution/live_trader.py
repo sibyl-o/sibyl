@@ -4460,6 +4460,7 @@ class LiveTrader:
             # not a ladder-density-dependent boundary reconstruction.
             contract_id, favorable = _settlement_item[0], _settlement_item[1]
             realized_value = _settlement_item[2] if len(_settlement_item) > 2 else None
+            settlement_proof = getattr(settlements, "provenance", {}).get(contract_id, {})
             # Futures settle to a PRICE, not a binary 0/100¢ payout. record_settlement
             # deliberately rejects BUY/SELL, so the binary settle path below would leave
             # the tracker position open (drift at expiry) while the client drops it at a
@@ -4531,6 +4532,7 @@ class LiveTrader:
                             filled_qty,
                             filled_lots,
                             realized_value,
+                            settlement_proof,
                         )
                     )
                     durable_admitted = True
@@ -4726,6 +4728,7 @@ class LiveTrader:
                             filled_qty,
                             filled_lots,
                             realized_value,
+                            settlement_proof,
                         )
                     )
 
@@ -4797,6 +4800,7 @@ class LiveTrader:
         filled_qty: int | None,
         filled_lots: list,
         realized_value: float | None,
+        settlement_proof: dict[str, Any] | None = None,
     ) -> SettlementEvent:
         # Audit R-P1-1: thread the fill-time trace_id through to
         # the settlement event so cross-process subscribers can
@@ -4903,6 +4907,8 @@ class LiveTrader:
             and sum(q for _p, q in filled_lots) == filled_qty
         ):
             _entry_fee = sum(kalshi_fee_cents(p, q) for p, q in filled_lots)
+        proof = settlement_proof or {}
+        weather_target = _meta.get("weather_target")
         return SettlementEvent(
             contract_id=contract_id,
             predicted_prob=sig_data.get("model_prob", 0.5),
@@ -4928,6 +4934,8 @@ class LiveTrader:
             # derive-from-decision-price fabrication downstream.
             cost_cents=_entry_fee,
             realized_value=realized_value,
+            weather_target=weather_target,
+            realized_source=proof.get("realized_source"),
             quantity=filled_qty if _entry_fee is not None else None,
         )
 
@@ -5114,6 +5122,7 @@ class LiveTrader:
             cid = str(item[0])
             favorable = bool(item[1])
             realized_value = item[2] if len(item) > 2 else None
+            settlement_proof = getattr(settlements, "provenance", {}).get(cid, {})
             # Settle + publish PER LEDGER IDENTITY — one contract can hold open rows
             # from several (model, version) cohorts; each is its own scoreboard series.
             for ident in idents_by_cid.get(cid, []):
@@ -5134,6 +5143,8 @@ class LiveTrader:
                             model_version=ident.get("model_version"),
                             regime_id=ident.get("regime_id"),
                             realized_value=realized_value,
+                            weather_target=ident.get("weather_target"),
+                            realized_source=settlement_proof.get("realized_source"),
                         )
                     )
                     self._settled_contract_ids.add(cid)
@@ -5151,6 +5162,11 @@ class LiveTrader:
                         outcome=favorable,
                         realized_value=realized_value,
                         settled_at=now,
+                        **(
+                            {"realized_source": settlement_proof["realized_source"]}
+                            if settlement_proof.get("realized_source") is not None
+                            else {}
+                        ),
                     )
                 except Exception:
                     logger.warning(
@@ -5178,6 +5194,8 @@ class LiveTrader:
                         model_version=ident.get("model_version"),
                         regime_id=ident.get("regime_id"),
                         realized_value=realized_value,
+                        weather_target=ident.get("weather_target"),
+                        realized_source=settlement_proof.get("realized_source"),
                     )
                 )
                 n_published += 1

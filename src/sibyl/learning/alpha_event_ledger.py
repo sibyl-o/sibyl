@@ -54,6 +54,7 @@ Correctness invariants (ADR-021 §5)
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import uuid
 from datetime import UTC, datetime
@@ -187,7 +188,7 @@ class _DbLike(Protocol):
 # the most-recent OPEN (unsettled) ledger row for a contract. Ordered newest-
 # first so a re-opened contract recovers the live prediction, not a stale one.
 _OPEN_IDENTITY_SELECT = (
-    "SELECT prediction_id, model_id, model_version, regime_id "
+    "SELECT prediction_id, model_id, model_version, regime_id, weather_target "
     "FROM alpha_event_ledger "
     "WHERE contract_id = %s AND settled_at IS NULL "
     "ORDER BY predicted_at DESC LIMIT 1"
@@ -200,7 +201,7 @@ _OPEN_IDENTITY_SELECT = (
 # dedup: settling that row marks the scored leg complete).
 _OPEN_FORECAST_SELECT = (
     "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
-    "predicted_at, predicted_prob, event_ticker "
+    "predicted_at, predicted_prob, event_ticker, weather_target "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
@@ -240,10 +241,10 @@ OPEN_FORECAST_DEFAULT_LIMIT = 500
 # pages).
 _OPEN_FORECAST_DOMAIN_SELECT = (
     "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
-    "predicted_at, predicted_prob, event_ticker FROM ("
+    "predicted_at, predicted_prob, event_ticker, weather_target FROM ("
     "SELECT DISTINCT ON (contract_id, model_id, model_version) "
     "contract_id, prediction_id, model_id, model_version, regime_id, "
-    "predicted_at, predicted_prob, event_ticker "
+    "predicted_at, predicted_prob, event_ticker, weather_target "
     "FROM alpha_event_ledger "
     "WHERE domain = %s "
     "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
@@ -261,10 +262,10 @@ _OPEN_FORECAST_DOMAIN_SELECT = (
 # accumulated result is ALWAYS the complete open set, never a truncated window.
 _OPEN_FORECAST_DOMAIN_SELECT_PAGE = (
     "SELECT contract_id, prediction_id, model_id, model_version, regime_id, "
-    "predicted_at, predicted_prob, event_ticker FROM ("
+    "predicted_at, predicted_prob, event_ticker, weather_target FROM ("
     "SELECT DISTINCT ON (contract_id, model_id, model_version) "
     "contract_id, prediction_id, model_id, model_version, regime_id, "
-    "predicted_at, predicted_prob, event_ticker "
+    "predicted_at, predicted_prob, event_ticker, weather_target "
     "FROM alpha_event_ledger "
     "WHERE domain = %s "
     "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE) = FALSE "
@@ -430,6 +431,7 @@ class AlphaEventLedger:
         "cap_strike",
         "is_backtest",
         "record_only",
+        "weather_target",
     )
 
     def __init__(self, db: _DbLike | None = None) -> None:
@@ -506,12 +508,15 @@ class AlphaEventLedger:
         if not rows:
             return None
         row = rows[0]
-        return {
+        identity = {
             "prediction_id": row.get("prediction_id"),
             "model_id": row.get("model_id"),
             "model_version": row.get("model_version"),
             "regime_id": row.get("regime_id"),
         }
+        if row.get("weather_target") is not None:
+            identity["weather_target"] = row["weather_target"]
+        return identity
 
     def open_forecast_contracts(
         self, model_id: str, model_version: int, domain: str
@@ -638,6 +643,7 @@ class AlphaEventLedger:
         realized_value: float | None,
         settled_at: datetime,
         settle_reason: str = "forecast",
+        realized_source: dict[str, Any] | None = None,
     ) -> int:
         """Back-fill EVERY open forecast row for one contract — ADR-021 #52-weather.
 
@@ -666,7 +672,7 @@ class AlphaEventLedger:
                 "UPDATE alpha_event_ledger SET "
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=0, "
                 "cost_cents=NULL, realized_pnl_cents=0, settled_at=%s, "
-                "settle_reason=%s, realized_value=%s "
+                "settle_reason=%s, realized_value=%s, realized_source=%s "
                 "WHERE contract_id=%s AND model_id=%s AND model_version=%s "
                 "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE)=FALSE "
                 "RETURNING 1) SELECT count(*) FROM upd",
@@ -676,6 +682,9 @@ class AlphaEventLedger:
                     settled_at,
                     str(settle_reason),
                     realized_value,
+                    json.dumps(realized_source, sort_keys=True)
+                    if realized_source is not None
+                    else None,
                     str(contract_id),
                     str(model_id),
                     int(model_version),
@@ -888,6 +897,9 @@ class AlphaEventLedger:
             cap_strike,
             bool(is_backtest),
             bool(record_only),
+            json.dumps(meta["weather_target"], sort_keys=True)
+            if meta.get("weather_target") is not None
+            else None,
         )
 
         db = self._db
@@ -954,17 +966,27 @@ class AlphaEventLedger:
             outcome=event.outcome,
             realized_value=event.realized_value,
             settled_at=event.settled_at,
+            realized_source=event.realized_source,
         )
         rows = db.fetch_all_dicts(
-            "SELECT outcome, settled_at, realized_value FROM alpha_event_ledger "
+            "SELECT outcome, settled_at, realized_value, weather_target, realized_source "
+            "FROM alpha_event_ledger "
             "WHERE contract_id=%s AND model_id=%s AND model_version=%s",
             (event.contract_id, event.model_id, event.model_version),
         )
         return bool(rows) and all(
             row["settled_at"] is not None
             and row["outcome"] == event.outcome
-            and (event.realized_value is None or row.get("realized_value") == event.realized_value)
+            and self._matches_supplied_settlement_evidence(event, row)
             for row in rows
+        )
+
+    @staticmethod
+    def _matches_supplied_settlement_evidence(event: SettlementEvent, row: dict[str, Any]) -> bool:
+        """A receipt cannot discard supplied scalar or source/target evidence."""
+        return all(
+            getattr(event, field) is None or row.get(field) == getattr(event, field)
+            for field in ("realized_value", "weather_target", "realized_source")
         )
 
     def on_settlement_durable(self, event: SettlementEvent) -> bool:
@@ -979,24 +1001,36 @@ class AlphaEventLedger:
             event.model_id and event.model_version is not None and event.opened_at is not None
         ):
             self.on_settlement(event)
-            return True
+            # Retain supplied evidence until an attributable prediction can be
+            # found. The legacy counted skip applies only to proof-free events.
+            return event.weather_target is None and event.realized_source is None
         db = self._db
         if db is None:
             raise RuntimeError("settlement database unavailable")
-        if self._settlement_key(event) in self._seen:
-            return True
-        if self._mark_settled(event, is_backtest=False, cost_cents=None, settle_reason=None):
+        has_evidence = any(
+            getattr(event, field) is not None
+            for field in ("realized_value", "weather_target", "realized_source")
+        )
+        already_seen = self._settlement_key(event) in self._seen
+        written = (
+            False
+            if already_seen
+            else self._mark_settled(event, is_backtest=False, cost_cents=None, settle_reason=None)
+        )
+        if (already_seen or written) and not has_evidence:
             return True
         # A crash may have committed the ledger before the journal receipt.
         if event.prediction_id:
             rows = db.fetch_all_dicts(
-                "SELECT prediction_id FROM alpha_event_ledger WHERE prediction_id=%s "
+                "SELECT prediction_id, realized_value, weather_target, realized_source "
+                "FROM alpha_event_ledger WHERE prediction_id=%s "
                 "AND settled_at IS NOT NULL AND outcome=%s",
                 (event.prediction_id, event.outcome),
             )
         else:
             rows = db.fetch_all_dicts(
-                "SELECT prediction_id FROM alpha_event_ledger WHERE model_id=%s "
+                "SELECT prediction_id, realized_value, weather_target, realized_source "
+                "FROM alpha_event_ledger WHERE model_id=%s "
                 "AND model_version=%s AND contract_id=%s AND predicted_at=%s "
                 "AND settled_at IS NOT NULL AND outcome=%s",
                 (
@@ -1007,7 +1041,9 @@ class AlphaEventLedger:
                     event.outcome,
                 ),
             )
-        return bool(rows)
+        return bool(rows) and all(
+            self._matches_supplied_settlement_evidence(event, row) for row in rows
+        )
 
     def mark_settled(
         self,
@@ -1173,6 +1209,9 @@ class AlphaEventLedger:
             reason,
             ttr_hours,
             realized_value,
+            json.dumps(event.realized_source, sort_keys=True)
+            if event.realized_source is not None
+            else None,
         )
 
         prediction_id = getattr(event, "prediction_id", None)
@@ -1197,7 +1236,8 @@ class AlphaEventLedger:
                 "UPDATE alpha_event_ledger SET "
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
                 "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
-                "settle_reason=%s, time_to_resolution_hours=%s, realized_value=%s "
+                "settle_reason=%s, time_to_resolution_hours=%s, "
+                "realized_value=%s, realized_source=%s "
                 "WHERE prediction_id=%s " + open_clause + "RETURNING prediction_id",
                 (*settle_fields, prediction_id),
             )
@@ -1213,7 +1253,8 @@ class AlphaEventLedger:
                 "UPDATE alpha_event_ledger SET "
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
                 "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
-                "settle_reason=%s, time_to_resolution_hours=%s, realized_value=%s "
+                "settle_reason=%s, time_to_resolution_hours=%s, "
+                "realized_value=%s, realized_source=%s "
                 "WHERE model_id=%s AND model_version=%s AND contract_id=%s "
                 "AND predicted_at=%s " + open_clause + "RETURNING prediction_id",
                 (

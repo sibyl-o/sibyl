@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -3974,6 +3974,141 @@ class TestCryptoBracketSettlement:
         trader = _make_bare_trader("PaperMarketClient", "paper")
         assert trader._crypto_event_expired([]) is True  # no rows → fetch + let Kalshi gate
         assert trader._crypto_event_expired([{"contract_id": "garbage"}]) is True  # unparseable
+
+
+def test_position_helper_preserves_disagreeing_target_and_source(tmp_path, monkeypatch):
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+    monkeypatch.chdir(tmp_path)
+    trader, _ = _make_trader()
+    target = {"station_id": "KNYC", "metric": "daily_high"}
+    observed = {"provider": "nws", "station_id": "KBOS", "final": True}
+    event = trader._position_settlement_event(
+        "TEST-01",
+        True,
+        120,
+        {"side": "yes", "metadata": {"model_version": 1, "weather_target": target}},
+        "weather",
+        2,
+        [(40, 2)],
+        85.0,
+        {
+            "weather_target": {"station_id": "KBOS", "metric": "daily_high"},
+            "realized_source": observed,
+        },
+    )
+    assert event.weather_target == target
+    assert event.realized_source == observed
+    # Retaining the observed source cannot be acknowledged as if the expected
+    # station's evidence had been persisted. Physical-pair eligibility belongs
+    # to the domain/scorer checks, not this opaque transport carrier.
+    assert not AlphaEventLedger._matches_supplied_settlement_evidence(
+        event,
+        {
+            "weather_target": target,
+            "realized_value": 85.0,
+            "realized_source": {"provider": "nws", "station_id": "KNYC", "final": True},
+        },
+    )
+
+
+def test_durable_position_proof_survives_admission_before_money_mutation(tmp_path, monkeypatch):
+    from sibyl.learning.durable_settlement import DurableSettlementBus
+
+    monkeypatch.chdir(tmp_path)
+    target = {"station_id": "KNYC", "metric": "daily_high"}
+    source = {"provider": "nws", "station_id": "KNYC", "final": True}
+    path = tmp_path / "position-proof.sqlite"
+    bus = DurableSettlementBus(path, scope="proof", domains=["weather"])
+    trader, _ = _make_trader(contract_ids=["TEST-01"], settlement_bus=bus)
+    tracker = PnLTracker(initial_equity_cents=10000)
+    tracker.record_fill("TEST-01", Side.YES, 40, 2)
+    trader._pnl_tracker = tracker
+
+    class Batch(list):
+        provenance = {"TEST-01": {"realized_source": source}}
+
+    trader._contract_settler = lambda ids: Batch([("TEST-01", True, 85.0)])
+    trader._signal_registry["TEST-01"] = {
+        "domain": "weather",
+        "side": "yes",
+        "model_prob": 0.6,
+        "metadata": {"model_id": "wx", "model_version": 1, "weather_target": target},
+    }
+    monkeypatch.setattr(
+        tracker, "settle_contract", Mock(side_effect=RuntimeError("crash after admission"))
+    )
+    try:
+        with pytest.raises(RuntimeError, match="crash after admission"):
+            trader._settle_expired()
+    finally:
+        bus.stop()
+    recovered = DurableSettlementBus(path, scope="proof", domains=["weather"])
+    received = []
+    sink = type("Sink", (), {"on_settlement": lambda self, event: received.append(event)})()
+    recovered.subscribe(sink, subscriber_id="validator-outcome/v1")
+    try:
+        recovered.replay_pending()
+        assert len(received) == 1
+        assert received[0].weather_target == target
+        assert received[0].realized_source == source
+        assert received[0].realized_value == 85.0
+        assert tracker.position_quantity("TEST-01") == 2
+    finally:
+        recovered.stop()
+
+
+def test_durable_forecast_proof_survives_admission_restart(tmp_path, monkeypatch):
+    from sibyl.learning.durable_settlement import DurableSettlementBus
+
+    monkeypatch.chdir(tmp_path)
+    target = {"station_id": "KNYC", "metric": "daily_high"}
+    source = {"provider": "nws", "station_id": "KNYC", "final": True}
+    trader = _make_bare_trader("PaperMarketClient", "paper")
+    path = tmp_path / "forecast-proof.sqlite"
+    bus = DurableSettlementBus(path, scope="proof", domains=["weather"])
+    trader._settlement_bus = bus
+    sink = Mock()
+    bus.subscribe_measurement(sink, subscriber_id="forecast-ledger/v1")
+    trader._process_ledger_domain = lambda: "weather"
+    ledger = Mock()
+    ledger.open_forecast_rows_for_domain.return_value = [
+        {
+            "contract_id": "KXHIGHNY-26SEP16-T80",
+            "prediction_id": "wx-p1",
+            "model_id": "wx",
+            "model_version": 1,
+            "predicted_prob": 0.7,
+            "weather_target": target,
+        }
+    ]
+    trader._alpha_ledger = ledger
+    trader._pnl_tracker.open_position_ids = set()
+
+    class Batch(list):
+        provenance = {"KXHIGHNY-26SEP16-T80": {"realized_source": source}}
+
+    trader._contract_settler = lambda ids: Batch([("KXHIGHNY-26SEP16-T80", True, 85.0)])
+    try:
+        trader._settle_signal_forecasts()
+        ledger.mark_settled_forecasts.assert_not_called()
+        sink.on_settlement.assert_not_called()
+    finally:
+        bus.stop()
+    recovered = DurableSettlementBus(path, scope="proof", domains=["weather"])
+    received = []
+    recovered.subscribe_measurement(
+        type("Sink", (), {"on_settlement": lambda self, event: received.append(event)})(),
+        subscriber_id="forecast-ledger/v1",
+    )
+    try:
+        recovered.replay_pending()
+        assert len(received) == 1
+        assert received[0].weather_target == target
+        assert received[0].realized_source == source
+        assert received[0].realized_value == 85.0
+    finally:
+        recovered.stop()
 
 
 def test_durable_admission_failure_keeps_position_and_signal(tmp_path):

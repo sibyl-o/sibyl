@@ -82,6 +82,7 @@ class FakeDb:
         "settle_reason",
         "time_to_resolution_hours",
         "realized_value",  # ADR-021 #52-weather (DECISION 1)
+        "realized_source",
     )
 
     def __init__(self) -> None:
@@ -1618,7 +1619,7 @@ def test_mark_settled_forecasts_settles_all_open_rows_for_contract():
             q = query.strip()
             assert q.startswith("WITH upd AS")
             assert "settled_at IS NULL" in q and "COALESCE(is_backtest" in q
-            _outcome, _price, s_at, reason, rv, cid, mid, mv = params
+            _outcome, _price, s_at, reason, rv, _source, cid, mid, mv = params
             n = 0
             for r in self.rows:
                 if (

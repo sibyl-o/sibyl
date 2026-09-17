@@ -154,7 +154,13 @@ class DurableSettlementBus(SettlementBus):
                     current = json.loads(payload)
                     if any(
                         previous.get(name) != current.get(name)
-                        for name in ("outcome", "realized_pnl_cents", "realized_value")
+                        for name in (
+                            "outcome",
+                            "realized_pnl_cents",
+                            "realized_value",
+                            "weather_target",
+                            "realized_source",
+                        )
                     ):
                         raise ValueError("settlement identity conflict; original evidence retained")
                 inserted = self._sql.execute(

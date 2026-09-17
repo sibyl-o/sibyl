@@ -29,7 +29,7 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +128,10 @@ class SettlementEvent:
     # ``pg_event_bus._serialize_settlement`` / ``_deserialize_settlement`` or it
     # silently strips cross-process (the documented strike_type round-trip trap).
     quantity: int | None = None
+    # Immutable prediction target and separately fetched final scalar evidence.
+    # Optional for legacy/non-weather events; never infer historical geometry.
+    weather_target: dict[str, Any] | None = None
+    realized_source: dict[str, Any] | None = None
 
     @property
     def prob_yes(self) -> float | None:
@@ -790,6 +794,8 @@ class SettlementBus:
             # ADR-021 #52-weather: same asdict()-serializes-all trap —
             # read it back or a crash-restart strips the realized value.
             realized_value=ev.get("realized_value"),
+            weather_target=ev.get("weather_target"),
+            realized_source=ev.get("realized_source"),
             # WS-3: same trap — dropping it here would strip the fee
             # input on crash-restart replay.
             quantity=coerce_quantity(ev.get("quantity")),
