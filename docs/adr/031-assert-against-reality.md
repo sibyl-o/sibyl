@@ -45,28 +45,56 @@ nothing consulted.
 truth depends on the venue, not on our code.** These are first-class gates, run on a schedule
 against live data, and they fail loudly.
 
-They are distinguished from existing gates by what makes them fail:
+**Ordered by what they can IDENTIFY, not by what they cost.** An external review of an earlier
+draft of this ADR refuted its ordering, and the correction is the most important thing here.
 
-> A ratchet fails when **our code** moves. A reality-contact assertion fails when **the world**
-> moves — or when our reading of it was always wrong.
+**The anchoring precondition, which governs all four forms.** A form only carries information if
+its predict leg and its realize leg are anchored **independently**. If the ledger's outcome is
+computed by the same parser that priced the contract, calibration measures us against us and the
+partition identity is satisfied by construction. Every form below is void without this.
 
-Three forms, in descending order of strength:
+1. **Account reconciliation against the venue's own statement.** Positions, fills, cash and
+   realized P&L compared to the venue's record of the same. This is first because it is the
+   only form that sees **payoff** rather than **event**: a dropped contract multiplier, a side
+   routed backwards, an omitted fee and a mis-booked quantity are all invisible to every
+   event-shaped check, while the event, the probability and the settled bit are all perfect.
 
-1. **Structural identities the venue's own market design guarantees.** Strongest, because they
-   need no external fetch and survive a venue changing its parameters. Canonical example: a
-   Kalshi scalar ladder is a partition — one bottom tail, N interval buckets, one top tail,
-   exactly one settling YES — therefore **settled YES per (series, target date) sums to exactly
-   1**, and YES-rate across `≥ x` events is monotone in `x`. Under the geometry defect above,
-   neither holds. One query, and it would have fired from the first settled ladder.
+2. **Sampled agreement with the venue's record.** For settled contracts, compare our recorded
+   outcome, strike geometry, settlement source and station against the venue's
+   `strike_type` / `floor_strike` / `cap_strike` / `rules_primary`. Costs a fetch and is
+   rate-limited, and settled Kalshi markets rotate out after ~2–3 months — but it is the only
+   event-shaped form that can establish **identity**: which station, which series, which vintage.
 
-2. **Calibration bands.** Predicted probability versus realized frequency, per model, over a
-   **deduplicated** population. MLB's model claims 58.8% and delivers 44.8% over 125 distinct
-   games — a 14-point gap visible in month one, against a market that was off by 4.3.
+3. **Calibration bands.** Predicted probability versus realized frequency, per model, over a
+   **deduplicated** population, with the venue's implied probability reported alongside ours.
+   MLB's model claims 58.8% and delivers 44.8% over 125 distinct games, against a market off by
+   4.3. *Losing to the price you trade against is the signal.* Slow: CPI settles twelve times a
+   year and a ladder sharing one print is one observation, not N.
 
-3. **Sampled agreement with the venue's record.** For a sample of settled contracts, compare our
-   recorded outcome against the venue's. Weakest (costs a fetch, rate-limited, and settled
-   markets rotate out of the Kalshi API after ~2–3 months) but the only form that catches a
-   wrong *station* or a wrong *source*.
+4. **Structural identities the venue's market design guarantees.** Cheapest, and the weakest at
+   the thing this ADR is about. A Kalshi scalar ladder is a partition, so settled YES per
+   (series, target date) sums to 1 and YES-rate across `≥ x` is monotone in `x`. It catches a
+   **shape** error — a ladder settled as nested thresholds — from the first settled ladder.
+   It cannot catch a **binding** error: the identity is invariant under any bijection on the
+   event space, so a wrong station, a wrong CPI vintage, a uniform off-by-one strike parse and a
+   home/away swap all preserve it exactly. And with no external fetch it compares our code to
+   our own parser, which is the category of check that missed all seven defects. Treat it as a
+   fast parser-consistency test, never as evidence that we settled the venue's event.
+
+### What none of these can do
+
+All four are **retrospective**, so they are blind to the **unexercised branches of the settlement
+rule** — fallbacks, voids, ties, halts, source substitutions, revisions after cutoff. A wrong
+branch with zero historical firings passes every check until the day it fires, and then it fires
+correlated across the whole book.
+
+Concretely: the venue's weather rules name a primary station *and* a designated fallback; the
+scorer hard-codes the primary. Eleven months of partition, calibration and sample agreement, all
+green. Then an ice storm takes the ASOS offline, the venue settles from the fallback, and every
+contract on that date is scored against a different event — the day after every check passed.
+
+The countermeasure is not another statistic. It is reading `rules_primary` for the branches and
+pinning a fixture per branch, including the ones that have never fired.
 
 **A domain with no reality-contact assertion is not considered instrumented**, regardless of its
 test count.
@@ -74,14 +102,39 @@ test count.
 ## Consequences
 
 **Wanted.** A wrong event, a wrong station, a wrong side or a wrong unit becomes a failing check
-rather than a silent scoreboard row. The checks keep working when the venue changes its ladder,
-which a fixture pinned to today's labels does not. And they are cheap: form (1) is SQL against
-data we already store.
+rather than a silent scoreboard row.
 
-**Costs.** Form (3) needs venue fetches and a rate-limit budget, and cannot reach markets that
-have rotated out — for those the observer is the only archive. Form (2) needs enough settled
-volume to have power, and needs the deduplicated denominator: the MLB ledger holds 554 settled
-rows over **125 distinct contracts**, and the row-weighted number is meaningless.
+**Both CI and a timer, coupled by a reviewed fixture.** An earlier draft said these run on a timer
+"because they must fail when the world moves, not when our code moves." That is a false dichotomy:
+**all seven defects entered through code moves.** The architecture is therefore:
+
+- **Pin venue-derived fixtures into CI** — real `strike_type` / `floor_strike` / `cap_strike` /
+  `rules_primary` for canonical tickers per domain, captured from the venue and committed. A
+  commit that changes our reading of a contract fails against frozen truth, at merge time,
+  before anything trades.
+- **Run the timer to detect drift *from* that fixture**, which is what catches a venue redesign.
+- **A drift alarm means "go review the fixture", never "edit it until green."** Editing a check
+  to restore an identity re-freezes today's belief at higher confidence and manufactures a real
+  defect out of a false positive. Fixture refreshes get strategy-code-level review.
+
+**Costs.** Form (2) needs venue fetches and a rate-limit budget, and cannot reach markets that
+rotated out — for those our own observations are the only archive, and they are the contaminated
+ones. Form (3) needs enough settled volume for power and the **deduplicated** denominator: the
+MLB ledger holds 554 settled rows over **125 distinct contracts**, one appearing 55 times, so a
+row-weighted statistic there is meaningless. Contracts on the same underlying print are one
+observation, not N.
+
+**Three states, never two.** Every run reports **pass / fail / insufficient-or-stale evidence**,
+with coverage, distinct-contract count and freshness. A check that returns green on an empty
+sample, a failed fetch, or an off-season domain is worse than absent, because it converts
+"unknown" into "verified" — which is exactly what 34,000 green tests did. A stopped timer emits
+nothing and nothing reads as health, so absence-of-run alarms on its own.
+
+**Checks are read-only and must see quarantined rows.** If a check writes `quarantined`, and
+every read — *including the check's own next run* — carries `AND NOT COALESCE(quarantined,
+FALSE)`, then the check goes green by erasing its own evidence, over a history that is still
+poisoned. Reality-contact checks read **with flagged rows visible** and report exclusions;
+quarantine remains an operator action taken on what a check reports.
 
 **A failing reality-contact assertion is not automatically a code bug.** It may mean the venue
 changed. The response is to go read the venue, not to adjust the threshold until the check

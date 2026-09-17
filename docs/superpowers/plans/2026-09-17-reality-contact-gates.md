@@ -46,9 +46,35 @@ invalidates before merging, not after.
 
 ## Phase 1 — build the gates (the durable part)
 
+**Ordering corrected after an external consult on the ADR's premise.** The first draft ranked the
+partition identity strongest because it is cheapest. Four legs independently refuted that: the
+identity is invariant under any bijection on the event space, so a wrong station, wrong CPI
+vintage, uniform off-by-one strike parse or home/away swap all preserve it exactly — and with no
+external fetch it compares our code to our own parser, which is the category that missed all
+seven defects. Build in the order below, which is by **what each can identify**.
+
+**Precondition on all of them:** the predict leg and the realize leg must be anchored
+independently. If the ledger's outcome is computed by the parser that priced the contract,
+calibration measures us against us and the partition is satisfied by construction. Establish this
+per domain *before* writing any check, and write down which source anchors which leg.
+
+### 1.0 Account reconciliation — `scripts/check_venue_reconciliation.py`
+
+First, because it is the only form that sees **payoff** rather than **event**. All six consult
+legs agreed the dropped-multiplier defect (a 100-share option booking 100¢ instead of 10,000¢) is
+invisible to every event-shaped check — the event, the probability and the settled bit are all
+perfect while the money is wrong by 100×.
+
+- [ ] Reconcile positions, fills, cash and realized P&L against the venue's own statement.
+- [ ] **Acceptance:** must flag the multiplier defect on a replay of the affected options rows
+      before #2210 lands, and pass after. Same shape catches a side routed backwards or an
+      omitted fee.
+
 ### 1.1 Ladder partition — `scripts/check_ladder_partition.py`
 
-The strongest form: needs no venue fetch and survives the venue changing its parameters.
+Cheapest, and weakest at identity. Build it, but label it honestly: it is a parser-consistency
+test that catches a **shape** error (a ladder settled as nested thresholds), never a **binding**
+error. Do not let its green status stand for "we settled the venue's event."
 
 A Kalshi scalar ladder is a partition — one bottom tail, N interval buckets, one top tail, with
 exactly one settling YES. Therefore, per `(series, target_date)`:
@@ -89,7 +115,20 @@ Weakest and most expensive; the only form that catches a wrong station or source
 - [ ] **Acceptance:** run against `KXHIGHCHI` today; it must report the station as `CLIMDW` and
       the geometry as `between`, disagreeing with what the parser records.
 
-### 1.4 Make "not instrumented" visible
+### 1.4 Settlement-rule branch fixtures — the class all four forms miss
+
+Every form above is retrospective, so a branch of the settlement rule that has **never fired** is
+invisible to all of them until the day it fires, correlated across the whole book.
+
+- [ ] Read `rules_primary` per series and enumerate its branches: fallback source, void, tie,
+      halt, source substitution, revision after cutoff.
+- [ ] Pin a CI fixture per branch — **including the ones with zero historical firings**.
+- [ ] **Worked example to implement against:** the venue names a primary station *and* a
+      designated fallback; the scorer hard-codes the primary. Eleven months green, then an ice
+      storm takes the ASOS offline and the venue settles from the fallback.
+- [ ] This is the one item here that cannot be validated by a query against our own history.
+
+### 1.5 Make "not instrumented" visible
 
 - [ ] Extend `sibyl doctor` with a per-domain reality-contact column: which of the three
       assertions exist, when each last ran, and its verdict.
