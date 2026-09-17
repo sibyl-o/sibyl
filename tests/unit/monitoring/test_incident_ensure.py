@@ -131,10 +131,14 @@ def test_ensure_issue_d4_reopen_failure_falls_through_to_create() -> None:
     assert result == 200
 
 
-# ── (e) D4 operator_resolved → relates-to new issue ──────────────────────
+# ── (e) D4 operator_resolved → reopen (was: relates-to new issue) ────────
 
 
-def test_ensure_issue_d4_operator_resolved_creates_new_issue_with_relates() -> None:
+def test_ensure_issue_d4_operator_resolved_reopens_instead_of_creating() -> None:
+    """The D4 policy change: a hand-closed signature that recurs reopens the
+    SAME issue. Under locked D4 this created a new one linked ``Relates to
+    #5`` — which is how operator diligence generated backlog (28 duplicate
+    mints after an operator_resolved close, measured on the live PG)."""
     store = _store(
         most_recent_closed={"id": 0, "gh_issue_number": 5, "close_reason": "operator_resolved"}
     )
@@ -142,11 +146,31 @@ def test_ensure_issue_d4_operator_resolved_creates_new_issue_with_relates() -> N
 
     result = ensure_issue(client, store, 1, allow_create=True)
 
-    client.reopen.assert_not_called()
+    client.reopen.assert_called_once()
+    assert client.reopen.call_args[0][0] == 5
+    client.create_issue.assert_not_called()
+    store.set_gh_issue_number.assert_called_once_with(1, 5)
+    store.increment_reopen_count.assert_called_once_with(1)
+    assert result == 5
+
+
+def test_ensure_issue_d4_operator_resolved_reopen_failure_creates_with_relates() -> None:
+    """``Relates to #N`` survives as the FALLBACK, not the happy path: when the
+    prior issue cannot be reopened at all (deleted/transferred/locked), the
+    created issue still links back so the trail is not lost."""
+    store = _store(
+        most_recent_closed={"id": 0, "gh_issue_number": 5, "close_reason": "operator_resolved"}
+    )
+    client = _client(create_issue_number=300)
+    client.reopen.side_effect = GitHubError("issue deleted")
+
+    result = ensure_issue(client, store, 1, allow_create=True)
+
+    client.reopen.assert_called_once()
     client.create_issue.assert_called_once()
-    body = client.create_issue.call_args[0][1]
-    assert "Relates to #5" in body
+    assert "Relates to #5" in client.create_issue.call_args[0][1]
     store.set_gh_issue_number.assert_called_once_with(1, 300)
+    store.increment_reopen_count.assert_not_called()
     assert result == 300
 
 
@@ -291,31 +315,34 @@ def test_ensure_issue_default_blocks_create_when_no_candidate() -> None:
     store.set_gh_issue_number.assert_not_called()
 
 
-def test_ensure_issue_default_blocks_operator_resolved_relates_create() -> None:
-    """allow_create=False (default) + an operator_resolved prior: the
-    Relates-to issue needs a create, which is gated off -> None. No mutation
-    of any kind — repeating this call must be side-effect-free (see next
-    test)."""
+def test_ensure_issue_default_still_blocks_create_on_operator_resolved_reopen_failure() -> None:
+    """allow_create=False (default) + an operator_resolved prior whose reopen
+    FAILS: the Relates-to issue needs a create, which is gated off -> None.
+    Reaching the reopen no longer means reaching the create."""
     store = _store(
         most_recent_closed={"id": 0, "gh_issue_number": 5, "close_reason": "operator_resolved"}
     )
     client = _client()
+    client.reopen.side_effect = GitHubError("issue deleted")
 
     result = ensure_issue(client, store, 1)
 
     assert result is None
     client.create_issue.assert_not_called()
-    client.reopen.assert_not_called()
     store.set_gh_issue_number.assert_not_called()
 
 
-def test_ensure_issue_repeated_gated_calls_on_operator_resolved_are_pure() -> None:
-    """Repeated allow_create=False calls against an operator_resolved D4
-    prior must produce ZERO GitHub or PG mutations on EITHER call — proves
-    the operator_resolved branch (a local `relates = prior_number`
-    assignment) has no repeatable side effect above the gate. Spec
-    docs/superpowers/specs/2026-07-26-incident-sweep-only-create-design.md
-    §5.1's invariant."""
+def test_ensure_issue_repeated_gated_calls_on_operator_resolved_are_idempotent() -> None:
+    """Repeated allow_create=False calls against an operator_resolved D4 prior
+    must never CREATE, and must be idempotent in what they do mutate — the
+    invariant above the create gate is "pure or idempotent-only", not "pure"
+    (spec docs/superpowers/specs/2026-07-26-incident-sweep-only-create-design.md
+    §5.1). The operator_resolved branch now reopens, exactly as the
+    auto_resolved branch already did: reopening an already-open issue
+    short-circuits to success in ``GitHubClient._run_idempotent_or_retry``, and
+    the first call stamps ``gh_issue_number`` so a real store returns at the top
+    of ``ensure_issue`` on the second. The MagicMock store here has no such
+    memory, which is why the reopen is asserted twice rather than once."""
     store = _store(
         most_recent_closed={"id": 0, "gh_issue_number": 5, "close_reason": "operator_resolved"}
     )
@@ -324,13 +351,13 @@ def test_ensure_issue_repeated_gated_calls_on_operator_resolved_are_pure() -> No
     first = ensure_issue(client, store, 1)
     second = ensure_issue(client, store, 1)
 
-    assert first is None
-    assert second is None
+    assert first == 5
+    assert second == 5
     client.create_issue.assert_not_called()
-    client.reopen.assert_not_called()
     client.comment.assert_not_called()
-    store.set_gh_issue_number.assert_not_called()
-    store.increment_reopen_count.assert_not_called()
+    assert client.reopen.call_count == 2
+    assert {c[0][0] for c in client.reopen.call_args_list} == {5}
+    assert store.set_gh_issue_number.call_args_list == [((1, 5),), ((1, 5),)]
 
 
 if __name__ == "__main__":
