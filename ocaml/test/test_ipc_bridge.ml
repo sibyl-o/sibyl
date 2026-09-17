@@ -97,6 +97,17 @@ let test_write_read_halt () =
   | Ok None -> Alcotest.fail "expected Some halt"
   | Error e -> Alcotest.fail e
 
+let test_restart_preserves_aged_halt () =
+  let bridge = make_bridge () in
+  Result.ok_or_failwith (Sibyl_ipc.Bridge.write_halt bridge ~reason:"persistent drawdown stop");
+  Core_unix.utimes (bridge.base_dir ^/ "halt.json") ~access:1.0 ~modif:1.0;
+  let restarted = Sibyl_ipc.Bridge.create ~base_dir:bridge.base_dir () in
+  match Sibyl_ipc.Bridge.read_halt restarted with
+  | Ok (Some halt) ->
+    Alcotest.(check bool) "halt survives restart cleanup" true halt.halted;
+    Alcotest.(check string) "cause survives" "persistent drawdown stop" halt.reason
+  | _ -> Alcotest.fail "restart cleanup erased persistent halt"
+
 (* ── Test 6: Clear halt ──────────────────────── *)
 
 let test_clear_halt () =
@@ -425,6 +436,38 @@ let test_read_regime_valid () =
   | Ok None -> Alcotest.fail "expected Some"
   | Error e -> Alcotest.fail e
 
+let test_simultaneous_atomic_writes () =
+  let base_dir = tmp_base () in
+  let path = base_dir ^/ "race.json" in
+  let payloads = List.init 8 ~f:(fun i ->
+    Yojson.Safe.to_string (`Assoc ["writer", `Int i; "payload", `String (String.make 65536 (Char.of_int_exn (65+i)))])) in
+  Result.ok_or_failwith (Sibyl_ipc.Bridge.atomic_write ~path ~content:(List.hd_exn payloads));
+  let ready = Stdlib.Atomic.make 0 in
+  let domains = List.map payloads ~f:(fun content -> Stdlib.Domain.spawn (fun () ->
+    Stdlib.Atomic.incr ready;
+    while Stdlib.Atomic.get ready < 8 do Stdlib.Domain.cpu_relax () done;
+    let failures = ref 0 in
+    for _j = 1 to 40 do
+      (match Sibyl_ipc.Bridge.atomic_write ~path ~content with
+       | Error _ -> Int.incr failures | Ok () -> ());
+      let observed = In_channel.read_all path in
+      if not (List.mem payloads observed ~equal:String.equal) then Int.incr failures
+    done;
+    !failures)) in
+  let failures = List.sum (module Int) domains ~f:Stdlib.Domain.join in
+  Alcotest.(check int) "all writes and reads are complete" 0 failures;
+  Alcotest.(check (list string)) "no abandoned staging files" ["race.json"]
+    (Sys_unix.ls_dir base_dir |> List.sort ~compare:String.compare)
+
+let test_failed_atomic_write_cleans_staging () =
+  let base_dir = tmp_base () in
+  let destination = base_dir ^/ "directory" in
+  Core_unix.mkdir destination;
+  (match Sibyl_ipc.Bridge.atomic_write ~path:destination ~content:"cannot replace directory" with
+   | Error _ -> () | Ok () -> Alcotest.fail "expected rename failure");
+  Alcotest.(check (list string)) "only original destination remains" ["directory"]
+    (Sys_unix.ls_dir base_dir |> List.sort ~compare:String.compare)
+
 (* ── Test 23: Read regime corrupt → Error ───── *)
 
 let test_read_regime_corrupt () =
@@ -663,6 +706,7 @@ let () =
       , [ Alcotest.test_case "write_read" `Quick test_write_read_halt
         ; Alcotest.test_case "clear" `Quick test_clear_halt
         ; Alcotest.test_case "missing" `Quick test_read_halt_missing
+        ; Alcotest.test_case "restart_preserves_aged" `Quick test_restart_preserves_aged_halt
         ] )
     ; ( "signals"
       , [ Alcotest.test_case "write_read" `Quick test_write_read_signals
@@ -696,6 +740,8 @@ let () =
     ; ( "edge"
       , [ Alcotest.test_case "corrupt_json" `Quick test_corrupt_json_handled
         ; Alcotest.test_case "concurrent" `Quick test_concurrent_writes_safe
+        ; Alcotest.test_case "simultaneous_atomic" `Quick test_simultaneous_atomic_writes
+        ; Alcotest.test_case "failed_atomic_cleanup" `Quick test_failed_atomic_write_cleans_staging
         ] )
     ; ( "security"
       , [ Alcotest.test_case "symlink_rejected" `Quick test_symlink_rejected

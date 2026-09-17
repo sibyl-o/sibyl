@@ -14,6 +14,27 @@ type t =
 
 let default_base_dir = "/tmp/sibyl-dx"
 
+(** Publish a complete snapshot using exclusive private staging in its destination
+    directory. Concurrent writers retain last-rename-wins semantics; this does not
+    serialize a read-modify-write operation such as the shared heartbeat update.
+    Cleanup only this call's temporary file, including on a failed rename. *)
+let atomic_write ~path ~content =
+  try
+    Core_unix.mkdir_p ~perm:0o700 (Filename.dirname path);
+    let tmp_path, fd = Core_unix.mkstemp (path ^ ".tmp.") in
+    let channel = Core_unix.out_channel_of_descr fd in
+    Exn.protect
+      ~f:(fun () ->
+        Out_channel.output_string channel content;
+        Out_channel.close channel;
+        Core_unix.rename ~src:tmp_path ~dst:path)
+      ~finally:(fun () ->
+        Out_channel.close_no_err channel;
+        try Core_unix.unlink tmp_path with _ -> ());
+    Ok ()
+  with
+  | exn -> Error (sprintf "atomic write to %s failed: %s" path (Exn.to_string exn))
+
 (** Create bridge, ensuring base_dir exists.
     Security: rejects symlinks and enforces owner-only (0o700) permissions. *)
 let rec create ?(base_dir = default_base_dir) () =
@@ -46,14 +67,10 @@ let rec create ?(base_dir = default_base_dir) () =
   cleanup_stale ~base_dir ~max_age_s:300.0;
   let t = { base_dir; source = "dx" } in
   (* Publish schema versions so Python readers can detect mismatches *)
-  (try
-     let content = Schema_versions.to_json_string () in
-     let tmp_path = base_dir ^/ "schema_versions.json.tmp" in
-     Out_channel.write_all tmp_path ~data:content;
-     Core_unix.rename ~src:tmp_path ~dst:(base_dir ^/ "schema_versions.json")
-   with exn ->
-     eprintf "IPC init: failed to write schema_versions.json: %s\n%!"
-       (Exn.to_string exn));
+  (match atomic_write ~path:(base_dir ^/ "schema_versions.json")
+           ~content:(Schema_versions.to_json_string ()) with
+   | Ok () -> ()
+   | Error error -> eprintf "IPC init: %s\n%!" error);
   t
 
 (* ── Stale file cleanup ──────────────────────── *)
@@ -67,15 +84,15 @@ let rec create ?(base_dir = default_base_dir) () =
     delete an `order_request.json` that OCaml had just written but Python
     hadn't processed, causing silent order loss.
 
-    Files without a "source" field fall through to mtime-only cleanup
-    (safe default — bounds memory). *)
+    A halt is durable stop state, never a freshness lease: only explicit
+    recovery may clear halt.json. Files without confirmed ownership remain. *)
 and cleanup_stale ~base_dir ~max_age_s =
   let my_source = "dx" in
   try
     let now = Time_float.now () in
     let entries = Sys_unix.ls_dir base_dir in
     List.iter entries ~f:(fun name ->
-      if String.is_suffix name ~suffix:".json" then begin
+      if String.is_suffix name ~suffix:".json" && not (String.equal name "halt.json") then begin
         let path = base_dir ^/ name in
         try
           let st = Core_unix.stat path in
@@ -124,26 +141,6 @@ let path_of t filename = t.base_dir ^/ filename
 let now_iso () =
   let now = Time_float.now () in
   Time_float.to_string_iso8601_basic now ~zone:Time_float.Zone.utc
-
-(** Atomic write: write to .tmp, then rename.
-    Self-heals a wiped IPC dir: recreates the parent directory first (e.g.
-    tmpfs /tmp/sibyl-dx cleared by a reboot or an external `rm -rf`) so every
-    engine-owned write (heartbeat/halt/greeks/vol_regime/…) recovers on its
-    own instead of erroring forever until the directory is manually restored.
-    Recreated at ~perm:0o700 to match the tightened perms Bridge.create sets,
-    so a self-healed dir does not inherit a looser process umask (the dir holds
-    position/PnL state on a shared /tmp).
-    The mkdir stays inside the try so a failure (e.g. permissions) becomes a
-    returned Error, never a raise. *)
-let atomic_write ~path ~content =
-  try
-    Core_unix.mkdir_p ~perm:0o700 (Filename.dirname path);
-    let tmp_path = path ^ ".tmp" in
-    Out_channel.write_all tmp_path ~data:content;
-    Core_unix.rename ~src:tmp_path ~dst:path;
-    Ok ()
-  with
-  | exn -> Error (sprintf "atomic write to %s failed: %s" path (Exn.to_string exn))
 
 (** Read and parse JSON from file. Returns None if missing, Error on corrupt.
     Retries once on ENOENT to handle TOCTOU race with atomic writes
