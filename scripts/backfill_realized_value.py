@@ -321,6 +321,12 @@ def _settled_yes(outcome: Any) -> bool:
     enough paths that the string forms are accepted. It lives here because the tie path
     and the generic path each had their own copy, and two implementations of one
     predicate is precisely the drift `_record_tie` was written to eliminate.
+
+    CALLERS MUST ``None``-CHECK FIRST. ``_settled_yes(None)`` returns False rather than
+    raising, so an unguarded caller would read a missing outcome as "settled NO" — a
+    fabricated verdict, which is the exact failure class this script exists to catch.
+    Both current call sites bucket ``outcome is None`` as ``outcome_null`` before
+    reaching here.
     """
     return str(outcome).lower() in ("t", "true", "1", "yes")
 
@@ -678,9 +684,14 @@ def main(argv: list[str] | None = None) -> int:
                                     f"{pred_id!r}; the primary key is not unique"
                                 )
             except Exception as exc:  # noqa: BLE001
-                # The transaction rolled back, so the ledger is clean -- but without this the
-                # run died with a bare traceback: no BROKEN line, no JSON record, and exit 1
-                # only by interpreter accident rather than by contract.
+                # Without this the run died with a bare traceback: no BROKEN line, no JSON
+                # record, and exit 1 only by interpreter accident rather than by contract.
+                #
+                # "Rolled back" is true for every exception raised INSIDE the block. If the
+                # commit itself failed (connection dropped mid-commit) the server-side state
+                # is ambiguous and no local rollback changes that -- but every write is
+                # `IS NULL`-guarded and rowcount-verified per row, so a rerun converges
+                # either way. That is why this is exit 1 and not a recovery path.
                 print(
                     f"BROKEN: apply failed, transaction rolled back — {type(exc).__name__}: {exc}",
                     file=sys.stderr,
@@ -688,11 +699,11 @@ def main(argv: list[str] | None = None) -> int:
                 _dump_json(args.json_out, results)
                 return 1
         # A tripwire, not a proof. Every iteration increments exactly one counter or
-        # raises, so as written this can only fire if the loop above is later edited to
-        # skip a row -- it does NOT catch an unconditional `total_written += 1`, which
-        # still sums to len(pending_rows). The real guards are the rowcount>1 RuntimeError
-        # above and the `of m attempted` in the line below, which puts the denominator on
-        # screen where a wrong numerator is visible.
+        # raises, so as written it can only fire if the loop above is later edited to skip
+        # or double-count a row. It does NOT catch an unconditional `total_written += 1`:
+        # that still sums to len(pending_rows), and the printed line still reads "WROTE 5
+        # of 5 attempted", so the denominator does not expose it either. The only real
+        # guard against a miscounted write is the rowcount>1 RuntimeError above.
         if total_written + total_skipped != len(pending_rows):
             print(
                 f"BROKEN: apply accounting does not close — {total_written} written + "

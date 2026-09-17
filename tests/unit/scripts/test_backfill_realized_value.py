@@ -437,3 +437,93 @@ def test_an_incomplete_run_still_writes_its_resolved_rows_and_still_exits_one(mo
     )
     assert rc == 1
     assert db.executed == [(1.0, "p1")], "resolved rows are still correct and must land"
+
+
+# ── pinning the two fixes that round 4 found were unpinned ─────────────────────
+#
+# All three legs independently named the same residual: the substantive fixes in the
+# last commit live in the only two regions with no behavioural coverage, so a careless
+# revert reintroduces both with zero signal.
+#   * `repr(data)` -> `sorted(data)` in the ESPN guard: the guard crashes on exactly the
+#     payload it exists to catch (dicts are unorderable, TypeError is not in the except
+#     tuple), and every test still passes
+#   * delete the apply-failure try/except: the run dies with a bare traceback again
+
+
+class _FakeResp:
+    def __init__(self, payload: bytes):
+        self._payload = payload
+
+    def read(self):
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+
+def test_a_top_level_json_array_becomes_fetch_failed_not_a_traceback(monkeypatch):
+    """The payload shape this guard exists for must not kill the run.
+
+    A JSON array of event OBJECTS is the realistic malformed shape, and it is the one
+    that breaks `sorted()` — dicts are unorderable, so the guard's own error message
+    raises TypeError, which is not in the except tuple.
+    """
+    import json as _json
+    import urllib.request as _ur
+
+    body = _json.dumps([{"id": "1"}, {"id": "2"}]).encode()
+    monkeypatch.setattr(_ur, "urlopen", lambda *a, **k: _FakeResp(body))
+    sb = mod._EspnScoreboard(pause=0.0)
+
+    got = sb.games_on("2026-09-13")  # must NOT raise
+
+    assert got is None, "a malformed payload is 'we do not know', not 'no games'"
+    assert sb.errors and "2026-09-13" in sb.errors[0]
+    assert sb.find("2026-09-13", "TB", "CIN")[0] == "fetch_failed"
+
+
+def test_a_well_formed_empty_day_is_an_absence_not_a_failure(monkeypatch):
+    """The other side of the same guard: `events: []` is a truthful answer."""
+    import json as _json
+    import urllib.request as _ur
+
+    monkeypatch.setattr(
+        _ur, "urlopen", lambda *a, **k: _FakeResp(_json.dumps({"events": []}).encode())
+    )
+    sb = mod._EspnScoreboard(pause=0.0)
+
+    assert sb.games_on("2026-09-13") == []
+    assert sb.errors == []
+    assert sb.find("2026-09-13", "TB", "CIN")[0] == "not_found"
+
+
+class _ExplodingDB(_RecordingDB):
+    """A DB whose transaction blows up mid-apply."""
+
+    def transaction(self):
+        raise RuntimeError("connection reset mid-apply")
+
+
+def test_an_apply_failure_exits_one_with_a_record_not_a_traceback(monkeypatch, tmp_path):
+    """Pins the try/except: BROKEN on stderr, JSON written, exit 1 — by contract.
+
+    Without the handler the run died with a bare traceback: no BROKEN line, no record,
+    and exit 1 only by interpreter accident.
+    """
+    import sibyl.db as sibyl_db
+
+    db = _ExplodingDB()
+    monkeypatch.setattr(sibyl_db.SibylDatabase, "from_env", classmethod(lambda cls: db))
+    counts = {"settled": 1, "resolved": 1, "agree": 1}
+    monkeypatch.setattr(
+        mod, "_process_domain", lambda *a, **k: _result(counts=counts, updates=[(1.0, "p1")])
+    )
+    out = tmp_path / "run.json"
+
+    rc = mod.main(["--domain", "nfl", "--apply", "--json", str(out)])
+
+    assert rc == 1
+    assert out.exists(), "a run that failed mid-apply is the one whose record matters most"
