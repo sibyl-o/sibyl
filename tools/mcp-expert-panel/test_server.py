@@ -383,15 +383,22 @@ def test_mistral_extra_is_locally_correct_not_merely_incidentally_safe(effort):
     assert server._mistral_extra("mistral-medium-3.5", effort) is None
 
 
-def test_dropping_the_mistral_cap_row_does_not_unnormalise_it():
+def test_dropping_the_mistral_cap_row_does_not_unnormalise_it(monkeypatch):
     # The refutation, pinned, so the corrected sentence in _mistral_extra's docstring cannot
     # drift back to the false one: normalisation is a property of CALLING _cap_effort, which
     # happens before the provider lookup, not of membership in _EFFORT_CAP.
-    with_row = server._cap_effort("Mistral", "  OFF ")
-    without_row = {k: v for k, v in server._EFFORT_CAP.items() if k != "Mistral"}
-    assert with_row == "off"
-    assert server._EFFORT_RANK.get("off") == 0
-    assert "Mistral" not in without_row
+    #
+    # The first draft of THIS test was itself a tautology — it built the row-less dict and
+    # then asserted only that "Mistral" was absent from it, never calling _cap_effort without
+    # the row. It would have passed with the claim true or false. Actually remove the row.
+    assert server._cap_effort("Mistral", "  OFF ") == "off"  # with the cap
+    monkeypatch.setattr(
+        server, "_EFFORT_CAP", {k: v for k, v in server._EFFORT_CAP.items() if k != "Mistral"}
+    )
+    assert "Mistral" not in server._EFFORT_CAP
+    assert server._cap_effort("Mistral", "  OFF ") == "off"  # and without it
+    assert server._cap_effort("Mistral", "MAX") == "max"  # the ceiling is what went, not this
+    assert server._mistral_extra("mistral-medium-3.5", "  OFF ") is None
 
 
 @pytest.mark.parametrize(
@@ -432,7 +439,10 @@ def test_grok_extra_pins_every_semantic_effort(effort, wire):
     assert server._grok_extra("grok-4.6", effort) == {"reasoning_effort": wire}
 
 
-@pytest.mark.parametrize("model", ["gemini-3.1-pro-preview", "gemini-3.1-flash-preview"])
+# The second id is an UNPROBED placeholder, present only to prove the branch is chosen by
+# generation rather than by the one model id the probe used. It is deliberately not added to
+# any gate: nothing here claims it exists.
+@pytest.mark.parametrize("model", ["gemini-3.1-pro-preview", "gemini-9.9-unprobed"])
 @pytest.mark.parametrize(
     ("effort", "level"),
     [
