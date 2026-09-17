@@ -2783,6 +2783,40 @@ def _restore_checkpoint(
                     peak_equity_cents=plan.peak_equity_cents,
                     max_drawdown_pct=plan.max_drawdown_pct,
                 )
+            else:
+                logger.critical(
+                    "Checkpoint baseline desync: the kill switch REFUSED the rebase the "
+                    "plan approved (it latched between restore and rebase). Drawdown "
+                    "monitor left on the restored scale so the two gates cannot diverge."
+                )
+
+        # "The ladder will trip if the loss is real" has to be true NOW, not one
+        # poll cycle from now. `LiveTrader._poll_cycle` calls
+        # `_process_cycle_signals` (and `_handle_market_data`) BEFORE its
+        # mark-to-market `update_equity`, so cycle 1's signals are checked
+        # against whatever the checkpoint restored. On a refusal that is, by
+        # construction, an equity the book no longer has. Evaluate the gates
+        # against the reconciled equity here, while the desync is in hand.
+        #
+        # Scoped to `plan is not None` deliberately: with no desync the snapshot
+        # already agrees with the ledger to within a percent, so there is no
+        # window worth closing and every other book's boot is unchanged.
+        if plan is not None:
+            boot_event = risk_mgr.kill_switch.update_equity(
+                plan.ledger_equity_cents,
+                positions_open=len(pnl_tracker.open_position_ids),
+            )
+            drawdown_monitor.record_equity(plan.ledger_equity_cents)
+            if boot_event is not None:
+                logger.critical(
+                    "Kill switch tripped on the reconciled boot equity: %s "
+                    "(value=%s, threshold=%s, equity=$%.2f). The desync was %s.",
+                    boot_event.reason,
+                    format_trigger_metric(boot_event.reason, boot_event.trigger_value),
+                    format_trigger_metric(boot_event.reason, boot_event.threshold),
+                    plan.ledger_equity_cents / 100,
+                    plan.reason,
+                )
 
         # Restore tracked orders from checkpoint
         if aux.get("tracked_orders"):

@@ -198,10 +198,13 @@ class TestMultiDayBleedTripsTheDrawdownGate:
         # ... and so did the day anchor, which the old guard also moved down.
         assert ks.status()["day_start_equity_cents"] == 3085
 
-        event = ks.update_equity(1684)
-        assert event is not None, "a 45% hole must halt a book with a 5%/10% ladder"
-        assert event.reason == "daily_loss"
-        assert event.trigger_value == pytest.approx((3085 - 1684) / 3085, rel=1e-9)
+        # And the boot itself halts the book — the guard now evaluates the
+        # ladder against the reconciled equity instead of leaving it for the
+        # first poll cycle, which runs check_signal BEFORE its update_equity.
+        assert ks.is_triggered is True
+        assert ks.last_trigger_reason == "daily_loss"
+        assert ks.status()["current_equity_cents"] == 1684
+        assert ks.status()["drawdown_pct"] == pytest.approx((3085 - 1684) / 3085, abs=1e-4)
 
     def test_a_bleed_inside_the_daily_budget_still_trips_the_drawdown_gate(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -247,11 +250,10 @@ class TestMultiDayBleedTripsTheDrawdownGate:
             ks = risk_mgr.kill_switch
             seen_peaks.append(ks.status()["peak_equity_cents"])
             snapshot_peak = ks.status()["peak_equity_cents"]
-            event = ks.update_equity(equity)
-            if event is not None:
+            if ks.is_triggered:
                 tripped_on_day = day
-                assert event.reason == "drawdown", "the daily budget was never breached"
-                assert event.trigger_value >= MLB_MAX_DRAWDOWN_PCT
+                assert ks.last_trigger_reason == "drawdown", "the daily budget held"
+                assert ks.status()["drawdown_pct"] >= MLB_MAX_DRAWDOWN_PCT
                 assert monitor.max_drawdown_pct > 0.0
                 break
 
@@ -297,11 +299,10 @@ class TestMultiDayBleedTripsTheDrawdownGate:
             peaks.append(ks.status()["peak_equity_cents"])
             assert ks.status()["peak_equity_cents"] == snap
             assert monitor.peak_equity_cents == snap
-            assert ks.update_equity(ledger) is not None
-            # A refusal mutates nothing, so the monitor still carries the
-            # checkpoint's own (zero) max drawdown — it learns the real one the
-            # moment the trader records the true equity against the held peak.
-            monitor.record_equity(ledger)
+            # Halted at boot, before a single signal is evaluated.
+            assert ks.is_triggered is True
+            # The guard's own record_equity teaches the monitor the real
+            # drawdown against the HELD peak — no later mark needed.
             assert monitor.max_drawdown_pct == pytest.approx((snap - ledger) / snap)
 
         # Every boot kept the restored peak; none adopted the smaller ledger.
@@ -439,9 +440,10 @@ class TestAGenuineDesyncStillBehavesSanely:
     ) -> None:
         """The case the guard was written for, in the only direction that is safe.
 
-        A fold that RECOVERS equity the snapshot lost track of tightens both
-        gates: the day-start anchor rises to the ledger and the peak rises with
-        it. No phantom trip, and nothing measured got smaller.
+        A fold that RECOVERS equity the snapshot lost track of: the peak is
+        held, nothing measured gets smaller, and the stale day key (2026-06-04)
+        has rolled, so the day anchor legitimately re-anchors to the ledger.
+        No phantom trip.
         """
         _tracker, risk_mgr, monitor = _boot(
             tmp_path,
@@ -469,10 +471,86 @@ class TestAGenuineDesyncStillBehavesSanely:
         assert status["current_equity_cents"] == 1_574_265
         assert status["day_start_equity_cents"] == 1_574_265
         assert status["peak_equity_cents"] == 1_577_165  # held, not lowered
+        # The day key is this book's own, re-stamped on the roll (ADR-029).
+        assert ks.snapshot_state()["current_day"] == ks._day_key()
         assert monitor.peak_equity_cents == 1_577_165
         assert monitor.max_drawdown_pct == pytest.approx(0.36595)
         # And the re-anchored day means no phantom daily_loss trip.
         assert ks.update_equity(1_574_265) is None
+        assert ks.is_triggered is False
+
+    def test_an_upward_rebase_does_not_forgive_the_same_day_loss(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Panel finding, 5 of 5 legs; confirmed by run before it was fixed.
+
+        An UPWARD desync (ledger $940 > snapshot $900) is applied — but the
+        book started TODAY at $1,000, so it is 6% down against a 5% limit and
+        the 10% drawdown gate is too far away to catch it. Re-anchoring the day
+        to $940 forgave the whole 6%. The day anchor now only moves on a real
+        roll of this book's civil day.
+        """
+        probe = KillSwitch(initial_equity_cents=100_000, domain="mlb")
+        today = probe._day_key()  # THIS book's civil day, right now
+        _tracker, risk_mgr, _monitor = _boot(
+            tmp_path,
+            monkeypatch,
+            kill_switch={
+                "triggered": False,
+                "trigger_reason": None,
+                "peak_equity_cents": 100_000,
+                "current_equity_cents": 90_000,  # snapshot, stale-low
+                "day_start_equity_cents": 100_000,  # opened today at $1,000
+                "current_day": today,  # SAME civil day — no roll
+                "consecutive_errors": 0,
+            },
+            drawdown={
+                "peak_equity_cents": 100_000,
+                "current_equity_cents": 90_000,
+                "max_drawdown_pct": 0.10,
+                "last_day_equity": 100_000,
+            },
+            initial_equity_cents=100_000,
+            realized_pnl_cents=94_000 - 100_000,  # ledger $940 — UPWARD desync
+        )
+        ks = risk_mgr.kill_switch
+        assert ks.status()["day_start_equity_cents"] == 100_000, "the loss was forgiven"
+        assert ks.snapshot_state()["current_day"] == today
+        # 6% against a 5% budget, and the drawdown gate (10%) cannot see it.
+        assert ks.is_triggered is True
+        assert ks.last_trigger_reason == "daily_loss"
+
+    def test_the_apply_path_actually_rebases_the_drawdown_monitor(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Panel finding (two legs): deleting the monitor's rebase call from
+        ``_restore_checkpoint`` left the whole suite green, because the only
+        apply-path boot case restored a monitor whose values already equalled
+        the plan's. Here the drawdown snapshot is ABSENT, so the monitor boots
+        at bankroll and only the rebase can move it.
+        """
+        _tracker, risk_mgr, monitor = _boot(
+            tmp_path,
+            monkeypatch,
+            kill_switch={
+                "triggered": False,
+                "trigger_reason": None,
+                "peak_equity_cents": 1_577_165,
+                "current_equity_cents": 1_000_000,
+                "day_start_equity_cents": 1_000_000,
+                "current_day": "2026-06-04@KALSHI_ET",
+                "consecutive_errors": 0,
+            },
+            drawdown=None,  # no monitor snapshot at all
+            initial_equity_cents=1_000_000,
+            realized_pnl_cents=574_265,
+        )
+        assert risk_mgr.kill_switch.status()["peak_equity_cents"] == 1_577_165
+        # Only rebase_baseline_scale can carry the kill switch's peak across.
+        assert monitor.peak_equity_cents == 1_577_165
+        assert monitor.current_equity_cents == 1_574_265
+        assert monitor._last_day_equity == 1_574_265
+        assert monitor.max_drawdown_pct == pytest.approx((1_577_165 - 1_574_265) / 1_577_165)
 
     def test_live_mode_is_never_rebased_at_all(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -566,6 +644,41 @@ class TestLedgerBaselineRebasePlan:
         assert plan.apply is False
         assert plan.reason == "latched_halt"
 
+    def test_a_latched_downward_desync_reports_the_halt_not_the_direction(self) -> None:
+        """Both branches refuse, so ``apply`` cannot tell them apart — but
+        ``reason`` is what the operator and the alert routing read, and the
+        latch is the more actionable fact. Swapping the branch order was a
+        surviving mutation until this assertion existed.
+        """
+        plan = self._plan(1684, kill_switch={"triggered": True})
+        assert plan is not None
+        assert plan.apply is False
+        assert plan.reason == "latched_halt"
+
+    def test_the_tolerance_is_one_percent_not_ten(self) -> None:
+        """A 2% downward gap is a desync and must be refused. The only other
+        tolerance case is a 0.5% no-op, and every refusal case is a >40% gap —
+        so widening ``// 100`` to ``// 10`` survived them all.
+        """
+        plan = _ledger_baseline_rebase_plan(
+            paper=True,
+            ledger_equity_cents=980_000,
+            kill_switch_snapshot={
+                "current_equity_cents": 1_000_000,
+                "peak_equity_cents": 1_000_000,
+            },
+            drawdown_snapshot=None,
+        )
+        assert plan is not None, "a 2% gap must be detected"
+        assert plan.apply is False
+        assert plan.reason == "would_loosen"
+
+    def test_live_mode_is_none_in_the_upward_direction_too(self) -> None:
+        """Both live cases were downward, so 'refuses downward' and 'never
+        rebases' were indistinguishable.
+        """
+        assert self._plan(9999, paper=False) is None
+
     def test_upward_desync_applies_with_a_monotone_peak(self) -> None:
         plan = self._plan(9999)
         assert plan is not None
@@ -645,7 +758,9 @@ class TestPrimitivesAreMonotone:
             is True
         )
         assert ks.status()["peak_equity_cents"] == max(3085, proposed_peak)
-        assert ks.status()["day_start_equity_cents"] == 1684
+        # The constructor already stamped TODAY, so no roll happened and the
+        # loss budget keeps its anchor (panel finding, 5/5 legs).
+        assert ks.status()["day_start_equity_cents"] == 3085
 
     def test_kill_switch_rebase_keeps_the_book_basis_day_key(self) -> None:
         # ADR-029 / #2163: the day key must name the calendar it came from.
@@ -662,17 +777,33 @@ class TestPrimitivesAreMonotone:
 
     @pytest.mark.parametrize("proposed_max_dd", [0.0, 0.05, 0.102, 0.99])
     def test_monitor_max_drawdown_never_shrinks(self, proposed_max_dd: float) -> None:
+        """The fixture must let the monitor's OWN max dominate, or the test does
+        not pin the property it is named for.
+
+        The first version recorded 3085 -> 2900 (6.0%), which the implied
+        drawdown (45.4%) dominates for every parameter — so dropping
+        ``self._max_drawdown_pct`` from the max() left the whole suite green.
+        Here the monitor carries 67.6% from a deeper trough it has since
+        recovered from, which nothing else in the call can reach.
+        """
         monitor = DrawdownMonitor(initial_equity_cents=3085)
-        monitor.record_equity(2900)  # ~6% recorded
+        monitor.record_equity(1000)  # 67.6% — the worst this book ever was
+        monitor.record_equity(3200)  # recovered to a NEW peak
         recorded = monitor.max_drawdown_pct
+        assert recorded == pytest.approx((3085 - 1000) / 3085)
         monitor.rebase_baseline_scale(
-            current_equity_cents=1684,
-            peak_equity_cents=1684,
+            current_equity_cents=3100,
+            peak_equity_cents=3100,
             max_drawdown_pct=proposed_max_dd,
         )
-        assert monitor.peak_equity_cents == 3085
-        implied = (3085 - 1684) / 3085
+        assert monitor.peak_equity_cents == 3200
+        implied = (3200 - 3100) / 3200
+        assert implied < recorded, "fixture must let the monitor's own max dominate"
         assert monitor.max_drawdown_pct == pytest.approx(max(proposed_max_dd, recorded, implied))
+        # Secondary state the rebase owns (unasserted until the panel asked).
+        assert monitor.current_equity_cents == 3100
+        assert monitor._last_day_equity == 3100
+        assert monitor._trough_equity_cents <= 3100
 
     def test_monitor_rebase_rejects_non_positive(self) -> None:
         monitor = DrawdownMonitor(initial_equity_cents=3085)

@@ -726,10 +726,22 @@ class KillSwitch:
            guard's predicate fire. Clearing the trip from that signal is a loop
            that erases its own evidence — observed 2026-09-10T19:48:09-04:00 on
            ``sibyl-paper-mlb`` (``was_triggered=True``).
+        3. **It cannot re-anchor the daily-loss budget inside a civil day that
+           has not rolled.** Added after review (five of five panel legs found
+           it independently). The day-start anchor is not a high-water mark,
+           but moving it down is the same fail-open one level lower, and it is
+           reachable on the branch this guard still APPLIES. Measured: day_start
+           $1,000.00, snapshot $900.00, ledger $940.00 — an UPWARD desync, so
+           the plan applies — turned a 6% same-day loss into a 0% one and the 5%
+           daily gate stopped firing, with the 10% drawdown gate too far away to
+           catch it. So the anchor moves only when :meth:`_day_key` says this
+           book's own civil day (ADR-029, per-book basis from #2163) actually
+           rolled — the same rule :meth:`update_equity` applies.
 
         Args:
-            current_equity_cents: Authoritative current equity. Becomes both
-                ``current`` and the day-start anchor. Must be positive.
+            current_equity_cents: Authoritative current equity. Always becomes
+                ``current``; becomes the day-start anchor ONLY if this book's
+                civil day has rolled past the restored one. Must be positive.
             peak_equity_cents: Proposed high-water mark. Raised to
                 ``max(peak, current, existing peak)`` — never adopted below
                 any of them.
@@ -762,14 +774,23 @@ class KillSwitch:
         peak = max(peak_equity_cents, current_equity_cents, self._peak_equity_cents)
         self._peak_equity_cents = peak
         self._current_equity_cents = current_equity_cents
-        self._day_start_equity_cents = current_equity_cents
-        self._current_day = self._day_key()
+        # The day anchor moves ONLY on a real roll of THIS book's civil day.
+        # Re-anchoring it mid-day forgives whatever the book has already lost
+        # today — see rule 3 in the docstring.
+        today = self._day_key()
+        day_rolled = today != self._current_day
+        if day_rolled:
+            self._day_start_equity_cents = current_equity_cents
+            self._current_day = today
         logger.warning(
-            "Kill switch baselines rebased to scale (equity=$%.2f, peak=$%.2f, day=%s). "
-            "Trip state, error count and velocity history untouched.",
+            "Kill switch baselines rebased to scale (equity=$%.2f, peak=$%.2f, "
+            "day_start=$%.2f, day=%s, day_rolled=%s). Trip state, error count, "
+            "velocity history and (within a civil day) the loss budget untouched.",
             current_equity_cents / 100,
             peak / 100,
+            self._day_start_equity_cents / 100,
             self._current_day,
+            day_rolled,
         )
         return True
 
