@@ -46,95 +46,84 @@ invalidates before merging, not after.
 
 ## Phase 1 — build the gates (the durable part)
 
-**Ordering corrected after an external consult on the ADR's premise.** The first draft ranked the
-partition identity strongest because it is cheapest. Four legs independently refuted that: the
-identity is invariant under any bijection on the event space, so a wrong station, wrong CPI
-vintage, uniform off-by-one strike parse or home/away swap all preserve it exactly — and with no
-external fetch it compares our code to our own parser, which is the category that missed all
-seven defects. Build in the order below, which is by **what each can identify**.
+**Rewritten after a panel review of the first draft.** Its verdict: *"This ADR does not close the
+class it was written for. It ranks checks, then specifies them so the ranking cannot do the work.
+Several acceptance lines train an implementer to reproduce the failure mode the decision text just
+warned about."* The acceptance criteria below are the part that changed most — the previous ones
+would have produced green checks over a system still trading the wrong event.
 
-**Precondition on all of them:** the predict leg and the realize leg must be anchored
-independently. If the ledger's outcome is computed by the parser that priced the contract,
-calibration measures us against us and the partition is satisfied by construction. Establish this
-per domain *before* writing any check, and write down which source anchors which leg.
+### 1.0 The independent determination writer — EVERYTHING depends on this
 
-### 1.0 Account reconciliation — `scripts/check_venue_reconciliation.py`
+Nothing else in this phase is real until this exists. The previous draft declared independent
+anchoring a precondition and then specified five scripts, none of which provided it.
 
-First, because it is the only form that sees **payoff** rather than **event**. All six consult
-legs agreed the dropped-multiplier defect (a 100-share option booking 100¢ instead of 10,000¢) is
-invisible to every event-shaped check — the event, the probability and the settled bit are all
-perfect while the money is wrong by 100×.
+- [ ] A second writer records the venue's **determination** — settled YES/NO, official
+      observation, and the vintage of the series resolved against — through a **different module**
+      than the ticker parser that priced the contract.
+- [ ] Written **at settlement time**, while the venue still serves it. Settled Kalshi markets
+      rotate out after ~2–3 months.
+- [ ] Append-only, joined to the existing ledger row.
+- [ ] **Acceptance:** a row written by this path disagrees with the parser's outcome on at least
+      one live weather contract today. If it agrees everywhere, check whether it is genuinely a
+      second source or has collapsed onto the same code path.
+- [ ] **Accept that most existing history cannot be re-identified.** Anything older than the API
+      window has no recoverable determination. Mark it, do not pretend to check it.
 
-- [ ] Reconcile positions, fills, cash and realized P&L against the venue's own statement.
-- [ ] **Acceptance:** must flag the multiplier defect on a replay of the affected options rows
-      before #2210 lands, and pass after. Same shape catches a side routed backwards or an
-      omitted fee.
+### 1.1 Determination agreement — `scripts/check_determination_agreement.py`
 
-### 1.1 Ladder partition — `scripts/check_ladder_partition.py`
+- [ ] Compare our recorded and scored outcome against the **determination column**, not against
+      `strike_type`/`floor_strike`/`cap_strike`/`rules_primary`. Those are contract spec — a
+      precondition that we read the contract right, never evidence of identity.
+- [ ] **Acceptance:** must disagree on a **settled outcome or observation**, not merely on the
+      strings `CLIMDW` and `between`. A version that only compares metadata is a parser-regression
+      test mislabelled as an identity check, and passes the moment the parser copies the field.
 
-Cheapest, and weakest at identity. Build it, but label it honestly: it is a parser-consistency
-test that catches a **shape** error (a ladder settled as nested thresholds), never a **binding**
-error. Do not let its green status stand for "we settled the venue's event."
+### 1.2 Account reconciliation — `scripts/check_venue_reconciliation.py`
 
-A Kalshi scalar ladder is a partition — one bottom tail, N interval buckets, one top tail, with
-exactly one settling YES. Therefore, per `(series, target_date)`:
+- [ ] Venue statement cash/positions/fills **and** an internal P&L computed from the independent
+      determination column; disagreement between them is in scope.
+- [ ] **Acceptance:** flags the multiplier defect on replay before #2210, passes after — *and*
+      catches at least one of side-reversed, fee-omitted, quantity-mis-booked on synthetic input.
+      The #2210 replay alone is a golden, not a form.
+- [ ] **This is not evidence of event identity.** A wrong event settling in the same bin
+      reconciles perfectly. It is mandatory for payoff defects and mute on binding defects.
 
-- settled YES count **== 1**
-- YES-rate across `≥ x` events is **monotone** in `x`
+### 1.3 Calibration band — `scripts/check_calibration_band.py`
 
-- [ ] Implement over `alpha_event_ledger`, grouped by series and target date.
-- [ ] **Deduplicate by contract first.** The MLB ledger holds 554 settled rows over 125 distinct
-      contracts; a row-weighted statistic here is meaningless (one contract appeared 55 times).
-- [ ] Run it over history and record how far back the violation goes — that number is the scope
-      of the measurement damage and belongs in the quarantine decision.
-- [ ] Wire as a timer with an `OnFailure=` pager, not a CI check: this must fail when the *world*
-      moves, and CI does not run when the world moves.
-- [ ] **Acceptance:** fails on today's weather history; passes after #2233 lands and the
-      contaminated rows are quarantined. If it passes on today's data, it is not implemented
-      correctly — the defect is known to be present.
+- [ ] **Only after 1.0 lands.** Calibration against our own outcomes measures us against us:
+      58.8% vs 44.8% on the *wrong* event is indistinguishable from the same gap on the right one.
+- [ ] Deduplicate by contract for frequency; report the venue's implied probability alongside ours.
+- [ ] **Acceptance:** the form exists and is venue-anchored. "Flags MLB today" is a smoke test,
+      not the definition of done — a snapshot is not a band.
 
-### 1.2 Calibration band — `scripts/check_calibration_band.py`
+### 1.4 Ladder partition — `scripts/check_ladder_partition.py`
 
-- [ ] Predicted probability vs realized frequency, per `model_id`, over a **deduplicated**
-      population, with a confidence interval sized to the sample.
-- [ ] Alert on a sustained band breach, not a single window.
-- [ ] **Known baseline to reproduce:** MLB claims 58.8%, delivers 44.8% over 125 distinct games;
-      the market sat at 40.5¢ and was off by 4.3 points. A correct implementation flags MLB today.
-- [ ] Report the market's implied probability alongside ours. *Losing to the market is the signal*
-      — a model worse-calibrated than the price it trades against has no edge by construction.
+Cheapest, weakest, and **no domain sign-off authority**. It catches a shape error and nothing else.
 
-### 1.3 Venue agreement sample — `scripts/check_venue_agreement.py`
+- [ ] Evaluate only over a **venue-complete rung set**, keyed by series+expiry from the venue —
+      not from our fills. We hold 554 settled rows over 125 distinct contracts and do not trade
+      every rung, so "settled YES sums to 1" is simply false as a ledger query.
+- [ ] Missing rungs, voids, or an incomplete ladder → **INSUFFICIENT**, never pass or fail.
+- [ ] **Do not use this as the weather acceptance gate.** The previous draft did, which is
+      incoherent: if the identity is invariant under a bijection it cannot sign off a binding
+      defect, and a literal implementation would fail today for missing rungs rather than for
+      geometry — after which the obvious "fix" (restrict to complete ladders) makes it pass with
+      the geometry bug still in place.
 
-Weakest and most expensive; the only form that catches a wrong station or source.
+### 1.5 Settlement-rule branch fixtures
 
-- [ ] Sample settled contracts per domain, fetch the venue's own record, compare outcome,
-      strike geometry, and settlement source/station.
-- [ ] **Settled Kalshi markets rotate out after ~2–3 months** — sample recent, and treat the
-      observer as the only archive for anything older.
-- [ ] Rate-limit and make a fetch failure `UNKNOWN`, never `PASS`.
-- [ ] **Acceptance:** run against `KXHIGHCHI` today; it must report the station as `CLIMDW` and
-      the geometry as `between`, disagreeing with what the parser records.
+- [ ] Per branch of `rules_primary` — fallback source, void, tie, halt, substitution, revision
+      after cutoff — a **synthetic observation plus the venue's expected action, driven through
+      the scorer**, in CI.
+- [ ] A committed `rules_primary` string is **not** a fixture. Asserting the clause exists never
+      runs the fallback path, and the ice-storm case ships anyway.
+- [ ] Rules text is how you discover branches. It is not the test.
 
-### 1.4 Settlement-rule branch fixtures — the class all four forms miss
+### 1.6 Make "not instrumented" visible
 
-Every form above is retrospective, so a branch of the settlement rule that has **never fired** is
-invisible to all of them until the day it fires, correlated across the whole book.
-
-- [ ] Read `rules_primary` per series and enumerate its branches: fallback source, void, tie,
-      halt, source substitution, revision after cutoff.
-- [ ] Pin a CI fixture per branch — **including the ones with zero historical firings**.
-- [ ] **Worked example to implement against:** the venue names a primary station *and* a
-      designated fallback; the scorer hard-codes the primary. Eleven months green, then an ice
-      storm takes the ASOS offline and the venue settles from the fallback.
-- [ ] This is the one item here that cannot be validated by a query against our own history.
-
-### 1.5 Make "not instrumented" visible
-
-- [ ] Extend `sibyl doctor` with a per-domain reality-contact column: which of the three
-      assertions exist, when each last ran, and its verdict.
-- [ ] A domain with none reads **NOT INSTRUMENTED**, regardless of test count.
-
----
+- [ ] `sibyl doctor` gains a per-domain column whose value is **independent-realize coverage and
+      freshness** — what fraction of settled rows carry a determination, and how stale.
+- [ ] Not script presence. A file-existence column is the 34,000-test failure with a nicer name.
 
 ## Phase 2 — change the practice, not the documentation
 

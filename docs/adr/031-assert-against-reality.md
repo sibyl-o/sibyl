@@ -48,10 +48,31 @@ against live data, and they fail loudly.
 **Ordered by what they can IDENTIFY, not by what they cost.** An external review of an earlier
 draft of this ADR refuted its ordering, and the correction is the most important thing here.
 
-**The anchoring precondition, which governs all four forms.** A form only carries information if
-its predict leg and its realize leg are anchored **independently**. If the ledger's outcome is
-computed by the same parser that priced the contract, calibration measures us against us and the
-partition identity is satisfied by construction. Every form below is void without this.
+### The precondition is a deliverable, not a caveat
+
+A form only carries information if its predict leg and its realize leg are anchored
+**independently**. A review of the previous draft observed that this was *declared* and then every
+form was specified without it — so an operator could ship all of them and have every form void.
+That is the 34,000-test situation rebuilt one layer up, and it is the failure this ADR exists to
+prevent. So the precondition is now the first thing built:
+
+**A second writer records the venue's DETERMINATION, through a different module than the ticker
+parser, at settlement time.** Not the contract spec — the determination: the venue's settled
+YES/NO, its official observation, and the vintage of the series it resolved against.
+
+Three properties, each load-bearing:
+
+- **Different module.** If the parser that priced the contract also writes the outcome, every
+  check below compares us to us. This column is the only thing that makes any of them real.
+- **At settlement time.** Settled Kalshi markets leave the public API after ~2–3 months. Most of
+  the existing ledger therefore *cannot be re-identified at all* — that history is unrecoverable
+  and should be treated as such rather than checked against a source that no longer exists.
+  Capture while the venue still has it; later checks replay the record.
+- **Append-only.** It joins the existing ledger's contract, so a later disagreement is evidence
+  rather than a memory.
+
+**Every form below names this column as its realize leg. A form that reads the parser's own
+outcome is void, and a script that does not read this column is not done.**
 
 1. **Account reconciliation against the venue's own statement.** Positions, fills, cash and
    realized P&L compared to the venue's record of the same. This is first because it is the
@@ -59,11 +80,17 @@ partition identity is satisfied by construction. Every form below is void withou
    routed backwards, an omitted fee and a mis-booked quantity are all invisible to every
    event-shaped check, while the event, the probability and the settled bit are all perfect.
 
-2. **Sampled agreement with the venue's record.** For settled contracts, compare our recorded
-   outcome, strike geometry, settlement source and station against the venue's
-   `strike_type` / `floor_strike` / `cap_strike` / `rules_primary`. Costs a fetch and is
-   rate-limited, and settled Kalshi markets rotate out after ~2–3 months — but it is the only
-   event-shaped form that can establish **identity**: which station, which series, which vintage.
+2. **Agreement with the venue's DETERMINATION.** The previous draft specified this as comparing
+   our record against `strike_type` / `floor_strike` / `cap_strike` / `rules_primary` and claimed
+   it established "which station, which series, which vintage". Review refuted that: **those
+   fields are contract spec, not determination.** None of them is the vintage, none is the
+   observation, none is the venue's settled YES/NO. As specified it would have gone green the
+   moment the parser copied `strike_type` off the wire while the realize join was still the wrong
+   series — a parser-regression test wearing the label of an identity check.
+
+   Spec fields are a **precondition** (did we read the contract correctly). Identity is the
+   determination column from the precondition above: the venue's own settled outcome and official
+   observation, compared against what we recorded and scored.
 
 3. **Calibration bands.** Predicted probability versus realized frequency, per model, over a
    **deduplicated** population, with the venue's implied probability reported alongside ours.
@@ -93,8 +120,28 @@ scorer hard-codes the primary. Eleven months of partition, calibration and sampl
 green. Then an ice storm takes the ASOS offline, the venue settles from the fallback, and every
 contract on that date is scored against a different event — the day after every check passed.
 
-The countermeasure is not another statistic. It is reading `rules_primary` for the branches and
-pinning a fixture per branch, including the ones that have never fired.
+The countermeasure is not another statistic, and it is not a committed string either — review
+caught that too. Pinning the text of `rules_primary` in CI asserts that a clause *exists*; it
+never runs the scorer's fallback path, so the ice-storm case still ships. **The fixture is a
+synthetic observation plus the venue's expected action, driven through the scorer**, one per
+branch. Rules text is how you *discover* the branches; it is not the test.
+
+### A second class, found by review of this document
+
+**The venue settles on one vintage of an exogenous series; we price from another.** The venue
+resolves monthly CPI on the *initial release*; our pricing feed pulls the *revised* release of
+the same statistic. Trace it through every form: account reconciliation passes, because we settle
+against the venue's actual payouts. Determination agreement passes, because `rules_primary` says
+"BLS CPI" and our parser read "BLS CPI" — the strings match. Calibration cannot resolve it,
+because CPI settles twelve times a year. The partition holds, because a ladder over the wrong
+vintage still sums to 1. And the branch fixture passes, because it pinned the same matching
+string.
+
+The parser read the venue's intent correctly. The *data source behind the prediction* pulled a
+physically different reality. Nothing venue-derived can see it, because the venue never describes
+our feed. Closing this needs an assertion against the **exogenous feed itself** — that the series
+and vintage we fetch are the ones the contract names — which is a different anchor from anything
+above and is not yet designed.
 
 **A domain with no reality-contact assertion is not considered instrumented**, regardless of its
 test count.
@@ -135,6 +182,25 @@ every read — *including the check's own next run* — carries `AND NOT COALESC
 FALSE)`, then the check goes green by erasing its own evidence, over a history that is still
 poisoned. Reality-contact checks read **with flagged rows visible** and report exclusions;
 quarantine remains an operator action taken on what a check reports.
+
+**Therefore quarantine can never be what makes a check pass — and the previous draft said it
+was.** Its plan read "passes after the geometry fix lands and the contaminated rows are
+quarantined", which contradicts the paragraph above in the same document. Review found that an
+operator implementing it literally would write `WHERE NOT COALESCE(quarantined, FALSE)` into the
+check in order to satisfy the acceptance criterion, report done, and have built exactly the
+erasure this ADR warns against.
+
+The correct sequence, and the only one that ends in a legitimate pass:
+
+1. The check **fails** while flagged rows remain inconsistent with the independent determination.
+2. The realize leg is **rebuilt** from the determination column — a separate, explicit operator
+   step, because quarantine is a forward read-guard and points already built into a performance
+   series survive it.
+3. The check passes **on the rebuilt realize**. Quarantined-but-not-rebuilt is `FAIL` or
+   `INSUFFICIENT`. It is never `PASS`.
+
+A green check over a history that was flagged but never rebuilt is the same erasure with a log
+line attached.
 
 **A failing reality-contact assertion is not automatically a code bug.** It may mean the venue
 changed. The response is to go read the venue, not to adjust the threshold until the check
