@@ -18,12 +18,12 @@ type config =
   { iv_rank_min : float          (** Min IV rank, default 50.0 *)
   ; conviction_min : float       (** Min Festina composite to sell CSP, default 0.60 *)
   ; delta_target : float         (** Target put delta (absolute), default 0.25 *)
-  ; target_dte_days : int        (** Target DTE, default 45 *)
-  ; max_dte_days : int           (** Max DTE, default 60 *)
-  ; min_dte_days : int           (** Min DTE, default 21 *)
-  ; profit_target_pct : float    (** Take profit at this %, default 0.50 *)
+  ; target_dte_days : int        (** NOT ENFORCED — see the note below. Default 45 *)
+  ; max_dte_days : int           (** NOT ENFORCED — see the note below. Default 60 *)
+  ; min_dte_days : int           (** NOT ENFORCED — see the note below. Default 21 *)
+  ; profit_target_pct : float    (** NOT ENFORCED here — default 0.50 *)
   ; max_positions : int          (** Max concurrent CSPs, default 5 *)
-  ; max_portfolio_pct : float    (** Max % of portfolio per CSP, default 0.05 *)
+  ; max_portfolio_pct : float    (** NOT ENFORCED here — default 0.05 *)
   ; min_premium_cents : int      (** Min premium per contract, default 75 *)
   ; max_csp_per_sector : int     (** Max concurrent CSPs per GICS sector, default 2 *)
   ; festina_max_age_hours : float (** Conviction IPC staleness threshold, default 168.0 (1wk) *)
@@ -32,6 +32,16 @@ type config =
                                       date falls inside the put's tenor — event-risk widening
                                       (ADR-018 P1). Default 1.5; set 1.0 to disable. *)
   }
+
+(* NOT ENFORCED (audited 2026-09-17, #2249): [target_dte_days],
+   [max_dte_days], [min_dte_days], [profit_target_pct] and [max_portfolio_pct]
+   appear on this record and nowhere in [create_strategy].  The candidate fold
+   filters on contract type, the delta band and [bid > 0.30] only — there is no
+   DTE window at all, so the header's "DTE: 30-45 days" is aspiration, not
+   behaviour, and this strategy will sell a 2-DTE or a 400-DTE put.  They are
+   deliberately NOT exposed in [Schema.csp_config]: shipping a TOML key that
+   configures nothing is the bug #2249 is about.  Enforce them and expose them
+   in the same change. *)
 
 let default_config =
   { iv_rank_min = 50.0
@@ -50,6 +60,67 @@ let default_config =
   ; earnings_premium_mult = 1.5
   }
 
+(** Fold the TOML's [[csp]] overrides onto a base config.
+
+    [default_config] above stays the single source of the default VALUES — the
+    schema carries only [option]s, so an absent key means "keep the compiled
+    default" and behaviour is unchanged on deploy for any config file that does
+    not add a [[csp]] section.  A parallel defaults table in the config layer
+    would have been free to drift; this cannot.
+
+    Before #2249 this function did not exist: [bin/main.ml] passed
+    [default_config] verbatim, so every CSP gate was frozen in OCaml source and
+    [configs/paper_alpaca_delta_hedge.toml]'s [[strategy]] block — prose
+    describing "composite >= conviction_min=0.60" — configured nothing.  The
+    file even instructed the operator to edit [csp_strategy.default_config] and
+    rebuild, because there was no other route to the gate. *)
+let config_of_schema (schema : Sibyl_config.Schema.t) (base : config) : config =
+  match schema.strategy.csp with
+  | None -> base
+  | Some o ->
+    let v = Option.value in
+    { iv_rank_min = v o.iv_rank_min ~default:base.iv_rank_min
+    ; conviction_min = v o.conviction_min ~default:base.conviction_min
+    ; delta_target = v o.delta_target ~default:base.delta_target
+    (* target/min/max_dte_days, profit_target_pct and max_portfolio_pct are
+       NOT overridable: [on_tick] never reads them (there is no DTE filter in
+       the candidate fold), so a TOML key for them would do nothing.  See the
+       [Schema.csp_config] comment. *)
+    ; target_dte_days = base.target_dte_days
+    ; max_dte_days = base.max_dte_days
+    ; min_dte_days = base.min_dte_days
+    ; profit_target_pct = base.profit_target_pct
+    ; max_positions = v o.max_positions ~default:base.max_positions
+    ; max_portfolio_pct = base.max_portfolio_pct
+    ; min_premium_cents = v o.min_premium_cents ~default:base.min_premium_cents
+    ; max_csp_per_sector = v o.max_csp_per_sector ~default:base.max_csp_per_sector
+    ; festina_max_age_hours =
+        v o.festina_max_age_hours ~default:base.festina_max_age_hours
+    ; require_festina = v o.require_festina ~default:base.require_festina
+    ; earnings_premium_mult =
+        v o.earnings_premium_mult ~default:base.earnings_premium_mult
+    }
+
+(** Emit the EFFECTIVE gates once, at Info.
+
+    A threshold nobody can see is a threshold nobody re-examines:
+    conviction_min = 0.60 sat above the 99th percentile of the composite it
+    gates (p99 ~ 0.40-0.47; 4 of 8,784 ticker-runs ever cleared 0.60) for
+    months without appearing in a single log line. *)
+let log_config (logger : Log.t) (c : config) =
+  Log.log_event logger ~level:Info ~event:"csp_config"
+    ~fields:
+      [ "iv_rank_min", `Float c.iv_rank_min
+      ; "conviction_min", `Float c.conviction_min
+      ; "delta_target", `Float c.delta_target
+      ; "max_positions", `Int c.max_positions
+      ; "min_premium_cents", `Int c.min_premium_cents
+      ; "max_csp_per_sector", `Int c.max_csp_per_sector
+      ; "festina_max_age_hours", `Float c.festina_max_age_hours
+      ; "require_festina", `Bool c.require_festina
+      ; "earnings_premium_mult", `Float c.earnings_premium_mult
+      ]
+
 type csp_position =
   { underlying : string
   ; strike : float
@@ -66,10 +137,57 @@ let compute_put_strike ~spot ~sigma ~tau ~delta_target =
   let otm_distance = delta_target *. sigma *. Float.sqrt tau *. 2.0 in
   spot *. (1.0 -. otm_distance)
 
-let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strategy_intf.strategy =
+(** Gate names, in the order the candidate filter applies them.  Order is
+    load-bearing for the 100%-rejection diagnostic below: it derives how many
+    candidates each gate SAW from how many its predecessors rejected. *)
+let gate_order =
+  [ "already_active"
+  ; "gex_sign"
+  ; "iv_rank"
+  ; "not_in_festina"
+  ; "conviction"
+  ; "sector_cap"
+  ; "no_spot"
+  ; "no_chain"
+  ; "no_qualifying_put"
+  ; "premium_floor"
+  ]
+
+(** The single gate that rejected 100% of what reached it, if any.
+
+    Because the gates apply in sequence, at most one can qualify: once a gate
+    rejects everything it saw, every later gate sees zero.  So this names
+    exactly the gate that ate the universe — the difference between "a gate is
+    silently rejecting everything" and "this gate is never reached", which is
+    otherwise invisible from outside the process. *)
+let gate_that_rejected_everything ~considered ~(rejected : string -> int) : string option =
+  let _, found =
+    List.fold gate_order ~init:(considered, None) ~f:(fun (seen, found) gate ->
+      let r = rejected gate in
+      let found = if Option.is_none found && seen > 0 && r = seen then Some gate else found in
+      (seen - r, found))
+  in
+  found
+
+let create_strategy ~(config : config) ?logger
+    ~(bridge : Sibyl_ipc.Bridge.t) () : Strategy_intf.strategy =
   let active_csps : (string, csp_position) Hashtbl.t =
     Hashtbl.create (module String) ~size:16
   in
+  (* No logger passed (backtests, unit tests) → a stderr logger, which is what
+     [Log.create] with no path already is.  The decision summary must not be
+     conditional on wiring: it going missing is the failure mode this exists to
+     end (#2249 — 199 cycles with zero [csp_strategy] lines of any kind). *)
+  let logger : Log.t = match logger with Some l -> l | None -> Log.create () in
+  (* Highest festina run_id this process has accepted.  The OCaml engine has no
+     Postgres client — it cannot ask festina_runs what the newest run is — but
+     run ids ARE a monotonic PG sequence, so a queue whose run_id goes BACKWARDS
+     cannot have come from Festina.  That is exactly the 2026-09-16 clobber: the
+     live queue carried run_id=102 and was replaced by a unit test's run_id=9
+     fixture (a 2026-05-05 allocation) bearing a three-hour-old write stamp.
+     In-process only, so it resets on restart; the [run_at] allocation stamp in
+     the payload is the half that survives one. *)
+  let festina_high_water_run_id = ref 0 in
 
   let on_tick _orderbooks _regime =
     let _stale = Stale_position_sweeper.purge_by_field
@@ -120,20 +238,120 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
        IPC means Python hasn't run a festina-execute recently; fail closed
        when `require_festina = true` (default) rather than write puts on
        stale alpha. *)
-    let festina_map : (string, Sibyl_ipc.Message.festina_conviction) Hashtbl.t option =
+    let festina_map, festina_reject_reason, festina_run_id =
       match Sibyl_ipc.Bridge.read_festina_conviction bridge with
-      | Ok (Some queue) when not (Sibyl_ipc.Bridge.festina_conviction_stale_p queue
-                                    ~max_age_hours:config.festina_max_age_hours) ->
-        let tbl = Hashtbl.create (module String) ~size:32 in
-        List.iter queue.tickers ~f:(fun fc ->
-          Hashtbl.set tbl ~key:fc.ticker ~data:fc);
-        Some tbl
-      | _ -> None
+      | Error msg -> (None, Some (sprintf "festina_conviction.json unreadable: %s" msg), 0)
+      | Ok None -> (None, Some "festina_conviction.json absent", 0)
+      | Ok (Some queue) ->
+        (match Sibyl_ipc.Bridge.festina_conviction_staleness_reason queue
+                 ~max_age_hours:config.festina_max_age_hours with
+         | Some reason -> (None, Some reason, queue.run_id)
+         | None ->
+           if queue.run_id < !festina_high_water_run_id then
+             (* A REGRESSION, not staleness: festina_runs.run_id is a monotonic
+                PG sequence, so a lower id than one already served means some
+                other writer overwrote the file. *)
+             ( None
+             , Some
+                 (sprintf
+                    "run_id regressed %d -> %d: this queue did not come from the \
+                     Festina executor (run ids only increase)"
+                    !festina_high_water_run_id queue.run_id)
+             , queue.run_id )
+           else begin
+             festina_high_water_run_id := Int.max !festina_high_water_run_id queue.run_id;
+             let tbl = Hashtbl.create (module String) ~size:32 in
+             List.iter queue.tickers ~f:(fun fc ->
+               Hashtbl.set tbl ~key:fc.ticker ~data:fc);
+             (Some tbl, None, queue.run_id)
+           end)
+    in
+    let festina_n_tickers =
+      match festina_map with Some m -> Hashtbl.length m | None -> 0
+    in
+    (* Per-gate rejection counters.  The whole point of #2249's third defect:
+       a gate that rejects everything looks identical, from the log, to a gate
+       that is never reached — both emit nothing. *)
+    let rejections : (string, int) Hashtbl.t = Hashtbl.create (module String) ~size:12 in
+    let reject gate acc =
+      Hashtbl.update rejections gate ~f:(function Some n -> n + 1 | None -> 1);
+      acc
+    in
+    let rejected gate = Hashtbl.find rejections gate |> Option.value ~default:0 in
+    let log_decision ~considered ~candidates ~skipped =
+      let blocking = gate_that_rejected_everything ~considered ~rejected in
+      Log.log_event logger ~level:Info ~event:"csp_decision"
+        ~fields:
+          ([ "strategy", `String "csp_wheel"
+           ; "considered", `Int considered
+           ; "candidates", `Int candidates
+           ; "active_positions", `Int (Hashtbl.length active_csps)
+           ; "festina_run_id", `Int festina_run_id
+           ; "festina_tickers", `Int festina_n_tickers
+           ; "festina_reject_reason",
+             (match festina_reject_reason with Some r -> `String r | None -> `Null)
+           ; "skipped", (match skipped with Some s -> `String s | None -> `Null)
+           ; "conviction_min", `Float config.conviction_min
+           ; "iv_rank_min", `Float config.iv_rank_min
+           ; "min_premium_cents", `Int config.min_premium_cents
+           ]
+           @ List.map gate_order ~f:(fun g -> ("rejected_" ^ g, `Int (rejected g))));
+      (* The 100%-rejection alarm.  Warn, not Info: "this gate ate the whole
+         universe" is the signal that a threshold has drifted off the far end
+         of its own distribution — which is how conviction_min=0.60 sat above
+         a composite whose p99 is ~0.42 for 8,784 ticker-runs unnoticed. *)
+      (match blocking with
+       | Some gate ->
+         Log.log_event logger ~level:Warn ~event:"csp_gate_rejected_all"
+           ~fields:
+             [ "strategy", `String "csp_wheel"
+             ; "gate", `String gate
+             ; "considered", `Int considered
+             ; "rejected", `Int (rejected gate)
+             ; "conviction_min", `Float config.conviction_min
+             ; "iv_rank_min", `Float config.iv_rank_min
+             ; "min_premium_cents", `Int config.min_premium_cents
+             ]
+       | None -> ());
+      (* A rejected conviction IPC skips the candidate loop entirely, so
+         [considered] is 0 and [gate_that_rejected_everything] can never name a
+         gate — meaning the Warn above structurally CANNOT fire on the failure
+         class that motivated all of this (#2249's clobbered file).  Warn on it
+         explicitly.  Not for [max_positions reached], which is a healthy book
+         and would page every 60 seconds. *)
+      (match festina_reject_reason with
+       | Some reason ->
+         Log.log_event logger ~level:Warn ~event:"csp_festina_ipc_rejected"
+           ~fields:
+             [ "strategy", `String "csp_wheel"
+             ; "reason", `String reason
+             ; "festina_run_id", `Int festina_run_id
+             ; "require_festina", `Bool config.require_festina
+             ; "festina_max_age_hours", `Float config.festina_max_age_hours
+             ]
+       | None -> ());
+      if considered = 0 && Option.is_none skipped then
+        Log.log_event logger ~level:Warn ~event:"csp_no_universe"
+          ~fields:
+            [ "strategy", `String "csp_wheel"
+            ; "detail",
+              `String
+                "options_market_data.json held no tickers — the CSP scan domain \
+                 is that file, not the config's instruments list"
+            ]
     in
     let n_active = Hashtbl.length active_csps in
-    if n_active >= config.max_positions then []
+    if n_active >= config.max_positions then begin
+      log_decision ~considered:0 ~candidates:0
+        ~skipped:(Some (sprintf "max_positions reached (%d)" n_active));
+      []
+    end
     else if config.require_festina && Option.is_none festina_map then begin
-      eprintf "[csp_strategy] Festina conviction IPC missing or stale — skipping CSP cycle (require_festina=true)\n%!";
+      let reason = Option.value festina_reject_reason ~default:"unknown" in
+      eprintf "[csp_strategy] Festina conviction IPC rejected — skipping CSP cycle \
+               (require_festina=true): %s\n%!" reason;
+      log_decision ~considered:0 ~candidates:0
+        ~skipped:(Some (sprintf "festina IPC rejected: %s" reason));
       []
     end
     else begin
@@ -158,41 +376,50 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       (* Scan all tickers with market data — no ML signals needed *)
       let candidates =
         Hashtbl.fold market_data ~init:[] ~f:(fun ~key:ticker ~data:omd acc ->
-          if Hashtbl.mem active_csps ticker then acc  (* already have CSP on this *)
-          else if omd.gex_sign = -1 then acc  (* don't sell puts in trending regime *)
-          else if Float.(omd.iv_rank < config.iv_rank_min) then acc
+          if Hashtbl.mem active_csps ticker then reject "already_active" acc
+          else if omd.gex_sign = -1 then reject "gex_sign" acc  (* trending regime *)
+          else if Float.(omd.iv_rank < config.iv_rank_min) then reject "iv_rank" acc
           (* ADR-002: gate on Festina conviction.  If festina_map is None,
              require_festina=false let us through via the branch above —
              treat the whole universe as eligible (backward-compat). *)
           else
-            let conviction_pass, sector =
+            (* Two DIFFERENT rejections that the old code collapsed into one
+               boolean: "absent from the Festina set" and "in the set but under
+               conviction_min".  They point at opposite causes — a broken IPC
+               versus a mis-set threshold — and #2249 was the first while every
+               reader assumed the second. *)
+            let conviction_gate =
               match festina_map with
               (* require_festina=false + no IPC: conviction gate is
                  disabled (the escape hatch), sector is unknown so the
                  cap is disabled too via sector_cap_active above. *)
-              | None -> (true, "_unmapped")
+              | None -> `Pass "_unmapped"
               | Some m ->
                 (match Hashtbl.find m ticker with
-                 | None -> (false, "_unmapped")  (* not in Festina set *)
+                 | None -> `Reject "not_in_festina"
                  | Some fc ->
-                   Float.(fc.composite >= config.conviction_min), fc.sector)
+                   if Float.(fc.composite >= config.conviction_min)
+                   then `Pass fc.sector
+                   else `Reject "conviction")
             in
-            if not conviction_pass then acc
+            match conviction_gate with
+            | `Reject gate -> reject gate acc
+            | `Pass sector ->
             (* Sector cap: don't stack more than max_csp_per_sector CSPs
                in the same GICS sector — prevents the AXON/VRSK/ZTS pattern
                (three healthcare names blowing up in unison on IV expansion).
                Only enforced when we actually know the sector (festina_map
                present); otherwise we'd collapse to a global cap. *)
-            else if sector_cap_active
+            if sector_cap_active
                  && (Hashtbl.find sector_counts sector |> Option.value ~default:0)
-                    >= config.max_csp_per_sector then acc
+                    >= config.max_csp_per_sector then reject "sector_cap" acc
             else begin
             let spot = Float.of_int omd.spot_price_cents /. 100.0 in
-            if Float.(spot <= 0.0) then acc
+            if Float.(spot <= 0.0) then reject "no_spot" acc
             else begin
               (* Find the best put from the live chain *)
               match Hashtbl.find chain_data ticker with
-              | None -> acc  (* no chain data = skip *)
+              | None -> reject "no_chain" acc  (* no chain data = skip *)
               | Some contracts ->
                 (* Filter: OTM puts with delta in target range *)
                 let puts = List.filter contracts ~f:(fun c ->
@@ -207,7 +434,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                     (Float.abs (b.delta +. config.delta_target))
                 ) in
                 match sorted with
-                | [] -> acc
+                | [] -> reject "no_qualifying_put" acc
                 | best :: _ ->
                   let premium_cents = Float.to_int (best.bid *. 100.0) in
                   let expiry_date = Date.of_string best.expiry in
@@ -221,7 +448,8 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                         (Float.of_int config.min_premium_cents *. config.earnings_premium_mult)
                     | _ -> config.min_premium_cents
                   in
-                  if premium_cents < eff_min_premium_cents then acc
+                  if premium_cents < eff_min_premium_cents then
+                    reject "premium_floor" acc
                   else begin
                     let sig_ = Strategy_intf.{
                       instrument = Option {
@@ -285,6 +513,13 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
             end
           end)
       in
+      (* [considered] is the scan domain: every ticker in options_market_data.json.
+         [candidates] is what survived the per-ticker gates; [kept] is what
+         survived the slot/sector budget on top. *)
+      log_decision
+        ~considered:(Hashtbl.length market_data)
+        ~candidates:(List.length candidates)
+        ~skipped:None;
       List.rev kept
     end
   in
