@@ -25,9 +25,9 @@ require manual recovery because a class name cannot prove subscriber identity.
 An unreadable startup file disables replacement; inspect `stats()` fields
 `unclaimed_pending`, `persistence_failures`, and `persistence_read_failed`.
 
-The PgEventBus wrapper and factory do not activate this opt-in API. One bus owns
-each persistence file. Writes are best-effort without fsync; active queue
-overflow and retry exhaustion still discard deliveries with logs. A crash after
+This legacy SettlementBus retry API is separate from the durable factory path
+described below. One legacy bus owns each persistence file. Writes are best-effort
+without fsync; active queue overflow and retry exhaustion still discard deliveries with logs. A crash after
 a callback side effect can repeat delivery, so consumers need idempotency. This
 does not provide exactly-once or crash-durable delivery.
 
@@ -175,7 +175,22 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 
 ## Per-Model Tracker
 
-`PerModelTracker` tracks per-domain: accuracy, Brier score, realized P&L, and Beta posteriors. Used by `BlackLittermanAllocator` for equilibrium weights and by alert manager for poor accuracy warnings.
+`PerModelTracker` tracks per-domain accuracy, Brier score, realized P&L, and Beta
+posteriors. `BlackLittermanAllocator` uses these for equilibrium weights; alerts
+flag poor accuracy. Legacy mode remains at-least-once. Explicit managed mode
+(`SIBYL_MODEL_TRACKER_MODE=managed`) claims the shared domain-set owner and holds
+until an offline baseline is imported. Later default-mode factories join an
+existing claim. Managed state and canonical operation receipts commit in one
+SQLite transaction; readers use committed state without a stale JSON fallback.
+
+`SettlementDeliveryContext` identifies the persisted callback obligation by
+scope, event key, channel, target and payload digest. Producer identity is
+attribution; recipient/model generation remains unknown. `LocalEffectStore`
+requires explicit history classifications and keeps unknown operations pending.
+Cutover requires a complete, quiescent history inventory and compatible writers;
+alerts and other subscriber effects remain separate. See the
+[managed tracker audit](../../../docs/audits/2026-09-17-managed-tracker-effects.md)
+for activation, import, concurrency guarantees and limits.
 
 ## Component Table
 
@@ -195,7 +210,9 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 | `refit_trigger.py` | `BayesianRefitTrigger`: Beta posterior accuracy monitoring + `RefitTrigger` protocol |
 | `elo_refit_trigger.py` | `EloRefitTrigger`: per-sport thresholds (NFL 0.55, NHL 0.53, MLB 0.52) |
 | `economics_refit_trigger.py` | `EconomicsRefitTrigger`: per-indicator Beta posteriors (CPI/GDP/PAYROLLS/RATE_CUTS) |
-| `model_tracker.py` | `PerModelTracker`: per-domain accuracy, Brier, P&L with Beta posteriors |
+| `model_tracker.py` | `PerModelTracker`: per-domain metrics; legacy persistence or explicitly owned transactional effects |
+| `local_effect_store.py` | `LocalEffectStore`: SQLite owner state plus canonical operation receipts; explicit baseline classification and held-history errors |
+| `settlement_delivery_context.py` | `SettlementDeliveryContext`: immutable journal callback identity and payload digest; recipient generation remains unknown |
 | `conformal_prediction.py` | `SplitConformalPredictor` + `AdaptiveConformalPredictor` (ACI) + `RegimeConformalPredictor` (per-regime routing) |
 | `boruta_shap.py` | `BorutaSHAPSelector`: shadow feature permutation, confirmed/rejected/tentative |
 | `hmm_regime.py` | `HMMRegimeDetector`: 3-state Gaussian HMM for bull/neutral/bear classification |
