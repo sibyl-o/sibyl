@@ -18,6 +18,10 @@ First and reference domain implementation. Covers game-level predictions (win/sp
 
 ## Architecture
 
+`season_week.py` resolves the season, week, and schedule-native team spelling
+from the contract's Eastern calendar date. It handles January games belonging
+to the prior season and refuses a missing schedule match rather than guessing.
+
 ```
 Contract ID ──▶ NFLContractParser (10 regex patterns)
                      │

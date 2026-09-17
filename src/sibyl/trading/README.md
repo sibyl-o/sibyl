@@ -32,6 +32,13 @@ MarketData update
 
 ## Strategy Taxonomy
 
+`contextual_router.py` owns the explicitly configured contextual-bandit arms
+and their lifecycle. It selects an initialized strategy for each market update,
+forwards fills to every arm sharing the book, and attributes learning rewards
+only to executed, unambiguous arm choices. Enforced feature health requires arms
+that supply the prediction's own feature snapshot; incompatible configurations
+are rejected at construction. The selector remains disabled by default.
+
 | Strategy | Type | Description |
 |----------|------|-------------|
 | `DirectionalStrategy` | Edge-based | Model probability vs market price. Domain-agnostic via DomainRegistry routing. |
