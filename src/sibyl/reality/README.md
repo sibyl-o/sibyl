@@ -125,10 +125,14 @@ fills/positions record), not the market endpoint.
 * **Payoff defects are invisible.** A dropped contract multiplier gets the event right,
   the outcome right, and only the money wrong. That needs the account reconciliation
   form (ADR-031 §1.2), not this one.
-* **A contract our parser refuses is not in the denominator.** A ticker
-  `WeatherContractParser.parse` returns `None` for, a city outside `CITY_STATIONS`,
-  or a wind contract (skipped by construction) never gets a settled ledger row, so
-  it is never compared. The check reports `venue_settled_ledger_open` — venue-settled
+* **A contract our parser refuses is not in the denominator, and the backfill cannot
+  reach it either.** A ticker `WeatherContractParser.parse` returns `None` for, a city
+  outside `CITY_STATIONS`, a wind contract (skipped by construction), or a contract
+  the settler dead-lettered after three consecutive misses never gets a settled ledger
+  row — so it is never compared, and `uncaptured_settled_tickers` (which keys on
+  settled rows) never offers it to the venue either. Contracts held as POSITIONS are
+  a different case and ARE covered: they settle through `_settle_expired` onto the
+  main channel, which reaches the ledger, so a settled row exists for the backfill. The check reports `venue_settled_ledger_open` — venue-settled
   markets with no settled row — but that count is **informational, not a verdict
   state**, because in-flight settlements land there legitimately and a blanket fail
   would make the gate permanently red. Promoting it (with an expected-skip allowlist

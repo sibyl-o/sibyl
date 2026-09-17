@@ -62,9 +62,15 @@ INSERT INTO venue_determination (
 # settler resolves on an NWS observation, which can be published BEFORE the venue
 # finalises; the last capture then shows ``result=''``, the row settles, and nothing
 # ever re-asks — a permanent, unhealable ``missing:venue_reported_no_verdict`` for
-# every such contract. The same leak covers contracts held as positions (the sweep
-# skips those, and they are the ones with real money on them) and contracts the
-# settler dead-lettered after three misses.
+# every such contract. The same leak covers contracts held as POSITIONS — the sweep
+# skips those (`if cid in held: continue`) and they are the ones with real money on
+# them; they settle through `_settle_expired` onto the main channel, so a settled
+# ledger row does exist for this query to find.
+#
+# It does NOT reach a DEAD-LETTERED contract. That one never settles, so it has no
+# settled row here — and for the same reason it is absent from the agreement check's
+# denominator too. A contract our parser refuses is invisible to this instrument;
+# that limit is recorded in `src/sibyl/reality/README.md`, not closed.
 #
 # Deliberately NOT filtered on ``quarantined``: a flagged row still needs its
 # determination, and a capture path that cannot see flagged rows is the same

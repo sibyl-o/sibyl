@@ -5082,9 +5082,14 @@ class LiveTrader:
           settler resolves it, and our settler resolves on an NWS observation that
           can be published BEFORE the venue finalises — so the last capture reads
           ``result=''``, the row settles, and nothing ever re-asks. The backfill
-          also reaches the two populations the sweep never offers: contracts held
-          as POSITIONS (``if cid in held: continue``, the rows with real money on
-          them) and contracts the settler dead-lettered after three misses.
+          also reaches the population the sweep never offers: contracts held as
+          POSITIONS (``if cid in held: continue`` — the rows with real money on
+          them), which settle through ``_settle_expired`` and reach the ledger on
+          the main channel, so a settled row exists for the backfill to find.
+          It does NOT reach a DEAD-LETTERED contract: that one never settles, so
+          it has no settled ledger row — and for the same reason it is not in the
+          check's denominator either. See `src/sibyl/reality/README.md` for that
+          limit, which is not closed here.
         * a ticker the venue has already answered with a non-empty ``result`` is
           TERMINAL and never re-asked; a settled market's verdict is fixed.
         * everything else is re-asked at most once per ``_DETERMINATION_RECAPTURE_S``.
