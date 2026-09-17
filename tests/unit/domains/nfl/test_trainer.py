@@ -11,6 +11,8 @@ import pytest
 
 from sibyl.domains.nfl.trainer import NFLModelTrainer
 
+from ..native_training_fixture import mock_native_extractor
+
 
 @pytest.fixture
 def mock_db():
@@ -213,7 +215,7 @@ class TestTrainPipeline:
 
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
@@ -279,7 +281,7 @@ class TestTrainPipeline:
 
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
@@ -360,7 +362,7 @@ class TestFeaturePruning:
         _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
@@ -382,7 +384,7 @@ class TestFeaturePruning:
         _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
@@ -415,7 +417,7 @@ class TestFeaturePruning:
         def fake_prune(X_train, *args, **kwargs):
             return list(X_train.columns)[:6]
 
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
@@ -444,7 +446,7 @@ class TestHyperparameterTuning:
         _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
@@ -470,7 +472,7 @@ class TestHyperparameterTuning:
         _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
@@ -496,7 +498,7 @@ class TestBrierModelSelection:
         _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
@@ -561,7 +563,7 @@ class TestFeatureAllowlist:
             return {f"feat_{i}": features_data[f"feat_{i}"][idx] for i in range(n_features)}
 
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
@@ -605,7 +607,7 @@ class TestESCarveOut:
         _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
@@ -629,7 +631,7 @@ class TestESCarveOut:
         _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
@@ -665,7 +667,7 @@ class TestCVPruning:
         _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nfl") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()

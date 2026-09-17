@@ -18,6 +18,8 @@ import sklearn.metrics  # noqa: F401 — pre-import to avoid scipy reload crash 
 
 from sibyl.domains.nhl.trainer import NHLModelTrainer
 
+from ..native_training_fixture import fixture_feature_batch, mock_native_extractor
+
 # ---------------------------------------------------------------------------
 # Synthetic data helpers
 # ---------------------------------------------------------------------------
@@ -521,7 +523,7 @@ class TestExtractFeaturesBatch:
         def _fake_extract(game, **kwargs):
             return {"feat_a": 1.0, "feat_b": 2.0}
 
-        with patch("sibyl.domains.nhl.trainer.NHLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nhl") as MockExtractor:
             instance = MockExtractor.return_value
             instance.extract.side_effect = _fake_extract
             result = trainer._extract_features_batch(games_df, supporting)
@@ -545,7 +547,7 @@ class TestExtractFeaturesBatch:
                 raise ValueError("boom")
             return {"feat_a": 1.0}
 
-        with patch("sibyl.domains.nhl.trainer.NHLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nhl") as MockExtractor:
             instance = MockExtractor.return_value
             instance.extract.side_effect = _sometimes_fail
             result = trainer._extract_features_batch(games_df, supporting)
@@ -558,7 +560,7 @@ class TestExtractFeaturesBatch:
         trainer = NHLModelTrainer(db=db)
         supporting = _make_supporting_data()
 
-        with patch("sibyl.domains.nhl.trainer.NHLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nhl") as MockExtractor:
             instance = MockExtractor.return_value
             instance.extract.side_effect = RuntimeError("always fail")
             result = trainer._extract_features_batch(games_df, supporting)
@@ -574,7 +576,7 @@ class TestExtractFeaturesBatch:
         def _fake_extract(game, **kwargs):
             return {"feat_x": 3.14}
 
-        with patch("sibyl.domains.nhl.trainer.NHLFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("nhl") as MockExtractor:
             instance = MockExtractor.return_value
             instance.extract.side_effect = _fake_extract
             result = trainer._extract_features_batch(games_df, supporting)
@@ -701,7 +703,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             trainer.train(seasons=[2024, 2025], val_season=2025)
@@ -723,7 +725,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             metrics = trainer.train(seasons=[2024, 2025], val_season=2025)
@@ -748,7 +750,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             trainer.train(seasons=[2024, 2025], val_season=2025)
@@ -772,7 +774,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df, n_features=15)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             metrics = trainer.train(seasons=[2024, 2025], val_season=2025)
@@ -790,7 +792,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             trainer.train(seasons=[2024, 2025], val_season=2025)
@@ -809,7 +811,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df, n_features=20)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             metrics = trainer.train(
@@ -836,7 +838,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_tune.return_value = {"max_depth": 6}
             mock_eval.side_effect = _fake_eval
 
@@ -879,7 +881,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             custom = {"max_depth": 8, "learning_rate": 0.01}
@@ -904,7 +906,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             trainer.train(
@@ -928,7 +930,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             def progress_cb(current, total):
@@ -954,7 +956,7 @@ class TestTrainEndToEnd:
             patch("sibyl.domains.nhl.trainer.NHLModelTrainer._evaluate_models") as mock_eval,
         ):
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             metrics = trainer.train(seasons=[2024, 2025], val_season=2025)
@@ -979,7 +981,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             trainer.train(seasons=[2024, 2025], val_season=2025)
@@ -1009,7 +1011,7 @@ class TestSaveArtifacts:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df, n_features=8)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "nhl", features)
             mock_eval.side_effect = _fake_eval
 
             metrics = trainer.train(seasons=[2024, 2025], val_season=2025)

@@ -12,6 +12,10 @@ import xgboost as xgb
 
 from sibyl.autopilot.sports_promotion import auto_promote_domain
 from sibyl.domains.shared.sports_artifacts import write_sports_artifact
+from sibyl.domains.shared.sports_native_provenance import (
+    capture_native_profile,
+    load_native_profile,
+)
 from sibyl.domains.shared.sports_validation import validation_evidence
 from sibyl.models.registry import ModelEntry, ModelRegistry
 
@@ -31,8 +35,10 @@ def _model(tmp_path, model_id, *, good, status):
     (path / "metadata.json").write_text("{}")
     features.index += 1000
     labels.index = features.index
+    profile = capture_native_profile("mlb")
     evidence = validation_evidence(
         domain="mlb",
+        native_profile=profile,
         features=features,
         labels=labels,
         models=[classifier],
@@ -40,6 +46,7 @@ def _model(tmp_path, model_id, *, good, status):
         excluded_ids=range(80),
     )
     (path / "sports_validation.json").write_text(json.dumps(evidence))
+    profile.save(path)
     _seal(path)
     return ModelEntry(
         model_id=model_id,
@@ -61,6 +68,7 @@ def _seal(path):
     write_sports_artifact(
         path,
         domain="mlb",
+        native_profile=load_native_profile(path, domain="mlb"),
         feature_names=["f0"],
         adopted_features=[],
         win_members=["win_prob_model.json"],

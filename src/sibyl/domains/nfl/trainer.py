@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from sibyl.domains.nfl.features.extractor import NFLFeatureExtractor
+from sibyl.domains.shared.sports_native_provenance import NativeProfile, capture_native_profile
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,7 @@ class NFLModelTrainer:
         """
         self.db = db
         self.output_dir = Path(output_dir)
+        self._native_profile: NativeProfile | None = None
 
     def _query_completed_games(self, seasons: list[int]) -> pd.DataFrame:
         """Query games table for completed regular season games.
@@ -128,6 +129,8 @@ class NFLModelTrainer:
         Returns:
             DataFrame with game_id as index and feature columns
         """
+        self._native_profile = capture_native_profile("nfl")
+        profile = self._native_profile
         all_features: list[dict[str, Any]] = []
         total = len(games_df)
         lock = threading.Lock()
@@ -136,7 +139,7 @@ class NFLModelTrainer:
         def _extract_one(row: pd.Series) -> dict[str, Any] | None:
             # One extractor per thread — avoid cross-thread cache issues
             if not hasattr(thread_local, "extractor"):
-                thread_local.extractor = NFLFeatureExtractor(self.db)
+                thread_local.extractor = profile.new_extractor(self.db)
             try:
                 features = thread_local.extractor.extract(
                     row["home_team"],
@@ -167,6 +170,7 @@ class NFLModelTrainer:
                     if progress_cb:
                         progress_cb(len(all_features), total)
 
+        profile.assert_current()
         skipped = total - len(all_features)
         if skipped > 0:
             skip_pct = (skipped / total) * 100 if total > 0 else 0
@@ -349,6 +353,7 @@ class NFLModelTrainer:
         from sibyl.domains.shared.sports_artifacts import require_new_artifact_directory
 
         require_new_artifact_directory(self.output_dir)
+        self._native_profile = None
 
         base = _TEST_PARAMS if _TESTING else self.DEFAULT_HYPERPARAMS
         params = {**base, **(hyperparams or {})}
@@ -365,6 +370,9 @@ class NFLModelTrainer:
         features_df = self._extract_features_batch(games_df, progress_cb=progress_cb)
         if features_df.empty:
             raise ValueError("Feature extraction returned no data")
+        if self._native_profile is None:
+            raise ValueError("native extraction receipt missing; cannot verify training features")
+        self._native_profile.assert_current()
 
         # Step 3: Create targets
         logger.info("Step 3/5: Creating targets...")
@@ -596,6 +604,7 @@ class NFLModelTrainer:
 
         evidence = validation_evidence(
             domain="nfl",
+            native_profile=self._native_profile,
             features=X_val_eval,
             labels=y_val_eval["home_win"],
             models=[win_prob_model, *[model for _, model in ensemble_win_prob_models]],
@@ -627,6 +636,7 @@ class NFLModelTrainer:
                 logger.warning("MLflow logging failed", exc_info=True)
 
         # Save artifacts
+        self._native_profile.assert_current()
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         spread_model.save_model(str(self.output_dir / "spread_model.json"))
@@ -698,6 +708,7 @@ class NFLModelTrainer:
         write_sports_artifact(
             self.output_dir,
             domain="nfl",
+            native_profile=self._native_profile,
             feature_names=pruned_features,
             adopted_features=getattr(self, "_adopted_features", []),
             win_members=[

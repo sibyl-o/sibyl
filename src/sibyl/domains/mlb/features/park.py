@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,39 @@ class ParkExtractor:
     Lookup order: venue name from game dict → home_team abbreviation.
     """
 
+    def __init__(self, *, resource_bytes: bytes | None = None) -> None:
+        self._frozen_factors = None
+        if resource_bytes is not None:
+            raw = json.loads(resource_bytes)
+            venues = raw["venues"]
+            if not isinstance(venues, dict) or not venues:
+                raise ValueError("park resource requires venue definitions")
+            factors = {}
+            for venue, data in venues.items():
+                team = data["team"]
+                if not isinstance(venue, str) or not venue or not isinstance(team, str) or not team:
+                    raise ValueError("invalid park venue/team")
+                entry = {}
+                for key, default in (
+                    ("runs", 1.0),
+                    ("hr", 1.0),
+                    ("hits", 1.0),
+                    ("handedness_lr", 1.0),
+                    ("altitude_ft", 0.0),
+                ):
+                    value = data.get(key, default)
+                    if (
+                        isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not math.isfinite(value)
+                    ):
+                        raise ValueError("invalid park factor")
+                    entry[key] = float(value)
+                frozen = MappingProxyType(entry)
+                factors[team] = frozen
+                factors[venue] = frozen
+            self._frozen_factors = MappingProxyType(factors)
+
     def extract(self, game: dict) -> dict[str, float | None]:
         """Extract park factor features for a game.
 
@@ -66,7 +101,7 @@ class ParkExtractor:
         nan = float("nan")
         features: dict[str, float | None] = {n: nan for n in self._feature_names()}
 
-        factors = _load_park_factors()
+        factors = self._frozen_factors if self._frozen_factors is not None else _load_park_factors()
         if not factors:
             return features
 

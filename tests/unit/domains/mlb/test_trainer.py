@@ -15,6 +15,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from ..native_training_fixture import fixture_feature_batch, mock_native_extractor
+
 # ---------------------------------------------------------------------------
 # Synthetic data helpers
 # ---------------------------------------------------------------------------
@@ -320,7 +322,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "mlb", features)
 
             def _fake_eval(sm, tm, wm, X_val, y_val, metrics):
                 metrics["spread_mae"] = 1.5
@@ -369,7 +371,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df, n_features=20)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "mlb", features)
 
             def _fake_eval(sm, tm, wm, X_val, y_val, metrics):
                 metrics["spread_mae"] = 1.5
@@ -408,7 +410,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "mlb", features)
             mock_tune.return_value = {"max_depth": 5}
 
             def _fake_eval(sm, tm, wm, X_val, y_val, metrics):
@@ -456,7 +458,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "mlb", features)
 
             def _fake_eval(sm, tm, wm, X_val, y_val, metrics):
                 metrics["spread_mae"] = 1.5
@@ -491,7 +493,7 @@ class TestTrainEndToEnd:
         ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "mlb", features)
 
             def _fake_eval(sm, tm, wm, X_val, y_val, metrics):
                 metrics["spread_mae"] = 1.0
@@ -532,7 +534,7 @@ class TestTrainEndToEnd:
             patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval,
         ):
             features = _make_features_df(games_df)
-            mock_extract.return_value = features
+            mock_extract.side_effect = fixture_feature_batch(trainer, "mlb", features)
 
             def _fake_eval(sm, tm, wm, X_val, y_val, metrics):
                 metrics["spread_mae"] = 1.5
@@ -573,7 +575,7 @@ class TestExtractFeaturesBatch:
         def _fake_extract(game, **kwargs):
             return {"feat_a": 1.0, "feat_b": 2.0}
 
-        with patch("sibyl.domains.mlb.trainer.MLBFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("mlb") as MockExtractor:
             instance = MockExtractor.return_value
             instance.extract.side_effect = _fake_extract
 
@@ -600,7 +602,7 @@ class TestExtractFeaturesBatch:
                 raise ValueError("boom")
             return {"feat_a": 1.0}
 
-        with patch("sibyl.domains.mlb.trainer.MLBFeatureExtractor") as MockExtractor:
+        with mock_native_extractor("mlb") as MockExtractor:
             instance = MockExtractor.return_value
             instance.extract.side_effect = _sometimes_fail
 
@@ -628,7 +630,7 @@ class TestExtractFeaturesBatch:
         supporting = _make_supporting_data()
 
         with (
-            patch("sibyl.domains.mlb.trainer.MLBFeatureExtractor") as MockExtractor,
+            mock_native_extractor("mlb") as MockExtractor,
             caplog.at_level(logging.INFO, logger="sibyl.domains.mlb.trainer"),
         ):
             MockExtractor.return_value.extract.side_effect = lambda game, **kw: {"feat_a": 1.0}

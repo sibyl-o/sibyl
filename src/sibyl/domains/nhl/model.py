@@ -36,6 +36,11 @@ if TYPE_CHECKING:
 import numpy as np
 
 from sibyl.domains.base import ContractMetadata, PredictionModel, _validate_feature_schema
+from sibyl.domains.shared.sports_native_provenance import (
+    NativeProfile,
+    load_native_profile,
+    native_prediction_metadata,
+)
 from sibyl.domains.shared.starvation_guard import STARVED_NAN_RATIO as _STARVED_NAN_RATIO
 from sibyl.domains.shared.starvation_guard import is_starved as _feat_is_starved
 from sibyl.learning.calibration import BayesianCalibrationTracker
@@ -109,6 +114,7 @@ class NHLPredictionModel(PredictionModel):
         # psi_reference.npz from the trainer; fail-soft (drift_scale → 1.0).
         self._psi_monitor: Any = None
         self._feature_extractor: NHLFeatureExtractor | None = None
+        self._native_profile: NativeProfile | None = None
         self._bayesian_expert: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
         # Futures model — lazy-loaded on first KXNHL-* contract. Built from
@@ -237,6 +243,15 @@ class NHLPredictionModel(PredictionModel):
 
             self._psi_monitor = load_psi_monitor(model_path)
 
+            self._native_profile = None
+            self._feature_extractor = None
+            if self._sports_artifact is not None and self._sports_artifact["version"] == 2:
+                self._native_profile = load_native_profile(
+                    model_path,
+                    domain="nhl",
+                    expected_sha256=self._sports_artifact["native_profile_sha256"],
+                )
+                self._feature_extractor = self._native_profile.new_extractor(self._db)
             self._loaded = True
             logger.info(
                 "Loaded NHL models from %s (%d features, puck_std=%.1f, total_std=%.1f)",
@@ -261,6 +276,7 @@ class NHLPredictionModel(PredictionModel):
         self._beta_cal = None
         self._venn_abers = None
         self._feature_extractor = None
+        self._native_profile = None
         self._bayesian_expert = None
         self._sports_artifact = None
         self._feature_schema = None
@@ -326,6 +342,8 @@ class NHLPredictionModel(PredictionModel):
         features: dict[str, Any] = {}  # always bound (drift_scale_for reads it below)
         if extracted:
             try:
+                if self._native_profile is not None:
+                    self._native_profile.check_model(self)
                 features = self._extract_features(game, context)
 
                 # Phase B #22 / audit F3: predict-time feature_schema drift guard.
@@ -435,6 +453,7 @@ class NHLPredictionModel(PredictionModel):
                 calibration_tracker=self.calibration_tracker, bayesian_blend=self._bayesian_blend
             )
         )
+        result.update(native_prediction_metadata(self._native_profile))
         return result
 
     def _get_futures_model(self) -> Any:
@@ -662,6 +681,8 @@ class NHLPredictionModel(PredictionModel):
 
             self._feature_extractor = NHLFeatureExtractor(self._db)
 
+        if self._native_profile is not None:
+            self._native_profile.check_extractor(self._feature_extractor)
         result = self._feature_extractor.extract(
             game,
             games_df=context.get("games_df"),
@@ -671,6 +692,8 @@ class NHLPredictionModel(PredictionModel):
             standings_df=context.get("standings_df"),
             odds_df=context.get("odds_df"),
         )
+        if self._native_profile is not None:
+            self._native_profile.check_extractor(self._feature_extractor)
         from sibyl.domains.shared.sports_artifacts import materialize_features
 
         return materialize_features(dict(result), self._feature_names or [], self._sports_artifact)

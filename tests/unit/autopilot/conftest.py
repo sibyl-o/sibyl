@@ -15,7 +15,7 @@ def registry_metric_policy_evidence(monkeypatch):
     monkeypatch.setattr(
         sports_validation,
         "read_validation",
-        lambda entry: {
+        lambda entry, **kwargs: {
             "game_ids": list(range(getattr(entry, "n_val", 500) or 500)),
             "fixture_metrics": entry.metrics,
         },

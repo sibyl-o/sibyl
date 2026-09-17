@@ -125,3 +125,13 @@ XGBoost serving preserves the saved static score, beta calibration and VA
 intervals. Sibling Bayesian and domain-global adaptive calibration cannot change
 these predictions; adaptive trackers collect observations only. See the
 [sports admission audit](../../../../docs/audits/2026-09-17-sports-static-admission.md).
+
+## Native extraction admission
+
+New three-head XGBoost bundles carry a version2 native extraction profile captured
+before training workers run. Serving checks the actual loaded extraction code,
+fixed resources and effective constructor settings against that profile. Legacy
+static bundles remain explicitly `unverified_legacy`; new promotion candidates
+require native evidence. MLB profiles bundle their immutable park lookup bytes.
+This does not certify historical input availability or atomic bundle publication.
+See [native provenance audit](../../../../docs/audits/2026-09-17-sports-native-provenance.md).

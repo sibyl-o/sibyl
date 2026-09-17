@@ -40,7 +40,16 @@ def test_saved_calibration_precedes_evaluation_without_splitting_game_groups(
         games = games.drop(columns="game_date")
     trainer = getattr(module, f"{prefix}ModelTrainer")(None, output_dir=tmp_path)
     monkeypatch.setattr(trainer, "_query_completed_games", lambda _: games)
-    monkeypatch.setattr(trainer, "_extract_features_batch", lambda *a, **k: features)
+
+    def fixture_features(*args, **kwargs):
+        # This fixture isolates partition/calibration mechanics. Actual native
+        # extraction receipt ordering is covered by test_sports_native_provenance.
+        from sibyl.domains.shared.sports_native_provenance import capture_native_profile
+
+        trainer._native_profile = capture_native_profile(domain)
+        return features
+
+    monkeypatch.setattr(trainer, "_extract_features_batch", fixture_features)
     if domain != "nfl":
         monkeypatch.setattr(trainer, "_query_supporting_data", lambda _: {})
     if domain == "mlb":

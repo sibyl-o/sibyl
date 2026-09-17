@@ -15,6 +15,8 @@ from sibyl.domains.nfl.parser import NFLContractParser
 from sibyl.domains.nfl.trainer import NFLModelTrainer
 from sibyl.learning.beta_calibration import BetaCalibrator
 
+from ..native_training_fixture import fixture_feature_batch
+
 
 @pytest.fixture
 def trained(tmp_path, monkeypatch):
@@ -35,7 +37,9 @@ def trained(tmp_path, monkeypatch):
     )
     trainer = NFLModelTrainer(db=None, output_dir=tmp_path)
     monkeypatch.setattr(trainer, "_query_completed_games", lambda _: games)
-    monkeypatch.setattr(trainer, "_extract_features_batch", lambda *a, **k: features)
+    monkeypatch.setattr(
+        trainer, "_extract_features_batch", fixture_feature_batch(trainer, "nfl", features)
+    )
     trainer.train(
         [2022, 2023, 2024],
         2024,
@@ -69,6 +73,9 @@ def test_fit_save_load_serve_uses_the_same_calibrated_score(trained):
     path, features, members = trained
     model = NFLPredictionModel(model_dir=str(path))
     model.load()
+    # This score/calibration fixture supplies precomputed synthetic features.
+    # It deliberately makes no verified-native serving claim.
+    model._native_profile = None
     meta = NFLContractParser().parse("KXNFLGAME-24SEP08DENKC-KC")
     assert meta is not None
     beta = BetaCalibrator.load(path / "beta_cal.json")

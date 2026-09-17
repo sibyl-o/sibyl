@@ -59,7 +59,7 @@ class MLBFeatureExtractor:
             sub-extractors may need to query the DB directly.
     """
 
-    def __init__(self, db: Any = None) -> None:
+    def __init__(self, db: Any = None, *, park_bytes: bytes | None = None) -> None:
         self._db = db
         # pitching/batting season-cumulative extractors REMOVED (MLB campaign
         # P1, ADR-025): mlb_pitching_stats/mlb_batting_stats have no date
@@ -77,7 +77,7 @@ class MLBFeatureExtractor:
         self._injuries = InjuryFeatureExtractor()
         self._market = MarketFeatureExtractor()
         self._rest = RestExtractor()
-        self._park = ParkExtractor()
+        self._park = ParkExtractor(resource_bytes=park_bytes)
 
     def extract(
         self,

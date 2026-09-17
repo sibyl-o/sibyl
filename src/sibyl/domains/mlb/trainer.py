@@ -26,7 +26,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from sibyl.domains.mlb.features.extractor import MLBFeatureExtractor
+from sibyl.domains.shared.sports_native_provenance import NativeProfile, capture_native_profile
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +70,7 @@ class MLBModelTrainer:
         """
         self.db = db
         self.output_dir = Path(output_dir)
+        self._native_profile: NativeProfile | None = None
 
     def _query_completed_games(self, seasons: list[int]) -> pd.DataFrame:
         """Query mlb_games for completed games with final scores.
@@ -197,6 +198,8 @@ class MLBModelTrainer:
         Returns:
             DataFrame with game_id as index and feature columns.
         """
+        self._native_profile = capture_native_profile("mlb")
+        profile = self._native_profile
         all_features: list[dict[str, Any]] = []
         total = len(games_df)
         lock = threading.Lock()
@@ -213,7 +216,7 @@ class MLBModelTrainer:
         def _extract_one(row: pd.Series) -> dict[str, Any] | None:
             # One extractor per thread -- avoid cross-thread cache issues
             if not hasattr(thread_local, "extractor"):
-                thread_local.extractor = MLBFeatureExtractor(self.db)
+                thread_local.extractor = profile.new_extractor(self.db)
             try:
                 game = row.to_dict()
                 # MLB C1: Filter games_df to only games BEFORE this game's date
@@ -261,6 +264,7 @@ class MLBModelTrainer:
                             total,
                         )
 
+        profile.assert_current()
         skipped = total - len(all_features)
         if skipped > 0:
             skip_pct = (skipped / total) * 100 if total > 0 else 0
@@ -437,6 +441,7 @@ class MLBModelTrainer:
         from sibyl.domains.shared.sports_artifacts import require_new_artifact_directory
 
         require_new_artifact_directory(self.output_dir)
+        self._native_profile = None
 
         params = {**self.DEFAULT_HYPERPARAMS, **(hyperparams or {})}
         start_time = time.time()
@@ -465,6 +470,9 @@ class MLBModelTrainer:
         )
         if features_df.empty:
             raise ValueError("Feature extraction returned no data")
+        if self._native_profile is None:
+            raise ValueError("native extraction receipt missing; cannot verify training features")
+        self._native_profile.assert_current()
 
         # Step 4: Create targets
         logger.info("Step 4/6: Creating targets...")
@@ -732,6 +740,7 @@ class MLBModelTrainer:
 
             evidence = validation_evidence(
                 domain="mlb",
+                native_profile=self._native_profile,
                 features=X_val_eval[pruned_features],
                 labels=y_val_eval["home_win"],
                 models=[win_prob_model],
@@ -762,6 +771,7 @@ class MLBModelTrainer:
                 logger.warning("MLflow logging failed", exc_info=True)
 
         # Save artifacts
+        self._native_profile.assert_current()
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         if multi_target_result is not None:
@@ -841,6 +851,7 @@ class MLBModelTrainer:
             write_sports_artifact(
                 self.output_dir,
                 domain="mlb",
+                native_profile=self._native_profile,
                 feature_names=pruned_features,
                 adopted_features=getattr(self, "_adopted_features", []),
                 win_members=["win_prob_model.json"],

@@ -43,6 +43,11 @@ import numpy as np
 import pandas as pd
 
 from sibyl.domains.base import ContractMetadata, PredictionModel, _validate_feature_schema
+from sibyl.domains.shared.sports_native_provenance import (
+    NativeProfile,
+    load_native_profile,
+    native_prediction_metadata,
+)
 from sibyl.domains.shared.starvation_guard import STARVED_NAN_RATIO as _STARVED_NAN_RATIO
 from sibyl.domains.shared.starvation_guard import is_starved as _feat_is_starved
 from sibyl.learning.calibration import BayesianCalibrationTracker
@@ -110,6 +115,7 @@ class MLBPredictionModel(PredictionModel):
         # models/<dir>/{regime_,adaptive_,}conformal.json appears.
         self._conformal: Any = None
         self._feature_extractor: MLBFeatureExtractor | None = None
+        self._native_profile: NativeProfile | None = None
         # roadmap B2: feature-drift monitor (PSI). None until load() finds a
         # psi_reference.npz from the trainer; fail-soft (drift_scale → 1.0).
         self._psi_monitor: Any = None
@@ -230,6 +236,15 @@ class MLBPredictionModel(PredictionModel):
 
             self._psi_monitor = load_psi_monitor(model_path)
 
+            self._native_profile = None
+            self._feature_extractor = None
+            if self._sports_artifact is not None and self._sports_artifact["version"] == 2:
+                self._native_profile = load_native_profile(
+                    model_path,
+                    domain="mlb",
+                    expected_sha256=self._sports_artifact["native_profile_sha256"],
+                )
+                self._feature_extractor = self._native_profile.new_extractor(self._db)
             self._loaded = True
             logger.info(
                 "Loaded MLB models from %s (%d features, spread_std=%.1f, total_std=%.1f)",
@@ -254,6 +269,7 @@ class MLBPredictionModel(PredictionModel):
         self._beta_cal = None
         self._venn_abers = None
         self._feature_extractor = None
+        self._native_profile = None
         self._bayesian_expert = None
         self._sports_artifact = None
         self._feature_schema = None
@@ -433,6 +449,8 @@ class MLBPredictionModel(PredictionModel):
         features: dict[str, Any] = {}  # always bound (drift_scale_for reads it below)
         if extracted:
             try:
+                if self._native_profile is not None:
+                    self._native_profile.check_model(self)
                 features = self._extract_features(game, context)
 
                 # Phase B #22 / audit F3: predict-time feature_schema drift guard.
@@ -545,6 +563,7 @@ class MLBPredictionModel(PredictionModel):
                 calibration_tracker=self.calibration_tracker, bayesian_blend=self._bayesian_blend
             )
         )
+        result.update(native_prediction_metadata(self._native_profile))
         return result
 
     def _extract_features(
@@ -561,6 +580,8 @@ class MLBPredictionModel(PredictionModel):
 
             self._feature_extractor = MLBFeatureExtractor(self._db)
 
+        if self._native_profile is not None:
+            self._native_profile.check_extractor(self._feature_extractor)
         result = self._feature_extractor.extract(
             game,
             games_df=context.get("games_df"),
@@ -574,6 +595,8 @@ class MLBPredictionModel(PredictionModel):
             game_batting_df=context.get("game_batting_df"),
             weather_df=context.get("weather_df"),
         )
+        if self._native_profile is not None:
+            self._native_profile.check_extractor(self._feature_extractor)
         from sibyl.domains.shared.sports_artifacts import materialize_features
 
         return materialize_features(dict(result), self._feature_names or [], self._sports_artifact)

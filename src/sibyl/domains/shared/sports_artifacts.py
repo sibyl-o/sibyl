@@ -18,6 +18,12 @@ import pandas as pd
 
 from sibyl.atomic_io import atomic_write_text
 from sibyl.autopilot.formula_parser import FormulaError, parse_and_evaluate
+from sibyl.domains.shared.sports_native_provenance import (
+    PARK_FILE,
+    PROFILE_FILE,
+    NativeProfile,
+    read_native_contract,
+)
 
 logger = logging.getLogger(__name__)
 MANIFEST = "sports_artifact.json"
@@ -172,8 +178,17 @@ def write_sports_artifact(
     feature_names: list[str],
     adopted_features: list[dict[str, Any]],
     win_members: list[str],
+    native_profile: NativeProfile | None = None,
 ) -> dict[str, Any]:
     """Write last, after every consumed artifact is present and immutable."""
+    if native_profile is not None:
+        native_profile.assert_current()
+        if native_profile.domain != domain:
+            raise ValueError("native profile domain mismatch")
+        evidence = json.loads((directory / "sports_validation.json").read_bytes())
+        if evidence.get("native_profile_sha256") != native_profile.contract["sha256"]:
+            raise ValueError("native training/evaluation profile mismatch")
+        native_profile.save(directory)
     files = _HEADS | set(win_members) | {"feature_names.json"}
     files.update(
         name for name in ("metadata.json", "sports_validation.json") if (directory / name).is_file()
@@ -182,13 +197,15 @@ def write_sports_artifact(
         name for name in ("beta_cal.json", "venn_abers.json") if (directory / name).is_file()
     ]
     files.update(calibrators)
+    if native_profile is not None:
+        files.update({PROFILE_FILE, *native_profile.resources})
     recipes = _needed_recipes(feature_names, adopted_features)
     recipe_names = {recipe["name"] for recipe in recipes}
     required_features = set(feature_names)
     for recipe in recipes:
         required_features.update(_dependencies(recipe["formula"]))
     manifest = {
-        "version": 1,
+        "version": 2 if native_profile is not None else 1,
         "domain": domain,
         "feature_names": feature_names,
         "adopted_features": recipes,
@@ -202,6 +219,8 @@ def write_sports_artifact(
         "calibrators": calibrators,
         "files": {name: _digest(directory / name) for name in sorted(files)},
     }
+    if native_profile is not None:
+        manifest["native_profile_sha256"] = native_profile.contract["sha256"]
     atomic_write_text(directory / MANIFEST, json.dumps(manifest, indent=2, allow_nan=False))
     return manifest
 
@@ -222,7 +241,7 @@ def load_sports_artifact(
             )
         return None
     data: dict[str, Any] = json.loads(path.read_text())
-    if data.get("version") != 1 or data.get("domain") != domain:
+    if data.get("version") not in (1, 2) or data.get("domain") != domain:
         raise ValueError("unsupported sports artifact contract version/domain")
     if data.get("feature_names") != feature_names or len(set(feature_names)) != len(feature_names):
         raise ValueError("sports artifact feature order mismatch")
@@ -251,6 +270,13 @@ def load_sports_artifact(
     required.update(
         name for name in ("metadata.json", "sports_validation.json") if (directory / name).is_file()
     )
+    if data["version"] == 2:
+        required.add(PROFILE_FILE)
+        if domain == "mlb":
+            required.add(PARK_FILE)
+        contract = read_native_contract(directory, domain=domain)
+        if data.get("native_profile_sha256") != contract["sha256"]:
+            raise ValueError("sports artifact native profile mismatch")
     if set(data.get("files", {})) != required:
         raise ValueError("sports artifact file membership mismatch")
     for name, digest in data["files"].items():

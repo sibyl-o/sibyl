@@ -533,7 +533,7 @@ def auto_promote_domain(
         prod = registry.get_production(domain)
         from sibyl.domains.shared.sports_validation import read_validation, validation_metrics
 
-        candidate_evidence = read_validation(cand)
+        candidate_evidence = read_validation(cand, require_native=True)
         floor_metrics, floor_source = gate_floor_metrics(
             registry,
             domain,

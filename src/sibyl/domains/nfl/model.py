@@ -32,6 +32,11 @@ from sibyl.domains.nfl.season_week import (
     resolve_season_week,
 )
 from sibyl.domains.nfl.teams import team_for_db
+from sibyl.domains.shared.sports_native_provenance import (
+    NativeProfile,
+    load_native_profile,
+    native_prediction_metadata,
+)
 from sibyl.domains.shared.starvation_guard import STARVED_NAN_RATIO as _STARVED_NAN_RATIO
 from sibyl.domains.shared.starvation_guard import is_starved as _feat_is_starved
 from sibyl.learning.calibration import BayesianCalibrationTracker
@@ -116,6 +121,7 @@ class NFLPredictionModel(PredictionModel):
         self._feature_names: list[str] | None = None
         self._sports_artifact: dict[str, Any] | None = None
         self._feature_extractor: Any = None
+        self._native_profile: NativeProfile | None = None
         self._spread_std: float = 13.5  # From metadata
         self._total_std: float = 13.1
         self._loaded: bool = False
@@ -261,6 +267,15 @@ class NFLPredictionModel(PredictionModel):
 
             self._psi_monitor = load_psi_monitor(model_path)
 
+            self._native_profile = None
+            self._feature_extractor = None
+            if self._sports_artifact is not None and self._sports_artifact["version"] == 2:
+                self._native_profile = load_native_profile(
+                    model_path,
+                    domain="nfl",
+                    expected_sha256=self._sports_artifact["native_profile_sha256"],
+                )
+                self._feature_extractor = self._native_profile.new_extractor(self._db)
             self._loaded = True
             logger.info(
                 "Loaded NFL models from %s (%d features, spread_std=%.1f, total_std=%.1f)",
@@ -271,6 +286,7 @@ class NFLPredictionModel(PredictionModel):
             )
 
         except Exception as exc:
+            self.unload()
             logger.exception("Failed to load NFL models from %s", model_path)
             if explicit:
                 # Covers the promotion-shaped failures too: a feature-count
@@ -287,6 +303,8 @@ class NFLPredictionModel(PredictionModel):
         self._win_prob_model = None
         self._feature_names = None
         self._feature_extractor = None
+        self._native_profile = None
+        self._sports_artifact = None
         self._beta_cal = None
         self._venn_abers = None
         self._ensemble_win_prob = []
@@ -398,6 +416,8 @@ class NFLPredictionModel(PredictionModel):
             import numpy as np
 
             # Extract features via orchestrator
+            if self._native_profile is not None:
+                self._native_profile.check_model(self)
             features = self._get_features(home_team, away_team, season, week)
 
             # Phase B #22 / audit F3: predict-time feature_schema drift guard.
@@ -526,6 +546,7 @@ class NFLPredictionModel(PredictionModel):
             if ensemble_std is not None:
                 result["ensemble_std"] = round(ensemble_std, 6)
                 result["ensemble_uncertainty"] = round(ensemble_std, 6)
+            result.update(native_prediction_metadata(self._native_profile))
             return result
 
         except Exception:
@@ -542,7 +563,11 @@ class NFLPredictionModel(PredictionModel):
             self._feature_extractor = NFLFeatureExtractor(self._db)
         # No `or 1` here. A missing week is refused upstream; a default at this
         # depth is invisible to the caller and was the whole defect.
+        if self._native_profile is not None:
+            self._native_profile.check_extractor(self._feature_extractor)
         result = self._feature_extractor.extract(home_team, away_team, season, week)
+        if self._native_profile is not None:
+            self._native_profile.check_extractor(self._feature_extractor)
         from sibyl.domains.shared.sports_artifacts import materialize_features
 
         return materialize_features(dict(result), self._feature_names or [], self._sports_artifact)

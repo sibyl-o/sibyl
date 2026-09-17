@@ -61,6 +61,7 @@
 
 - `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`, `WeatherDomainPlugin`, `EquitiesDomainPlugin`, `FuturesDomainPlugin` (ADR-003)
 - `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration, Dirichlet stacking, options-implied 3rd expert, TFT 5th expert), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total), `NHLPredictionModel` (XGBoost win/puck_line/total), `WeatherPredictionModel` (bias-corrected GFS normal CDF)
+- `NativeProfile` (`domains/shared/sports_native_provenance.py`) — loaded Python native extractor code/defaults/constants/configuration identity, captured before sports training and bound to version2 artifacts/held-out evidence. Verified MLB instances use bundled immutable park bytes; legacy static serving is explicitly native-unverified. Native checks do not attest observation history or atomic model publication.
 - `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + Polymarket token IDs + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS/KXFEDDECISION/KXFEDCOMBO/KXLCPIMAXYOY + MLB KXMLB-* + NHL KXNHLGAME-*/KXNHL-* + weather KXHIGH-*/KXLOW-*/KXSNOW-*/KXRAIN-*/KXWIND-* + equities)
 - `DomainPlugin.get_feature_groups()` — feature group definitions for FeatureHealthChecker (all 5 domains implement)
 

@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from sibyl.domains.shared.sports_artifacts import load_sports_artifact, mean_win_score
+from sibyl.domains.shared.sports_native_provenance import NativeProfile, load_native_profile
 
 VALIDATION_FILE = "sports_validation.json"
 PREDICTION_CONTRACT = "home_moneyline_yes:raw_mean_then_beta_then_clip_0.01_0.99:v1"
@@ -86,8 +87,13 @@ def validation_evidence(
     models: list[Any],
     beta_cal: Any,
     excluded_ids: Any,
+    native_profile: NativeProfile | None = None,
 ) -> dict[str, Any]:
     """Score rows unused by fitting, early stopping or calibration."""
+    if native_profile is not None:
+        native_profile.assert_current()
+        if native_profile.domain != domain:
+            raise ValueError("native validation domain mismatch")
     raw = mean_win_score(models, features)
     probabilities = [
         beta_cal.transform(float(p)) if beta_cal is not None else float(p) for p in raw
@@ -101,6 +107,9 @@ def validation_evidence(
         "probabilities": np.clip(probabilities, 0.01, 0.99).tolist(),
         "excluded_game_ids": sorted({str(value) for value in excluded_ids}),
     }
+    if native_profile is not None:
+        native_profile.assert_current()
+        evidence["native_profile_sha256"] = native_profile.contract["sha256"]
     _validate(evidence, domain=domain)
     return evidence
 
@@ -145,7 +154,7 @@ def validation_metrics(evidence: dict[str, Any]) -> dict[str, float]:
     }
 
 
-def read_validation(entry: Any) -> dict[str, Any]:
+def read_validation(entry: Any, *, require_native: bool = False) -> dict[str, Any]:
     """Only hash-bound evidence from a supported model bundle can gate promotion."""
     directory = Path(entry.path)
     names = json.loads((directory / "feature_names.json").read_text())
@@ -156,6 +165,15 @@ def read_validation(entry: Any) -> dict[str, Any]:
             "offline evaluation required"
         )
     evidence: dict[str, Any] = json.loads((directory / VALIDATION_FILE).read_text())
+    if artifact["version"] == 2:
+        if evidence.get("native_profile_sha256") != artifact["native_profile_sha256"]:
+            raise ValueError("native validation/artifact profile mismatch")
+    elif require_native:
+        raise ValueError("candidate requires verified native extraction evidence")
+    if require_native:
+        load_native_profile(
+            directory, domain=entry.domain, expected_sha256=artifact["native_profile_sha256"]
+        )
     _validate(evidence, domain=entry.domain)
     if len(set(evidence["labels"])) < 2:
         raise ValueError(f"{entry.model_id} validation lacks both outcomes")
