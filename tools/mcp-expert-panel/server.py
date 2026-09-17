@@ -179,21 +179,30 @@ STREAM_TOTAL_TIMEOUT = 1500.0
 def _norm_effort(effort) -> str:
     """Canonical form of a caller-supplied effort: trimmed, lower-cased, never None.
 
-    ONE definition, called by every leg that reads `effort`. The panel's effort vocabulary
-    (off | minimal | low | medium | high | xhigh | max) is matched by EXACT string equality in
-    `_reasoning_on` and by exact key lookup in each leg's table, so an un-normalised argument
-    does not fail — it MISSES, and a miss lands on the table's default, which on the UNCAPPED
-    legs is the expensive end. `_grok_extra("grok-4.6", "OFF")` returned
-    `{"reasoning_effort": "high"}` (#2181): a request to switch thinking off, answered at the
-    leg's ceiling.
+    ONE definition, called at the entry of every leg that reads `effort`: `_grok_extra`,
+    `_glm_extra`, `_mistral_extra`, `_gemini_respond`, `_cap_effort`, `_codex_effort`. (Not
+    `_gemini_thinking_config`, which is a helper of `_gemini_respond` and documents that its
+    argument is already canonical.)
 
-    "Uncapped" is load-bearing, and this docstring's first draft got it wrong — it said "every
-    leg but codex". On the two CAPPED legs a miss lands on the CHEAP end, because `_cap_effort`
-    ranks an unknown string as max and then clips it. Measured: `_cap_effort("DeepSeek",
-    "BOGUS")` -> "low", so the wire carries "low" and `_DEEPSEEK_EFFORT`'s "max" default is
-    unreachable; `_cap_effort("Mistral", "BOGUS")` -> "low" -> `{"reasoning_effort": "none"}`.
-    codex is the third exception and the only uncapped one: unknowns land on "medium", because
-    its scarce resource is an exhaustible subscription quota rather than metered tokens.
+    Why a miss is worse than an error: `_reasoning_on` compares against the single literal
+    "off", and each leg's table is an exact key lookup, so an un-normalised argument does not
+    fail — it MISSES both. `_grok_extra("grok-4.6", "OFF")` returned
+    `{"reasoning_effort": "high"}` before this function existed (#2181): a request to switch
+    thinking off, answered at that leg's ceiling.
+
+    WHERE a miss lands is per-leg and is not one rule. Measured, all six:
+
+        _grok_extra("grok-4.6", "BOGUS")     -> {"reasoning_effort": "high"}   ceiling
+        _glm_extra("glm-5.3", "BOGUS")       -> {"reasoning_effort": "max"}    ceiling
+        _gemini_thinking_config(d, "BOGUS")  -> {"thinkingLevel": "high"}      ceiling
+        _codex_effort("BOGUS")               -> "medium"                       MIDDLE
+        _cap_effort("DeepSeek", "BOGUS")     -> "low"  -> wire "low"           FLOOR
+        _cap_effort("Mistral", "BOGUS")      -> "low"  -> "none"               FLOOR
+
+    Two earlier drafts of this paragraph were wrong, in the two obvious ways: "the expensive
+    end on every leg but codex" (false — the capped legs clamp to the floor) and then "on the
+    UNCAPPED legs" (false — codex is uncapped and lands on the middle). The table above is
+    there so the next draft does not have to be a third summary sentence.
 
     Each leg normalises at its own entry rather than trusting one upstream call, because there
     is no single choke point: `panel_consult`/`panel_review` reach the legs through
@@ -202,11 +211,25 @@ def _norm_effort(effort) -> str:
     for the two capped providers, which is exactly how #2181 survived #2180.
 
     `str()` keeps a non-string argument on the graceful path rather than raising AttributeError
-    out of a pure helper and losing the leg. Where it lands depends on truthiness, which is
-    worth stating because the obvious reading is wrong: a TRUTHY non-string becomes an
-    unrecognised key ("7"), while a FALSY one — 0, False, [], None — becomes "", which the
-    callers read as "no effort named", not as garbage. Both are graceful; they are not the
-    same path.
+    out of a pure helper and losing the leg. A TRUTHY non-string becomes an unrecognised key
+    ("7"), taking the rows above. A FALSY one — 0, False, [], None — becomes "", and "" is NOT
+    a uniform "no effort named": only three legs read it that way. Measured:
+
+        _grok_extra("grok-4.6", "")   -> None            dial omitted
+        _glm_extra("glm-5.3", "")     -> None            dial omitted
+        _gemini_respond(..., "")      -> no thinkingConfig
+        _codex_effort(None)           -> "medium"        same value as "BOGUS"
+        _cap_effort("DeepSeek", None) -> "low", and it PRINTS "[effort-cap] DeepSeek: ''
+                                         clamped to 'low'" — "" is not in _EFFORT_RANK, so it
+                                         ranks as max exactly like garbage. The leg then sends
+                                         {"reasoning_effort": "low", "thinking": enabled}:
+                                         reasoning ON, from an effort nobody named.
+        _cap_effort("Mistral", None)  -> "low" -> {"reasoning_effort": "none"}
+
+    That DeepSeek row is a real wart and it is not this function's to fix — `_cap_effort` is
+    where an empty effort would have to be distinguished from a typo. Recorded here, and
+    pinned by test_every_leg_pins_what_an_unnamed_effort_does, so the next reader gets the
+    measurement rather than a third confident summary of it.
     """
     return str(effort or "").strip().lower()
 
@@ -1036,7 +1059,12 @@ async def _grok_respond(
 async def _deepseek_respond(
     system, prompt, model=DEEPSEEK_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    # deepseek-v4-pro "Think Max": reasoning_effort + thinking enabled; absent ⇒ "high".
+    # deepseek-v4-pro "Think Max": reasoning_effort + thinking enabled. Absent ⇒ "high" is
+    # INHERITED, not measured here: no probe record accompanies it, and the leg answered HTTP
+    # 402 Insufficient Balance on 2026-09-16, so it could not be re-checked. It matters
+    # because "off" is implemented by omission on this leg — see
+    # test_what_off_itself_sends_is_pinned_per_leg, which pins that and says why it was not
+    # changed. Note "high" is one rung BELOW this table's ceiling, which is "max".
     # CoT bills toward max_tokens (keep ≤64K). Don't add logprobs or echo reasoning_content.
     effort = _cap_effort("DeepSeek", effort)
     extra = (

@@ -383,6 +383,16 @@ def test_mistral_extra_is_locally_correct_not_merely_incidentally_safe(effort):
     assert server._mistral_extra("mistral-medium-3.5", effort) is None
 
 
+@pytest.mark.parametrize(
+    ("effort", "wire"), [("MEDIUM", "none"), (" low ", "none"), ("HIGH", "high"), ("Max", "high")]
+)
+def test_mistral_extra_normalisation_is_pinned_above_the_off_rung_too(effort, wire):
+    # Pinning only the off-spellings left half the line unheld: without the local
+    # `_norm_effort`, "MEDIUM" misses _EFFORT_RANK, ranks as max, clears the medium bar and
+    # sends "high" — an economy request answered at the only expensive value this API takes.
+    assert server._mistral_extra("mistral-medium-2604", effort) == {"reasoning_effort": wire}
+
+
 def test_dropping_the_mistral_cap_row_does_not_unnormalise_it(monkeypatch):
     # The refutation, pinned, so the corrected sentence in _mistral_extra's docstring cannot
     # drift back to the false one: normalisation is a property of CALLING _cap_effort, which
@@ -1616,11 +1626,12 @@ _OFF_SPELLINGS = ["OFF", "Off", " off ", "oFf", "\toff\n"]
 def _wire_bodies(monkeypatch, provider: str, *efforts) -> list[dict]:
     """Drive the REAL respond coroutine once per effort; return the JSON bodies it sent.
 
-    ONE transport install for the whole call. Installing it twice nests the factory, and the
-    outer one's `transport=` wins — so a second install's handler never runs and its captures
-    land in the first closure's list. That produced "expected one request, got 0" on every
-    leg including the dial-less one, i.e. a harness fault wearing the costume of a universal
-    product bug. Worth the paragraph: the failure looked exactly like the thing under test.
+    ONE transport install for the whole call. Installing it twice nests the factory and the
+    OUTER one's `transport=` wins, so the second install's handler never runs: the requests go
+    on landing in the FIRST closure's list, and the second closure's list stays empty. That
+    produced "expected one request, got 0" on every leg including the dial-less one, i.e. a
+    harness fault wearing the costume of a universal product bug. Worth the paragraph: the
+    failure looked exactly like the thing under test.
     """
     sent: list[dict] = []
 
@@ -1648,8 +1659,14 @@ def _wire_bodies(monkeypatch, provider: str, *efforts) -> list[dict]:
 
 @pytest.mark.parametrize("effort", _OFF_SPELLINGS)
 @pytest.mark.parametrize("provider", _WIRE_LEGS)
-def test_no_leg_reads_a_request_for_off_as_a_request_for_thinking(monkeypatch, provider, effort):
-    """Every spelling of off must put the SAME bytes on the wire as the canonical "off".
+def test_every_spelling_of_off_puts_the_same_bytes_on_the_wire_as_canonical_off(
+    monkeypatch, provider, effort
+):
+    """Spelling-invariance, and ONLY that. The previous name — "no leg reads a request for
+    off as a request for thinking" — claimed more than this test holds and more than the code
+    does: on Gemini "off" puts {"thinkingLevel": "low"} on the wire, which the 2026-09-16
+    probe measured at ~112 thought tokens, and on the chat-compat legs it omits the dial,
+    which on GLM measured 1769. What "off" buys is spelling-invariant, not thinking-free.
 
     Leg-agnostic on purpose: it knows nothing about reasoning_effort, thinkingConfig or
     thinking, so it keeps holding when a leg's dial is renamed and it covers a leg added
@@ -1675,17 +1692,27 @@ def test_what_off_itself_sends_is_pinned_per_leg(monkeypatch, provider):
     for GLM on measured evidence: the 2026-09-11 probe billed 1769 reasoning tokens with the
     params omitted, and only reasoning_effort="low" measured 0.
 
-    DeepSeek is the open one, raised by four panel legs against this PR and confirmed by
-    tracing it: `_cap_effort("DeepSeek", "off")` returns "off" without printing (off is under
-    the ceiling), `_reasoning_on("off")` is False, `extra` is None — and `_deepseek_respond`'s
-    own comment says `absent => "high"`. If that sentence is true, "off" runs this leg at its
-    ceiling. It is NOT fixed here and the reason is a measurement gap, not a judgement: the
-    DeepSeek leg answered `[ERROR] DeepSeek (deepseek-v4-pro) HTTP 402: Insufficient Balance`
-    to both panel rounds on 2026-09-16, so the probe that would license a floor-clamp — does
-    reasoning_effort="low" actually reduce thinking, the way it was measured to on GLM —
-    cannot be run today. Changing a third provider's wire behaviour on the strength of one
-    unverifiable comment is how #2181's own blast-radius claim came to be wrong. Filed
-    separately; this assertion exists so the change is visible when someone does fix it.
+    TWO legs are open, not one — an earlier draft of this docstring said "DeepSeek is the
+    open one" while citing, three lines above, the measurement that convicts GLM.
+
+    GLM is the MEASURED instance: `_glm_extra("glm-5.3", "off")` is None, and the 2026-09-11
+    probe recorded beside `_GLM_REASONING_MODELS` says that configuration billed 1769
+    reasoning tokens while `reasoning_effort="low"` billed 0. Nothing is missing to fix it.
+    It is left alone because #2180 made that call deliberately and wrote down why — this PR
+    is not the place to overturn another PR's recorded decision — not because the evidence is
+    absent.
+
+    DeepSeek is the UNMEASURED instance, raised by four panel legs against this PR and
+    confirmed by tracing it: `_cap_effort("DeepSeek", "off")` returns "off" without printing
+    (off is under the ceiling), `_reasoning_on("off")` is False, `extra` is None — and
+    `_deepseek_respond`'s own comment says `absent => "high"`, which is one rung below that
+    table's "max" ceiling, not at it. If that inherited sentence is true, a request for no
+    thinking runs this leg near the top. It is NOT fixed here because the leg answered
+    `[ERROR] DeepSeek (deepseek-v4-pro) HTTP 402: Insufficient Balance` to both panel rounds
+    on 2026-09-16, so the probe that would license a floor-clamp cannot be run. Changing a
+    provider's wire behaviour on the strength of one unverifiable comment is how #2181's own
+    blast-radius claim came to be wrong. Filed separately; these assertions exist so the
+    change is visible when someone does fix either leg.
     """
     (body,) = _wire_bodies(monkeypatch, provider, "off")
     if provider == "gemini":
@@ -1698,9 +1725,18 @@ def test_what_off_itself_sends_is_pinned_per_leg(monkeypatch, provider):
 @pytest.mark.parametrize("provider", _WIRE_LEGS)
 def test_a_dial_asked_for_at_max_actually_reaches_the_wire(monkeypatch, provider):
     """The two-sided test: a gate that says None to everything would pass every assertion
-    above. Kimi is the one leg with no dial at all (kimi-k3 forces full thinking and 400s on
-    thinking=disabled), and DeepSeek/Mistral are clamped to low by _EFFORT_CAP — an operator
-    decision — so what is asserted is that each leg's dial is present iff the leg HAS one.
+    above.
+
+    Scope, stated because the previous wording ("each leg's dial is present iff the leg HAS
+    one") was false: this holds for the legs _wire_bodies can drive. codex HAS a dial —
+    _codex_effort maps all seven rungs and prints its substitutions — and is excluded from
+    _WIRE_LEGS because it is a subprocess, not an httpx call. Its dial is pinned at the
+    pure-function level only (test_codex_effort_* and _codex_argv), never at the wire.
+
+    Among the legs this does drive: kimi has no dial at all (kimi-k3 forces full thinking and
+    400s on thinking=disabled), gemini's dial is thinkingLevel rather than reasoning_effort,
+    and DeepSeek/Mistral answer at their _EFFORT_CAP-clamped values — the cap doing its job,
+    visibly.
     """
     (body,) = _wire_bodies(monkeypatch, provider, "max")
     if provider == "gemini":
@@ -1722,10 +1758,63 @@ def test_a_dial_asked_for_at_max_actually_reaches_the_wire(monkeypatch, provider
 _WIRE_AT_MAX = {"grok": "high", "deepseek": "low", "glm": "max", "mistral": "none"}
 
 
-def test_the_max_wire_table_covers_every_leg_that_has_a_dial():
-    # Same anti-`testpaths` discipline as the registry check: a leg added with a dial must
+def test_the_max_wire_table_covers_every_driven_leg_with_a_reasoning_effort_key():
+    # Same anti-`testpaths` discipline as the registry check: a leg added with this dial must
     # force an entry here rather than silently skipping the value assertion.
+    #
+    # The two exclusions are excluded for OPPOSITE reasons and the old name conflated them:
+    # gemini HAS a dial, under a different key (thinkingLevel), asserted inline in the value
+    # test; kimi has no dial at all. codex is absent one level up, from _WIRE_LEGS itself.
     assert set(_WIRE_AT_MAX) == set(_WIRE_LEGS) - {"gemini", "kimi"}
+    assert "gemini" in _WIRE_LEGS and "kimi" in _WIRE_LEGS  # excluded here, still driven
+    assert "openai" not in _WIRE_LEGS  # excluded upstream: subprocess leg, cannot be driven
+
+
+# What each driven leg puts on the wire when the caller names NO effort — "" after
+# normalisation, from "", None, whitespace, or a falsy non-string. Measured, not assumed, and
+# deliberately NOT uniform: three legs omit the dial, one clamps to its floor and turns
+# reasoning ON, one sends an explicit off, one has no dial at all. None is "the dial key is
+# absent"; a dict is the exact body subset that must be present.
+_WIRE_UNNAMED = {
+    "gemini": None,
+    "grok": None,
+    "glm": None,
+    "kimi": None,
+    "mistral": {"reasoning_effort": "none"},
+    "deepseek": {"reasoning_effort": "low", "thinking": {"type": "enabled"}},
+}
+
+
+def test_the_unnamed_effort_table_covers_every_driven_leg():
+    assert set(_WIRE_UNNAMED) == set(_WIRE_LEGS)
+
+
+@pytest.mark.parametrize("effort", ["", None, "   ", "\t\n", 0, False, []])
+@pytest.mark.parametrize("provider", _WIRE_LEGS)
+def test_every_leg_pins_what_an_unnamed_effort_does(monkeypatch, provider, effort):
+    """An effort nobody named is NOT read the same way by every leg, and two drafts of
+    `_norm_effort`'s docstring claimed it was.
+
+    The gap that let those drafts stand: the only empty-effort test drove gemini, and every
+    off-spelling in `_OFF_SPELLINGS` is truthy. So the one case the summary sentence was
+    about was the one case nothing on the wire held.
+
+    The row that surprises: DeepSeek. "" is not a key in `_EFFORT_RANK`, so `_cap_effort`
+    ranks it as max exactly like a typo, clamps it to the cap, prints
+    `[effort-cap] DeepSeek: '' clamped to 'low'`, and the leg then sends
+    `reasoning_effort="low"` with thinking enabled — reasoning ON, from an effort nobody
+    asked for. Pinned rather than fixed: distinguishing "unnamed" from "garbage" belongs in
+    `_cap_effort` and is a behaviour change on two legs, which this PR is not.
+    """
+    (body,) = _wire_bodies(monkeypatch, provider, effort)
+    expected = _WIRE_UNNAMED[provider]
+    if provider == "gemini":
+        assert "thinkingConfig" not in body["generationConfig"]
+    elif expected is None:
+        assert "reasoning_effort" not in body
+        assert "thinking" not in body
+    else:
+        assert {k: body.get(k) for k in expected} == expected
 
 
 @pytest.mark.parametrize("effort", ["", None, "   ", "\t\n"])
