@@ -84,6 +84,28 @@ DEFAULT_BASE_DIR = IPC_BASE_DIR
 #: ``/etc/sibyl/env``) never sees it.
 TEST_IPC_DIR_ENV = "SIBYL_IPC_TEST_DIR"
 
+#: File the conftest drops inside that directory. The redirect is honoured only
+#: when it is present. Panel round 2 (2 legs, HIGH) found that redirecting on
+#: the bare env var re-opens the incident in mirror image: a production process
+#: that inherited a LEAKED ``SIBYL_IPC_TEST_DIR`` would have its writes silently
+#: diverted into a pytest temp dir — possibly one ``atexit`` already deleted —
+#: while the OCaml engine kept reading the real file until it aged out. Zero
+#: orders, no exception, exactly #2249 with the roles reversed. The sentinel
+#: makes the redirect provable: it exists only inside a live pytest session that
+#: owns that directory. A leaked marker with no sentinel does NOT redirect; it
+#: falls through to production and the seal below refuses, loudly.
+TEST_IPC_SENTINEL = ".sibyl-pytest-isolation"
+
+
+def _test_redirect_dir() -> str | None:
+    """The session IPC dir a test process should use, if one is provably live."""
+    candidate = os.environ.get(TEST_IPC_DIR_ENV)
+    if not candidate:
+        return None
+    if not os.path.isfile(os.path.join(candidate, TEST_IPC_SENTINEL)):
+        return None
+    return candidate
+
 
 def _in_test_process() -> bool:
     """True inside a pytest run OR any process a pytest run spawned.
@@ -187,9 +209,11 @@ class DXBridge:
             # Last-resort redirect for a process the conftest's monkeypatch
             # cannot reach — a subprocess a test spawned. Only consulted when
             # the resolved default IS production, so the per-test
-            # DEFAULT_BASE_DIR patch still wins in-process.
+            # DEFAULT_BASE_DIR patch still wins in-process; and only honoured
+            # when the sentinel proves a live pytest session owns the target,
+            # so a leaked env var cannot silently divert a production write.
             if _is_production_ipc_dir(base_dir):
-                redirect = os.environ.get(TEST_IPC_DIR_ENV)
+                redirect = _test_redirect_dir()
                 if redirect:
                     base_dir = redirect
         # Fail closed: a test process must never open the production IPC dir.

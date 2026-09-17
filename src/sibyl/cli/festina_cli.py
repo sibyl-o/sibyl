@@ -1821,6 +1821,17 @@ def _publish_festina_conviction_ipc(
     ipc_fmt = "%Y-%m-%dT%H:%M:%S.%fZ"
     if run_at is None:
         run_at_iso = ""
+        # Loud, because the consequence is a silent trading halt: the OCaml
+        # reader treats "" as stale and refuses the whole queue, so an
+        # otherwise-successful publish leaves the CSP book closed until a run
+        # with a real run_at lands. `festina_runs.run_at` is NOT NULL, so
+        # reaching here means the caller hand-built the row.
+        console.print(
+            f"[yellow]festina_conviction IPC: run_at unknown for run {run_id} — "
+            "writing an empty allocation stamp. The OCaml CSP overlay will REFUSE "
+            "this queue as stale (fail-closed) until a run with a real run_at is "
+            "published.[/]"
+        )
     else:
         # A naive run_at is assumed UTC — the column is timestamptz, so this
         # only fires for a caller that hand-built one.

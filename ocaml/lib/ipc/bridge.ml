@@ -621,21 +621,32 @@ let read_festina_conviction t =
     ~path:(path_of t "festina_conviction.json")
     ~of_yojson:Message.festina_conviction_queue_of_yojson
 
-(** How far in the FUTURE a stamp may sit before we stop believing it.  Small
-    clock skew between the writer's host and the engine's is ordinary; a stamp
-    minutes ahead is not.  Without this, a future-dated stamp gives a NEGATIVE
-    age, which is never [> max_age_s], so the file reads "fresh" forever — the
-    staleness guard disabled by one bad clock (or one writer that wanted it
-    disabled). *)
-let max_clock_skew_s = 300.0
+(** Age of an ISO 8601 UTC stamp in seconds, or [None] when it cannot be
+    believed.
 
-(** Age of an ISO 8601 UTC stamp in seconds.  [None] when it will not parse, or
-    when it is further in the future than [max_clock_skew_s]. *)
-let iso8601_age_s (stamp : string) : float option =
+    A future stamp is the interesting case, and it cuts both ways.
+
+    Left alone, a negative age is never [> max_age_s], so a stamp ahead of the
+    engine's clock reads "fresh" FOREVER — the staleness guard defeated by one
+    bad clock, or by one writer that wanted it defeated.  So a stamp further
+    ahead than [max_future_s] is refused outright.
+
+    But the writer (a Python CLI) and the reader (this engine) are separate
+    processes, plausibly on separate hosts, and an ordinary NTP offset must not
+    freeze a healthy book.  So a stamp inside the window is not refused; it is
+    clamped to age 0 — as fresh as anything can be — and it still ages out
+    normally as the clock advances past it.  Panel round 2 named a fixed
+    five-minute cliff here a false-refusal risk: an engine running six minutes
+    behind the publisher would have refused every file it was ever handed.
+
+    Callers pass their own staleness window as [max_future_s], so the two
+    bounds move together: a stamp cannot be further ahead than the whole window
+    it is being judged against. *)
+let iso8601_age_s ?(max_future_s = 0.0) (stamp : string) : float option =
   try
     let t = Time_float.of_string_with_utc_offset stamp in
     let age = Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) t) in
-    if Float.(age < -.max_clock_skew_s) then None else Some age
+    if Float.(age < -.max_future_s) then None else Some (Float.max 0.0 age)
   with _ -> None
 
 (** Why a festina_conviction queue is unusable, or [None] when it is fresh.
@@ -657,7 +668,7 @@ let iso8601_age_s (stamp : string) : float option =
 let festina_conviction_staleness_reason (q : Message.festina_conviction_queue)
     ~(max_age_hours : float) : string option =
   let max_age_s = max_age_hours *. 3600.0 in
-  match iso8601_age_s q.updated_at with
+  match iso8601_age_s q.updated_at ~max_future_s:max_age_s with
   | None -> Some (sprintf "updated_at unparseable or future-dated (%S)" q.updated_at)
   | Some write_age_s when Float.(write_age_s > max_age_s) ->
     Some (sprintf "write is %.1fh old (limit %.1fh)" (write_age_s /. 3600.0) max_age_hours)
@@ -669,7 +680,7 @@ let festina_conviction_staleness_reason (q : Message.festina_conviction_queue)
             so the allocation's age is unknown"
            q.run_id)
     else
-      (match iso8601_age_s q.run_at with
+      (match iso8601_age_s q.run_at ~max_future_s:max_age_s with
        | None -> Some (sprintf "run_at unparseable or future-dated (%S)" q.run_at)
        | Some alloc_age_s when Float.(alloc_age_s > max_age_s) ->
          Some

@@ -14,6 +14,7 @@ Override SIBYL_TEST_MODE with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
 import atexit
 import logging
 import os
+import pathlib
 import shutil
 import sys
 import tempfile
@@ -43,8 +44,16 @@ os.environ.setdefault("SIBYL_AUTH_DISABLED", "1")
 # production path, so the per-test redirect below still wins in-process; and it
 # treats the var's presence as "this is a test process", so an explicit
 # production path is refused in a child too.
+# The sentinel file is what makes the redirect PROVABLE rather than merely
+# claimed: DXBridge honours the variable only when this file is present, so a
+# leaked SIBYL_IPC_TEST_DIR in a production environment cannot silently divert a
+# real write into a dead temp directory — it falls through to the production
+# path and the seal refuses it loudly instead. Assignment, not setdefault: this
+# session owns its own directory, and a value inherited from an outer process
+# would point at a directory this session does not control.
 _DX_IPC_TEST_DIR = tempfile.mkdtemp(prefix="sibyl-dx-pytest-")
-os.environ.setdefault("SIBYL_IPC_TEST_DIR", _DX_IPC_TEST_DIR)
+(pathlib.Path(_DX_IPC_TEST_DIR) / ".sibyl-pytest-isolation").write_text("1")
+os.environ["SIBYL_IPC_TEST_DIR"] = _DX_IPC_TEST_DIR
 atexit.register(shutil.rmtree, _DX_IPC_TEST_DIR, True)
 
 # Force every native thread pool to one thread — *assignment, not setdefault*.

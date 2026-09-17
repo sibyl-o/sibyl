@@ -310,23 +310,46 @@ let test_same_run_id_twice_is_accepted () =
   Alcotest.(check int) "second tick on the SAME run_id still serves it" 1
     (List.length (strat.on_tick [] (Some Sibyl_trading.Regime.default_regime_state)))
 
-let test_future_dated_stamp_is_not_fresh () =
-  (* A negative age is never `> max_age_s`, so before the skew clamp a
-     future-dated stamp read as fresh forever — the staleness guard disabled by
-     one bad clock, or by one writer that wanted it disabled. *)
+let hours_from_now h =
+  Time_float.to_string_iso8601_basic
+    (Time_float.add (Time_float.now ()) (Time_float.Span.of_hr h))
+    ~zone:Time_float.Zone.utc
+
+let test_a_wildly_future_stamp_is_refused () =
+  (* A negative age is never `> max_age_s`, so without a bound a future-dated
+     stamp reads fresh FOREVER — the staleness guard disabled by one bad clock,
+     or by one writer that wanted it disabled. 200h ahead is further than the
+     168h window it is being judged against, so it is not a clock, it is
+     garbage. *)
   let base_dir = tmp_base () in
   write_options_market_data ~base_dir [ "MSFT" ];
   write_options_chain ~base_dir [ "MSFT" ];
-  let future =
-    Time_float.to_string_iso8601_basic
-      (Time_float.add (Time_float.now ()) (Time_float.Span.of_hr 48.0))
-      ~zone:Time_float.Zone.utc
-  in
   write_festina_conviction ~base_dir ~updated_at:(now_iso ())
-    ~run_at:(`Stamp future)
+    ~run_at:(`Stamp (hours_from_now 200.0))
     [ "MSFT", "HOLD", 0.80, "Information Technology" ];
   let strat = make_strategy_with_config ~base_dir ~config:default_cfg in
-  Alcotest.(check int) "a run_at 48h in the FUTURE is refused, not 'fresh'" 0
+  Alcotest.(check int)
+    "a run_at further ahead than the whole window is refused, not 'fresh'" 0
+    (List.length (strat.on_tick [] (Some Sibyl_trading.Regime.default_regime_state)))
+
+let test_ordinary_clock_skew_does_not_freeze_the_book () =
+  (* The other edge, and the one panel round 2 raised: the writer is a separate
+     Python CLI, plausibly on a separate host. An engine running a few minutes
+     behind the publisher must NOT refuse every file it is ever handed. A stamp
+     inside the window counts as age 0 — as fresh as anything can be — and still
+     ages out normally as the clock advances past it.
+
+     An earlier revision had a fixed 300s cliff here. This test is what stops it
+     coming back: it fails for any bound tighter than the window. *)
+  let base_dir = tmp_base () in
+  write_options_market_data ~base_dir [ "MSFT" ];
+  write_options_chain ~base_dir [ "MSFT" ];
+  write_festina_conviction ~base_dir ~updated_at:(hours_from_now 1.0)
+    ~run_at:(`Stamp (hours_from_now 1.0))
+    [ "MSFT", "HOLD", 0.80, "Information Technology" ];
+  let strat = make_strategy_with_config ~base_dir ~config:default_cfg in
+  Alcotest.(check int)
+    "a publisher whose clock is an hour ahead does not freeze the engine" 1
     (List.length (strat.on_tick [] (Some Sibyl_trading.Regime.default_regime_state)))
 
 let test_the_staleness_window_is_hours_not_minutes () =
@@ -742,8 +765,10 @@ let () =
             test_run_id_advance_is_accepted
         ; Alcotest.test_case "the SAME run_id twice is accepted" `Quick
             test_same_run_id_twice_is_accepted
-        ; Alcotest.test_case "a future-dated stamp is not fresh" `Quick
-            test_future_dated_stamp_is_not_fresh
+        ; Alcotest.test_case "a wildly future stamp is refused" `Quick
+            test_a_wildly_future_stamp_is_refused
+        ; Alcotest.test_case "ordinary clock skew does not freeze the book" `Quick
+            test_ordinary_clock_skew_does_not_freeze_the_book
         ; Alcotest.test_case "the staleness window is hours, not minutes" `Quick
             test_the_staleness_window_is_hours_not_minutes
         ; Alcotest.test_case "the literal Python stamp parses" `Quick

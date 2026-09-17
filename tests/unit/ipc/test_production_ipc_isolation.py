@@ -120,7 +120,6 @@ class TestTestProcessDetection:
         dispatch-worker environment; that must not arm the seal on its own."""
         monkeypatch.delenv(bridge_mod.TEST_IPC_DIR_ENV, raising=False)
         monkeypatch.setenv("PYTEST_CURRENT_TEST", "some::test (call)")
-        monkeypatch.setitem(sys.modules, "pytest", None)
         monkeypatch.delitem(sys.modules, "pytest")
         assert bridge_mod._in_test_process() is False
 
@@ -136,6 +135,45 @@ class TestTestProcessDetection:
         assert bridge_mod._in_test_process() is False
 
 
+class TestTheRedirectIsProvable:
+    """A leaked ``SIBYL_IPC_TEST_DIR`` must not silently divert a real write.
+
+    Redirecting on the bare env var re-opened the incident in mirror image: a
+    production process inheriting the variable would have written into a pytest
+    temp dir — possibly one already deleted — while the engine kept reading the
+    real file until it aged out. Zero orders, no exception. The sentinel file is
+    what makes the redirect provable.
+    """
+
+    def test_a_marker_without_a_sentinel_does_not_redirect(self, monkeypatch, tmp_path):
+        empty = tmp_path / "no-sentinel"
+        empty.mkdir()
+        monkeypatch.setenv(bridge_mod.TEST_IPC_DIR_ENV, str(empty))
+        assert bridge_mod._test_redirect_dir() is None
+
+    def test_a_marker_pointing_at_a_deleted_dir_does_not_redirect(self, monkeypatch, tmp_path):
+        monkeypatch.setenv(bridge_mod.TEST_IPC_DIR_ENV, str(tmp_path / "gone"))
+        assert bridge_mod._test_redirect_dir() is None
+
+    def test_a_marker_with_a_sentinel_redirects(self, monkeypatch, tmp_path):
+        live = tmp_path / "live"
+        live.mkdir()
+        (live / bridge_mod.TEST_IPC_SENTINEL).write_text("1")
+        monkeypatch.setenv(bridge_mod.TEST_IPC_DIR_ENV, str(live))
+        assert bridge_mod._test_redirect_dir() == str(live)
+
+    def test_an_unprovable_marker_falls_through_to_a_REFUSAL(self, monkeypatch, tmp_path):
+        """The whole point: no sentinel means no redirect, which means the
+        default resolves to production, which means the seal fires. Silent
+        diversion is replaced by a loud refusal."""
+        empty = tmp_path / "no-sentinel"
+        empty.mkdir()
+        monkeypatch.setenv(bridge_mod.TEST_IPC_DIR_ENV, str(empty))
+        monkeypatch.setattr(bridge_mod, "DEFAULT_BASE_DIR", IPC_BASE_DIR)
+        with pytest.raises(ProductionIPCWriteRefused):
+            DXBridge()
+
+
 class TestChildProcessIsolation:
     """The conftest's monkeypatch cannot cross ``exec``. 135 test files import
     ``subprocess`` and ``tests/unit/test_sibyl_main.py`` runs ``python -m
@@ -146,6 +184,7 @@ class TestChildProcessIsolation:
         environment and read back where its no-argument bridge landed."""
         import subprocess
 
+        before = _production_listing()
         code = (
             "import json,sys;"
             "from sibyl.ipc.bridge import DXBridge;"
@@ -162,6 +201,12 @@ class TestChildProcessIsolation:
             f"a child process of this test resolved the production IPC dir: {landed}"
         )
         assert os.path.realpath(landed) == os.path.realpath(os.environ[bridge_mod.TEST_IPC_DIR_ENV])
+        # The reported path is a claim; the production directory is the fact.
+        # A child that reported a temp dir but still swept production would
+        # pass the assertions above.
+        assert _production_listing() == before, (
+            "the child process mutated the production IPC directory"
+        )
 
     def test_a_subprocess_naming_production_explicitly_is_refused(self):
         """The redirect only covers the default. A child that names the
