@@ -1199,6 +1199,11 @@ class AlphaEventLedger:
         # other domain. Read back by the CRPS ledger SELECT; the scorer prefers it over
         # the ladder-density-dependent boundary derivation.
         realized_value = getattr(event, "realized_value", None)
+        realized_source = (
+            json.dumps(event.realized_source, sort_keys=True)
+            if event.realized_source is not None
+            else None
+        )
         settle_fields = (
             outcome,
             settled_price,
@@ -1209,9 +1214,7 @@ class AlphaEventLedger:
             reason,
             ttr_hours,
             realized_value,
-            json.dumps(event.realized_source, sort_keys=True)
-            if event.realized_source is not None
-            else None,
+            realized_source,
         )
 
         prediction_id = getattr(event, "prediction_id", None)
@@ -1229,6 +1232,30 @@ class AlphaEventLedger:
             if reason != "forecast"
             else "AND settled_at IS NULL "
         )
+        # A forecast may already carry final evidence when its executed position
+        # arrives. Upgrade the accounting, preserving absent optional inputs and
+        # refusing conflicts atomically with the UPDATE (a read-before-write
+        # check alone races another settler). A recorded target is immutable.
+        target = (
+            json.dumps(event.weather_target, sort_keys=True)
+            if event.weather_target is not None
+            else None
+        )
+        evidence_clause = (
+            "AND (outcome IS NULL OR outcome=%s) "
+            "AND (realized_value IS NULL OR %s::double precision IS NULL OR realized_value=%s) "
+            "AND (realized_source IS NULL OR %s::jsonb IS NULL OR realized_source=%s::jsonb) "
+            "AND (%s::jsonb IS NULL OR weather_target=%s::jsonb) "
+        )
+        evidence_params = (
+            outcome,
+            realized_value,
+            realized_value,
+            realized_source,
+            realized_source,
+            target,
+            target,
+        )
 
         # 1) Update the open row by prediction_id (preferred).
         if prediction_id:
@@ -1237,9 +1264,13 @@ class AlphaEventLedger:
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
                 "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
                 "settle_reason=%s, time_to_resolution_hours=%s, "
-                "realized_value=%s, realized_source=%s "
-                "WHERE prediction_id=%s " + open_clause + "RETURNING prediction_id",
-                (*settle_fields, prediction_id),
+                "realized_value=COALESCE(%s, realized_value), "
+                "realized_source=COALESCE(%s::jsonb, realized_source) "
+                "WHERE prediction_id=%s "
+                + open_clause
+                + evidence_clause
+                + "RETURNING prediction_id",
+                (*settle_fields, prediction_id, *evidence_params),
             )
             if row is not None:
                 self._seen.add(key)
@@ -1254,15 +1285,17 @@ class AlphaEventLedger:
                 "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
                 "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
                 "settle_reason=%s, time_to_resolution_hours=%s, "
-                "realized_value=%s, realized_source=%s "
+                "realized_value=COALESCE(%s, realized_value), "
+                "realized_source=COALESCE(%s::jsonb, realized_source) "
                 "WHERE model_id=%s AND model_version=%s AND contract_id=%s "
-                "AND predicted_at=%s " + open_clause + "RETURNING prediction_id",
+                "AND predicted_at=%s " + open_clause + evidence_clause + "RETURNING prediction_id",
                 (
                     *settle_fields,
                     str(model_id),
                     int(model_version),
                     event.contract_id,
                     opened_at,
+                    *evidence_params,
                 ),
             )
             if row is not None:

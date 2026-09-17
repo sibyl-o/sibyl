@@ -172,7 +172,9 @@ def test_matching_binary_outcome_does_not_ack_conflicting_source(tmp_path, chann
 
 @pytest.mark.parametrize("channel", ["settlement", "measurement"])
 @pytest.mark.parametrize("source", [SOURCE, {}])
-def test_ledger_source_write_commits_before_receipt_and_survives_reopen(tmp_path, channel, source):
+def test_ledger_source_write_commits_before_receipt_and_survives_reopen(
+    tmp_path, channel, source, prior_forecast=False, incoming=None, complete=True
+):
     """Run actual ledger UPDATE statements on a hermetic SQLite DB port.
 
     PostgreSQL's updating CTE is unwrapped for SQLite; its JSONB driver decoding
@@ -185,6 +187,13 @@ def test_ledger_source_write_commits_before_receipt_and_survives_reopen(tmp_path
         def __init__(self):
             self.conn = sqlite3.connect(tmp_path / "ledger.sqlite")
             self.conn.row_factory = sqlite3.Row
+            self.conn.create_function(
+                "jsonb_equal",
+                2,
+                lambda left, right: (
+                    None if left is None or right is None else json.loads(left) == json.loads(right)
+                ),
+            )
             self.conn.execute("""CREATE TABLE IF NOT EXISTS alpha_event_ledger (
                 prediction_id TEXT PRIMARY KEY, model_id TEXT, model_version INTEGER,
                 contract_id TEXT, predicted_at TEXT, outcome INTEGER, settled_at TEXT,
@@ -197,6 +206,11 @@ def test_ledger_source_write_commits_before_receipt_and_survives_reopen(tmp_path
             counting = sql.startswith("WITH upd AS (")
             if counting:
                 sql = sql.removeprefix("WITH upd AS (").removesuffix(") SELECT count(*) FROM upd")
+            # PostgreSQL JSONB equality ignores object key ordering. Preserve
+            # that semantics while adapting only its casts/CTE for SQLite.
+            for field in ("weather_target", "realized_source"):
+                sql = sql.replace(f"{field}=%s::jsonb", f"jsonb_equal({field},%s)")
+            sql = sql.replace("::jsonb", "").replace("::double precision", "")
             with self.conn:
                 values = tuple(
                     value.isoformat() if isinstance(value, datetime) else value for value in params
@@ -212,7 +226,7 @@ def test_ledger_source_write_commits_before_receipt_and_survives_reopen(tmp_path
                         row[field] = json.loads(row[field])
             return rows
 
-    event = replace(proof_event(), realized_source=source)
+    event = replace(proof_event(), realized_source=source, **(incoming or {}))
     db = Db()
     with db.conn:
         db.conn.execute(
@@ -227,6 +241,9 @@ def test_ledger_source_write_commits_before_receipt_and_survives_reopen(tmp_path
         )
     bus = bus_at(tmp_path / "journal.sqlite")
     ledger = AlphaEventLedger(db=db)
+    if prior_forecast:
+        assert ledger.on_measurement_settlement_durable(proof_event())
+        before = db.fetch_all_dicts("SELECT * FROM alpha_event_ledger", ())[0]
     subscribe = bus.subscribe if channel == "settlement" else bus.subscribe_measurement
     subscribe(
         ledger if channel == "settlement" else ForecastSettlementDelivery(ledger),
@@ -235,10 +252,19 @@ def test_ledger_source_write_commits_before_receipt_and_survives_reopen(tmp_path
     try:
         bus.admit(event, channel)
         bus.replay_pending()
-        assert bus.stats()["durable_pending"] == 0
+        assert bus.stats()["durable_pending"] == (0 if complete else 1)
         row = db.fetch_all_dicts("SELECT * FROM alpha_event_ledger", ())[0]
-        assert row["realized_source"] == source
-        assert row["realized_value"] == event.realized_value
+        if prior_forecast:
+            assert row["realized_source"] == SOURCE
+            assert row["realized_value"] == 85.0
+            if complete:
+                assert row["gross_pnl_cents"] == event.realized_pnl_cents
+                assert row["settle_reason"] is None
+            else:
+                assert row == before, "conflicting proof must not mutate any ledger field"
+        else:
+            assert row["realized_source"] == source
+            assert row["realized_value"] == event.realized_value
         # Simulate the separate journal receipt not surviving after effect commit.
         with bus._sql:
             bus._sql.execute("UPDATE deliveries SET done=0")
@@ -255,14 +281,38 @@ def test_ledger_source_write_commits_before_receipt_and_survives_reopen(tmp_path
     )
     try:
         recovered.replay_pending()
-        assert recovered.stats()["durable_pending"] == 0
-        assert (
-            db.fetch_all_dicts("SELECT * FROM alpha_event_ledger", ())[0]["realized_source"]
-            == source
+        assert recovered.stats()["durable_pending"] == (0 if complete else 1)
+        assert db.fetch_all_dicts("SELECT * FROM alpha_event_ledger", ())[0]["realized_source"] == (
+            SOURCE if prior_forecast else source
         )
     finally:
         recovered.stop()
         db.conn.close()
+
+
+@pytest.mark.parametrize(
+    "source,incoming,complete",
+    [
+        (None, {"realized_value": None, "weather_target": None}, True),
+        (SOURCE, {}, True),
+        ({"provider": "other", "station_id": "KBOS"}, {}, False),
+        ({}, {}, False),
+        (SOURCE, {"realized_value": 84.0}, False),
+        (SOURCE, {"weather_target": {"station_id": "KBOS"}}, False),
+        (SOURCE, {"outcome": False}, False),
+    ],
+)
+def test_forecast_to_position_upgrade_preserves_prior_evidence(
+    tmp_path, source, incoming, complete
+):
+    test_ledger_source_write_commits_before_receipt_and_survives_reopen(
+        tmp_path,
+        "settlement",
+        source,
+        prior_forecast=True,
+        incoming={"realized_pnl_cents": 60, **incoming},
+        complete=complete,
+    )
 
 
 def test_position_identity_recovery_preserves_recorded_target():

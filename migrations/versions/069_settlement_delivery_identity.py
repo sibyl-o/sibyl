@@ -7,10 +7,10 @@ Legacy rows retain NULL identity/scope and are never automatically broadcast.
 
 from alembic import op
 
-revision = "069"
-down_revision = "068"
-branch_labels = None
-depends_on = None
+revision: str = "069"
+down_revision: str | None = "068"
+branch_labels: tuple[str, ...] | None = None
+depends_on: tuple[str, ...] | None = None
 
 
 def upgrade() -> None:

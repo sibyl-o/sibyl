@@ -179,3 +179,101 @@ def test_real_pg_cache_only_recovery_preserves_snapshot_age(local_pg, tmp_path):
         assert bus.stats()["durable_pending"] == 0
     finally:
         bus.stop()
+
+
+def test_real_pg_forecast_upgrade_preserves_and_guards_proof(local_pg, tmp_path):
+    from psycopg2.extras import Json, RealDictCursor
+
+    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+    from sibyl.learning.durable_settlement import DurableSettlementBus
+    from sibyl.learning.settlement_bus import SettlementEvent
+
+    connection = local_pg()
+    try:
+        with connection, connection.cursor() as cur:
+            cur.execute("""CREATE TABLE alpha_event_ledger (
+                prediction_id TEXT PRIMARY KEY, model_id TEXT, model_version INTEGER,
+                contract_id TEXT, predicted_at TIMESTAMPTZ, outcome BOOLEAN,
+                settled_at TIMESTAMPTZ, settled_price_cents INTEGER, gross_pnl_cents INTEGER,
+                cost_cents INTEGER, realized_pnl_cents INTEGER, settle_reason TEXT,
+                time_to_resolution_hours DOUBLE PRECISION, realized_value DOUBLE PRECISION,
+                realized_source JSONB, weather_target JSONB, is_backtest BOOLEAN
+            )""")
+
+        class Db:
+            def execute_returning(self, sql, params):
+                with connection, connection.cursor() as cur:
+                    cur.execute(sql, params)
+                    return cur.fetchone()
+
+            def fetch_all_dicts(self, sql, params):
+                with connection, connection.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute(sql, params)
+                    return [dict(row) for row in cur.fetchall()]
+
+        db = Db()
+        source = {"provider": "nws", "station_id": "KNYC", "final": True}
+        target = {"station_id": "KNYC", "metric": "daily_high"}
+        cases = [
+            ({"realized_source": None, "realized_value": None, "weather_target": None}, True),
+            ({}, True),
+            ({"realized_source": {"provider": "other", "station_id": "KBOS"}}, False),
+            ({"realized_source": {}}, False),
+            ({"realized_value": 84.0}, False),
+            ({"weather_target": {"station_id": "KBOS"}}, False),
+            ({"outcome": False}, False),
+        ]
+        for index, (changes, complete) in enumerate(cases):
+            event = SettlementEvent(
+                f"WX-{index}",
+                0.7,
+                True,
+                0,
+                "yes",
+                "weather",
+                datetime(2026, 9, 17, tzinfo=UTC),
+                prediction_id=f"p{index}",
+                model_id="wx",
+                model_version=1,
+                realized_value=85.0,
+                weather_target=target,
+                realized_source=source,
+            )
+            with connection, connection.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO alpha_event_ledger (prediction_id,model_id,model_version,contract_id,weather_target) VALUES (%s,%s,%s,%s,%s)",
+                    (
+                        event.prediction_id,
+                        event.model_id,
+                        event.model_version,
+                        event.contract_id,
+                        Json(target),
+                    ),
+                )
+            ledger = AlphaEventLedger(db=db)
+            assert ledger.on_measurement_settlement_durable(event)
+            query = "SELECT * FROM alpha_event_ledger WHERE prediction_id=%s"
+            before = db.fetch_all_dicts(query, (event.prediction_id,))[0]
+            bus = DurableSettlementBus(
+                tmp_path / f"upgrade-{index}.sqlite", scope="proof", domains=["weather"]
+            )
+            scorer = []
+            bus.subscribe(ledger, subscriber_id="ledger/v1")
+            bus.subscribe(SimpleNamespace(on_settlement=scorer.append), subscriber_id="scorer/v1")
+            try:
+                bus.publish(replace(event, realized_pnl_cents=60, **changes))
+                bus.replay_pending()
+                after = db.fetch_all_dicts(query, (event.prediction_id,))[0]
+                assert after["realized_source"] == source
+                assert after["realized_value"] == 85.0
+                assert bool(scorer) is complete
+                assert bus.stats()["durable_pending"] == (0 if complete else 2)
+                if complete:
+                    assert after["gross_pnl_cents"] == 60
+                    assert after["settle_reason"] is None
+                else:
+                    assert after == before
+            finally:
+                bus.stop()
+    finally:
+        connection.close()
