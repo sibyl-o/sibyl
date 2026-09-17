@@ -719,6 +719,67 @@ name = "csp"
 conviction_min = not-a-number
 |}))
 
+let test_the_shipped_config_is_a_no_op_against_the_compiled_defaults () =
+  (* The deploy-safety claim, checked against the FILE that actually runs rather
+     than a fixture. `sibyl-dx-paper`'s ExecStart names
+     configs/paper_alpaca_delta_hedge.toml (verified on gmk 2026-09-17), and the
+     [csp] section this change adds to it sets only conviction_min = 0.60, which
+     is the compiled default. So the gates the engine runs with after this
+     deploy must be identical to the ones it runs with today — this is what lets
+     the PR say "no behaviour change on deploy" without hand-waving.
+
+     Locating it is the whole difficulty, and the first cut of this test got it
+     WRONG — which is the best argument for the test existing.
+     `paper_alpaca_delta_hedge.toml` is a TWIN: it exists in the repo root
+     `configs/` AND in `ocaml/configs/`, and the ocaml one is a `delta_hedge`
+     book, not this one. Probing for that filename found the twin and the test
+     failed on `name = "delta_hedge"`. Which is live is settled by the unit, not
+     by a guess — read on gmk 2026-09-17:
+
+       WorkingDirectory=/home/sibyl/sibyl
+       ExecStart=... paper-alpaca -config configs/paper_alpaca_delta_hedge.toml
+
+     i.e. the REPO-ROOT file. So anchor on `paper_kalshi_dx.toml`, which exists
+     only there (checked: `ocaml/configs/` has no such file), and then assert
+     the strategy name, so a future directory shuffle that reintroduces the
+     ambiguity fails loudly instead of silently asserting defaults against
+     defaults — `Config.load` returns the full default config for a path that
+     does not exist, so a wrong directory does not raise. *)
+  let path =
+    let candidates = [ "../../../../configs"; "../../../configs"; "configs"; "../configs" ] in
+    let is_the_repo_root_configs dir =
+      (* The anchor that the ocaml/configs twin does not satisfy. *)
+      Sys_unix.file_exists_exn (Filename.concat dir "paper_kalshi_dx.toml")
+      && Sys_unix.file_exists_exn (Filename.concat dir "paper_alpaca_delta_hedge.toml")
+    in
+    match List.find candidates ~f:is_the_repo_root_configs with
+    | Some d -> Filename.concat d "paper_alpaca_delta_hedge.toml"
+    | None -> failwith "the repo-root configs/ was not found from any candidate location"
+  in
+  let schema = Sibyl_config.Config.load path in
+  (* Not decoration: this is what catches the ocaml/configs twin. *)
+  Alcotest.(check string) "the file we found is the csp book" "csp" schema.strategy.name;
+  Alcotest.(check bool) "and it carries a [csp] section at all" true
+    (Option.is_some schema.strategy.csp);
+  let eff = Sibyl_trading.Csp_strategy.config_of_schema schema default_cfg in
+  Alcotest.(check (float 1e-9)) "conviction_min unchanged" default_cfg.conviction_min
+    eff.conviction_min;
+  Alcotest.(check (float 1e-9)) "iv_rank_min unchanged" default_cfg.iv_rank_min
+    eff.iv_rank_min;
+  Alcotest.(check int) "max_positions unchanged" default_cfg.max_positions eff.max_positions;
+  Alcotest.(check int) "min_premium_cents unchanged" default_cfg.min_premium_cents
+    eff.min_premium_cents;
+  Alcotest.(check int) "max_csp_per_sector unchanged" default_cfg.max_csp_per_sector
+    eff.max_csp_per_sector;
+  Alcotest.(check (float 1e-9)) "festina_max_age_hours unchanged"
+    default_cfg.festina_max_age_hours eff.festina_max_age_hours;
+  Alcotest.(check bool) "require_festina unchanged" default_cfg.require_festina
+    eff.require_festina;
+  Alcotest.(check (float 1e-9)) "earnings_premium_mult unchanged"
+    default_cfg.earnings_premium_mult eff.earnings_premium_mult;
+  Alcotest.(check (float 1e-9)) "delta_target unchanged" default_cfg.delta_target
+    eff.delta_target
+
 let test_an_override_actually_changes_the_signal () =
   (* End to end: composite 0.40 is refused at the compiled 0.60 and accepted at
      a TOML-set 0.35. This is the only assertion that proves the plumbing is
@@ -809,6 +870,8 @@ let () =
             test_a_non_finite_csp_value_is_refused
         ; Alcotest.test_case "unenforced gates are not configurable" `Quick
             test_unenforced_gates_are_not_configurable
+        ; Alcotest.test_case "the SHIPPED config is a no-op on deploy" `Quick
+            test_the_shipped_config_is_a_no_op_against_the_compiled_defaults
         ; Alcotest.test_case "an override changes the signal" `Quick
             test_an_override_actually_changes_the_signal
         ] )
