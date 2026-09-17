@@ -58,3 +58,10 @@ book, process lifetime, or producer correctness. Required-owner semantics remain
 open. Alert delivery/cooldown durability is unchanged. Snapshot reads tolerate
 concurrent atomic publication; this slice makes no broader filesystem or process
 integrity claim. No changes to existing warning thresholds or trade policy.
+
+Combined verification found an xdist collection mismatch: import-time timestamp
+parameters produced different test IDs on different workers. The fixture now
+parameterizes stable scenario names and creates timestamps during test execution.
+This is a test-only correction; the production observer is unchanged. The failed
+combined log is /private/tmp/gap7-combined-prepush-20260917.log; a fresh composed
+head and gate are required after correction.

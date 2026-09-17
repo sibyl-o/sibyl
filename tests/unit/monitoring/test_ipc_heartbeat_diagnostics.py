@@ -20,8 +20,15 @@ def stamp(seconds: float) -> str:
     return (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
 
 
-@pytest.mark.parametrize("value", [stamp(-3600), datetime.now().isoformat(), 5, [], "bad"])
-def test_runtime_invalid_timestamp_warns(tmp_path, monkeypatch, value):
+@pytest.mark.parametrize("kind", ["future", "naive", "number", "list", "malformed"])
+def test_runtime_invalid_timestamp_warns(tmp_path, monkeypatch, kind):
+    value = {
+        "future": stamp(-3600),
+        "naive": datetime.now().isoformat(),
+        "number": 5,
+        "list": [],
+        "malformed": "bad",
+    }[kind]
     path = tmp_path / "heartbeat.json"
     path.write_text(json.dumps({"sibyl_last_seen": value}))
     monkeypatch.setenv("SIBYL_AUDIT_HEARTBEAT_PATH", str(path))
