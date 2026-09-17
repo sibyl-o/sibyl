@@ -81,6 +81,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audit_mlb_settled_outcomes import (  # noqa: E402
     _Schedule,
     is_non_team_ticker,
+)
+from audit_mlb_settled_outcomes import (
     parse_ticker as parse_mlb_ticker,
 )
 
@@ -93,8 +95,18 @@ _NFL_TICKER = re.compile(
 )
 
 _MONTHS = {
-    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
-    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+    "JAN": 1,
+    "FEB": 2,
+    "MAR": 3,
+    "APR": 4,
+    "MAY": 5,
+    "JUN": 6,
+    "JUL": 7,
+    "AUG": 8,
+    "SEP": 9,
+    "OCT": 10,
+    "NOV": 11,
+    "DEC": 12,
 }
 
 # ESPN's own abbreviations are canonical here because ESPN is the source. Kalshi
@@ -102,10 +114,38 @@ _MONTHS = {
 # the alias table exists for the ones where the two conventions are known to
 # diverge, and is the first place to look when a ticker lands in `unparsed`.
 _NFL_TEAMS = {
-    "ARI", "ATL", "BAL", "BUF", "CAR", "CHI", "CIN", "CLE", "DAL", "DEN",
-    "DET", "GB", "HOU", "IND", "JAX", "KC", "LAC", "LAR", "LV", "MIA",
-    "MIN", "NE", "NO", "NYG", "NYJ", "PHI", "PIT", "SEA", "SF", "TB",
-    "TEN", "WSH",
+    "ARI",
+    "ATL",
+    "BAL",
+    "BUF",
+    "CAR",
+    "CHI",
+    "CIN",
+    "CLE",
+    "DAL",
+    "DEN",
+    "DET",
+    "GB",
+    "HOU",
+    "IND",
+    "JAX",
+    "KC",
+    "LAC",
+    "LAR",
+    "LV",
+    "MIA",
+    "MIN",
+    "NE",
+    "NO",
+    "NYG",
+    "NYJ",
+    "PHI",
+    "PIT",
+    "SEA",
+    "SF",
+    "TB",
+    "TEN",
+    "WSH",
 }
 _NFL_ALIAS = {
     "WAS": "WSH",
@@ -189,6 +229,11 @@ class _EspnScoreboard:
             time.sleep(self._pause)
             with urllib.request.urlopen(url, timeout=30) as resp:
                 data = json.loads(resp.read().decode())
+            # A 200 carrying a CHANGED SHAPE is not an empty schedule. Without this,
+            # `data.get("events", [])` turns a payload rename into "no games that day"
+            # -> every row `not_found` -> no WARN at all -> a clean-looking exit 0.
+            if not isinstance(data.get("events"), list):
+                raise ValueError(f"unexpected payload keys: {sorted(data)[:8]}")
         except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
             # Say WHY on stderr. A swallowed error becomes an empty bucket that
             # reads exactly like "no games that day", and the run reports a clean
@@ -203,7 +248,7 @@ class _EspnScoreboard:
             comps = event.get("competitions") or []
             if not comps:
                 continue
-            status = ((event.get("status") or {}).get("type") or {})
+            status = (event.get("status") or {}).get("type") or {}
             rec: dict[str, Any] = {"completed": bool(status.get("completed"))}
             for c in comps[0].get("competitors", []):
                 abbr = _nfl_canon(((c.get("team") or {}).get("abbreviation") or "").upper())
@@ -234,8 +279,12 @@ class _EspnScoreboard:
         return "ok", g
 
 
+# `side` (the model's traded side) is deliberately NOT selected. The verdict compares
+# the CONTRACT-level `outcome` against the ticker's named team; which side we traded is
+# irrelevant to whether the ledger recorded the right result, and selecting it invites a
+# future reader to "fix" the comparison into using it.
 _SETTLED_SQL = """
-    SELECT prediction_id, model_id, model_version, contract_id, side,
+    SELECT prediction_id, model_id, model_version, contract_id,
            outcome, realized_value, quarantined
     FROM alpha_event_ledger
     WHERE domain = %s
@@ -268,7 +317,7 @@ def _process_domain(domain: str, db: Any, limit: int) -> dict[str, Any]:
 
     sched: Any = _Schedule() if domain == "mlb" else _EspnScoreboard()
 
-    for pred_id, model_id, model_version, contract_id, side, outcome, rv, quar in rows:
+    for pred_id, model_id, model_version, contract_id, outcome, rv, quar in rows:
         counts["settled"] += 1
         if quar:
             counts["quarantined_seen"] += 1  # counted, never filtered
@@ -288,6 +337,15 @@ def _process_domain(domain: str, db: Any, limit: int) -> dict[str, Any]:
             continue
 
         status, game = sched.find(p["date"], p["away"], p["home"])
+        if status == "tied":
+            # The MLB client reports a level final as its own status and never returns
+            # "ok" for it, so a tie would otherwise land in `unresolved` and never get
+            # the 0.0 the docstring promises. Honour it the same way an NFL tie is
+            # honoured below: the margin IS zero, which is an observation, not a gap.
+            updates.append((0.0, pred_id))
+            counts["resolved"] += 1
+            counts["tie"] += 1
+            continue
         if status != "ok" or game is None:
             counts[status] += 1
             continue
@@ -366,16 +424,29 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     total_written = 0
+    total_skipped = 0
     if args.apply:
-        for r in results:
-            if not r["updates"]:
-                continue
-            with db.transaction():
-                for value, pred_id in r["updates"]:
-                    db.execute(_UPDATE_SQL, (value, pred_id))
-            total_written += len(r["updates"])
+        pending = [u for r in results for u in r["updates"]]
+        # ONE transaction across every domain. `db.execute` would take its own fresh
+        # connection and commit per statement -- so wrapping it in `db.transaction()`
+        # bought nothing, and a failure partway left the first domain committed with no
+        # report. `transaction()` YIELDS the connection; the writes have to ride it.
+        if pending:
+            with db.transaction() as conn:
+                with conn.cursor() as cur:
+                    for value, pred_id in pending:
+                        cur.execute(_UPDATE_SQL, (value, pred_id))
+                        # rowcount, not len(pending): the `IS NULL` guard makes an UPDATE
+                        # a legitimate no-op if a concurrent writer filled the row, and
+                        # reporting statements-issued as rows-written is a lie that reads
+                        # like success.
+                        if cur.rowcount == 1:
+                            total_written += 1
+                        else:
+                            total_skipped += 1
 
     total_disagree = 0
+    partition_broken: list[str] = []
     for r in results:
         c = r["counts"]
         print(f"\n=== {r['domain']} ===")
@@ -388,13 +459,37 @@ def main(argv: list[str] | None = None) -> int:
         # missing from a hardcoded list disappears from the report while still
         # shrinking the denominator.
         _ACCOUNTING = {
-            "settled", "already_present", "resolved", "agree", "disagree",
-            "tie", "outcome_null", "quarantined_seen",
+            "settled",
+            "already_present",
+            "resolved",
+            "agree",
+            "disagree",
+            "tie",
+            "outcome_null",
+            "quarantined_seen",
         }
         unresolved = {k: v for k, v in sorted(c.items()) if k not in _ACCOUNTING and v}
         print(f"  unresolved ({sum(unresolved.values())}):")
         for k, v in unresolved.items():
             print(f"    {k:<24}: {v}")
+        # Every row terminates in exactly one bucket, so the partition must close. This
+        # is BY CONSTRUCTION today and unenforced -- a future bare `continue`, or a
+        # `continue` added after the quarantined counter, would shrink the denominator
+        # invisibly while the report still looked healthy. That is the exact defect class
+        # this script exists to catch, so it is checked rather than trusted.
+        lhs = c.get("settled", 0)
+        rhs = c.get("already_present", 0) + c.get("resolved", 0) + sum(unresolved.values())
+        inner = (
+            c.get("tie", 0) + c.get("outcome_null", 0) + c.get("agree", 0) + c.get("disagree", 0)
+        )
+        print(
+            f"  partition               : {lhs} = {rhs} (resolved {c.get('resolved', 0)} = {inner})"
+        )
+        if lhs != rhs or c.get("resolved", 0) != inner:
+            partition_broken.append(
+                f"{r['domain']}: settled={lhs} != {rhs}, or resolved="
+                f"{c.get('resolved', 0)} != {inner}"
+            )
         print("  outcome vs margin:")
         print(f"    agree                 : {c.get('agree', 0)}")
         print(f"    DISAGREE              : {c.get('disagree', 0)}")
@@ -402,7 +497,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    tie (margin 0)        : {c['tie']}")
         if c.get("outcome_null"):
             print(f"    outcome NULL          : {c['outcome_null']}")
-        print(f"  quarantined rows seen   : {c.get('quarantined_seen', 0)} (counted, never filtered)")
+        print(
+            f"  quarantined rows seen   : {c.get('quarantined_seen', 0)} (counted, never filtered)"
+        )
         total_disagree += c.get("disagree", 0)
         for d in r["disagreements"][:10]:
             print(
@@ -413,8 +510,35 @@ def main(argv: list[str] | None = None) -> int:
         if len(r["disagreements"]) > 10:
             print(f"    ... and {len(r['disagreements']) - 10} more")
 
+    # The docstring promises exit 1 = "could not measure". Before this, a total ESPN
+    # outage put every row in `fetch_failed`, leaving agree=0 and disagree=0, and the
+    # script returned 0 -- certifying success for a run that measured nothing. The
+    # stderr WARNs protect a human reader; the exit code is what automation reads.
+    unmeasured = 0
+    starved = []
+    for r in results:
+        c = r["counts"]
+        unmeasured += c.get("fetch_failed", 0) + c.get("lookup_failed", 0)
+        if c.get("settled", 0) and not (c.get("resolved", 0) or c.get("already_present", 0)):
+            starved.append(r["domain"])
+    if partition_broken:
+        for msg in partition_broken:
+            print(f"BROKEN: bucket partition does not close — {msg}", file=sys.stderr)
+        return 1
+    if unmeasured or starved:
+        print(
+            f"BROKEN: measurement incomplete — {unmeasured} row(s) whose source lookup "
+            f"FAILED (not 'absent'){', starved domains: ' + ','.join(starved) if starved else ''}"
+            " — refusing to report success",
+            file=sys.stderr,
+        )
+        return 1
+
     if args.apply:
-        print(f"\nWROTE {total_written} realized_value(s).")
+        print(
+            f"\nWROTE {total_written} realized_value(s)"
+            + (f"; {total_skipped} skipped (already non-NULL)." if total_skipped else ".")
+        )
     else:
         pending = sum(len(r["updates"]) for r in results)
         print(f"\nDRY RUN — {pending} row(s) would be written. Re-run with --apply.")
