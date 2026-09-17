@@ -4162,6 +4162,84 @@ def _wire_economics_macro(
         )
 
 
+def _final_kalshi_binary_result(market: dict[str, Any], ticker: str) -> str | None:
+    """Accept only an exact, finally settled binary market listing.
+
+    Kalshi's official Market schema distinguishes determination/dispute from
+    finalization. settlement_value alone is available before final settlement.
+    """
+    from decimal import Decimal, InvalidOperation
+
+    result = market.get("result")
+    if (
+        market.get("ticker") != ticker
+        or market.get("status") != "finalized"
+        or result not in ("yes", "no")
+        or market.get("market_type") not in (None, "", "binary")
+    ):
+        return None
+    try:
+        settled = _dt.datetime.fromisoformat(market["settlement_ts"].replace("Z", "+00:00"))
+        if settled.tzinfo is None or settled > _dt.datetime.now(_dt.UTC):
+            return None
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return None
+    value = market.get("settlement_value")
+    if value is not None:
+        try:
+            payout = Decimal(str(value))
+            if not payout.is_finite() or payout != (1 if result == "yes" else 0):
+                return None
+        except (InvalidOperation, ValueError):
+            return None
+    return str(result)
+
+
+class _SportsResultRotation:
+    """Bounded fair selection while this settler closure lives; not durable."""
+
+    def __init__(self) -> None:
+        self._last = ""
+
+    def take(self, candidates: list[str], limit: int = 50) -> list[str]:
+        from bisect import bisect_right
+
+        ordered = sorted(set(candidates))
+        offset = bisect_right(ordered, self._last)
+        selected = (ordered[offset:] + ordered[:offset])[:limit]
+        if selected:
+            self._last = selected[-1]
+        return selected
+
+
+def _sports_alias_game_date(ticker: str, domain: str) -> _dt.date | None:
+    """Recognize dated spread/total aliases for venue lookup, never score math."""
+    import re
+
+    match = re.fullmatch(
+        rf"KX{domain.upper()}(?:SPREAD|TOTAL)-(\d{{2}}[A-Z]{{3}}\d{{2}})[A-Z0-9]+-[A-Z0-9.+-]+",
+        ticker,
+    )
+    if match is None:
+        return None
+    try:
+        # %y has a 1969 pivot: explicitly retain the ticker family's 2000+YY.
+        raw = match[1]
+        month = _dt.datetime.strptime(raw[2:5], "%b").month
+        return _dt.date(2000 + int(raw[:2]), month, int(raw[5:]))
+    except ValueError:
+        return None
+
+
+def _sports_game_is_stale(game_date: Any) -> bool:
+    try:
+        date = _dt.date.fromisoformat(str(game_date))
+    except (TypeError, ValueError):
+        return False
+    cutoff = civil_day(_dt.datetime.now(_dt.UTC), Basis.KALSHI_ET) - _dt.timedelta(days=2)
+    return date <= cutoff
+
+
 def _kalshi_results_detailed(
     contract_ids: list[str],
 ) -> tuple[dict[str, str | None], set[str]]:
@@ -4195,9 +4273,8 @@ def _kalshi_results_detailed(
         try:
             for cid in contract_ids:
                 try:
-                    contract = await client.get_contract(cid)
-                    r = (getattr(contract, "result", None) or "").lower()
-                    out[cid] = r if r in ("yes", "no") else None
+                    market = await client.get_market(cid)
+                    out[cid] = _final_kalshi_binary_result(market, cid)
                 except ContractNotFoundError:
                     out[cid] = None
                     gone.add(cid)
@@ -4303,84 +4380,74 @@ _NHL_FUTURES_TYPES = ("stanley_cup", "conference", "division")
 
 
 def _make_nhl_settler(db=None):
-    """Create a settler callback for expired NHL paper contracts.
+    """Resolve NHL moneylines from final DB rows; other games/futures via venue.
 
-    Resolves moneyline contracts against final scores in ``nhl_games`` and
-    futures (Stanley Cup / conference / division) against Kalshi's authoritative
-    finalized ``result``. Puck-line and total contracts are skipped for now —
-    the parser handles them, but the database does not yet store enough detail
-    to settle them mechanically without re-deriving spread/total math.
-
-    Without the futures path, a won/lost Cup future settled on Kalshi sat on the
-    paper book indefinitely: the trader re-emitted an un-fillable exit every
-    cycle (LiquidityGate spread_too_wide on the 2¢/120%-spread dead market) and
-    carried a "books don't balance" residual, so the domain never soaked.
-
-    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]]
-    where each tuple is (contract_id, favorable_outcome).
+    Dated missing/rescheduled games and puck-line/total contracts use a two-day
+    lookup grace. Existing season-futures lookup policy is unchanged. No spread
+    math is inferred; only the exact market's finalized binary result resolves it.
     """
     from sibyl.db import get_db
     from sibyl.domains.nhl.parser import NHLContractParser
 
     parser = NHLContractParser()
     database = db or get_db()
+    rotation = _SportsResultRotation()
 
-    def _kalshi_to_db(team: str) -> str:
-        return _NHL_KALSHI_TO_DB.get(team, team)
-
-    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+    def _settle(position_ids: set[str]) -> SettlementBatch:
         settlements: list[tuple[str, bool]] = []
-        futures_cids: list[str] = []
-
+        kalshi_pool: list[str] = []
+        recognized: set[str] = set()
         for cid in position_ids:
-            meta = parser.parse(cid)
-            if meta is None:
+            alias_date = _sports_alias_game_date(cid, "nhl")
+            if alias_date is not None:
+                recognized.add(cid)
+                if _sports_game_is_stale(alias_date):
+                    kalshi_pool.append(cid)
                 continue
-            if meta.contract_type in _NHL_FUTURES_TYPES:
-                futures_cids.append(cid)
-                continue
-            if meta.contract_type != "moneyline":
-                continue
-            extra = meta.extra
-            home_db = _kalshi_to_db(extra["home_team"])
-            away_db = _kalshi_to_db(extra["away_team"])
-            team_db = _kalshi_to_db(extra["team"])
-            game_date = extra["game_date"]
-
             try:
+                meta = parser.parse(cid)
+                if meta is None:
+                    continue
+                recognized.add(cid)
+                if meta.contract_type in _NHL_FUTURES_TYPES:
+                    kalshi_pool.append(cid)
+                    continue
+                extra = meta.extra
+                game_date = extra.get("game_date")
+                if meta.contract_type != "moneyline":
+                    if _sports_game_is_stale(game_date):
+                        kalshi_pool.append(cid)
+                    continue
+                home = _NHL_KALSHI_TO_DB.get(extra["home_team"], extra["home_team"])
+                away = _NHL_KALSHI_TO_DB.get(extra["away_team"], extra["away_team"])
+                team = _NHL_KALSHI_TO_DB.get(extra["team"], extra["team"])
                 row = database.fetch_one(
                     "SELECT home_score, away_score, game_state FROM nhl_games "
-                    "WHERE game_date = %s AND home_team = %s AND away_team = %s "
-                    "LIMIT 1",
-                    (game_date, home_db, away_db),
+                    "WHERE game_date = %s AND home_team = %s AND away_team = %s LIMIT 1",
+                    (game_date, home, away),
                 )
+                if row is not None:
+                    hs, aws, state = row
+                    if (
+                        state in ("OFF", "FINAL")
+                        and hs is not None
+                        and aws is not None
+                        and hs != aws
+                        and team in (home, away)
+                    ):
+                        settlements.append((cid, (hs > aws) if team == home else (aws > hs)))
+                        continue
+                if _sports_game_is_stale(game_date):
+                    kalshi_pool.append(cid)
             except Exception:
                 logger.warning("nhl_settler query failed for %s", cid, exc_info=True)
-                continue
-
-            if row is None:
-                continue
-            home_score, away_score, state = row
-            if state not in ("OFF", "FINAL") or home_score is None or away_score is None:
-                continue
-            if home_score == away_score:
-                continue  # tie / unresolved score — let the next pass try again
-
-            home_won = home_score > away_score
-            team_won = (team_db == home_db and home_won) or (team_db == away_db and not home_won)
-            settlements.append((cid, team_won))
-
-        # Futures settle on Kalshi's authoritative finalized result (the
-        # nhl_games score path can't resolve a season-long Cup/conference/
-        # division market). None = not finalized / unreachable → leave on the
-        # book for the next pass rather than guess.
-        if futures_cids:
-            results = _kalshi_results_sync(futures_cids)
-            for cid, res in results.items():
-                if res is not None:
-                    settlements.append((cid, res == "yes"))
-
-        return settlements
+        if kalshi_pool:
+            batch = rotation.take(kalshi_pool)
+            results = _kalshi_results_sync(batch)
+            for cid in batch:
+                if results.get(cid) in ("yes", "no"):
+                    settlements.append((cid, results[cid] == "yes"))
+        return SettlementBatch(settlements, pending=recognized - {cid for cid, _ in settlements})
 
     return _settle
 
@@ -5151,9 +5218,8 @@ def _make_mlb_settler(db=None):
     """Create a settler callback for expired MLB paper contracts.
 
     Resolves per-game moneyline contracts (KXMLBGAME-...) against final
-    scores in ``mlb_games``. Spread/total + futures (World Series,
-    pennant, division) are skipped — they need bracket / season-state
-    machinery this V1 cut doesn't provide.
+    scores in ``mlb_games``. Spread/total contracts use finalized venue results.
+    Season futures retain their pre-existing unsupported policy.
 
     Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]].
     """
@@ -5162,25 +5228,27 @@ def _make_mlb_settler(db=None):
 
     parser = MLBContractParser()
     database = db or get_db()
+    rotation = _SportsResultRotation()
 
     def _kalshi_to_db(team: str) -> str:
         return _MLB_KALSHI_TO_DB.get(team, team)
 
-    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+    def _settle(position_ids: set[str]) -> SettlementBatch:
         from datetime import UTC as _UTC
         from datetime import date as _date
         from datetime import datetime as _datetime
         from datetime import timedelta as _timedelta
 
         settlements: list[tuple[str, bool]] = []
+        recognized: set[str] = set()
         n = {"attempted": 0, "parsed": 0, "matched": 0, "final": 0, "ambiguous": 0}
         # Kalshi-fallback pool: contracts the DB path cannot resolve (split
         # doubleheaders, unmatched games, mapping defects) whose game is old
-        # enough that Kalshi has CERTAINLY settled the market. Kalshi's
+        # enough to query the venue after a two-day grace. Kalshi's
         # ``result`` is authoritative for the contract regardless of our
         # parse, so this is safe even for the defect classes — but only past
         # the grace window, so an in-flight game is never queried.
-        _stale_cutoff = _datetime.now(_UTC).date() - _timedelta(days=2)
+        _stale_cutoff = civil_day(_datetime.now(_UTC), Basis.KALSHI_ET) - _timedelta(days=2)
         kalshi_fallback: list[str] = []
 
         def _stale(game_date_raw) -> bool:
@@ -5197,7 +5265,17 @@ def _make_mlb_settler(db=None):
         for cid in position_ids:
             n["attempted"] += 1
             try:
+                alias_date = _sports_alias_game_date(cid, "mlb")
+                if alias_date is not None:
+                    recognized.add(cid)
+                    if _stale(alias_date):
+                        kalshi_fallback.append(cid)
+                    continue
                 meta = parser.parse(cid)
+                if meta is not None and meta.contract_type in ("spread", "total"):
+                    recognized.add(cid)
+                    kalshi_fallback.append(cid)  # Dateless: venue finality is required.
+                    continue
                 if meta is None or meta.contract_type != "win":
                     continue
                 extra = meta.extra
@@ -5210,6 +5288,7 @@ def _make_mlb_settler(db=None):
                 team_raw = extra.get("team")
                 if not game_date or not home_raw or not away_raw or not team_raw:
                     continue
+                recognized.add(cid)
                 n["parsed"] += 1
 
                 home_db = _kalshi_to_db(home_raw)
@@ -5321,8 +5400,10 @@ def _make_mlb_settler(db=None):
         # market) leaves the position held, exactly as before.
         n_fallback_resolved = 0
         if kalshi_fallback:
-            results = _kalshi_results_sync(kalshi_fallback)
-            for cid, res in results.items():
+            batch = rotation.take(kalshi_fallback)
+            results = _kalshi_results_sync(batch)
+            for cid in batch:
+                res = results.get(cid)
                 if res in ("yes", "no"):
                     settlements.append((cid, res == "yes"))
                     n_fallback_resolved += 1
@@ -5346,7 +5427,7 @@ def _make_mlb_settler(db=None):
                 n_fallback_resolved,
                 len(settlements),
             )
-        return settlements
+        return SettlementBatch(settlements, pending=recognized - {cid for cid, _ in settlements})
 
     return _settle
 
@@ -5360,13 +5441,13 @@ _NFL_KALSHI_TO_DB = {"LAR": "LA", "JAC": "JAX", "WSH": "WAS"}
 # ``_kalshi_results_detailed`` issues ONE serial HTTP GET per contract, and an NFL
 # book holds season-scoped markets in bulk (32 Super Bowl legs + 32 division + 32
 # win-total + …), so an unbounded pool would turn one settle sweep into hundreds of
-# round-trips. The pool is sorted before slicing, so the remainder is picked up on
-# later passes deterministically rather than starving a random subset forever.
+# round-trips. A cursor rotates through the sorted pool on successive calls so
+# persistent pending entries cannot starve the remainder during this process.
 _NFL_KALSHI_FALLBACK_MAX = 50
 
 # Grace (days) after a game's ET date before its unresolvable hold is sent to Kalshi.
-# Mirrors the MLB settler: past this window Kalshi has CERTAINLY settled the market,
-# so an in-flight game is never queried.
+# Mirrors MLB: this is a lookup grace, not proof the venue has settled. Finality
+# still requires the exact official market response.
 _NFL_STALE_GRACE_DAYS = 2
 
 # Machine-groupable reason for the ONE class this settler can PROVE will never
@@ -5390,8 +5471,8 @@ def _make_nfl_settler(db=None):
     ``games`` table; SEASON-SCOPED markets (the legacy KXNFL-{YY}-WIN-{TEAM}
     form, win totals, KXSB / KXAFC / KXNFC / KXNFLDIV / KXNFLMVP) resolve
     instead against Kalshi's own authoritative ``result``, since no
-    final-score row can decide a season-long outcome. Spread / total stay
-    unsupported — those need bracket machinery ``games`` doesn't provide.
+    final-score row can decide a season-long outcome. Spread/total contracts
+    also use only the finalized venue result, without reconstructing payoff math.
 
     ``games`` has no status column; finality = scores populated. Kickoff
     is timestamptz, so the ticker's game_date keys the ET calendar date.
@@ -5424,17 +5505,19 @@ def _make_nfl_settler(db=None):
 
     parser = NFLContractParser()
     database = db or get_db()
+    rotation = _SportsResultRotation()
 
     def _kalshi_to_db(team: str) -> str:
         return _NFL_KALSHI_TO_DB.get(team, team)
 
-    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+    def _settle(position_ids: set[str]) -> SettlementBatch:
         from datetime import UTC as _UTC
         from datetime import date as _date
         from datetime import datetime as _datetime
         from datetime import timedelta as _timedelta
 
         settlements: list[tuple[str, bool]] = []
+        recognized: set[str] = set()
         n = {
             "attempted": 0,
             "parsed": 0,
@@ -5449,10 +5532,11 @@ def _make_nfl_settler(db=None):
             "kalshi": 0,
             "errors": 0,
         }
-        _stale_cutoff = _datetime.now(_UTC).date() - _timedelta(days=_NFL_STALE_GRACE_DAYS)
-        # Contracts the DB path cannot resolve, old enough that Kalshi has certainly
-        # settled them. Kalshi's ``result`` is authoritative for the contract
-        # regardless of our parse, so it is safe even for mapping defects.
+        _stale_cutoff = civil_day(_datetime.now(_UTC), Basis.KALSHI_ET) - _timedelta(
+            days=_NFL_STALE_GRACE_DAYS
+        )
+        # Contracts the DB path cannot resolve, past the lookup grace. The exact
+        # venue's finalized result is usable even when our mapping cannot resolve it.
         kalshi_pool: list[str] = []
         # season -> "its Super Bowl is final". Probed at most once per season per
         # pass: an NFL book holds dozens of season-scoped legs sharing one season.
@@ -5519,9 +5603,19 @@ def _make_nfl_settler(db=None):
 
         def _resolve_one(cid: str) -> None:
             """Classify + (maybe) settle ONE contract. Counters/pools by side effect."""
+            alias_date = _sports_alias_game_date(cid, "nfl")
+            if alias_date is not None:
+                recognized.add(cid)
+                _hold_for_kalshi(cid, alias_date)
+                return
             meta = parser.parse(cid)
             if meta is None:
                 n["unparsed"] += 1
+                return
+
+            recognized.add(cid)
+            if meta.contract_type in ("spread", "total"):
+                kalshi_pool.append(cid)  # Dateless: exact venue finality is required.
                 return
 
             if meta.contract_type in SEASON_SCOPED_CONTRACT_TYPES:
@@ -5536,7 +5630,7 @@ def _make_nfl_settler(db=None):
                 return
 
             if meta.contract_type != "moneyline":
-                n["unsupported"] += 1  # spread / total: no bracket machinery here
+                n["unsupported"] += 1
                 return
 
             extra = meta.extra
@@ -5615,9 +5709,11 @@ def _make_nfl_settler(db=None):
         # Kalshi-authoritative fallback. Fail-soft: unreadable Kalshi (no creds /
         # network / aged-out market) leaves every contract held, exactly as before.
         if kalshi_pool:
-            batch = sorted(set(kalshi_pool))[:_NFL_KALSHI_FALLBACK_MAX]
+            batch = rotation.take(kalshi_pool, _NFL_KALSHI_FALLBACK_MAX)
             results, gone = _kalshi_results_detailed(batch)
-            for fb_cid, res in results.items():
+            gone &= set(batch)
+            for fb_cid in batch:
+                res = results.get(fb_cid)
                 if res in ("yes", "no"):
                     settlements.append((fb_cid, res == "yes"))
                     n["kalshi"] += 1
@@ -5660,7 +5756,7 @@ def _make_nfl_settler(db=None):
                 n["errors"],
                 len(settlements),
             )
-        return settlements
+        return SettlementBatch(settlements, pending=recognized - {cid for cid, _ in settlements})
 
     return _settle
 
