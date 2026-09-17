@@ -167,8 +167,9 @@ class TestLoadConfig:
         from sibyl.config import loader
 
         paths = [tmp_path / name for name in ("system", "user", "project", "book", "env")]
-        for name, path in zip(("_SYSTEM_CONFIG", "_USER_CONFIG", "_PROJECT_CONFIG"), paths):
-            monkeypatch.setattr(loader, name, path)
+        monkeypatch.setattr(loader, "_SYSTEM_CONFIG", paths[0])
+        monkeypatch.setattr(loader, "_USER_CONFIG", paths[1])
+        monkeypatch.setattr(loader, "_PROJECT_CONFIG", paths[2])
         monkeypatch.setenv("SIBYL_CONFIG", str(paths[-1]))
         monkeypatch.setenv("RELOAD_TEST_MODEL", "snapshot-model")
         snapshots = {
