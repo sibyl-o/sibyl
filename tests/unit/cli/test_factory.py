@@ -806,7 +806,9 @@ class TestStrategySelector:
         strategies.contextual_bandit = ContextualBanditStrategyConfig(
             enabled=True, strategy_names=["mean_reversion"]
         )
-        trader = create_live_trader(_cfg(strategies=strategies), paper=True, strategy="directional")
+        cfg = _cfg(strategies=strategies)
+        cfg.risk.enforce_feature_health = False  # Explicit existing policy override.
+        trader = create_live_trader(cfg, paper=True, strategy="directional")
         assert isinstance(trader._strategy, ContextualStrategyRouter)
         assert len(trader._strategy.strategies) == 2
         assert callable(trader._strategy.context_provider)

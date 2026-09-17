@@ -972,6 +972,15 @@ def _create_contextual_strategy(
     names = [primary_name, *cfg.strategy_names]
     if any(name not in allowed for name in names) or config.strategies.equities_value.enabled:
         raise ValueError("contextual bandit requires explicitly configured tick-driven arms")
+    if config.risk.enforce_feature_health and (
+        any(name not in {"directional", "hybrid"} for name in names)
+        or getattr(primary, "name", "") not in {"directional", "hybrid"}
+    ):
+        raise ValueError(
+            "contextual arms without prediction feature snapshots are incompatible "
+            "with enforced domain feature health; configure predictive arms or use "
+            "the existing explicit risk override policy"
+        )
     if len(names) != len(set(names)):
         raise ValueError("contextual bandit has duplicate strategy names")
     arms = {primary_name: primary}

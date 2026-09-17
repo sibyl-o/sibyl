@@ -599,7 +599,7 @@ class TestQuoteGatePipeline:
         client = _live_client(sig.contract_id, bid=28, ask=33, age_s=10.0)
         trader, risk, executor, calls = _pipeline_trader(client)
 
-        def _check(signal, positions=None, orderbook=None):
+        def _check(signal, positions=None, orderbook=None, features=None):
             return SimpleNamespace(approved=True, reason="", layer="", signal=signal, reduced=False)
 
         risk.check_signal.side_effect = _check
@@ -624,7 +624,7 @@ class TestQuoteGatePipeline:
         client.register_contract(sig.contract_id, mid_price_cents=30, quote_source="model_seed")
         trader, risk, executor, _calls = _pipeline_trader(client, require=False)
 
-        def _check(signal, positions=None, orderbook=None):
+        def _check(signal, positions=None, orderbook=None, features=None):
             return SimpleNamespace(approved=True, reason="", layer="", signal=signal, reduced=False)
 
         risk.check_signal.side_effect = _check

@@ -279,8 +279,13 @@ class ContextualStrategySelector(ThompsonStrategySelector):
         # Keep such rewards unscored instead of assigning the entire book to the
         # last fill. Measurement-only events are not execution rewards.
         contract_id = getattr(event, "contract_id", "")
-        if getattr(event, "measurement_only", False):
-            return
+        quantity = getattr(event, "quantity", None)
+        if (
+            type(quantity) is not int
+            or quantity <= 0
+            or type(getattr(event, "realized_pnl_cents", None)) is not int
+        ):
+            return  # Record-only/synthetic PnL cannot consume real fill context.
         if contract_id in self._ambiguous_contracts:
             self._ambiguous_contracts.discard(contract_id)
             self._contract_context.pop(contract_id, None)

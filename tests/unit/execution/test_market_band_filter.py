@@ -207,7 +207,7 @@ def _pipeline_trader(
     calls: list[str] = []
     trader._record_alpha_prediction = lambda s: calls.append(f"record:{s.contract_id}")  # type: ignore[method-assign]
 
-    def _check(signal, positions=None, orderbook=None):
+    def _check(signal, positions=None, orderbook=None, features=None):
         calls.append(f"risk:{signal.contract_id}")
         return SimpleNamespace(approved=True, reason="", layer="", signal=signal, reduced=False)
 

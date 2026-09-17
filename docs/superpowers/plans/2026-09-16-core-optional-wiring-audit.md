@@ -31,3 +31,13 @@ are configured. The gate does not invent inputs or re-extract after scoring.
 The factory's per-domain checkers assess critical groups and compression; global
 PCA/AE/PSI detector objects are not shared across differently shaped domains.
 Existing model-side drift hooks continue to run.
+
+## Independent review corrections
+
+The first review reproduced four boundary failures: sibling fill callback
+starvation, forecast-only events consuming execution rewards, non-predictive
+arms unable to satisfy enforced feature health, and incomplete startup rollback.
+The follow-up isolates child callbacks/cleanup, requires positive integer fill
+quantity for settlement rewards, and rejects incompatible arm configurations
+under the existing enforced health policy. It never disables that policy itself.
+Regressions use the real SettlementEvent and MarketMaker inventory paths.

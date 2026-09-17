@@ -42,6 +42,7 @@ class _FakeSettlementEvent:
 
     contract_id: str
     realized_pnl_cents: int
+    quantity: int = 1
 
 
 # ---------------------------------------------------------------------------

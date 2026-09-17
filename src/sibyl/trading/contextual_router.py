@@ -60,7 +60,10 @@ class ContextualStrategyRouter(TradingStrategy):
                 started.append(child)
         except BaseException:
             for child in reversed(started):
-                await child.on_stop()
+                try:
+                    await child.on_stop()
+                except BaseException:
+                    logger.exception("Contextual startup rollback failed for %s", child.name)
             raise
         await super().on_start()
 
@@ -82,7 +85,10 @@ class ContextualStrategyRouter(TradingStrategy):
         # Arms share a position book, like SignalEnsembleStrategy; every arm
         # observes actual inventory. Reward attribution uses the signal's arm.
         for child in self.strategies:
-            await child.on_fill(contract_id, side, price_cents, quantity)
+            try:
+                await child.on_fill(contract_id, side, price_cents, quantity)
+            except Exception:
+                logger.exception("Contextual fill callback failed for %s", child.name)
 
     def update_bankroll(self, equity_cents: int) -> None:
         for child in self.strategies:
@@ -92,4 +98,7 @@ class ContextualStrategyRouter(TradingStrategy):
         for child in self.strategies:
             hook = getattr(child, "set_shadow_forecaster", None)
             if hook is not None:
-                hook(forecaster)
+                try:
+                    hook(forecaster)
+                except Exception:
+                    logger.exception("Contextual shadow forward failed for %s", child.name)
