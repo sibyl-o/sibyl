@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.learning.settlement_bus import PublicationReceipt, SettlementBus, SettlementEvent
+from sibyl.learning.settlement_delivery_context import SettlementDeliveryContext
 
 logger = logging.getLogger(__name__)
 
@@ -223,10 +224,30 @@ class DurableSettlementBus(SettlementBus):
                     value = json.loads(payload)
                     self._validate_replay_event(value)
                     event = self._deserialize_event(value)
-                    callback = getattr(sub, "on_settlement_durable", sub.on_settlement)
-                    result = callback(event)
-                    if result is False:
-                        raise RuntimeError("consumer did not acknowledge completion")
+                    contextual = getattr(sub, "on_settlement_delivery", None)
+                    if contextual is not None:
+                        # Use the original admitted row, not a recomputed identity
+                        # or a current registry lookup. Generation remains unknown.
+                        canonical = json.dumps(
+                            value, sort_keys=True, separators=(",", ":"), allow_nan=False
+                        )
+                        context = SettlementDeliveryContext(
+                            scope=self.scope,
+                            event_key=key,
+                            channel=channel,
+                            target_id=target,
+                            payload_digest=hashlib.sha256(canonical.encode()).hexdigest(),
+                            producer_model_id=event.model_id,
+                            producer_model_version=event.model_version,
+                        )
+                        if contextual(event, context) is not True:
+                            raise RuntimeError("consumer did not acknowledge completion")
+                    else:
+                        callback = getattr(sub, "on_settlement_durable", None)
+                        if callback is None:
+                            callback = sub.on_settlement
+                        if callback(event) is False:
+                            raise RuntimeError("consumer did not acknowledge completion")
                 except Exception as exc:
                     blocked.add(key)
                     with self._sql_lock, self._sql:
