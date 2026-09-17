@@ -499,75 +499,200 @@ class TestADateOnlyAsOfKeepsTheNamedSession:
 
     Three of the four production call sites hand this function a DATE-ONLY
     string — ``equity_feature_assembly`` (``str(as_of.date())``),
-    ``serving_features`` and ``scripts/paper_equities``. That string parses to
-    00:00:00+00:00 while session stamps sit at 04:00:00+00:00, so a naive
-    ``<=`` drops the as_of session from the MARKET frame while the ticker frame,
-    filtered upstream with the tz-aware value, keeps it.
+    ``serving_features`` and ``scripts/paper_equities``. ``pd.Timestamp`` parses
+    that string to a tz-NAIVE midnight (which is why it reaches the third branch
+    and not the first), and compared against a column stamped 04:00:00+00:00 a
+    plain ``<=`` drops the as_of session from the MARKET frame while the ticker
+    frame, filtered upstream with the tz-aware value, keeps it.
 
     ``TestPandasAsOfComparisonSemantics`` pins that as a fact about *pandas* on a
     hand-built frame. It never calls ``compute_gkx_features``, so it cannot fail
     when this function regresses — reverting the date-only branch to
     ``_mask = _d <= _cut`` left the whole file green. These do fail: measured by
     applying exactly that revert.
+
+    The SPY fixture here deliberately runs PAST the as_of. ``_frame()`` ends
+    exactly at ``AS_OF``, so ``spy[spy["date"] <= AS_OF]`` built from it is the
+    whole frame — a positive control cut that way compares ``f(x)`` with ``f(x)``
+    and is green under any mask, including the bug. Later sessions give the
+    "and nothing after it" half of the branch's contract something to fail on.
     """
 
+    #: Business sessions appended AFTER ``AS_OF`` so over-inclusion is visible.
+    N_AFTER = 3
+
     @staticmethod
-    def _spy() -> pd.DataFrame:
-        return _frame(start=400.0, seed=7)
+    def _spy_running_past_as_of() -> pd.DataFrame:
+        base = _frame(start=400.0, seed=7)
+        rng = np.random.default_rng(99)
+        later_dates = pd.bdate_range(
+            start=AS_OF.normalize() + pd.Timedelta(days=1),
+            periods=TestADateOnlyAsOfKeepsTheNamedSession.N_AFTER,
+            tz="UTC",
+        ) + pd.Timedelta(hours=4)
+        n = len(later_dates)
+        close = float(base["close"].iloc[-1]) * np.cumprod(1 + rng.normal(0.0003, 0.015, n))
+        later = pd.DataFrame(
+            {
+                "date": later_dates,
+                "open": close,
+                "high": close * 1.01,
+                "low": close * 0.99,
+                "close": close,
+                "volume": rng.integers(100_000, 10_000_000, size=n).astype(float),
+                "vwap": close,
+            }
+        )
+        return pd.concat([base, later], ignore_index=True)
+
+    @staticmethod
+    def _beta_over(prices: pd.DataFrame, market: pd.DataFrame) -> float:
+        """Beta computed straight from two frames, WITHOUT the as_of chain.
+
+        An independent oracle, deliberately not a second call to the function
+        under test: a positive control built by calling ``compute_gkx_features``
+        again with a pre-truncated SPY frame is a tautology, because the same
+        mask applied to the smaller frame selects the same rows. It is green
+        under the bug. This recomputes the quantity instead.
+        """
+        r = prices.set_index("date")["close"].pct_change().dropna()
+        m = market.set_index("date")["close"].pct_change().dropna()
+        common = r.index.intersection(m.index)
+        cov = np.cov(r.loc[common].to_numpy(), m.loc[common].to_numpy())
+        return float(cov[0, 1] / cov[1, 1])
 
     def test_the_named_session_is_included_not_dropped(self):
-        """Pinned by construction rather than by a golden number: the date-only
-        result must equal the one computed from a SPY frame pre-truncated to
-        INCLUDE the as_of session, and must differ from one truncated to exclude
-        it. The second half is the anti-vacuity clause — without it the test
-        passes for a mask that drops the session, which is the bug.
+        """The date-only cut must reach through the END of the as_of session.
+
+        Pinned against a beta recomputed from the raw frames over exactly the
+        sessions at or before ``as_of`` — an oracle that does not go through the
+        ``as_of`` chain at all, so it cannot agree with a broken chain by
+        construction. The second assertion establishes that the fixture can tell
+        the two apart; without it a fixture where the session did not matter
+        would pass.
         """
-        prices, spy = _frame(), self._spy()
+        prices, spy = _frame(), self._spy_running_past_as_of()
         date_only = str(AS_OF.date())
 
         through_session = spy[spy["date"] <= AS_OF]
         before_session = spy[spy["date"] < AS_OF]
-        # Anti-vacuity: the as_of session must actually BE in the frame, or
-        # "includes it" is unfalsifiable.
         assert len(through_session) == len(before_session) + 1
 
+        expected = self._beta_over(prices, through_session)
+        if_dropped = self._beta_over(prices, before_session)
+        # Anti-vacuity: including vs dropping the as_of session must actually
+        # move beta on this fixture, or the assertion below proves nothing.
+        assert abs(expected - if_dropped) > 1e-6, (
+            "the as_of session does not move beta here, so this fixture cannot "
+            "tell the fix from the bug"
+        )
+
         got = compute_gkx_features(prices, {}, "AAA", date_only, spy_prices=spy)
-        keeps = compute_gkx_features(prices, {}, "AAA", date_only, spy_prices=through_session)
-        drops = compute_gkx_features(prices, {}, "AAA", date_only, spy_prices=before_session)
 
-        assert _differences(got, keeps) == [], (
-            "a date-only as_of did not reach through the END of its session — the "
-            "market frame lost the as_of bar that the ticker frame kept"
-        )
-        assert _differences(got, drops) != [], (
-            "dropping the as_of session changed nothing, so this test cannot tell "
-            "the fix from the bug"
+        assert got["gkx_beta"] == pytest.approx(expected, rel=1e-9), (
+            f"a date-only as_of produced beta {got['gkx_beta']:.6f}; the sessions "
+            f"through the end of {date_only} give {expected:.6f} and dropping the "
+            f"as_of session gives {if_dropped:.6f} — the market frame lost the bar "
+            "the ticker frame kept"
         )
 
-    def test_the_trainer_and_live_as_of_shapes_agree(self):
-        """The train/serve skew this PR closes, at unit scale.
+    def test_a_spy_frame_running_past_the_as_of_changes_nothing(self):
+        """SPY rows AFTER the as_of must not reach the estimate.
 
-        The trainer coarsens to ``str(as_of.date())``; ``model.py`` passes
-        ``str(as_of)`` tz-aware. Before this PR those two disagreed on the four
-        market-relative features for 456 of 457 real tickers. They must now be
-        byte-identical for an as_of that is a session stamp — which is the only
-        shape the trainer ever passes, since its as_of comes from the price
-        frame's own index.
+        They cannot, and the reason is worth pinning: ``risk_features`` joins on
+        the index, so the window is bounded by the TICKER's sessions, and every
+        call site PIT-cuts the ticker frame. That makes a too-wide cut on the
+        market side inert rather than lookahead — defence in depth behind the
+        as_of branch, not a second copy of it.
+
+        Stated as a test because the property is what makes a wide mask benign;
+        if the ticker frame ever stopped being cut, this is where that shows up.
         """
-        prices, spy = _frame(), self._spy()
+        prices = _frame()
+        spy_long = self._spy_running_past_as_of()
+        spy_cut = spy_long[spy_long["date"] <= AS_OF]
+        # Anti-vacuity: there ARE later sessions available to leak.
+        assert len(spy_long) == len(spy_cut) + self.N_AFTER
+
+        date_only = str(AS_OF.date())
+        with_later = compute_gkx_features(prices, {}, "AAA", date_only, spy_prices=spy_long)
+        without = compute_gkx_features(prices, {}, "AAA", date_only, spy_prices=spy_cut)
+        assert _differences(with_later, without) == [], (
+            "SPY sessions after the as_of reached the estimate — the index join no "
+            "longer bounds the window by the ticker's own sessions"
+        )
+
+    def test_a_date_only_as_of_equals_the_same_day_s_session_stamp(self):
+        """``str(as_of.date())`` and ``str(as_of)`` must select the same sessions
+        when ``as_of`` IS a session stamp.
+
+        That is the only shape the trainer ever passes — its ``as_of`` comes from
+        the price frame's own index (``trainer.py`` walks ``fwd_return.index``),
+        so it is always a 04:00:00+00:00 stamp. Before this PR the two disagreed
+        on the four market-relative features for 456 of 457 real tickers.
+
+        This pins PARITY, not correctness: two branches that both dropped the
+        session would agree here too. Correctness is anchored by
+        ``test_the_named_session_is_included_and_nothing_after_it`` above; these
+        two are a pair and neither is sufficient alone.
+        """
+        prices, spy = _frame(), self._spy_running_past_as_of()
 
         trainer_shape = compute_gkx_features(prices, {}, "AAA", str(AS_OF.date()), spy_prices=spy)
         live_shape = compute_gkx_features(prices, {}, "AAA", str(AS_OF), spy_prices=spy)
 
-        # Anti-vacuity: the market-relative family must be COMPUTED on both
-        # sides, or two NaNs would agree and prove nothing.
+        # Anti-vacuity: beta must be COMPUTED on both sides, or two NaNs would
+        # agree and prove nothing. (Checks beta specifically — the rest of the
+        # market-relative family derives from the same `spy_rets`.)
         for shape_name, out in (("trainer", trainer_shape), ("live", live_shape)):
             assert not math.isnan(out["gkx_beta"]), f"{shape_name} shape produced no beta"
 
         assert _differences(trainer_shape, live_shape) == [], (
-            "the trainer's date-only as_of and the live tz-aware as_of disagree — "
-            "that is the train/serve skew this PR removes"
+            "a date-only as_of and the same day's session stamp selected different "
+            "sessions — that is the train/serve skew this PR removes"
         )
+
+    def test_a_cut_BEFORE_the_session_stamp_is_a_known_divergence(self):
+        """The boundary this parity does NOT extend across, pinned so it is a
+        recorded limit rather than a surprise.
+
+        For a tz-aware ``as_of`` between 00:00 and 04:00 UTC the first branch cuts
+        at that instant and excludes the day's 04:00 bar, while a caller that has
+        already coarsened to ``str(as_of.date())`` reaches the third branch and
+        includes it. The two then disagree — measured here, not asserted from the
+        source.
+
+        This is not something this function can fix: by the time it sees
+        ``"2025-06-17"`` the caller has discarded the time, so "the end of that
+        session" is the only reading available. The divergence is created by the
+        CALLER's coarsening. It is unreachable for the trainer (session-stamp
+        as_of only) and for live predict (``datetime.now(UTC)`` against a store
+        that does not yet hold a bar stamped later than now); it is reachable for
+        a backtest that sets an intraday as_of against a full-history store.
+        """
+        prices, spy = _frame(), self._spy_running_past_as_of()
+        pre_stamp = AS_OF.normalize() + pd.Timedelta(hours=2)  # 02:00Z, before the 04:00 bar
+
+        # Premise: the two shapes really do reach different branches here.
+        assert pd.Timestamp(str(pre_stamp)).tzinfo is not None
+        assert pd.Timestamp(str(pre_stamp.date())).tzinfo is None
+
+        coarsened = compute_gkx_features(prices, {}, "AAA", str(pre_stamp.date()), spy_prices=spy)
+        exact = compute_gkx_features(prices, {}, "AAA", str(pre_stamp), spy_prices=spy)
+
+        assert _differences(coarsened, exact) != [], (
+            "an intraday cut before the session stamp no longer diverges from the "
+            "coarsened one — the recorded boundary moved, so re-derive it"
+        )
+        # And name WHICH fields: only the market-relative family can move, since
+        # the ticker frame is identical on both calls.
+        moved = {d.split(":")[0] for d in _differences(coarsened, exact)}
+        assert moved <= {
+            "gkx_beta",
+            "gkx_beta_squared",
+            "gkx_coskewness",
+            "gkx_downside_beta",
+        }, f"the as_of cut moved a feature that does not depend on SPY: {sorted(moved)}"
 
 
 # ── T5: value assertions for the two moved fields nothing else pins ──────────
