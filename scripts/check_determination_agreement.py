@@ -438,11 +438,13 @@ def evaluate_agreement(
     # settler that silently stops resolving contracts leaves the window holding
     # only old rows, which still agree with their old determinations — a green
     # run over a system that has scored nothing new for a month.
-    compared_ids = {id(v) for v in verdicts if v.state in (AGREE, MISMATCH)}
+    # `verdicts` is built one per ledger row, in order, so the zip is positional
+    # and `strict=True` makes any future drift a TypeError rather than a silent
+    # off-by-one that would mis-date the freshness of the settle path.
     settled = [
         row["settled_at"]
         for row, v in zip(ledger_rows, verdicts, strict=True)
-        if id(v) in compared_ids and isinstance(row.get("settled_at"), datetime)
+        if v.state in (AGREE, MISMATCH) and isinstance(row.get("settled_at"), datetime)
     ]
     if settled:
         newest_settled: datetime = max(settled)
