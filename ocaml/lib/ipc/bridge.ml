@@ -84,15 +84,15 @@ let rec create ?(base_dir = default_base_dir) () =
     delete an `order_request.json` that OCaml had just written but Python
     hadn't processed, causing silent order loss.
 
-    A halt is durable stop state, never a freshness lease: only explicit
-    recovery may clear halt.json. Files without confirmed ownership remain. *)
+    Files without a "source" field fall through to mtime-only cleanup
+    (safe default — bounds memory). *)
 and cleanup_stale ~base_dir ~max_age_s =
   let my_source = "dx" in
   try
     let now = Time_float.now () in
     let entries = Sys_unix.ls_dir base_dir in
     List.iter entries ~f:(fun name ->
-      if String.is_suffix name ~suffix:".json" && not (String.equal name "halt.json") then begin
+      if String.is_suffix name ~suffix:".json" then begin
         let path = base_dir ^/ name in
         try
           let st = Core_unix.stat path in

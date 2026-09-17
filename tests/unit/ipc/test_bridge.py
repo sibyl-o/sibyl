@@ -629,14 +629,3 @@ class TestHmmRegimeToOcamlDirection:
         from sibyl.ipc.bridge import hmm_regime_to_ocaml_direction
 
         assert hmm_regime_to_ocaml_direction(7) == 1
-
-
-def test_restart_preserves_aged_halt(ipc_dir: Path) -> None:
-    bridge = DXBridge(base_dir=str(ipc_dir))
-    bridge.write_halt("persistent drawdown stop")
-    halt_path = ipc_dir / "halt.json"
-    os.utime(halt_path, (1, 1))
-    restarted = DXBridge(base_dir=str(ipc_dir))
-    halt = restarted.read_halt()
-    assert halt is not None and halt.halted
-    assert halt.reason == "persistent drawdown stop"

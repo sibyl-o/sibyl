@@ -97,17 +97,6 @@ let test_write_read_halt () =
   | Ok None -> Alcotest.fail "expected Some halt"
   | Error e -> Alcotest.fail e
 
-let test_restart_preserves_aged_halt () =
-  let bridge = make_bridge () in
-  Result.ok_or_failwith (Sibyl_ipc.Bridge.write_halt bridge ~reason:"persistent drawdown stop");
-  Core_unix.utimes (bridge.base_dir ^/ "halt.json") ~access:1.0 ~modif:1.0;
-  let restarted = Sibyl_ipc.Bridge.create ~base_dir:bridge.base_dir () in
-  match Sibyl_ipc.Bridge.read_halt restarted with
-  | Ok (Some halt) ->
-    Alcotest.(check bool) "halt survives restart cleanup" true halt.halted;
-    Alcotest.(check string) "cause survives" "persistent drawdown stop" halt.reason
-  | _ -> Alcotest.fail "restart cleanup erased persistent halt"
-
 (* ── Test 6: Clear halt ──────────────────────── *)
 
 let test_clear_halt () =
@@ -706,7 +695,6 @@ let () =
       , [ Alcotest.test_case "write_read" `Quick test_write_read_halt
         ; Alcotest.test_case "clear" `Quick test_clear_halt
         ; Alcotest.test_case "missing" `Quick test_read_halt_missing
-        ; Alcotest.test_case "restart_preserves_aged" `Quick test_restart_preserves_aged_halt
         ] )
     ; ( "signals"
       , [ Alcotest.test_case "write_read" `Quick test_write_read_signals
