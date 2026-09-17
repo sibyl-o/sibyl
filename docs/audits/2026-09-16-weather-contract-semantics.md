@@ -269,3 +269,16 @@ OCaml checks passing (`/private/tmp/weather-corpus-pre-push-reviewed.log`). The
 final cold-start delta receives a separate gate receipt below. The captured public
 packet still contains **zero eligible historical pairs**, and this work supplies no
 production model or empirical skill claim.
+
+### Final cold-start gate receipt (2026-09-17)
+
+Source freeze: `71f341cec0615490017f406363cc4723f3442dda`.
+Full `just pre-push` against `BASE_REF=fb58c2e` completed with exit 0;
+`/private/tmp/weather-corpus-pre-push-cold-start.log` retains the raw output.
+The gate ran 958 weather tests (15.47 s), mypy on 10 changed source files,
+repository-wide Ruff checks, configuration/drift/migration/documentation checks,
+88 repository safety-hook cases, and the OCaml build/test target. An independent
+unparallelized weather-suite run also passed 958 tests (18.54 s), recorded in
+`/private/tmp/weather-corpus-cold-start-tests.log`. These are mechanics and
+regression checks, not empirical forecast evaluation. No production training,
+registry changes, deployment, restart or order activity was performed.
