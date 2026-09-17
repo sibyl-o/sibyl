@@ -191,6 +191,44 @@ def _neutralize_operational_flags(request, monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_dx_ipc(monkeypatch, tmp_path_factory):
+    """Redirect the DXBridge default base_dir away from the production IPC dir.
+
+    ``sibyl.constants.IPC_BASE_DIR`` is ``/tmp/sibyl-dx`` — the directory the
+    OCaml sibyl-dx engine reads every cycle. It is a HARDCODED constant and
+    ``DXBridge()`` takes it as its default, so any test that drives a code path
+    reaching a no-argument ``DXBridge()`` writes production IPC. That is not
+    hypothetical: ``tests/unit/cli/test_festina_cli.py`` patched only
+    ``FestinaRunRepository`` and ``_make_broker_client``, so ``festina execute``
+    ran ``_publish_festina_conviction_ipc`` for real and overwrote the live
+    301-ticker Festina allocation with its own fixture — reduced to
+    ``{"tickers":[],"run_id":9}`` because that fixture's second invocation sets
+    ``operator_override={"AAPL": "EXIT"}`` and the publisher drops TRIM/EXIT.
+    gmk's self-hosted runners run as uid 1000 (``sibyl``), the same uid that
+    owns ``/tmp/sibyl-dx``, so DXBridge's ownership guard passed and the write
+    landed. The OCaml CSP strategy then found every ticker absent from the
+    conviction set and produced zero candidates, silently, every cycle (#2249).
+    Constructing a bridge is destructive on its own, too: ``__init__`` calls
+    ``cleanup_stale()``, which deletes peer IPC files.
+
+    Autouse and unconditional — integration tests included. An integration test
+    is the kind that reaches real infrastructure, so exempting it would leave
+    the only tests that CAN write production as the only ones unprotected (the
+    same reasoning as ``_neutralize_operational_flags``).
+
+    This fixture is the ergonomics layer: it keeps tests that legitimately
+    construct a default bridge working, on a per-test temp dir. The fail-closed
+    seal is ``DXBridge.__init__`` itself, which raises
+    ``ProductionIPCWriteRefused`` when a test resolves to the production path —
+    so neutering this fixture turns tests RED rather than turning production
+    writes back on.
+    """
+    ipc_dir = tmp_path_factory.mktemp("dx-ipc")
+    monkeypatch.setattr("sibyl.ipc.bridge.DEFAULT_BASE_DIR", str(ipc_dir))
+    return ipc_dir
+
+
 # Named worker-thread prefixes the leak guard blames on the spawning test.
 # Any NEW named worker thread must join this list at birth (#1830) — an
 # unlisted name accumulates silently across the ~20-minute suite instead.

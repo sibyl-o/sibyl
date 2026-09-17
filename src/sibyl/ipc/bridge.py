@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import stat
+import sys
 import tempfile
 import time
 from datetime import UTC, datetime
@@ -72,6 +73,45 @@ logger = logging.getLogger(__name__)
 DEFAULT_BASE_DIR = IPC_BASE_DIR
 
 
+def _under_pytest() -> bool:
+    """True only inside a real pytest run.
+
+    BOTH conditions are load-bearing, matching ``sibyl.db._under_pytest``:
+    ``PYTEST_CURRENT_TEST`` alone can leak into a live daemon whose unit
+    inherited a dispatch-worker environment, and ``"pytest" in sys.modules``
+    alone is true for any process that merely imported pytest. Only the
+    conjunction means "a test is executing right now".
+    """
+    return bool(os.environ.get("PYTEST_CURRENT_TEST") and "pytest" in sys.modules)
+
+
+def _is_production_ipc_dir(base_dir: str | os.PathLike[str]) -> bool:
+    """True when *base_dir* names the production IPC directory.
+
+    ``realpath`` on both sides so ``/tmp/sibyl-dx``, ``/tmp/sibyl-dx/`` and
+    macOS's ``/private/tmp/sibyl-dx`` all compare equal. ``realpath`` does not
+    require the path to exist.
+    """
+    return os.path.realpath(str(base_dir)) == os.path.realpath(IPC_BASE_DIR)
+
+
+class ProductionIPCWriteRefused(RuntimeError):
+    """A test process tried to open the production IPC directory.
+
+    Raised by ``DXBridge.__init__`` — i.e. in the callee, where a test's
+    patching cannot route around it. The seal has to live here because the
+    2026-09-16 incident (#2249) was caused by a test that patched only the
+    repository and the broker client: ``festina execute`` then ran for real
+    and ``DXBridge()`` wrote ``/tmp/sibyl-dx/festina_conviction.json`` on the
+    CI host, which runs as the same uid that owns that directory, so every
+    ownership guard passed. It clobbered a live 301-ticker allocation with an
+    empty one and the OCaml CSP strategy silently produced zero candidates for
+    weeks. ``DXBridge.__init__`` also calls ``cleanup_stale()``, so merely
+    CONSTRUCTING a bridge on the production directory can delete peer IPC
+    files — reads are not safe either.
+    """
+
+
 def _now_iso() -> str:
     """ISO 8601 UTC timestamp matching OCaml's Time_float.to_string_iso8601_basic."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -118,7 +158,25 @@ def hmm_regime_to_ocaml_direction(hmm_regime: float | int | None) -> int:
 class DXBridge:
     """File-based IPC bridge to OCaml Sibyl-DX derivatives engine."""
 
-    def __init__(self, base_dir: str = DEFAULT_BASE_DIR) -> None:
+    def __init__(self, base_dir: str | None = None) -> None:
+        # Resolve the default at CALL time, not at def time: binding
+        # DEFAULT_BASE_DIR into the signature made the production path
+        # unpatchable, so the root conftest's isolation fixture could not
+        # redirect it (#2249).
+        if base_dir is None:
+            base_dir = DEFAULT_BASE_DIR
+        # Fail closed: a test process must never open the production IPC dir.
+        # This is the only layer a test cannot bypass — the conftest fixture
+        # below it is ergonomics, this is the seal. See
+        # ProductionIPCWriteRefused for the incident.
+        if _under_pytest() and _is_production_ipc_dir(base_dir):
+            raise ProductionIPCWriteRefused(
+                f"refusing to open the production IPC directory {base_dir!r} from a "
+                "test process (#2249: a unit test clobbered the live Festina "
+                "conviction IPC on the CI host). Pass an explicit base_dir under "
+                "tmp_path, or rely on the autouse `_isolate_dx_ipc` fixture in "
+                "tests/conftest.py which redirects the default."
+            )
         self.base_dir = Path(base_dir)
         self.source = "sibyl"
 

@@ -315,7 +315,17 @@ type festina_conviction =
 type festina_conviction_queue =
   { tickers : festina_conviction list
   ; run_id : int
-  ; updated_at : string
+  ; updated_at : string     (** Stamped at WRITE time — ages the write, not the decision. *)
+  ; run_at : string [@default ""]
+      (** The allocation's own [festina_runs.run_at], ISO 8601 UTC.  Aging
+          [updated_at] alone calls every file fresh no matter how old the
+          allocation inside it, which is how a 2026-05-05 [run_id=9] queue sat
+          behind a 168h staleness guard while the newest run was 102 (#2249).
+          [""] means the writer did not know, and every reader must treat that
+          as stale — see [Bridge.festina_conviction_stale_p]. Defaulted rather
+          than required so a queue written by the previous Python release still
+          parses, and lands on the fail-closed branch instead of a parse error
+          that reads like "no IPC at all". *)
   }
 [@@deriving yojson]
 

@@ -989,6 +989,56 @@ let load (path : string) : Schema.t =
       Some Schema.{ interval; flatten_mismatches }
     else None
   in
+  (* Cash-secured-put gate overrides, from a [csp] section (the same
+     one-section-per-strategy shape as [delta_hedge] / [vol_arb]).  Every field
+     is an OPTION: absent means "keep Csp_strategy.default_config's value", so
+     this parser holds no copy of the defaults and cannot drift from them.
+
+     Parsed for "csp" and "cash_secured_put", the two names bin/main.ml
+     dispatches the strategy on.  Before #2249 there was no path at all from the
+     TOML to these gates — main.ml passed Csp_strategy.default_config verbatim,
+     so conviction_min sat frozen at 0.60 while the config file's [strategy]
+     block described it in comments only. *)
+  let csp =
+    let is_csp =
+      String.equal strategy_name "csp" || String.equal strategy_name "cash_secured_put"
+    in
+    let has_section = List.exists entries ~f:(fun (s, _, _) -> String.equal s "csp") in
+    if not (is_csp && has_section) then None
+    else begin
+      (* A malformed value is REFUSED, not silently defaulted: an operator who
+         mistypes conviction_min must not get 0.60 back with no word about it. *)
+      let parse_opt key ~of_string ~kind =
+        match find ~section:"csp" ~key with
+        | None -> None
+        | Some s ->
+          (match Option.try_with (fun () -> of_string s) with
+           | Some v -> Some v
+           | None ->
+             failwith (sprintf "config [csp] %s = %S is not a valid %s" key s kind))
+      in
+      let f key = parse_opt key ~of_string:Float.of_string ~kind:"float" in
+      let i key = parse_opt key ~of_string:Int.of_string ~kind:"int" in
+      let b key = parse_opt key ~of_string:Bool.of_string ~kind:"bool" in
+      Some
+        Schema.
+          { iv_rank_min = f "iv_rank_min"
+          ; conviction_min = f "conviction_min"
+          ; delta_target = f "delta_target"
+          ; target_dte_days = i "target_dte_days"
+          ; max_dte_days = i "max_dte_days"
+          ; min_dte_days = i "min_dte_days"
+          ; profit_target_pct = f "profit_target_pct"
+          ; max_positions = i "max_positions"
+          ; max_portfolio_pct = f "max_portfolio_pct"
+          ; min_premium_cents = i "min_premium_cents"
+          ; max_csp_per_sector = i "max_csp_per_sector"
+          ; festina_max_age_hours = f "festina_max_age_hours"
+          ; require_festina = b "require_festina"
+          ; earnings_premium_mult = f "earnings_premium_mult"
+          }
+    end
+  in
   { exchange =
       { exchange = exchange_type
       ; paper_mode
@@ -1020,6 +1070,7 @@ let load (path : string) : Schema.t =
       ; market_maker
       ; deep_hedger
       ; edge_harvester
+      ; csp
       }
   ; instruments
   ; checkpoint_path

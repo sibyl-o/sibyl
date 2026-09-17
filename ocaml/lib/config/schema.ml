@@ -219,6 +219,39 @@ type edge_harvester_config =
   }
 [@@deriving sexp]
 
+(** Cash-secured-put gate OVERRIDES, from the TOML's [[csp]] section.
+
+    Every field is an option, and [None] means "not set in the TOML, keep the
+    compiled default".  That is deliberate: it leaves
+    [Csp_strategy.default_config] the single source of the default values, so
+    this record cannot silently drift away from them (the usual failure of a
+    parallel defaults table).  main.ml folds the [Some]s onto that record.
+
+    Why it exists: until #2249 the CSP gates were frozen in
+    [Csp_strategy.default_config] and [bin/main.ml] passed that record
+    verbatim, so [configs/paper_alpaca_delta_hedge.toml]'s [[strategy]] block
+    — which documents the gates in prose, including "composite >=
+    conviction_min=0.60" — configured NOTHING.  The file even told the operator
+    to "set require_festina=false in csp_strategy.default_config", i.e. to edit
+    OCaml source and rebuild, because there was no other way to reach it. *)
+type csp_config =
+  { iv_rank_min : float option
+  ; conviction_min : float option
+  ; delta_target : float option
+  ; target_dte_days : int option
+  ; max_dte_days : int option
+  ; min_dte_days : int option
+  ; profit_target_pct : float option
+  ; max_positions : int option
+  ; max_portfolio_pct : float option
+  ; min_premium_cents : int option
+  ; max_csp_per_sector : int option
+  ; festina_max_age_hours : float option
+  ; require_festina : bool option
+  ; earnings_premium_mult : float option
+  }
+[@@deriving sexp]
+
 type strategy_config =
   { name : string
   ; params : (string * string) list
@@ -227,6 +260,7 @@ type strategy_config =
   ; market_maker : market_maker_config option
   ; deep_hedger : deep_hedger_config option
   ; edge_harvester : edge_harvester_config option
+  ; csp : csp_config option
   }
 [@@deriving sexp]
 
@@ -410,6 +444,7 @@ let default =
       ; market_maker = None
       ; deep_hedger = None
       ; edge_harvester = None
+      ; csp = None
       }
   ; instruments = [ "BTC-PERPETUAL" ]
   ; checkpoint_path = "data/dx_paper_checkpoint.json"

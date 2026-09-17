@@ -4043,10 +4043,12 @@ class LiveTrader:
         Atomic write + last-writer-wins is fine across multiple traders
         — the file just needs a recent timestamp from any sibyl process.
         """
-        from sibyl.constants import IPC_BASE_DIR
         from sibyl.ipc.bridge import DXBridge
 
-        bridge = DXBridge(IPC_BASE_DIR)
+        # No explicit base_dir: DXBridge's default IS IPC_BASE_DIR, and naming
+        # the constant here pinned the production path past the test-isolation
+        # redirect in tests/conftest.py (#2249).
+        bridge = DXBridge()
         interval = self._config.ipc_heartbeat_interval_seconds
         while self._running:
             try:

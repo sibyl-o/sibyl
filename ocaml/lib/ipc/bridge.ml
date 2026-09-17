@@ -620,17 +620,57 @@ let read_festina_conviction t =
     ~path:(path_of t "festina_conviction.json")
     ~of_yojson:Message.festina_conviction_queue_of_yojson
 
-(** Return true when the festina_conviction queue is older than max_age_hours.
-    Expects the [updated_at] field to be ISO 8601 UTC (matches Python's
-    `datetime.now(UTC).strftime(...)`).  Returns true on parse failure — fail
-    closed so a corrupt timestamp doesn't let stale decisions through. *)
+(** Age of an ISO 8601 UTC stamp in seconds.  [None] when it will not parse. *)
+let iso8601_age_s (stamp : string) : float option =
+  try
+    let t = Time_float.of_string_with_utc_offset stamp in
+    Some (Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) t))
+  with _ -> None
+
+(** Why a festina_conviction queue is unusable, or [None] when it is fresh.
+
+    Two clocks, and BOTH must be inside [max_age_hours]:
+
+    - [updated_at] is stamped by the writer at WRITE time.  It only ever says
+      "someone wrote this file recently", so it cannot see a CLOBBER: the
+      clobbering writer stamps it too.  On 2026-09-16 the live queue was
+      replaced by a unit test's fixture carrying [run_id=9] — a 2026-05-05
+      allocation, four months old, while the newest run was 102 — and this
+      guard called it fresh because the write was three hours old (#2249).
+    - [run_at] is the allocation's own [festina_runs.run_at], carried in the
+      payload by the Python writer.  Aging THAT is aging the decision.
+
+    An absent or unparseable [run_at] is STALE, not "skip the check": a writer
+    that cannot name its allocation's time must not be able to pass it off as
+    current.  Same for [updated_at] — fail closed on a corrupt timestamp. *)
+let festina_conviction_staleness_reason (q : Message.festina_conviction_queue)
+    ~(max_age_hours : float) : string option =
+  let max_age_s = max_age_hours *. 3600.0 in
+  match iso8601_age_s q.updated_at with
+  | None -> Some (sprintf "updated_at unparseable (%S)" q.updated_at)
+  | Some write_age_s when Float.(write_age_s > max_age_s) ->
+    Some (sprintf "write is %.1fh old (limit %.1fh)" (write_age_s /. 3600.0) max_age_hours)
+  | Some _ ->
+    if String.is_empty q.run_at then
+      Some
+        (sprintf
+           "run_at absent for run_id=%d — writer predates the allocation stamp, \
+            so the allocation's age is unknown"
+           q.run_id)
+    else
+      (match iso8601_age_s q.run_at with
+       | None -> Some (sprintf "run_at unparseable (%S)" q.run_at)
+       | Some alloc_age_s when Float.(alloc_age_s > max_age_s) ->
+         Some
+           (sprintf "allocation run_id=%d is %.1fh old (limit %.1fh)"
+              q.run_id (alloc_age_s /. 3600.0) max_age_hours)
+       | Some _ -> None)
+
+(** Return true when the festina_conviction queue must not be trusted.
+    See [festina_conviction_staleness_reason] for the two clocks it checks. *)
 let festina_conviction_stale_p (q : Message.festina_conviction_queue)
     ~(max_age_hours : float) : bool =
-  try
-    let updated = Time_float.of_string_with_utc_offset q.updated_at in
-    let age_s = Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) updated) in
-    Float.(age_s > max_age_hours *. 3600.0)
-  with _ -> true
+  Option.is_some (festina_conviction_staleness_reason q ~max_age_hours)
 
 (* ── Unix domain socket for push-based leader signals ── *)
 

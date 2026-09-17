@@ -31,19 +31,32 @@ let write_json ~base_dir ~filename ~json =
   let path = base_dir ^/ filename in
   Out_channel.write_all path ~data:(Yojson.Safe.to_string json)
 
-let write_festina_conviction ~base_dir ~updated_at tickers =
+(** [updated_at] is the WRITE's timestamp; [run_at] is the ALLOCATION's own.
+    They default to the same instant, which is what a healthy Festina execute
+    produces.  Driving them apart reproduces #2249's third defect — a fresh
+    write carrying a months-old allocation — and [`Absent] reproduces a file
+    written by a Python release that predates the stamp. *)
+let write_festina_conviction ~base_dir ~updated_at ?(run_id = 42)
+    ?(run_at = `Same) tickers =
+  let run_at_field =
+    match run_at with
+    | `Same -> [ "run_at", `String updated_at ]
+    | `Stamp s -> [ "run_at", `String s ]
+    | `Absent -> []
+  in
   let json : Yojson.Safe.t = `Assoc
-    [ "run_id", `Int 42
-    ; "updated_at", `String updated_at
-    ; "tickers", `List (List.map tickers ~f:(fun (ticker, verdict, composite, sector) ->
-        `Assoc
-          [ "ticker", `String ticker
-          ; "verdict", `String verdict
-          ; "composite", `Float composite
-          ; "target_weight", `Float 0.05
-          ; "sector", `String sector
-          ]))
-    ]
+    (run_at_field
+     @ [ "run_id", `Int run_id
+       ; "updated_at", `String updated_at
+       ; "tickers", `List (List.map tickers ~f:(fun (ticker, verdict, composite, sector) ->
+           `Assoc
+             [ "ticker", `String ticker
+             ; "verdict", `String verdict
+             ; "composite", `Float composite
+             ; "target_weight", `Float 0.05
+             ; "sector", `String sector
+             ]))
+       ])
   in
   write_json ~base_dir ~filename:"festina_conviction.json" ~json
 
@@ -201,6 +214,209 @@ let test_require_festina_false_no_ipc_allows_iv_rank_only () =
   Alcotest.(check int) "5 signals (max_positions) not 2 (collapsed sector cap)"
     5 (List.length signals)
 
+(* ── #2249: the staleness guard could not see a clobber ─────── *)
+
+let test_fresh_write_of_stale_allocation_is_refused () =
+  (* THE defect. A clobbering writer always stamps updated_at with `now`, so
+     ageing the write alone calls every file fresh. Here the write is seconds
+     old and the allocation inside it is 200h old — exactly the shape of the
+     observed IPC: run_id=9 (2026-05-05) wearing a three-hour-old stamp. *)
+  let base_dir = tmp_base () in
+  write_options_market_data ~base_dir [ "MSFT" ];
+  write_options_chain ~base_dir [ "MSFT" ];
+  write_festina_conviction ~base_dir ~updated_at:(now_iso ())
+    ~run_at:(`Stamp (stale_iso ()))
+    [ "MSFT", "HOLD", 0.80, "Information Technology" ];
+  let strat = make_strategy_with_config ~base_dir ~config:default_cfg in
+  let signals = strat.on_tick [] (Some Sibyl_trading.Regime.default_regime_state) in
+  Alcotest.(check int)
+    "no signals: the WRITE is fresh but the ALLOCATION is 200h old" 0
+    (List.length signals)
+
+let test_absent_run_at_is_refused () =
+  (* A queue from a writer that predates the stamp: the allocation's age is
+     unknown, so it must fail CLOSED rather than be waved through. *)
+  let base_dir = tmp_base () in
+  write_options_market_data ~base_dir [ "MSFT" ];
+  write_options_chain ~base_dir [ "MSFT" ];
+  write_festina_conviction ~base_dir ~updated_at:(now_iso ()) ~run_at:`Absent
+    [ "MSFT", "HOLD", 0.80, "Information Technology" ];
+  let strat = make_strategy_with_config ~base_dir ~config:default_cfg in
+  let signals = strat.on_tick [] (Some Sibyl_trading.Regime.default_regime_state) in
+  Alcotest.(check int) "no signals when run_at is absent" 0 (List.length signals)
+
+let test_run_id_regression_is_refused () =
+  (* The OCaml engine cannot query festina_runs for the newest run_id — it has
+     no Postgres client. What it CAN do is refuse a run_id that goes backwards,
+     because the sequence is monotonic. Serve run 102, then clobber with run 9
+     (fully fresh stamps, as the unit test's fixture was) and the second tick
+     must produce nothing. *)
+  let base_dir = tmp_base () in
+  write_options_market_data ~base_dir [ "MSFT" ];
+  write_options_chain ~base_dir [ "MSFT" ];
+  write_festina_conviction ~base_dir ~updated_at:(now_iso ()) ~run_id:102
+    [ "MSFT", "HOLD", 0.80, "Information Technology" ];
+  let strat = make_strategy_with_config ~base_dir ~config:default_cfg in
+  let first = strat.on_tick [] (Some Sibyl_trading.Regime.default_regime_state) in
+  Alcotest.(check int) "run 102 is served" 1 (List.length first);
+  (* Clobber: same file, older run, brand-new timestamps. *)
+  write_festina_conviction ~base_dir ~updated_at:(now_iso ()) ~run_id:9
+    [ "MSFT", "HOLD", 0.80, "Information Technology" ];
+  let second = strat.on_tick [] (Some Sibyl_trading.Regime.default_regime_state) in
+  Alcotest.(check int) "run 9 after run 102 is refused" 0 (List.length second)
+
+let test_run_id_advance_is_accepted () =
+  (* The regression guard must not freeze the book on a NORMAL rotation. *)
+  let base_dir = tmp_base () in
+  write_options_market_data ~base_dir [ "MSFT" ];
+  write_options_chain ~base_dir [ "MSFT" ];
+  write_festina_conviction ~base_dir ~updated_at:(now_iso ()) ~run_id:102
+    [ "MSFT", "HOLD", 0.80, "Information Technology" ];
+  let strat = make_strategy_with_config ~base_dir ~config:default_cfg in
+  ignore (strat.on_tick [] (Some Sibyl_trading.Regime.default_regime_state));
+  (* Ticker rotates out of the conviction set on run 103 so the second tick is
+     distinguishable from a cached first one, and no active position is held. *)
+  write_festina_conviction ~base_dir ~updated_at:(now_iso ()) ~run_id:103
+    [ "AAPL", "HOLD", 0.80, "Information Technology" ];
+  let second = strat.on_tick [] (Some Sibyl_trading.Regime.default_regime_state) in
+  Alcotest.(check int) "run 103 is accepted and applied" 0 (List.length second)
+
+(* ── #2249: the 100%-rejection diagnostic ─────── *)
+
+let test_gate_that_rejected_everything_names_the_first_total_gate () =
+  (* 4 considered; iv_rank rejects 1, not_in_festina rejects the other 3 →
+     not_in_festina saw 3 and rejected 3. *)
+  let counts =
+    [ "already_active", 0; "gex_sign", 0; "iv_rank", 1; "not_in_festina", 3 ]
+  in
+  let rejected g = List.Assoc.find counts g ~equal:String.equal |> Option.value ~default:0 in
+  Alcotest.(check (option string))
+    "names the gate that ate everything reaching it"
+    (Some "not_in_festina")
+    (Sibyl_trading.Csp_strategy.gate_that_rejected_everything ~considered:4 ~rejected)
+
+let test_gate_diagnostic_silent_when_a_candidate_survives () =
+  let counts = [ "iv_rank", 1; "not_in_festina", 2 ] in
+  let rejected g = List.Assoc.find counts g ~equal:String.equal |> Option.value ~default:0 in
+  Alcotest.(check (option string))
+    "no gate rejected 100% — one of four survived"
+    None
+    (Sibyl_trading.Csp_strategy.gate_that_rejected_everything ~considered:4 ~rejected)
+
+let test_gate_diagnostic_silent_on_an_empty_universe () =
+  (* considered=0 is a DIFFERENT failure (no market data), reported separately
+     as csp_no_universe. A gate that saw nothing has not rejected everything. *)
+  let rejected _ = 0 in
+  Alcotest.(check (option string))
+    "an empty universe does not blame a gate"
+    None
+    (Sibyl_trading.Csp_strategy.gate_that_rejected_everything ~considered:0 ~rejected)
+
+let test_conviction_gate_alone_can_eat_the_universe () =
+  (* The production shape once the IPC is correct: every name present in the
+     conviction set, every composite under conviction_min. The diagnostic must
+     blame `conviction`, not `not_in_festina` — the two rejections point at
+     opposite causes and the old code collapsed them into one boolean. *)
+  let counts = [ "conviction", 3 ] in
+  let rejected g = List.Assoc.find counts g ~equal:String.equal |> Option.value ~default:0 in
+  Alcotest.(check (option string))
+    "blames conviction, not the IPC"
+    (Some "conviction")
+    (Sibyl_trading.Csp_strategy.gate_that_rejected_everything ~considered:3 ~rejected)
+
+(* ── #2249: the TOML must reach the gates ─────── *)
+
+let load_toml body =
+  let path = Core_unix.mkdtemp "/tmp/sibyl_dx_test_cspcfg_" ^/ "config.toml" in
+  Out_channel.write_all path ~data:body;
+  Sibyl_config.Config.load path
+
+let test_no_csp_section_keeps_every_compiled_default () =
+  (* The deploy-safety property: an existing config file that never heard of a
+     [csp] section must produce byte-for-byte today's behaviour. *)
+  let schema = load_toml {|
+[strategy]
+name = "csp"
+|} in
+  let cfg = Sibyl_trading.Csp_strategy.config_of_schema schema default_cfg in
+  Alcotest.(check (float 1e-9)) "conviction_min" default_cfg.conviction_min cfg.conviction_min;
+  Alcotest.(check (float 1e-9)) "iv_rank_min" default_cfg.iv_rank_min cfg.iv_rank_min;
+  Alcotest.(check int) "max_positions" default_cfg.max_positions cfg.max_positions;
+  Alcotest.(check bool) "require_festina" default_cfg.require_festina cfg.require_festina;
+  Alcotest.(check int) "min_premium_cents" default_cfg.min_premium_cents cfg.min_premium_cents
+
+let test_csp_section_overrides_reach_the_gates () =
+  let schema = load_toml {|
+[strategy]
+name = "csp"
+
+[csp]
+conviction_min = 0.35
+iv_rank_min = 40.0
+max_positions = 7
+require_festina = false
+min_premium_cents = 50
+|} in
+  let cfg = Sibyl_trading.Csp_strategy.config_of_schema schema default_cfg in
+  Alcotest.(check (float 1e-9)) "conviction_min from TOML" 0.35 cfg.conviction_min;
+  Alcotest.(check (float 1e-9)) "iv_rank_min from TOML" 40.0 cfg.iv_rank_min;
+  Alcotest.(check int) "max_positions from TOML" 7 cfg.max_positions;
+  Alcotest.(check bool) "require_festina from TOML" false cfg.require_festina;
+  Alcotest.(check int) "min_premium_cents from TOML" 50 cfg.min_premium_cents;
+  (* Keys the file did not mention keep the compiled default. *)
+  Alcotest.(check (float 1e-9))
+    "unmentioned key keeps default" default_cfg.festina_max_age_hours
+    cfg.festina_max_age_hours
+
+let test_csp_section_is_ignored_for_another_strategy () =
+  let schema = load_toml {|
+[strategy]
+name = "delta_hedge"
+
+[csp]
+conviction_min = 0.05
+|} in
+  Alcotest.(check bool) "no csp override parsed" true (Option.is_none schema.strategy.csp)
+
+let test_a_malformed_csp_value_is_refused_not_defaulted () =
+  (* Silently substituting 0.60 for a typo is how a threshold nobody chose ends
+     up in production. *)
+  Alcotest.check_raises "malformed conviction_min raises"
+    (Failure "config [csp] conviction_min = \"not-a-number\" is not a valid float")
+    (fun () ->
+       ignore
+         (load_toml {|
+[strategy]
+name = "csp"
+
+[csp]
+conviction_min = not-a-number
+|}))
+
+let test_an_override_actually_changes_the_signal () =
+  (* End to end: composite 0.40 is refused at the compiled 0.60 and accepted at
+     a TOML-set 0.35. This is the only assertion that proves the plumbing is
+     connected all the way to a trading decision. *)
+  let base_dir = tmp_base () in
+  write_options_market_data ~base_dir [ "MSFT" ];
+  write_options_chain ~base_dir [ "MSFT" ];
+  write_festina_conviction ~base_dir ~updated_at:(now_iso ())
+    [ "MSFT", "HOLD", 0.40, "Information Technology" ];
+  let at_default = make_strategy_with_config ~base_dir ~config:default_cfg in
+  Alcotest.(check int) "0.40 refused at the compiled 0.60" 0
+    (List.length (at_default.on_tick [] (Some Sibyl_trading.Regime.default_regime_state)));
+  let schema = load_toml {|
+[strategy]
+name = "csp"
+
+[csp]
+conviction_min = 0.35
+|} in
+  let lowered = Sibyl_trading.Csp_strategy.config_of_schema schema default_cfg in
+  let at_lowered = make_strategy_with_config ~base_dir ~config:lowered in
+  Alcotest.(check int) "0.40 accepted at a TOML-set 0.35" 1
+    (List.length (at_lowered.on_tick [] (Some Sibyl_trading.Regime.default_regime_state)))
+
 (* ── Runner ─────────────────────────── *)
 
 let () =
@@ -212,6 +428,37 @@ let () =
         ; Alcotest.test_case "refuses tickers outside conviction set" `Quick test_refuses_when_ticker_not_in_set
         ; Alcotest.test_case "refuses composite below min" `Quick test_refuses_when_composite_below_min
         ; Alcotest.test_case "emits when all gates pass" `Quick test_emits_when_all_gates_pass
+        ] )
+    ; ( "clobber_guard"
+      , [ Alcotest.test_case "fresh write of a stale allocation is refused" `Quick
+            test_fresh_write_of_stale_allocation_is_refused
+        ; Alcotest.test_case "absent run_at is refused" `Quick test_absent_run_at_is_refused
+        ; Alcotest.test_case "run_id regression is refused" `Quick
+            test_run_id_regression_is_refused
+        ; Alcotest.test_case "run_id advance is accepted" `Quick
+            test_run_id_advance_is_accepted
+        ] )
+    ; ( "gate_diagnostic"
+      , [ Alcotest.test_case "names the gate that rejected everything" `Quick
+            test_gate_that_rejected_everything_names_the_first_total_gate
+        ; Alcotest.test_case "silent when a candidate survives" `Quick
+            test_gate_diagnostic_silent_when_a_candidate_survives
+        ; Alcotest.test_case "silent on an empty universe" `Quick
+            test_gate_diagnostic_silent_on_an_empty_universe
+        ; Alcotest.test_case "blames conviction when the set is fine" `Quick
+            test_conviction_gate_alone_can_eat_the_universe
+        ] )
+    ; ( "config_driven_gates"
+      , [ Alcotest.test_case "no [csp] section keeps every compiled default" `Quick
+            test_no_csp_section_keeps_every_compiled_default
+        ; Alcotest.test_case "overrides reach the gates" `Quick
+            test_csp_section_overrides_reach_the_gates
+        ; Alcotest.test_case "ignored for another strategy" `Quick
+            test_csp_section_is_ignored_for_another_strategy
+        ; Alcotest.test_case "malformed value is refused" `Quick
+            test_a_malformed_csp_value_is_refused_not_defaulted
+        ; Alcotest.test_case "an override changes the signal" `Quick
+            test_an_override_actually_changes_the_signal
         ] )
     ; ( "sector_cap"
       , [ Alcotest.test_case "per-sector not global" `Quick test_sector_cap_per_sector_not_global

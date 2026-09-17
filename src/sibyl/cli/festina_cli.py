@@ -1768,6 +1768,7 @@ def _publish_festina_conviction_ipc(
     engine_verdicts: dict[str, str],
     operator_override: dict,
     target_weights: dict[str, float],
+    run_at: datetime | None,
 ) -> None:
     """Write festina_conviction.json for OCaml DX strategies.
 
@@ -1780,6 +1781,14 @@ def _publish_festina_conviction_ipc(
     names are deliberately absent — OCaml's CSP strategy uses *presence in
     this IPC* as the gate, so omitting TRIM/EXIT is how we prevent new puts
     on names Festina wants to exit.
+
+    ``run_at`` is the allocation's OWN ``festina_runs.run_at``. It is stamped
+    alongside the write timestamp so the OCaml reader can age the DECISION
+    rather than the WRITE — a guard that ages ``updated_at`` alone calls every
+    file fresh, however old the allocation inside it (#2249). ``None`` is
+    written as the empty string, which the reader treats as stale: a caller
+    that cannot name the allocation's time must not be able to pass one off as
+    current.
     """
     from datetime import UTC, datetime
 
@@ -1809,10 +1818,20 @@ def _publish_festina_conviction_ipc(
             )
         )
 
+    ipc_fmt = "%Y-%m-%dT%H:%M:%S.%fZ"
+    if run_at is None:
+        run_at_iso = ""
+    else:
+        # A naive run_at is assumed UTC — the column is timestamptz, so this
+        # only fires for a caller that hand-built one.
+        aware = run_at if run_at.tzinfo is not None else run_at.replace(tzinfo=UTC)
+        run_at_iso = aware.astimezone(UTC).strftime(ipc_fmt)
+
     queue = FestinaConvictionQueue(
         tickers=tickers,
         run_id=int(run_id),
-        updated_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        updated_at=datetime.now(UTC).strftime(ipc_fmt),
+        run_at=run_at_iso,
     )
     DXBridge().write_festina_conviction(queue)
 
@@ -2041,6 +2060,11 @@ async def _execute_async(
                 engine_verdicts=engine_verdicts,
                 operator_override=operator_override,
                 target_weights=allocation.weights,
+                # The RAW run_at, not the `timestamp` fallback above: that one
+                # substitutes `now()` when the row has no run_at, which would
+                # hand the reader a fresh-looking stamp for an allocation whose
+                # age is unknown. "" is the honest answer and fails closed.
+                run_at=run_at if isinstance(run_at, datetime) else None,
             )
         except Exception as exc:  # noqa: BLE001 — IPC write is best-effort
             console.print(f"[yellow]festina_conviction IPC write failed (non-fatal): {exc}[/]")

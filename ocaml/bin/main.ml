@@ -588,7 +588,10 @@ let build_trading_context
       let strategies = [
         (* Income: theta-positive *)
         Sibyl_trading.Csp_strategy.create_strategy
-          ~config:{ Sibyl_trading.Csp_strategy.default_config with max_positions = 3 } ~bridge ();
+          ~config:
+            (Sibyl_trading.Csp_strategy.config_of_schema config
+               { Sibyl_trading.Csp_strategy.default_config with max_positions = 3 })
+          ~logger ~bridge ();
         Sibyl_trading.Iron_condor_strategy.create_strategy
           ~config:{ Sibyl_trading.Iron_condor_strategy.default_config with max_positions = 2 } ~bridge ();
         Sibyl_trading.Vrp_strategy.create_strategy
@@ -730,9 +733,14 @@ let build_trading_context
       (strat, Time_float.Span.of_sec 60.0)  (* 60s tick — options are slow *)
     | "csp" | "cash_secured_put" ->
       let bridge = Sibyl_ipc.Bridge.create () in
+      let csp_config =
+        Sibyl_trading.Csp_strategy.config_of_schema config
+          Sibyl_trading.Csp_strategy.default_config
+      in
+      Sibyl_trading.Csp_strategy.log_config logger csp_config;
       let strat =
         Sibyl_trading.Csp_strategy.create_strategy
-          ~config:Sibyl_trading.Csp_strategy.default_config ~bridge ()
+          ~config:csp_config ~logger ~bridge ()
       in
       (strat, Time_float.Span.of_sec 60.0)
     | "iron_condor" ->

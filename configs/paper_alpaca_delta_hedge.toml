@@ -38,15 +38,45 @@ instruments = ["SPY", "QQQ", "IWM", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "ME
 [strategy]
 name = "csp"
 # ADR-002 overlay: CSP decisions flow from Festina conviction IPC, not from
-# this config's instruments list.  The CSP config gates are:
-#   - IV rank >= 50 (premium richness)
-#   - festina_conviction[ticker].composite >= conviction_min=0.60
-#   - festina_conviction IPC fresh (< festina_max_age_hours=168h)
-#   - max_positions=5 overall, max_csp_per_sector=2 (prevents AXON/VRSK/ZTS
-#     pattern where 3 healthcare names blow up together on IV expansion)
-# To relax the Festina gate (for experimentation): set require_festina=false
-# in csp_strategy.default_config — but that reverts to pre-ADR-002 autonomous
-# behavior which lost $1,620 on healthcare CSPs 2026-04-15/18.
+# this config's instruments list.  The gates themselves are in [csp] below.
+
+# CSP gate overrides (#2249).  Every key here is OPTIONAL: an absent key keeps
+# the compiled default in ocaml/lib/trading/csp_strategy.ml:default_config, so
+# deleting this whole section changes nothing.  Until #2249 there was no path
+# from this file to these gates at all -- bin/main.ml passed
+# Csp_strategy.default_config verbatim, and the block above described the
+# numbers in prose while configuring none of them.
+#
+# Available keys (compiled defaults in parentheses):
+#   iv_rank_min           (50.0)   premium richness floor
+#   conviction_min        (0.60)   festina_conviction[ticker].composite floor
+#   delta_target          (0.25)   target |delta| for the chosen put
+#   target_dte_days       (45)   max_dte_days (60)   min_dte_days (21)
+#   profit_target_pct     (0.50)
+#   max_positions         (5)      concurrent CSPs
+#   max_portfolio_pct     (0.05)
+#   min_premium_cents     (75)
+#   max_csp_per_sector    (2)      prevents the AXON/VRSK/ZTS pattern where
+#                                  3 healthcare names blow up together on IV
+#                                  expansion
+#   festina_max_age_hours (168.0)  conviction IPC staleness limit
+#   require_festina       (true)   false reverts to pre-ADR-002 autonomous
+#                                  behaviour, which lost $1,620 on healthcare
+#                                  CSPs 2026-04-15/18 -- do not.
+#   earnings_premium_mult (1.5)
+#
+# OPERATOR DECISION OUTSTANDING (#2249 defect 2): conviction_min = 0.60 sits
+# ABOVE the whole measured composite distribution -- 4 of 8,784 ticker-runs have
+# ever cleared it, none in the last 10 weekly runs, p99 ~= 0.40-0.47, support
+# ~= [-0.91, 0.68].  So even a perfectly correct conviction IPC yields zero
+# eligible names.  Either re-threshold against the measured distribution (a
+# quantile or top-k, not an absolute constant on a scale like that), or state
+# that CSPs are meant to be near-never.  The VALUE is deliberately unchanged
+# here; what changed is that it is now reachable, printed at startup
+# (`csp_config` at Info), and that a gate rejecting 100% of candidates emits
+# `csp_gate_rejected_all` at Warn every cycle.
+[csp]
+conviction_min = 0.60
 
 [risk]
 # Which civil day the daily-loss budget runs on.
