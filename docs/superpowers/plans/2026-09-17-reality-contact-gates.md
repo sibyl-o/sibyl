@@ -57,30 +57,71 @@ would have produced green checks over a system still trading the wrong event.
 Nothing else in this phase is real until this exists. The previous draft declared independent
 anchoring a precondition and then specified five scripts, none of which provided it.
 
-- [ ] A second writer records the venue's **determination** — settled YES/NO, official
+**SHIPPED for Kalshi weather, 2026-09-17.** `migrations/versions/069_venue_determination.py`
+(069 because `066` is claimed by the open #2082 and `068` by the open #2233/#2236),
+`src/sibyl/reality/kalshi_determination.py` (the decode path — stdlib + `httpx`, no `sibyl`
+import at all), `src/sibyl/reality/determination_store.py` (INSERT-only writer),
+`LiveTrader._capture_venue_determinations` (the hook, fired BEFORE the settler and not
+conditioned on its result). **No other domain is instrumented.**
+
+- [x] A second writer records the venue's **determination** — settled YES/NO, official
       observation, and the vintage of the series resolved against — **transcribed from the venue,
       never recomputed from anything we parsed.** Independence is a property of the DERIVATION
       PATH, not of the file: a separate module that imports the ticker parser, reuses its
       geometry, or re-derives the outcome from our own recorded fields is not a second record.
       The acceptance question is *"if our parser is wrong about what this contract settles, does
       this column still hold the right answer?"*
-- [ ] Written **at settlement time**, while the venue still serves it. Settled Kalshi markets
+      **Partially — the venue serves the determination and NOT the observation or the vintage.
+      See ADR-031 "OPEN GAP" and `src/sibyl/reality/README.md`. No observation column was
+      created, because the only value available to fill it is ours.** Independence is asserted
+      mechanically (`tests/unit/reality/test_independence.py`: a fresh-interpreter import closure
+      plus an AST walk that catches a lazy function-level import).
+- [x] Written **at settlement time**, while the venue still serves it. Settled Kalshi markets
       rotate out after ~2–3 months.
-- [ ] Append-only, joined to the existing ledger row.
-- [ ] **Acceptance:** a row written by this path disagrees with the parser's outcome on at least
+- [x] Append-only, joined to the existing ledger row. Enforced in the DATABASE by a
+      `BEFORE UPDATE OR DELETE` trigger that raises — not by the discipline of future writers.
+- [x] **Acceptance:** a row written by this path disagrees with the parser's outcome on at least
       one live weather contract today. If it agrees everywhere, check whether it is genuinely a
       second source or has collapsed onto the same code path.
-- [ ] **Accept that most existing history cannot be re-identified.** Anything older than the API
+      **Met on THREE of the four contracts of one real event.** `KXHIGHCHI-26SEP16`, captured
+      live into `tests/unit/reality/fixtures/kxhighchi_26sep16.json`: the venue settled `T71` NO
+      (its rule is "less than 71") while our parser reads `T` as "at or above"; it settled
+      `B75.5` YES (its interval is [75, 76]) while our parser reads `B` as a bound; `B77.5`
+      likewise. The production settler is driven over these tickers with a synthetic observation
+      and the check goes red —
+      `tests/unit/scripts/test_check_determination_agreement.py::TestItCanActuallyFail`.
+- [x] **Accept that most existing history cannot be re-identified.** Anything older than the API
       window has no recoverable determination. Mark it, do not pretend to check it.
+      **No backfill was attempted and none should be.** Capture starts at the next settle sweep,
+      so every row settled before deploy reports `missing:no_capture` and the check reads FAIL
+      until the window has turned over. That is the honest reading of an uninstrumented history,
+      not a false positive to suppress.
 
 ### 1.1 Determination agreement — `scripts/check_determination_agreement.py`
 
-- [ ] Compare our recorded and scored outcome against the **determination column**, not against
+**SHIPPED 2026-09-17, weather only.** Three states (exit 0 PASS / 2 FAIL / 3 INSUFFICIENT; exit 1
+is reserved for the script itself failing, so a crash can never be read as a verdict).
+
+- [x] Compare our recorded and scored outcome against the **determination column**, not against
       `strike_type`/`floor_strike`/`cap_strike`/`rules_primary`. Those are contract spec — a
       precondition that we read the contract right, never evidence of identity.
-- [ ] **Acceptance:** must disagree on a **settled outcome or observation**, not merely on the
+      None of those four fields is read anywhere in the script.
+- [x] **Acceptance:** must disagree on a **settled outcome or observation**, not merely on the
       strings `CLIMDW` and `between`. A version that only compares metadata is a parser-regression
       test mislabelled as an identity check, and passes the moment the parser copies the field.
+      **Demonstrated on the real event above: 3 mismatches, 1 agreement, verdict FAIL.**
+- [x] Coverage is reported as expected-versus-present and a settled row with no usable
+      determination is a FAILURE, not an excluded row. The join is a dictionary lookup with an
+      explicit miss branch, so an inner join cannot be expressed.
+- [x] The disagreement region is reported per named hypothesis (inversion, scorer-stuck-on-NO,
+      scorer-stuck-on-YES), sized over DISTINCT CONTRACTS rather than rows, and a one-armed
+      sample is INSUFFICIENT however long it has been green. The boundary-shaped hypotheses
+      (wrong station, near-strike geometry, wrong vintage) report `UNSAMPLED`, not zero — sizing
+      them needs the observation the venue does not publish.
+- [x] Read-only, and it sees quarantined rows: no `AND NOT COALESCE(quarantined, FALSE)` in any
+      query, flagged rows are compared like any other and counted separately.
+- [ ] **Still to do:** a systemd timer, a `sibyl doctor` surface (§1.6), and domains other than
+      weather. Nothing runs this on a schedule yet.
 
 ### 1.2 Account reconciliation — `scripts/check_venue_reconciliation.py`
 

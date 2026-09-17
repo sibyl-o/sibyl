@@ -230,6 +230,45 @@ above and is not yet designed.
 **A domain with no reality-contact assertion is not considered instrumented**, regardless of its
 test count.
 
+### OPEN GAP: the venue supplies the determination and nothing else
+
+*Recorded 2026-09-17 while building the first instrument (`src/sibyl/reality/`, migration 069,
+`scripts/check_determination_agreement.py`, weather). It is a limit of what the venue publishes,
+not of the implementation, and it is written here rather than worked around.*
+
+§1.0 asks the independent realize leg for **three** things: the settled YES/NO **determination**,
+the supporting **official observation**, and the **vintage** of the series resolved against. For
+Kalshi weather the venue supplies exactly one of them:
+
+| asked for | what Kalshi serves | consequence |
+|---|---|---|
+| determination | `result` = `yes` / `no` on a `finalized` market, plus its own `ticker` | captured verbatim; this is the whole instrument |
+| official observation | **nothing.** `rules_primary` *names* the source ("The Weather Company") and the station (`CLIMDW`, Chicago Midway) — it does not carry the reading | no observation column exists |
+| vintage | **nothing, and nothing to serve** — weather has no release vintage | not applicable to this domain |
+
+**No column named "observation" was created, deliberately.** The available substitute is our own
+NWS fetch, and a column holding it would be our number wearing the venue's label — the precise
+substitution this ADR's §1.0 was written to forbid. An honest gap beats a dishonest column.
+
+Two consequences follow, and both are live:
+
+1. **Outcome agreement cannot validate CRPS.** CRPS scores a distribution against a realized
+   scalar. The determination is a binary verdict, so the check can go green while the scalar the
+   weather CRPS scoreboard scored against is a different number read at a different station
+   (ours is `KORD`, O'Hare; the venue's is `CLIMDW`, Midway). Outcome agreement is necessary and
+   nowhere near sufficient for that scoreboard.
+2. **The near-boundary disagreement region is not merely small — it is not computable.** Whether
+   a settlement fell close enough to the strike for a wrong station, an interval-read-as-bound or
+   an off-by-one parse to flip it is a question about the observed value. `check_determination_
+   agreement.py` therefore reports that region as `UNSAMPLED`, never as zero, and the inversion /
+   stuck-on-YES / stuck-on-NO regions — which the determination alone *can* size — are reported
+   with their counts.
+
+**What would close it:** an assertion against the settlement source itself — The Weather Company's
+observation for the station `rules_primary` names, compared against the scalar we scored. That is
+a third anchor, distinct from both the venue-determination anchor above and the exogenous-feed
+anchor in the CPI-vintage section, it needs a feed we do not hold, and it is not designed.
+
 ## Consequences
 
 **Wanted.** A wrong event, a wrong station, a wrong side or a wrong unit becomes a failing check

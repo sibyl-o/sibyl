@@ -543,6 +543,29 @@ _SCALAR_BRACKET_FORECAST_DOMAINS = frozenset({"crypto"})
 # per-contract shape router (see RECORD_ONLY_DOMAINS). Settle ≠ score (measurement-first).
 _RESULT_RESOLVABLE_DOMAINS = frozenset({"weather", "mlb", "nfl", "nhl", "economics"})
 
+# ADR-031 §1.0 — domains whose forecast-settle sweep ALSO captures the venue's own
+# determination into `venue_determination`, as a second record whose truth does not
+# depend on our parser. Weather first because it is where the wrong-event defects
+# were found (a `T` letter whose inequality direction is not in the letter, a `B`
+# interval read as a bound, a city centroid standing in for the venue's named
+# station). Capture runs BEFORE the settler call and is NOT conditioned on its
+# result: a determination that only exists where our settler succeeded is a record
+# of our own successes, not of the venue's verdicts.
+_DETERMINATION_CAPTURE_DOMAINS = frozenset({"weather"})
+# Kill switch. Default ON: an instrument that ships disabled is the "not
+# instrumented" state ADR-031 exists to make visible. Set to "0" on a host that
+# must not make the outbound public GET.
+_DETERMINATION_CAPTURE_FLAG = "SIBYL_VENUE_DETERMINATION_CAPTURE"
+# Per-sweep fetch budget and per-ticker cooldown. The sweep runs ~every 60s over
+# every OPEN forecast row, most of which are contracts the venue has not settled
+# yet, so an uncapped capture would re-ask the venue about hundreds of in-flight
+# markets every minute. A capture is TERMINAL once the venue reports a non-empty
+# `result`; everything else is retried after the cooldown, so a market that settles
+# later is still captured. Never marking a not-yet-settled market as done is the
+# difference between an instrument and a fail-open one.
+_DETERMINATION_MAX_PER_SWEEP = 25
+_DETERMINATION_RECAPTURE_S = 3600.0
+
 # Head-of-line starvation guard (panel-approved 2026-07-02): a contract id the
 # domain's settler failed to resolve this many CONSECUTIVE sweeps is dead-lettered
 # for the rest of the process lifetime — excluded from the settler CALL (never from
@@ -925,6 +948,15 @@ class LiveTrader:
         # In-memory only — a restart re-records once per contract, harmless (the scorer
         # dedups to the earliest predicted_at).
         self._forecast_seen: set[str] = set()
+        # ADR-031 §1.0 venue-determination capture bookkeeping, in-memory only.
+        # `_determination_terminal` holds tickers the venue has already answered
+        # with a non-empty `result` — a settled market's verdict does not change,
+        # so re-asking is pure cost. `_determination_last_attempt` throttles the
+        # rest (monotonic seconds). A restart re-captures once per open contract,
+        # which appends a second row: append-only by design, and two captures that
+        # DISAGREE are evidence the agreement check reports rather than hides.
+        self._determination_terminal: set[str] = set()
+        self._determination_last_attempt: dict[str, float] = {}
         # ADR-023 P1b: crypto scalar-bracket events scored THIS cycle. The
         # end-of-cycle single-writer pass (_record_crypto_full_ladders) records
         # each event's FULL ladder from the model's warm partition at ONE snapshot
@@ -4970,6 +5002,98 @@ class LiveTrader:
             except Exception:
                 logger.warning("signal settle: sweep failed (domain=%s)", domain, exc_info=True)
 
+    def _capture_venue_determinations(self, domain: str, contract_ids: set[str]) -> None:
+        """Append the venue's own determination for ``contract_ids`` (ADR-031 §1.0).
+
+        The independent realize leg's producer. Reads the venue's public market
+        endpoint and appends ``result`` / ``status`` / ``ticker`` verbatim to
+        ``venue_determination``; nothing of ours stands between the venue's bytes
+        and the stored row (see ``sibyl/reality/kalshi_determination.py``).
+
+        Never raises, and never blocks a settlement: a dead capture path shows up
+        as the agreement check FAILING on coverage, not as a stalled sweep.
+
+        Selection, and why each clause is here:
+
+        * ``domain`` must be in ``_DETERMINATION_CAPTURE_DOMAINS`` — weather today.
+        * a ticker the venue has already answered with a non-empty ``result`` is
+          TERMINAL and never re-asked; a settled market's verdict is fixed.
+        * everything else is re-asked at most once per ``_DETERMINATION_RECAPTURE_S``.
+          Crucially, "the venue has not settled this yet" is NOT terminal — marking
+          it so would leave the contract permanently uncaptured the moment it did
+          settle, which is the fail-open shape this instrument exists to detect.
+        * at most ``_DETERMINATION_MAX_PER_SWEEP`` fetches per pass, oldest-attempt
+          first, so a backlog drains over successive sweeps instead of bursting.
+        """
+        import os
+
+        if domain not in _DETERMINATION_CAPTURE_DOMAINS:
+            return
+        if os.environ.get(_DETERMINATION_CAPTURE_FLAG, "1").strip() == "0":
+            return
+        now_s = time.monotonic()
+        eligible = [
+            cid
+            for cid in contract_ids
+            if cid not in self._determination_terminal
+            and now_s - self._determination_last_attempt.get(cid, float("-inf"))
+            >= _DETERMINATION_RECAPTURE_S
+        ]
+        if not eligible:
+            return
+        # Oldest attempt first (never-attempted sorts first via -inf), then by id
+        # so the ordering is deterministic for a fixed attempt history.
+        eligible.sort(
+            key=lambda cid: (self._determination_last_attempt.get(cid, float("-inf")), cid)
+        )
+        batch = eligible[:_DETERMINATION_MAX_PER_SWEEP]
+        for cid in batch:
+            self._determination_last_attempt[cid] = now_s
+
+        try:
+            from sibyl.reality.determination_store import DeterminationStore
+            from sibyl.reality.kalshi_determination import fetch_determinations
+
+            store = DeterminationStore()
+            summary = store.record_many(fetch_determinations(batch), domain=domain)
+        except Exception:
+            logger.warning(
+                "venue determination: capture pass failed (domain=%s, n=%d)",
+                domain,
+                len(batch),
+                exc_info=True,
+            )
+            return
+
+        # A capture is terminal only when the venue itself answered with a
+        # non-empty result AND echoed back the ticker we asked about. The store
+        # counts that as `n_usable`; recover the exact ids by re-reading nothing —
+        # the fetcher is a generator, so terminality is decided here from what the
+        # store already classified, per ticker, in `record_many`.
+        for cid in summary.terminal_tickers:
+            self._determination_terminal.add(cid)
+
+        if summary.n_failed or summary.n_fetch_error or summary.n_unverifiable:
+            logger.warning(
+                "venue determination (domain=%s): attempted=%d recorded=%d usable=%d "
+                "store_failed=%d fetch_error=%d unverifiable=%d — a settled ledger row "
+                "with no usable determination FAILS check_determination_agreement.py",
+                domain,
+                summary.n_attempted,
+                summary.n_recorded,
+                summary.n_usable,
+                summary.n_failed,
+                summary.n_fetch_error,
+                summary.n_unverifiable,
+            )
+        elif summary.n_recorded:
+            logger.info(
+                "venue determination (domain=%s): recorded %d determination(s), %d usable",
+                domain,
+                summary.n_recorded,
+                summary.n_usable,
+            )
+
     def _sweep_forecast_domain(self, domain: str, ledger: Any) -> None:
         """One domain's forecast-settle pass — see ``_settle_signal_forecasts``."""
         bus = self._settlement_bus
@@ -5005,6 +5129,14 @@ class LiveTrader:
         if not attempted:
             self._note_full_window_zero(domain, full_window)
             return
+
+        # ADR-031 §1.0: capture the VENUE's own determination for these contracts
+        # BEFORE our settler runs, and independently of what it returns. Ordering is
+        # the claim — a capture placed after the settler and gated on its output
+        # would record the venue's verdict only where our parser already produced
+        # one, so the two columns could never disagree about a contract our parser
+        # got wrong, which is the only disagreement worth having. Fail-soft.
+        self._capture_venue_determinations(domain, attempted)
 
         try:
             settlements = self._contract_settler(attempted)  # type: ignore[misc]

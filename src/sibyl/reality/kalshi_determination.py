@@ -1,0 +1,287 @@
+"""Transcribe Kalshi's own settlement determination. Nothing of ours in between.
+
+ADR-031 §1.0. This module is the DECODE PATH for the independent realize leg, and
+its entire job is to move three strings from the venue's JSON into a dataclass
+without interpreting any of them.
+
+WHY IT LOOKS DELIBERATELY STUPID
+--------------------------------
+A panel defeated an earlier draft of ADR-031 with ``venue_outcome =
+OurCodec.parse(raw).result``: venue-sourced, captured at settlement time, raw
+retained — and circular, because ``OurCodec`` is the code under suspicion, so both
+columns are outputs of the same wrong function and agree forever. The rule that
+replaced it is:
+
+    the decode path shares no code with the settle path, and the stored value is
+    the venue's own field, untransformed.
+
+So this module imports NOTHING from ``sibyl`` — not the Kalshi client, not
+``exchanges.kalshi.schemas.parse_contract``, not ``domains.weather.parser``, not
+``domains.crypto.data.kalshi_public_results`` (which is the crypto settle path's
+resolver and already folds case, drops non-finalized markets and collapses
+everything else to ``None``). stdlib plus ``httpx`` only. Anything richer than
+"copy the string" would need a second implementation that does not import the
+first, and we do not need anything richer.
+
+Concretely, what is NOT done here:
+
+* no ``.lower()``, ``.strip()`` or other normalisation of ``result``/``status``
+* no ``"yes"``/``"no"`` → ``bool`` mapping — the agreement check interprets, and
+  refuses anything that is not exactly ``yes`` or ``no``
+* no filtering on ``status == "finalized"`` — an un-finalized market is recorded
+  as what it is, so "we settled a market the venue had not" is visible instead of
+  being silently dropped on the way in
+* no strike geometry, no side convention, no ticker→event resolution, no contract
+  model, no ledger lookup
+
+ATTACHMENT IS PART OF THE CLAIM
+-------------------------------
+Sourcing every field from the venue still answers the wrong question if our ticker
+mapping is wrong: we would capture the venue's genuine, immaculate record for a
+DIFFERENT market, and it would agree with our wrong scoring because both were keyed
+off the same wrong mapping. So the venue's own ``ticker`` is transcribed alongside
+the key we asked with, and a determination whose echo is not byte-identical to the
+request is ``unverifiable`` — never ``confirmed``, and never counted as evidence by
+the agreement check.
+
+For Kalshi weather the ledger's ``contract_id`` IS the venue ticker, so the echo
+normally matches exactly; the column exists so that stops being an assumption and
+becomes a recorded, falsifiable fact.
+
+A FAILED FETCH IS STILL A RESULT
+--------------------------------
+Every call returns a :class:`VenueDetermination`. A timeout, a 404, a 500 or a
+malformed body produces one with ``fetch_error`` set and ``venue_result`` NULL —
+never ``None`` and never an exception. The caller stores it. ADR-031's predicted
+death for this whole mechanism is silent attrition: fetches fail, failures become
+absent rows, the comparison narrows to what happened to succeed and reports
+``mismatches: 0`` forever. A recorded failure is the difference between "the venue
+disagreed with nothing" and "we have not asked the venue in a month".
+
+Observe-only: this module reads. It never trades and never writes.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+logger = logging.getLogger(__name__)
+
+#: Public market endpoint. ``result`` / ``status`` / ``ticker`` are readable with
+#: no authentication (re-probed live 2026-09-17 against KXHIGHCHI-26SEP16-T78,
+#: which returned ``status="finalized"``, ``result="no"``).
+PUBLIC_MARKET_URL = "https://api.elections.kalshi.com/trade-api/v2/markets/{ticker}"
+
+VENUE = "kalshi"
+
+ATTACHMENT_CONFIRMED = "confirmed"
+ATTACHMENT_UNVERIFIABLE = "unverifiable"
+
+_DEFAULT_TIMEOUT_S = 10.0
+_DEFAULT_MAX_RETRIES = 3
+_DEFAULT_THROTTLE_S = 0.05
+
+
+@dataclass(frozen=True)
+class VenueDetermination:
+    """One capture attempt against one venue identifier.
+
+    The ``venue_*`` fields are the venue's own bytes, verbatim; ``None`` means the
+    key was absent from the response (or there was no response at all), and ``""``
+    means the venue sent an empty string — which is what an unsettled market's
+    ``result`` looks like. The two are deliberately distinguishable.
+
+    ``requested_ticker`` is OURS: the literal key handed to the venue.
+    """
+
+    requested_ticker: str
+    venue_ticker: str | None
+    venue_result: str | None
+    venue_status: str | None
+    fetched_at: datetime
+    source_url: str
+    http_status: int | None = None
+    fetch_error: str | None = None
+    venue: str = VENUE
+
+    @property
+    def attachment(self) -> str:
+        """``confirmed`` iff the venue echoed back exactly the key we asked with.
+
+        Byte-identical, not case-insensitive and not normalised: a venue that
+        answers a differently-spelled ticker is answering about a market we have
+        not established is ours, and ADR-031 says treat that as unverifiable
+        rather than verified.
+        """
+        if self.venue_ticker is not None and self.venue_ticker == self.requested_ticker:
+            return ATTACHMENT_CONFIRMED
+        return ATTACHMENT_UNVERIFIABLE
+
+    @property
+    def is_usable(self) -> bool:
+        """True iff this capture can serve as evidence about the requested market.
+
+        Requires a clean fetch, a confirmed attachment, and a ``result`` the venue
+        actually populated. Deliberately does NOT decide whether the result string
+        is meaningful — that reading belongs to the check, which refuses anything
+        other than exactly ``yes`` or ``no``.
+        """
+        return (
+            self.fetch_error is None
+            and self.attachment == ATTACHMENT_CONFIRMED
+            and bool(self.venue_result)
+        )
+
+
+def _transcribe(raw: object) -> tuple[str | None, str | None, str | None, str | None]:
+    """``(venue_ticker, venue_result, venue_status, anomaly)`` from a decoded body.
+
+    A string field is copied out as-is. A non-string one (the venue shipping a
+    number or an object where a string was documented) is NOT coerced: it is left
+    NULL and named in ``anomaly``, because a coerced value is a value we computed.
+    """
+    if not isinstance(raw, dict):
+        return None, None, None, f"response body is {type(raw).__name__}, not an object"
+    market = raw.get("market")
+    if not isinstance(market, dict):
+        return None, None, None, "response carried no `market` object"
+
+    out: list[str | None] = []
+    anomalies: list[str] = []
+    for key in ("ticker", "result", "status"):
+        if key not in market:
+            out.append(None)
+            continue
+        value = market[key]
+        if isinstance(value, str):
+            out.append(value)
+        else:
+            out.append(None)
+            anomalies.append(f"`{key}` is {type(value).__name__}, not a string")
+    return out[0], out[1], out[2], ("; ".join(anomalies) or None)
+
+
+def fetch_determination(
+    client: object,
+    requested_ticker: str,
+    *,
+    max_retries: int = _DEFAULT_MAX_RETRIES,
+    throttle_s: float = _DEFAULT_THROTTLE_S,
+) -> VenueDetermination:
+    """One venue identifier → one :class:`VenueDetermination`. Never raises.
+
+    ``client`` is anything with a ``get(url)`` returning an object carrying
+    ``status_code`` and ``json()`` (``httpx.Client`` in production; a stub in
+    tests). Retries only genuinely transient outcomes — 429, 5xx, a network
+    exception — with bounded exponential backoff. A 404, any other 4xx, or a
+    malformed 200 body is a real answer and is recorded as one.
+    """
+    url = PUBLIC_MARKET_URL.format(ticker=requested_ticker)
+    status: int | None = None
+    error: str | None = None
+
+    for attempt in range(max_retries + 1):
+        try:
+            resp = client.get(url)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001 — a network error is a recorded outcome
+            status, error = None, f"network error: {type(exc).__name__}"
+            if attempt < max_retries:
+                time.sleep(throttle_s * (2**attempt))
+                continue
+            break
+
+        status = getattr(resp, "status_code", None)
+        if status == 429 or (isinstance(status, int) and status >= 500):
+            error = f"HTTP {status}"
+            if attempt < max_retries:
+                time.sleep(throttle_s * (2**attempt))
+                continue
+            break
+
+        if status != 200:
+            error = f"HTTP {status}"
+            break
+
+        try:
+            body = resp.json()
+        except Exception as exc:  # noqa: BLE001 — malformed body is not retryable
+            error = f"undecodable body: {type(exc).__name__}"
+            break
+
+        venue_ticker, venue_result, venue_status, anomaly = _transcribe(body)
+        return VenueDetermination(
+            requested_ticker=requested_ticker,
+            venue_ticker=venue_ticker,
+            venue_result=venue_result,
+            venue_status=venue_status,
+            fetched_at=datetime.now(UTC),
+            source_url=url,
+            http_status=status,
+            fetch_error=anomaly,
+        )
+
+    return VenueDetermination(
+        requested_ticker=requested_ticker,
+        venue_ticker=None,
+        venue_result=None,
+        venue_status=None,
+        fetched_at=datetime.now(UTC),
+        source_url=url,
+        http_status=status,
+        fetch_error=error or "unreachable",
+    )
+
+
+def fetch_determinations(
+    requested_tickers: Iterable[str],
+    *,
+    timeout_s: float = _DEFAULT_TIMEOUT_S,
+    max_retries: int = _DEFAULT_MAX_RETRIES,
+    throttle_s: float = _DEFAULT_THROTTLE_S,
+    client_factory: object | None = None,
+) -> Iterator[VenueDetermination]:
+    """Yield one determination per requested ticker. Never raises.
+
+    If the HTTP client cannot even be constructed, every ticker still yields a
+    determination carrying that failure — an unbuilt client must not turn into
+    zero rows, which reads identically to "nothing to capture".
+    """
+    tickers = [t for t in requested_tickers if t]
+    if not tickers:
+        return
+
+    try:
+        if client_factory is not None:
+            ctx = client_factory(timeout_s)  # type: ignore[operator]
+        else:
+            import httpx
+
+            ctx = httpx.Client(timeout=timeout_s)
+    except Exception as exc:  # noqa: BLE001
+        reason = f"client construction failed: {type(exc).__name__}"
+        logger.warning("kalshi determination: %s", reason, exc_info=True)
+        now = datetime.now(UTC)
+        for ticker in tickers:
+            yield VenueDetermination(
+                requested_ticker=ticker,
+                venue_ticker=None,
+                venue_result=None,
+                venue_status=None,
+                fetched_at=now,
+                source_url=PUBLIC_MARKET_URL.format(ticker=ticker),
+                http_status=None,
+                fetch_error=reason,
+            )
+        return
+
+    with ctx as client:  # type: ignore[attr-defined]
+        for i, ticker in enumerate(tickers):
+            if i > 0:
+                time.sleep(throttle_s)
+            yield fetch_determination(
+                client, ticker, max_retries=max_retries, throttle_s=throttle_s
+            )
