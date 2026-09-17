@@ -80,9 +80,9 @@ class HRRROverrideStrategy(TradingStrategy):
         metadata = self._registry.parse_contract(contract_id)
         if metadata is None or metadata.domain != "weather":
             return []
-        from sibyl.domains.weather.contract_geometry import eligible
+        from sibyl.domains.weather.contract_geometry import independent_strategy_eligible
 
-        if not eligible(metadata, contract_id):
+        if not independent_strategy_eligible(metadata, contract_id):
             return []
         if metadata.contract_type not in ("daily_high", "daily_low"):
             return []
@@ -97,7 +97,9 @@ class HRRROverrideStrategy(TradingStrategy):
             context = plugin.get_prediction_context(metadata)
 
         prediction = model.predict_full(contract_id, metadata, **context)
-        if prediction is None or prediction.get("confidence", 1.0) <= 0:
+        from sibyl.domains.weather.contract_geometry import prediction_is_admitted
+
+        if not prediction_is_admitted(prediction):
             return []
 
         # Lead time filter

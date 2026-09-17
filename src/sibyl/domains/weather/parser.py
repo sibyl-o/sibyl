@@ -47,9 +47,6 @@ _SNOW_PREFIX = "KXSNOW"
 _RAIN_PREFIX = "KXRAIN"
 _WIND_PREFIX = "KXWIND"
 
-# ForecastEx prefix — IBKR routes weather contracts as FX-KXHIGH-...
-_FX_PREFIX = "FX-"
-
 # Patterns
 # Two Kalshi formats coexist for temperature contracts:
 #
@@ -131,13 +128,16 @@ class WeatherContractParser(ContractParser):
     def parse(self, contract_id: str) -> ContractMetadata | None:
         """Parse a weather contract ID into metadata.
 
-        Supports both Kalshi (KXHIGH-...) and ForecastEx (FX-KXHIGH-...) formats.
+        ForecastEx aliases are explicitly unsupported.
         """
-        # Strip ForecastEx prefix before regex matching
+        # Native ForecastEx U/DH products have different sources and comparators.
+        # A prefixed Kalshi simulation ticker is not an authoritative instrument.
+        from sibyl.domains.weather.contract_geometry import unsupported_weather_venue
+
+        if unsupported_weather_venue(contract_id):
+            return None
         raw_id = contract_id
         ticker = contract_id
-        if ticker.upper().startswith(_FX_PREFIX):
-            ticker = ticker[len(_FX_PREFIX) :]
 
         result: ContractMetadata | None = None
 
@@ -169,9 +169,6 @@ class WeatherContractParser(ContractParser):
             if m:
                 result = self._parse_wind(m, raw_id)
 
-        # Tag ForecastEx exchange if FX- prefix was present
-        if result is not None and raw_id.upper().startswith(_FX_PREFIX):
-            result.extra["exchange"] = "forecastex"
         if result is not None:
             from sibyl.domains.weather.contract_geometry import get_target, requires_verified_target
 

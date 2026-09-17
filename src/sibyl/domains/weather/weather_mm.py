@@ -16,6 +16,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from sibyl.markets.base import Side
 from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
 
 if TYPE_CHECKING:
@@ -59,16 +60,47 @@ def create_weather_market_maker(
 class WeatherMarketMaker(MarketMaker):
     """Recheck venue geometry when consuming a previously installed fair value."""
 
-    async def on_market_data(self, contract_id, market_data, orderbook=None, positions=None):
-        from sibyl.domains.weather.contract_geometry import get_target, requires_verified_target
+    def __init__(self, config: MarketMakerConfig | None = None) -> None:
+        super().__init__(config)
+        self._prediction_snapshots: dict[str, dict[str, Any]] = {}
 
-        if requires_verified_target(contract_id) and get_target(contract_id) is None:
+    def set_fair_value(self, contract_id: str, value_cents: float, confidence: float = 0.8) -> None:
+        super().set_fair_value(contract_id, value_cents, confidence)
+        # Only the bridge may attach the model snapshot after setting a value.
+        self._prediction_snapshots.pop(contract_id, None)
+
+    def clear_fair_value(self, contract_id: str) -> None:
+        super().clear_fair_value(contract_id)
+        self._prediction_snapshots.pop(contract_id, None)
+
+    async def on_market_data(self, contract_id, market_data, orderbook=None, positions=None):
+        from sibyl.domains.weather.contract_geometry import (
+            get_target,
+            requires_verified_target,
+            unsupported_weather_venue,
+        )
+
+        if unsupported_weather_venue(contract_id) or (
+            requires_verified_target(contract_id)
+            and (get_target(contract_id) is None or contract_id not in self._prediction_snapshots)
+        ):
             self.clear_fair_value(contract_id)
             return []
         signals = await super().on_market_data(contract_id, market_data, orderbook, positions)
         for signal in signals:
             signal.domain = "weather"
-            signal.metadata["forecast_prob"] = self._fair_values[contract_id][0] / 100
+            snapshot = self._prediction_snapshots.get(contract_id)
+            signal.metadata["forecast_prob"] = (
+                snapshot["probability"] if snapshot else self._fair_values[contract_id][0] / 100
+            )
+            if snapshot is not None:
+                signal.model_prob = (
+                    snapshot["probability"]
+                    if signal.side == Side.YES
+                    else 1 - snapshot["probability"]
+                )
+            if snapshot is not None and isinstance(snapshot.get("features"), dict):
+                signal.metadata["prediction_features"] = dict(snapshot["features"])
         return signals
 
 
@@ -107,7 +139,12 @@ class WeatherFairValueBridge:
             context = plugin.get_prediction_context(metadata)
 
         prediction = model.predict_full(contract_id, metadata, **context)
-        if prediction is None or prediction.get("confidence", 1.0) <= 0:
+        from sibyl.domains.weather.contract_geometry import (
+            prediction_is_admitted,
+            requires_verified_target,
+        )
+
+        if not prediction_is_admitted(prediction):
             return
 
         lead_days = prediction.get("lead_days")
@@ -116,12 +153,19 @@ class WeatherFairValueBridge:
 
         prob = prediction.get("probability", 0.5)
         confidence = prediction.get("confidence", 0.5)
-        fair_value_cents = round(prob * 100)
+        fair_value_cents = prob * 100
 
         # Reduce confidence (= widen spread) when ensemble is uncertain
-        if ensemble is not None:
+        if ensemble is not None and not requires_verified_target(contract_id):
             ens_std = getattr(ensemble, "temp_high_std", None)
             if ens_std is not None and ens_std > ensemble_std_threshold_f:
                 confidence *= 0.6  # Reduce confidence -> wider spread
 
         mm.set_fair_value(contract_id, fair_value_cents, confidence)
+        if isinstance(mm, WeatherMarketMaker):
+            mm._prediction_snapshots[contract_id] = {
+                "probability": prob,
+                "features": dict(prediction["features"])
+                if isinstance(prediction.get("features"), dict)
+                else None,
+            }

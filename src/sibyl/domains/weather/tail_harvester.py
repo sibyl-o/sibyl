@@ -139,9 +139,9 @@ class EnsembleTailHarvester(TradingStrategy):
 
         if metadata is None or metadata.domain != "weather":
             return []
-        from sibyl.domains.weather.contract_geometry import eligible
+        from sibyl.domains.weather.contract_geometry import independent_strategy_eligible
 
-        if not eligible(metadata, contract_id):
+        if not independent_strategy_eligible(metadata, contract_id):
             return []
         from sibyl.domains.weather.contract_geometry import get_target
 
@@ -152,6 +152,17 @@ class EnsembleTailHarvester(TradingStrategy):
             return []
 
         if metadata.contract_type != "daily_high":
+            return []
+
+        # Geometry alone cannot authorize a cached-ensemble probability.
+        model = self._registry.get_model_for_contract(contract_id)
+        plugin = self._registry.get_plugin_by_name("weather")
+        if model is None or plugin is None:
+            return []
+        context = plugin.get_prediction_context(metadata)
+        from sibyl.domains.weather.contract_geometry import prediction_is_admitted
+
+        if not prediction_is_admitted(model.predict_full(contract_id, metadata, **context)):
             return []
 
         # --- Step 2: Get ensemble from prediction context ---

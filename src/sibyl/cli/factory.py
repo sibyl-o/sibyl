@@ -5695,8 +5695,8 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None, m
 
     Compact contracts never use METAR extrema as final climate-report truth.
     Their optional scalar evidence carries the exact rule/station/product basis.
-    Legacy synthetic and ForecastEx threshold contracts retain the separate
-    station-local observation path. Pending venue outcomes/outages remain retryable.
+    Legacy synthetic contracts retain the separate station-local observation path.
+    Unsupported ForecastEx aliases remain pending, as do venue outcomes/outages.
     """
     import asyncio
     from datetime import UTC, datetime
@@ -5767,9 +5767,14 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None, m
         # Ids whose station-local day is still running — see the PENDING
         # paragraph in this factory's docstring. Not a miss, not a settlement.
         pending: set[str] = set()
-        from sibyl.domains.weather.contract_geometry import requires_verified_target
+        from sibyl.domains.weather.contract_geometry import (
+            requires_verified_target,
+            unsupported_weather_venue,
+        )
         from sibyl.domains.weather.settlement import fetch_market_snapshots, resolve_markets
 
+        unsupported = {cid for cid in position_ids if unsupported_weather_venue(cid)}
+        pending.update(unsupported)
         compact = {cid for cid in position_ids if requires_verified_target(cid)}
         ready = set()
         for cid in compact:
@@ -5796,7 +5801,7 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None, m
         # incurs at most one NWS round-trip even when multiple strikes
         # share an observation.
         grouped: dict[tuple[str, str], list] = {}
-        for cid in set(position_ids) - compact:
+        for cid in set(position_ids) - compact - unsupported:
             meta = parser.parse(cid)
             if meta is None:
                 continue

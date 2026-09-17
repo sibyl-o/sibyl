@@ -221,7 +221,7 @@ When no live Kalshi markets, paper mode generates synthetic contracts:
 | File | Purpose |
 |------|---------|
 | `plugin.py` | `WeatherDomainPlugin` -- forecast service integration, ensemble support, extended context fields |
-| `parser.py` | `WeatherContractParser` -- 5 regex patterns (high/low/snow/precip/wind), FX- prefix for ForecastEx |
+| `parser.py` | `WeatherContractParser` -- high/low/snow/precip/wind patterns; unbound ForecastEx aliases refused |
 | `contract_geometry.py` | Immutable `WeatherTarget`, rule verification, shared interval/tail CDF projection and frozen-target scalar validation. |
 | `settlement.py` | Public current/historical market snapshots; final binary outcome plus separately validated scalar provenance. |
 | `model.py` | `WeatherPredictionModel` -- XGBoost + bias-corrected GFS, normal CDF, log-normal snow/precip, logistic snow gate, PAVA monotonicity, horizon scaling, ensemble sigma |
@@ -234,7 +234,7 @@ Tag `ref/weather-provenance-2026-08-31` preserves the closed #2046 design: `quot
 | `feature_extractor.py` | `WeatherFeatureExtractor` -- 42 features, ensemble uncertainty, monthly normals |
 | `trainer.py` | `WeatherTrainer` -- XGBoost training, group-aware split, Optuna tuning, learned precip sigma |
 | `market_scanner.py` | `WeatherMarketScanner` -- Kalshi KXHIGH/KXLOW/KXSNOW/KXRAIN discovery, min_edge/min_hours_to_expiry |
-| `forecastex_scanner.py` | `ForecastExWeatherScanner` -- IBKR ForecastEx weather contract discovery (FX- prefix), offline+online modes |
+| `forecastex_scanner.py` | `ForecastExWeatherScanner` -- explicit unsupported discovery until native ForecastEx product/source binding exists |
 | `contract_generator.py` | `generate_paper_contracts()` -- synthetic contract IDs for paper mode |
 | `bias_trainer.py` | `train_bias()` -- bootstrap bias corrections from historical data |
 | `data/forecast_service.py` | `WeatherForecastService` -- sync-access forecast cache (async refresh), ensemble option |
@@ -260,3 +260,6 @@ Entry point: `scripts/weather_corpus.py` (`capture`, `import`, `build`, `train-b
 Only KMDW NWS daily highs qualify. Current TWC contracts, low/precipitation and
 legacy XGBoost outputs remain outside this basis. See
 [the source-corpus audit](../../../../docs/audits/2026-09-16-weather-contract-semantics.md#source-backed-offline-corpus-follow-up-2026-09-16).
+
+Standalone compact repricing admission and preserved model-only WeatherMM path:
+see `docs/audits/2026-09-17-weather-source-admission.md`.

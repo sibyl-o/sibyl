@@ -1,20 +1,8 @@
-"""Discover active weather prediction contracts on ForecastEx (via IBKR).
+"""Fail-closed ForecastEx weather discovery until native product admission exists.
 
-ForecastEx is IBKR's prediction market exchange. Unlike Kalshi (REST discovery),
-ForecastEx requires socket-based IBKR queries. This scanner:
-  1. Generates candidate weather contract IDs from the contract generator
-  2. Maps them to ForecastEx format (FX- prefix)
-  3. Optionally validates against live IBKR Gateway
-
-Usage:
-    # Offline (no Gateway needed):
-    scanner = ForecastExWeatherScanner()
-    candidates = scanner.generate_candidates(horizon_days=7)
-
-    # Online (requires running IB Gateway):
-    from sibyl.exchanges.ibkr.client import IBKRClient
-    scanner = ForecastExWeatherScanner(ibkr_client=client)
-    results = await scanner.scan()
+Official U products use Weather Underground daily summaries. Prefixing repository
+Kalshi simulation IDs does not bind a native ForecastEx instrument or its rules.
+The compatibility API returns an explicit unsupported status and no candidates.
 """
 
 from __future__ import annotations
@@ -22,15 +10,12 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sibyl.domains.weather.contract_generator import (
     _ACTIVE_CITIES,
-    generate_paper_contracts,
 )
 from sibyl.domains.weather.parser import WeatherContractParser
-from sibyl.monitoring.freshness_sidecar import write_last_check_sidecar
 
 if TYPE_CHECKING:
     from sibyl.domains.base import ContractMetadata
@@ -43,7 +28,7 @@ FX_PREFIX = "FX-"
 
 
 def kalshi_to_fx(kalshi_ticker: str) -> str:
-    """Convert a Kalshi weather ticker to ForecastEx format.
+    """Legacy string conversion only; this does not identify a ForecastEx instrument.
 
     KXHIGH-26JAN15-CHI-T35 → FX-KXHIGH-26JAN15-CHI-T35
     """
@@ -51,7 +36,7 @@ def kalshi_to_fx(kalshi_ticker: str) -> str:
 
 
 def fx_to_kalshi(fx_ticker: str) -> str:
-    """Convert a ForecastEx weather ticker back to Kalshi format.
+    """Remove a legacy alias prefix; this does not validate venue semantics.
 
     FX-KXHIGH-26JAN15-CHI-T35 → KXHIGH-26JAN15-CHI-T35
     """
@@ -83,6 +68,7 @@ class ForecastExWeatherResult:
 class ForecastExWeatherSummary:
     """Summary of a ForecastEx weather scan."""
 
+    unsupported_reason: str = "forecastex_weather_source_and_instrument_unverified"
     candidates_generated: int = 0
     live_validated: int = 0
     markets: list[ForecastExWeatherResult] = field(default_factory=list)
@@ -104,14 +90,7 @@ class ForecastExWeatherSummary:
 
 
 class ForecastExWeatherScanner:
-    """Scan ForecastEx for weather prediction contracts via IBKR.
-
-    Works in two modes:
-      - Offline: generates candidate FX-prefixed tickers from the contract
-        generator (for paper trading, testing, and strategy development)
-      - Online: validates candidates against live IBKR Gateway and fetches
-        market data (requires running IB Gateway/TWS)
-    """
+    """Retain discovery API while refusing unverified weather instruments."""
 
     def __init__(
         self,
@@ -127,43 +106,12 @@ class ForecastExWeatherScanner:
         horizon_days: int = 7,
         as_of: datetime | None = None,
     ) -> list[ForecastExWeatherResult]:
-        """Generate candidate ForecastEx weather contracts (offline).
+        """Return no candidates until native product/source admission is implemented.
 
-        Uses the weather contract generator to produce Kalshi-format IDs,
-        then maps them to FX- prefix format.
+        Synthetic Kalshi candidates must not be presented as ForecastEx contracts.
         """
-        kalshi_ids = generate_paper_contracts(
-            as_of=as_of,
-            horizon_days=horizon_days,
-            cities=self._cities,
-        )
-
-        results: list[ForecastExWeatherResult] = []
-        for kid in kalshi_ids:
-            parsed = self._parser.parse(kid)
-            if parsed is None:
-                continue
-
-            fx_ticker = kalshi_to_fx(kid)
-            results.append(
-                ForecastExWeatherResult(
-                    ticker=fx_ticker,
-                    kalshi_ticker=kid,
-                    city=parsed.extra.get("city", "?"),
-                    target_date=parsed.extra.get("target_date", ""),
-                    threshold=parsed.extra.get("threshold", 0),
-                    contract_type=parsed.contract_type,
-                    parsed=parsed,
-                )
-            )
-
-        logger.info(
-            "ForecastEx weather: generated %d candidates for %d cities, %d days",
-            len(results),
-            len(self._cities),
-            horizon_days,
-        )
-        return results
+        logger.warning("ForecastEx weather requires native product/source admission; no candidates")
+        return []
 
     async def scan(
         self,
@@ -171,58 +119,11 @@ class ForecastExWeatherScanner:
         as_of: datetime | None = None,
         validate_live: bool = True,
     ) -> ForecastExWeatherSummary:
-        """Scan for ForecastEx weather contracts.
+        """Return explicit unsupported status without contacting the broker.
 
-        Args:
-            horizon_days: Days ahead to generate candidates.
-            as_of: Current time (defaults to now UTC).
-            validate_live: If True and IBKR client available, validate against
-                live Gateway and fetch market data.
-
-        Returns:
-            ForecastExWeatherSummary with candidates and optional live data.
+        Arguments remain accepted for caller compatibility; native instrument and
+        Weather Underground source admission are not implemented.
         """
-        candidates = self.generate_candidates(
-            horizon_days=horizon_days,
-            as_of=as_of,
-        )
-
-        summary = ForecastExWeatherSummary(
-            candidates_generated=len(candidates),
-        )
-
-        if validate_live and self._client is not None:
-            # Validate candidates against live IBKR
-            for result in candidates:
-                try:
-                    market_data = await self._client.get_market_data(result.ticker)
-                    result.yes_bid = market_data.yes_bid_cents
-                    result.yes_ask = market_data.yes_ask_cents
-                    result.last_price = market_data.last_price_cents
-                    result.volume = market_data.volume_24h
-                    result.live_validated = True
-                    summary.live_validated += 1
-                except Exception:
-                    # Contract doesn't exist on ForecastEx or Gateway issue
-                    logger.debug("ForecastEx contract not found: %s", result.ticker)
-                    continue
-
-            # Only include live-validated contracts
-            summary.markets = [r for r in candidates if r.live_validated]
-        else:
-            # Offline mode: include all candidates
-            summary.markets = candidates
-
-        logger.info(
-            "ForecastEx weather scan: %d candidates, %d live-validated",
-            summary.candidates_generated,
-            summary.live_validated,
-        )
-        # Mark this ingest cycle as fresh — see audit D2 / Phase B #21.
-        write_last_check_sidecar(
-            Path("data/weather"),
-            source="forecastex_scanner",
-            universe_size=summary.candidates_generated,
-            tickers_with_signals=summary.live_validated,
-        )
-        return summary
+        # Do not qualify synthetic aliases or claim a fresh successful ingestion.
+        self.generate_candidates(horizon_days=horizon_days, as_of=as_of)
+        return ForecastExWeatherSummary()

@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from sibyl.domains.weather.contract_geometry import clear_targets, get_target, register_market
+from sibyl.domains.weather.contract_geometry import clear_targets, register_market
 from sibyl.domains.weather.hrrr_override import HRRROverrideConfig, HRRROverrideStrategy
 from sibyl.domains.weather.market_scanner import WeatherMarketScanner
 from sibyl.domains.weather.parser import WeatherContractParser
@@ -60,20 +60,12 @@ async def test_hrrr_cannot_override_unknown_geometry_neutral_stub():
 
 
 @pytest.mark.anyio
-async def test_hrrr_projects_interval_and_preserves_yes_probability():
+async def test_hrrr_refuses_independent_compact_repricing_even_with_positive_baseline():
     for m in fixture():
         register_market(m)
     r = registry(0.2, 0.7)
     strategy = HRRROverrideStrategy(registry=r, config=HRRROverrideConfig(bankroll_cents=100000))
-    signals = await strategy.on_market_data(CID, market())
-    assert len(signals) == 1
-    signal = signals[0]
-    target = get_target(CID)
-    expected = 0.8 * target.normal_probability(50, 3.5) + 0.2 * 0.2
-    assert signal.metadata["forecast_prob"] == pytest.approx(expected)
-    assert signal.side.value == "no"
-    assert signal.model_prob == pytest.approx(1 - expected)
-    assert signal.domain == "weather"
+    assert await strategy.on_market_data(CID, market()) == []
 
 
 def test_unknown_geometry_clears_existing_mm_fair_value():

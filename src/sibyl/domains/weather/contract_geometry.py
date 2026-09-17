@@ -263,9 +263,38 @@ def clear_targets() -> None:
         _blocked.clear()
 
 
+def unsupported_weather_venue(contract_id: str) -> bool:
+    """ForecastEx requires native rule/instrument binding; Kalshi aliases do not provide it."""
+    return contract_id.upper().startswith(("FX-", "FORECASTEX-"))
+
+
+def independent_strategy_eligible(metadata: Any, contract_id: str) -> bool:
+    """Independent compact repricers have no admitted forecast composition yet."""
+    return eligible(metadata, contract_id) and not requires_verified_target(contract_id)
+
+
+def prediction_is_admitted(prediction: Any) -> bool:
+    """A missing, malformed or refused model result cannot authorize a signal."""
+    if not isinstance(prediction, dict):
+        return False
+    try:
+        probability = float(prediction["probability"])
+        confidence = float(prediction["confidence"])
+        return (
+            math.isfinite(probability)
+            and 0 <= probability <= 1
+            and math.isfinite(confidence)
+            and 0 < confidence <= 1
+        )
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def eligible(metadata: Any, contract_id: str | None = None) -> bool:
     cid = contract_id if contract_id is not None else metadata.raw_id
-    return not requires_verified_target(cid) or get_target(cid) is not None
+    return not unsupported_weather_venue(cid) and (
+        not requires_verified_target(cid) or get_target(cid) is not None
+    )
 
 
 def probability_from_canonical(metadata: Any, ladder: Mapping[float, float]) -> float | None:

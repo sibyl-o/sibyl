@@ -1,0 +1,12 @@
+{
+  "url": "https://data.forecastex.com/notices_to_members/NTM_2026-68.pdf",
+  "sha256": "fb0a5ea7d4469e27268fef98921cf1738e578d09cc23a3f3d83bf5ba5aa95d87",
+  "captured_at": "2026-09-17T12:48:50.537893+00:00",
+  "bytes": 3216308,
+  "notice": "NTM_2026-68",
+  "effective_date": "2026-03-09",
+  "product_code": "U[H/L/A][region]",
+  "source_agency": "Weather Underground",
+  "resolution_data": "final daily summary for specified station/date after first subsequent-day temperature observation",
+  "transcription": "Manually verified against PDF page 4; adjacent PNG is a rendering, not a source PDF."
+}
