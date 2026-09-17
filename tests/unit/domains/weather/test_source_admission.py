@@ -145,7 +145,8 @@ async def test_source_bias_mm_ignores_unadmitted_ensemble_and_retains_features(
     from sibyl.domains.weather import model as model_module
     from sibyl.domains.weather.bias_trainer import train_bias_from_corpus
     from sibyl.domains.weather.weather_mm import WeatherFairValueBridge, create_weather_market_maker
-    from tests.unit.domains.weather.test_corpus import sources
+
+    from .test_corpus import sources
 
     path = tmp_path / "corpus.json"
     path.write_text(

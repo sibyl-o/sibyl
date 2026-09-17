@@ -114,3 +114,19 @@ the concurrent #2255 DX IPC test isolation seal. No broad old-base suite is run.
 - Final exact-probability MM and source-admission checks: **26 passed in 1.42 s**,
   `/private/tmp/weather-admission-final-mm.log`. YES/NO signals retain the exact
   admitted probability/complement even when quote prices are rounded or clamped.
+
+### Combined-suite test corrections
+
+The composed full gate exposed a test helper importing `tests` as a top-level
+package (which works under `python -m pytest` but is absent under the pytest console
+entry point), plus two stale shared scalar-bracket assertions that still admitted
+ForecastEx aliases. The helper now uses a package-relative import. Shared tests
+explicitly reject those unsupported aliases while retaining the genuine Kalshi
+scalar event key. Production code is unchanged.
+
+Targeted console-entry-point reproduction: **3 failed, 65 passed** before the test
+fixes, `/private/tmp/weather-admission-composition-red.log`. The corrected tests
+under two xdist workers with sockets disabled: **69 passed in 1.67 s**,
+`/private/tmp/weather-admission-composition-green.log`. Ruff and formatting checks
+passed. Root reruns the full gate on the composed branch containing the IPC test
+isolation seal; no broad suite was run on this older branch.

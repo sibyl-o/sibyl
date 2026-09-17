@@ -27,7 +27,6 @@ class TestIsScalarBracket:
             "KXSNOW-26JAN15-CHI-S6",
             "KXRAIN-26JAN15-CHI-R1",
             "KXWIND-26JAN15-CHI-W25",
-            "FX-KXHIGHNY-26JUN12-T75",  # ForecastEx-routed weather
             # economics same-release strike ladders (866-FU-3)
             "KXCPI-26JUL-T0.3",
             "KXGDP-26JUL30-T1.5",  # release-date-keyed form (#1380)
@@ -47,6 +46,8 @@ class TestIsScalarBracket:
         "contract_id",
         [
             "KXGDPY-26",  # KXGDP-prefixed but unparseable → fail open, no key
+            "FX-KXHIGHNY-26JUN12-T75",  # unsupported venue alias
+            "FORECASTEX-KXHIGHNY-26JUN12-T75",
             "AAPL",  # equities
             "NVDA",
             "KXNHLGAME-26MAY01BUFBOS-BUF",  # sports binary 2-sided
@@ -102,11 +103,10 @@ class TestScalarBracketEventId:
         }
         assert keys == {"WX:DAILY_LOW:2026-01-15:CHI"}
 
-    def test_forecastex_and_kalshi_weather_share_one_event(self):
-        """CT2: FX- (ForecastEx) and bare Kalshi route the SAME print → one unit."""
-        assert scalar_bracket_event_id("FX-KXHIGHNY-26JUN12-T75") == scalar_bracket_event_id(
-            "KXHIGHNY-26JUN12-T75"
-        )
+    def test_unsupported_forecastex_alias_cannot_claim_kalshi_event(self):
+        """Native ForecastEx source/product identity is not a Kalshi alias."""
+        assert scalar_bracket_event_id("FX-KXHIGHNY-26JUN12-T75") is None
+        assert scalar_bracket_event_id("KXHIGHNY-26JUN12-T75") == "WX:DAILY_HIGH:2026-06-12:NY"
 
     def test_crypto_event_key_is_uppercased(self):
         # can_handle is case-insensitive, but the grouping key is normalized so a
