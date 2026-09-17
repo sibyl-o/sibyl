@@ -180,7 +180,9 @@ def test_serving_requires_declared_content_identity_and_complete_loaded_evidence
     }
     receipt.publish(models={"nfl": loaded}, now=NOW)
     result = inventory(tmp_path, proc)
-    assert result["serving"]["nfl"]["confirmed"] is (mismatch is None)
+    assert result["serving"]["nfl"]["artifact_confirmed"] is (mismatch is None)
+    assert result["serving"]["nfl"]["confirmed"] is False
+    assert result["serving"]["nfl"]["reason"] == "effective_configuration_unattested"
 
 
 def test_malformed_model_expectation_refuses_without_crashing_reader(tmp_path):
@@ -222,3 +224,47 @@ def test_hidden_process_namespace_cannot_certify_visible_subset(tmp_path):
     result = inventory(tmp_path, proc)
     assert result["inventory_complete"] is False
     assert "process_visibility_restricted" in result["problems"]
+
+
+def test_real_factory_override_cannot_be_certified_by_declared_config_hash(tmp_path):
+    from sibyl.cli.factory import create_strategy
+    from sibyl.config.schema import SibylConfig
+    from sibyl.monitoring.config_adjuster import ConfigAdjuster
+    from sibyl.supervisor.runtime_receipts import config_digest
+
+    config = SibylConfig()
+    config.monitor.enabled = True
+    config.monitor.overrides_path = str(tmp_path / "overrides.json")
+    config.strategies.directional.min_edge_cents = 5
+    declared_digest = config_digest(config)
+    ConfigAdjuster(config.monitor.overrides_path).set("min_edge_cents", 19)
+    strategy = create_strategy("directional", config)
+    assert strategy._config.min_edge_cents == 19
+    assert config.strategies.directional.min_edge_cents == 5
+    assert config_digest(config) == declared_digest
+
+    receipt, proc = setup_book(tmp_path)
+    manifest = receipt.directory / "expected_books.json"
+    data = json.loads(manifest.read_text())
+    data["books"][0]["config_sha256"] = declared_digest
+    data["books"][0]["models"] = {
+        "nfl": {"model_id": "nfl_v7", "version": 7, "artifact_sha256": "c" * 64}
+    }
+    manifest.write_text(json.dumps(data))
+    receipt.publish(
+        config_sha256=declared_digest,
+        models={
+            "nfl": {
+                "artifact_complete": True,
+                "artifact_sha256": "c" * 64,
+                "requested": {"model_id": "nfl_v7", "version": 7},
+            }
+        },
+        now=NOW,
+    )
+    result = inventory(tmp_path, proc)
+    assert result["inventory_complete"] is True
+    assert result["serving"]["nfl"]["confirmed"] is False
+    assert result["serving"]["nfl"]["artifact_confirmed"] is True
+    assert result["books"][0]["config_identity_scope"] == "declared_input"
+    assert result["serving"]["nfl"]["reason"] == "effective_configuration_unattested"

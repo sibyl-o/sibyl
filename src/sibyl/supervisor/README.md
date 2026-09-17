@@ -35,7 +35,7 @@ when a required daemon disappears. Missing declarations produce unknown evidence
 this change creates no deployed declaration or receipt.
 
 Each declared book needs absolute `book_id` (checkpoint path), `config_path`,
-`config_sha256` (canonical SHA256 of the loaded configuration), sorted `domains`,
+`config_sha256` (canonical SHA256 of the declared input configuration), sorted `domains`,
 and `mode`. The top-level JSON is `{"schema_version": 1, "books": [...]}`.
 An optional `models` map per book binds a domain to `model_id`, integer `version`,
 and `artifact_sha256`. A label without the content expectation cannot confirm
@@ -58,3 +58,14 @@ hosts. Restart-request receipts and promotion outcomes still do not themselves
 confirm serving. The first complete artifact adapter covers NFL; other domains
 retain explicit incomplete evidence until their entire consumed artifact path is
 covered.
+
+## Effective configuration coverage
+
+`config_sha256` identifies declared input only (`config_identity_scope` is
+`declared_input`). Factory sidecars and later strategy/risk overrides can change
+running behavior without changing that hash. `serving[domain].artifact_confirmed`
+reports only complete inventory plus matching loaded artifact evidence. The
+stronger `confirmed` and `configuration_confirmed` remain false with
+`effective_configuration_unattested`, even when every artifact matches. Effective
+strategy/risk configuration adapters and revision-bound override acknowledgments
+remain required follow-up work; this slice does not certify those settings.

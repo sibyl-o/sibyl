@@ -27,7 +27,7 @@ orders or promotion are represented by these results.
   Unknown files, unsupported classes, fallbacks, preload and failed optional
   inputs refuse complete artifact coverage. No fit/train calls are used.
 - Factory captures the NFL requested model identity with the same registry read
-  used for its path. Serving confirmation additionally needs a declared expected
+  used for its path. Artifact confirmation additionally needs a declared expected
   content hash and every required active book to match. A registry label, current
   disk hash or accepted restart remains insufficient.
 
@@ -69,3 +69,32 @@ Bayesian inputs, crypto's expert trees and other domain-specific loaders need
 dedicated adapters; they report incomplete evidence now. Existing ledger model
 attribution still has a separate registry lookup and is not certified by this
 runtime proof. Neither observed PnL nor economic performance is claimed.
+
+## Effective configuration coverage
+
+`config_sha256` identifies declared input only (`config_identity_scope` is
+`declared_input`). Factory sidecars and later strategy/risk overrides can change
+running behavior without changing that hash. `serving[domain].artifact_confirmed`
+reports only complete inventory plus matching loaded artifact evidence. The
+stronger `confirmed` and `configuration_confirmed` remain false with
+`effective_configuration_unattested`, even when every artifact matches. Effective
+strategy/risk configuration adapters and revision-bound override acknowledgments
+remain required follow-up work; this slice does not certify those settings.
+
+## Independent review correction (2026-09-17)
+
+Review of `c1d11d7b2c60f270b8f2097a2e51e7f1f1277288` found P1: the
+input digest was incorrectly described as effective configuration. A regression
+using the real ConfigAdjuster and factory reproduces declared edge 5, running
+edge 19, and unchanged input digest. Before correction the reader returned
+`confirmed=True`; afterward it preserves artifact-only evidence and refuses the
+stronger claim explicitly. Six targeted cases failed before correction; all
+43 receipt/lifecycle/artifact tests pass afterward. The effective-settings and
+override-acknowledgment gap remains **OPEN**, not closed by this narrowing.
+
+Fresh `just pre-push` after the review correction exited **0** on 2026-09-17.
+Evidence: `/private/tmp/sibyl-runtime-prepush-review-fix-20260917.log`.
+Ruff and mypy (7 source files) passed; Python: **13,398 passed / 354 skipped**
+parallel, **12 passed / 20 skipped** serial. Repository drift/config/doc gates
+and the OCaml build/test leg passed. Test-generated untracked runtime files were
+excluded from the commit. Parent owns final exact-commit re-review and draft PR.

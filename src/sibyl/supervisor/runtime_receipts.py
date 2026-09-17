@@ -26,7 +26,7 @@ _BOOK_FIELDS = ("book_id", "config_path", "config_sha256", "domains", "mode")
 
 
 def config_digest(config: Any) -> str:
-    """Hash effective config without persisting its potentially secret values."""
+    """Hash declared input config, excluding later strategy/risk overrides."""
     from dataclasses import asdict
 
     payload = json.dumps(asdict(config), sort_keys=True, allow_nan=False, default=str)
@@ -137,6 +137,7 @@ class RuntimeReceipt:
             "book_id": book_id,
             "config_path": config_path,
             "config_sha256": config_sha256,
+            "config_identity_scope": "declared_input",
             "domains": sorted(set(domains)),
             "mode": mode,
             "controls": {},
@@ -309,8 +310,14 @@ def runtime_status(
     for domain in sorted(CONTROL_DOMAINS):
         members = [r for r in active if domain in r["domains"]]
         if members or any(domain in b["domains"] for b in expected.values()):
+            # Input-config equality does not attest applied sidecars, hot reloads,
+            # or mutable strategy/risk settings. Keep the stronger claim closed
+            # until finite effective-configuration adapters cover those inputs.
             serving[domain] = {
-                "confirmed": complete
+                "confirmed": False,
+                "reason": "effective_configuration_unattested",
+                "configuration_confirmed": False,
+                "artifact_confirmed": complete
                 and bool(members)
                 and all(
                     _serving_matches(
@@ -320,7 +327,8 @@ def runtime_status(
                     for member in members
                 ),
                 "book_count": len(members),
-                "requires": "complete_inventory_and_declared_artifact_identity",
+                "artifact_requires": "complete_inventory_and_declared_artifact_identity",
+                "requires": "artifact_identity_and_effective_configuration",
             }
         try:
             request = read_request(domain, directory=root)

@@ -9,3 +9,8 @@
    document coverage and refusal behavior. Add artifact replacement regressions.
 6. Run focused tests and `just pre-push` against e6d16f7. Obtain independent review,
    update audit evidence and commit. Parent coordinates draft PR; no push here.
+
+7. Independent review P1: reproduce a real ConfigAdjuster sidecar changing factory
+   strategy edge 5 → 19 with unchanged input digest; split artifact confirmation
+   from full serving/configuration confirmation and refuse the latter until
+   effective settings and override acknowledgments are covered. Re-run full gate.
