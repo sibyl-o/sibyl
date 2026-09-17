@@ -1906,6 +1906,7 @@ async def _execute_async(
 
     from sibyl.domains.equities.data.universe import _SECTOR_MAP
     from sibyl.execution.order_ledger import OrderLedger
+    from sibyl.ipc.bridge import ProductionIPCWriteRefused
     from sibyl.trading.festina import ConvictionScore
     from sibyl.trading.festina.allocator import AllocatorConfig, ConvictionAllocator
     from sibyl.trading.festina.executor import (
@@ -2066,6 +2067,13 @@ async def _execute_async(
                 # age is unknown. "" is the honest answer and fails closed.
                 run_at=run_at if isinstance(run_at, datetime) else None,
             )
+        except ProductionIPCWriteRefused:
+            # The test-isolation seal must never be fail-quiet (#2249). This
+            # except chain makes a failed IPC write non-fatal for a real
+            # operator run; letting it swallow the seal would let a test drive
+            # this publisher, be refused, and still report success — which is
+            # how the original clobber went unnoticed.
+            raise
         except Exception as exc:  # noqa: BLE001 — IPC write is best-effort
             console.print(f"[yellow]festina_conviction IPC write failed (non-fatal): {exc}[/]")
 

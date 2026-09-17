@@ -47,23 +47,35 @@ name = "csp"
 # Csp_strategy.default_config verbatim, and the block above described the
 # numbers in prose while configuring none of them.
 #
-# Available keys (compiled defaults in parentheses):
+# Available keys (compiled defaults in parentheses).  This list is EXACTLY the
+# set of gates csp_strategy.ml actually applies -- an unknown key here is
+# ignored, and a malformed or non-finite value refuses the load rather than
+# silently reverting to the default.
 #   iv_rank_min           (50.0)   premium richness floor
 #   conviction_min        (0.60)   festina_conviction[ticker].composite floor
 #   delta_target          (0.25)   target |delta| for the chosen put
-#   target_dte_days       (45)   max_dte_days (60)   min_dte_days (21)
-#   profit_target_pct     (0.50)
 #   max_positions         (5)      concurrent CSPs
-#   max_portfolio_pct     (0.05)
-#   min_premium_cents     (75)
+#   min_premium_cents     (75)     premium floor per contract
 #   max_csp_per_sector    (2)      prevents the AXON/VRSK/ZTS pattern where
 #                                  3 healthcare names blow up together on IV
 #                                  expansion
-#   festina_max_age_hours (168.0)  conviction IPC staleness limit
+#   festina_max_age_hours (168.0)  conviction IPC staleness limit, applied to
+#                                  BOTH the write stamp and the allocation's own
+#                                  run_at.  NOTE: 168h is exactly the weekly
+#                                  Festina cadence, so a late or skipped run
+#                                  opens a fail-closed window; raising it is an
+#                                  operator call, and the refusal is now loud
+#                                  (`csp_festina_ipc_rejected` at Warn).
 #   require_festina       (true)   false reverts to pre-ADR-002 autonomous
 #                                  behaviour, which lost $1,620 on healthcare
 #                                  CSPs 2026-04-15/18 -- do not.
 #   earnings_premium_mult (1.5)
+#
+# NOT configurable, because csp_strategy.ml does not enforce them: DTE window
+# (target/min/max_dte_days), profit_target_pct, max_portfolio_pct.  There is no
+# DTE filter in the candidate fold at all.  A key for them would configure
+# nothing -- which is the #2249 defect -- so they are deliberately absent until
+# they are enforced.
 #
 # OPERATOR DECISION OUTSTANDING (#2249 defect 2): conviction_min = 0.60 sits
 # ABOVE the whole measured composite distribution -- 4 of 8,784 ticker-runs have

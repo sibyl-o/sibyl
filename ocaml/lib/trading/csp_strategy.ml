@@ -18,12 +18,12 @@ type config =
   { iv_rank_min : float          (** Min IV rank, default 50.0 *)
   ; conviction_min : float       (** Min Festina composite to sell CSP, default 0.60 *)
   ; delta_target : float         (** Target put delta (absolute), default 0.25 *)
-  ; target_dte_days : int        (** Target DTE, default 45 *)
-  ; max_dte_days : int           (** Max DTE, default 60 *)
-  ; min_dte_days : int           (** Min DTE, default 21 *)
-  ; profit_target_pct : float    (** Take profit at this %, default 0.50 *)
+  ; target_dte_days : int        (** NOT ENFORCED — see the note below. Default 45 *)
+  ; max_dte_days : int           (** NOT ENFORCED — see the note below. Default 60 *)
+  ; min_dte_days : int           (** NOT ENFORCED — see the note below. Default 21 *)
+  ; profit_target_pct : float    (** NOT ENFORCED here — default 0.50 *)
   ; max_positions : int          (** Max concurrent CSPs, default 5 *)
-  ; max_portfolio_pct : float    (** Max % of portfolio per CSP, default 0.05 *)
+  ; max_portfolio_pct : float    (** NOT ENFORCED here — default 0.05 *)
   ; min_premium_cents : int      (** Min premium per contract, default 75 *)
   ; max_csp_per_sector : int     (** Max concurrent CSPs per GICS sector, default 2 *)
   ; festina_max_age_hours : float (** Conviction IPC staleness threshold, default 168.0 (1wk) *)
@@ -32,6 +32,16 @@ type config =
                                       date falls inside the put's tenor — event-risk widening
                                       (ADR-018 P1). Default 1.5; set 1.0 to disable. *)
   }
+
+(* NOT ENFORCED (audited 2026-09-17, #2249): [target_dte_days],
+   [max_dte_days], [min_dte_days], [profit_target_pct] and [max_portfolio_pct]
+   appear on this record and nowhere in [create_strategy].  The candidate fold
+   filters on contract type, the delta band and [bid > 0.30] only — there is no
+   DTE window at all, so the header's "DTE: 30-45 days" is aspiration, not
+   behaviour, and this strategy will sell a 2-DTE or a 400-DTE put.  They are
+   deliberately NOT exposed in [Schema.csp_config]: shipping a TOML key that
+   configures nothing is the bug #2249 is about.  Enforce them and expose them
+   in the same change. *)
 
 let default_config =
   { iv_rank_min = 50.0
@@ -72,12 +82,16 @@ let config_of_schema (schema : Sibyl_config.Schema.t) (base : config) : config =
     { iv_rank_min = v o.iv_rank_min ~default:base.iv_rank_min
     ; conviction_min = v o.conviction_min ~default:base.conviction_min
     ; delta_target = v o.delta_target ~default:base.delta_target
-    ; target_dte_days = v o.target_dte_days ~default:base.target_dte_days
-    ; max_dte_days = v o.max_dte_days ~default:base.max_dte_days
-    ; min_dte_days = v o.min_dte_days ~default:base.min_dte_days
-    ; profit_target_pct = v o.profit_target_pct ~default:base.profit_target_pct
+    (* target/min/max_dte_days, profit_target_pct and max_portfolio_pct are
+       NOT overridable: [on_tick] never reads them (there is no DTE filter in
+       the candidate fold), so a TOML key for them would do nothing.  See the
+       [Schema.csp_config] comment. *)
+    ; target_dte_days = base.target_dte_days
+    ; max_dte_days = base.max_dte_days
+    ; min_dte_days = base.min_dte_days
+    ; profit_target_pct = base.profit_target_pct
     ; max_positions = v o.max_positions ~default:base.max_positions
-    ; max_portfolio_pct = v o.max_portfolio_pct ~default:base.max_portfolio_pct
+    ; max_portfolio_pct = base.max_portfolio_pct
     ; min_premium_cents = v o.min_premium_cents ~default:base.min_premium_cents
     ; max_csp_per_sector = v o.max_csp_per_sector ~default:base.max_csp_per_sector
     ; festina_max_age_hours =
@@ -297,6 +311,23 @@ let create_strategy ~(config : config) ?logger
              ; "conviction_min", `Float config.conviction_min
              ; "iv_rank_min", `Float config.iv_rank_min
              ; "min_premium_cents", `Int config.min_premium_cents
+             ]
+       | None -> ());
+      (* A rejected conviction IPC skips the candidate loop entirely, so
+         [considered] is 0 and [gate_that_rejected_everything] can never name a
+         gate — meaning the Warn above structurally CANNOT fire on the failure
+         class that motivated all of this (#2249's clobbered file).  Warn on it
+         explicitly.  Not for [max_positions reached], which is a healthy book
+         and would page every 60 seconds. *)
+      (match festina_reject_reason with
+       | Some reason ->
+         Log.log_event logger ~level:Warn ~event:"csp_festina_ipc_rejected"
+           ~fields:
+             [ "strategy", `String "csp_wheel"
+             ; "reason", `String reason
+             ; "festina_run_id", `Int festina_run_id
+             ; "require_festina", `Bool config.require_festina
+             ; "festina_max_age_hours", `Float config.festina_max_age_hours
              ]
        | None -> ());
       if considered = 0 && Option.is_none skipped then

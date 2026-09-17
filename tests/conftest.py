@@ -11,9 +11,12 @@ setdefault.
 Override SIBYL_TEST_MODE with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
 """
 
+import atexit
 import logging
 import os
+import shutil
 import sys
+import tempfile
 import threading
 import time
 
@@ -21,6 +24,28 @@ import pytest
 
 os.environ.setdefault("SIBYL_TEST_MODE", "1")
 os.environ.setdefault("SIBYL_AUTH_DISABLED", "1")
+
+# ---------------------------------------------------------------------------
+# DX IPC isolation, part 1 of 2 (#2249) — see `_isolate_dx_ipc` below for the
+# incident. This half runs at conftest IMPORT time, which is earlier than any
+# fixture, and puts the redirect in the ENVIRONMENT, which is the only channel
+# that survives fork/exec.
+#
+# Both matter. A function-scoped fixture is not active during collection or
+# inside a session/module-scoped fixture, and `PYTEST_CURRENT_TEST` is unset in
+# those phases too. And monkeypatching cannot reach a child process: 135 test
+# files import `subprocess`, and `tests/unit/test_sibyl_main.py` runs
+# `python -m sibyl ...` — a child that inherits PYTEST_CURRENT_TEST but has no
+# pytest in sys.modules and none of the parent's patches, so before this it
+# would have resolved the production IPC path and run `cleanup_stale()` on it.
+#
+# `DXBridge` consults this var ONLY when the default it resolved is the
+# production path, so the per-test redirect below still wins in-process; and it
+# treats the var's presence as "this is a test process", so an explicit
+# production path is refused in a child too.
+_DX_IPC_TEST_DIR = tempfile.mkdtemp(prefix="sibyl-dx-pytest-")
+os.environ.setdefault("SIBYL_IPC_TEST_DIR", _DX_IPC_TEST_DIR)
+atexit.register(shutil.rmtree, _DX_IPC_TEST_DIR, True)
 
 # Force every native thread pool to one thread — *assignment, not setdefault*.
 # The unit suite runs under pytest-xdist `-n 4` (pyproject addopts), and the
@@ -217,12 +242,15 @@ def _isolate_dx_ipc(monkeypatch, tmp_path_factory):
     the only tests that CAN write production as the only ones unprotected (the
     same reasoning as ``_neutralize_operational_flags``).
 
-    This fixture is the ergonomics layer: it keeps tests that legitimately
-    construct a default bridge working, on a per-test temp dir. The fail-closed
-    seal is ``DXBridge.__init__`` itself, which raises
-    ``ProductionIPCWriteRefused`` when a test resolves to the production path —
-    so neutering this fixture turns tests RED rather than turning production
-    writes back on.
+    This fixture is part 2 of 2 and is the ergonomics layer: it gives each test
+    its own IPC directory. Part 1 is the ``SIBYL_IPC_TEST_DIR`` export at the
+    top of this file, which covers collection, session-scoped fixtures and
+    child processes — everything a function-scoped monkeypatch cannot reach.
+
+    Neither is the guarantee. The fail-closed seal is ``DXBridge.__init__``
+    itself, which raises ``ProductionIPCWriteRefused`` when a test process
+    resolves to the production path — so neutering this fixture turns tests RED
+    rather than turning production writes back on.
     """
     ipc_dir = tmp_path_factory.mktemp("dx-ipc")
     monkeypatch.setattr("sibyl.ipc.bridge.DEFAULT_BASE_DIR", str(ipc_dir))

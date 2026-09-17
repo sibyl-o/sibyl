@@ -233,17 +233,20 @@ type edge_harvester_config =
     — which documents the gates in prose, including "composite >=
     conviction_min=0.60" — configured NOTHING.  The file even told the operator
     to "set require_festina=false in csp_strategy.default_config", i.e. to edit
-    OCaml source and rebuild, because there was no other way to reach it. *)
+    OCaml source and rebuild, because there was no other way to reach it.
+
+    DELIBERATELY ABSENT: [target_dte_days], [max_dte_days], [min_dte_days],
+    [profit_target_pct] and [max_portfolio_pct].  Those fields exist on
+    [Csp_strategy.config] but [Csp_strategy.create_strategy] never reads them —
+    there is no DTE filter in the candidate fold at all.  Exposing them here
+    would ship five knobs that do nothing, which is the exact bug this record
+    exists to fix for [conviction_min].  They are tracked separately; when the
+    DTE window is actually enforced, add them here in the same commit. *)
 type csp_config =
   { iv_rank_min : float option
   ; conviction_min : float option
   ; delta_target : float option
-  ; target_dte_days : int option
-  ; max_dte_days : int option
-  ; min_dte_days : int option
-  ; profit_target_pct : float option
   ; max_positions : int option
-  ; max_portfolio_pct : float option
   ; min_premium_cents : int option
   ; max_csp_per_sector : int option
   ; festina_max_age_hours : float option

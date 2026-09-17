@@ -24,11 +24,14 @@ the first half would also pass if the writer had been silently skipped.
 
 from __future__ import annotations
 
+import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
+import sibyl.ipc.bridge as bridge_mod
 from sibyl.constants import IPC_BASE_DIR
 from sibyl.ipc.bridge import DXBridge, ProductionIPCWriteRefused
 
@@ -46,11 +49,34 @@ def _snapshot(path: Path) -> tuple[bool, int, bytes]:
     return (True, st.st_mtime_ns, path.read_bytes())
 
 
+def _production_listing() -> list[tuple[str, int]]:
+    """Every name in the production IPC dir with its mtime, or [] if absent.
+
+    Used to prove the seal fires BEFORE any filesystem mutation. ``__init__``
+    does ``mkdir``/``chmod``/``cleanup_stale()`` after the guard, and
+    ``cleanup_stale`` deletes peer files — so "it raised" is not by itself
+    proof that nothing happened.
+    """
+    try:
+        return sorted((p.name, p.stat().st_mtime_ns) for p in Path(IPC_BASE_DIR).iterdir())
+    except FileNotFoundError:
+        return []
+
+
 class TestDXBridgeRefusesProduction:
     def test_explicit_production_dir_is_refused(self):
-        """The seal lives in the callee, so no amount of patching routes past it."""
+        """The seal lives in the callee, so no amount of patching routes past it.
+
+        Also pins that it runs before the constructor touches the filesystem:
+        moving ``cleanup_stale()`` above the guard would delete peer IPC files
+        and then raise, which a bare ``pytest.raises`` would call a pass.
+        """
+        before = _production_listing()
         with pytest.raises(ProductionIPCWriteRefused):
             DXBridge(IPC_BASE_DIR)
+        assert _production_listing() == before, (
+            "the constructor mutated the production IPC directory before raising"
+        )
 
     def test_trailing_slash_form_is_refused(self):
         """``DXBridgeConfig.base_dir`` defaults to ``IPC_BASE_DIR + "/"``, so the
@@ -69,10 +95,104 @@ class TestDXBridgeRefusesProduction:
         bridge = DXBridge(str(tmp_path / "ipc"))
         assert bridge.base_dir == tmp_path / "ipc"
 
-    def test_a_sibling_of_production_is_allowed(self):
-        """``/tmp/sibyl-dx-test`` is not ``/tmp/sibyl-dx`` — no prefix matching."""
-        bridge = DXBridge(IPC_BASE_DIR + "-test-2249")
-        assert bridge.base_dir == Path(IPC_BASE_DIR + "-test-2249")
+    def test_a_sibling_of_production_is_allowed(self, tmp_path):
+        """A path that merely has the production dir as a PREFIX is allowed —
+        the guard compares whole realpaths, not string prefixes."""
+        sibling = tmp_path / (Path(IPC_BASE_DIR).name + "-sibling")
+        bridge = DXBridge(str(sibling))
+        assert bridge.base_dir == sibling
+
+
+class TestTestProcessDetection:
+    """``_in_test_process`` decides whether the seal arms at all, so each of its
+    branches needs its own assertion — every test in this file runs with all
+    signals true at once, which would leave ``and``/``or`` mutations alive."""
+
+    def test_env_marker_alone_is_enough(self, monkeypatch):
+        """The marker is how a CHILD process knows: it crosses exec, and pytest
+        is not in a child's ``sys.modules``."""
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv(bridge_mod.TEST_IPC_DIR_ENV, "/tmp/whatever")
+        assert bridge_mod._in_test_process() is True
+
+    def test_pytest_current_test_alone_is_not_enough(self, monkeypatch):
+        """A live daemon can inherit ``PYTEST_CURRENT_TEST`` from a
+        dispatch-worker environment; that must not arm the seal on its own."""
+        monkeypatch.delenv(bridge_mod.TEST_IPC_DIR_ENV, raising=False)
+        monkeypatch.setenv("PYTEST_CURRENT_TEST", "some::test (call)")
+        monkeypatch.setitem(sys.modules, "pytest", None)
+        monkeypatch.delitem(sys.modules, "pytest")
+        assert bridge_mod._in_test_process() is False
+
+    def test_both_pytest_signals_together_are_enough(self, monkeypatch):
+        monkeypatch.delenv(bridge_mod.TEST_IPC_DIR_ENV, raising=False)
+        monkeypatch.setenv("PYTEST_CURRENT_TEST", "some::test (call)")
+        assert "pytest" in sys.modules
+        assert bridge_mod._in_test_process() is True
+
+    def test_no_signal_at_all_is_production(self, monkeypatch):
+        monkeypatch.delenv(bridge_mod.TEST_IPC_DIR_ENV, raising=False)
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        assert bridge_mod._in_test_process() is False
+
+
+class TestChildProcessIsolation:
+    """The conftest's monkeypatch cannot cross ``exec``. 135 test files import
+    ``subprocess`` and ``tests/unit/test_sibyl_main.py`` runs ``python -m
+    sibyl``, so a child resolving the production default is a live risk."""
+
+    def test_a_subprocess_inherits_the_redirect(self):
+        """Measured, not asserted: spawn a real child with only the inherited
+        environment and read back where its no-argument bridge landed."""
+        import subprocess
+
+        code = (
+            "import json,sys;"
+            "from sibyl.ipc.bridge import DXBridge;"
+            "print(json.dumps(str(DXBridge().base_dir)))"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        landed = json.loads(out.stdout.strip())
+        assert os.path.realpath(landed) != os.path.realpath(IPC_BASE_DIR), (
+            f"a child process of this test resolved the production IPC dir: {landed}"
+        )
+        assert os.path.realpath(landed) == os.path.realpath(os.environ[bridge_mod.TEST_IPC_DIR_ENV])
+
+    def test_a_subprocess_naming_production_explicitly_is_refused(self):
+        """The redirect only covers the default. A child that names the
+        production path must still be refused — the marker tells it that it is
+        a descendant of a test even though pytest is not in its sys.modules."""
+        import subprocess
+
+        code = (
+            "from sibyl.constants import IPC_BASE_DIR;"
+            "from sibyl.ipc.bridge import DXBridge, ProductionIPCWriteRefused;"
+            "import sys;"
+            "sys.exit(0) if _raised() else sys.exit(1)"
+        )
+        helper = (
+            "def _raised():\n"
+            "    from sibyl.constants import IPC_BASE_DIR\n"
+            "    from sibyl.ipc.bridge import DXBridge, ProductionIPCWriteRefused\n"
+            "    try:\n"
+            "        DXBridge(IPC_BASE_DIR)\n"
+            "    except ProductionIPCWriteRefused:\n"
+            "        return True\n"
+            "    return False\n"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", helper + code],
+            capture_output=True,
+            text=True,
+        )
+        assert out.returncode == 0, (
+            f"a child process was allowed to open the production IPC dir: {out.stderr}"
+        )
 
 
 class TestDefaultBridgeIsIsolated:
@@ -148,7 +268,37 @@ class TestFestinaPublisherCannotTouchProduction:
         # Half 2: the publisher actually ran (otherwise half 1 is vacuous).
         isolated = Path(_isolate_dx_ipc) / "festina_conviction.json"
         assert isolated.exists(), "the publisher never wrote anywhere — half 1 above proves nothing"
-        assert '"ticker":"AAPL"' in isolated.read_text()
+        payload = json.loads(isolated.read_text())
+        assert payload["tickers"][0]["ticker"] == "AAPL"
+        # And the honest-empty-string half of the staleness fix: a caller that
+        # cannot name the allocation's time must write "", which the OCaml
+        # reader treats as stale. Substituting `now()` here would hand the
+        # reader a fresh-looking stamp for an allocation of unknown age — the
+        # exact blindness #2249 closed, re-opened one line up.
+        assert payload["run_at"] == "", (
+            "an unknown run_at must serialize as the empty string, not a fallback clock"
+        )
+
+    def test_a_known_run_at_is_stamped_from_the_allocation_not_the_clock(self, _isolate_dx_ipc):
+        from datetime import UTC, datetime
+
+        from sibyl.cli.festina_cli import _publish_festina_conviction_ipc
+
+        allocation_time = datetime(2026, 5, 5, 12, 0, 0, tzinfo=UTC)
+        _publish_festina_conviction_ipc(
+            run_id=9,
+            scores={},
+            engine_verdicts={},
+            operator_override={},
+            target_weights={"AAPL": 0.05},
+            run_at=allocation_time,
+        )
+        payload = json.loads((Path(_isolate_dx_ipc) / "festina_conviction.json").read_text())
+        assert payload["run_at"] == "2026-05-05T12:00:00.000000Z"
+        assert payload["updated_at"] != payload["run_at"], (
+            "the write clock and the allocation clock must be independent — a "
+            "writer that copies one into the other re-creates the blind spot"
+        )
 
 
 class TestFestinaExecuteCliCannotTouchProduction:

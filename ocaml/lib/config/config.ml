@@ -1017,7 +1017,23 @@ let load (path : string) : Schema.t =
            | None ->
              failwith (sprintf "config [csp] %s = %S is not a valid %s" key s kind))
       in
-      let f key = parse_opt key ~of_string:Float.of_string ~kind:"float" in
+      (* `Float.of_string` HAPPILY accepts "nan" and "inf", and neither is
+         malformed, so the refuse-bad-values branch above waves them through.
+         Either one silently disables the gate it configures: `x < nan` and
+         `x > inf` are both false, so `festina_max_age_hours = inf` turns off
+         the entire staleness guard and `iv_rank_min = nan` passes every name.
+         A gate you can disable with one word nobody reads is the bug class
+         this section exists to close. *)
+      let f key =
+        match parse_opt key ~of_string:Float.of_string ~kind:"float" with
+        | Some v when not (Float.is_finite v) ->
+          failwith
+            (sprintf
+               "config [csp] %s = %g is not finite — nan/inf silently disable the \
+                gate they configure"
+               key v)
+        | other -> other
+      in
       let i key = parse_opt key ~of_string:Int.of_string ~kind:"int" in
       let b key = parse_opt key ~of_string:Bool.of_string ~kind:"bool" in
       Some
@@ -1025,12 +1041,7 @@ let load (path : string) : Schema.t =
           { iv_rank_min = f "iv_rank_min"
           ; conviction_min = f "conviction_min"
           ; delta_target = f "delta_target"
-          ; target_dte_days = i "target_dte_days"
-          ; max_dte_days = i "max_dte_days"
-          ; min_dte_days = i "min_dte_days"
-          ; profit_target_pct = f "profit_target_pct"
           ; max_positions = i "max_positions"
-          ; max_portfolio_pct = f "max_portfolio_pct"
           ; min_premium_cents = i "min_premium_cents"
           ; max_csp_per_sector = i "max_csp_per_sector"
           ; festina_max_age_hours = f "festina_max_age_hours"

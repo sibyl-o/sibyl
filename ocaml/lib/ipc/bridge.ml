@@ -613,18 +613,29 @@ let read_realized_tail (t : t) : (string * (float * float)) list =
 
 (** Read Festina's HOLD/WATCH conviction set.  Returns Ok None if the file
     is missing (Python hasn't run a Festina execute yet).  Strategies should
-    also check the age of the returned queue via [festina_conviction_stale_p]
+    also check the age of the returned queue via
+    [festina_conviction_staleness_reason]
     before trusting the contents. *)
 let read_festina_conviction t =
   read_json
     ~path:(path_of t "festina_conviction.json")
     ~of_yojson:Message.festina_conviction_queue_of_yojson
 
-(** Age of an ISO 8601 UTC stamp in seconds.  [None] when it will not parse. *)
+(** How far in the FUTURE a stamp may sit before we stop believing it.  Small
+    clock skew between the writer's host and the engine's is ordinary; a stamp
+    minutes ahead is not.  Without this, a future-dated stamp gives a NEGATIVE
+    age, which is never [> max_age_s], so the file reads "fresh" forever — the
+    staleness guard disabled by one bad clock (or one writer that wanted it
+    disabled). *)
+let max_clock_skew_s = 300.0
+
+(** Age of an ISO 8601 UTC stamp in seconds.  [None] when it will not parse, or
+    when it is further in the future than [max_clock_skew_s]. *)
 let iso8601_age_s (stamp : string) : float option =
   try
     let t = Time_float.of_string_with_utc_offset stamp in
-    Some (Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) t))
+    let age = Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) t) in
+    if Float.(age < -.max_clock_skew_s) then None else Some age
   with _ -> None
 
 (** Why a festina_conviction queue is unusable, or [None] when it is fresh.
@@ -647,7 +658,7 @@ let festina_conviction_staleness_reason (q : Message.festina_conviction_queue)
     ~(max_age_hours : float) : string option =
   let max_age_s = max_age_hours *. 3600.0 in
   match iso8601_age_s q.updated_at with
-  | None -> Some (sprintf "updated_at unparseable (%S)" q.updated_at)
+  | None -> Some (sprintf "updated_at unparseable or future-dated (%S)" q.updated_at)
   | Some write_age_s when Float.(write_age_s > max_age_s) ->
     Some (sprintf "write is %.1fh old (limit %.1fh)" (write_age_s /. 3600.0) max_age_hours)
   | Some _ ->
@@ -659,18 +670,21 @@ let festina_conviction_staleness_reason (q : Message.festina_conviction_queue)
            q.run_id)
     else
       (match iso8601_age_s q.run_at with
-       | None -> Some (sprintf "run_at unparseable (%S)" q.run_at)
+       | None -> Some (sprintf "run_at unparseable or future-dated (%S)" q.run_at)
        | Some alloc_age_s when Float.(alloc_age_s > max_age_s) ->
          Some
            (sprintf "allocation run_id=%d is %.1fh old (limit %.1fh)"
               q.run_id (alloc_age_s /. 3600.0) max_age_hours)
        | Some _ -> None)
 
-(** Return true when the festina_conviction queue must not be trusted.
-    See [festina_conviction_staleness_reason] for the two clocks it checks. *)
-let festina_conviction_stale_p (q : Message.festina_conviction_queue)
-    ~(max_age_hours : float) : bool =
-  Option.is_some (festina_conviction_staleness_reason q ~max_age_hours)
+(* There is deliberately NO boolean `festina_conviction_stale_p` wrapper any
+   more. The old one returned a bare bool and had exactly one caller, which
+   threw the reason away — so a refusal was indistinguishable from an absent
+   file in every log (#2249's third defect). Callers take the reason and put it
+   in the event; a bool wrapper would let the next caller drop it again. It was
+   also, briefly, uncallable dead code that the doc comments still pointed at,
+   which a mutation test caught: mutating its body to `false` left every test
+   green because nothing called it. *)
 
 (* ── Unix domain socket for push-based leader signals ── *)
 

@@ -72,16 +72,35 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_DIR = IPC_BASE_DIR
 
+#: Set by ``tests/conftest.py`` at IMPORT time to a session-scoped temp dir.
+#: It exists because the other two signals do not cross ``exec``: a test that
+#: shells out (135 test files import ``subprocess``; ``tests/unit/test_sibyl_main.py``
+#: runs ``python -m sibyl ...``) produces a child that inherits
+#: ``PYTEST_CURRENT_TEST`` but has no pytest in ``sys.modules`` and none of the
+#: parent's monkeypatching. An environment variable is the only thing a child
+#: inherits, so it carries both the redirect and the "this is a test process"
+#: fact. It is set only by the pytest process and its descendants and does not
+#: outlive them, so a systemd daemon (which gets its env from
+#: ``/etc/sibyl/env``) never sees it.
+TEST_IPC_DIR_ENV = "SIBYL_IPC_TEST_DIR"
 
-def _under_pytest() -> bool:
-    """True only inside a real pytest run.
 
-    BOTH conditions are load-bearing, matching ``sibyl.db._under_pytest``:
-    ``PYTEST_CURRENT_TEST`` alone can leak into a live daemon whose unit
-    inherited a dispatch-worker environment, and ``"pytest" in sys.modules``
-    alone is true for any process that merely imported pytest. Only the
-    conjunction means "a test is executing right now".
+def _in_test_process() -> bool:
+    """True inside a pytest run OR any process a pytest run spawned.
+
+    Two independent signals, either of which is sufficient:
+
+    * ``TEST_IPC_DIR_ENV`` — set by the root conftest at import time, so it is
+      live during collection (before any fixture) and is inherited across
+      ``fork``/``exec``.
+    * ``PYTEST_CURRENT_TEST`` AND ``"pytest" in sys.modules`` — the codebase's
+      existing idiom (``sibyl.db._under_pytest``). Both conjuncts are
+      load-bearing there: the env var alone can leak into a live daemon whose
+      unit inherited a dispatch-worker environment, and ``sys.modules`` alone
+      is true for any process that merely imported pytest.
     """
+    if os.environ.get(TEST_IPC_DIR_ENV):
+        return True
     return bool(os.environ.get("PYTEST_CURRENT_TEST") and "pytest" in sys.modules)
 
 
@@ -165,17 +184,28 @@ class DXBridge:
         # redirect it (#2249).
         if base_dir is None:
             base_dir = DEFAULT_BASE_DIR
+            # Last-resort redirect for a process the conftest's monkeypatch
+            # cannot reach — a subprocess a test spawned. Only consulted when
+            # the resolved default IS production, so the per-test
+            # DEFAULT_BASE_DIR patch still wins in-process.
+            if _is_production_ipc_dir(base_dir):
+                redirect = os.environ.get(TEST_IPC_DIR_ENV)
+                if redirect:
+                    base_dir = redirect
         # Fail closed: a test process must never open the production IPC dir.
         # This is the only layer a test cannot bypass — the conftest fixture
         # below it is ergonomics, this is the seal. See
-        # ProductionIPCWriteRefused for the incident.
-        if _under_pytest() and _is_production_ipc_dir(base_dir):
+        # ProductionIPCWriteRefused for the incident. It runs BEFORE any
+        # filesystem mutation (mkdir/chmod/cleanup_stale) on purpose:
+        # constructing a bridge is itself destructive.
+        if _in_test_process() and _is_production_ipc_dir(base_dir):
             raise ProductionIPCWriteRefused(
                 f"refusing to open the production IPC directory {base_dir!r} from a "
-                "test process (#2249: a unit test clobbered the live Festina "
-                "conviction IPC on the CI host). Pass an explicit base_dir under "
-                "tmp_path, or rely on the autouse `_isolate_dx_ipc` fixture in "
-                "tests/conftest.py which redirects the default."
+                "test process or one it spawned (#2249: a unit test clobbered the "
+                "live Festina conviction IPC on the CI host). Pass an explicit "
+                "base_dir under tmp_path, or rely on the autouse `_isolate_dx_ipc` "
+                f"fixture in tests/conftest.py, which redirects the default and "
+                f"exports ${TEST_IPC_DIR_ENV} for child processes."
             )
         self.base_dir = Path(base_dir)
         self.source = "sibyl"

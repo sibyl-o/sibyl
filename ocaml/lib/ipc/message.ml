@@ -322,7 +322,7 @@ type festina_conviction_queue =
           allocation inside it, which is how a 2026-05-05 [run_id=9] queue sat
           behind a 168h staleness guard while the newest run was 102 (#2249).
           [""] means the writer did not know, and every reader must treat that
-          as stale — see [Bridge.festina_conviction_stale_p]. Defaulted rather
+          as stale — see [Bridge.festina_conviction_staleness_reason]. Defaulted
           than required so a queue written by the previous Python release still
           parses, and lands on the fail-closed branch instead of a parse error
           that reads like "no IPC at all". *)
