@@ -28,6 +28,7 @@ after.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -103,6 +104,7 @@ def _boot(
     unrealized_pnl_cents: int = 0,
     initial_equity_cents: int = MLB_BANKROLL,
     paper: bool = True,
+    caplog: pytest.LogCaptureFixture | None = None,
 ) -> tuple[PnLTracker, RiskManager, DrawdownMonitor]:
     """Drive the REAL ``_restore_checkpoint`` over a real checkpoint file."""
     # Neither ledger leg may fire: both reach PG, and neither is what is under test.
@@ -135,6 +137,8 @@ def _boot(
         domain="mlb",
     )
     monitor = DrawdownMonitor(initial_equity_cents=initial_equity_cents)
+    if caplog is not None:
+        caplog.set_level(logging.CRITICAL, logger="sibyl.cli.factory")
     tracker, _registry = _restore_checkpoint(
         trader_config,
         PnLTracker(initial_equity_cents=initial_equity_cents),
@@ -154,7 +158,7 @@ def _boot(
 
 class TestMultiDayBleedTripsTheDrawdownGate:
     def test_the_2026_09_13_boot_halts_instead_of_rebasing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         """2026-09-13T00:07:52 on sibyl-paper-mlb, replayed.
 
@@ -187,8 +191,16 @@ class TestMultiDayBleedTripsTheDrawdownGate:
                 "last_day_equity": 3085,
             },
             realized_pnl_cents=1684 - MLB_BANKROLL,
+            caplog=caplog,
         )
         ks = risk_mgr.kill_switch
+
+        # The REFUSAL branch is what ran — not the rebase branch reaching the
+        # same end state by another route.
+        assert any(
+            "Checkpoint baseline desync REFUSED (would_loosen)" in r.getMessage()
+            for r in caplog.records
+        ), [r.getMessage() for r in caplog.records]
 
         # The high-water mark survived the boot.
         assert ks.status()["peak_equity_cents"] == 3085
@@ -343,6 +355,11 @@ class TestALatchedHaltIsNeverCleared:
         assert ks.last_trigger_reason == "drawdown"
         assert ks.status()["peak_equity_cents"] == 4029
         assert monitor.max_drawdown_pct >= 0.1055
+        # A latched kill switch does not adopt the ledger (update_equity
+        # early-returns), so the monitor must not adopt it either — otherwise
+        # the two gates sit on different scales.
+        assert ks.status()["current_equity_cents"] == 3604
+        assert monitor.current_equity_cents == 3604
 
     def test_the_primitive_itself_refuses_while_latched(self) -> None:
         """Not only the plan — the KillSwitch method refuses too."""
@@ -441,9 +458,10 @@ class TestAGenuineDesyncStillBehavesSanely:
         """The case the guard was written for, in the only direction that is safe.
 
         A fold that RECOVERS equity the snapshot lost track of: the peak is
-        held, nothing measured gets smaller, and the stale day key (2026-06-04)
-        has rolled, so the day anchor legitimately re-anchors to the ledger.
-        No phantom trip.
+        held and nothing measured gets smaller. The day anchor ends on the
+        ledger, but the REBASE does not put it there — the boot-time
+        ``update_equity`` does, after checking the recovered equity against the
+        old anchor and finding a +57% day. No phantom trip.
         """
         _tracker, risk_mgr, monitor = _boot(
             tmp_path,
@@ -519,6 +537,76 @@ class TestAGenuineDesyncStillBehavesSanely:
         # 6% against a 5% budget, and the drawdown gate (10%) cannot see it.
         assert ks.is_triggered is True
         assert ks.last_trigger_reason == "daily_loss"
+
+    def test_an_upward_rebase_across_a_day_roll_still_trips_the_daily_gate(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Round-2 panel finding, 4 of 5 legs; reproduced before it was fixed.
+
+        Same numbers as the same-day case, but the checkpoint's day key is
+        YESTERDAY — the ordinary "written last night, restarted this morning"
+        boot. Round one's fix ("re-anchor only when the day rolls") copied the
+        second half of ``update_equity``'s roll without the first: it moved the
+        anchor, so the boot-time check that follows measured 0%.
+
+            desynced boot (apply + rolled): day_start=94000 trip=None
+            clean boot    (same truth)    : day_start=100000 trip=daily_loss
+
+        The desynced boot was strictly MORE permissive than a clean boot of the
+        identical economic state. The roll now belongs to ``update_equity``
+        alone, which checks the old anchor first.
+        """
+        _tracker, risk_mgr, _monitor = _boot(
+            tmp_path,
+            monkeypatch,
+            kill_switch={
+                "triggered": False,
+                "trigger_reason": None,
+                "peak_equity_cents": 100_000,
+                "current_equity_cents": 90_000,  # stale-low snapshot
+                "day_start_equity_cents": 100_000,  # opened YESTERDAY at $1,000
+                "current_day": "2026-09-16@KALSHI_ET",  # a past day — it rolled
+                "consecutive_errors": 0,
+            },
+            drawdown={
+                "peak_equity_cents": 100_000,
+                "current_equity_cents": 90_000,
+                "max_drawdown_pct": 0.10,
+                "last_day_equity": 100_000,
+            },
+            initial_equity_cents=100_000,
+            realized_pnl_cents=94_000 - 100_000,  # ledger $940 — UPWARD desync
+        )
+        ks = risk_mgr.kill_switch
+        assert ks.is_triggered is True
+        assert ks.last_trigger_reason == "daily_loss", "the overnight gap was absorbed"
+        # -6% measured against the OLD anchor, which the rebase must not move.
+        assert ks.status()["day_start_equity_cents"] == 100_000
+
+    def test_a_rebase_leaves_the_day_anchor_entirely_alone(self) -> None:
+        """The primitive touches neither half of the day anchor, on any day."""
+        for stored_day in ("2026-09-16@KALSHI_ET", None):
+            ks = KillSwitch(
+                initial_equity_cents=100_000,
+                config=KillSwitchConfig(max_daily_loss_pct=MLB_MAX_DAILY_LOSS_PCT),
+                domain="mlb",
+            )
+            ks.restore_state(
+                {
+                    "triggered": False,
+                    "peak_equity_cents": 100_000,
+                    "current_equity_cents": 90_000,
+                    "day_start_equity_cents": 100_000,
+                    **({"current_day": stored_day} if stored_day else {}),
+                }
+            )
+            before_day = ks.snapshot_state()["current_day"]
+            assert (
+                ks.rebase_baseline_scale(current_equity_cents=94_000, peak_equity_cents=100_000)
+                is True
+            )
+            assert ks.status()["day_start_equity_cents"] == 100_000
+            assert ks.snapshot_state()["current_day"] == before_day
 
     def test_the_apply_path_actually_rebases_the_drawdown_monitor(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -758,8 +846,10 @@ class TestPrimitivesAreMonotone:
             is True
         )
         assert ks.status()["peak_equity_cents"] == max(3085, proposed_peak)
-        # The constructor already stamped TODAY, so no roll happened and the
-        # loss budget keeps its anchor (panel finding, 5/5 legs).
+        # The primitive adopts current equity itself — the caller's later
+        # update_equity must not be what makes this true.
+        assert ks.status()["current_equity_cents"] == 1684
+        # The day anchor is not the rebase's to move, on any day.
         assert ks.status()["day_start_equity_cents"] == 3085
 
     def test_kill_switch_rebase_keeps_the_book_basis_day_key(self) -> None:

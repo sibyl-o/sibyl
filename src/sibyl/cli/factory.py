@@ -2802,11 +2802,17 @@ def _restore_checkpoint(
         # already agrees with the ledger to within a percent, so there is no
         # window worth closing and every other book's boot is unchanged.
         if plan is not None:
+            # A latched switch early-returns from update_equity WITHOUT adopting
+            # the ledger, so the monitor must not adopt it either — otherwise the
+            # two gates end up on different scales, which is what the refusal
+            # above exists to prevent.
+            latched_before = risk_mgr.kill_switch.is_triggered
             boot_event = risk_mgr.kill_switch.update_equity(
                 plan.ledger_equity_cents,
                 positions_open=len(pnl_tracker.open_position_ids),
             )
-            drawdown_monitor.record_equity(plan.ledger_equity_cents)
+            if not latched_before:
+                drawdown_monitor.record_equity(plan.ledger_equity_cents)
             if boot_event is not None:
                 logger.critical(
                     "Kill switch tripped on the reconciled boot equity: %s "
