@@ -49,17 +49,17 @@ failure receipts, missing FIFO preview, and publication-time-based replay keys.
 
 ## Evidence
 
-Targeted suites initially passed 334 tests; one source-text assertion assumed
-`defer=True`. It now exercises actual factory admission and dispatch, verifying
-that publication persists pending work before scoring runs. Subsequent focused
-journal/scoreboard suite passed25 tests; broader FIFO/factory suite passed126.
-The completed targeted/full-gate totals are recorded below after execution.
+Focused tests exercise actual factory admission and dispatch, verifying that
+publication persists pending work before scoring runs. Regression coverage also
+includes exclusive process ownership, retained unknown targets, callback failure,
+outbox retry, and producer admission failure preserving the position.
 
 A hermetic integration test initializes a new temporary PostgreSQL cluster with
 only a Unix socket, creates a minimal empty `sibyl_events`, applies migration069's
 DDL there, and verifies unique outbox retry after a lost local acknowledgment,
 scope exclusion, and a lower-ID transaction committed after the higher ID was
-already consumed. It passed (1 test); the temporary cluster is stopped/deleted.
+already consumed. A second test exercises the actual cache query and freshness
+semantics. Both passed in 3.66 seconds; the temporary cluster is stopped/deleted.
 No existing database, production migration, operational replay, service,
 deployment, training or promotion was used.
 
@@ -97,15 +97,13 @@ replaces a newer local signal with an older PG snapshot. Initial connect and
 later read failures use the same reconnect loop. Start/stop and both outage
 boundaries have a failing-then-passing threaded regression; a second regression
 first reproduced the older-snapshot overwrite and now preserves the newer value.
-The actual temporary-PG integration suite now passes2 tests, including cache SQL
-and freshness semantics.
+The temporary-PG integration suite also covers cache SQL and freshness semantics.
 
 The first broad gate reached **9,435 passed, 141 skipped** with2 failures, both
 obsolete source-text assertions (exact anonymous factory call text and inline
 side-known placement), plus **52 serial passed**. They now exercise actual
 factory target ordering and the real unknown-side producer/validator path.
-Those repaired paths plus journal/PG tests passed225 tests. A final gate is
-required on the completed reviewed source below.
+Those repaired paths plus journal/PG tests passed 225 tests.
 
 ## Independent review repairs (2026-09-17)
 
@@ -127,3 +125,33 @@ Raw independent review of `e75ed070`:
 Weather target/source proof fields are a required composition check with the
 provenance draft; this base predates their event/method signatures. Root owns that
 composition and must extend this completion predicate to their proof fields.
+
+Independent rereview of frozen source
+`1f98f4d8f4012f1869749d5bcc9a7b9be226e484`:
+`/private/tmp/durable-delivery-weather-independent-rereview.md`.
+The reviewer reran both original probes and confirmed both P1 findings were
+addressed. The cache-only lifecycle/reconnect delta had no new blocking finding.
+Their independent bus/PG unit suite passed 77 tests in 9.44 seconds; raw output:
+`/private/tmp/durable-weather-rereview-tests.log`.
+
+## Final verification (2026-09-17)
+
+Full `just pre-push` against `BASE_REF=ed809d8` on reviewed source
+`1f98f4d8f4012f1869749d5bcc9a7b9be226e484` exited 0. Raw log:
+`/private/tmp/durable-delivery-prepush-final.log`.
+
+- Ruff and format checks passed; mypy passed all 10 changed source files.
+- Changed-directory Python suite: **9,445 passed, 141 skipped**.
+- Serial Python suite: **52 passed, 6 skipped**.
+- Config, drift, migration safety, wiring, documentation and workflow checks
+  passed; session-guard regression suite passed all 88 cases.
+- OCaml build and test stage passed.
+
+Hermetic PostgreSQL integration is opt-in and was run separately:
+`SIBYL_TEST_EPHEMERAL_PG=1 PYTHONPATH=src
+/Users/dro/rice/sibyl/.venv/bin/python -m pytest
+tests/integration/test_durable_settlement_local_pg.py -o addopts='' -q`.
+Result: **2 passed**. The full gate does not imply production database validation.
+
+The final follow-up commit changes only this evidence and the completed plan;
+the independently reviewed and fully gated source remains unchanged.
