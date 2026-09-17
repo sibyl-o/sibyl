@@ -166,6 +166,7 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 |------|---------|
 | `plugin.py` | `CryptoDomainPlugin` -- EWMA correlation tracker, 7 feature health groups |
 | `parser.py` | `CryptoContractParser` -- Kalshi KXBTC/KXETH regex (numeric + alpha date) |
+| `expiry.py` | `contract_expiry` / `time_to_expiry_days` -- the ONE answer to "when does this contract settle". Kalshi crypto settles on an EASTERN wall-clock hour (`Basis.KALSHI_ET`; the ticker's trailing `HH` is ET, and the venue's `rules_primary` states the instant as e.g. "5 PM EDT"), so an end-of-UTC-day stand-in is a different quantity, not an approximation. Read by `features/extractor.py`, `model._time_to_expiry` and `execution/price_feed.py`; synthetic training/backtest metadata with no resolved hour keeps its historical end-of-`Basis.INTERNAL_UTC`-day instant |
 | `model.py` | `CryptoPredictionModel` -- XGBoost ML + BS fallback + ensemble + stacking |
 | `trainer.py` | `CryptoModelTrainer` -- 4-way val split, decay 60d, diverse ensemble training |
 | `backtest.py` | Walk-forward backtesting for crypto models |
