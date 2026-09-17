@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +95,7 @@ def load_config(
     path: str | Path | None = None,
     *,
     strict: bool = False,
+    read_source: Callable[[Path], bytes | None] | None = None,
 ) -> SibylConfig:
     """Load and merge configuration from all sources.
 
@@ -102,6 +104,9 @@ def load_config(
               from user and project locations.
         strict: If True, raise ValueError on unknown config keys
                 instead of warning and dropping them.
+        read_source: Optional snapshot reader for every file layer. Returns None
+                only for an absent source; exceptions reject the configuration.
+                The returned bytes are parsed directly, without reopening paths.
 
     Returns:
         Fully resolved SibylConfig with env vars interpolated.
@@ -112,36 +117,31 @@ def load_config(
     """
     raw: dict[str, Any] = {}
 
-    # Load system config (lowest file priority)
-    if _SYSTEM_CONFIG.exists():
-        raw = _deep_merge(raw, _load_toml(_SYSTEM_CONFIG))
-        logger.debug("Loaded system config from %s", _SYSTEM_CONFIG)
-
-    # Load user config
-    if _USER_CONFIG.exists():
-        raw = _deep_merge(raw, _load_toml(_USER_CONFIG))
-        logger.debug("Loaded user config from %s", _USER_CONFIG)
-
-    # Load project config
-    if _PROJECT_CONFIG.exists():
-        raw = _deep_merge(raw, _load_toml(_PROJECT_CONFIG))
-        logger.debug("Loaded project config from %s", _PROJECT_CONFIG)
-
-    # Load explicit path
+    sources = [(_SYSTEM_CONFIG, False), (_USER_CONFIG, False), (_PROJECT_CONFIG, False)]
     if path is not None:
-        p = Path(path)
-        if not p.exists():
-            raise FileNotFoundError(f"Config file not found: {p}")
-        raw = _deep_merge(raw, _load_toml(p))
-        logger.debug("Loaded config from %s", p)
-
-    # SIBYL_CONFIG env var (highest file priority)
+        sources.append((Path(path), True))
     env_config = os.environ.get("SIBYL_CONFIG")
     if env_config:
-        env_config_path = Path(env_config)
-        if env_config_path.exists():
-            raw = _deep_merge(raw, _load_toml(env_config_path))
-            logger.debug("Loaded config from SIBYL_CONFIG=%s", env_config)
+        sources.append((Path(env_config), False))
+
+    for source, required in sources:
+        if read_source is None:
+            if not source.exists():
+                if required:
+                    raise FileNotFoundError(f"Config file not found: {source}")
+                continue
+            parsed = _load_toml(source)
+        else:
+            import tomllib
+
+            snapshot = read_source(source)
+            if snapshot is None:
+                if required:
+                    raise FileNotFoundError(f"Config file not found: {source}")
+                continue
+            parsed = tomllib.loads(snapshot.decode("utf-8"))
+        raw = _deep_merge(raw, parsed)
+        logger.debug("Loaded config from %s", source)
 
     # Interpolate env vars
     raw = _interpolate_env(raw)

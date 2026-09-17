@@ -19,6 +19,9 @@ objects. Parent #2258 deliberately leaves effective configuration unconfirmed.
 5. Focused actual-object/factory tests, lint/type checks, independent review and
    combined verification before a draft PR. No daemon signals, live state edits,
    training, deployment or automatic clears.
+6. Review follow-up: bounded, no-follow regular-file snapshots for all five TOML
+   layers, exact-byte parsing and regressions for FIFO/dangling/oversized inputs.
+   Preserve normal startup loader semantics and source precedence.
 
 Limits: no broad runtime risk-object reconstruction, no all-field configuration
 attestation, no atomic cross-process sidecar writer redesign. Legacy callers of

@@ -163,6 +163,39 @@ class TestBuildConfig:
 
 
 class TestLoadConfig:
+    def test_snapshot_reader_parses_exact_bytes_in_priority_order(self, tmp_path, monkeypatch):
+        from sibyl.config import loader
+
+        paths = [tmp_path / name for name in ("system", "user", "project", "book", "env")]
+        for name, path in zip(("_SYSTEM_CONFIG", "_USER_CONFIG", "_PROJECT_CONFIG"), paths):
+            monkeypatch.setattr(loader, name, path)
+        monkeypatch.setenv("SIBYL_CONFIG", str(paths[-1]))
+        monkeypatch.setenv("RELOAD_TEST_MODEL", "snapshot-model")
+        snapshots = {
+            paths[0]: b"[risk]\nbankroll_cents = 234567\n",
+            paths[1]: b"[trader]\npoll_interval_seconds = 11\n",
+            paths[2]: None,
+            paths[3]: b"[trader]\npoll_interval_seconds = 17\n",
+            paths[4]: b'[trader]\npoll_interval_seconds = 23\nmodel_id = "${RELOAD_TEST_MODEL}"\n',
+        }
+        reads = []
+
+        def read_source(path):
+            reads.append(path)
+            # On-disk content must never be reopened after reading the snapshot.
+            path.write_text("invalid TOML !")
+            return snapshots[path]
+
+        config = load_config(paths[3], read_source=read_source)
+        assert reads == paths
+        assert config.risk.bankroll_cents == 234567
+        assert config.trader.poll_interval_seconds == 23
+        assert config.trader.model_id == "snapshot-model"
+
+    def test_snapshot_reader_requires_explicit_source(self, tmp_path, monkeypatch):
+        with pytest.raises(FileNotFoundError, match="Config file not found"):
+            load_config(tmp_path / "absent", read_source=lambda path: None)
+
     def test_load_from_file(self, tmp_path):
         toml_content = b"""
 paper_mode = false

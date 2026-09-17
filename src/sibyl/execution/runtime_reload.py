@@ -55,7 +55,7 @@ def reload_toml(trader: Any) -> dict[str, Any]:
     try:
         from sibyl.config.loader import load_config
 
-        requested = load_config(trader._config_path)
+        requested = load_config(trader._config_path, read_source=_read_snapshot)
         paths = _changed_fields(trader._sibyl_config, requested)
         interval = requested.trader.poll_interval_seconds
         if isinstance(interval, bool) or not math.isfinite(interval) or interval <= 0:
@@ -120,15 +120,15 @@ def _read_snapshot(path: Path) -> bytes | None:
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(info.st_mode):
-        raise ValueError("Override source must be a regular file")
+        raise ValueError("Reload source must be a regular file")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError("Override source must be a regular file")
+            raise ValueError("Reload source must be a regular file")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             raw = stream.read(65537)
         if len(raw) > 65536:
-            raise ValueError("Override source exceeds 64KiB")
+            raise ValueError("Reload source exceeds 64KiB")
         return raw
     finally:
         os.close(fd)

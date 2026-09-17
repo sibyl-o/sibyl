@@ -252,3 +252,71 @@ def test_oversized_sidecar_does_not_change_parameters(tmp_path):
     trader._apply_override_reload()
     assert trader._strategy._config.min_edge_cents == 5
     assert trader._override_reload_report["status"] == "rejected"
+
+
+@pytest.mark.parametrize("layer", ["system", "user", "project", "explicit", "env"])
+def test_fifo_in_any_toml_layer_cannot_block_reload(tmp_path, layer):
+    import os
+    import subprocess
+    import sys
+
+    os.mkfifo(tmp_path / "fifo")
+    (tmp_path / "book.toml").write_text("[trader]\npoll_interval_seconds = 17\n")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from sibyl.config import loader
+from sibyl.config.schema import SibylConfig
+from sibyl.execution.runtime_reload import reload_toml
+root, layer = Path(sys.argv[1]), sys.argv[2]
+for name in ('SYSTEM', 'USER', 'PROJECT'):
+    setattr(loader, '_' + name + '_CONFIG', root / name)
+os.environ.pop('SIBYL_CONFIG', None)
+path = root / 'book.toml'
+if layer == 'explicit':
+    path = root / 'fifo'
+elif layer == 'env':
+    os.environ['SIBYL_CONFIG'] = str(root / 'fifo')
+else:
+    setattr(loader, '_' + layer.upper() + '_CONFIG', root / 'fifo')
+trader = SimpleNamespace(_sibyl_config=SibylConfig(), _config_path=path,
+                         _config=SimpleNamespace(poll_interval_seconds=31))
+report = reload_toml(trader)
+assert report['status'] == 'rejected', report
+assert trader._config.poll_interval_seconds == 31
+assert trader._sibyl_config._reload_count == 0
+""",
+            str(tmp_path),
+            layer,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=3,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("kind", ["dangling", "oversized", "directory"])
+def test_invalid_optional_toml_layer_preserves_runtime(tmp_path, monkeypatch, kind):
+    from sibyl.config import loader
+
+    trader = trader_fixture(tmp_path)
+    original = trader._config.poll_interval_seconds
+    (tmp_path / "book.toml").write_text("[trader]\npoll_interval_seconds = 17\n")
+    path = tmp_path / "optional.toml"
+    if kind == "dangling":
+        path.symlink_to(tmp_path / "absent")
+    elif kind == "oversized":
+        path.write_bytes(b" " * 65537)
+    else:
+        path.mkdir()
+    monkeypatch.setattr(loader, "_SYSTEM_CONFIG", path)
+    trader._apply_config_reload()
+    assert trader._config_reload_report["status"] == "rejected"
+    assert trader._config.poll_interval_seconds == original

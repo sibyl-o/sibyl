@@ -15,6 +15,12 @@ TOML reload compares the full resolved dataclass/mapping structure, excludes pri
 bookkeeping, and reports field paths without secret values. Only polling interval
 is applied. Every other changed field, including model identity and monitor settings,
 requires restart; stored declared values remain unchanged. No restart is performed.
+Every TOML layer (system, user, project, explicit and SIBYL_CONFIG) uses the same
+bounded regular-file reader during reload. Each source is limited to 64KiB; links,
+FIFOs and directories are rejected. Returned bytes are parsed without reopening
+the path, preserving merge priority and environment interpolation. Startup's
+default loader behavior is unchanged. This is a per-source snapshot, not an
+atomic snapshot across all files or a network-filesystem latency guarantee.
 
 Sidecar reload reads the configured regular file once (64KiB maximum) and records
 its content SHA256. Both numeric parameters are validated before either changes.
@@ -58,6 +64,12 @@ structural omission separately. These setup errors are not production defects.
 
 Final independent rereview and combined repository gate are required before draft
 publication. No broad Python suite is run on this older parent without #2255.
+The follow-up TOML regressions reproduce blocked reads in all five source layers
+and incorrectly accepted optional dangling/oversized files (nine expected failures,
+one directory case already rejected). Raw red log: runtime-toml-red-20260917.log.
+An initial new fixture incorrectly expected numeric coercion of an interpolated
+string; corrected to test supported string interpolation independently of numeric
+precedence. Production coercion semantics are unchanged.
 
 ## Remaining scope
 
