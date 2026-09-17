@@ -702,6 +702,107 @@ class KillSwitch:
             self._current_day,
         )
 
+    def rebase_baseline_scale(self, *, current_equity_cents: int, peak_equity_cents: int) -> bool:
+        """Re-anchor the equity baselines onto a new accounting scale.
+
+        The narrow, fail-closed sibling of :meth:`rebase_for_paper_reset`, for
+        the boot-time checkpoint baseline-desync guard (#2250). Two differences,
+        and both are the point of the method:
+
+        1. **It cannot lower the high-water mark.** ``_peak_equity_cents`` is
+           floored at its own current value, so no caller — and no mutation of
+           one — can hand this book a fresh drawdown budget by moving its peak
+           down. Drawdown is measured from the all-time high water mark (the M5
+           convention in :meth:`update_equity`); a bookkeeping guard does not
+           get to edit history. A downward rebase is the dangerous direction —
+           the one that kept ``max_drawdown_pct`` at 0.0 on the MLB paper book
+           for the whole of its $1,000 → $0.05 bleed.
+        2. **It cannot clear a latched halt.** ``rebase_for_paper_reset``
+           deliberately clears ``_triggered`` first — it is the daily
+           operator-reset path. This one REFUSES outright while triggered and
+           returns ``False``: a trip is a decision, and the stale equity a
+           latched switch carries (:meth:`update_equity` early-returns BEFORE
+           writing ``_current_equity_cents``) is itself what makes a desync
+           guard's predicate fire. Clearing the trip from that signal is a loop
+           that erases its own evidence — observed 2026-09-10T19:48:09-04:00 on
+           ``sibyl-paper-mlb`` (``was_triggered=True``).
+        3. **It does not touch the day anchor at all** — neither
+           ``_day_start_equity_cents`` nor ``_current_day``. The anchor is not a
+           high-water mark, but moving it down is the same fail-open one level
+           lower, and it is reachable on the branch this guard still APPLIES.
+           Measured (day_start $1,000.00, snapshot $900.00, ledger $940.00 — an
+           UPWARD desync, so the plan applies): re-anchoring turned a 6%
+           same-day loss into a 0% one, and the 10% drawdown gate was too far
+           away to catch what the 5% daily gate stopped seeing.
+
+           Two review rounds were needed to get this right, which is worth
+           recording. Round one said "only re-anchor when the civil day rolls",
+           and that is still wrong: :meth:`update_equity` rolls a day by
+           CHECKING the old anchor first and re-anchoring second, deliberately,
+           to stop overnight loss absorption. Re-anchoring here copies the
+           second half without the first, so the caller's own boot-time
+           ``update_equity`` then measures 0%. Measured again, same numbers with
+           ``current_day`` set to YESTERDAY:
+
+               desynced boot (apply + rolled): day_start=94000 trip=None
+               clean boot    (same truth)    : day_start=100000 trip=daily_loss
+
+           The desynced boot was strictly more permissive than a clean boot of
+           the identical economic state — the guard's purpose, inverted. So the
+           roll belongs to ``update_equity`` alone, which the caller invokes
+           immediately after this method and which also appends the true
+           prior-day P&L to ``_daily_pnl_history`` (the velocity and
+           rolling-realized-loss windows) instead of dropping it.
+
+        Args:
+            current_equity_cents: Authoritative current equity. Becomes
+                ``current`` only. Must be positive.
+            peak_equity_cents: Proposed high-water mark. Raised to
+                ``max(peak, current, existing peak)`` — never adopted below
+                any of them.
+
+        Returns:
+            True if the baselines were rebased, False if the rebase was
+            refused (latched halt). A refusal mutates nothing.
+
+        Raises:
+            ValueError: If either equity is zero or negative.
+        """
+        if current_equity_cents <= 0:
+            raise ValueError(
+                f"Cannot rebase baselines with non-positive equity "
+                f"{current_equity_cents}¢ — deposit funds or check checkpoint."
+            )
+        if peak_equity_cents <= 0:
+            raise ValueError(
+                f"Cannot rebase baselines with non-positive peak {peak_equity_cents}¢."
+            )
+        if self._triggered:
+            logger.critical(
+                "Baseline-scale rebase REFUSED: kill switch is latched (reason=%s). "
+                "A latched halt is an operator decision, and a latched switch stops "
+                "updating its own equity — the staleness a desync guard detects is the "
+                "trip itself. Baselines left as restored; clear the halt explicitly.",
+                self.last_trigger_reason,
+            )
+            return False
+        peak = max(peak_equity_cents, current_equity_cents, self._peak_equity_cents)
+        self._peak_equity_cents = peak
+        self._current_equity_cents = current_equity_cents
+        # The day anchor is NOT touched — not the equity, not the key. Rolling a
+        # day means "check the old anchor, THEN re-anchor", and only
+        # update_equity does both halves. See rule 3.
+        logger.warning(
+            "Kill switch baselines rebased to scale (equity=$%.2f, peak=$%.2f). "
+            "Trip state, error count, velocity history and the day anchor "
+            "(day_start=$%.2f, day=%s) untouched.",
+            current_equity_cents / 100,
+            peak / 100,
+            self._day_start_equity_cents / 100,
+            self._current_day,
+        )
+        return True
+
     def new_trading_day(self, equity_cents: int | None = None) -> None:
         """Reset daily tracking for a new trading day.
 
