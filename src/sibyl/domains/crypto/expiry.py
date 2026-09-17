@@ -108,6 +108,19 @@ SYNTHETIC_BASIS: Final = Basis.INTERNAL_UTC
 _LAST_SECOND: Final = _dt.timedelta(seconds=1)
 
 
+def _is_missing(value: object) -> bool:
+    """Is this field absent in value terms — ``None``, or NaN?
+
+    NaN is what an absent key BECOMES once a heterogeneous batch of ``extra``
+    dicts passes through a DataFrame or parquet, and ``None`` is what the same
+    absence looks like out of JSON or a nullable SQL column. All three spell
+    "this field was never filled in", so all three must reach the same branch.
+    Keying the stand-in on ``in extra`` alone gave "missing" three different
+    answers depending on which serializer the row had been through.
+    """
+    return value is None or (isinstance(value, float) and value != value)
+
+
 def _as_int(value: object) -> int | None:
     """An exact integer, or ``None``. A bool is not an integer here.
 
@@ -115,14 +128,30 @@ def _as_int(value: object) -> int | None:
     ``expiry_hour_utc`` of ``21.9`` would become a confident 21:00:00Z. This
     module's whole position is that a plausible instant built from bad input is
     worse than no instant, so a non-integral value is refused, not floored.
+
+    An integral STRING is accepted: ``"21"`` is twenty-one however it got
+    serialized, and refusing it would silently drop a whole contract over a
+    parquet round trip. ``"21.9"`` is still refused, because ``int()`` on a
+    string does not truncate. ``OverflowError`` is caught beside the rest —
+    ``int(float("inf"))`` raises it, and this function is contracted to answer,
+    not to throw.
     """
-    if isinstance(value, bool):
+    if isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b":
+        # numpy's boolean is not a subclass of bool and `int(np.bool_(True))` is
+        # 1 — an hour of 01:00Z out of a flag. Its TYPE NAME is no help either:
+        # numpy 2.4 calls it "bool", the same as the builtin. The dtype kind is
+        # the signal that survives both numpy majors, and needs no import.
         return None
     if isinstance(value, int):
         return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except (TypeError, ValueError):
+            return None
     try:
         as_int = int(value)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return as_int if as_int == value else None
 
@@ -153,11 +182,14 @@ def contract_expiry(extra: dict[str, Any]) -> _dt.datetime | None:
     unparseable contract look like a well-specified one with a plausible
     horizon, and nothing downstream can tell the two apart.
 
-    The end-of-day stand-in is reached on exactly ONE shape: both hour keys
-    ABSENT, which is the synthetic training/backtest metadata that no venue
-    issued. A venue row whose hour arrived corrupted must not be given the same
-    instant as a synthetic row that never had one — that is the 28.5x error
-    this module exists to remove, wearing a different hat.
+    The end-of-day stand-in is reached on exactly ONE shape: BOTH hour keys
+    missing, where missing means absent, ``None`` or NaN (see
+    :func:`_is_missing` — they are three serializations of the same absence).
+    That is the synthetic training/backtest metadata no venue issued. A venue
+    row whose hour arrived corrupted must not be given the same instant as a
+    synthetic row that never had one; that is the 28.5x error this module
+    exists to remove, wearing a different hat. One key filled and the other
+    missing is not a synthetic row either — it is a damaged venue row.
     """
     year = _as_int(extra.get("expiry_year"))
     month = _as_int(extra.get("expiry_month"))
@@ -165,14 +197,14 @@ def contract_expiry(extra: dict[str, Any]) -> _dt.datetime | None:
     if year is None or month is None or day is None:
         return None
 
-    has_hour = "expiry_hour_utc" in extra and extra["expiry_hour_utc"] is not None
-    has_minute = "expiry_minute_utc" in extra and extra["expiry_minute_utc"] is not None
-    if not has_hour and not has_minute:
+    raw_hour = extra.get("expiry_hour_utc")
+    raw_minute = extra.get("expiry_minute_utc")
+    if _is_missing(raw_hour) and _is_missing(raw_minute):
         # No venue behind this contract — synthetic training/backtest metadata.
         return _end_of_unresolved_day(year, month, day)
 
-    hour = _as_int(extra.get("expiry_hour_utc"))
-    minute = _as_int(extra.get("expiry_minute_utc"))
+    hour = _as_int(raw_hour)
+    minute = _as_int(raw_minute)
     if hour is None or minute is None:
         # Half an hour, or an hour that is not a number. The DAY is real and the
         # INSTANT is not, so the instant is what we refuse.
@@ -180,13 +212,31 @@ def contract_expiry(extra: dict[str, Any]) -> _dt.datetime | None:
 
     # 23:59 is the parser's own placeholder for a ticker that carries no hour
     # (the numeric KXBTC-YYMMDD form). Close it on the same whole second the
-    # unresolved-day branch uses; a resolved venue hour lands exactly on the
-    # minute, matching Kalshi's `close_time`.
+    # unresolved-day branch uses. A resolved venue hour lands exactly on the
+    # minute — every one of the 24 ET hours the alpha ticker form can express
+    # converts to `expiry_minute_utc == 0`, pinned by test — so 23:59 cannot
+    # collide with a real one, and `minute == 59` alone is not the placeholder.
     second = 59 if (hour == 23 and minute == 59) else 0
     try:
         return _dt.datetime(year, month, day, hour, minute, second, tzinfo=_dt.UTC)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
+
+
+def _has_offset(value: _dt.datetime) -> bool:
+    """Can this datetime say where it sits on the timeline?
+
+    ``tzinfo is not None`` is not the question: the abstract :class:`tzinfo`
+    RAISES ``NotImplementedError`` from ``utcoffset``, and a partial subclass
+    can return ``None``. Either way the value cannot be subtracted from an
+    aware instant, so either way it is treated as naive.
+    """
+    if value.tzinfo is None:
+        return False
+    try:
+        return value.tzinfo.utcoffset(value) is not None
+    except (NotImplementedError, TypeError, ValueError):
+        return False
 
 
 def time_to_expiry_days(extra: dict[str, Any], as_of: _dt.datetime) -> float | None:
@@ -196,14 +246,15 @@ def time_to_expiry_days(extra: dict[str, Any], as_of: _dt.datetime) -> float | N
     ``_implied_prior_features`` already carried, kept rather than tightened
     because it sits inside ``extract()``, where a raise would take the whole
     feature vector down for a parquet with tz-naive timestamps. The assumption
-    is the caller's to honour; this function cannot check it. A tz-aware
-    ``as_of`` is CONVERTED, never relabelled, and a degenerate ``tzinfo`` whose
-    ``utcoffset`` is ``None`` is treated as naive rather than left to raise
-    ``TypeError`` inside the subtraction.
+    is the caller's to honour; this function cannot check it. A ``tzinfo`` that
+    reports a real offset is CONVERTED, never relabelled. A ``tzinfo`` that
+    cannot report one — ``utcoffset`` returning ``None``, or raising, as the
+    abstract base class does — is relabelled UTC like a naive value, because
+    the alternative is the subtraction two lines down raising into the middle
+    of feature extraction.
     """
     expiry = contract_expiry(extra)
     if expiry is None:
         return None
-    aware = as_of.tzinfo is not None and as_of.tzinfo.utcoffset(as_of) is not None
-    ref = as_of if aware else as_of.replace(tzinfo=_dt.UTC)
+    ref = as_of if _has_offset(as_of) else as_of.replace(tzinfo=_dt.UTC)
     return max(0.0, (expiry - ref).total_seconds()) / 86400.0

@@ -179,6 +179,79 @@ def test_a_corrupt_hour_is_refused_not_replaced_by_the_day_placeholder() -> None
     assert contract_expiry(day) == datetime(2026, 9, 17, 23, 59, 59, tzinfo=UTC)
 
 
+def test_the_three_spellings_of_a_missing_hour_agree() -> None:
+    """Absent, None and NaN are one absence — a serializer must not pick a branch.
+
+    NaN is what an absent key becomes once heterogeneous `extra` dicts pass
+    through a DataFrame; None is what it becomes out of JSON or a nullable SQL
+    column. A synthetic training row rehydrated either way must still receive
+    23:59:59Z byte-identically, or a future retrain moves for a reason nobody
+    can see.
+    """
+    day = {"expiry_year": 2026, "expiry_month": 9, "expiry_day": 17}
+    eod = datetime(2026, 9, 17, 23, 59, 59, tzinfo=UTC)
+    assert contract_expiry(day) == eod
+    assert contract_expiry({**day, "expiry_hour_utc": None, "expiry_minute_utc": None}) == eod
+    nan = float("nan")
+    assert contract_expiry({**day, "expiry_hour_utc": nan, "expiry_minute_utc": nan}) == eod
+    assert contract_expiry({**day, "expiry_hour_utc": None}) == eod
+    # ...but ONE filled and one missing is a damaged venue row, not a synthetic one.
+    assert contract_expiry({**day, "expiry_hour_utc": 21, "expiry_minute_utc": None}) is None
+    assert contract_expiry({**day, "expiry_hour_utc": nan, "expiry_minute_utc": 0}) is None
+
+
+def test_an_integral_string_is_an_integer_and_a_bool_is_not() -> None:
+    """A parquet round trip must not drop a contract over its field types."""
+    day = {"expiry_year": "2026", "expiry_month": "9", "expiry_day": "17"}
+    assert contract_expiry({**day, "expiry_hour_utc": "21", "expiry_minute_utc": "0"}) == datetime(
+        2026, 9, 17, 21, 0, 0, tzinfo=UTC
+    )
+    # int() on a string does not truncate, so this is still refused.
+    assert contract_expiry({**day, "expiry_hour_utc": "21.9", "expiry_minute_utc": "0"}) is None
+    # True is not hour 1.
+    assert contract_expiry({**day, "expiry_hour_utc": True, "expiry_minute_utc": 0}) is None
+    assert (
+        contract_expiry({**day, "expiry_hour_utc": np.bool_(True), "expiry_minute_utc": 0}) is None
+    )
+    assert contract_expiry(
+        {**day, "expiry_hour_utc": np.int64(21), "expiry_minute_utc": 0}
+    ) == datetime(2026, 9, 17, 21, 0, 0, tzinfo=UTC)
+
+
+def test_an_unusable_number_is_refused_not_raised() -> None:
+    """The contract is "None, never an exception". inf and 10**40 both used to raise."""
+    day = {"expiry_year": 2026, "expiry_month": 9, "expiry_day": 17}
+    assert contract_expiry({**day, "expiry_hour_utc": float("inf"), "expiry_minute_utc": 0}) is None
+    assert (
+        contract_expiry({**day, "expiry_hour_utc": float("-inf"), "expiry_minute_utc": 0}) is None
+    )
+    assert contract_expiry({**day, "expiry_hour_utc": 10**40, "expiry_minute_utc": 0}) is None
+    assert contract_expiry({"expiry_year": 10**40, "expiry_month": 9, "expiry_day": 17}) is None
+
+
+def test_the_placeholder_needs_BOTH_23_and_59() -> None:
+    """`minute == 59` alone is not the placeholder, and neither is `hour == 23`.
+
+    Every one of the 24 ET hours the alpha ticker form can express converts to
+    `expiry_minute_utc == 0`, so 23:59 can only come from the numeric form.
+    Without both halves pinned the suite cannot tell `and` from either operand.
+    """
+    day = {"expiry_year": 2026, "expiry_month": 9, "expiry_day": 17}
+    assert contract_expiry({**day, "expiry_hour_utc": 18, "expiry_minute_utc": 59}).second == 0
+    assert contract_expiry({**day, "expiry_hour_utc": 23, "expiry_minute_utc": 0}).second == 0
+    assert contract_expiry({**day, "expiry_hour_utc": 23, "expiry_minute_utc": 59}).second == 59
+
+
+def test_every_alpha_ticker_hour_resolves_to_minute_zero() -> None:
+    """The invariant the 23:59 placeholder rule rests on, stated as a test.
+
+    If the parser ever gains minute resolution, this fails and the placeholder
+    rule has to be replaced with an explicit flag rather than a magic pair.
+    """
+    minutes = {_extra(f"KXBTC-26SEP17{h:02d}-T80000")["expiry_minute_utc"] for h in range(24)}
+    assert minutes == {0}
+
+
 def test_the_calendar_edge_returns_none_rather_than_raising() -> None:
     """day_bounds steps a day past `day`, which overflows on 9999-12-31."""
     assert contract_expiry({"expiry_year": 9999, "expiry_month": 12, "expiry_day": 31}) is None
@@ -208,6 +281,12 @@ def test_a_degenerate_tzinfo_is_treated_as_naive_not_left_to_raise() -> None:
     extra = _extra("KXBTC-26FEB2017-B69000")  # settles 2026-02-20T22:00:00Z
     got = time_to_expiry_days(extra, datetime(2026, 2, 20, 21, 0, tzinfo=_NoOffset()))
     assert got == pytest.approx(1.0 / 24.0)
+
+    # The abstract base is the other shape: its utcoffset RAISES rather than
+    # returning None, so a guard that only checks the return value lets it
+    # through and the subtraction two lines later dies inside extract().
+    raised = time_to_expiry_days(extra, datetime(2026, 2, 20, 21, 0, tzinfo=tzinfo()))
+    assert raised == pytest.approx(1.0 / 24.0)
 
 
 def test_time_to_expiry_clamps_at_zero_and_reads_naive_as_utc() -> None:
@@ -470,17 +549,36 @@ def test_the_implied_prior_half_reads_the_same_instant(monkeypatch: pytest.Monke
 def test_the_implied_prior_half_refuses_a_settled_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The guard must REFUSE, not merely produce NaN some other way.
+
+    The first version of this test raised AssertionError from the stubbed
+    pricers. `_implied_prior_features` wraps them in `except Exception`, and
+    AssertionError IS an Exception, so the alarm was swallowed and the same
+    all-NaN dict came back: short-circuiting the guard to `if False:` left all
+    29 tests green. The stubs now RECORD instead of raising, and the key set is
+    asserted, because `all(...)` over an empty dict is also vacuously true.
+    """
     from sibyl.domains.crypto import implied_density
 
-    def _boom(*a, **k):  # noqa: ANN002, ANN003, ANN202, ARG001
-        raise AssertionError("must not price a settled contract")
+    calls: list[float] = []
 
-    monkeypatch.setattr(implied_density, "implied_prob_single", _boom)
-    monkeypatch.setattr(implied_density, "implied_ladder_entropy", _boom)
+    def _record(surface, **kw):  # noqa: ANN001, ANN003, ANN202, ARG001
+        calls.append(kw["horizon_hours"])
+        return 0.42
+
+    monkeypatch.setattr(implied_density, "implied_prob_single", _record)
+    monkeypatch.setattr(implied_density, "implied_ladder_entropy", _record)
 
     extractor = CryptoFeatureExtractor()
-    meta = _PARSER._parse_string("KXBTC-26FEB2017-B69000")
+    meta = _PARSER._parse_string("KXBTC-26FEB2017-B69000")  # settles 22:00:00Z
     out = extractor._implied_prior_features(
         object(), meta, 67000.0, datetime(2026, 2, 20, 23, 0, tzinfo=UTC), None
     )
+
+    assert calls == [], f"priced a settled contract at horizon_hours={calls}"
+    assert set(out) == {
+        "implied_bracket_prob",
+        "implied_ladder_entropy",
+        "implied_vs_market_prob_gap",
+    }
     assert all(np.isnan(v) for v in out.values()), out
