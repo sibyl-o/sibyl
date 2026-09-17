@@ -129,3 +129,35 @@ Root performs independent review and the composed full gate with IPC isolation.
   and other previously unsupported score compositions gain no new admission.
 - The native profile is evidence of composition, not evidence that any feature
   or model has predictive skill. No production replacement was trained.
+
+## Independent review followup: v2 evaluation lineage at serving admission
+
+Independent review at `a74004628256bc1dcc6bd3e8e49b09cf34e93eac` reproduced a
+P2 integrity mismatch: a rehashed version 2 evaluation file with a contradictory
+native digest was rejected by the promotion reader but accepted by the actual
+NFL/MLB/NHL factory serving paths. The writer already prevented creating that
+bundle, but shared admission did not enforce the internal relationship.
+
+Shared artifact admission now requires v2 evaluation evidence and checks its
+native digest against the manifest/profile using the exact evaluation bytes
+whose manifest hash was verified. Missing, null, nonstring, malformed or
+contradictory digests, a non-object document, and a missing evaluation file refuse
+admission. Actual-route regressions also verify failed reload clears heads,
+profile and extractor. Explicit legacy version 1 remains supported without
+native evaluation. A changing-read fixture prevents a second, unverified read
+from supplying the semantic lineage check.
+
+Corrected red evidence:
+`/private/tmp/sports-native-admission-lineage-corrected-red-20260917.log`
+(**21 failed, 3 passed**, against the frozen admission function, installed only in
+that temporary test process). The regression uses unload/load because calling
+load on an already-loaded instance intentionally does not re-enter admission.
+Final focused result: **175 passed in 4.80s**, including all native/trainer and
+promotion lineage checks; original independent three-route probe also passes.
+Logs: `/private/tmp/sports-native-admission-lineage-final-20260917.log` and
+`/private/tmp/sports-native-independent-probe-fixed-20260917.log`. Mypy passed for
+the changed source; Ruff and format passed. No source changes outside the shared
+admission guard, its focused regressions and this evidence note were made in the
+followup. Atomic bundle publication and the other documented same-bytes loading
+limits remain open; this checks only the admitted evaluation snapshot's native
+lineage. No real training, DB, network, deployment or promotion occurred.

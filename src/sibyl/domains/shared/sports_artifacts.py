@@ -271,7 +271,7 @@ def load_sports_artifact(
         name for name in ("metadata.json", "sports_validation.json") if (directory / name).is_file()
     )
     if data["version"] == 2:
-        required.add(PROFILE_FILE)
+        required.update({PROFILE_FILE, "sports_validation.json"})
         if domain == "mlb":
             required.add(PARK_FILE)
         contract = read_native_contract(directory, domain=domain)
@@ -280,8 +280,19 @@ def load_sports_artifact(
     if set(data.get("files", {})) != required:
         raise ValueError("sports artifact file membership mismatch")
     for name, digest in data["files"].items():
-        if _digest(directory / name) != digest:
+        content = (directory / name).read_bytes()
+        if hashlib.sha256(content).hexdigest() != digest:
             raise ValueError(f"sports artifact digest mismatch: {name}")
+        if data["version"] == 2 and name == "sports_validation.json":
+            # Check lineage in the same bytes whose manifest hash was verified.
+            # A byte hash alone does not establish evaluation/profile agreement.
+            evidence = json.loads(content)
+            if (
+                not isinstance(evidence, dict)
+                or not isinstance(evidence.get("native_profile_sha256"), str)
+                or evidence["native_profile_sha256"] != data["native_profile_sha256"]
+            ):
+                raise ValueError("native validation/artifact profile mismatch")
     import xgboost as xgb
 
     for name in _HEADS | set(members):

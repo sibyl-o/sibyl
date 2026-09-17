@@ -439,3 +439,102 @@ def test_constant_provider_cannot_silently_become_a_code_dependency(monkeypatch)
     monkeypatch.setattr(market, "new_helper", NHLFetcher, raising=False)
     with pytest.raises(native().NativeProvenanceError):
         native().capture_native_profile("mlb")
+
+
+@pytest.mark.parametrize("domain", ["nfl", "mlb", "nhl"])
+@pytest.mark.parametrize(
+    "invalid",
+    ["missing", "null", "nonstring", "malformed", "conflicting", "missing_file", "not_object"],
+)
+def test_actual_routes_refuse_inconsistent_native_evaluation(
+    tmp_path, monkeypatch, domain, invalid
+):
+    import hashlib
+
+    path = tmp_path / domain
+    make_bundle(path, domain)
+    loaded = factory_model(path, domain, monkeypatch)
+    assert serve(loaded, domain)["confidence"] > 0
+    evidence_path = path / "sports_validation.json"
+    evidence = json.loads(evidence_path.read_bytes())
+    manifest_path = path / "sports_artifact.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    if invalid == "missing_file":
+        evidence_path.unlink()
+        del manifest["files"]["sports_validation.json"]
+    else:
+        if invalid == "missing":
+            del evidence["native_profile_sha256"]
+        elif invalid == "not_object":
+            evidence = []
+        else:
+            evidence["native_profile_sha256"] = {
+                "null": None,
+                "nonstring": 12,
+                "malformed": "not-a-digest",
+                "conflicting": "0" * 64,
+            }[invalid]
+        evidence_path.write_text(json.dumps(evidence))
+        # Internally hash-consistent bytes still require consistent lineage.
+        manifest["files"]["sports_validation.json"] = hashlib.sha256(
+            evidence_path.read_bytes()
+        ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    # load() is intentionally a no-op while already loaded. Re-enter actual
+    # artifact admission using the existing unload/load lifecycle.
+    loaded.unload()
+    with pytest.raises(RuntimeError):
+        loaded.load()
+    assert not loaded._loaded
+    assert loaded._native_profile is None
+    assert loaded._feature_extractor is None
+    assert loaded._win_prob_model is None
+    assert factory_model(path, domain, monkeypatch) is None
+
+
+@pytest.mark.parametrize("domain", ["nfl", "mlb", "nhl"])
+def test_legacy_without_native_evaluation_still_serves(tmp_path, monkeypatch, domain):
+    path = tmp_path / domain
+    make_bundle(path, domain, verified=False)
+    (path / "sports_validation.json").unlink()
+    manifest_path = path / "sports_artifact.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    del manifest["files"]["sports_validation.json"]
+    manifest_path.write_text(json.dumps(manifest))
+    result = serve(factory_model(path, domain, monkeypatch), domain)
+    assert result["confidence"] > 0
+    assert result["native_provenance"] == "unverified_legacy"
+
+
+def test_native_evaluation_lineage_uses_the_bytes_verified_by_manifest(tmp_path, monkeypatch):
+    import hashlib
+    from pathlib import Path
+
+    from sibyl.domains.shared.sports_artifacts import load_sports_artifact
+
+    path = tmp_path / "mlb"
+    make_bundle(path, "mlb")
+    evidence_path = path / "sports_validation.json"
+    valid = evidence_path.read_bytes()
+    evidence = json.loads(valid)
+    evidence["native_profile_sha256"] = "0" * 64
+    inconsistent = json.dumps(evidence).encode()
+    manifest_path = path / "sports_artifact.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["files"]["sports_validation.json"] = hashlib.sha256(inconsistent).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    original = Path.read_bytes
+    reads = 0
+
+    def changing_read(current):
+        nonlocal reads
+        if current == evidence_path:
+            reads += 1
+            # A second read looks repaired but is not the hash-admitted snapshot.
+            return inconsistent if reads == 1 else valid
+        return original(current)
+
+    monkeypatch.setattr(Path, "read_bytes", changing_read)
+    with pytest.raises(ValueError, match="native validation/artifact"):
+        load_sports_artifact(path, domain="mlb", feature_names=["park_factor_runs"])
+    assert reads == 1
