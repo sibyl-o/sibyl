@@ -1161,44 +1161,22 @@ def _restart_serving_after_promotion(domain: str, *, dry_run: bool) -> None:
     logger.info("promotion serving-restart: %s", restart_after_promotion(domain, dry_run=dry_run))
 
 
-def _run_economics_walk_forward(model_dir: str) -> dict[str, float]:
-    """Run economics backtest via EconomicsBacktester (F11.economics).
+def _run_economics_walk_forward(
+    model_dir: str, *, evaluation_plan: Any | None = None
+) -> dict[str, Any]:
+    """Score a loaded CPI posterior on an explicit, proved historical holdout.
 
-    Economics is event-driven, not season/window based: the rule-based +
-    Bayesian model is scored against the known FOMC/CPI/GDP/payrolls event
-    history (``generate_*_events``). ``model_dir`` MUST be threaded into the
-    model: it is where the Bayesian posterior lives
-    (``<model_dir>/bayesian/posterior.json`` + per-indicator posteriors), i.e.
-    the entire artifact the weekly R/Stan retrain produces. Dropping it (the
-    pre-P0-2 bug) scored the same default-constructed rule-based model for
-    BOTH production and candidate — identical metrics, certain rejection, and
-    a production posterior silently frozen for months. Maps
-    EconomicsBacktestResult → the canary gate's {hit_rate, ic}: hit_rate ←
-    accuracy, ic ← Brier skill score. Fail-soft → {}.
+    No default events, current macro data, or rule-based fallback qualify as
+    out-of-sample evidence. One plan is frozen for both models by ``run_once``.
     """
     try:
-        from sibyl.domains.economics.backtest import EconomicsBacktester
-        from sibyl.domains.economics.model import EconomicsPredictionModel
+        from sibyl.domains.economics.evaluation import CPIEvaluationPlan
 
-        model = EconomicsPredictionModel(model_dir=model_dir)
-        backtester = EconomicsBacktester(model=model)
-        events = EconomicsBacktester.generate_fed_events()
-        events.extend(EconomicsBacktester.generate_cpi_events())
-        events.extend(EconomicsBacktester.generate_gdp_events())
-        events.extend(EconomicsBacktester.generate_payrolls_events())
-        result = backtester.run(events)
-        if result.n_events == 0:
-            return {}
-        return {
-            "hit_rate": float(result.accuracy),
-            "ic": float(1.0 - result.brier_score / 0.25),
-        }
-    except Exception as exc:  # noqa: BLE001 — never let a backtest failure halt the loop
-        logger.warning(
-            "F11.economics: economics backtest failed (%s); gate will report NO_BASELINE. %s",
-            type(exc).__name__,
-            exc,
-        )
+        plan = evaluation_plan if evaluation_plan is not None else CPIEvaluationPlan.load()
+        result: dict[str, Any] = plan.evaluate(model_dir)
+        return result
+    except Exception as exc:  # noqa: BLE001 — missing evidence refuses promotion
+        logger.warning("Economics historical evaluation refused (%s): %s", type(exc).__name__, exc)
         return {}
 
 
@@ -1209,6 +1187,7 @@ def _run_walk_forward(
     backtest_window_days: int,
     config_runner: Any | None = None,
     backtest_timeout_seconds: int = 0,
+    economics_plan: Any | None = None,
 ) -> dict[str, Any]:
     """Run one walk-forward backtest for the given (domain, model_dir).
 
@@ -1219,7 +1198,7 @@ def _run_walk_forward(
       - ``nfl`` → ``NFLBacktester`` (postgres ``games`` + ``plays``)
       - ``nhl`` → ``NHLBacktester`` (postgres ``nhl_games``, win-prob)
       - ``mlb`` → ``MLBBacktester`` (postgres ``mlb_games``, win-prob)
-      - ``economics`` → ``EconomicsBacktester`` (FOMC/CPI/GDP/payrolls events)
+      - ``economics`` → declared original-CPI/point-vintage holdout
       - ``weather`` → not yet implemented; logs a clear "F11 sub-item not
         implemented" warning and returns ``{}`` (gate then reports NO_BASELINE)
       - ``crypto`` (and any other generic-loader-compatible domain)
@@ -1227,6 +1206,12 @@ def _run_walk_forward(
 
     See TODOS.md F11 for the per-domain implementation queue.
     """
+    if domain == "economics" and config_runner is not None:
+        # A test callback cannot bypass the artifact or common-input contract.
+        from sibyl.domains.economics.evaluation import CPIEvaluationPlan
+
+        economics_plan = economics_plan or CPIEvaluationPlan.load()
+        economics_plan.validate_model(model_dir)
     if config_runner is not None:
         runner_result: dict[str, Any] = config_runner(domain, model_dir, backtest_window_days)
         return runner_result
@@ -1244,7 +1229,7 @@ def _run_walk_forward(
         return _run_mlb_walk_forward(model_dir, backtest_timeout_seconds)
 
     if domain == "economics":
-        return _run_economics_walk_forward(model_dir)
+        return _run_economics_walk_forward(model_dir, evaluation_plan=economics_plan)
 
     if domain == "weather":
         logger.warning(
@@ -1655,6 +1640,16 @@ def run_once(
         return outcome
 
     # ── Step 3: short-circuit if no production ────────────────────
+    if prod_entry is None and domain == "economics":
+        outcome.decision = "rejected"
+        outcome.reason = (
+            "Economics bootstrap requires an evaluated baseline; automatic promotion refused"
+        )
+        _append_audit(
+            audit, {"event": "autopilot_retrain", "ts": outcome.timestamp, **outcome.to_dict()}
+        )
+        _log_mlflow(outcome, cand_entry, None)
+        return outcome
     if prod_entry is None:
         outcome.decision = "no_production"
         outcome.reason = (
@@ -1678,11 +1673,17 @@ def run_once(
 
     # ── Step 4: head-to-head walk-forward ─────────────────────────
     try:
+        economics_plan = None
+        if domain == "economics":
+            from sibyl.domains.economics.evaluation import CPIEvaluationPlan
+
+            economics_plan = CPIEvaluationPlan.load()
         prod_metrics = _run_walk_forward(
             domain=domain,
             model_dir=prod_entry.path,
             backtest_window_days=domain_cfg.backtest_window_days,
             config_runner=backtest_runner,
+            economics_plan=economics_plan,
             backtest_timeout_seconds=domain_cfg.backtest_timeout_seconds,
         )
         cand_metrics = _run_walk_forward(
@@ -1690,8 +1691,11 @@ def run_once(
             model_dir=cand_entry.path,
             backtest_window_days=domain_cfg.backtest_window_days,
             config_runner=backtest_runner,
+            economics_plan=economics_plan,
             backtest_timeout_seconds=domain_cfg.backtest_timeout_seconds,
         )
+        if economics_plan is not None:
+            economics_plan.require_matching(prod_metrics, cand_metrics)
     except TimeoutError as exc:
         # A per-domain budget breach is an operational skip, NOT a metric
         # rejection (the gate never ran on a full backtest). Distinct decision

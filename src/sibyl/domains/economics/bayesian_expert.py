@@ -226,6 +226,9 @@ class EconomicsBayesianExpert(BayesianExpert):
         training_provenance: str = "",
         training_release_hashes: list[str] | None = None,
         feature_vintage: str = "",
+        fit_before: str = "",
+        trained_through: str = "",
+        training_input_sha256: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -238,6 +241,9 @@ class EconomicsBayesianExpert(BayesianExpert):
         self.training_provenance = training_provenance
         self.training_release_hashes = list(training_release_hashes or [])
         self.feature_vintage = feature_vintage
+        self.fit_before = fit_before
+        self.trained_through = trained_through
+        self.training_input_sha256 = training_input_sha256
         self._regime_coef_draws = regime_coef_draws or []
         self._regime_intercept_draws = regime_intercept_draws or []
         self._transition_matrix = transition_matrix
@@ -668,6 +674,9 @@ class EconomicsBayesianExpert(BayesianExpert):
             "training_provenance": self.training_provenance,
             "training_release_hashes": self.training_release_hashes,
             "feature_vintage": self.feature_vintage,
+            "fit_before": self.fit_before,
+            "trained_through": self.trained_through,
+            "training_input_sha256": self.training_input_sha256,
             "version": 2 if self._is_distributional else 1,
             "is_distributional": self._is_distributional,
             "n_draws": self._n_draws,
@@ -779,6 +788,9 @@ class EconomicsBayesianExpert(BayesianExpert):
             training_provenance=str(artifact.get("training_provenance") or ""),
             training_release_hashes=artifact.get("training_release_hashes") or [],
             feature_vintage=str(artifact.get("feature_vintage") or ""),
+            fit_before=str(artifact.get("fit_before") or ""),
+            trained_through=str(artifact.get("trained_through") or ""),
+            training_input_sha256=str(artifact.get("training_input_sha256") or ""),
             n_draws=n_draws,
             feature_names=feature_names,
             regime_coef_draws=regime_coef_draws,

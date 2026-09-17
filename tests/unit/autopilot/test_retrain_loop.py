@@ -1961,107 +1961,26 @@ class TestMLBDispatch:
 
 
 class TestEconomicsDispatch:
-    """F11.economics: domain=economics dispatches to EconomicsBacktester
-    (FOMC/CPI/GDP/payrolls event history); hit_rate ← accuracy, ic ← Brier skill."""
+    """Economics requires its explicit frozen CPI holdout, with no generic fallback."""
 
-    def test_economics_dispatches_to_economics_backtester(self) -> None:
-        from types import SimpleNamespace
-        from unittest.mock import MagicMock, patch
-
-        import sibyl.domains.economics.backtest  # noqa: F401
-        import sibyl.domains.economics.model  # noqa: F401
-        from sibyl.autopilot.retrain_loop import _run_walk_forward
-
-        mock_result = SimpleNamespace(n_events=12, accuracy=0.75, brier_score=0.20)
-        mock_backtester = MagicMock()
-        mock_backtester.run.return_value = mock_result
-
-        with (
-            patch(
-                "sibyl.domains.economics.backtest.EconomicsBacktester",
-                return_value=mock_backtester,
-            ) as mock_bt_cls,
-            patch("sibyl.domains.economics.model.EconomicsPredictionModel"),
-            patch("sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester") as mock_generic,
-        ):
-            mock_bt_cls.generate_fed_events.return_value = []
-            mock_bt_cls.generate_cpi_events.return_value = []
-            mock_bt_cls.generate_gdp_events.return_value = []
-            mock_bt_cls.generate_payrolls_events.return_value = []
-            metrics = _run_walk_forward(
-                domain="economics", model_dir="models/economics_v3", backtest_window_days=30
-            )
-
-        mock_backtester.run.assert_called_once()
-        mock_generic.assert_not_called()
-        assert metrics["hit_rate"] == 0.75
-        assert abs(metrics["ic"] - (1.0 - 0.20 / 0.25)) < 1e-9  # 1 - 0.8 = 0.2
-
-    def test_economics_zero_events_returns_empty(self) -> None:
-        from types import SimpleNamespace
-        from unittest.mock import MagicMock, patch
-
-        import sibyl.domains.economics.backtest  # noqa: F401
-        import sibyl.domains.economics.model  # noqa: F401
-        from sibyl.autopilot.retrain_loop import _run_walk_forward
-
-        mock_backtester = MagicMock()
-        mock_backtester.run.return_value = SimpleNamespace(
-            n_events=0, accuracy=0.0, brier_score=0.0
+    def test_missing_plan_returns_empty(self, monkeypatch) -> None:
+        monkeypatch.delenv("SIBYL_ECONOMICS_EVALUATION_PLAN", raising=False)
+        assert (
+            _run_walk_forward(domain="economics", model_dir="missing", backtest_window_days=30)
+            == {}
         )
 
-        with (
-            patch(
-                "sibyl.domains.economics.backtest.EconomicsBacktester",
-                return_value=mock_backtester,
-            ) as mock_bt_cls,
-            patch("sibyl.domains.economics.model.EconomicsPredictionModel"),
-        ):
-            mock_bt_cls.generate_fed_events.return_value = []
-            mock_bt_cls.generate_cpi_events.return_value = []
-            mock_bt_cls.generate_gdp_events.return_value = []
-            mock_bt_cls.generate_payrolls_events.return_value = []
-            metrics = _run_walk_forward(
-                domain="economics", model_dir="models/economics_v3", backtest_window_days=30
-            )
-        assert metrics == {}
-
-    def test_economics_threads_model_dir_into_model(self) -> None:
-        """P0-2 regression: the evaluator MUST construct the model with the
-        model_dir it was given — that dir holds the Bayesian posterior (the
-        entire weekly-retrain artifact). The pre-fix default-construction
-        scored the SAME rule-based model for prod AND candidate → identical
-        metrics → certain rejection → posterior frozen for months."""
-        from types import SimpleNamespace
-        from unittest.mock import MagicMock, patch
-
-        import sibyl.domains.economics.backtest  # noqa: F401
-        import sibyl.domains.economics.model  # noqa: F401
-        from sibyl.autopilot.retrain_loop import _run_walk_forward
-
-        mock_backtester = MagicMock()
-        mock_backtester.run.return_value = SimpleNamespace(
-            n_events=4, accuracy=0.5, brier_score=0.25
+    def test_dispatch_uses_supplied_plan_and_exact_model_directory(self) -> None:
+        plan = MagicMock()
+        plan.evaluate.return_value = {"hit_rate": 0.75, "ic": 0.2, "oos_verified": True}
+        result = _run_walk_forward(
+            domain="economics",
+            model_dir="models/candidate",
+            backtest_window_days=30,
+            economics_plan=plan,
         )
-
-        with (
-            patch(
-                "sibyl.domains.economics.backtest.EconomicsBacktester",
-                return_value=mock_backtester,
-            ) as mock_bt_cls,
-            patch("sibyl.domains.economics.model.EconomicsPredictionModel") as mock_model_cls,
-        ):
-            mock_bt_cls.generate_fed_events.return_value = []
-            mock_bt_cls.generate_cpi_events.return_value = []
-            mock_bt_cls.generate_gdp_events.return_value = []
-            mock_bt_cls.generate_payrolls_events.return_value = []
-            _run_walk_forward(
-                domain="economics",
-                model_dir="models/economics_bayesian_20260726_0230",
-                backtest_window_days=30,
-            )
-
-        mock_model_cls.assert_called_once_with(model_dir="models/economics_bayesian_20260726_0230")
+        plan.evaluate.assert_called_once_with("models/candidate")
+        assert result == plan.evaluate.return_value
 
 
 class TestEconomicsCandidateOutputDir:

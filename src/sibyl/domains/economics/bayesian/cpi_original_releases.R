@@ -38,3 +38,41 @@ prepare_cpi_targets <- function(rows) {
   }
   rows[valid, , drop = FALSE]
 }
+
+# The production-data trainer uses this path. Python revalidates every retained
+# response and uses the serving feature extractor; R standardizes only those fit
+# rows. No current parquet, zero imputation, or incomplete-row selection is used.
+load_cpi_vintage_training <- function(original_path, vintage_dir, fit_before,
+                                      min_observations = 30) {
+  python <- Sys.getenv("SIBYL_PYTHON", "python3")
+  output <- system2(python, c("-m", "sibyl.domains.economics.historical_context",
+    "--original-releases", shQuote(normalizePath(original_path, mustWork = TRUE)),
+    "--vintage-dir", shQuote(normalizePath(vintage_dir, mustWork = TRUE)),
+    "--fit-before", shQuote(fit_before)), stdout = TRUE)
+  status <- attr(output, "status")
+  if (!is.null(status) && status != 0) stop("Historical CPI input validation failed")
+  data <- jsonlite::fromJSON(paste(output, collapse = "\n"), simplifyVector = FALSE)
+  if (data$version != "cpi_point_vintage_training_v1" ||
+      data$target_contract != CPI_MOM_TARGET || data$feature_vintage != "fred_point_vintage_v1") {
+    stop("Unsupported historical CPI input contract")
+  }
+  names <- unlist(data$feature_names, use.names = FALSE)
+  X <- do.call(rbind, lapply(data$rows, function(row) unlist(row$features[names])))
+  y <- vapply(data$rows, function(row) row$value, numeric(1))
+  if (length(y) < min_observations || any(!is.finite(X)) || any(!is.finite(y))) {
+    stop("Insufficient complete, validated CPI training inputs")
+  }
+  X_means <- colMeans(X)
+  X_sds <- apply(X, 2, sd)
+  X_sds[X_sds < 1e-10] <- 1.0
+  y_mean <- mean(y)
+  y_sd <- sd(y)
+  if (y_sd < 1e-10) y_sd <- 1.0
+  list(X = scale(X, center = X_means, scale = X_sds), y = (y - y_mean) / y_sd,
+    N = length(y), P = length(names), X_means = X_means, X_sds = X_sds,
+    y_mean = y_mean, y_sd = y_sd, target_contract = data$target_contract,
+    training_provenance = data$training_provenance,
+    training_release_hashes = vapply(data$rows, function(row) row$proof$outcome_release_sha256, ""),
+    feature_vintage = data$feature_vintage, trained_through = data$trained_through,
+    fit_before = data$fit_before, training_input_sha256 = data$input_sha256)
+}

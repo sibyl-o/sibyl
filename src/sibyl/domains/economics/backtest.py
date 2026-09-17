@@ -74,6 +74,9 @@ class EconomicsBacktestResult:
     total_pnl_cents: int = 0
     trades: list[EconomicsBacktestTrade] = field(default_factory=list)
     by_indicator: dict[str, dict[str, Any]] = field(default_factory=dict)
+    input_basis: str = "unverified_shared_or_default_inputs"
+    pnl_basis: str = "simulated_midpoints_without_execution_costs"
+    historical_input_proofs: list[dict[str, Any]] = field(default_factory=list)
 
     # Calibration bins: predicted_prob_bin → (n, mean_pred, mean_outcome)
     calibration_bins: dict[str, tuple[int, float, float]] = field(
@@ -106,6 +109,7 @@ class EconomicsBacktester:
         events: list[EconomicsBacktestEvent],
         *,
         macro_context: dict[str, Any] | None = None,
+        historical_context: Any | None = None,
     ) -> EconomicsBacktestResult:
         """Run backtest over historical events.
 
@@ -117,15 +121,31 @@ class EconomicsBacktester:
         Returns:
             EconomicsBacktestResult with aggregate and per-trade metrics.
         """
+        if historical_context is not None and macro_context is not None:
+            raise ValueError("historical inputs cannot be mixed with a shared macro context")
         result = EconomicsBacktestResult()
+        if historical_context is not None:
+            from sibyl.domains.economics.historical_context import CPIHistoricalContext
+
+            if not isinstance(historical_context, CPIHistoricalContext):
+                raise ValueError("a source-validated CPI historical context is required")
+            result.input_basis = "original_cpi_and_fred_point_vintages"
         context = macro_context or {}
 
         indicator_stats: dict[str, list[EconomicsBacktestTrade]] = {}
 
         for event in events:
-            trade = self._evaluate_event(event, context)
+            event_context = (
+                historical_context.for_event(event) if historical_context is not None else context
+            )
+            trade = self._evaluate_event(event, event_context)
             if trade is None:
+                if historical_context is not None:
+                    raise ValueError("historical model refused a cohort event")
                 continue
+
+            if historical_context is not None:
+                result.historical_input_proofs.append(event_context["historical_input_proof"])
 
             result.trades.append(trade)
             result.n_events += 1

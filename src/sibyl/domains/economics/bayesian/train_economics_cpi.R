@@ -10,17 +10,21 @@
 # Parameters: alpha_mu + 6 betas + log_sigma = 8 params / 72 obs ≈ 9 obs/param
 #
 # Usage:
-#   SIBYL_PYTHON=.venv/bin/python Rscript train_economics_cpi.R --original-releases releases.json
+#   SIBYL_PYTHON=.venv/bin/python Rscript train_economics_cpi.R \
+#     --original-releases releases.json --vintage-dir vintages \
+#     --fit-before 2025-07-16T00:00:00Z --output models/candidate
 #   Rscript train_economics_cpi.R --test  # Smoke test with synthetic data
 #
 # Dependencies:
-#   install.packages(c("cmdstanr", "posterior", "jsonlite", "arrow"))
+#   install.packages(c("cmdstanr", "posterior", "jsonlite"))
 #   cmdstanr::install_cmdstan()
 
 # --- Argument parsing ---
 args <- commandArgs(trailingOnly = TRUE)
 output_dir <- "models/economics_cpi_mom_v1/bayesian/per_indicator/cpi"
 original_releases_path <- NULL
+vintage_dir <- NULL
+fit_before <- NULL
 test_mode <- FALSE
 
 i <- 1
@@ -30,6 +34,12 @@ while (i <= length(args)) {
     i <- i + 2
   } else if (args[i] == "--original-releases" && i < length(args)) {
     original_releases_path <- args[i + 1]
+    i <- i + 2
+  } else if (args[i] == "--vintage-dir" && i < length(args)) {
+    vintage_dir <- args[i + 1]
+    i <- i + 2
+  } else if (args[i] == "--fit-before" && i < length(args)) {
+    fit_before <- args[i + 1]
     i <- i + 2
   } else if (args[i] == "--test") {
     test_mode <- TRUE
@@ -41,6 +51,10 @@ while (i <= length(args)) {
 
 if (!test_mode && is.null(original_releases_path)) {
   stop("--original-releases is required; revised FRED CPI cannot define this target")
+}
+
+if (!test_mode && (is.null(vintage_dir) || is.null(fit_before))) {
+  stop("--vintage-dir and --fit-before are required; current macro caches are not historical inputs")
 }
 
 suppressPackageStartupMessages({
@@ -59,112 +73,9 @@ CPI_FEATURE_NAMES <- c(
   "vix"                 # VIX (uncertainty, correlated with commodity price swings)
 )
 
-# --- FRED series needed ---
-CPI_FRED_SERIES <- c(
-  "T10YIE",    # 10Y Breakeven Inflation Rate
-  "T5YIFR",    # 5Y5Y Forward Inflation Rate
-  "DTWEXBGS",  # Broad Dollar Index (DXY proxy)
-  "BAMLH0A0HYM2",  # ICE BofA High Yield Spread
-  "VIXCLS"     # VIX
-)
-
-# --- Data loading ---
-load_cpi_fred_data <- function(data_dir = "data/crypto") {
-  macro_data <- list()
-  for (series_id in CPI_FRED_SERIES) {
-    path <- file.path(data_dir, paste0("macro_", series_id, ".parquet"))
-    if (file.exists(path)) {
-      df <- arrow::read_parquet(path)
-      macro_data[[series_id]] <- df
-      cat(sprintf("  Loaded %s: %d rows\n", series_id, nrow(df)))
-    } else {
-      cat(sprintf("  WARNING: Missing %s at %s\n", series_id, path))
-    }
-  }
-  return(macro_data)
-}
-
-# --- Helper functions (same as v2) ---
-latest_value <- function(df, target_date) {
-  if (is.null(df) || nrow(df) == 0) return(NA_real_)
-  colnames(df) <- tolower(colnames(df))
-  date_col <- intersect(c("timestamp", "date"), colnames(df))[1]
-  val_col <- intersect(c("value"), colnames(df))[1]
-  if (is.na(date_col) || is.na(val_col)) return(NA_real_)
-  dates <- as.Date(df[[date_col]])
-  vals <- as.numeric(df[[val_col]])
-  mask <- dates <= target_date & !is.na(vals)
-  if (!any(mask)) return(NA_real_)
-  vals[max(which(mask))]
-}
-
-change_value <- function(df, target_date, lookback) {
-  if (is.null(df) || nrow(df) == 0) return(NA_real_)
-  colnames(df) <- tolower(colnames(df))
-  date_col <- intersect(c("timestamp", "date"), colnames(df))[1]
-  val_col <- intersect(c("value"), colnames(df))[1]
-  if (is.na(date_col) || is.na(val_col)) return(NA_real_)
-  dates <- as.Date(df[[date_col]])
-  vals <- as.numeric(df[[val_col]])
-  mask <- dates <= target_date & !is.na(vals)
-  idx <- which(mask)
-  if (length(idx) < lookback + 1) return(NA_real_)
-  vals[idx[length(idx)]] - vals[idx[length(idx) - lookback]]
-}
-
-# --- Build CPI-specific feature matrix (monthly) ---
-build_cpi_feature_matrix <- function(macro_data, original_releases) {
-  observations <- prepare_cpi_targets(original_releases)
-  y <- observations$value
-  dates <- observations$feature_date
-  n_obs <- length(y)
-  X <- matrix(NA_real_, nrow = n_obs, ncol = length(CPI_FEATURE_NAMES))
-  colnames(X) <- CPI_FEATURE_NAMES
-  for (i in seq_len(n_obs)) {
-    d <- dates[i]
-    X[i, "breakeven_10y"] <- latest_value(macro_data[["T10YIE"]], d)
-    X[i, "breakeven_5y5y"] <- latest_value(macro_data[["T5YIFR"]], d)
-    X[i, "prior_cpi_mom"] <- observations$prior_cpi_mom[i]
-    X[i, "dxy"] <- latest_value(macro_data[["DTWEXBGS"]], d)
-    X[i, "hy_spread"] <- latest_value(macro_data[["BAMLH0A0HYM2"]], d)
-    X[i, "vix"] <- latest_value(macro_data[["VIXCLS"]], d)
-  }
-
-  # Drop rows with NAs (mainly early rows missing breakeven data)
-  complete <- complete.cases(X)
-  X <- X[complete, , drop = FALSE]
-  y <- y[complete]
-  dates <- dates[complete]
-
-  cat(sprintf("  After dropping incomplete: %d monthly observations\n", length(y)))
-  if (length(y) < 30) {
-    stop("Too few complete observations (", length(y), ") — need at least 30")
-  }
-
-  # Standardize
-  X_means <- colMeans(X)
-  X_sds <- apply(X, 2, sd)
-  X_sds[X_sds < 1e-10] <- 1.0
-  X_std <- scale(X, center = X_means, scale = X_sds)
-
-  y_mean <- mean(y)
-  y_sd <- sd(y)
-  if (y_sd < 1e-10) y_sd <- 1.0
-  y_std <- (y - y_mean) / y_sd
-
-  cat(sprintf("  Outcome: mean=%.3f%%, sd=%.3f%%\n", y_mean, y_sd))
-
-  list(
-    X = X_std, y = y_std, N = length(y), P = length(CPI_FEATURE_NAMES),
-    X_means = X_means, X_sds = X_sds,
-    y_mean = y_mean, y_sd = y_sd,
-    dates = dates,
-    target_contract = CPI_MOM_TARGET,
-    training_provenance = "bls_original_release",
-    training_release_hashes = observations$content_sha256[complete],
-    feature_vintage = "revised_fred_history_not_original_release_vintages"
-  )
-}
+# Historical inputs are materialized by load_cpi_vintage_training below.
+# The shared Python extractor validates per-release FRED vintages and original
+# BLS targets before R receives a feature matrix.
 
 # --- Synthetic data for testing ---
 generate_cpi_synthetic <- function(n = 72) {
@@ -242,11 +153,8 @@ if (test_mode) {
   cat("Running in TEST mode with synthetic data\n\n")
   stan_data <- generate_cpi_synthetic(n = 72)
 } else {
-  original_releases <- load_cpi_original_releases(original_releases_path)
-  cat("Loading CPI-relevant FRED covariates (revised historical vintages)...\n")
-  macro_data <- load_cpi_fred_data()
-  cat("Building CPI feature matrix...\n")
-  stan_data <- build_cpi_feature_matrix(macro_data, original_releases)
+  cat("Loading source-validated, point-vintage CPI inputs...\n")
+  stan_data <- load_cpi_vintage_training(original_releases_path, vintage_dir, fit_before)
 }
 
 cat(sprintf("\nData: N=%d, P=%d\n", stan_data$N, stan_data$P))

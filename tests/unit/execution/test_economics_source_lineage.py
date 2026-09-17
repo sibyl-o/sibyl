@@ -1,6 +1,7 @@
 """Carry the admitted original-release source through both real consumer paths."""
 
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
@@ -41,8 +42,10 @@ class SettlementDb:
         self.stored = []
 
     def execute_returning(self, query, params):
-        columns = query.split(" SET ", 1)[1].split(" WHERE ", 1)[0].split(", ")
-        bound = [c.split("=", 1)[0] for c in columns if c.endswith("=%s")]
+        # Capture bound fields for both direct and evidence-preserving writes.
+        # PostgreSQL integration tests verify COALESCE/predicate semantics.
+        assignments = query.split(" SET ", 1)[1].split(" WHERE ", 1)[0]
+        bound = re.findall(r"\b(\w+)=(?:%s|COALESCE\(%s)", assignments)
         self.stored.append(dict(zip(bound, params[: len(bound)], strict=True)))
         return (1,)
 

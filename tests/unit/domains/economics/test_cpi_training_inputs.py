@@ -90,3 +90,74 @@ def test_r_trainer_requires_original_records_before_loading_stan():
     assert result.returncode != 0
     assert "--original-releases is required" in result.stderr
     assert "Compiling Stan" not in result.stdout
+
+
+def test_r_preparation_consumes_validated_per_release_vintages(tmp_path):
+    from datetime import UTC, date, datetime
+
+    from sibyl.domains.economics.data.vintage_archive import (
+        VintageArchive,
+        make_capture,
+        request_parameters,
+    )
+    from sibyl.domains.economics.historical_context import CPI_SERIES
+
+    rscript = shutil.which("Rscript")
+    if not rscript:
+        pytest.skip("Rscript unavailable")
+    dataset = tmp_path / "original.json"
+    _dataset(dataset)
+    archive = VintageArchive(tmp_path / "vintages")
+    for vintage in (date(2025, 7, 14), date(2025, 8, 11)):
+        for series in CPI_SERIES:
+            raw = json.dumps(
+                {
+                    "realtime_start": str(vintage),
+                    "realtime_end": str(vintage),
+                    "units": "lin",
+                    "output_type": 1,
+                    "count": 1,
+                    "offset": 0,
+                    "observations": [
+                        {
+                            "date": str(vintage),
+                            "value": "3.5",
+                            "realtime_start": str(vintage),
+                            "realtime_end": str(vintage),
+                        }
+                    ],
+                }
+            ).encode()
+            archive.store(
+                make_capture(
+                    request_parameters(series, vintage),
+                    raw,
+                    captured_at=datetime(2026, 9, 17, tzinfo=UTC),
+                )
+            )
+    script = tmp_path / "prepare-vintages.R"
+    script.write_text(f"""source({json.dumps(str(TRAIN_DIR / "cpi_original_releases.R"))})
+data <- load_cpi_vintage_training({json.dumps(str(dataset))},
+    {json.dumps(str(archive.directory))}, "2025-09-01T00:00:00+00:00", min_observations=2)
+stopifnot(data$N == 2, data$P == 6)
+stopifnot(abs(data$X_means["prior_cpi_mom"] - 0.2) < 1e-12)
+stopifnot(abs(data$y_mean - 0.25) < 1e-12)
+stopifnot(data$trained_through == "2025-08-12T12:30:00+00:00")
+stopifnot(data$feature_vintage == "fred_point_vintage_v1")
+stopifnot(nchar(data$training_input_sha256) == 64)
+cat("vintage-inputs-ok\\n")
+""")
+    result = subprocess.run(
+        [rscript, "--vanilla", str(script)],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "RENV_CONFIG_AUTOLOADER_ENABLED": "false",
+            "SIBYL_PYTHON": sys.executable,
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "vintage-inputs-ok" in result.stdout
