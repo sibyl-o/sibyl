@@ -13,6 +13,8 @@ import pytest
 from sibyl.domains.nfl.trainer import NFLModelTrainer
 from sibyl.learning.venn_abers import VennAbersCalibrator
 
+from ..native_training_fixture import fixture_feature_batch
+
 
 @pytest.fixture
 def mock_db():
@@ -102,7 +104,7 @@ class TestVennAbersSavedInTrainFlow:
         with patch.object(
             NFLModelTrainer,
             "_extract_features_batch",
-            return_value=features_df,
+            side_effect=fixture_feature_batch(trainer, "nfl", features_df),
         ):
             # Mock XGBoost
             mock_xgb_module = MagicMock()

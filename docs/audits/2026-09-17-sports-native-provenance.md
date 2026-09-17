@@ -161,3 +161,20 @@ admission guard, its focused regressions and this evidence note were made in the
 followup. Atomic bundle publication and the other documented same-bytes loading
 limits remain open; this checks only the admitted evaluation snapshot's native
 lineage. No real training, DB, network, deployment or promotion occurred.
+
+## Combined-suite fixture follow-up
+
+The combined gate exposed four additional pre-existing synthetic-extraction
+fixtures outside the initial focused set. Reproduced on `cf1c2b100`: four failed,
+four passed (`/private/tmp/sports-native-fixture-red-20260917.log`). Venn-ABERS'
+mocked batch now supplies the explicit fixture receipt. The three sports formula
+roundtrips use the existing native worker fixture seam rather than patching a
+removed trainer constructor alias. Their real small synthetic fits, held-out
+cohort checks, artifact reload and saved-formula probability assertions remain.
+
+The roundtrip first asserts successful native-profile loading, then explicitly
+marks its manually substituted serving rows unverified; native extraction
+admission remains independently covered. No production checks changed. These two
+modules plus the native provenance suite pass: **67 passed in 3.12s**, one
+synthetic one-class AUC warning (`/private/tmp/sports-native-fixture-green-20260917.log`).
+Ruff, format and diff checks pass. Parent reruns the composed gate.
