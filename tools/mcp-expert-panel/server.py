@@ -182,10 +182,18 @@ def _norm_effort(effort) -> str:
     ONE definition, called by every leg that reads `effort`. The panel's effort vocabulary
     (off | minimal | low | medium | high | xhigh | max) is matched by EXACT string equality in
     `_reasoning_on` and by exact key lookup in each leg's table, so an un-normalised argument
-    does not fail — it MISSES, and a miss lands on the table's default, which is the expensive
-    end on every leg but codex. `_grok_extra("grok-4.6", "OFF")` returned
+    does not fail — it MISSES, and a miss lands on the table's default, which on the UNCAPPED
+    legs is the expensive end. `_grok_extra("grok-4.6", "OFF")` returned
     `{"reasoning_effort": "high"}` (#2181): a request to switch thinking off, answered at the
     leg's ceiling.
+
+    "Uncapped" is load-bearing, and this docstring's first draft got it wrong — it said "every
+    leg but codex". On the two CAPPED legs a miss lands on the CHEAP end, because `_cap_effort`
+    ranks an unknown string as max and then clips it. Measured: `_cap_effort("DeepSeek",
+    "BOGUS")` -> "low", so the wire carries "low" and `_DEEPSEEK_EFFORT`'s "max" default is
+    unreachable; `_cap_effort("Mistral", "BOGUS")` -> "low" -> `{"reasoning_effort": "none"}`.
+    codex is the third exception and the only uncapped one: unknowns land on "medium", because
+    its scarce resource is an exhaustible subscription quota rather than metered tokens.
 
     Each leg normalises at its own entry rather than trusting one upstream call, because there
     is no single choke point: `panel_consult`/`panel_review` reach the legs through
@@ -193,8 +201,12 @@ def _norm_effort(effort) -> str:
     helpers directly again. `_cap_effort` LOOKS like the choke point and is not — it runs only
     for the two capped providers, which is exactly how #2181 survived #2180.
 
-    `str()` keeps a non-string argument on the graceful path (it becomes an unrecognised key)
-    rather than raising AttributeError out of a pure helper and losing the leg.
+    `str()` keeps a non-string argument on the graceful path rather than raising AttributeError
+    out of a pure helper and losing the leg. Where it lands depends on truthiness, which is
+    worth stating because the obvious reading is wrong: a TRUTHY non-string becomes an
+    unrecognised key ("7"), while a FALSY one — 0, False, [], None — becomes "", which the
+    callers read as "no effort named", not as garbage. Both are graceful; they are not the
+    same path.
     """
     return str(effort or "").strip().lower()
 
@@ -513,10 +525,13 @@ async def _reap(proc) -> None:
 # `_EFFORT_RANK`, so the panel's second-strongest rung ran this leg at its weakest — the
 # #1431 injury (a leg silently weaker than asked) with no bump required to cause it.
 #
-# Unknown strings resolve to "high", matching `_GROK_EFFORT`/`_GLM_EFFORT`: an unrecognised
-# effort must not be the one that makes the panel quieter. (`_CODEX_EFFORT` lands unknowns on
-# "medium" instead because that leg spends an exhaustible subscription quota; this one is
-# metered per token.)
+# Unknown strings resolve to "high" — the same POLICY as `_GROK_EFFORT`/`_GLM_EFFORT` (an
+# unrecognised effort must not be the one that makes the panel quieter), not the same value:
+# measured, `_grok_extra("grok-4.6", "BOGUS")` sends "high" and `_glm_extra("glm-5.3",
+# "BOGUS")` sends "max", because each leg's expensive end is named differently. "high" is this
+# leg's, since `_GEMINI_ACCEPTED_LEVELS` is {low, high}. (`_CODEX_EFFORT` lands unknowns on
+# "medium" instead, a deliberate exception: that leg spends an exhaustible subscription quota
+# rather than metered tokens.)
 _GEMINI_THINKING_LEVEL = {
     "max": "high",
     "xhigh": "high",
@@ -982,12 +997,16 @@ def _mistral_extra(model: str, effort: str) -> dict | None:
     (self-documenting in request logs; immune to a future absent⇒high change).
 
     Normalised here too, although `_mistral_respond` runs `_cap_effort` first and so already
-    hands this function a canonical string. That upstream safety is INCIDENTAL — it is a side
-    effect of this leg being in `_EFFORT_CAP`, a dict the module's own comment says is an
-    operator-only decision that could be revised. Taking Mistral out of the cap would silently
-    re-open #2181 on this leg with no other edit anywhere. One line makes the guarantee local
-    instead of borrowed; the cross-leg test in test_server.py is what would catch the
-    regression either way.
+    hands this function a canonical string. That upstream safety is BORROWED: it holds only
+    while `_mistral_respond` keeps making that call, and this function cannot see whether it
+    did. One line makes the guarantee local.
+
+    An earlier draft justified the line by claiming that taking Mistral out of `_EFFORT_CAP`
+    would re-open #2181 here "with no other edit anywhere". That is FALSE, and running it is
+    how it was caught: `_cap_effort` normalises BEFORE it looks the provider up, so with the
+    "Mistral" row deleted `_cap_effort("Mistral", "OFF")` still returns "off". Dropping the row
+    changes the ceiling, not the normalisation. The line's real value is narrower — it survives
+    the CALL going away, not the dict entry — and the test that pins it says so.
     """
     effort = _norm_effort(effort)
     if not (_reasoning_on(effort) and "mistral-medium" in model):
