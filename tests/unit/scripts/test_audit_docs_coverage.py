@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -269,18 +270,43 @@ def test_baseline_writer_keeps_non_ascii_unescaped_on_disk(tmp_path, monkeypatch
     `ensure_ascii` left at its default, the first `--update-baseline` run rewrites
     all 271 live entries with escaped notes, inside exactly the diff
     `_write_baseline` exists to keep legible.
+
+    The fixture is deliberately more than one entry, and carries non-ASCII on BOTH
+    sides of the colon. A single ASCII-keyed entry cannot observe the things this
+    writer actually promises: a half-fix that drops `ensure_ascii=False` from the
+    key alone passes, and so does a dropped `sorted()` -- which is the dangerous
+    one, because reordering loads fine and reformats all 271 lines silently.
     """
     mod = _load_module()
     _patch_root(monkeypatch, mod, tmp_path)
 
-    entry = {"src/sibyl/x/y.py": {"note": "TODO: document this — or say why not."}}
+    # out of order on purpose: the writer sorts
+    entries = {
+        "src/sibyl/z.py": {"note": "b — two"},
+        "src/sibyl/naïve.py": {"note": "non-ASCII on the KEY side"},
+        "src/sibyl/a.py": {"note": "a — one"},
+    }
 
     mod.BASELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    mod._write_baseline(entry)
+    mod._write_baseline(entries)
 
+    # Full-file equality pins every promise at once: sort order, one entry per
+    # line, two-space indent, comma placement, trailing newline, and UTF-8 on
+    # both key and value.
+    expected = (
+        "{\n"
+        '  "src/sibyl/a.py": {"note": "a — one"},\n'
+        '  "src/sibyl/naïve.py": {"note": "non-ASCII on the KEY side"},\n'
+        '  "src/sibyl/z.py": {"note": "b — two"}\n'
+        "}\n"
+    )
+    assert mod.BASELINE_PATH.read_bytes() == expected.encode("utf-8")
+
+    # no \uXXXX escape anywhere, not merely no em-dash escape
     raw = mod.BASELINE_PATH.read_text(encoding="utf-8")
-    assert "—" in raw, "em-dash was not written as UTF-8"
-    assert "\\u2014" not in raw, "em-dash was escaped; the live baseline would churn"
+    assert re.search(r"\\u[0-9a-fA-F]{4}", raw) is None, (
+        "a character was escaped; the live baseline would churn on the next run"
+    )
 
     # still valid JSON, and still the same object after a round trip
-    assert mod.load_baseline() == entry
+    assert mod.load_baseline() == entries

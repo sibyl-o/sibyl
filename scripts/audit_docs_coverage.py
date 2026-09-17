@@ -153,7 +153,7 @@ def detect() -> list[str]:
 def load_baseline() -> dict[str, dict]:
     if not BASELINE_PATH.is_file():
         return {}
-    return json.loads(BASELINE_PATH.read_text())
+    return json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
 
 
 def _write_baseline(entries: dict[str, dict]) -> None:
@@ -177,7 +177,14 @@ def _write_baseline(entries: dict[str, dict]) -> None:
             f"  {json.dumps(k, ensure_ascii=False)}: {json.dumps(v, ensure_ascii=False)}{comma}"
         )
     lines.append("}")
-    BASELINE_PATH.write_text("\n".join(lines) + "\n")
+    # encoding/newline pinned, not defaulted: `ensure_ascii=False` above is what
+    # makes this matter. While the file was pure ASCII the platform default was
+    # unreachable; writing real UTF-8 activates it. Unpinned, a cp1252 host writes
+    # byte 0x97 for the em-dash (invalid UTF-8, so `load_baseline` raises on the
+    # next host) and `newline=None` translates \n to \r\n, which reformats all 271
+    # lines on the next run from a different OS — the exact churn this writer exists
+    # to prevent, arriving via line endings instead of escapes.
+    BASELINE_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
 def cmd_check() -> int:
