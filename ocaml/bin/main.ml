@@ -1127,18 +1127,13 @@ let paper_command =
                Option.iter ckpt.order_tracker_state ~f:(fun ot_json ->
                  Sibyl_trading.Order_tracker.restore ctx.order_tracker ot_json;
                  Core.printf "  Restored order tracker state\n");
-               (* Zombie guard: auto-reset kill switch from graceful-shutdown checkpoint *)
-               if Sibyl_risk.Kill_switch.is_killed ctx.kill_switch then begin
-                 Core.printf "  WARNING: checkpoint was killed (%s)\n"
+               (* A restart is not authorization to clear a risk trip. The
+                  shared halt sentinel has no per-book ownership proof, so
+                  leave it intact too — including shutdown sentinels. *)
+               if Sibyl_risk.Kill_switch.is_killed ctx.kill_switch then
+                 Core.printf "  Kill-switch : RESTORED (%s) — operator recovery required\n"
                    (Option.value (Sibyl_risk.Kill_switch.reason ctx.kill_switch)
                       ~default:"unknown");
-                 Core.printf "  Resetting kill switch for fresh session.\n";
-                 Sibyl_risk.Kill_switch.reset ctx.kill_switch
-               end;
-               (* Clear stale halt.json from prior graceful shutdown *)
-               (match Sibyl_ipc.Bridge.clear_halt ctx.bridge with
-                | Ok () -> Core.printf "  Cleared stale halt sentinel\n"
-                | Error _ -> ());
                (ckpt.cycle_count, ckpt.total_orders)
              | Ok None ->
                Core.printf "  No checkpoint found — starting fresh\n";
@@ -1619,15 +1614,10 @@ let paper_alpaca_command =
            return (Error (Error.of_string "No valid instruments configured")))
          else (
            (try
-              (* Restore a persisted kill-switch trip (T3 #4). Semantics: a CLEAN
-                 shutdown writes kill_switch_state = None (graceful_shutdown
-                 omits it), so a clean `systemctl restart` starts FRESH; a
-                 CRASH/watchdog-kill leaves a per-cycle checkpoint whose
-                 kill_switch_state carries the trip, so the restart starts
-                 HALTED-BUT-ALIVE until the operator clears it (a clean restart,
-                 or the SIBYL_DX_RESET_KILLSWITCH=1 escape hatch). Unlike
-                 paper_command we do NOT reset — the deployed engine keeps a
-                 programmatic trip sticky. *)
+              (* Restore risk state from both periodic and final shutdown
+                 checkpoints. Graceful shutdown is not authorization to discard
+                 a trip. Explicit operator reset remains available; #2199's
+                 preflight below may clear only its own verified stale latch. *)
               (match Sys.getenv "SIBYL_DX_RESET_KILLSWITCH" with
                | Some ("1" | "true") ->
                  Core.printf "  Kill-switch : reset (SIBYL_DX_RESET_KILLSWITCH set) — pre-flight still trips on open positions unless SIBYL_DX_ALLOW_STARTUP_POSITIONS=1\n"

@@ -206,3 +206,18 @@ ocaml/
 ├── dune-project
 └── sibyl_dx.opam
 ```
+
+## Halt persistence and restart
+
+An existing halt sentinel that cannot be read or decoded trips the kill switch
+before a trading strategy runs; an absent file remains distinct. Both periodic
+and graceful-shutdown checkpoints retain risk state. The simulation `paper`
+entrypoint preserves restored trips and no longer unlinks the shared global halt
+on restart. The Alpaca preflight still uses #2199's narrow, evidence-based recovery
+for its own stale startup-position latch.
+
+Global halt files lack per-book ownership evidence. Consequently a healthy paper
+restart with a retained `shutdown:` sentinel also stays halted until explicit
+operator recovery; ownership-safe automatic recovery remains open. A restart by
+itself is not a clear operation. This change does not fix IPC multiwriter
+ownership or signal freshness/schema issues and does not deploy or restart engines.

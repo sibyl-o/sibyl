@@ -58,6 +58,43 @@ let test_kill_switch_blocks () =
       (String.is_prefix (List.hd_exn result.errors) ~prefix:"KILLED");
     return ())
 
+(* Real halt-file failures must block the actual cycle before on_tick. *)
+let test_ipc_halt_file case =
+  run_async (fun () ->
+    let base_dir = Core_unix.mkdtemp "/private/tmp/sibyl_halt_cycle_" in
+    let bridge = Sibyl_ipc.Bridge.create ~base_dir () in
+    let path = Filename.concat base_dir "halt.json" in
+    (match case with
+     | "corrupt" | "already_killed" -> Out_channel.write_all path ~data:"{broken"
+     | "unreadable" -> Core_unix.mkdir path
+     | "dangling" -> Core_unix.symlink ~target:(Filename.concat base_dir "absent-target")
+         ~link_name:path
+     | "valid" -> ignore (Sibyl_ipc.Bridge.write_halt bridge ~reason:"operator stop")
+     | "clear" -> Out_channel.write_all path
+         ~data:"{\"halted\":false,\"source\":\"sibyl\",\"reason\":\"clear\",\"halted_at\":\"2026-09-17T12:00:00Z\"}"
+     | _ -> ());
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    if String.equal case "already_killed" then
+      Sibyl_risk.Kill_switch.trip kill_switch ~reason:"original risk stop";
+    let tick_called = ref false in
+    let strategy = { (make_strategy []) with
+      on_tick = (fun _ _ -> tick_called := true; []) } in
+    let%bind result = PaperTrader.run_strategy_cycle state
+      ~instruments:[btc_perp] ~strategy ~kill_switch
+      ~risk_limits:Sibyl_risk.Greeks_risk.default_limits ~bridge () in
+    let blocks = List.mem ["corrupt"; "unreadable"; "dangling"; "valid"; "already_killed"] case ~equal:String.equal in
+    Alcotest.(check bool) "tick blocked on bad halt" (not blocks) !tick_called;
+    Alcotest.(check bool) "kill switch" blocks (Sibyl_risk.Kill_switch.is_killed kill_switch);
+    Alcotest.(check int) "no orders" 0 result.orders_placed;
+    if String.equal case "already_killed" then
+      Alcotest.(check (option string)) "original cause retained" (Some "original risk stop")
+        (Sibyl_risk.Kill_switch.reason kill_switch);
+    return ())
+
 (* -- Risk violation blocks signal ------------ *)
 
 let test_risk_violation_blocks () =
@@ -810,7 +847,14 @@ let () =
   Alcotest.run
     "trader_strategy"
     [ ( "kill_switch"
-      , [ Alcotest.test_case "blocks" `Quick test_kill_switch_blocks ] )
+      , [ Alcotest.test_case "blocks" `Quick test_kill_switch_blocks
+        ; Alcotest.test_case "corrupt_halt" `Quick (fun () -> test_ipc_halt_file "corrupt")
+        ; Alcotest.test_case "unreadable_halt" `Quick (fun () -> test_ipc_halt_file "unreadable")
+        ; Alcotest.test_case "dangling_halt" `Quick (fun () -> test_ipc_halt_file "dangling")
+        ; Alcotest.test_case "already_killed_halt" `Quick (fun () -> test_ipc_halt_file "already_killed")
+        ; Alcotest.test_case "missing_halt" `Quick (fun () -> test_ipc_halt_file "missing")
+        ; Alcotest.test_case "valid_halt" `Quick (fun () -> test_ipc_halt_file "valid")
+        ; Alcotest.test_case "clear_halt" `Quick (fun () -> test_ipc_halt_file "clear") ] )
     ; ( "risk"
       , [ Alcotest.test_case "violation_blocks" `Quick test_risk_violation_blocks ] )
     ; ( "normal"

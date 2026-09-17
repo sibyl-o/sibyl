@@ -444,6 +444,39 @@ let test_log_event_level_filter () =
     |> List.filter ~f:(fun l -> not (String.is_empty l)) in
   Alcotest.(check int) "nothing logged" 0 (List.length lines)
 
+let test_shutdown_preserves_risk_halt () =
+  run_async (fun () ->
+    let base_dir = Core_unix.mkdtemp "/private/tmp/sibyl_halt_restart_" in
+    let path = Filename.concat base_dir "checkpoint.json" in
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    let state = PaperTrader.create_state conn in
+    let config = { Sibyl_risk.Kill_switch.default_config with max_daily_loss_pct = 0.99 } in
+    let kill_switch = Sibyl_risk.Kill_switch.create ~initial_equity_cents:10000 ~config () in
+    ignore (Sibyl_risk.Kill_switch.update_equity kill_switch ~current_equity_cents:7000);
+    let original_reason = Sibyl_risk.Kill_switch.reason kill_switch in
+    Alcotest.(check bool) "actual drawdown trigger" true
+      (String.is_substring (Option.value_exn original_reason) ~substring:"drawdown");
+    let%bind () = PaperTrader.graceful_shutdown state ~owner:"test"
+      ~kill_switch ~order_tracker:None ~bridge:None ~checkpoint_path:path
+      ~logger:None ~reason:"user shutdown" () in
+    let ckpt = Option.value_exn (Result.ok_or_failwith (Checkpoint.load ~path)) in
+    let restored = Sibyl_risk.Kill_switch.create_simple () in
+    Option.iter ckpt.kill_switch_state ~f:(Sibyl_risk.Kill_switch.restore_state restored);
+    Alcotest.(check bool) "risk stop survives graceful restart" true
+      (Sibyl_risk.Kill_switch.is_killed restored);
+    Alcotest.(check (option string)) "original cause" original_reason
+      (Sibyl_risk.Kill_switch.reason restored);
+    let tick_called = ref false in
+    let strategy = Strategy_intf.{name="restart-test";
+      on_tick=(fun _ _ -> tick_called:=true; []);on_fill=(fun _ -> ());
+      portfolio_greeks=(fun () -> Sibyl_contract.Greeks.zero);get_vol_arb_status=None} in
+    let%bind cycle = PaperTrader.run_strategy_cycle state ~instruments:[] ~strategy
+      ~kill_switch:restored ~risk_limits:Sibyl_risk.Greeks_risk.default_limits () in
+    Alcotest.(check bool) "restart did not enter strategy" false !tick_called;
+    Alcotest.(check int) "restart orders" 0 cycle.orders_placed;
+    return ())
+
 (* ══════════════════════════════════════════════════════════ *)
 
 let () =
@@ -455,7 +488,8 @@ let () =
         ; Alcotest.test_case "partial_failure" `Quick test_cancel_partial_failure
         ] )
     ; ( "graceful_shutdown"
-      , [ Alcotest.test_case "full_sequence" `Quick test_full_shutdown_sequence
+      , [ Alcotest.test_case "risk_halt_restart" `Quick test_shutdown_preserves_risk_halt
+        ; Alcotest.test_case "full_sequence" `Quick test_full_shutdown_sequence
         ; Alcotest.test_case "no_bridge" `Quick test_shutdown_no_bridge
         ; Alcotest.test_case "empty_portfolio" `Quick test_shutdown_empty_portfolio
         ] )

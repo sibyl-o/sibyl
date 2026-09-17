@@ -223,9 +223,28 @@ let write_halt t ~reason =
   atomic_write ~path:(path_of t "halt.json") ~content
 
 let read_halt t =
-  read_json
-    ~path:(path_of t "halt.json")
-    ~of_yojson:Message.halt_state_of_yojson
+  let path = path_of t "halt.json" in
+  let failed exn = Error (sprintf "read halt %s failed: %s" path (Exn.to_string exn)) in
+  (* Only a missing directory entry means no halt. Following symlinks in a
+     presence probe would misclassify a dangling halt as absence. *)
+  let entry =
+    try Ok (Some (Core_unix.lstat path)) with
+    | Core_unix.Unix_error (Core_unix.ENOENT, _, _) -> Ok None
+    | exn -> failed exn
+  in
+  match entry with
+  | Error error -> Error error
+  | Ok None -> Ok None
+  | Ok (Some st) ->
+    (match st.st_kind with
+     | Core_unix.S_REG ->
+       (* Once observed, disappearance or decode/read failure is unknown stop
+          state. Reject special files without opening (a FIFO could block). *)
+       (try
+          let json = Yojson.Safe.from_string (In_channel.read_all path) in
+          Ok (Some (Message.halt_state_of_yojson json))
+        with exn -> failed exn)
+     | _ -> Error (sprintf "halt %s is not a regular file" path))
 
 let clear_halt t =
   let path = path_of t "halt.json" in

@@ -443,7 +443,12 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         | Ok (Some halt) when halt.halted ->
           Sibyl_risk.Kill_switch.trip kill_switch
             ~reason:(sprintf "IPC halt from %s: %s" halt.source halt.reason)
-        | _ -> ())
+        | Error error ->
+          (* Missing is Ok None. An existing halt we cannot decode/read is
+             unknown stop state, never permission to enter the strategy. *)
+          Sibyl_risk.Kill_switch.trip kill_switch
+            ~reason:(sprintf "IPC halt unreadable: %s" error)
+        | Ok _ -> ())
      | None -> ());
     (* IPC: heartbeat + file-presence staleness (roadmap D2). The per-cycle
        freshness verdict is produced by the [Sibyl_ipc.Staleness] effect handler
@@ -1696,6 +1701,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         ~positions ~balance
         ~cycle_count:state.cycle_count
         ~total_orders:state.total_orders
+        ~kill_switch_state:(Sibyl_risk.Kill_switch.snapshot_state kill_switch)
         ?order_tracker_state:(Option.map order_tracker ~f:Order_tracker.snapshot)
         ?pnl_tracker_state:pnl_snapshot
         ?greeks_snapshot:greeks_snap
