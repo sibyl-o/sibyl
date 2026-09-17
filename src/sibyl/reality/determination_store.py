@@ -69,8 +69,15 @@ INSERT INTO venue_determination (
 # Deliberately NOT filtered on ``quarantined``: a flagged row still needs its
 # determination, and a capture path that cannot see flagged rows is the same
 # erasure the agreement check refuses.
+# NEWEST FIRST, deliberately. A contract the venue has rotated out answers 404
+# forever, and a 404 writes a `fetch_error` row, which does NOT satisfy the
+# `NOT EXISTS` below — so an unhealable ticker stays in this result set until it
+# ages past the window. Ordering by `contract_id` would let a permanently dead
+# alphabetical prefix occupy the whole LIMIT and wall off every newly settled row
+# behind it: the healer would never reach the rows it was built to heal. Ordering
+# by settlement time DESC puts the contracts the venue can still answer first.
 _UNCAPTURED_SETTLED = """
-SELECT DISTINCT l.contract_id
+SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
   FROM alpha_event_ledger l
  WHERE l.domain = %s
    AND l.settled_at IS NOT NULL
@@ -85,7 +92,8 @@ SELECT DISTINCT l.contract_id
           AND d.venue_result IS NOT NULL
           AND d.venue_result <> ''
    )
- ORDER BY l.contract_id
+ GROUP BY l.contract_id
+ ORDER BY newest_settled_at DESC
  LIMIT %s
 """
 
@@ -220,10 +228,10 @@ def uncaptured_settled_tickers(
     DB, table absent before the migration runs) returns ``[]``, because a backfill
     that raised would take the settlement sweep with it.
     """
-    handle = db if db is not None else DeterminationStore()._db
-    if handle is None:
-        return []
     try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return []
         rows = handle.fetch_all_dicts(_UNCAPTURED_SETTLED, (domain, since, int(limit)))
     except Exception:  # noqa: BLE001 — a backfill lookup must never break a settle
         logger.warning(

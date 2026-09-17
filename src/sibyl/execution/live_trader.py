@@ -5110,21 +5110,37 @@ class LiveTrader:
                 )
             return
         now_s = time.monotonic()
-        candidates = set(contract_ids) | set(self._determination_backfill_candidates(domain))
-        eligible = [
+
+        def _eligible(cids: Iterable[str]) -> list[str]:
+            picked = [
+                cid
+                for cid in cids
+                if cid
+                and cid not in self._determination_terminal
+                and now_s - self._determination_last_attempt.get(cid, float("-inf"))
+                >= _DETERMINATION_RECAPTURE_S
+            ]
+            # Oldest attempt first (never-attempted sorts first via -inf), then by
+            # id so the ordering is deterministic for a fixed attempt history.
+            picked.sort(
+                key=lambda cid: (self._determination_last_attempt.get(cid, float("-inf")), cid)
+            )
+            return picked
+
+        # OPEN contracts take the budget FIRST. Dated weather tickers sort
+        # older-first, so a single merged pool would hand every slot to the
+        # backfill, and a deep backlog of contracts the venue can no longer answer
+        # would starve the live markets this instrument is actually watching. The
+        # backfill is a healer; it does not get to outrank what it heals.
+        open_eligible = _eligible(contract_ids)
+        backfill_eligible = [
             cid
-            for cid in candidates
-            if cid not in self._determination_terminal
-            and now_s - self._determination_last_attempt.get(cid, float("-inf"))
-            >= _DETERMINATION_RECAPTURE_S
+            for cid in _eligible(self._determination_backfill_candidates(domain))
+            if cid not in contract_ids
         ]
+        eligible = open_eligible + backfill_eligible
         if not eligible:
             return
-        # Oldest attempt first (never-attempted sorts first via -inf), then by id
-        # so the ordering is deterministic for a fixed attempt history.
-        eligible.sort(
-            key=lambda cid: (self._determination_last_attempt.get(cid, float("-inf")), cid)
-        )
         batch = eligible[:_DETERMINATION_MAX_PER_SWEEP]
         for cid in batch:
             self._determination_last_attempt[cid] = now_s

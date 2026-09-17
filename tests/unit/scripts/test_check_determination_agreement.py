@@ -669,3 +669,55 @@ class TestADeadSettlerIsNotGreen:
         _, report = _evaluate(rows, [_det("A", "yes"), _det("B", "no")])
         assert report.verdict == "PASS"
         assert report.settlement_age_hours is not None and report.settlement_age_hours < 2
+
+
+class TestTheSettleGateCannotDisableItselfInSilence:
+    """The settle-side twin of `capture_age_unmeasurable`.
+
+    A second review round pointed out that shipping one staleness gate with a
+    silent-disable guard and its twin without one is the same hole with a shorter
+    reach. `_LEDGER_SQL` already requires `settled_at IS NOT NULL`, so a compared
+    row whose value is not a datetime is MORE anomalous than a missing capture
+    timestamp, not less.
+    """
+
+    def test_compared_rows_with_unreadable_settled_at_are_insufficient(self):
+        rows = [_row("A", True), _row("B", False)]
+        for row in rows:
+            row["settled_at"] = "2026-09-17T17:00:00Z"  # a string, not a datetime
+        _, report = _evaluate(rows, [_det("A", "yes"), _det("B", "no")])
+        assert report.verdict == "INSUFFICIENT"
+        assert report.settlement_age_unmeasurable is True
+        assert report.settlement_age_hours is None
+        assert "settle-path staleness gate cannot run" in " ".join(report.reasons)
+
+    def test_an_empty_compared_set_does_not_raise_the_flag(self):
+        # `compared == 0` is already INSUFFICIENT for its own reason; the
+        # unmeasurable flag must not fire on a sample that has nothing in it.
+        _, report = _evaluate([], [])
+        assert report.verdict == "INSUFFICIENT"
+        assert report.settlement_age_unmeasurable is False
+        assert "nothing to compare" in " ".join(report.reasons)
+
+    def test_the_render_flags_both_unmeasurable_ages(self):
+        mod = _mod()
+        rows = [_row("A", True), _row("B", False)]
+        for row in rows:
+            row["settled_at"] = "not-a-datetime"
+        _, report = _evaluate(rows, [_det("A", "yes"), _det("B", "no")])
+        text = mod._render(report, window_hours=720)
+        assert "[UNMEASURABLE]" in text
+
+    def test_the_report_counts_usable_determinations_separately(self):
+        # The header used to say "usable captures only" over a count of ALL rows.
+        rows = [_row("A", True), _row("B", False)]
+        dets = [
+            _det("A", "yes"),
+            _det("B", "no"),
+            _det("Z", None, fetch_error="HTTP 503", determination_id="d9"),
+        ]
+        _, report = _evaluate(rows, dets)
+        assert report.determinations_seen == 3
+        assert report.usable_determinations_seen == 2
+        text = _mod()._render(report, window_hours=720)
+        assert "3 (all rows, 2 usable)" in text

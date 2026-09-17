@@ -212,6 +212,11 @@ class AgreementReport:
     newest_capture_at: datetime | None = None
     capture_age_hours: float | None = None
     determinations_seen: int = 0
+    #: How many of those could serve as evidence. The two differ whenever the
+    #: capture path is writing failures, which is exactly when the difference
+    #: matters — so the report prints both rather than one under a label that
+    #: only describes the other.
+    usable_determinations_seen: int = 0
     #: True when usable captures exist but none carried a ``fetched_at`` this
     #: check could read. The staleness gate would otherwise disable ITSELF in
     #: silence — the one shape that turns a dead capture path green.
@@ -222,6 +227,13 @@ class AgreementReport:
     # reports PASS while nothing new has been scored for a month.
     newest_settlement_at: datetime | None = None
     settlement_age_hours: float | None = None
+    #: The settle-path twin of ``capture_age_unmeasurable``. Rows were compared
+    #: and none carried a readable ``settled_at``, so this gate cannot run either.
+    #: A second review round pointed out that shipping one gate with a silent-
+    #: disable guard and its twin without one is the same hole with a shorter
+    #: reach: `_LEDGER_SQL` already requires ``settled_at IS NOT NULL``, so a
+    #: compared row whose value is not a datetime is MORE anomalous, not less.
+    settlement_age_unmeasurable: bool = False
 
     # Informational, NOT part of the verdict: markets the venue has settled for
     # which we hold no settled ledger row in this window. In-flight settlements
@@ -344,6 +356,7 @@ def evaluate_agreement(
     # but counting those rows as freshness would let a heartbeat of failures
     # certify a decode path that has produced no verdict in a month.
     usable_determinations = [d for d in determinations if _usable(d)]
+    report.usable_determinations_seen = len(usable_determinations)
     fetched = [
         d["fetched_at"] for d in usable_determinations if isinstance(d.get("fetched_at"), datetime)
     ]
@@ -438,18 +451,24 @@ def evaluate_agreement(
     # settler that silently stops resolving contracts leaves the window holding
     # only old rows, which still agree with their old determinations — a green
     # run over a system that has scored nothing new for a month.
-    # `verdicts` is built one per ledger row, in order, so the zip is positional
-    # and `strict=True` makes any future drift a TypeError rather than a silent
-    # off-by-one that would mis-date the freshness of the settle path.
-    settled = [
-        row["settled_at"]
-        for row, v in zip(ledger_rows, verdicts, strict=True)
-        if v.state in (AGREE, MISMATCH) and isinstance(row.get("settled_at"), datetime)
+    # `verdicts` is built one per ledger row, in order, so the zip is positional.
+    # `strict=True` raises ValueError if the two ever differ in LENGTH; it does
+    # NOT catch a reordering, so if `verdicts` is ever built by a sort or a
+    # filter-and-reassemble, this pairing must be re-derived rather than trusted.
+    compared_rows = [
+        row for row, v in zip(ledger_rows, verdicts, strict=True) if v.state in (AGREE, MISMATCH)
     ]
+    settled = [r["settled_at"] for r in compared_rows if isinstance(r.get("settled_at"), datetime)]
     if settled:
         newest_settled: datetime = max(settled)
         report.newest_settlement_at = newest_settled
         report.settlement_age_hours = (now - newest_settled).total_seconds() / 3600.0
+    elif compared_rows:
+        # Rows were compared and none carried a readable `settled_at`. The gate
+        # below is `settlement_age_hours is not None and ...`, so leaving this
+        # silent would switch it off exactly the way the capture-side gate was
+        # switched off before `capture_age_unmeasurable` existed.
+        report.settlement_age_unmeasurable = True
 
     # ---- Verdict -------------------------------------------------------------
     failing = sum(report.state_counts.get(state, 0) for state in _FAILING_STATES)
@@ -505,6 +524,16 @@ def evaluate_agreement(
             f"newest USABLE capture is {report.capture_age_hours:.1f}h old (limit "
             f"{max_capture_age_hours:.0f}h): the capture path may be dead, and a "
             "domain with no new settlements would otherwise read as green forever"
+        )
+        return report
+
+    if report.settlement_age_unmeasurable:
+        report.verdict = INSUFFICIENT
+        report.reasons.append(
+            "rows were compared but none carried a readable `settled_at`: the "
+            "settle-path staleness gate cannot run, and `_LEDGER_SQL` already "
+            "requires `settled_at IS NOT NULL`, so this is more anomalous than a "
+            "missing capture timestamp, not less"
         )
         return report
 
@@ -626,14 +655,16 @@ def _render(report: AgreementReport, *, window_hours: float) -> str:
         f"    wrong station/geometry  : {report.region_boundary}",
         f"    venue YES/NO            : {report.venue_yes}/{report.venue_no}",
         f"    ours  YES/NO            : {report.ours_yes}/{report.ours_no}",
-        "  capture path (usable captures only):",
-        f"    determinations seen     : {report.determinations_seen}",
+        "  capture path:",
+        f"    determinations seen     : {report.determinations_seen} (all rows, "
+        f"{report.usable_determinations_seen} usable)",
         f"    newest usable capture   : {report.newest_capture_at}",
         f"    age (hours)             : {report.capture_age_hours}"
         + ("  [UNMEASURABLE]" if report.capture_age_unmeasurable else ""),
         "  settle path:",
         f"    newest compared settle  : {report.newest_settlement_at}",
-        f"    age (hours)             : {report.settlement_age_hours}",
+        f"    age (hours)             : {report.settlement_age_hours}"
+        + ("  [UNMEASURABLE]" if report.settlement_age_unmeasurable else ""),
         f"    venue-settled, ledger open: {report.venue_settled_ledger_open} (informational)",
     ]
     if report.mismatch_examples:

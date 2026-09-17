@@ -453,3 +453,58 @@ class TestTheKillSwitchIsNotSilent:
             trader._settle_signal_forecasts()
         disabled = [r for r in caplog.records if "capture DISABLED" in r.getMessage()]
         assert len(disabled) == 1, "a silent producer is indistinguishable from a working one"
+
+
+class TestOpenContractsOutrankTheBackfill:
+    """The healer does not get to starve what it heals.
+
+    Dated weather tickers sort older-first, so a single merged candidate pool
+    hands every one of the 25 slots to the backfill — and a deep backlog of
+    contracts the venue can no longer answer would then starve the live markets
+    this instrument is actually watching.
+    """
+
+    def test_open_contracts_take_the_budget_first(self, monkeypatch):
+        import sibyl.execution.live_trader as lt
+        import sibyl.reality.determination_store as store_mod
+
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", 2)
+        # Backfill ids sort BEFORE the open ones on every key that matters:
+        # alphabetically and by embedded date.
+        monkeypatch.setattr(
+            store_mod,
+            "uncaptured_settled_tickers",
+            lambda domain, *, since, limit, db=None: [
+                "KXHIGHCHI-26AUG01-T60",
+                "KXHIGHCHI-26AUG02-T61",
+                "KXHIGHCHI-26AUG03-T62",
+            ],
+        )
+        rows = [_row("KXHIGHCHI-26SEP20-T80"), _row("KXHIGHCHI-26SEP21-T81")]
+        trader = _weather_trader(rows, events)
+        trader._settle_signal_forecasts()
+        assert batches == [("KXHIGHCHI-26SEP20-T80", "KXHIGHCHI-26SEP21-T81")], (
+            "the backfill took the budget from the live markets"
+        )
+
+    def test_the_backfill_still_drains_once_open_contracts_are_terminal(self, monkeypatch):
+        import sibyl.execution.live_trader as lt
+        import sibyl.reality.determination_store as store_mod
+
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", 2)
+        monkeypatch.setattr(
+            store_mod,
+            "uncaptured_settled_tickers",
+            lambda domain, *, since, limit, db=None: ["KXHIGHCHI-26AUG01-T60"],
+        )
+        rows = [_row("KXHIGHCHI-26SEP20-T80"), _row("KXHIGHCHI-26SEP21-T81")]
+        trader = _weather_trader(rows, events)
+        trader._settle_signal_forecasts()  # open contracts, now terminal
+        trader._settle_signal_forecasts()  # backfill gets its turn
+        assert batches[1] == ("KXHIGHCHI-26AUG01-T60",)

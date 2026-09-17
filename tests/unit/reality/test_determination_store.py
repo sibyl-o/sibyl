@@ -201,3 +201,36 @@ class TestTheBackfillQuery:
             "weather", since=datetime(2026, 8, 1, tzinfo=UTC), limit=50, db=_Boom()
         )
         assert out == []
+
+
+class TestTheBackfillQueryCannotStarve:
+    """Ordering and the usability predicates are part of the claim.
+
+    A ticker the venue has rotated out answers 404 forever, and a 404 writes a
+    `fetch_error` row, which does NOT satisfy the `NOT EXISTS`. Under
+    `ORDER BY contract_id` a permanently dead alphabetical prefix would occupy the
+    whole LIMIT and wall off every newly settled row behind it — the healer would
+    never reach the rows it exists to heal.
+    """
+
+    def test_the_newest_settlements_are_offered_first(self):
+        from sibyl.reality import determination_store as mod
+
+        sql = " ".join(mod._UNCAPTURED_SETTLED.upper().split())
+        assert "ORDER BY NEWEST_SETTLED_AT DESC" in sql
+        assert "ORDER BY L.CONTRACT_ID" not in sql
+
+    def test_an_empty_verdict_does_not_count_as_coverage(self):
+        # Without both predicates a capture carrying `venue_result = ''` would
+        # count as covered, the ticker would never be re-asked, and the exact leak
+        # the backfill exists to heal would come back permanently.
+        from sibyl.reality import determination_store as mod
+
+        sql = " ".join(mod._UNCAPTURED_SETTLED.upper().split())
+        assert "D.VENUE_RESULT IS NOT NULL" in sql
+        assert "D.VENUE_RESULT <> ''" in sql
+
+    def test_the_limit_is_applied_at_the_database(self):
+        from sibyl.reality import determination_store as mod
+
+        assert "LIMIT %s" in mod._UNCAPTURED_SETTLED
