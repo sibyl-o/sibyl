@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime as _dt
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
@@ -2233,47 +2234,120 @@ def _auto_generate_contracts(
     return contract_ids, contract_refresher
 
 
-def _ledger_baseline_rebase_target(
+@dataclass(frozen=True)
+class LedgerBaselinePlan:
+    """What the boot-time desync guard is permitted to do to the risk baselines.
+
+    Produced by :func:`_ledger_baseline_rebase_plan`, applied by
+    :func:`_restore_checkpoint`. Separating the decision from the mutation is
+    what makes the fail-closed rules testable without booting a trader —
+    ``apply=False`` means *detected, refused, alarm only*.
+
+    ``max_drawdown_pct`` is a FRACTION (0.10 = 10%), like every risk ``*_pct``.
+    """
+
+    ledger_equity_cents: int
+    snapshot_equity_cents: int
+    peak_equity_cents: int
+    max_drawdown_pct: float
+    apply: bool
+    reason: str
+
+
+def _ledger_baseline_rebase_plan(
     *,
     paper: bool,
     ledger_equity_cents: int,
     kill_switch_snapshot: dict | None,
     drawdown_snapshot: dict | None,
     tolerance_cents: int | None = None,
-) -> int | None:
-    """Detect a checkpoint *baseline desync* and return the equity to rebase to.
+) -> LedgerBaselinePlan | None:
+    """Decide what a checkpoint *baseline desync* is allowed to change.
 
-    Trip #324 (2026-06-04): a canonical-ledger fold
-    (``SIBYL_PAPER_LEDGER_CANONICAL=1``) — or any checkpoint write that
-    re-seeds the bankroll — can leave the kill-switch / drawdown snapshot
-    embedded in ``auxiliary_state`` on a *different equity scale* than the
-    reconciled ledger that ``from_checkpoint`` (+ ``reconcile_on_boot``)
-    produced. The snapshot's ``day_start`` / ``peak`` then describe ~$15.7k
-    while the ledger is ~$10k, so the first ``update_equity()`` computes a
-    phantom ~36% ``daily_loss`` (or drawdown) and trips on a bookkeeping
-    artifact, not a real loss. ``KillSwitch.restore_state``'s own validation
-    only guards ``peak < current`` and ``> 0`` — it cannot see this scale gap.
+    **Why the guard exists.** Trip #324 (2026-06-04, ``5c295facc``): a
+    paper-ledger fold left the kill-switch / drawdown snapshot embedded in
+    ``auxiliary_state`` on a *different equity scale* than the reconciled
+    tracker ``from_checkpoint`` produced. The snapshot's ``day_start``
+    described ~$15.7k while the ledger said ~$10k, so the first
+    ``update_equity()`` computed ``(1574265-1000000)/1574265 = 0.36478`` and
+    tripped ``daily_loss`` on a bookkeeping artifact. The original guard
+    rebased BOTH gates down to the ledger — kill-switch peak, drawdown peak
+    and ``max_drawdown_pct`` alike.
 
-    The detection signal is ``snapshot.current_equity`` vs the reconciled
-    ledger equity: at snapshot-write time ``current`` equalled the ledger, so
-    a post-fold divergence means the whole snapshot (peak/day_start) is stale.
+    **Why it is now one-directional (#2250).** The fold defect that produced
+    #324 was fixed at source one day later by ``_shadow_reseed_on_boot``
+    (2026-06-05, ``efbd2256f``, verify-before-write + recurrence breaker).
+    What the guard kept firing on afterwards was not a scale artifact at all.
+    All three firings surviving in the gmk journal (2026-09-10/13/14, all
+    ``sibyl-paper-mlb``) have a snapshot equity EXACTLY equal to a preceding
+    kill-switch trip equity — $36.04, $30.85, $15.78 — because
+    :meth:`KillSwitch.update_equity` early-returns while ``_triggered`` and so
+    stops writing ``_current_equity_cents``. The trip freezes the equity; the
+    frozen equity reads as a desync; the desync rebased the gates down and
+    (2026-09-10T19:48:09-04:00, ``was_triggered=True``) cleared the halt. A
+    real loss was laundered into a fresh 10% drawdown budget, daily, for the
+    whole of that book's $1,000 → $0.05 slide.
 
-    Returns ``ledger_equity_cents`` when a rebase is warranted, else ``None``.
+    So the rebase is allowed in exactly one direction — the one that can only
+    TIGHTEN a gate:
+
+    * ``ledger > snapshot``: re-anchoring raises the day-start anchor and can
+      only raise the peak. Applied.
+    * ``ledger < snapshot``: indistinguishable from a real loss, and adopting
+      it hands the book a smaller baseline. **Refused**, loudly; the gates
+      keep their restored baselines and trip if the loss is real.
+    * kill switch restored as ``triggered``: **refused** in either direction.
+      A latched halt is an operator decision and is also the very thing that
+      manufactures the stale equity.
+
+    Even when applied, the two history fields are monotone:
+    ``peak_equity_cents`` is the max of both restored peaks and the ledger
+    equity, and ``max_drawdown_pct`` is the max of the restored value and the
+    drawdown the rebased equity implies. Returns ``None`` when there is no
+    desync to act on at all.
+
     Paper-mode ONLY: a live trader's restored baselines must survive so a
     genuine overnight loss still trips through ``update_equity``.
     """
     if not paper:
         return None
-    snap_equity = int(
-        (kill_switch_snapshot or {}).get("current_equity_cents", 0)
-        or (drawdown_snapshot or {}).get("current_equity_cents", 0)
-    )
+    ks = kill_switch_snapshot or {}
+    dd = drawdown_snapshot or {}
+    snap_equity = int(ks.get("current_equity_cents", 0) or dd.get("current_equity_cents", 0))
     if ledger_equity_cents <= 0 or snap_equity <= 0:
         return None
     tol = tolerance_cents if tolerance_cents is not None else max(ledger_equity_cents // 100, 1)
-    if abs(snap_equity - ledger_equity_cents) > tol:
-        return ledger_equity_cents
-    return None
+    if abs(snap_equity - ledger_equity_cents) <= tol:
+        return None
+
+    # The high-water mark is the max of everything we know about, INCLUDING the
+    # ledger equity itself — never the ledger equity alone.
+    peak = max(
+        int(ks.get("peak_equity_cents", 0) or 0),
+        int(dd.get("peak_equity_cents", 0) or 0),
+        ledger_equity_cents,
+    )
+    implied_dd = (peak - ledger_equity_cents) / peak if peak > 0 else 0.0
+    max_dd = max(float(dd.get("max_drawdown_pct", 0.0) or 0.0), implied_dd)
+
+    if bool(ks.get("triggered")):
+        reason = "latched_halt"
+        apply = False
+    elif ledger_equity_cents < snap_equity:
+        reason = "would_loosen"
+        apply = False
+    else:
+        reason = "tightening_rebase"
+        apply = True
+
+    return LedgerBaselinePlan(
+        ledger_equity_cents=ledger_equity_cents,
+        snapshot_equity_cents=snap_equity,
+        peak_equity_cents=peak,
+        max_drawdown_pct=max_dd,
+        apply=apply,
+        reason=reason,
+    )
 
 
 def _ledger_book_id(
@@ -2658,41 +2732,57 @@ def _restore_checkpoint(
                 aux["drawdown"].get("max_drawdown_pct", 0) * 100,
             )
 
-        # Guard: paper-only checkpoint baseline-desync rebase (trip #324,
-        # 2026-06-04). When the reconciled ledger equity diverges from the
-        # restored kill-switch / drawdown snapshot scale (a canonical-ledger
-        # fold re-seeded the bankroll to $10k while the snapshot kept a stale
-        # $15.7k baseline), the first update_equity() manufactures a phantom
-        # daily_loss/drawdown trip. Rebase BOTH gates to the authoritative
-        # ledger equity so they measure real P&L, not a bookkeeping artifact.
-        rebase_to = _ledger_baseline_rebase_target(
+        # Guard: paper-only checkpoint baseline-desync (trip #324, 2026-06-04;
+        # narrowed to fail-closed in #2250). A desync is DETECTED the same way
+        # as before — the embedded kill-switch / drawdown snapshot's current
+        # equity vs the reconciled tracker — but it may now only re-anchor the
+        # baselines in the direction that TIGHTENS a gate, and it may never
+        # lower a high-water mark, zero a recorded drawdown, or clear a latched
+        # halt. See _ledger_baseline_rebase_plan for why: the guard's only
+        # observed firings were on a real loss whose equity a latched trip had
+        # frozen, and it laundered each one into a fresh drawdown budget.
+        plan = _ledger_baseline_rebase_plan(
             paper=paper,
             ledger_equity_cents=int(pnl_tracker.total_equity_cents),
             kill_switch_snapshot=aux.get("kill_switch"),
             drawdown_snapshot=aux.get("drawdown"),
         )
-        if rebase_to is not None:
-            snap_equity = int(
-                (aux.get("kill_switch") or {}).get("current_equity_cents", 0)
-                or (aux.get("drawdown") or {}).get("current_equity_cents", 0)
+        if plan is not None and not plan.apply:
+            logger.critical(
+                "Checkpoint baseline desync REFUSED (%s): snapshot equity $%.2f vs "
+                "reconciled ledger equity $%.2f. Adopting the ledger here would move a "
+                "risk baseline DOWN, and this guard cannot tell a bookkeeping artifact "
+                "from a real loss. Baselines left as restored (peak=$%.2f, "
+                "max_dd=%.2f%%) — the ladder will trip if the loss is real. "
+                "Paper-mode only.",
+                plan.reason,
+                plan.snapshot_equity_cents / 100,
+                plan.ledger_equity_cents / 100,
+                plan.peak_equity_cents / 100,
+                plan.max_drawdown_pct * 100,
             )
+        elif plan is not None:
             logger.critical(
                 "Checkpoint baseline desync: snapshot equity $%.2f != reconciled "
-                "ledger equity $%.2f — rebasing kill-switch + drawdown baselines to "
-                "the ledger (prevents phantom daily_loss/drawdown trip on restore, "
-                "trip #324). Paper-mode only.",
-                snap_equity / 100,
-                rebase_to / 100,
+                "ledger equity $%.2f — re-anchoring kill-switch + drawdown baselines "
+                "to the ledger (%s; peak held at $%.2f, max_dd held at %.2f%%). "
+                "Paper-mode only.",
+                plan.snapshot_equity_cents / 100,
+                plan.ledger_equity_cents / 100,
+                plan.reason,
+                plan.peak_equity_cents / 100,
+                plan.max_drawdown_pct * 100,
             )
-            risk_mgr.kill_switch.rebase_for_paper_reset(rebase_to)
-            drawdown_monitor.restore_state(
-                {
-                    "peak_equity_cents": rebase_to,
-                    "current_equity_cents": rebase_to,
-                    "max_drawdown_pct": 0.0,
-                    "last_day_equity": rebase_to,
-                }
+            rebased = risk_mgr.kill_switch.rebase_baseline_scale(
+                current_equity_cents=plan.ledger_equity_cents,
+                peak_equity_cents=plan.peak_equity_cents,
             )
+            if rebased:
+                drawdown_monitor.rebase_baseline_scale(
+                    current_equity_cents=plan.ledger_equity_cents,
+                    peak_equity_cents=plan.peak_equity_cents,
+                    max_drawdown_pct=plan.max_drawdown_pct,
+                )
 
         # Restore tracked orders from checkpoint
         if aux.get("tracked_orders"):

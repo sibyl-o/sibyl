@@ -433,6 +433,53 @@ class DrawdownMonitor:
             "last_day_equity": self._last_day_equity,
         }
 
+    def rebase_baseline_scale(
+        self,
+        *,
+        current_equity_cents: int,
+        peak_equity_cents: int,
+        max_drawdown_pct: float,
+    ) -> None:
+        """Re-anchor current equity onto a new accounting scale, monotonically.
+
+        The fail-closed counterpart to :meth:`KillSwitch.rebase_baseline_scale`,
+        for the boot-time checkpoint baseline-desync guard (#2250). Unlike
+        :meth:`restore_state` — which writes whatever dict it is handed, and was
+        handed a literal ``{"peak_equity_cents": <current>, "max_drawdown_pct":
+        0.0}`` by that guard — the two *history* fields here can only go up:
+
+        * ``peak_equity_cents`` is floored at the existing peak and at current
+          equity. The high-water mark never moves down.
+        * ``max_drawdown_pct`` is floored at the existing max AND at the
+          drawdown the rebased equity itself implies, so the re-anchoring can
+          never shrink the recorded worst case. A 10.2% recorded drawdown
+          turning into 0.0% across one restart (``sibyl-paper-mlb``,
+          2026-09-13T00:07:52-04:00) is the behaviour this method exists to
+          make unrepresentable.
+
+        ``max_drawdown_pct`` is a FRACTION (0.10 = 10%), like every risk
+        ``*_pct`` in this system.
+        """
+        if current_equity_cents <= 0:
+            raise ValueError(
+                f"DrawdownMonitor rebase requires positive equity, got {current_equity_cents}"
+            )
+        peak = max(peak_equity_cents, current_equity_cents, self._peak_equity_cents)
+        implied_dd = (peak - current_equity_cents) / peak if peak > 0 else 0.0
+        self._peak_equity_cents = peak
+        self._max_drawdown_pct = max(max_drawdown_pct, self._max_drawdown_pct, implied_dd)
+        self._snapshots.clear()
+        self._snapshots.append(EquitySnapshot(equity_cents=current_equity_cents))
+        self._trough_equity_cents = min(self._trough_equity_cents, current_equity_cents)
+        self._last_day_equity = current_equity_cents
+        logger.warning(
+            "DrawdownMonitor baselines rebased to scale: equity=$%.2f, peak=$%.2f "
+            "(high-water mark held), max_dd=%.2f%%",
+            current_equity_cents / 100,
+            self._peak_equity_cents / 100,
+            self._max_drawdown_pct * 100,
+        )
+
     def restore_state(self, state: dict) -> None:
         """Restore state from a checkpoint dict.
 
