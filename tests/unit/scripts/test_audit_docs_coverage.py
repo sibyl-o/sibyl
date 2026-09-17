@@ -262,18 +262,18 @@ def test_check_fails_loudly_when_nothing_was_scanned(monkeypatch, capsys):
 def test_baseline_writer_keeps_non_ascii_unescaped_on_disk(tmp_path, monkeypatch):
     """Assert the BYTES, not the parsed value.
 
-    Every note in the live baseline carries an em-dash. Escaping it is lossless
-    to `json.loads` -- `json.loads(r'"—"') == "—"` -- so a round-trip
-    assertion through `load_baseline` passes whether or not the writer escapes.
-    The damage is only visible on disk: with `ensure_ascii` left at its default,
-    the first `--update-baseline` run rewrites all 271 live entries into
-    `\\u2014`, inside exactly the diff `_write_baseline` exists to keep legible.
+    Every note in the live baseline carries an em-dash. Escaping it is lossless to
+    `json.loads` -- the escaped six-character form parses back to the same single
+    character -- so a round-trip assertion through `load_baseline` passes whether
+    or not the writer escaped it. The damage is only visible on disk: with
+    `ensure_ascii` left at its default, the first `--update-baseline` run rewrites
+    all 271 live entries with escaped notes, inside exactly the diff
+    `_write_baseline` exists to keep legible.
     """
     mod = _load_module()
     _patch_root(monkeypatch, mod, tmp_path)
 
-    entry = {"src/sibyl/x/y.py": {"note": "TODO: document this -- or say why not."}}
-    entry["src/sibyl/x/y.py"]["note"] = "TODO: document this — or say why not."
+    entry = {"src/sibyl/x/y.py": {"note": "TODO: document this — or say why not."}}
 
     mod.BASELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
     mod._write_baseline(entry)
