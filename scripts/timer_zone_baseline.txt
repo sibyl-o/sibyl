@@ -1,0 +1,8 @@
+# OnCalendar= specs that name no timezone.
+# One content fingerprint per line, sorted. A NEW fingerprint
+# fails the gate; a retired one is reported only.
+# Regenerate: python scripts/check_timer_timezones.py --emit-baseline
+#
+# EMPTY BY CONSTRUCTION. All 42 sites found in #2117 were fixed, not
+# recorded. The file exists so that a future site nobody can resolve
+# becomes a reviewable line here rather than a bypassed gate.

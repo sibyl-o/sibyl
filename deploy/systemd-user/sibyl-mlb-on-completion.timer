@@ -2,7 +2,9 @@
 Description=Sibyl MLB retrain trigger on game-completion timer
 
 [Timer]
-OnCalendar=hourly
+# UTC because this is a CADENCE, not a wall-clock rule: a host-local spec
+# skips the hour DST repeats (60 min with no run, measured in #2117).
+OnCalendar=*-*-* *:00:00 UTC
 Persistent=true
 Unit=sibyl-mlb-on-completion.service
 

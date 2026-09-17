@@ -2,7 +2,7 @@
 Description=OpenClaw auto-update timer (daily 05:00)
 
 [Timer]
-OnCalendar=*-*-* 05:00:00
+OnCalendar=*-*-* 05:00:00 America/New_York
 Persistent=true
 RandomizedDelaySec=900
 Unit=openclaw-autoupdate.service
