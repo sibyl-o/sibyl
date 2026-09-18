@@ -75,14 +75,39 @@ from typing import Any
 
 DOMAIN = "weather"
 
-# The usability predicate, identical to `VenueDetermination.is_usable` and to the
-# NOT EXISTS clause in `determination_store._UNCAPTURED_SETTLED`. Kept in one string so
-# the three cannot drift apart silently.
+# USABLE = the capture can serve as evidence about the requested market. This mirrors
+# `VenueDetermination.is_usable` EXACTLY -- `fetch_error is None and attachment ==
+# 'confirmed' and bool(venue_result)` -- and the NOT EXISTS in
+# `determination_store._UNCAPTURED_SETTLED`.
+#
+# An earlier revision wrote `venue_result IN ('yes','no')` here and CLAIMED the three
+# were identical. They were not: `is_usable` takes any non-empty string, and its docstring
+# says so explicitly -- "deliberately does NOT decide whether the result string is
+# meaningful; that reading belongs to the check". Folding the verdict reading into the
+# usability predicate meant a `'void'` or `'pending'` capture was captured per the store
+# and uncaptured per this script: re-fetched forever by `--capture-missing`, and
+# simultaneously uncorrectable AND unquarantinable. Silent limbo.
+#
+# The verdict reading now lives in `_BINARY_VERDICT`, applied only where a verdict is
+# actually consumed.
 _USABLE = """
     d.fetch_error IS NULL
     AND d.attachment = 'confirmed'
-    AND d.venue_result IN ('yes','no')
+    AND d.venue_result IS NOT NULL
+    AND d.venue_result <> ''
 """
+
+# A usable capture whose result is a verdict we can score. Case-folded: PostgreSQL `IN`
+# is case-sensitive, so a venue that ever answered `'YES'` would be invisible.
+_BINARY_VERDICT = "lower(d.venue_result) IN ('yes','no')"
+
+# Reason strings this script has EVER written. Un-quarantine must recognise all of them,
+# and must never touch a quarantine some other process owns (notably
+# `weather_settle:iem_delta_gt_3f`, 166 rows).
+_OWNED_REASON_PREFIXES = (
+    "weather geometry unverifiable",  # written by the first revision, now restated
+    "weather: venue returned HTTP 404",  # written by this revision
+)
 
 # Tickers whose USABLE captures disagree with each other. Excluded from correction.
 _CONTRADICTORY_SQL = f"""
@@ -90,7 +115,7 @@ _CONTRADICTORY_SQL = f"""
     FROM venue_determination d
     WHERE d.domain = %s AND {_USABLE}
     GROUP BY d.requested_ticker
-    HAVING count(DISTINCT d.venue_result) > 1
+    HAVING count(DISTINCT lower(d.venue_result)) > 1
 """
 
 # One usable determination per ticker. Safe to take the newest ONLY because
@@ -100,7 +125,7 @@ _LEDGER_VS_VENUE_SQL = f"""
       SELECT DISTINCT ON (d.requested_ticker)
              d.requested_ticker, d.venue_result, d.venue_status
       FROM venue_determination d
-      WHERE d.domain = %s AND {_USABLE}
+      WHERE d.domain = %s AND {_USABLE} AND {_BINARY_VERDICT}
       ORDER BY d.requested_ticker, d.fetched_at DESC
     )
     SELECT l.prediction_id, l.contract_id, l.outcome, l.quarantined,
@@ -122,7 +147,12 @@ _UNCAPTURED_SQL = f"""
       AND NOT COALESCE(l.is_backtest, FALSE)
       AND NOT EXISTS (
         SELECT 1 FROM venue_determination d
-        WHERE d.requested_ticker = l.contract_id AND {_USABLE}
+        WHERE d.requested_ticker = l.contract_id AND d.domain = %s AND {_USABLE}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id AND d.domain = %s
+          AND d.http_status = 404
       )
     ORDER BY l.contract_id
 """
@@ -137,24 +167,66 @@ _PROVEN_GONE_SQL = f"""
       AND NOT COALESCE(l.quarantined, FALSE)
       AND EXISTS (
         SELECT 1 FROM venue_determination d
-        WHERE d.requested_ticker = l.contract_id AND d.http_status = 404
+        WHERE d.requested_ticker = l.contract_id AND d.domain = %s
+          AND d.http_status = 404
       )
       AND NOT EXISTS (
         SELECT 1 FROM venue_determination d
-        WHERE d.requested_ticker = l.contract_id AND {_USABLE}
+        WHERE d.requested_ticker = l.contract_id AND d.domain = %s AND {_USABLE}
       )
 """
 
 # A transient failure must not become a permanent exclusion.
+#
+# This is keyed on DATA (a usable determination exists), never on the reason TEXT. The
+# previous revision matched `LIKE 'weather geometry unverifiable%'` while writing a NEW
+# reason mentioning 404 -- and then restated 751 rows TO that new string, making them
+# permanently invisible to their own reverse path. That is exactly the defect this script
+# was rewritten to fix, recreated one layer down: quarantine keyed on `http_status = 404`,
+# un-quarantine keyed on prose. The 1,696 rows recovered in the previous run were rescued
+# only because this list was computed BEFORE the restate pass ran -- an ordering accident,
+# not a design.
+#
+# The reason is still consulted, but only to stay out of another process's lane: this
+# lifts quarantines THIS script owns and never `weather_settle:iem_delta_gt_3f`.
+#
+# Contradictory tickers are excluded: a row whose captures disagree has usable evidence
+# but no settled verdict, so lifting it would return an UNVERIFIED outcome to scoring
+# while the correction loop rightly refuses to touch it.
 _UNQUARANTINE_SQL = f"""
     SELECT l.prediction_id
     FROM alpha_event_ledger l
     WHERE l.domain = %s
+      AND l.settled_at IS NOT NULL
+      AND NOT COALESCE(l.is_backtest, FALSE)
       AND COALESCE(l.quarantined, FALSE)
-      AND l.quarantine_reason LIKE 'weather geometry unverifiable%%'
+      AND (l.quarantine_reason LIKE %s OR l.quarantine_reason LIKE %s)
       AND EXISTS (
         SELECT 1 FROM venue_determination d
-        WHERE d.requested_ticker = l.contract_id AND {_USABLE}
+        WHERE d.requested_ticker = l.contract_id AND d.domain = %s
+          AND {_USABLE} AND {_BINARY_VERDICT}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id AND d.domain = %s AND {_USABLE}
+        GROUP BY d.requested_ticker
+        HAVING count(DISTINCT lower(d.venue_result)) > 1
+      )
+"""
+
+# After --apply, this MUST return zero. It is the invariant the reason-string bug
+# violated silently for 756 rows: a quarantine this script owns, over a row that has a
+# usable binary verdict, is a row excluded from scoring for no surviving reason.
+_STUCK_INVARIANT_SQL = f"""
+    SELECT count(*)
+    FROM alpha_event_ledger l
+    WHERE l.domain = %s
+      AND COALESCE(l.quarantined, FALSE)
+      AND (l.quarantine_reason LIKE %s OR l.quarantine_reason LIKE %s)
+      AND EXISTS (
+        SELECT 1 FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id AND d.domain = %s
+          AND {_USABLE} AND {_BINARY_VERDICT}
       )
 """
 
@@ -182,11 +254,14 @@ _RESTATE_REASON_SQL = """
     UPDATE alpha_event_ledger l
     SET quarantine_reason = %s
     WHERE l.domain = %s
+      AND l.settled_at IS NOT NULL
+      AND NOT COALESCE(l.is_backtest, FALSE)
       AND COALESCE(l.quarantined, FALSE)
       AND l.quarantine_reason LIKE 'weather geometry unverifiable%%'
       AND EXISTS (
         SELECT 1 FROM venue_determination d
-        WHERE d.requested_ticker = l.contract_id AND d.http_status = 404
+        WHERE d.requested_ticker = l.contract_id AND d.domain = %s
+          AND d.http_status = 404
       )
 """
 _UNQUARANTINE_SQL_APPLY = """
@@ -205,7 +280,7 @@ def _capture_missing(db: Any) -> dict[str, int]:
     from sibyl.reality.determination_store import DeterminationStore
     from sibyl.reality.kalshi_determination import fetch_determinations
 
-    tickers = [r[0] for r in db.fetch_all(_UNCAPTURED_SQL, (DOMAIN,))]
+    tickers = [r[0] for r in db.fetch_all(_UNCAPTURED_SQL, (DOMAIN, DOMAIN, DOMAIN))]
     if not tickers:
         return {"attempted": 0}
     store = DeterminationStore(db)
@@ -248,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     capture: dict[str, int] = {}
     if args.capture_missing:
         if not args.apply:
-            n = len(db.fetch_all(_UNCAPTURED_SQL, (DOMAIN,)))
+            n = len(db.fetch_all(_UNCAPTURED_SQL, (DOMAIN, DOMAIN, DOMAIN)))
             print(f"--capture-missing: {n} contract(s) have no usable determination.")
             print("  DRY RUN — re-run with --apply to ask the venue.\n")
         else:
@@ -288,9 +363,12 @@ def main(argv: list[str] | None = None) -> int:
         counts["correctable"] += 1
         pending.append((venue_outcome, pred_id))
 
-    unquarantine = [r[0] for r in db.fetch_all(_UNQUARANTINE_SQL, (DOMAIN,))]
+    like = tuple(f"{pre}%" for pre in _OWNED_REASON_PREFIXES)
+    unquarantine = [
+        r[0] for r in db.fetch_all(_UNQUARANTINE_SQL, (DOMAIN, like[0], like[1], DOMAIN, DOMAIN))
+    ]
     proven_gone = (
-        [r[0] for r in db.fetch_all(_PROVEN_GONE_SQL, (DOMAIN,))]
+        [r[0] for r in db.fetch_all(_PROVEN_GONE_SQL, (DOMAIN, DOMAIN, DOMAIN))]
         if args.quarantine_proven_gone
         else []
     )
@@ -314,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
                         cur.execute(_QUARANTINE_SQL, (_QUARANTINE_REASON, pred_id))
                         quar += cur.rowcount
                     if args.quarantine_proven_gone:
-                        cur.execute(_RESTATE_REASON_SQL, (_QUARANTINE_REASON, DOMAIN))
+                        cur.execute(_RESTATE_REASON_SQL, (_QUARANTINE_REASON, DOMAIN, DOMAIN))
                         restated = cur.rowcount
         except Exception as exc:  # noqa: BLE001
             print(
@@ -345,6 +423,21 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  quarantine (venue said 404)   : {len(proven_gone)}")
 
     if args.apply:
+        # The invariant the reason-string bug violated silently for 756 rows: a quarantine
+        # THIS script owns, over a row holding a usable binary verdict, is a row excluded
+        # from scoring for no surviving reason.
+        stuck = int(db.fetch_all(_STUCK_INVARIANT_SQL, (DOMAIN, like[0], like[1], DOMAIN))[0][0])
+        if stuck:
+            print(
+                f"BROKEN: {stuck} row(s) remain quarantined under a reason this script owns "
+                "while holding a usable binary verdict",
+                file=sys.stderr,
+            )
+            return 1
+        # `pending` described the state BEFORE the writes. Reporting it afterwards makes a
+        # successful remediation exit 2, which trains an operator to ignore the exit code —
+        # including the 2 that flags contradictory captures and genuinely needs a human.
+        pending = []
         print(
             f"\nCORRECTED {written}; UN-QUARANTINED {unq}; QUARANTINED {quar}"
             + (
