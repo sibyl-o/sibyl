@@ -232,6 +232,12 @@ def _to_bool(v: Any) -> bool | None:
     return None if v is None else bool(v)
 
 
+# A partition's cells must total 1. The tolerance absorbs 1-cent rounding on an implied
+# probability ladder and float noise, and nothing else: a forecast that misses by more
+# than this is not a distribution, whatever its shape.
+_MASS_TOLERANCE = 0.02
+
+
 def unify_legs_to_exceedance(
     legs: list[dict[str, Any]],
 ) -> list[WeatherLeg] | None:
@@ -335,6 +341,30 @@ def unify_legs_to_exceedance(
     if len(winners) > 1:
         return None  # more than one leg settled YES — incoherent settlement data
     winner = winners[0] if winners else None
+
+    # The cells of a partition must carry a total mass of 1: exactly one settles YES, so
+    # a coherent forecast's per-cell probabilities sum to one. Measured on the production
+    # ledger 2026-09-18, across all 315 settled weather_v2 events, they do NOT:
+    #
+    #     min 1.602   p10 2.112   MEDIAN 3.459   p90 3.753   max 4.600
+    #     within 0.02 of 1.0:  0 / 315
+    #
+    # (Converting with the `side` column makes it worse, median 3.710, so this is not the
+    # P(bet side)-vs-P(YES) defect — the model simply emits independent per-contract
+    # marginals and never normalises them across the event.)
+    #
+    # Without this check the construction below is arithmetically fine and returns
+    # `P(Y >= t) > 1` — 302 of those 315 events did. CRPS over a non-distribution is the
+    # same class of number as the one this rewrite exists to retire, so the event is
+    # REFUSED rather than normalised. Normalising would silently rescale a forecast the
+    # model never made and hand back a plausible figure with nothing behind it.
+    total_mass = sum(p for _f, p, _o in brackets)
+    if less_tail is not None:
+        total_mass += less_tail[1]
+    if greater_tail is not None:
+        total_mass += greater_tail[1]
+    if not math.isclose(total_mass, 1.0, abs_tol=_MASS_TOLERANCE):
+        return None
 
     top_threshold = math.floor(greater_tail[0]) + 1 if greater_tail is not None else None
     thresholds: list[float] = [float(f) for f in floors]

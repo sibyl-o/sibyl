@@ -167,3 +167,43 @@ def test_a_middle_interval_forecast_puts_the_step_in_the_right_place():
     assert is_coherent_exceedance([leg.exceedance_prob for leg in legs]), f"not monotone: {by_t}"
     assert by_t.get(70.0) == pytest.approx(1.0, abs=1e-6), f"P(Y >= 70) must be 1.0; {by_t}"
     assert by_t.get(76.0) == pytest.approx(0.0, abs=1e-6), f"P(Y >= 76) must be 0.0; {by_t}"
+
+
+# ── a forecast that is not a distribution is refused, not rescaled ─────────────
+
+
+def test_an_event_whose_masses_do_not_sum_to_one_is_refused():
+    """CRPS needs a distribution. Independent marginals are not one.
+
+    Measured on the production ledger 2026-09-18, across all 315 settled `weather_v2`
+    events, the per-contract probabilities within an event sum to a MEDIAN of 3.459
+    (min 1.602, max 4.600) and NOT ONE event is within 0.02 of 1.0. The model emits
+    independent per-contract marginals and never normalises them across the event.
+
+    Without this refusal the construction is arithmetically fine and returns
+    `P(Y >= t) > 1` — 302 of those 315 events did. Normalising instead would silently
+    rescale a forecast the model never made and hand back a plausible figure with nothing
+    behind it, which is the same class of number this rewrite exists to retire.
+    """
+    overweight = [
+        (f"{EVENT}-T70", 0.60, False),
+        (f"{EVENT}-B70.5", 0.70, False),
+        (f"{EVENT}-B72.5", 0.80, True),
+        (f"{EVENT}-B74.5", 0.70, False),
+        (f"{EVENT}-B76.5", 0.60, False),
+        (f"{EVENT}-T77", 0.60, False),
+    ]  # sums to 4.0, the shape production actually emits
+    assert unify_legs_to_exceedance(_legs(overweight)) is None
+
+
+def test_a_distribution_within_tolerance_is_accepted():
+    """The tolerance absorbs 1-cent rounding on an implied-probability ladder, not more."""
+    nearly = [
+        (f"{EVENT}-T70", 0.01, False),
+        (f"{EVENT}-B70.5", 0.02, False),
+        (f"{EVENT}-B72.5", 0.94, True),
+        (f"{EVENT}-B74.5", 0.01, False),
+        (f"{EVENT}-B76.5", 0.01, False),
+        (f"{EVENT}-T77", 0.02, False),
+    ]  # sums to 1.01
+    assert unify_legs_to_exceedance(_legs(nearly)) is not None
