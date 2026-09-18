@@ -1,0 +1,137 @@
+"""The model emits a SURVIVAL function where the contract needs a CELL probability.
+
+Written to fail first. The scorer defect (PR #2289) had an exact twin one layer up: the
+model computes a metric-canonical `P(high > t)` — a survival function, correctly monotone
+and PAVA-coherent — and then applies the contract's direction with the TICKER LETTER:
+
+    model.py:586   if contract_type == "daily_high" and direction == "B":
+    model.py:587       probability = 1.0 - probability   # YES = high <= threshold
+
+Against the venue's real grammar (docs/VENUE_FACTS.md, fetched 2026-09-18) that gives:
+
+    greater  T77     emits P(Y > 77)        correct
+    less     T70     emits P(Y > 70)        the COMPLEMENT of P(Y < 70)
+    between  B76.5   emits P(Y <= 76.5)     not P(76 <= Y <= 77) at all — wrong SHAPE
+
+Measured consequence on the production ledger: the per-contract probabilities within one
+event sum to a median of 3.459 (min 1.602, max 4.600), 0 of 315 events within 0.02 of 1.0.
+That is not a broken model — it is a coherent survival function stored where cell masses
+were expected, then flipped by a letter that carries no direction.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from sibyl.domains.weather.model import WeatherPredictionModel
+from sibyl.domains.weather.parser import WeatherContractParser
+
+EVENT = "KXHIGHCHI-26SEP18"
+FORECAST_F = 95.0  # a confident, correct hot forecast
+
+
+# The full ladder for the event, exactly as the venue lists it. The trader registers this
+# before its predict loop; without it the model cannot place a contract in the partition
+# and correctly refuses to price it.
+LADDER = [70.0, 70.5, 72.5, 74.5, 76.5, 77.0]
+
+
+@pytest.fixture
+def model() -> WeatherPredictionModel:
+    from sibyl.domains.weather import ladder_cache
+
+    ladder_cache.clear()
+    ladder_cache.register("CHI", "2026-09-18", "daily_high", LADDER)
+    try:
+        yield WeatherPredictionModel()
+    finally:
+        ladder_cache.clear()
+
+
+def test_the_model_refuses_when_the_event_ladder_is_unknown():
+    """Without the ladder a contract cannot be placed in the partition.
+
+    The canonical survival value is NOT its probability, so refusing costs a trade and
+    emitting it prices a different event — which is the defect being removed.
+    """
+    from sibyl.domains.weather import ladder_cache
+
+    ladder_cache.clear()
+    meta = WeatherContractParser().parse(f"{EVENT}-B76.5")
+    out = WeatherPredictionModel().predict_full(
+        f"{EVENT}-B76.5", meta, forecast_high_f=FORECAST_F
+    )
+    # `_no_prediction` returns the house shape: a 0.5 placeholder, zero confidence, and a
+    # `skip_reason`. Zero confidence is what keeps it out of the book — asserting on the
+    # reason rather than the placeholder is what makes this test about the refusal.
+    assert out.get("skip_reason") == "cell_unplaceable"
+    assert out.get("confidence") == 0.0
+
+
+def _prob(model: WeatherPredictionModel, ticker: str) -> float:
+    meta = WeatherContractParser().parse(ticker)
+    assert meta is not None, f"{ticker} did not parse — the test is not driving the model"
+    out = model.predict_full(ticker, meta, forecast_high_f=FORECAST_F)
+    assert out.get("probability") is not None, f"no probability for {ticker}: {out}"
+    return float(out["probability"])
+
+
+def test_the_bottom_tail_is_not_the_survival_function(model):
+    """`T70` settles YES when the high is BELOW 70. A 95F forecast must put ~0 on it.
+
+    The model emits its canonical `P(high > 70)`, which for a 95F forecast is ~1.0 — the
+    exact complement of the contract it is pricing.
+    """
+    p = _prob(model, f"{EVENT}-T70")
+    assert p < 0.10, (
+        f"P(high < 70) for a 95F forecast should be ~0, got {p:.4f} — that is P(high > 70)"
+    )
+
+
+def test_the_top_tail_is_already_correct(model):
+    """`T77` IS an exceedance, so the canonical value is right here. The control."""
+    p = _prob(model, f"{EVENT}-T77")
+    assert p > 0.90, f"P(high > 77) for a 95F forecast should be ~1, got {p:.4f}"
+
+
+def test_an_interval_is_not_a_below_threshold_tail(model):
+    """`B76.5` is [76,77]. A 95F forecast must put ~0 on it — the high is well above.
+
+    The model computes `1 - P(high > 76.5)` = P(high <= 76.5), which is also ~0 here, so
+    this case passes by COINCIDENCE for a hot forecast. It is asserted anyway because the
+    mirror case below is where the shape error shows.
+    """
+    p = _prob(model, f"{EVENT}-B76.5")
+    assert p < 0.10, f"P(76 <= high <= 77) for a 95F forecast should be ~0, got {p:.4f}"
+
+
+def test_an_interval_under_a_cold_forecast_is_not_one(model):
+    """A 60F forecast: `B76.5` = [76,77] must still be ~0. The 'below' reading gives ~1.
+
+    This is where treating an interval as a tail breaks in the visible direction. The
+    model computes P(high <= 76.5) which for a 60F forecast is ~1.0 — it prices a
+    76-to-77-degree bracket at near certainty on a 60-degree day.
+    """
+    meta = WeatherContractParser().parse(f"{EVENT}-B76.5")
+    out = model.predict_full(f"{EVENT}-B76.5", meta, forecast_high_f=60.0)
+    p = float(out["probability"])
+    assert p < 0.10, (
+        f"P(76 <= high <= 77) for a 60F forecast should be ~0, got {p:.4f} — that is "
+        "P(high <= 76.5), an interval priced as a tail"
+    )
+
+
+def test_the_event_probabilities_sum_to_one(model):
+    """A partition's cells must total 1. Measured on production: median 3.459."""
+    ladder = [
+        f"{EVENT}-T70",
+        f"{EVENT}-B70.5",
+        f"{EVENT}-B72.5",
+        f"{EVENT}-B74.5",
+        f"{EVENT}-B76.5",
+        f"{EVENT}-T77",
+    ]
+    total = sum(_prob(model, t) for t in ladder)
+    assert total == pytest.approx(1.0, abs=0.05), (
+        f"the six cells of one event must total 1, got {total:.3f}"
+    )

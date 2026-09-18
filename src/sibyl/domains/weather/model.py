@@ -557,39 +557,114 @@ class WeatherPredictionModel(PredictionModel):
         if coherent is not None:
             probability = coherent
 
-        # Apply the contract DIRECTION (T=above / B=below). `probability` above is
-        # the metric's canonical side: P(high > threshold) for daily_high and
-        # P(low < threshold) for daily_low. But a Kalshi high/low market lists BOTH
-        # an above (T) and a below (B) contract on the same metric+threshold, so the
-        # parsed direction — not the metric — decides which side settles YES. Absent
-        # a direction (legacy T-only tickers), default to the metric's natural side
-        # so behaviour is unchanged (daily_high→T, daily_low→B). Without this flip,
-        # every below (B) high-temp contract recorded P(high>thr) as its YES prob —
-        # inverted (below-legs Brier 0.65 vs above-legs 0.09) — which also drove the
-        # weather CRPS ladder incoherent (the scorer's own B-leg flip then produced a
-        # non-monotone exceedance ladder → every event rejected, zero CRPS rows).
-        default_direction = "T" if contract_type == "daily_high" else "B"
-        raw_direction = metadata.extra.get("direction")
-        direction = str(raw_direction or default_direction).upper()
-        if direction not in ("T", "B"):
-            # A malformed direction must never SILENTLY return the canonical side
-            # (that was the whole class of bug this fixes). Fail loud, fall back to
-            # the metric-natural side (behaviour-preserving), and surface the parse.
-            logger.warning(
-                "weather: unrecognized contract direction %r for %s; "
-                "falling back to metric-natural %s",
-                raw_direction,
-                contract_id,
-                default_direction,
-            )
-            direction = default_direction
-        if contract_type == "daily_high" and direction == "B":
-            probability = 1.0 - probability  # YES = high <= threshold
-        elif contract_type == "daily_low" and direction == "T":
-            probability = 1.0 - probability  # YES = low >= threshold
+        # ── The contract's CELL, read from the venue's partition ────────────────────
+        #
+        # `probability` is the metric-canonical SURVIVAL value S(t) = P(high > t). That is
+        # the right answer for exactly one contract shape — the `greater` top tail — and
+        # wrong for the other two. A Kalshi weather event partitions INTEGER temperatures
+        # (docs/VENUE_FACTS.md, fetched 2026-09-18), so a cell is a DIFFERENCE of S at its
+        # two cuts::
+        #
+        #     less 70    -> Y <= 69     P = 1 - S(69.5)
+        #     [70, 71]                  P = S(69.5) - S(71.5)
+        #     [72, 73]                  P = S(71.5) - S(73.5)
+        #     greater 77 -> Y >= 78     P = S(77.5)
+        #
+        # which telescopes to 1 for any monotone S. The letter reading this replaces
+        # priced `B76.5` as `1 - S(76.5)` = P(high <= 76.5), which on a 60F forecast is
+        # 0.99 — a 76-to-77-degree bracket at near certainty on a 60-degree day. Measured
+        # on the production ledger, the six cells of one event summed to a MEDIAN of 3.459
+        # and not one of 315 events totalled 1, which is what a survival function stored
+        # where cell masses were expected looks like.
+        #
+        # The earlier `T`/`B` flip (removed here) was a partial fix from the same family:
+        # it corrected `B` legs from P(high>t) to P(high<=t), which is right if `B` means
+        # "below". It does not — `B{x}.5` is the interval [x, x+1].
+        cuts = None
+        try:
+            from sibyl.domains.weather import ladder_cache
+            from sibyl.domains.weather.parser import cell_cut_points
 
-        # Clamp to valid range
-        probability = _safe_clamp(probability)
+            strikes = ladder_cache.get(city, target_date, contract_type)
+            if strikes:
+                cuts = cell_cut_points(float(threshold), strikes)
+        except Exception:  # noqa: BLE001 — never raise on the predict hot path
+            logger.warning("weather: cell placement failed for %s", contract_id, exc_info=True)
+            cuts = None
+
+        if cuts is None:
+            # Without the event's ladder this contract's cell cannot be placed, and the
+            # canonical survival value is NOT its probability. Refusing costs a trade;
+            # emitting it prices a different event, which is the defect being removed.
+            return self._no_prediction("cell_unplaceable")
+
+        lo_cut, hi_cut = cuts
+
+        # The survival values come from ONE PAVA-pooled ladder built over the event's
+        # cuts, memoized per (event, snapshot) — the same seam the strike ladder used,
+        # moved to the points the cells are actually bounded by. Pooling matters here:
+        # without it a non-monotone pair between two cuts yields a NEGATIVE cell mass.
+        from sibyl.domains.weather.parser import event_cut_points
+
+        all_cuts = event_cut_points(strikes) or []
+
+        def _survival(at: float) -> float:
+            pooled = self._coherent_ladder_probability(
+                city=city,
+                target_date=target_date,
+                contract_type=contract_type,
+                threshold=at,
+                corrected_temp=corrected_temp,
+                sigma=sigma,
+                forecast_temp=float(forecast_temp),
+                context=context,
+                bayesian_prob=bayesian_prob,
+                seasonal_blend=seasonal_blend,
+                thresholds_override=all_cuts or None,
+            )
+            if pooled is not None:
+                return float(pooled)
+            value, _xgb = self._canonical_probability(
+                contract_type=contract_type,
+                threshold=at,
+                corrected_temp=corrected_temp,
+                sigma=sigma,
+                forecast_temp=float(forecast_temp),
+                city=city,
+                target_date=target_date,
+                context=context,
+                bayesian_prob=bayesian_prob,
+                seasonal_blend=seasonal_blend,
+            )
+            return float(value)
+
+        s_lo = 1.0 if lo_cut is None else _survival(lo_cut)
+        s_hi = 0.0 if hi_cut is None else _survival(hi_cut)
+        if s_lo < s_hi - 1e-9:
+            # S must be non-increasing. A rising pair makes the cell mass NEGATIVE, and
+            # clamping it to zero would hide a real defect in the blend rather than
+            # report it.
+            logger.warning(
+                "weather: non-monotone survival for %s (S(%s)=%.4f < S(%s)=%.4f)",
+                contract_id,
+                lo_cut,
+                s_lo,
+                hi_cut,
+                s_hi,
+            )
+            return self._no_prediction("non_monotone_survival")
+        # Clamped to [0, 1], NOT to the house [0.01, 0.99]. That floor exists so a binary
+        # contract's YES probability never reaches 0 or 1 (Kelly sizing, log terms), and
+        # applying it per CELL injects up to n_cells x 0.01 of phantom mass: the six cells
+        # of a confident forecast summed to 1.04, which the scorer's partition check then
+        # refuses. A cell being near zero is information — a 95F forecast really does put
+        # almost nothing on the 70-to-71 bracket — and rounding it up to a hundredth
+        # deforms the distribution to protect an invariant it does not have.
+        probability = max(0.0, min(1.0, 0.5 if math.isnan(s_lo - s_hi) else s_lo - s_hi))
+
+        # NOTE: no `_safe_clamp` here. The cell probability above is already bounded to
+        # [0, 1] and must NOT be floored at 0.01 — see the comment there. Re-clamping
+        # would restore the phantom mass this path exists to remove.
 
         # Confidence scales with:
         # 1. Forecast horizon (implicit in sigma)
@@ -1093,8 +1168,14 @@ class WeatherPredictionModel(PredictionModel):
         context: dict[str, Any],
         bayesian_prob: float | None,
         seasonal_blend: tuple[float, float],
+        thresholds_override: "list[float] | None" = None,
     ) -> float | None:
         """This strike's PAVA-coherent canonical probability, or None.
+
+        ``thresholds_override`` prices the ladder at an explicit set of points instead of
+        the event's registered strikes. `predict_full` passes the partition's CUTS, since
+        a cell is a difference of ``S`` at its two cuts and pooling anywhere else leaves
+        precisely the non-monotone pairs that make a cell mass negative.
 
         None (→ predict_full keeps its per-contract value, behaviour-identical
         to before the seam) when the event's ladder is unregistered or has <2
@@ -1108,7 +1189,11 @@ class WeatherPredictionModel(PredictionModel):
         try:
             from sibyl.domains.weather import ladder_cache
 
-            thresholds = ladder_cache.get(city, target_date, contract_type)
+            thresholds = (
+                list(thresholds_override)
+                if thresholds_override is not None
+                else ladder_cache.get(city, target_date, contract_type)
+            )
             if not thresholds or len(thresholds) < 2:
                 return None
 
@@ -1125,6 +1210,7 @@ class WeatherPredictionModel(PredictionModel):
                 round(float(corrected_temp), 2),
                 round(float(sigma), 3),
                 ladder_cache.generation(),
+                tuple(round(float(t), 3) for t in thresholds),
             )
             ladder = self._ladder_memo.get(key)
             if ladder is None:

@@ -19,6 +19,21 @@ from sibyl.domains.weather.model import WeatherPredictionModel, _normal_cdf, _sa
 # -------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _isolate_ladder_cache():
+    """`ladder_cache` is module-global and `_meta` registers into it as a side effect.
+
+    Without this, a ladder registered by one test is still visible to the next, which
+    showed up as `TestHorizonScaling` passing alone and failing in the full run. Global
+    state needs per-test isolation or the suite's result depends on its order.
+    """
+    from sibyl.domains.weather import ladder_cache
+
+    ladder_cache.clear()
+    yield
+    ladder_cache.clear()
+
+
 @pytest.fixture
 def bias() -> BiasCorrector:
     corrector = BiasCorrector()
@@ -46,16 +61,48 @@ def model(bias: BiasCorrector) -> WeatherPredictionModel:
     return WeatherPredictionModel(bias_corrector=bias)
 
 
+def _register_ladder_topped_at(
+    city: str, target_date: str, contract_type: str, threshold: float
+) -> None:
+    """Register a real venue-shaped partition whose TOP tail is ``threshold``.
+
+    `predict_full` now places each contract in the event's partition and refuses when it
+    cannot (see `cell_cut_points` and docs/VENUE_FACTS.md), so these tests must supply the
+    ladder the trader registers in production before its predict loop.
+
+    The threshold under test is made the `greater` tail deliberately: `T{t}` is then
+    `P(high > t)`, which is what every `T` assertion in this file already means. The
+    legacy shape these tests used — one lone `T{t}` and no intervals — is not a partition
+    and does not exist at the venue: the ledger holds 7,640 weather rows across 1,952
+    contracts and 100% are the compact `KXHIGHCITY-…` form with intervals; the legacy
+    `KXHIGH-DATE-CITY-T{t}` form has zero rows.
+
+    Cells below the tail, at the venue's two-degree pitch::
+
+        less t-5 | [t-5, t-4] | [t-3, t-2] | [t-1, t] | greater t
+    """
+    from sibyl.domains.weather import ladder_cache
+
+    t = float(threshold)
+    ladder_cache.register(
+        city,
+        target_date,
+        contract_type,
+        [t - 5, t - 4.5, t - 2.5, t - 0.5, t],
+    )
+
+
 def _meta(
     city: str = "CHI",
     target_date: str = "2026-01-15",
     threshold: int = 35,
     contract_type: str = "daily_high",
 ) -> ContractMetadata:
+    _register_ladder_topped_at(city, target_date, contract_type, float(threshold))
     return ContractMetadata(
         domain="weather",
         contract_type=contract_type,
-        raw_id=f"KXHIGH-26JAN15-{city}-T{threshold}",
+        raw_id=f"KXHIGH{city}-26JAN15-T{threshold}",
         extra={
             "city": city,
             "target_date": target_date,
@@ -172,99 +219,103 @@ class TestDailyHighPrediction:
 # -------------------------------------------------------------------
 
 
-class TestContractDirection:
-    """The parsed T/B direction — not the high/low metric — decides P(YES).
+class TestContractCell:
+    """A contract's probability is its CELL of the event's partition.
 
-    A Kalshi high-temp market lists both an above (T) and a below (B) contract on
-    the same threshold. Before this fix predict_full branched only on the metric
-    (daily_high→P(high>thr)), so every below (B) contract recorded the inverted
-    (exceedance) probability as its YES prob.
+    This class replaces `TestContractDirection`, whose premise was that "a Kalshi
+    high-temp market lists both an above (T) and a below (B) contract on the same
+    threshold", so the two are complementary and sum to 1. That is not this venue.
+    Measured across every weather contract in the ledger:
+
+        B contracts 1,376 — integer strikes: 0      half-integer: 1,376
+        T contracts   576 — integer strikes: 576    half-integer: 0
+        events where a T and a B share a strike: 0
+
+    `B35` cannot exist. `B{x}.5` is the interval [x, x+1] and `T{x}` is a tail, so they
+    never meet at a strike and are never complements of each other. The real relationship
+    is the partition: the event's cells are disjoint, exhaustive, and sum to 1.
     """
 
-    def test_above_and_below_are_complementary_sides(
+    @staticmethod
+    def _ladder_metas(city: str, date: str, top: float) -> list[tuple[str, ContractMetadata]]:
+        """Every leg of one event, as the venue lists it: less tail, intervals, greater."""
+        from sibyl.domains.weather import ladder_cache
+
+        strikes = [top - 5, top - 4.5, top - 2.5, top - 0.5, top]
+        # Built directly rather than through `_meta`, which registers a ladder as a side
+        # effect and would clobber this event's with one topped at each leg in turn.
+        out = []
+        for st in strikes:
+            letter = "T" if float(st).is_integer() else "B"
+            label = f"{int(st)}" if letter == "T" else f"{st}"
+            out.append((
+                f"KXHIGH{city}-26JAN15-{letter}{label}",
+                ContractMetadata(
+                    domain="weather",
+                    contract_type="daily_high",
+                    raw_id=f"KXHIGH{city}-26JAN15-{letter}{label}",
+                    extra={
+                        "city": city,
+                        "target_date": date,
+                        "threshold": st,
+                        "direction": letter,
+                    },
+                ),
+            ))
+        ladder_cache.clear()
+        ladder_cache.register(city, date, "daily_high", strikes)
+        return out
+
+    def test_the_cells_of_one_event_sum_to_one(
         self,
         model: WeatherPredictionModel,
     ) -> None:
-        """T(above) and B(below) on the same event are complementary → sum to 1."""
-        above = _meta(city="CHI", threshold=35)  # no direction → daily_high default T
-        below = _meta(city="CHI", threshold=35)
-        below.extra["direction"] = "B"
-        r_above = model.predict_full("KXHIGHCHI-26JAN15-T35", above, forecast_high_f=42.0)
-        r_below = model.predict_full("KXHIGHCHI-26JAN15-B35", below, forecast_high_f=42.0)
-        # Forecast 42 vs threshold 35: above is likely, below is unlikely.
-        assert r_above["probability"] > 0.5
-        assert r_below["probability"] < 0.5
-        # P(high>35) + P(high<=35) == 1 for the same fitted distribution.
-        assert r_above["probability"] + r_below["probability"] == pytest.approx(1.0, abs=1e-9)
+        """The correct generalisation of "complementary sides": a partition totals 1."""
+        legs = self._ladder_metas("CHI", "2026-01-15", 40.0)
+        total = sum(
+            model.predict_full(cid, meta, forecast_high_f=42.0)["probability"]
+            for cid, meta in legs
+        )
+        assert total == pytest.approx(1.0, abs=1e-6)
 
-    def test_daily_high_default_direction_unchanged(
+    def test_a_hot_forecast_puts_its_mass_on_the_top_tail(
         self,
         model: WeatherPredictionModel,
     ) -> None:
-        """No direction key on a daily_high contract → above (T), behaviour preserved."""
-        meta = _meta(city="CHI", threshold=35)
-        result = model.predict_full("KXHIGH-26JAN15-CHI-T35", meta, forecast_high_f=42.0)
-        assert result["probability"] > 0.5  # unchanged: still P(high>35)
+        legs = self._ladder_metas("CHI", "2026-01-15", 40.0)
+        probs = {
+            cid: model.predict_full(cid, meta, forecast_high_f=60.0)["probability"]
+            for cid, meta in legs
+        }
+        top = probs["KXHIGHCHI-26JAN15-T40"]
+        assert top > 0.9, f"a 60F forecast on a ladder topping at 40 is far above it: {probs}"
 
-    def test_daily_low_above_direction_flips(
+    def test_a_cold_forecast_puts_its_mass_on_the_bottom_tail(
         self,
         model: WeatherPredictionModel,
     ) -> None:
-        """daily_low + T(above): YES = low > threshold, the complement of the below side."""
-        meta = _meta(city="CHI", threshold=20, contract_type="daily_low")
-        meta.extra["direction"] = "T"
-        result = model.predict_full("KXLOW-26JAN15-CHI-T20", meta, forecast_low_f=15.0)
-        # forecast low 15 < threshold 20 → P(low>20) is LOW (the flip of P(low<20)).
-        assert result["probability"] < 0.5
+        legs = self._ladder_metas("CHI", "2026-01-15", 40.0)
+        probs = {
+            cid: model.predict_full(cid, meta, forecast_high_f=20.0)["probability"]
+            for cid, meta in legs
+        }
+        bottom = probs["KXHIGHCHI-26JAN15-T35"]
+        assert bottom > 0.9, f"a 20F forecast is below the whole ladder: {probs}"
 
-    @pytest.mark.parametrize(
-        ("contract_type", "direction", "forecast_key", "forecast", "expect_high"),
-        [
-            # forecast is FAR on the YES side, so P(YES) must be > 0.5 (expect_high),
-            # or FAR on the NO side, so P(YES) < 0.5. One row per (metric × direction).
-            ("daily_high", "T", "forecast_high_f", 50.0, True),  # high>>35 → above YES
-            ("daily_high", "B", "forecast_high_f", 50.0, False),  # high>>35 → below NO
-            ("daily_low", "B", "forecast_low_f", 10.0, True),  # low<<20 → below YES
-            ("daily_low", "T", "forecast_low_f", 10.0, False),  # low<<20 → above NO
-        ],
-    )
-    def test_direction_matrix(
-        self,
-        model: WeatherPredictionModel,
-        contract_type: str,
-        direction: str,
-        forecast_key: str,
-        forecast: float,
-        expect_high: bool,
-    ) -> None:
-        thr = 35 if contract_type == "daily_high" else 20
-        meta = _meta(city="CHI", threshold=thr, contract_type=contract_type)
-        meta.extra["direction"] = direction
-        result = model.predict_full("KX-26JAN15-CHI", meta, **{forecast_key: forecast})
-        if expect_high:
-            assert result["probability"] > 0.5
-        else:
-            assert result["probability"] < 0.5
-
-    def test_malformed_direction_falls_back_to_metric_natural(
+    def test_an_interval_is_not_priced_as_a_tail(
         self,
         model: WeatherPredictionModel,
     ) -> None:
-        """A garbage direction must not silently return the canonical side unflagged.
+        """The defect this replaces: `B` read as "below" priced a narrow bracket at ~1.
 
-        It falls back to the metric-natural side (== old behaviour) — for daily_high
-        that is above (T), so no flip: same as the default-direction case.
+        On a cold forecast the old reading gave `1 - P(high > 39.5)` ~= 1.0 for the
+        [39, 40] bracket — a two-degree window at near certainty on a 20-degree day.
         """
-        meta = _meta(city="CHI", threshold=35)
-        meta.extra["direction"] = "GARBAGE"
-        result = model.predict_full("KXHIGH-26JAN15-CHI-X35", meta, forecast_high_f=42.0)
-        # Falls back to daily_high default (T) → P(high>35) high, unchanged.
-        assert result["probability"] > 0.5
-
-
-# -------------------------------------------------------------------
-# TestDailyLowPrediction
-# -------------------------------------------------------------------
+        legs = self._ladder_metas("CHI", "2026-01-15", 40.0)
+        by_id = dict(legs)
+        cid = "KXHIGHCHI-26JAN15-B39.5"
+        p = model.predict_full(cid, by_id[cid], forecast_high_f=20.0)["probability"]
+        assert p < 0.10, f"P(39 <= high <= 40) on a 20F forecast should be ~0, got {p:.4f}"
 
 
 class TestDailyLowPrediction:
@@ -799,15 +850,35 @@ class TestMonotonicity:
 
 
 class TestCoherentLadderSeam:
-    """predict_full serves each strike from ONE PAVA-coherent per-event ladder
-    when the event's strike set is registered (weather.ladder_cache). A
-    non-monotone raw ladder is monotonized; T/B legs stay complementary off the
-    SAME coherent value; an unregistered event falls back to the per-contract
-    value (behaviour-identical to before the seam)."""
+    """predict_full prices each contract as its CELL in the venue's partition, read
+    off ONE PAVA-coherent survival ladder built over the event's cut points.
 
-    # A deliberately NON-MONOTONE canonical exceedance ladder for daily_high:
-    # P(>32) rises above P(>30), which PAVA must pool down.
-    FAKE = {30.0: 0.70, 32.0: 0.78, 34.0: 0.40}
+    The ladder is registered by the trader (weather.ladder_cache) before the predict
+    loop. Pooling happens at the CUTS, not the strikes, because a cell is a difference
+    of S at its two cuts — a non-monotone pair between two cuts is a NEGATIVE mass.
+    An unregistered or non-partition event is REFUSED, not served from the raw
+    per-contract value, which prices a different event.
+    """
+
+    # A real venue partition (docs/VENUE_FACTS.md) and the cuts it induces:
+    #   T30 -> Y<=29 | [30,31] | [32,33] | [34,35] | T35 -> Y>=36
+    # The previous fixture registered [30.0, 32.0, 34.0]: three integer strikes and no
+    # intervals — the pure-T ladder that does not occur at this venue (0 of 360 ledger
+    # events). Every assertion built on it was about a shape that does not exist.
+    STRIKES = [30.0, 30.5, 32.5, 34.5, 35.0]
+    CUTS = [29.5, 31.5, 33.5, 35.5]
+
+    # The per-STRIKE canonical, which predict_full computes before it places the cell and
+    # then discards. Given distinct values so a test can prove the cell probability is
+    # none of them: the old letter reading returned `1 - canonical(strike)` for a B leg.
+    STRIKE_CANONICAL = {30.0: 0.80, 30.5: 0.55, 32.5: 0.45, 34.5: 0.25, 35.0: 0.15}
+
+    # A deliberately NON-MONOTONE survival ladder over the CUTS: S(31.5) rises above
+    # S(29.5). PAVA must pool the pair to 0.74/0.74; unpooled, [30,31] has mass -0.08.
+    FAKE = {29.5: 0.70, 31.5: 0.78, 33.5: 0.40, 35.5: 0.10}
+
+    # A monotone ladder, for tests that want the arithmetic unobscured by pooling.
+    CLEAN = {29.5: 0.90, 31.5: 0.70, 33.5: 0.40, 35.5: 0.20}
 
     @pytest.fixture(autouse=True)
     def _clear(self):
@@ -831,107 +902,166 @@ class TestCoherentLadderSeam:
             },
         )
 
-    def _inject(self, model, monkeypatch):
-        monkeypatch.setattr(
-            model,
-            "_canonical_probability",
-            lambda **kw: (self.FAKE[float(kw["threshold"])], None),
+    def _leg(self, strike: float) -> ContractMetadata:
+        """A contract for `strike`, lettered the way the venue letters it."""
+        return self._meta(strike, "T" if float(strike).is_integer() else "B")
+
+    def _inject(self, model, monkeypatch, at_cuts=None):
+        """Serve canonical survival from a table covering both strikes and cuts.
+
+        Total by construction: an unexpected threshold raises rather than returning a
+        plausible default, so a test can never pass on a silently-substituted number.
+        """
+        table = {**self.STRIKE_CANONICAL, **(at_cuts if at_cuts is not None else self.FAKE)}
+
+        def canonical(**kw):
+            t = float(kw["threshold"])
+            if t not in table:
+                raise AssertionError(f"canonical asked for an unmodelled threshold: {t}")
+            return (table[t], None)
+
+        monkeypatch.setattr(model, "_canonical_probability", canonical)
+
+    def _cells(self, model) -> list[float]:
+        return [
+            model.predict_full(f"c{s}", self._leg(s), forecast_high_f=42.0)["probability"]
+            for s in self.STRIKES
+        ]
+
+    def test_the_event_tiles_to_one(self, model, monkeypatch):
+        """The partition invariant, which replaces `T + B == 1` as the thing that binds.
+
+        Every cell of one event sums to exactly 1 because the cells telescope. Measured on
+        the production ledger under the old letter reading, the cells of one event summed
+        to a MEDIAN of 3.459 and not one of 315 events totalled 1.
+        """
+        from sibyl.domains.weather import ladder_cache
+
+        self._inject(model, monkeypatch, at_cuts=self.CLEAN)
+        ladder_cache.register("CHI", "2026-01-15", "daily_high", self.STRIKES)
+
+        cells = self._cells(model)
+        assert sum(cells) == pytest.approx(1.0, abs=1e-9)
+        # 1-S(29.5) | S(29.5)-S(31.5) | S(31.5)-S(33.5) | S(33.5)-S(35.5) | S(35.5)
+        assert cells == pytest.approx([0.10, 0.20, 0.30, 0.20, 0.20], abs=1e-9)
+
+    def test_a_B_leg_is_its_interval_not_one_minus_its_strike(self, model, monkeypatch):
+        """The regression pin on the letter reading.
+
+        `B30.5` is the interval [30, 31], worth S(29.5) - S(31.5). The removed code read
+        the letter as "below" and returned `1 - canonical(30.5)`. Both are numbers in
+        [0,1] for the same contract, which is why the bug survived: only a fixture built
+        on the real ladder can tell them apart.
+        """
+        from sibyl.domains.weather import ladder_cache
+
+        self._inject(model, monkeypatch, at_cuts=self.CLEAN)
+        ladder_cache.register("CHI", "2026-01-15", "daily_high", self.STRIKES)
+
+        p = model.predict_full("b30", self._leg(30.5), forecast_high_f=42.0)["probability"]
+        assert p == pytest.approx(0.20, abs=1e-9)  # S(29.5) - S(31.5)
+        old_letter_reading = 1.0 - self.STRIKE_CANONICAL[30.5]
+        assert p != pytest.approx(old_letter_reading, abs=1e-6), (
+            "priced as 1 - canonical(strike): the letter reading is still live"
         )
 
-    def test_registered_event_monotonizes_the_ladder(self, model, monkeypatch):
+    def test_pooling_at_the_cuts_keeps_every_cell_non_negative(self, model, monkeypatch):
+        """Raw S rises 0.70 -> 0.78 across the first two cuts, so [30,31] has mass -0.08.
+
+        PAVA pools that pair to 0.74/0.74, which makes the cell exactly 0 and leaves every
+        other cell its mass. A negative mass would flow into the energy-form CRPS
+        invisibly — it is a probability nothing rejects downstream.
+        """
+        from sibyl.domains.weather import ladder_cache
+
+        self._inject(model, monkeypatch)  # the NON-monotone FAKE
+        ladder_cache.register("CHI", "2026-01-15", "daily_high", self.STRIKES)
+
+        cells = self._cells(model)
+        assert all(c >= 0.0 for c in cells), f"a pooled ladder cannot yield a negative cell: {cells}"
+        assert cells[1] == pytest.approx(0.0, abs=1e-9)  # the pooled pair
+        assert cells == pytest.approx([0.26, 0.00, 0.34, 0.30, 0.10], abs=1e-9)
+        assert sum(cells) == pytest.approx(1.0, abs=1e-9)
+
+    def test_unregistered_event_is_refused_not_fallen_back_to(self, model, monkeypatch):
+        """Falling back to the per-contract canonical value prices a DIFFERENT event.
+
+        Without the ladder the contract cannot be placed in the partition, and the
+        canonical survival value is not its probability. This previously returned the raw
+        per-contract number; it now refuses, which costs a trade instead of taking a
+        mispriced one.
+        """
+        self._inject(model, monkeypatch)
+        out = model.predict_full("c30", self._leg(30.0), forecast_high_f=42.0)
+        assert out["skip_reason"] == "cell_unplaceable"
+        assert out["confidence"] == 0.0
+
+    def test_a_ladder_with_no_intervals_is_refused(self, model, monkeypatch):
+        """A pure-T ladder has no cells to bound the tails against.
+
+        This is the shape the old fixture invented. It is refused rather than guessed at,
+        because there is no reading of it that the venue produces.
+        """
         from sibyl.domains.weather import ladder_cache
 
         self._inject(model, monkeypatch)
         ladder_cache.register("CHI", "2026-01-15", "daily_high", [30.0, 32.0, 34.0])
+        out = model.predict_full("c30", self._leg(30.0), forecast_high_f=42.0)
+        assert out["skip_reason"] == "cell_unplaceable"
 
-        # All T (daily_high natural side) → prob == coherent canonical.
-        p30 = model.predict_full("c30", self._meta(30.0, "T"), forecast_high_f=42.0)["probability"]
-        p32 = model.predict_full("c32", self._meta(32.0, "T"), forecast_high_f=42.0)["probability"]
-        p34 = model.predict_full("c34", self._meta(34.0, "T"), forecast_high_f=42.0)["probability"]
-        # Non-increasing exceedance after PAVA (raw 0.70/0.78/0.40 → 0.74/0.74/0.40).
-        assert p30 >= p32 >= p34
-        assert p32 == pytest.approx(0.74, abs=1e-6)  # pooled, NOT the raw 0.78
-
-    def test_T_and_B_stay_complementary_off_the_coherent_ladder(self, model, monkeypatch):
+    def test_a_single_strike_is_not_a_partition_and_is_refused(self, model, monkeypatch):
+        """One strike has no cells to bound it, so no cell probability exists."""
         from sibyl.domains.weather import ladder_cache
 
         self._inject(model, monkeypatch)
-        ladder_cache.register("CHI", "2026-01-15", "daily_high", [30.0, 32.0, 34.0])
-        t32 = model.predict_full("t32", self._meta(32.0, "T"), forecast_high_f=42.0)["probability"]
-        b32 = model.predict_full("b32", self._meta(32.0, "B"), forecast_high_f=42.0)["probability"]
-        assert t32 + b32 == pytest.approx(1.0, abs=1e-6)
-
-    def test_unregistered_event_falls_back_to_per_contract(self, model, monkeypatch):
-        # No ladder registered → the raw (violating) per-contract value stands.
-        self._inject(model, monkeypatch)
-        p32 = model.predict_full("c32", self._meta(32.0, "T"), forecast_high_f=42.0)["probability"]
-        assert p32 == pytest.approx(0.78, abs=1e-6)  # the raw FAKE value, un-pooled
-
-    def test_single_strike_registration_is_noop(self, model, monkeypatch):
-        from sibyl.domains.weather import ladder_cache
-
-        self._inject(model, monkeypatch)
-        ladder_cache.register("CHI", "2026-01-15", "daily_high", [32.0])  # len < 2
-        p32 = model.predict_full("c32", self._meta(32.0, "T"), forecast_high_f=42.0)["probability"]
-        assert p32 == pytest.approx(0.78, abs=1e-6)  # fallback, no coherence
+        ladder_cache.register("CHI", "2026-01-15", "daily_high", [30.0])
+        out = model.predict_full("c30", self._leg(30.0), forecast_high_f=42.0)
+        assert out["skip_reason"] == "cell_unplaceable"
 
     def test_snapshot_key_refreshes_on_forecast_change(self, model, monkeypatch):
-        # A different forecast → different corrected_temp → the memo key changes,
-        # so the ladder is REBUILT (not a stale read). We prove the rebuild by
-        # swapping the injected canonicals between the two forecasts.
+        # A different forecast → different corrected_temp → the memo key changes, so the
+        # ladder is REBUILT (not a stale read). Proven by swapping the injected canonicals
+        # between the two forecasts and reading the bottom tail, P = 1 - S(29.5).
         from sibyl.domains.weather import ladder_cache
 
-        ladder_cache.register("CHI", "2026-01-15", "daily_high", [30.0, 32.0])
-        monkeypatch.setattr(
-            model,
-            "_canonical_probability",
-            lambda **kw: ({30.0: 0.6, 32.0: 0.5}[float(kw["threshold"])], None),
-        )
-        first = model.predict_full("a30", self._meta(30.0, "T"), forecast_high_f=42.0)[
-            "probability"
-        ]
-        assert first == pytest.approx(0.6, abs=1e-6)
+        ladder_cache.register("CHI", "2026-01-15", "daily_high", self.STRIKES)
+
+        self._inject(model, monkeypatch, at_cuts={29.5: 0.6, 31.5: 0.5, 33.5: 0.4, 35.5: 0.3})
+        first = model.predict_full("a30", self._leg(30.0), forecast_high_f=42.0)["probability"]
+        assert first == pytest.approx(0.4, abs=1e-9)  # 1 - 0.6
+
         # New forecast → new corrected_temp → new key → rebuild with new canonicals.
-        monkeypatch.setattr(
-            model,
-            "_canonical_probability",
-            lambda **kw: ({30.0: 0.9, 32.0: 0.8}[float(kw["threshold"])], None),
-        )
-        second = model.predict_full("b30", self._meta(30.0, "T"), forecast_high_f=55.0)[
-            "probability"
-        ]
-        assert second == pytest.approx(0.9, abs=1e-6)  # fresh, not the stale 0.6
+        self._inject(model, monkeypatch, at_cuts={29.5: 0.9, 31.5: 0.8, 33.5: 0.7, 35.5: 0.6})
+        second = model.predict_full("b30", self._leg(30.0), forecast_high_f=55.0)["probability"]
+        assert second == pytest.approx(0.1, abs=1e-9)  # 1 - 0.9, fresh, not the stale 0.4
 
     def test_new_cycle_rebuilds_even_with_stable_forecast(self, model, monkeypatch):
-        # The stale-memo hazard: weather corrected_temp is stable across cycles
-        # within a forecast window, so the snapshot params alone would NOT
-        # invalidate the memo. ladder_cache.generation() (bumped on clear at each
-        # cycle rebuild) must force a fresh ladder even with an UNCHANGED forecast.
+        # The stale-memo hazard: weather corrected_temp is stable across cycles within a
+        # forecast window, so the snapshot params alone would NOT invalidate the memo.
+        # ladder_cache.generation() (bumped on clear at each cycle rebuild) must force a
+        # fresh ladder even with an UNCHANGED forecast.
         from sibyl.domains.weather import ladder_cache
 
-        ladder_cache.build_from_contracts(["KXHIGHCHI-26JAN15-T30", "KXHIGHCHI-26JAN15-T32"])
-        monkeypatch.setattr(
-            model,
-            "_canonical_probability",
-            lambda **kw: ({30.0: 0.6, 32.0: 0.5}[float(kw["threshold"])], None),
-        )
-        first = model.predict_full("a30", self._meta(30.0, "T"), forecast_high_f=42.0)[
-            "probability"
+        tickers = [
+            "KXHIGHCHI-26JAN15-T30",
+            "KXHIGHCHI-26JAN15-B30.5",
+            "KXHIGHCHI-26JAN15-B32.5",
+            "KXHIGHCHI-26JAN15-B34.5",
+            "KXHIGHCHI-26JAN15-T35",
         ]
-        assert first == pytest.approx(0.6, abs=1e-6)
+        ladder_cache.build_from_contracts(tickers)
+        assert ladder_cache.get("CHI", "2026-01-15", "daily_high") == self.STRIKES
 
-        # Cycle 2: SAME forecast (42 → same corrected_temp/sigma) but a new cycle
-        # rebuild + new canonicals. The generation bump must yield the fresh value.
-        ladder_cache.build_from_contracts(["KXHIGHCHI-26JAN15-T30", "KXHIGHCHI-26JAN15-T32"])
-        monkeypatch.setattr(
-            model,
-            "_canonical_probability",
-            lambda **kw: ({30.0: 0.95, 32.0: 0.85}[float(kw["threshold"])], None),
-        )
-        second = model.predict_full("b30", self._meta(30.0, "T"), forecast_high_f=42.0)[
-            "probability"
-        ]
-        assert second == pytest.approx(0.95, abs=1e-6)  # fresh, NOT the stale 0.6
+        self._inject(model, monkeypatch, at_cuts={29.5: 0.6, 31.5: 0.5, 33.5: 0.4, 35.5: 0.3})
+        first = model.predict_full("a30", self._leg(30.0), forecast_high_f=42.0)["probability"]
+        assert first == pytest.approx(0.4, abs=1e-9)
+
+        # Cycle 2: SAME forecast (42 → same corrected_temp/sigma) but a new cycle rebuild
+        # + new canonicals. The generation bump must yield the fresh value.
+        ladder_cache.build_from_contracts(tickers)
+        self._inject(model, monkeypatch, at_cuts={29.5: 0.95, 31.5: 0.85, 33.5: 0.75, 35.5: 0.65})
+        second = model.predict_full("b30", self._leg(30.0), forecast_high_f=42.0)["probability"]
+        assert second == pytest.approx(0.05, abs=1e-9)  # 1 - 0.95, fresh, NOT the stale 0.4
 
 
 # -------------------------------------------------------------------

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Sequence
 
 from sibyl.domains.base import ContractMetadata, ContractParser
 
@@ -126,6 +127,111 @@ _WIND_PATTERN = re.compile(
     r"KXWIND-(\d{2})([A-Z]{3})(\d{2})-([A-Z]{2,5})-W([\d]+)$",
     re.IGNORECASE,
 )
+
+
+def event_cut_points(event_strikes: "Sequence[float]") -> list[float] | None:
+    """Every interior cut of the event's partition, ascending, or ``None``.
+
+    These are the points at which the survival function has to be evaluated to price the
+    whole event: each cell is the difference of ``S`` at its two cuts, adjacent cells share
+    one, and the outer two cells are bounded by infinity on one side. For the venue's
+    ladder ``[70, 70.5, 72.5, 74.5, 76.5, 77]`` the cuts are
+    ``[69.5, 71.5, 73.5, 75.5, 77.5]`` — five cuts for six cells.
+
+    Returned so the survival ladder can be POOLED across the cuts (PAVA) before the
+    differences are taken. Pooling at the strikes instead would monotonise the wrong
+    points: the cells are bounded by the cuts, so a non-monotone pair BETWEEN cuts is
+    exactly what produces a negative cell mass.
+    """
+    cuts: set[float] = set()
+    for strike in event_strikes:
+        bounds = cell_cut_points(float(strike), event_strikes)
+        if bounds is None:
+            return None
+        for b in bounds:
+            if b is not None:
+                cuts.add(float(b))
+    return sorted(cuts) if cuts else None
+
+
+def cell_cut_points(
+    strike: float,
+    event_strikes: "Sequence[float]",
+) -> tuple[float | None, float | None] | None:
+    """The cut points bounding THIS contract's cell, given the event's whole ladder.
+
+    Returns ``(lo, hi)`` where ``lo is None`` means the bottom tail (unbounded below) and
+    ``hi is None`` means the top tail (unbounded above). Returns ``None`` when the
+    contract's place in the partition cannot be established — which is a refusal, not a
+    default.
+
+    WHY CUT POINTS AND NOT THE STRIKES THEMSELVES. A weather event partitions INTEGER
+    temperatures (docs/VENUE_FACTS.md):
+
+        less 70      ->  Y <= 69
+        [70, 71]     ->  Y in {70, 71}
+        [72, 73]     ->  Y in {72, 73}
+        greater 77   ->  Y >= 78
+
+    The model's forecast is a CONTINUOUS distribution, so the cells are read off it at
+    half-integer cuts — 69.5, 71.5, ... — which is the standard continuity correction and,
+    more importantly, the only reading under which the cells TILE. Using the strikes
+    directly double-counts: ``1 - S(70)`` is ``P(Y <= 70)`` and the cell ``[70,71]`` also
+    contains 70, so the two overlap and the event sums above 1.
+
+    With these cuts the partition is exact::
+
+        P(less)      = 1 - S(69.5)
+        P([70,71])   = S(69.5) - S(71.5)
+        P([72,73])   = S(71.5) - S(73.5)
+        ...
+        P(greater)   = S(77.5)
+
+    which telescopes to 1 by construction, for any monotone ``S``.
+
+    GEOMETRY COMES FROM LADDER POSITION, not the ticker letter — the same reading
+    verified against 216 of 216 complete ledger events. The encoding the venue uses is
+    that a tail's strike is an INTEGER and an interval's is a HALF-INTEGER (``B76.5``
+    covers ``[76, 77]``), so the two are separable; the lowest tail is ``less`` and the
+    highest is ``greater``. That encoding is asserted here rather than assumed: a ladder
+    that violates it returns ``None``.
+    """
+    strikes = [float(x) for x in event_strikes]
+    if strike not in strikes:
+        return None
+
+    tails = sorted({x for x in strikes if float(x).is_integer()})
+    cells = sorted({x for x in strikes if not float(x).is_integer()})
+    if not cells or len(tails) > 2:
+        # No intervals means nothing to place the tails against; three tails is not a
+        # shape this grammar produces.
+        return None
+
+    # Every interval must be a `.5` sitting one below its own floor+1, and the cells must
+    # tile at the venue's two-degree pitch. A gap would make the partition non-exhaustive
+    # and the telescoping sum wrong, silently.
+    floors = [math.floor(c) for c in cells]
+    if any(b - a != 2 for a, b in zip(floors, floors[1:], strict=False)):
+        return None
+
+    lo_tail = tails[0] if tails else None
+    hi_tail = tails[-1] if len(tails) > 1 else (tails[0] if tails and tails[0] > cells[-1] else None)
+    if len(tails) == 1 and tails[0] < cells[0]:
+        lo_tail, hi_tail = tails[0], None
+    elif len(tails) == 1:
+        lo_tail, hi_tail = None, tails[0]
+
+    if lo_tail is not None and lo_tail > cells[0]:
+        return None  # a bottom tail above the first interval is unplaceable
+    if hi_tail is not None and hi_tail < cells[-1]:
+        return None
+
+    if strike == lo_tail:
+        return (None, lo_tail - 0.5)  # Y < strike  ->  Y <= strike - 1
+    if strike == hi_tail:
+        return (hi_tail + 0.5, None)  # Y > strike  ->  Y >= strike + 1
+    f = math.floor(strike)
+    return (f - 0.5, f + 1.5)  # the interval [f, f+1]
 
 
 def resolve_from_geometry(
