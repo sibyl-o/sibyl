@@ -207,3 +207,108 @@ def test_a_distribution_within_tolerance_is_accepted():
         (f"{EVENT}-T77", 0.02, False),
     ]  # sums to 1.01
     assert unify_legs_to_exceedance(_legs(nearly)) is not None
+
+
+# ── guards added after panel review of 567285e8d ──────────────────────────────
+#
+# Four legs (kimi/deepseek/grok/glm) reviewed the construction and named the
+# partial-ladder path as the serious gap: 139 of 360 real events carry only one T leg.
+# kimi's worst case — "a model certain of heat with the greater leg missing is scored as
+# certain of DEEP COLD" — is caught by the mass check, because the absent leg's mass is
+# absent from the sum. These cover the cases the mass check does NOT catch.
+
+
+def _raw(spec):
+    return [
+        {"threshold": t, "direction": d, "predicted_prob": p, "outcome": o} for t, d, p, o in spec
+    ]
+
+
+def test_a_missing_greater_tail_is_refused():
+    """kimi's worst case. The absent cell's mass is absent, so the total misses 1."""
+    assert (
+        unify_legs_to_exceedance(
+            _raw([(70.0, "T", 0.0, False), (70.5, "B", 0.0, False), (72.5, "B", 0.0, False)])
+        )
+        is None
+    )
+
+
+def test_a_gap_in_the_cells_is_refused_even_when_the_masses_sum_to_one():
+    """The mass check cannot see this one, which is why the pitch is checked separately.
+
+    Floors 70 and 74 with nothing at 72: the [72,73] cell is simply absent, and
+    `_mass_at_or_above` would sum as though the ladder were continuous — scoring those
+    temperatures as if they could not occur. A model that skips a cell can still emit
+    masses totalling exactly 1, so this is invisible to every other guard.
+    """
+    assert (
+        unify_legs_to_exceedance(
+            _raw(
+                [
+                    (70.0, "T", 0.1, False),
+                    (70.5, "B", 0.2, False),
+                    (74.5, "B", 0.6, True),
+                    (75.0, "T", 0.1, False),
+                ]
+            )
+        )
+        is None
+    )
+
+
+def test_a_top_tail_off_the_pitch_is_refused():
+    """The top cut must be exactly one pitch above the last cell, or the partition has a
+    hole (or an overlap) that `_exceeded` cannot resolve."""
+    assert (
+        unify_legs_to_exceedance(
+            _raw(
+                [
+                    (70.0, "T", 0.1, False),
+                    (70.5, "B", 0.3, False),
+                    (72.5, "B", 0.5, True),
+                    (99.0, "T", 0.1, False),
+                ]
+            )
+        )
+        is None
+    )
+
+
+def test_a_missing_direction_is_refused_rather_than_assumed():
+    """The old code defaulted to "T". Defaulting IS the guess that inverted every bottom
+    tail, so a leg that does not say which way it points is undecidable."""
+    assert (
+        unify_legs_to_exceedance([{"threshold": 70.5, "predicted_prob": 0.5, "outcome": False}])
+        is None
+    )
+
+
+def test_venue_vocabulary_in_the_direction_field_is_refused_not_filed_as_a_tail():
+    """`parse_from_market` can emit venue `strike_type` values. `letter != "B"` would have
+    filed "less" as a TAIL — the letter bug wearing the venue's vocabulary."""
+    assert (
+        unify_legs_to_exceedance(_raw([(70.0, "less", 0.1, False), (70.5, "B", 0.9, True)])) is None
+    )
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_threshold_is_refused_not_a_crash(bad):
+    """`math.floor(NaN)` RAISES, which would kill the whole scoreboard batch; and every
+    placement comparison is False for NaN, so an unguarded NaN slips through them all."""
+    assert (
+        unify_legs_to_exceedance(
+            _raw([(bad, "B", 0.5, False), (70.5, "B", 0.3, False), (70.0, "T", 0.2, False)])
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_a_non_finite_probability_is_refused(bad):
+    assert (
+        unify_legs_to_exceedance(
+            _raw([(70.0, "T", bad, False), (70.5, "B", 0.5, False), (72.5, "B", 0.5, True)])
+        )
+        is None
+    )

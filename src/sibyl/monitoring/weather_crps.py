@@ -297,8 +297,24 @@ def unify_legs_to_exceedance(
         prob = leg.get("predicted_prob")
         if thr is None or prob is None:
             return None
-        letter = str(leg.get("direction") or "T").upper()
-        parsed.append((float(thr), letter, float(prob), _to_bool(leg.get("outcome"))))
+        # No `or "T"` default. A missing direction is undecidable, and defaulting it is
+        # the same guess — "assume at-or-above" — that inverted every bottom tail. An
+        # unrecognised letter is rejected too: this PR's own parser can emit venue
+        # `strike_type` values ("less"/"greater"/"between"), and silently filing those as
+        # tails would be the letter bug wearing the venue's vocabulary.
+        raw_direction = leg.get("direction")
+        if raw_direction is None:
+            return None
+        letter = str(raw_direction).upper()
+        if letter not in ("T", "B"):
+            return None
+        thr_f, prob_f = float(thr), float(prob)
+        # NaN and the infinities are not thresholds or probabilities. Without this they
+        # reach `math.floor` (which RAISES on NaN, killing the whole scoreboard batch) or
+        # slip through every placement comparison, since each one is False for NaN.
+        if not (math.isfinite(thr_f) and math.isfinite(prob_f)):
+            return None
+        parsed.append((thr_f, letter, prob_f, _to_bool(leg.get("outcome"))))
 
     intervals = [(t, p, o) for t, letter, p, o in parsed if letter == "B"]
     tails = [(t, p, o) for t, letter, p, o in parsed if letter != "B"]
@@ -328,6 +344,21 @@ def unify_legs_to_exceedance(
     floors = [f for f, _p, _o in brackets]
     if len(set(floors)) != len(floors):
         return None  # duplicate interval floors — incoherent event
+
+    # The cells must be CONTIGUOUS at the venue's 2-degree pitch. Two separate things
+    # depend on it and neither is obvious:
+    #
+    #  * A gap means a cell is simply absent, and `_mass_at_or_above` then sums as if the
+    #    ladder were continuous — the missing cell's temperatures are scored as though
+    #    they could not occur. The mass check above does NOT catch this: a model that
+    #    skips a cell can still emit masses totalling 1.
+    #  * `_exceeded` compares the winning bracket's FLOOR against each threshold, which is
+    #    exact only while the winner's own CAP is never itself a threshold. At a 2-degree
+    #    pitch the next floor is `f + 2 > f + 1`, so the cap is never emitted. At a
+    #    1-degree pitch it would be, and a realization at the cap would read as NOT
+    #    exceeded — a wrong answer with no symptom.
+    if any(b - a != 2 for a, b in zip(floors, floors[1:], strict=False)):
+        return None
 
     # Exactly one leg settles YES in a partition.
     winners: list[tuple[str, float]] = []
@@ -366,7 +397,12 @@ def unify_legs_to_exceedance(
     if not math.isclose(total_mass, 1.0, abs_tol=_MASS_TOLERANCE):
         return None
 
+    # The top tail must sit exactly one pitch above the last cell, for the same reason:
+    # it is the cut that makes the partition exhaustive, and anything else leaves a hole
+    # or an overlap that `_exceeded` cannot resolve.
     top_threshold = math.floor(greater_tail[0]) + 1 if greater_tail is not None else None
+    if top_threshold is not None and top_threshold != floors[-1] + 2:
+        return None
     thresholds: list[float] = [float(f) for f in floors]
     if top_threshold is not None:
         thresholds.append(float(top_threshold))
