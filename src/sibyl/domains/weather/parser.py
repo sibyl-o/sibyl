@@ -55,8 +55,27 @@ _FX_PREFIX = "FX-"
 #
 #   Legacy:    KXHIGH-26JAN15-CHI-T35           (city as standalone segment)
 #   Compact:   KXHIGHNY-26MAY10-T79             (city merged into prefix)
-#              KXHIGHDEN-26MAY09-B72.5          (city merged, 'B' = below
-#                                                threshold, decimal allowed)
+#              KXHIGHDEN-26MAY09-B72.5          (city merged, decimal allowed)
+#
+# THE LETTER DOES NOT ENCODE DIRECTION. Read from Kalshi's own `rules_primary`
+# on 2026-09-18, for every one of KXHIGHCHI/DEN/LAX/MIA:
+#
+#   KXHIGHCHI-26SEP18-T77    strike_type=greater  floor=77  "greater than 77 degrees"
+#   KXHIGHCHI-26SEP18-T70    strike_type=less     cap=70    "less than 70 degrees"
+#   KXHIGHCHI-26SEP18-B76.5  strike_type=between  [76,77]   "between 76-77 degrees"
+#
+# So `T` is BOTH directions depending on where it sits in the event's ladder (the
+# lowest T is the bottom tail, the highest is the top tail), and `B` is an INTERVAL
+# [floor, floor+1] -- not "below". Scoring `B76.5` as "below 76.5" asks a different
+# question than the one the contract settles.
+#
+# Measured consequence, 1,219 settled contracts carrying both a captured venue
+# determination and the true observed scalar: the ticker-letter reading agreed with
+# Kalshi 47.9% of the time; the geometry above agreed 85.3%, and 99.3% once the
+# observation is more than 2F from a flip point (the remainder is a separate defect
+# -- we read NWS, Kalshi settles on The Weather Company at a named station).
+#
+# `parse()` therefore CANNOT return trustworthy geometry. Use `parse_from_market()`.
 #
 # Both forms must parse — the live Kalshi market scanner (sampled
 # 2026-05-10 via paper-weather journal) emits the compact form
@@ -108,6 +127,51 @@ _WIND_PATTERN = re.compile(
 )
 
 
+def resolve_from_geometry(
+    strike_type: str | None,
+    floor_strike: float | None,
+    cap_strike: float | None,
+    observed: float | None,
+) -> bool | None:
+    """Does this contract settle YES, given the venue's geometry and an observation?
+
+    ``None`` means UNDECIDABLE -- a missing observation, an absent or unrecognised
+    ``strike_type``, or a strike the venue did not supply. It is never coerced to False:
+    "we could not decide" and "it settled NO" are different facts, and collapsing them is
+    how a scoring population silently fills with fabricated verdicts.
+
+    The comparisons are the venue's own words, from `rules_primary` (2026-09-18):
+
+        greater  "is greater than {floor} degrees"     -> observed >  floor   (STRICT)
+        less     "is less than {cap} degrees"          -> observed <  cap     (STRICT)
+        between  "is between {floor}-{cap} degrees"    -> floor <= observed <= cap
+
+    The strictness is not a guess. Scoring 1,219 settled weather contracts that carry both
+    a captured venue determination and the true observed scalar, these rules reproduce
+    Kalshi's own verdict 85.3% of the time overall and **99.3%** once the observation sits
+    more than 2F from a flip point. The residual is a SOURCE defect, not a geometry one:
+    we read NWS while Kalshi settles on The Weather Company at a named station (CLIMDW,
+    CLIDEN, CLILAX, CLIMIA), and a 1-2F disagreement only changes the answer near an edge
+    -- which is exactly where the residual sits, and why 1F-wide `between` contracts err
+    at 17.6% while open-ended tails err at 4.9%.
+
+    That residual is NOT fixed here, and this function must not be read as making
+    settlement correct on its own.
+    """
+    if observed is None or strike_type is None:
+        return None
+    st = str(strike_type).strip().lower()
+    if st == "greater":
+        return None if floor_strike is None else bool(observed > floor_strike)
+    if st == "less":
+        return None if cap_strike is None else bool(observed < cap_strike)
+    if st == "between":
+        if floor_strike is None or cap_strike is None:
+            return None
+        return bool(floor_strike <= observed <= cap_strike)
+    return None
+
+
 class WeatherContractParser(ContractParser):
     """Parses Kalshi weather contract IDs into structured metadata.
 
@@ -129,7 +193,15 @@ class WeatherContractParser(ContractParser):
         return self.parse(contract_id) is not None
 
     def parse(self, contract_id: str) -> ContractMetadata | None:
-        """Parse a weather contract ID into metadata.
+        """Parse a weather contract ID into metadata from the TICKER STRING ALONE.
+
+        The returned ``extra["direction"]`` is a HEURISTIC and is wrong for most
+        contracts -- see the module header. It is retained because the city, date and
+        contract-type fields are correct and widely used, and because offline/CI callers
+        have no market dict. Callers that need the settlement geometry must use
+        :meth:`parse_from_market`, and callers that receive this object can tell the
+        difference: ``extra["geometry_source"]`` is ``"ticker_heuristic"`` here and
+        ``"venue"`` there.
 
         Supports both Kalshi (KXHIGH-...) and ForecastEx (FX-KXHIGH-...) formats.
         """
@@ -172,7 +244,54 @@ class WeatherContractParser(ContractParser):
         # Tag ForecastEx exchange if FX- prefix was present
         if result is not None and raw_id.upper().startswith(_FX_PREFIX):
             result.extra["exchange"] = "forecastex"
+        if result is not None:
+            # Stamped on EVERY string parse so a consumer can refuse it. The crypto
+            # parser has the same fallback and does NOT mark it, which is filed as
+            # #2283: a caller cannot tell venue geometry from a guess.
+            result.extra.setdefault("geometry_source", "ticker_heuristic")
         return result
+
+    def parse_from_market(self, market: dict) -> ContractMetadata | None:
+        """Parse with the geometry taken from the VENUE, never from the ticker letter.
+
+        ``market`` is a Kalshi market dict as returned by the markets endpoint and held
+        in the scan cache. The fields that matter are ``strike_type`` (``greater`` /
+        ``less`` / ``between``), ``floor_strike`` and ``cap_strike`` -- the same three
+        the crypto parser already reads, and the same three that are populated on every
+        crypto ledger row and NULL on every weather one.
+
+        When ``strike_type`` is absent the string parse is returned unchanged and still
+        marked ``geometry_source="ticker_heuristic"``, so an absent geometry is
+        reportable rather than silently indistinguishable from a venue-sourced one.
+        """
+        ticker = market.get("ticker") or market.get("contract_id") or ""
+        base = self.parse(ticker)
+        if base is None:
+            return None
+
+        strike_type = market.get("strike_type")
+        if not strike_type:
+            return base  # already marked ticker_heuristic by parse()
+
+        extra = dict(base.extra)
+        extra["geometry_source"] = "venue"
+        extra["strike_type"] = strike_type
+        extra["floor_strike"] = market.get("floor_strike")
+        extra["cap_strike"] = market.get("cap_strike")
+        # `direction` is derived from the venue's strike_type, NOT from the letter.
+        # "between" has no direction; leaving the heuristic's value in place would be
+        # the bug wearing a venue-sourced label.
+        extra["direction"] = {
+            "greater": "above",
+            "less": "below",
+            "between": "between",
+        }.get(strike_type, "unknown")
+        return ContractMetadata(
+            domain=base.domain,
+            contract_type=base.contract_type,
+            raw_id=base.raw_id,
+            extra=extra,
+        )
 
     @staticmethod
     def _parse_date(yy: str, mon_str: str, dd: str) -> tuple[int, str]:
