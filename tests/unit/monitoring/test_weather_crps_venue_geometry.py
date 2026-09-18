@@ -312,3 +312,22 @@ def test_a_non_finite_probability_is_refused(bad):
         )
         is None
     )
+
+
+def test_a_distribution_just_OUTSIDE_the_tolerance_is_refused():
+    """The boundary, because the tolerance itself was a surviving mutation.
+
+    An external reviewer widened `_MASS_TOLERANCE` from 0.02 to 0.20 and 172 focused
+    tests still passed — it admitted an event totalling 1.19 and produced an exceedance
+    probability of 1.09. A constant with only an inside-the-bound test is not pinned;
+    it is decorated.
+    """
+    outside = [
+        (f"{EVENT}-T70", 0.05, False),
+        (f"{EVENT}-B70.5", 0.05, False),
+        (f"{EVENT}-B72.5", 0.90, True),
+        (f"{EVENT}-B74.5", 0.05, False),
+        (f"{EVENT}-B76.5", 0.05, False),
+        (f"{EVENT}-T77", 0.05, False),
+    ]  # sums to 1.15 — plausible-looking, and not a distribution
+    assert unify_legs_to_exceedance(_legs(outside)) is None

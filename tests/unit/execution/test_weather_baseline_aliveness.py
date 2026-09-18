@@ -62,12 +62,22 @@ WEATHER_MODEL_DIR = REPO / "models" / "weather_v2"
 MODEL_ID = "weather_v2"
 MODEL_VERSION = 2
 
-# One scanned strike ladder: three daily-high strikes of one NY event, dated a
+# One scanned strike ladder: a COMPLETE daily-high partition of one NY event, dated a
 # few days out so `_filter_expired_contracts` keeps them and nothing settles.
+#
+#     less 80 -> Y<=79 | [80,81] | [82,83] | [84,85] | greater 85 -> Y>=86
+#
+# The previous fixture was `(80.5, 84.5, 86.5)`: three intervals, no tails, and floors
+# 80/84/86 — a 4-degree gap where the venue's pitch is 2. The model refuses that now,
+# correctly, and this test went to zero rows. It is the same invented shape as the pure-T
+# CRPS fixture: not a partition, and not something the venue lists.
 TARGET = (datetime.now(UTC) + timedelta(days=3)).date()
 EVENT_STAMP = TARGET.strftime("%y%b%d").upper()
-STRIKES = (80.5, 84.5, 86.5)
-CONTRACTS = [f"KXHIGHNY-{EVENT_STAMP}-B{t}" for t in STRIKES]
+STRIKES = (80.0, 80.5, 82.5, 84.5, 85.0)
+CONTRACTS = [
+    f"KXHIGHNY-{EVENT_STAMP}-{'T' if float(t).is_integer() else 'B'}{int(t) if float(t).is_integer() else t}"
+    for t in STRIKES
+]
 #: The venue's book, per ticker: (yes_bid, yes_ask) cents.
 BOOK = {cid: (40 + 2 * i, 44 + 2 * i) for i, cid in enumerate(CONTRACTS)}
 
@@ -316,22 +326,29 @@ def test_one_cycle_writes_observation_rows(composed):
         assert r["record_only"] is True
         assert (r["quote_bid_cents"], r["quote_ask_cents"]) == BOOK[r["contract_id"]]
         assert r["quote_observed_at"] is not None
-        assert 0.0 < float(r["predicted_prob"]) < 1.0
+        assert 0.0 <= float(r["predicted_prob"]) <= 1.0
         assert r["event_ticker"] == f"WX:DAILY_HIGH:{TARGET.isoformat()}:NY"
     # One shared snapshot per ladder: a CDF can be reassembled from these rows.
     assert len({r["predicted_at"] for r in observations}) == 1
-    # The probabilities are the model's PAVA-coherent ladder, served from the
-    # same memo the strategy priced against — monotone non-increasing in the
-    # strike for a daily-high exceedance ladder.
+    # The probabilities are the CELL MASSES the book priced, served from the same memo
+    # the strategy acted on. They are a DISTRIBUTION over the event's partition, so the
+    # invariant is that they total 1 — not that they decrease.
+    #
+    # This assertion used to be `probs == sorted(probs, reverse=True)`, a monotone
+    # non-increasing exceedance ladder. That was correct while the recorded number was a
+    # survival value P(high > t). A cell mass is not monotone in the strike and must not
+    # be: for a forecast inside the ladder the shape rises to the containing cell and
+    # falls away, and forcing it to decrease would be the representation error this PR
+    # removes, re-asserted by the test.
     by_strike = {
-        float(r["contract_id"].rsplit("-B", 1)[1]): float(r["predicted_prob"]) for r in observations
+        float(r["contract_id"].rsplit("-", 1)[1].lstrip("TB")): float(r["predicted_prob"])
+        for r in observations
     }
     probs = [by_strike[t] for t in STRIKES]
-    # Non-increasing ONLY: P(high > 80.5) >= P(high > 84.5) >= P(high > 86.5). An
-    # `or sorted(probs)` escape hatch here would pass a ladder projected in the
-    # wrong direction (the daily_low CDF convention), which is exactly the
-    # metric-aware PAVA defect this assertion exists to catch.
-    assert probs == sorted(probs, reverse=True), probs
+    assert all(0.0 <= p <= 1.0 for p in probs), probs
+    assert sum(probs) == pytest.approx(1.0, abs=1e-6), (
+        f"the recorded cells must be a distribution over the partition, got {sum(probs)}: {probs}"
+    )
 
 
 def test_a_second_unmoved_cycle_writes_no_duplicate_observations(composed):

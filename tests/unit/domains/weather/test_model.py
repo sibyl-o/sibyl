@@ -70,8 +70,16 @@ def _register_ladder_topped_at(
     cannot (see `cell_cut_points` and docs/VENUE_FACTS.md), so these tests must supply the
     ladder the trader registers in production before its predict loop.
 
-    The threshold under test is made the `greater` tail deliberately: `T{t}` is then
-    `P(high > t)`, which is what every `T` assertion in this file already means. The
+    The threshold under test is placed at the tail matching the METRIC's canonical side,
+    so each assertion keeps the meaning it was written with:
+
+        daily_high -> threshold is the `greater` tail, so `T{t}` is P(high > t)
+        daily_low  -> threshold is the `less` tail,    so `T{t}` is P(low  < t)
+
+    Making it the `greater` tail for BOTH was wrong for daily_low: those tests assert
+    "P(low < 20) is high for a 15F low" while the contract had become `Y >= 21`, which is
+    ~0 for a 15F low. The tests then defended the old meaning against the new geometry.
+    The
     legacy shape these tests used — one lone `T{t}` and no intervals — is not a partition
     and does not exist at the venue: the ledger holds 7,640 weather rows across 1,952
     contracts and 100% are the compact `KXHIGHCITY-…` form with intervals; the legacy
@@ -84,12 +92,13 @@ def _register_ladder_topped_at(
     from sibyl.domains.weather import ladder_cache
 
     t = float(threshold)
-    ladder_cache.register(
-        city,
-        target_date,
-        contract_type,
-        [t - 5, t - 4.5, t - 2.5, t - 0.5, t],
-    )
+    if contract_type == "daily_low":
+        # threshold at the BOTTOM: less t | [t,t+1] | [t+2,t+3] | [t+4,t+5] | greater t+5
+        strikes = [t, t + 0.5, t + 2.5, t + 4.5, t + 5]
+    else:
+        # threshold at the TOP: less t-5 | [t-5,t-4] | [t-3,t-2] | [t-1,t] | greater t
+        strikes = [t - 5, t - 4.5, t - 2.5, t - 0.5, t]
+    ladder_cache.register(city, target_date, contract_type, strikes)
 
 
 def _meta(

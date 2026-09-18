@@ -31,6 +31,33 @@ from sibyl.domains.weather.data.bias_correction import BiasCorrector
 
 logger = logging.getLogger(__name__)
 
+
+def is_tradeable(prediction: dict[str, Any] | None) -> bool:
+    """False when the model declined, was uninformed, or returned an unusable number.
+
+    ONE predicate, so a consumer cannot accidentally check a weaker condition than the
+    next consumer. `if prediction is None` was that weaker condition: `_no_prediction`
+    returns a dict, so every strategy read a refusal's 0.5 placeholder as a forecast.
+
+    Rejects, in order: nothing at all; an explicit refusal; a stated skip_reason; a
+    non-finite or out-of-range probability; and a confidence at or below the floor
+    `PredictionQualityGate` uses, so a strategy that bypasses the gate still cannot
+    trade what the gate would have blocked.
+    """
+    if not prediction:
+        return False
+    if prediction.get("should_trade") is False or prediction.get("skip_reason"):
+        return False
+    try:
+        prob = float(prediction["probability"])
+        conf = float(prediction.get("confidence", 1.0))
+    except (KeyError, TypeError, ValueError):
+        return False
+    if not (math.isfinite(prob) and 0.0 <= prob <= 1.0):
+        return False
+    return math.isfinite(conf) and conf > 1e-6
+
+
 # Unreliable cities: marine layer, mountain effects cause
 # GFS forecast errors larger than typical bias correction can handle.
 DEFAULT_UNRELIABLE_CITIES: set[str] = {"SFO"}  # Marine layer
@@ -231,6 +258,21 @@ class WeatherPredictionModel(PredictionModel):
             tuple[str, str, str, float, float, int], dict[float, float]
         ] = _OrderedDict()
         self._ladder_memo_max = 256
+
+        # What the BOOK acted on: {event+snapshot -> {contract strike: cell probability}}.
+        # `_ladder_memo` cannot serve this. It holds SURVIVAL values, and since the cell
+        # rewrite it holds two entries per event — one keyed by the contract strikes, one
+        # by the partition's half-integer CUTS — whose keys differ only in their last
+        # element. The baseline recorder collapses memo keys on (city, date, metric) and
+        # takes the last writer, which is the cut ladder, then looks up contract strike
+        # 70.5 in a grid of {69.5, 71.5, ...} and finds nothing. Every observation came
+        # back None and the measurement pass went silently dark.
+        #
+        # Keyed on the 6-tuple the recorder already reads, with no seventh element, so the
+        # two cannot collide again.
+        self._cell_memo: _OrderedDict[
+            tuple[str, str, str, float, float, int], dict[float, float]
+        ] = _OrderedDict()
 
         # XGBoost ensemble (loaded from model_dir if present)
         self._xgb_model: Any = None
@@ -608,6 +650,20 @@ class WeatherPredictionModel(PredictionModel):
 
         all_cuts = event_cut_points(strikes) or []
 
+        # `_canonical_probability` returns the METRIC's canonical side, and the two
+        # metrics face opposite ways:
+        #
+        #     daily_high -> P(high > t)   DECREASING   already a survival function
+        #     daily_low  -> P(low  < t)   INCREASING   a CDF
+        #
+        # The cell arithmetic below (`s_lo - s_hi`, outer values 1 and 0) is only valid
+        # for a survival function, so daily_low is complemented to one here rather than
+        # having a second set of formulas. Without it both daily_low tails came out
+        # INVERTED and every interval refused as `non_monotone_survival` — an increasing
+        # ladder trips the monotonicity check by construction, so the guard fired on the
+        # representation rather than on any defect in the forecast.
+        is_cdf = contract_type == "daily_low"
+
         def _survival(at: float) -> float:
             pooled = self._coherent_ladder_probability(
                 city=city,
@@ -623,7 +679,7 @@ class WeatherPredictionModel(PredictionModel):
                 thresholds_override=all_cuts or None,
             )
             if pooled is not None:
-                return float(pooled)
+                return 1.0 - float(pooled) if is_cdf else float(pooled)
             value, _xgb = self._canonical_probability(
                 contract_type=contract_type,
                 threshold=at,
@@ -636,7 +692,7 @@ class WeatherPredictionModel(PredictionModel):
                 bayesian_prob=bayesian_prob,
                 seasonal_blend=seasonal_blend,
             )
-            return float(value)
+            return 1.0 - float(value) if is_cdf else float(value)
 
         s_lo = 1.0 if lo_cut is None else _survival(lo_cut)
         s_hi = 0.0 if hi_cut is None else _survival(hi_cut)
@@ -660,11 +716,49 @@ class WeatherPredictionModel(PredictionModel):
         # refuses. A cell being near zero is information — a 95F forecast really does put
         # almost nothing on the 70-to-71 bracket — and rounding it up to a hundredth
         # deforms the distribution to protect an invariant it does not have.
-        probability = max(0.0, min(1.0, 0.5 if math.isnan(s_lo - s_hi) else s_lo - s_hi))
+        # A non-finite survival is model corruption, not a 50/50. Mapping NaN to 0.5 and
+        # then attaching the normally-computed confidence produces a CONFIDENT coin flip
+        # — the one shape that reads as an opinion while carrying none. `clamp=False`
+        # removed the incidental floor that used to bound these, so the check is explicit.
+        if not (math.isfinite(s_lo) and math.isfinite(s_hi)):
+            logger.warning(
+                "weather: non-finite survival for %s (S(%s)=%r, S(%s)=%r)",
+                contract_id,
+                lo_cut,
+                s_lo,
+                hi_cut,
+                s_hi,
+            )
+            return self._no_prediction("non_finite_survival")
+        probability = max(0.0, min(1.0, s_lo - s_hi))
 
         # NOTE: no `_safe_clamp` here. The cell probability above is already bounded to
         # [0, 1] and must NOT be floored at 0.01 — see the comment there. Re-clamping
         # would restore the phantom mass this path exists to remove.
+
+        # Publish the CELL for the baseline recorder, so it measures the number the book
+        # acted on rather than re-deriving one. Fail-soft: a memo write must never cost a
+        # prediction.
+        try:
+            from sibyl.domains.weather import ladder_cache as _lc
+
+            cell_key = (
+                city.upper(),
+                str(target_date),
+                str(contract_type),
+                round(float(corrected_temp), 2),
+                round(float(sigma), 3),
+                _lc.generation(),
+            )
+            bucket = self._cell_memo.get(cell_key)
+            if bucket is None:
+                bucket = self._cell_memo[cell_key] = {}
+                while len(self._cell_memo) > self._ladder_memo_max:
+                    self._cell_memo.popitem(last=False)
+            bucket[float(threshold)] = float(probability)
+            self._cell_memo.move_to_end(cell_key)
+        except Exception:  # noqa: BLE001 — never raise on the predict hot path
+            logger.debug("weather: cell memo write failed for %s", contract_id, exc_info=True)
 
         # Confidence scales with:
         # 1. Forecast horizon (implicit in sigma)
@@ -1302,10 +1396,23 @@ class WeatherPredictionModel(PredictionModel):
 
     @staticmethod
     def _no_prediction(reason: str) -> dict[str, Any]:
-        """Return a neutral prediction when we can't make a forecast."""
+        """Return a REFUSAL — a declined prediction, not a neutral one.
+
+        `should_trade=False` is the statement; `confidence=0.0` is a side effect of it.
+        Both block at `PredictionQualityGate`, but on different checks: Check 1 reads
+        `should_trade` and Check 2 reads the confidence floor. Only Check 1 says "the
+        model declined"; Check 2 says "the model was uninformed", which is a different
+        claim that happens to have the same consequence today.
+
+        That distinction is not academic. `probability: 0.5` is a placeholder, and a
+        consumer that guards with `if prediction is None` — which every weather strategy
+        did — passes a dict straight through and reads 0.5 as an opinion. Against a
+        contract trading at 10c that is a 40-cent edge invented out of a refusal.
+        """
         return {
             "probability": 0.5,
             "confidence": 0.0,
+            "should_trade": False,
             "model_type": "weather_no_prediction",
             "skip_reason": reason,
         }

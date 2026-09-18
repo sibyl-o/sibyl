@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sibyl.domains.weather.model import _safe_clamp
+from sibyl.domains.weather.model import _safe_clamp, is_tradeable
 from sibyl.domains.weather.touchable import touchable_entry
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
@@ -94,7 +94,11 @@ class HRRROverrideStrategy(TradingStrategy):
             context = plugin.get_prediction_context(metadata)
 
         prediction = model.predict_full(contract_id, metadata, **context)
-        if prediction is None:
+        # `is None` is not the refusal test: `_no_prediction` returns a DICT carrying a
+        # 0.5 placeholder, so this guard used to pass a declined contract through and
+        # read that placeholder as a forecast. Against a market at 10c, a 40-cent edge
+        # invented out of "I cannot place this contract in the venue's partition".
+        if not is_tradeable(prediction):
             return []
 
         # Lead time filter

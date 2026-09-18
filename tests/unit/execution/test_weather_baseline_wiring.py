@@ -23,10 +23,23 @@ CONTRACTS = [
 
 
 class _Model:
-    """Only the surface the recorder reads: the coherent ladder memo."""
+    """Only the surface the recorder reads: the CELL memo.
+
+    `_cell_memo` holds `{event+snapshot -> {contract strike: cell probability}}` — the
+    number the book acted on. It is deliberately separate from `_ladder_memo`, which holds
+    survival values and, since the cell rewrite, two entries per event (strikes and cuts)
+    that collapse to the same (city, date, metric) the recorder indexes on.
+
+    NOTE ON WHAT THIS FAKE CANNOT CATCH. Injecting the memo directly makes these wiring
+    tests blind to a change in the memo's REPRESENTATION: they passed unchanged while the
+    recorder was looking up contract strikes in a grid of half-integer cuts and getting
+    None for every contract. That seam is covered by driving the real model through the
+    real index in tests/unit/domains/weather/test_recorder_sees_cells.py. These tests
+    cover the wiring around it — snapshots, dedup, provenance, retry.
+    """
 
     def __init__(self, ladder):
-        self._ladder_memo = ladder
+        self._cell_memo = ladder
 
 
 def _trader(monkeypatch, *, ladder, quote=(40, 45, SEEN), contract_ids=None):

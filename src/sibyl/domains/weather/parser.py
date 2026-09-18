@@ -202,9 +202,17 @@ def cell_cut_points(
 
     tails = sorted({x for x in strikes if float(x).is_integer()})
     cells = sorted({x for x in strikes if not float(x).is_integer()})
-    if not cells or len(tails) > 2:
-        # No intervals means nothing to place the tails against; three tails is not a
-        # shape this grammar produces.
+    if not cells or not tails or len(tails) > 2:
+        # No intervals means nothing to place the tails against. NO TAILS means the
+        # partition cannot be exhaustive — the cells would tile a bounded range and the
+        # event would have outcomes belonging to no cell, which telescopes internally and
+        # is wrong anyway. Three tails is not a shape this grammar produces.
+        return None
+
+    # An interval strike is a HALF-integer: `B76.5` is [76, 77]. Anything else is not this
+    # venue's encoding, and accepting it meant `math.floor` silently turned `B70.25` into
+    # the [70, 71] cell — a strike we cannot interpret, priced as one we can.
+    if any(abs(c - math.floor(c) - 0.5) > 1e-9 for c in cells):
         return None
 
     # Every interval must be a `.5` sitting one below its own floor+1, and the cells must
@@ -224,9 +232,14 @@ def cell_cut_points(
     else:
         lo_tail = hi_tail = None
 
-    if lo_tail is not None and lo_tail > cells[0]:
-        return None  # a bottom tail above the first interval is unplaceable
-    if hi_tail is not None and hi_tail < cells[-1]:
+    # ADJACENCY IS EXACT, not merely ordered. `T70` (less, cap 70) sits against `B70.5`
+    # ([70,71]), so the bottom tail's strike IS the first cell's floor; `T77` (greater,
+    # floor 77) sits against `B76.5` ([76,77]), so the top tail's strike is the last
+    # cell's floor plus one. Only checking `lo_tail > cells[0]` let a tail sit a hole away
+    # — `[60, 70.5, 72.5, 77]` resolved happily while 61..69 belonged to no cell at all.
+    if lo_tail is not None and lo_tail != math.floor(cells[0]):
+        return None
+    if hi_tail is not None and hi_tail != math.floor(cells[-1]) + 1:
         return None
 
     if strike == lo_tail:
