@@ -330,6 +330,19 @@ constraint-dependencies = [
     # REMOVAL CONDITION: same inert-constraint hazard as h2 — drop this entry
     # when textblob (and with it nltk) leaves the resolution graph.
     "nltk>=3.10.3",
+
+    # soupsieve: CVE-2026-85999 and CVE-2026-86000, both fixed in 2.9.0. These
+    # turned `config-validate` red on EVERY PR (pip-audit is the BLOCKING step),
+    # so the gate was failing repo-wide on an unchanged dependency — exactly the
+    # tarpit `.github/pip-audit-ignore.txt` exists to avoid, except a fix DOES
+    # ship, so the floor is the right answer and the ignore-list is not.
+    # Transitive only: reaches us via beautifulsoup4, which is not a declared
+    # dependency either — it arrives under the `nfl` extra and is used by the
+    # news/odds scrapers.
+    #
+    # REMOVAL CONDITION: same inert-constraint hazard as h2 and nltk — drop this
+    # entry when beautifulsoup4 (and with it soupsieve) leaves the graph.
+    "soupsieve>=2.9.0",
 ]
 
 # Linux (ROCm 6.4 production) + macOS (dev).
@@ -337,7 +350,11 @@ constraint-dependencies = [
 # which blocks lock refreshes for security updates on the deep extra.
 environments = [
     "sys_platform == 'linux' and python_version >= '3.13' and python_version < '3.14'",
-    "sys_platform == 'darwin' and python_version >= '3.13' and python_version < '3.14'",
+    # arm64 only: torch >= 2.10 publishes no x86_64-darwin wheels, so leaving
+    # Intel Mac in scope makes EVERY re-resolve unsatisfiable — which is why a
+    # transitive CVE floor could not be added until this was narrowed. The only
+    # macOS here is Apple Silicon; x86_64-darwin was never a supported target.
+    "sys_platform == 'darwin' and platform_machine == 'arm64' and python_version >= '3.13' and python_version < '3.14'",
 ]
 
 [[tool.uv.index]]
