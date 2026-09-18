@@ -20,6 +20,7 @@ Usage:
 
 from __future__ import annotations
 
+import math
 import re
 
 from sibyl.domains.base import ContractMetadata, ContractParser
@@ -135,8 +136,9 @@ def resolve_from_geometry(
 ) -> bool | None:
     """Does this contract settle YES, given the venue's geometry and an observation?
 
-    ``None`` means UNDECIDABLE -- a missing observation, an absent or unrecognised
-    ``strike_type``, or a strike the venue did not supply. It is never coerced to False:
+    ``None`` means UNDECIDABLE -- a missing or non-finite observation, an absent or
+    unrecognised ``strike_type``, a strike the venue did not supply or one that is not
+    finite, or a reversed interval. It is never coerced to False:
     "we could not decide" and "it settled NO" are different facts, and collapsing them is
     how a scoring population silently fills with fabricated verdicts.
 
@@ -160,13 +162,32 @@ def resolve_from_geometry(
     """
     if observed is None or strike_type is None:
         return None
+    # NaN and the infinities are NOT observations. Without this, IEEE comparison
+    # semantics hand back a confident verdict from invalid evidence: every NaN
+    # comparison is False, so `observed > floor` returns False and a NaN reads as a
+    # settled NO; `+inf > floor` returns True and reads as a settled YES. Both are
+    # fabricated verdicts, which is the failure class this function's contract forbids.
+    if not math.isfinite(observed):
+        return None
+
     st = str(strike_type).strip().lower()
     if st == "greater":
-        return None if floor_strike is None else bool(observed > floor_strike)
+        if floor_strike is None or not math.isfinite(floor_strike):
+            return None
+        return bool(observed > floor_strike)
     if st == "less":
-        return None if cap_strike is None else bool(observed < cap_strike)
+        if cap_strike is None or not math.isfinite(cap_strike):
+            return None
+        return bool(observed < cap_strike)
     if st == "between":
         if floor_strike is None or cap_strike is None:
+            return None
+        if not (math.isfinite(floor_strike) and math.isfinite(cap_strike)):
+            return None
+        # A reversed interval is not an empty one. `77 <= x <= 76` is unsatisfiable, so
+        # every observation would read as a settled NO — a definite answer derived from
+        # a bound the venue could not have sent. Malformed geometry is undecidable.
+        if floor_strike > cap_strike:
             return None
         return bool(floor_strike <= observed <= cap_strike)
     return None
@@ -278,10 +299,30 @@ class WeatherContractParser(ContractParser):
         extra["strike_type"] = strike_type
         extra["floor_strike"] = market.get("floor_strike")
         extra["cap_strike"] = market.get("cap_strike")
-        # `direction` is derived from the venue's strike_type, NOT from the letter.
-        # "between" has no direction; leaving the heuristic's value in place would be
-        # the bug wearing a venue-sourced label.
-        extra["direction"] = {
+
+        # `direction` is LEFT EXACTLY AS THE STRING PARSE SET IT ("T"/"B"), on purpose.
+        #
+        # It is tempting to overwrite it with the venue's sense ("above"/"below"/
+        # "between"), and the first version of this function did. That silently inverts
+        # two live consumers, because both branch on the LETTER and both default to the
+        # at-or-above arm when they do not recognise the value:
+        #
+        #   monitoring/weather_crps.py:256  direction = str(leg.get("direction") or "T").upper()
+        #   monitoring/weather_crps.py:258  if direction == "B":
+        #   cli/factory.py:5698, 5706       if direction == "T"
+        #   cli/factory.py:5805             str(extra.get("direction", "T")).upper()
+        #
+        # `"below".upper()` is `"BELOW"`, which is neither `"T"` nor `"B"`, so a
+        # "less than 70 degrees" contract would be scored as "at or above 70" — a 95F
+        # forecast reading ~99% YES on a contract that settles NO. Changing the value
+        # space of a field other code branches on is a worse defect than the one this
+        # function exists to fix, and it would have shipped inert and fired later.
+        #
+        # The venue's geometry is therefore published under its OWN keys. A consumer
+        # that wants the truth reads `strike_type`/`floor_strike`/`cap_strike`, or asks
+        # `geometry_source == "venue"`; `direction` keeps meaning exactly what it has
+        # always meant, which is "the letter in the ticker".
+        extra["venue_direction"] = {
             "greater": "above",
             "less": "below",
             "between": "between",

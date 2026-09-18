@@ -60,7 +60,10 @@ def test_B_is_an_interval_not_below(parser):
     m = parser.parse_from_market(INTERVAL)
     assert m.extra["strike_type"] == "between"
     assert (m.extra["floor_strike"], m.extra["cap_strike"]) == (76, 77)
-    assert m.extra["direction"] == "between", "'below' would be the original bug"
+    assert m.extra["venue_direction"] == "between", "'below' would be the original bug"
+    # `direction` deliberately still carries the LETTER — see
+    # test_parse_from_market_does_not_change_the_direction_value_space.
+    assert m.extra["direction"] == "B"
 
 
 # ── provenance: a guess must be distinguishable from a venue read ─────────────
@@ -163,3 +166,84 @@ def test_a_tail_far_from_its_threshold_agrees_under_both_readings():
     observed = 95.0
     assert resolve_from_geometry("greater", 77, None, observed) is True
     assert (observed >= 77) is True  # the old reading agrees here
+
+
+# ── compatibility: `direction` is a field two live consumers branch on ─────────
+#
+# The first version of `parse_from_market` overwrote `extra["direction"]` with the
+# venue's sense ("above"/"below"/"between"). External review caught that this silently
+# inverts the scorer, because both consumers branch on the LETTER and default to the
+# at-or-above arm on an unrecognised value:
+#
+#   monitoring/weather_crps.py:256  direction = str(leg.get("direction") or "T").upper()
+#   monitoring/weather_crps.py:258  if direction == "B":
+#   cli/factory.py:5698, 5706       if direction == "T"
+#
+# "below".upper() == "BELOW", which is neither — so a "less than 70" contract scored as
+# "at or above 70", and a 95F forecast read ~99% YES on a contract that settles NO.
+
+
+def test_parse_from_market_does_not_change_the_direction_value_space(parser):
+    """`direction` keeps meaning 'the letter in the ticker'. The venue sense gets its own key."""
+    for market in (TOP_TAIL, BOTTOM_TAIL, INTERVAL):
+        m = parser.parse_from_market(market)
+        assert m.extra["direction"] in ("T", "B"), (
+            f"{market['ticker']}: direction became {m.extra['direction']!r}; two consumers "
+            "branch on T/B and silently fall through to at-or-above on anything else"
+        )
+
+
+def test_the_venue_sense_is_published_under_its_own_key(parser):
+    assert parser.parse_from_market(BOTTOM_TAIL).extra["venue_direction"] == "below"
+    assert parser.parse_from_market(TOP_TAIL).extra["venue_direction"] == "above"
+    assert parser.parse_from_market(INTERVAL).extra["venue_direction"] == "between"
+
+
+def test_the_reported_inversion_does_not_reproduce(parser):
+    """The exact repro from review: 'less than 70F' with a 95F observation.
+
+    Under the consumer's letter branch the metadata must not read as at-or-above, and
+    under the venue geometry the contract must settle NO.
+    """
+    m = parser.parse_from_market(BOTTOM_TAIL)  # KXHIGHCHI-26SEP18-T70, less, cap 70
+    consumer_letter = str(m.extra.get("direction", "T")).upper()
+    assert consumer_letter in ("T", "B"), "the consumer's default branch must stay reachable"
+
+    assert resolve_from_geometry("less", None, 70, 95.0) is False, "95F is not below 70F"
+
+
+# ── invalid evidence is undecidable, never a verdict ──────────────────────────
+
+
+@pytest.mark.parametrize(
+    "label,args",
+    [
+        ("NaN observation, tail", ("greater", 77, None, float("nan"))),
+        ("NaN observation, interval", ("between", 76, 77, float("nan"))),
+        ("+inf observation", ("greater", 77, None, float("inf"))),
+        ("-inf observation", ("less", None, 70, float("-inf"))),
+        ("NaN floor", ("greater", float("nan"), None, 80.0)),
+        ("NaN cap", ("less", None, float("nan"), 80.0)),
+        ("inf interval bound", ("between", 76, float("inf"), 76.5)),
+        ("REVERSED interval", ("between", 77, 76, 76.5)),
+    ],
+)
+def test_invalid_evidence_is_undecidable(label, args):
+    """IEEE semantics hand back a confident verdict from garbage if you let them.
+
+    Every NaN comparison is False, so `observed > floor` returns False and a NaN read
+    as a settled NO. `+inf > floor` is True and read as a settled YES. A reversed
+    interval is unsatisfiable, so every observation read as a settled NO. All three are
+    fabricated verdicts.
+    """
+    assert resolve_from_geometry(*args) is None, label
+
+
+def test_a_reversed_interval_is_not_an_empty_one():
+    """`77 <= x <= 76` is unsatisfiable — every observation would settle NO.
+
+    That is a definite answer derived from a bound the venue could not have sent, so it
+    must be undecidable rather than uniformly negative.
+    """
+    for observed in (70.0, 76.5, 80.0, 100.0):
+        assert resolve_from_geometry("between", 77, 76, observed) is None
