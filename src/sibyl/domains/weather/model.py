@@ -254,8 +254,11 @@ class WeatherPredictionModel(PredictionModel):
         # fresh ladder rather than reading a stale one. Bounded LRU.
         from collections import OrderedDict as _OrderedDict
 
+        # The 7th element is the threshold tuple: `predict_full` prices the SAME event at
+        # two different point sets (the contract strikes, and the partition's cuts), and
+        # without it in the key the second would read the first's ladder.
         self._ladder_memo: _OrderedDict[
-            tuple[str, str, str, float, float, int], dict[float, float]
+            tuple[str, str, str, float, float, int, tuple[float, ...]], dict[float, float]
         ] = _OrderedDict()
         self._ladder_memo_max = 256
 
@@ -623,6 +626,7 @@ class WeatherPredictionModel(PredictionModel):
         # it corrected `B` legs from P(high>t) to P(high<=t), which is right if `B` means
         # "below". It does not — `B{x}.5` is the interval [x, x+1].
         cuts = None
+        strikes: list[float] | None = None
         try:
             from sibyl.domains.weather import ladder_cache
             from sibyl.domains.weather.parser import cell_cut_points
@@ -634,10 +638,12 @@ class WeatherPredictionModel(PredictionModel):
             logger.warning("weather: cell placement failed for %s", contract_id, exc_info=True)
             cuts = None
 
-        if cuts is None:
+        if cuts is None or not strikes:
             # Without the event's ladder this contract's cell cannot be placed, and the
             # canonical survival value is NOT its probability. Refusing costs a trade;
             # emitting it prices a different event, which is the defect being removed.
+            # (`cuts` is only non-None when `strikes` was truthy, so the second clause is
+            # a narrowing for the reader and the type checker, not a new condition.)
             return self._no_prediction("cell_unplaceable")
 
         lo_cut, hi_cut = cuts
