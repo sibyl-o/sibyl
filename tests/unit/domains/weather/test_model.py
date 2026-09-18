@@ -248,20 +248,22 @@ class TestContractCell:
         for st in strikes:
             letter = "T" if float(st).is_integer() else "B"
             label = f"{int(st)}" if letter == "T" else f"{st}"
-            out.append((
-                f"KXHIGH{city}-26JAN15-{letter}{label}",
-                ContractMetadata(
-                    domain="weather",
-                    contract_type="daily_high",
-                    raw_id=f"KXHIGH{city}-26JAN15-{letter}{label}",
-                    extra={
-                        "city": city,
-                        "target_date": date,
-                        "threshold": st,
-                        "direction": letter,
-                    },
-                ),
-            ))
+            out.append(
+                (
+                    f"KXHIGH{city}-26JAN15-{letter}{label}",
+                    ContractMetadata(
+                        domain="weather",
+                        contract_type="daily_high",
+                        raw_id=f"KXHIGH{city}-26JAN15-{letter}{label}",
+                        extra={
+                            "city": city,
+                            "target_date": date,
+                            "threshold": st,
+                            "direction": letter,
+                        },
+                    ),
+                )
+            )
         ladder_cache.clear()
         ladder_cache.register(city, date, "daily_high", strikes)
         return out
@@ -273,8 +275,7 @@ class TestContractCell:
         """The correct generalisation of "complementary sides": a partition totals 1."""
         legs = self._ladder_metas("CHI", "2026-01-15", 40.0)
         total = sum(
-            model.predict_full(cid, meta, forecast_high_f=42.0)["probability"]
-            for cid, meta in legs
+            model.predict_full(cid, meta, forecast_high_f=42.0)["probability"] for cid, meta in legs
         )
         assert total == pytest.approx(1.0, abs=1e-6)
 
@@ -978,7 +979,9 @@ class TestCoherentLadderSeam:
         ladder_cache.register("CHI", "2026-01-15", "daily_high", self.STRIKES)
 
         cells = self._cells(model)
-        assert all(c >= 0.0 for c in cells), f"a pooled ladder cannot yield a negative cell: {cells}"
+        assert all(c >= 0.0 for c in cells), (
+            f"a pooled ladder cannot yield a negative cell: {cells}"
+        )
         assert cells[1] == pytest.approx(0.0, abs=1e-9)  # the pooled pair
         assert cells == pytest.approx([0.26, 0.00, 0.34, 0.30, 0.10], abs=1e-9)
         assert sum(cells) == pytest.approx(1.0, abs=1e-9)

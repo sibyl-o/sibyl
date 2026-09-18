@@ -1168,7 +1168,7 @@ class WeatherPredictionModel(PredictionModel):
         context: dict[str, Any],
         bayesian_prob: float | None,
         seasonal_blend: tuple[float, float],
-        thresholds_override: "list[float] | None" = None,
+        thresholds_override: list[float] | None = None,
     ) -> float | None:
         """This strike's PAVA-coherent canonical probability, or None.
 

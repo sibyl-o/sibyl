@@ -129,7 +129,7 @@ _WIND_PATTERN = re.compile(
 )
 
 
-def event_cut_points(event_strikes: "Sequence[float]") -> list[float] | None:
+def event_cut_points(event_strikes: Sequence[float]) -> list[float] | None:
     """Every interior cut of the event's partition, ascending, or ``None``.
 
     These are the points at which the survival function has to be evaluated to price the
@@ -156,7 +156,7 @@ def event_cut_points(event_strikes: "Sequence[float]") -> list[float] | None:
 
 def cell_cut_points(
     strike: float,
-    event_strikes: "Sequence[float]",
+    event_strikes: Sequence[float],
 ) -> tuple[float | None, float | None] | None:
     """The cut points bounding THIS contract's cell, given the event's whole ladder.
 
@@ -214,12 +214,15 @@ def cell_cut_points(
     if any(b - a != 2 for a, b in zip(floors, floors[1:], strict=False)):
         return None
 
-    lo_tail = tails[0] if tails else None
-    hi_tail = tails[-1] if len(tails) > 1 else (tails[0] if tails and tails[0] > cells[-1] else None)
-    if len(tails) == 1 and tails[0] < cells[0]:
-        lo_tail, hi_tail = tails[0], None
+    # Which end each tail caps. With one tail it is decided by where the tail sits
+    # relative to the intervals, not by its letter: 139 of 360 real events carry a single
+    # T leg, and reading it as the wrong end truncates the distribution silently.
+    if len(tails) == 2:
+        lo_tail, hi_tail = tails[0], tails[1]
     elif len(tails) == 1:
-        lo_tail, hi_tail = None, tails[0]
+        lo_tail, hi_tail = (tails[0], None) if tails[0] < cells[0] else (None, tails[0])
+    else:
+        lo_tail = hi_tail = None
 
     if lo_tail is not None and lo_tail > cells[0]:
         return None  # a bottom tail above the first interval is unplaceable

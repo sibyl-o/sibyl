@@ -58,9 +58,7 @@ def test_the_model_refuses_when_the_event_ladder_is_unknown():
 
     ladder_cache.clear()
     meta = WeatherContractParser().parse(f"{EVENT}-B76.5")
-    out = WeatherPredictionModel().predict_full(
-        f"{EVENT}-B76.5", meta, forecast_high_f=FORECAST_F
-    )
+    out = WeatherPredictionModel().predict_full(f"{EVENT}-B76.5", meta, forecast_high_f=FORECAST_F)
     # `_no_prediction` returns the house shape: a 0.5 placeholder, zero confidence, and a
     # `skip_reason`. Zero confidence is what keeps it out of the book — asserting on the
     # reason rather than the placeholder is what makes this test about the refusal.
