@@ -1232,7 +1232,7 @@ class WeatherPredictionModel(PredictionModel):
                 # Metric-aware PAVA: non-increasing exceedance for daily_high,
                 # non-decreasing CDF for daily_low. Mutates preds in place,
                 # clamps to [0.01, 0.99].
-                self.enforce_monotonicity(preds, contract_type=contract_type)
+                self.enforce_monotonicity(preds, contract_type=contract_type, clamp=False)
                 ladder = {float(p["threshold"]): float(p["probability"]) for p in preds}
                 self._ladder_memo[key] = ladder
                 self._ladder_memo.move_to_end(key)
@@ -1253,6 +1253,7 @@ class WeatherPredictionModel(PredictionModel):
         predictions: list[dict[str, Any]],
         *,
         contract_type: str = "daily_high",
+        clamp: bool = True,
     ) -> list[dict[str, Any]]:
         """Enforce monotonicity across thresholds for the same city/date.
 
@@ -1288,7 +1289,14 @@ class WeatherPredictionModel(PredictionModel):
             probs = _pava_increasing(probs)
 
         for k, (orig_idx, _) in enumerate(indexed):
-            predictions[orig_idx]["probability"] = max(0.01, min(0.99, probs[k]))
+            # The [0.01, 0.99] floor is a TRADEABILITY guard: a binary contract's own YES
+            # price must stay off 0 and 1 for Kelly sizing and log terms. It is wrong for a
+            # survival curve that is an INPUT to cell masses — there it parks 0.01 of
+            # probability on the far tail (a 95F forecast gave 0.01 to "at or below 69F",
+            # ~0.26F of pure CRPS error). The cells telescope to 1 either way, so nothing
+            # downstream catches it; the caller has to say which kind of number this is.
+            value = probs[k]
+            predictions[orig_idx]["probability"] = max(0.01, min(0.99, value)) if clamp else value
 
         return predictions
 

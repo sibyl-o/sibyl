@@ -199,19 +199,32 @@ class TestDailyHighPrediction:
         assert 0.40 <= result["probability"] <= 0.60
         assert result["corrected_temp"] == pytest.approx(35.0)
 
-    def test_probability_clamped(
+    def test_a_certain_cell_is_allowed_to_be_certain(
         self,
         model: WeatherPredictionModel,
     ) -> None:
-        """Extreme forecasts should be clamped to [0.01, 0.99]."""
+        """A cell MASS is bounded to [0, 1], not to the tradeable [0.01, 0.99].
+
+        This asserted `<= 0.99` while the emitted number was a survival value, where the
+        floor was a tradeability guard. It is now a cell of a partition: `T35` here is the
+        top tail (`Y >= 36`) and a 100F forecast really does put everything on it. Holding
+        it to 0.99 would move 0.01 of mass onto "at or below 34F" on a 100-degree day —
+        phantom mass the CRPS then pays for, since the cells telescope to 1 either way.
+
+        The guard did not disappear, it moved to the consumer that needs it:
+        `DirectionalStrategy._kelly_bounded` clamps to [1e-6, 1-1e-6] on entry, so a
+        certain cell cannot blow up the log terms.
+        """
         meta = _meta(city="CHI", threshold=35)
-        # Very high forecast → P close to 1 but clamped
         result = model.predict_full(
             "KXHIGH-26JAN15-CHI-T35",
             meta,
             forecast_high_f=100.0,
         )
-        assert result["probability"] <= 0.99
+        assert 0.0 <= result["probability"] <= 1.0
+        assert result["probability"] > 0.99, (
+            "a 100F forecast against a 35F top tail is certain; shaving it is phantom mass"
+        )
 
 
 # -------------------------------------------------------------------
