@@ -1,67 +1,67 @@
 #!/usr/bin/env python3
 """Make the weather scoring population agree with the venue that settled it.
 
-2,551 settled weather rows currently record the OPPOSITE of Kalshi's own determination,
-none of them quarantined, all live in the scoring population. The cause is established
-and measured: the ticker letter never encoded direction. `B76.5` is the INTERVAL [76,77],
-not "below 76.5", and `T` is `greater` or `less` depending on its position in the event's
-ladder. Scoring the old reading agreed with the venue 48.0% of the time — worse than a
-coin flip. See #2284 and PR #2289.
+The weather ledger recorded the OPPOSITE of Kalshi's determination on thousands of
+settled rows. The cause is established and measured in #2284 / PR #2289: the ticker
+letter never encoded direction. ``B76.5`` is the INTERVAL [76,77], not "below 76.5", and
+``T`` is ``greater`` or ``less`` depending on its position in the event's ladder. The old
+reading agreed with the venue 48.0% of the time.
 
-WHAT THIS DOES, and the reasoning for each choice
---------------------------------------------------
-For every settled weather row that has a captured venue determination with
-``venue_status='finalized'``:
+WHAT EVIDENCE IS ALLOWED TO CORRECT A ROW
+------------------------------------------
+Only a determination that is USABLE in the sense ``VenueDetermination.is_usable`` already
+defines, replicated here as SQL because this reads the table directly:
 
-* ``outcome``       <- the venue's verdict, transcribed. Not recomputed from anything we
-                       parsed, which is the whole point.
-* ``settle_reason`` <- ``'venue_determination'``. This is the EXISTING provenance field
-                       (`forecast`, `reconciler_api`, `reconciler_cache` are its current
-                       values), so no migration is needed and a reader can always tell
-                       which rows were transcribed from which were computed.
+    fetch_error IS NULL             the fetch itself succeeded
+    attachment = 'confirmed'        the venue echoed back BYTE-IDENTICALLY the ticker we
+                                    asked with -- a response about a differently-spelled
+                                    market is a genuine record of the WRONG market
+    venue_result IN ('yes','no')    a finalized, binary verdict
 
-A contract pays on what the venue settles, not on the weather. A five-leg panel consult
-was unanimous on this (`.claude/handoff/2026-09-17/panel_consult_outcome_of_record.md`);
-the deciding argument was that our residual error is not random — it is concentrated
-within 2F of a flip point, which is exactly where ``predicted_prob`` sits near 0.5. Label
-noise correlated with prediction confidence does not average out: it punishes sharp
-models more than diffuse ones and biases model selection toward underconfidence, which
-defeats "tell whether a change improved it" on measurement grounds.
+The attachment condition is not defensive padding. ADR-031 §1.0 names it explicitly:
+"Attachment, not just fields -- `get_settlement(contract.ticker)` captures the venue's
+genuine record for the wrong market. The join key is part of the claim." An earlier
+revision of this script joined on ``requested_ticker`` alone and would have copied a
+correctly-fetched answer about a different contract into the ledger and stamped it
+``venue_determination``. External review constructed exactly that. It did not fire only
+because the captured data happened to be clean (0 misattached, 0 fetch errors, 0 non-200
+of 1,885 captures) -- which is luck, not a guarantee, and not something the next run can
+rely on.
 
-WHAT THIS DELIBERATELY DOES NOT DO
------------------------------------
-* **No row without a finalized capture is touched.** ``active`` and ``closed`` statuses
-  carry no result; a market that has not finalised has not settled, and inventing a
-  verdict for it is the failure class this whole change exists to remove. 2,618 rows have
-  no capture at all — Kalshi drops settled markets after ~2-3 months, so those are
-  permanently unrecoverable and are REPORTED, never guessed.
-* **No fallback to our computed outcome.** A missing capture leaves the row exactly as it
-  is and counts toward a reported coverage figure. Mixing label sources silently is how
-  this defect regenerates.
-* **Nothing is quarantined by default.** Quarantine is a separate operator decision with
-  its own blast radius; ``--quarantine-uncorrectable`` exists for it but is opt-in, and
-  even then only touches rows that BOTH disagree with our recomputation AND have no
-  capture to correct them from.
+CONTRADICTORY CAPTURES ARE REFUSED, NOT RESOLVED BY TIMESTAMP
+--------------------------------------------------------------
+If a ticker has two usable captures disagreeing on the verdict, taking the newest is a
+silent resolution of contradictory evidence. Kalshi does correct settlements, so a flip
+may be legitimate -- but it may equally be a capture defect, and the two are
+indistinguishable from the ledger. Such tickers are EXCLUDED from correction and reported
+under their own heading for an operator to resolve.
 
-REVERSIBILITY
--------------
-``venue_determination`` is append-only and retains the raw fetch, so every correction this
-script makes is re-derivable from data that stays on disk. The prior value is not stored
-in a column — there is none — but it is reproducible from the geometry in
-``domains/weather/parser.py``. Corrections are idempotent: a second run finds nothing to
-do, because it only writes where the ledger and the venue disagree.
+WHAT MAY BE QUARANTINED
+------------------------
+Only rows PROVEN unrecoverable: the venue answered ``404`` for that ticker, so the market
+is gone and no determination will ever exist. "We hold no capture" is NOT that proof --
+it is evidence that nobody asked. An earlier revision made that mistake and quarantined
+2,447 rows on it; probing 40 of the 602 affected contracts found 31 still finalized and
+fetchable (August 20/20, July 11/20). Roughly 60% of what was excluded from scoring was
+recoverable at the time it was excluded.
+
+``--capture-missing`` therefore exists: ask the venue about every uncaptured settled
+contract, record what comes back, and let the evidence decide. A row is also
+UN-quarantined once a usable determination arrives for it, so a transient failure cannot
+become a permanent exclusion.
 
 Usage::
 
-    python scripts/remediate_weather_from_venue.py              # dry run (default)
+    python scripts/remediate_weather_from_venue.py                   # dry run
+    python scripts/remediate_weather_from_venue.py --capture-missing # ask the venue first
     python scripts/remediate_weather_from_venue.py --apply
-    python scripts/remediate_weather_from_venue.py --json out.json
+    python scripts/remediate_weather_from_venue.py --quarantine-proven-gone --apply
 
 Exit codes::
 
-    0  ran; the ledger already agrees with every finalized capture
-    2  ran; found rows to correct (a SUCCESSFUL measurement, not a crash)
-    1  BROKEN — could not measure: DB unreadable, or no settled weather rows matched
+    0  ran; the ledger agrees with every usable determination
+    2  ran; found rows to correct, or contradictory captures needing resolution
+    1  BROKEN -- could not measure
 """
 
 from __future__ import annotations
@@ -73,55 +73,89 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-# Only a FINALIZED market has settled. `active` and `closed` carry no result in the
-# captured data (measured: finalized/no 1010, finalized/yes 227, active/NULL 466,
-# closed/NULL 180), and treating a missing result as "no" would fabricate verdicts.
-_FINALIZED = "finalized"
+DOMAIN = "weather"
 
-_SETTLED_SQL = """
-    WITH latest AS (
-      SELECT DISTINCT ON (requested_ticker)
-             requested_ticker, venue_result, venue_status, fetched_at
-      FROM venue_determination
-      WHERE domain = 'weather'
-      ORDER BY requested_ticker, fetched_at DESC
+# The usability predicate, identical to `VenueDetermination.is_usable` and to the
+# NOT EXISTS clause in `determination_store._UNCAPTURED_SETTLED`. Kept in one string so
+# the three cannot drift apart silently.
+_USABLE = """
+    d.fetch_error IS NULL
+    AND d.attachment = 'confirmed'
+    AND d.venue_result IN ('yes','no')
+"""
+
+# Tickers whose USABLE captures disagree with each other. Excluded from correction.
+_CONTRADICTORY_SQL = f"""
+    SELECT d.requested_ticker, count(DISTINCT d.venue_result) AS distinct_results
+    FROM venue_determination d
+    WHERE d.domain = %s AND {_USABLE}
+    GROUP BY d.requested_ticker
+    HAVING count(DISTINCT d.venue_result) > 1
+"""
+
+# One usable determination per ticker. Safe to take the newest ONLY because
+# contradictory tickers are excluded above.
+_LEDGER_VS_VENUE_SQL = f"""
+    WITH usable AS (
+      SELECT DISTINCT ON (d.requested_ticker)
+             d.requested_ticker, d.venue_result, d.venue_status
+      FROM venue_determination d
+      WHERE d.domain = %s AND {_USABLE}
+      ORDER BY d.requested_ticker, d.fetched_at DESC
     )
     SELECT l.prediction_id, l.contract_id, l.outcome, l.quarantined,
-           v.venue_result, v.venue_status
+           u.venue_result, u.venue_status
     FROM alpha_event_ledger l
-    LEFT JOIN latest v ON v.requested_ticker = l.contract_id
-    WHERE l.domain = 'weather'
+    LEFT JOIN usable u ON u.requested_ticker = l.contract_id
+    WHERE l.domain = %s
       AND l.settled_at IS NOT NULL
       AND NOT COALESCE(l.is_backtest, FALSE)
     ORDER BY l.contract_id
 """
 
-# Settled rows with no finalized capture. `quarantined` is already excluded by every
-# scoreboard read, so this is the established mechanism for "do not score this".
-_UNVERIFIABLE_SQL = """
-    WITH latest AS (
-      SELECT DISTINCT ON (requested_ticker) requested_ticker
-      FROM venue_determination
-      WHERE domain = 'weather' AND venue_status = 'finalized'
-        AND venue_result IN ('yes','no')
-      ORDER BY requested_ticker, fetched_at DESC
-    )
+# Settled contracts with no usable determination — the set to ASK about.
+_UNCAPTURED_SQL = f"""
+    SELECT DISTINCT l.contract_id
+    FROM alpha_event_ledger l
+    WHERE l.domain = %s
+      AND l.settled_at IS NOT NULL
+      AND NOT COALESCE(l.is_backtest, FALSE)
+      AND NOT EXISTS (
+        SELECT 1 FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id AND {_USABLE}
+      )
+    ORDER BY l.contract_id
+"""
+
+# PROVEN gone: the venue answered 404. Absence of a capture is not this.
+_PROVEN_GONE_SQL = f"""
     SELECT l.prediction_id
     FROM alpha_event_ledger l
-    LEFT JOIN latest v ON v.requested_ticker = l.contract_id
-    WHERE l.domain = 'weather'
+    WHERE l.domain = %s
       AND l.settled_at IS NOT NULL
       AND NOT COALESCE(l.is_backtest, FALSE)
       AND NOT COALESCE(l.quarantined, FALSE)
-      AND v.requested_ticker IS NULL
+      AND EXISTS (
+        SELECT 1 FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id AND d.http_status = 404
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id AND {_USABLE}
+      )
 """
 
-_QUARANTINE_SQL = """
-    UPDATE alpha_event_ledger
-    SET quarantined = TRUE,
-        quarantine_reason = 'weather geometry unverifiable: no venue determination '
-                            'exists and Kalshi has dropped the market (see #2284)'
-    WHERE prediction_id = %s AND NOT COALESCE(quarantined, FALSE)
+# A transient failure must not become a permanent exclusion.
+_UNQUARANTINE_SQL = f"""
+    SELECT l.prediction_id
+    FROM alpha_event_ledger l
+    WHERE l.domain = %s
+      AND COALESCE(l.quarantined, FALSE)
+      AND l.quarantine_reason LIKE 'weather geometry unverifiable%%'
+      AND EXISTS (
+        SELECT 1 FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id AND {_USABLE}
+      )
 """
 
 _CORRECT_SQL = """
@@ -129,29 +163,61 @@ _CORRECT_SQL = """
     SET outcome = %s, settle_reason = 'venue_determination'
     WHERE prediction_id = %s
 """
+_QUARANTINE_REASON = (
+    "weather: venue returned HTTP 404 for this ticker — the market is gone and no "
+    "determination will ever exist (see #2284)"
+)
+
+_QUARANTINE_SQL = """
+    UPDATE alpha_event_ledger
+    SET quarantined = TRUE, quarantine_reason = %s
+    WHERE prediction_id = %s AND NOT COALESCE(quarantined, FALSE)
+"""
+
+# Rows quarantined by an EARLIER revision of this script, whose reason asserted the
+# market was dropped without having asked. The venue has since answered 404 for them, so
+# the claim is now true — but a record that asserts is not a record that cites, and the
+# distinction is the whole point of #2284. This restates the reason against its evidence.
+_RESTATE_REASON_SQL = """
+    UPDATE alpha_event_ledger l
+    SET quarantine_reason = %s
+    WHERE l.domain = %s
+      AND COALESCE(l.quarantined, FALSE)
+      AND l.quarantine_reason LIKE 'weather geometry unverifiable%%'
+      AND EXISTS (
+        SELECT 1 FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id AND d.http_status = 404
+      )
+"""
+_UNQUARANTINE_SQL_APPLY = """
+    UPDATE alpha_event_ledger
+    SET quarantined = FALSE, quarantine_reason = NULL
+    WHERE prediction_id = %s
+"""
 
 
-def _classify(row: tuple[Any, ...]) -> tuple[str, bool | None]:
-    """Return ``(bucket, venue_outcome)``. ``venue_outcome`` is None when untouchable."""
-    _pred_id, _cid, outcome, _quar, venue_result, venue_status = row
+def _settled_yes(outcome: Any) -> bool:
+    return str(outcome).lower() in ("t", "true", "1", "yes")
 
-    if venue_result is None or venue_status is None:
-        return "no_capture", None
-    if str(venue_status).lower() != _FINALIZED:
-        # Captured, but the venue has not settled it. Not an error and not correctable.
-        return f"not_finalized:{venue_status}", None
-    if str(venue_result).lower() not in ("yes", "no"):
-        # A finalized market with a non-binary result is a VOID or something we do not
-        # model. It is reported under its own name rather than coerced to a boolean.
-        return f"non_binary:{venue_result}", None
 
-    venue_outcome = str(venue_result).lower() == "yes"
-    if outcome is None:
-        return "outcome_null_fillable", venue_outcome
-    recorded = str(outcome).lower() in ("t", "true", "1", "yes")
-    if recorded == venue_outcome:
-        return "already_agrees", venue_outcome
-    return "correctable", venue_outcome
+def _capture_missing(db: Any) -> dict[str, int]:
+    """Ask the venue about every settled contract we hold no usable determination for."""
+    from sibyl.reality.determination_store import DeterminationStore
+    from sibyl.reality.kalshi_determination import fetch_determinations
+
+    tickers = [r[0] for r in db.fetch_all(_UNCAPTURED_SQL, (DOMAIN,))]
+    if not tickers:
+        return {"attempted": 0}
+    store = DeterminationStore(db)
+    summary = store.record_many(fetch_determinations(tickers), domain=DOMAIN)
+    return {
+        "attempted": summary.n_attempted,
+        "usable": summary.n_usable,
+        "fetch_error": summary.n_fetch_error,
+        "unverifiable_attachment": summary.n_unverifiable,
+        "recorded": summary.n_recorded,
+        "failed": summary.n_failed,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,11 +225,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true", help="write (default: dry run)")
     ap.add_argument("--json", dest="json_out", default=None)
     ap.add_argument(
-        "--quarantine-unverifiable",
+        "--capture-missing",
         action="store_true",
-        help="ALSO quarantine settled rows for which no venue capture exists and never "
-        "will — Kalshi drops settled markets after ~2-3 months, so these can never be "
-        "checked. Opt-in: it removes rows from every scoreboard read.",
+        help="ask the venue about every settled contract with no usable determination, "
+        "BEFORE deciding anything. Absence of a capture is not evidence of absence.",
+    )
+    ap.add_argument(
+        "--quarantine-proven-gone",
+        action="store_true",
+        help="quarantine only rows whose ticker the venue answered 404 for",
     )
     args = ap.parse_args(argv)
 
@@ -171,37 +241,62 @@ def main(argv: list[str] | None = None) -> int:
         from sibyl.db import SibylDatabase
 
         db = SibylDatabase.from_env()
-        rows = db.fetch_all(_SETTLED_SQL)
-    except Exception as exc:  # noqa: BLE001 — a remediation that cannot read is BROKEN
-        print(f"BROKEN: cannot read the ledger: {type(exc).__name__}: {exc}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001
+        print(f"BROKEN: cannot open the database: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
+    capture: dict[str, int] = {}
+    if args.capture_missing:
+        if not args.apply:
+            n = len(db.fetch_all(_UNCAPTURED_SQL, (DOMAIN,)))
+            print(f"--capture-missing: {n} contract(s) have no usable determination.")
+            print("  DRY RUN — re-run with --apply to ask the venue.\n")
+        else:
+            capture = _capture_missing(db)
+            print("--capture-missing:")
+            for k, v in capture.items():
+                print(f"    {k:<24}: {v}")
+            print()
+
+    try:
+        contradictory = {r[0] for r in db.fetch_all(_CONTRADICTORY_SQL, (DOMAIN,))}
+        rows = db.fetch_all(_LEDGER_VS_VENUE_SQL, (DOMAIN, DOMAIN))
+    except Exception as exc:  # noqa: BLE001
+        print(f"BROKEN: cannot read the ledger: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
     if not rows:
         print("BROKEN: no settled weather rows matched — refusing a clean report", file=sys.stderr)
         return 1
 
     counts: dict[str, int] = defaultdict(int)
     pending: list[tuple[bool, Any]] = []
-    samples: list[dict[str, Any]] = []
-
-    for row in rows:
+    for pred_id, cid, outcome, _quar, venue_result, venue_status in rows:
         counts["settled"] += 1
-        bucket, venue_outcome = _classify(row)
-        counts[bucket] += 1
-        if bucket in ("correctable", "outcome_null_fillable") and venue_outcome is not None:
-            pending.append((venue_outcome, row[0]))
-            if len(samples) < 10:
-                samples.append(
-                    {
-                        "contract_id": row[1],
-                        "recorded": None if row[2] is None else bool(row[2]),
-                        "venue": venue_outcome,
-                        "quarantined": bool(row[3]),
-                    }
-                )
+        if cid in contradictory:
+            counts["contradictory_excluded"] += 1
+            continue
+        if venue_result is None:
+            counts["no_usable_determination"] += 1
+            continue
+        if str(venue_status or "").lower() != "finalized":
+            counts[f"not_finalized:{venue_status}"] += 1
+            continue
+        venue_outcome = str(venue_result).lower() == "yes"
+        if outcome is not None and _settled_yes(outcome) == venue_outcome:
+            counts["already_agrees"] += 1
+            continue
+        counts["correctable"] += 1
+        pending.append((venue_outcome, pred_id))
 
-    written = 0
-    if args.apply and pending:
+    unquarantine = [r[0] for r in db.fetch_all(_UNQUARANTINE_SQL, (DOMAIN,))]
+    proven_gone = (
+        [r[0] for r in db.fetch_all(_PROVEN_GONE_SQL, (DOMAIN,))]
+        if args.quarantine_proven_gone
+        else []
+    )
+
+    written = unq = quar = restated = 0
+    if args.apply:
         try:
             with db.transaction() as conn:
                 with conn.cursor() as cur:
@@ -209,87 +304,79 @@ def main(argv: list[str] | None = None) -> int:
                         cur.execute(_CORRECT_SQL, (venue_outcome, pred_id))
                         if cur.rowcount != 1:
                             raise RuntimeError(
-                                f"UPDATE touched {cur.rowcount} rows for prediction_id="
-                                f"{pred_id!r}; prediction_id is the primary key"
+                                f"UPDATE touched {cur.rowcount} rows for {pred_id!r}"
                             )
                         written += 1
+                    for pred_id in unquarantine:
+                        cur.execute(_UNQUARANTINE_SQL_APPLY, (pred_id,))
+                        unq += cur.rowcount
+                    for pred_id in proven_gone:
+                        cur.execute(_QUARANTINE_SQL, (_QUARANTINE_REASON, pred_id))
+                        quar += cur.rowcount
+                    if args.quarantine_proven_gone:
+                        cur.execute(_RESTATE_REASON_SQL, (_QUARANTINE_REASON, DOMAIN))
+                        restated = cur.rowcount
         except Exception as exc:  # noqa: BLE001
             print(
-                f"BROKEN: correction failed, transaction rolled back — {type(exc).__name__}: {exc}",
+                f"BROKEN: write failed, transaction rolled back — {type(exc).__name__}: {exc}",
                 file=sys.stderr,
             )
             return 1
 
     n = counts["settled"]
-    covered = n - counts["no_capture"]
     print("weather ledger vs the venue's own determination\n")
-    print(f"  settled weather rows       : {n}")
-    print(f"  with a capture             : {covered} ({100 * covered / n:.1f}%)")
-    print(f"  no capture (unrecoverable) : {counts['no_capture']}")
-    print("\n  of those with a capture:")
-    print(f"    already agrees           : {counts['already_agrees']}")
-    print(f"    CORRECTABLE (disagrees)  : {counts['correctable']}")
-    if counts["outcome_null_fillable"]:
-        print(f"    outcome was NULL, fillable: {counts['outcome_null_fillable']}")
-    for k in sorted(counts):
-        if k.startswith(("not_finalized:", "non_binary:")):
-            print(f"    {k:<25}: {counts[k]}  (untouched — no settled verdict to copy)")
-    for s in samples:
+    print(f"  settled weather rows          : {n}")
+    print(f"  already agrees                : {counts['already_agrees']}")
+    print(f"  CORRECTABLE                   : {counts['correctable']}")
+    print(f"  no usable determination       : {counts['no_usable_determination']}")
+    if counts["contradictory_excluded"]:
         print(
-            f"      ! {s['contract_id']:<28} recorded={s['recorded']!s:<5} "
-            f"venue={s['venue']!s:<5} quarantined={s['quarantined']}"
+            f"  CONTRADICTORY, excluded       : {counts['contradictory_excluded']} row(s) "
+            f"across {len(contradictory)} ticker(s) — usable captures disagree; taking the "
+            "newest would silently resolve contradictory evidence. Operator resolution."
         )
-    if len(pending) > len(samples):
-        print(f"      ... and {len(pending) - len(samples)} more")
+        for t in sorted(contradictory)[:10]:
+            print(f"      ? {t}")
+    for k in sorted(counts):
+        if k.startswith("not_finalized:"):
+            print(f"  {k:<30}: {counts[k]}")
+    print(f"\n  un-quarantine (recovered)     : {len(unquarantine)}")
+    if args.quarantine_proven_gone:
+        print(f"  quarantine (venue said 404)   : {len(proven_gone)}")
 
     if args.apply:
-        print(f"\nCORRECTED {written} row(s); settle_reason='venue_determination'.")
+        print(
+            f"\nCORRECTED {written}; UN-QUARANTINED {unq}; QUARANTINED {quar}"
+            + (
+                f"; RESTATED {restated} quarantine reason(s) against their 404 evidence."
+                if restated
+                else "."
+            )
+        )
     else:
-        print(f"\nDRY RUN — {len(pending)} row(s) would be corrected. Re-run with --apply.")
-
-    if args.quarantine_unverifiable:
-        # These rows predate the capture. Their labels came from the geometry that agreed
-        # with the venue 48.0% of the time, and no capture exists to correct them from
-        # because Kalshi has already dropped the markets. Leaving them live means every
-        # score over the full history is computed over a population that is roughly half
-        # mislabelled — worse than having no history, because it looks like history.
-        #
-        # Quarantine rather than delete or recompute: the scoreboard SELECTs already
-        # honour `NOT COALESCE(quarantined, FALSE)`, the rows stay on disk, and the flag
-        # is a boolean that can be cleared. Recomputing them under the corrected geometry
-        # would reach ~85% and is NOT done here — a corrected guess written into the same
-        # column as a venue transcription is exactly the provenance collapse that
-        # regenerates this defect.
-        unver = db.fetch_all(_UNVERIFIABLE_SQL)
-        print(f"\n--quarantine-unverifiable: {len(unver)} settled row(s) with no capture")
-        if args.apply and unver:
-            try:
-                with db.transaction() as conn:
-                    with conn.cursor() as cur:
-                        for (pred_id,) in unver:
-                            cur.execute(_QUARANTINE_SQL, (pred_id,))
-                            counts["quarantined_now"] += cur.rowcount
-            except Exception as exc:  # noqa: BLE001
-                print(
-                    f"BROKEN: quarantine failed, rolled back — {type(exc).__name__}: {exc}",
-                    file=sys.stderr,
-                )
-                return 1
-            print(f"  QUARANTINED {counts['quarantined_now']} row(s).")
-        elif unver:
-            print("  DRY RUN — re-run with --apply to quarantine them.")
+        print(
+            f"\nDRY RUN — would correct {len(pending)}, un-quarantine {len(unquarantine)}"
+            f", quarantine {len(proven_gone)}. Re-run with --apply."
+        )
 
     if args.json_out:
         Path(args.json_out).write_text(
             json.dumps(
-                {"counts": dict(counts), "pending": len(pending), "written": written},
+                {
+                    "counts": dict(counts),
+                    "contradictory_tickers": sorted(contradictory),
+                    "capture": capture,
+                    "written": written,
+                    "unquarantined": unq,
+                    "quarantined": quar,
+                },
                 indent=2,
                 default=str,
             ),
             encoding="utf-8",
         )
 
-    return 2 if pending else 0
+    return 2 if (pending or contradictory) else 0
 
 
 if __name__ == "__main__":
