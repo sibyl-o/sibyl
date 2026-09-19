@@ -343,6 +343,18 @@ constraint-dependencies = [
     # REMOVAL CONDITION: same inert-constraint hazard as h2 and nltk — drop this
     # entry when beautifulsoup4 (and with it soupsieve) leaves the graph.
     "soupsieve>=2.9.0",
+
+    # anyio: CVE-2026-63374 and CVE-2026-64847, both fixed in 4.14.2. Same shape as
+    # soupsieve above and found the same way — `config-validate` runs pip-audit as a
+    # BLOCKING step, so an unchanged transitive dependency turned the gate red on every
+    # open PR. Fixing one CVE and leaving the other means the gate stays red and the
+    # first fix looks like it did nothing.
+    # Transitive only: reaches us via httpx/starlette (and anything else on asyncio's
+    # structured-concurrency layer); not a declared dependency.
+    #
+    # REMOVAL CONDITION: same inert-constraint hazard as the entries above — drop this
+    # when nothing in the graph pulls anyio any more.
+    "anyio>=4.14.2",
 ]
 
 # Linux (ROCm 6.4 production) + macOS (dev).
