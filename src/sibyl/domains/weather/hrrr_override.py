@@ -201,10 +201,22 @@ class HRRROverrideStrategy(TradingStrategy):
             # strike-shaped guess is what this replaces. Refusing costs the override.
             return []
 
-        # Blend: HRRR dominates
+        # Blend: HRRR dominates. This is a BELIEF about one cell of the partition and is
+        # emitted as such — NOT floored at 0.01. The floor exists for the order (Kelly and
+        # `touchable_entry`, below); applied here it put 0.01 on every dead cell, and the
+        # six cells of a confident 95F forecast summed to 1.04.
         w = self._config.hrrr_weight
         blended_prob = w * hrrr_prob + (1.0 - w) * base_prob
-        blended_prob = _safe_clamp(blended_prob)
+        if not (math.isfinite(blended_prob) and 0.0 <= blended_prob <= 1.0):
+            # Both inputs are in [0, 1], so only a weight outside [0, 1] gets here. The
+            # clamp used to turn that into a confident 0.99; refusing is the honest answer.
+            logger.warning(
+                "hrrr_override: blend %r outside [0, 1] for %s (hrrr_weight=%r)",
+                blended_prob,
+                contract_id,
+                w,
+            )
+            return []
 
         # Market price
         if market_data.yes_bid_cents is not None and market_data.yes_ask_cents is not None:
@@ -228,7 +240,10 @@ class HRRROverrideStrategy(TradingStrategy):
         # buy costs `100 - bid`. See `weather/touchable.py` — harmless while the
         # spread was synthetic, wrong now the book carries a real quote.
         entry = touchable_entry(
-            model_prob=blended_prob,
+            # The tradeability floor, applied to the ORDER only. `touchable_entry` refuses
+            # exactly 0 or 1, and an honest cell can be exactly 0 once erfc saturates —
+            # without the floor here the override goes silent on its most certain cells.
+            model_prob=_safe_clamp(blended_prob),
             bid_cents=market_data.yes_bid_cents,
             ask_cents=market_data.yes_ask_cents,
         )
