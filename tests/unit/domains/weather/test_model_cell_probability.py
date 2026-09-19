@@ -224,3 +224,44 @@ def test_a_non_finite_survival_refuses(model, monkeypatch):
     False, so it would slip through the monotone check and the range check alike."""
     out = _predict_with_survival(model, monkeypatch, {71.5: float("nan"), 73.5: 0.4})
     assert out.get("skip_reason") == "non_finite_survival", out
+
+
+# --- contract_geometry: which event a temperature contract settles on -----------------
+
+
+def test_an_unknown_geometry_refuses(model):
+    """A typo or a new venue must not fall through to either reading silently."""
+    meta = WeatherContractParser().parse(f"{EVENT}-T70")
+    out = model.predict_full(
+        f"{EVENT}-T70", meta, contract_geometry="exceedance", forecast_high_f=FORECAST_F
+    )
+    assert out.get("skip_reason") == "unknown_contract_geometry", out
+
+
+def test_threshold_geometry_prices_without_a_ladder():
+    """A threshold venue has no partition to register, so the ladder must not be needed —
+    and the partition default, given the same contract, must still refuse."""
+    from sibyl.domains.weather import ladder_cache
+
+    ladder_cache.clear()
+    model = WeatherPredictionModel()
+    meta = WeatherContractParser().parse(f"{EVENT}-T70")
+    kw = {"forecast_high_f": FORECAST_F}
+    assert model.predict_full(f"{EVENT}-T70", meta, **kw).get("skip_reason") == ("cell_unplaceable")
+    out = model.predict_full(f"{EVENT}-T70", meta, contract_geometry="threshold", **kw)
+    assert out.get("skip_reason") is None, out
+    # P(high > 70) on a 95F forecast.
+    assert out["probability"] > 0.95, out
+
+
+def test_threshold_geometry_is_not_a_cell(model):
+    """With the ladder registered, the two geometries must price DIFFERENT events for the
+    interior-looking `T70` bottom leg: the partition reads it as the `less` tail
+    (P(high <= 69) ~ 0 at 95F), the threshold venue as P(high > 70) ~ 1."""
+    meta = WeatherContractParser().parse(f"{EVENT}-T70")
+    kw = {"forecast_high_f": FORECAST_F}
+    cell = model.predict_full(f"{EVENT}-T70", meta, **kw)["probability"]
+    threshold = model.predict_full(f"{EVENT}-T70", meta, contract_geometry="threshold", **kw)[
+        "probability"
+    ]
+    assert cell < 0.05 and threshold > 0.95, (cell, threshold)

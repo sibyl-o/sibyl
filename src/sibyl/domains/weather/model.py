@@ -458,9 +458,28 @@ class WeatherPredictionModel(PredictionModel):
         self,
         contract_id: str,
         metadata: ContractMetadata,
+        *,
+        contract_geometry: str = "partition",
         **context: Any,
     ) -> dict[str, Any]:
         """Produce full prediction with confidence and details.
+
+        `contract_geometry` says WHICH EVENT a temperature contract settles on, because
+        the answer is a property of the venue, not of the ticker:
+
+            "partition"  (default) Kalshi. The event's strikes partition the integer
+                         temperatures and `probability` is this contract's CELL mass;
+                         refuses (`cell_unplaceable`) without the event's ladder.
+            "threshold"  A venue whose contract is a single threshold on the metric's
+                         canonical side — P(high > t) for daily_high, P(low < t) for
+                         daily_low. Same direction and same interior values this model
+                         emitted for a `T` leg before the partition change, but NOT
+                         floored at [0.01, 0.99]: at the extremes it now says 0.0003
+                         where the old output said 0.01. The caller asserts the venue
+                         settles on that event; the model cannot check it.
+
+        Anything else refuses (`unknown_contract_geometry`). Precipitation, snowfall and
+        wind contracts are threshold sub-models either way.
 
         Context may include:
             forecast_high_f: Pre-fetched GFS forecast high
@@ -478,6 +497,9 @@ class WeatherPredictionModel(PredictionModel):
         target_date = metadata.extra.get("target_date", "")
         threshold = metadata.extra.get("threshold")
         contract_type = metadata.contract_type
+
+        if contract_geometry not in ("partition", "threshold"):
+            return self._no_prediction("unknown_contract_geometry")
 
         # Validate inputs
         if threshold is None or not city or not target_date:
@@ -608,6 +630,26 @@ class WeatherPredictionModel(PredictionModel):
         )
         if coherent is not None:
             probability = coherent
+
+        if contract_geometry == "threshold":
+            # The metric-canonical value IS this contract's probability on a threshold
+            # venue, so the partition below does not apply — and without this branch a
+            # caller that never registers a ladder (there is no partition to register)
+            # got `cell_unplaceable` for every temperature contract, silently.
+            return self._assemble_prediction(
+                probability=probability,
+                sigma=sigma,
+                city=city,
+                target_date=target_date,
+                context=context,
+                corrected_temp=corrected_temp,
+                forecast_temp=forecast_temp,
+                threshold=threshold,
+                contract_type=contract_type,
+                model_type=model_type,
+                xgb_prob=xgb_prob,
+                bayesian_prob=bayesian_prob,
+            )
 
         # ── The contract's CELL, read from the venue's partition ────────────────────
         #
@@ -791,6 +833,38 @@ class WeatherPredictionModel(PredictionModel):
         except Exception:  # noqa: BLE001 — never raise on the predict hot path
             logger.debug("weather: cell memo write failed for %s", contract_id, exc_info=True)
 
+        return self._assemble_prediction(
+            probability=probability,
+            sigma=sigma,
+            city=city,
+            target_date=target_date,
+            context=context,
+            corrected_temp=corrected_temp,
+            forecast_temp=forecast_temp,
+            threshold=threshold,
+            contract_type=contract_type,
+            model_type=model_type,
+            xgb_prob=xgb_prob,
+            bayesian_prob=bayesian_prob,
+        )
+
+    def _assemble_prediction(
+        self,
+        *,
+        probability: float,
+        sigma: float,
+        city: str,
+        target_date: str,
+        context: dict[str, Any],
+        corrected_temp: float,
+        forecast_temp: Any,
+        threshold: Any,
+        contract_type: str,
+        model_type: str,
+        xgb_prob: float | None,
+        bayesian_prob: float | None,
+    ) -> dict[str, Any]:
+        """Confidence and the result dict for a temperature contract, whatever its geometry."""
         # Confidence scales with:
         # 1. Forecast horizon (implicit in sigma)
         # 2. Distance from 50/50 (extreme predictions = more confident)

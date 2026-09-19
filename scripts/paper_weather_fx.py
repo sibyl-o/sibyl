@@ -129,8 +129,14 @@ class ForecastExPaperTrader:
             logger.error("Forecast refresh failed: %s", e)
             n_fetched = 0
 
+        from collections import Counter
+
+        from sibyl.domains.weather.model import is_tradeable
+
         # Evaluate each candidate
         signals = []
+        refused: Counter[str] = Counter()
+        predicted = 0
         for cand in candidates:
             if cand.parsed is None:
                 continue
@@ -164,15 +170,25 @@ class ForecastExPaperTrader:
             if ensemble is not None:
                 ctx["ensemble"] = ensemble
 
-            # Predict
+            # Predict. These are THRESHOLD contracts: the scanner synthesizes a pure-T
+            # ladder 5F apart, which is not a partition, so the model's default (a Kalshi
+            # cell) refused every one of them as `cell_unplaceable` — silently, since the
+            # 0.5 placeholder against the synthetic 50c mid reads as zero edge.
             try:
                 result = self._model.predict_full(
                     cand.kalshi_ticker,
                     cand.parsed,
+                    contract_geometry="threshold",
                     **ctx,
                 )
             except Exception as e:
                 logger.debug("Prediction failed for %s: %s", cand.ticker, e)
+                continue
+            predicted += 1
+            # A refusal is a dict carrying a 0.5 placeholder. It used to be neutralized
+            # only by the hardcoded 50c mid — against any real price it would trade.
+            if not is_tradeable(result):
+                refused[str(result.get("skip_reason") or "declined")] += 1
                 continue
 
             prob = result.get("probability", 0.5)
@@ -204,6 +220,21 @@ class ForecastExPaperTrader:
                     "sigma": result.get("sigma"),
                 }
                 signals.append(sig)
+
+        # A refusal must be visible where an operator looks. An empty signal list is
+        # also what a quiet market looks like, which is how this runner went dark
+        # without anyone noticing.
+        n_refused = sum(refused.values())
+        if n_refused:
+            level = logging.WARNING if n_refused == predicted else logging.INFO
+            logger.log(
+                level,
+                "%d of %d predictions refused%s: %s",
+                n_refused,
+                predicted,
+                " (EVERY prediction — this cycle is dark)" if level == logging.WARNING else "",
+                dict(refused),
+            )
 
         # Update state
         self._state["last_scan"] = datetime.now(UTC).isoformat()
@@ -241,6 +272,7 @@ class ForecastExPaperTrader:
             "candidates": len(candidates),
             "forecasts_fetched": n_fetched,
             "signals": len(signals),
+            "refused": n_refused,
         }
 
     def _display_results(
