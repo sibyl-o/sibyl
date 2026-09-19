@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -27,6 +28,42 @@ if TYPE_CHECKING:
     from sibyl.domains.registry import DomainRegistry
 
 logger = logging.getLogger(__name__)
+
+
+def _hrrr_cell_probability(
+    *,
+    strike: float,
+    event_strikes: Sequence[float],
+    forecast_f: float,
+    sigma: float,
+) -> float | None:
+    """HRRR's probability for the CELL this contract settles on, or None if unplaceable.
+
+    The strategy used to compute `P(high > strike)` for every leg, whatever the leg was.
+    That is correct for exactly one shape — the `greater` top tail — and it has never
+    read the leg's direction (`grep -c direction` on main: 0). On a 95F forecast against
+    the 70..77 ladder it returned ~1.0 for the bottom tail, for every interval, and for
+    the top tail alike: three different contracts, one number.
+
+    Same partition the model uses (`cell_cut_points`, docs/VENUE_FACTS.md): a cell is the
+    difference of the survival function at its two cuts, so the cells telescope to 1.
+    Survival is metric-agnostic here — `forecast_f` is the high for a daily_high event and
+    the low for a daily_low one, and `P(Y > t)` is the same expression either way.
+    """
+    from sibyl.domains.weather.parser import cell_cut_points
+
+    cuts = cell_cut_points(float(strike), event_strikes)
+    if cuts is None:
+        return None
+    lo_cut, hi_cut = cuts
+    sd = max(float(sigma), 0.1)
+
+    def survival(t: float) -> float:
+        return 0.5 * math.erfc((t - float(forecast_f)) / sd / math.sqrt(2.0))
+
+    s_lo = 1.0 if lo_cut is None else survival(lo_cut)
+    s_hi = 0.0 if hi_cut is None else survival(hi_cut)
+    return max(0.0, min(1.0, s_lo - s_hi))
 
 
 @dataclass
@@ -137,14 +174,32 @@ class HRRROverrideStrategy(TradingStrategy):
         sigma = self._config.sigma_default_f
         base_prob = prediction.get("probability", 0.5)
 
-        # CDF-based probability from HRRR forecast
-        z_hrrr = (threshold - hrrr_temp) / max(sigma, 0.1)
-        if metadata.contract_type == "daily_high":
-            # P(high > threshold) = 1 - Phi(z) = erfc(z/sqrt(2))/2
-            hrrr_prob = 0.5 * math.erfc(z_hrrr / math.sqrt(2.0))
-        else:
-            # P(low < threshold) = Phi(z)
-            hrrr_prob = 0.5 * math.erfc(-z_hrrr / math.sqrt(2.0))
+        # HRRR's probability for the SAME CELL the contract settles on. Blending an
+        # exceedance at the strike with the model's cell mass compares two different
+        # events, which is the letter bug reproduced one layer downstream: on a 95F
+        # forecast the old reading gave ~1.0 to the bottom tail, every interval and the
+        # top tail alike.
+        from sibyl.domains.weather import ladder_cache as _wx_ladder_cache
+
+        event_strikes = _wx_ladder_cache.get(
+            str(metadata.extra.get("city", "")),
+            str(metadata.extra.get("target_date", "")),
+            str(metadata.contract_type),
+        )
+        hrrr_prob = (
+            _hrrr_cell_probability(
+                strike=float(threshold),
+                event_strikes=event_strikes,
+                forecast_f=float(hrrr_temp),
+                sigma=sigma,
+            )
+            if event_strikes
+            else None
+        )
+        if hrrr_prob is None:
+            # Unplaceable: the override has no opinion about this contract's cell, and a
+            # strike-shaped guess is what this replaces. Refusing costs the override.
+            return []
 
         # Blend: HRRR dominates
         w = self._config.hrrr_weight

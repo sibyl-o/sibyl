@@ -49,6 +49,23 @@ def _make_registry(
         "hrrr": hrrr_data,
     }
     registry.get_plugin_by_name.return_value = plugin
+
+    # The override now prices the contract's CELL, so it needs the event's partition —
+    # the same ladder the trader registers before its predict loop. Registered here with
+    # the tested threshold as the tail matching the metric's canonical side, so `T35`
+    # still means P(high > 35) and these assertions keep their meaning.
+    from sibyl.domains.weather import ladder_cache
+
+    t = float(metadata.extra["threshold"])
+    ladder_cache.clear()
+    if metadata.contract_type == "daily_low":
+        ladder_cache.register(
+            "CHI", "2026-01-15", "daily_low", [t, t + 0.5, t + 2.5, t + 4.5, t + 5]
+        )
+    else:
+        ladder_cache.register(
+            "CHI", "2026-01-15", "daily_high", [t - 5, t - 4.5, t - 2.5, t - 0.5, t]
+        )
     return registry
 
 
@@ -153,6 +170,15 @@ class TestHRRROverrideStrategy:
         """Works for daily_low contracts too."""
         registry = _make_registry(lead_days=0, hrrr_high=42.0, gfs_high=35.0)
         registry.parse_contract.return_value.contract_type = "daily_low"
+        # The metric flips AFTER `_make_registry` ran, so its daily_high ladder is keyed
+        # under the wrong metric and the override would refuse. Register the daily_low
+        # partition for the same threshold: less 35 | [35,36] | [37,38] | [39,40] | >40.
+        from sibyl.domains.weather import ladder_cache
+
+        t = float(registry.parse_contract.return_value.extra["threshold"])
+        ladder_cache.register(
+            "CHI", "2026-01-15", "daily_low", [t, t + 0.5, t + 2.5, t + 4.5, t + 5]
+        )
         hrrr_data = MagicMock()
         hrrr_data.forecast_high_f = 42.0
         hrrr_data.forecast_low_f = 15.0
