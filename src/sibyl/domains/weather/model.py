@@ -24,7 +24,7 @@ import logging
 import math
 import time
 from pathlib import Path
-from typing import Any, TypeIs
+from typing import Any, TypeGuard
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
 from sibyl.domains.weather.data.bias_correction import BiasCorrector
@@ -32,16 +32,19 @@ from sibyl.domains.weather.data.bias_correction import BiasCorrector
 logger = logging.getLogger(__name__)
 
 
-def is_tradeable(prediction: dict[str, Any] | None) -> TypeIs[dict[str, Any]]:
+def is_tradeable(prediction: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
     """False when the model declined, was uninformed, or returned an unusable number.
 
     ONE predicate, so a consumer cannot accidentally check a weaker condition than the
     next consumer. `if prediction is None` was that weaker condition: `_no_prediction`
     returns a dict, so every strategy read a refusal's 0.5 placeholder as a forecast.
 
-    Typed `TypeIs` rather than `bool` so it narrows BOTH branches: after
-    `if not is_tradeable(p): continue`, `p` is a non-None dict for the type checker as
-    well as at runtime, and a caller cannot reach `p["probability"]` on a refusal.
+    Typed `TypeGuard`, NOT `TypeIs`. Both narrow the True branch — after
+    `if not is_tradeable(p): continue`, `p` is `dict[str, Any]` below it. `TypeIs` ALSO
+    narrows the False branch to the complement, `None`, and False does not mean None: a
+    refusal IS a dict. Under `TypeIs` mypy read the refusal branch as `p: None`, marked
+    code there that handles the dict (logging its `skip_reason`) unreachable, and stopped
+    type-checking it.
 
     Rejects, in order: nothing at all; an explicit refusal; a stated skip_reason; a
     non-finite or out-of-range probability; and a confidence at or below the floor

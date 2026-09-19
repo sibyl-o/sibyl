@@ -146,3 +146,19 @@ class TestNoStrategyTradesARefusal:
         )
         signals = await strategy.on_market_data("KXHIGHCHI-26JAN15-T35", _market_data())
         assert signals, "the harness cannot emit a signal, so the refusal tests prove nothing"
+
+
+def test_is_tradeable_narrows_only_the_true_branch() -> None:
+    """`TypeGuard`, never `TypeIs`: False does not mean None, because a refusal IS a dict.
+
+    `TypeIs[dict]` on a `dict | None` argument narrows the False branch to the complement,
+    `None`. mypy then reads every refusal branch as `p: None`, marks code there that handles
+    the refusal dict — logging its `skip_reason` — unreachable, and stops checking it. It
+    was accepted without complaint, which is exactly why this pin exists: a type checker
+    that is satisfied is not the same as an annotation that is sound.
+    """
+    from typing import TypeGuard, get_origin, get_type_hints
+
+    from sibyl.domains.weather.model import is_tradeable
+
+    assert get_origin(get_type_hints(is_tradeable)["return"]) is TypeGuard
