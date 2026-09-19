@@ -210,14 +210,54 @@ def test_a_certain_dead_cell_still_trades_on_the_order_floor(
     assert signal is not None, "a certain-dead cell against a 50c bid must still be sold"
     assert signal.side is Side.NO
     assert signal.model_prob == 0.0, f"the Signal must carry the belief, got {signal.model_prob}"
+    # The order: NO costs 100 - bid = 50c, and its edge is taken against the FLOORED
+    # probability (1c), because that is what sized it — not against the belief (0c, 50c
+    # edge) and not against the mid (51c), which no order can capture.
+    assert signal.price_cents == 50
+    assert signal.edge_cents == 49, f"recorded edge is not the executed one: {signal.edge_cents}"
+    assert signal.metadata["order_prob"] == pytest.approx(0.01)
+
+
+def test_a_certain_live_cell_still_trades_on_the_order_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mirror: a belief of exactly 1 buys YES, sized against 0.99, carried as 1.0."""
+    import sibyl.domains.weather.hrrr_override as hrrr_override
+
+    monkeypatch.setattr(hrrr_override, "_hrrr_cell_probability", lambda **_: 1.0)
+    signal = _signal(77.0, hrrr_high=95.0, gfs_high=75.0, base_prob=1.0)
+    assert signal is not None, "a certain-live cell against a 52c ask must still be bought"
+    assert signal.side is Side.YES
+    assert signal.model_prob == 1.0
+    assert signal.price_cents == 52
+    assert signal.edge_cents == 47, f"recorded edge is not the executed one: {signal.edge_cents}"
+    assert signal.metadata["order_prob"] == pytest.approx(0.99)
+
+
+@pytest.mark.parametrize("weight", [1.25, -0.25, float("nan")])
+def test_a_weight_outside_zero_one_is_rejected_at_construction(weight: float) -> None:
+    """A weight outside [0, 1] extrapolates rather than blends. Caught at the blend alone,
+    it is caught only sometimes: with EQUAL operands (hrrr = base = 0.5) any weight gives
+    0.5 and trades on a nonsense configuration. The weight has to be refused where it is set.
+    """
+    with pytest.raises(ValueError, match="hrrr_weight"):
+        HRRROverrideConfig(hrrr_weight=weight)
 
 
 def test_a_blend_outside_zero_one_refuses() -> None:
-    """With the clamp gone nothing bounds the blend, so an impossible one must refuse.
+    """The runtime guard still stands behind the config check (the dataclass is mutable).
 
-    A weight above 1 extrapolates: 1.25 x ~1.0 - 0.25 x 0.0 = ~1.25 on the top tail. The
-    clamp used to turn that into a confident 0.99 trade; now nothing would, and a Signal
-    would carry 1.25 as a probability.
+    1.25 x ~1.0 - 0.25 x 0.0 = ~1.25 on the top tail. The clamp used to turn that into a
+    confident 0.99 trade; without the guard a Signal would carry 1.25 as a probability.
     """
-    signal = _signal(77.0, hrrr_high=95.0, gfs_high=75.0, base_prob=0.0, hrrr_weight=1.25)
-    assert signal is None, f"an out-of-range blend traded: model_prob={signal.model_prob}"
+    import asyncio
+
+    strategy = HRRROverrideStrategy(
+        config=HRRROverrideConfig(bankroll_cents=100_000, min_edge_cents=1),
+        registry=_registry(77.0, hrrr_high=95.0, gfs_high=75.0, base_prob=0.0),
+    )
+    strategy._config.hrrr_weight = 1.25  # bypasses construction-time validation
+    md = MagicMock()
+    md.yes_bid_cents, md.yes_ask_cents, md.last_price_cents = 50, 52, 51
+    signals = asyncio.run(strategy.on_market_data(f"{EVENT}-T77", md))
+    assert signals == [], f"an out-of-range blend traded: {signals}"

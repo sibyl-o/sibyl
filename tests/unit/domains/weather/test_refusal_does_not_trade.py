@@ -157,8 +157,11 @@ def test_is_tradeable_narrows_only_the_true_branch() -> None:
     was accepted without complaint, which is exactly why this pin exists: a type checker
     that is satisfied is not the same as an annotation that is sound.
     """
-    from typing import TypeGuard, get_origin, get_type_hints
+    from typing import Any, TypeGuard, get_args, get_origin, get_type_hints
 
     from sibyl.domains.weather.model import is_tradeable
 
-    assert get_origin(get_type_hints(is_tradeable)["return"]) is TypeGuard
+    hint = get_type_hints(is_tradeable)["return"]
+    assert get_origin(hint) is TypeGuard
+    # The ARGUMENT too: `TypeGuard[Any]` keeps the origin and narrows to nothing useful.
+    assert get_args(hint) == (dict[str, Any],), hint

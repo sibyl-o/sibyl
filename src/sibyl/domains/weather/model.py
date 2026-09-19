@@ -751,30 +751,12 @@ class WeatherPredictionModel(PredictionModel):
 
         s_lo = 1.0 if lo_cut is None else _survival(lo_cut)
         s_hi = 0.0 if hi_cut is None else _survival(hi_cut)
-        if s_lo < s_hi - 1e-9:
-            # S must be non-increasing. A rising pair makes the cell mass NEGATIVE, and
-            # clamping it to zero would hide a real defect in the blend rather than
-            # report it.
-            logger.warning(
-                "weather: non-monotone survival for %s (S(%s)=%.4f < S(%s)=%.4f)",
-                contract_id,
-                lo_cut,
-                s_lo,
-                hi_cut,
-                s_hi,
-            )
-            return self._no_prediction("non_monotone_survival")
-        # Clamped to [0, 1], NOT to the house [0.01, 0.99]. That floor exists so a binary
-        # contract's YES probability never reaches 0 or 1 (Kelly sizing, log terms), and
-        # applying it per CELL injects up to n_cells x 0.01 of phantom mass: the six cells
-        # of a confident forecast summed to 1.04, which the scorer's partition check then
-        # refuses. A cell being near zero is information — a 95F forecast really does put
-        # almost nothing on the 70-to-71 bracket — and rounding it up to a hundredth
-        # deforms the distribution to protect an invariant it does not have.
-        # A non-finite survival is model corruption, not a 50/50. Mapping NaN to 0.5 and
-        # then attaching the normally-computed confidence produces a CONFIDENT coin flip
-        # — the one shape that reads as an opinion while carrying none. `clamp=False`
-        # removed the incidental floor that used to bound these, so the check is explicit.
+        # Three guards, most basic first: a value must be a number before it can be a
+        # probability, and a probability before its ORDER against another says anything.
+        #
+        # 1. A non-finite survival is model corruption, not a 50/50. Mapping NaN to 0.5 and
+        #    then attaching the normally-computed confidence produces a CONFIDENT coin flip
+        #    — the one shape that reads as an opinion while carrying none.
         if not (math.isfinite(s_lo) and math.isfinite(s_hi)):
             logger.warning(
                 "weather: non-finite survival for %s (S(%s)=%r, S(%s)=%r)",
@@ -785,11 +767,12 @@ class WeatherPredictionModel(PredictionModel):
                 s_hi,
             )
             return self._no_prediction("non_finite_survival")
-        # `clamp=False` removed ALL bounds on the pooled ladder, not only the [0.01, 0.99]
-        # floor. `S(71.5)=1.2, S(73.5)=1.1` is non-increasing and finite, so both guards
-        # above pass it, and the difference publishes a plausible 0.1 computed from two
-        # numbers that are not probabilities. Only `_canonical_probability` clamping
-        # upstream prevents that today; this states the invariant instead of inheriting it.
+        # 2. `clamp=False` removed ALL bounds on the pooled ladder, not only the
+        #    [0.01, 0.99] floor, and nothing upstream clamps either: `_canonical_probability`
+        #    returns a raw convex blend of the CDF, XGBoost and Bayesian components, inside
+        #    [0, 1] only while every component is. `S(71.5)=1.2, S(73.5)=1.1` is finite and
+        #    non-increasing, and its difference is a plausible 0.1 computed from two numbers
+        #    that are not probabilities.
         if not (0.0 <= s_lo <= 1.0 and 0.0 <= s_hi <= 1.0):
             logger.warning(
                 "weather: survival outside [0, 1] for %s (S(%s)=%r, S(%s)=%r)",
@@ -800,6 +783,25 @@ class WeatherPredictionModel(PredictionModel):
                 s_hi,
             )
             return self._no_prediction("survival_out_of_range")
+        # 3. S must be non-increasing. A rising pair makes the cell mass NEGATIVE, and
+        #    clamping it to zero would hide a real defect in the blend rather than report it.
+        if s_lo < s_hi - 1e-9:
+            logger.warning(
+                "weather: non-monotone survival for %s (S(%s)=%.4f < S(%s)=%.4f)",
+                contract_id,
+                lo_cut,
+                s_lo,
+                hi_cut,
+                s_hi,
+            )
+            return self._no_prediction("non_monotone_survival")
+        # The cell is bounded to [0, 1], NOT to the house [0.01, 0.99]. That floor exists so
+        # a binary contract's YES probability never reaches 0 or 1 (Kelly sizing, log terms),
+        # and applying it per CELL injects up to n_cells x 0.01 of phantom mass: the six cells
+        # of a confident forecast summed to 1.04, which the scorer's partition check then
+        # refuses. A cell being near zero is information — a 95F forecast really does put
+        # almost nothing on the 70-to-71 bracket.
+        #
         # Both endpoints are in [0, 1] and `s_lo >= s_hi - 1e-9`, so the difference is in
         # [-1e-9, 1]: `max` absorbs only the monotone guard's float tolerance. It is not a
         # clamp — there is nothing left above 1 or meaningfully below 0 for it to hide.

@@ -79,6 +79,13 @@ class HRRROverrideConfig(StrategyConfig):
     cooldown_seconds: int = 300
     sigma_default_f: float = 3.5  # Default forecast uncertainty
 
+    def __post_init__(self) -> None:
+        # A weight outside [0, 1] EXTRAPOLATES. Checking the blend alone catches it only
+        # sometimes: with equal operands (hrrr = base = 0.5) any weight yields 0.5 and
+        # trades on a nonsense configuration. `not 0 <= w <= 1` also rejects NaN.
+        if not 0.0 <= self.hrrr_weight <= 1.0:
+            raise ValueError(f"hrrr_weight must be in [0, 1], got {self.hrrr_weight!r}")
+
 
 class HRRROverrideStrategy(TradingStrategy):
     """Override model probability with HRRR-weighted blend for short-range.
@@ -207,9 +214,10 @@ class HRRROverrideStrategy(TradingStrategy):
         # six cells of a confident 95F forecast summed to 1.04.
         w = self._config.hrrr_weight
         blended_prob = w * hrrr_prob + (1.0 - w) * base_prob
-        if not (math.isfinite(blended_prob) and 0.0 <= blended_prob <= 1.0):
-            # Both inputs are in [0, 1], so only a weight outside [0, 1] gets here. The
-            # clamp used to turn that into a confident 0.99; refusing is the honest answer.
+        if not 0.0 <= blended_prob <= 1.0:
+            # Unreachable through a validated config: both inputs are in [0, 1] and so is
+            # the weight. The dataclass is mutable, though, and the clamp that used to stand
+            # here turned any such blend into a confident 0.99 — so refuse. (NaN fails `<=`.)
             logger.warning(
                 "hrrr_override: blend %r outside [0, 1] for %s (hrrr_weight=%r)",
                 blended_prob,
@@ -239,11 +247,14 @@ class HRRROverrideStrategy(TradingStrategy):
         # Price against the touch, not the mid: a YES buy pays the ask and a NO
         # buy costs `100 - bid`. See `weather/touchable.py` — harmless while the
         # spread was synthetic, wrong now the book carries a real quote.
+        # The tradeability floor, applied to the ORDER only. `touchable_entry` refuses
+        # exactly 0 or 1, and an honest cell can be exactly 0 once erfc saturates — without
+        # the floor here the override goes silent on its most certain cells. It decides the
+        # side, the executable edge and the Kelly fraction, so it is recorded beside the
+        # belief rather than hidden inside the call.
+        order_prob = _safe_clamp(blended_prob)
         entry = touchable_entry(
-            # The tradeability floor, applied to the ORDER only. `touchable_entry` refuses
-            # exactly 0 or 1, and an honest cell can be exactly 0 once erfc saturates —
-            # without the floor here the override goes silent on its most certain cells.
-            model_prob=_safe_clamp(blended_prob),
+            model_prob=order_prob,
             bid_cents=market_data.yes_bid_cents,
             ask_cents=market_data.yes_ask_cents,
         )
@@ -275,7 +286,9 @@ class HRRROverrideStrategy(TradingStrategy):
                 side=side,
                 quantity=quantity,
                 price_cents=entry.price_cents,
-                edge_cents=edge,
+                # The edge this order can capture — the one gated on above and sized from.
+                # The mid-based `edge` is a pre-filter only; no order trades at the mid.
+                edge_cents=total_edge,
                 model_prob=blended_prob,
                 confidence=prediction.get("confidence", 0.5),
                 strategy=self.name,
@@ -286,6 +299,7 @@ class HRRROverrideStrategy(TradingStrategy):
                     "disagreement_f": round(disagreement, 1),
                     "hrrr_weight": w,
                     "base_prob": base_prob,
+                    "order_prob": order_prob,
                 },
             )
         ]

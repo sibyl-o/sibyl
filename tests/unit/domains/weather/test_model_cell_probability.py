@@ -198,17 +198,44 @@ def _predict_with_survival(model, monkeypatch, table: dict[float, float]) -> dic
         pytest.param(1.2, 1.1, id="both-above-one"),
         pytest.param(1.3, 0.9, id="one-above-one"),
         pytest.param(-0.05, -0.2, id="both-below-zero"),
+        # The only violator is `s_hi`: without this case, a guard that checked `s_lo`
+        # alone passed every other parametrization (panel, round 4).
+        pytest.param(0.9, -0.1, id="only-s-hi-below-zero"),
     ],
 )
 def test_a_survival_outside_zero_one_refuses(model, monkeypatch, s_lo, s_hi):
-    """`S(71.5)=1.2, S(73.5)=1.1` is non-increasing and finite, so both guards before the
-    difference pass it, and `s_lo - s_hi` publishes a plausible 0.1 for a cell whose inputs
-    are not probabilities. `clamp=False` removed ALL bounds on the pooled ladder, not just
-    the [0.01, 0.99] floor; only `_canonical_probability` clamping upstream keeps this from
-    happening today — an invariant the cell path relied on and never asserted."""
+    """`S(71.5)=1.2, S(73.5)=1.1` is non-increasing and finite, so the older guards pass it,
+    and `s_lo - s_hi` publishes a plausible 0.1 for a cell whose inputs are not
+    probabilities. `clamp=False` removed ALL bounds on the pooled ladder, not just the
+    [0.01, 0.99] floor — and NOTHING upstream clamps: `_canonical_probability` returns a
+    raw convex blend (CDF, XGBoost, Bayesian), bounded only while every component is."""
     out = _predict_with_survival(model, monkeypatch, {71.5: s_lo, 73.5: s_hi})
     assert out.get("skip_reason") == "survival_out_of_range", out
     assert out.get("should_trade") is False
+
+
+def test_a_pair_that_is_not_probabilities_is_reported_as_such(model, monkeypatch):
+    """Range before monotonicity: `S(71.5)=0.5, S(73.5)=1.2` is BOTH rising and out of
+    range, and ordering two numbers that are not probabilities says nothing about the
+    curve. The reason recorded must name the more basic defect."""
+    out = _predict_with_survival(model, monkeypatch, {71.5: 0.5, 73.5: 1.2})
+    assert out.get("skip_reason") == "survival_out_of_range", out
+
+
+@pytest.mark.parametrize(
+    ("s_lo", "s_hi", "cell"),
+    [
+        # Within the monotone guard's 1e-9 tolerance: a tie, not a defect — `max(0, .)`
+        # absorbs exactly this and nothing more.
+        pytest.param(0.5, 0.5 + 5e-10, 0.0, id="float-dust-is-a-zero-cell"),
+        pytest.param(1.0, 0.0, 1.0, id="all-mass-in-one-cell"),
+        pytest.param(0.0, 0.0, 0.0, id="empty-cell-at-the-floor"),
+    ],
+)
+def test_the_legal_edges_of_the_survival_pair(model, monkeypatch, s_lo, s_hi, cell):
+    out = _predict_with_survival(model, monkeypatch, {71.5: s_lo, 73.5: s_hi})
+    assert out.get("skip_reason") is None, out
+    assert out["probability"] == cell, out
 
 
 def test_an_in_range_survival_pair_still_prices(model, monkeypatch):
