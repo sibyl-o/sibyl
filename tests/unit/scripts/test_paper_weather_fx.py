@@ -139,3 +139,51 @@ def test_a_cycle_that_refuses_everything_says_so(
     with caplog.at_level(logging.WARNING, logger="paper_weather_fx"):
         trader.evaluate()
     assert any("refused" in r.getMessage() for r in caplog.records), caplog.text
+
+
+def test_the_scanner_declares_threshold_geometry() -> None:
+    """The geometry is a property of the contract, stamped where the contract is minted —
+    not a keyword each caller has to remember (panel, round 4)."""
+    from sibyl.domains.weather.forecastex_scanner import ForecastExWeatherScanner
+
+    candidates = ForecastExWeatherScanner(cities=["NYC"]).generate_candidates(horizon_days=1)
+    temps = [c for c in candidates if c.contract_type in ("daily_high", "daily_low")]
+    assert temps, "the scanner produced no temperature candidates — the test drives nothing"
+    assert {c.parsed.extra.get("contract_geometry") for c in temps} == {"threshold"}
+
+
+def test_a_temperature_only_outage_says_so(
+    trader: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The incident's actual shape: every TEMPERATURE contract refused while precipitation
+    kept pricing. An every-prediction trigger logged that at INFO — the unit went dark again
+    without a warning, exactly as before (all 7 panel legs, round 4)."""
+    real = trader._model.predict_full
+
+    def temperature_refuses(contract_id: str, metadata: Any, **kw: Any) -> dict:
+        if metadata.contract_type in ("daily_high", "daily_low"):
+            return {"probability": 0.5, "confidence": 0.0, "skip_reason": "cell_unplaceable"}
+        return real(contract_id, metadata, **kw)
+
+    monkeypatch.setattr(trader._model, "predict_full", temperature_refuses)
+    with caplog.at_level(logging.WARNING, logger="paper_weather_fx"):
+        trader.evaluate()
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("temperature" in m for m in warnings), warnings
+
+
+def test_a_cycle_where_every_prediction_raises_says_so(
+    trader: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Exceptions were logged at DEBUG and counted nowhere: an all-raise cycle reported
+    `refused: 0` and read as healthy."""
+
+    def boom(*_a: Any, **_k: Any) -> dict:
+        raise RuntimeError("model file vanished")
+
+    monkeypatch.setattr(trader._model, "predict_full", boom)
+    with caplog.at_level(logging.WARNING, logger="paper_weather_fx"):
+        out = trader.evaluate()
+    assert out["errored"] > 0, out
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("raised" in m for m in warnings), warnings

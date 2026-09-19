@@ -256,26 +256,35 @@ def test_a_non_finite_survival_refuses(model, monkeypatch):
 # --- contract_geometry: which event a temperature contract settles on -----------------
 
 
+def _meta(ticker: str, geometry: str | None = None):
+    """Parsed metadata, stamped with a geometry the way a threshold venue's scanner does."""
+    import dataclasses
+
+    meta = WeatherContractParser().parse(ticker)
+    assert meta is not None
+    if geometry is None:
+        return meta
+    return dataclasses.replace(meta, extra={**meta.extra, "contract_geometry": geometry})
+
+
 def test_an_unknown_geometry_refuses(model):
     """A typo or a new venue must not fall through to either reading silently."""
-    meta = WeatherContractParser().parse(f"{EVENT}-T70")
-    out = model.predict_full(
-        f"{EVENT}-T70", meta, contract_geometry="exceedance", forecast_high_f=FORECAST_F
-    )
+    meta = _meta(f"{EVENT}-T70", "exceedance")
+    out = model.predict_full(f"{EVENT}-T70", meta, forecast_high_f=FORECAST_F)
     assert out.get("skip_reason") == "unknown_contract_geometry", out
 
 
 def test_threshold_geometry_prices_without_a_ladder():
     """A threshold venue has no partition to register, so the ladder must not be needed —
-    and the partition default, given the same contract, must still refuse."""
+    and the SAME contract without the stamp (a Kalshi partition, the default) still refuses."""
     from sibyl.domains.weather import ladder_cache
 
     ladder_cache.clear()
     model = WeatherPredictionModel()
-    meta = WeatherContractParser().parse(f"{EVENT}-T70")
     kw = {"forecast_high_f": FORECAST_F}
-    assert model.predict_full(f"{EVENT}-T70", meta, **kw).get("skip_reason") == ("cell_unplaceable")
-    out = model.predict_full(f"{EVENT}-T70", meta, contract_geometry="threshold", **kw)
+    unstamped = model.predict_full(f"{EVENT}-T70", _meta(f"{EVENT}-T70"), **kw)
+    assert unstamped.get("skip_reason") == "cell_unplaceable", unstamped
+    out = model.predict_full(f"{EVENT}-T70", _meta(f"{EVENT}-T70", "threshold"), **kw)
     assert out.get("skip_reason") is None, out
     # P(high > 70) on a 95F forecast.
     assert out["probability"] > 0.95, out
@@ -285,10 +294,49 @@ def test_threshold_geometry_is_not_a_cell(model):
     """With the ladder registered, the two geometries must price DIFFERENT events for the
     interior-looking `T70` bottom leg: the partition reads it as the `less` tail
     (P(high <= 69) ~ 0 at 95F), the threshold venue as P(high > 70) ~ 1."""
-    meta = WeatherContractParser().parse(f"{EVENT}-T70")
     kw = {"forecast_high_f": FORECAST_F}
-    cell = model.predict_full(f"{EVENT}-T70", meta, **kw)["probability"]
-    threshold = model.predict_full(f"{EVENT}-T70", meta, contract_geometry="threshold", **kw)[
-        "probability"
-    ]
-    assert cell < 0.05 and threshold > 0.95, (cell, threshold)
+    cell = model.predict_full(f"{EVENT}-T70", _meta(f"{EVENT}-T70"), **kw)["probability"]
+    threshold = model.predict_full(f"{EVENT}-T70", _meta(f"{EVENT}-T70", "threshold"), **kw)
+    assert cell < 0.05 and threshold["probability"] > 0.95, (cell, threshold)
+
+
+def test_threshold_values_are_the_normal_survival_and_are_not_floored(tmp_path):
+    """Pins the numbers, not just the side: a 99/1 rounding of the curve, or the old
+    [0.01, 0.99] floor, passed every direction and monotonicity test (panel, round 4).
+
+    The golden comparison against origin/main matched bit-for-bit where main's clamp did not
+    bind (T80 = 0.283855 at a 78F forecast) and differed only where it did (T90: 0.000303 vs
+    0.01). Both are asserted here against the closed form the CDF path computes.
+    """
+    import math
+
+    from sibyl.domains.weather import ladder_cache
+
+    ladder_cache.clear()
+    model = WeatherPredictionModel(model_dir=str(tmp_path / "none"))  # CDF path only
+    for strike in (80, 90):
+        ticker = f"KXHIGH-26SEP20-NYC-T{strike}"
+        out = model.predict_full(ticker, _meta(ticker, "threshold"), forecast_high_f=78.0)
+        assert out.get("skip_reason") is None, out
+        z = (strike - out["corrected_temp"]) / out["sigma"]
+        survival = 0.5 * math.erfc(z / math.sqrt(2.0))
+        assert out["probability"] == pytest.approx(survival, abs=1e-12), (strike, out)
+        if strike == 90:
+            assert 0.0 < out["probability"] < 0.01, f"the tail was floored: {out['probability']}"
+
+
+@pytest.mark.parametrize("bad", [1.3, -0.2, float("nan")])
+def test_threshold_geometry_refuses_a_probability_outside_zero_one(monkeypatch, bad):
+    """The partition path refuses a bad survival pair; the threshold path returned the
+    canonical value unchecked. Nothing upstream clamps it (see above), so an XGBoost or
+    Bayesian component outside [0, 1] would be published with a real confidence."""
+    from sibyl.domains.weather import ladder_cache
+
+    ladder_cache.clear()
+    monkeypatch.setattr(
+        WeatherPredictionModel, "_canonical_probability", lambda self, **_: (bad, None)
+    )
+    out = WeatherPredictionModel().predict_full(
+        f"{EVENT}-T70", _meta(f"{EVENT}-T70", "threshold"), forecast_high_f=FORECAST_F
+    )
+    assert out.get("skip_reason") == "probability_out_of_range", out

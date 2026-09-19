@@ -129,14 +129,16 @@ class ForecastExPaperTrader:
             logger.error("Forecast refresh failed: %s", e)
             n_fetched = 0
 
-        from collections import Counter
+        from collections import Counter, defaultdict
 
         from sibyl.domains.weather.model import is_tradeable
 
-        # Evaluate each candidate
+        # Evaluate each candidate. Health is tracked PER CONTRACT FAMILY: the outage this
+        # guards against was temperature-only (precipitation kept pricing), so a
+        # cycle-wide "every prediction refused" test logged it at INFO.
         signals = []
-        refused: Counter[str] = Counter()
-        predicted = 0
+        health: defaultdict[str, Counter[str]] = defaultdict(Counter)
+        reasons: defaultdict[str, Counter[str]] = defaultdict(Counter)
         for cand in candidates:
             if cand.parsed is None:
                 continue
@@ -170,28 +172,34 @@ class ForecastExPaperTrader:
             if ensemble is not None:
                 ctx["ensemble"] = ensemble
 
-            # Predict. These are THRESHOLD contracts: the scanner synthesizes a pure-T
-            # ladder 5F apart, which is not a partition, so the model's default (a Kalshi
-            # cell) refused every one of them as `cell_unplaceable` — silently, since the
-            # 0.5 placeholder against the synthetic 50c mid reads as zero edge.
+            # Predict. These are THRESHOLD contracts: the scanner stamps
+            # `contract_geometry="threshold"` on each one. Without it the model reads a
+            # Kalshi cell and refuses every leg of a pure-T ladder as `cell_unplaceable`.
+            family = (
+                "temperature"
+                if cand.contract_type in ("daily_high", "daily_low")
+                else cand.contract_type
+            )
+            health[family]["attempted"] += 1
             try:
                 result = self._model.predict_full(
                     cand.kalshi_ticker,
                     cand.parsed,
-                    contract_geometry="threshold",
                     **ctx,
                 )
             except Exception as e:
+                health[family]["raised"] += 1
                 logger.debug("Prediction failed for %s: %s", cand.ticker, e)
                 continue
-            predicted += 1
             # A refusal is a dict carrying a 0.5 placeholder. It used to be neutralized
             # only by the hardcoded 50c mid — against any real price it would trade.
             if not is_tradeable(result):
-                refused[str(result.get("skip_reason") or "declined")] += 1
+                health[family]["refused"] += 1
+                reasons[family][str(result.get("skip_reason") or "declined")] += 1
                 continue
+            health[family]["tradeable"] += 1
 
-            prob = result.get("probability", 0.5)
+            prob = float(result["probability"])  # present: is_tradeable checked it
             confidence = result.get("confidence", 0.0)
 
             # Synthetic market price = 50¢ (midpoint) since no live data
@@ -223,18 +231,27 @@ class ForecastExPaperTrader:
 
         # A refusal must be visible where an operator looks. An empty signal list is
         # also what a quiet market looks like, which is how this runner went dark
-        # without anyone noticing.
-        n_refused = sum(refused.values())
-        if n_refused:
-            level = logging.WARNING if n_refused == predicted else logging.INFO
+        # without anyone noticing. A family is DARK when it was attempted and not one
+        # prediction came back usable — refused or raised. Zero signals from usable
+        # predictions is a quiet market, not an outage, and is not warned about.
+        for family, h in sorted(health.items()):
+            failed = h["refused"] + h["raised"]
+            if not failed:
+                continue
+            dark = h["tradeable"] == 0
             logger.log(
-                level,
-                "%d of %d predictions refused%s: %s",
-                n_refused,
-                predicted,
-                " (EVERY prediction — this cycle is dark)" if level == logging.WARNING else "",
-                dict(refused),
+                logging.WARNING if dark else logging.INFO,
+                "%s: %d of %d predictions failed (%d refused %s, %d raised)%s",
+                family,
+                failed,
+                h["attempted"],
+                h["refused"],
+                dict(reasons[family]),
+                h["raised"],
+                f" — every {family} prediction failed, {family} is dark" if dark else "",
             )
+        n_refused = sum(h["refused"] for h in health.values())
+        n_raised = sum(h["raised"] for h in health.values())
 
         # Update state
         self._state["last_scan"] = datetime.now(UTC).isoformat()
@@ -273,6 +290,7 @@ class ForecastExPaperTrader:
             "forecasts_fetched": n_fetched,
             "signals": len(signals),
             "refused": n_refused,
+            "errored": n_raised,
         }
 
     def _display_results(

@@ -458,14 +458,14 @@ class WeatherPredictionModel(PredictionModel):
         self,
         contract_id: str,
         metadata: ContractMetadata,
-        *,
-        contract_geometry: str = "partition",
         **context: Any,
     ) -> dict[str, Any]:
         """Produce full prediction with confidence and details.
 
-        `contract_geometry` says WHICH EVENT a temperature contract settles on, because
-        the answer is a property of the venue, not of the ticker:
+        `metadata.extra["contract_geometry"]` says WHICH EVENT a temperature contract
+        settles on, because the answer is a property of the venue, not of the ticker. It is
+        stamped where the contract is minted (a threshold venue's scanner), so no caller
+        has to remember a keyword, and an absent stamp means a Kalshi partition:
 
             "partition"  (default) Kalshi. The event's strikes partition the integer
                          temperatures and `probability` is this contract's CELL mass;
@@ -476,7 +476,8 @@ class WeatherPredictionModel(PredictionModel):
                          emitted for a `T` leg before the partition change, but NOT
                          floored at [0.01, 0.99]: at the extremes it now says 0.0003
                          where the old output said 0.01. The caller asserts the venue
-                         settles on that event; the model cannot check it.
+                         settles on that event; the model cannot check it. Refuses
+                         (`probability_out_of_range`) a value outside [0, 1].
 
         Anything else refuses (`unknown_contract_geometry`). Precipitation, snowfall and
         wind contracts are threshold sub-models either way.
@@ -498,6 +499,7 @@ class WeatherPredictionModel(PredictionModel):
         threshold = metadata.extra.get("threshold")
         contract_type = metadata.contract_type
 
+        contract_geometry = metadata.extra.get("contract_geometry", "partition")
         if contract_geometry not in ("partition", "threshold"):
             return self._no_prediction("unknown_contract_geometry")
 
@@ -636,6 +638,16 @@ class WeatherPredictionModel(PredictionModel):
             # venue, so the partition below does not apply — and without this branch a
             # caller that never registers a ladder (there is no partition to register)
             # got `cell_unplaceable` for every temperature contract, silently.
+            # The partition path refuses a bad survival pair; this value needs the same
+            # check, because nothing upstream clamps it: `_canonical_probability` is a raw
+            # convex blend, in [0, 1] only while every component is. (NaN fails `<=`.)
+            if not 0.0 <= probability <= 1.0:
+                logger.warning(
+                    "weather: threshold probability %r outside [0, 1] for %s",
+                    probability,
+                    contract_id,
+                )
+                return self._no_prediction("probability_out_of_range")
             return self._assemble_prediction(
                 probability=probability,
                 sigma=sigma,
