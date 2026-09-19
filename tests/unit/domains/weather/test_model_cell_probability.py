@@ -172,3 +172,55 @@ class TestTheTradeableClampDoesNotLeakIntoTheDistribution:
         probs = sorted(p["probability"] for p in out)
         assert min(probs) >= 0.01, f"the tradeable floor was removed wholesale: {probs}"
         assert max(probs) <= 0.99, f"the tradeable ceiling was removed wholesale: {probs}"
+
+
+def _predict_with_survival(model, monkeypatch, table: dict[float, float]) -> dict:
+    """Drive `predict_full` for `B72.5` (cuts 71.5 / 73.5) with the survival values given."""
+
+    def _pooled(self, **kw):
+        # The strike's own survival value (model.py, the W-c seam) is overwritten by the
+        # cell path; None is the real function's "not registered" answer. The two CUTS are
+        # strict: a KeyError means the seam is not the one the cell reads.
+        if kw["threshold"] == 72.5:
+            return None
+        return table[kw["threshold"]]
+
+    monkeypatch.setattr(WeatherPredictionModel, "_coherent_ladder_probability", _pooled)
+    ticker = f"{EVENT}-B72.5"
+    meta = WeatherContractParser().parse(ticker)
+    assert meta is not None
+    return model.predict_full(ticker, meta, forecast_high_f=FORECAST_F)
+
+
+@pytest.mark.parametrize(
+    ("s_lo", "s_hi"),
+    [
+        pytest.param(1.2, 1.1, id="both-above-one"),
+        pytest.param(1.3, 0.9, id="one-above-one"),
+        pytest.param(-0.05, -0.2, id="both-below-zero"),
+    ],
+)
+def test_a_survival_outside_zero_one_refuses(model, monkeypatch, s_lo, s_hi):
+    """`S(71.5)=1.2, S(73.5)=1.1` is non-increasing and finite, so both guards before the
+    difference pass it, and `s_lo - s_hi` publishes a plausible 0.1 for a cell whose inputs
+    are not probabilities. `clamp=False` removed ALL bounds on the pooled ladder, not just
+    the [0.01, 0.99] floor; only `_canonical_probability` clamping upstream keeps this from
+    happening today — an invariant the cell path relied on and never asserted."""
+    out = _predict_with_survival(model, monkeypatch, {71.5: s_lo, 73.5: s_hi})
+    assert out.get("skip_reason") == "survival_out_of_range", out
+    assert out.get("should_trade") is False
+
+
+def test_an_in_range_survival_pair_still_prices(model, monkeypatch):
+    """The control, through the same seam: legal endpoints give the plain difference. It
+    passes on the unguarded code too, which is what proves the harness reaches the cell."""
+    out = _predict_with_survival(model, monkeypatch, {71.5: 0.7, 73.5: 0.4})
+    assert out.get("skip_reason") is None, out
+    assert out["probability"] == pytest.approx(0.3, abs=1e-12)
+
+
+def test_a_non_finite_survival_refuses(model, monkeypatch):
+    """The sibling guard, never pinned by name: NaN passes every `<`/`<=` comparison as
+    False, so it would slip through the monotone check and the range check alike."""
+    out = _predict_with_survival(model, monkeypatch, {71.5: float("nan"), 73.5: 0.4})
+    assert out.get("skip_reason") == "non_finite_survival", out

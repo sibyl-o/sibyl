@@ -740,7 +740,25 @@ class WeatherPredictionModel(PredictionModel):
                 s_hi,
             )
             return self._no_prediction("non_finite_survival")
-        probability = max(0.0, min(1.0, s_lo - s_hi))
+        # `clamp=False` removed ALL bounds on the pooled ladder, not only the [0.01, 0.99]
+        # floor. `S(71.5)=1.2, S(73.5)=1.1` is non-increasing and finite, so both guards
+        # above pass it, and the difference publishes a plausible 0.1 computed from two
+        # numbers that are not probabilities. Only `_canonical_probability` clamping
+        # upstream prevents that today; this states the invariant instead of inheriting it.
+        if not (0.0 <= s_lo <= 1.0 and 0.0 <= s_hi <= 1.0):
+            logger.warning(
+                "weather: survival outside [0, 1] for %s (S(%s)=%r, S(%s)=%r)",
+                contract_id,
+                lo_cut,
+                s_lo,
+                hi_cut,
+                s_hi,
+            )
+            return self._no_prediction("survival_out_of_range")
+        # Both endpoints are in [0, 1] and `s_lo >= s_hi - 1e-9`, so the difference is in
+        # [-1e-9, 1]: `max` absorbs only the monotone guard's float tolerance. It is not a
+        # clamp — there is nothing left above 1 or meaningfully below 0 for it to hide.
+        probability = max(0.0, s_lo - s_hi)
 
         # NOTE: no `_safe_clamp` here. The cell probability above is already bounded to
         # [0, 1] and must NOT be floored at 0.01 — see the comment there. Re-clamping
