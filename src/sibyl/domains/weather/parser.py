@@ -225,12 +225,13 @@ def cell_cut_points(
     # Which end each tail caps. With one tail it is decided by where the tail sits
     # relative to the intervals, not by its letter: 139 of 360 real events carry a single
     # T leg, and reading it as the wrong end truncates the distribution silently.
+    lo_tail: float | None
+    hi_tail: float | None
     if len(tails) == 2:
         lo_tail, hi_tail = tails[0], tails[1]
-    elif len(tails) == 1:
-        lo_tail, hi_tail = (tails[0], None) if tails[0] < cells[0] else (None, tails[0])
     else:
-        lo_tail = hi_tail = None
+        # Exactly one: zero tails and three-or-more were both refused above.
+        lo_tail, hi_tail = (tails[0], None) if tails[0] < cells[0] else (None, tails[0])
 
     # ADJACENCY IS EXACT, not merely ordered. `T70` (less, cap 70) sits against `B70.5`
     # ([70,71]), so the bottom tail's strike IS the first cell's floor; `T77` (greater,
