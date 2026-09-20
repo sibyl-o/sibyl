@@ -45,18 +45,76 @@ def _det(ticker="KXHIGHCHI-26SEP16-T71", **over) -> VenueDetermination:
     return VenueDetermination(**base)  # type: ignore[arg-type]
 
 
+def _column_index(query: str) -> dict[str, int]:
+    """``{column_name: position}`` parsed from the INSERT's own column list.
+
+    The store binds parameters POSITIONALLY, so every assertion about "which value
+    landed in which column" is really an assertion about an index. Hard-coding those
+    indexes makes the tests agree with whatever the code does after a column is
+    inserted in the middle — the fixture defends the bug. Reading the order out of
+    the SQL under test keeps the mapping honest.
+    """
+    columns = query[query.index("(") + 1 : query.index(")")]
+    names = [c.strip() for c in columns.split(",") if c.strip()]
+    return {name: i for i, name in enumerate(names)}
+
+
 class TestAppendOnly:
     def test_insert_carries_the_venue_fields_verbatim(self):
         db = _FakeDb()
         assert DeterminationStore(db).record(_det(), domain="weather") is True
         query, params = db.calls[0]
         assert query.strip().upper().startswith("INSERT INTO VENUE_DETERMINATION")
-        # (determination_id, venue_ticker, venue_result, venue_status, ...)
-        assert params[1] == "KXHIGHCHI-26SEP16-T71"
-        assert params[2] == "no"
-        assert params[3] == "finalized"
-        assert params[10] == "weather"  # domain — ours, labelled
-        assert params[11] == "confirmed"  # attachment
+        # Positional params, so read the column order out of the SQL instead of
+        # hard-coding indexes: adding a column shifts every index after it, and a
+        # silently shifted index is how a verdict ends up in the scalar's column.
+        at = _column_index(query)
+        assert params[at["venue_ticker"]] == "KXHIGHCHI-26SEP16-T71"
+        assert params[at["venue_result"]] == "no"
+        assert params[at["venue_status"]] == "finalized"
+        assert params[at["domain"]] == "weather"  # ours, labelled
+        assert params[at["attachment"]] == "confirmed"
+
+    def test_insert_carries_the_venue_scalar_in_its_own_column(self):
+        db = _FakeDb()
+        det = _det(venue_expiration_value="77583.15")
+        assert DeterminationStore(db).record(det, domain="crypto") is True
+        query, params = db.calls[0]
+        at = _column_index(query)
+        assert params[at["venue_expiration_value"]] == "77583.15"
+        # The verdict and the scalar are DIFFERENT columns. One placeholder out of
+        # place puts each where the other belongs, and the INSERT still succeeds.
+        assert params[at["venue_result"]] == "no"
+
+    def test_a_null_scalar_is_still_inserted_not_dropped(self):
+        db = _FakeDb()
+        assert DeterminationStore(db).record(_det(), domain="weather") is True
+        query, params = db.calls[0]
+        at = _column_index(query)
+        assert params[at["venue_expiration_value"]] is None
+        # A missing scalar must not suppress the row — the verdict is the evidence.
+        assert params[at["venue_result"]] == "no"
+
+    def test_every_column_has_exactly_one_placeholder_and_one_param(self):
+        db = _FakeDb()
+        DeterminationStore(db).record(_det(), domain="weather")
+        query, params = db.calls[0]
+        n_columns = len(_column_index(query))
+        n_placeholders = query[query.upper().index("VALUES") :].count("%s")
+        assert n_columns == n_placeholders == len(params)
+
+    def test_migration_070_adds_the_scalar_column_additively(self):
+        path = REPO / "migrations" / "versions" / "070_venue_determination_expiration_value.py"
+        source = path.read_text()
+        upper = source.upper()
+        assert "ADD COLUMN IF NOT EXISTS VENUE_EXPIRATION_VALUE TEXT" in upper
+        assert 'revision: str = "070"' in source
+        assert 'down_revision: str | None = "069"' in source
+        # TEXT, because a parsed number is a number we computed. Storing it as one
+        # would make the column a reading rather than a transcription.
+        assert "NUMERIC" not in upper and "DOUBLE PRECISION" not in upper
+        # 069's append-only trigger is not touched by 070.
+        assert "DROP TRIGGER" not in upper
 
     def test_sql_contains_no_update_and_no_upsert(self):
         db = _FakeDb()
@@ -72,7 +130,8 @@ class TestAppendOnly:
         store.record(_det(venue_result="no"), domain="weather")
         store.record(_det(venue_result="yes"), domain="weather")
         assert len(db.calls) == 2
-        assert {call[1][2] for call in db.calls} == {"no", "yes"}
+        at = _column_index(db.calls[0][0])["venue_result"]
+        assert {call[1][at] for call in db.calls} == {"no", "yes"}
 
     def test_migration_069_installs_a_database_level_append_only_trigger(self):
         source = (

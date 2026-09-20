@@ -1,7 +1,7 @@
 """Transcribe Kalshi's own settlement determination. Nothing of ours in between.
 
 ADR-031 §1.0. This module is the DECODE PATH for the independent realize leg, and
-its entire job is to move three strings from the venue's JSON into a dataclass
+its entire job is to move four strings from the venue's JSON into a dataclass
 without interpreting any of them.
 
 WHY IT LOOKS DELIBERATELY STUPID
@@ -33,6 +33,24 @@ Concretely, what is NOT done here:
   being silently dropped on the way in
 * no strike geometry, no side convention, no ticker→event resolution, no contract
   model, no ledger lookup
+* no ``float()`` of ``expiration_value`` — see below
+
+THE FOURTH FIELD: ``expiration_value``
+--------------------------------------
+The venue publishes the SCALAR it settled on, per market, beside the verdict. Live
+probes 2026-09-20 (unauthenticated GET of ``/trade-api/v2/markets/{ticker}``):
+
+* ``KXBTC-26AUG2909-B69750`` → ``expiration_value='77583.15'``, ``result='no'``
+* ``KXHIGHCHI-26SEP16-T78`` → ``expiration_value='75.00'``, ``result='no'``
+* three ``status='active'`` markets → ``expiration_value=''``
+
+It arrives as a STRING and is stored as one. ``float("77583.15")`` is a number we
+computed; the point of this module is that the stored value is the venue's own
+bytes. The reader parses, and owns whatever that parse gets wrong.
+
+It is also NOT part of :attr:`VenueDetermination.is_usable`. Usability is a claim
+about the VERDICT — a market can settle with an empty scalar, and refusing such a
+capture would drop the venue's genuine verdict over a field nothing reads yet.
 
 ATTACHMENT IS PART OF THE CLAIM
 -------------------------------
@@ -107,6 +125,10 @@ class VenueDetermination:
     http_status: int | None = None
     fetch_error: str | None = None
     venue: str = VENUE
+    #: The venue's ``expiration_value`` — the scalar it says it settled on — as the
+    #: string it arrived as. Defaulted so that constructing a determination without
+    #: it stays legal; every code path in this module passes it explicitly.
+    venue_expiration_value: str | None = None
 
     @property
     def attachment(self) -> str:
@@ -129,6 +151,11 @@ class VenueDetermination:
         actually populated. Deliberately does NOT decide whether the result string
         is meaningful — that reading belongs to the check, which refuses anything
         other than exactly ``yes`` or ``no``.
+
+        ``venue_expiration_value`` is deliberately NOT required: usability is a
+        claim about the verdict, and a market can carry a verdict with an empty
+        scalar. Requiring it would discard the venue's genuine verdict over a
+        field nothing reads yet.
         """
         return (
             self.fetch_error is None
@@ -137,32 +164,42 @@ class VenueDetermination:
         )
 
 
-def _transcribe(raw: object) -> tuple[str | None, str | None, str | None, str | None]:
-    """``(venue_ticker, venue_result, venue_status, anomaly)`` from a decoded body.
+#: The venue keys copied out, in order. ``expiration_value`` (the scalar the venue
+#: settled on) joined 2026-09-20; it is transcribed exactly like the other three —
+#: string in, string out, no ``float()``.
+TRANSCRIBED_KEYS: tuple[str, ...] = ("ticker", "result", "status", "expiration_value")
+
+
+def _transcribe(raw: object) -> tuple[dict[str, str | None], str | None]:
+    """``({key: value}, anomaly)`` from a decoded body, for each of ``TRANSCRIBED_KEYS``.
 
     A string field is copied out as-is. A non-string one (the venue shipping a
     number or an object where a string was documented) is NOT coerced: it is left
     NULL and named in ``anomaly``, because a coerced value is a value we computed.
+
+    Returns a MAPPING rather than a positional tuple so that adding a key cannot
+    silently shift an existing field into the wrong column.
     """
+    absent: dict[str, str | None] = dict.fromkeys(TRANSCRIBED_KEYS)
     if not isinstance(raw, dict):
-        return None, None, None, f"response body is {type(raw).__name__}, not an object"
+        return absent, f"response body is {type(raw).__name__}, not an object"
     market = raw.get("market")
     if not isinstance(market, dict):
-        return None, None, None, "response carried no `market` object"
+        return absent, "response carried no `market` object"
 
-    out: list[str | None] = []
+    out: dict[str, str | None] = {}
     anomalies: list[str] = []
-    for key in ("ticker", "result", "status"):
+    for key in TRANSCRIBED_KEYS:
         if key not in market:
-            out.append(None)
+            out[key] = None
             continue
         value = market[key]
         if isinstance(value, str):
-            out.append(value)
+            out[key] = value
         else:
-            out.append(None)
+            out[key] = None
             anomalies.append(f"`{key}` is {type(value).__name__}, not a string")
-    return out[0], out[1], out[2], ("; ".join(anomalies) or None)
+    return out, ("; ".join(anomalies) or None)
 
 
 def fetch_determination(
@@ -212,12 +249,13 @@ def fetch_determination(
             error = f"undecodable body: {type(exc).__name__}"
             break
 
-        venue_ticker, venue_result, venue_status, anomaly = _transcribe(body)
+        fields, anomaly = _transcribe(body)
         return VenueDetermination(
             requested_ticker=requested_ticker,
-            venue_ticker=venue_ticker,
-            venue_result=venue_result,
-            venue_status=venue_status,
+            venue_ticker=fields["ticker"],
+            venue_result=fields["result"],
+            venue_status=fields["status"],
+            venue_expiration_value=fields["expiration_value"],
             fetched_at=datetime.now(UTC),
             source_url=url,
             http_status=status,
@@ -229,6 +267,7 @@ def fetch_determination(
         venue_ticker=None,
         venue_result=None,
         venue_status=None,
+        venue_expiration_value=None,
         fetched_at=datetime.now(UTC),
         source_url=url,
         http_status=status,
@@ -271,6 +310,7 @@ def fetch_determinations(
                 venue_ticker=None,
                 venue_result=None,
                 venue_status=None,
+                venue_expiration_value=None,
                 fetched_at=now,
                 source_url=PUBLIC_MARKET_URL.format(ticker=ticker),
                 http_status=None,
