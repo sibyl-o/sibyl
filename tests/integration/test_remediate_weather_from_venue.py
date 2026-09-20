@@ -19,8 +19,12 @@ The third is the strongest, and it is still not a locality proof. "localhost" is
 endpoint — `ssh -L 5432:localhost:5432 gmk` looks local — and `_test` is a naming
 convention, not a lifecycle guarantee. What emptiness actually buys is this: a database
 with no weather rows has nothing for `--apply` to destroy, so a tunnel to a FULL ledger is
-refused while a tunnel to an empty one is admitted and harmless. It refuses the dangerous
-case, not every wrong case. An earlier revision of this file admitted any local database
+refused while a tunnel to an empty one is admitted. It refuses the DESTRUCTIVE case, not
+every wrong case — and "admitted" is not "harmless": this suite then writes `KXTEST` rows
+into that database's append-only `venue_determination`, which the ADR-031 trigger makes
+undeletable. Fabricated venue evidence (`venue='kalshi'`, invented verdicts,
+`source_url='https://example.invalid'`) in the one table the script treats as
+authoritative, forever. Point this suite only at a database you can throw away. An earlier revision of this file admitted any local database
 when `CI=true`; that is how a suite meant to guard a destructive script came to be the
 thing pointing it at production (panel round 2, 7/7).
 
@@ -117,10 +121,14 @@ def _vet(database: Any) -> None:
     # an empty one passes, and has nothing to lose (see the module docstring).
     #
     # Its scope is the script's destructible surface in `alpha_event_ledger`, and slightly
-    # wider: it counts backtest and unsettled weather rows the script will not write. It
-    # does NOT cover `venue_determination` or `model_registry`, which this SUITE writes
-    # even though the script does not. If the script ever writes another domain or table,
-    # this query must grow with it.
+    # wider: it counts backtest and unsettled weather rows the script will not write.
+    #
+    # It does NOT cover `venue_determination`, and that is a real gap rather than a scoping
+    # choice: this SUITE writes that table on every seed, and so does the SCRIPT under
+    # `--capture-missing --apply` (`_capture_missing` -> `DeterminationStore.record_many`).
+    # No test passes that flag today, so the gap is latent — but an earlier revision of this
+    # comment asserted the script never writes it, which was simply false. Extend this query
+    # to `venue_determination` before any `--capture-missing` test is added.
     stray = database.fetch_one(
         "SELECT count(*) FROM alpha_event_ledger WHERE domain = %s AND contract_id NOT LIKE %s",
         (DOMAIN, f"{SEED_PREFIX}%"),
@@ -222,6 +230,7 @@ def seeded(db: Any) -> Any:
             http_status: int = 200,
             fetch_error: str | None = None,
             venue_status: str = "finalized",
+            fetched_at: Any = SETTLED_AT,
         ) -> None:
             db.execute(
                 """
@@ -239,7 +248,7 @@ def seeded(db: Any) -> Any:
                     DOMAIN,
                     venue_result,
                     venue_status,
-                    SETTLED_AT,
+                    fetched_at,
                     http_status,
                     fetch_error,
                     attachment,
@@ -301,8 +310,11 @@ def _run(*argv: str) -> int:
     re-checking the old object is guaranteed to tell you nothing (panel round 4, 6/7).
 
     So this builds the target the same way `main()` will, one line before it does, and
-    vets THAT. The remaining window is the microseconds between the two `from_env()`
-    calls, and nothing in this process runs in it.
+    vets THAT. What remains is the gap between the two `from_env()` calls — `probe.close()`
+    and `_mod()` do run in it, so it is not empty; what it contains is nothing that mutates
+    `os.environ`, and no other thread or process in this test can. What NO config re-read
+    can close is the endpoint moving underneath the string `localhost` (a tunnel dying and
+    being replaced), which is why the emptiness check, not the host name, is load-bearing.
     """
     assert _VETTED is not None, "_run() outside the `db` fixture: the setup vet never ran"
     from sibyl.db import SibylDatabase
@@ -394,10 +406,11 @@ def test_a_dry_run_changes_nothing(seeded: Any) -> None:
 def test_a_capture_the_venue_has_not_finalized_does_not_correct(seeded: Any) -> None:
     """`main()` gates on `venue_status == "finalized"`, and nothing pinned it.
 
-    Every usable seed took the factory default `"finalized"`, and the only overrides pass
-    `venue_status=""` together with `venue_result=None` — which returns one branch earlier,
-    at `no_usable_determination`. So the three-line gate could be DELETED and all 19 cases
-    still passed (panel round 4, named by three legs).
+    Before this test every usable seed took the factory default `"finalized"`, and the only
+    overrides paired `venue_status=""` with `venue_result=None` — which returns one branch
+    earlier, at `no_usable_determination`. So the three-line gate could be DELETED and all
+    19 cases still passed (panel round 4, named by three legs). This test is the seed that
+    was missing: a usable binary verdict the venue has NOT finalized.
 
     What that allows is the failure this whole remediation exists to end: a `yes` captured
     while the market was still trading — a live guess, not a determination — rewriting a
@@ -426,6 +439,130 @@ def test_a_null_outcome_is_corrected_not_read_as_agreement(seeded: Any) -> None:
     row = seeded.row(prediction_id)
     assert row["outcome"] is False, f"a NULL outcome was read as agreeing with a venue NO: {row}"
     assert row["settle_reason"] == "venue_determination", row
+
+
+def test_the_newest_capture_wins_not_the_oldest(seeded: Any) -> None:
+    """`_LEDGER_VS_VENUE_SQL` takes `DISTINCT ON ... ORDER BY fetched_at DESC`. Flip it to
+    ASC and all 25 previous cases still passed, because every seed hardcoded one timestamp.
+
+    The verdict cannot tell the orders apart — non-contradictory captures agree by
+    definition. `venue_status` can: a ticker captured once while TRADING and again once
+    FINALIZED has the stale row win under ASC, the finalized gate declines it, and the row
+    is filed under `not_finalized:trading` and never corrected. A decline-path failure,
+    which is why a suite that only asserts on written rows could not see it.
+    """
+    prediction_id, contract_id = seeded.ledger("NEWESTWINS", outcome=False)
+    seeded.determination(
+        contract_id,
+        venue_result="yes",
+        venue_status="trading",
+        fetched_at=SETTLED_AT - timedelta(hours=6),
+    )
+    seeded.determination(contract_id, venue_result="yes", fetched_at=SETTLED_AT)
+
+    _run("--apply")
+    row = seeded.row(prediction_id)
+    assert row["outcome"] is True, f"the stale trading capture outvoted the finalized one: {row}"
+    assert row["settle_reason"] == "venue_determination", row
+
+
+@pytest.mark.parametrize(
+    ("verdict", "why"),
+    [
+        pytest.param("void", "a usable answer that is not a verdict", id="void"),
+        pytest.param("pending", "the venue has not decided", id="pending"),
+    ],
+)
+def test_a_usable_answer_that_is_not_a_verdict_decides_nothing(
+    seeded: Any, verdict: str, why: str
+) -> None:
+    """`_USABLE` deliberately does NOT read the verdict — that is `_BINARY_VERDICT`'s job,
+    and the split is the subject of the longest comment in the script.
+
+    No seed had ever used a usable non-binary answer, so widening `_BINARY_VERDICT` to
+    `IN ('yes','no','void')` passed all 25. Under that mutation `venue_outcome` is
+    `('void' == 'yes')` = False, so every row on the ticker is "corrected" to NO and
+    stamped `venue_determination` on the strength of a voided market — and an owned
+    quarantine over it is released, returning an unresolved outcome to scoring.
+    """
+    prediction_id, contract_id = seeded.ledger(
+        "NOTAVERDICT", outcome=True, quarantined=True, quarantine_reason=OWNED_GEOMETRY_REASON
+    )
+    seeded.determination(contract_id, venue_result=verdict)
+
+    _run("--apply")
+    row = seeded.row(prediction_id)
+    assert row["outcome"] is True, f"corrected from {verdict!r} — {why}: {row}"
+    assert row["settle_reason"] is None, row
+    assert row["quarantined"] is True, f"released on {verdict!r}, which settles nothing: {row}"
+
+
+def test_a_verdict_the_venue_shouted_still_counts(seeded: Any) -> None:
+    """`_BINARY_VERDICT` case-folds. The retry test seeds `yes, yes, YES`, so its two
+    lowercase rows keep matching even with `lower()` removed — the mutation survives there.
+
+    A ticker whose ONLY capture is `YES` is the case that exposes it: without the fold it
+    matches no verdict, the row silently becomes `no_usable_determination`, and the venue's
+    own answer is invisible. That is the scenario the comment on `_BINARY_VERDICT` names.
+    """
+    prediction_id, contract_id = seeded.ledger("SHOUTED", outcome=False)
+    seeded.determination(contract_id, venue_result="YES")
+
+    _run("--apply")
+    row = seeded.row(prediction_id)
+    assert row["outcome"] is True, f"an uppercase YES was not read as a verdict: {row}"
+    assert row["settle_reason"] == "venue_determination", row
+
+
+def test_contradictory_evidence_does_not_correct_either(seeded: Any) -> None:
+    """The sibling of `test_contradictory_determinations_resolve_nothing`, which pins only
+    the RELEASE path and the exit code.
+
+    The correction path is guarded by a separate `continue` in `main()` — replace it with
+    `pass` and exit 2 is unchanged (`contradictory` is still non-empty) and release is
+    unchanged (`_RELEASE_WHERE` keeps its `NOT EXISTS`), so that test stays green while
+    `DISTINCT ON` silently picks a winner and rewrites a settled outcome from disputed
+    evidence. `outcome=None` so `already_agrees` cannot mask it either way.
+    """
+    prediction_id, contract_id = seeded.ledger("CONTRACORRECT", outcome=None)
+    seeded.determination(contract_id, venue_result="yes")
+    seeded.determination(contract_id, venue_result="no")
+
+    _run("--apply")
+    row = seeded.row(prediction_id)
+    assert row["outcome"] is None, f"picked a winner from contradictory captures: {row}"
+    assert row["settle_reason"] is None, row
+
+
+def test_an_empty_weather_ledger_is_BROKEN_not_clean(seeded: Any) -> None:
+    """`if not rows: return 1`. Change it to `return 0` and all 25 passed, because every
+    test seeds at least one settled row.
+
+    The distinction is the script's whole reason for existing: "could not measure" must not
+    render as "nothing to correct". A wrong `DB_NAME`, a dropped domain scope or a bad
+    filter all produce zero rows, and an operator reading exit 0 would take that as a clean
+    ledger. `seeded` deliberately seeds nothing here.
+    """
+    assert _run("--apply") == 1, "an empty weather ledger reported a clean run"
+
+
+def test_capture_missing_does_not_re_ask_about_a_404(seeded: Any, capsys: Any) -> None:
+    """The dry-run half of `--capture-missing` needs no network: it is `len(fetch_all(
+    _UNCAPTURED_SQL, ...))` and a print. Only the `--apply` half reaches Kalshi.
+
+    So `_UNCAPTURED_SQL` is testable, and its second `NOT EXISTS` — skip tickers the venue
+    already answered 404 for — is exactly "the loop this script exists to break" per
+    `_capture_missing`'s own docstring. Dropping that clause survived all 25 tests.
+    """
+    _, uncaptured = seeded.ledger("NEVERASKED", outcome=True)  # no determination at all
+    _, gone = seeded.ledger("ALREADY404", outcome=True)
+    seeded.determination(gone, venue_result=None, http_status=404, venue_status="")
+    _, answered = seeded.ledger("HASANSWER", outcome=True)
+    seeded.determination(answered, venue_result="yes")
+
+    _run("--capture-missing")  # no --apply: reports, never fetches
+    out = capsys.readouterr().out
+    assert "--capture-missing: 1 contract(s) have no usable determination." in out, out
 
 
 def test_a_second_apply_changes_nothing_more(seeded: Any) -> None:

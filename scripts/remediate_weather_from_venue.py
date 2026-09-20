@@ -16,7 +16,11 @@ defines, replicated here as SQL because this reads the table directly:
     attachment = 'confirmed'        the venue echoed back BYTE-IDENTICALLY the ticker we
                                     asked with -- a response about a differently-spelled
                                     market is a genuine record of the WRONG market
-    venue_result IN ('yes','no')    a finalized, binary verdict
+    venue_result non-empty          the venue said SOMETHING about this market
+
+Reading that answer as a verdict is a SEPARATE predicate, `_BINARY_VERDICT`, applied only
+where a verdict is consumed. Listing `venue_result IN ('yes','no')` here as part of
+usability is the exact folding this script already had to undo -- see `_USABLE`.
 
 The attachment condition is not defensive padding. ADR-031 §1.0 names it explicitly:
 "Attachment, not just fields -- `get_settlement(contract.ticker)` captures the venue's
@@ -38,19 +42,22 @@ under their own heading for an operator to resolve.
 
 WHAT MAY BE QUARANTINED
 ------------------------
-Only rows the venue itself has disclaimed: it answered ``404`` for that ticker, so the
-latest captured lookup found no such market. That is not a permanent fact -- a 404 can be
-followed by a finalized answer, and the un-quarantine path exists because it is -- but it
-is the venue's own statement rather than our inference. "We hold no capture" is NOT that
-proof -- it is evidence that nobody asked. An earlier revision made that mistake and
-quarantined 2,447 rows on it; probing 40 of the 602 affected contracts found 31 still
-finalized and fetchable (August 20/20, July 11/20). Roughly 60% of what was excluded from
-scoring was recoverable at the time it was excluded.
+Only rows the venue itself has disclaimed: some capture of that ticker came back ``404``,
+and no usable determination exists now. Not "the latest lookup" -- ``_PROVEN_GONE_SQL``
+does not order the captures, so a 404 followed by a timeout matches too. And not a
+permanent fact: a 404 can be followed by a finalized answer, which is why the
+un-quarantine path exists. It is the venue's own statement rather than our inference.
+"We hold no capture" is NOT that proof -- it is evidence that nobody asked. An earlier
+revision made that mistake and quarantined 2,447 rows on it; probing 40 of the 602
+affected contracts found 31 still finalized and fetchable (August 20/20, July 11/20).
+Roughly 60% of what was excluded from scoring was recoverable at the time it was excluded.
 
 ``--capture-missing`` therefore exists: ask the venue about the uncaptured settled
 contracts — excluding the ones it has already answered 404 for — record what comes back,
-and let the evidence decide. A row is also UN-quarantined once a usable determination
-arrives for it, so a transient failure cannot become a permanent exclusion.
+and let the evidence decide. A row is also UN-quarantined once the venue's answer is a
+usable BINARY verdict, uncontradicted by another capture, over a settled non-backtest row
+quarantined under a reason this script owns -- so a transient failure cannot become a
+permanent exclusion. A usable but non-binary answer (`void`, `pending`) does not release.
 
 Usage::
 
@@ -61,7 +68,10 @@ Usage::
 
 Exit codes::
 
-    0  ran; the ledger agrees with every usable determination
+    0  ran; nothing left to correct and no contradiction needs a human. NOT "the ledger
+       agrees with every usable determination": a usable, binary capture the venue has not
+       FINALIZED is counted under `not_finalized:` and skipped, so a real disagreement can
+       sit behind an exit 0 until the venue settles it. Re-run after it does.
     2  ran; found rows to correct, or contradictory captures needing resolution
     1  BROKEN -- could not measure
 """
@@ -247,8 +257,9 @@ _PROVEN_GONE_SQL = f"""
 # so an unsettled or backtest row quarantined under an owned reason was counted stuck and
 # was structurally unreleasable -- BROKEN (exit 1) on every later run, unclearable.
 #
-# A comment saying "these must match" is what failed. Sharing the text makes the next
-# divergence unwritable, which is the only form of this fix that survives the next edit.
+# A comment saying "these must match" is what failed. Sharing the text makes drift INSIDE
+# this fragment unwritable -- either query can still add a predicate of its own, so that is
+# a narrower guarantee than "they cannot diverge", but it is the part that actually broke.
 _RELEASE_WHERE = f"""
       l.domain = %s
       AND l.settled_at IS NOT NULL
@@ -288,15 +299,22 @@ _CORRECT_SQL = """
     SET outcome = %s, settle_reason = 'venue_determination'
     WHERE prediction_id = %s
 """
-# "no newer usable determination", not "never": a 404 followed by a finalized answer is a
-# real venue sequence, and `test_a_404_with_a_later_usable_answer_is_not_gone` pins it. The
-# reason must not assert a permanent fact the evidence cannot carry -- that is #2284's own
-# complaint, and the release path exists precisely because this can be overturned.
+# Neither "never" nor "latest". `_PROVEN_GONE_SQL` proves exactly two things: SOME capture
+# returned 404, and no usable determination exists right now. It does not order the captures,
+# so a 404 followed by a timeout still matches -- "the latest lookup" would be a claim the
+# evidence cannot carry, which is #2284's own complaint one level up. A 404 followed by a
+# finalized answer IS a real venue sequence (`test_a_404_with_a_later_usable_answer_is_not_gone`),
+# and the release path exists precisely because this can be overturned.
 _QUARANTINE_REASON = (
-    "weather: venue returned HTTP 404 for this ticker — the latest captured lookup found "
-    "no such market and no usable determination exists for it (see #2284)"
+    "weather: venue returned HTTP 404 for this ticker — a captured lookup found no such "
+    "market and no usable determination exists for it (see #2284)"
 )
 
+# `NOT COALESCE(quarantined, FALSE)` here is deliberately REDUNDANT: `_PROVEN_GONE_SQL`
+# already selects only unquarantined rows, so removing it changes no observable behaviour
+# and NO test can pin it (review round 5 named it as a surviving mutation, correctly). It
+# stays as belt-and-braces against a future caller that builds `proven_gone` differently,
+# and it is what makes `rowcount == 1` below the right assertion rather than `<= 1`.
 _QUARANTINE_SQL = """
     UPDATE alpha_event_ledger
     SET quarantined = TRUE, quarantine_reason = %s
@@ -371,7 +389,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--quarantine-proven-gone",
         action="store_true",
-        help="quarantine only rows whose ticker the venue answered 404 for",
+        help="quarantine rows whose ticker the venue answered 404 for, AND restate older "
+        "geometry-era quarantine reasons against that same 404 evidence",
     )
     args = ap.parse_args(argv)
 
