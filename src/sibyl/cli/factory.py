@@ -4367,12 +4367,18 @@ def _make_crypto_settler(price_service):
     YES). Settlement uses Kalshi's AUTHORITATIVE ``result`` — required for
     scalar-bracket (between) contracts, which a single spot-vs-strike test cannot
     resolve. Genuine tails (greater/less) fall back to spot-vs-bound only when
-    Kalshi is unreachable; anything else is skipped if Kalshi can't be read
-    (never self-settled wrongly).
+    Kalshi is unreachable; anything else is skipped if Kalshi can't be read.
 
-    The EXPIRY gate reads the ticker string (``parse_expiry_fields``) — the
-    settlement instant is in the ticker — so a contract the live scan never
-    published still reaches the authoritative Kalshi lookup. The DIRECTION is a
+    That makes it impossible to self-settle on a GUESSED GEOMETRY. It does not
+    make the spot fallback infallible — a bad print from the price service
+    during a Kalshi outage still settles wrongly, and this path has no second
+    source to catch that.
+
+    The EXPIRY gate reads the ticker string (``parse_expiry_fields``), which
+    carries the settlement instant for the dated ticker forms (a generic
+    ``KXBTC-WEEKLY-*`` has none and is skipped), so a contract the live scan
+    never published still reaches the authoritative Kalshi lookup. The
+    DIRECTION is a
     different matter: since #2283 it comes only from the venue's ``strike_type``,
     so the spot fallback runs for a verified ``greater``/``less`` tail and for
     nothing else.

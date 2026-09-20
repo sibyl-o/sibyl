@@ -14,6 +14,16 @@ from sibyl.domains.crypto.bracket_scan import clear_scanned_markets, register_sc
 BETWEEN = "KXBTC-26MAY2017-B73500"
 TAIL = "KXBTC-26MAY2017-T90000"
 
+# A `less` tail whose ticker LABEL and venue bound deliberately DISAGREE.
+#
+# Every other fixture here prints the bound it is registered with (TAIL is
+# `T90000` at `floor_strike=90000`), so the suite could not tell whether the
+# settler reads the venue's geometry or re-reads the ticker string — both give
+# the same number. This one prints 69750 and settles on a cap of 69799.99,
+# mirroring the real `KXBTC-26AUG2909-B69750` / `cap 69799.99` pair.
+LESS_TAIL = "KXBTC-26MAY2017-B69750"
+LESS_TAIL_CAP = 69799.99
+
 
 @pytest.fixture(autouse=True)
 def _clear_cache():
@@ -70,6 +80,53 @@ def test_tail_falls_back_to_spot_when_kalshi_unavailable(monkeypatch):
     price_service.get_prices = MagicMock(return_value=_price_df(95000.0))  # > 90000 strike
     settle = factory._make_crypto_settler(price_service)
     assert settle({TAIL}) == [(TAIL, True)]
+
+
+def test_a_less_tail_settles_on_the_less_inequality(monkeypatch):
+    # The `greater` test above is not enough. Deleting the `less` half of
+    #
+    #     market_yes = spot > strike if direction == "above" else spot < strike
+    #
+    # so that EVERY tail is compared as `greater` left all six of this file's
+    # original tests green: the only spot-path test was itself a `greater`.
+    # That is #2283's defect class through a narrower door — a venue-VERIFIED
+    # `less` tail, settled inverted, whenever Kalshi happens to be unreachable.
+    register_scanned_markets(
+        [{"ticker": LESS_TAIL, "strike_type": "less", "cap_strike": LESS_TAIL_CAP}]
+    )
+    monkeypatch.setattr(factory, "_kalshi_results_sync", lambda cids: dict.fromkeys(cids, None))
+    price_service = MagicMock()
+    # Spot BELOW the cap: a `less` contract settles YES. Under the mutation the
+    # same spot reads as `spot > strike` → False, and the outcome flips.
+    price_service.get_prices = MagicMock(return_value=_price_df(60000.0))
+    assert factory._make_crypto_settler(price_service)({LESS_TAIL}) == [(LESS_TAIL, True)]
+
+
+def test_a_less_tail_settles_no_above_its_cap(monkeypatch):
+    # The other side of the same inequality, so the test above cannot be passed
+    # by a constant.
+    register_scanned_markets(
+        [{"ticker": LESS_TAIL, "strike_type": "less", "cap_strike": LESS_TAIL_CAP}]
+    )
+    monkeypatch.setattr(factory, "_kalshi_results_sync", lambda cids: dict.fromkeys(cids, None))
+    price_service = MagicMock()
+    price_service.get_prices = MagicMock(return_value=_price_df(80000.0))  # above the cap
+    assert factory._make_crypto_settler(price_service)({LESS_TAIL}) == [(LESS_TAIL, False)]
+
+
+def test_the_tail_settles_on_the_venue_bound_not_the_ticker_label(monkeypatch):
+    # `LESS_TAIL` prints 69750 and is capped at 69799.99. A spot BETWEEN the two
+    # separates "read the venue" from "re-read the string": it is above the
+    # label (so a label-reader says NO) and below the cap (so the venue says
+    # YES). Without a fixture where the two disagree, the suite cannot tell
+    # which one the settler believes.
+    register_scanned_markets(
+        [{"ticker": LESS_TAIL, "strike_type": "less", "cap_strike": LESS_TAIL_CAP}]
+    )
+    monkeypatch.setattr(factory, "_kalshi_results_sync", lambda cids: dict.fromkeys(cids, None))
+    price_service = MagicMock()
+    price_service.get_prices = MagicMock(return_value=_price_df(69775.0))  # label < spot < cap
+    assert factory._make_crypto_settler(price_service)({LESS_TAIL}) == [(LESS_TAIL, True)]
 
 
 def test_unscanned_tail_is_not_self_settled(monkeypatch):

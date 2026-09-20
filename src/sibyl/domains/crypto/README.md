@@ -151,9 +151,9 @@ only from the venue's `strike_type`:
 
 | API call | Returns |
 |----------|---------|
-| `parse_from_market(market)` | `price_above` / `price_below` / `price_between` from `strike_type`; `None` when the market object carries none |
-| `parse(contract_id)` | the same, via the `bracket_scan` cache; `None` for an unscanned contract |
-| `parse_expiry_fields(contract_id)` | a plain dict of ticker-string facts (asset, expiry instant, strike label) — never a direction, never a `ContractMetadata` |
+| `parse_from_market(market)` | `price_above` / `price_below` / `price_between` from `strike_type`; `None` when the market carries no **supported** `strike_type` — absent, null, or a value outside `SUPPORTED_STRIKE_TYPES` such as Kalshi's own `"custom"` |
+| `parse(contract_id)` | the same, via the `bracket_scan` cache; `None` for an unscanned contract **and** for a scanned one whose `strike_type` is unsupported |
+| `parse_expiry_fields(contract_id)` | a plain dict of ticker-string facts (asset, expiry instant, strike label) — never a direction, never a `ContractMetadata`. A `KXBTC-WEEKLY-*` generic ticker has no expiry in its string, so the expiry keys are absent; check before relying on them |
 
 ### Polymarket (PolymarketCryptoParser)
 

@@ -33,8 +33,11 @@ class TestScan:
         mock_client.get_events.return_value = [
             {"event_ticker": "KXBTC-260215"},
         ]
-        # Kalshi's crypto market objects carry strike_type (read live 2026-09-16);
-        # the scanner reads it rather than the ticker letter (#2283).
+        # Every Kalshi crypto market READ LIVE on 2026-09-16 carried a
+        # strike_type; that is a sample, not a guarantee about the endpoint, and
+        # the code treats absence as a refusal either way (see the test below).
+        # What this fixture pins is that the scanner reads the venue's field
+        # rather than the ticker letter (#2283).
         mock_client.get_markets.return_value = [
             {
                 "ticker": "KXBTC-260215-T95000",

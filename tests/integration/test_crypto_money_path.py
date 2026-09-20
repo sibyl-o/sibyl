@@ -9,7 +9,8 @@ Proves the ENTIRE crypto pipeline works with REAL (non-stub) components:
 Unlike test_full_money_path.py which uses StubModel, this test uses
 the REAL CryptoPredictionModel in Black-Scholes baseline mode with
 synthetic OHLCV data. This exercises:
-- Real regex contract parsing (asset, strike, direction extraction)
+- Real contract parsing: asset and strike from the ticker string, DIRECTION
+  from the venue's published ``strike_type`` (never the T/B letter — #2283)
 - Real 160-feature extraction (most features NaN from minimal data)
 - Real BS digital option pricing (N(d2) with Itô drift)
 - Real calibration chain (gracefully degraded — no artifacts)
@@ -45,6 +46,91 @@ from sibyl.risk.risk_manager import RiskManager, RiskManagerConfig
 from sibyl.trading.directional import DirectionalConfig, DirectionalStrategy
 
 pytestmark = [pytest.mark.anyio, pytest.mark.integration]
+
+
+# ---------------------------------------------------------------------------
+# Venue geometry — the money path's precondition since #2283
+# ---------------------------------------------------------------------------
+#
+# Every ticker this file trades, with the ``strike_type`` the VENUE publishes
+# for it. Before #2283 none of this was needed: the parser read the ``T``/``B``
+# letter and guessed a direction, so any invented ticker priced. That guess is a
+# fabrication — the same letter sits on ``greater`` and ``less`` rungs of one
+# live event — and ``parse`` now refuses a contract whose geometry the venue
+# never stated.
+#
+# So this table is not scaffolding to make the tests pass again; it is the
+# precondition production now has. Each entry carries the direction its own
+# test's docstring already assumed, which is the point: the ASSUMPTIONS did not
+# change, only where they are sourced from.
+_VENUE_GEOMETRY: list[dict[str, object]] = [
+    {"ticker": "KXBTC-260430-T95000", "strike_type": "greater", "floor_strike": 95000},
+    {"ticker": "KXBTC-260501-T80000", "strike_type": "greater", "floor_strike": 80000},
+    {"ticker": "KXBTC-260502-T20000", "strike_type": "greater", "floor_strike": 20000},
+    {"ticker": "KXBTC-260503-T200000", "strike_type": "greater", "floor_strike": 200000},
+    {"ticker": "KXBTC-250101-T50000", "strike_type": "greater", "floor_strike": 50000},
+    {"ticker": "KXBTCD-260430-T100000", "strike_type": "greater", "floor_strike": 100000},
+    {"ticker": "KXETH-260430-T5000", "strike_type": "greater", "floor_strike": 5000},
+    {"ticker": "KXBTC-260504-B50000", "strike_type": "less", "cap_strike": 50000},
+    {"ticker": "KXETH-260415-B3000", "strike_type": "less", "cap_strike": 3000},
+]
+
+
+@pytest.fixture(autouse=True)
+def _publish_venue_geometry():
+    """Put the venue's geometry in the scan cache, and take it out again.
+
+    Autouse because the parser is reached from deep inside the trading stack
+    (the model, the strategy, the settler), not only from the tests' own
+    ``parse`` calls — there is no single seam to thread it through.
+    """
+    from sibyl.domains.crypto.bracket_scan import (
+        clear_scanned_markets,
+        register_scanned_markets,
+    )
+
+    clear_scanned_markets()
+    register_scanned_markets(_VENUE_GEOMETRY)
+    yield
+    clear_scanned_markets()
+
+
+def test_the_geometry_table_holds_one_rung_per_event():
+    """Guards the fixture, because getting this wrong fails silently and far away.
+
+    A Kalshi event is a PARTITION — one ``less`` tail, some ``between`` bands,
+    one ``greater`` tail, summing to 1.0. The first draft of ``_VENUE_GEOMETRY``
+    put five overlapping tails under the single event ``KXBTC-260430``. The
+    model switched to its coherent-ladder path, computed
+    ``coherent_prob_sum = 2.5`` for that impossible partition, reported
+    ``coherent_n_violations = 0``, and returned a flat 0.5 for every contract —
+    so five probability assertions failed for a reason with nothing to do with
+    the code under test.
+
+    Registering ONE rung per event is a partial scan, which really happens.
+    Five overlapping tails in one event does not.
+    """
+    events = [str(m["ticker"]).rsplit("-", 1)[0] for m in _VENUE_GEOMETRY]
+    duplicates = {e for e in events if events.count(e) > 1}
+    assert not duplicates, (
+        f"{duplicates} carry more than one rung, so the model prices them as a "
+        f"ladder whose masses do not sum to 1 and degrades to 0.5"
+    )
+
+
+async def test_the_money_path_refuses_a_ticker_the_venue_never_described():
+    """The control: without venue geometry, nothing downstream can price it.
+
+    Every other test in this file registers `_VENUE_GEOMETRY` first, so none of
+    them would notice the refusal being removed. This one asserts the refusal
+    itself — and it is the assertion that was missing when ten tests in this
+    file went on asserting `direction == "above"` from a letter, months after
+    the unit suite had stopped.
+    """
+    from sibyl.domains.crypto.bracket_scan import clear_scanned_markets
+
+    clear_scanned_markets()
+    assert CryptoContractParser().parse("KXBTC-260430-T95000") is None
 
 
 # ---------------------------------------------------------------------------
@@ -253,11 +339,11 @@ class TestCryptoMoneyPath:
     async def test_price_below_contract_inversion(self):
         """Verify price_below contracts correctly invert probability.
 
-        For KXBTC-260430-B50000 (below $50K), with spot at $60K:
+        For KXBTC-260504-B50000 (below $50K), with spot at $60K:
         - BS computes P(above $50K) ≈ high
         - price_below inverts: P(below) = 1 - P(above) ≈ low
         """
-        contract_id = "KXBTC-260430-B50000"
+        contract_id = "KXBTC-260504-B50000"
         trader, pnl, risk_mgr, collector, client, plugin = _build_crypto_stack(
             contract_id=contract_id,
             spot_price=60000.0,
@@ -342,7 +428,7 @@ class TestCryptoMoneyPath:
     async def test_bs_baseline_should_trade_true(self):
         """BS baseline produces should_trade=True with valid data."""
         parser = CryptoContractParser()
-        metadata = parser.parse("KXBTC-260430-T80000")
+        metadata = parser.parse("KXBTC-260501-T80000")
 
         model = CryptoPredictionModel(
             model_dir="",
@@ -352,7 +438,7 @@ class TestCryptoMoneyPath:
         model.load()
 
         result = model.predict_full(
-            "KXBTC-260430-T80000",
+            "KXBTC-260501-T80000",
             metadata,
             prices=_make_btc_prices(100, 60000.0),
             spot_price=60000.0,
@@ -369,13 +455,13 @@ class TestCryptoMoneyPath:
     async def test_bs_far_otm_low_probability(self):
         """Far OTM contract (strike way above spot) → very low probability."""
         parser = CryptoContractParser()
-        metadata = parser.parse("KXBTC-260430-T200000")  # $200K strike
+        metadata = parser.parse("KXBTC-260503-T200000")  # $200K strike
 
         model = CryptoPredictionModel(model_dir="", btc_price=60000.0)
         model.load()
 
         result = model.predict_full(
-            "KXBTC-260430-T200000",
+            "KXBTC-260503-T200000",
             metadata,
             spot_price=60000.0,
             as_of=datetime.now(UTC),
@@ -389,13 +475,13 @@ class TestCryptoMoneyPath:
     async def test_bs_deep_itm_high_probability(self):
         """Deep ITM contract (strike way below spot) → very high probability."""
         parser = CryptoContractParser()
-        metadata = parser.parse("KXBTC-260430-T20000")  # $20K strike
+        metadata = parser.parse("KXBTC-260502-T20000")  # $20K strike
 
         model = CryptoPredictionModel(model_dir="", btc_price=60000.0)
         model.load()
 
         result = model.predict_full(
-            "KXBTC-260430-T20000",
+            "KXBTC-260502-T20000",
             metadata,
             spot_price=60000.0,
             as_of=datetime.now(UTC),
@@ -431,7 +517,7 @@ class TestCryptoMoneyPath:
 
     async def test_full_cycle_with_settlement(self):
         """Full cycle: parse → predict → signal → risk → fill → settle → PnL."""
-        contract_id = "KXBTC-260430-T80000"
+        contract_id = "KXBTC-260501-T80000"
         trader, pnl, risk_mgr, collector, client, plugin = _build_crypto_stack(
             contract_id=contract_id,
             spot_price=60000.0,
@@ -506,14 +592,14 @@ class TestCryptoMoneyPath:
     async def test_model_graceful_without_prices(self):
         """Model returns should_trade=True even without price context."""
         parser = CryptoContractParser()
-        metadata = parser.parse("KXBTC-260430-T80000")
+        metadata = parser.parse("KXBTC-260501-T80000")
 
         model = CryptoPredictionModel(model_dir="", btc_price=60000.0)
         model.load()
 
         # Predict with NO prices — falls back to hardcoded defaults
         result = model.predict_full(
-            "KXBTC-260430-T80000",
+            "KXBTC-260501-T80000",
             metadata,
             # No prices, no spot_price — pure defaults
         )

@@ -223,8 +223,61 @@ class TestParseFromMarket:
         }
         assert parser.parse_from_market(market) is None
 
+    def test_the_market_refusal_is_logged_too(self, parser, caplog):
+        # `parse` has `test_refusal_is_logged_not_silent`; this path had no
+        # equivalent, so deleting its warning passed every test in the file.
+        # A loud refusal that nothing pins is a claim, not a property.
+        with caplog.at_level("WARNING", logger="sibyl.domains.crypto.parser"):
+            parser.parse_from_market({"ticker": "KXBTC-260215-T95000", "strike_type": "custom"})
+        assert "KXBTC-260215-T95000" in caplog.text
+        assert "custom" in caplog.text
+
     def test_unparseable_ticker_returns_none(self, parser):
         assert parser.parse_from_market({"ticker": "NOTACRYPTO"}) is None
+
+    def test_a_synthetic_market_dict_carries_no_geometry_and_is_refused(self, parser):
+        # `markets_to_synthetic` wraps offline/CI contract ids as bare
+        # `{"ticker": ...}` dicts. Nothing else drove one through
+        # `parse_from_market`, so adding a `"strike_type": "greater"` there
+        # would have resurrected the letter heuristic at exactly the boundary
+        # this PR closes, undetected.
+        from sibyl.domains.crypto.bracket_scan import markets_to_synthetic
+
+        synthetic = markets_to_synthetic(["KXBTC-260215-T95000", "KXBTC-260215-B95000"])
+        assert synthetic, "generator produced nothing — the assertion below would be vacuous"
+        for market in synthetic:
+            assert "strike_type" not in market
+            assert parser.parse_from_market(market) is None
+
+
+class TestTheStringParseCarriesNoGeometry:
+    """`_parse_string` still returns a `ContractMetadata`, so nail it shut.
+
+    It is the object the module argues must never reach a model: a marker type
+    the model does not branch on, and no `direction` to default from. The tests
+    that used to lock its `contract_type` asserted the letter heuristic and were
+    deleted with it, which left the footgun unasserted.
+    """
+
+    @pytest.mark.parametrize(
+        "contract_id",
+        ["KXBTC-260215-T95000", "KXBTC-260215-B95000", "KXETH-26JUN0213-B2080"],
+    )
+    def test_it_is_never_a_directional_type(self, parser, contract_id):
+        from sibyl.domains.crypto.parser import UNVERIFIED_GEOMETRY
+
+        base = parser._parse_string(contract_id)
+        assert base is not None
+        assert base.contract_type == UNVERIFIED_GEOMETRY
+        assert base.contract_type not in ("price_above", "price_below", "price_between")
+        assert "direction" not in base.extra
+
+    def test_the_marker_is_not_a_value_the_model_prices(self):
+        # If someone ever sets UNVERIFIED_GEOMETRY = "price_above", every other
+        # test here still passes and the model silently prices a string parse.
+        from sibyl.domains.crypto.parser import UNVERIFIED_GEOMETRY
+
+        assert UNVERIFIED_GEOMETRY not in ("price_above", "price_below", "price_between")
 
 
 class TestExpiryFieldsCarryNoGeometry:

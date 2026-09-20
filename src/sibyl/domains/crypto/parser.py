@@ -36,14 +36,34 @@ the contract had settled YES. This module therefore refuses rather than guesses:
 * :meth:`CryptoContractParser.parse_expiry_fields` exposes the ticker-string
   facts that ARE in the string (asset, expiry instant, strike label) as a plain
   dict, with no ``direction`` key and no ``contract_type`` — deliberately not a
-  ``ContractMetadata``, so it cannot be handed to a model or a ledger writer in
-  place of a verified parse.
+  ``ContractMetadata``, so handing it to a model or a ledger writer in place of
+  a verified parse raises ``AttributeError`` instead of pricing. That makes the
+  mistake loud; it does not make it impossible.
+
+  Note the one gap: a ``_GENERIC_PATTERN`` ticker (``KXBTC-WEEKLY-…``) has no
+  expiry in its string at all, so this returns a dict WITHOUT the expiry keys.
+  Callers that need the instant must check, as ``_make_crypto_settler`` does.
 
 ``None`` is the refusal because it is the one callers cannot coerce: there is no
-``extra`` dict to ``.get("direction", "above")`` from. Every call site of
-``parse`` in this tree was read on 2026-09-20 and each already skips on ``None``
-— registry routing, both trading strategies, the price feed, the cohort daemon
-and its settler, the ledger bracket-field stamper, and the paper/scan scripts.
+``extra`` dict to ``.get("direction", "above")`` from.
+
+WHICH CALLERS WERE CHECKED, AND HOW FAR THAT GOES
+-------------------------------------------------
+Every ``parse`` call site under ``src/`` and ``scripts/`` was read on
+2026-09-20 and each skips on ``None`` — the ledger bracket-field stamper, both
+``live_trader`` sites, the autopilot secondary, the settler, and the paper/scan
+scripts (``rg 'parser\\.parse\\(|_PARSER\\.parse\\('`` reproduces the list).
+Registry routing still returns the crypto plugin for an unscanned ticker and
+refuses only the PARSE, so a ``KXBTC-*`` contract is never re-routed to another
+domain's parser — pinned by ``test_paper_trading``'s routing test.
+
+That claim stopped at ``src/`` and ``scripts/`` in an earlier revision, and it
+should not have: ``tests/integration/test_crypto_money_path.py`` held ten
+un-guarded call sites, one of which still asserted ``direction == "above"``
+from the ticker letter — the integration twin of the unit tests this change
+deletes. CI caught it; the essay did not. Both integration files now publish
+venue geometry through a fixture.
+
 A metadata object carrying an "unverified" marker would instead have been read
 as a real forecast by ``CryptoPredictionModel``: its ML path inverts only for
 ``contract_type == "price_below"`` and so returns P(S>K) for anything else, and
@@ -321,11 +341,23 @@ class CryptoContractParser(ContractParser):
             extra["direction"] = "below"
             if cap is not None:
                 extra["strike"] = int(cap) if float(cap).is_integer() else float(cap)
-        else:  # "between" — the only remaining member of SUPPORTED_STRIKE_TYPES
+        elif strike_type == "between":
             contract_type = "price_between"
             extra["direction"] = "between"
             # extra['strike'] left as the ticker-label (~band midpoint) for legacy
             # single-strike readers; the model path uses floor/cap directly.
+        else:
+            # Unreachable while SUPPORTED_STRIKE_TYPES has exactly these three
+            # members, and spelled out rather than left as a bare ``else`` so
+            # that ADDING a fourth member is a visible refusal here instead of
+            # a silent mapping onto whichever branch happened to be last.
+            logger.warning(
+                "crypto parse_from_market refused for %s: strike_type=%r is in "
+                "SUPPORTED_STRIKE_TYPES but has no geometry mapping (#2283)",
+                ticker or "<no ticker>",
+                strike_type,
+            )
+            return None
 
         return ContractMetadata(
             domain="crypto",
