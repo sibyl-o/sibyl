@@ -527,3 +527,131 @@ def test_an_apply_failure_exits_one_with_a_record_not_a_traceback(monkeypatch, t
 
     assert rc == 1
     assert out.exists(), "a run that failed mid-apply is the one whose record matters most"
+
+
+# ── the RECURRING contract: what a timer needs that a hand-run never exercised ──
+#
+# This script was written to be run once by hand, and was. Measured on gmk 2026-09-20
+# (psql, alpha_event_ledger grouped by settled_at::date in ET): 208 of 244 settled
+# non-backtest NFL rows carried a realized_value, and the 36 that settled after the
+# 2026-09-17 hand-run carried none. `deploy/systemd-user/sibyl-nfl-realized-value.*`
+# makes the run daily, which puts weight on two properties nothing above touches,
+# because nothing above ever runs the script TWICE over one ledger:
+#
+#   * a fully caught-up run must exit 0. `starved` is
+#     `settled and not (resolved or already_present)`; drop the `or already_present`
+#     term and a steady-state morning — every row already valued, nothing new to
+#     derive — becomes exit 1, and the unit pages every day forever.
+#   * a disagreement must be WRITTEN before it is reported, so exit 2 clears on the
+#     next run instead of latching. `updates.append` sits ABOVE the agree/disagree
+#     branch; move it into the agreeing arm and every disagreeing row stays NULL, is
+#     re-derived tomorrow and re-pages — at which point `OnFailure=` on the unit is a
+#     daily alarm rather than a finding.
+#
+# Both are claims about the SECOND run, so both tests call main() twice against one
+# ledger that retains what the first run wrote.
+
+_RV_COLUMN = 5  # (prediction_id, model_id, model_version, contract_id, outcome, rv, quar)
+
+
+class _StatefulDB:
+    """A ledger that REMEMBERS what was written, so a second run sees the first.
+
+    ``_RecordingDB`` captures the UPDATE parameters and discards them, which is enough
+    to test one run's gate ordering and says nothing about the next one. This applies
+    the update under the real ``AND realized_value IS NULL`` guard and reports the
+    rowcount that guard produces, so "run it again tomorrow" becomes a question the
+    tests can actually ask.
+    """
+
+    def __init__(self, rows):
+        self._rows = [list(r) for r in rows]  # mutable: a write is visible to the next fetch
+        self.executed: list = []
+        self._rowcount = 0
+
+    def fetch_all(self, _sql, _params=None):
+        return [tuple(r) for r in self._rows]
+
+    def transaction(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _cm():
+            yield self
+
+        return _cm()
+
+    def cursor(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _cm():
+            yield self
+
+        return _cm()
+
+    def execute(self, _sql, params):
+        value, pred_id = params
+        self.executed.append(params)
+        self._rowcount = 0
+        for row in self._rows:
+            if row[0] == pred_id and row[_RV_COLUMN] is None:
+                row[_RV_COLUMN] = value
+                self._rowcount = 1
+        return None
+
+    @property
+    def rowcount(self):
+        return self._rowcount
+
+    def values(self):
+        return {row[0]: row[_RV_COLUMN] for row in self._rows}
+
+
+def _main_against(monkeypatch, db, script, argv):
+    """Drive the REAL _process_domain and main() against `db`, with ESPN scripted."""
+    import sibyl.db as sibyl_db
+
+    monkeypatch.setattr(sibyl_db.SibylDatabase, "from_env", classmethod(lambda cls: db))
+    monkeypatch.setattr(mod, "_EspnScoreboard", lambda: _FakeSched(list(script)))
+    return mod.main(argv)
+
+
+def test_a_caught_up_run_writes_nothing_and_exits_zero(monkeypatch):
+    """The steady state a daily timer spends almost every day in.
+
+    The ESPN script is deliberately EMPTY: an already-valued row must short-circuit
+    before any lookup, so a mutation that looks one up pops from an empty list and the
+    run turns BROKEN rather than quietly costing a fetch per row per day.
+    """
+    db = _StatefulDB([_nfl_row("p1", True, rv=6.0), _nfl_row("p2", False, rv=-20.0)])
+
+    rc = _main_against(monkeypatch, db, [], ["--domain", "nfl", "--apply"])
+
+    assert rc == 0, "a ledger with nothing left to fill is measured and clean, not BROKEN"
+    assert db.executed == [], "no row is left to write, so no UPDATE may be issued"
+    assert db.values() == {"p1": 6.0, "p2": -20.0}, "a re-run must not disturb existing values"
+
+
+def test_a_disagreement_is_written_so_the_next_run_is_clean(monkeypatch):
+    """Exit 2 is a finding, not a latch — but only because the unit passes --apply.
+
+    CIN beat TB 33-27, so the CIN contract's margin is +6 and it settled YES; the row
+    records NO. Run one must report that (exit 2) AND store the +6. Run two must then
+    classify the row `already_present` and exit 0, which is what makes
+    ``OnFailure=sibyl-alert@%N.service`` on the unit a page per finding rather than a
+    page per day.
+    """
+    db = _StatefulDB([_nfl_row("p1", False)])
+    espn = [("ok", _espn_game(27, 33))]
+
+    first = _main_against(monkeypatch, db, espn, ["--domain", "nfl", "--apply"])
+
+    assert first == 2, "our outcome contradicts the box score; that is the finding"
+    assert db.executed == [(6.0, "p1")], "the margin is +6 exactly, and it must be stored"
+    assert db.values() == {"p1": 6.0}
+
+    second = _main_against(monkeypatch, db, espn, ["--domain", "nfl", "--apply"])
+
+    assert second == 0, "the same disagreement must not be re-reported tomorrow"
+    assert db.executed == [(6.0, "p1")], "run two had nothing to write; the list is unchanged"

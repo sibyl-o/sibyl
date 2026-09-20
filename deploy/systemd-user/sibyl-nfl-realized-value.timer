@@ -1,0 +1,31 @@
+[Unit]
+Description=Daily NFL realized_value fill (06:20 America/New_York)
+
+[Timer]
+# DAILY, not weekly, and why that cadence rather than one pegged to game day:
+# settlement does not arrive on a fixed weekday. Measured on gmk 2026-09-20, the 244
+# non-backtest settled NFL rows carry settled_at on six distinct ET days spanning
+# Fri, Sat, Sun, Mon, Tue and Wed — the trader settles a row whenever it resolves the
+# result, and a bulk pass added 171 on a Wednesday. No weekly slot catches that
+# promptly; a daily pass bounds the measurement lag at about one day.
+#
+# 06:20 America/New_York: the latest NFL kickoff window is a roughly 20:15 ET
+# Sunday/Monday night game, so 06:20 the following morning is after any such game has
+# gone final, overtime included, and after the venue has had the night to settle.
+# ESPN will therefore report `completed` for every game the run asks about, and the
+# script's `not_final` bucket stays empty in the normal case.
+#
+# The zone is NAMED because a bare OnCalendar= is evaluated in the host's local zone
+# (gmk is America/New_York) and moves by an hour twice a year — see
+# scripts/check_timer_timezones.py. Naming it makes the schedule mean the same thing
+# across a DST transition as the comment above says it does.
+#
+# Persistent=true catches a run missed over downtime. That is safe here rather than
+# merely tolerable: the script skips rows that already have a value and its UPDATE is
+# IS NULL-guarded, so the catch-up run and the regular run do the same thing.
+OnCalendar=*-*-* 06:20:00 America/New_York
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

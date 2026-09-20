@@ -1,0 +1,82 @@
+[Unit]
+# Fills alpha_event_ledger.realized_value for the NFL book from ESPN's box score
+# (scripts/backfill_realized_value.py). Migration 046 defines realized_value as the
+# TRUE observed scalar; for a moneyline contract that is the signed margin from the
+# contract's named team, so the row settles YES exactly when realized_value > 0 and
+# every filled row doubles as a check of the `outcome` we recorded.
+#
+# WHY THIS UNIT EXISTS — the column was filled ONCE and then drifted. Measured on
+# gmk 2026-09-20 (docker exec sibyl-db-1 psql, grouped by settled_at::date in ET):
+#
+#     2026-09-12 | 32 settled | 32 with realized_value
+#     2026-09-14 |  4         |  4
+#     2026-09-15 |  1         |  1
+#     2026-09-16 | 171        | 171
+#     2026-09-18 |  1         |  0      <- after the one-shot backfill run
+#     2026-09-20 | 35         |  0      <- ditto
+#
+# 208 of 244 settled rows carried a value; the 36 that settled afterwards had none,
+# because the 2026-09-17 fill was a hand-run script and nothing re-ran it. The NFL
+# book is live (sibyl-paper-nfl.service; nfl is in live_trader's
+# _RESULT_RESOLVABLE_DOMAINS), so that gap grows every game week.
+#
+# IDEMPOTENT, so a repeat run is cheap and safe: _process_domain skips any row whose
+# realized_value is already non-NULL, and the UPDATE itself is
+# `WHERE prediction_id = %s AND realized_value IS NULL`. A fully caught-up run derives
+# nothing, writes nothing and exits 0 — pinned by
+# tests/unit/scripts/test_backfill_realized_value.py::
+# test_a_caught_up_run_writes_nothing_and_exits_zero.
+#
+# EXIT CODES (the script's own contract, docstring + tests):
+#   0  measured; every checkable row agreed with the box score
+#   1  BROKEN — could not measure (ledger unreadable, a source lookup FAILED, or a
+#      domain that resolved nothing)
+#   2  measured and found a DISAGREEMENT between our recorded outcome and the venue
+#
+# Both 1 and 2 are unit failures here and page via OnFailure. `SuccessExitStatus=0`
+# is systemd's default and is stated only to make the intent explicit: 2 must never
+# be added to it, because a disagreement is the finding this unit exists to surface.
+#
+# Exit 2 does not re-page on every subsequent run — but only because this unit passes
+# `--apply`. A disagreeing row's margin is appended to `updates` BEFORE the agree/
+# disagree verdict, so the row is written, and the next run classifies it
+# `already_present` and never re-compares it. Under a dry run the same disagreement
+# would be reported forever. Pinned by
+# test_a_disagreement_is_written_so_the_next_run_is_clean.
+#
+# ExecStart is absolute on BOTH halves — interpreter and script. `systemctl show -p
+# ExecStart` is what runs, and an absolute script path leaves no question about which
+# checkout the argument resolves against.
+#
+# Scope: NFL only. MLB shares the script but settles on a different calendar; give it
+# its own unit rather than widening --domain here, so one sport's outage cannot make
+# the other's measurement look BROKEN.
+Description=Sibyl NFL realized_value fill from the ESPN box score (daily, idempotent)
+After=network-online.target
+Wants=network-online.target
+OnFailure=sibyl-alert@%N.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# PG readiness gate (the #1612 pattern): a user unit cannot order on the Docker PG
+# container across systemd scopes, and Persistent=true means a missed run fires
+# shortly after boot — exactly when PG may not be answering yet. timeout exits 124
+# if PG never comes up, failing the unit loudly instead of as a connection error.
+ExecStartPre=/usr/bin/timeout 120 /bin/sh -c 'until /usr/bin/pg_isready -h 127.0.0.1 -p 5432 -q; do sleep 2; done'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/backfill_realized_value.py --domain nfl --apply
+SuccessExitStatus=0
+TimeoutStartSec=900
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-nfl-realized-value
+
+# No [Install] section, deliberately. The sibling .timer is the only trigger, which
+# leaves this service UnitFileState=static — the state the service-failure digest
+# skips, so an idle timer-driven oneshot is not ticketed between fires. It also keeps
+# sync_user_units.sh from auto-enabling it (that auto-enable fires for a newly
+# installed service with WantedBy=default.target), which would otherwise run a
+# network- and DB-dependent oneshot during boot.

@@ -1,0 +1,201 @@
+"""``sibyl-nfl-realized-value.{service,timer}`` — the shape the unit depends on.
+
+The unit makes ``scripts/backfill_realized_value.py`` recurring for the NFL book.
+Measured on gmk 2026-09-20: 208 of 244 settled non-backtest NFL rows carried a
+``realized_value`` and the 36 that settled after the 2026-09-17 hand-run carried none,
+because nothing re-ran the script. The script's own behaviour is covered by
+``tests/unit/scripts/test_backfill_realized_value.py``, including the two properties a
+DAILY run leans on (a caught-up run exits 0; a disagreement is written, so exit 2 does
+not latch). What is left is the unit text, and a unit file is exactly the kind of
+artifact that is never executed in CI and therefore drifts silently.
+
+Parse-only. Nothing here starts, installs or contacts a unit.
+
+Each assertion below is a mutation someone could plausibly make while "tidying" the
+unit, and each one is silent in production:
+
+* drop ``--apply`` — the unit runs forever as a dry run, the journal fills with
+  "36 row(s) would be written", and the column never moves.
+* rename or move the script — ``ExecStart`` points at a path that no longer exists and
+  the unit fails every morning with a bare "No such file or directory".
+* add ``2`` to ``SuccessExitStatus`` — a disagreement between our recorded ``outcome``
+  and the venue's box score, the finding this whole instrument exists to surface,
+  becomes a silent success.
+* give the ``.service`` an ``[Install]`` block — it stops being ``static``, so the
+  service-failure digest no longer skips it while idle, and ``sync_user_units.sh``
+  auto-enables a network- and DB-dependent oneshot into boot.
+* point ``OnFailure=`` at the system-scope alert template — ``OnFailure=`` only
+  resolves units in the SAME scope, so the page silently never fires.
+* drop the zone from ``OnCalendar=`` — systemd evaluates a bare spec in the host's
+  local zone and the schedule moves by an hour at each DST transition. (Zone PRESENCE
+  is also enforced fleet-wide by ``scripts/check_timer_timezones.py``; the assertion
+  here is the stronger one that it is the specific zone this unit's prose reasons in.)
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_USER_UNITS = _REPO_ROOT / "deploy" / "systemd-user"
+_BASE = "sibyl-nfl-realized-value"
+
+_SERVICE = _USER_UNITS / f"{_BASE}.service"
+_TIMER = _USER_UNITS / f"{_BASE}.timer"
+
+
+def _directives(path: Path) -> list[tuple[str, str]]:
+    """``(key, value)`` for every non-comment ``key=value`` line, in file order.
+
+    A line scan rather than ``configparser``: systemd allows a key to repeat within a
+    section (``ExecStartPre=`` here does), which an INI parser collapses, and repetition
+    is part of what these tests read.
+    """
+    out: list[tuple[str, str]] = []
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("["):
+            continue
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        out.append((key.strip(), value.strip()))
+    return out
+
+
+def _values(path: Path, key: str) -> list[str]:
+    return [v for k, v in _directives(path) if k == key]
+
+
+def _one(path: Path, key: str) -> str:
+    vals = _values(path, key)
+    assert len(vals) == 1, f"{path.name}: expected exactly one {key}=, found {len(vals)}"
+    return vals[0]
+
+
+def _sections(path: Path) -> set[str]:
+    return {
+        line.strip()[1:-1]
+        for line in path.read_text().splitlines()
+        if line.strip().startswith("[") and line.strip().endswith("]") and " " not in line.strip()
+    }
+
+
+@pytest.mark.parametrize("path", [_SERVICE, _TIMER])
+def test_the_unit_file_exists(path: Path) -> None:
+    assert path.is_file(), f"{path} missing — the timer pair is incomplete"
+
+
+def test_exec_start_actually_writes() -> None:
+    """``--apply`` is the difference between filling the column and narrating it.
+
+    Without it ``backfill_realized_value.py`` is a dry run that prints
+    "N row(s) would be written" and exits 0 — a green unit, a growing gap.
+    """
+    exec_start = _one(_SERVICE, "ExecStart")
+    argv = exec_start.split()
+    assert "--apply" in argv, (
+        "ExecStart has no --apply, so the unit is a dry run: it will report rows it "
+        "would have written and write none of them, while the unit stays green."
+    )
+    assert argv[argv.index("--domain") + 1] == "nfl", (
+        "this unit is scoped to the NFL book; another domain's outage must not be able "
+        "to make NFL's measurement look BROKEN."
+    )
+
+
+def test_exec_start_names_an_absolute_script_that_exists() -> None:
+    """``systemctl show -p ExecStart`` is what runs, and this repo has config twins.
+
+    Both halves are absolute so the line says unambiguously which interpreter and which
+    checkout it means, and the script it names is checked against the tree so a rename
+    breaks here rather than at 06:20 on the host.
+    """
+    argv = _one(_SERVICE, "ExecStart").split()
+    interpreter, script = argv[0], argv[1]
+    assert interpreter == "/home/sibyl/sibyl/.venv/bin/python", interpreter
+    assert script.startswith("/home/sibyl/sibyl/"), (
+        f"{script} is not absolute — it resolves against WorkingDirectory, which is the "
+        f"ambiguity this project has been bitten by before."
+    )
+    rel = script[len("/home/sibyl/sibyl/") :]
+    assert (_REPO_ROOT / rel).is_file(), (
+        f"ExecStart names {rel}, which does not exist in the repo. A unit pointing at a "
+        f"moved or renamed script fails on the host, not in CI."
+    )
+
+
+def test_the_service_runs_as_a_oneshot_with_the_fleet_environment() -> None:
+    assert _one(_SERVICE, "Type") == "oneshot"
+    assert _one(_SERVICE, "EnvironmentFile") == "/etc/sibyl/env"
+    assert _one(_SERVICE, "WorkingDirectory") == "/home/sibyl/sibyl"
+
+
+def test_a_detected_disagreement_is_a_unit_failure() -> None:
+    """Exit 2 means "I measured, and the ledger contradicts the venue".
+
+    That is the finding, not an inconvenience, so it must not be blessed into success.
+    Exit 1 (could not measure) must not be blessed either.
+    """
+    blessed = set()
+    for value in _values(_SERVICE, "SuccessExitStatus"):
+        blessed.update(value.split())
+    assert blessed == {"0"}, (
+        f"SuccessExitStatus blesses {sorted(blessed)}. Exit 2 is a detected disagreement "
+        f"between our recorded outcome and the box score and exit 1 is a failure to "
+        f"measure; neither may be reported as success."
+    )
+
+
+def test_a_failure_pages_through_the_same_scope_template() -> None:
+    """``OnFailure=`` only resolves units in the SAME systemd scope.
+
+    That is why ``sibyl-alert@.service`` exists twice in this repo. A user-scope unit
+    naming the system-scope template gets a ``LoadState=not-found`` stub and no page.
+    """
+    on_failure = _one(_SERVICE, "OnFailure")
+    assert on_failure == "sibyl-alert@%N.service", on_failure
+    assert (_USER_UNITS / "sibyl-alert@.service").is_file(), (
+        "the user-scope alert template is missing, so this OnFailure= would never fire"
+    )
+
+
+def test_the_service_is_static_and_the_timer_carries_the_install() -> None:
+    """Timer-driven oneshot: the ``.timer`` is the only trigger.
+
+    No ``[Install]`` on the ``.service`` keeps it ``UnitFileState=static`` (the state the
+    service-failure digest skips while it sits idle between fires) and keeps
+    ``sync_user_units.sh`` from auto-enabling it — that auto-enable fires for a newly
+    installed service carrying ``WantedBy=default.target`` and would run this
+    network- and DB-dependent oneshot during boot.
+    """
+    assert "Install" not in _sections(_SERVICE), (
+        f"{_BASE}.service grew an [Install] block — it is no longer `static`."
+    )
+    assert "Install" in _sections(_TIMER), (
+        f"{_BASE}.timer has no [Install] block, so nothing can enable it and the "
+        f"`static` service can never run."
+    )
+    assert _one(_TIMER, "WantedBy") == "timers.target"
+
+
+def test_the_schedule_names_its_zone_and_survives_a_missed_run() -> None:
+    """A bare ``OnCalendar=`` is evaluated in the host's local zone and moves at DST.
+
+    ``Persistent=true`` is the other half: a run missed over downtime is caught up, and
+    that is safe rather than merely tolerable because the script skips already-valued
+    rows and its UPDATE is ``IS NULL``-guarded.
+    """
+    on_calendar = _one(_TIMER, "OnCalendar")
+    assert on_calendar.endswith(" America/New_York"), (
+        f"OnCalendar={on_calendar!r} does not name a zone, or names another one than the "
+        f"America/New_York the unit's comments reason in."
+    )
+    assert _one(_TIMER, "Persistent") == "true"
+    assert _one(_TIMER, "OnCalendar").startswith("*-*-* "), (
+        f"OnCalendar={on_calendar!r} is not daily. NFL settled_at timestamps measured on "
+        f"gmk 2026-09-20 span six distinct weekdays, so a weekly slot leaves rows "
+        f"unscored for most of a week."
+    )
