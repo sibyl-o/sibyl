@@ -61,7 +61,8 @@ SEED_PREFIX = "KXTEST"
 OWNED_GEOMETRY_REASON = "weather geometry unverifiable: strike_type absent"
 OWNED_404_REASON_PREFIX = "weather: venue returned HTTP 404"
 
-# The vetted database, so `_run` can re-prove the target immediately before every write.
+# Set once the setup vet has passed. `_run` does NOT vet this object — it vets a freshly
+# built one, because that is what `main()` will open. This only marks "the fixture ran".
 _VETTED: Any = None
 
 
@@ -303,10 +304,17 @@ def _run(*argv: str) -> int:
     vets THAT. The remaining window is the microseconds between the two `from_env()`
     calls, and nothing in this process runs in it.
     """
-    assert _VETTED is not None, "_run() outside the `db` fixture: the target was never vetted"
+    assert _VETTED is not None, "_run() outside the `db` fixture: the setup vet never ran"
     from sibyl.db import SibylDatabase
 
-    _vet(SibylDatabase.from_env())
+    # Closed explicitly: every `SibylDatabase` lazily builds its OWN ThreadedConnectionPool
+    # (`db.py:_get_pool`), so a probe per run would leak `min_connections` sockets per test
+    # and eventually exhaust the server. `finally`, because `_vet` raises to refuse.
+    probe = SibylDatabase.from_env()
+    try:
+        _vet(probe)
+    finally:
+        probe.close()
     return int(_mod().main(list(argv)))
 
 
