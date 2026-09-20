@@ -551,7 +551,13 @@ class TestMainEndToEnd:
         import sibyl.db as sibyl_db
 
         monkeypatch.setattr(sibyl_db, "get_db", lambda: db)
-        return _mod().main(argv or [])
+        # The rows are pinned to NOW, so the run's clock must be too. Unpinned, every
+        # fixture aged past the 48h freshness gates on 2026-09-19 16:00Z: the PASS case
+        # went red, and the INSUFFICIENT cases kept passing on STALENESS — at
+        # `--min-arm 0` the one-armed case still returned 3, so it guarded nothing.
+        mod = _mod()
+        monkeypatch.setattr(mod, "_utcnow", lambda: NOW)
+        return mod.main(argv or [])
 
     def test_main_returns_two_on_a_disagreement(self, monkeypatch):
         db = _FakeDb(ledger=[_row("A", True)], determinations=[_det("A", "no")])
