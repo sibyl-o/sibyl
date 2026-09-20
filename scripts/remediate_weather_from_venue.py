@@ -38,8 +38,11 @@ under their own heading for an operator to resolve.
 
 WHAT MAY BE QUARANTINED
 ------------------------
-Only rows PROVEN unrecoverable: the venue answered ``404`` for that ticker, so the market
-is gone and no determination will ever exist. "We hold no capture" is NOT that proof --
+Only rows the venue itself has disclaimed: it answered ``404`` for that ticker, so the
+latest captured lookup found no such market. That is not a permanent fact -- a 404 can be
+followed by a finalized answer, and the un-quarantine path exists because it is -- but it
+is the venue's own statement rather than our inference. "We hold no capture" is NOT that
+proof --
 it is evidence that nobody asked. An earlier revision made that mistake and quarantined
 2,447 rows on it; probing 40 of the 602 affected contracts found 31 still finalized and
 fetchable (August 20/20, July 11/20). Roughly 60% of what was excluded from scoring was
@@ -112,10 +115,13 @@ _OWNED_REASON_PREFIXES = (
 # A ticker whose USABLE captures disagree with each other. Excluded from correction, and
 # from release: there is evidence, but no verdict.
 #
-# Written ONCE and interpolated everywhere, because the three sites that ask this question
-# must answer it identically. The release query declines these rows deliberately; the
-# stuck invariant must decline exactly the same ones or it reports BROKEN over a row the
-# script correctly refused to touch (the #2291 round-2 defect, from two hand-copies).
+# Written ONCE and interpolated, because the queries that ask this question must answer it
+# identically. The release query declines these rows deliberately; the stuck invariant
+# must decline exactly the same ones or it reports BROKEN over a row the script correctly
+# refused to touch (the #2291 round-2 defect, from two hand-copies).
+#
+# The standalone form below asks a STRICTER question than the correlated one -- it adds an
+# actionable-ledger-row requirement -- so this is the shared PREDICATE, not a shared query.
 #
 # `lower()` because the venue has answered both `yes` and `YES`, and two spellings of one
 # verdict are not a disagreement -- `_BINARY_VERDICT` case-folds for the same reason. A
@@ -151,8 +157,15 @@ _CONTRADICTORY_SQL = f"""
     {_CONTRADICTORY_HAVING}
 """
 
-# One usable determination per ticker. Safe to take the newest ONLY because
-# contradictory tickers are excluded above.
+# One usable determination per ticker, newest first.
+#
+# This SQL does NOT exclude contradictory tickers -- `DISTINCT ON` picks a winner for
+# every ticker, and `main()` skips the contradictory ones afterwards against
+# `_CONTRADICTORY_SQL`. Delete that Python `continue` and taking the newest silently
+# resolves disputed evidence. What the exclusion makes safe is the VERDICT: among
+# non-contradictory captures every usable binary result is the same, so which row wins
+# does not matter. It does NOT make `venue_status` order-insensitive -- the winner's
+# status is what the finalized gate in `main()` reads.
 _LEDGER_VS_VENUE_SQL = f"""
     WITH usable AS (
       SELECT DISTINCT ON (d.requested_ticker)
@@ -211,7 +224,8 @@ _PROVEN_GONE_SQL = f"""
 
 # A transient failure must not become a permanent exclusion.
 #
-# This is keyed on DATA (a usable determination exists), never on the reason TEXT. The
+# The DECIDING evidence is DATA (a usable determination exists); the reason TEXT only
+# gates ownership, and never decides whether a row is releasable. The
 # previous revision matched `LIKE 'weather geometry unverifiable%'` while writing a NEW
 # reason mentioning 404 -- and then restated 751 rows TO that new string, making them
 # permanently invisible to their own reverse path. That is exactly the defect this script
@@ -226,10 +240,19 @@ _PROVEN_GONE_SQL = f"""
 # Contradictory tickers are excluded: a row whose captures disagree has usable evidence
 # but no settled verdict, so lifting it would return an UNVERIFIED outcome to scoring
 # while the correction loop rightly refuses to touch it.
-_UNQUARANTINE_SQL = f"""
-    SELECT l.prediction_id
-    FROM alpha_event_ledger l
-    WHERE l.domain = %s
+# WHICH ROWS THIS SCRIPT MAY RELEASE. Bind order: (DOMAIN, owned_like_0, owned_like_1,
+# DOMAIN, DOMAIN).
+#
+# One fragment, two queries, because "stuck" is DEFINED as "this predicate still selects
+# the row after the writes committed". Round 2 shipped these as two hand-copies and they
+# drifted: `_STUCK_INVARIANT_SQL` was missing `settled_at IS NOT NULL` and `is_backtest`,
+# so an unsettled or backtest row quarantined under an owned reason was counted stuck and
+# was structurally unreleasable -- BROKEN (exit 1) on every later run, unclearable.
+#
+# A comment saying "these must match" is what failed. Sharing the text makes the next
+# divergence unwritable, which is the only form of this fix that survives the next edit.
+_RELEASE_WHERE = f"""
+      l.domain = %s
       AND l.settled_at IS NOT NULL
       AND NOT COALESCE(l.is_backtest, FALSE)
       AND COALESCE(l.quarantined, FALSE)
@@ -242,32 +265,24 @@ _UNQUARANTINE_SQL = f"""
       AND NOT EXISTS ({_CONTRADICTORY_EXISTS})
 """
 
-# After --apply, this MUST return zero. It is the invariant the reason-string bug
-# violated silently for 756 rows: a quarantine this script owns, over a row that has a
-# usable binary verdict, is a row excluded from scoring for no surviving reason.
+_UNQUARANTINE_SQL = f"""
+    SELECT l.prediction_id
+    FROM alpha_event_ledger l
+    WHERE {_RELEASE_WHERE}
+"""
+
+# After --apply, this MUST return zero: the same predicate, re-read after the commit.
 #
-# Every conjunct below must match `_UNQUARANTINE_SQL`, because "stuck" MEANS "that query
-# should have released this row and did not". A conjunct present there and missing here
-# describes a row the script is structurally unable to release and then reports BROKEN
-# over -- exit 1 forever, after the run's other writes have committed. `settled_at` and
-# `is_backtest` were exactly that: an unsettled or backtest row, quarantined under an
-# owned reason, holding a usable verdict, was counted here and skipped there.
+# It is NOT the release SELECT run twice. That list is computed before `db.transaction()`
+# and this count after it, so the check spans the write and the gap around it: a skipped
+# id, an UPDATE that did not land, a trigger that re-quarantined, or a capture that
+# arrived mid-run. In a quiescent database it is guaranteed to pass -- that is what a
+# tripwire is -- and under a live capture daemon exit 1 is genuinely reachable, cleared
+# by a re-run. It is the invariant the reason-string bug violated silently for 756 rows.
 _STUCK_INVARIANT_SQL = f"""
     SELECT count(*)
     FROM alpha_event_ledger l
-    WHERE l.domain = %s
-      AND l.settled_at IS NOT NULL
-      AND NOT COALESCE(l.is_backtest, FALSE)
-      AND COALESCE(l.quarantined, FALSE)
-      AND (l.quarantine_reason LIKE %s OR l.quarantine_reason LIKE %s)
-      AND EXISTS (
-        SELECT 1 FROM venue_determination d
-        WHERE d.requested_ticker = l.contract_id AND d.domain = %s
-          AND {_USABLE} AND {_BINARY_VERDICT}
-      )
-      -- Contradictory captures are left quarantined on purpose by `_UNQUARANTINE_SQL`;
-      -- calling that "stuck" is the round-2 defect this shares a fragment to prevent.
-      AND NOT EXISTS ({_CONTRADICTORY_EXISTS})
+    WHERE {_RELEASE_WHERE}
 """
 
 _CORRECT_SQL = """
@@ -275,9 +290,13 @@ _CORRECT_SQL = """
     SET outcome = %s, settle_reason = 'venue_determination'
     WHERE prediction_id = %s
 """
+# "no newer usable determination", not "never": a 404 followed by a finalized answer is a
+# real venue sequence, and `test_a_404_with_a_later_usable_answer_is_not_gone` pins it. The
+# reason must not assert a permanent fact the evidence cannot carry -- that is #2284's own
+# complaint, and the release path exists precisely because this can be overturned.
 _QUARANTINE_REASON = (
-    "weather: venue returned HTTP 404 for this ticker — the market is gone and no "
-    "determination will ever exist (see #2284)"
+    "weather: venue returned HTTP 404 for this ticker — the latest captured lookup found "
+    "no such market and no usable determination exists for it (see #2284)"
 )
 
 _QUARANTINE_SQL = """
@@ -316,7 +335,12 @@ def _settled_yes(outcome: Any) -> bool:
 
 
 def _capture_missing(db: Any) -> dict[str, int]:
-    """Ask the venue about every settled contract we hold no usable determination for."""
+    """Ask the venue about the settled contracts we hold no usable determination for.
+
+    Not *every* one: `_UNCAPTURED_SQL` also excludes tickers the venue has already
+    answered 404 for, and that exclusion is deliberate — re-asking about a market the
+    venue says is gone is the loop this script exists to break.
+    """
     from sibyl.reality.determination_store import DeterminationStore
     from sibyl.reality.kalshi_determination import fetch_determinations
 
@@ -438,7 +462,16 @@ def main(argv: list[str] | None = None) -> int:
                         unq += 1
                     for pred_id in proven_gone:
                         cur.execute(_QUARANTINE_SQL, (_QUARANTINE_REASON, pred_id))
-                        quar += cur.rowcount
+                        # Pinned like the two above. `_PROVEN_GONE_SQL` selects only rows
+                        # that are NOT already quarantined, so 0 means something moved
+                        # underneath this run and 1 is the only correct count; leaving it
+                        # as `+= cur.rowcount` let a broadened WHERE quarantine extra rows
+                        # and report the total as a success.
+                        if cur.rowcount != 1:
+                            raise RuntimeError(
+                                f"quarantine touched {cur.rowcount} rows for {pred_id!r}"
+                            )
+                        quar += 1
                     if args.quarantine_proven_gone:
                         cur.execute(_RESTATE_REASON_SQL, (_QUARANTINE_REASON, DOMAIN, DOMAIN))
                         restated = cur.rowcount

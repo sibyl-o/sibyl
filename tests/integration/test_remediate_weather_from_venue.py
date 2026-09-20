@@ -6,24 +6,30 @@ the mutations that survive, and each one below is a test. They run against the R
 because a fake database that ignores the query text cannot fail any of them — the
 predicates ARE the behaviour.
 
-SAFETY, and it is the point of this file. `main(["--apply"])` rewrites EVERY weather row
-in whatever database it is pointed at, and production is gmk. Three conditions must all
-hold or the suite refuses:
+SAFETY, and it is the point of this file. `main(["--apply"])` mass-UPDATEs the weather
+ledger of whatever database it is pointed at — corrections, quarantine releases, and
+behind a flag quarantines and reason restatements — and production is gmk. Three
+conditions must all hold or the suite refuses:
 
     local host          gmk is remote.
     a `*_test` name     a dev box also carries a dev database.
     an empty ledger     no weather rows except this suite's own `KXTEST` seeds.
 
-The third is the one that cannot be faked. "localhost" is a CLIENT endpoint, not a
-locality proof — `ssh -L 5432:localhost:5432 gmk` looks local — and `_test` is a naming
-convention, not a lifecycle guarantee. A real ledger is not empty, so the emptiness check
-refuses a tunnel and a restored snapshot alike. An earlier revision of this file admitted
-any local database when `CI=true`; that is how a suite meant to guard a destructive script
-came to be the thing pointing it at production (panel round 2, 7/7).
+The third is the strongest, and it is still not a locality proof. "localhost" is a CLIENT
+endpoint — `ssh -L 5432:localhost:5432 gmk` looks local — and `_test` is a naming
+convention, not a lifecycle guarantee. What emptiness actually buys is this: a database
+with no weather rows has nothing for `--apply` to destroy, so a tunnel to a FULL ledger is
+refused while a tunnel to an empty one is admitted and harmless. It refuses the dangerous
+case, not every wrong case. An earlier revision of this file admitted any local database
+when `CI=true`; that is how a suite meant to guard a destructive script came to be the
+thing pointing it at production (panel round 2, 7/7).
 
-They are re-proven immediately before EVERY run, not once at setup: `main()` opens its
-own connection from the environment as it stands then, so an observation made at module
-import says nothing about where the fifteenth `--apply` lands.
+All three are re-proven immediately before EVERY run — against the connection `main()` is
+about to open, rebuilt from the current environment, NOT against the fixture's. Vetting
+the fixture's object is what an earlier revision did while claiming to close the
+"mutated `DB_*`" window: the one window in which re-reading a frozen config is guaranteed
+to tell you nothing (panel round 4, 6/7). `test_a_target_swapped_after_setup_is_refused`
+pins it.
 
 In CI the same conditions FAIL rather than skip — including "no database available",
 which is the likeliest way to lose this coverage while leaving the job green.
@@ -106,11 +112,14 @@ def _vet(database: Any) -> None:
         _refuse(f"refusing to write to {where} — needs a LOCAL *_test database")
     if database.fetch_one("SELECT to_regclass('public.venue_determination')")[0] is None:
         _refuse(f"{name} is not migrated: venue_determination is missing (needs 069)")
-    # The check a tunnel cannot pass: a real ledger is not empty.
+    # A real ledger is not empty. This is what refuses a tunnel to a POPULATED database;
+    # an empty one passes, and has nothing to lose (see the module docstring).
     #
-    # Its scope is deliberately EQUAL to the script's destructible surface — `--apply`
-    # rewrites `domain = 'weather'` ledger rows, and this counts exactly those. If the
-    # script ever writes another domain or another table, this query must grow with it.
+    # Its scope is the script's destructible surface in `alpha_event_ledger`, and slightly
+    # wider: it counts backtest and unsettled weather rows the script will not write. It
+    # does NOT cover `venue_determination` or `model_registry`, which this SUITE writes
+    # even though the script does not. If the script ever writes another domain or table,
+    # this query must grow with it.
     stray = database.fetch_one(
         "SELECT count(*) FROM alpha_event_ledger WHERE domain = %s AND contract_id NOT LIKE %s",
         (DOMAIN, f"{SEED_PREFIX}%"),
@@ -281,16 +290,58 @@ def seeded(db: Any) -> Any:
 
 
 def _run(*argv: str) -> int:
-    """Re-prove the target, then run the script against it.
+    """Vet the connection `main()` is ABOUT TO OPEN, then run it.
 
-    `main()` builds its own connection from the environment as it stands NOW, so the
-    module-scoped vet is an upstream observation, not a guarantee about this call. A
-    second check costs microseconds against a local database and closes the window in
-    which anything — another process, a mutated `DB_*` — moved the target after setup.
+    `main()` calls `SibylDatabase.from_env()` itself, reading the environment as it stands
+    at that moment. So vetting the fixture's connection proves nothing about this call:
+    the fixture's object was built from the environment as it stood at module setup, and
+    its `config` is frozen there. An earlier revision of this function did exactly that
+    and its docstring claimed it closed the "mutated `DB_*`" window — the one window where
+    re-checking the old object is guaranteed to tell you nothing (panel round 4, 6/7).
+
+    So this builds the target the same way `main()` will, one line before it does, and
+    vets THAT. The remaining window is the microseconds between the two `from_env()`
+    calls, and nothing in this process runs in it.
     """
     assert _VETTED is not None, "_run() outside the `db` fixture: the target was never vetted"
-    _vet(_VETTED)
+    from sibyl.db import SibylDatabase
+
+    _vet(SibylDatabase.from_env())
     return int(_mod().main(list(argv)))
+
+
+# --- the guard itself ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("var", "value"),
+    [
+        pytest.param("DB_NAME", "sibyl", id="production-dbname"),
+        pytest.param("DB_HOST", "gmk", id="production-host"),
+    ],
+)
+def test_a_target_swapped_after_setup_is_refused(seeded: Any, monkeypatch: Any, var, value) -> None:
+    """Move the target after the fixture vetted it, and the next run must refuse.
+
+    This is the mutated-`DB_*` window. `SibylDatabaseConfig.from_env()` reads `os.getenv`
+    and `SibylDatabase.from_env()` does not connect, so changing one variable is enough to
+    aim `main()` somewhere else — and `main()` builds its own connection, so whatever the
+    fixture proved at setup no longer describes the target.
+
+    With `_run` vetting `_VETTED` (the previous revision), both cases pass the guard and
+    the script writes to the swapped target. Vetting a freshly built `from_env()` is what
+    makes this refuse. The values are the real production name and host.
+    """
+    prediction_id, contract_id = seeded.ledger("SWAPPED", outcome=False)
+    seeded.determination(contract_id, venue_result="yes")
+    monkeypatch.setenv(var, value)
+
+    with pytest.raises(BaseException) as excinfo:  # noqa: PT011 — skip OR fail, per `_refuse`
+        _run("--apply")
+    assert "needs a LOCAL *_test database" in str(excinfo.value), excinfo.value
+
+    monkeypatch.undo()
+    assert seeded.row(prediction_id)["outcome"] is False, "the swapped target was written to"
 
 
 # --- the correction itself, both directions --------------------------------------------
@@ -332,6 +383,43 @@ def test_a_dry_run_changes_nothing(seeded: Any) -> None:
     assert row["settle_reason"] is None, row
 
 
+def test_a_capture_the_venue_has_not_finalized_does_not_correct(seeded: Any) -> None:
+    """`main()` gates on `venue_status == "finalized"`, and nothing pinned it.
+
+    Every usable seed took the factory default `"finalized"`, and the only overrides pass
+    `venue_status=""` together with `venue_result=None` — which returns one branch earlier,
+    at `no_usable_determination`. So the three-line gate could be DELETED and all 19 cases
+    still passed (panel round 4, named by three legs).
+
+    What that allows is the failure this whole remediation exists to end: a `yes` captured
+    while the market was still trading — a live guess, not a determination — rewriting a
+    settled outcome.
+    """
+    prediction_id, contract_id = seeded.ledger("NOTFINAL", outcome=False)
+    seeded.determination(contract_id, venue_result="yes", venue_status="trading")
+
+    _run("--apply")
+    row = seeded.row(prediction_id)
+    assert row["outcome"] is False, f"corrected from a capture the venue had not settled: {row}"
+    assert row["settle_reason"] is None, row
+
+
+def test_a_null_outcome_is_corrected_not_read_as_agreement(seeded: Any) -> None:
+    """`outcome is not None and ...` guards the `already_agrees` branch, and nothing pinned it.
+
+    `_settled_yes(None)` is False, so without that guard a NULL outcome "agrees" with every
+    venue NO and is skipped — silently mislabelling as settled-and-correct exactly the rows
+    most likely to be wrong. No seed used a NULL outcome before this one.
+    """
+    prediction_id, contract_id = seeded.ledger("NULLOUTCOME", outcome=None)
+    seeded.determination(contract_id, venue_result="no")
+
+    _run("--apply")
+    row = seeded.row(prediction_id)
+    assert row["outcome"] is False, f"a NULL outcome was read as agreeing with a venue NO: {row}"
+    assert row["settle_reason"] == "venue_determination", row
+
+
 def test_a_second_apply_changes_nothing_more(seeded: Any) -> None:
     """Idempotence. A remediation that keeps rewriting rows cannot be re-run safely."""
     prediction_id, contract_id = seeded.ledger("IDEMPOTENT", outcome=False)
@@ -350,8 +438,12 @@ def test_a_quarantine_this_script_does_not_own_is_left_alone(seeded: Any) -> Non
     """`_UNQUARANTINE_SQL` is scoped by `quarantine_reason LIKE` to the two reasons this
     script writes. Un-scope it and it releases rows quarantined by the SETTLER for a
     different, still-true reason — in production, 166 `weather_settle:iem_delta_gt_3f`
-    rows the run report claims were "correctly untouched". `unq += cur.rowcount` accepts
-    any count, so only this test notices.
+    rows the run report claims were "correctly untouched".
+
+    The apply loop is now pinned to `rowcount == 1`, so a broadened UPDATE raises rather
+    than reporting a swollen count as success — but that pin cannot fire here, because
+    this test seeds nothing releasable and the loop never executes. The bystander in
+    `test_a_quarantine_this_script_owns_is_released` covers that half.
     """
     foreign_reason = "weather_settle:iem_delta_gt_3f"
     prediction_id, contract_id = seeded.ledger(
@@ -462,10 +554,15 @@ def test_a_row_the_release_query_cannot_reach_is_not_called_stuck(
     counted stuck and could never be released — BROKEN (exit 1) on every future run, after
     that run's other writes had already committed, with no action able to clear it.
 
-    The two queries are now exact complements, which is also why there is no positive
-    stuck test: a row that satisfies the invariant is by construction a row the release
-    query just released. Exit 1 is a tripwire for an internal contradiction, not a
-    reachable behaviour.
+    They are now one shared predicate, `_RELEASE_WHERE`, so this class of divergence is
+    no longer writable. "Complement" was the wrong word: they are the same eligibility
+    predicate, evaluated before and after the write.
+
+    That is also why there is no positive stuck test — in a quiescent database a row
+    satisfying the invariant is by construction a row the release query just released.
+    Exit 1 is reachable in production, though, where a capture daemon can insert a usable
+    verdict between the pre-transaction SELECT and the post-commit read; a re-run clears
+    it. So "unreachable" is a property of a still database, not of the script.
     """
     # The script refuses a report with no settled rows at all, so give it real work.
     _, agreeing = seeded.ledger("AGREES", outcome=True)
@@ -564,6 +661,49 @@ def test_a_404_with_a_later_usable_answer_is_not_gone(seeded: Any) -> None:
     _run("--quarantine-proven-gone", "--apply")
     row = seeded.row(prediction_id)
     assert row["quarantined"] is False, f"quarantined a market the venue answered: {row}"
+
+
+def test_a_geometry_quarantine_with_404_evidence_is_restated(seeded: Any) -> None:
+    """`_RESTATE_REASON_SQL` had no test at all — an entire bulk UPDATE, unexercised.
+
+    It is the direct remediation of #2284's complaint: the first revision quarantined rows
+    with a reason that ASSERTED the market was dropped without having asked. The venue has
+    since answered 404, so the claim is now true; this restates the reason against that
+    evidence. Every mutation of it survived all 19 cases (panel round 4, five legs).
+    """
+    prediction_id, contract_id = seeded.ledger(
+        "RESTATE", outcome=True, quarantined=True, quarantine_reason=OWNED_GEOMETRY_REASON
+    )
+    seeded.determination(contract_id, venue_result=None, http_status=404, venue_status="")
+
+    _run("--quarantine-proven-gone", "--apply")
+    row = seeded.row(prediction_id)
+    assert row["quarantined"] is True, f"released a row with no usable determination: {row}"
+    assert (row["quarantine_reason"] or "").startswith(OWNED_404_REASON_PREFIX), (
+        f"the reason still asserts instead of citing its 404 evidence: {row}"
+    )
+
+
+def test_the_restatement_does_not_reach_another_process_quarantine(seeded: Any) -> None:
+    """The restatement is scoped by `LIKE 'weather geometry unverifiable%'`. Widen it to
+    `AND TRUE` and this script overwrites the SETTLER's quarantine reason — a bulk UPDATE,
+    unpinned by rowcount, silently taking ownership of another process's rows.
+
+    The foreign-reason test cannot catch it: that test never passes
+    `--quarantine-proven-gone`, so `_RESTATE_REASON_SQL` never executes there.
+    """
+    foreign_reason = "weather_settle:iem_delta_gt_3f"
+    prediction_id, contract_id = seeded.ledger(
+        "FOREIGN404", outcome=True, quarantined=True, quarantine_reason=foreign_reason
+    )
+    seeded.determination(contract_id, venue_result=None, http_status=404, venue_status="")
+
+    _run("--quarantine-proven-gone", "--apply")
+    row = seeded.row(prediction_id)
+    assert row["quarantined"] is True, row
+    assert row["quarantine_reason"] == foreign_reason, (
+        f"restated a quarantine reason this script does not own: {row}"
+    )
 
 
 def test_proven_gone_needs_its_flag(seeded: Any) -> None:
