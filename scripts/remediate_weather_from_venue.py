@@ -42,11 +42,10 @@ Only rows the venue itself has disclaimed: it answered ``404`` for that ticker, 
 latest captured lookup found no such market. That is not a permanent fact -- a 404 can be
 followed by a finalized answer, and the un-quarantine path exists because it is -- but it
 is the venue's own statement rather than our inference. "We hold no capture" is NOT that
-proof --
-it is evidence that nobody asked. An earlier revision made that mistake and quarantined
-2,447 rows on it; probing 40 of the 602 affected contracts found 31 still finalized and
-fetchable (August 20/20, July 11/20). Roughly 60% of what was excluded from scoring was
-recoverable at the time it was excluded.
+proof -- it is evidence that nobody asked. An earlier revision made that mistake and
+quarantined 2,447 rows on it; probing 40 of the 602 affected contracts found 31 still
+finalized and fetchable (August 20/20, July 11/20). Roughly 60% of what was excluded from
+scoring was recoverable at the time it was excluded.
 
 ``--capture-missing`` therefore exists: ask the venue about every uncaptured settled
 contract, record what comes back, and let the evidence decide. A row is also
@@ -222,17 +221,18 @@ _PROVEN_GONE_SQL = f"""
       )
 """
 
-# A transient failure must not become a permanent exclusion.
+# WHICH ROWS THIS SCRIPT MAY RELEASE. Bind order: (DOMAIN, owned_like_0, owned_like_1,
+# DOMAIN, DOMAIN).
 #
-# The DECIDING evidence is DATA (a usable determination exists); the reason TEXT only
-# gates ownership, and never decides whether a row is releasable. The
-# previous revision matched `LIKE 'weather geometry unverifiable%'` while writing a NEW
-# reason mentioning 404 -- and then restated 751 rows TO that new string, making them
-# permanently invisible to their own reverse path. That is exactly the defect this script
-# was rewritten to fix, recreated one layer down: quarantine keyed on `http_status = 404`,
-# un-quarantine keyed on prose. The 1,696 rows recovered in the previous run were rescued
-# only because this list was computed BEFORE the restate pass ran -- an ordering accident,
-# not a design.
+# A transient failure must not become a permanent exclusion, so the DECIDING evidence is
+# DATA (a usable determination exists); the reason TEXT only gates ownership, and never
+# decides whether a row is releasable. The previous revision matched `LIKE 'weather
+# geometry unverifiable%'` while writing a NEW reason mentioning 404 -- and then restated
+# 751 rows TO that new string, making them permanently invisible to their own reverse
+# path. That is exactly the defect this script was rewritten to fix, recreated one layer
+# down: quarantine keyed on `http_status = 404`, un-quarantine keyed on prose. The 1,696
+# rows recovered in the previous run were rescued only because that list was computed
+# BEFORE the restate pass ran -- an ordering accident, not a design.
 #
 # The reason is still consulted, but only to stay out of another process's lane: this
 # lifts quarantines THIS script owns and never `weather_settle:iem_delta_gt_3f`.
@@ -240,8 +240,6 @@ _PROVEN_GONE_SQL = f"""
 # Contradictory tickers are excluded: a row whose captures disagree has usable evidence
 # but no settled verdict, so lifting it would return an UNVERIFIED outcome to scoring
 # while the correction loop rightly refuses to touch it.
-# WHICH ROWS THIS SCRIPT MAY RELEASE. Bind order: (DOMAIN, owned_like_0, owned_like_1,
-# DOMAIN, DOMAIN).
 #
 # One fragment, two queries, because "stuck" is DEFINED as "this predicate still selects
 # the row after the writes committed". Round 2 shipped these as two hand-copies and they
