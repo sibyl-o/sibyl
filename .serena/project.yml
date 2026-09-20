@@ -79,61 +79,63 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   (ADR-003, CME contract parser). OCaml sibyl-dx derivatives engine (~249 .ml lib+test
   files, pricing/Greeks/vol arb/market making) kept as Greeks library for equity options
   overlays + an ADR-023 roster of 10 paper options arms (sibyl-strat@), 8 of them
-  deployed. Arms stopped+disabled 2026-08-01 (engines dead since ~07-17, kills
-  latched — see the 2026-07-31 SESSION_LOG entry) and STAY DOWN until the full
-  ownership chain (board #6→#7→#47) is complete and tested — merging PR #1605
-  alone is NOT sufficient (decision panel 2026-08-01). DELETE THIS CLAUSE only
-  after that chain ships and a restart is deliberately decided. Production models:
-  NFL nfl_lf4_20260711 (88 features, 63.6% holdout acc, AUC 0.678, promoted 2026-07-11,
-  supersedes v4/92ft; PG-registered production, artifact lives on gmk only, not in this
-  checkout), Crypto v16b (53 features, 84.49% acc, 0.934 AUC), Economics Bayesian v3,
-  NHL nhl_honest_20260711 (ADR-025 honest rebaseline, registered at version 0; artifact
-  on gmk only), Weather v2, Equities v7 (97 features, **training/holdout** Rank IC=0.0474, IR=1.331, n_test=21530 —
-  the ADR-028 2026-08-04 shared-calendar rebaseline; the retired 0.139/1.056 pair is an
+  deployed. Arms stopped+disabled 2026-08-01 (engines dead since ~07-17, kills latched
+  — see the 2026-07-31 SESSION_LOG entry) and STAY DOWN until the full ownership chain
+  (board #6→#7→#47) is complete and tested — merging PR #1605 alone is NOT sufficient
+  (decision panel 2026-08-01). DELETE THIS CLAUSE only after that chain ships and
+  a restart is deliberately decided. Production models: NFL nfl_lf4_20260711 (88 features,
+  63.6% holdout acc, AUC 0.678, promoted 2026-07-11, supersedes v4/92ft; PG-registered
+  production, artifact lives on gmk only, not in this checkout), Crypto v16b (53 features,
+  84.49% acc, 0.934 AUC), Economics Bayesian v3, NHL nhl_honest_20260711 (ADR-025
+  honest rebaseline, registered at version 0; artifact on gmk only), Weather v2, Equities
+  v7 (97 features, **training/holdout** Rank IC=0.0474, IR=1.331, n_test=21530 — the
+  ADR-028 2026-08-04 shared-calendar rebaseline; the retired 0.139/1.056 pair is an
   artifact of per-ticker phase sampling. Compare challengers against the GATE BAR
-  0.0563 / IR 1.88, never against the deployed artifact's own number),
-  Equities shadow label equities_v8_use_meta_features_2026-05-31 is VOID (2026-09-01:
-  retired-basis metrics AND the artifact is lost/unrecoverable — never re-scorable); the
-  corrected-basis question goes through the pre-registered paired retrain
-  docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md; never
-  promote from it.
-  NO production MLB model since 2026-08-08: mlb_20260712 was revoked after FAILING its
-  pre-registered ADR-025 look-1 verdict at n=100/100 (issue #1764), so get_production('mlb')
-  returns None and /etc/sibyl/paper-mlb.toml is deliberately pinned to the artifact path. Festina
-  loop closed end-to-end on paper 2026-04-18: signals→ConvictionComposite →operator
-  gate (HOLD/WATCH/TRIM/EXIT)→ConvictionAllocator (long-only convex QP via scipy SLSQP)→paper
-  executor (idempotent ledger). Closed-loop research factory live on NucBox 2026-04-25:
-  research_queue (PG) → claude routines (audit/hypothesis/ tournament) → real walk-forward
-  IC tournament → digest delivery via OpenClaw + /promote with 4 gates. OpenClaw ×
-  portal integration shipped 2026-04-25/26: chat_ops substrate (chat_actions table,
-  5 kinds × 5 statuses, atomic SQL guard) + 5 Telegram approval flows (HALT/STATUS/GATE/PROMOTE/TRADE)
-  + voice/photo intake → research_queue + Playwright scrapers + 8-endpoint portal
-  under /api/portal/chatops/* + Bloomberg- density chatops.html (4-pane, /ws/live
-  live updates) + migration 010 PG LISTEN/NOTIFY for cross-process state-change fan-out.
-  Also: 7 SQL schemas, 6 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
-  ~1332 Python source files (~33.7K Python unit collected + 839 integration tests),
-  ~459K src LOC, 65 alembic migrations, 498 deploy units (as of
-  2026-09-06). NEW 2026-08-30: nfl_props record-only Kalshi prop-ladder observer
-  (NOT a trading domain; migrations 064/065; prereg LOCKED, first look ~Sep 22). R-strategy
-  flywheel suite (r_strategies/, 41 .R files — 37 discoverable wave-2-P1 sleeves
-  [35 scoring + 2 null] + shared _common.R + 3 retired) feeds the `rstrat`
-  PSR/DSR tournament weekly (sibyl-r-strategies.timer) — research/ paper-only, no
-  capital routed (#1411/#1419/#1420/#1423/#1424/#1448/#1466). Fast-domain
-  flywheel MACHINERY complete (phases 0-5 + ADR-023, #1199..#1226) — 12 pre-registered
-  paper sleeves measured net-of-cost vs control_1n/benchmark_putwrite — but ACCRUAL IS
-  STOPPED: control_1n froze at 2026-07-16 (butterfly NAV went negative against a
-  fictional 10k sleeve base; RCA docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md)
-  and the arms were stopped+disabled 2026-08-01, so M2 is structurally UNREACHABLE on
-  this campaign. NOTE (corrected 2026-08-17): there is NO section-8 termination path —
-  the frozen protocol contains the string 'terminat' zero times, its section 8 is
-  fix-forward plus a section-9-moved LOOK DATE, and its section 5 enumerates exactly
-  three branches (VALIDATED / FALSIFIED / CONTINUATION). The 2026-08-19 look still runs
-  and reads CONTINUATION sub-branch C-d (non-evaluable sleeves that were not kill-path
-  falsified explicitly block FALSIFIED). The successor campaign is authorized instead by
-  a section-9 amendment, forward-only, and does NOT wait on that look. See
-  docs/audits/2026-08-16-aug19-look-packet.md and TODOS RSI-2.
-  Verdict Shepherd M1 LIVE since 2026-09-01 (src/sibyl/monitoring/shepherd_*.py + verdict_shepherd.py, sibyl-verdict-shepherd.timer 15-min on gmk): RSI verdicts -> bare-mode drafted adjudication draft-PRs -> Telegram page -> operator merges -> adjudications.log; A7-only live scope (A8 has no ledger row); first operator adjudication recorded 2026-09-01 (A7 adopt/option-1 -> successor amendment A9). Self-improving flywheel + cross-side lessons store live
-  as of 2026-04-26: PG-backed lessons table (migration 011), AnomalyToTicketSubscriber,
+  0.0563 / IR 1.88, never against the deployed artifact's own number), Equities shadow
+  label equities_v8_use_meta_features_2026-05-31 is VOID (2026-09-01: retired-basis
+  metrics AND the artifact is lost/unrecoverable — never re-scorable); the corrected-basis
+  question goes through the pre-registered paired retrain docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md;
+  never promote from it. NO production MLB model since 2026-08-08: mlb_20260712 was
+  revoked after FAILING its pre-registered ADR-025 look-1 verdict at n=100/100 (issue
+  #1764), so get_production('mlb') returns None and /etc/sibyl/paper-mlb.toml is deliberately
+  pinned to the artifact path. Festina loop closed end-to-end on paper 2026-04-18:
+  signals→ConvictionComposite →operator gate (HOLD/WATCH/TRIM/EXIT)→ConvictionAllocator
+  (long-only convex QP via scipy SLSQP)→paper executor (idempotent ledger). Closed-loop
+  research factory live on NucBox 2026-04-25: research_queue (PG) → claude routines
+  (audit/hypothesis/ tournament) → real walk-forward IC tournament → digest delivery
+  via OpenClaw + /promote with 4 gates. OpenClaw × portal integration shipped 2026-04-25/26:
+  chat_ops substrate (chat_actions table, 5 kinds × 5 statuses, atomic SQL guard)
+  + 5 Telegram approval flows (HALT/STATUS/GATE/PROMOTE/TRADE) + voice/photo intake
+  → research_queue + Playwright scrapers + 8-endpoint portal under /api/portal/chatops/*
+  + Bloomberg- density chatops.html (4-pane, /ws/live live updates) + migration 010
+  PG LISTEN/NOTIFY for cross-process state-change fan-out. Also: 7 SQL schemas, 6
+  Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout, ~1332 Python source
+  files (~33.7K Python unit collected + 839 integration tests), ~459K src LOC, 65
+  alembic migrations, 498 deploy units (as of 2026-09-06). NEW 2026-08-30: nfl_props
+  record-only Kalshi prop-ladder observer (NOT a trading domain; migrations 064/065;
+  prereg LOCKED, first look ~Sep 22). R-strategy flywheel suite (r_strategies/, 41
+  .R files — 37 discoverable wave-2-P1 sleeves [35 scoring + 2 null] + shared _common.R
+  + 3 retired) feeds the `rstrat` PSR/DSR tournament weekly (sibyl-r-strategies.timer)
+  — research/ paper-only, no capital routed (#1411/#1419/#1420/#1423/#1424/#1448/#1466).
+  Fast-domain flywheel MACHINERY complete (phases 0-5 + ADR-023, #1199..#1226) — 12
+  pre-registered paper sleeves measured net-of-cost vs control_1n/benchmark_putwrite
+  — but ACCRUAL IS STOPPED: control_1n froze at 2026-07-16 (butterfly NAV went negative
+  against a fictional 10k sleeve base; RCA docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md)
+  and the arms were stopped+disabled 2026-08-01, so M2 is structurally UNREACHABLE
+  on this campaign. NOTE (corrected 2026-08-17): there is NO section-8 termination
+  path — the frozen protocol contains the string 'terminat' zero times, its section
+  8 is fix-forward plus a section-9-moved LOOK DATE, and its section 5 enumerates
+  exactly three branches (VALIDATED / FALSIFIED / CONTINUATION). The 2026-08-19 look
+  still runs and reads CONTINUATION sub-branch C-d (non-evaluable sleeves that were
+  not kill-path falsified explicitly block FALSIFIED). The successor campaign is authorized
+  instead by a section-9 amendment, forward-only, and does NOT wait on that look.
+  See docs/audits/2026-08-16-aug19-look-packet.md and TODOS RSI-2. Verdict Shepherd
+  M1 LIVE since 2026-09-01 (src/sibyl/monitoring/shepherd_*.py + verdict_shepherd.py,
+  sibyl-verdict-shepherd.timer 15-min on gmk): RSI verdicts -> bare-mode drafted adjudication
+  draft-PRs -> Telegram page -> operator merges -> adjudications.log; A7-only live
+  scope (A8 has no ledger row); first operator adjudication recorded 2026-09-01 (A7
+  adopt/option-1 -> successor amendment A9). Self-improving flywheel + cross-side
+  lessons store live as of 2026-04-26: PG-backed lessons table (migration 011), AnomalyToTicketSubscriber,
   tournament auto-promote on strict gates, weekly_lessons_synthesis (Sun 12:00 UTC)
   closes the loop end-to-end. Online-learning flywheel completed 2026-05-09 for paper-mode
   prediction markets: NHL/economics/KXFEDDECISION settlers wired in factory.py, daily
@@ -224,22 +226,23 @@ ls_workspace_folders:
 - .
 
 # list of language servers to start when using the LSP backend; choose from:
-#   ada                 al                  angular             ansible             bash
-#   bsl                 clojure             cpp                 cpp_ccls            crystal
-#   csharp              csharp_omnisharp    cue                 dart                elixir
-#   elm                 erlang              fortran             fsharp              gdscript
-#   go                  groovy              haskell             haxe                hlsl
-#   html                java                json                julia               kotlin
-#   latex               lean4               lua                 luau                markdown
-#   matlab              msl                 nix                 ocaml               pascal
-#   perl                php                 php_phpactor        php_phpantom        powershell
-#   python              python_jedi         python_pyrefly      python_ty           r
-#   rego                ruby                ruby_solargraph     rust                scala
-#   scss                solidity            svelte              swift               systemverilog
-#   terraform           toml                typescript          typescript_vts      vue
-#   yaml                zig
+#   ada                    al                     angular                ansible                bash
+#   bsl                    clojure                cpp                    cpp_ccls               crystal
+#   csharp                 csharp_omnisharp       cue                    dart                   deno
+#   elixir                 elm                    erlang                 fortran                fsharp
+#   gdscript               gleam                  go                     groovy                 haskell
+#   haxe                   hlsl                   html                   java                   json
+#   julia                  julia_fatou            kotlin                 latex                  lean4
+#   lua                    luau                   markdown               matlab                 msl
+#   nextflow               nix                    ocaml                  pascal                 perl
+#   php                    php_phpactor           php_phpantom           powershell             python
+#   python_basedpyright    python_jedi            python_pyrefly         python_ty              qml
+#   r                      rego                   ruby                   ruby_solargraph        rust
+#   scala                  scss                   solidity               svelte                 swift
+#   systemverilog          terraform              toml                   typescript             typescript_vts
+#   vue                    wolfram                yaml                   zig
 #   (This list may be outdated; generated with scripts/print_language_list.py;
-#   For the current list, see values of Language enum here:
+#   For the current list, see values of the LanguageServerId enum here:
 #   https://github.com/oraios/serena/blob/main/src/solidlsp/ls_config.py)
 # For some languages, there are several alternative language servers, e.g. csharp_omnisharp, ruby_solargraph.)
 # Note:
@@ -247,8 +250,11 @@ ls_workspace_folders:
 #   - For JavaScript, use typescript
 #   - For Angular projects, use angular (subsumes typescript+html; requires `npm install` in the project root)
 #   - For Svelte projects, use svelte (subsumes typescript/javascript for .svelte projects; requires npm)
+#   - For Deno projects, use deno (serves the same .ts/.js files as typescript; requires the deno CLI on PATH)
 #   - For SCSS / Sass / plain CSS, use scss (some-sass-language-server handles all three)
 #   - For Free Pascal/Lazarus, use pascal
+#   - External Python adapters may add further registered IDs; install the adapter package first
+#     and then use its ID here, for example: example
 # Special requirements:
 #   Some language servers require additional setup/installations.
 #   See here for details: https://oraios.github.io/serena/01-about/020_programming-languages.html#language-servers
@@ -262,3 +268,17 @@ language_servers:
 - bash
 - toml
 - yaml
+
+# list of APIs (facades or facade methods, e.g. "lsp" or "lsp.get_diagnostics_for_symbol") to include in the REPL
+# that would otherwise be disabled (particularly optional methods, which are disabled by default).
+# This extends the existing inclusions (e.g. from the global configuration).
+included_apis: []
+
+# list of APIs (facades or facade methods, e.g. "lsp" or "lsp.find_symbol") to exclude from the REPL.
+# This extends the existing exclusions (e.g. from the global configuration).
+excluded_apis: []
+
+# The interface through which the agent (LLM) accesses Serena's functionality (overrides the global setting).
+# Valid values: tools, REPL (see the global configuration for details); leave empty to use the global setting.
+# Note: the interface is fixed at startup. If a project is activated post-init, its setting is not applied.
+agent_interface:

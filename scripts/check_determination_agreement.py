@@ -610,6 +610,18 @@ SELECT DISTINCT d.requested_ticker
 """
 
 
+def _utcnow() -> datetime:
+    """The run's wall clock, and the ONE place `main()` reads it.
+
+    The freshness gates (`--max-capture-age-hours`, `--max-settlement-age-hours`) compare
+    rows against this instant, so a test that pins its rows to a fixed date must pin this
+    too. Reading `datetime.now` inline made `main()`'s end-to-end tests expire 48h after
+    they were written — one went red on 2026-09-19 16:00Z, and the rest kept passing on
+    staleness rather than on the behaviour each one names.
+    """
+    return datetime.now(UTC)
+
+
 def _load(db: Any, domain: str, since: datetime) -> tuple[list[dict], list[dict], int]:
     ledger_rows = db.fetch_all_dicts(_LEDGER_SQL, (domain, since))
     tickers = sorted({str(r.get("contract_id") or "") for r in ledger_rows if r.get("contract_id")})
@@ -709,7 +721,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", dest="json_path", default=None)
     args = parser.parse_args(argv)
 
-    now = datetime.now(UTC)
+    now = _utcnow()
     since = now - timedelta(hours=args.since_hours)
 
     from sibyl.db import get_db

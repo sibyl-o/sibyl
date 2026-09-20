@@ -135,13 +135,20 @@ class WeatherLedgerFakeDb:
         return out
 
 
-# A 3-leg daily-high ladder (T75/T79/T83). Realized high = 80.5 ⇒ T75/T79 YES, T83 NO.
-# Exceedance probs [0.9, 0.7, 0.1] (non-increasing).
+# A real Kalshi daily-high event: a `less` tail, disjoint intervals, a `greater` tail.
+# Fetched from the venue 2026-09-18 — see KXHIGHCHI-26SEP18. The previous fixture was
+# T75/T79/T83, a pure threshold ladder with no intervals, which does not exist: across all
+# 360 weather events in the ledger, on all five stations, 100% carry intervals and not one
+# is a pure-T ladder.
+#
+# Masses: P(Y<70)=0.10, P([70,71])=0.20, P([72,73])=0.60, P(Y>73)=0.10. The high landed in
+# [72,73], so that is the single cell that settled YES.
 def _ladder() -> list[tuple[str, float, bool]]:
     return [
-        ("KXHIGHNY-26JUN29-T75", 0.9, True),
-        ("KXHIGHNY-26JUN29-T79", 0.7, True),
-        ("KXHIGHNY-26JUN29-T83", 0.1, False),
+        ("KXHIGHNY-26JUN29-T70", 0.10, False),
+        ("KXHIGHNY-26JUN29-B70.5", 0.20, False),
+        ("KXHIGHNY-26JUN29-B72.5", 0.60, True),
+        ("KXHIGHNY-26JUN29-T73", 0.10, False),
     ]
 
 
@@ -272,9 +279,14 @@ def test_bounded_set_evicts_fifo_and_preserves_membership():
 
 
 def _incoherent_ladder() -> list[tuple[str, float, bool]]:
-    # Non-monotone exceedance probs: T79 (higher threshold) has a HIGHER
-    # exceedance prob than T75 — impossible for a real CDF, so the scorer
-    # rejects the event as incoherent → n_events=0.
+    # An UNSCOREABLE event, kept because this test is about the scoreboard logging its
+    # health rather than failing silently — not about any particular rejection reason.
+    #
+    # It is now rejected because a pure-T ladder has no intervals to place its tails
+    # against, so neither `T` can be identified as the `less` or the `greater` end. Under
+    # the old threshold-ladder reading it was rejected for non-monotonicity instead; that
+    # rejection mode no longer exists, because exceedance is a cumulative sum over the
+    # partition and is therefore monotone by construction.
     return [
         ("KXHIGHNY-26JUN29-T75", 0.30, True),
         ("KXHIGHNY-26JUN29-T79", 0.80, True),

@@ -20,7 +20,7 @@ Usage:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -143,6 +143,19 @@ class ForecastExWeatherScanner:
             parsed = self._parser.parse(kid)
             if parsed is None:
                 continue
+            # These are THRESHOLD contracts, not a Kalshi partition: the generator mints a
+            # pure-T ladder, and the model must price each leg as P(high > t) / P(low < t)
+            # rather than as a cell (which it would refuse: a pure-T ladder is not a
+            # partition). Stamped HERE, where the contract is minted, so no downstream caller
+            # has to remember it. A fresh `extra` dict — the parser's is never shared.
+            #
+            # Venue facts, 2026-09-19, SECONDARY sources only (the ForecastEx DH terms PDF
+            # returned 404): Daily High is a ladder of "Greater than X" contracts at 1F
+            # steps, settled on the NWS Climatological Report maximum, whole degrees. That
+            # supports the daily_high direction. No source found a ForecastEx daily LOW
+            # contract at all, so the daily_low legs here may price no listed instrument
+            # [UNVERIFIED].
+            parsed = replace(parsed, extra={**parsed.extra, "contract_geometry": "threshold"})
 
             fx_ticker = kalshi_to_fx(kid)
             results.append(
