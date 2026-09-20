@@ -1,7 +1,7 @@
 """Transcribe Kalshi's own settlement determination. Nothing of ours in between.
 
 ADR-031 §1.0. This module is the DECODE PATH for the independent realize leg, and
-its entire job is to move three strings from the venue's JSON into a dataclass
+its entire job is to move four strings from the venue's JSON into a dataclass
 without interpreting any of them.
 
 WHY IT LOOKS DELIBERATELY STUPID
@@ -33,6 +33,24 @@ Concretely, what is NOT done here:
   being silently dropped on the way in
 * no strike geometry, no side convention, no ticker→event resolution, no contract
   model, no ledger lookup
+* no ``float()`` of ``expiration_value`` — see below
+
+THE FOURTH FIELD: ``expiration_value``
+--------------------------------------
+The venue publishes the SCALAR it settled on, per market, beside the verdict. Live
+probes 2026-09-20 (unauthenticated GET of ``/trade-api/v2/markets/{ticker}``):
+
+* ``KXBTC-26AUG2909-B69750`` → ``expiration_value='77583.15'``, ``result='no'``
+* ``KXHIGHCHI-26SEP16-T78`` → ``expiration_value='75.00'``, ``result='no'``
+* three ``status='active'`` markets → ``expiration_value=''``
+
+It arrives as a STRING and is stored as one. ``float("77583.15")`` is a number we
+computed; the point of this module is that the stored value is the venue's own
+bytes. The reader parses, and owns whatever that parse gets wrong.
+
+It is also NOT part of :attr:`VenueDetermination.is_usable`. Usability is a claim
+about the VERDICT — a market can settle with an empty scalar, and refusing such a
+capture would drop the venue's genuine verdict over a field nothing reads yet.
 
 ATTACHMENT IS PART OF THE CLAIM
 -------------------------------
@@ -95,6 +113,12 @@ class VenueDetermination:
     means the venue sent an empty string — which is what an unsettled market's
     ``result`` looks like. The two are deliberately distinguishable.
 
+    ONE EXCEPTION, and it is new: ``venue_expiration_value`` is ``None`` when the key
+    was absent OR when it arrived as a non-string and was refused rather than coerced.
+    Which one is in :attr:`scalar_anomaly`, in memory only. The blanket sentence above
+    was left standing when that path was added, which made it false in the very change
+    that was meant to stop comments outrunning code (review round 2, 2026-09-20).
+
     ``requested_ticker`` is OURS: the literal key handed to the venue.
     """
 
@@ -107,6 +131,16 @@ class VenueDetermination:
     http_status: int | None = None
     fetch_error: str | None = None
     venue: str = VENUE
+    #: The venue's ``expiration_value`` — the scalar it says it settled on — as the
+    #: string it arrived as. Defaulted so that constructing a determination without
+    #: it stays legal; every code path in this module passes it explicitly.
+    venue_expiration_value: str | None = None
+    #: Why the scalar is NULL when the venue DID send the key — set only when
+    #: ``expiration_value`` arrived as a non-string. Deliberately NOT folded into
+    #: ``fetch_error``: that would make ``is_usable`` False and discard a verdict
+    #: over a field nothing reads, which is the thing this class refuses to do.
+    #: Not persisted; 070 stores the scalar, not the story of its absence.
+    scalar_anomaly: str | None = None
 
     @property
     def attachment(self) -> str:
@@ -129,6 +163,11 @@ class VenueDetermination:
         actually populated. Deliberately does NOT decide whether the result string
         is meaningful — that reading belongs to the check, which refuses anything
         other than exactly ``yes`` or ``no``.
+
+        ``venue_expiration_value`` is deliberately NOT required: usability is a
+        claim about the verdict, and a market can carry a verdict with an empty
+        scalar. Requiring it would discard the venue's genuine verdict over a
+        field nothing reads yet.
         """
         return (
             self.fetch_error is None
@@ -137,32 +176,89 @@ class VenueDetermination:
         )
 
 
-def _transcribe(raw: object) -> tuple[str | None, str | None, str | None, str | None]:
-    """``(venue_ticker, venue_result, venue_status, anomaly)`` from a decoded body.
+#: Keys ``is_usable`` is a claim about. A type error in one of THESE destroys the
+#: capture: a determination whose ticker/result/status cannot be read is not evidence
+#: about anything.
+#:
+#: Not uniform, and the difference matters. A non-string ``ticker`` already dies via
+#: ``attachment`` (it cannot echo the request), and a non-string ``result`` already
+#: dies via ``bool(venue_result)``. ``status`` is the ONLY key here with no independent
+#: backstop — ``is_usable`` never reads it — so its membership is the sole thing
+#: standing between a garbled status and a capture that looks clean. That is why the
+#: routing test targets ``status``.
+USABILITY_KEYS: tuple[str, ...] = ("ticker", "result", "status")
+
+#: Keys transcribed as evidence ABOUT the settlement rather than as the verdict itself.
+#: A type error here is reported and dropped, never fatal.
+OBSERVATION_KEYS: tuple[str, ...] = ("expiration_value",)
+
+#: The venue keys copied out, in order. DERIVED, deliberately: a new key cannot be
+#: transcribed without first being declared fatal or non-fatal above. An earlier
+#: revision listed these independently and routed on ``key in USABILITY_KEYS``, so a
+#: fifth key would have silently taken the non-fatal branch with nothing at the point
+#: of addition forcing the choice — named by all seven review legs.
+TRANSCRIBED_KEYS: tuple[str, ...] = USABILITY_KEYS + OBSERVATION_KEYS
+
+
+def _transcribe(raw: object) -> tuple[dict[str, str | None], str | None, str | None]:
+    """``({key: value}, anomaly, scalar_anomaly)`` for each of ``TRANSCRIBED_KEYS``.
 
     A string field is copied out as-is. A non-string one (the venue shipping a
     number or an object where a string was documented) is NOT coerced: it is left
-    NULL and named in ``anomaly``, because a coerced value is a value we computed.
+    NULL and named, because a coerced value is a value we computed.
+
+    Returns a MAPPING rather than a positional tuple so that adding a key cannot
+    silently shift an existing field into the wrong column.
+
+    ONLY ``USABILITY_KEYS`` REACH ``anomaly``
+    -----------------------------------------
+    ``anomaly`` becomes ``fetch_error``, and ``is_usable`` is ``fetch_error is
+    None`` — so anything named there destroys the capture. Correct for the three
+    fields usability is a claim about; wrong for ``expiration_value``, and this
+    module says so two paragraphs up: a missing scalar must not discard the venue's
+    genuine verdict. Routing its TYPE error through ``anomaly`` did exactly that.
+
+    Measured on this code before the fix (panel round, 2026-09-20): a body carrying
+    ``result='no'``, ``status='finalized'`` and ``expiration_value=77583.15`` (a JSON
+    number) transcribed the verdict perfectly and returned ``is_usable=False``, while
+    the SAME field merely ABSENT returned ``is_usable=True``. A type change is not a
+    worse signal than absence, and the module's own docstring forbade the result.
+
+    A non-string scalar is therefore reported separately in ``scalar_anomaly`` — which
+    is attached to the in-memory object and logged at WARNING, and is **not persisted**:
+    070 stores the scalar, not the story of its absence. Calling it "recorded" would be
+    false in the sense this package uses the word, where the record is the table.
+
+    The consequence is stated where a SQL reader lands (070's docstring and the
+    README): ``venue_expiration_value IS NULL`` means the key was absent OR arrived
+    non-string, and the table cannot tell you which.
     """
+    absent: dict[str, str | None] = dict.fromkeys(TRANSCRIBED_KEYS)
     if not isinstance(raw, dict):
-        return None, None, None, f"response body is {type(raw).__name__}, not an object"
+        return absent, f"response body is {type(raw).__name__}, not an object", None
     market = raw.get("market")
     if not isinstance(market, dict):
-        return None, None, None, "response carried no `market` object"
+        return absent, "response carried no `market` object", None
 
-    out: list[str | None] = []
+    out: dict[str, str | None] = {}
     anomalies: list[str] = []
-    for key in ("ticker", "result", "status"):
+    scalar_anomalies: list[str] = []
+    for key in TRANSCRIBED_KEYS:
         if key not in market:
-            out.append(None)
+            out[key] = None
             continue
         value = market[key]
         if isinstance(value, str):
-            out.append(value)
+            out[key] = value
         else:
-            out.append(None)
-            anomalies.append(f"`{key}` is {type(value).__name__}, not a string")
-    return out[0], out[1], out[2], ("; ".join(anomalies) or None)
+            out[key] = None
+            note = f"`{key}` is {type(value).__name__}, not a string"
+            (anomalies if key in USABILITY_KEYS else scalar_anomalies).append(note)
+    return (
+        out,
+        ("; ".join(anomalies) or None),
+        ("; ".join(scalar_anomalies) or None),
+    )
 
 
 def fetch_determination(
@@ -212,12 +308,19 @@ def fetch_determination(
             error = f"undecodable body: {type(exc).__name__}"
             break
 
-        venue_ticker, venue_result, venue_status, anomaly = _transcribe(body)
+        fields, anomaly, scalar_anomaly = _transcribe(body)
+        if scalar_anomaly is not None:
+            # Visible, but not fatal. The verdict below is still the venue's.
+            logger.warning(
+                "venue determination scalar anomaly for %s: %s", requested_ticker, scalar_anomaly
+            )
         return VenueDetermination(
             requested_ticker=requested_ticker,
-            venue_ticker=venue_ticker,
-            venue_result=venue_result,
-            venue_status=venue_status,
+            venue_ticker=fields["ticker"],
+            venue_result=fields["result"],
+            venue_status=fields["status"],
+            venue_expiration_value=fields["expiration_value"],
+            scalar_anomaly=scalar_anomaly,
             fetched_at=datetime.now(UTC),
             source_url=url,
             http_status=status,
@@ -229,6 +332,7 @@ def fetch_determination(
         venue_ticker=None,
         venue_result=None,
         venue_status=None,
+        venue_expiration_value=None,
         fetched_at=datetime.now(UTC),
         source_url=url,
         http_status=status,
@@ -271,6 +375,7 @@ def fetch_determinations(
                 venue_ticker=None,
                 venue_result=None,
                 venue_status=None,
+                venue_expiration_value=None,
                 fetched_at=now,
                 source_url=PUBLIC_MARKET_URL.format(ticker=ticker),
                 http_status=None,

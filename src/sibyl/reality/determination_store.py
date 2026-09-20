@@ -2,8 +2,8 @@
 
 The writer half of the independent realize leg: it takes a
 :class:`~sibyl.reality.kalshi_determination.VenueDetermination` and INSERTs it into
-``venue_determination`` (migration 069). It does not interpret, normalise, compare
-or update anything.
+``venue_determination`` (migration 069; ``venue_expiration_value`` added by 070). It
+does not interpret, normalise, compare or update anything.
 
 WHAT IS DELIBERATELY ABSENT
 ---------------------------
@@ -47,9 +47,10 @@ logger = logging.getLogger(__name__)
 _INSERT = """
 INSERT INTO venue_determination (
     determination_id, venue_ticker, venue_result, venue_status,
+    venue_expiration_value,
     fetched_at, http_status, fetch_error, source_url,
     venue, requested_ticker, domain, attachment
-) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 """
 
 
@@ -75,6 +76,16 @@ INSERT INTO venue_determination (
 # Deliberately NOT filtered on ``quarantined``: a flagged row still needs its
 # determination, and a capture path that cannot see flagged rows is the same
 # erasure the agreement check refuses.
+#
+# Deliberately NOT extended with ``d.venue_expiration_value IS NOT NULL`` when 070
+# added that column, and the consequence is stated rather than hidden: a contract
+# captured before 070 whose determination is clean, ``confirmed`` and carries a
+# non-empty ``venue_result`` is dropped by the ``NOT EXISTS`` below, so it is never
+# re-offered and never acquires a scalar (the append-only trigger also refuses to
+# UPDATE one in). Adding the clause would not fix those rows either — it would re-ask the venue
+# for every market that legitimately settled with an empty ``expiration_value``,
+# forever, because a re-capture cannot make the venue produce a field it does not
+# publish. Eligibility stays keyed on the VERDICT, which is what this table claims.
 # NEWEST FIRST, deliberately. A contract the venue has rotated out answers 404
 # forever, and a 404 writes a `fetch_error` row, which does NOT satisfy the
 # `NOT EXISTS` below — so an unhealable ticker stays in this result set until it
@@ -172,6 +183,7 @@ class DeterminationStore:
                     determination.venue_ticker,
                     determination.venue_result,
                     determination.venue_status,
+                    determination.venue_expiration_value,
                     determination.fetched_at,
                     determination.http_status,
                     determination.fetch_error,
