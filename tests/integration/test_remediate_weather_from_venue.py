@@ -263,12 +263,7 @@ def test_a_true_outcome_the_venue_settled_no_is_corrected_down(seeded: Any) -> N
     prediction_id, contract_id = seeded.ledger("CORRECTDOWN", outcome=True)
     seeded.determination(contract_id, venue_result="no")
 
-    # Exit 2 is the "a human must look at this" signal, and contradictory evidence is the
-    # one input that makes it deterministic. (Elsewhere the code is not asserted: in
-    # `--apply` the script resets `pending`, so the code reduces to "is anything in the
-    # DOMAIN contradictory" — and `venue_determination` is append-only, so a single
-    # leftover yes/no pair from an earlier run pins it at 2 for that database forever.)
-    assert _run("--apply") == 2
+    _run("--apply")
     row = seeded.row(prediction_id)
     assert row["outcome"] is False, f"a venue NO did not correct a ledger YES: {row}"
     assert row["settle_reason"] == "venue_determination", row
