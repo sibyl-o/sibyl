@@ -390,6 +390,53 @@ class TestNoUnverifiedMetadataEscapes:
         assert meta is not None
         assert meta.contract_type == "price_below"
 
+    @pytest.mark.parametrize(
+        "contract_id",
+        [
+            "KXBTC-260430-T95000",
+            "KXETH-26JUN0213-B2080",
+            "KXBTCD-260430-T100000",
+            "KXBTC-WEEKLY-2026-05",
+        ],
+    )
+    def test_no_other_domain_claims_a_refused_crypto_contract(self, contract_id):
+        """A refusal must end the routing loop, not hand the contract onward.
+
+        ``DomainRegistry.parse_contract`` iterates parsers and returns the first
+        non-``None``. Before #2283 crypto always answered, so the loop never got
+        past it; now it can, and the question "does anyone downstream claim a
+        ``KXBTC-*`` ticker?" becomes load-bearing — a re-route would mean a
+        crypto contract priced by another domain's model.
+
+        Registering the FULL plugin set is the point: a crypto-only registry has
+        nothing to fall through to, so it cannot fail this way and cannot test it.
+        """
+        from sibyl.domains.crypto.plugin import CryptoDomainPlugin
+        from sibyl.domains.economics.plugin import EconomicsDomainPlugin
+        from sibyl.domains.mlb.plugin import MLBDomainPlugin
+        from sibyl.domains.nfl.plugin import NFLDomainPlugin
+        from sibyl.domains.nhl.plugin import NHLDomainPlugin
+        from sibyl.domains.registry import DomainRegistry
+        from sibyl.domains.weather.plugin import WeatherDomainPlugin
+
+        registry = DomainRegistry()
+        for plugin in (
+            CryptoDomainPlugin(),
+            NFLDomainPlugin(),
+            MLBDomainPlugin(),
+            NHLDomainPlugin(),
+            WeatherDomainPlugin(),
+            EconomicsDomainPlugin(),
+        ):
+            registry.register(plugin)
+
+        claimers = [name for name, p in registry._parsers if p.can_handle(contract_id)]
+        assert claimers == ["crypto"], (
+            f"{contract_id} is claimed by {claimers}; a crypto refusal would fall "
+            f"through to the next claimant instead of ending the loop"
+        )
+        assert registry.parse_contract(contract_id) is None
+
 
 class TestLedgerGeometryStamping:
     """``crypto_scalar_bracket_fields`` writes the RPS partition geometry onto an

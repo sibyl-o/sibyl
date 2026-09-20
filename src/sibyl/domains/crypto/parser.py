@@ -53,9 +53,14 @@ Every ``parse`` call site under ``src/`` and ``scripts/`` was read on
 2026-09-20 and each skips on ``None`` — the ledger bracket-field stamper, both
 ``live_trader`` sites, the autopilot secondary, the settler, and the paper/scan
 scripts (``rg 'parser\\.parse\\(|_PARSER\\.parse\\('`` reproduces the list).
-Registry routing still returns the crypto plugin for an unscanned ticker and
-refuses only the PARSE, so a ``KXBTC-*`` contract is never re-routed to another
-domain's parser — pinned by ``test_paper_trading``'s routing test.
+``DomainRegistry.parse_contract`` loops over parsers and returns the first
+non-``None``, so a refusal there could in principle let another domain's parser
+claim the contract. It cannot: no other registered parser's ``can_handle``
+accepts a ``KX{BTC,ETH,…}-`` ticker, so the loop falls through and the registry
+returns ``None`` (and logs "claimed can_handle but parse returned None"). Pinned
+by ``test_no_other_domain_claims_a_refused_crypto_contract``, which registers the
+whole plugin set rather than crypto alone — a crypto-only registry cannot fail
+this way and so cannot test it.
 
 That claim stopped at ``src/`` and ``scripts/`` in an earlier revision, and it
 should not have: ``tests/integration/test_crypto_money_path.py`` held ten

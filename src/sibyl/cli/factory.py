@@ -4377,11 +4377,10 @@ def _make_crypto_settler(price_service):
     The EXPIRY gate reads the ticker string (``parse_expiry_fields``), which
     carries the settlement instant for the dated ticker forms (a generic
     ``KXBTC-WEEKLY-*`` has none and is skipped), so a contract the live scan
-    never published still reaches the authoritative Kalshi lookup. The
-    DIRECTION is a
-    different matter: since #2283 it comes only from the venue's ``strike_type``,
-    so the spot fallback runs for a verified ``greater``/``less`` tail and for
-    nothing else.
+    never published still reaches the authoritative Kalshi lookup. The DIRECTION
+    is a different matter: since #2283 it comes only from the venue's
+    ``strike_type``, so the spot fallback runs for a verified ``greater``/``less``
+    tail and for nothing else.
     """
     from datetime import UTC, datetime
 
