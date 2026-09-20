@@ -33,10 +33,14 @@ class TestScan:
         mock_client.get_events.return_value = [
             {"event_ticker": "KXBTC-260215"},
         ]
+        # Kalshi's crypto market objects carry strike_type (read live 2026-09-16);
+        # the scanner reads it rather than the ticker letter (#2283).
         mock_client.get_markets.return_value = [
             {
                 "ticker": "KXBTC-260215-T95000",
                 "title": "BTC above $95,000",
+                "strike_type": "greater",
+                "floor_strike": 95000,
                 "yes_bid": 55,
                 "yes_ask": 58,
                 "volume": 1200,
@@ -44,7 +48,10 @@ class TestScan:
             },
             {
                 "ticker": "KXBTC-260215-B95000",
-                "title": "BTC below $95,000",
+                "title": "BTC $95,000-$95,499.99",
+                "strike_type": "between",
+                "floor_strike": 95000,
+                "cap_strike": 95499.99,
                 "yes_bid": 42,
                 "yes_ask": 45,
                 "volume": 800,
@@ -60,6 +67,23 @@ class TestScan:
         by_asset = summary.by_asset
         assert "BTC" in by_asset
         assert len(by_asset["BTC"]) == 2
+        types = {r.parsed.contract_type for r in by_asset["BTC"]}
+        assert types == {"price_above", "price_between"}
+
+    @pytest.mark.asyncio
+    async def test_market_without_strike_type_is_found_but_not_parsed(self, scanner, mock_client):
+        # #2283: no venue geometry -> no directional metadata. The row is still
+        # reported (and grouped by its asset label) so the absence is visible.
+        mock_client.get_events.return_value = [{"event_ticker": "KXBTC-260215"}]
+        mock_client.get_markets.return_value = [
+            {"ticker": "KXBTC-260215-T95000", "title": "BTC", "volume": 1},
+        ]
+
+        summary = await scanner.scan(series=["KXBTC"])
+        assert summary.markets_found == 1
+        assert summary.markets_parsed == 0
+        assert summary.markets[0].parsed is None
+        assert summary.markets[0].asset == "BTC"
 
     @pytest.mark.asyncio
     async def test_scan_ignores_non_crypto(self, scanner, mock_client):

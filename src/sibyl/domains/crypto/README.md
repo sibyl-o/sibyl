@@ -139,11 +139,21 @@ KXBTC-260215-T95000  ────▶  CanonicalContract  ◀────  token_
 
 | Format | Example |
 |--------|---------|
-| `KXBTC-{YYMMDD}-{T\|B}{STRIKE}` | `KXBTC-260215-T95000` (BTC > $95K) |
-| `KXETH-{YY}{MON}{DD}{HH}-{T\|B}{STRIKE}` | `KXETH-26FEB2017-B2700` (ETH < $2700) |
+| `KXBTC-{YYMMDD}-{T\|B}{LABEL}` | `KXBTC-260215-T95000` |
+| `KXETH-{YY}{MON}{DD}{HH}-{T\|B}{LABEL}` | `KXETH-26FEB2017-B2700` |
 | Generic fallback | `KXBTC-*` / `KXETH-*` |
 
-Direction: `T` = above (price_above), `B` = below (price_below)
+**The `T`/`B` letter is a rung LABEL, not a direction (#2283).** Read live on
+2026-09-16, one Kalshi event carried `KXBTC-26SEP1717-T85249.99` with
+`strike_type=greater` and `KXBTC-26SEP1717-T65750` with `strike_type=less`; a
+`B` ticker is commonly a two-sided `between` band. Direction therefore comes
+only from the venue's `strike_type`:
+
+| API call | Returns |
+|----------|---------|
+| `parse_from_market(market)` | `price_above` / `price_below` / `price_between` from `strike_type`; `None` when the market object carries none |
+| `parse(contract_id)` | the same, via the `bracket_scan` cache; `None` for an unscanned contract |
+| `parse_expiry_fields(contract_id)` | a plain dict of ticker-string facts (asset, expiry instant, strike label) — never a direction, never a `ContractMetadata` |
 
 ### Polymarket (PolymarketCryptoParser)
 

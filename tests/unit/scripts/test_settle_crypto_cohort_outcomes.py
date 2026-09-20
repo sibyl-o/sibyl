@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "settle_crypto_cohort_outcomes.py"
@@ -91,10 +92,40 @@ _FRAME = _price_frame(
         ("2026-01-12T23:59:00", 99999.0),  # post-expiry — leak trap
     ]
 )
-# Numeric-format contract: KXBTC-260110-T49000 → above 49000, expiry 2026-01-10.
-_CID_ABOVE = "KXBTC-260110-T49000"  # spot 50000 > 49000 → YES
-_CID_BELOW = "KXBTC-260110-B49000"  # below 49000; spot 50000 not < 49000 → NO
+# Expiry 2026-01-10 for both. The DIRECTION is not in the ticker — since #2283
+# the settler reads it from the venue's `strike_type` (published into the scan
+# cache by `_venue_geometry` below), because the `T`/`B` letter names the rung,
+# not the side that settles YES.
+_CID_ABOVE = "KXBTC-260110-T49000"  # strike_type greater; spot 50000 > 49000 → YES
+_CID_BELOW = "KXBTC-260110-B49000"  # strike_type less; spot 50000 not < 49000 → NO
 _AFTER_EXPIRY = datetime(2026, 2, 1, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _no_stale_geometry():
+    """No test starts with geometry it did not ask for (the cache is global)."""
+    from sibyl.domains.crypto.bracket_scan import clear_scanned_markets
+
+    clear_scanned_markets()
+    yield
+    clear_scanned_markets()
+
+
+@pytest.fixture
+def _venue_geometry(_no_stale_geometry):
+    """Publish both contracts' venue geometry into the process-global scan cache.
+
+    Depends on ``_no_stale_geometry`` explicitly so the clear provably runs
+    BEFORE this registration rather than by autouse-ordering luck.
+    """
+    from sibyl.domains.crypto.bracket_scan import register_scanned_markets
+
+    register_scanned_markets(
+        [
+            {"ticker": _CID_ABOVE, "strike_type": "greater", "floor_strike": 49000},
+            {"ticker": _CID_BELOW, "strike_type": "less", "cap_strike": 49000},
+        ]
+    )
 
 
 def _outcomes(path: Path) -> list[dict]:
@@ -104,7 +135,32 @@ def _outcomes(path: Path) -> list[dict]:
 
 
 class TestSettle:
-    def test_above_outcome_yes_lookahead_safe(self, tmp_path, monkeypatch):
+    def test_without_venue_geometry_nothing_settles(self, tmp_path, monkeypatch):
+        """#2283: an expired contract whose direction is unknown is NOT settled.
+
+        Settling it would mean writing an outcome derived from the ticker letter
+        into the append-only outcomes file, which is the defect: a guessed
+        direction scores a different event than the venue settled. The contract
+        stays unsettled and is counted, so the gap is visible in the summary.
+        """
+        _patch_store(monkeypatch, _FRAME)
+        dec = tmp_path / "d.jsonl"
+        out = tmp_path / "o.jsonl"
+        ckpt = tmp_path / "c.json"
+        _write_decisions(dec, [_CID_ABOVE])
+
+        counts = mod.settle(
+            data_dir="x",
+            decisions_path=dec,
+            outcomes_path=out,
+            checkpoint_path=ckpt,
+            now=_AFTER_EXPIRY,
+        )
+        assert counts["settled_now"] == 0
+        assert counts["unparseable"] == 1
+        assert _outcomes(out) == []
+
+    def test_above_outcome_yes_lookahead_safe(self, tmp_path, monkeypatch, _venue_geometry):
         _patch_store(monkeypatch, _FRAME)
         dec = tmp_path / "decisions.jsonl"
         out = tmp_path / "outcomes.jsonl"
@@ -126,7 +182,7 @@ class TestSettle:
         assert all(r["actual_outcome_yes"] is True for r in rows)
         assert {r["model_id"] for r in rows} == {"crypto_tft_v17", "crypto_mamba_v17"}
 
-    def test_below_outcome_no(self, tmp_path, monkeypatch):
+    def test_below_outcome_no(self, tmp_path, monkeypatch, _venue_geometry):
         _patch_store(monkeypatch, _FRAME)
         dec = tmp_path / "d.jsonl"
         out = tmp_path / "o.jsonl"
@@ -142,7 +198,7 @@ class TestSettle:
         rows = _outcomes(out)
         assert rows and all(r["actual_outcome_yes"] is False for r in rows)
 
-    def test_future_expiry_skipped(self, tmp_path, monkeypatch):
+    def test_future_expiry_skipped(self, tmp_path, monkeypatch, _venue_geometry):
         _patch_store(monkeypatch, _FRAME)
         dec = tmp_path / "d.jsonl"
         out = tmp_path / "o.jsonl"
@@ -160,7 +216,7 @@ class TestSettle:
         assert counts["settled_now"] == 0
         assert _outcomes(out) == []
 
-    def test_idempotent_rerun_writes_zero_new(self, tmp_path, monkeypatch):
+    def test_idempotent_rerun_writes_zero_new(self, tmp_path, monkeypatch, _venue_geometry):
         _patch_store(monkeypatch, _FRAME)
         dec = tmp_path / "d.jsonl"
         out = tmp_path / "o.jsonl"
@@ -186,7 +242,7 @@ class TestSettle:
         assert second["already_settled"] == 1
         assert len(_outcomes(out)) == n_after_first  # no duplicate rows
 
-    def test_missing_spot_leaves_unsettled(self, tmp_path, monkeypatch):
+    def test_missing_spot_leaves_unsettled(self, tmp_path, monkeypatch, _venue_geometry):
         # Store has NO bar at/before the expiry → no spot → skip, not checkpoint.
         empty_frame = _price_frame([("2026-03-01T00:00:00", 60000.0)])  # all AFTER expiry
         _patch_store(monkeypatch, empty_frame)

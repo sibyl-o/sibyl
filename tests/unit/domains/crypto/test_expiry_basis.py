@@ -533,7 +533,18 @@ def test_the_implied_prior_half_reads_the_same_instant(monkeypatch: pytest.Monke
     monkeypatch.setattr(implied_density, "implied_ladder_entropy", _capture_entropy)
 
     extractor = CryptoFeatureExtractor()
-    meta = _PARSER._parse_string("KXBTC-26FEB2017-B69000")  # settles 22:00:00Z
+    # This half needs BRACKET GEOMETRY, so it needs the venue's market object:
+    # since #2283 the ticker string alone yields no direction (`B` is a rung
+    # label, and on Kalshi it is usually a `between` band).
+    meta = _PARSER.parse_from_market(
+        {
+            "ticker": "KXBTC-26FEB2017-B69000",  # settles 22:00:00Z
+            "strike_type": "between",
+            "floor_strike": 69000,
+            "cap_strike": 69499.99,
+        }
+    )
+    assert meta is not None
     as_of = datetime(2026, 2, 20, 21, 0, 0, tzinfo=UTC)
 
     out = extractor._implied_prior_features(object(), meta, 67000.0, as_of, None)

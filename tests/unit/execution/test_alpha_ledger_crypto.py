@@ -73,7 +73,34 @@ def test_ledger_domains_admits_nfl_crypto_mlb_weather_economics_and_nhl():
 # ── Geometry extraction ─────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _clear_scan_cache():
+    """The scanned-market cache is process-global; isolate every test."""
+    from sibyl.domains.crypto.bracket_scan import clear_scanned_markets
+
+    clear_scanned_markets()
+    yield
+    clear_scanned_markets()
+
+
+def _scan(ticker: str, strike_type: str, *, floor: float | None = None, cap: float | None = None):
+    """Publish one venue market object into the scan cache."""
+    from sibyl.domains.crypto.bracket_scan import register_scanned_markets
+
+    register_scanned_markets(
+        [
+            {
+                "ticker": ticker,
+                "strike_type": strike_type,
+                "floor_strike": floor,
+                "cap_strike": cap,
+            }
+        ]
+    )
+
+
 def test_scalar_bracket_fields_below_tail():
+    _scan("KXBTC-26JUN0508-B62000", "less", cap=62000.0)
     event_ticker, st, floor, cap = _crypto_scalar_bracket_fields(_sig("KXBTC-26JUN0508-B62000"))
     assert event_ticker == "KXBTC-26JUN0508"
     assert st == "less"  # a below tail
@@ -82,11 +109,38 @@ def test_scalar_bracket_fields_below_tail():
 
 
 def test_scalar_bracket_fields_above_tail():
+    _scan("KXBTC-26JUN0508-T62000", "greater", floor=62000.0)
     event_ticker, st, floor, cap = _crypto_scalar_bracket_fields(_sig("KXBTC-26JUN0508-T62000"))
     assert event_ticker == "KXBTC-26JUN0508"
     assert st == "greater"
     assert floor == 62000.0
     assert cap is None
+
+
+def test_scalar_bracket_fields_refuse_a_ticker_the_venue_never_described():
+    """#2283: the ``T``/``B`` letter is a rung label, not a direction.
+
+    With no scanned market for the contract there is no geometry to stamp, and
+    a guess would be written into an append-only ledger that is later scored
+    against the venue's own settlement. The event key survives (a pure string
+    split); the three geometry columns land NULL and the completeness gate
+    drops the event from scoring.
+    """
+    for ticker in ("KXBTC-26JUN0508-B62000", "KXBTC-26JUN0508-T62000"):
+        event_ticker, st, floor, cap = _crypto_scalar_bracket_fields(_sig(ticker))
+        assert event_ticker == "KXBTC-26JUN0508"
+        assert (st, floor, cap) == (None, None, None)
+
+
+def test_the_same_letter_takes_the_direction_the_venue_gives_it():
+    """One ticker, two scans, two directions — what a letter cannot express."""
+    ticker = "KXBTC-26JUN0508-T62000"
+    _scan(ticker, "greater", floor=62000.0)
+    _, st_a, floor_a, cap_a = _crypto_scalar_bracket_fields(_sig(ticker))
+    _scan(ticker, "less", cap=62000.0)
+    _, st_b, floor_b, cap_b = _crypto_scalar_bracket_fields(_sig(ticker))
+    assert (st_a, floor_a, cap_a) == ("greater", 62000.0, None)
+    assert (st_b, floor_b, cap_b) == ("less", None, 62000.0)
 
 
 def test_horizon_bucket_is_real_not_constant():
@@ -178,6 +232,7 @@ def _make_trader(
 def test_record_alpha_prediction_stamps_crypto_geometry_regime_horizon():
     db = _FakeLedgerDb()
     lt = _make_trader(db)
+    _scan("KXBTC-26JUN0508-B62000", "less", cap=62000.0)
     sig = _sig("KXBTC-26JUN0508-B62000", created=datetime(2026, 6, 5, 9, 0, tzinfo=UTC))
 
     lt._record_alpha_prediction(sig)
@@ -201,6 +256,27 @@ def test_record_alpha_prediction_stamps_crypto_geometry_regime_horizon():
     # Metadata mints carry through onto the signal too.
     assert sig.metadata["prediction_id"]
     assert sig.metadata["regime_id"] == "2"
+
+
+def test_record_alpha_prediction_stamps_null_geometry_for_an_unscanned_contract():
+    """The row still lands — with the geometry columns honestly empty (#2283).
+
+    The horizon bucket survives because the expiry IS in the ticker; only the
+    direction is unknown.
+    """
+    db = _FakeLedgerDb()
+    lt = _make_trader(db)
+    sig = _sig("KXBTC-26JUN0508-B62000", created=datetime(2026, 6, 5, 9, 0, tzinfo=UTC))
+
+    lt._record_alpha_prediction(sig)
+
+    assert len(db.rows) == 1
+    row = db.rows[0]
+    assert row["strike_type"] is None
+    assert row["floor_strike"] is None
+    assert row["cap_strike"] is None
+    assert row["event_ticker"] == "KXBTC-26JUN0508"
+    assert row["horizon_bucket"] == "1-4h"
 
 
 def test_record_alpha_prediction_skips_non_ledger_domain():

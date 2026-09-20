@@ -56,6 +56,27 @@ def extractor():
     return CryptoFeatureExtractor()
 
 
+def _venue_metadata():
+    """Contract metadata as the feature extractor actually receives it.
+
+    Built from a market object carrying the venue's own ``strike_type``: since
+    #2283 the parser refuses a bare ticker string, because the ``T``/``B`` letter
+    labels the rung and does not say which side of it settles YES.
+    """
+    from sibyl.domains.crypto.parser import CryptoContractParser
+
+    meta = CryptoContractParser().parse_from_market(
+        {
+            "ticker": "KXBTC-260215-T95000",
+            "strike_type": "greater",
+            "floor_strike": 95000,
+            "cap_strike": None,
+        }
+    )
+    assert meta is not None
+    return meta
+
+
 def _make_prices(n: int = 100, start: datetime | None = None) -> pd.DataFrame:
     """Generate a minimal OHLCV DataFrame for feature extraction."""
     if start is None:
@@ -501,10 +522,7 @@ class TestSchemaDataclasses:
 class TestNetworkHealthFeatures:
     def test_none_data_returns_nan(self, extractor):
         prices = _make_prices()
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        parser = CryptoContractParser()
-        meta = parser.parse("KXBTC-260215-T95000")
+        meta = _venue_metadata()
         as_of = datetime(2024, 1, 3, 12, tzinfo=UTC)
         features = extractor.extract(prices, meta, as_of)
 
@@ -516,10 +534,7 @@ class TestNetworkHealthFeatures:
 
     def test_with_coinmetrics_data(self, extractor):
         prices = _make_prices()
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        parser = CryptoContractParser()
-        meta = parser.parse("KXBTC-260215-T95000")
+        meta = _venue_metadata()
         as_of = datetime(2024, 1, 3, 12, tzinfo=UTC)
 
         cm_data = {
@@ -539,10 +554,7 @@ class TestNetworkHealthFeatures:
     def test_pct_change_needs_lookback(self, extractor):
         """active_addresses_change_7d needs >= 8 data points."""
         prices = _make_prices()
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        parser = CryptoContractParser()
-        meta = parser.parse("KXBTC-260215-T95000")
+        meta = _venue_metadata()
         as_of = datetime(2024, 1, 3, 12, tzinfo=UTC)
 
         # Only 3 data points — not enough for 7-day lookback
@@ -563,10 +575,7 @@ class TestNetworkHealthFeatures:
     def test_point_in_time_filter(self, extractor):
         """Features should only use data <= as_of (no look-ahead)."""
         prices = _make_prices()
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        parser = CryptoContractParser()
-        meta = parser.parse("KXBTC-260215-T95000")
+        meta = _venue_metadata()
 
         start = datetime(2024, 1, 1, tzinfo=UTC)
         cm_df = pd.DataFrame(
@@ -600,10 +609,7 @@ class TestNetworkHealthFeatures:
 
     def test_empty_metric_df_returns_nan(self, extractor):
         prices = _make_prices()
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        parser = CryptoContractParser()
-        meta = parser.parse("KXBTC-260215-T95000")
+        meta = _venue_metadata()
         as_of = datetime(2024, 1, 3, 12, tzinfo=UTC)
 
         cm_data = {"NVTAdj": pd.DataFrame(columns=["timestamp", "value"])}
@@ -619,10 +625,7 @@ class TestNetworkHealthFeatures:
 class TestExchangeFlowFeatures:
     def test_none_data_returns_nan(self, extractor):
         prices = _make_prices()
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        parser = CryptoContractParser()
-        meta = parser.parse("KXBTC-260215-T95000")
+        meta = _venue_metadata()
         as_of = datetime(2024, 1, 3, 12, tzinfo=UTC)
         features = extractor.extract(prices, meta, as_of)
 
@@ -634,10 +637,7 @@ class TestExchangeFlowFeatures:
 
     def test_with_exchange_flow_data(self, extractor):
         prices = _make_prices()
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        parser = CryptoContractParser()
-        meta = parser.parse("KXBTC-260215-T95000")
+        meta = _venue_metadata()
         as_of = datetime(2024, 1, 3, 12, tzinfo=UTC)
 
         ef_data = {
@@ -661,10 +661,7 @@ class TestExchangeFlowFeatures:
     def test_whale_ratio_bounded(self, extractor):
         """exchange_whale_ratio = inflow / (inflow + outflow), should be 0-1."""
         prices = _make_prices()
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        parser = CryptoContractParser()
-        meta = parser.parse("KXBTC-260215-T95000")
+        meta = _venue_metadata()
         as_of = datetime(2024, 1, 3, 12, tzinfo=UTC)
 
         ef_data = {
@@ -684,10 +681,7 @@ class TestExchangeFlowFeatures:
     def test_zscore_needs_window(self, extractor):
         """Z-score needs >= 30 data points (window default)."""
         prices = _make_prices()
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        parser = CryptoContractParser()
-        meta = parser.parse("KXBTC-260215-T95000")
+        meta = _venue_metadata()
         as_of = datetime(2024, 1, 10, 12, tzinfo=UTC)
 
         start = datetime(2024, 1, 1, tzinfo=UTC)
@@ -710,10 +704,7 @@ class TestExchangeFlowFeatures:
     def test_reserve_pct_change_sign(self, extractor):
         """Declining reserves → negative pct change."""
         prices = _make_prices()
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        parser = CryptoContractParser()
-        meta = parser.parse("KXBTC-260215-T95000")
+        meta = _venue_metadata()
         as_of = datetime(2024, 1, 15, 12, tzinfo=UTC)
 
         start = datetime(2024, 1, 1, tzinfo=UTC)
@@ -737,10 +728,7 @@ class TestExchangeFlowFeatures:
     def test_zero_total_flow_protection(self, extractor):
         """If both inflow and outflow are 0, whale_ratio should be NaN."""
         prices = _make_prices()
-        from sibyl.domains.crypto.parser import CryptoContractParser
-
-        parser = CryptoContractParser()
-        meta = parser.parse("KXBTC-260215-T95000")
+        meta = _venue_metadata()
         as_of = datetime(2024, 1, 3, 12, tzinfo=UTC)
 
         start = datetime(2024, 1, 1, tzinfo=UTC)

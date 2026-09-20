@@ -63,7 +63,8 @@ def test_between_skipped_when_kalshi_unavailable(monkeypatch):
 
 
 def test_tail_falls_back_to_spot_when_kalshi_unavailable(monkeypatch):
-    # A genuine threshold tail (T → price_above) CAN fall back to spot-vs-strike.
+    # A tail the VENUE called `greater` CAN fall back to spot-vs-bound.
+    register_scanned_markets([{"ticker": TAIL, "strike_type": "greater", "floor_strike": 90000}])
     monkeypatch.setattr(factory, "_kalshi_results_sync", lambda cids: dict.fromkeys(cids, None))
     price_service = MagicMock()
     price_service.get_prices = MagicMock(return_value=_price_df(95000.0))  # > 90000 strike
@@ -71,8 +72,21 @@ def test_tail_falls_back_to_spot_when_kalshi_unavailable(monkeypatch):
     assert settle({TAIL}) == [(TAIL, True)]
 
 
+def test_unscanned_tail_is_not_self_settled(monkeypatch):
+    # #2283: the `T` letter does not say which side settles YES — the same
+    # prefix is `greater` on one live rung and `less` on another. With Kalshi
+    # unreadable and no venue geometry there is nothing to settle against, so
+    # the position stays open instead of booking a guessed outcome.
+    monkeypatch.setattr(factory, "_kalshi_results_sync", lambda cids: dict.fromkeys(cids, None))
+    price_service = MagicMock()
+    price_service.get_prices = MagicMock(return_value=_price_df(95000.0))
+    settle = factory._make_crypto_settler(price_service)
+    assert settle({TAIL}) == []
+
+
 def test_tail_prefers_kalshi_result_over_spot(monkeypatch):
-    # Even for a tail, the authoritative result wins over spot-vs-strike.
+    # The authoritative result wins over spot-vs-strike — and needs no geometry
+    # of ours: the expiry gate reads the ticker, Kalshi answers the rest.
     monkeypatch.setattr(factory, "_kalshi_results_sync", lambda cids: dict.fromkeys(cids, "no"))
     price_service = MagicMock()
     price_service.get_prices = MagicMock(return_value=_price_df(95000.0))  # spot says YES...

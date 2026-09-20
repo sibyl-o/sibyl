@@ -148,15 +148,36 @@ class TestContractParserValidPatterns:
     def test_crypto_numeric_contracts(
         self, yy: int, dd: int, month: str, direction: str, strike: int
     ) -> None:
-        """Valid crypto alpha-date contracts always parse correctly."""
+        """A crypto ticker yields its labels, and a direction only from the venue.
+
+        #2283: the ``T``/``B`` letter names the rung, not the side that settles
+        YES, so ``parse`` on the string alone refuses. The direction comes from
+        the market object's ``strike_type`` — and the SAME ticker gets opposite
+        directions from opposite ``strike_type`` values, which is the property
+        a letter-derived direction cannot have.
+        """
         # Alpha format: KXBTC-26FEB2017-B69000 (YY MON DD HH)
         cid = f"KXBTC-{yy:02d}{month}{dd:02d}17-{direction}{strike}"
         parser = CryptoContractParser()
         assert parser.can_handle(cid)
-        meta = parser.parse(cid)
-        assert meta is not None
-        assert meta.domain == "crypto"
-        assert meta.contract_type in ("price_above", "price_below")
+        assert parser.parse(cid) is None
+
+        fields = parser.parse_expiry_fields(cid)
+        assert fields is not None
+        assert fields["asset"] == "BTC"
+        assert fields["strike"] == strike
+        assert "direction" not in fields
+
+        above = parser.parse_from_market(
+            {"ticker": cid, "strike_type": "greater", "floor_strike": strike}
+        )
+        below = parser.parse_from_market(
+            {"ticker": cid, "strike_type": "less", "cap_strike": strike}
+        )
+        assert above is not None and below is not None
+        assert above.domain == below.domain == "crypto"
+        assert above.contract_type == "price_above"
+        assert below.contract_type == "price_below"
 
     @settings(max_examples=200)
     @given(
