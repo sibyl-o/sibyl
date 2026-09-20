@@ -21,8 +21,12 @@ refuses a tunnel and a restored snapshot alike. An earlier revision of this file
 any local database when `CI=true`; that is how a suite meant to guard a destructive script
 came to be the thing pointing it at production (panel round 2, 7/7).
 
-In CI the same conditions FAIL rather than skip: a CI database regression must not erase
-this coverage while leaving the job green.
+They are re-proven immediately before EVERY run, not once at setup: `main()` opens its
+own connection from the environment as it stands then, so an observation made at module
+import says nothing about where the fifteenth `--apply` lands.
+
+In CI the same conditions FAIL rather than skip — including "no database available",
+which is the likeliest way to lose this coverage while leaving the job green.
 
 `venue_determination` is append-only by trigger (ADR-031 §1.0), so seeded determinations
 are left in place rather than the trigger disabled; every test uses a unique
@@ -51,6 +55,9 @@ SEED_PREFIX = "KXTEST"
 OWNED_GEOMETRY_REASON = "weather geometry unverifiable: strike_type absent"
 OWNED_404_REASON_PREFIX = "weather: venue returned HTTP 404"
 
+# The vetted database, so `_run` can re-prove the target immediately before every write.
+_VETTED: Any = None
+
 
 def _mod() -> Any:
     name = "remediate_weather_from_venue"
@@ -71,25 +78,27 @@ def _mod() -> Any:
     return module
 
 
+def _in_ci() -> bool:
+    """Both spellings. Widening this cannot admit a database — `_refuse` is only ever
+    reached once the guard has already decided to refuse; this picks loud or quiet."""
+    return any(os.environ.get(k, "").lower() == "true" for k in ("GITHUB_ACTIONS", "CI"))
+
+
 def _refuse(reason: str) -> None:
     """Skip locally, FAIL in CI — a misconfigured CI must not silently lose the coverage."""
-    if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
+    if _in_ci():
         pytest.fail(f"CI must run this suite against a disposable database: {reason}")
     pytest.skip(reason)
 
 
-@pytest.fixture(scope="module")
-def db() -> Any:
-    """A disposable local database, proven empty of real weather rows, or the suite refuses."""
-    from sibyl.db import SibylDatabase
+def _vet(database: Any) -> None:
+    """Prove the target is disposable, or refuse. Called at setup AND before every run.
 
-    try:
-        database = SibylDatabase.from_env()
-        config = database.config
-        database.fetch_one("SELECT 1")
-    except Exception as exc:  # noqa: BLE001 — any failure means "no database here"
-        pytest.skip(f"no database available: {type(exc).__name__}: {exc}")
-
+    Checked at the point of no return, not once upstream of it: `main()` opens its own
+    connection from the CURRENT environment, so a check that ran at module import proves
+    nothing about where the fifteenth `--apply` will land.
+    """
+    config = database.config
     host = str(getattr(config, "host", "")).lower()
     name = str(getattr(config, "dbname", ""))
     where = f"{host}:{getattr(config, 'port', '?')}/{name}"
@@ -98,6 +107,10 @@ def db() -> Any:
     if database.fetch_one("SELECT to_regclass('public.venue_determination')")[0] is None:
         _refuse(f"{name} is not migrated: venue_determination is missing (needs 069)")
     # The check a tunnel cannot pass: a real ledger is not empty.
+    #
+    # Its scope is deliberately EQUAL to the script's destructible surface — `--apply`
+    # rewrites `domain = 'weather'` ledger rows, and this counts exactly those. If the
+    # script ever writes another domain or another table, this query must grow with it.
     stray = database.fetch_one(
         "SELECT count(*) FROM alpha_event_ledger WHERE domain = %s AND contract_id NOT LIKE %s",
         (DOMAIN, f"{SEED_PREFIX}%"),
@@ -107,7 +120,37 @@ def db() -> Any:
             f"refusing to write to {where} — it holds {stray} weather ledger row(s) that are "
             "not this suite's seeds, and `--apply` rewrites every weather row it can see"
         )
-    yield database
+
+
+@pytest.fixture(scope="module")
+def db() -> Any:
+    """A disposable local database, proven empty of real weather rows, or the suite refuses."""
+    from sibyl.db import SibylDatabase
+
+    try:
+        database = SibylDatabase.from_env()
+        database.fetch_one("SELECT 1")
+    except Exception as exc:  # noqa: BLE001 — any failure means "no database here"
+        # `_refuse`, not `pytest.skip`: a CI database that is down or misconfigured is the
+        # LIKELIEST way to lose this coverage, and skipping it leaves the job green — the
+        # exact failure this suite exists to prevent, one `except` earlier.
+        _refuse(f"no database available: {type(exc).__name__}: {exc}")
+
+    _vet(database)
+    # Seeds from a run that was killed before its teardown. The vet has just proven every
+    # weather row here is one of ours, so this is within the surface already established
+    # as disposable — and without it a crashed run leaves rows that every later `--apply`
+    # picks up, which is how an exit code stops meaning anything locally.
+    database.execute(
+        "DELETE FROM alpha_event_ledger WHERE domain = %s AND contract_id LIKE %s",
+        (DOMAIN, f"{SEED_PREFIX}%"),
+    )
+    global _VETTED
+    _VETTED = database
+    try:
+        yield database
+    finally:
+        _VETTED = None
 
 
 @pytest.fixture
@@ -238,6 +281,15 @@ def seeded(db: Any) -> Any:
 
 
 def _run(*argv: str) -> int:
+    """Re-prove the target, then run the script against it.
+
+    `main()` builds its own connection from the environment as it stands NOW, so the
+    module-scoped vet is an upstream observation, not a guarantee about this call. A
+    second check costs microseconds against a local database and closes the window in
+    which anything — another process, a mutated `DB_*` — moved the target after setup.
+    """
+    assert _VETTED is not None, "_run() outside the `db` fixture: the target was never vetted"
+    _vet(_VETTED)
     return int(_mod().main(list(argv)))
 
 
@@ -327,11 +379,23 @@ def test_a_quarantine_this_script_owns_is_released(seeded: Any, reason: str) -> 
         "OWNED", outcome=True, quarantined=True, quarantine_reason=reason
     )
     seeded.determination(contract_id, venue_result="yes")
+    # A bystander, quarantined by someone else, present WHILE a release actually runs.
+    # `_UNQUARANTINE_SQL_APPLY` is `WHERE prediction_id = %s`; broaden it to `... OR TRUE`
+    # and every quarantine in the ledger is cleared. The foreign-reason test cannot catch
+    # that — it seeds nothing releasable, so the UPDATE never executes there at all.
+    bystander_reason = "weather_settle:iem_delta_gt_3f"
+    bystander_id, _ = seeded.ledger(
+        "BYSTANDER", outcome=True, quarantined=True, quarantine_reason=bystander_reason
+    )
 
     _run("--apply")
     row = seeded.row(prediction_id)
     assert row["quarantined"] is False, f"kept a quarantine the venue just resolved: {row}"
     assert row["quarantine_reason"] is None, row
+
+    bystander = seeded.row(bystander_id)
+    assert bystander["quarantined"] is True, f"the release swept up a bystander: {bystander}"
+    assert bystander["quarantine_reason"] == bystander_reason, bystander
 
 
 def test_contradictory_determinations_resolve_nothing(seeded: Any) -> None:
@@ -346,15 +410,75 @@ def test_contradictory_determinations_resolve_nothing(seeded: Any) -> None:
     seeded.determination(contract_id, venue_result="yes")
     seeded.determination(contract_id, venue_result="no")
 
-    # Exit 2 is the "a human must look at this" signal, and contradictory evidence is the
-    # one input that makes it deterministic. (Elsewhere the code is not asserted: in
-    # `--apply` the script resets `pending`, so the code reduces to "is anything in the
-    # DOMAIN contradictory" — and `venue_determination` is append-only, so a single
-    # leftover yes/no pair from an earlier run pins it at 2 for that database forever.)
+    # Exit 2 is the "a human must look at this" signal. It is assertable here only because
+    # `_CONTRADICTORY_SQL` is scoped to tickers that still have an actionable ledger row:
+    # `venue_determination` is append-only, so an unscoped probe would see every leftover
+    # yes/no pair from every earlier run and pin this database at 2 forever.
     assert _run("--apply") == 2
     row = seeded.row(prediction_id)
     assert row["quarantined"] is True, f"released on contradictory evidence: {row}"
     assert row["quarantine_reason"] == OWNED_GEOMETRY_REASON, row
+
+
+def test_repeated_captures_of_one_verdict_are_not_a_contradiction(seeded: Any) -> None:
+    """The predicate is `count(DISTINCT lower(venue_result)) > 1` — every word load-bearing.
+
+    The capture path retries, so several rows carrying the SAME answer is the ORDINARY
+    case, and the venue has answered both `yes` and `YES` (which is why `_BINARY_VERDICT`
+    case-folds too). Mutate to `count(*) > 1`, or drop the `lower()`, and an ordinary
+    re-fetched ticker becomes permanently contradictory: release declined and exit 2 on a
+    healthy ledger. Both mutations survived while the only contradiction ever seeded was
+    an unambiguous lowercase yes/no pair.
+    """
+    prediction_id, contract_id = seeded.ledger(
+        "RETRIED", outcome=False, quarantined=True, quarantine_reason=OWNED_GEOMETRY_REASON
+    )
+    seeded.determination(contract_id, venue_result="yes")
+    seeded.determination(contract_id, venue_result="yes")  # the ordinary retry
+    seeded.determination(contract_id, venue_result="YES")  # the venue's own case drift
+
+    assert _run("--apply") == 0, "one verdict captured three times was read as a dispute"
+    row = seeded.row(prediction_id)
+    assert row["quarantined"] is False, f"declined to release on its own retries: {row}"
+    assert row["outcome"] is True, row
+
+
+@pytest.mark.parametrize(
+    ("suffix", "kwargs"),
+    [
+        pytest.param("UNSETTLED", {"settled": False}, id="unsettled"),
+        pytest.param("BACKTEST", {"is_backtest": True}, id="backtest"),
+    ],
+)
+def test_a_row_the_release_query_cannot_reach_is_not_called_stuck(
+    seeded: Any, suffix: str, kwargs: dict[str, Any]
+) -> None:
+    """ "Stuck" MEANS "`_UNQUARANTINE_SQL` should have released this and did not", so the
+    invariant must filter on exactly what that query filters on.
+
+    It did not. `_UNQUARANTINE_SQL` requires `settled_at IS NOT NULL` and `NOT
+    is_backtest`; `_STUCK_INVARIANT_SQL` required neither. An unsettled or backtest row,
+    quarantined under a reason this script owns, holding a usable verdict, was therefore
+    counted stuck and could never be released — BROKEN (exit 1) on every future run, after
+    that run's other writes had already committed, with no action able to clear it.
+
+    The two queries are now exact complements, which is also why there is no positive
+    stuck test: a row that satisfies the invariant is by construction a row the release
+    query just released. Exit 1 is a tripwire for an internal contradiction, not a
+    reachable behaviour.
+    """
+    # The script refuses a report with no settled rows at all, so give it real work.
+    _, agreeing = seeded.ledger("AGREES", outcome=True)
+    seeded.determination(agreeing, venue_result="yes")
+
+    prediction_id, contract_id = seeded.ledger(
+        suffix, outcome=True, quarantined=True, quarantine_reason=OWNED_GEOMETRY_REASON, **kwargs
+    )
+    seeded.determination(contract_id, venue_result="yes")
+
+    assert _run("--apply") == 0, "reported BROKEN over a row it is unable to release"
+    row = seeded.row(prediction_id)
+    assert row["quarantined"] is True, f"released a row out of the query's scope: {row}"
 
 
 def test_an_unverifiable_attachment_is_not_usable(seeded: Any) -> None:
@@ -416,7 +540,11 @@ def test_only_a_404_is_proven_gone(seeded: Any, http_status: int | None, fetch_e
 
     gone = seeded.row(gone_id)
     assert gone["quarantined"] is True, f"the venue said 404 and the row stands: {gone}"
-    assert "404" in (gone["quarantine_reason"] or ""), gone
+    # The reason must be one the script's OWN release path recognises — it matches
+    # `LIKE 'weather: venue returned HTTP 404%'`. A reason that merely mentions 404
+    # ("market gone (404)") passes a substring check and is unreachable forever: the
+    # reason-string bug of #2284, recreated one revision later.
+    assert (gone["quarantine_reason"] or "").startswith(OWNED_404_REASON_PREFIX), gone
 
     broke = seeded.row(broke_id)
     assert broke["quarantined"] is False, (

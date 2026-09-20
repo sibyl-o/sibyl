@@ -109,13 +109,46 @@ _OWNED_REASON_PREFIXES = (
     "weather: venue returned HTTP 404",  # written by this revision
 )
 
-# Tickers whose USABLE captures disagree with each other. Excluded from correction.
+# A ticker whose USABLE captures disagree with each other. Excluded from correction, and
+# from release: there is evidence, but no verdict.
+#
+# Written ONCE and interpolated everywhere, because the three sites that ask this question
+# must answer it identically. The release query declines these rows deliberately; the
+# stuck invariant must decline exactly the same ones or it reports BROKEN over a row the
+# script correctly refused to touch (the #2291 round-2 defect, from two hand-copies).
+#
+# `lower()` because the venue has answered both `yes` and `YES`, and two spellings of one
+# verdict are not a disagreement -- `_BINARY_VERDICT` case-folds for the same reason. A
+# retry that re-captures the same answer is the ORDINARY case, so `count(*) > 1` here
+# would make every re-fetched ticker permanently contradictory.
+_CONTRADICTORY_HAVING = "HAVING count(DISTINCT lower(d.venue_result)) > 1"
+
+# Correlated form, for a ledger row already in scope.
+_CONTRADICTORY_EXISTS = f"""
+        SELECT 1 FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id AND d.domain = %s AND {_USABLE}
+        GROUP BY d.requested_ticker
+        {_CONTRADICTORY_HAVING}
+"""
+
+# Standalone form, for the report and the exit code.
+#
+# Scoped to tickers that HAVE a row this script could act on. `venue_determination` is
+# append-only (ADR-031 §1.0), so without this join a contradictory pair whose ledger row
+# was later purged pins the exit code at 2 for that database forever -- an un-actionable
+# contradiction, since there is nothing left to correct.
 _CONTRADICTORY_SQL = f"""
-    SELECT d.requested_ticker, count(DISTINCT d.venue_result) AS distinct_results
+    SELECT d.requested_ticker
     FROM venue_determination d
     WHERE d.domain = %s AND {_USABLE}
+      AND EXISTS (
+        SELECT 1 FROM alpha_event_ledger l
+        WHERE l.contract_id = d.requested_ticker AND l.domain = %s
+          AND l.settled_at IS NOT NULL
+          AND NOT COALESCE(l.is_backtest, FALSE)
+      )
     GROUP BY d.requested_ticker
-    HAVING count(DISTINCT lower(d.venue_result)) > 1
+    {_CONTRADICTORY_HAVING}
 """
 
 # One usable determination per ticker. Safe to take the newest ONLY because
@@ -206,21 +239,25 @@ _UNQUARANTINE_SQL = f"""
         WHERE d.requested_ticker = l.contract_id AND d.domain = %s
           AND {_USABLE} AND {_BINARY_VERDICT}
       )
-      AND NOT EXISTS (
-        SELECT 1 FROM venue_determination d
-        WHERE d.requested_ticker = l.contract_id AND d.domain = %s AND {_USABLE}
-        GROUP BY d.requested_ticker
-        HAVING count(DISTINCT lower(d.venue_result)) > 1
-      )
+      AND NOT EXISTS ({_CONTRADICTORY_EXISTS})
 """
 
 # After --apply, this MUST return zero. It is the invariant the reason-string bug
 # violated silently for 756 rows: a quarantine this script owns, over a row that has a
 # usable binary verdict, is a row excluded from scoring for no surviving reason.
+#
+# Every conjunct below must match `_UNQUARANTINE_SQL`, because "stuck" MEANS "that query
+# should have released this row and did not". A conjunct present there and missing here
+# describes a row the script is structurally unable to release and then reports BROKEN
+# over -- exit 1 forever, after the run's other writes have committed. `settled_at` and
+# `is_backtest` were exactly that: an unsettled or backtest row, quarantined under an
+# owned reason, holding a usable verdict, was counted here and skipped there.
 _STUCK_INVARIANT_SQL = f"""
     SELECT count(*)
     FROM alpha_event_ledger l
     WHERE l.domain = %s
+      AND l.settled_at IS NOT NULL
+      AND NOT COALESCE(l.is_backtest, FALSE)
       AND COALESCE(l.quarantined, FALSE)
       AND (l.quarantine_reason LIKE %s OR l.quarantine_reason LIKE %s)
       AND EXISTS (
@@ -228,16 +265,9 @@ _STUCK_INVARIANT_SQL = f"""
         WHERE d.requested_ticker = l.contract_id AND d.domain = %s
           AND {_USABLE} AND {_BINARY_VERDICT}
       )
-      -- The same exclusion `_UNQUARANTINE_SQL` applies. Without it this invariant counts
-      -- the rows that query DELIBERATELY declined to release: contradictory captures are
-      -- left quarantined on purpose, and calling that "stuck" makes the script report
-      -- BROKEN (exit 1) after its other writes have already committed.
-      AND NOT EXISTS (
-        SELECT 1 FROM venue_determination d
-        WHERE d.requested_ticker = l.contract_id AND d.domain = %s AND {_USABLE}
-        GROUP BY d.requested_ticker
-        HAVING count(DISTINCT lower(d.venue_result)) > 1
-      )
+      -- Contradictory captures are left quarantined on purpose by `_UNQUARANTINE_SQL`;
+      -- calling that "stuck" is the round-2 defect this shares a fragment to prevent.
+      AND NOT EXISTS ({_CONTRADICTORY_EXISTS})
 """
 
 _CORRECT_SQL = """
@@ -344,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
             print()
 
     try:
-        contradictory = {r[0] for r in db.fetch_all(_CONTRADICTORY_SQL, (DOMAIN,))}
+        contradictory = {r[0] for r in db.fetch_all(_CONTRADICTORY_SQL, (DOMAIN, DOMAIN))}
         rows = db.fetch_all(_LEDGER_VS_VENUE_SQL, (DOMAIN, DOMAIN))
     except Exception as exc:  # noqa: BLE001
         print(f"BROKEN: cannot read the ledger: {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -397,7 +427,15 @@ def main(argv: list[str] | None = None) -> int:
                         written += 1
                     for pred_id in unquarantine:
                         cur.execute(_UNQUARANTINE_SQL_APPLY, (pred_id,))
-                        unq += cur.rowcount
+                        # Pinned like `_CORRECT_SQL`. `unq += cur.rowcount` accepted any
+                        # count, so broadening this UPDATE's WHERE -- `OR TRUE`, a dropped
+                        # predicate -- would clear EVERY quarantine in the ledger and
+                        # report the total as a success.
+                        if cur.rowcount != 1:
+                            raise RuntimeError(
+                                f"un-quarantine touched {cur.rowcount} rows for {pred_id!r}"
+                            )
+                        unq += 1
                     for pred_id in proven_gone:
                         cur.execute(_QUARANTINE_SQL, (_QUARANTINE_REASON, pred_id))
                         quar += cur.rowcount
