@@ -6386,7 +6386,13 @@ class LiveTrader:
         fresher snapshot and wins.
         """
         index: dict[tuple[str, str, str], tuple[dict[float, float], float, float]] = {}
-        memo = getattr(model, "_ladder_memo", None)
+        # `_cell_memo`, not `_ladder_memo`: the recorder needs the CELL probability the
+        # book acted on, keyed by CONTRACT STRIKE. `_ladder_memo` holds survival values,
+        # and since the cell rewrite it holds two entries per event (strikes and cuts)
+        # that this function's (city, date, metric) collapse cannot tell apart — the cut
+        # ladder won, contract strikes were absent from it, and every lookup returned
+        # None.
+        memo = getattr(model, "_cell_memo", None)
         if not isinstance(memo, dict):
             return index
         for key, ladder in memo.items():

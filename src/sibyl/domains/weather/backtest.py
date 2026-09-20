@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata
+from sibyl.domains.weather.model import is_tradeable
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,17 @@ class BacktestResult:
 
     n_contracts: int = 0
     n_correct: int = 0
+    #: Predictions the model DECLINED, excluded from every figure below.
+    #:
+    #: They were previously scored as real forecasts: `_no_prediction` returns a dict, the
+    #: guard was `if prediction is None`, and `prediction.get("probability", 0.5)` then
+    #: read the 0.5 placeholder as an opinion — a refusal became a coin flip with a Brier
+    #: contribution of 0.25 and a place in the accuracy denominator.
+    #:
+    #: A non-zero count here means the run is NOT evaluating the model; see the warning
+    #: `run()` emits. It is surfaced rather than silently dropped because "0 contracts" is
+    #: a result you act on and a quietly-shrinking denominator is not.
+    n_refused: int = 0
     accuracy: float = 0.0
     brier_score: float = 0.0
     calibration_error: float = 0.0  # Average |predicted - actual_freq| per bin
@@ -111,10 +123,12 @@ class WeatherBacktester:
                     threshold,
                     obs,
                 )
-                if prediction is None:
+                if not is_tradeable(prediction):
+                    # A refusal is not a 0.5 forecast. Counted, never scored.
+                    result.n_refused += 1
                     continue
 
-                prob = prediction.get("probability", 0.5)
+                prob = prediction["probability"]
                 result.n_contracts += 1
 
                 # Score: correct if prediction > 0.5 and outcome=1, or < 0.5 and outcome=0
@@ -155,6 +169,20 @@ class WeatherBacktester:
                 type_stats[ctype]["brier"] += (prob - actual_outcome) ** 2
 
         # Finalize
+        if result.n_refused:
+            logger.warning(
+                "weather backtest: %d of %d predictions were REFUSED by the model and are "
+                "excluded (%d scored). The model prices a contract's CELL in the venue's "
+                "partition and this harness generates a synthetic %d-degree exceedance "
+                "ladder (`_HIGH_THRESHOLDS_F`), which is not a shape the venue lists — and "
+                "it registers no event ladder, so nothing can be placed. Treat these "
+                "figures as evaluating a contract that does not exist.",
+                result.n_refused,
+                result.n_refused + result.n_contracts,
+                result.n_contracts,
+                5,
+            )
+
         if result.n_contracts > 0:
             result.accuracy = result.n_correct / result.n_contracts
             result.brier_score /= result.n_contracts
