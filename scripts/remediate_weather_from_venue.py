@@ -228,6 +228,16 @@ _STUCK_INVARIANT_SQL = f"""
         WHERE d.requested_ticker = l.contract_id AND d.domain = %s
           AND {_USABLE} AND {_BINARY_VERDICT}
       )
+      -- The same exclusion `_UNQUARANTINE_SQL` applies. Without it this invariant counts
+      -- the rows that query DELIBERATELY declined to release: contradictory captures are
+      -- left quarantined on purpose, and calling that "stuck" makes the script report
+      -- BROKEN (exit 1) after its other writes have already committed.
+      AND NOT EXISTS (
+        SELECT 1 FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id AND d.domain = %s AND {_USABLE}
+        GROUP BY d.requested_ticker
+        HAVING count(DISTINCT lower(d.venue_result)) > 1
+      )
 """
 
 _CORRECT_SQL = """
@@ -426,7 +436,9 @@ def main(argv: list[str] | None = None) -> int:
         # The invariant the reason-string bug violated silently for 756 rows: a quarantine
         # THIS script owns, over a row holding a usable binary verdict, is a row excluded
         # from scoring for no surviving reason.
-        stuck = int(db.fetch_all(_STUCK_INVARIANT_SQL, (DOMAIN, like[0], like[1], DOMAIN))[0][0])
+        stuck = int(
+            db.fetch_all(_STUCK_INVARIANT_SQL, (DOMAIN, like[0], like[1], DOMAIN, DOMAIN))[0][0]
+        )
         if stuck:
             print(
                 f"BROKEN: {stuck} row(s) remain quarantined under a reason this script owns "
