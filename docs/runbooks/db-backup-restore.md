@@ -82,12 +82,18 @@ extension makes `timescaledb_post_restore()` abort at its catalog version check
 (`catalog version mismatch, expected "<restore-side>" seen "<dump>"`) — leaving
 `timescaledb.restoring` set and background workers stopped.
 
-**That failure is silent against row counts.** The 2026-09-20 Mac drill produced
-`odds_history` 247,956 / `plays` 773,093 / `participation` 137,271 — matching
-prod exactly — on a database with **zero chunks**, where every time-range query
-degrades to a full scan. Both the table-count gate and a count-comparison drill
-passed it. Only `timescaledb.restoring` and `_timescaledb_catalog.chunk` showed
-the truth, which is why the script now gates on those.
+**That failure is silent against row counts — which is what this drill checks.**
+The 2026-09-20 Mac run produced `odds_history` 247,956 / `plays` 773,093 /
+`participation` 137,271 — matching prod exactly — on a database with **zero
+chunks**, where every time-range query degrades to a full scan.
+
+Be precise about what did and did not catch it. The *script* aborted: `psql`
+returns non-zero on the `post_restore` RAISE and `set -e` fires, so it exited 1
+without reaching its own sanity gate. What passed it was **the drill described
+below** — compare `odds_history` / `alpha_event_ledger` counts with prod — and
+the operator, who read those matching counts off the wreckage and called the
+database restored. Only `timescaledb.restoring` and `_timescaledb_catalog.chunk`
+showed the truth, which is why both the script and this drill now check them.
 
 `ALTER EXTENSION timescaledb UPDATE` remains the way to step a restored copy
 forward to the image's own version, *after* post_restore succeeds — optional,
@@ -106,11 +112,22 @@ reports identical counts (see above), so the drill must also assert:
 
 ```sql
 SELECT current_setting('timescaledb.restoring');        -- must be 'off'
-SELECT COUNT(*) FROM _timescaledb_catalog.chunk;        -- must be > 0
-SELECT COUNT(*) FROM _timescaledb_catalog.hypertable;   -- compare with prod
+SELECT COUNT(*) FROM _timescaledb_catalog.hypertable;   -- must be >= 1
+SELECT COUNT(*) FROM _timescaledb_catalog.chunk;        -- must be >= 1
 ```
 
-`restore_db_from_github.sh` now fails on the first two itself. Note that
+`restore_db_from_github.sh` now fails on all three itself. Both counts are
+checked, not just chunks: if the hypertable catalog COPY is among pg_restore's
+tolerated errors, the hypertables come back as plain tables and BOTH counts are
+zero — a `hypertables > 0 && chunks == 0` guard is vacuous on exactly that state.
+
+These are floors, not equality checks: a partial restore with 1 of 672 chunks
+still passes. Gating on the dump's own catalog counts is the right answer and is
+**not** implemented — a first attempt read 12 hypertables / 681 chunks from a
+dump whose true counts are 3 / 672, because `pg_restore -t chunk` also matches
+sibling catalog tables. Treat that as known residual risk, not as covered.
+
+Note that
 `borg_restore_drill.sh` takes a different route — it derives the image from the
 live prod container (`docker inspect sibyl-db-1`) so the version matches by
 construction — but it falls back to the floating `latest-pg16` tag when that
