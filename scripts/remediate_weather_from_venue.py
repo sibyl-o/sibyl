@@ -47,10 +47,10 @@ quarantined 2,447 rows on it; probing 40 of the 602 affected contracts found 31 
 finalized and fetchable (August 20/20, July 11/20). Roughly 60% of what was excluded from
 scoring was recoverable at the time it was excluded.
 
-``--capture-missing`` therefore exists: ask the venue about every uncaptured settled
-contract, record what comes back, and let the evidence decide. A row is also
-UN-quarantined once a usable determination arrives for it, so a transient failure cannot
-become a permanent exclusion.
+``--capture-missing`` therefore exists: ask the venue about the uncaptured settled
+contracts — excluding the ones it has already answered 404 for — record what comes back,
+and let the evidence decide. A row is also UN-quarantined once a usable determination
+arrives for it, so a transient failure cannot become a permanent exclusion.
 
 Usage::
 
@@ -364,8 +364,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--capture-missing",
         action="store_true",
-        help="ask the venue about every settled contract with no usable determination, "
-        "BEFORE deciding anything. Absence of a capture is not evidence of absence.",
+        help="ask the venue about the settled contracts with no usable determination and "
+        "no 404 on record, BEFORE deciding anything. Absence of a capture is not "
+        "evidence of absence.",
     )
     ap.add_argument(
         "--quarantine-proven-gone",
