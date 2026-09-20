@@ -154,9 +154,14 @@ class TestTheColumnExistsAndAcceptsTheVenuesBytes:
         assert row[0] == "no"
 
     def test_trailing_zeros_survive_the_database(self, db: Any) -> None:
-        # "75.00" is what the venue sent for KXHIGHCHI-26SEP16-T78. A numeric column
-        # would store it and hand back "75.00" -> 75.0, silently dropping a digit of
-        # the venue's own record.
+        # "75.00" is what the venue sent for KXHIGHCHI-26SEP16-T78.
+        #
+        # NOT a NUMERIC-vs-TEXT test: PostgreSQL NUMERIC preserves input scale —
+        # measured, `'75.00'::numeric::text` is `75.00`. It is FLOAT that drops the
+        # digit (`'75.00'::float8::text` is `75`). An earlier version of this comment
+        # blamed NUMERIC and was simply wrong about Postgres. What actually rules
+        # NUMERIC out is the `isinstance(row[1], str)` assertion in the round-trip
+        # test above: NUMERIC returns Decimal, which is a value we computed.
         _vet(_fresh_db())
         ticker = _ticker()
         DeterminationStore(db).record(

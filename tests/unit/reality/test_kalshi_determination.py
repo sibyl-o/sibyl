@@ -193,8 +193,45 @@ class TestExpirationValue:
             "T",
         )
         assert det.venue_expiration_value is None
+        # Named on a SIDE CHANNEL, not in `fetch_error`. Routing it there made
+        # `is_usable` False and discarded a perfectly good verdict over a field
+        # nothing reads — the exact thing this module's docstring forbids, and it
+        # shipped anyway until a review round measured it (2026-09-20).
+        assert det.scalar_anomaly is not None
+        assert "`expiration_value` is float" in det.scalar_anomaly
+        assert det.fetch_error is None
+        assert det.is_usable is True, "a type change in the scalar destroyed the verdict"
+        assert det.venue_result == "no"
+
+    def test_the_scalars_own_formatting_survives_not_just_two_decimals(self):
+        # Review round 2026-09-20 named a surviving mutation: `f"{float(value):.2f}"`
+        # in `_transcribe`. Both observed venue formats — "77583.15" and "75.00" —
+        # are FIXED POINTS of that reformat, so every test in the suite stayed green
+        # while the writer had started parsing. The suite had frozen two samples and
+        # mistaken them for verbatim-ness.
+        #
+        # A scalar with any other decimal count is what tells them apart.
+        for sent in ("1234.5", "75", "0.1", "77583.150"):
+            det = fetch_determination(
+                _Client([_Response(200, _market(ticker="T", result="no", expiration_value=sent))]),
+                "T",
+            )
+            assert det.venue_expiration_value == sent, (
+                f"the venue sent {sent!r} and we stored "
+                f"{det.venue_expiration_value!r} — the writer is parsing"
+            )
+
+    def test_a_type_error_in_a_USABILITY_key_still_destroys_the_capture(self):
+        # The other side of the split. `status` IS part of the usability claim, so a
+        # non-string there must still poison `fetch_error` — otherwise the fix above
+        # would have bought silence rather than precision.
+        det = fetch_determination(
+            _Client([_Response(200, _market(ticker="T", result="no", status=5))]), "T"
+        )
         assert det.fetch_error is not None
-        assert "`expiration_value` is float" in det.fetch_error
+        assert "`status` is int" in det.fetch_error
+        assert det.is_usable is False
+        assert det.scalar_anomaly is None
 
     def test_a_failed_fetch_carries_a_null_scalar(self):
         det = fetch_determination(_Client([_Response(404)]), "T")

@@ -68,9 +68,12 @@ Live probes, 2026-09-20, unauthenticated GET of `/trade-api/v2/markets/{ticker}`
 | `KXHIGHCHI-26SEP16-T78` | `finalized` | `no` | `'75.00'` |
 | three `status='active'` markets | `active` | `''` | `''` |
 
-All 188 brackets of `KXBTC-26AUG2909` report the same `'77583.15'`, and the one bracket
-whose range contains it — `B77550`, `[77500, 77599.99]` — is the one that settled `yes`.
-The venue publishes the event's settlement value, once, and the partition agrees with it.
+All 188 brackets of `KXBTC-26AUG2909` reported the same `'77583.15'` in that live probe,
+and the one bracket whose range contains it — `B77550`, `[77500, 77599.99]` — is the one
+that settled `yes`. **The committed fixture holds four of those brackets, not 188** — the
+two tails, the YES bracket and its lower neighbour — so the suite can fail on those four
+and the 188 is a probe narrative, not an assertion any test enforces. In this sample the
+venue published the event's settlement value once and the partition agreed with it.
 
 Migration 070 adds `venue_expiration_value TEXT`, transcribed like every other
 venue-sourced column: the string as sent, no `float()`. **Nothing reads it yet.**
@@ -101,13 +104,33 @@ Two consequences of the old gap, restated against what is actually true now:
    sampled today**, for the same reason: no reader. `check_determination_agreement.py`
    continues to report `UNSAMPLED`, and that report is still honest.
 
-### Rows captured before 070 keep a NULL here, permanently
+### A pre-070 row keeps its NULL forever; its contract might not
 
-There is no backfill and there cannot be one through this table. The append-only trigger
-refuses UPDATE by design, and re-asking the venue does not reach them either:
-`_UNCAPTURED_SETTLED`'s `NOT EXISTS` drops a contract that already holds a clean,
-`confirmed`, non-empty-`venue_result` determination, so a market captured that way is
-never re-offered. Those rows remain evidence about the verdict only.
+No ROW can be backfilled through this table — the append-only trigger refuses UPDATE.
+But the stronger claim, that such a *contract* can never acquire a scalar, is false, and
+a pre-070 capture whose ``venue_result`` was EMPTY (an unsettled market), or which
+carried a ``fetch_error``, or whose attachment was ``unverifiable``, does NOT satisfy
+``_UNCAPTURED_SETTLED``'s ``NOT EXISTS`` (it requires ``fetch_error IS NULL AND
+attachment = 'confirmed' AND venue_result <> ''``). Such a contract IS re-offered, and
+a fresh capture INSERTs a NEW row — INSERT is not blocked by the append-only trigger —
+which does carry a scalar. So the ROW keeps its NULL forever; the CONTRACT may still
+acquire one. Only a contract already holding a clean, confirmed, non-empty verdict is
+permanently without a scalar.
+
+### What a reader of this column may NOT claim
+
+Agreement between `venue_expiration_value` and `venue_result` — or between the scalar and
+the published bracket geometry — is **Kalshi against Kalshi**. It goes green whenever the
+venue is internally consistent, and it cannot see the venue mis-transcribing CF Benchmarks
+or The Weather Company. It establishes IDENTITY (did we score the event the venue settled?),
+which is what the 2026-09-17 failures were about, and it is **not** VALIDATION (did the venue
+settle correctly?). A future reader that presents the former as the latter is the circularity
+ADR-031 §1.0 was written against, rebuilt one layer out.
+
+One more blind spot, inherited from 069 and made load-bearing by this column: the venue
+RESTATING a settlement is invisible here. `_UNCAPTURED_SETTLED` never re-offers a contract
+holding a clean verdict, so if Kalshi corrects a mis-transcription — exactly when the error
+becomes visible — this table keeps the first, stale scalar.
 
 ## Verdict agreement is not event agreement — the residual, stated plainly
 

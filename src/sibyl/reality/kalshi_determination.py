@@ -129,6 +129,12 @@ class VenueDetermination:
     #: string it arrived as. Defaulted so that constructing a determination without
     #: it stays legal; every code path in this module passes it explicitly.
     venue_expiration_value: str | None = None
+    #: Why the scalar is NULL when the venue DID send the key — set only when
+    #: ``expiration_value`` arrived as a non-string. Deliberately NOT folded into
+    #: ``fetch_error``: that would make ``is_usable`` False and discard a verdict
+    #: over a field nothing reads, which is the thing this class refuses to do.
+    #: Not persisted; 070 stores the scalar, not the story of its absence.
+    scalar_anomaly: str | None = None
 
     @property
     def attachment(self) -> str:
@@ -169,26 +175,50 @@ class VenueDetermination:
 #: string in, string out, no ``float()``.
 TRANSCRIBED_KEYS: tuple[str, ...] = ("ticker", "result", "status", "expiration_value")
 
+#: The subset ``is_usable`` is a claim about. A type error in one of THESE destroys
+#: the capture, because a determination whose ticker/result/status cannot be read is
+#: not evidence about anything. ``expiration_value`` is deliberately absent: see
+#: ``_transcribe``.
+USABILITY_KEYS: frozenset[str] = frozenset({"ticker", "result", "status"})
 
-def _transcribe(raw: object) -> tuple[dict[str, str | None], str | None]:
-    """``({key: value}, anomaly)`` from a decoded body, for each of ``TRANSCRIBED_KEYS``.
+
+def _transcribe(raw: object) -> tuple[dict[str, str | None], str | None, str | None]:
+    """``({key: value}, anomaly, scalar_anomaly)`` for each of ``TRANSCRIBED_KEYS``.
 
     A string field is copied out as-is. A non-string one (the venue shipping a
     number or an object where a string was documented) is NOT coerced: it is left
-    NULL and named in ``anomaly``, because a coerced value is a value we computed.
+    NULL and named, because a coerced value is a value we computed.
 
     Returns a MAPPING rather than a positional tuple so that adding a key cannot
     silently shift an existing field into the wrong column.
+
+    ONLY ``USABILITY_KEYS`` REACH ``anomaly``
+    -----------------------------------------
+    ``anomaly`` becomes ``fetch_error``, and ``is_usable`` is ``fetch_error is
+    None`` — so anything named there destroys the capture. Correct for the three
+    fields usability is a claim about; wrong for ``expiration_value``, and this
+    module says so two paragraphs up: a missing scalar must not discard the venue's
+    genuine verdict. Routing its TYPE error through ``anomaly`` did exactly that.
+
+    Measured on this code before the fix (panel round, 2026-09-20): a body carrying
+    ``result='no'``, ``status='finalized'`` and ``expiration_value=77583.15`` (a JSON
+    number) transcribed the verdict perfectly and returned ``is_usable=False``, while
+    the SAME field merely ABSENT returned ``is_usable=True``. A type change is not a
+    worse signal than absence, and the module's own docstring forbade the result.
+
+    A non-string scalar is therefore reported separately in ``scalar_anomaly`` —
+    visible, recorded, and off the usability path.
     """
     absent: dict[str, str | None] = dict.fromkeys(TRANSCRIBED_KEYS)
     if not isinstance(raw, dict):
-        return absent, f"response body is {type(raw).__name__}, not an object"
+        return absent, f"response body is {type(raw).__name__}, not an object", None
     market = raw.get("market")
     if not isinstance(market, dict):
-        return absent, "response carried no `market` object"
+        return absent, "response carried no `market` object", None
 
     out: dict[str, str | None] = {}
     anomalies: list[str] = []
+    scalar_anomalies: list[str] = []
     for key in TRANSCRIBED_KEYS:
         if key not in market:
             out[key] = None
@@ -198,8 +228,13 @@ def _transcribe(raw: object) -> tuple[dict[str, str | None], str | None]:
             out[key] = value
         else:
             out[key] = None
-            anomalies.append(f"`{key}` is {type(value).__name__}, not a string")
-    return out, ("; ".join(anomalies) or None)
+            note = f"`{key}` is {type(value).__name__}, not a string"
+            (anomalies if key in USABILITY_KEYS else scalar_anomalies).append(note)
+    return (
+        out,
+        ("; ".join(anomalies) or None),
+        ("; ".join(scalar_anomalies) or None),
+    )
 
 
 def fetch_determination(
@@ -249,13 +284,19 @@ def fetch_determination(
             error = f"undecodable body: {type(exc).__name__}"
             break
 
-        fields, anomaly = _transcribe(body)
+        fields, anomaly, scalar_anomaly = _transcribe(body)
+        if scalar_anomaly is not None:
+            # Visible, but not fatal. The verdict below is still the venue's.
+            logger.warning(
+                "venue determination scalar anomaly for %s: %s", requested_ticker, scalar_anomaly
+            )
         return VenueDetermination(
             requested_ticker=requested_ticker,
             venue_ticker=fields["ticker"],
             venue_result=fields["result"],
             venue_status=fields["status"],
             venue_expiration_value=fields["expiration_value"],
+            scalar_anomaly=scalar_anomaly,
             fetched_at=datetime.now(UTC),
             source_url=url,
             http_status=status,

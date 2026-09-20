@@ -54,14 +54,22 @@ which ``ALTER TABLE ... ADD COLUMN`` is not, and adding a nullable column with n
 default is a catalog-only change in PostgreSQL 11+ — no table rewrite, no row
 touched, so no existing row is restated.
 
-ROWS CAPTURED BEFORE THIS MIGRATION KEEP A NULL HERE, PERMANENTLY
------------------------------------------------------------------
-Backfilling them is impossible through this table: the trigger refuses UPDATE by
-design, and re-asking the venue does not help either — ``_UNCAPTURED_SETTLED`` in
-``sibyl/reality/determination_store.py`` drops any contract that already holds a
-clean, ``confirmed``, non-empty-``venue_result`` determination, so a market captured
-that way is never re-offered. Those rows are evidence about the verdict only. This is
-recorded in ``src/sibyl/reality/README.md`` rather than papered over.
+A PRE-070 ROW KEEPS ITS NULL FOREVER; ITS CONTRACT MIGHT NOT
+------------------------------------------------------------
+No row can be backfilled through this table — the trigger refuses UPDATE by design.
+But "the contract can never acquire a scalar" is a stronger claim and it is FALSE:
+a pre-070 capture whose ``venue_result`` was EMPTY (an unsettled market), or which
+carried a ``fetch_error``, or whose attachment was ``unverifiable``, does NOT satisfy
+``_UNCAPTURED_SETTLED``'s ``NOT EXISTS`` (it requires ``fetch_error IS NULL AND
+attachment = 'confirmed' AND venue_result <> ''``). Such a contract IS re-offered, and
+a fresh capture INSERTs a NEW row — INSERT is not blocked by the append-only trigger —
+which does carry a scalar. So the ROW keeps its NULL forever; the CONTRACT may still
+acquire one. Only a contract already holding a clean, confirmed, non-empty verdict is
+permanently without a scalar.
+
+An earlier draft of this docstring said backfilling was simply "impossible", which
+would have sent whoever designs a backfill past the one subset where it is not.
+Recorded in ``src/sibyl/reality/README.md`` too.
 """
 
 from __future__ import annotations
