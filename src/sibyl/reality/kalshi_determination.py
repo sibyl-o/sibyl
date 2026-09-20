@@ -113,6 +113,12 @@ class VenueDetermination:
     means the venue sent an empty string — which is what an unsettled market's
     ``result`` looks like. The two are deliberately distinguishable.
 
+    ONE EXCEPTION, and it is new: ``venue_expiration_value`` is ``None`` when the key
+    was absent OR when it arrived as a non-string and was refused rather than coerced.
+    Which one is in :attr:`scalar_anomaly`, in memory only. The blanket sentence above
+    was left standing when that path was added, which made it false in the very change
+    that was meant to stop comments outrunning code (review round 2, 2026-09-20).
+
     ``requested_ticker`` is OURS: the literal key handed to the venue.
     """
 
@@ -170,16 +176,28 @@ class VenueDetermination:
         )
 
 
-#: The venue keys copied out, in order. ``expiration_value`` (the scalar the venue
-#: settled on) joined 2026-09-20; it is transcribed exactly like the other three —
-#: string in, string out, no ``float()``.
-TRANSCRIBED_KEYS: tuple[str, ...] = ("ticker", "result", "status", "expiration_value")
+#: Keys ``is_usable`` is a claim about. A type error in one of THESE destroys the
+#: capture: a determination whose ticker/result/status cannot be read is not evidence
+#: about anything.
+#:
+#: Not uniform, and the difference matters. A non-string ``ticker`` already dies via
+#: ``attachment`` (it cannot echo the request), and a non-string ``result`` already
+#: dies via ``bool(venue_result)``. ``status`` is the ONLY key here with no independent
+#: backstop — ``is_usable`` never reads it — so its membership is the sole thing
+#: standing between a garbled status and a capture that looks clean. That is why the
+#: routing test targets ``status``.
+USABILITY_KEYS: tuple[str, ...] = ("ticker", "result", "status")
 
-#: The subset ``is_usable`` is a claim about. A type error in one of THESE destroys
-#: the capture, because a determination whose ticker/result/status cannot be read is
-#: not evidence about anything. ``expiration_value`` is deliberately absent: see
-#: ``_transcribe``.
-USABILITY_KEYS: frozenset[str] = frozenset({"ticker", "result", "status"})
+#: Keys transcribed as evidence ABOUT the settlement rather than as the verdict itself.
+#: A type error here is reported and dropped, never fatal.
+OBSERVATION_KEYS: tuple[str, ...] = ("expiration_value",)
+
+#: The venue keys copied out, in order. DERIVED, deliberately: a new key cannot be
+#: transcribed without first being declared fatal or non-fatal above. An earlier
+#: revision listed these independently and routed on ``key in USABILITY_KEYS``, so a
+#: fifth key would have silently taken the non-fatal branch with nothing at the point
+#: of addition forcing the choice — named by all seven review legs.
+TRANSCRIBED_KEYS: tuple[str, ...] = USABILITY_KEYS + OBSERVATION_KEYS
 
 
 def _transcribe(raw: object) -> tuple[dict[str, str | None], str | None, str | None]:
@@ -206,8 +224,14 @@ def _transcribe(raw: object) -> tuple[dict[str, str | None], str | None, str | N
     the SAME field merely ABSENT returned ``is_usable=True``. A type change is not a
     worse signal than absence, and the module's own docstring forbade the result.
 
-    A non-string scalar is therefore reported separately in ``scalar_anomaly`` —
-    visible, recorded, and off the usability path.
+    A non-string scalar is therefore reported separately in ``scalar_anomaly`` — which
+    is attached to the in-memory object and logged at WARNING, and is **not persisted**:
+    070 stores the scalar, not the story of its absence. Calling it "recorded" would be
+    false in the sense this package uses the word, where the record is the table.
+
+    The consequence is stated where a SQL reader lands (070's docstring and the
+    README): ``venue_expiration_value IS NULL`` means the key was absent OR arrived
+    non-string, and the table cannot tell you which.
     """
     absent: dict[str, str | None] = dict.fromkeys(TRANSCRIBED_KEYS)
     if not isinstance(raw, dict):

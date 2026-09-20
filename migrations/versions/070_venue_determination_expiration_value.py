@@ -67,9 +67,19 @@ which does carry a scalar. So the ROW keeps its NULL forever; the CONTRACT may s
 acquire one. Only a contract already holding a clean, confirmed, non-empty verdict is
 permanently without a scalar.
 
-An earlier draft of this docstring said backfilling was simply "impossible", which
-would have sent whoever designs a backfill past the one subset where it is not.
-Recorded in ``src/sibyl/reality/README.md`` too.
+One more exception, from the same review: a capture whose scalar arrived NON-STRING is
+refused and stored as NULL, yet still satisfies ``_UNCAPTURED_SETTLED`` (clean fetch,
+confirmed attachment, non-empty verdict). So that contract is never re-offered either,
+and never acquires a scalar.
+
+WHAT A NULL IN THIS COLUMN MEANS
+--------------------------------
+Two things, and the table cannot tell you which: the venue omitted the key, or it sent
+a non-string and the decode path refused to coerce it. The distinction lives on
+``VenueDetermination.scalar_anomaly`` in memory and in a WARNING log; it is NOT stored.
+That is deliberate — this table stores what SQL consumes, and nothing consumes the
+anomaly — but it means a query over this column alone cannot separate "not published"
+from "published unreadably". Every live probe to date returned strings.
 """
 
 from __future__ import annotations

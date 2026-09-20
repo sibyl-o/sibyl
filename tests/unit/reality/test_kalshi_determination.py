@@ -12,6 +12,8 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from sibyl.reality.kalshi_determination import (
     ATTACHMENT_CONFIRMED,
     ATTACHMENT_UNVERIFIABLE,
@@ -211,7 +213,12 @@ class TestExpirationValue:
         # mistaken them for verbatim-ness.
         #
         # A scalar with any other decimal count is what tells them apart.
-        for sent in ("1234.5", "75", "0.1", "77583.150"):
+        # The first four kill the ARITHMETIC normalizers: "75" kills every fixed-decimal
+        # reformat, "77583.150" kills trailing-zero strippers and every float round trip.
+        # They do NOT kill STRUCTURAL ones — `.strip()`, `.casefold()`, NFC — because all
+        # four are fixed points of those too. The last three exist for that family, which
+        # is the "helpful cleanup" a future editor adds without thinking of it as a parse.
+        for sent in ("1234.5", "75", "0.1", "77583.150", " 75.00", "1e2", "075.00"):
             det = fetch_determination(
                 _Client([_Response(200, _market(ticker="T", result="no", expiration_value=sent))]),
                 "T",
@@ -221,17 +228,41 @@ class TestExpirationValue:
                 f"{det.venue_expiration_value!r} — the writer is parsing"
             )
 
-    def test_a_type_error_in_a_USABILITY_key_still_destroys_the_capture(self):
-        # The other side of the split. `status` IS part of the usability claim, so a
-        # non-string there must still poison `fetch_error` — otherwise the fix above
-        # would have bought silence rather than precision.
-        det = fetch_determination(
-            _Client([_Response(200, _market(ticker="T", result="no", status=5))]), "T"
-        )
-        assert det.fetch_error is not None
-        assert "`status` is int" in det.fetch_error
+    def test_the_scalar_anomaly_is_logged_because_nothing_else_records_it(self, caplog):
+        # The anomaly is deliberately NOT persisted (070 stores the scalar, not the story
+        # of its absence), which makes this WARNING the only trace that survives the
+        # function. An unpinned log line is a claim, not a property — deleting the call
+        # passed every other test in this file.
+        with caplog.at_level("WARNING", logger="sibyl.reality.kalshi_determination"):
+            fetch_determination(
+                _Client(
+                    [_Response(200, _market(ticker="KXT", result="no", expiration_value=77583.15))]
+                ),
+                "KXT",
+            )
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert warnings, "the only trace of a refused scalar was not logged"
+        message = warnings[0].getMessage()
+        assert "KXT" in message and "expiration_value" in message
+
+    @pytest.mark.parametrize("key", ["ticker", "result", "status"])
+    def test_a_type_error_in_a_USABILITY_key_still_destroys_the_capture(self, key):
+        # The other side of the split: a non-string in a usability key must still poison
+        # `fetch_error`, or the fix above bought silence rather than precision.
+        #
+        # Parametrized over all three, but they are NOT equivalent. `ticker` and `result`
+        # have independent backstops — a non-string ticker cannot echo the request, so
+        # `attachment` is `unverifiable`; a non-string result fails `bool(venue_result)`.
+        # `status` has none: `is_usable` never reads it. So `status` is the ONE key where
+        # mis-routing manufactures a capture that looks clean and carries a garbled status,
+        # and the other two are here to pin CHANNEL ATTRIBUTION rather than the outcome.
+        market = {"ticker": "T", "result": "no", "status": "finalized"}
+        market[key] = 5
+        det = fetch_determination(_Client([_Response(200, {"market": market})]), "T")
+        assert det.fetch_error is not None, f"a non-string {key} did not reach fetch_error"
+        assert f"`{key}` is int" in det.fetch_error
         assert det.is_usable is False
-        assert det.scalar_anomaly is None
+        assert det.scalar_anomaly is None, f"{key} was routed to the non-fatal channel"
 
     def test_a_failed_fetch_carries_a_null_scalar(self):
         det = fetch_determination(_Client([_Response(404)]), "T")

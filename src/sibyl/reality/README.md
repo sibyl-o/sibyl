@@ -107,25 +107,35 @@ Two consequences of the old gap, restated against what is actually true now:
 ### A pre-070 row keeps its NULL forever; its contract might not
 
 No ROW can be backfilled through this table — the append-only trigger refuses UPDATE.
-But the stronger claim, that such a *contract* can never acquire a scalar, is false, and
-a pre-070 capture whose ``venue_result`` was EMPTY (an unsettled market), or which
-carried a ``fetch_error``, or whose attachment was ``unverifiable``, does NOT satisfy
-``_UNCAPTURED_SETTLED``'s ``NOT EXISTS`` (it requires ``fetch_error IS NULL AND
-attachment = 'confirmed' AND venue_result <> ''``). Such a contract IS re-offered, and
-a fresh capture INSERTs a NEW row — INSERT is not blocked by the append-only trigger —
-which does carry a scalar. So the ROW keeps its NULL forever; the CONTRACT may still
-acquire one. Only a contract already holding a clean, confirmed, non-empty verdict is
-permanently without a scalar.
+The stronger claim, that such a *contract* can never acquire a scalar, is false: a pre-070
+capture whose `venue_result` was empty, or that carried a `fetch_error`, or whose
+attachment was `unverifiable`, does not satisfy `_UNCAPTURED_SETTLED`'s `NOT EXISTS`
+(which requires `fetch_error IS NULL AND attachment = 'confirmed' AND venue_result <> ''`).
+Such a contract **remains eligible** for a fresh capture, and a new INSERT — not blocked by
+the trigger — **can** carry a scalar. It is not guaranteed to: a recapture of a market that
+is still unsettled stores NULL again.
+
+So the row keeps its NULL forever; the contract may or may not acquire one. Permanently
+without a scalar: any contract already holding a clean, confirmed, non-empty verdict —
+**including one whose scalar arrived non-string and was refused**, since that capture is
+clean by every clause above. Full reasoning in migration 070's docstring; this is the
+short form.
 
 ### What a reader of this column may NOT claim
 
 Agreement between `venue_expiration_value` and `venue_result` — or between the scalar and
 the published bracket geometry — is **Kalshi against Kalshi**. It goes green whenever the
 venue is internally consistent, and it cannot see the venue mis-transcribing CF Benchmarks
-or The Weather Company. It establishes IDENTITY (did we score the event the venue settled?),
-which is what the 2026-09-17 failures were about, and it is **not** VALIDATION (did the venue
-settle correctly?). A future reader that presents the former as the latter is the circularity
+or The Weather Company. It supplies the VENUE-SIDE HALF of an identity check — what event the venue settled, which is
+what the 2026-09-17 failures got wrong — and identity itself is still two-sided: it needs our
+settler's output compared against these fields. Venue-internal agreement alone establishes
+neither identity nor VALIDATION (did the venue settle correctly?). A future reader that presents the former as the latter is the circularity
 ADR-031 §1.0 was written against, rebuilt one layer out.
+
+A NULL here means the venue omitted `expiration_value` **or** sent it as a non-string that the
+decode path refused to coerce. The table cannot tell you which — that lives on
+`VenueDetermination.scalar_anomaly` in memory and in a WARNING log, deliberately unpersisted
+because nothing in SQL consumes it. Do not read NULL as "the venue published no scalar".
 
 One more blind spot, inherited from 069 and made load-bearing by this column: the venue
 RESTATING a settlement is invisible here. `_UNCAPTURED_SETTLED` never re-offers a contract
