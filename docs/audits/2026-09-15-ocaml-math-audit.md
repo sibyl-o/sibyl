@@ -37,8 +37,8 @@ none changes deployment state or merges into main.
 |---|---|---|
 | P2, library path | `ocaml/lib/pricing/local_vol.ml:local_vol` | The squared term already includes `k²w'²/(4w²)`, but the next term adds it again. For SVI `(a,b,rho,m,sigma)=(.04,.2,-.5,0,.1)`, `k=-.3,T=.5`, old local vol is `.787876`; analytic density gives `.908435`. Remove the duplicate term. A separate fixture has positive variance but density `g=-.178681`; the old function returns a volatility rather than rejecting it. |
 | P2, kernel and strategy paths | `ocaml/lib/pricing/vol_surface.ml:interpolate_vol` | Negative variance is clipped to zero and returned as `Some 0`; NaN can be returned as `Some NaN`. Respect the documented absence result for negative/nonfinite variance, maturity and output. Zero finite variance remains valid. The RPC error now describes these input conditions. |
-| P1, calibration acceptance | `ocaml/lib/pricing/vol_surface.ml:fit` | Six same-strike quotes alternating total variance `.005` and `.125` cannot fit within 15%: even the optimum has RMSE `.06` and mean `.065`, or 92.3% relative error. `MSE/mean=.0554` incorrectly passes the old `.15` bar. Use `sqrt(MSE)/mean`, reject invalid observations, and check the same relative inconsistency at three variance scales. |
-| P1, mispricing selection | `ocaml/lib/trading/live_surface.ml:calibrate_underlying` | The numerator used an IV difference; the denominator is the RMSE of total variance. Normalize the total-variance residual with that RMSE. A noisy seven-strike same-expiry chain now has mean squared normalized residual exactly one; the prior mixed-unit scores fail that identity. Positive still means rich and negative cheap. These are normalized fit residuals, not calibrated Gaussian tail probabilities. |
+| P1, calibration acceptance | `ocaml/lib/pricing/vol_surface.ml:fit` | Six same-strike quotes alternating total variance `.005` and `.125` cannot fit within 15%: even the optimum has RMSE `.06` and mean `.065`, or 92.3% relative error. `MSE/mean=.0554` incorrectly passes the old `.15` bar. Use `sqrt(MSE)/mean` and check the same relative inconsistency at three variance scales. The bar is pinned from both sides by a paired-quote chain whose best attainable relative RMSE is exactly computable (14% must fit, 16% must not). Invalid observations (`iv = 0`, NaN strike or maturity) are DROPPED and six valid ones are required; the 2026-09-15 draft refused the whole surface on one such row, which the round-1 panel correctly flagged as a live outage mode. `fit_with_diagnostics` scores the same filtered set. (The pre-audit docstring said the bar was `0.1` while the code said `0.15`; the code's value stands.) |
+| P1, mispricing selection | `ocaml/lib/trading/live_surface.ml:calibrate_underlying` | The numerator used an IV difference; the denominator is the RMSE of total variance. Normalize the total-variance residual with that RMSE. A noisy seven-strike same-expiry chain now has mean squared normalized residual exactly one; the prior mixed-unit scores fail that identity. That identity is sign-blind and blind to a constant maturity, so two further tests pin direction (every score carries `sign(market_iv - fitted_iv)`; the max-IV contract is rich, the min-IV contract cheap) and a two-expiry chain makes `tte` vary per contract. These are normalized fit residuals, not calibrated Gaussian tail probabilities. |
 | P1, calibration time inputs | `ocaml/lib/trading/live_surface.ml:effective_iv` | A published IV bypasses maturity validation. An expired/unparseable contract can subsequently receive a fictional 30-day maturity in calibration. Validate positive known maturity before accepting published IV. Yesterday and an invalid date both reproduce the prior acceptance and now return `None`. |
 
 The local-volatility denominator follows Gatheral and Jacquier's density
@@ -50,8 +50,28 @@ Dupire denominator. Sources: [Gatheral and Jacquier](https://arxiv.org/pdf/1204.
 
 - Eight new surface regression cases: the first seven failed on the original
   implementation, and the published-expiry case failed before its correction.
-- All eight now pass; the affected SVI fit/vector, live-surface, ES-surface,
-  Festina writer, vol-arb and kernel-handler suites also pass: **105 tests**.
+- Round-1 panel remediation (2026-09-21) added five cases, so the suite
+  `test_surface_math_audit` has thirteen. Every case has a control: the
+  mutation it exists to catch was applied, the suite observed red, and the
+  tree restored. Measured on this branch, `dune exec test/test_surface_math_audit.exe`:
+
+  | Mutation applied | Killed by | Observed failure |
+  |---|---|---|
+  | z-score numerator negated (`fitted_iv² - iv²`) | mispricing score direction; across expiries | `AUDIT0: sign(zscore) = sign(market_iv - fitted_iv)` Expected true, Received false (mean-square test stayed green) |
+  | z-score `tte` replaced by `30.0 /. 365.0` | mispricing scores across expiries | `dimensionless residual normalization` Expected 1, Received 0.545065 (both single-expiry tests stayed green) |
+  | `max_relative_rmse` 0.15 → 0.50 | fit bar pinned from both sides | `best attainable 16% relative RMSE is rejected` Expected true, Received false |
+  | `max_relative_rmse` 0.15 → 0.80 | same | same |
+  | `max_relative_rmse` 0.15 → 0.10 | same | `achieved 0.1400 below the bar` Expected true, Received false |
+  | validity filter reverted to all-or-nothing `for_all` | one junk row does not veto | `one junk row refused the whole surface` |
+  | `min_fit_points` 6 → 5 | same | `five valid rows plus one junk row do not fit` Expected true, Received false |
+  | `fit_with_diagnostics` filter removed | same | `diagnostics ignore the junk row` Expected 3.16751e-08, Received 0.000249374 |
+  | relative RMSE reverted to MSE/mean_w | relative fit error; fit bar pinned | `inconsistent quotes rejected at every scale` Expected true, Received false |
+  | `interpolate_vol` `w < 0` → `w <= 0` | zero SVI variance is valid | `zero variance was rejected` |
+
+- All thirteen pass on the restored tree; the full OCaml suite on this
+  branch: **118 suites, 1,617 tests, no failures** (`dune test`, macOS,
+  2026-09-21). The counts below are from the 2026-09-15 combined run and
+  are retained as history:
 - Combined verification of all four fix branches: **1,583 OCaml tests across
   120 suites passed**, and the kernel binary built successfully. **67 Python
   pricing/RPC tests passed** against that binary, covering Heston, Bates,
@@ -74,6 +94,70 @@ DEVELOPER_DIR=/Library/Developer/CommandLineTools \
 LIBRARY_PATH=/opt/homebrew/opt/openssl@3/lib:/opt/homebrew/opt/libffi/lib \
 dune exec -j 2 test/test_surface_math_audit.exe
 ```
+
+## Fit-gate production impact (measured 2026-09-21)
+
+Changing the acceptance metric from `MSE / mean_w` to `RMSE / mean_w` at the
+same constant tightens a live gate: at mean total variance `0.0225` the old
+form accepted relative RMSE up to ~258%, the new form 15%. The round-1 panel
+asked how many production calibrations newly return no surface.
+
+**Basis.** Real option chains, not the production feed and not synthetic:
+gmk was unreachable (both SSH aliases timed out) and Alpaca refused the
+local key (`401 unauthorized` on every ticker), so 294 of the 304
+`configs/festina_universe.txt` names were fetched from Public.com (real-time
+OPRA quotes with inline IV, via the repo's `PublicClient`) at
+2026-09-21 18:21-18:26 UTC, market open, and converted to the IPC
+`options_chain.json` schema with the producer's own rules mirrored
+(`scripts/options_chain_service.py`: expiries in today+21..45 days, puts
+and calls, rows without a bid dropped): 53,692 contracts. Ten tickers
+failed at the expirations call. Each chain was replayed through the real
+`Live_surface.calibrate_underlying` and scored with `Vol_surface.fit_candidate`
+by `ocaml/tools/svi_gate_replay.ml` (replica-vs-code mismatches: 0). Two
+IV paths were run: the published IV as production uses it when the feed
+carries one, and `iv = 0` so that `effective_iv` inverts from the mid, the
+path a greeks-less feed takes. Two known differences from production
+remain: the Alpaca producer additionally keeps only the first 50 puts and
+50 calls per ticker (order unspecified), and `src/sibyl/execution/csp_executor/public_ports.py`
+records (2026-06-30) that the Alpaca paper feed returned `bid = 0 / iv = 0`
+for every contract, in which case the production file holds no fittable
+chain and this gate never fires for equities at all. Neither could be
+verified from here.
+
+**Result** (accepted / fittable underlyings; the old predicate accepted every
+row in every variant, including relative RMSE of 113%):
+
+| Input | published IV | inverted IV | median rel. RMSE |
+|---|---|---|---|
+| Production-shaped: 21-45d window, puts+calls, all strikes | 65 / 294 (22%) | 40 / 294 (14%) | 0.238 |
+| nearest expiry only | 87 / 294 | — | 0.216 |
+| \|ln K/S\| ≤ 0.15, all window expiries | 50 / 290 | — | 0.245 |
+| nearest expiry, OTM side only | 182 / 281 (65%) | — | 0.112 |
+| Deribit BTC/ETH, all 11 expiries pooled (the `vol_arb` shape) | 0 / 2 (rel 0.91, 1.00) | 0 / 2 (0.80, 0.86) | — |
+| Deribit BTC/ETH, single 21-45d expiry | 2 / 2 (0.049, 0.014) | 2 / 2 (0.029, 0.057) | — |
+
+Bar-versus-acceptance on the production-shaped input (published IV):
+0.10 → 21/294, 0.15 → 65, 0.20 → 103, 0.30 → 209, 0.50 → 285.
+
+**What the residual is.** An independent scipy least-squares SVI fit
+(five starts) on the same points reaches relative RMSE within 1.0-1.2x of
+the OCaml Nelder-Mead result on 25 of 28 checked chain/subset pairs (14
+tickers, full window and nearest-expiry ATM band; the three outliers are
+1.32, 1.37 and 2.35 on chains of 48, 24 and 46 points), so the residual is
+the data, not the optimizer. On the nearest expiry the put and call IV at the same strike
+disagree by a median 5-24% (p90 15-47%) and in-the-money IVs run 1.5-2x
+the out-of-the-money ones (e.g. NVDA ITM median 0.82 vs OTM 0.39), which no
+single `w(k)` can fit; pooling three expiries adds the term-structure
+error the P1 finding below describes. The surfaces the new gate rejects
+mis-state total variance by 20-40% RMSE; the old gate accepted them.
+
+**Decision left to the operator.** Keeping `0.15` fails closed: roughly
+four in five equity names and every pooled crypto chain stop producing a
+surface until the input is conditioned (OTM side only, one slice per
+expiry — the P1 finding). Raising the bar to `0.50` restores ~97%
+acceptance of surfaces carrying that error. This change keeps `0.15` and
+records the measurement; it does not choose. Re-run on the live file with
+`cd ocaml && dune exec tools/svi_gate_replay.exe -- /tmp/sibyl-dx`.
 
 ## Important remaining findings
 
