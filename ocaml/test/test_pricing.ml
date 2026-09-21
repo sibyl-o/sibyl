@@ -468,7 +468,38 @@ let test_fourier_no_arbitrage_envelope () =
          max(S-K,0) = 50 and below max(S-K*e^{-rT},0) = 52.4385. This is the
          only case that separates the two, so it is what kills
          `lower -> Float.max (spot -. strike) 0.0`. *)
-    ; (1.0256, 50., Call, "call at 51.22, above S-K but below S-Ke^{-rT}") ];
+    ; (1.0256, 50., Call, "call at 51.22, above S-K but below S-Ke^{-rT}")
+      (* A put whose ceiling is BELOW spot. Every other put here is deep ITM,
+         where K*e^{-rT} > spot, so `Put upper -> Float.max spot
+         discounted_strike` was indistinguishable from the real ceiling on all
+         of them and survived the whole suite — named by one leg, confirmed by
+         running it. At K=50 the ceiling is 47.561471 while spot is 100, so a
+         price of ~57 is above the ceiling and below spot: the real guard
+         refuses it (measured: None), the mutation accepts it. *)
+    ; (-0.2, 50., Put, "put at ~57, above its 47.56 ceiling but below spot") ];
+
+  (* A call accept close under its ceiling. The tightest real-model call in the
+     accept list prices 99.070 — 0.9907 of spot — so `Call upper -> spot *.
+     0.995` refused nothing the suite asserts and survived it. Named by one leg,
+     confirmed by running it. This prices 99.82032530, or 0.998203 of spot, so
+     any ceiling shaved below 0.998*spot now refuses a legitimate price.
+
+     The residual, stated rather than glossed: the ceiling is pinned to the BAND
+     (0.998203, 1.0004) * spot — the tightest accept here against the tightest
+     reject, which is the deep-OTM call at 1.0004 on a spot of 1. A mutation
+     inside that band, `Call upper -> spot *. 0.999`, still survives; measured.
+     That is 0.18% of spot rather than the 1% it was, and closing it further
+     needs an accept nearer the ceiling than this scheme can aim. *)
+  (match
+     Heston.fourier_price
+       ~char_fn:(scaled_bs 0.0 ~variance:0.04 ~rate:0.05 ~tte:1.0)
+       ~variance:0.04 ~spot:100. ~strike:1. ~tte:1.0 ~rate:0.05 ~option_type:Call
+   with
+   | Some _ -> ()
+   | None ->
+     Alcotest.fail
+       "a call priced 99.82 on a spot of 100 is legitimate — below the ceiling \
+        and above the discounted intrinsic — and must not be refused");
 
   (* WHERE THIS SCHEME STOPS PRODUCING PRICES AT ALL, measured rather than
      assumed. Round 2's panel warned that the envelope could refuse a
@@ -499,13 +530,21 @@ let test_fourier_no_arbitrage_envelope () =
      Four legs said so. What must hold forever is that this function never
      returns a price below the no-arbitrage floor; whether it returns None or a
      correct number is the scheme's business. *)
+  (* The grace is the GUARD'S OWN slack expression, not a literal. An earlier
+     revision wrote `-. 1e-7` — a third number, neither zero nor what the guard
+     uses (1e-9 * max(1, 98.0975) = 9.81e-8) — forty lines after `inside`'s
+     comment argues that an independently written tolerance drifts from the one
+     under test and quietly stops measuring it. Four legs caught the
+     contradiction. Writing it as the guard's expression means a change to the
+     guard's slack moves this test with it. *)
   (let floor_at_k2 = 100. -. 2. *. exp (-0.05) in
+   let slack_of bound = 1e-9 *. Float.max 1.0 bound in
    match
      Heston.price Heston.{v0=0.04;kappa=1.5;theta=0.04;sigma=0.3;rho= -.0.6}
        ~spot:100. ~strike:2. ~tte:1.0 ~rate:0.05 ~option_type:Call
    with
    | None -> ()                                   (* today: 98.0517 < floor, refused *)
-   | Some p when Float.compare p (floor_at_k2 -. 1e-7) >= 0 -> ()  (* improved quadrature *)
+   | Some p when Float.compare p (floor_at_k2 -. slack_of floor_at_k2) >= 0 -> ()
    | Some p ->
      Alcotest.failf
        "deep ITM call at strike 2 returned %.8f, below the no-arbitrage floor \
@@ -560,11 +599,23 @@ let test_fourier_no_arbitrage_envelope () =
        "deep ITM put refused at 1e-5 below a floor of 951228.4245: the slack \
         must scale with K*e^{-rT}, the bound being guarded, not with spot");
 
-  (* And the put ceiling from ABOVE, which nothing pinned: every legitimate put
-     sits far below K*e^{-rT}, so `Put upper -> discounted_strike *. 0.58` and
-     `Put upper -> spot *. 1.5` both survived. This prices 951230.4245 against
-     a ceiling of 951229.4245 — a put worth more than the discounted strike it
-     can pay out, which is a free lunch. *)
+  (* And the put ceiling from ABOVE. A reject case fails the moment the bound is
+     loosened past the price, so this is what stops the ceiling being raised.
+
+     Two corrections to an earlier version of this comment, both from review.
+     It claimed this case killed `Put upper -> spot *. 1.5` and
+     `-> discounted_strike *. 0.58`; it does not. A reject case cannot catch a
+     TIGHTER bound, and 1.5 and 0.58*237.8 are tighter than the real ceiling
+     here — under either mutation this still returns None and still passes.
+     What kills both is the ACCEPT case immediately above, whose ~951228 price
+     a ceiling of 1.5 would refuse. Three legs pointed this out independently
+     and they are right.
+
+     It also asserted this "prices 951230.4245". That is not checkable from
+     outside: the case returns None, so the price never escapes the guard. The
+     scale was chosen to land above the ceiling and the measurement that it
+     does is the None itself. Stating an exact price for a value the test
+     cannot observe is the kind of claim this PR keeps having to retract. *)
   (match
      Heston.fourier_price
        ~char_fn:(scaled_bs 1.007492597345 ~variance:0.04 ~rate:0.05 ~tte:1.0)

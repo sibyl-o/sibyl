@@ -211,14 +211,27 @@ let fourier_price ~char_fn ~variance ~spot ~strike ~tte ~rate ~option_type =
          a stock worth 1.00000000 was accepted as a price. Per-bound slack
          gives the put its room and the call its ceiling.
 
-         The floor of 1.0 keeps the tolerance from collapsing to zero on an
-         out-of-the-money bound, which is 0; [price >= 0.0] guards that side.
+         The floor of 1.0 keeps the tolerance from collapsing on a SUB-DOLLAR
+         bound. It is not pinned by a test, and saying so beats the earlier
+         claim that it guards the out-of-the-money case: at an OTM bound of 0
+         the separate [price >= 0.0] conjunct already does that, so this floor
+         only ever widens the tolerance on a bound in (0, 1). Three legs called
+         it dead code on that basis and they are half right — it is unexercised,
+         not useless. Measured at spot 0.5, the window between the floored slack
+         (1e-9) and the unfloored one (5e-10) is 5e-10 wide, while this scheme's
+         granularity at that geometry is ~1e-3, so no test can land a price
+         inside it. Kept because a collapsing tolerance on a sub-dollar
+         underlying is a real hazard and deleting it would be an untested change
+         in the other direction. Flagged rather than left to look load-bearing.
 
-         BOTH SIDES ARE PINNED, and an earlier version of this comment claimed
-         the put side could not be. That claim was wrong, and wrong in a
-         specific way worth recording: it asked the put question at spot 100 /
-         K 250, where the window between 1e-9*spot and 1e-9*K*e^{-rT} really is
-         3.8e-8 and unhittable — and did not ask it at the asymmetric geometry
+         BOTH BOUNDS ARE PINNED ON BOTH SIDES, and an earlier version of this
+         comment claimed the put side could not be. That claim was wrong, and
+         wrong in a specific way worth recording: it asked the put question at
+         spot 100 / K 250, where the window between 1e-9*spot and
+         1e-9*K*e^{-rT} is 1.378e-7 and unhittable — an earlier version of this
+         sentence said 3.8e-8, which matches neither term of the formula it
+         names; three legs computed the right value independently — and did not
+         ask it at the asymmetric geometry
          the CALL case in test_pricing.ml already uses. At spot 1 / K 1e6 the
          same window is 9.5e-4 wide, the same width as the call window that was
          hit, and a synthetic transform lands a put inside it. The comment
