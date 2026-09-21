@@ -220,11 +220,23 @@ let fourier_price ~char_fn ~variance ~spot ~strike ~tte ~rate ~option_type =
          legitimate put whose quadrature error falls between 1e-9*spot and
          1e-9*K*e^{-rT}, a window too narrow to hit portably.
 
-         The slack's MAGNITUDE is not pinned either. That would need a price
-         landing inside a 1e-9-relative window of a bound, which is narrower
-         than the difference between two libm implementations, so such a test
-         would measure the platform rather than this guard. Both stated here
-         rather than left for a reader to discover.
+         The slack's MAGNITUDE is not pinned either, and an earlier version of
+         this comment gave the wrong reason for that. It blamed libm: a price
+         inside a 1e-9-relative window of a bound would supposedly measure the
+         platform rather than the guard. A review said the real reason is this
+         scheme's own quadrature error, and measurement agrees. Walking the
+         strike down at spot 100, tte 1, rate 0.05, the computed price crosses
+         its own floor repeatedly — +5.6e-4 at K=20, -1.2e-2 at K=10, +4.1e-2
+         at K=5, -4.6e-2 at K=2 — oscillating in sign because
+         exp(-i*x*log(K/S)) outruns 32 Gauss-Laguerre nodes. That error is five
+         orders larger than the 1e-7 slack at this spot, so no test can place a
+         price inside the slack window on purpose: the scheme cannot aim that
+         finely. libm never enters into it.
+
+         The same measurement is why deep ITM calls now return None where they
+         previously returned a number below the no-arbitrage floor. That is a
+         real behaviour change, it is deliberate, and test_pricing.ml pins it
+         at K=2. Both stated here rather than left for a reader to discover.
 
          [price >= 0.0] is kept as a separate conjunct. It is not implied: when
          an option is out of the money the lower bound is 0, so the envelope

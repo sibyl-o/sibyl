@@ -380,7 +380,19 @@ let test_fourier_no_arbitrage_envelope () =
          it and the suite would not notice. Price 9829.93 on a 95000 spot. *)
     ; (0.04, 1.5, 0.04, 0.3, -0.6, 95000., 95000., 1.0, 0.05, Call, "crypto scale, spot is not 100")
       (* Likewise rate: every other case is 0.05. *)
-    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 100., 1.0, 0.20, Call, "rate is not 0.05") ];
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 100., 1.0, 0.20, Call, "rate is not 0.05")
+      (* Round 3 pinned the CALL ceiling and left its mirror image unpinned:
+         every put above priced below spot, so `Put upper -> spot` survived the
+         whole suite. A deep ITM put's ceiling is K*e^{-rT}, which sits ABOVE
+         spot — price 137.807 against a spot of 100 and a ceiling of 237.807.
+         Six panel legs named this; it is the same hole as the call's, missed
+         because the call's fix was built to order rather than by asking the
+         symmetric question. *)
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 250., 1.0, 0.05, Put, "deep ITM put priced ABOVE spot")
+      (* The deep ITM call above prices 84.434 against a spot of 100, so it does
+         not pin the ceiling tightly: `Call upper -> spot *. 0.9` still accepts
+         it. This one prices 95.285, above 0.9*spot. *)
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 5., 1.0, 0.05, Call, "ITM call priced above 0.9*spot") ];
 
   (* Bates reaches fourier_price through the same entry point with a jump CF,
      so the guard is on its path too and nothing was exercising it there. *)
@@ -450,6 +462,42 @@ let test_fourier_no_arbitrage_envelope () =
          only case that separates the two, so it is what kills
          `lower -> Float.max (spot -. strike) 0.0`. *)
     ; (1.0256, 50., Call, "call at 51.22, above S-K but below S-Ke^{-rT}") ];
+
+  (* WHERE THIS SCHEME STOPS PRODUCING PRICES AT ALL, measured rather than
+     assumed. Round 2's panel warned that the envelope could refuse a
+     legitimate price when quadrature noise pushes it past a bound, and guessed
+     the risk sat around 1e-6. Measured on this table at spot 100, tte 1,
+     rate 0.05, walking the strike down:
+
+       K=20  price 80.976 vs floor 80.975   +5.6e-4  accepted
+       K=10  price 90.476 vs floor 90.488   -1.2e-2  REFUSED
+       K=5   price 95.285 vs floor 95.244   +4.1e-2  accepted
+       K=2   price 98.052 vs floor 98.098   -4.6e-2  REFUSED
+       K=1   price 99.070 vs floor 99.049   +2.1e-2  accepted
+
+     The error oscillates in sign and reaches 4.6 cents on a 100 underlying —
+     four orders worse than the panel's estimate, and not monotonic in
+     moneyness, because `exp(-i*x*log(K/S))` oscillates faster than 32
+     Gauss-Laguerre nodes resolve once the strike is far from spot.
+
+     So this is a real behaviour change and it is deliberate: at K=2 the engine
+     used to return 98.052, which is BELOW the no-arbitrage floor of 98.098 and
+     therefore not a price. It now returns None. Fail-closed is right, but a
+     caller that priced deep ITM calls before will now see None, and that
+     belongs in the record rather than in a surprise. Fixing the accuracy needs
+     more nodes or a different contour, not a wider envelope. *)
+  (match
+     Heston.price Heston.{v0=0.04;kappa=1.5;theta=0.04;sigma=0.3;rho= -.0.6}
+       ~spot:100. ~strike:2. ~tte:1.0 ~rate:0.05 ~option_type:Call
+   with
+   | None -> ()
+   | Some p ->
+     Alcotest.failf
+       "deep ITM call at strike 2 returned %.8f; the no-arbitrage floor is \
+        98.09754115 and this scheme computes 98.05172443, so the only correct \
+        answer is None. If this now prices, the quadrature improved — re-measure \
+        the table above before relaxing anything."
+       p);
 
   (* A deep-OTM call whose ceiling is spot while its strike is enormous. This
      separates PER-BOUND slack from a single shared one, and it exists because
