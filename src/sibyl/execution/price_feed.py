@@ -43,6 +43,12 @@ def _normal_cdf(x: float) -> float:
     return 0.5 * math.erfc(-x / math.sqrt(2.0))
 
 
+def _bs_survival(spot: float, strike: float, tte_years: float, vol: float, r: float) -> float:
+    """Unclamped Black-Scholes P(S_T > strike). Callers validate the inputs."""
+    d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte_years) / (vol * math.sqrt(tte_years))
+    return _normal_cdf(d2)
+
+
 def _bs_prob(
     spot: float,
     strike: float,
@@ -56,8 +62,52 @@ def _bs_prob(
     if tte_years <= 0:
         # Expired: return intrinsic value
         return 0.98 if spot > strike else 0.02
-    d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte_years) / (vol * math.sqrt(tte_years))
-    return max(0.02, min(0.98, _normal_cdf(d2)))
+    return max(0.02, min(0.98, _bs_survival(spot, strike, tte_years, vol, r)))
+
+
+def _bs_band_prob(
+    spot: float,
+    floor: float,
+    cap: float,
+    tte_years: float,
+    vol: float,
+    r: float = _DEFAULT_RISK_FREE,
+) -> float | None:
+    """Black-Scholes probability that floor <= price <= cap at expiry.
+
+    A Kalshi ``between`` bracket settles YES iff the settlement value lands
+    INSIDE its band, so its price is the band's mass,
+    ``P(S > floor) - P(S > cap)`` — not the survival value at the ticker
+    label. The label is the band's midpoint, and P(S > midpoint) of a narrow
+    band straddling spot is ~0.5 while the band's mass is ~0.02 (#2300: 49c
+    posted against a true 2c on ``KXBTC-26AUG2909-B69750``).
+
+    Clamped ONCE on the mass rather than per term: subtracting two survivals
+    that were each clamped to [0.02, 0.98] shaves a band whose floor is deep
+    in the money (P(S > floor) -> 1.0, clamped to 0.98) by up to 2c.
+
+    ``None`` when the arguments do not describe a band — a non-positive bound
+    or ``floor >= cap`` — so the caller posts nothing rather than a number for
+    an event it cannot describe.
+    """
+    if spot <= 0 or floor <= 0 or cap <= 0 or floor >= cap:
+        return None
+    if tte_years <= 0:
+        # Expired: intrinsic, mirroring _bs_prob's 0.98 / 0.02.
+        return 0.98 if floor <= spot <= cap else 0.02
+    mass = _bs_survival(spot, floor, tte_years, vol, r) - _bs_survival(spot, cap, tte_years, vol, r)
+    return max(0.02, min(0.98, mass))
+
+
+def _as_bound(value: object) -> float | None:
+    """A venue bound (``floor_strike`` / ``cap_strike``) as a float, else None."""
+    if value is None:
+        return None
+    try:
+        bound = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return bound if math.isfinite(bound) else None
 
 
 class PaperPriceFeed:
@@ -186,9 +236,6 @@ class PaperPriceFeed:
             return
 
         asset = metadata.extra.get("asset", "BTC")
-        strike = metadata.extra.get("strike", 0)
-        if strike <= 0:
-            return
 
         # Get latest spot from price service
         prices = self._price_service.get_prices(asset, lookback_bars=1)
@@ -209,16 +256,46 @@ class PaperPriceFeed:
         tte = tte_days / 365.25
 
         vol = _DEFAULT_VOL.get(asset, 0.65)
-        prob = _bs_prob(spot, strike, tte, vol)
 
-        # Adjust probability based on contract direction.
-        # "price_above" (default): prob = P(S > K) — already computed by _bs_prob.
-        # "price_below": prob = P(S < K) = 1 - P(S > K).
-        # Other types (e.g. "price_between") are not handled — they would
-        # require two-boundary CDF computation.
+        # Price the event the venue settles. contract_type is the venue's own
+        # strike_type as mapped by CryptoContractParser.parse_from_market, the
+        # only path that may assign one (#2283):
+        #   price_above   (greater)  P(S > strike)
+        #   price_below   (less)     P(S < strike) = 1 - P(S > strike)
+        #   price_between (between)  P(floor <= S <= cap) from the bounds the
+        #                            parser carries in extra["floor"/"cap"].
+        #                            extra["strike"] is the ticker LABEL — the
+        #                            band's midpoint — and is not a bound.
+        # Any other type (UNVERIFIED_GEOMETRY, "generic", one added later)
+        # names no settlement event this feed can price, so it posts NOTHING.
+        # Until #2300 everything that was not price_below fell through to
+        # P(S > strike): a between straddling spot posted ~49c against a true
+        # ~2c, on 98.8% of the crypto ledger.
         contract_type = metadata.contract_type
-        if contract_type == "price_below":
-            prob = 1.0 - prob
+        if contract_type == "price_between":
+            floor = _as_bound(metadata.extra.get("floor"))
+            cap = _as_bound(metadata.extra.get("cap"))
+            if floor is None or cap is None:
+                logger.debug("Price feed refuses %s: between bracket missing a bound", contract_id)
+                return
+            prob = _bs_band_prob(spot, floor, cap, tte, vol)
+            if prob is None:
+                logger.debug(
+                    "Price feed refuses %s: floor %s / cap %s is not a band",
+                    contract_id,
+                    floor,
+                    cap,
+                )
+                return
+        elif contract_type in ("price_above", "price_below"):
+            strike = metadata.extra.get("strike", 0)
+            if strike <= 0:
+                return
+            prob = _bs_prob(spot, strike, tte, vol)
+            if contract_type == "price_below":
+                prob = 1.0 - prob
+        else:
+            return
 
         price_cents = max(1, min(99, round(prob * 100)))
         self._client.set_price(contract_id, price_cents)

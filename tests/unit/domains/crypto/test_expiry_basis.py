@@ -445,7 +445,13 @@ class _FakePriceService:
 
 class _FakeRegistry:
     def parse_contract(self, contract_id: str) -> ContractMetadata | None:
-        return _PARSER._parse_string(contract_id)
+        # The venue's geometry for KXBTC-26FEB2017-T67400: a `greater` tail
+        # whose floor is the label. A string-only `_parse_string` carries
+        # UNVERIFIED_GEOMETRY, which names no settlement event, and the feed
+        # declines to price it since #2300 rather than posting a tail price.
+        return _PARSER.parse_from_market(
+            {"ticker": contract_id, "strike_type": "greater", "floor_strike": 67400}
+        )
 
 
 def _frozen(now: datetime):

@@ -3,15 +3,58 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from unittest.mock import AsyncMock, MagicMock
 
 import pandas as pd
 import pytest
 
 from sibyl.domains.base import ContractMetadata
-from sibyl.execution.price_feed import PaperPriceFeed, _bs_prob, model_init_price
+from sibyl.domains.crypto.parser import UNVERIFIED_GEOMETRY, CryptoContractParser
+from sibyl.execution.price_feed import (
+    PaperPriceFeed,
+    _bs_band_prob,
+    _bs_prob,
+    model_init_price,
+)
 
 pytestmark = pytest.mark.anyio
+
+# One day to settlement, in years — the horizon every value assertion below is
+# pinned at (the feed's own `time_to_expiry_days` is monkeypatched to 1.0 day).
+_ONE_DAY_YEARS = 1.0 / 365.25
+_BTC_VOL = 0.65  # the feed's _DEFAULT_VOL["BTC"]
+_RISK_FREE = 0.045  # the feed's _DEFAULT_RISK_FREE
+
+
+def _survival(spot: float, strike: float, tte_years: float = _ONE_DAY_YEARS) -> float:
+    """Independent Black-Scholes P(S_T > strike), math.erfc only.
+
+    Deliberately NOT `_bs_prob` from the module under test: an oracle that
+    calls the code it checks cannot fail. Unclamped — the feed's [0.02, 0.98]
+    clamp never binds at the geometries below.
+    """
+    d2 = (math.log(spot / strike) + (_RISK_FREE - 0.5 * _BTC_VOL**2) * tte_years) / (
+        _BTC_VOL * math.sqrt(tte_years)
+    )
+    return 0.5 * math.erfc(-d2 / math.sqrt(2.0))
+
+
+def _venue_between(ticker: str, floor: float | None, cap: float | None) -> ContractMetadata:
+    """A `between` bracket exactly as the feed receives it in production.
+
+    Built through the real parser from the venue's own fields, so `extra`
+    carries what `parse_from_market` puts there (label in `strike`, bounds in
+    `floor`/`cap`) and nothing a hand-written fixture might invent.
+    """
+    market: dict = {"ticker": ticker, "strike_type": "between"}
+    if floor is not None:
+        market["floor_strike"] = floor
+    if cap is not None:
+        market["cap_strike"] = cap
+    meta = CryptoContractParser().parse_from_market(market)
+    assert meta is not None and meta.contract_type == "price_between"
+    return meta
 
 
 def _make_metadata(
@@ -86,6 +129,67 @@ class TestBsProb:
         assert prob <= 0.98
         prob = _bs_prob(spot=1.0, strike=1000000.0, tte_years=0.001, vol=0.01)
         assert prob >= 0.02
+
+
+class TestBsBandProb:
+    """`_bs_band_prob` is the mass INSIDE [floor, cap] — the event a Kalshi
+    `between` bracket settles on (#2300)."""
+
+    def test_mass_is_the_difference_of_the_two_survivals(self):
+        spot, floor, cap = 100000.0, 101000.0, 105000.0
+        mass = _bs_band_prob(spot, floor, cap, _ONE_DAY_YEARS, _BTC_VOL)
+        assert mass == pytest.approx(_survival(spot, floor) - _survival(spot, cap), abs=1e-12)
+        assert round(mass * 100) == 31
+
+    def test_a_ladder_partitions_the_line(self):
+        """less tail + betweens + greater tail telescope to exactly 1.
+
+        Bounds sit within a daily sigma of spot so no term is clamped. This
+        proves normalization only; event identity is the consumer test's job.
+        """
+        spot, a, b, c = 100000.0, 98000.0, 100000.0, 102000.0
+        less = 1.0 - _bs_prob(spot, a, _ONE_DAY_YEARS, _BTC_VOL)
+        band_ab = _bs_band_prob(spot, a, b, _ONE_DAY_YEARS, _BTC_VOL)
+        band_bc = _bs_band_prob(spot, b, c, _ONE_DAY_YEARS, _BTC_VOL)
+        greater = _bs_prob(spot, c, _ONE_DAY_YEARS, _BTC_VOL)
+        assert band_ab is not None and band_bc is not None
+        for term in (less, band_ab, band_bc, greater):
+            assert 0.02 < term < 0.98  # the clamp is not what makes this sum
+        assert less + band_ab + band_bc + greater == pytest.approx(1.0, abs=1e-12)
+
+    def test_clamped_once_on_the_mass_not_per_term(self):
+        """Floor deep in the money: P(S > floor) is 1.0 unclamped, 0.98 clamped.
+
+        Subtracting two per-term-clamped survivals posts 49c for a band whose
+        mass is 51c; the helper clamps the mass once.
+        """
+        spot, floor, cap = 100000.0, 50000.0, 100000.0
+        mass = _bs_band_prob(spot, floor, cap, _ONE_DAY_YEARS, _BTC_VOL)
+        per_term = _bs_prob(spot, floor, _ONE_DAY_YEARS, _BTC_VOL) - _bs_prob(
+            spot, cap, _ONE_DAY_YEARS, _BTC_VOL
+        )
+        assert round(per_term * 100) == 49
+        assert round(mass * 100) == 51
+
+    def test_expired_is_intrinsic(self):
+        floor, cap = 69700.0, 69799.99
+        assert _bs_band_prob(69750.0, floor, cap, 0.0, _BTC_VOL) == 0.98
+        assert _bs_band_prob(69699.0, floor, cap, 0.0, _BTC_VOL) == 0.02
+        # The venue's own expiration_value for KXBTC-26AUG2909-B69750: it settled NO.
+        assert _bs_band_prob(77583.15, floor, cap, 0.0, _BTC_VOL) == 0.02
+
+    @pytest.mark.parametrize(
+        ("spot", "floor", "cap"),
+        [
+            pytest.param(100000.0, 105000.0, 101000.0, id="floor-above-cap"),
+            pytest.param(100000.0, 101000.0, 101000.0, id="zero-width"),
+            pytest.param(100000.0, 0.0, 101000.0, id="floor-zero"),
+            pytest.param(100000.0, 101000.0, -1.0, id="cap-negative"),
+            pytest.param(0.0, 101000.0, 105000.0, id="spot-zero"),
+        ],
+    )
+    def test_not_a_band_is_none(self, spot, floor, cap):
+        assert _bs_band_prob(spot, floor, cap, _ONE_DAY_YEARS, _BTC_VOL) is None
 
 
 class TestModelInitPriceContext:
@@ -181,18 +285,63 @@ class TestPaperPriceFeed:
         await feed.update(["KXBTC-260215-T95000"])
         client.set_price.assert_not_called()
 
-    async def test_price_below_inverts(self, setup):
+    async def test_price_above_posts_the_survival_value(self, setup, monkeypatch):
+        """A `greater` tail at 90,000 with spot 95,000 one day out is ~94c.
+
+        Asymmetric on purpose (spot != strike): at spot == strike both tails
+        sit at ~50c and an inversion that never fires is invisible.
+        """
         feed, client, price_service, registry = setup
+        monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
         registry.parse_contract.return_value = _make_metadata(
-            contract_type="price_below",
+            strike=90000, contract_type="price_above"
         )
         price_service.get_prices.return_value = _make_price_df(95000.0)
 
         await feed.update(["KXBTC-test"])
 
-        # For price_below with spot=strike, prob should be near 50%
-        # But inverted from price_above
-        client.set_price.assert_called_once()
+        expected = round(_survival(95000.0, 90000.0) * 100)
+        assert expected == 94
+        client.set_price.assert_called_once_with("KXBTC-test", expected)
+
+    async def test_price_below_inverts(self, setup, monkeypatch):
+        """A `less` tail at 90,000 with spot 95,000 one day out is ~6c, not ~94c.
+
+        The previous body asserted only that set_price was CALLED, so it passed
+        whether or not the inversion happened (#2300) — a mutation that made
+        the inversion never fire survived the suite.
+        """
+        feed, client, price_service, registry = setup
+        monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
+        registry.parse_contract.return_value = _make_metadata(
+            strike=90000, contract_type="price_below"
+        )
+        price_service.get_prices.return_value = _make_price_df(95000.0)
+
+        await feed.update(["KXBTC-test"])
+
+        expected = round((1.0 - _survival(95000.0, 90000.0)) * 100)
+        assert expected == 6
+        client.set_price.assert_called_once_with("KXBTC-test", expected)
+
+    async def test_unverified_geometry_posts_nothing(self, setup, monkeypatch):
+        """A parse that names no settlement event gets no price.
+
+        `_parse_string` metadata carries `contract_type=UNVERIFIED_GEOMETRY`
+        and a strike LABEL; before #2300 the feed fell through to the tail
+        formula and posted P(S > label) for it — the refusal laundered into a
+        number.
+        """
+        feed, client, price_service, registry = setup
+        monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
+        registry.parse_contract.return_value = _make_metadata(
+            strike=95000, contract_type=UNVERIFIED_GEOMETRY
+        )
+        price_service.get_prices.return_value = _make_price_df(95000.0)
+
+        await feed.update(["KXBTC-test"])
+
+        client.set_price.assert_not_called()
 
     async def test_handles_multiple_contracts(self, setup):
         feed, client, price_service, registry = setup
@@ -409,3 +558,103 @@ class TestPaperPriceFeed:
         price_service.refresh.assert_any_await("BTC")
         price_service.refresh_iv.assert_any_await("BTC")
         price_service.refresh_options_summaries.assert_any_await("BTC")
+
+
+class TestBetweenBandPricing:
+    """#2300: a `between` bracket is priced as the mass INSIDE the band.
+
+    Kalshi crypto events are a partition — one `less` tail, many `between`
+    brackets [floor, cap], one `greater` tail — and a `between` settles YES
+    iff the settlement value lands inside its band. Its price is therefore
+    P(floor <= S <= cap) = P(S > floor) - P(S > cap). The feed used to post
+    P(S > label), the survival value at the ticker label, which for a band is
+    its midpoint: a narrow band straddling spot reads ~49c against a true ~2c.
+
+    Every geometry below is one where the right rule and the wrong rule
+    cannot agree — a symmetric band centred on spot whose mass happens to be
+    ~0.5 would let P(S > mid) coincide with P(inside), so none is used.
+    """
+
+    # The contract the issue measured, verified against the venue on
+    # 2026-09-21: GET /markets/KXBTC-26AUG2909-B69750 ->
+    # strike_type=between, floor_strike=69700, cap_strike=69799.99.
+    REAL_TICKER = "KXBTC-26AUG2909-B69750"
+    REAL_FLOOR = 69700.0
+    REAL_CAP = 69799.99
+
+    @pytest.fixture
+    def setup(self, monkeypatch):
+        client = MagicMock()
+        price_service = MagicMock()
+        price_service.refresh = AsyncMock(return_value=0)
+        price_service.refresh_iv = AsyncMock(return_value=None)
+        price_service.refresh_options_summaries = AsyncMock(return_value=None)
+        registry = MagicMock()
+        feed = PaperPriceFeed(client, price_service, registry)
+        # One day to settlement, exactly — the issue's horizon.
+        monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
+        return feed, client, price_service, registry
+
+    async def test_real_band_straddling_spot_is_2c_not_49c(self, setup):
+        """The issue's own numbers: spot 69,750 inside [69,700, 69,799.99]."""
+        feed, client, price_service, registry = setup
+        registry.parse_contract.return_value = _venue_between(
+            self.REAL_TICKER, self.REAL_FLOOR, self.REAL_CAP
+        )
+        price_service.get_prices.return_value = _make_price_df(69750.0)
+
+        await feed.update([self.REAL_TICKER])
+
+        mass = _survival(69750.0, self.REAL_FLOOR) - _survival(69750.0, self.REAL_CAP)
+        midpoint_survival = _survival(69750.0, 69750.0)
+        assert round(mass * 100) == 2
+        assert round(midpoint_survival * 100) == 49  # what the feed used to post
+        client.set_price.assert_called_once_with(self.REAL_TICKER, 2)
+
+    @pytest.mark.parametrize(
+        ("spot", "floor", "cap", "label", "expected_cents", "midpoint_cents"),
+        [
+            # Band entirely ABOVE spot. Three-way discriminator: the true mass
+            # is 31c, the midpoint survival 19c, swapped bounds clamp to 1c and
+            # the complement of the mass is 69c — no two agree.
+            pytest.param(100000.0, 101000.0, 105000.0, 103000, 31, 19, id="band-above-spot"),
+            # Band entirely BELOW spot: the midpoint rule posts 81c for a band
+            # whose mass is 32c.
+            pytest.param(100000.0, 95000.0, 99000.0, 97000, 32, 81, id="band-below-spot"),
+        ],
+    )
+    async def test_band_off_spot_is_priced_as_its_mass(
+        self, setup, spot, floor, cap, label, expected_cents, midpoint_cents
+    ):
+        feed, client, price_service, registry = setup
+        ticker = f"KXBTC-26SEP2114-B{label}"
+        registry.parse_contract.return_value = _venue_between(ticker, floor, cap)
+        price_service.get_prices.return_value = _make_price_df(spot)
+
+        await feed.update([ticker])
+
+        # The oracle and the pinned literal must agree with each other before
+        # either is held against the feed.
+        assert round((_survival(spot, floor) - _survival(spot, cap)) * 100) == expected_cents
+        assert round(_survival(spot, float(label)) * 100) == midpoint_cents
+        client.set_price.assert_called_once_with(ticker, expected_cents)
+
+    @pytest.mark.parametrize(
+        ("floor", "cap"),
+        [
+            pytest.param(None, 69799.99, id="floor-missing"),
+            pytest.param(69700.0, None, id="cap-missing"),
+            pytest.param(None, None, id="both-missing"),
+            pytest.param(69799.99, 69700.0, id="floor-above-cap"),
+            pytest.param(69700.0, 69700.0, id="zero-width"),
+        ],
+    )
+    async def test_band_with_unusable_bounds_posts_nothing(self, setup, floor, cap):
+        """Refuse, do not fall back to a tail price at the label."""
+        feed, client, price_service, registry = setup
+        registry.parse_contract.return_value = _venue_between(self.REAL_TICKER, floor, cap)
+        price_service.get_prices.return_value = _make_price_df(69750.0)
+
+        await feed.update([self.REAL_TICKER])
+
+        client.set_price.assert_not_called()
