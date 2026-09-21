@@ -24,9 +24,16 @@ let weights = Sibyl_pricing.Heston.gl_weights
 
 (* An n-node Gauss-Laguerre rule integrates x^m against e^{-x} on [0,inf)
    EXACTLY for m <= 2n-1, and the exact value is m!. For n=32 that is every m
-   up to 63 — and those 64 equations determine the 64 unknowns, so a table
-   satisfying all of them IS the 32-node rule. This does not sample the
-   table's behaviour; it pins the table uniquely.
+   up to 63. In EXACT arithmetic those 64 equations determine the 64 unknowns
+   and the n-point rule exact to degree 2n-1 is unique, so a table satisfying
+   all of them would be THE 32-node rule.
+
+   At a tolerance it is weaker than that, and an earlier version of this
+   comment claimed the stronger thing. Satisfying 64 moments to 1e-13 pins the
+   table to a neighbourhood, not to a point: a perturbation small enough to
+   keep every moment inside 1e-13 survives. Such a perturbation is numerically
+   irrelevant to a price, which is the honest defence of this test — not that
+   nothing can slip through, but that nothing that slips through matters.
 
    The band is measured, not chosen. With the corrected table the worst
    relative error over the whole range is 1.29e-14, at m=63; 1e-13 leaves
@@ -79,9 +86,13 @@ let test_every_weight_is_strictly_positive () =
    last. The eleven weights dropped for being "too small to matter" carried
    the eleven LARGEST such factors.
 
-   This makes "that weight is negligible" a falsifiable claim, and a false
-   one. Reintroducing a magnitude-based skip means deleting this test first,
-   which is the point of writing it down. *)
+   This makes "that weight is negligible" a falsifiable claim, and a false one
+   for every threshold that would actually bite. An earlier version said a
+   magnitude-based skip could not come back without deleting this test; that
+   overstated it. A skip keyed on something this does not measure — a weight
+   below 1e-50, say, which no node has — would pass untouched and also do no
+   harm. What this catches is the skip that matters: one whose threshold sits
+   anywhere a real weight lives. *)
 let test_no_weight_is_negligible_after_exp_compensation () =
   let smallest = ref infinity and largest = ref neg_infinity in
   Array.iteri
@@ -92,13 +103,23 @@ let test_no_weight_is_negligible_after_exp_compensation () =
     weights;
   if !smallest < 0.1 then
     Alcotest.failf "smallest w*exp(x) is %.6g; expected every node to carry at least O(0.1)" !smallest;
+  (* The comment above asserts this factor GROWS with i. Assert it, rather than
+     only checking the endpoints: monotone is the property that makes "the high
+     nodes contribute least" false at every index, not just at the extremes.
+     Measured on the corrected table, the smallest consecutive ratio is 1.0773,
+     so strict increase holds with room. *)
+  for i = 1 to Array.length nodes - 1 do
+    let prev = weights.(i - 1) *. exp nodes.(i - 1) and cur = weights.(i) *. exp nodes.(i) in
+    if not (cur > prev) then
+      Alcotest.failf
+        "w*exp(x) is not increasing at node %d: %.6g then %.6g. The comment above, \
+         and the argument that no high-index weight is negligible, both rest on \
+         this growth — if it is genuinely false here, this test is what is wrong."
+        i prev cur
+  done;
   let last = weights.(31) *. exp nodes.(31) and first = weights.(0) *. exp nodes.(0) in
   if not (last > first) then
-    Alcotest.failf
-      "w*exp(x) at the last node (%.6g) does not exceed the first (%.6g). If that \
-       is really so, the premise behind skipping high nodes would hold and this \
-       test is the thing that is wrong, not the table."
-      last first;
+    Alcotest.failf "w*exp(x) at the last node (%.6g) does not exceed the first (%.6g)" last first;
   Alcotest.(check bool) "every contribution stays within O(0.1)-O(100)" true
     (!largest < 100.0 && !smallest > 0.01)
 
