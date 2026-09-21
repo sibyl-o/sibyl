@@ -27,6 +27,16 @@ A monotone source (e.g. the Black-Scholes lognormal CDF) leaves the isotonic
 step a no-op; a non-monotone source (XGBoost / a DL expert) is corrected, and
 the number of violations it had is reported so callers can monitor model
 incoherence (PR6 dashboard metric).
+
+"By construction" holds only when the markets ARE a partition. The telescoping
+identity needs one ``less`` tail, contiguous ``between`` rungs and one
+``greater`` tail; five overlapping tails under one event, a capped ladder with a
+gap, or a rung skipped for a missing bound all yield a perfectly monotone
+survival curve — zero isotonic violations — and a mass sum of anything at all
+(#2298 measured 2.5 against ``n_violations == 0``). So the mass is checked
+separately: :attr:`LadderResult.mass_violation` fires when Σp is not 1 within
+:data:`MASS_TOL`. The two diagnostics answer different questions and are never
+folded together — a caller may legitimately care about one and not the other.
 """
 
 from __future__ import annotations
@@ -39,6 +49,14 @@ from typing import Any
 # settle-able bracket).
 _P_MIN = 1e-4
 _P_MAX = 1.0 - 1e-4
+
+# How far Σp may sit from 1 before the ladder is declared NOT a partition. This
+# is a float-rounding allowance, not a policy: the telescoping sum over an
+# m-boundary ladder carries ~m·ε ≈ 1e-14 of rounding, eight orders below this,
+# while the smallest mass any real gap or overlap moves is orders above it. Do
+# not widen it to quiet a counter — a counter that fires is reporting a
+# non-partition, which is the fact it exists to report.
+MASS_TOL = 1e-6
 
 
 def pav_non_increasing(values: list[float]) -> list[float]:
@@ -83,7 +101,14 @@ class LadderResult:
     p_above_raw: list[float] = field(default_factory=list)  # at boundaries, pre-isotonic
     p_above_iso: list[float] = field(default_factory=list)  # post-isotonic
     n_violations: int = 0  # boundaries where raw broke monotonicity (model incoherence)
-    prob_sum: float = 0.0  # Σ over all event brackets (≈1 when coherent)
+    prob_sum: float = 0.0  # Σ over all event brackets (≈1 iff the markets are a partition)
+    # Σp is not 1 within MASS_TOL: the markets are NOT a partition (overlapping
+    # rungs, a gapped ladder, a rung skipped for a missing bound, or nothing
+    # placeable at all). Independent of `n_violations` — a monotone source over
+    # a non-partition has zero monotonicity breaks and any mass whatsoever, and
+    # a non-monotone source over a complete partition is isotonic-corrected back
+    # to Σp = 1. Neither field implies the other (#2298).
+    mass_violation: bool = False
 
 
 def _market_bounds(market: dict[str, Any]) -> tuple[str | None, float | None, float | None]:
@@ -167,6 +192,7 @@ def band_probabilities(
         p_above_iso=iso,
         n_violations=n_violations,
         prob_sum=prob_sum,
+        mass_violation=abs(prob_sum - 1.0) > MASS_TOL,
     )
 
 

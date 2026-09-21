@@ -343,6 +343,103 @@ def test_latest_partition_none_when_cold(model):
     assert model.latest_partition("KXBTC-NEVER") is None
 
 
+# ── #2298: the model surfaces the mass verdict beside the monotonicity count ──
+
+
+def _five_overlapping_tails(event: str) -> list[dict]:
+    """The #2298 input: five tails under ONE event, no betweens, no partition."""
+    return [
+        {"ticker": f"{event}-T95000", "strike_type": "greater", "floor_strike": 95000.0},
+        {"ticker": f"{event}-T80000", "strike_type": "greater", "floor_strike": 80000.0},
+        {"ticker": f"{event}-T20000", "strike_type": "greater", "floor_strike": 20000.0},
+        {"ticker": f"{event}-T200000", "strike_type": "greater", "floor_strike": 200000.0},
+        {"ticker": f"{event}-B50000", "strike_type": "less", "cap_strike": 50000.0},
+    ]
+
+
+def test_the_model_reports_the_2_5_input_as_a_mass_violation(model):
+    """The #2298 observation, reproduced through the real coherent branch.
+
+    An EXPIRED event (tte 0) makes the lognormal survival a flat 0.5 at every
+    boundary — monotone, so ``coherent_n_violations`` is 0 — and five tails at
+    0.5 apiece sum to 2.5. Before the fix that was the whole report; the model
+    priced every contract at a flat 0.5 that read like "no opinion" rather than
+    "this input was not a probability distribution". The mass verdict is the
+    field that now says so.
+    """
+    model._time_to_expiry = lambda *_a, **_k: 0.0  # type: ignore[assignment]  # expired
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_five_overlapping_tails(_EVENT))
+    res = model.predict_full(f"{_EVENT}-T95000", _meta(f"{_EVENT}-T95000", floor=95000.0))
+    assert res["model_type"] == "crypto_coherent_ladder"
+    assert res["coherent_prob_sum"] == 2.5
+    assert res["coherent_n_violations"] == 0
+    assert res["probability"] == 0.5
+    assert res["coherent_mass_violation"] is True
+    bracket_scan.clear_scanned_markets()
+
+
+def test_the_model_reports_no_mass_violation_for_the_genuine_ladder(model):
+    """The control: the complete partition prices coherently and stays quiet."""
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(_markets())
+    res = model.predict_full(
+        f"{_EVENT}-B60000", _meta(f"{_EVENT}-B60000", floor=60000.0, cap=60500.0)
+    )
+    assert res["model_type"] == "crypto_coherent_ladder"
+    assert res["coherent_n_violations"] == 0
+    assert res["coherent_mass_violation"] is False
+    bracket_scan.clear_scanned_markets()
+
+
+# ── #2301 item 7: a `between` the venue payload left half-bounded ─────────────
+
+
+@pytest.mark.parametrize(
+    ("floor", "cap"),
+    [(60000.0, None), (None, 60500.0)],
+    ids=["cap-missing", "floor-missing"],
+)
+def test_a_between_with_a_missing_bound_is_refused_not_priced(model, floor, cap):
+    """``register_scanned_markets`` caches any dict with a truthy ``strike_type``,
+    so a Kalshi payload carrying ``between`` with a null bound reaches the model
+    through the parser. The metadata here comes from the parser itself, not a
+    hand-built dict, so the shape is the one production would see.
+
+    Two readings: REFUSE (no probability; ``should_trade`` False, ``model_type``
+    ``crypto_band``) versus SUBSTITUTE — price the ticker label ``60250`` as the
+    missing bound, or the band as a tail off the bound that exists — which
+    returns ``should_trade=True`` and ``model_type="crypto_band_bs"``. The
+    mutation that deletes the None-guard raises ``TypeError`` out of
+    ``predict_full`` instead. Both ``_btc_between`` helpers always set both
+    bounds, so no test had ever built this shape.
+    """
+    from sibyl.domains.crypto.parser import CryptoContractParser
+
+    ticker = f"{_EVENT}-B60250"
+    bracket_scan.clear_scanned_markets()
+    bracket_scan.register_scanned_markets(
+        [
+            {
+                "ticker": ticker,
+                "strike_type": "between",
+                "floor_strike": floor,
+                "cap_strike": cap,
+                "event_ticker": _EVENT,
+            }
+        ]
+    )
+    meta = CryptoContractParser().parse(ticker)
+    assert meta is not None and meta.contract_type == "price_between"
+    assert (meta.extra["floor"], meta.extra["cap"]) == (floor, cap)  # the half-bound survived
+    res = model.predict_full(ticker, meta)
+    assert res.get("should_trade") is False
+    assert res.get("model_type") == "crypto_band"
+    assert "bracket" in str(res.get("error", ""))
+    assert res.get("band_prob_method") != "lognormal_ladder"
+    bracket_scan.clear_scanned_markets()
+
+
 def test_latest_partition_returns_most_recent_snapshot(model):
     # End-of-cycle multi-snapshot: the SAME event is scored at two DIFFERENT spots
     # (two distinct _ladder_cache keys). latest_partition must return the probs of

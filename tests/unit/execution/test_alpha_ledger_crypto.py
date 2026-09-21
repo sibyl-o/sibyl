@@ -12,7 +12,7 @@ ledger DB.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -149,6 +149,49 @@ def test_horizon_bucket_is_real_not_constant():
     assert _crypto_horizon_bucket(sig) == "1-4h"
     # An unparseable expiry falls back to "unknown" (never a fabricated constant).
     assert _crypto_horizon_bucket(_sig("KXBTC-GENERIC")) == "unknown"
+
+
+# The alpha-format ticker ``KXBTC-26JUN0508-T62000`` settles 2026-06-05 08:00 ET;
+# June is EDT (UTC-4), so the instant is 12:00 UTC. The test above already rests
+# on that (09:00 -> 3h -> "1-4h"); the table below re-asserts it from the parser
+# as a precondition so a DST or parser change cannot silently shift every row.
+_HORIZON_TICKER = "KXBTC-26JUN0508-T62000"
+_HORIZON_EXPIRY_UTC = datetime(2026, 6, 5, 12, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("hours_before_expiry", "bucket"),
+    [
+        (0.5, "<=1h"),
+        (1.0, "<=1h"),
+        (1.01, "1-4h"),
+        (4.0, "1-4h"),
+        (4.01, "4-24h"),
+        (24.0, "4-24h"),
+        (24.01, "1-7d"),
+        (168.0, "1-7d"),
+        (168.01, ">7d"),
+        (720.0, ">7d"),
+    ],
+)
+def test_horizon_bucket_boundaries(hours_before_expiry, bucket):
+    """Both sides of every boundary (#2301 item 6).
+
+    ``horizon_bucket`` is part of the natural key of ``model_performance_series``,
+    so a bucket that silently collapses into its neighbour merges distinct
+    series. The only horizons any test reached were 3h and "unknown": the
+    ``4-24h``, ``1-7d`` and ``>7d`` branches were unexecuted, and any of them
+    could be re-labelled without a test noticing. The two readings — each
+    threshold its own bucket, or a collapsed one — are separated by a value
+    just inside and just outside each boundary.
+    """
+    from sibyl.domains.crypto.parser import CryptoContractParser
+
+    fields = CryptoContractParser().parse_expiry_fields(_HORIZON_TICKER)
+    assert fields is not None
+    assert (fields["expiry_hour_utc"], fields["expiry_minute_utc"]) == (12, 0)  # precondition
+    decided = _HORIZON_EXPIRY_UTC - timedelta(hours=hours_before_expiry)
+    assert _crypto_horizon_bucket(_sig(_HORIZON_TICKER, created=decided)) == bucket
 
 
 # ── Full live-path stamping via _record_alpha_prediction ────────────────────

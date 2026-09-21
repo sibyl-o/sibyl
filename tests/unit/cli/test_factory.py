@@ -521,6 +521,136 @@ class TestContractRefresherWiring:
         assert refresher() == ["KXMLBGAME-26JUN11SFGSD-SFG"]
         mock_async.assert_awaited()
 
+    # ── crypto branch (#2301 item 4) ──────────────────────────────────────
+    #
+    # `scan_and_register_sync` had no caller under test: the weather, mlb and
+    # economics branches each had one of these, the crypto branch had none. Its
+    # contract has two halves and only one is visible in the return value — the
+    # ids it returns are TRADED, the scan cache it leaves behind is what the
+    # coherent-partition model SCORES against. A mutation that re-registers the
+    # capped trade ladder over the full multi-event cache leaves every return
+    # value identical, so these read the cache.
+
+    def _crypto_scan_cfg(self) -> SibylConfig:
+        return SibylConfig(
+            risk=RiskConfig(bankroll_cents=50_000),
+            domains={"crypto": DomainConfig(enabled=True)},
+            trader=TraderConfig(mode="paper", contract_ids=[], auto_generate_contracts=True),
+        )
+
+    @staticmethod
+    def _crypto_price_service(spot: float) -> MagicMock:
+        svc = MagicMock()
+        svc.get_prices.side_effect = lambda asset, lookback_bars=1: (
+            pd.DataFrame({"close": [spot]}) if asset == "BTC" else pd.DataFrame()
+        )
+        return svc
+
+    @staticmethod
+    def _crypto_ladder(event: str, expiry: str) -> list[dict]:
+        """One open event as the venue lists it: less tail, 5 betweens, greater tail.
+
+        Self-contained rather than imported from ``test_bracket_scan`` — the
+        ``tests`` tree is only importable when the cwd is on ``sys.path``
+        (``python -m pytest``), not under the ``pytest`` console script that
+        ``uv run pytest`` and CI use.
+        """
+
+        def _mkt(ticker, stype, floor=None, cap=None):
+            return {
+                "ticker": ticker,
+                "event_ticker": event,
+                "strike_type": stype,
+                "floor_strike": floor,
+                "cap_strike": cap,
+                "expiry": expiry,
+                "status": "open",
+            }
+
+        ms = [_mkt(f"{event}-T63200", "less", None, 63200)]
+        for lo in range(63200, 63700, 100):
+            ms.append(_mkt(f"{event}-B{lo + 50}", "between", lo, lo + 99.99))
+        ms.append(_mkt(f"{event}-T63699.99", "greater", 63699.99, None))
+        return ms
+
+    @patch("sibyl.exchanges.kalshi.client.KalshiClient")
+    @patch("sibyl.exchanges.kalshi.auth.KalshiAuth")
+    def test_crypto_branch_trades_the_capped_ladder_and_scores_every_open_event(
+        self, mock_auth, mock_client_cls
+    ):
+        from sibyl.domains.crypto import bracket_scan
+
+        near = self._crypto_ladder("KXBTC-26JUN0213", "2026-06-02T21:00:00Z")
+        far = self._crypto_ladder("KXBTC-26JUN0913", "2026-06-09T21:00:00Z")
+
+        class _FakeKalshiVenue:
+            """Filters by ``status`` only when one is sent, like the venue."""
+
+            def __init__(self, *a, **k):
+                self.closed = False
+
+            async def get_markets(self, *, series_ticker, status=None):
+                listed = near + far if series_ticker == "KXBTC" else []
+                return [m for m in listed if m["status"] == status] if status else list(listed)
+
+            async def close(self):
+                self.closed = True
+
+        mock_client_cls.side_effect = _FakeKalshiVenue
+
+        bracket_scan.clear_scanned_markets()
+        try:
+            contract_ids, refresher = _auto_generate_contracts(
+                ["crypto"],
+                self._crypto_scan_cfg(),
+                MagicMock(spec=[]),  # no set_price → price-sync block skipped
+                self._crypto_price_service(63450.0),
+                [],
+                True,
+            )
+            # TRADED: the soonest event's ladder (2 tails + its 5 betweens, under the cap).
+            assert set(contract_ids) == {m["ticker"] for m in near}
+            # SCORED: BOTH events, full ladders — the cache is not the trade ladder.
+            assert len(bracket_scan.scanned_event_ladder("KXBTC-26JUN0213")) == len(near)
+            assert len(bracket_scan.scanned_event_ladder("KXBTC-26JUN0913")) == len(far)
+            # The refresher re-scans with a FRESH client and re-registers the cache.
+            assert refresher is not None
+            bracket_scan.clear_scanned_markets()
+            clients_after_startup = mock_client_cls.call_count
+            assert set(refresher()) == {m["ticker"] for m in near}
+            assert mock_client_cls.call_count > clients_after_startup
+            assert len(bracket_scan.scanned_event_ladder("KXBTC-26JUN0913")) == len(far)
+        finally:
+            bracket_scan.clear_scanned_markets()
+
+    def test_crypto_branch_falls_back_to_synthetic_when_the_scan_is_empty(self, monkeypatch):
+        """``[]`` from the scan (offline, no credentials) → the synthetic generator,
+        and the synthetic ids carry no geometry into the cache."""
+        from sibyl.domains.crypto import bracket_scan
+
+        monkeypatch.setattr(
+            "sibyl.domains.crypto.bracket_scan.scan_and_register_sync",
+            lambda assets, spots, **_kw: [],
+        )
+        monkeypatch.setattr(
+            "sibyl.domains.crypto.contract_generator.generate_paper_contracts",
+            lambda spots, *a, **k: ["KXBTC-SYNTHETIC-T1"],
+        )
+        bracket_scan.clear_scanned_markets()
+        try:
+            contract_ids, _ = _auto_generate_contracts(
+                ["crypto"],
+                self._crypto_scan_cfg(),
+                MagicMock(spec=[]),
+                self._crypto_price_service(63450.0),
+                [],
+                True,
+            )
+            assert contract_ids == ["KXBTC-SYNTHETIC-T1"]
+            assert bracket_scan.get_scanned_market("KXBTC-SYNTHETIC-T1") is None
+        finally:
+            bracket_scan.clear_scanned_markets()
+
     def test_economics_generation_gated_on_auto_generate_contracts(self):
         """The economics branch must respect tc.auto_generate_contracts like every
         other domain — pre-fix it appended strike-less event-level ids (unsettleable

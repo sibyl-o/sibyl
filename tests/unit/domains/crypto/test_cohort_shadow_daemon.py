@@ -931,3 +931,26 @@ class TestEventLadderCohort:
         daemon._list_markets = MagicMock(return_value=_event())  # type: ignore[method-assign]
         result = daemon.cycle()
         assert result.coherence_violations >= 1
+
+    def test_mass_violations_counted_for_a_gapped_ladder(self, tmp_path, decisions_path):
+        """#2298 at the cohort level: the telemetry inherited the counter's blind spot.
+
+        Drop the [100,110] rung from the event. The boundaries are unchanged
+        (100 is the less tail's cap, 110 is the next rung's floor), the sweep is
+        the same monotone [0.9, 0.5, 0.2], so ``coherence_violations`` stays 0
+        — correctly — while the recorded masses are 0.1 + 0.3 + 0.2 = 0.6. The
+        two readings: a cohort metric that only counts monotonicity breaks
+        reports this cycle as clean; one that also checks the mass counts one
+        non-partition per challenger.
+        """
+        gapped = [m for m in _event() if m["ticker"] != "KXBTC-26JUN0213-B105"]
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=_ladder_predictors())
+        daemon._list_markets = MagicMock(return_value=gapped)  # type: ignore[method-assign]
+        result = daemon.cycle()
+        assert result.events_processed == 1
+        assert result.coherence_violations == 0
+        assert result.mass_violations == 2  # one per challenger, both over the same gap
+        # Control: the complete event is quiet under the same challengers.
+        control = _build_daemon(tmp_path, decisions_path, predictors=_ladder_predictors())
+        control._list_markets = MagicMock(return_value=_event())  # type: ignore[method-assign]
+        assert control.cycle().mass_violations == 0
