@@ -72,10 +72,64 @@ let test_bucket_batch_invariance () =
   close "same trades, different batching" (Vpin.vpin a) (Vpin.vpin b)
 
 let test_invalid_bucket_volume () =
-  let t = Vpin.create ~config:{ Vpin.default_config with bucket_volume = 0 } () in
-  Alcotest.check_raises "reject a non-progressing bucket"
-    (Invalid_argument "Vpin.update: bucket_volume must be positive")
-    (fun () -> Vpin.update t ~price_cents:100 ~volume:1 ~side:(Some Buy))
+  (* Refused at CONSTRUCTION, not on a tick. An earlier revision raised inside
+     `update` — after `Bvc.update_vol` had stirred the volatility window and
+     `t.last_price` had already moved — so a caught exception left the
+     estimator with a baseline that no volume was attributed to, on the
+     trading path. *)
+  Alcotest.check_raises "reject a non-progressing bucket at create"
+    (Invalid_argument "Vpin.create: bucket_volume must be positive")
+    (fun () -> ignore (Vpin.create ~config:{ Vpin.default_config with bucket_volume = 0 } ()));
+  Alcotest.check_raises "reject an empty ring buffer at create"
+    (Invalid_argument "Vpin.create: n_buckets must be positive")
+    (fun () -> ignore (Vpin.create ~config:{ Vpin.default_config with n_buckets = 0 } ()))
+
+let test_update_never_raises_and_never_half_mutates () =
+  (* `t` has no signature restriction, so a degenerate estimator can be built
+     directly — the only way to reach the defensive paths now that `create`
+     rejects the config. Two properties, both about the trading path: `update`
+     must not raise, and a REFUSED update must leave every field as it found
+     it. *)
+  let degenerate : Vpin.t =
+    { config = { Vpin.default_config with bucket_volume = 0 }
+    ; buy_volume = 0.0
+    ; sell_volume = 0.0
+    ; buckets = Array.create ~len:Vpin.default_config.n_buckets 0.0
+    ; bucket_idx = 0
+    ; bucket_count = 0
+    ; last_price = 4242
+    ; classification = Vpin.Tick
+    }
+  in
+  Vpin.update degenerate ~price_cents:9999 ~volume:250 ~side:(Some Buy);
+  Alcotest.(check int) "baseline not advanced by a refused update" 4242 degenerate.last_price;
+  close "no volume recorded" 0. (degenerate.buy_volume +. degenerate.sell_volume);
+  Alcotest.(check int) "no bucket pushed" 0 degenerate.bucket_count;
+  (* The other refusal: a non-positive volume must not move the baseline either. *)
+  let t = Vpin.create () in
+  Vpin.update t ~price_cents:500 ~volume:0 ~side:(Some Buy);
+  Alcotest.(check int) "zero-volume tick does not move the baseline" 0 t.last_price
+
+let test_overfull_bucket_does_not_fabricate_volume () =
+  (* An estimator whose accumulators already exceed `bucket_volume` — which
+     `create` plus `push_bucket` make unreachable today, but which a future
+     checkpoint restore or a hand-built record could produce.
+
+     The failure this pins is not a hang and not an exception. Measured with
+     the `space <= 0` flush removed, these exact inputs give `space = -180`, so
+     `chunk` is negative, `remaining` GROWS, and the loop spins until the
+     accumulators fall back in range: THREE buckets pushed and vpin left at
+     0.80, from fifty units of real volume. It terminates and it is silent —
+     the toxicity gate just reads fabricated data.
+
+     One 50-unit buy may push at most the one bucket it fills, and must leave
+     exactly the 50 units it was given. *)
+  let t = Vpin.create ~config:{ Vpin.default_config with bucket_volume = 100; n_buckets = 4 } () in
+  t.buy_volume <- 250.0;   (* already past a full bucket *)
+  t.sell_volume <- 30.0;
+  Vpin.update t ~price_cents:100 ~volume:50 ~side:(Some Buy);
+  Alcotest.(check int) "flushes the overfull bucket exactly once" 1 t.bucket_count;
+  close "the update's own volume is all that remains" 50. (t.buy_volume +. t.sell_volume)
 
 let test_theta_time_direction () =
   let scenario = List.find_exn Stress_scenarios.standard_scenarios
@@ -103,5 +157,7 @@ let () =
         ; "volume bucket overflow", test_volume_bucket_overflow
         ; "volume batch invariance", test_bucket_batch_invariance
         ; "invalid bucket volume", test_invalid_bucket_volume
+        ; "update never half-mutates", test_update_never_raises_and_never_half_mutates
+        ; "overfull bucket does not fabricate", test_overfull_bucket_does_not_fabricate_volume
         ; "theta time direction", test_theta_time_direction ]
         ~f:(fun (name, f) -> Alcotest.test_case name `Quick f) ]

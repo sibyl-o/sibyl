@@ -114,7 +114,21 @@ type t =
   ; classification : classification
   }
 
+(** Reject a configuration that cannot produce progress.
+
+    [bucket_volume <= 0] leaves no space for volume to fill, so the split loop
+    in [update] could not advance; [n_buckets <= 0] makes the ring buffer's
+    [mod] raise on the first push. Both are construction-time programming
+    errors, so they are refused HERE — once, off the trading path — rather than
+    on a tick. *)
+let validate_config (c : config) =
+  if c.bucket_volume <= 0 then
+    invalid_arg "Vpin.create: bucket_volume must be positive";
+  if c.n_buckets <= 0 then
+    invalid_arg "Vpin.create: n_buckets must be positive"
+
 let create ?(config = default_config) ?(classification = `Tick) () =
+  validate_config config;
   let cls = match classification with
     | `Tick -> Tick
     | `Bvc vol_window -> Bvc_mode (Bvc.create ~vol_window)
@@ -141,7 +155,17 @@ let push_bucket t =
   t.sell_volume <- 0.0
 
 let update t ~price_cents ~volume ~(side : side option) =
-  if volume <= 0 then ()
+  (* Every refusal is decided BEFORE anything mutates.
+     `Trader.run_strategy_cycle` feeds own fills here, so this runs on the
+     trading path — and the two statements below this guard both change state
+     that later ticks read: `Bvc.update_vol` stirs the volatility window, and
+     `t.last_price <- price_cents` moves the baseline the NEXT tick's price
+     change is measured from. An update that mutates and then raises leaves the
+     estimator strictly worse than one that ignored the tick: a baseline
+     advanced with no volume attributed to it, and a caller that has no way to
+     tell which half happened. *)
+  let bucket_volume = Float.of_int t.config.bucket_volume in
+  if volume <= 0 || Float.(bucket_volume <= 0.0) then ()
   else (
     let price_change = Float.of_int (price_cents - t.last_price) in
     let buy, sell =
@@ -163,20 +187,38 @@ let update t ~price_cents ~volume ~(side : side option) =
     t.last_price <- price_cents;
     (* Preserve equal-volume buckets, including every crossed boundary and
        the unfinished remainder. Classification applies to each piece. *)
-    let bucket_volume = Float.of_int t.config.bucket_volume in
-    if Float.(bucket_volume <= 0.0) then
-      invalid_arg "Vpin.update: bucket_volume must be positive";
     let buy_fraction = buy /. (buy +. sell) in
     let remaining = ref (Float.of_int volume) in
     while Float.(!remaining > 0.0) do
       let space = bucket_volume -. (t.buy_volume +. t.sell_volume) in
-      let completes_bucket = Float.(!remaining >= space) in
-      let chunk = Float.min !remaining space in
-      let chunk_buy = chunk *. buy_fraction in
-      t.buy_volume <- t.buy_volume +. chunk_buy;
-      t.sell_volume <- t.sell_volume +. (chunk -. chunk_buy);
-      remaining := !remaining -. chunk;
-      if completes_bucket then push_bucket t
+      if Float.(space <= 0.0) then
+        (* Unreachable as the type is constructed: `create` rejects a
+           non-positive `bucket_volume`, `config` is immutable, and
+           `push_bucket` zeroes the accumulators — so a full bucket is always
+           flushed before this is read again. It is here because of what
+           happens if it ever is not, which is NOT a hang and is worse.
+
+           Measured with the guard removed, from accumulators at 250/30 against
+           a bucket of 100, feeding a single 50-unit buy: `space` is −180, so
+           `chunk` is NEGATIVE, `remaining` GROWS rather than shrinks, and the
+           loop spins through the accumulators until they fall back in range —
+           pushing THREE buckets and leaving vpin at 0.80. Fifty units of real
+           volume manufactured three buckets' worth of toxicity signal. The
+           loop does terminate, so nothing raises and nothing hangs; the gate
+           simply reads fabricated data.
+
+           Flushing restores `space = bucket_volume > 0`, so the next iteration
+           consumes real volume no matter how the accumulators got there. *)
+        push_bucket t
+      else begin
+        let completes_bucket = Float.(!remaining >= space) in
+        let chunk = Float.min !remaining space in
+        let chunk_buy = chunk *. buy_fraction in
+        t.buy_volume <- t.buy_volume +. chunk_buy;
+        t.sell_volume <- t.sell_volume +. (chunk -. chunk_buy);
+        remaining := !remaining -. chunk;
+        if completes_bucket then push_bucket t
+      end
     done)
 
 let vpin t =
