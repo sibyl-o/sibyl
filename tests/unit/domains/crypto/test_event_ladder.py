@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from sibyl.domains.crypto.event_ladder import (
+    MASS_TOL,
+    LadderResult,
     band_probabilities,
     band_probability_single,
     lognormal_p_above,
@@ -225,8 +227,6 @@ _MONOTONE_SURVIVAL = {100: 0.95, 110: 0.80, 120: 0.55, 130: 0.30, 140: 0.10}
 class TestPartitionMass:
     def test_the_2_5_input_fires_the_mass_check_and_not_the_monotonicity_one(self):
         """The #2298 reproduction: flat 0.5 (an expired event's survival curve)."""
-        from sibyl.domains.crypto.event_ladder import MASS_TOL
-
         res = band_probabilities(_five_overlapping_tails(), lambda b: 0.5)
         assert res.prob_sum == pytest.approx(2.5)
         assert res.n_violations == 0, "a flat curve is monotone; that counter is right"
@@ -323,6 +323,52 @@ class TestPartitionMass:
         res = band_probabilities(markets, lambda b: survival[b])
         assert res.prob_sum == pytest.approx(0.999)
         assert res.mass_violation is True
+
+    def test_the_tolerance_is_pinned_from_BELOW_too(self):
+        """The other side of the bar, which nothing pinned.
+
+        `test_the_tolerance_is_numerical_not_policy` above stops the tolerance
+        being WIDENED to quiet a counter — measured, `MASS_TOL = 1e-3` turns it
+        red. Nothing stopped it being NARROWED: `MASS_TOL = 1e-13` left the
+        whole suite green, so the constant was pinned only to roughly
+        [1e-13, 5e-2] — seven orders of magnitude of surviving mutation for the
+        number that IS this check's decision boundary. One leg measured that
+        range and it is right.
+
+        The gaps below are ABSOLUTE LITERALS, deliberately, and the first
+        version of this test got that wrong. Written as `MASS_TOL / 2` the
+        fixture scales with the constant it is pinning, so narrowing MASS_TOL
+        narrows the gap too and the test goes on passing — the same
+        answer under both rules, which is the shape this whole file exists to
+        refuse. Measured: with the relative version in place, `1e-13` still
+        left the suite green. Literals are what make the bound real.
+
+        Construction: `less` capped at 100 plus `greater` floored at 200 leaves
+        the band between them uncovered, so Sigma p = 1 - (S(100) - S(200)) and
+        the gap is exactly the survival difference — a mass defect set to order.
+        """
+        markets = [
+            {"ticker": "g-less", "strike_type": "less", "cap_strike": 100.0},
+            {"ticker": "g-gt", "strike_type": "greater", "floor_strike": 200.0},
+        ]
+        res = band_probabilities(markets, lambda b: {100.0: 1.0, 200.0: 1.0 - 5e-7}[b])
+        assert res.prob_sum == pytest.approx(1.0 - 5e-7, abs=1e-15)
+        assert res.mass_violation is False, (
+            "a 5e-7 defect must stay quiet; if this fires, MASS_TOL was narrowed and "
+            "the counter now reports float noise as a non-partition"
+        )
+        # And 2e-6 must fire, so the pin is two-sided in one place: the constant
+        # is now bounded to (5e-7, 2e-6) rather than the ~7 orders it had.
+        bad = band_probabilities(markets, lambda b: {100.0: 1.0, 200.0: 1.0 - 2e-6}[b])
+        assert bad.mass_violation is True
+
+    def test_the_default_is_quiet_so_a_bare_result_does_not_cry_wolf(self):
+        """`LadderResult()` is constructed bare nowhere on today's paths — the
+        one producer always passes the field — so `mass_violation: bool = True`
+        as the default survived the suite. It is the contract for the next
+        constructor, and a default of True would have every future caller
+        reporting a non-partition it never measured."""
+        assert LadderResult(probs={}).mass_violation is False
 
     def test_an_empty_ladder_is_not_a_partition(self):
         res = band_probabilities([{"ticker": "weird", "strike_type": None}], lambda b: 0.5)

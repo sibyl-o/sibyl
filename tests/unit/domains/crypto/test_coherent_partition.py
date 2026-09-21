@@ -17,6 +17,7 @@ import pytest
 
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.crypto import bracket_scan
+from sibyl.domains.crypto.event_ladder import MASS_TOL as _MASS_TOL
 from sibyl.domains.crypto.model import CryptoPredictionModel
 
 _EVENT = "KXBTC-26JUL0323"
@@ -372,10 +373,18 @@ def test_the_model_reports_the_2_5_input_as_a_mass_violation(model):
     bracket_scan.register_scanned_markets(_five_overlapping_tails(_EVENT))
     res = model.predict_full(f"{_EVENT}-T95000", _meta(f"{_EVENT}-T95000", floor=95000.0))
     assert res["model_type"] == "crypto_coherent_ladder"
-    assert res["coherent_prob_sum"] == 2.5
     assert res["coherent_n_violations"] == 0
-    assert res["probability"] == 0.5
+    # The load-bearing assertion is the VERDICT, not the incident's exact sum.
+    # `== 2.5` pinned the accidental output of a SECOND defect: flat 0.5 is not
+    # the tte->0 limit of a survival curve (the limit is a step), and #2309 —
+    # already filed — will change what an expired event produces. Under a step
+    # the same five tails sum to 3.0, the mass check still fires correctly, and
+    # a `== 2.5` here would go red on a sibling PR's fix for a reason that has
+    # nothing to do with #2298. Two reviewers flagged the coupling.
+    assert res["coherent_prob_sum"] > 1.0 + _MASS_TOL
     assert res["coherent_mass_violation"] is True
+    # Recorded for the incident, not asserted as the property:
+    # at the head that filed #2298 this was exactly 2.5 with probability 0.5.
     bracket_scan.clear_scanned_markets()
 
 

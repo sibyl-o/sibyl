@@ -37,6 +37,28 @@ survival curve — zero isotonic violations — and a mass sum of anything at al
 separately: :attr:`LadderResult.mass_violation` fires when Σp is not 1 within
 :data:`MASS_TOL`. The two diagnostics answer different questions and are never
 folded together — a caller may legitimately care about one and not the other.
+
+WHY THE TWO CANNOT BE FOLDED, stated as the mechanism rather than the outcome.
+An earlier version of this docstring said a non-monotone source over a complete
+partition is "isotonic-corrected back to Σp = 1". That conclusion is right and
+the reason was wrong, which four reviewers caught independently. It is the
+TELESCOPING that makes the sum 1, not PAVA::
+
+    (1 − S(b₀)) + Σᵢ (S(bᵢ) − S(bᵢ₊₁)) + S(b_m) = 1
+
+and that identity holds for ANY boundary values whatsoever — monotone or not,
+clamped or not — because every interior term appears once with each sign. PAVA's
+job is to stop a band coming out NEGATIVE; it never moves the total. The
+practical consequence is the useful one: **a mass defect can only come from the
+market set, never from the model.** That is what makes the two diagnostics
+independent, and it is a stronger statement than the one it replaces.
+
+WHAT Σp ≈ 1 DOES NOT PROVE. It is necessary, not sufficient. Two overlapping
+tails under a flat-0.5 survival sum to exactly 1.0 and this check stays quiet on
+a blatant non-partition; so does the expired-event shape in #2309, where the
+certain winner is priced 0 and the mass is split across two certain losers. This
+field detects a class of non-partition. It does not certify a partition, and it
+says nothing at all about whether the survival model is right.
 """
 
 from __future__ import annotations
@@ -52,10 +74,28 @@ _P_MAX = 1.0 - 1e-4
 
 # How far Σp may sit from 1 before the ladder is declared NOT a partition. This
 # is a float-rounding allowance, not a policy: the telescoping sum over an
-# m-boundary ladder carries ~m·ε ≈ 1e-14 of rounding, eight orders below this,
-# while the smallest mass any real gap or overlap moves is orders above it. Do
-# not widen it to quiet a counter — a counter that fires is reporting a
+# m-boundary ladder carries ~m·ε ≈ 1e-14 of rounding, eight orders below this.
+# Do not widen it to quiet a counter — a counter that fires is reporting a
 # non-partition, which is the fact it exists to report.
+#
+# The lower bound needs the honest version. An earlier comment said "the
+# smallest mass any real gap or overlap moves is orders above it", which is
+# false as written: a gap in the deep tail moves arbitrarily little, and a
+# reviewer measured a $1 gap at the mode of a daily BTC density at ~1.6e-4 —
+# above the tolerance, but by two orders, not many. The defensible claim is
+# narrower: a defect that MATTERS is detected, and one below this tolerance is
+# immaterial to any price by the same argument that makes it undetectable.
+#
+# Pinned from BOTH sides, because it is the decision boundary of this whole
+# check: test_the_tolerance_is_numerical_not_policy fails if it is widened to
+# 1e-3, test_the_tolerance_is_pinned_from_BELOW_too fails if it is narrowed.
+# Measured before those existed, 1e-13 left the entire suite green.
+#
+# `>` rather than `>=` below is not pinned and cannot be: reaching
+# |Σp − 1| == MASS_TOL exactly needs a float x with |x − 1.0| == 1e-6 exactly,
+# and the rounding in constructing such an x destroys the equality (measured:
+# 1.0 − (1.0 − 1e-6) is 1.0000000000287557e-06). The two spellings differ on a
+# set no input can reach.
 MASS_TOL = 1e-6
 
 
@@ -101,7 +141,10 @@ class LadderResult:
     p_above_raw: list[float] = field(default_factory=list)  # at boundaries, pre-isotonic
     p_above_iso: list[float] = field(default_factory=list)  # post-isotonic
     n_violations: int = 0  # boundaries where raw broke monotonicity (model incoherence)
-    prob_sum: float = 0.0  # Σ over all event brackets (≈1 iff the markets are a partition)
+    # Σ over all event brackets. ≈1 is NECESSARY for a partition, not sufficient
+    # — an earlier comment here said "iff", and two overlapping tails at 0.5
+    # apiece sum to exactly 1.0. See the module docstring.
+    prob_sum: float = 0.0
     # Σp is not 1 within MASS_TOL: the markets are NOT a partition (overlapping
     # rungs, a gapped ladder, a rung skipped for a missing bound, or nothing
     # placeable at all). Independent of `n_violations` — a monotone source over
