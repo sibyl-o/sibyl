@@ -247,12 +247,20 @@ def test_a_non_string_scalar_is_an_anomaly_that_still_keeps_the_verdict(
 def test_a_non_string_status_destroys_usability() -> None:
     """The firing direction of ``is_usable``.
 
-    ``status`` is the only key in ``USABILITY_KEYS`` with no independent backstop —
-    a non-string ``ticker`` already dies via ``attachment`` and a non-string
-    ``result`` via ``bool(venue_result)``, so ``status`` is the one place where
-    routing is the sole thing standing between a garbled body and a capture that
-    looks clean. It is therefore the case that distinguishes real routing from
-    ``is_usable = True``.
+    An earlier revision of this docstring said a non-string ``result`` "dies via
+    ``bool(venue_result)``". Measured, that is false: a non-string ``result`` sets
+    ``fetch_error`` (``"`result` is int, not a string"``) and nulls the value, so it
+    dies via ROUTING like every other type error. ``bool(42)`` is ``True``; truthiness
+    was never the backstop. Two review legs caught the claim and they were right.
+
+    What is actually true, and is why ``status`` is the right probe: all three
+    ``USABILITY_KEYS`` route a TYPE error to ``fetch_error``, but ``ticker`` and
+    ``result`` are ALSO checked by VALUE — a well-typed wrong ticker fails
+    ``attachment``, a well-typed empty result fails ``bool(venue_result)``.
+    ``is_usable`` never reads ``status`` at all, so routing is the only thing
+    standing between a garbled status and a capture that looks clean. That makes it
+    the case that distinguishes real routing from ``is_usable = True``; the two
+    value-checks get their own reject cases below.
     """
     determination = fetch_determination(
         _Client(_synthetic_body(status=42)), "KXBTC15M-26SEP011630-30", throttle_s=0.0
@@ -260,6 +268,44 @@ def test_a_non_string_status_destroys_usability() -> None:
 
     assert not determination.is_usable
     assert determination.fetch_error is not None
+
+
+def test_an_empty_result_is_not_usable() -> None:
+    """The ``bool(venue_result)`` conjunct, which nothing else reaches.
+
+    Measured: an empty ``result`` leaves ``attachment`` confirmed and ``fetch_error``
+    None, so this conjunct is the ONLY thing that makes the capture unusable.
+    Without this case, deleting ``and bool(self.venue_result)`` from ``is_usable``
+    leaves the whole file green — a named survivor, verified by running it.
+    """
+    determination = fetch_determination(
+        _Client(_synthetic_body(result="")), "KXBTC15M-26SEP011630-30", throttle_s=0.0
+    )
+
+    assert determination.fetch_error is None, "an empty result is not a fetch error"
+    assert determination.attachment == "confirmed"
+    assert not determination.is_usable, "a verdict the venue never populated is not evidence"
+
+
+def test_a_ticker_the_venue_answered_about_a_different_market_is_not_usable() -> None:
+    """The ``attachment`` conjunct, which nothing else reaches.
+
+    Measured: a well-formed ticker that simply is not the one we asked for leaves
+    ``fetch_error`` None and ``venue_result`` populated, so ``attachment`` is the only
+    conjunct that fails. Per ADR-031 an answer about a market we have not established
+    is ours is unverifiable, not verified. Without this case, deleting the attachment
+    conjunct leaves the file green.
+    """
+    determination = fetch_determination(
+        _Client(_synthetic_body(ticker="KXETH15M-26SEP011630-30")),
+        "KXBTC15M-26SEP011630-30",
+        throttle_s=0.0,
+    )
+
+    assert determination.fetch_error is None
+    assert determination.venue_result == "no", "the body was well-formed; only the market is wrong"
+    assert determination.attachment == "unverifiable"
+    assert not determination.is_usable
 
 
 def test_surrounding_whitespace_survives_byte_identical() -> None:
@@ -316,6 +362,70 @@ def test_the_listing_parser_floats_the_strikes_it_refuses_to_float_the_scalar() 
     assert isinstance(parsed["expiration_value"], str)
 
 
+@pytest.mark.parametrize(
+    "scalar",
+    ["  86056.89  ", 77583.15, None, 0],
+    ids=["padded", "json-number", "json-null", "zero"],
+)
+def test_the_listing_parser_has_reject_cases_too(scalar: object) -> None:
+    """The half of the thesis that was prose.
+
+    This module opens with "both entry points must keep it so", and until this test
+    only ONE of them was pinned against coercion: every listing input in the file was
+    an unpadded measured string, which is invariant under both `.strip()` and `str()`.
+    Five review legs independently named the same survivor, and running it confirmed
+    them — `"expiration_value": data.get(...).strip()` and `str(data.get(...))` each
+    left all 45 tests green. The decode path had six reject cases; the listing parser
+    had zero. That is the same accept-only shape this file was written to eliminate,
+    surviving inside the commit that eliminated it.
+
+    ``None`` is load-bearing here: ``str(None)`` is ``"None"``, a value the venue never
+    published, manufactured out of an absent field.
+    """
+    parsed = parse_market_listing(
+        {
+            "ticker": "KXBTC15M-26SEP011630-30",
+            "event_ticker": "KXBTC15M-26SEP011630",
+            "status": "finalized",
+            "result": "no",
+            "expiration_value": scalar,
+            "close_time": "2026-09-01T20:30:00Z",
+        }
+    )
+
+    assert parsed["expiration_value"] == scalar
+    assert type(parsed["expiration_value"]) is type(scalar)
+
+
+def test_an_unreadable_strike_is_none_and_never_zero() -> None:
+    """The silent zero, in the very function whose coercion this module praises.
+
+    ``_opt_float`` returns ``None`` on ``ValueError``/``TypeError``. Mutating that
+    ``return None`` to ``return 0.0`` survived every other test in this file, because
+    both strike tests pass clean ints — so the repo's most expensive defect class, an
+    unknown silently becoming a number, was unpinned on the exact fields this module
+    holds up as the contrast case. Named by one leg, verified by running it.
+
+    A strike the venue sent that cannot be read is UNKNOWN. A strike of 0.0 is a claim
+    about where the bracket sits.
+    """
+    parsed = parse_market_listing(
+        {
+            "ticker": "KXBTC15M-26SEP011630-30",
+            "event_ticker": "KXBTC15M-26SEP011630",
+            "status": "finalized",
+            "result": "no",
+            "expiration_value": "86056.89",
+            "floor_strike": "not-a-number",
+            "cap_strike": None,
+            "close_time": "2026-09-01T20:30:00Z",
+        }
+    )
+
+    assert parsed["floor_strike"] is None, "an unreadable strike is unknown, not zero"
+    assert parsed["cap_strike"] is None, "an absent strike is unknown, not zero"
+
+
 def test_the_corpus_still_models_the_source() -> None:
     """Fixture-integrity guard: the corpus must keep the shapes that hurt.
 
@@ -323,6 +433,21 @@ def test_the_corpus_still_models_the_source() -> None:
     and every assertion above would keep passing while defending nothing.
     """
     values = [m["expiration_value"] for m in _corpus()]
+
+    # The guard used to pin only the UNPARSEABLE half, so deleting all six clean
+    # numeric rows was silent: the suite dropped from 45 tests to 33 and stayed
+    # green, while the docstring above still described a 17-row corpus. A count
+    # is what makes a deletion name itself. (Named by one leg; verified by
+    # deleting the rows and watching 33 pass.)
+    assert len(values) == 17, f"the corpus is 17 measured rows; got {len(values)}"
+    assert sorted(v for v in values if _parses_as_float(v)) == [
+        "69.00",
+        "72.00",
+        "82.00",
+        "85917.19",
+        "85961.79",
+        "86056.89",
+    ]
 
     assert any("," in v for v in values), "lost: thousands separators"
     assert any(v.endswith("%") for v in values), "lost: percent strings"
