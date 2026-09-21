@@ -192,18 +192,38 @@ let fourier_price ~char_fn ~variance ~spot ~strike ~tte ~rate ~option_type =
 
          The slack is float noise at the boundary, where deep in the money the
          correct price IS the bound: test_pricing.ml prices a put that sits
-         2.8e-4 above its own lower bound, and a call 1.0e-2 above its own. It
-         scales with [Float.max spot discounted_strike] rather than with spot,
-         because that is the magnitude of the quantity being bounded — for a
-         deep-ITM put the bound is K*e^{-rT}, which can be many times spot, and
-         slack tied to spot alone would be tighter there than the quadrature
-         can honour.
+         2.8e-4 above its own lower bound, and a call 1.0e-2 above its own.
 
-         What is NOT pinned by a test is the slack's MAGNITUDE. Only its
-         existence and its scaling are. Pinning the magnitude would need a
-         price landing inside a 1e-9-relative window of a bound, which is
-         narrower than the difference between two libm implementations, so such
-         a test would measure the platform rather than this guard. Stated here
+         It is computed PER BOUND, from the magnitude of that bound, and the
+         reason is a hole an earlier revision of this comment introduced. That
+         revision used one slack for both, scaled by
+         [Float.max spot discounted_strike], to stop a deep-ITM put — whose
+         bound is K*e^{-rT} and can be many times spot — from being held to a
+         tolerance tighter than the quadrature can honour. But a deep-OTM CALL
+         has the opposite shape: its ceiling is [spot] while discounted_strike
+         is enormous, so the shared slack guarded a bound of 1.0 with a
+         tolerance of 9.5e-4. Measured at spot 1, strike 1e6: 951229x the bound
+         it was protecting, and a call priced at 1.00040000 on a stock worth
+         1.00000000 was accepted as a price. Per-bound slack gives the put its
+         room and the call its ceiling.
+
+         The floor of 1.0 keeps the tolerance from collapsing to zero on an
+         out-of-the-money bound, which is 0; [price >= 0.0] guards that side.
+
+         WHAT IS AND IS NOT PINNED, precisely, because "per-bound slack" is
+         two claims and only one of them has a test. The CALL side is pinned:
+         the deep-OTM case in test_pricing.ml fails under a shared slack, which
+         was measured. The PUT side is not — it rests on the argument that a
+         deep-ITM put's bound is K*e^{-rT} and slack tied to spot alone would
+         be tighter there than the quadrature can honour, and reverting to
+         spot-only slack leaves the whole suite green. Pinning it needs a
+         legitimate put whose quadrature error falls between 1e-9*spot and
+         1e-9*K*e^{-rT}, a window too narrow to hit portably.
+
+         The slack's MAGNITUDE is not pinned either. That would need a price
+         landing inside a 1e-9-relative window of a bound, which is narrower
+         than the difference between two libm implementations, so such a test
+         would measure the platform rather than this guard. Both stated here
          rather than left for a reader to discover.
 
          [price >= 0.0] is kept as a separate conjunct. It is not implied: when
@@ -215,11 +235,11 @@ let fourier_price ~char_fn ~variance ~spot ~strike ~tte ~rate ~option_type =
         | Sibyl_contract.Instrument.Call -> Float.max (spot -. discounted_strike) 0.0, spot
         | Put -> Float.max (discounted_strike -. spot) 0.0, discounted_strike
       in
-      let slack = 1e-9 *. Float.max 1.0 (Float.max spot discounted_strike) in
+      let slack_of bound = 1e-9 *. Float.max 1.0 bound in
       if Float.is_finite price
          && Float.(price >= 0.0)
-         && Float.(price >= lower -. slack)
-         && Float.(price <= upper +. slack)
+         && Float.(price >= lower -. slack_of lower)
+         && Float.(price <= upper +. slack_of upper)
       then Some price
       else None
 

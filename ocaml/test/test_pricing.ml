@@ -338,12 +338,13 @@ let test_fourier_independent_oracles () =
    between two libm implementations rather than this guard. The bounds'
    POSITIONS are pinned; the slack's magnitude is not, and cannot portably be. *)
 let test_fourier_no_arbitrage_envelope () =
-  let inside label p ~lower ~upper ~spot ~discounted_strike =
-    (* The same slack expression the library uses, not a separate literal — an
-       independently written tolerance here would drift from the one under
-       test and quietly stop measuring it. *)
-    let slack = 1e-9 *. Float.max 1.0 (Float.max spot discounted_strike) in
-    if not (Float.compare p (lower -. slack) >= 0 && Float.compare p (upper +. slack) <= 0) then
+  let inside label p ~lower ~upper =
+    (* The same PER-BOUND slack the library uses, not a separate literal — an
+       independently written tolerance here would drift from the one under test
+       and quietly stop measuring it. *)
+    let slack_of bound = 1e-9 *. Float.max 1.0 bound in
+    if not (Float.compare p (lower -. slack_of lower) >= 0
+            && Float.compare p (upper +. slack_of upper) <= 0) then
       Alcotest.failf "%s: priced %.10f, outside [%.10f, %.10f]" label p lower upper
   in
   List.iter
@@ -358,7 +359,7 @@ let test_fourier_no_arbitrage_envelope () =
           | Call -> Float.max (spot -. discounted_strike) 0., spot
           | Put -> Float.max (discounted_strike -. spot) 0., discounted_strike
         in
-        inside label p ~lower ~upper ~spot ~discounted_strike)
+        inside label p ~lower ~upper)
     [ (0.04, 1.5, 0.04, 0.3, -0.6, 100., 50., 1.0, 0.05, Call, "ITM call")
     ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 200., 1.0, 0.05, Call, "OTM call")
     ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 50., 1.0, 0.05, Put, "OTM put")
@@ -396,7 +397,7 @@ let test_fourier_no_arbitrage_envelope () =
           | Call -> Float.max (100. -. discounted_strike) 0., 100.
           | Put -> Float.max (discounted_strike -. 100.) 0., discounted_strike
         in
-        inside label p ~lower ~upper ~spot:100. ~discounted_strike)
+        inside label p ~lower ~upper)
     [ (100., 1.0, Call, "Bates ATM call")
     ; (50., 1.0, Call, "Bates deep ITM call")
     ; (200., 1.0, Put, "Bates deep ITM put") ];
@@ -448,7 +449,27 @@ let test_fourier_no_arbitrage_envelope () =
          max(S-K,0) = 50 and below max(S-K*e^{-rT},0) = 52.4385. This is the
          only case that separates the two, so it is what kills
          `lower -> Float.max (spot -. strike) 0.0`. *)
-    ; (1.0256, 50., Call, "call at 51.22, above S-K but below S-Ke^{-rT}") ]
+    ; (1.0256, 50., Call, "call at 51.22, above S-K but below S-Ke^{-rT}") ];
+
+  (* A deep-OTM call whose ceiling is spot while its strike is enormous. This
+     separates PER-BOUND slack from a single shared one, and it exists because
+     a shared slack scaled by max(spot, K*e^{-rT}) — an earlier attempt at the
+     deep-ITM-put problem — guarded a ceiling of 1.0 with a tolerance of
+     9.5e-4, which is 951229x the bound it was protecting. Measured under that
+     version: this call prices at 1.00040000 on a stock worth 1.00000000 and
+     was ACCEPTED. Per-bound slack rejects it. *)
+  (match
+     Heston.fourier_price
+       ~char_fn:(scaled_bs 1.0037477972 ~variance:0.04 ~rate:0.05 ~tte:1.0)
+       ~variance:0.04 ~spot:1. ~strike:1_000_000. ~tte:1.0 ~rate:0.05 ~option_type:Call
+   with
+   | None -> ()
+   | Some p ->
+     Alcotest.failf
+       "deep OTM call priced %.10f on a spot of 1.0 — a call cannot be worth more \
+        than the stock it is written on, and the strike must not set the slack \
+        for a bound made of spot"
+       p)
 
 (* Gauss-Laguerre quadrature with n nodes integrates x^m against e^{-x} on
    [0,inf) EXACTLY for m <= 2n-1, and the exact value is m!. That identity is
