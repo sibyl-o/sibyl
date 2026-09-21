@@ -1,7 +1,14 @@
 (** P&L tracker — accumulates realized/unrealized P&L across trading session.
 
     Realized P&L: closed quantity × price change × position direction × multiplier.
-    This is gross realized P&L; fees are accounted for separately by the exchange.
+
+    This is GROSS realized P&L. Fees are not deducted here — and, as of this
+    writing, nowhere: `fill.fee_cents` is constructed as 0 at every site that
+    builds a fill (`trader.ml`, `deribit_client.ml`) and is never read back, so
+    every number this module produces is pre-fee and nothing downstream makes it
+    net. Saying fees are "handled by the exchange" would be a guess; they are
+    simply absent, and a strategy judged on these totals is judged before costs.
+
     Unrealized P&L: computed from positions each cycle (mark_price - avg_cost) * qty.
     Session totals reset on restart; checkpoint persists them. *)
 

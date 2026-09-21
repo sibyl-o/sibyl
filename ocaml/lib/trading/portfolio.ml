@@ -62,8 +62,17 @@ let position_greeks_of
                     ~f:Float.is_finite -> g
       | Ok _ | Error _ -> Sibyl_contract.Greeks.zero
     in
-    (* Bounds are diagnostics, not exposure caps. A valid low-price option
-       can have large gamma; clamping would hide risk from the portfolio gate. *)
+    (* `clamp:false` because a valid low-price option genuinely has large gamma
+       (a $1 ATM option is ~6.95/share) and clamping it to the 0.1 bound hid
+       that from the portfolio gamma gate — a bound that suppresses risk instead
+       of reporting it.
+
+       The bounds do not become "diagnostics" by being unclamped: the violation
+       list is bound to `_violations` and DISCARDED right here, so at this call
+       site they report nothing to anyone. The real gate is
+       `Greeks_risk.check_greeks` on the aggregate, downstream. Wiring these
+       per-unit violations into a log or a counter is worth doing; until then
+       this call is a pure pass-through and should not be read as a check. *)
     let per_unit_greeks, _violations =
       Sibyl_risk.Greeks_validator.validated_greeks
         Sibyl_risk.Greeks_validator.default_bounds

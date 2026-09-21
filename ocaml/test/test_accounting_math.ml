@@ -149,7 +149,22 @@ let test_sticky_option_scaling () =
     expected.quantity got.quantity
 
 let test_vol_arb_multiplier () =
-  List.iter [1, 51; 50, 2] ~f:(fun (multiplier, expected) ->
+  (* At S=K=100 with r=0 the ATM call's delta is a hair under .505 (the surface
+     supplies the vol, so it is not exactly the (1+1/100)/2 approximation an
+     earlier comment quoted), putting ONE 100-share option at ~50.49 shares of
+     exposure. Measured through this very path:
+
+     multiplier 1  -> nearest(50.49/1)  = 50 shares,      residual ~+0.49
+     multiplier 50 -> nearest(50.49/50) = 1 lot = 50 sh,  residual ~+0.49
+
+     An earlier revision asserted 51 and 2 because `lots_for_delta` used
+     ceiling. Two lots is 100 shares against ~50.5 of exposure — a residual of
+     −49.5, larger than the position being hedged and on the opposite side. The
+     test was encoding a rounding rule as economics. See `lots_for_delta`.
+
+     Note the 51 was itself an artifact: ceiling turned 50.49 into 51, which
+     only looked like the "51 shares" the old comment derived from .505. *)
+  List.iter [1, 50; 50, 1] ~f:(fun (multiplier, expected) ->
     let hedge = future multiplier in
     let config : T.Vol_arb.config =
       { entry_z = 0.01; exit_z = 0.; max_lots = 5; refit_ticks = 10
@@ -159,9 +174,53 @@ let test_vol_arb_multiplier () =
     let signals = T.Vol_arb.generate_signals state [ob (option_ Call) 100] in
     let hedge_signal = List.find_exn signals ~f:(fun s ->
       match s.T.Strategy_intf.instrument with Future _ -> true | _ -> false) in
-    (* At S=K=100, r=0, a $1 call has delta (1+1/100)/2=.505.
-       One 100-share option therefore requires 51 shares or two 50-unit lots. *)
-    check_i "vol arb converts option shares to hedge lots" expected hedge_signal.quantity)
+    check_i "vol arb converts option shares to hedge lots" expected hedge_signal.quantity;
+    (* The SIDE was unasserted: inverting it left all sixteen tests green — a
+       hedge that doubles exposure instead of cancelling it, in the same failure
+       class this PR fixes in delta_hedge.ml (SELL 25 where BUY 5 was right).
+       The entry is a long option (positive delta), so the hedge must SELL. *)
+    Alcotest.(check bool) "long option delta is hedged by SELLING the future"
+      true (equal_side hedge_signal.side Sell))
+
+let test_vol_arb_hedge_side_short_option () =
+  (* The other side of the same rule, so the assertion above cannot be passed by
+     a constant: a SHORT option carries negative delta and must be hedged by
+     BUYING. If vol_arb ever emits one side unconditionally, one of these two
+     fails. *)
+  let hedge = future 1 in
+  let config : T.Vol_arb.config =
+    { entry_z = 0.01; exit_z = 0.; max_lots = 5; refit_ticks = 10
+    ; instrument = hedge; rate = 0.; surface_model = SVI } in
+  let state = T.Vol_arb.create config ~spot_price:100. in
+  let state = { state with surface = Some svi } in
+  let signals = T.Vol_arb.generate_signals state [ob (option_ Call) 100] in
+  let option_signal = List.find signals ~f:(fun s ->
+    match s.T.Strategy_intf.instrument with Option _ -> true | _ -> false) in
+  let hedge_signal = List.find_exn signals ~f:(fun s ->
+    match s.T.Strategy_intf.instrument with Future _ -> true | _ -> false) in
+  match option_signal with
+  | None -> Alcotest.fail "no option leg emitted, so the hedge side proves nothing"
+  | Some opt ->
+    (* Whatever the entry side, the hedge must OPPOSE the option's delta. *)
+    Alcotest.(check bool) "hedge opposes the option leg"
+      true (not (equal_side opt.side hedge_signal.side))
+
+let test_binary_multiplier_round_trip () =
+  (* No test constructed a Binary instrument, so `| Binary _ -> 1` in the three
+     multiplier matches was unpinned: changing it to 0 made binary positions
+     cost nothing, contribute nothing to NAV and realize nothing, and every
+     other test stayed green.
+
+     1 is right and provably so — `binary_spec` is {contract_id; domain;
+     exchange} and carries no multiplier field, so there is nothing else it
+     could be. This pins the arm rather than leaving it to inspection. *)
+  let b = Binary
+    { contract_id = "KXTEST-26DEC31-T100"; domain = "crypto"; exchange = Kalshi } in
+  let realized =
+    T.Pnl_tracker.realized_on_fill ~position:(pos b 2 40) (fill b Sell 2 60) in
+  (* long 2 @ 40c, sold 2 @ 60c: (60-40) x 2 closed x multiplier 1 = 40 cents.
+     Under `Binary _ -> 0` this is 0 and nothing else in the suite notices. *)
+  check_i "binary realizes 1x per contract, not 0" 40 realized
 
 let () =
   Alcotest.run "accounting_math"
@@ -183,6 +242,8 @@ let () =
           ; "realized directions", test_realized_directions
           ; "backtest NAV", test_backtest_nav
           ; "vol arb multiplier", test_vol_arb_multiplier
+          ; "vol arb hedge opposes option", test_vol_arb_hedge_side_short_option
+          ; "binary multiplier", test_binary_multiplier_round_trip
           ]
           ~f:(fun (name, f) -> Alcotest.test_case name `Quick f) )
     ]

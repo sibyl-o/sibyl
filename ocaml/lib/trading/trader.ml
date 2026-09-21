@@ -970,10 +970,18 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                  (* Record realized P&L from position closes *)
                  (match pnl_tracker with
                   | Some pt ->
-                    let key = instrument_to_string sig_.instrument in
+                    (* Matched STRUCTURALLY, not via `instrument_to_string`.
+                       That formatter renders `strike_cents / 100`, so $100 and
+                       $100.50 options collapse to the same string (the audit's
+                       deferred identity-collision finding). A book holding both
+                       strikes would attribute this fill's realized P&L to
+                       whichever `List.find` reached first — and realized P&L is
+                       written once and never recomputed. The derived
+                       `equal_instrument` compares every field, so it cannot
+                       collide; the display string stays display-only. *)
                     let realized =
                       match List.find pre_positions ~f:(fun p ->
-                        String.equal (instrument_to_string p.instrument) key) with
+                        equal_instrument p.instrument sig_.instrument) with
                       | Some position -> Pnl_tracker.realized_on_fill ~position fill
                       | None -> 0
                     in

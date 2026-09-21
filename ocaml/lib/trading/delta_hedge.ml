@@ -114,12 +114,36 @@ let whalley_wilmott_bandwidth ~(cost : float) ~(gamma : float) ~(spot : float) ~
     let denominator = 2.0 *. risk_aversion in
     Float.((numerator /. denominator) ** (1.0 /. 3.0))
 
-(** Convert underlying-unit delta to linear future/share lots. Invalid
-    multipliers cannot produce an executable hedge. *)
+(** Convert underlying-unit delta to linear future/share lots.
+
+    Rounds to NEAREST, not up. Ceiling reads as the conservative choice and is
+    not: at multiplier 50 a 50.5-share exposure buys two lots — 100 shares —
+    leaving a residual of −49.5, larger than the exposure it was hedging and
+    pointed the other way. Since these paths run with `tolerance = 0` and bypass
+    the Whalley–Wilmott band that exists in this module precisely to damp
+    rebalancing, that also oscillates one lot per tick, paying the spread each
+    time. Nearest bounds the residual by multiplier/2 with a symmetric sign, and
+    drops sub-half-lot crumbs instead of turning 1e-15 of delta into a lot.
+
+    This is a deliberate policy choice, not an accuracy detail: ceiling never
+    under-hedges, but "never under-hedge" is not free when a lot is coarse
+    relative to the exposure. To retain directional exposure on purpose, widen
+    `tolerance` or use floor — both leave the residual on the SAME side as the
+    position, which ceiling does not.
+
+    Saturating before `Float.to_int` is load-bearing now that per-unit Greeks
+    are no longer clamped: OCaml's float→int is undefined outside int range and
+    yields −1 at ≥1e19, which `Int.min` then carries into a non-positive
+    quantity — that is, NO hedge at all on the largest book. The cap sits far
+    above `max_hedge_lots`, which remains the real bound.
+
+    An invalid multiplier cannot produce an executable hedge. *)
 let lots_for_delta ~(instrument : instrument) ~(delta : float) : int =
   let multiplier = match instrument with Future f -> f.multiplier | _ -> 1 in
   if multiplier <= 0 || not (Float.is_finite delta) then 0
-  else Float.to_int (Float.round_up (Float.abs delta /. Float.of_int multiplier))
+  else
+    let lots = Float.round_nearest (Float.abs delta /. Float.of_int multiplier) in
+    Float.to_int (Float.min lots 1e9)
 
 (** Generate hedge signals from current portfolio state.
     Returns signals and updated state. *)
