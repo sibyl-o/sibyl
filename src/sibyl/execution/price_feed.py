@@ -49,10 +49,25 @@ def _bs_survival(spot: float, strike: float, tte_years: float, vol: float, r: fl
     return _normal_cdf(d2)
 
 
-# The three helpers below return PROBABILITIES, never prices. They carry no
-# floor and no ceiling. The venue's tick (1..99c) is a constraint on what can
-# be POSTED, and it is applied exactly once, in `_post_cents`, where the price
-# is posted. The two operations used to be conflated here as a [0.02, 0.98]
+def _is_price(value: float) -> bool:
+    """Is ``value`` a usable price level — finite and strictly positive?
+
+    ``value <= 0`` alone is not that test: ``nan <= 0`` is False, so a NaN
+    (a bar with no close) walks through a ``<= 0`` guard into ``math.log``.
+    """
+    return math.isfinite(value) and value > 0
+
+
+# The three helpers below return PROBABILITIES, never prices — or ``None``
+# when the inputs describe no event they can price (a spot, strike or bound
+# that is not a price; a horizon that is not a number). Never 0.5: a coin-flip
+# for a failed fetch is the degenerate answer that passes every partition
+# check — spot 0 used to send BOTH tails to 50c while every band refused, a
+# book summing to exactly 1.00 (#2309's shape in `event_ladder`).
+# They carry no floor and no ceiling. The venue's tick (1..99c) is a
+# constraint on what can be POSTED, and it is applied exactly once, in
+# `_post_cents`, where the price is posted. The two operations used to be
+# conflated here as a [0.02, 0.98]
 # clamp on the probability, and on a single binary contract that reads as a
 # harmless "a market never quotes certainty" — but the crypto event is a
 # PARTITION (one `less` tail, many `between` bands, one `greater` tail;
@@ -76,20 +91,27 @@ def _bs_prob(
     tte_years: float,
     vol: float,
     r: float = _DEFAULT_RISK_FREE,
-) -> float:
+) -> float | None:
     """Black-Scholes P(S_T > strike): the event a Kalshi ``greater`` tail settles.
 
     The venue's ``greater`` is STRICT — ``KXBTC-26SEP2115-T89299.99``
     (``floor_strike`` 89299.99) reads "is above 89299.99" / "$89,300 or
     above", and the strike_type vocabulary carries a separate
-    ``greater_or_equal`` — so at expiry the tail pays iff ``spot > strike``;
-    the point ``spot == strike`` belongs to the ``between`` band whose cap it
-    is. A bare probability: no floor, no ceiling (see `_post_cents`).
+    ``greater_or_equal`` — so for an exact settlement value the tail pays iff
+    ``spot > strike``; the point ``spot == strike`` belongs to the ``between``
+    band whose cap it is. A bare probability: no floor, no ceiling (see
+    `_post_cents`).
+
+    ``None`` when the inputs describe no price (see the note above): never
+    0.5. The ``tte_years <= 0`` branch is the venue's settlement rule stated
+    for an EXACT settlement value; `PaperPriceFeed` never reaches it — it
+    declines to price at close_time, because its spot is a Binance bar, not
+    the venue's ``expiration_value``.
     """
-    if strike <= 0 or spot <= 0:
-        return 0.5
+    if not (_is_price(spot) and _is_price(strike) and math.isfinite(tte_years)):
+        return None
     if tte_years <= 0:
-        # Expired: intrinsic. Strictly above, per the venue.
+        # Settled: the venue's rule for an exact value. Strictly above.
         return 1.0 if spot > strike else 0.0
     return _bs_survival(spot, strike, tte_years, vol, r)
 
@@ -100,23 +122,27 @@ def _bs_below_prob(
     tte_years: float,
     vol: float,
     r: float = _DEFAULT_RISK_FREE,
-) -> float:
+) -> float | None:
     """Black-Scholes P(S_T < strike): the event a Kalshi ``less`` tail settles.
 
     The venue's ``less`` is STRICT — ``KXBTC-26SEP2115-T70700`` (``cap_strike``
     70700) reads "is below 70700" / "$70,699.99 or below", and the vocabulary
     carries a separate ``less_or_equal``. While time remains, P(S < K) and
-    1 - P(S > K) are the same number (the model is continuous). At expiry,
-    with spot known exactly, they differ at the one point ``spot == strike``:
+    1 - P(S > K) are the same number (the model is continuous). For an exact
+    settlement value they differ at the one point ``spot == strike``:
     ``1 - _bs_prob`` paid there, and so did the ``between`` band whose floor
     is that same number (the tail and the first band SHARE their bound at
-    the venue: ``T70700`` cap 70700, ``B70750`` floor 70700), so the feed
-    priced both rungs at the money on one outcome. The band owns the point.
+    the venue: ``T70700`` cap 70700, ``B70750`` floor 70700), so a feed that
+    priced at expiry paid both rungs on one outcome. The band owns the point.
+
+    ``None`` when the inputs describe no price — never 0.5 — and the
+    ``tte_years <= 0`` branch is the venue's rule for an exact value, which
+    `PaperPriceFeed` never asks for (see `_bs_prob`).
     """
-    if strike <= 0 or spot <= 0:
-        return 0.5
+    if not (_is_price(spot) and _is_price(strike) and math.isfinite(tte_years)):
+        return None
     if tte_years <= 0:
-        # Expired: intrinsic. Strictly below, per the venue.
+        # Settled: the venue's rule for an exact value. Strictly below.
         return 1.0 if spot < strike else 0.0
     return 1.0 - _bs_survival(spot, strike, tte_years, vol, r)
 
@@ -153,14 +179,19 @@ def _bs_band_prob(
     probability in [0, 1] by construction (two survivals of one distribution,
     monotone in the strike).
 
-    ``None`` when the arguments do not describe a band — a non-positive bound
-    or ``floor >= cap`` — so the caller posts nothing rather than a number for
-    an event it cannot describe.
+    ``None`` when the arguments do not describe a band — a spot, bound or
+    horizon that is not a price / a number, or ``floor >= cap`` — so the
+    caller posts nothing rather than a number for an event it cannot
+    describe. The ``tte_years <= 0`` branch is the venue's rule for an exact
+    settlement value, which `PaperPriceFeed` never asks for (see `_bs_prob`).
     """
-    if spot <= 0 or floor <= 0 or cap <= 0 or floor >= cap:
+    if (
+        not (_is_price(spot) and _is_price(floor) and _is_price(cap) and math.isfinite(tte_years))
+        or floor >= cap
+    ):
         return None
     if tte_years <= 0:
-        # Expired: intrinsic. Inclusive at both bounds, per the venue.
+        # Settled: the venue's rule for an exact value. Inclusive at both bounds.
         return 1.0 if floor <= spot <= cap else 0.0
     return _bs_survival(spot, floor, tte_years, vol, r) - _bs_survival(spot, cap, tte_years, vol, r)
 
@@ -205,6 +236,9 @@ class PaperPriceFeed:
         # (IV + options-summaries) refresh tasks — without a strong reference
         # asyncio may GC a running task mid-flight.
         self._iv_tasks: set[asyncio.Task[None]] = set()
+        # contract_types this feed has already warned it cannot price — one
+        # WARNING per type per process, not one per rung per cycle.
+        self._warned_types: set[str] = set()
 
     async def refresh_assets(self, assets: list[str] | None = None) -> None:
         """Refresh spot data for specified assets regardless of contract list.
@@ -319,9 +353,22 @@ class PaperPriceFeed:
         # Get latest spot from price service
         prices = self._price_service.get_prices(asset, lookback_bars=1)
         if prices.empty:
+            logger.debug(
+                "Price feed refuses %s: no %s bars to read a spot from", contract_id, asset
+            )
             return
 
         spot = float(prices["close"].iloc[-1])
+        # The one spot guard on this path, BEFORE dispatch: a zero or failed
+        # close is not a price, and NaN is the one a `<= 0` test cannot see.
+        # Refused by inspection, not by crash — a NaN used to reach
+        # `round(nan * 100)` and raise into the per-contract except in
+        # `update()`, a traceback at debug per rung per cycle.
+        if not _is_price(spot):
+            logger.debug(
+                "Price feed refuses %s: %s spot %r is not a price", contract_id, asset, spot
+            )
+            return
 
         # Time to expiry, from the one crypto expiry contract
         # (domains/crypto/expiry.py). This used to rebuild the expiry as
@@ -331,6 +378,27 @@ class PaperPriceFeed:
         # an edge measured against a price the real market never showed.
         tte_days = time_to_expiry_days(metadata.extra, datetime.now(UTC))
         if tte_days is None:
+            logger.debug("Price feed refuses %s: settlement instant unknowable", contract_id)
+            return
+        # At or past close_time (`time_to_expiry_days` clamps at 0.0) the feed
+        # posts NOTHING. The venue has stopped trading, and an intrinsic
+        # computed from OUR spot is not a settlement: the spot is a Binance
+        # bar, the venue settles on its own index (`expiration_value`, #2296),
+        # and settlement is the settler's job from Kalshi's `result`
+        # (`settlement_poller`; `_settle_crypto_brackets` records a unanimous
+        # panel rejection of spot-at-expiry as a settlement source). Pricing
+        # here used to post the winner at 99 and each loser at the 1c tick —
+        # 140c on a 42-rung partition that pays 100, +40c risk-free to sell in
+        # paper — and at an off-grid spot (70799.995, between two bands'
+        # bounds; the venue prints on a 0.01 grid, our spot does not) paid no
+        # rung at all. The last price posted before close_time stands as the
+        # mark until the settler resolves the position.
+        if tte_days <= 0.0:
+            logger.debug(
+                "Price feed posts nothing for %s: at or past close_time — settlement is "
+                "the settler's job, not an intrinsic from our spot",
+                contract_id,
+            )
             return
         tte = tte_days / 365.25
 
@@ -351,11 +419,20 @@ class PaperPriceFeed:
         # point the tail shares with its neighbouring band, where the venue
         # pays the band (see `_bs_below_prob`).
         # Any other type (UNVERIFIED_GEOMETRY, "generic", one added later)
-        # names no settlement event this feed can price, so it posts NOTHING.
+        # names no settlement event this feed can price, so it posts NOTHING
+        # and WARNS, once per type: in production `parse()` resolves through
+        # the scanned-market cache and emits only the three types above or
+        # None, so a fourth reaching here is a parser regression, and a
+        # regression that darkens every crypto price must not be silent.
+        # Every refusal from the spot read down leaves a log line; a book
+        # that goes empty with zero signal is the failure mode, not a safe
+        # default. (The kalshi_live precedence skip and non-crypto routing
+        # above are not refusals and stay quiet on purpose.)
         # Until #2300 everything that was not price_below fell through to
         # P(S > strike): a between straddling spot posted ~49c against a true
         # ~2c, on 98.8% of the crypto ledger.
         contract_type = metadata.contract_type
+        prob: float | None
         if contract_type == "price_between":
             floor = _as_bound(metadata.extra.get("floor"))
             cap = _as_bound(metadata.extra.get("cap"))
@@ -372,14 +449,34 @@ class PaperPriceFeed:
                 )
                 return
         elif contract_type in ("price_above", "price_below"):
-            strike = metadata.extra.get("strike", 0)
-            if strike <= 0:
+            # Through `_as_bound`, as the band's bounds are: a raw
+            # ``extra["strike"]`` compared with ``<= 0`` raised TypeError on a
+            # string or None and let NaN through into ``math.log``.
+            strike = _as_bound(metadata.extra.get("strike"))
+            if strike is None:
+                logger.debug(
+                    "Price feed refuses %s: tail strike %r is not a number",
+                    contract_id,
+                    metadata.extra.get("strike"),
+                )
                 return
-            if contract_type == "price_below":
-                prob = _bs_below_prob(spot, strike, tte, vol)
-            else:
-                prob = _bs_prob(spot, strike, tte, vol)
+            tail = _bs_below_prob if contract_type == "price_below" else _bs_prob
+            prob = tail(spot, strike, tte, vol)
+            if prob is None:
+                logger.debug(
+                    "Price feed refuses %s: tail strike %s is not a price", contract_id, strike
+                )
+                return
         else:
+            if contract_type not in self._warned_types:
+                self._warned_types.add(contract_type)
+                logger.warning(
+                    "Price feed posts nothing for %s: contract_type %r names no settlement "
+                    "event this feed prices (price_above / price_below / price_between) — "
+                    "a parser regression lands here; warned once per type",
+                    contract_id,
+                    contract_type,
+                )
             return
 
         # The one and only clamp on this path — the venue's tick, applied to

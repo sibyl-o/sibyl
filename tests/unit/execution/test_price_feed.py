@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from unittest.mock import AsyncMock, MagicMock
 
@@ -27,18 +28,22 @@ pytestmark = pytest.mark.anyio
 _ONE_DAY_YEARS = 1.0 / 365.25
 _ONE_HOUR_YEARS = _ONE_DAY_YEARS / 24.0
 _BTC_VOL = 0.65  # the feed's _DEFAULT_VOL["BTC"]
+_ETH_VOL = 0.75  # the feed's _DEFAULT_VOL["ETH"]
 _RISK_FREE = 0.045  # the feed's _DEFAULT_RISK_FREE
+_FEED_LOGGER = "sibyl.execution.price_feed"
 
 
-def _survival(spot: float, strike: float, tte_years: float = _ONE_DAY_YEARS) -> float:
+def _survival(
+    spot: float, strike: float, tte_years: float = _ONE_DAY_YEARS, vol: float = _BTC_VOL
+) -> float:
     """Independent Black-Scholes P(S_T > strike), math.erfc only.
 
     Deliberately NOT `_bs_prob` from the module under test: an oracle that
     calls the code it checks cannot fail. A bare probability, like the feed's
     helpers: the venue tick is applied to the POSTED price, not here.
     """
-    d2 = (math.log(spot / strike) + (_RISK_FREE - 0.5 * _BTC_VOL**2) * tte_years) / (
-        _BTC_VOL * math.sqrt(tte_years)
+    d2 = (math.log(spot / strike) + (_RISK_FREE - 0.5 * vol**2) * tte_years) / (
+        vol * math.sqrt(tte_years)
     )
     return 0.5 * math.erfc(-d2 / math.sqrt(2.0))
 
@@ -92,25 +97,32 @@ def _venue_ladder(lo: float, hi: float, width: float, event: str = "KXBTC-26SEP2
     return markets
 
 
-def _oracle_prob(market: dict, spot: float, tte_years: float) -> float:
+def _oracle_prob(market: dict, spot: float, tte_years: float, vol: float = _BTC_VOL) -> float:
     """The independent oracle's probability for one venue rung."""
     if market["strike_type"] == "less":
-        return 1.0 - _survival(spot, market["cap_strike"], tte_years)
+        return 1.0 - _survival(spot, market["cap_strike"], tte_years, vol)
     if market["strike_type"] == "greater":
-        return _survival(spot, market["floor_strike"], tte_years)
-    return _survival(spot, market["floor_strike"], tte_years) - _survival(
-        spot, market["cap_strike"], tte_years
+        return _survival(spot, market["floor_strike"], tte_years, vol)
+    return _survival(spot, market["floor_strike"], tte_years, vol) - _survival(
+        spot, market["cap_strike"], tte_years, vol
     )
 
 
 async def _post_ladder(
-    monkeypatch, markets: list[dict], spot: float, tte_days: float
+    monkeypatch,
+    markets: list[dict],
+    spot: float,
+    tte_days: float,
+    *,
+    require_all: bool = True,
 ) -> dict[str, int]:
     """Drive the REAL feed path over a ladder; return {ticker: posted cents}.
 
     Every rung goes through `parse_from_market` (the production parser), the
     feed's dispatch on `contract_type`, the pricing helper and the posting
     clamp — nothing is computed in the test but the oracle it is compared to.
+    ``require_all=False`` returns whatever posted (possibly nothing) instead
+    of asserting that every rung did — for the inputs the feed must refuse.
     """
     parser = CryptoContractParser()
     metas = {m["ticker"]: parser.parse_from_market(m) for m in markets}
@@ -127,13 +139,14 @@ async def _post_ladder(
     feed = PaperPriceFeed(client, price_service, registry)
     await feed.update(list(metas))
     posted = {c.args[0]: c.args[1] for c in client.set_price.call_args_list}
-    assert set(posted) == set(metas), "every rung of the partition must post"
+    if require_all:
+        assert set(posted) == set(metas), "every rung of the partition must post"
     return posted
 
 
 def _make_metadata(
     asset: str = "BTC",
-    strike: int = 95000,
+    strike: object = 95000,
     contract_type: str = "price_above",
     expiry_year: int = 2027,
     expiry_month: int = 6,
@@ -214,6 +227,30 @@ class TestBsProb:
             0.0, abs=1e-12
         )
 
+    @pytest.mark.parametrize(
+        ("spot", "strike", "tte"),
+        [
+            pytest.param(0.0, 95000.0, _ONE_DAY_YEARS, id="spot-zero"),
+            pytest.param(-1.0, 95000.0, _ONE_DAY_YEARS, id="spot-negative"),
+            pytest.param(math.nan, 95000.0, _ONE_DAY_YEARS, id="spot-nan"),
+            pytest.param(math.inf, 95000.0, _ONE_DAY_YEARS, id="spot-inf"),
+            pytest.param(95000.0, 0.0, _ONE_DAY_YEARS, id="strike-zero"),
+            pytest.param(95000.0, math.nan, _ONE_DAY_YEARS, id="strike-nan"),
+            pytest.param(95000.0, 90000.0, math.nan, id="tte-nan"),
+            pytest.param(0.0, 95000.0, 0.0, id="spot-zero-at-expiry"),
+        ],
+    )
+    def test_degenerate_input_is_none_not_a_coin_flip(self, spot, strike, tte):
+        """An input that describes no price gets no probability.
+
+        Two readings, one input (spot 0 — a failed fetch): ``0.5`` (the
+        pre-fix answer, a coin-flip that posts 50c on BOTH tails and sums the
+        partition to exactly 1.00 — #2309's shape) or ``None`` (refuse, as
+        `_bs_band_prob` already did). NaN is the sharper case: ``nan <= 0`` is
+        False, so a ``<= 0`` guard lets it through to ``math.log``.
+        """
+        assert _bs_prob(spot, strike, tte, _BTC_VOL) is None
+
 
 class TestBsBelowProb:
     """`_bs_below_prob` is P(S < strike): the event a Kalshi `less` tail settles."""
@@ -222,6 +259,21 @@ class TestBsBelowProb:
         prob = _bs_below_prob(95000.0, 90000.0, _ONE_DAY_YEARS, _BTC_VOL)
         assert prob == pytest.approx(1.0 - _survival(95000.0, 90000.0), abs=1e-12)
         assert round(prob * 100) == 6
+
+    @pytest.mark.parametrize(
+        ("spot", "strike", "tte"),
+        [
+            pytest.param(0.0, 90000.0, _ONE_DAY_YEARS, id="spot-zero"),
+            pytest.param(math.nan, 90000.0, _ONE_DAY_YEARS, id="spot-nan"),
+            pytest.param(95000.0, -90000.0, _ONE_DAY_YEARS, id="strike-negative"),
+            pytest.param(95000.0, math.inf, _ONE_DAY_YEARS, id="strike-inf"),
+            pytest.param(95000.0, 90000.0, math.nan, id="tte-nan"),
+            pytest.param(math.nan, 90000.0, 0.0, id="spot-nan-at-expiry"),
+        ],
+    )
+    def test_degenerate_input_is_none_not_a_coin_flip(self, spot, strike, tte):
+        """Same contract as `_bs_prob`: refuse, never 0.5 (see TestBsProb)."""
+        assert _bs_below_prob(spot, strike, tte, _BTC_VOL) is None
 
     def test_zero_tte_is_strictly_below(self):
         """At expiry the tail pays iff spot < strike — never AT the strike.
@@ -345,10 +397,17 @@ class TestBsBandProb:
             pytest.param(100000.0, 0.0, 101000.0, id="floor-zero"),
             pytest.param(100000.0, 101000.0, -1.0, id="cap-negative"),
             pytest.param(0.0, 101000.0, 105000.0, id="spot-zero"),
+            pytest.param(math.nan, 101000.0, 105000.0, id="spot-nan"),
+            pytest.param(math.inf, 101000.0, 105000.0, id="spot-inf"),
+            pytest.param(100000.0, math.nan, 105000.0, id="floor-nan"),
+            pytest.param(100000.0, 101000.0, math.inf, id="cap-inf"),
         ],
     )
     def test_not_a_band_is_none(self, spot, floor, cap):
         assert _bs_band_prob(spot, floor, cap, _ONE_DAY_YEARS, _BTC_VOL) is None
+
+    def test_a_nan_horizon_is_none(self):
+        assert _bs_band_prob(100000.0, 101000.0, 105000.0, math.nan, _BTC_VOL) is None
 
 
 class TestModelInitPriceContext:
@@ -501,6 +560,121 @@ class TestPaperPriceFeed:
         await feed.update(["KXBTC-test"])
 
         client.set_price.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "spot",
+        [
+            pytest.param(0.0, id="zero"),
+            pytest.param(-1.0, id="negative"),
+            pytest.param(math.nan, id="nan"),
+            pytest.param(math.inf, id="inf"),
+        ],
+    )
+    async def test_degenerate_spot_posts_nothing_on_any_rung(self, monkeypatch, caplog, spot):
+        """A spot that is not a price gets no book — not a coin-flip book.
+
+        Two readings, one input (spot 0.0 from a failed fetch), on the 42-rung
+        BTC ladder: the pre-fix helpers return 0.5 for the tails and None for
+        the bands, so the feed posts EXACTLY two rungs at 50c — a partition
+        summing to 1.00 that passes every mass check while being certainly
+        wrong (#2309's shape in a sibling module). The fix posts nothing and
+        says why at debug. NaN is the input a ``spot <= 0`` guard cannot see:
+        ``nan <= 0`` is False.
+        """
+        caplog.set_level(logging.DEBUG, logger=_FEED_LOGGER)
+        ladder = _venue_ladder(lo=95_000.0, hi=105_000.0, width=250.0)
+        posted = await _post_ladder(monkeypatch, ladder, spot, 1.0 / 24.0, require_all=False)
+        assert posted == {}, f"the feed posted a book for spot {spot!r}: {posted}"
+        assert any("refuses" in r.message and "spot" in r.message for r in caplog.records)
+
+    @pytest.mark.parametrize("spot", [0.0, math.nan])
+    async def test_degenerate_spot_is_refused_by_inspection_not_by_crash(
+        self, setup, monkeypatch, spot
+    ):
+        """`_update_one` RETURNS on a bad spot; it does not raise into the
+        per-contract ``except`` in `update()`.
+
+        On the pre-fix path a NaN spot reached ``round(nan * 100)`` and raised
+        ``ValueError`` — swallowed by `update()`, so the pass survived, but
+        as a traceback at debug per contract per cycle, not as a refusal. The
+        input that separates the two readings is the direct call.
+        """
+        feed, client, price_service, registry = setup
+        monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
+        registry.parse_contract.return_value = _make_metadata(strike=90000)
+        price_service.get_prices.return_value = _make_price_df(spot)
+
+        feed._update_one("KXBTC-test")  # must not raise
+
+        client.set_price.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "strike",
+        [
+            pytest.param("abc", id="string"),
+            pytest.param(None, id="none"),
+            pytest.param(math.nan, id="nan"),
+            pytest.param(math.inf, id="inf"),
+            pytest.param(0, id="zero"),
+            pytest.param(-90000, id="negative"),
+        ],
+    )
+    @pytest.mark.parametrize("contract_type", ["price_above", "price_below"])
+    async def test_tail_strike_that_is_not_a_price_is_refused_without_raising(
+        self, setup, monkeypatch, caplog, strike, contract_type
+    ):
+        """The tail path routes its strike through `_as_bound`, like the band.
+
+        Pre-fix the tail read ``extra["strike"]`` raw: a string or None raised
+        ``TypeError`` on ``strike <= 0`` and NaN passed that guard into
+        ``math.log`` — both refused by crash, not by inspection — and a zero
+        strike returned silently. Now every one of them returns, posts nothing,
+        and leaves one debug line.
+        """
+        caplog.set_level(logging.DEBUG, logger=_FEED_LOGGER)
+        feed, client, price_service, registry = setup
+        monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
+        registry.parse_contract.return_value = _make_metadata(
+            strike=strike, contract_type=contract_type
+        )
+        price_service.get_prices.return_value = _make_price_df(95000.0)
+
+        feed._update_one("KXBTC-test")  # must not raise
+
+        client.set_price.assert_not_called()
+        assert any("refuses" in r.message and "strike" in r.message for r in caplog.records), [
+            r.message for r in caplog.records
+        ]
+
+    async def test_unrecognised_contract_type_posts_nothing_and_warns_once(
+        self, setup, monkeypatch, caplog
+    ):
+        """A type that names no settlement event is a WARNING, once per type.
+
+        Pre-fix the ``else: return`` logged nothing: a parser regression that
+        stopped emitting ``price_*`` types would have turned all crypto pricing
+        dark with zero signal. One warning per type per feed — a 42-rung ladder
+        every cycle must not be 42 warnings every cycle.
+        """
+        caplog.set_level(logging.DEBUG, logger=_FEED_LOGGER)
+        feed, client, price_service, registry = setup
+        monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
+        registry.parse_contract.side_effect = [
+            _make_metadata(contract_type="generic"),
+            _make_metadata(contract_type="generic"),
+            _make_metadata(contract_type=UNVERIFIED_GEOMETRY),
+        ]
+        price_service.get_prices.return_value = _make_price_df(95000.0)
+
+        await feed.update(["KXBTC-a", "KXBTC-b", "KXBTC-c"])
+
+        client.set_price.assert_not_called()
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert [("generic" in r.message, UNVERIFIED_GEOMETRY in r.message) for r in warnings] == [
+            (True, False),
+            (False, True),
+        ], [r.message for r in warnings]
+        assert "KXBTC-a" in warnings[0].message
 
     async def test_handles_multiple_contracts(self, setup):
         feed, client, price_service, registry = setup
@@ -808,8 +982,11 @@ class TestBetweenBandPricing:
             pytest.param(69700.0, 69700.0, id="zero-width"),
         ],
     )
-    async def test_band_with_unusable_bounds_posts_nothing(self, setup, floor, cap):
-        """Refuse, do not fall back to a tail price at the label."""
+    async def test_band_with_unusable_bounds_posts_nothing(self, setup, caplog, floor, cap):
+        """Refuse, do not fall back to a tail price at the label — and say so
+        at debug, so a parser that stopped filling ``floor``/``cap`` is
+        visible in the log rather than as a silently empty book."""
+        caplog.set_level(logging.DEBUG, logger=_FEED_LOGGER)
         feed, client, price_service, registry = setup
         registry.parse_contract.return_value = _venue_between(self.REAL_TICKER, floor, cap)
         price_service.get_prices.return_value = _make_price_df(69750.0)
@@ -817,6 +994,9 @@ class TestBetweenBandPricing:
         await feed.update([self.REAL_TICKER])
 
         client.set_price.assert_not_called()
+        assert any(
+            "refuses" in r.message and self.REAL_TICKER in r.message for r in caplog.records
+        ), [r.message for r in caplog.records]
 
 
 class TestLadderPartition:
@@ -884,23 +1064,61 @@ class TestLadderPartition:
         }
         assert mismatched == {}, f"(posted, expected) per rung: {mismatched}"
 
+    async def test_the_expired_ladder_posts_no_book(self, monkeypatch, ladder):
+        """At close_time the feed posts NOTHING — no winner, no losers.
+
+        Two readings, one ladder at tte 0 with spot 100,000 ON the floor of
+        ``B100125`` [100000, 100249.99] (inclusive, so that band is the
+        winner). Intrinsic from our own spot (the pre-fix path, measured
+        2026-09-21): the winner posts 99 and each of the 41 losers posts 1
+        (the tick floors 0.0 to 1c), so a partition that pays 100 posts 140c —
+        selling the whole book is +40c risk-free in paper, manufactured one
+        tick at a time, the same mechanism round 1 was rejected for at 1.57.
+        No book (this path): the venue stops trading at close_time and the
+        settlement is the settler's job from Kalshi's own ``result``
+        (`settlement_poller`, `_settle_crypto_brackets` — which records a
+        unanimous panel rejection of spot-at-expiry as a settlement source).
+        Every loser is pinned here, not just the winner: the assertion is on
+        the whole book.
+        """
+        posted = await _post_ladder(monkeypatch, ladder, self.SPOT, 0.0, require_all=False)
+        assert posted == {}, (
+            f"the feed posted {len(posted)} rungs summing to {sum(posted.values())}c "
+            f"for an event past its close_time"
+        )
+
+    async def test_one_second_before_close_the_ladder_still_posts(self, monkeypatch, ladder):
+        """The expiry refusal is a boundary, not a blanket: one second out the
+        continuous model has all but decided the event and every rung posts —
+        the containing band at 99c and the rest at the 1c tick. Spot 100,125
+        is the band's CENTRE, not its floor: ON a bound the continuous model
+        splits the point 50/50 between neighbours (`TestExpiryBoundary`)."""
+        posted = await _post_ladder(monkeypatch, ladder, 100_125.0, 1.0 / 86400.0)
+        assert len(posted) == 42
+        assert posted["KXBTC-26SEP2115-B100125"] == 99
+        assert sum(1 for cents in posted.values() if cents == 1) == 41
+
 
 class TestExpiryBoundary:
-    """At expiry, with spot known exactly, every settlement value pays exactly
-    one rung — including the values that sit ON a bound.
+    """At close_time the feed posts nothing, whatever the spot — on a bound,
+    inside a band, or OFF the venue's 0.01 settlement grid.
 
     The rungs are the venue's own (bottom of ``KXBTC-26SEP2115``, 2026-09-21):
     ``T70700`` `less` cap 70700; ``B70750`` [70700, 70799.99]; ``B70850``
     [70800, 70899.99]; and a `greater` tail whose floor is the last cap. The
-    tail and the band SHARE 70700. The venue reads the tail as "is below
-    70700" / "$70,699.99 or below" and the band as "between 70700-70799.99",
-    and settled ``KXXRP-26SEP2008-B1.3899500`` [1.38, 1.3999] YES at exactly
-    1.3800 — the shared point belongs to the band.
+    venue's geometry (strict tails, inclusive band, the shared point pays the
+    band — settled ``KXXRP-26SEP2008-B1.3899500`` [1.38, 1.3999] YES at
+    exactly 1.3800) is pinned on the helpers (`TestBsBelowProb`,
+    `TestBsBandProb`), which state the settlement rule for an EXACT
+    settlement value. The feed never has one: its spot is a Binance bar, not
+    the venue's ``expiration_value``, so at close_time it declines to price.
 
-    Two wrong readings, one input, spot == 70700.00: a `less` tail priced as
-    `1 - P(S > cap)` (the pre-fix path, which pays at spot <= cap) posts 99
-    for BOTH ``T70700`` and ``B70750``; a band made ``floor < spot`` (the
-    proposed fix, refuted by the record above) posts 99 for NEITHER.
+    Two readings, one input. Spot 70799.995 — between ``B70750``'s cap
+    70799.99 and ``B70850``'s floor 70800, a value the venue cannot settle at
+    (it prints on a 0.01 grid) but this feed's real-valued spot can land on:
+    the intrinsic path (pre-fix) pays NO rung and posts 1c on every one, a
+    book of certain losers with no winner, 4c for a partition that pays 100;
+    the refusal (this path) posts nothing at all.
     """
 
     LADDER = [
@@ -921,22 +1139,108 @@ class TestExpiryBoundary:
     ]
 
     @pytest.mark.parametrize(
-        ("spot", "pays"),
+        "spot",
         [
-            pytest.param(70699.99, "KXBTC-26SEP2115-T70700", id="one-tick-under-the-shared-bound"),
-            pytest.param(70700.00, "KXBTC-26SEP2115-B70750", id="ON-the-tail-band-bound"),
-            pytest.param(70750.00, "KXBTC-26SEP2115-B70750", id="inside-a-band"),
-            pytest.param(70799.99, "KXBTC-26SEP2115-B70750", id="ON-a-band-cap"),
-            pytest.param(70800.00, "KXBTC-26SEP2115-B70850", id="ON-a-band-floor"),
-            pytest.param(70899.99, "KXBTC-26SEP2115-B70850", id="ON-the-band-greater-bound"),
-            pytest.param(
-                70900.00, "KXBTC-26SEP2115-T70899.99", id="one-tick-over-the-shared-bound"
-            ),
+            pytest.param(70699.99, id="one-tick-under-the-shared-bound"),
+            pytest.param(70700.00, id="ON-the-tail-band-bound"),
+            pytest.param(70750.00, id="inside-a-band"),
+            pytest.param(70799.99, id="ON-a-band-cap"),
+            pytest.param(70799.995, id="OFF-the-grid-between-two-bands"),
+            pytest.param(70800.00, id="ON-a-band-floor"),
+            pytest.param(70899.99, id="ON-the-band-greater-bound"),
+            pytest.param(70900.00, id="one-tick-over-the-shared-bound"),
         ],
     )
-    async def test_exactly_one_rung_pays(self, monkeypatch, spot, pays):
-        posted = await _post_ladder(monkeypatch, self.LADDER, spot, tte_days=0.0)
+    async def test_nothing_posts_at_close_time(self, monkeypatch, caplog, spot):
+        caplog.set_level(logging.DEBUG, logger=_FEED_LOGGER)
+        posted = await _post_ladder(monkeypatch, self.LADDER, spot, 0.0, require_all=False)
 
-        winners = {ticker for ticker, cents in posted.items() if cents == 99}
-        assert winners == {pays}, f"at spot {spot} the feed paid {sorted(winners)}"
-        assert all(cents == 1 for t, cents in posted.items() if t != pays), posted
+        assert posted == {}, f"at spot {spot} past close_time the feed posted {posted}"
+        assert any("close_time" in r.message for r in caplog.records), [
+            r.message for r in caplog.records
+        ]
+
+    def test_the_off_grid_spot_is_the_seam_the_intrinsic_path_falls_through(self):
+        """The control for the off-grid case, on the helpers: between two
+        bands' bounds a real-valued spot satisfies NEITHER band — the seam a
+        feed that priced at expiry from its own spot would fall through.
+        (The tail-band seams are watertight because they SHARE a bound.) The
+        feed avoids this by not pricing at close_time, not by patching it."""
+        assert _bs_band_prob(70799.995, 70700.0, 70799.99, 0.0, _BTC_VOL) == 0.0
+        assert _bs_band_prob(70799.995, 70800.0, 70899.99, 0.0, _BTC_VOL) == 0.0
+
+    async def test_on_the_shared_bound_one_second_out_the_model_splits_the_point(self, monkeypatch):
+        """Just BEFORE close_time the feed still prices, and at spot 70700.00
+        — the bound ``T70700`` (cap) and ``B70750`` (floor) share — one
+        second out the continuous model gives each ~0.5: it cannot say strict
+        vs inclusive (the point has no mass), so the book is 50 + 50 + 1 + 1.
+        That is why the venue's rule for the point is stated on the helpers
+        and never needed on this path: the feed does not price AT close."""
+        posted = await _post_ladder(monkeypatch, self.LADDER, 70700.0, 1.0 / 86400.0)
+        assert posted["KXBTC-26SEP2115-B70750"] == 50
+        assert posted["KXBTC-26SEP2115-T70700"] == 50
+        assert posted["KXBTC-26SEP2115-B70850"] == 1
+        assert posted["KXBTC-26SEP2115-T70899.99"] == 1
+
+
+class TestVolByAsset:
+    """Each asset is priced at ITS vol — a mutation no ladder test can see.
+
+    A partition's posted sum is vol-invariant by construction: any sigma
+    yields a distribution whose rungs sum to 1, so `TestLadderPartition`
+    cannot tell ``vol = _DEFAULT_VOL.get(asset, 0.65)`` from ``vol = 0.65``,
+    and every feed fixture that pins a VALUE is BTC, where the two coincide
+    (the one ETH fixture above asserts only a call count). This is the
+    ETH ladder the venue lists — ``KXETH-26SEP2117`` read 2026-09-21: `less`
+    cap 1790, 38 `between` bands of width 40 (``1790-1829.99`` ...), `greater`
+    floor 3309.99, 40 rungs — priced one hour out with spot 2,545 (five
+    dollars under the bound ``B2530`` [2510, 2549.99] shares with ``B2570``,
+    asymmetric on purpose).
+
+    Two readings, one ladder. ETH at its own vol 0.75: ``B2530`` posts 56c.
+    ETH at BTC's 0.65: ``B2530`` posts 59c, and three rungs differ at the
+    tick — while BOTH books sum to 136c, which is the whole point.
+    """
+
+    SPOT = 2_545.0
+    TTE_DAYS = 1.0 / 24.0
+    ATM = "KXETH-26SEP2117-B2530"
+
+    @pytest.fixture
+    def ladder(self) -> list[dict]:
+        markets = _venue_ladder(lo=1_790.0, hi=3_310.0, width=40.0, event="KXETH-26SEP2117")
+        assert len(markets) == 40
+        atm = next(m for m in markets if m["ticker"] == self.ATM)
+        assert (atm["floor_strike"], atm["cap_strike"]) == (2_510.0, 2_549.99)
+        return markets
+
+    def test_the_two_vols_are_told_apart_at_the_tick_but_not_by_the_sum(self, ladder):
+        """Guard on the fixture, from the oracle alone: the ATM band separates
+        the vols by three ticks; the sums do not separate them at all."""
+        at_eth = {
+            m["ticker"]: _tick(_oracle_prob(m, self.SPOT, _ONE_HOUR_YEARS, _ETH_VOL))
+            for m in ladder
+        }
+        at_btc = {
+            m["ticker"]: _tick(_oracle_prob(m, self.SPOT, _ONE_HOUR_YEARS, _BTC_VOL))
+            for m in ladder
+        }
+        assert (at_eth[self.ATM], at_btc[self.ATM]) == (56, 59)
+        assert sum(1 for t in at_eth if at_eth[t] != at_btc[t]) == 3
+        assert sum(at_eth.values()) == sum(at_btc.values()) == 136
+
+    async def test_eth_is_priced_at_eth_vol(self, monkeypatch, ladder):
+        posted = await _post_ladder(monkeypatch, ladder, self.SPOT, self.TTE_DAYS)
+
+        assert posted[self.ATM] == 56, (
+            f"ETH's ATM band posted {posted[self.ATM]}c (59c is BTC's vol)"
+        )
+        mismatched = {
+            m["ticker"]: (
+                posted[m["ticker"]],
+                _tick(_oracle_prob(m, self.SPOT, _ONE_HOUR_YEARS, _ETH_VOL)),
+            )
+            for m in ladder
+            if posted[m["ticker"]] != _tick(_oracle_prob(m, self.SPOT, _ONE_HOUR_YEARS, _ETH_VOL))
+        }
+        assert mismatched == {}, f"(posted, expected at vol {_ETH_VOL}) per rung: {mismatched}"
