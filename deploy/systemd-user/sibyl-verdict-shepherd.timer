@@ -3,7 +3,9 @@ Description=Sibyl RSI verdict shepherd timer
 
 [Timer]
 # House 15-minute cadence (sibyl-anomaly-triage.timer et al.).
-OnCalendar=*:0/15
+# UTC because this is a CADENCE, not a wall-clock rule: a host-local spec
+# skips the hour DST repeats (60 min with no run, measured in #2117).
+OnCalendar=*:0/15 UTC
 # Deliberately NO Persistent=true: a missed fire (box asleep/rebooted) is
 # caught by the very next scheduled tick 15 minutes later — the store's
 # single-runner lock (T10a step 0) already makes ticks idempotent, so there is

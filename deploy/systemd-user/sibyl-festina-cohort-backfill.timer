@@ -2,7 +2,7 @@
 Description=Sibyl Festina source-stats backfill on cohort maturation timer
 
 [Timer]
-OnCalendar=daily
+OnCalendar=*-*-* 00:00:00 America/New_York
 Persistent=true
 Unit=sibyl-festina-cohort-backfill.service
 

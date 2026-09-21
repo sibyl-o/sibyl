@@ -103,6 +103,7 @@ over-events CI so the CI machinery is the single shared implementation.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -231,49 +232,198 @@ def _to_bool(v: Any) -> bool | None:
     return None if v is None else bool(v)
 
 
+# A partition's cells must total 1. The tolerance absorbs 1-cent rounding on an implied
+# probability ladder and float noise, and nothing else: a forecast that misses by more
+# than this is not a distribution, whatever its shape.
+_MASS_TOLERANCE = 0.02
+
+
 def unify_legs_to_exceedance(
     legs: list[dict[str, Any]],
 ) -> list[WeatherLeg] | None:
-    """Convert raw contract legs (mixed ``T``/``B``) to ascending exceedance legs.
+    """Convert a Kalshi weather event's legs into an ascending exceedance ladder.
 
-    Each input leg dict carries ``threshold`` (float), ``direction`` (``"T"`` ⇒
-    ``≥ t`` exceedance, ``"B"`` ⇒ ``< t`` CDF), ``predicted_prob`` (the contract's
-    own YES probability), and ``outcome`` (did THIS contract settle YES, or None).
+    A Kalshi weather event is a PARTITION, not a threshold ladder. Fetched from the venue
+    2026-09-18, ``KXHIGHCHI-26SEP18`` in full::
 
-    Returns the legs in ascending-threshold order with each converted to
-    exceedance form, collapsing duplicate thresholds (one ``T`` and one ``B`` at
-    the same strike) by averaging the exceedance probability — but only if their
-    settled outcomes AGREE; a conflict means inconsistent settlement data, so the
-    whole event is rejected (``None``). ``None`` is also returned on a missing
-    threshold/prob (defensive — the gate would reject anyway).
+        T70     less     cap=70     "is less than 70 degrees"
+        B70.5   between  [70, 71]   "is between 70-71 degrees"
+        B72.5   between  [72, 73]
+        B74.5   between  [74, 75]
+        B76.5   between  [76, 77]
+        T77     greater  floor=77   "is greater than 77 degrees"
+
+    The intervals step by TWO and are disjoint, so over integer temperatures the event is
+    exhaustive and mutually exclusive — ``{<=69} {70,71} {72,73} {74,75} {76,77} {>=78}``
+    — and exactly one leg settles YES. It is the same object as a crypto scalar bracket.
+
+    THIS FUNCTION PREVIOUSLY ASSUMED A THRESHOLD LADDER: ``T`` meant ``Y >= t`` and ``B``
+    meant ``Y < t``, read off the ticker letter. Both are false. ``T`` is the ``less``
+    tail at the bottom of the ladder and the ``greater`` tail at the top, so the letter
+    carries no direction at all; ``B`` is an interval, which is a probability MASS and has
+    no single exceedance.
+
+    The consequence was not a rounding error. For a CORRECT and confident 95F forecast on
+    the ladder above, the old reading produced ``[0.0, 1.0, 1.0, 1.0, 1.0, 1.0]`` — an
+    exceedance curve that RISES with the threshold. CRPS was being integrated over
+    something that is not a distribution. Measured against the venue's own determinations,
+    the ticker-letter reading agreed 48.0% of the time; the geometry below agrees 85.3%,
+    and 99.3% once the observation is more than 2F from a flip point.
+
+    Geometry is read from LADDER POSITION, which is derivable and was verified against
+    every real event in the ledger (216 of 216 complete events have the two ``T`` tails
+    bracketing the ``B`` intervals; not one has the threshold-ladder arrangement):
+
+      * a ``T`` strictly below every ``B``  -> the ``less`` bottom tail   (YES iff Y < t)
+      * a ``T`` strictly above every ``B``  -> the ``greater`` top tail   (YES iff Y > t)
+      * ``B{x}.5``                          -> the interval ``[x, x+1]``
+
+    A ``T`` that is neither above nor below all the intervals cannot be placed, and an
+    event with no intervals cannot place its tails at all. Both return ``None``. That is
+    deliberate: an unplaceable leg is undecidable, and guessing its direction is exactly
+    the defect this rewrite removes.
+
+    ``P(Y >= t)`` is then the sum of the masses whose support lies entirely at or above
+    ``t``. Thresholds are the interval floors plus the top tail's first integer, so the
+    ladder lands on the boundaries the partition actually has.
+
+    Returns ``None`` — rejecting the whole event — when the geometry cannot be
+    established, when a threshold or probability is missing, or when more than one leg
+    settled YES (a partition has exactly one winner; two is incoherent settlement data).
     """
-    by_threshold: dict[float, list[WeatherLeg]] = {}
+    parsed: list[tuple[float, str, float, bool | None]] = []
     for leg in legs:
         thr = leg.get("threshold")
         prob = leg.get("predicted_prob")
         if thr is None or prob is None:
             return None
-        direction = str(leg.get("direction") or "T").upper()
-        outcome = _to_bool(leg.get("outcome"))
-        if direction == "B":
-            exc_prob = 1.0 - float(prob)
-            exc_out = None if outcome is None else (not outcome)
-        else:
-            exc_prob = float(prob)
-            exc_out = outcome
-        by_threshold.setdefault(float(thr), []).append(WeatherLeg(float(thr), exc_prob, exc_out))
+        # No `or "T"` default. A missing direction is undecidable, and defaulting it is
+        # the same guess — "assume at-or-above" — that inverted every bottom tail. An
+        # unrecognised letter is rejected too: this PR's own parser can emit venue
+        # `strike_type` values ("less"/"greater"/"between"), and silently filing those as
+        # tails would be the letter bug wearing the venue's vocabulary.
+        raw_direction = leg.get("direction")
+        if raw_direction is None:
+            return None
+        letter = str(raw_direction).upper()
+        if letter not in ("T", "B"):
+            return None
+        thr_f, prob_f = float(thr), float(prob)
+        # NaN and the infinities are not thresholds or probabilities. Without this they
+        # reach `math.floor` (which RAISES on NaN, killing the whole scoreboard batch) or
+        # slip through every placement comparison, since each one is False for NaN.
+        if not (math.isfinite(thr_f) and math.isfinite(prob_f)):
+            return None
+        parsed.append((thr_f, letter, prob_f, _to_bool(leg.get("outcome"))))
 
-    unified: list[WeatherLeg] = []
-    for thr in sorted(by_threshold):
-        group = by_threshold[thr]
-        outs = {g.exceedance_outcome for g in group}
-        # Settled outcomes at the same threshold must agree (one underlying truth).
-        settled = {o for o in outs if o is not None}
-        if len(settled) > 1:
-            return None  # conflicting settlement at one strike — incoherent event
-        merged_out = next(iter(settled)) if settled else None
-        merged_prob = float(np.mean([g.exceedance_prob for g in group]))
-        unified.append(WeatherLeg(thr, merged_prob, merged_out))
+    intervals = [(t, p, o) for t, letter, p, o in parsed if letter == "B"]
+    tails = [(t, p, o) for t, letter, p, o in parsed if letter != "B"]
+    if not intervals:
+        # With no intervals there is nothing to place the tails against.
+        return None
+
+    b_lo = min(t for t, _p, _o in intervals)
+    b_hi = max(t for t, _p, _o in intervals)
+
+    less_tail: tuple[float, float, bool | None] | None = None
+    greater_tail: tuple[float, float, bool | None] | None = None
+    for t, p, o in tails:
+        if t < b_lo:
+            if less_tail is not None:
+                return None  # two bottom tails is not a ladder we can read
+            less_tail = (t, p, o)
+        elif t > b_hi:
+            if greater_tail is not None:
+                return None
+            greater_tail = (t, p, o)
+        else:
+            return None  # a T inside the interval range cannot be placed
+
+    # Each `B{x}.5` covers [floor(x), floor(x) + 1]. Sorted by floor, ascending.
+    brackets = sorted(((math.floor(t), p, o) for t, p, o in intervals), key=lambda x: x[0])
+    floors = [f for f, _p, _o in brackets]
+    if len(set(floors)) != len(floors):
+        return None  # duplicate interval floors — incoherent event
+
+    # The cells must be CONTIGUOUS at the venue's 2-degree pitch. Two separate things
+    # depend on it and neither is obvious:
+    #
+    #  * A gap means a cell is simply absent, and `_mass_at_or_above` then sums as if the
+    #    ladder were continuous — the missing cell's temperatures are scored as though
+    #    they could not occur. The mass check above does NOT catch this: a model that
+    #    skips a cell can still emit masses totalling 1.
+    #  * `_exceeded` compares the winning bracket's FLOOR against each threshold, which is
+    #    exact only while the winner's own CAP is never itself a threshold. At a 2-degree
+    #    pitch the next floor is `f + 2 > f + 1`, so the cap is never emitted. At a
+    #    1-degree pitch it would be, and a realization at the cap would read as NOT
+    #    exceeded — a wrong answer with no symptom.
+    if any(b - a != 2 for a, b in zip(floors, floors[1:], strict=False)):
+        return None
+
+    # Exactly one leg settles YES in a partition.
+    winners: list[tuple[str, float]] = []
+    if less_tail is not None and less_tail[2]:
+        winners.append(("less", less_tail[0]))
+    for f, _p, o in brackets:
+        if o:
+            winners.append(("bracket", float(f)))
+    if greater_tail is not None and greater_tail[2]:
+        winners.append(("greater", greater_tail[0]))
+    if len(winners) > 1:
+        return None  # more than one leg settled YES — incoherent settlement data
+    winner = winners[0] if winners else None
+
+    # The cells of a partition must carry a total mass of 1: exactly one settles YES, so
+    # a coherent forecast's per-cell probabilities sum to one. Measured on the production
+    # ledger 2026-09-18, across all 315 settled weather_v2 events, they do NOT:
+    #
+    #     min 1.602   p10 2.112   MEDIAN 3.459   p90 3.753   max 4.600
+    #     within 0.02 of 1.0:  0 / 315
+    #
+    # (Converting with the `side` column makes it worse, median 3.710, so this is not the
+    # P(bet side)-vs-P(YES) defect — the model simply emits independent per-contract
+    # marginals and never normalises them across the event.)
+    #
+    # Without this check the construction below is arithmetically fine and returns
+    # `P(Y >= t) > 1` — 302 of those 315 events did. CRPS over a non-distribution is the
+    # same class of number as the one this rewrite exists to retire, so the event is
+    # REFUSED rather than normalised. Normalising would silently rescale a forecast the
+    # model never made and hand back a plausible figure with nothing behind it.
+    total_mass = sum(p for _f, p, _o in brackets)
+    if less_tail is not None:
+        total_mass += less_tail[1]
+    if greater_tail is not None:
+        total_mass += greater_tail[1]
+    if not math.isclose(total_mass, 1.0, abs_tol=_MASS_TOLERANCE):
+        return None
+
+    # The top tail must sit exactly one pitch above the last cell, for the same reason:
+    # it is the cut that makes the partition exhaustive, and anything else leaves a hole
+    # or an overlap that `_exceeded` cannot resolve.
+    top_threshold = math.floor(greater_tail[0]) + 1 if greater_tail is not None else None
+    if top_threshold is not None and top_threshold != floors[-1] + 2:
+        return None
+    thresholds: list[float] = [float(f) for f in floors]
+    if top_threshold is not None:
+        thresholds.append(float(top_threshold))
+
+    def _mass_at_or_above(t: float) -> float:
+        total = sum(p for f, p, _o in brackets if f >= t)
+        if greater_tail is not None and top_threshold is not None and top_threshold >= t:
+            total += greater_tail[1]
+        return total
+
+    def _exceeded(t: float) -> bool | None:
+        if winner is None:
+            return None
+        kind, value = winner
+        if kind == "less":
+            return False  # the high was below the whole ladder
+        if kind == "greater":
+            return True  # the high was above the whole ladder
+        return value >= t  # the winning bracket's floor decides it
+
+    unified = [WeatherLeg(float(t), float(_mass_at_or_above(t)), _exceeded(t)) for t in thresholds]
     return unified
 
 

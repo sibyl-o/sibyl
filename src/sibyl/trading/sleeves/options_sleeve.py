@@ -28,6 +28,33 @@ equal-qty spread legs (multi-leg spread orders fill as a unit); under-books
 (approximates) the 2x leg of ratio spreads UNLESS the line carries per-leg
 fills (below).
 
+INCREMENTAL NOTIONAL, not increment × running average (#1881). A venue's
+``filled_avg_price`` (Alpaca per-leg and package alike) is the CUMULATIVE
+AVERAGE over everything filled so far, so pricing the new contracts at it
+values them at the running VWAP instead of what they cost: two prints of
+1 @ 100c then cum 2 @ avg 200c booked 10,000c + 1 × 200c × 100 = 30,000c,
+when the second contract actually cost 300c and the truth is 10,000c +
+30,000c = 40,000c. (Executed against the pre-fix ledger, single-leg buy of
+2: cash −30,400c, i.e. 30,000c of notional and 400c of cost.) So the
+cumulative BOOKED notional is tracked per ``request_id::symbol`` in
+``SleeveState.notional_by_request`` (price-cents × contracts, PRE-multiplier)
+and each print books ``cum_qty × cum_avg − prior_notional``. That telescopes
+exactly — the booked notionals sum to the final ``cum_qty × cum_avg`` with no
+division and therefore no residual cent, in either direction. It applies ONLY
+where the price came from a ``fill_price_cents`` field, and only while EVERY
+booking for that leg did: an NBBO mid, a per-leg limit and a duplicated leg
+symbol are not running averages, so they book ``book_qty × price``, record no
+anchor, and ERASE any anchor already recorded — a mid left as the anchor both
+restates the mid-booked contract to the venue's average and, when it sits above
+that average, wedges every later print of the request into a permanent skip.
+A first print (prior 0) and a single-print
+request are byte-identical to the pre-#1881 arithmetic, as is any checkpoint
+predating the field (a prior notional we never recorded cannot be recovered,
+so the legacy value is reconstructed as ``prior_qty × price`` — exactly what
+the old model implied). A cumulative pair that would book a non-positive
+increment is a venue restatement, not a fill: the entry is skipped WHOLE, like
+an invalid price.
+
 Per-leg fill schema (wave-3, ratio_spread prep — the sleeve itself seeds no
 earlier than Aug-20 per the pre-registration protocol §7): when EVERY leg on a
 line carries a non-null integer ``filled_qty``, booking is per-leg — each leg
@@ -185,6 +212,14 @@ class SleeveState:
     processed: set[str] = field(default_factory=set)  # booked request_ids (back-compat "seen" set)
     marks: dict[str, int] = field(default_factory=dict)  # symbol → cents/contract
     filled_by_request: dict[str, int] = field(default_factory=dict)  # request_id → cumulative qty
+    # #1881: cumulative BOOKED notional per ``request_id::symbol``, in
+    # price-cents × contracts (PRE-multiplier, so it is directly comparable to
+    # ``cum_qty × cum_avg_price`` off the wire). Always '::'-keyed, in both the
+    # per-leg and the entry-level path, so a request that changes schema
+    # mid-flight keeps one continuous notional series. A key ABSENT means "not
+    # recorded" — never zero: the fallback then reconstructs the pre-#1881
+    # value rather than treating the leg as unbooked.
+    notional_by_request: dict[str, int] = field(default_factory=dict)
 
 
 class OptionsSleeveLedger:
@@ -224,10 +259,30 @@ class OptionsSleeveLedger:
                 and not isinstance(leg.get("filled_qty"), bool)
                 for leg in legs
             )
-            if per_leg_fills and len({str(leg.get("symbol") or "") for leg in legs}) != len(legs):
+            # Computed for EVERY line, not just per-leg ones: the '::' key
+            # namespace is shared by ``filled_by_request`` (per-leg path only)
+            # and ``notional_by_request`` (BOTH paths), so a duplicate symbol
+            # collides on the notional key even when the entry-level path is
+            # the one running. The quantity fallback below is not enough on its
+            # own — see the cumulative-average opt-out at the booking site.
+            #
+            # The duplicated SET, not a boolean: only a symbol that actually
+            # repeats has a colliding key. A leg whose symbol is unique on the
+            # line has a collision-free key and an honest venue average, and an
+            # entry-wide flag would deny it the cumulative-average model for its
+            # neighbours' sake. Measured on legs [A buy, A sell, B buy] with B
+            # unique, prints at cum 1 then cum 2: B booked 45,000c against the
+            # venue's 50,000c, while ``positions`` reconciled exactly — so
+            # position-level reconciliation would never have surfaced it.
+            # (Duplicates still disable the per-leg QUANTITY path line-wide,
+            # which is why the ``bare_mirror`` write below cannot be reached
+            # with duplicates present.)
+            _symbols = [str(leg.get("symbol") or "") for leg in legs]
+            dup_symbols = {s for s in _symbols if _symbols.count(s) > 1}
+            if per_leg_fills and dup_symbols:
                 # Duplicate symbols would collide on the request_id::symbol
                 # cumulative key — never corrupt silently; the legacy path's
-                # entry-level apportionment stays well-defined.
+                # entry-level apportionment stays well-defined for QUANTITY.
                 logger.warning(
                     "options sleeve: request %s has duplicate leg symbols — per-leg "
                     "booking refused, falling back to entry-level apportionment",
@@ -299,12 +354,17 @@ class OptionsSleeveLedger:
                     return qty  # pre-tracking scheme booked the full leg
                 return 0
 
-            # Resolve every bookable leg's (symbol, side, book_qty, price) BEFORE
-            # booking any of them — an invalid price must skip the WHOLE entry,
-            # never half-book it.
-            leg_plan: list[tuple[str, str, int, int]] = []
+            # Resolve every bookable leg's (symbol, side, book_qty, cost ref,
+            # incremental notional) BEFORE booking any of them — an invalid
+            # price must skip the WHOLE entry, never half-book it.
+            leg_plan: list[tuple[str, str, int, int, int]] = []
             leg_cums: dict[str, int] = {}  # symbol → cumulative to record post-book
+            # symbol → cumulative BOOKED notional, or None meaning "this leg
+            # did NOT book on the cumulative-average basis, so forget any
+            # anchor recorded for it" (see the opt-out below).
+            leg_notionals: dict[str, int | None] = {}
             invalid_symbol = ""
+            invalid_reason = ""
             for leg in legs:
                 symbol = str(leg.get("symbol") or "")
                 side = str(leg.get("side") or "").lower()
@@ -321,7 +381,12 @@ class OptionsSleeveLedger:
                     book_qty = cum_leg - prior_leg
                     leg_cums[symbol] = max(cum_leg, prior_leg)
                 else:
-                    book_qty = min(qty, cum) - min(qty, prior)
+                    # Same shape spelled out (was inline min()s): the #1881
+                    # incremental-notional arithmetic needs this leg's PRIOR
+                    # cumulative as a named value, not just their difference.
+                    prior_leg = min(qty, prior)
+                    cum_leg = min(qty, cum)
+                    book_qty = cum_leg - prior_leg
                 if not symbol or book_qty <= 0 or side not in ("buy", "sell"):
                     continue
                 # Booking price hierarchy (W2-A): single-leg with a usable NBBO
@@ -345,37 +410,139 @@ class OptionsSleeveLedger:
                 # A limit remains the fallback for legacy rows, never a
                 # preference, and a leg with neither is still invalid rather
                 # than free.
+                #
+                # ``price_is_cum_avg`` decides which booking model applies
+                # below (#1881). A ``fill_price_cents`` is the venue's
+                # CUMULATIVE AVERAGE over everything filled so far, so a later
+                # print restates the earlier contracts' price and only the
+                # cumulative-notional difference is new money. A mid and a
+                # limit are per-ENTRY reference prices — the running-average
+                # correction would be nonsense on them (it would restate
+                # already-booked contracts at a fresh quote), so they keep
+                # booking book_qty × price. The OCaml tap and FillTracker put
+                # an order LIMIT in the entry-level ``fill_price_cents`` (their
+                # own documented approximation); that is classified as a
+                # cumulative average here, which is a no-op whenever the value
+                # is unchanged across prints — the only shape those writers
+                # produce.
                 if mid_cents is not None:
                     price_cents = mid_cents
+                    price_is_cum_avg = False
                 elif single_leg:
                     price_cents = int(e.get("fill_price_cents") or 0)
+                    price_is_cum_avg = True
                 else:
-                    price_cents = int(leg.get("fill_price_cents") or 0) or int(
-                        leg.get("limit_price_cents") or 0
-                    )
+                    price_cents = int(leg.get("fill_price_cents") or 0)
+                    price_is_cum_avg = price_cents > 0
+                    if not price_is_cum_avg:
+                        price_cents = int(leg.get("limit_price_cents") or 0)
+                if symbol in dup_symbols:
+                    # TWO legs of THIS symbol share one ``request_id::symbol``
+                    # key, so no honest cumulative notional exists for either —
+                    # whichever leg resolved last would overwrite the other, and
+                    # the next print would difference against a number that
+                    # describes half the booking. Measured on this shape (buy
+                    # 2 @300 / sell 2 @100, cum 1, then cum 2 @400/@120): the
+                    # buy leg's second increment came out 700c against a true
+                    # 500c, moving 57,200c of cash where 28,700c was right. So
+                    # a duplicated symbol opts OUT of the cumulative-average
+                    # model and books the pre-#1881 arithmetic — exactly what
+                    # the quantity fallback above already does. Per SYMBOL, not
+                    # per line: a unique leg sharing the entry keeps its exact
+                    # anchor (see the note on ``dup_symbols`` above).
+                    price_is_cum_avg = False
                 if price_cents <= 0:
                     invalid_symbol = symbol
+                    invalid_reason = "non-positive price"
                     break
-                leg_plan.append((symbol, side, book_qty, price_cents))
+
+                # #1881: book the INCREMENT's own notional, not book_qty ×
+                # running average. Integer throughout — no division, so the
+                # booked notionals telescope to exactly cum_qty × cum_avg and
+                # no residual cent can vanish or duplicate.
+                #
+                # An ABSENT prior notional (a checkpoint written before this
+                # field existed, or a leg the schema-transition cascade credits
+                # with a prior it never booked here) is reconstructed as
+                # prior_leg × price_cents. That is precisely the prior the OLD
+                # model implied, so the increment reduces to book_qty ×
+                # price_cents and in-flight requests keep booking exactly as
+                # they did. It is also why a first print needs no special case:
+                # prior_leg is 0, so the reconstruction is 0.
+                #
+                # A NON-cumulative-average booking records no anchor and ERASES
+                # any anchor already recorded for the leg (the ``None``
+                # sentinel). The telescope is valid only while EVERY booking for
+                # a leg was on the cumulative-average basis. Mixing bases is
+                # what silently restates a mid-booked contract to the venue's
+                # average, and — when the mid sits ABOVE that average — what
+                # makes every later print of the request compute a non-positive
+                # increment and skip forever. Measured before this opt-out: a
+                # mid of 200c followed by a cumulative average of 90c on a
+                # 2-lot left the sleeve holding 1 contract against the venue's
+                # 2, permanently, with only a log line.
+                nkey = f"{request_id}::{symbol}"
+                if price_is_cum_avg:
+                    prior_notional = state.notional_by_request.get(nkey)
+                    if prior_notional is None:
+                        prior_notional = prior_leg * price_cents
+                    incr_notional = cum_leg * price_cents - prior_notional
+                    leg_notionals[symbol] = prior_notional + incr_notional
+                else:
+                    # book_qty > 0 and price_cents > 0 here, so this branch can
+                    # never reach the non-positive guard below; prior_notional
+                    # exists only to keep the two branches' locals aligned.
+                    prior_notional = prior_leg * price_cents
+                    incr_notional = book_qty * price_cents
+                    # One slot per SYMBOL. Two legs of a duplicated symbol both
+                    # land here (they are forced off the cumulative-average
+                    # basis above), so the second's None overwrites the first's
+                    # None — harmless only because both are None.
+                    leg_notionals[symbol] = None
+                if incr_notional <= 0:
+                    # book_qty > 0 and price_cents > 0, so a well-formed
+                    # cumulative pair ALWAYS yields a positive increment. A
+                    # non-positive one means the venue restated the average
+                    # downward far enough to contradict what we already booked.
+                    # Booking it would CREDIT cash on a buy — money from a data
+                    # inconsistency. Fail closed like an invalid price: skip the
+                    # entry whole and stay unprocessed so a corrected line still
+                    # books (a missing point, never a fabricated one).
+                    invalid_symbol = symbol
+                    invalid_reason = (
+                        f"non-positive incremental notional ({incr_notional}c) — "
+                        f"cum {cum_leg}x{price_cents}c vs booked {prior_notional}c"
+                    )
+                    break
+                # Reference price for the COST model only — never a booking
+                # price. FLOOR (//), matching _entry_mid_cents' deterministic
+                # half-cent floor, and clamped to >= 1c: cost_model_for reads a
+                # 0 as "unspecified" and substitutes its $2.00 default ref,
+                # which would fabricate a cost out of a sub-cent increment.
+                # Exactly equal to price_cents whenever prior_leg is 0 or the
+                # price is not a running average, i.e. everywhere except a
+                # genuine progressive cumulative-average print.
+                cost_ref_cents = max(1, incr_notional // book_qty)
+                leg_plan.append((symbol, side, book_qty, cost_ref_cents, incr_notional))
             if invalid_symbol:
                 logger.warning(
-                    "options sleeve: request %s has invalid price for leg %s — "
-                    "entry SKIPPED, not processed",
+                    "options sleeve: request %s has %s for leg %s — entry SKIPPED, not processed",
                     request_id,
+                    invalid_reason,
                     invalid_symbol,
                 )
                 continue  # do NOT book, do NOT mark processed — a corrected entry can still book
 
             booked_any = False
-            for symbol, side, book_qty, price_cents in leg_plan:
+            for symbol, side, book_qty, cost_ref_cents, incr_notional in leg_plan:
                 multiplier = _leg_multiplier(symbol)
-                notional = price_cents * book_qty * multiplier
+                notional = incr_notional * multiplier
                 signed_qty = book_qty if side == "buy" else -book_qty
                 state.cash_cents += -notional if side == "buy" else notional
                 # Phase-5 W1-A: per-side cost debit — the persisted NAV series
                 # (and every PSR/DSR downstream) is NET of transaction cost.
                 # Booked price fields stay as-is; only cash carries the debit.
-                cost = _per_side_cost_cents(symbol, price_cents) * book_qty * multiplier
+                cost = _per_side_cost_cents(symbol, cost_ref_cents) * book_qty * multiplier
                 state.cash_cents -= cost
                 new_qty = state.positions.get(symbol, 0) + signed_qty
                 if new_qty == 0:
@@ -385,6 +552,22 @@ class OptionsSleeveLedger:
                     state.positions[symbol] = new_qty
                 booked_any = True
             if booked_any:
+                # #1881 cumulative booked notional, '::'-keyed in BOTH paths
+                # (so a legacy→per-leg transition keeps one continuous series).
+                # Only legs actually booked appear here; a skipped leg keeps
+                # whatever was recorded before, which is what it booked.
+                # Pre-#1881 ledger code ignores this dict entirely, so a
+                # rollback simply reverts to the running-average model — there
+                # is no bare-key mirror to write, and none would help.
+                # A ``None`` value ERASES the key: that leg booked on a basis
+                # the telescope cannot continue from, and an anchor left behind
+                # would be differenced against a later cumulative average.
+                for sym, sym_notional in leg_notionals.items():
+                    nk = f"{request_id}::{sym}"
+                    if sym_notional is None:
+                        state.notional_by_request.pop(nk, None)
+                    else:
+                        state.notional_by_request[nk] = sym_notional
                 if per_leg_fills:
                     # Per-leg cumulative keys (checkpoint-compatible: same flat
                     # str→int dict, '::'-separated so they can never collide
@@ -617,6 +800,7 @@ def save_state(state: SleeveState, dir_path: Path) -> Path:
         "processed": sorted(state.processed),
         "marks": state.marks,
         "filled_by_request": state.filled_by_request,
+        "notional_by_request": state.notional_by_request,
     }
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True))
@@ -641,6 +825,13 @@ def load_states(dir_path: Path) -> dict[str, SleeveState]:
                 marks={k: int(v) for k, v in (raw.get("marks") or {}).items()},
                 filled_by_request={
                     k: int(v) for k, v in (raw.get("filled_by_request") or {}).items()
+                },
+                # #1881: absent on every checkpoint written before the field
+                # existed. Empty means "not recorded", not "nothing booked" —
+                # replay reconstructs the pre-#1881 prior per leg, so an
+                # in-flight request keeps booking exactly as it did.
+                notional_by_request={
+                    k: int(v) for k, v in (raw.get("notional_by_request") or {}).items()
                 },
             )
             out[s.strategy] = s

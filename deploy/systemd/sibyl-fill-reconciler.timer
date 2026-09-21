@@ -6,7 +6,9 @@ Description=Sibyl Alpaca fill reconciler timer (every 10 min during market hours
 # fills within an hour of market open, conservative enough not to hammer
 # the Alpaca API. Outside market hours, most runs are no-ops (all orders
 # already in terminal status) and exit in <5 seconds.
-OnCalendar=*-*-* *:00/10:00
+# UTC because this is a CADENCE, not a wall-clock rule: a host-local spec
+# skips the hour DST repeats (60 min with no run, measured in #2117).
+OnCalendar=*-*-* *:00/10:00 UTC
 Persistent=true
 RandomizedDelaySec=30
 

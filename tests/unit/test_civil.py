@@ -19,6 +19,7 @@ from sibyl.civil import (
     DayCount,
     business_days_between,
     civil_day,
+    civil_day_index,
     day_bounds,
     day_has_closed,
     minus_business_days,
@@ -356,3 +357,103 @@ class TestTheHolidayCalendarMustActuallyHaveHolidays:
             )
             == 4
         )
+
+
+class TestTheVectorFormAgreesWithTheScalarOne:
+    """`civil_day_index` is `civil_day` for an index, and must stay that.
+
+    The reason a vector form exists at all is that stripping the zone off an
+    index — `tz_localize(None)` — is how two indexes labelling the SAME day
+    stopped comparing equal (issue #2108: an NYSE bar at `2024-07-18 04:00:00`
+    beside a factor row at `2024-07-18 00:00:00`, intersecting to nothing with
+    no error). So the contract is: derive on a NAMED basis, keep the zone on
+    the value, and give the same answer the scalar function gives.
+    """
+
+    # Spring forward, fall back, both NYSE stamp offsets, the CME Sunday roll,
+    # and a UTC year boundary — the instants where a fixed offset goes wrong.
+    INSTANTS = [
+        "2024-03-10 06:30:00Z",
+        "2024-03-10 07:30:00Z",
+        "2024-11-03 05:30:00Z",
+        "2024-11-03 06:30:00Z",
+        "2024-07-18 04:00:00Z",
+        "2024-01-16 05:00:00Z",
+        "2024-07-14 22:30:00Z",
+        "2024-12-31 23:59:59Z",
+    ]
+
+    @pytest.mark.parametrize("basis", list(Basis), ids=lambda b: b.name)
+    def test_every_entry_matches_civil_day_on_every_basis(self, basis):
+        pd = pytest.importorskip("pandas")
+        idx = pd.to_datetime(self.INSTANTS, utc=True)
+        got = civil_day_index(idx, basis)
+        want = [civil_day(ts.to_pydatetime(), basis) for ts in idx]
+        assert [label.date() for label in got] == want
+
+    def test_the_result_keeps_its_zone(self):
+        """Aware out, not naive. A stripped label is the defect, not the fix."""
+        pd = pytest.importorskip("pandas")
+        got = civil_day_index(pd.to_datetime(["2024-07-18 04:00:00Z"], utc=True), Basis.KALSHI_ET)
+        assert got.tz is not None
+        assert str(got.tz) == "America/New_York"
+
+    def test_two_clocks_for_one_session_now_intersect(self):
+        """The #2108 pair, reduced to two lines."""
+        pd = pytest.importorskip("pandas")
+        bar = pd.to_datetime(["2024-07-17 04:00:00Z", "2024-07-18 04:00:00Z"], utc=True)
+        factor_day = pd.to_datetime(["2024-07-17", "2024-07-18"])
+        assert len(bar.tz_localize(None).intersection(factor_day)) == 0  # the defect
+        assert (
+            len(
+                civil_day_index(bar, Basis.NYSE_SESSION).intersection(
+                    civil_day_index(factor_day, Basis.NYSE_SESSION)
+                )
+            )
+            == 2
+        )
+
+    def test_a_naive_index_is_localized_rather_than_refused(self):
+        """`civil_day` refuses a naive INSTANT; a naive daily INDEX is a contract.
+
+        The French factor file publishes tz-naive days, and so does every
+        `bdate_range`. Refusing would reject the data this exists to join.
+        """
+        pd = pytest.importorskip("pandas")
+        days = pd.bdate_range("2024-03-06", periods=8)
+        got = civil_day_index(days, Basis.NYSE_SESSION)
+        assert [label.date() for label in got] == [d.date() for d in days]
+
+    def test_a_stray_time_of_day_on_a_naive_index_cannot_survive(self):
+        """Otherwise the localized value carries a second, invisible basis."""
+        pd = pytest.importorskip("pandas")
+        messy = pd.to_datetime(["2024-07-18 09:30:00", "2024-07-18 16:00:00"])
+        got = civil_day_index(messy, Basis.NYSE_SESSION)
+        assert got[0] == got[1]
+        assert got[0].hour == 0
+
+    def test_a_naive_evening_stamp_keeps_its_own_day_on_a_SESSION_basis(self):
+        """Where the normalize has to happen BEFORE the day_start arithmetic.
+
+        On a basis whose `day_start` is zero the trailing normalize hides a
+        missing leading one, so `NYSE_SESSION` cannot tell the two apart and
+        the test above passes either way — it survived that mutation. A
+        `CME_TRADE_DATE` day opens 17:00 CT the previous afternoon: carry an
+        18:00 time-of-day into that arithmetic and a naive label that already
+        named 2024-07-15 comes back as 2024-07-16. The day moves, silently,
+        which is the failure this module exists to stop.
+        """
+        pd = pytest.importorskip("pandas")
+        got = civil_day_index(pd.to_datetime(["2024-07-15 18:00:00"]), Basis.CME_TRADE_DATE)
+        assert got[0].date() == dt.date(2024, 7, 15)
+
+    def test_a_non_datetime_index_is_refused_with_its_dtype(self):
+        """An object-dtype index of date strings has no zone to read."""
+        pd = pytest.importorskip("pandas")
+        with pytest.raises(TypeError, match="needs a DatetimeIndex"):
+            civil_day_index(pd.Index(["2024-07-18"]), Basis.NYSE_SESSION)
+
+    def test_an_empty_index_answers_empty(self):
+        pd = pytest.importorskip("pandas")
+        got = civil_day_index(pd.DatetimeIndex([]), Basis.NYSE_SESSION)
+        assert len(got) == 0

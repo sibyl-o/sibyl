@@ -120,6 +120,7 @@ All scripts use delete-season-then-insert for idempotent loads.
 | `trainer.py` | `NFLModelTrainer` -- temporal split, 3-model training, nested CV pruning |
 | `backtest.py` | `NFLBacktester` -- walk-forward train/predict/evaluate, Kelly ROI |
 | `teams.py` | Team name normalization lookup |
+| `season_week.py` | `resolve_season_week` -- the schedule address `(season, week)` + the schedule's OWN team spelling, looked up from `games` by the ticker's civil date. Replaces three text-derived guesses: `week or 1` (the Elo cut `week < %s` selected zero current-season games), a season taken from the CALENDAR year (January playoff games claimed a season `games` does not key), and the ticker's team vocabulary (LAR/JAC/WSH vs the trained LA/JAX/WAS, so three franchises served an Elo that was never stored). Converts before it casts -- `(kickoff AT TIME ZONE 'America/New_York')::date` -- because 55 of 272 ingested 2026 games have a different ET day than UTC day (ADR-029). Refuses rather than guessing when the schedule has no answer |
 | `market_scanner.py` | `NFLMarketScanner` -- discovers NFL markets across 7 Kalshi series |
 | `features/extractor.py` | `NFLFeatureExtractor` -- orchestrates 8 sub-extractors |
 | `features/play_features.py` | EPA, success rate, playcalling, possession, turnover luck |

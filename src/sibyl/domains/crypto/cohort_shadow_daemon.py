@@ -18,6 +18,10 @@ What the remediation changed
   mislabelled every between-bracket as ``price_below``). The synthetic path
   remains the offline/CI fallback (``use_live_scan=False``), and a cached
   last-good scan keeps the cohort alive across a transient Kalshi outage.
+  Since #2283 that fallback produces NO scored rows: its tickers carry no venue
+  ``strike_type``, so ``parse_from_market`` refuses them and each is counted
+  ``unparseable``. A cycle with no live scan is now visibly empty rather than
+  quietly full of guessed directions.
 * **Sequences** — each contract's ``(lookback, n_features)`` sequence is now
   built per-contract from OHLCV history via
   :func:`sibyl.domains.crypto.sequence_builder.build_contract_sequence`, instead

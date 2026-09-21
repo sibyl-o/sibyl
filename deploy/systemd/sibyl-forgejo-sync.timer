@@ -3,7 +3,9 @@ Description=Forgejo mirror sync every 15 minutes (T2.4)
 Requires=sibyl-forgejo-sync.service
 
 [Timer]
-OnCalendar=*:0/15
+# UTC because this is a CADENCE, not a wall-clock rule: a host-local spec
+# skips the hour DST repeats (60 min with no run, measured in #2117).
+OnCalendar=*:0/15 UTC
 Persistent=true
 RandomizedDelaySec=30
 

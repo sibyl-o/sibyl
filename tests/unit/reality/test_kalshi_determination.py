@@ -1,0 +1,444 @@
+"""The decode path transcribes; it never interprets (ADR-031 §1.0).
+
+Every test here is about ONE property: what the venue sent is what gets stored. A
+decode path that folds case, maps ``yes``/``no`` onto a boolean, drops
+non-finalized markets or coerces a stray type has started computing, and a computed
+column cannot be a second record.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from sibyl.reality.kalshi_determination import (
+    ATTACHMENT_CONFIRMED,
+    ATTACHMENT_UNVERIFIABLE,
+    VenueDetermination,
+    fetch_determination,
+    fetch_determinations,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "kxhighchi_26sep16.json"
+CRYPTO_FIXTURE = Path(__file__).parent / "fixtures" / "kxbtc_26aug2909.json"
+
+
+def _fixture() -> dict:
+    return json.loads(FIXTURE.read_text())
+
+
+def _crypto_fixture() -> dict:
+    return json.loads(CRYPTO_FIXTURE.read_text())
+
+
+class _Response:
+    def __init__(self, status_code: int, payload: object = None, raises: bool = False):
+        self.status_code = status_code
+        self._payload = payload
+        self._raises = raises
+
+    def json(self):
+        if self._raises:
+            raise ValueError("not json")
+        return self._payload
+
+
+class _Client:
+    """Minimal stand-in for ``httpx.Client``; records the URLs it was asked for."""
+
+    def __init__(self, responses):
+        self._responses = responses
+        self.urls: list[str] = []
+
+    def get(self, url):
+        self.urls.append(url)
+        response = self._responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _market(**fields) -> dict:
+    return {"market": fields}
+
+
+class TestTranscription:
+    def test_result_status_and_ticker_are_copied_verbatim(self):
+        client = _Client(
+            [
+                _Response(
+                    200,
+                    _market(ticker="KXHIGHCHI-26SEP16-T71", result="NO", status="Finalized"),
+                )
+            ]
+        )
+        det = fetch_determination(client, "KXHIGHCHI-26SEP16-T71")
+        # NOT lowercased, NOT normalised, NOT mapped to a bool. The check refuses
+        # anything that is not exactly "yes"/"no" — that reading lives downstream.
+        assert det.venue_result == "NO"
+        assert det.venue_status == "Finalized"
+        assert det.venue_ticker == "KXHIGHCHI-26SEP16-T71"
+        assert det.fetch_error is None
+        assert det.http_status == 200
+
+    def test_empty_result_is_preserved_and_distinguished_from_absent(self):
+        # An unsettled market's `result` is the empty string. That is a real
+        # answer ("no verdict yet") and must not collapse to the same value as a
+        # field the venue never sent.
+        present = fetch_determination(
+            _Client([_Response(200, _market(ticker="T", result="", status="active"))]), "T"
+        )
+        absent = fetch_determination(
+            _Client([_Response(200, _market(ticker="T", status="active"))]), "T"
+        )
+        assert present.venue_result == ""
+        assert absent.venue_result is None
+        assert present.venue_result != absent.venue_result
+
+    def test_unfinalized_market_is_recorded_not_dropped(self):
+        det = fetch_determination(
+            _Client([_Response(200, _market(ticker="T", result="", status="active"))]), "T"
+        )
+        assert det.venue_status == "active"
+        assert det.fetch_error is None
+        # Recorded, but not usable as evidence about an outcome.
+        assert det.is_usable is False
+
+    def test_non_string_field_is_flagged_never_coerced(self):
+        det = fetch_determination(
+            _Client([_Response(200, _market(ticker="T", result=1, status="finalized"))]), "T"
+        )
+        assert det.venue_result is None
+        assert det.fetch_error is not None
+        assert "`result` is int" in det.fetch_error
+        assert det.is_usable is False
+
+
+class TestExpirationValue:
+    """The venue's own settlement scalar, transcribed like everything else here.
+
+    Kalshi publishes ``expiration_value`` on a finalized market — the number it says
+    it settled on. It is the reason crypto can be scored at all without inventing a
+    price history, so the tests below pin the ONE property that makes it usable as
+    evidence: it is the venue's string, not a number we computed from it.
+    """
+
+    def test_the_scalar_is_copied_verbatim_as_a_string(self):
+        det = fetch_determination(
+            _Client(
+                [
+                    _Response(
+                        200,
+                        _market(
+                            ticker="KXBTC-26AUG2909-B69750",
+                            result="no",
+                            status="finalized",
+                            expiration_value="77583.15",
+                        ),
+                    )
+                ]
+            ),
+            "KXBTC-26AUG2909-B69750",
+        )
+        # A STRING, byte-identical. `float("77583.15")` would be a number we
+        # computed; this column's whole claim is that it holds the venue's bytes.
+        assert det.venue_expiration_value == "77583.15"
+        assert isinstance(det.venue_expiration_value, str)
+
+    def test_trailing_zeros_survive(self):
+        # The venue sent "75.00" for KXHIGHCHI-26SEP16-T78 (live probe 2026-09-20).
+        # Any parse-and-reformat round trip loses the second decimal; this pins that
+        # no such round trip happens.
+        det = fetch_determination(
+            _Client([_Response(200, _market(ticker="T", result="no", expiration_value="75.00"))]),
+            "T",
+        )
+        assert det.venue_expiration_value == "75.00"
+
+    def test_empty_scalar_is_preserved_and_distinguished_from_absent(self):
+        # An unsettled market sends "" here, exactly as it does for `result`
+        # (live probe of three `status='active'` markets, 2026-09-20).
+        present = fetch_determination(
+            _Client([_Response(200, _market(ticker="T", status="active", expiration_value=""))]),
+            "T",
+        )
+        absent = fetch_determination(
+            _Client([_Response(200, _market(ticker="T", status="active"))]), "T"
+        )
+        assert present.venue_expiration_value == ""
+        assert absent.venue_expiration_value is None
+        assert present.venue_expiration_value != absent.venue_expiration_value
+
+    def test_a_numeric_scalar_is_flagged_never_coerced(self):
+        # If Kalshi ever ships a JSON number here, it is left NULL and named —
+        # the same rule the other three fields follow.
+        det = fetch_determination(
+            _Client(
+                [
+                    _Response(
+                        200,
+                        _market(
+                            ticker="T", result="no", status="finalized", expiration_value=77583.15
+                        ),
+                    )
+                ]
+            ),
+            "T",
+        )
+        assert det.venue_expiration_value is None
+        # Named on a SIDE CHANNEL, not in `fetch_error`. Routing it there made
+        # `is_usable` False and discarded a perfectly good verdict over a field
+        # nothing reads — the exact thing this module's docstring forbids, and it
+        # shipped anyway until a review round measured it (2026-09-20).
+        assert det.scalar_anomaly is not None
+        assert "`expiration_value` is float" in det.scalar_anomaly
+        assert det.fetch_error is None
+        assert det.is_usable is True, "a type change in the scalar destroyed the verdict"
+        assert det.venue_result == "no"
+
+    def test_the_scalars_own_formatting_survives_not_just_two_decimals(self):
+        # Review round 2026-09-20 named a surviving mutation: `f"{float(value):.2f}"`
+        # in `_transcribe`. Both observed venue formats — "77583.15" and "75.00" —
+        # are FIXED POINTS of that reformat, so every test in the suite stayed green
+        # while the writer had started parsing. The suite had frozen two samples and
+        # mistaken them for verbatim-ness.
+        #
+        # A scalar with any other decimal count is what tells them apart.
+        # The first four kill the ARITHMETIC normalizers: "75" kills every fixed-decimal
+        # reformat, "77583.150" kills trailing-zero strippers and every float round trip.
+        # They do NOT kill STRUCTURAL ones — `.strip()`, `.casefold()`, NFC — because all
+        # four are fixed points of those too. The last three exist for that family, which
+        # is the "helpful cleanup" a future editor adds without thinking of it as a parse.
+        for sent in ("1234.5", "75", "0.1", "77583.150", " 75.00", "1e2", "075.00"):
+            det = fetch_determination(
+                _Client([_Response(200, _market(ticker="T", result="no", expiration_value=sent))]),
+                "T",
+            )
+            assert det.venue_expiration_value == sent, (
+                f"the venue sent {sent!r} and we stored "
+                f"{det.venue_expiration_value!r} — the writer is parsing"
+            )
+
+    def test_the_scalar_anomaly_is_logged_because_nothing_else_records_it(self, caplog):
+        # The anomaly is deliberately NOT persisted (070 stores the scalar, not the story
+        # of its absence), which makes this WARNING the only trace that survives the
+        # function. An unpinned log line is a claim, not a property — deleting the call
+        # passed every other test in this file.
+        with caplog.at_level("WARNING", logger="sibyl.reality.kalshi_determination"):
+            fetch_determination(
+                _Client(
+                    [_Response(200, _market(ticker="KXT", result="no", expiration_value=77583.15))]
+                ),
+                "KXT",
+            )
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert warnings, "the only trace of a refused scalar was not logged"
+        message = warnings[0].getMessage()
+        assert "KXT" in message and "expiration_value" in message
+
+    @pytest.mark.parametrize("key", ["ticker", "result", "status"])
+    def test_a_type_error_in_a_USABILITY_key_still_destroys_the_capture(self, key):
+        # The other side of the split: a non-string in a usability key must still poison
+        # `fetch_error`, or the fix above bought silence rather than precision.
+        #
+        # Parametrized over all three, but they are NOT equivalent. `ticker` and `result`
+        # have independent backstops — a non-string ticker cannot echo the request, so
+        # `attachment` is `unverifiable`; a non-string result fails `bool(venue_result)`.
+        # `status` has none: `is_usable` never reads it. So `status` is the ONE key where
+        # mis-routing manufactures a capture that looks clean and carries a garbled status,
+        # and the other two are here to pin CHANNEL ATTRIBUTION rather than the outcome.
+        market = {"ticker": "T", "result": "no", "status": "finalized"}
+        market[key] = 5
+        det = fetch_determination(_Client([_Response(200, {"market": market})]), "T")
+        assert det.fetch_error is not None, f"a non-string {key} did not reach fetch_error"
+        assert f"`{key}` is int" in det.fetch_error
+        assert det.is_usable is False
+        assert det.scalar_anomaly is None, f"{key} was routed to the non-fatal channel"
+
+    def test_a_failed_fetch_carries_a_null_scalar(self):
+        det = fetch_determination(_Client([_Response(404)]), "T")
+        assert det.venue_expiration_value is None
+        assert det.fetch_error == "HTTP 404"
+
+    def test_a_missing_scalar_does_not_make_a_verdict_unusable(self):
+        # Usability is a claim about the VERDICT. A market that settles with no
+        # scalar still tells us how it settled, and dropping that capture would
+        # lose the venue's genuine verdict over a field nothing reads yet.
+        det = fetch_determination(
+            _Client([_Response(200, _market(ticker="T", result="no", status="finalized"))]), "T"
+        )
+        assert det.venue_expiration_value is None
+        assert det.is_usable is True
+
+
+class TestAttachment:
+    def test_byte_identical_echo_is_confirmed(self):
+        det = fetch_determination(
+            _Client([_Response(200, _market(ticker="KXHIGHCHI-26SEP16-T71", result="no"))]),
+            "KXHIGHCHI-26SEP16-T71",
+        )
+        assert det.attachment == ATTACHMENT_CONFIRMED
+
+    def test_different_echo_is_unverifiable_even_though_every_field_is_venue_sourced(self):
+        # This is ADR-031's second defeat: every field comes from the venue and
+        # the record is still about a DIFFERENT market.
+        det = fetch_determination(
+            _Client([_Response(200, _market(ticker="KXHIGHCHI-26SEP16-T78", result="no"))]),
+            "KXHIGHCHI-26SEP16-T71",
+        )
+        assert det.attachment == ATTACHMENT_UNVERIFIABLE
+        assert det.is_usable is False
+
+    def test_case_difference_is_not_confirmed(self):
+        det = fetch_determination(
+            _Client([_Response(200, _market(ticker="kxhighchi-26sep16-t71", result="no"))]),
+            "KXHIGHCHI-26SEP16-T71",
+        )
+        assert det.attachment == ATTACHMENT_UNVERIFIABLE
+
+    def test_missing_echo_is_unverifiable(self):
+        det = fetch_determination(_Client([_Response(200, _market(result="no"))]), "T")
+        assert det.venue_ticker is None
+        assert det.attachment == ATTACHMENT_UNVERIFIABLE
+
+
+class TestFailureIsARow:
+    def test_404_returns_a_determination_carrying_the_failure(self):
+        det = fetch_determination(_Client([_Response(404)]), "T", max_retries=0)
+        assert det.fetch_error == "HTTP 404"
+        assert det.http_status == 404
+        assert det.venue_result is None
+        assert det.is_usable is False
+
+    def test_network_exception_returns_a_determination(self):
+        det = fetch_determination(
+            _Client([RuntimeError("boom")]), "T", max_retries=0, throttle_s=0.0
+        )
+        assert det.fetch_error is not None
+        assert "network error" in det.fetch_error
+
+    def test_5xx_is_retried_then_recorded(self):
+        client = _Client([_Response(503), _Response(503), _Response(503)])
+        det = fetch_determination(client, "T", max_retries=2, throttle_s=0.0)
+        assert len(client.urls) == 3
+        assert det.fetch_error == "HTTP 503"
+
+    def test_5xx_then_success_is_transcribed(self):
+        client = _Client([_Response(503), _Response(200, _market(ticker="T", result="yes"))])
+        det = fetch_determination(client, "T", max_retries=2, throttle_s=0.0)
+        assert det.venue_result == "yes"
+        assert det.fetch_error is None
+
+    def test_404_is_not_retried(self):
+        client = _Client([_Response(404)])
+        fetch_determination(client, "T", max_retries=3, throttle_s=0.0)
+        assert len(client.urls) == 1
+
+    def test_undecodable_body_is_recorded(self):
+        det = fetch_determination(_Client([_Response(200, raises=True)]), "T", max_retries=0)
+        assert det.fetch_error is not None
+        assert "undecodable body" in det.fetch_error
+
+    def test_unbuildable_client_still_yields_one_row_per_ticker(self):
+        # An unbuilt client must not turn into zero rows: zero rows reads exactly
+        # like "nothing to capture", which is the silent-attrition failure.
+        def _explode(_timeout):
+            raise OSError("no network")
+
+        out = list(fetch_determinations(["A", "B"], client_factory=_explode))
+        assert [d.requested_ticker for d in out] == ["A", "B"]
+        assert all(d.fetch_error and "client construction failed" in d.fetch_error for d in out)
+
+
+class TestAgainstTheRealVenueResponse:
+    """The committed fixture is a live capture, not a hand-written mock."""
+
+    def test_fixture_markets_transcribe_to_the_venues_own_verdicts(self):
+        markets = _fixture()["markets"]
+        for ticker, entry in markets.items():
+            client = _Client([_Response(200, {"market": dict(entry["market"])})])
+            det = fetch_determination(client, ticker)
+            assert det.venue_result == entry["market"]["result"]
+            assert det.venue_status == entry["market"]["status"]
+            assert det.attachment == ATTACHMENT_CONFIRMED
+            assert det.is_usable is True
+
+    def test_the_fixture_contains_both_arms_of_the_contrast(self):
+        results = {e["market"]["result"] for e in _fixture()["markets"].values()}
+        assert results == {"yes", "no"}
+
+
+class TestAgainstARealCryptoPartition:
+    """A live capture of four brackets from one SETTLED crypto event.
+
+    ``KXBTC-26AUG2909``: 188 brackets, every one of them ``finalized``, every one
+    carrying ``expiration_value='77583.15'``, and exactly one — ``B77550``,
+    ``[77500, 77599.99]`` — settled ``yes``. Captured 2026-09-20; the four kept here
+    are the two tails, the single YES bracket, and its lower neighbour.
+    """
+
+    def test_every_bracket_transcribes_the_venues_verdict_and_scalar(self):
+        for ticker, entry in _crypto_fixture()["markets"].items():
+            client = _Client([_Response(200, {"market": dict(entry["market"])})])
+            det = fetch_determination(client, ticker)
+            assert det.venue_result == entry["market"]["result"]
+            assert det.venue_status == entry["market"]["status"]
+            assert det.venue_expiration_value == entry["market"]["expiration_value"]
+            assert det.attachment == ATTACHMENT_CONFIRMED
+            assert det.is_usable is True
+
+    def test_the_fixture_contains_both_arms_of_the_partition(self):
+        results = {e["market"]["result"] for e in _crypto_fixture()["markets"].values()}
+        assert results == {"yes", "no"}
+
+    def test_one_scalar_per_event_not_one_per_bracket(self):
+        # Every bracket of the partition reports the SAME number — the venue is
+        # publishing the event's settlement value, not a per-contract artefact.
+        # This is what makes the column a scoreable scalar rather than 188 of them.
+        scalars = {e["market"]["expiration_value"] for e in _crypto_fixture()["markets"].values()}
+        assert scalars == {"77583.15"}
+
+    def test_the_transcribed_scalar_identifies_the_winning_bracket(self):
+        # NOT a property of the decode path — `fetch_determination` compares nothing
+        # to a strike, and this test does its own arithmetic. It is here to show the
+        # captured bytes actually support the reading a later step will build on:
+        # the one bracket whose [floor, cap] contains the scalar is the one the venue
+        # settled YES. If that failed, the column would be the wrong number.
+        markets = [e["market"] for e in _crypto_fixture()["markets"].values()]
+        yes = [m for m in markets if m["result"] == "yes"]
+        assert len(yes) == 1
+        scalar = float(yes[0]["expiration_value"])
+        assert float(yes[0]["floor_strike"]) <= scalar <= float(yes[0]["cap_strike"])
+        for m in markets:
+            if m["result"] == "yes":
+                continue
+            floor, cap = m.get("floor_strike"), m.get("cap_strike")
+            below = cap is not None and scalar > float(cap)
+            above = floor is not None and scalar < float(floor)
+            assert below or above, f"{m['ticker']} settled NO but its range contains {scalar}"
+
+
+class TestIsUsable:
+    def test_usable_requires_clean_fetch_confirmed_attachment_and_a_verdict(self):
+        base = dict(
+            requested_ticker="T",
+            venue_ticker="T",
+            venue_result="no",
+            venue_status="finalized",
+            fetched_at=datetime.now(UTC),
+            source_url="u",
+        )
+        assert VenueDetermination(**base).is_usable is True
+        assert VenueDetermination(**{**base, "fetch_error": "HTTP 500"}).is_usable is False
+        assert VenueDetermination(**{**base, "venue_ticker": "OTHER"}).is_usable is False
+        assert VenueDetermination(**{**base, "venue_result": ""}).is_usable is False
+        assert VenueDetermination(**{**base, "venue_result": None}).is_usable is False

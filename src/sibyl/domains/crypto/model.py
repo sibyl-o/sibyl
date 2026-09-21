@@ -29,6 +29,7 @@ import numpy as np
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
 from sibyl.domains.crypto.density_v18 import load_v18_density
+from sibyl.domains.crypto.expiry import time_to_expiry_days
 from sibyl.domains.crypto.feature_history import FeatureHistoryBuffer
 from sibyl.learning.calibration import BayesianCalibrationTracker
 from sibyl.log_config import log_timing
@@ -2127,27 +2128,28 @@ class CryptoPredictionModel(PredictionModel):
             return None
 
     def _time_to_expiry(self, metadata: ContractMetadata) -> float:
-        """Compute time to expiry in years from metadata."""
-        year = metadata.extra.get("expiry_year")
-        month = metadata.extra.get("expiry_month")
-        day = metadata.extra.get("expiry_day")
+        """Compute time to expiry in years from metadata.
+
+        Delegates to the one crypto expiry contract (``domains/crypto/expiry.py``)
+        so the pricer, the trained feature vector and the paper price feed all
+        read the same settlement instant. That module was written from the
+        convention this method already had — the old body, ``6c835ae7b``, is
+        the same ``second = 59 if (hour == 23 and minute == 59) else 0`` rule,
+        the same ``max(0.0, days / 365.25)``, and the same 0.0 on missing
+        ``expiry_year/month/day``.
+
+        ONE input changes answer. The old body passed the raw ``extra`` values
+        to ``datetime()`` and caught only ``ValueError``, so a non-numeric
+        ``expiry_hour_utc`` raised ``TypeError`` out of this method; it now
+        returns 0.0 with the warning below. Refusing to price beats crashing
+        the caller, and the warning is the record either way.
+        """
         # No hardcoded defaults — missing expiry metadata → treat as expired (audit C-8)
-        if year is None or month is None or day is None:
+        days = time_to_expiry_days(metadata.extra, datetime.now(UTC))
+        if days is None:
             logger.warning("Missing expiry metadata, treating as expired (tte=0)")
             return 0.0
-
-        try:
-            hour = metadata.extra.get("expiry_hour_utc", 23)
-            minute = metadata.extra.get("expiry_minute_utc", 59)
-            second = 59 if (hour == 23 and minute == 59) else 0
-            expiry = datetime(year, month, day, hour, minute, second, tzinfo=UTC)
-        except ValueError:
-            return 0.0
-
-        now = datetime.now(UTC)
-        delta = expiry - now
-        days = delta.total_seconds() / 86400.0
-        return max(0.0, days / 365.25)
+        return days / 365.25
 
     def options_divergence_edge(
         self,

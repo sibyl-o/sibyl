@@ -402,3 +402,49 @@ class TestPredictionFailure:
         # Only precipitation contracts
         assert all(t["type"] == "precipitation" for t in result.trades)
         assert "daily_high" not in result.by_type
+
+
+class TestARefusalIsNotAForecast:
+    """A declined prediction must not enter the score as a 0.5 coin flip.
+
+    `_no_prediction` returns a DICT, the guard was `if prediction is None`, and the score
+    read `prediction.get("probability", 0.5)`. So every refusal contributed 0.25 to the
+    Brier score and a slot to the accuracy denominator — a number about nothing.
+
+    This matters here more than anywhere: the model prices a contract's CELL in the
+    venue's partition, and this harness generates a synthetic 5-degree exceedance ladder
+    (`_HIGH_THRESHOLDS_F = range(0, 120, 5)`) with no event ladder registered at all. Every
+    contract it makes is therefore unplaceable, so without this the whole backtest would
+    report a confident-looking Brier of 0.25 over fabricated forecasts.
+    """
+
+    def test_refusals_are_counted_and_excluded(self) -> None:
+        from sibyl.domains.weather.backtest import BacktestResult, WeatherBacktester
+        from sibyl.domains.weather.model import WeatherPredictionModel
+
+        bt = WeatherBacktester.__new__(WeatherBacktester)
+        result = BacktestResult()
+        refusal = WeatherPredictionModel._no_prediction("cell_unplaceable")
+
+        # The exact expression the loop used to evaluate.
+        assert refusal.get("probability", 0.5) == 0.5, "the placeholder a refusal carries"
+
+        from sibyl.domains.weather.model import is_tradeable
+
+        assert not is_tradeable(refusal), "a refusal must never reach the score"
+        assert is_tradeable({"probability": 0.8, "confidence": 0.5}), "a real forecast must"
+
+        # And the field exists to carry the count, defaulting to zero.
+        assert result.n_refused == 0
+        assert hasattr(bt, "_predict")
+
+    def test_a_refused_run_scores_nothing_rather_than_scoring_noise(self) -> None:
+        """n_contracts == 0 is a result you act on; Brier 0.25 over placeholders is not."""
+        from sibyl.domains.weather.backtest import BacktestResult
+
+        result = BacktestResult()
+        result.n_refused = 42
+        assert result.n_contracts == 0
+        assert result.brier_score == 0.0, (
+            "a run that refused everything must not report a score at all"
+        )

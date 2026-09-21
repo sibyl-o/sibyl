@@ -20,6 +20,14 @@ suppressMessages(library(jsonlite))
 # contract breach CONTRACT.md rule 1 exists to prevent.
 rstrat_parse_args <- function() {
   args <- commandArgs(trailingOnly = TRUE)
+  flags <- c("--as-of", "--data-dir", "--out", "--weights-out")
+  if (length(args) %% 2L != 0L) stop("each flag requires a value")
+  if (length(args) > 0L) {
+    keys <- args[seq.int(1L, length(args), by = 2L)]
+    vals <- args[seq.int(2L, length(args), by = 2L)]
+    if (any(!keys %in% flags)) stop("unknown flag: ", paste(keys[!keys %in% flags], collapse = ", "))
+    if (any(!nzchar(vals) | startsWith(vals, "--"))) stop("each flag requires a non-empty value")
+  }
   get_opt <- function(flag, default = NULL) {
     i <- which(args == flag)
     if (length(i) > 1) stop("duplicated flag: ", flag)   # 2nd copy would silently win NULL
@@ -33,6 +41,10 @@ rstrat_parse_args <- function() {
   )
   if (is.null(opts$as_of)) stop("--as-of is required (PIT cutoff; NULL would disable the date filter)")
   if (is.null(opts$out)) stop("--out is required")
+  rstrat_validate_dates(opts$as_of, "--as-of")
+  if (!dir.exists(opts$data_dir) || file.access(opts$data_dir, 4L) != 0L) {
+    stop("--data-dir must be an existing, readable directory: ", opts$data_dir)
+  }
   opts
 }
 
@@ -74,19 +86,42 @@ rstrat_load_prices <- function(data_dir, ticker, as_of = NULL) {
   df
 }
 
-# Write a daily fractional-return series as JSONL. Non-finite returns are dropped
-# (a strategy emits 0.0 for a flat day, not NA). Returns the count written.
+# Validate the wire's ISO dates before opening an output file. In particular,
+# as.Date alone accepts unpadded dates and can normalize invalid calendar days.
+rstrat_validate_dates <- function(dates, context) {
+  if (!(inherits(dates, "Date") || is.character(dates))) {
+    stop(context, ": dates must be Date values or ISO date strings")
+  }
+  d <- as.character(dates)
+  if (anyNA(d) || any(!grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", d))) {
+    stop(context, ": dates must use YYYY-MM-DD")
+  }
+  parsed <- as.Date(d, format = "%Y-%m-%d")
+  if (anyNA(parsed) || any(as.character(parsed) != d)) {
+    stop(context, ": invalid calendar date")
+  }
+  if (is.unsorted(parsed, strictly = TRUE)) {
+    stop(context, ": dates must be unique and strictly ascending")
+  }
+  invisible(d)
+}
+
+# Write a daily fractional-return series as JSONL. Invalid results fail before
+# the previous artifact is touched; only an intentional flat day is 0.0.
 rstrat_write_returns <- function(out_path, dates, returns) {
-  keep <- is.finite(returns)
-  dates <- dates[keep]
-  returns <- returns[keep]
+  if (!is.numeric(returns) || is.complex(returns) || !is.null(dim(returns)) ||
+      any(!is.finite(returns))) {
+    stop("rstrat_write_returns: returns must be a finite numeric vector")
+  }
+  if (length(dates) != length(returns)) stop("rstrat_write_returns: dates/returns length mismatch")
+  rstrat_validate_dates(dates, "rstrat_write_returns")
   dir.create(dirname(out_path), showWarnings = FALSE, recursive = TRUE)
   con <- file(out_path, "w")
   on.exit(close(con))
   for (i in seq_along(returns)) {
     writeLines(
       toJSON(list(date = as.character(dates[i]), return = returns[i]),
-              auto_unbox = TRUE, digits = 10),
+              auto_unbox = TRUE, digits = NA),
       con
     )
   }
@@ -95,18 +130,35 @@ rstrat_write_returns <- function(out_path, dates, returns) {
 
 # Contract v2 (wave-2): emit the book HELD OVER the next return interval.
 # weights_list: named list keyed by date string -> named numeric vector of
-# per-ticker weights. Non-finite weights are dropped per-date; an empty book
-# writes the date with an empty object (a valid flat day).
+# per-ticker weights. Validate ALL rows before opening the output, so an invalid
+# leg cannot silently become a smaller position or an apparently valid cash day.
 rstrat_write_weights <- function(out_path, weights_list) {
+  if (!is.list(weights_list)) stop("rstrat_write_weights: expected a dated list of books")
+  dates <- names(weights_list)
+  if (length(weights_list) > 0L && is.null(dates)) {
+    stop("rstrat_write_weights: books must be named by decision date")
+  }
+  rstrat_validate_dates(if (is.null(dates)) character(0) else dates, "rstrat_write_weights")
+  for (d in dates) {
+    w <- weights_list[[d]]
+    if (!is.numeric(w) || is.complex(w) || !is.null(dim(w)) || any(!is.finite(w))) {
+      stop("rstrat_write_weights: non-finite or non-numeric weights at ", d)
+    }
+    if (length(w) > 0L && (is.null(names(w)) || anyNA(names(w)) ||
+        any(!nzchar(trimws(names(w)))) || anyDuplicated(names(w)))) {
+      stop("rstrat_write_weights: ticker keys must be non-empty and unique at ", d)
+    }
+  }
   dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
   con <- file(out_path, open = "w")
   on.exit(close(con))
   for (d in names(weights_list)) {
     w <- weights_list[[d]]
-    w <- w[is.finite(w)]
+    # A named empty list is {}, whereas as.list(numeric(0)) is [] in jsonlite.
+    book <- if (length(w) == 0L) stats::setNames(list(), character(0)) else as.list(w)
     writeLines(jsonlite::toJSON(
-      list(date = d, weights = as.list(w)),
-      auto_unbox = TRUE, digits = 10
+      list(date = d, weights = book),
+      auto_unbox = TRUE, digits = NA
     ), con)
   }
   invisible(out_path)

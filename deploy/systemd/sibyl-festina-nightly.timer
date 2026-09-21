@@ -2,9 +2,11 @@
 Description=Sibyl Festina nightly analytics timer (T1.5)
 
 [Timer]
-# 03:00 local — well after any 02:00 sweep jobs and well before the
-# 09:00 Tuesday weekly run. OnCalendar defaults to system timezone.
-OnCalendar=*-*-* 03:00:00
+# 03:00 ET — well after the 02:00 ET sweep jobs and well before the
+# Tuesday 09:00 America/Chicago weekly run. The zone is NAMED, not
+# inherited: a bare OnCalendar= would follow whatever the host is set
+# to, and this ordering is the reason the hour was chosen (#2117).
+OnCalendar=*-*-* 03:00:00 America/New_York
 Persistent=true
 RandomizedDelaySec=300
 

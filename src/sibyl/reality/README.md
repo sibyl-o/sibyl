@@ -1,0 +1,212 @@
+# `sibyl/reality` — assertions whose truth depends on the venue
+
+**Spec:** [`docs/adr/031-assert-against-reality.md`](../../../docs/adr/031-assert-against-reality.md) ·
+**Plan:** [`docs/superpowers/plans/2026-09-17-reality-contact-gates.md`](../../../docs/superpowers/plans/2026-09-17-reality-contact-gates.md)
+
+On 2026-09-17 a whole-pipeline audit found seven subsystems predicting and scoring a
+*different event* than the venue actually settles. None of it was reachable from
+inside: ~500 systemd units, dozens of CI ratchets and 34,000 tests, every one of them
+comparing our code to our own code. The only surface on which a wrong event is visible
+is the venue's own record, and nothing consulted it.
+
+This package is where that record lands.
+
+| module | what it does |
+|---|---|
+| `kalshi_determination.py` | The DECODE PATH. Reads Kalshi's public market endpoint and transcribes `ticker`, `result`, `status` and `expiration_value` verbatim into a `VenueDetermination`. Imports nothing from `sibyl` — stdlib and `httpx` only. |
+| `determination_store.py` | The WRITER. INSERTs a `VenueDetermination` into `venue_determination` (migration 069; `venue_expiration_value` added by 070) and nothing else. No upsert, no update, no ledger. |
+
+Read alongside them: `scripts/check_determination_agreement.py` (the reader, ADR-031
+§1.1), `migrations/versions/069_venue_determination.py` (the table, its append-only
+trigger, and why the revision is numbered 069) and
+`migrations/versions/070_venue_determination_expiration_value.py`.
+
+## The one rule
+
+> If our parser is wrong about what this contract settles, does this column still hold
+> the right answer?
+
+If the answer is no, the column is not a second record — it is the first record with a
+second name, and every check built on it compares us to us.
+
+Concretely, nothing in this package may import our contract model, the ticker parser,
+the strike geometry, the side convention, the ticker→event resolution table, the
+contract→vendor/series/vintage mapping, the terminal book, the ledger, or the settled
+outcome. `tests/unit/reality/test_independence.py` asserts this mechanically, by
+importing each module into a fresh interpreter and requiring that none of those
+modules came along — and, with an AST walk, that no function-level import sneaks one
+in at call time.
+
+## Attachment is part of the claim
+
+Sourcing every field from the venue still answers the wrong question if our ticker
+mapping is wrong: we capture the venue's genuine, immaculate record for a *different
+market*, and it agrees with our wrong scoring because both were keyed off the same
+wrong mapping. So the venue's own `ticker` is stored beside the key we asked with, and
+a determination whose echo is not byte-identical to the request is `unverifiable` —
+never counted as evidence.
+
+## The observation gap — narrowed 2026-09-20, not closed
+
+ADR-031 asks the independent realize leg for **three** things: the final YES/NO
+**determination**, the supporting **official observation**, and the applicable
+**vintage**.
+
+Until 2026-09-20 this file said Kalshi supplied only the first, and that there was
+therefore **no observation column** in `venue_determination`. The first half of that
+was wrong, and it was wrong in the way this package is named for: it was a claim about
+the venue that nobody had asked the venue about. Kalshi serves `expiration_value` on a
+finalized market — the scalar it settled on — and `exchanges/kalshi/schemas.py` has
+been reading the field into our own contract dicts since `abd424d55` (2026-08-30),
+three weeks before this file asserted the venue did not supply it.
+
+Live probes, 2026-09-20, unauthenticated GET of `/trade-api/v2/markets/{ticker}`:
+
+| ticker | `status` | `result` | `expiration_value` |
+|---|---|---|---|
+| `KXBTC-26AUG2909-B69750` | `finalized` | `no` | `'77583.15'` |
+| `KXHIGHCHI-26SEP16-T78` | `finalized` | `no` | `'75.00'` |
+| three `status='active'` markets | `active` | `''` | `''` |
+
+All 188 brackets of `KXBTC-26AUG2909` reported the same `'77583.15'` in that live probe,
+and the one bracket whose range contains it — `B77550`, `[77500, 77599.99]` — is the one
+that settled `yes`. **The committed fixture holds four of those brackets, not 188** — the
+two tails, the YES bracket and its lower neighbour — so the suite can fail on those four
+and the 188 is a probe narrative, not an assertion any test enforces. In this sample the
+venue published the event's settlement value once and the partition agreed with it.
+
+Migration 070 adds `venue_expiration_value TEXT`, transcribed like every other
+venue-sourced column: the string as sent, no `float()`. **Nothing reads it yet.**
+
+### What this does and does not change
+
+It does **not** make the column an "observation" in ADR-031's sense, and the old text's
+underlying caution still stands for one of the two gaps:
+
+* the **vintage** is still absent, and weather has no release vintage anyway.
+* the **observation** is now present as *the venue's own settlement scalar*, which is a
+  different and in one respect better thing than the raw feed: it is the number the
+  venue actually settled on, not a number we fetched from The Weather Company and
+  labelled as the venue's. The substitution ADR-031 §1.0 forbids is still forbidden —
+  an NWS value in this column would still be our own number wearing the venue's label.
+* what it is **not** is the underlying feed. If Kalshi mis-transcribes The Weather
+  Company, `expiration_value` carries the venue's mistake faithfully. This column is
+  evidence about what the venue did, which is the only thing this package ever claims.
+
+Two consequences of the old gap, restated against what is actually true now:
+
+1. **CRPS still cannot be validated by outcome agreement**, because
+   `check_determination_agreement.py` still compares two booleans and does not read this
+   column. The scalar needed to change that is now stored; wiring it is a separate,
+   separately reviewed step.
+2. **The near-boundary hypotheses are now samplable in principle** — the distance from
+   a settlement to its strike is computable from this column — but they are **not
+   sampled today**, for the same reason: no reader. `check_determination_agreement.py`
+   continues to report `UNSAMPLED`, and that report is still honest.
+
+### A pre-070 row keeps its NULL forever; its contract might not
+
+No ROW can be backfilled through this table — the append-only trigger refuses UPDATE.
+The stronger claim, that such a *contract* can never acquire a scalar, is false: a pre-070
+capture whose `venue_result` was empty, or that carried a `fetch_error`, or whose
+attachment was `unverifiable`, does not satisfy `_UNCAPTURED_SETTLED`'s `NOT EXISTS`
+(which requires `fetch_error IS NULL AND attachment = 'confirmed' AND venue_result <> ''`).
+Such a contract **remains eligible** for a fresh capture, and a new INSERT — not blocked by
+the trigger — **can** carry a scalar. It is not guaranteed to: a recapture of a market that
+is still unsettled stores NULL again.
+
+So the row keeps its NULL forever; the contract may or may not acquire one. Permanently
+without a scalar: any contract already holding a clean, confirmed, non-empty verdict —
+**including one whose scalar arrived non-string and was refused**, since that capture is
+clean by every clause above. Full reasoning in migration 070's docstring; this is the
+short form.
+
+### What a reader of this column may NOT claim
+
+Agreement between `venue_expiration_value` and `venue_result` — or between the scalar and
+the published bracket geometry — is **Kalshi against Kalshi**. It goes green whenever the
+venue is internally consistent, and it cannot see the venue mis-transcribing CF Benchmarks
+or The Weather Company. It supplies the VENUE-SIDE HALF of an identity check — what event the venue settled, which is
+what the 2026-09-17 failures got wrong — and identity itself is still two-sided: it needs our
+settler's output compared against these fields. Venue-internal agreement alone establishes
+neither identity nor VALIDATION (did the venue settle correctly?). A future reader that presents the former as the latter is the circularity
+ADR-031 §1.0 was written against, rebuilt one layer out.
+
+A NULL here means the venue omitted `expiration_value` **or** sent it as a non-string that the
+decode path refused to coerce. The table cannot tell you which — that lives on
+`VenueDetermination.scalar_anomaly` in memory and in a WARNING log, deliberately unpersisted
+because nothing in SQL consumes it. Do not read NULL as "the venue published no scalar".
+
+One more blind spot, inherited from 069 and made load-bearing by this column: the venue
+RESTATING a settlement is invisible here. `_UNCAPTURED_SETTLED` never re-offers a contract
+holding a clean verdict, so if Kalshi corrects a mis-transcription — exactly when the error
+becomes visible — this table keeps the first, stale scalar.
+
+## Verdict agreement is not event agreement — the residual, stated plainly
+
+An external review round asked the question this package is named for: *what would
+make this column agree with a wrong parser?* The answer is not "nothing", and the
+honest version is worth having in front of anyone reading a green run.
+
+The check compares two **booleans**. Two different event definitions — ours and the
+venue's — evaluated at the same realized weather produce the same boolean whenever
+the observation falls outside the region where they diverge:
+
+* **Wrong station.** We read `KORD` (O'Hare); the venue settles `CLIMDW` (Midway).
+  On any day the two readings sit on the same side of the strike, the verdicts agree
+  and the check says `agree`, while we scored a different event.
+* **Interval read as a bound.** The venue's `B75.5` is `[75, 76]`; we read
+  "below 75.5". They disagree only for a high in `[75.5, 76)` — a half-degree
+  window. Most days, this bug is invisible.
+* **The one it always catches:** the `T` letter-direction inversion. The venue's
+  `T71` is "less than 71" and we read "at or above 71", which is the exact
+  complement — so it disagrees on *every* settlement with a verdict on both sides.
+
+That is why the check reports the disagreement-region sample sizes rather than only
+`mismatches: 0`, and why the boundary-shaped hypotheses report `UNSAMPLED`. Volume
+plus the both-arms gate is the protection; no single green row is evidence.
+
+**Attachment has a residual too.** The echo proves the venue answered about the
+identifier *we asked with*. It cannot prove that identifier names the position we
+actually hold: if the `contract_id` written into the ledger at prediction time is
+itself wrong, the capture faithfully records the wrong market's genuine verdict, our
+settler scores the same wrong market, attachment reads `confirmed`, and everything
+agrees. Closing that needs an anchor on the position side (the venue's own
+fills/positions record), not the market endpoint.
+
+## What else this cannot do
+
+* **Contracts our parser misparsed into invisibility** never enter the ledger, so they
+  never enter the check's denominator either. The watchdog's notion of which records
+  *should* exist still derives from our own contract table. ADR-031 records this as an
+  open limit; it is not solved here.
+* **History older than the venue's API window** cannot be re-identified at all. Settled
+  Kalshi markets rotate out after ~2–3 months, which is why capture happens at
+  settlement time and the check replays the record rather than re-fetching.
+* **Payoff defects are invisible.** A dropped contract multiplier gets the event right,
+  the outcome right, and only the money wrong. That needs the account reconciliation
+  form (ADR-031 §1.2), not this one.
+* **A contract our parser refuses is not in the denominator, and the backfill cannot
+  reach it either.** A ticker `WeatherContractParser.parse` returns `None` for, a city
+  outside `CITY_STATIONS`, a wind contract (skipped by construction), or a contract
+  the settler dead-lettered after three consecutive misses never gets a settled ledger
+  row — so it is never compared, and `uncaptured_settled_tickers` (which keys on
+  settled rows) never offers it to the venue either. Contracts held as POSITIONS are
+  a different case and ARE covered: they settle through `_settle_expired` onto the
+  main channel, which reaches the ledger, so a settled row exists for the backfill. The check reports `venue_settled_ledger_open` — venue-settled
+  markets with no settled row — but that count is **informational, not a verdict
+  state**, because in-flight settlements land there legitimately and a blanket fail
+  would make the gate permanently red. Promoting it (with an expected-skip allowlist
+  for families such as `KXWIND`) is an open operator decision.
+* **Nothing runs this on a schedule yet.** No systemd unit, no CI job, no
+  `sibyl doctor` column. Until one exists, every verdict above is a verdict that
+  something must be asked for. That is ADR-031 §1.6 and it is not in this change.
+* **No crypto determination is captured today, so no crypto scalar is stored today.**
+  The column exists and the writer fills it, but the only caller of
+  `LiveTrader._capture_venue_determinations` is `_sweep_forecast_domain`, which runs
+  only for domains in `_RESULT_RESOLVABLE_DOMAINS` — and crypto is not in that set,
+  because crypto settles through its own per-event path (`_settle_crypto_brackets`).
+  Adding crypto to `_DETERMINATION_CAPTURE_DOMAINS` alone would therefore change
+  nothing: the producer is not wired. Reaching crypto means calling the capture from
+  `_settle_crypto_brackets`, which is a change to the crypto settle path and is
+  deliberately not made here.

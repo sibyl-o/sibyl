@@ -149,13 +149,28 @@ class CryptoMarketScanner:
         return results
 
     def _parse_market(self, mkt: dict[str, Any]) -> CryptoScanResult | None:
-        """Parse a Kalshi market dict into a CryptoScanResult."""
+        """Parse a Kalshi market dict into a CryptoScanResult.
+
+        Parses from the MARKET OBJECT, not the ticker string: the object is the
+        thing the venue served, so its ``strike_type`` is the only statement of
+        which side settles YES (#2283). ``parsed`` is ``None`` — and the result
+        does not count towards ``markets_parsed`` — for a market the venue sent
+        without one.
+
+        ``asset`` falls back to the ticker-string label so an unparsed row still
+        groups under its asset in ``by_asset``; that label is in the ticker and
+        carries no directional claim.
+        """
         ticker = mkt.get("ticker", "")
         if not self._parser.can_handle(ticker):
             return None
 
-        parsed = self._parser.parse(ticker)
-        asset = parsed.extra.get("asset", "?") if parsed else "?"
+        parsed = self._parser.parse_from_market(mkt)
+        if parsed is not None:
+            asset = parsed.extra.get("asset", "?")
+        else:
+            labels = self._parser.parse_expiry_fields(ticker)
+            asset = (labels or {}).get("asset", "?")
 
         return CryptoScanResult(
             ticker=ticker,

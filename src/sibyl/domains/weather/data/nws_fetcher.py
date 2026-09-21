@@ -74,6 +74,41 @@ _IEM_BASE = "https://mesonet.agron.iastate.edu/api/1"
 # retention is ~7 days); recent empty results are more likely transient.
 _IEM_FALLBACK_MIN_AGE_DAYS = 5
 
+#: How many days a READER should stay behind a station's newest CLOSED local day
+#: before treating that day's observations as complete.
+#:
+#: This is a publication lag, and it is now the ONLY thing the trainers' skip
+#: means. It used to mean two things at once. ``trainer.train_from_api`` counted
+#: back from ``datetime.now(UTC).date()`` with ``range(3, ...)`` under the
+#: comment "skip most recent 2 days — NWS obs may be incomplete", and
+#: ``bias_trainer.train_bias`` used ``range(2, ...)`` under "NWS needs settlement
+#: time". Neither anchor was a station-local day, so part of each offset was
+#: silently paying for the station's UTC offset — 4h Eastern to 7h Pacific, the
+#: figures measured in ``station_tz.local_day_has_closed`` — and the rest for the
+#: publication lag, with nothing recording which part was which.
+#:
+#: ``station_tz.latest_closed_local_day`` now pays the first part structurally,
+#: so this constant pays only the second. It is deliberately NOT reduced to the
+#: smallest value that would work: the freshest day either trainer fetches must
+#: not move NEWER than it was before this split, because a day whose observations
+#: are still arriving reads as a LOWER high and a SMALLER precipitation sum,
+#: which is the silencing direction #2106 was filed about.
+#:
+#: The property that holds at 2 is **never newer**, and it is worth stating the
+#: shift exactly, because an earlier version of this comment claimed the window
+#: moves "one to two days OLDER, in every zone and at every hour" and that is
+#: false. Measured over 6 cities x 336 hourly instants:
+#:
+#:     ``train_from_api``   (old anchor ``utc_today - 3``):  0 or 1 days older
+#:     ``train_bias``       (old anchor ``utc_today - 2``):  1 or 2 days older
+#:
+#: For ``train_from_api`` the common case is EQUAL, not older. Pinned in both
+#: directions by ``TestReaderWindowsNeverMoveNewer`` — one test rejects a value
+#: that would reach a newer day, another rejects any value but this one, because
+#: moving it larger silently stales every training window and the "never newer"
+#: property alone cannot see that.
+OBSERVATION_PUBLICATION_LAG_DAYS = 2
+
 
 @dataclass
 class ObservationData:

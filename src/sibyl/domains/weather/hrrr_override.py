@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sibyl.domains.weather.model import _safe_clamp
+from sibyl.domains.weather.model import _safe_clamp, is_tradeable
 from sibyl.domains.weather.touchable import touchable_entry
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
@@ -27,6 +28,42 @@ if TYPE_CHECKING:
     from sibyl.domains.registry import DomainRegistry
 
 logger = logging.getLogger(__name__)
+
+
+def _hrrr_cell_probability(
+    *,
+    strike: float,
+    event_strikes: Sequence[float],
+    forecast_f: float,
+    sigma: float,
+) -> float | None:
+    """HRRR's probability for the CELL this contract settles on, or None if unplaceable.
+
+    The strategy used to compute `P(high > strike)` for every leg, whatever the leg was.
+    That is correct for exactly one shape — the `greater` top tail — and it has never
+    read the leg's direction (`grep -c direction` on main: 0). On a 95F forecast against
+    the 70..77 ladder it returned ~1.0 for the bottom tail, for every interval, and for
+    the top tail alike: three different contracts, one number.
+
+    Same partition the model uses (`cell_cut_points`, docs/VENUE_FACTS.md): a cell is the
+    difference of the survival function at its two cuts, so the cells telescope to 1.
+    Survival is metric-agnostic here — `forecast_f` is the high for a daily_high event and
+    the low for a daily_low one, and `P(Y > t)` is the same expression either way.
+    """
+    from sibyl.domains.weather.parser import cell_cut_points
+
+    cuts = cell_cut_points(float(strike), event_strikes)
+    if cuts is None:
+        return None
+    lo_cut, hi_cut = cuts
+    sd = max(float(sigma), 0.1)
+
+    def survival(t: float) -> float:
+        return 0.5 * math.erfc((t - float(forecast_f)) / sd / math.sqrt(2.0))
+
+    s_lo = 1.0 if lo_cut is None else survival(lo_cut)
+    s_hi = 0.0 if hi_cut is None else survival(hi_cut)
+    return max(0.0, min(1.0, s_lo - s_hi))
 
 
 @dataclass
@@ -41,6 +78,13 @@ class HRRROverrideConfig(StrategyConfig):
     bankroll_cents: int = 100_000
     cooldown_seconds: int = 300
     sigma_default_f: float = 3.5  # Default forecast uncertainty
+
+    def __post_init__(self) -> None:
+        # A weight outside [0, 1] EXTRAPOLATES. Checking the blend alone catches it only
+        # sometimes: with equal operands (hrrr = base = 0.5) any weight yields 0.5 and
+        # trades on a nonsense configuration. `not 0 <= w <= 1` also rejects NaN.
+        if not 0.0 <= self.hrrr_weight <= 1.0:
+            raise ValueError(f"hrrr_weight must be in [0, 1], got {self.hrrr_weight!r}")
 
 
 class HRRROverrideStrategy(TradingStrategy):
@@ -94,7 +138,11 @@ class HRRROverrideStrategy(TradingStrategy):
             context = plugin.get_prediction_context(metadata)
 
         prediction = model.predict_full(contract_id, metadata, **context)
-        if prediction is None:
+        # `is None` is not the refusal test: `_no_prediction` returns a DICT carrying a
+        # 0.5 placeholder, so this guard used to pass a declined contract through and
+        # read that placeholder as a forecast. Against a market at 10c, a 40-cent edge
+        # invented out of "I cannot place this contract in the venue's partition".
+        if not is_tradeable(prediction):
             return []
 
         # Lead time filter
@@ -133,19 +181,50 @@ class HRRROverrideStrategy(TradingStrategy):
         sigma = self._config.sigma_default_f
         base_prob = prediction.get("probability", 0.5)
 
-        # CDF-based probability from HRRR forecast
-        z_hrrr = (threshold - hrrr_temp) / max(sigma, 0.1)
-        if metadata.contract_type == "daily_high":
-            # P(high > threshold) = 1 - Phi(z) = erfc(z/sqrt(2))/2
-            hrrr_prob = 0.5 * math.erfc(z_hrrr / math.sqrt(2.0))
-        else:
-            # P(low < threshold) = Phi(z)
-            hrrr_prob = 0.5 * math.erfc(-z_hrrr / math.sqrt(2.0))
+        # HRRR's probability for the SAME CELL the contract settles on. Blending an
+        # exceedance at the strike with the model's cell mass compares two different
+        # events, which is the letter bug reproduced one layer downstream: on a 95F
+        # forecast the old reading gave ~1.0 to the bottom tail, every interval and the
+        # top tail alike.
+        from sibyl.domains.weather import ladder_cache as _wx_ladder_cache
 
-        # Blend: HRRR dominates
+        event_strikes = _wx_ladder_cache.get(
+            str(metadata.extra.get("city", "")),
+            str(metadata.extra.get("target_date", "")),
+            str(metadata.contract_type),
+        )
+        hrrr_prob = (
+            _hrrr_cell_probability(
+                strike=float(threshold),
+                event_strikes=event_strikes,
+                forecast_f=float(hrrr_temp),
+                sigma=sigma,
+            )
+            if event_strikes
+            else None
+        )
+        if hrrr_prob is None:
+            # Unplaceable: the override has no opinion about this contract's cell, and a
+            # strike-shaped guess is what this replaces. Refusing costs the override.
+            return []
+
+        # Blend: HRRR dominates. This is a BELIEF about one cell of the partition and is
+        # emitted as such — NOT floored at 0.01. The floor exists for the order (Kelly and
+        # `touchable_entry`, below); applied here it put 0.01 on every dead cell, and the
+        # six cells of a confident 95F forecast summed to 1.04.
         w = self._config.hrrr_weight
         blended_prob = w * hrrr_prob + (1.0 - w) * base_prob
-        blended_prob = _safe_clamp(blended_prob)
+        if not 0.0 <= blended_prob <= 1.0:
+            # Unreachable through a validated config: both inputs are in [0, 1] and so is
+            # the weight. The dataclass is mutable, though, and the clamp that used to stand
+            # here turned any such blend into a confident 0.99 — so refuse. (NaN fails `<=`.)
+            logger.warning(
+                "hrrr_override: blend %r outside [0, 1] for %s (hrrr_weight=%r)",
+                blended_prob,
+                contract_id,
+                w,
+            )
+            return []
 
         # Market price
         if market_data.yes_bid_cents is not None and market_data.yes_ask_cents is not None:
@@ -168,8 +247,14 @@ class HRRROverrideStrategy(TradingStrategy):
         # Price against the touch, not the mid: a YES buy pays the ask and a NO
         # buy costs `100 - bid`. See `weather/touchable.py` — harmless while the
         # spread was synthetic, wrong now the book carries a real quote.
+        # The tradeability floor, applied to the ORDER only. `touchable_entry` refuses
+        # exactly 0 or 1, and an honest cell can be exactly 0 once erfc saturates — without
+        # the floor here the override goes silent on its most certain cells. It decides the
+        # side, the executable edge and the Kelly fraction, so it is recorded beside the
+        # belief rather than hidden inside the call.
+        order_prob = _safe_clamp(blended_prob)
         entry = touchable_entry(
-            model_prob=blended_prob,
+            model_prob=order_prob,
             bid_cents=market_data.yes_bid_cents,
             ask_cents=market_data.yes_ask_cents,
         )
@@ -201,7 +286,9 @@ class HRRROverrideStrategy(TradingStrategy):
                 side=side,
                 quantity=quantity,
                 price_cents=entry.price_cents,
-                edge_cents=edge,
+                # The edge this order can capture — the one gated on above and sized from.
+                # The mid-based `edge` is a pre-filter only; no order trades at the mid.
+                edge_cents=total_edge,
                 model_prob=blended_prob,
                 confidence=prediction.get("confidence", 0.5),
                 strategy=self.name,
@@ -212,6 +299,7 @@ class HRRROverrideStrategy(TradingStrategy):
                     "disagreement_f": round(disagreement, 1),
                     "hrrr_weight": w,
                     "base_prob": base_prob,
+                    "order_prob": order_prob,
                 },
             )
         ]

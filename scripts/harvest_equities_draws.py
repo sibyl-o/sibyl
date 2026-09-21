@@ -53,6 +53,26 @@ by ADR-028's prose, not by the bytes, so this script refuses them. That refusal
 is the point: the series records what the artifacts can prove, not what a
 document remembers.
 
+WHICH FEATURE CODE COMPUTED IT
+------------------------------
+``metrics.basis`` fail-closes on how a metric was SAMPLED. Nothing fail-closes on
+what the FEATURES were, and PR #2115 moves them: a naive ``as_of`` carrying a time
+now resolves to an exact-instant cut instead of being refused, so the gkx
+market-relative features (``beta``, ``beta_squared``, ``coskewness``,
+``downside_beta``) get a populated SPY block where they previously got an empty
+one. Draws either side of that merge are two measurement processes in one file.
+Every row therefore carries ``code_build_sha`` (plus ``code_build_sha_source``),
+and the readback below reports observations PER REGIME so a pooled ``sd`` is a
+choice rather than an accident. The stamp is deliberately NOT part of ``draw_id``
+or ``replicate_group`` — a build sha inside an identity digest forks the identity
+on every deploy and an append-only series then never accumulates.
+
+THIS SCRIPT NEVER STAMPS ITS OWN BUILD. It walks artifacts it did not write, some
+of them months old, so its build says nothing about theirs: it records what the
+artifact's own ``build_sha`` states, and ``null`` (named in ``absent_fields``)
+when the artifact states nothing. Only the trainer's live append may fall back to
+its exec-pinned env, because there the writer IS the producer.
+
 HONEST ABOUT ABSENCE
 --------------------
 ``random_state``, ``best_iteration``, ``use_early_stopping`` and
@@ -122,6 +142,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from sibyl.domains.equities.draw_series import (  # noqa: E402,F401
     _ON_BASIS_FIELDS,
+    CODE_BUILD_FIELD,
+    CODE_BUILD_SOURCE_FIELD,
+    CODE_REGIME_UNKNOWN,
+    CODE_REGIME_UNSTAMPED,
     CURRENT_BASIS,
     HARVESTER_VERSION,
     IDENTITY_FIELDS,
@@ -138,6 +162,7 @@ from sibyl.domains.equities.draw_series import (  # noqa: E402,F401
     append_rows,
     classify_basis,
     classify_measurement_kind,
+    code_regime_of,
     draw_id_for,
     existing_ids,
     format_report,
@@ -246,6 +271,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         series_groups: set[str] = set()
         series_rows = 0
+        # OBSERVATIONS PER FEATURE-CODE REGIME. `basis` fail-closes on how the
+        # metric was sampled; nothing fail-closes on what the FEATURES were, and
+        # a merge that moves feature values (PR #2115 populates the SPY block
+        # behind beta/coskewness/downside_beta) silently starts a second
+        # population in the same file. Pooling them into one sd is the narrowing
+        # direction — `reference - k*sd` then RISES and halts a healthy book —
+        # so the readback names the split instead of leaving it to be noticed.
+        by_regime: dict[str, set[str]] = {}
         if args.series.exists():
             with args.series.open("r", encoding="utf-8") as fh:
                 for line in fh:
@@ -259,11 +292,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                     if isinstance(row, dict) and isinstance(row.get("replicate_group"), str):
                         series_groups.add(row["replicate_group"])
                         series_rows += 1
+                        by_regime.setdefault(code_regime_of(row), set()).add(row["replicate_group"])
         print(
             f"\nseries now holds {series_rows} rows = "
             f"{len(series_groups)} distinct observations (replicate groups). "
             f"Use the OBSERVATION count as n; collapsing is not automatic."
         )
+        if by_regime:
+            print("observations by feature-code regime (segment before taking any moment):")
+            for regime in sorted(by_regime):
+                label = {
+                    CODE_REGIME_UNSTAMPED: (
+                        f"{CODE_REGIME_UNSTAMPED} (row predates {CODE_BUILD_FIELD})"
+                    ),
+                    CODE_REGIME_UNKNOWN: (
+                        f"{CODE_REGIME_UNKNOWN} (build was asked for and unavailable)"
+                    ),
+                }.get(regime, regime)
+                print(f"  {label}: {len(by_regime[regime])}")
+            if len(by_regime) > 1:
+                print(
+                    "  WARNING: more than one regime is present. A dispersion taken over "
+                    "ALL of them pools distinct measurement processes into one sd; that is "
+                    "the direction that raises a `reference - k*sd` floor."
+                )
     if not totals.draws:
         print(
             "NOTE: nothing was admitted. If you expected draws, check --prefix "

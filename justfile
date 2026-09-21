@@ -184,7 +184,27 @@ pre-push: check
     uv run python scripts/check_observability_pairs.py
     uv run python scripts/check_risk_pct_units.py
     uv run python scripts/check_civil_day_basis.py
+    # #2117: the deploy-side twin. It shipped in #2129 and was never wired into
+    # this recipe or CI, while deploy/README.md said it was — so 42 untokenized
+    # timers sat behind a gate nobody ran.
+    uv run python scripts/check_timer_timezones.py
     uv run python scripts/check_day_basis_declared.py --quiet
+    # ADR-029 second clock: the ci.yml `tz-utc` job's file selection is
+    # grep-derived, so the way it rots is by SHRINKING. This predicate is
+    # sub-second. The leg's pytest run is deliberately NOT mirrored here — on an
+    # Eastern workstation (gmk, and the operator's Mac) a local run reproduces
+    # the `test` shards' clock, not `tz-utc`'s, so mirroring it would cost
+    # minutes and prove nothing. To reproduce the leg by hand on such a host,
+    # in bash (the array form, NOT `pytest $(...)` — unquoted substitution on an
+    # empty selection runs `testpaths` instead and reports green, which is the
+    # fail-open the job itself was rewritten to remove; stop if it prints 0):
+    #   mapfile -t t < <(uv run python scripts/select_tz_sensitive_tests.py)
+    #   echo "${#t[@]} files"
+    #   TZ=UTC uv run pytest "${t[@]}" -q -n 2 -p no:randomly
+    # A workstation in UTC already reproduces `tz-utc` with a bare run and is
+    # missing the Eastern clock instead; one in a third zone reproduces neither,
+    # and both are worth running by hand there.
+    uv run python scripts/select_tz_sensitive_tests.py --check
     uv run python scripts/check_prereg_collisions.py
     uv run python scripts/check_test_api_drift.py
     uv run python scripts/check_innerhtml_escapes.py

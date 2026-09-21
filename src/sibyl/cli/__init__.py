@@ -1820,7 +1820,14 @@ def dx_paper_health(
         tmp.write_text(json.dumps(payload, indent=2))
         tmp.replace(sp)
 
-        unhealthy = health.degenerate or stale
+        # A LATCH is unhealthy on its own, independent of the counter deltas. It
+        # is a certainty ("this book cannot place an order"), not an inference
+        # over a window, so it must survive the two intervals where the delta
+        # verdict declines to speak — a bootstrap check and a restart. Without
+        # this disjunct, naming the latch in the reason string could only ever
+        # make the book QUIETER: today the hourly page fires solely via
+        # `degenerate`, which a restart suppresses (#1848).
+        unhealthy = health.degenerate or health.latched or stale
         if unhealthy and alert:
             # Severity decided HERE (one place) and passed everywhere: the
             # cooldown must be severity-aware — an ESCALATION (critical after a
