@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -1336,3 +1338,101 @@ class TestCVaRGateUpdateEquity:
         rm._kill_switch.update_equity.return_value = None
         RiskManager.update_equity(rm, 750_000)
         assert gate._equity_cents == 750_000
+
+
+# ============================================================
+# POT quantile survival (issue #2302) — asserted against the DEFINITION
+# ============================================================
+
+
+def _pot_estimator(
+    shape: float,
+    *,
+    scale: float = 0.01,
+    threshold: float = 0.02,
+    n_total: int = 100,
+    n_exceed: int = 10,
+) -> TailRiskEstimator:
+    """An estimator with fitted GPD parameters set directly (no data fit), so the
+    quantile algebra is tested in isolation from threshold selection and MLE."""
+    est = TailRiskEstimator()
+    est._fitted = True
+    est._c = shape
+    est._sigma = scale
+    est._u = threshold
+    est._n_total = n_total
+    est._n_exceed = n_exceed
+    return est
+
+
+def _gpd_conditional_survival(x: float, *, shape: float, scale: float, threshold: float) -> float:
+    """P(X > x | X > u) straight from the GPD definition, not from tail_risk.py."""
+    z = x - threshold
+    if abs(shape) < 1e-10:
+        return math.exp(-z / scale)
+    return (1.0 + shape * z / scale) ** (-1.0 / shape)
+
+
+class TestPOTQuantileSurvival:
+    """Port of the OCaml `POT quantile survival` invariant (#2209).
+
+    Peaks-over-threshold gives the UNCONDITIONAL survival P(X > x) = (k/n) *
+    P(X > x | X > u). A VaR at `confidence` is the x where that equals
+    1 - confidence. These tests recompute the survival at the VaR the code
+    returns and compare to the definition — they do not restate the formula.
+    From 2026-04-09 (75693000e) to #2302 the code used k/n where n/k belongs,
+    which every test below rejects.
+    """
+
+    SHAPES = (0.0, 0.2, -0.2)
+
+    @pytest.mark.parametrize("shape", SHAPES)
+    def test_unconditional_survival_at_var_equals_one_minus_confidence(self, shape: float):
+        est = _pot_estimator(shape)
+        var = est.var(0.95)
+        cond = _gpd_conditional_survival(var, shape=shape, scale=0.01, threshold=0.02)
+        assert (10 / 100) * cond == pytest.approx(0.05, abs=1e-7)
+        # Second, independent oracle: scipy's GPD survival function.
+        from scipy.stats import genpareto
+
+        assert (10 / 100) * genpareto.sf(var - 0.02, c=shape, scale=0.01) == pytest.approx(
+            0.05, abs=1e-7
+        )
+
+    @pytest.mark.parametrize("shape", SHAPES)
+    @pytest.mark.parametrize(("n_total", "n_exceed"), [(100, 10), (200, 25), (60, 3)])
+    def test_var_at_observed_exceedance_frequency_is_the_threshold(
+        self, shape: float, n_total: int, n_exceed: int
+    ):
+        """At confidence = 1 - k/n the quantile IS the threshold u. This identity
+        needs no reference implementation and fails on the inverted form alone."""
+        est = _pot_estimator(shape, n_total=n_total, n_exceed=n_exceed)
+        assert est.var(1.0 - n_exceed / n_total) == pytest.approx(0.02, abs=1e-12)
+
+    def test_issue_2302_reference_point(self):
+        """n=100, k=10, conf=0.95, xi=0, sigma=0.01, u=0.02: the inverted form
+        returned 0.072983174 (a 2.7x overstatement); the definition gives
+        u + sigma*ln(2) = 0.026931472."""
+        est = _pot_estimator(0.0)
+        var = est.var(0.95)
+        assert var == pytest.approx(0.02 + 0.01 * math.log(2.0), abs=1e-9)
+        assert var == pytest.approx(0.026931472, abs=1e-9)
+        assert abs(var - 0.072983174) > 1e-3
+
+    def test_agrees_with_r_worker_closed_form(self):
+        """r_worker.R handle_fit_evt computes VaR with ratio = (n/n_exc)*(1-q);
+        Python discards R's var and recomputes — the two must not disagree."""
+        for shape in self.SHAPES:
+            est = _pot_estimator(shape, n_total=600, n_exceed=60)
+            ratio = (600 / 60) * (1 - 0.95)
+            if abs(shape) < 1e-6:
+                r_var = 0.02 + 0.01 * (-math.log(ratio))
+            else:
+                r_var = 0.02 + (0.01 / shape) * (ratio ** (-shape) - 1.0)
+            assert est.var(0.95) == pytest.approx(r_var, abs=1e-12)
+
+    @pytest.mark.parametrize(("n_total", "n_exceed"), [(100, 0), (0, 10), (0, 0)])
+    def test_zero_counts_return_zero_not_zero_division(self, n_total: int, n_exceed: int):
+        """Mirrors the OCaml twin: `if n_exceed = 0 || n_total = 0 then 0.0`."""
+        est = _pot_estimator(0.2, n_total=n_total, n_exceed=n_exceed)
+        assert est.var(0.95) == 0.0

@@ -430,8 +430,17 @@ class TailRiskEstimator:
         if not self._fitted:
             raise RuntimeError("TailRiskEstimator not fitted")
 
-        # POT exceedance rate × tail probability (audit: was inverted N_total/N_exceed)
-        tail_prob = self._n_exceed / self._n_total * (1.0 - confidence)
+        # Peaks-over-threshold: P(X > x) = (k/n) * S_u(x) for x > u, where
+        # k = n_exceed, n = n_total and S_u is the GPD survival CONDITIONAL on
+        # having exceeded u. Solving P(X > VaR) = 1 - confidence for S_u gives
+        # S_u(VaR) = (n/k) * (1 - confidence); both branches below consume
+        # tail_prob as S_u and invert it. Same closed form as the R worker
+        # (r_worker.R handle_fit_evt, `ratio <- (n / n_exc) * (1 - q)`) and the
+        # OCaml twin (cvar_gate.ml var_gpd). The inverted k/n form shipped from
+        # 2026-04-09 (75693000e) to this fix — see issue #2302.
+        if self._n_exceed <= 0 or self._n_total <= 0:
+            return 0.0
+        tail_prob = self._n_total / self._n_exceed * (1.0 - confidence)
 
         if abs(self._c) < 1e-10:
             # Exponential tail (shape ~ 0)
