@@ -628,50 +628,14 @@ let test_fourier_no_arbitrage_envelope () =
         cannot be worth more than the discounted strike it pays"
        p)
 
-(* Gauss-Laguerre quadrature with n nodes integrates x^m against e^{-x} on
-   [0,inf) EXACTLY for m <= 2n-1, and the exact value is m!. That identity is
-   what makes the node/weight table correct or not, so it — not a transcription
-   of someone else's table — is what this checks: a wrong weight cannot satisfy
-   it, and satisfying it does not depend on where the table came from.
-
-   Measured against the weights this file replaced, whose low-order moments were
-   truncated: m=0 (which is just the weights summing to 1) was off by 2.1e-9
-   against the present 1.1e-16, and by m=17 the old table was off by more than
-   1%, reaching 99.9% at m=63.
-
-   A CORRECTION TO THIS COMMENT, since the first version of it was wrong.
-   It claimed the sweep stops at m=24 because float64 cannot represent the
-   identity further out. That is false: recomputing the same sums in 60-digit
-   decimal gives byte-identical errors, so the residual is the TABLE's, not the
-   arithmetic's. The real cause is that ten of the thirty-two NODES are wrong,
-   up to 8.6e-6 relative — this file corrected the weights and left the nodes.
-   With a corrected node table the identity holds to 1.29e-14 across all
-   sixty-four moments, nine orders tighter than the band below. PR #2303 fixes
-   the nodes and replaces this test with one that runs to m=63 at 1e-13.
-
-   Until then the band here is set by the node errors, and "a wrong weight
-   cannot satisfy it" is true only above a magnitude threshold: a typo in the
-   eighth significant figure of a mid-table weight moves these moments by far
-   less than 1e-5 and would slip through. It catches gross corruption, which is
-   the kind that moves prices. *)
-let test_gauss_laguerre_moments () =
-  let nodes = Heston.gl_nodes and weights = Heston.gl_weights in
-  Alcotest.(check int) "one weight per node" (Array.length nodes) (Array.length weights);
-  let factorial = ref 1.0 in
-  for m = 0 to 24 do
-    if m > 0 then factorial := !factorial *. float_of_int m;
-    let quadrature = ref 0.0 in
-    Array.iteri (fun i x -> quadrature := !quadrature +. weights.(i) *. (x ** float_of_int m)) nodes;
-    let rel = abs_float (!quadrature -. !factorial) /. !factorial in
-    (* m=0 is the normalisation, exactly representable; the rest degrade with
-       the dynamic range of x^m. Both bounds are measured, not chosen. *)
-    let tol = if m = 0 then 1e-13 else 1e-5 in
-    if rel > tol then
-      Alcotest.failf
-        "Gauss-Laguerre moment m=%d: quadrature %.17g vs exact %d! = %.17g, \
-         relative error %.3e exceeds %.1e — the node/weight table is wrong"
-        m !quadrature m !factorial rel tol
-  done
+(* The Gauss-Laguerre moment sweep that lived here ran to m=24 at a 1e-5 band,
+   because ten of the thirty-two NODES were wrong by up to 8.6e-6 and that was
+   the best the table could do. This commit corrects the nodes, so the same
+   identity now holds to 1.29e-14 across all sixty-four moments — nine orders
+   tighter. It moved to ocaml/test/test_gauss_laguerre_table.ml, where it runs
+   m=0..63 at 1e-13 and sits beside two tripwires for the weight-underflow
+   defect that preceded it. Keeping a 1e-5 copy here would be a second, weaker
+   assertion about the same array. *)
 
 let test_american_nondividend () =
   let p=American.{spot=100.;strike=100.;tte=1.;vol=2.;rate=0.05} in
@@ -801,7 +765,6 @@ let () =
         ; Alcotest.test_case "rough_fractional_convergence" `Quick test_rough_fractional_convergence
         ; Alcotest.test_case "fourier_oracles" `Quick test_fourier_independent_oracles
         ; Alcotest.test_case "fourier_arb_envelope" `Quick test_fourier_no_arbitrage_envelope
-        ; Alcotest.test_case "gauss_laguerre_moments" `Quick test_gauss_laguerre_moments
         ; Alcotest.test_case "american_nondividend" `Quick test_american_nondividend
         ; Alcotest.test_case "american_negative" `Quick test_american_negative_rate
         ; Alcotest.test_case "rough_default_n_steps" `Quick test_rough_default_n_steps_is_200
