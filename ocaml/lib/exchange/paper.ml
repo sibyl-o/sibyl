@@ -138,6 +138,25 @@ let place_order conn (ord : order) =
   let pos =
     match Hashtbl.find conn.positions key with
     | Some p ->
+      (* NOTE for anyone diffing this against backtest.ml/portfolio.ml, which
+         carry the same rule with a DIFFERENT set of clauses. A reviewer read
+         the difference as a bug in the other two and asked for this file's
+         `p.quantity = 0` to be copied there; it must not be. The two shapes are
+         each correct for their own predicate:
+
+           here            `same_direction` uses STRICT > and <, so a flat
+                           position (quantity = 0) is NOT same_direction and
+                           falls through — hence the explicit `p.quantity = 0`
+                           arm below, which resets the basis on reopening.
+
+           backtest.ml,    `increasing` uses >= and <=, so a flat position IS
+           portfolio.ml    "increasing" for either sign, takes the weighted
+                           average with abs_old = 0, and that already evaluates
+                           to exactly `price`. Adding a zero clause there would
+                           be dead code, not a fix.
+
+         Both are pinned: `test_paper_nav` reopens after flat and asserts the
+         basis resets (deleting the `p.quantity = 0` arm here turns it red). *)
       let same_direction =
         (p.quantity > 0 && signed_qty > 0) || (p.quantity < 0 && signed_qty < 0)
       in

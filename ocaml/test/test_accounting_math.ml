@@ -37,11 +37,22 @@ let test_sticky_sign () =
  Alcotest.(check bool) "short delta hedged by BUY" true (equal_side s.side Buy);
  check_i "signed quantity applied once" 5 s.quantity
 let test_skew_derivative () =
- List.iter [0.05;0.1;0.5;1.] ~f:(fun tau->
-  let got=T.Delta_hedge.skew_adjusted_delta ~bs_delta:0.5 ~vega:10. ~spot:100. ~svi ~strike:100. ~tau in
-  let sigma s=Float.sqrt (Sibyl_pricing.Vol_surface.total_variance svi (Float.log (100. /. s)) /. tau) in
-  let fd=(sigma 100.0001 -. sigma 99.9999) /. 0.0002 in
-  check_f "chain rule agrees with independent finite difference" (0.5+.10.*.fd) got)
+  (* Strike must differ from spot. An earlier revision used strike = spot = 100,
+     so `spot` and `strike` were the same number inside `skew_adjusted_delta` and
+     swapping them changed nothing — a reviewer named exactly that mutation and
+     it survived the whole suite. It is a fixture that cannot tell two rules
+     apart, in a test whose job is to pin a derivative.
+
+     Three strikes on both sides of spot, so the ATM case (where k = 0 and
+     dw/dk is at the SVI vertex) cannot stand in for the skewed ones either. *)
+  List.iter [ 90.; 100.; 115. ] ~f:(fun strike ->
+    List.iter [0.05;0.1;0.5;1.] ~f:(fun tau->
+     let got=T.Delta_hedge.skew_adjusted_delta ~bs_delta:0.5 ~vega:10. ~spot:100. ~svi ~strike ~tau in
+     (* Independent oracle: differentiate sigma(spot) numerically at fixed
+        strike, which is what dsigma/dS means. *)
+     let sigma s=Float.sqrt (Sibyl_pricing.Vol_surface.total_variance svi (Float.log (strike /. s)) /. tau) in
+     let fd=(sigma 100.0001 -. sigma 99.9999) /. 0.0002 in
+     check_f "chain rule agrees with independent finite difference" (0.5+.10.*.fd) got))
 let test_hedge_multiplier () =
  let f=future 50 in
  let st=T.Delta_hedge.create (cfg f) ~positions:[pos f 1 10000] ~spot_price:100. () in
@@ -131,6 +142,74 @@ let test_realized_directions () =
         expected
         (T.Pnl_tracker.realized_on_fill ~position:(pos inst qty 200)
            (fill inst side filled price)))
+
+let test_realized_honours_the_future_multiplier () =
+  (* Every row above is an Option, so `| Future f -> f.multiplier` in
+     `realized_on_fill` was unpinned: changing it to `| Future _ -> 1` left the
+     whole suite green while every realized future P&L in the paper fleet came
+     out 50x too small. Named by one leg, confirmed by running it.
+
+     Long 2 @ 10000, sold 2 @ 10100: 100 cents x 2 closed x multiplier 50. *)
+  let f = future 50 in
+  check_i "a future realizes at its multiplier, not at 1"
+    10_000
+    (T.Pnl_tracker.realized_on_fill ~position:(pos f 2 10_000) (fill f Sell 2 10_100));
+  (* And the same for a short, so a sign error cannot hide behind the size. *)
+  check_i "short future realizes the opposite direction"
+    10_000
+    (T.Pnl_tracker.realized_on_fill ~position:(pos f (-2) 10_100) (fill f Buy 2 10_000))
+
+let test_exchange_cash_and_nav_honour_the_multiplier () =
+  Thread_safe.block_on_async_exn (fun () ->
+    (* THE HOLE THE WHOLE PR EXISTS TO CLOSE, and it was open in the tests.
+       Every `place_order` in this file used an Option, so the exchange
+       multiplier matches in `paper.ml`/`backtest.ml` were pinned only on that
+       arm: `| Future _ -> 1` and `| Binary _ -> 0` both left the suite green
+       while cash and NAV came out 50x small and zero respectively. Two legs
+       named it independently; both mutations were run and confirmed.
+
+       A future at multiplier 50, bought 2 @ 10000c: cash moves by
+       10000 x 2 x 50 = 1,000,000 cents, and NAV is unchanged at the same mark
+       because the cash paid comes back as marked position value. *)
+    let%bind conn = Sibyl_exchange.Paper.connect () >>| Result.ok_exn in
+    let initial = conn.balance.available_cents in
+    let f = future 50 in
+    let%bind _ = Sibyl_exchange.Paper.place_order conn (order f Buy 2 10_000) in
+    check_i "future cash debit carries the multiplier"
+      (initial - 1_000_000) conn.balance.available_cents;
+    check_i "future entry preserves NAV" initial conn.balance.total_equity_cents;
+    Sibyl_exchange.Paper.inject_orderbook conn (ob f 10_100);
+    Sibyl_exchange.Paper.update_unrealized_pnl conn;
+    check_i "a 100c mark gain on 2 contracts x50 is 10000c"
+      (initial + 10_000) conn.balance.total_equity_cents;
+    (* A binary carries multiplier 1 — not 0, which would make it free. *)
+    let b = Binary { contract_id = "KXTEST-26DEC31-T100"; domain = "crypto"; exchange = Kalshi } in
+    let before = conn.balance.available_cents in
+    let%bind _ = Sibyl_exchange.Paper.place_order conn (order b Buy 3 40) in
+    check_i "a binary costs price x quantity, not nothing"
+      (before - 120) conn.balance.available_cents;
+    return ())
+
+let test_backtest_cash_honours_the_multiplier () =
+  Thread_safe.block_on_async_exn (fun () ->
+    (* The Backtest twin of the case above. `backtest.ml` carries its own copy
+       of both multiplier matches and its own NAV accumulator, so a fix or a
+       regression in one does not show up in the other. *)
+    let f = future 50 in
+    let conn = BT.create_connection ~timeline:[||] ~initial_balance_cents:2_000_000 () in
+    let%bind _ = BT.place_order conn (order f Buy 2 10_000) in
+    check_i "backtest future cash debit carries the multiplier"
+      1_000_000 conn.balance.available_cents;
+    check_i "backtest future entry preserves NAV" 2_000_000 conn.balance.total_equity_cents;
+    Hashtbl.set conn.orderbooks ~key:(instrument_to_string f) ~data:(ob f 10_100);
+    BT.update_unrealized_pnl conn;
+    check_i "backtest mark gain scales by the multiplier"
+      2_010_000 conn.balance.total_equity_cents;
+    let b = Binary { contract_id = "KXTEST-26DEC31-T100"; domain = "crypto"; exchange = Kalshi } in
+    let before = conn.balance.available_cents in
+    let%bind _ = BT.place_order conn (order b Buy 3 40) in
+    check_i "backtest binary costs price x quantity" (before - 120) conn.balance.available_cents;
+    return ())
 
 let test_sticky_option_scaling () =
   let hedge = future 1 in
@@ -309,6 +388,12 @@ let () =
           ; "CC theta", test_cc_theta
           ; "trader realized", test_trader_realized
           ; "realized directions", test_realized_directions
+          ; "realized honours the future multiplier",
+            test_realized_honours_the_future_multiplier
+          ; "paper cash/NAV honour the multiplier",
+            test_exchange_cash_and_nav_honour_the_multiplier
+          ; "backtest cash/NAV honour the multiplier",
+            test_backtest_cash_honours_the_multiplier
           ; "backtest NAV", test_backtest_nav
           ; "vol arb multiplier", test_vol_arb_multiplier
           ; "vol arb hedge opposes option", test_vol_arb_hedge_side_short_option
