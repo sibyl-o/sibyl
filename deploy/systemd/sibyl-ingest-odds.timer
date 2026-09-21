@@ -2,7 +2,9 @@
 Description=Sibyl NFL odds ingestion timer (every 15 minutes)
 
 [Timer]
-OnCalendar=*-*-* *:00/15:00
+# UTC because this is a CADENCE, not a wall-clock rule: a host-local spec
+# skips the hour DST repeats (60 min with no run, measured in #2117).
+OnCalendar=*-*-* *:00/15:00 UTC
 Persistent=true
 AccuracySec=10s
 RandomizedDelaySec=30

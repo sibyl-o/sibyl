@@ -179,8 +179,14 @@ class CrossCityPairTrader(TradingStrategy):
         if plugin is not None and hasattr(plugin, "get_prediction_context"):
             context = plugin.get_prediction_context(metadata)
 
+        from sibyl.domains.weather.model import is_tradeable
+
         prediction = model.predict_full(contract_id, metadata, **context)
-        if prediction is None:
+        # `is None` is not the refusal test: `_no_prediction` returns a DICT carrying a
+        # 0.5 placeholder, so this guard used to pass a declined contract through and
+        # read that placeholder as a forecast. Against a market at 10c, a 40-cent edge
+        # invented out of "I cannot place this contract in the venue's partition".
+        if not is_tradeable(prediction):
             return []
 
         # Market price

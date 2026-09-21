@@ -88,6 +88,39 @@ let test_cycle_format () =
   Alcotest.(check int) "signals" 2 (json |> member "signals_generated" |> to_int);
   Alcotest.(check int) "orders" 1 (json |> member "orders_placed" |> to_int)
 
+let test_healthy_cycle_is_logged_at_info () =
+  (* #2249. The `cycle` event is the ONLY carrier of signals_generated and
+     orders_placed, and it used to demote itself to Debug whenever `errors` was
+     empty — so a HEALTHY engine recorded nothing about what it did. The
+     sibyl-dx-paper events were visible for 46 days only because a pre-flight
+     kill latch kept a string in `errors`; clearing the latch deleted the only
+     evidence and the next 199 cycles went dark.
+
+     `test_cycle_format` above cannot catch a regression here: it uses
+     min_level:Debug, so Debug and Info are indistinguishable to it. Measured
+     2026-09-17 — reverting `let level = Info` to the old conditional left the
+     ENTIRE `dune test` green. This is the assertion that kills it. *)
+  setup ();
+  let path = test_path () in
+  let logger = Sibyl_trading.Log.create ~min_level:Info ~path () in
+  Sibyl_trading.Log.log_cycle logger
+    ~cycle:7 ~signals:0 ~orders:0 ~errors:[] ~net_delta:0.0;
+  Sibyl_trading.Log.close logger;
+  let lines =
+    In_channel.read_lines path |> List.filter ~f:(fun l -> not (String.is_empty l))
+  in
+  Alcotest.(check int) "an error-free cycle is still recorded at Info" 1
+    (List.length lines);
+  let json = Yojson.Safe.from_string (List.hd_exn lines) in
+  let open Yojson.Safe.Util in
+  Alcotest.(check string) "and stamps itself info" "info"
+    (json |> member "level" |> to_string);
+  Alcotest.(check int) "carrying the zero it would otherwise hide" 0
+    (json |> member "orders_placed" |> to_int);
+  Alcotest.(check int)
+    "errors stays in the payload for consumers that filter on it" 0
+    (List.length (json |> member "errors" |> to_list))
+
 (* ── Violation format ──────────────────────── *)
 
 let test_violation_format () =
@@ -254,6 +287,8 @@ let () =
     ; ( "format"
       , [ Alcotest.test_case "signal" `Quick test_signal_format
         ; Alcotest.test_case "cycle" `Quick test_cycle_format
+        ; Alcotest.test_case "healthy_cycle_at_info" `Quick
+            test_healthy_cycle_is_logged_at_info
         ; Alcotest.test_case "violation" `Quick test_violation_format
         ] )
     ; ( "output"

@@ -129,8 +129,16 @@ class ForecastExPaperTrader:
             logger.error("Forecast refresh failed: %s", e)
             n_fetched = 0
 
-        # Evaluate each candidate
+        from collections import Counter, defaultdict
+
+        from sibyl.domains.weather.model import is_tradeable
+
+        # Evaluate each candidate. Health is tracked PER CONTRACT FAMILY: the outage this
+        # guards against was temperature-only (precipitation kept pricing), so a
+        # cycle-wide "every prediction refused" test logged it at INFO.
         signals = []
+        health: defaultdict[str, Counter[str]] = defaultdict(Counter)
+        reasons: defaultdict[str, Counter[str]] = defaultdict(Counter)
         for cand in candidates:
             if cand.parsed is None:
                 continue
@@ -164,7 +172,15 @@ class ForecastExPaperTrader:
             if ensemble is not None:
                 ctx["ensemble"] = ensemble
 
-            # Predict
+            # Predict. These are THRESHOLD contracts: the scanner stamps
+            # `contract_geometry="threshold"` on each one. Without it the model reads a
+            # Kalshi cell and refuses every leg of a pure-T ladder as `cell_unplaceable`.
+            family = (
+                "temperature"
+                if cand.contract_type in ("daily_high", "daily_low")
+                else cand.contract_type
+            )
+            health[family]["attempted"] += 1
             try:
                 result = self._model.predict_full(
                     cand.kalshi_ticker,
@@ -172,10 +188,18 @@ class ForecastExPaperTrader:
                     **ctx,
                 )
             except Exception as e:
+                health[family]["raised"] += 1
                 logger.debug("Prediction failed for %s: %s", cand.ticker, e)
                 continue
+            # A refusal is a dict carrying a 0.5 placeholder. It used to be neutralized
+            # only by the hardcoded 50c mid — against any real price it would trade.
+            if not is_tradeable(result):
+                health[family]["refused"] += 1
+                reasons[family][str(result.get("skip_reason") or "declined")] += 1
+                continue
+            health[family]["tradeable"] += 1
 
-            prob = result.get("probability", 0.5)
+            prob = float(result["probability"])  # present: is_tradeable checked it
             confidence = result.get("confidence", 0.0)
 
             # Synthetic market price = 50¢ (midpoint) since no live data
@@ -204,6 +228,30 @@ class ForecastExPaperTrader:
                     "sigma": result.get("sigma"),
                 }
                 signals.append(sig)
+
+        # A refusal must be visible where an operator looks. An empty signal list is
+        # also what a quiet market looks like, which is how this runner went dark
+        # without anyone noticing. A family is DARK when it was attempted and not one
+        # prediction came back usable — refused or raised. Zero signals from usable
+        # predictions is a quiet market, not an outage, and is not warned about.
+        for family, h in sorted(health.items()):
+            failed = h["refused"] + h["raised"]
+            if not failed:
+                continue
+            dark = h["tradeable"] == 0
+            logger.log(
+                logging.WARNING if dark else logging.INFO,
+                "%s: %d of %d predictions failed (%d refused %s, %d raised)%s",
+                family,
+                failed,
+                h["attempted"],
+                h["refused"],
+                dict(reasons[family]),
+                h["raised"],
+                f" — every {family} prediction failed, {family} is dark" if dark else "",
+            )
+        n_refused = sum(h["refused"] for h in health.values())
+        n_raised = sum(h["raised"] for h in health.values())
 
         # Update state
         self._state["last_scan"] = datetime.now(UTC).isoformat()
@@ -241,6 +289,8 @@ class ForecastExPaperTrader:
             "candidates": len(candidates),
             "forecasts_fetched": n_fetched,
             "signals": len(signals),
+            "refused": n_refused,
+            "errored": n_raised,
         }
 
     def _display_results(

@@ -2,7 +2,9 @@
 Description=Hourly trigger for sibyl-dashboard-audit-hourly.service
 
 [Timer]
-OnCalendar=hourly
+# UTC because this is a CADENCE, not a wall-clock rule: a host-local spec
+# skips the hour DST repeats (60 min with no run, measured in #2117).
+OnCalendar=*-*-* *:00:00 UTC
 # Persist=true would cause an immediate fire after a long downtime; we
 # don't want that — running 24 backed-up audits in a row is noise.
 Persistent=false

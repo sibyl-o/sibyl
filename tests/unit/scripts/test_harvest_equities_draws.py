@@ -988,3 +988,72 @@ class TestExplicitNullIsAStatedValue:
         assert out.values["boruta_n_confirmed"] == 97
         assert "boruta_n_confirmed" not in out.absent_fields
         assert "boruta_n_iterations" in out.absent_fields
+
+
+class TestTheReadbackNamesTheFeatureCodeRegimes:
+    """A field nothing reads is a value passed and not used.
+
+    `metrics.basis` fail-closes on how a metric was SAMPLED; nothing fail-closes
+    on what the FEATURES were, so a merge that moves feature values (PR #2115
+    populates the SPY block behind beta/coskewness/downside_beta) silently starts
+    a second population in the same append-only file. Pooling the two into one sd
+    is the NARROWING direction — `reference - k*sd` then RISES and halts a healthy
+    book — so the readback states the split rather than leaving it to be noticed.
+    """
+
+    def _series_with_two_regimes(self, tmp_path: Path) -> tuple[Path, Path]:
+        models = tmp_path / "models"
+        models.mkdir()
+        _write(models, "equities_old", _meta(0.0144, build_sha="a" * 40))
+        _write(
+            models,
+            "equities_new",
+            _meta(0.0256, build_sha="b" * 40, trained_at="2026-09-08T00:00:00+00:00"),
+        )
+        return models, tmp_path / "series.jsonl"
+
+    def test_it_reports_observations_per_regime(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        models, series = self._series_with_two_regimes(tmp_path)
+        assert m.main(["--models-dir", str(models), "--series", str(series)]) == 0
+        out = capsys.readouterr().out
+        assert "observations by feature-code regime" in out
+        assert f"  {'a' * 40}: 1" in out
+        assert f"  {'b' * 40}: 1" in out
+
+    def test_it_warns_when_more_than_one_regime_is_pooled(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        models, series = self._series_with_two_regimes(tmp_path)
+        m.main(["--models-dir", str(models), "--series", str(series)])
+        assert "WARNING: more than one regime is present" in capsys.readouterr().out
+
+    def test_one_regime_alone_does_not_warn(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        models = tmp_path / "models"
+        models.mkdir()
+        _write(models, "equities_one", _meta(0.0144, build_sha="a" * 40))
+        m.main(["--models-dir", str(models), "--series", str(tmp_path / "s.jsonl")])
+        assert "WARNING: more than one regime" not in capsys.readouterr().out
+
+    def test_a_legacy_row_reads_back_as_unstamped_not_as_todays_build(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The ~8 rows banked on gmk predate the field and are never rewritten."""
+        monkeypatch.setenv("SIBYL_BUILD_SHA", "c" * 40)
+        series = tmp_path / "series.jsonl"
+        series.write_text(
+            json.dumps({"draw_id": "dead", "replicate_group": "beef", "rank_ic": 0.0144}) + "\n",
+            encoding="utf-8",
+        )
+        models = tmp_path / "models"
+        models.mkdir()
+        _write(models, "equities_new", _meta(0.0256, build_sha="b" * 40))
+
+        m.main(["--models-dir", str(models), "--series", str(series)])
+
+        out = capsys.readouterr().out
+        assert f"{m.CODE_REGIME_UNSTAMPED} (row predates {m.CODE_BUILD_FIELD}): 1" in out
+        assert "c" * 40 not in out, "the harvester's own build was attributed to a row"

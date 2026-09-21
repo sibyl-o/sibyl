@@ -7,9 +7,11 @@ scoring → autonomous paper→shadow promotion). The Python harness
 This is **paper / research only** — it produces a return series for the flywheel
 to learn from. Nothing here routes capital.
 
-> **Current compliance status (2026-07-29): blocked.** This document is the
+> **Current compliance status (2026-09-14): still blocked.** This document is the
 > normative contract, but the current implementation does not satisfy every
-> rule below. See the
+> rule below. The [September correctness revision](../docs/audits/2026-09-14-r-strategy-correctness-review.md)
+> fixes selected implementation defects and validates fresh output schemas.
+> See that report and the
 > [full-suite follow-up audit](../docs/audits/2026-07-29-r-strategy-suite-followup.md)
 > before relying on PIT, weights, PSR/DSR, or promotion claims.
 
@@ -105,8 +107,9 @@ all of these checks; this is an audit blocker.
 
 Non-finite weights are a run failure. A date with an intentionally flat book may
 write `weights: {}`, but the writer must not turn invalid weights into an
-apparently valid flat decision. The current helper silently filters non-finite
-weights and is therefore not yet compliant with this rule.
+apparently valid flat decision. The shared writer now rejects invalid values
+and ticker keys before opening the output file. Schema validation does not yet
+enforce the economic book and reconciliation requirements above.
 
 ## Rules
 
@@ -212,7 +215,7 @@ sleeves; stated `t-1` windows are not automatically verified by this prose.
 | `tail_damped_vol_target.R` | GARCH-t vol target damped by conditional tail thickness (fitted Student-t df), scaled-EW book (`rstrat_scaled_ew_book`) | `rugarch` (already wave-1-pinned) |
 | `msgarch_regime.R` | 2-regime Markov-switching GARCH low-vol-regime filtered probability x momentum timing, scaled-EW book (`rstrat_scaled_ew_book`) | `MSGARCH` |
 | `emd_multiscale.R` | EMD (empirical mode decomposition) trend extraction — residue + last/lowest-frequency IMF vs log-price timing, scaled-EW book (`rstrat_scaled_ew_book`) | `EMD` |
-| `ica_residual_xsec.R` | fastICA-cleaned cross-sectional residual reversal — frozen-basis (mu/K/W/A) out-of-sample projection between 21-bar refits, neutralized book (`rstrat_neutralize_weights`, reference-sleeve idiom — the wave's FIRST neutral-book sleeve) | `fastICA` |
+| `ica_residual_xsec.R` | Fixed-rank PCA-equivalent residual reversal via fastICA — full-component reconstruction cancels the ICA rotation; frozen-basis (mu/K/W/A) out-of-sample projection between 21-bar refits, neutralized book | `fastICA` |
 | `dtw_pattern.R` | per-name DTW nearest-neighbor pattern continuation — z-normalized 20-bar query vs that name's own historical windows (stride 5, lookback 504, restricted to windows ending ≤ t−6), k=25-NN mean forward return, 5-bar-refit book carried + re-emitted daily, neutralized book (`rstrat_neutralize_weights`) | `dtwclust` |
 | `edm_nonlinear.R` | empirical dynamic modeling — Takens-embedding simplex-projection nonlinear one-step forecast on index returns (E=1..8 search every 63 bars, frozen-E daily forecast batched into one `Simplex` call per cycle, `lib` fixed at the cycle's earliest anchor — PIT-asserted to exclude every pred target row), scaled-EW book (`rstrat_scaled_ew_book`) | `rEDM` |
 | `amihud_illiquidity_xsec.R` | Amihud (2002) illiquidity-premium tilt — rolling 63-bar mean of `\|ret\|/(close×volume)` (window ending t−1, >=42-of-63 valid-bar floor per name else excluded that rebalance), cross-sectional `zscore(log(amihud))`, 21-bar-refit book carried + re-emitted daily, neutralized book (`rstrat_neutralize_weights`, long illiquid/short liquid) | none (base R) |
@@ -221,11 +224,12 @@ sleeves; stated `t-1` windows are not automatically verified by this prose.
 | `vwap_pressure.R` | VWAP-pressure continuation — per-bar `(close−vwap)/vwap`, cross-sectional zscore of the trailing 5-bar mean pressure (window ending t−1) over names clearing a LOUD >=80%-of-63-bar finite-AND-positive vwap coverage floor (vwap<=0 treated as missing), 5-bar-refit book carried + re-emitted daily, neutralized book (`rstrat_neutralize_weights`); <20 coverage-gated survivors on a refit is an ABSENT day (no weights row, no return row — a deliberate deviation from the wave's other carried-book sleeves' empty-book-realizes-0 convention, since real vwap coverage is unverified) | none (base R); companion `_common.R::rstrat_load_ohlcv` extension surfaces `vwap` (previously ignored despite being named in this file's own data-layout line above) |
 
 Current implementation deviations from those intended descriptions include:
-EDM's future validation target (critical), DTW's same-day query and overlapping
-analogs, same-day membership in all six scaled-EW timing sleeves, same-day close
+DTW's same-day query and overlapping analogs, same-day membership in all six
+scaled-EW timing sleeves, same-day close
 features in the five investable OHLCV/cross-sectional sleeves, and fail-open
-missing-data/model behavior. The follow-up audit is the source of truth until
-those defects are fixed and re-reviewed.
+missing-data/model behavior. EDM's future validation target is corrected in the
+September revision; its forecast/return alignment remains a separate issue.
+The September and July audits distinguish corrected defects from open findings.
 
 Scoring-window convention: wave-2 timing sleeves emit exact-0 returns through
 their warmup (continuous series from panel start); wave-1 sleeves emit from

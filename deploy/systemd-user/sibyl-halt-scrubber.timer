@@ -4,7 +4,9 @@ Description=Sibyl stale-halt scrubber timer (W7.1)
 [Timer]
 # Hourly — staggered 7 min off the hour to avoid every other timer
 # firing on the :00 boundary. Plan §W7.1 spec calls for hourly fire.
-OnCalendar=*-*-* *:07:00
+# UTC because this is a CADENCE, not a wall-clock rule: a host-local spec
+# skips the hour DST repeats (60 min with no run, measured in #2117).
+OnCalendar=*-*-* *:07:00 UTC
 Persistent=true
 RandomizedDelaySec=60
 Unit=sibyl-halt-scrubber.service

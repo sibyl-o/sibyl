@@ -292,3 +292,190 @@ class TestMainReturnsTheCodesItDocuments:
             argv=["--strict"],
         )
         assert rc == 0
+
+
+class TestASettledRowThatRecordsNoOutcomeIsNotAVerdict:
+    """`outcome` is nullable, and NULL is not a recorded loss.
+
+    `str(None).lower()` is `"none"`, which is not in the truthy set, so the
+    obvious coercion silently turns "this row records no outcome" into "this row
+    records a loss". For an ORACLE that is wrong in both directions: a DISAGREE
+    minted against a contract whose result was never written when the side won,
+    and a phantom AGREE — a row counted as VERIFIED — when it lost. The second is
+    the worse one, because it inflates the denominator the disagreement rate is
+    quoted against.
+
+    `read_recorded_outcome` returns None for NULL and `main()` buckets it as
+    `no_outcome`. Panel round 5 (Grok, GLM, Kimi — three legs independently)
+    found that branch had ZERO coverage: deleting its `continue`, or moving
+    `checked += 1` above it, left all 85 tests green. Both are pinned here.
+
+    `quarantine_mlb_wrong_day_settlements.py` shares these functions and its own
+    suite pins the same property on its side; this is the oracle half.
+    """
+
+    def test_read_recorded_outcome_separates_NULL_from_false(self):
+        assert audit.read_recorded_outcome(None) is None
+        assert audit.read_recorded_outcome(False) is False
+        assert audit.read_recorded_outcome("f") is False
+        assert audit.read_recorded_outcome("t") is True
+
+    def test_a_NULL_outcome_row_exits_BROKEN_on_an_empty_denominator(self, drive):
+        """The side WON. Reading NULL as False would mint a DISAGREE (exit 2)."""
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, None)],
+            {"2026-08-05": [_game(116, 136, "2026-08-05", away_score=5, home_score=1)]},
+        )
+        assert rc == 1, (
+            "a NULL-outcome row was scored. Exit 2 means it was read as a recorded "
+            "loss and called a disagreement; exit 0 would mean it was counted as "
+            "verified. It is neither — nothing was checked, so the audit is BROKEN "
+            "on an empty denominator, which is the honest answer."
+        )
+
+    def test_a_NULL_outcome_row_is_not_counted_as_an_AGREEMENT(self, drive, capsys):
+        """The side LOST. Reading NULL as False would make this a phantom AGREE.
+
+        This is the direction the earlier comment missed, and the one a
+        `checked += 1` above the branch would reintroduce: the row would be
+        counted as verified while contributing no verdict.
+        """
+        rc = drive(
+            [("mlb_v1", "1", _DET_AT_SEA, None)],
+            {"2026-08-05": [_game(116, 136, "2026-08-05", away_score=1, home_score=5)]},
+        )
+        out = capsys.readouterr().out
+        assert rc == 1, "a NULL-outcome row was counted as a clean, verified agreement"
+        # `checked` must stay 0 — the row produced no verdict in either direction.
+        header_row = [ln for ln in out.splitlines() if ln.startswith("mlb_v1 v1")]
+        assert len(header_row) == 1
+        assert header_row[0].split()[2] == "1", f"settled column moved: {header_row[0]!r}"
+        assert header_row[0].split()[3] == "0", (
+            f"a NULL-outcome row was counted in `checked`: {header_row[0]!r}"
+        )
+
+    def test_the_no_outcome_bucket_is_printed_not_silently_incremented(self, drive, capsys):
+        """A bucket that increments with no output is a count nobody can read."""
+        drive(
+            [("mlb_v1", "1", _DET_AT_SEA, None)],
+            {"2026-08-05": [_game(116, 136, "2026-08-05")]},
+        )
+        out = capsys.readouterr().out
+        # The WHOLE LINE, not a substring of the output. Three versions of this
+        # assertion in three rounds: `X in out or "no_outcome" in out` (the
+        # second disjunct subsumed the first, so the column check was dead — and
+        # the literal it guarded was already wrong, one space short of the
+        # `{reason:<24}` the breakdown prints); then `f"..." in out`, which a
+        # count of 10 or 11 also satisfies (panel round 7, OpenAI and GLM). A
+        # line-exact match is the only form that pins the bucket name, the
+        # column width AND the count.
+        assert f"  {'no_outcome':<24} 1" in out.splitlines(), (
+            "the NULL-outcome row was bucketed but the breakdown line the "
+            f"operator reads is not there — drop `no_outcome` from that tuple, "
+            f"reformat the row, or miscount it, and this reddens: {out!r}"
+        )
+
+
+class TestTheReportedNumbersAreNotFreeToDrift:
+    """The columns an operator reads are as load-bearing as the flag decision.
+
+    Panel round 6 named three mutations that SURVIVED the complete 89-test suite
+    because nothing asserted a printed number, and all three understate harm in
+    the direction that matters: the defect's own signature stops being counted
+    (`late` / `WRONG@late`), the unmeasured tail reads as zero (the ceiling
+    collapsed onto its floor), and an unreadable ticker becomes a silent guess
+    (`_split_blob`'s uniqueness rule). Each is RED here.
+    """
+
+    #: FIVE rows, and the shape matters more than the count. All four
+    #: late x wrong cells are occupied and one row is unresolvable, so every
+    #: printed counter takes a DIFFERENT value from its neighbours:
+    #:
+    #:   20:00 wrong   late,  WRONG   <- the boundary itself, INCLUSIVE
+    #:   20:01 agree   late,  agree   <- decouples `late` from `WRONG@late`
+    #:   19:58 wrong   early, WRONG   <- decouples `WRONG` from `WRONG@late`
+    #:   19:59 agree   early, agree   <- one minute under the boundary
+    #:   14:10 -       unresolvable   <- makes `unresolved` and the ceiling > 0
+    #:
+    #: The first draft of this test used only the first and fourth rows, so
+    #: `WRONG`, `WRONG@late` and `late` were all 1 and THREE mutations survived
+    #: it — transposing the `WRONG@late` and `late` columns in the printed row,
+    #: hard-coding `unresolved = 0`, and computing `late` from the disagreement
+    #: instead of the start time (panel round 7: GLM, Kimi and Grok, each
+    #: independently, and the transposition was RUN and did survive). A fixture
+    #: whose counters are equal cannot tell them apart.
+    _AT_2000_WRONG = "KXMLBGAME-26AUG052000DETSEA-DET"
+    _AT_2001_AGREE = "KXMLBGAME-26AUG052001DETSEA-DET"
+    _AT_1958_WRONG = "KXMLBGAME-26AUG051958DETSEA-DET"
+    _AT_1959_AGREE = "KXMLBGAME-26AUG051959DETSEA-DET"
+    _UNRESOLVABLE = "KXMLBGAME-26AUG061410DETSEA-DET"
+
+    #: DET @ SEA, home wins 2-1, so the `-DET` side settles FALSE: "f" agrees
+    #: and "t" is a disagreement.
+    _ROWS = [
+        ("mlb_v1", "1", _AT_2000_WRONG, "t"),
+        ("mlb_v1", "1", _AT_2001_AGREE, "f"),
+        ("mlb_v1", "1", _AT_1958_WRONG, "t"),
+        ("mlb_v1", "1", _AT_1959_AGREE, "f"),
+        ("mlb_v1", "1", _UNRESOLVABLE, "f"),
+    ]
+    _DAYS = {"2026-08-05": [_game(116, 136, "2026-08-05")]}
+
+    def test_the_late_boundary_is_2000_ET_and_INCLUSIVE(self, drive, capsys):
+        """Shift it to 21:00 and every 20:00-20:59 game stops counting as late.
+
+        Verified before this test existed: `late = p["et_hhmm"] >= "2100"` left
+        all 89 tests green (panel round 6, Kimi mutation 1).
+        """
+        rc = drive(list(self._ROWS), dict(self._DAYS))
+        out = capsys.readouterr().out
+        (row,) = [ln for ln in out.splitlines() if ln.startswith("mlb_v1 v1")]
+        assert rc == 2
+        # settled, checked, agree, WRONG, WRONG@late, late, unresolved — seven
+        # values, five distinct, no two counters that a transposition could swap
+        # without moving the vector.
+        assert row.split()[2:] == ["5", "4", "2", "2", "1", "2", "1"], (
+            f"the late boundary or the counters moved: {row!r}"
+        )
+
+    def test_the_reported_rate_is_a_RANGE_and_both_ends_are_computed(self, drive, capsys):
+        """Floor 40%, ceiling 60% — and neither end is 0, so neither can be faked.
+
+        Three mutations survived the first draft of this test, which asserted
+        `floor 0.0%, ceiling 50.0%` on a fixture with ZERO wrong rows: `lo = 0.0`
+        (a floor that counts nothing reads correct when nothing is wrong),
+        dropping `total_wrong` from the ceiling, and rewriting the trailing
+        sentence. All three were RUN and all three survived (panel round 7:
+        OpenAI, DeepSeek, Kimi, Grok and Gemini between them). A range pinned at
+        one degenerate point is not a pinned range.
+
+        Here 2 of 5 rows are wrong and 1 of 5 is unverifiable, so floor and
+        ceiling are different non-zero numbers and the sentence that tells the
+        operator what the ceiling MEANS is part of the assertion.
+        """
+        rc = drive(list(self._ROWS), dict(self._DAYS))
+        out = capsys.readouterr().out
+        assert rc == 2
+        assert (
+            "wrong: 2 of 5 settled  (floor 40.0%, ceiling 60.0% "
+            "if every unverifiable row is also wrong)" in out
+        ), f"the reported range moved: {out!r}"
+
+    def test_an_AMBIGUOUS_split_is_refused_rather_than_guessed(self, monkeypatch):
+        """Two valid readings of one blob must yield None, not the first hit.
+
+        Today's vocabulary admits no ambiguity: every concatenation of two of the
+        30 team codes and 8 aliases was enumerated and none has two valid splits
+        (measured 2026-09-16). That is exactly why the rule was unpinned — and
+        why `return hits[0] if hits else None` survived all 89 tests (panel round
+        6, DeepSeek). The alias table is itself evidence the vocabulary changes
+        (Oakland became ATH), so the rule guards the NEXT vocabulary, and a test
+        for it has to state one.
+
+        `ABMAB` under `{AB, ABM, MAB}` splits two ways with the same side: cut 2
+        gives `AB|MAB`, cut 3 gives `ABM|AB`, and `AB` is a half of both.
+        """
+        monkeypatch.setattr(audit, "_KNOWN", {"AB", "ABM", "MAB"})
+        assert audit._split_blob("ABMAB", "AB") is None, "an ambiguous blob was guessed"
+        # Not vacuous: the same vocabulary resolves a UNIQUE split normally.
+        assert audit._split_blob("ABMAB", "ABM") == ("ABM", "AB")

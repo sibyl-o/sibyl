@@ -43,8 +43,9 @@ gpd_var <- function(losses, p) {
   sigma <- as.numeric(par["scale"]); xi <- as.numeric(par["shape"])
   if (!is.finite(sigma) || !is.finite(xi) || sigma <= 0) return(NA_real_)
   nu <- length(exc); nn <- length(losses)
-  if (abs(xi) < 1e-6) u + sigma * log((nn / nu) * (1 / p))
-  else u + (sigma / xi) * (((nn / nu) * p)^(-xi) - 1)
+  tail_ratio <- (nu / nn) / p
+  if (abs(xi) < 1e-6) u + sigma * log(tail_ratio)
+  else u + (sigma / xi) * expm1(xi * log(tail_ratio))
 }
 
 pos <- rep(0, n)

@@ -1,0 +1,295 @@
+"""The store appends; it never rewrites (ADR-031 §1.0).
+
+A second capture of the same market APPENDS. Two captures that disagree are the
+interesting case — a venue restatement, or a capture path that is not stable — and
+an upsert would destroy exactly that evidence. Migration 069 enforces this in the
+database with a BEFORE UPDATE OR DELETE trigger; these tests hold the Python half.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sibyl.reality.determination_store import (
+    DeterminationStore,
+    uncaptured_settled_tickers,
+)
+from sibyl.reality.kalshi_determination import VenueDetermination
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+class _FakeDb:
+    def __init__(self, fail: bool = False):
+        self.calls: list[tuple[str, tuple]] = []
+        self._fail = fail
+
+    def execute(self, query, params=None):
+        if self._fail:
+            raise RuntimeError("db down")
+        self.calls.append((query, params))
+
+
+def _det(ticker="KXHIGHCHI-26SEP16-T71", **over) -> VenueDetermination:
+    base = dict(
+        requested_ticker=ticker,
+        venue_ticker=ticker,
+        venue_result="no",
+        venue_status="finalized",
+        fetched_at=datetime(2026, 9, 17, 12, 0, tzinfo=UTC),
+        source_url=f"https://api.elections.kalshi.com/trade-api/v2/markets/{ticker}",
+    )
+    base.update(over)
+    return VenueDetermination(**base)  # type: ignore[arg-type]
+
+
+def _column_index(query: str) -> dict[str, int]:
+    """``{column_name: position}`` parsed from the INSERT's own column list.
+
+    The store binds parameters POSITIONALLY, so every assertion about "which value
+    landed in which column" is really an assertion about an index. Hard-coding those
+    indexes makes the tests agree with whatever the code does after a column is
+    inserted in the middle — the fixture defends the bug. Reading the order out of
+    the SQL under test keeps the mapping honest.
+    """
+    columns = query[query.index("(") + 1 : query.index(")")]
+    names = [c.strip() for c in columns.split(",") if c.strip()]
+    return {name: i for i, name in enumerate(names)}
+
+
+class TestAppendOnly:
+    def test_insert_carries_the_venue_fields_verbatim(self):
+        db = _FakeDb()
+        assert DeterminationStore(db).record(_det(), domain="weather") is True
+        query, params = db.calls[0]
+        assert query.strip().upper().startswith("INSERT INTO VENUE_DETERMINATION")
+        # Positional params, so read the column order out of the SQL instead of
+        # hard-coding indexes: adding a column shifts every index after it, and a
+        # silently shifted index is how a verdict ends up in the scalar's column.
+        at = _column_index(query)
+        assert params[at["venue_ticker"]] == "KXHIGHCHI-26SEP16-T71"
+        assert params[at["venue_result"]] == "no"
+        assert params[at["venue_status"]] == "finalized"
+        assert params[at["domain"]] == "weather"  # ours, labelled
+        assert params[at["attachment"]] == "confirmed"
+
+    def test_insert_carries_the_venue_scalar_in_its_own_column(self):
+        db = _FakeDb()
+        det = _det(venue_expiration_value="77583.15")
+        assert DeterminationStore(db).record(det, domain="crypto") is True
+        query, params = db.calls[0]
+        at = _column_index(query)
+        assert params[at["venue_expiration_value"]] == "77583.15"
+        # The verdict and the scalar are DIFFERENT columns. One placeholder out of
+        # place puts each where the other belongs, and the INSERT still succeeds.
+        assert params[at["venue_result"]] == "no"
+
+    def test_a_null_scalar_is_still_inserted_not_dropped(self):
+        db = _FakeDb()
+        assert DeterminationStore(db).record(_det(), domain="weather") is True
+        query, params = db.calls[0]
+        at = _column_index(query)
+        assert params[at["venue_expiration_value"]] is None
+        # A missing scalar must not suppress the row — the verdict is the evidence.
+        assert params[at["venue_result"]] == "no"
+
+    def test_every_column_has_exactly_one_placeholder_and_one_param(self):
+        db = _FakeDb()
+        DeterminationStore(db).record(_det(), domain="weather")
+        query, params = db.calls[0]
+        n_columns = len(_column_index(query))
+        n_placeholders = query[query.upper().index("VALUES") :].count("%s")
+        assert n_columns == n_placeholders == len(params)
+
+    def test_migration_070_adds_the_scalar_column_additively(self):
+        path = REPO / "migrations" / "versions" / "070_venue_determination_expiration_value.py"
+        source = path.read_text()
+        upper = source.upper()
+        assert "ADD COLUMN IF NOT EXISTS VENUE_EXPIRATION_VALUE TEXT" in upper
+        assert 'revision: str = "070"' in source
+        assert 'down_revision: str | None = "069"' in source
+        # TEXT, because a parsed number is a number we computed. Storing it as one
+        # would make the column a reading rather than a transcription.
+        assert "NUMERIC" not in upper and "DOUBLE PRECISION" not in upper
+        # 069's append-only trigger is not touched by 070.
+        assert "DROP TRIGGER" not in upper
+
+    def test_sql_contains_no_update_and_no_upsert(self):
+        db = _FakeDb()
+        DeterminationStore(db).record(_det(), domain="weather")
+        query = db.calls[0][0].upper()
+        assert "ON CONFLICT" not in query
+        assert not re.search(r"\bUPDATE\b", query)
+        assert not re.search(r"\bDELETE\b", query)
+
+    def test_two_captures_of_one_market_both_insert(self):
+        db = _FakeDb()
+        store = DeterminationStore(db)
+        store.record(_det(venue_result="no"), domain="weather")
+        store.record(_det(venue_result="yes"), domain="weather")
+        assert len(db.calls) == 2
+        at = _column_index(db.calls[0][0])["venue_result"]
+        assert {call[1][at] for call in db.calls} == {"no", "yes"}
+
+    def test_migration_069_installs_a_database_level_append_only_trigger(self):
+        source = (
+            (REPO / "migrations" / "versions" / "069_venue_determination.py").read_text().upper()
+        )
+        assert "BEFORE UPDATE OR DELETE ON VENUE_DETERMINATION" in source
+        assert "RAISE EXCEPTION" in source
+
+
+class TestFailSoftButNotSilent:
+    def test_no_db_returns_false_and_does_not_raise(self):
+        store = DeterminationStore()
+        store._db_explicit = None
+
+        class _NoDb(DeterminationStore):
+            @property
+            def _db(self):
+                return None
+
+        assert _NoDb().record(_det(), domain="weather") is False
+
+    def test_insert_failure_returns_false(self):
+        assert DeterminationStore(_FakeDb(fail=True)).record(_det(), domain="weather") is False
+
+    def test_record_many_counts_store_failures(self):
+        summary = DeterminationStore(_FakeDb(fail=True)).record_many(
+            [_det("A"), _det("B")], domain="weather"
+        )
+        assert summary.n_attempted == 2
+        assert summary.n_recorded == 0
+        assert summary.n_failed == 2
+
+
+class TestTerminality:
+    def test_a_usable_recorded_capture_is_terminal(self):
+        summary = DeterminationStore(_FakeDb()).record_many([_det("A")], domain="weather")
+        assert summary.terminal_tickers == {"A"}
+
+    def test_an_unsettled_market_is_never_terminal(self):
+        # "The venue has not settled this yet" must be re-asked, or the contract
+        # is permanently uncaptured the moment it does settle.
+        summary = DeterminationStore(_FakeDb()).record_many(
+            [_det("A", venue_result="", venue_status="active")], domain="weather"
+        )
+        assert summary.terminal_tickers == set()
+        assert summary.n_recorded == 1
+        assert summary.n_usable == 0
+
+    def test_a_failed_fetch_is_never_terminal(self):
+        summary = DeterminationStore(_FakeDb()).record_many(
+            [_det("A", venue_result=None, fetch_error="HTTP 503")], domain="weather"
+        )
+        assert summary.terminal_tickers == set()
+        assert summary.n_fetch_error == 1
+
+    def test_an_unverifiable_attachment_is_never_terminal(self):
+        summary = DeterminationStore(_FakeDb()).record_many(
+            [_det("A", venue_ticker="SOMETHING-ELSE")], domain="weather"
+        )
+        assert summary.terminal_tickers == set()
+        assert summary.n_unverifiable == 1
+
+    def test_a_usable_capture_whose_insert_failed_is_not_terminal(self):
+        # Retiring it would leave the contract with no stored determination
+        # forever — silent attrition, the failure ADR-031 predicts.
+        summary = DeterminationStore(_FakeDb(fail=True)).record_many([_det("A")], domain="weather")
+        assert summary.n_usable == 1
+        assert summary.terminal_tickers == set()
+
+
+class TestTheBackfillQuery:
+    """Which SETTLED contracts still need asking about.
+
+    Added after a panel round: capture eligibility drawn from OPEN rows alone
+    leaks three populations — contracts settled before the venue finalised,
+    contracts held as positions (the sweep skips them), and contracts the settler
+    dead-lettered. This query is the second leg of the eligibility set. It returns
+    QUESTIONS, never answers.
+    """
+
+    def test_it_returns_the_contract_ids_the_db_yields(self):
+        class _Reader:
+            def __init__(self):
+                self.calls = []
+
+            def execute(self, q, p=None):  # pragma: no cover - unused
+                raise AssertionError("the backfill must not write")
+
+            def fetch_all_dicts(self, q, p=None):
+                self.calls.append((q, p))
+                return [{"contract_id": "A"}, {"contract_id": "B"}, {"contract_id": None}]
+
+        db = _Reader()
+        out = uncaptured_settled_tickers(
+            "weather", since=datetime(2026, 8, 1, tzinfo=UTC), limit=50, db=db
+        )
+        assert out == ["A", "B"]
+        assert db.calls[0][1] == ("weather", datetime(2026, 8, 1, tzinfo=UTC), 50)
+
+    def test_the_query_is_read_only_and_does_not_hide_quarantined_rows(self):
+        from sibyl.reality import determination_store as mod
+
+        sql = mod._UNCAPTURED_SETTLED.upper()
+        for verb in ("INSERT", "UPDATE", "DELETE", "DROP", "ALTER"):
+            assert verb not in sql
+        assert "QUARANTINED" not in sql
+        # It must select only SETTLED, non-backtest rows lacking a USABLE capture.
+        for needed in (
+            "SETTLED_AT IS NOT NULL",
+            "NOT COALESCE(L.IS_BACKTEST, FALSE)",
+            "NOT EXISTS",
+            "D.FETCH_ERROR IS NULL",
+            "D.ATTACHMENT = 'CONFIRMED'",
+        ):
+            assert needed in sql, needed
+
+    def test_a_failing_lookup_returns_empty_rather_than_raising(self):
+        class _Boom:
+            def execute(self, q, p=None):  # pragma: no cover - unused
+                raise AssertionError
+
+            def fetch_all_dicts(self, q, p=None):
+                raise RuntimeError("relation does not exist")
+
+        out = uncaptured_settled_tickers(
+            "weather", since=datetime(2026, 8, 1, tzinfo=UTC), limit=50, db=_Boom()
+        )
+        assert out == []
+
+
+class TestTheBackfillQueryCannotStarve:
+    """Ordering and the usability predicates are part of the claim.
+
+    A ticker the venue has rotated out answers 404 forever, and a 404 writes a
+    `fetch_error` row, which does NOT satisfy the `NOT EXISTS`. Under
+    `ORDER BY contract_id` a permanently dead alphabetical prefix would occupy the
+    whole LIMIT and wall off every newly settled row behind it — the healer would
+    never reach the rows it exists to heal.
+    """
+
+    def test_the_newest_settlements_are_offered_first(self):
+        from sibyl.reality import determination_store as mod
+
+        sql = " ".join(mod._UNCAPTURED_SETTLED.upper().split())
+        assert "ORDER BY NEWEST_SETTLED_AT DESC" in sql
+        assert "ORDER BY L.CONTRACT_ID" not in sql
+
+    def test_an_empty_verdict_does_not_count_as_coverage(self):
+        # Without both predicates a capture carrying `venue_result = ''` would
+        # count as covered, the ticker would never be re-asked, and the exact leak
+        # the backfill exists to heal would come back permanently.
+        from sibyl.reality import determination_store as mod
+
+        sql = " ".join(mod._UNCAPTURED_SETTLED.upper().split())
+        assert "D.VENUE_RESULT IS NOT NULL" in sql
+        assert "D.VENUE_RESULT <> ''" in sql
+
+    def test_the_limit_is_applied_at_the_database(self):
+        from sibyl.reality import determination_store as mod
+
+        assert "LIMIT %s" in mod._UNCAPTURED_SETTLED

@@ -6,7 +6,9 @@ Description=Sibyl unit-liveness sweeper timer (every 15 min, system scope)
 # pages within one coffee break, slow enough that the per-run cost (a few
 # systemctl reads) is negligible. System scope so the sweep itself survives
 # user-manager death — that survival is the point of the unit.
-OnCalendar=*:0/15
+# UTC because this is a CADENCE, not a wall-clock rule: a host-local spec
+# skips the hour DST repeats (60 min with no run, measured in #2117).
+OnCalendar=*:0/15 UTC
 Persistent=true
 RandomizedDelaySec=120
 

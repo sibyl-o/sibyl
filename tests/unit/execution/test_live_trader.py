@@ -555,13 +555,18 @@ class TestIpcHeartbeatLoop:
 
         ipc_dir = tmp_path / "ipc"
         ipc_dir.mkdir()
-        # The loop reads IPC_BASE_DIR from sibyl.constants at runtime
-        # (via `from sibyl.constants import IPC_BASE_DIR`); patching
-        # the module attribute redirects writes to the temp dir.
-        monkeypatch.setattr(
-            "sibyl.constants.IPC_BASE_DIR",
-            str(ipc_dir),
-        )
+        # Patch the attribute that actually decides where a bridge lands:
+        # `DXBridge.__init__` resolves `sibyl.ipc.bridge.DEFAULT_BASE_DIR` at
+        # call time. Patching `sibyl.constants.IPC_BASE_DIR` only worked here
+        # by accident — the loop happened to `from sibyl.constants import
+        # IPC_BASE_DIR` inside the function body, so that late import saw the
+        # patch. It was never a redirect of the bridge: `bridge.py` binds
+        # `DEFAULT_BASE_DIR = IPC_BASE_DIR` at import, so every other caller
+        # still resolved the production path. #2249 removed the constant from
+        # the loop and the root conftest's autouse `_isolate_dx_ipc` now
+        # redirects DEFAULT_BASE_DIR for every test; this narrows it to a
+        # directory this test owns.
+        monkeypatch.setattr("sibyl.ipc.bridge.DEFAULT_BASE_DIR", str(ipc_dir))
 
         trader, _ = _make_trader()
         trader._config.ipc_heartbeat_interval_seconds = 0.01
@@ -3003,6 +3008,10 @@ class TestWeatherForecastSettlement:
         trader._config.tournament_model_id = "weather_v2"
         trader._process_ledger_domain = lambda: "weather"  # type: ignore[method-assign]
         trader._resolve_alpha_model_identity = lambda _mid: (1, None)  # type: ignore[method-assign]
+        # ADR-031: see `_make_weather_trader` below — the weather sweep also
+        # captures the venue's determination, which this fixture has no venue or
+        # database for. Covered by test_venue_determination_capture.py.
+        trader._capture_venue_determinations = lambda *a, **k: None  # type: ignore[method-assign]
 
         held = "KXHIGHNY-26JUN29-T75"  # HELD → settles via _settle_expired, NOT here
         fc1 = "KXHIGHNY-26JUN29-T79"  # forecast-only
@@ -3071,6 +3080,12 @@ class TestWeatherForecastSettlement:
         trader._config.tournament_model_id = "weather_v2"
         trader._process_ledger_domain = lambda: "weather"  # type: ignore[method-assign]
         trader._resolve_alpha_model_identity = lambda _mid: (1, None)  # type: ignore[method-assign]
+        # ADR-031: the weather sweep now also captures the VENUE's determination
+        # (`_capture_venue_determinations`), which needs a venue and a database.
+        # These fixtures have neither and are about the settle sweep; the capture
+        # path has its own suite in test_venue_determination_capture.py, which
+        # covers ordering, selection and fail-soft behaviour.
+        trader._capture_venue_determinations = lambda *a, **k: None  # type: ignore[method-assign]
         cid = "KXHIGHNY-26JUN29-T79"
 
         def _mark(*, contract_id, model_id, model_version, outcome, realized_value, settled_at):
@@ -3251,6 +3266,10 @@ class TestWeatherForecastSettlement:
         trader._config.tournament_model_id = ""  # filesystem-pinned config: no identity
         trader._config.production_model_id = ""
         trader._process_ledger_domain = lambda: domain  # type: ignore[method-assign]
+        # ADR-031: see `_make_weather_trader` above — the weather sweep also
+        # captures the venue's determination, which this fixture has no venue or
+        # database for. Covered by test_venue_determination_capture.py.
+        trader._capture_venue_determinations = lambda *a, **k: None  # type: ignore[method-assign]
         settled: list = []
 
         class _Ledger:

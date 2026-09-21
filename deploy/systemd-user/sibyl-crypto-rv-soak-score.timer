@@ -6,7 +6,7 @@
 Description=Daily crypto RV soak score + STOP/GO alert
 
 [Timer]
-OnCalendar=*-*-* 13:00:00
+OnCalendar=*-*-* 13:00:00 America/New_York
 Persistent=true
 
 [Install]

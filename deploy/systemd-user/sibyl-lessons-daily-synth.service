@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl daily lessons synthesizer (10:30 UTC)
+Description=Sibyl daily lessons synthesizer (10:30 ET)
 After=network-online.target
 Wants=network-online.target
 

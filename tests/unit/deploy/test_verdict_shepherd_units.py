@@ -21,6 +21,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SERVICE_FILE = REPO_ROOT / "deploy" / "systemd-user" / "sibyl-verdict-shepherd.service"
 TIMER_FILE = REPO_ROOT / "deploy" / "systemd-user" / "sibyl-verdict-shepherd.timer"
+#: The unit this timer's cadence is defined to match (see the OnCalendar test).
+HOUSE_CADENCE_FILE = REPO_ROOT / "deploy" / "systemd-user" / "sibyl-anomaly-triage.timer"
 
 
 def _section_lines(content: str, section: str) -> list[str]:
@@ -246,12 +248,24 @@ def test_service_execstart_joined_pins_allowlist_and_store_dir() -> None:
 
 
 def test_timer_oncalendar_is_house_form() -> None:
-    """OnCalendar=*:0/15 — the same 15-minute house cadence as
-    sibyl-anomaly-triage.timer."""
-    content = TIMER_FILE.read_text()
-    timer_lines = _section_lines(content, "Timer")
-    calendars = _directive(timer_lines, "OnCalendar")
-    assert calendars == ["*:0/15"], f"[Timer] OnCalendar must be '*:0/15', got {calendars!r}"
+    """The same 15-minute house cadence as sibyl-anomaly-triage.timer.
+
+    Compared against that unit rather than a literal. This test pinned
+    ``*:0/15`` and went red in #2117, when every cadence gained an explicit
+    ``UTC`` — a bare cadence is read in the host zone and skips the hour DST
+    repeats. The literal made the house form two facts that could drift; the
+    docstring always said it was one.
+    """
+    calendars = _directive(_section_lines(TIMER_FILE.read_text(), "Timer"), "OnCalendar")
+    house = _directive(_section_lines(HOUSE_CADENCE_FILE.read_text(), "Timer"), "OnCalendar")
+    assert calendars == house, (
+        f"[Timer] OnCalendar must match the house cadence in "
+        f"{HOUSE_CADENCE_FILE.name} ({house!r}), got {calendars!r}"
+    )
+    assert calendars == ["*:0/15 UTC"], (
+        f"[Timer] OnCalendar must be '*:0/15 UTC' — 15-minute cadence, zone "
+        f"named per #2117 — got {calendars!r}"
+    )
 
 
 def test_timer_has_no_persistent() -> None:

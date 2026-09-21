@@ -1,12 +1,12 @@
 [Unit]
-Description=Sibyl nightly backtest sweep (02:00 local time)
+Description=Sibyl nightly backtest sweep (02:00 ET)
 
 [Timer]
-# Nightly at 02:00 local — well before any equities ingest/training
+# Nightly at 02:00 ET — well before any equities ingest/training
 # kicks off. Persistent=true so a missed run (box powered off / sleep)
 # fires on the next wake. RandomizedDelaySec spreads load when multiple
 # timers collide at the top of the hour.
-OnCalendar=*-*-* 02:00:00
+OnCalendar=*-*-* 02:00:00 America/New_York
 Persistent=true
 RandomizedDelaySec=600
 Unit=sibyl-backtest-sweep.service

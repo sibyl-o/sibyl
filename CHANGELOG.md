@@ -132,10 +132,32 @@ single source of truth going forward.
   early-stopping decision; reported walk-forward metrics will shift to their
   honest (lower) values on the next retrain. The **val_cal→test** purge is
   active only when the embargo is narrower than the validation window; for the
-  v7 252-day horizon it is a **no-op** (the embargo exceeds the 1-year val
-  window, so the calibration set is kept unpurged via the fail-soft fallback)
-  — closing the calibration-seam leakage for v7 is a tracked follow-up
-  (reorder val_cal to the earlier val slice). (v1.1 integrity block, piece A.)
+  v7 252-day horizon it cannot be satisfied at all (the embargo exceeds the
+  1-year val window), and that case now **raises** rather than falling through
+  — see the next entry. (v1.1 integrity block, piece A.)
+
+- **The val_cal→test purge fails closed (#2185).** When no calibration row can
+  survive the embargo, `_walk_forward_split` used to log
+  `"keeping it unpurged"` and return the leaky set. Under the production
+  geometry (252-trading-day horizon → 353-calendar-day embargo, `val_years=1`,
+  `val_cal` = the *later* 40% of val) that fallback was the only reachable
+  branch, so the purge was **vacuous**: measured on a 40-ticker × 4-year panel
+  it returned 4160/4160 (100.0%) calibration rows whose label window reached
+  the test period, while reporting success. It now raises
+  `PurgeInfeasibleError` naming the geometry, and a post-condition
+  (`_assert_val_cal_purged`) independently verifies that the surviving rows are
+  clean, non-empty, and still index-aligned with their labels — the
+  calibration fit consumes `X_val_cal`/`y_val_cal` positionally, so a mask
+  applied to one and not the other would silently calibrate against the wrong
+  labels. Widening the val window (`val_years=3` at horizon 252) makes the
+  purge feasible: 0/2440 overlapping in the control. **No recorded v7/v8 metric
+  changes**: in `mode="cross_sectional"` (every v7/v8 preset) no calibration
+  map is fit, so `y_val_cal` was never trained on — the leak channel was latent,
+  not live. The `val_es`→test seam, which *is* live (early stopping), is a
+  separate defect tracked in #2143 and is **not** fixed here. Making the purge
+  feasible for the production geometry is a modeling change requiring a paired
+  retrain and gate, tracked as Follow-up 0 of
+  `docs/superpowers/plans/2026-06-15-v1.1-purge-gap.md`.
 
 ---
 

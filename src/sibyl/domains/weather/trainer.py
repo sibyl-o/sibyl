@@ -35,11 +35,15 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
+from sibyl.domains.weather.data.nws_fetcher import (
+    OBSERVATION_PUBLICATION_LAG_DAYS,
+    NWSFetcher,
+)
 from sibyl.domains.weather.data.openmeteo_fetcher import (
     CITY_COORDS,
     OpenMeteoFetcher,
 )
+from sibyl.domains.weather.station_tz import latest_closed_local_day
 
 logger = logging.getLogger(__name__)
 
@@ -106,10 +110,43 @@ class WeatherModelTrainer:
             Dict with training metrics and output_path.
         """
         target_cities = cities or [c for c in CITY_COORDS if c != "SFO"]
-        today = datetime.now(UTC).date()
 
-        # Generate date range (skip most recent 2 days — NWS obs may be incomplete)
-        dates = [(today - timedelta(days=d)).isoformat() for d in range(3, n_days + 3)]
+        # ONE ANCHOR PER CITY. `target_date` is consumed by both fetchers as that
+        # station's LOCAL calendar day, so the day the window counts back from
+        # has to be that station's too. A single `datetime.now(UTC).date()` for
+        # fourteen cities across six zones is not one day — for up to EIGHT hours
+        # out of every twenty-four it is a day the western stations have not
+        # reached yet (7 under PDT, 8 under PST; measured, not assumed), and the
+        # resulting window is anchored on a day that does not exist there.
+        # ADR-029 R3 routes a weather station's day to
+        # `station_tz`, deliberately NOT to a `civil.Basis` member: a station's
+        # zone is DATA (fifteen cities, six zones, growing) while `Basis` is a
+        # closed enumeration of RULES pinned at five members.
+        now = datetime.now(UTC)
+        dates_by_city: dict[str, list[str]] = {}
+        unresolved_cities: list[str] = []
+        for city in target_cities:
+            anchor = latest_closed_local_day(city, now=now)
+            if anchor is None:
+                # Fail closed. A station we cannot place on a calendar gets NO
+                # window, rather than a UTC one — training on a day chosen by the
+                # wrong calendar is the defect, not the remedy.
+                unresolved_cities.append(city)
+                continue
+            dates_by_city[city] = [
+                (anchor - timedelta(days=d)).isoformat()
+                for d in range(
+                    OBSERVATION_PUBLICATION_LAG_DAYS,
+                    n_days + OBSERVATION_PUBLICATION_LAG_DAYS,
+                )
+            ]
+        if unresolved_cities:
+            logger.warning(
+                "No station timezone for %d city/cities (%s) — they are EXCLUDED from "
+                "training rather than anchored on UTC. Their rows are missing, not wrong.",
+                len(unresolved_cities),
+                ", ".join(sorted(unresolved_cities)),
+            )
 
         if progress_cb:
             progress_cb("Fetching historical data", 0.0)
@@ -118,11 +155,11 @@ class WeatherModelTrainer:
         nws_fetcher = NWSFetcher()
 
         observations: list[dict] = []
-        total = len(target_cities) * len(dates)
+        total = sum(len(d) for d in dates_by_city.values())
         fetched = 0
 
         try:
-            for city in target_cities:
+            for city, dates in dates_by_city.items():
                 for target_date in dates:
                     try:
                         forecast = await gfs_fetcher.fetch_historical_forecast(

@@ -588,7 +588,10 @@ let build_trading_context
       let strategies = [
         (* Income: theta-positive *)
         Sibyl_trading.Csp_strategy.create_strategy
-          ~config:{ Sibyl_trading.Csp_strategy.default_config with max_positions = 3 } ~bridge ();
+          ~config:
+            (Sibyl_trading.Csp_strategy.config_of_schema config
+               { Sibyl_trading.Csp_strategy.default_config with max_positions = 3 })
+          ~logger ~bridge ();
         Sibyl_trading.Iron_condor_strategy.create_strategy
           ~config:{ Sibyl_trading.Iron_condor_strategy.default_config with max_positions = 2 } ~bridge ();
         Sibyl_trading.Vrp_strategy.create_strategy
@@ -730,9 +733,14 @@ let build_trading_context
       (strat, Time_float.Span.of_sec 60.0)  (* 60s tick — options are slow *)
     | "csp" | "cash_secured_put" ->
       let bridge = Sibyl_ipc.Bridge.create () in
+      let csp_config =
+        Sibyl_trading.Csp_strategy.config_of_schema config
+          Sibyl_trading.Csp_strategy.default_config
+      in
+      Sibyl_trading.Csp_strategy.log_config logger csp_config;
       let strat =
         Sibyl_trading.Csp_strategy.create_strategy
-          ~config:Sibyl_trading.Csp_strategy.default_config ~bridge ()
+          ~config:csp_config ~logger ~bridge ()
       in
       (strat, Time_float.Span.of_sec 60.0)
     | "iron_condor" ->
@@ -1583,9 +1591,22 @@ let paper_alpaca_command =
            | Ok b -> b.total_equity_cents
            | Error _ -> 0
          in
+         (* The LOSSLESS read: one row per position the broker returned, even
+            one whose instrument did not parse. The startup guard must see
+            those — an option this engine cannot parse is the most unaccounted
+            position there is, and the lossy view would hand the guard an empty
+            list and call it a clean account. *)
          let%bind pos_result =
-           Sibyl_exchange.Alpaca_client.get_positions_with_class alpaca_conn in
-         let positions_with_class = match pos_result with Ok p -> p | Error _ -> [] in
+           Sibyl_exchange.Alpaca_client.get_positions_with_class_raw alpaca_conn in
+         (* Both views of that ONE read, derived together in the library. The
+            trading view is fail-open ([] on a failed read, as always); the
+            guard view keeps "the read failed" apart from "the account is
+            empty", because only the second can justify CLEARING a latch.
+            Deriving them here with two separate matches is what put a safety
+            hole one careless edit away — see [Preflight.startup_views]. *)
+         let positions_with_class, startup_position_evidence =
+           Sibyl_trading.Preflight.startup_views pos_result
+         in
          let positions = List.map positions_with_class ~f:fst in
          (* Build shared trading context *)
          let ctx =
@@ -1636,20 +1657,20 @@ let paper_alpaca_command =
                 | Some ("1" | "true") -> true
                 | _ -> false
               in
-              (* Scope the count to the CSP wheel's own domain: the equities
-                 sleeve trades us_equity on this SHARED Alpaca paper account, so
-                 its stock holdings are not the wheel's to account for. Only
-                 explicit us_equity is dropped — a us_option still trips, and a
-                 None/unknown asset_class ALSO trips (fail-closed). *)
-              (match Sibyl_trading.Preflight.startup_verdict
-                       ~asset_classes:(List.map positions_with_class ~f:snd)
-                       ~allow_override:allow_startup_positions with
-               | `Ok -> ()
-               | `Trip reason ->
-                 Sibyl_risk.Kill_switch.trip ctx.kill_switch ~reason;
-                 Core.printf
-                   "  Pre-flight  : HALTED — %s (set SIBYL_DX_ALLOW_STARTUP_POSITIONS=1 to override)\n"
-                   reason)
+              (* Scope the count to the CSP wheel's own domain, trip on this
+                 boot's verdict, and clear a latch that has outlived its cause
+                 (#1848: 42 days halted, 8 restarts, a broker account reporting
+                 0 positions throughout, because the pre-flight could only ever
+                 TRIP and the trip is persisted and restored on every boot).
+
+                 The sequence AND its ordering live in the library so they can
+                 be tested; this only prints the result. *)
+              List.iter
+                (Sibyl_trading.Preflight.apply_startup_latch
+                   ~kill_switch:ctx.kill_switch
+                   ~positions:startup_position_evidence
+                   ~allow_override:allow_startup_positions)
+                ~f:(fun line -> Core.printf "  Pre-flight  : %s\n" line)
             with exn ->
               Core.printf "  Startup     : hardening step raised (%s) — continuing\n" (Exn.to_string exn));
            Core.printf "\n";
