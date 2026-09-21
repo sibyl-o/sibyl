@@ -105,12 +105,39 @@ let fit_gpd (exceedances : float array) : gpd_params option =
     if Float.(var <= 0.0) || Float.(mean <= 0.0) then
       Some { shape = 0.0; scale = mean }
     else
-      (* Method of moments for GPD *)
+      (* Method of moments for GPD. Derive shape first, CLAMP it, then derive
+         scale FROM THE CLAMPED SHAPE — in that order, because the two are not
+         independent: the identity this function's docstring states is
+         sigma = mean * (1 - xi), so a clamped xi with a scale computed from the
+         unclamped one is not a GPD fit, it is two numbers.
+
+         Measured on the previous ordering, which computed
+         scale = 0.5 * mean * (mean^2/var + 1) before clamping:
+
+           exceedances                            raw xi     scale     consistent
+           [1; 1; 1; 1; 11]                       +0.2188    2.3438    2.3438  (same)
+           [1; 2; 3; 4; 5]                        -1.75      8.25      4.5     (1.8x)
+           [1; 1; 1; 1; 1.1]                    -324.6     332.14      1.53  (217x)
+           [0.02;0.021;0.0205;0.0202;0.0208]   -1544.5      31.684     0.0308 (1030x)
+           [0.01;0.01;0.01;0.01;0.0101]       -31374.6     314.38      0.0150 (20917x)
+
+         The clamp is not an edge case here. Exceedances are losses just past a
+         high quantile, so they CLUSTER — and the tighter they cluster the lower
+         the variance, which is exactly what drives mean^2/var up and the raw xi
+         down past -0.5. An inflated scale feeds var_gpd directly, so the gate
+         computed a tail loss that could be four orders too large. That errs
+         toward blocking rather than trading, which is why it was invisible.
+
+         Where the clamp does NOT bite the two expressions are algebraically the
+         same: 1 - xi = 1 - (1 - m^2/v)/2 = (1 + m^2/v)/2, so
+         mean * (1 - xi) = 0.5 * mean * (m^2/v + 1). The first row above shows it.
+
+         Note also that the UPPER clamp is unreachable: xi = (1 - m^2/v)/2 and
+         m^2/v >= 0, so xi <= 0.5 always and `Float.min 2.0` can never fire. It
+         is kept as a total-function guard, not because a fit can reach it. *)
       let shape = 0.5 *. (1.0 -. mean *. mean /. var) in
-      let scale = 0.5 *. mean *. (mean *. mean /. var +. 1.0) in
-      (* Clamp shape to reasonable range *)
       let shape = Float.max (-0.5) (Float.min 2.0 shape) in
-      let scale = Float.max 1e-10 scale in
+      let scale = Float.max 1e-10 (mean *. (1.0 -. shape)) in
       Some { shape; scale }
 
 (** Compute VaR at given confidence using fitted GPD. *)

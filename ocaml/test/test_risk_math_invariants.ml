@@ -10,6 +10,41 @@ let test_moment_shape () =
   close "positive heavy-tail shape" 0.21875 g.shape;
   close "mean recovered" 3. (g.scale /. (1. -. g.shape))
 
+let test_shape_and_scale_stay_consistent_when_the_clamp_bites () =
+  (* The docstring's identity is sigma = mean * (1 - xi). An earlier ordering
+     clamped xi and kept a sigma derived from the UNCLAMPED one, so the pair it
+     returned was not a GPD fit. Asserted as the IDENTITY rather than as five
+     expected numbers: a literal would go stale the day the clamp bound moves,
+     and would not say what was wrong.
+
+     These sets are not exotic. Exceedances are losses just past a high
+     quantile, so they cluster, and clustering is what drives mean^2/var up and
+     the raw xi below -0.5. The last row returned a scale 20917x the consistent
+     one before this fix. *)
+  List.iter
+    [ [| 1.; 1.; 1.; 1.; 11. |]          (* xi +0.219, clamp does NOT bite *)
+    ; [| 1.; 2.; 3.; 4.; 5. |]           (* xi -1.75 *)
+    ; [| 1.; 1.; 1.; 1.; 1.1 |]          (* xi -324.6 *)
+    ; [| 0.02; 0.021; 0.0205; 0.0202; 0.0208 |]  (* xi -1544.5 *)
+    ; [| 0.01; 0.01; 0.01; 0.01; 0.0101 |]       (* xi -31374.6 *)
+    ]
+    ~f:(fun exceedances ->
+      let g = Option.value_exn (Cvar_gate.fit_gpd exceedances) in
+      let n = Float.of_int (Array.length exceedances) in
+      let mean = Array.fold exceedances ~init:0.0 ~f:( +. ) /. n in
+      Alcotest.(check bool) "shape stays inside the clamp" true
+        Float.(g.shape >= -0.5 && g.shape <= 2.0);
+      (* The identity, evaluated against whatever shape the clamp produced. *)
+      close "sigma = mean * (1 - xi) for the SHAPE ACTUALLY RETURNED"
+        (mean *. (1. -. g.shape)) g.scale);
+  (* And the specific magnitude that made this worth finding: the old ordering
+     returned 314.38 here against a consistent 0.01503. *)
+  let g = Option.value_exn (Cvar_gate.fit_gpd [| 0.01; 0.01; 0.01; 0.01; 0.0101 |]) in
+  Alcotest.(check bool)
+    "a tightly clustered loss cluster does not produce a scale 20000x its own mean"
+    true
+    Float.(g.scale < 0.1)
+
 let test_pot_quantile () =
   List.iter [0.; 0.2; -0.2] ~f:(fun shape ->
     let gpd : Cvar_gate.gpd_params = { shape; scale = 0.01 } in
@@ -151,6 +186,8 @@ let () =
   Alcotest.run "risk_math_invariants"
     [ "math", List.map
         [ "GPD moment shape", test_moment_shape
+        ; "GPD shape/scale consistent under clamp",
+          test_shape_and_scale_stay_consistent_when_the_clamp_bites
         ; "POT quantile survival", test_pot_quantile
         ; "AC nonnegative conservation", test_ac_nonnegative
         ; "BVC normal CDF", test_bvc_normal_cdf
