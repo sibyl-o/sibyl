@@ -9,6 +9,7 @@ failing bridge must degrade to the scipy path, never crash.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from sibyl.risk.tail_risk import TailRiskConfig, TailRiskEstimator
 
@@ -69,6 +70,20 @@ def test_malformed_bridge_result_falls_back() -> None:
     est.fit(_heavy_tailed_returns(), rbridge=_FakeBridge({"shape": "not-a-number"}))
     assert est.fitted  # fell back to scipy
     assert est.shape_ci is None
+
+
+@pytest.mark.parametrize("bad_count", [0, -1, 10_000], ids=["zero", "negative", "gt_n"])
+def test_impossible_exceedance_count_from_bridge_falls_back(bad_count: int) -> None:
+    """R's handle_fit_evt refuses n_exc < 10 itself, but the Python side must not
+    accept a payload whose counts break 1 <= n_exc <= n: it would produce a
+    'fitted' estimator that var() refuses on every call (TailFitInvariantError)
+    until the next refit. Fall back to scipy instead, like any malformed payload."""
+    est = TailRiskEstimator(TailRiskConfig(min_observations=30))
+    est.fit(_heavy_tailed_returns(), rbridge=_FakeBridge({**_GOOD, "n_exceedances": bad_count}))
+    assert est.fitted  # scipy fallback produced the fit...
+    assert est.shape_ci is None  # ...so the R CI was NOT taken
+    assert 1 <= est._n_exceed <= est._n_total
+    assert est.var(0.95) > 0.0  # and it does not refuse
 
 
 def test_null_ci_still_valid_fit() -> None:
