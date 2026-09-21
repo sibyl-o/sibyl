@@ -1,6 +1,30 @@
 (** Non-dividend American-call fixture checks. The legacy Python fixture is
-    used only for its European Black-Scholes oracle. Its old BAW premiums and
-    finite critical-price artifacts are intentionally not correctness targets.
+    used only for its European Black-Scholes oracle. Its BAW premiums and finite
+    critical prices are intentionally NOT correctness targets here.
+
+    Why the critical prices are artifacts, measured rather than asserted: of the
+    nine vectors, six carry a critical_price of exactly 10x strike — the Python
+    Newton iteration's clamp ceiling, which it is pinned to when it never
+    converges — and a seventh carries 1.5x strike, the untouched initial guess.
+    Seven of nine are therefore not roots of the boundary equation at all. For a
+    non-dividend call at a nonnegative rate there is no finite boundary to find:
+    early exercise is never optimal, which is a theorem, not an approximation.
+    So this side asserts american = european, premium = 0, and no boundary.
+
+    THE PYTHON SIDE STILL ASSERTS THE OPPOSITE, FROM THIS SAME FILE.
+    tests/unit/pricing/test_american_vectors.py pins critical_price to those
+    artifacts at abs=1e-4, and src/sibyl/domains/crypto/american_pricer.py
+    remains the reference of record for crypto v16b's options features —
+    options_implied.py builds a BAWPricer per call. The two twins now disagree
+    about one field of a shared fixture BY DESIGN, so do not "fix" either side
+    into agreement without reading the audit first.
+
+    What is NOT affected: implied_probability consumes american_price only, so
+    the divergence does not reach the live crypto feature path. Verified
+    2026-09-21 by reading the call site, not inferred from the field's name.
+
+    The matching Python test is tests/unit/pricing/test_american_vectors.py.
+    Never loosen a tolerance to hide drift (ADR-009).
     See the 2026-09-15 pricing audit. *)
 
 open! Core

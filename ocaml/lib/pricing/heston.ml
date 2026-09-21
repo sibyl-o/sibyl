@@ -178,7 +178,28 @@ let fourier_price ~char_fn ~variance ~spot ~strike ~tte ~rate ~option_type =
       done;
       let price = baseline -. Float.sqrt (spot *. strike)
         *. Float.exp (-.rate *. tte) /. Float.pi *. !integral in
-      if Float.is_finite price && Float.(price >= 0.0) then Some price else None
+      (* [price >= 0.0] is not enough to call something a price. A European call
+         below (S - K e^{-rT})+ or above S, or a put outside [ (K e^{-rT} - S)+,
+         K e^{-rT} ], is a static arbitrage: buy it, hedge it, collect the
+         difference with no risk. Returning such a number as [Some] hands a
+         caller a tradeable lie, so the envelope is a hard accept/reject.
+
+         It is exact for non-dividend European calls and puts under ANY
+         risk-neutral model, Heston and Bates included, so it is not a quality
+         heuristic and it cannot be satisfied by an accurate-but-wrong model —
+         only by an unpriceable one. The slack is float noise at the boundary,
+         where deep in the money the correct price IS the bound; it is stated
+         relative to spot rather than tuned to make a case pass. *)
+      let discounted_strike = strike *. Float.exp (-.rate *. tte) in
+      let lower, upper =
+        match option_type with
+        | Sibyl_contract.Instrument.Call -> Float.max (spot -. discounted_strike) 0.0, spot
+        | Put -> Float.max (discounted_strike -. spot) 0.0, discounted_strike
+      in
+      let slack = 1e-9 *. Float.max 1.0 spot in
+      if Float.is_finite price && Float.(price >= lower -. slack) && Float.(price <= upper +. slack)
+      then Some price
+      else None
 
 let integrated_variance (p : params) tte =
   if Float.(Float.abs p.kappa < 1e-10) then p.v0 *. tte

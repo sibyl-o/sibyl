@@ -47,9 +47,13 @@ The three original Heston/Bates/Rough fixture `_comment` fields explicitly descr
 as frozen outputs of the OCaml engine. Those were regression pins, not independent oracles;
 particularly, H→.5 makes the missing fractional-integral error disappear.
 
-The shared JSON schema and `1e-9` regression tolerances are preserved. Prices/IVs were regenerated
-only after adding independent checks. The files now explicitly distinguish pins from correctness
-oracles. Python consumers of these files receive the same updated expectations.
+The `1e-9` regression tolerances are preserved. Prices/IVs were regenerated only after adding
+independent checks. The files now explicitly distinguish pins from correctness oracles. Python
+consumers of these files receive the same updated expectations.
+
+The rough-Heston fixture schema gained one additive block per vector, `independent`, carrying the
+Adams@2000 value and a measured `abs_bias_band`; `expected` and `tolerances` are untouched, so
+`tests/unit/trading/hedging/test_rough_heston_parity.py` reads it unchanged (7 passed).
 
 ### Heston/Bates independent quadrature
 
@@ -77,8 +81,18 @@ within `8.4e-7`; selected values are enforced by new `test_pricing.ml` assertion
 `ocaml/test/reference_rough_prices.py` uses a distinct fractional Adams predictor/corrector,
 1000/2000 time steps and 64-node quadrature. It does not reuse the OCaml implicit endpoint scheme.
 The independently converged prices differ from OCaml's default 200-step approximation by at most
-`.00132` for the fixture grid. A new test checks the first three distinct strike/H cases at `.002`;
-this is an explicit discretization allowance, not a relaxed existing regression tolerance.
+`.00132` for the fixture grid — a bias that more steps cannot remove at acceptable cost: the
+Volterra solve is O(n^2), so 16x the steps costs 217x the time (10ms to 2.2s), and row 4 plateaus
+around `1.8e-4` regardless. Pinning that output at `1e-9` and calling it correct is therefore the
+wrong shape of assertion, whatever the step count.
+
+So the gap is asserted rather than hidden. Every one of the five vectors — not the first three —
+now carries `independent.adams_2000` and a two-sided `abs_bias_band` bracketing the MEASURED gap,
+checked in `test_rough_heston_vectors.ml` beside the `1e-9` pin. The band's lower bound is the part
+that does work a one-sided allowance cannot: regenerate `adams_2000` from this engine instead of the
+Python oracle and the gap collapses to zero, at which point a `<= .002` allowance passes more
+easily than ever while testing nothing. Measured: with every `adams_2000` set to its own pin, all
+five vectors fail on the lower bound.
 
 | Rough fixture row | Old pin | New implicit200 pin | Adams1000 | Adams2000 |
 |---|---:|---:|---:|---:|
@@ -156,3 +170,88 @@ integration remain approximations. Negative-rate CRR can explicitly fail converg
 - The pricing/American-vector/kernel suites were rerun after the final nullable-boundary change.
 - Oracle scripts pass Ruff checks/formatting; `git diff --check` passes.
 - Python runtime parity and full combined-branch tests are delegated to the parent integration run.
+
+## Round 2 — what the panel found, and what was measured (2026-09-21)
+
+Two panel legs blocked on the same shape of defect: an assertion that cannot fail for the reason it
+claims to test. Three more were found while answering them. Each fix below has a control — the
+mutation that the new test kills — run and observed, not asserted.
+
+### The negative-rate CRR branch had no test that could see it
+
+`american.ml`'s CRR tree is the only genuinely new algorithm in this change; the rest reduces to
+Black-Scholes. The case checking it was spot 200, strike 100, rate -.05, asserting
+`american_price = 100`. But `american_price = max european (max (s-k) tree)`, and there `s-k` is
+100 against a European 94.878, so the intrinsic floor is binding and the assertion holds whatever
+the tree returns.
+
+Measured: with `crr_call` multiplied by zero, `dune test` across the whole OCaml tree exits 0 with
+zero failures. The Python-side fixture could not have covered it either — Kimi's point — because
+`BAWPricer` raised `ZeroDivisionError` at `r < 0`, so no `r < 0` vector could ever have been
+generated from it.
+
+The case is kept, relabelled as the floor check it is, and joined by spot 100 / strike 100 /
+rate -.05, where intrinsic is 0 and European is 5.8593 so only the tree can produce the answer. It
+is checked against a Jarrow-Rudd lattice written in the test — drift in u/d and p fixed at 1/2,
+where CRR fixes ud=1 and solves for p — which agrees to `2.0e-4`. `Tree_not_converged` is now
+reachable in a test too (vol .001, rate -.5), so the refusal path is pinned rather than assumed.
+
+### `fourier_price` accepted arbitrage
+
+The acceptance condition was `price >= 0.0`. A European call below `(S - K e^{-rT})+` or above `S`
+is not a price, it is a free lunch, and returning it as `Some` hands a caller a tradeable lie. The
+envelope is exact for non-dividend European calls and puts under any risk-neutral model, so it is a
+hard accept/reject, not a quality heuristic.
+
+Measured: with the envelope check reverted to `price >= 0.0`, a null characteristic function
+returns **100.0030042508 for a call on a spot of 100** — a call worth more than the stock it is
+written on. The test has two halves on purpose. The sweep over real Heston parameters passes with
+the check deleted, because the model is accurate; only the rejection half, which hands
+`fourier_price` an unpriceable transform directly, tests the guard.
+
+### The Gauss-Laguerre table was replaced with nothing checking it
+
+This change rewrote all 32 weights. Nothing asserted the new ones were right, and a transcription
+check against SciPy would only prove the copy, not the table.
+
+n-node Gauss-Laguerre integrates `x^m` against `e^{-x}` exactly for `m <= 2n-1`, and the answer is
+`m!`. That identity is what makes a table correct, so it is what is checked. Measured against the
+weights this change replaced: `m=0` — just the weights summing to 1 — was off by `2.1e-9` against
+the present `1.1e-16`, and by `m=17` the old table was off by more than 1%, reaching 99.9% at
+`m=63`. The sweep stops at `m=24` because of float64 (the identity itself is only representable to
+`~9e-5` by `m=40`), not because of the rule.
+
+### `critical_price = infinity` means two different things
+
+At `rate >= 0` it is a fact: early exercise is never optimal, so no boundary exists. In the CRR
+branch it means NOT COMPUTED — a finite boundary does exist, a tree at one spot just does not find
+it. `handlers.ml` maps both to JSON `null`, conflating them further. Pinned in `test_pricing.ml` so
+the overload is visible rather than inferred. The honest fix is a variant rather than a sentinel;
+that is a follow-up, not this change.
+
+### The shared American fixture now means opposite things to its two readers
+
+Of the nine `american_reference.json` vectors, six carry a `critical_price` of exactly `10x strike`
+— the Python Newton iteration's clamp ceiling, where it sits when it never converges — and a
+seventh carries `1.5x strike`, the untouched initial guess. Seven of nine are not roots of the
+boundary equation at all, which is why this side returns no boundary instead.
+
+`tests/unit/pricing/test_american_vectors.py` still pins those artifacts at `abs=1e-4`, and
+`src/sibyl/domains/crypto/american_pricer.py` remains the reference of record for crypto v16b's
+options features. The twins now disagree about one field of a shared fixture by design; the OCaml
+header says so, so neither side gets "fixed" into agreement by a later reader.
+
+Verified by reading the call site rather than inferring from the field name: `implied_probability`
+consumes `american_price` only, so the divergence does not reach the live crypto feature path.
+
+### Controls
+
+| Mutation | Test that killed it |
+|---|---|
+| acceptance reverted to `price >= 0.0` | `fourier_arb_envelope` (call at 100.003 on spot 100) |
+| the replaced Gauss-Laguerre weight table restored | `gauss_laguerre_moments` |
+| `crr_call` result multiplied by zero | `american_negative` |
+| out-of-range probability clamped instead of refused | `american_tree_refuses` |
+| every `adams_2000` regenerated from this engine | all five `reference_vectors`, on the lower bound |
+
+Full `dune test` exits 0 with zero failures; `test_rough_heston_parity.py` passes 7.

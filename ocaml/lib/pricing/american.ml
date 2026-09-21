@@ -16,7 +16,15 @@ type result =
   { european_price : float
   ; american_price : float          (** >= european_price *)
   ; early_exercise_premium : float  (** american - european *)
-  ; critical_price : float          (** S* — spot above which exercise is optimal *)
+  ; critical_price : float
+      (** S* — spot above which exercise is optimal. [infinity] carries TWO
+          different meanings and callers cannot tell them apart: at rate >= 0 it
+          is the fact that early exercise is never optimal, so no boundary
+          exists; in the negative-rate CRR branch it means NOT COMPUTED — a
+          finite boundary does exist there, a tree at one spot just does not
+          identify it. handlers.ml maps both to JSON null, conflating them
+          further. Pinned in test_pricing.ml so the overload is visible rather
+          than inferred; the honest fix is a variant, not a sentinel. *)
   }
 [@@deriving sexp]
 

@@ -1,5 +1,5 @@
 {
-  "_comment": "rough_heston: OCaml regression pins regenerated 2026-09-15 after the pricing math audit. These pins are NOT independent correctness oracles. test_pricing.ml checks separate adaptive-Fourier/fractional-Adams references and exact limits; generators: ocaml/test/reference_fourier_prices.py and reference_rough_prices.py. Schema and 1e-9 regression tolerances unchanged. Rough prices use the 200-step implicit endpoint scheme. See docs/audits/2026-09-15-dx-pricing-math.md.",
+  "_comment": "rough_heston: OCaml regression pins regenerated 2026-09-15 after the pricing math audit. `expected.price` is a DRIFT PIN, not a correctness oracle: it is this engine's own 200-step output, frozen. Correctness is carried by `independent.adams_2000` — a structurally different fractional Adams PECE solver (64-node Gauss-Laguerre, 2000 steps) in ocaml/test/reference_rough_prices.py, which shares no code with the OCaml scheme. `independent.abs_bias_band` brackets the MEASURED discretization gap between the two and is checked in BOTH directions: too large means the scheme drifted, too small means the reference stopped being independent (e.g. regenerated from this engine). Adams self-convergence 1000->2000 is at most 6.0e-6 on every vector here, two orders below the narrowest band. Rough prices use the 200-step implicit endpoint scheme. See docs/audits/2026-09-15-dx-pricing-math.md.",
   "tolerances": {
     "price": 1e-09
   },
@@ -20,6 +20,10 @@
       },
       "expected": {
         "price": 4.399455680657777
+      },
+      "independent": {
+        "adams_2000": 4.399377716024631,
+        "abs_bias_band": [6.0e-05, 1.0e-04]
       }
     },
     {
@@ -38,6 +42,10 @@
       },
       "expected": {
         "price": 0.6505758052406627
+      },
+      "independent": {
+        "adams_2000": 0.6518956021737989,
+        "abs_bias_band": [1.0e-03, 1.7e-03]
       }
     },
     {
@@ -56,6 +64,10 @@
       },
       "expected": {
         "price": 0.836275389778491
+      },
+      "independent": {
+        "adams_2000": 0.8356462500607833,
+        "abs_bias_band": [5.0e-04, 8.0e-04]
       }
     },
     {
@@ -74,6 +86,10 @@
       },
       "expected": {
         "price": 8.674565769314212
+      },
+      "independent": {
+        "adams_2000": 8.674961921517495,
+        "abs_bias_band": [3.0e-04, 5.0e-04]
       }
     },
     {
@@ -92,6 +108,10 @@
       },
       "expected": {
         "price": 2.3442407868167
+      },
+      "independent": {
+        "adams_2000": 2.3439103190955133,
+        "abs_bias_band": [2.5e-04, 4.2e-04]
       }
     }
   ]

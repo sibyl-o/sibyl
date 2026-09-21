@@ -303,18 +303,98 @@ let test_fourier_independent_oracles () =
   check_float "independent short Heston" ~tol:1e-6 2.4824956434674
     (some(Heston.price h ~spot:100. ~strike:100. ~tte:(30./.365.) ~rate:0.05 ~option_type:Call))
 
-(* A distinct fractional Adams PECE solver, 64-node GL, 2000 time steps.
-   Its 1000->2000 refinement changes these references by at most 6e-6.
-   Our 200-step first-order scheme is checked at its observed 0.002 accuracy. *)
-let test_rough_independent_adams () =
-  let p=Rough_heston.{v0=0.04;kappa=1.5;theta=0.04;sigma=0.3;rho= -.0.6;h=0.1} in
-  let check k ty hurst reference =
-    let p = {p with h=hurst} in
-    check_float "independent fractional Adams price" ~tol:0.002 reference
-      (some(Rough_heston.price p ~spot:100. ~strike:k ~tte:(90./.365.) ~rate:0.05 ~option_type:ty ())) in
-  check 100. Call 0.1 4.399377716024631;
-  check 110. Call 0.1 0.6518956021737989;
-  check 90. Put 0.15 0.8356462500607833
+(* The independent fractional Adams PECE oracle used to live here as three
+   hand-copied references checked at a flat 0.002 — looser than the largest
+   measured bias (1.3e-3), and covering only three of the five pinned vectors.
+   It now lives beside the pins it anchors, in
+   tests/shared_test_vectors/rough_heston_reference.json, where all five vectors
+   carry an `independent.adams_2000` value and a two-sided measured bias band,
+   asserted by test_rough_heston_vectors.ml. One copy of the numbers, five
+   vectors covered, and a band that fails if the oracle stops being independent.
+   Generator: ocaml/test/reference_rough_prices.py. *)
+
+(* Two halves of one property, because only together do they discriminate.
+
+   The sweep says every price the real model returns sits inside the
+   no-arbitrage envelope — true, and it would stay true if the check inside
+   fourier_price were deleted, because the model is accurate. A passing sweep
+   proves the model, not the guard.
+
+   The rejection half is what tests the GUARD. fourier_price takes char_fn as an
+   argument, so an unpriceable transform can be handed to it directly rather
+   than inferred: a CF that is identically zero leaves the Black-Scholes control
+   variate subtracted with nothing added back, and the result lands outside the
+   envelope while staying finite and positive — exactly the shape the previous
+   acceptance condition, `price >= 0.0`, waved through. *)
+let test_fourier_no_arbitrage_envelope () =
+  List.iter
+    (fun (v0, kappa, theta, sigma, rho, strike, tte, ty) ->
+      let h = Heston.{v0;kappa;theta;sigma;rho} in
+      match Heston.price h ~spot:100. ~strike ~tte ~rate:0.05 ~option_type:ty with
+      | None -> Alcotest.failf "envelope sweep: priced None at strike %.0f tte %.3f" strike tte
+      | Some p ->
+        let k_pv = strike *. exp (-0.05 *. tte) in
+        let lower, upper =
+          match ty with
+          | Call -> Float.max (100. -. k_pv) 0., 100.
+          | Put -> Float.max (k_pv -. 100.) 0., k_pv
+        in
+        Alcotest.(check bool)
+          (Printf.sprintf "strike %.0f tte %.3f inside [%.6f, %.6f]" strike tte lower upper)
+          true
+          (Float.compare p (lower -. 1e-9) >= 0 && Float.compare p (upper +. 1e-9) <= 0))
+    [ (0.04, 1.5, 0.04, 0.3, -0.6, 50., 1.0, Call)
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 200., 1.0, Call)
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 50., 1.0, Put)
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 200., 1.0, Put)
+    ; (0.09, 1.0, 0.09, 0.4, -0.5, 100., 2.0, Call)
+    ; (0.04, 2.0, 0.04, 0.35, -0.7, 100., 30. /. 365., Call)
+    ; (0.01, 3.0, 0.01, 0.1, 0.0, 130., 0.25, Put) ];
+  let unpriceable _ = Complex.{ re = 0.0; im = 0.0 } in
+  List.iter
+    (fun (strike, ty, label) ->
+      match
+        Heston.fourier_price ~char_fn:unpriceable ~variance:0.04 ~spot:100. ~strike ~tte:1.0
+          ~rate:0.05 ~option_type:ty
+      with
+      | None -> ()
+      | Some p -> Alcotest.failf "%s: returned %.10f, outside the no-arbitrage envelope" label p)
+    [ (50., Call, "deep ITM call from a null transform")
+    ; (200., Put, "deep ITM put from a null transform") ]
+
+(* Gauss-Laguerre quadrature with n nodes integrates x^m against e^{-x} on
+   [0,inf) EXACTLY for m <= 2n-1, and the exact value is m!. That identity is
+   what makes the node/weight table correct or not, so it — not a transcription
+   of someone else's table — is what this checks: a wrong weight cannot satisfy
+   it, and satisfying it does not depend on where the table came from.
+
+   Measured against the weights this file replaced, whose low-order moments were
+   truncated: m=0 (which is just the weights summing to 1) was off by 2.1e-9
+   against the present 1.1e-16, and by m=17 the old table was off by more than
+   1%, reaching 99.9% at m=63. The bands below are the measured envelope of the
+   present table plus room: they fail on the old table at BOTH ends.
+
+   The sweep stops at m=24 because of float64, not because of the rule: x^m for
+   the largest node (111.75) and m=40 loses enough precision that the identity
+   itself is only representable to ~9e-5. *)
+let test_gauss_laguerre_moments () =
+  let nodes = Heston.gl_nodes and weights = Heston.gl_weights in
+  Alcotest.(check int) "one weight per node" (Array.length nodes) (Array.length weights);
+  let factorial = ref 1.0 in
+  for m = 0 to 24 do
+    if m > 0 then factorial := !factorial *. float_of_int m;
+    let quadrature = ref 0.0 in
+    Array.iteri (fun i x -> quadrature := !quadrature +. weights.(i) *. (x ** float_of_int m)) nodes;
+    let rel = abs_float (!quadrature -. !factorial) /. !factorial in
+    (* m=0 is the normalisation, exactly representable; the rest degrade with
+       the dynamic range of x^m. Both bounds are measured, not chosen. *)
+    let tol = if m = 0 then 1e-13 else 1e-5 in
+    if rel > tol then
+      Alcotest.failf
+        "Gauss-Laguerre moment m=%d: quadrature %.17g vs exact %d! = %.17g, \
+         relative error %.3e exceeds %.1e — the node/weight table is wrong"
+        m !quadrature m !factorial rel tol
+  done
 
 let test_american_nondividend () =
   let p=American.{spot=100.;strike=100.;tte=1.;vol=2.;rate=0.05} in
@@ -322,11 +402,79 @@ let test_american_nondividend () =
   check_float "non-dividend American equals European" ~tol:1e-10 r.european_price r.american_price;
   Alcotest.(check bool) "no finite exercise boundary" true (r.critical_price=infinity)
 
+(* A structurally different lattice: Jarrow-Rudd puts the drift in the up/down
+   factors and fixes p=1/2, where CRR fixes ud=1 and solves for p. Both converge
+   to the same American value, so JR is an oracle for the CRR branch that does
+   not share its arithmetic. Written here rather than generated because it is
+   fifteen lines and the point is that it is NOT the code under test. *)
+let jarrow_rudd_call ~s ~k ~tte ~vol ~rate ~steps =
+  let dt = tte /. float_of_int steps in
+  let nu = (rate -. 0.5 *. vol *. vol) *. dt and sd = vol *. sqrt dt in
+  let u = exp (nu +. sd) and d = exp (nu -. sd) in
+  let discount = exp (-.rate *. dt) in
+  let values =
+    Array.init (steps + 1) (fun j ->
+      Float.max (s *. (u ** float_of_int j) *. (d ** float_of_int (steps - j)) -. k) 0.)
+  in
+  for i = steps - 1 downto 0 do
+    for j = 0 to i do
+      let exercise =
+        Float.max (s *. (u ** float_of_int j) *. (d ** float_of_int (i - j)) -. k) 0.
+      in
+      values.(j) <- Float.max exercise (discount *. 0.5 *. (values.(j + 1) +. values.(j)))
+    done
+  done;
+  values.(0)
+
+(* The case this file used to check — spot 200, strike 100 — cannot see the tree
+   at all. There `american_price = max european (max (s-k) tree)` is pinned at
+   the intrinsic floor of 100, above the European 94.878, so the assertion holds
+   whatever the tree returns. Measured 2026-09-21: with `crr_call` multiplied by
+   zero, `dune test` still exits 0 with no failures across the whole OCaml suite.
+   That case is kept below, relabelled as the floor check it actually is, and the
+   tree's own value is now checked where it is the binding number. *)
 let test_american_negative_rate () =
-  let p=American.{spot=200.;strike=100.;tte=1.;vol=0.2;rate= -.0.05} in
-  let r=unwrap(American.price_call p) in
-  check_float "deep ITM exercise immediately" ~tol:1e-8 100. r.american_price;
-  check_float "premium consistent" ~tol:1e-12 (r.american_price-.r.european_price) r.early_exercise_premium
+  let deep = American.{spot=200.;strike=100.;tte=1.;vol=0.2;rate= -.0.05} in
+  let r=unwrap(American.price_call deep) in
+  check_float "deep ITM is pinned at the intrinsic floor, not by the tree" ~tol:1e-8
+    100. r.american_price;
+  check_float "premium consistent" ~tol:1e-12 (r.american_price-.r.european_price) r.early_exercise_premium;
+
+  (* At the money with a negative rate, deferring payment of the strike COSTS
+     money, so early exercise carries real value: intrinsic is 0 and European is
+     5.8593, so the returned number can only have come from the tree. *)
+  let atm = American.{spot=100.;strike=100.;tte=1.;vol=0.2;rate= -.0.05} in
+  let r=unwrap(American.price_call atm) in
+  check_float "European baseline unchanged by the tree" ~tol:1e-9 5.859286811585 r.european_price;
+  Alcotest.(check bool) "the tree's value is what is returned, not a floor" true
+    (r.american_price > r.european_price +. 0.1 && r.american_price > Float.max (100. -. 100.) 0.);
+  (* The library's convergence rule stops at 2048 steps here; JR at 2048 is the
+     independent number. They agree to 2.0e-4 — a lattice-discretization gap, not
+     a tolerance chosen to fit. A tree returning zero, or a wrong risk-neutral
+     probability, misses this by whole currency units. *)
+  let reference = jarrow_rudd_call ~s:100. ~k:100. ~tte:1. ~vol:0.2 ~rate:(-0.05) ~steps:2048 in
+  check_float "CRR agrees with an independent Jarrow-Rudd lattice" ~tol:2.0e-4
+    reference r.american_price;
+  check_float "premium consistent" ~tol:1e-12 (r.american_price-.r.european_price) r.early_exercise_premium;
+
+  (* critical_price carries two different meanings in the same float. At r >= 0
+     infinity is a FACT (early exercise is never optimal); in the CRR branch it
+     means NOT COMPUTED, and a finite boundary does exist. Pinned here so the
+     overload is visible rather than inferred; handlers.ml maps both to JSON
+     null, which conflates them further. Follow-up: make it a variant. *)
+  Alcotest.(check bool) "r<0 has a real premium but reports no boundary" true
+    (r.early_exercise_premium > 0. && r.critical_price = infinity)
+
+(* Fail closed rather than return a price that admits arbitrage: with vol so low
+   that e^{r dt} falls outside [d, u] at every step count, the tree has no
+   risk-neutral probability and price_call must say so instead of guessing. *)
+let test_american_tree_refuses_when_unpriceable () =
+  let p = American.{spot=100.;strike=100.;tte=1.;vol=0.001;rate= -.0.5} in
+  match American.price_call p with
+  | Error American.Tree_not_converged -> ()
+  | Error e -> Alcotest.failf "expected Tree_not_converged, got %s"
+                 (Core.Sexp.to_string (American.sexp_of_error e))
+  | Ok r -> Alcotest.failf "expected a refusal, got american_price %.10f" r.american_price
 
 let test_merton_identity_jumps () =
   let p=Merton_jump.{spot=100.;strike=100.;tte=1.;vol=0.01;rate=0.;jump_intensity=1.;jump_mean=0.;jump_vol=0.;option_type=Call;n_terms=100} in
@@ -354,9 +502,11 @@ let () =
         ; Alcotest.test_case "rough_martingale_root" `Quick test_rough_martingale_root
         ; Alcotest.test_case "rough_fractional_convergence" `Quick test_rough_fractional_convergence
         ; Alcotest.test_case "fourier_oracles" `Quick test_fourier_independent_oracles
-        ; Alcotest.test_case "rough_adams_oracles" `Quick test_rough_independent_adams
+        ; Alcotest.test_case "fourier_arb_envelope" `Quick test_fourier_no_arbitrage_envelope
+        ; Alcotest.test_case "gauss_laguerre_moments" `Quick test_gauss_laguerre_moments
         ; Alcotest.test_case "american_nondividend" `Quick test_american_nondividend
         ; Alcotest.test_case "american_negative" `Quick test_american_negative_rate
+        ; Alcotest.test_case "american_tree_refuses" `Quick test_american_tree_refuses_when_unpriceable
         ; Alcotest.test_case "merton_identity" `Quick test_merton_identity_jumps
         ; Alcotest.test_case "cashflow_discount" `Quick test_exotic_cashflow_discount ] )
     ; ( "norm_cdf"
