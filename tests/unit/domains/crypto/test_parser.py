@@ -35,6 +35,37 @@ LIVE_B_BETWEEN = {
 }
 
 
+def _discover_domain_plugins() -> list:
+    """Every ``*DomainPlugin`` under ``sibyl.domains.<name>.plugin``, instantiated.
+
+    Walked rather than listed so a domain added later is covered without anyone
+    remembering to edit a tuple here. A plugin that will not construct with no
+    arguments FAILS this helper rather than being skipped: a silently-skipped
+    plugin is exactly the hole the walk exists to close.
+    """
+    import importlib
+    import pkgutil
+
+    import sibyl.domains
+
+    plugins = []
+    for mod in pkgutil.iter_modules(sibyl.domains.__path__):
+        if not mod.ispkg:
+            continue
+        try:
+            module = importlib.import_module(f"sibyl.domains.{mod.name}.plugin")
+        except ModuleNotFoundError:
+            continue  # a domain package with no plugin module is not a claimant
+        for attr in dir(module):
+            if not attr.endswith("DomainPlugin") or attr.startswith("_"):
+                continue
+            cls = getattr(module, attr)
+            if not isinstance(cls, type) or cls.__module__ != module.__name__:
+                continue  # re-export or the ABC, not this domain's plugin
+            plugins.append(cls())
+    return plugins
+
+
 @pytest.fixture(autouse=True)
 def _clear_scanned_cache():
     """The scanned-market cache is process-global; isolate every test."""
@@ -213,15 +244,58 @@ class TestParseFromMarket:
         assert parser.parse_from_market(market) is None
 
     def test_unrecognized_strike_type_is_refused(self, parser):
-        # Kalshi's own "custom" (and anything it adds later) has no mapping here.
-        # Returning the ticker-letter type "so the caller can skip it knowingly"
-        # is exactly the silent wrong direction the refusal replaces.
+        # A value with no mapping here — `"custom"` is the example, whether or
+        # not Kalshi itself ever emits it. Returning the ticker-letter type "so
+        # the caller can skip it knowingly" is exactly the silent wrong
+        # direction the refusal replaces.
         market = {
             "ticker": "KXBTC-260215-T95000",
             "strike_type": "custom",
             "floor_strike": 95000,
         }
         assert parser.parse_from_market(market) is None
+
+    def test_a_supported_type_with_no_geometry_mapping_is_refused(self, parser, monkeypatch):
+        """The branch that is unreachable today, made reachable on purpose.
+
+        ``parse_from_market`` maps ``greater``/``less``/``between`` and ends in
+        an ``else`` that refuses. While ``SUPPORTED_STRIKE_TYPES`` holds exactly
+        those three, nothing can reach that ``else`` — so reverting it to a bare
+        ``else`` that maps anything left over onto ``price_between`` leaves the
+        whole suite green. Six independent reviewers named that as the one
+        surviving mutation in the change.
+
+        Widening the tuple is what a future Kalshi type would do, and it is the
+        one line of the edit that has to fail closed: silently inheriting
+        ``price_between`` would be #2283 again through a new door.
+        """
+        import sibyl.domains.crypto.parser as parser_mod
+
+        monkeypatch.setattr(
+            parser_mod, "SUPPORTED_STRIKE_TYPES", ("greater", "less", "between", "quadruple")
+        )
+        market = {
+            "ticker": "KXBTC-260215-T95000",
+            "strike_type": "quadruple",
+            "floor_strike": 95000,
+            "cap_strike": 96000,
+        }
+        assert parser.parse_from_market(market) is None, (
+            "a supported strike_type with no geometry mapping was priced anyway"
+        )
+
+    def test_that_branch_logs_which_type_it_could_not_map(self, parser, monkeypatch, caplog):
+        # Fail-closed is necessary but not sufficient: a silent refusal of a
+        # newly-added type looks exactly like the venue never sending it.
+        import sibyl.domains.crypto.parser as parser_mod
+
+        monkeypatch.setattr(
+            parser_mod, "SUPPORTED_STRIKE_TYPES", ("greater", "less", "between", "quadruple")
+        )
+        with caplog.at_level("WARNING", logger="sibyl.domains.crypto.parser"):
+            parser.parse_from_market({"ticker": "KXBTC-260215-T95000", "strike_type": "quadruple"})
+        assert "quadruple" in caplog.text
+        assert "KXBTC-260215-T95000" in caplog.text
 
     def test_the_market_refusal_is_logged_too(self, parser, caplog):
         # `parse` has `test_refusal_is_logged_not_silent`; this path had no
@@ -399,7 +473,7 @@ class TestNoUnverifiedMetadataEscapes:
             "KXBTC-WEEKLY-2026-05",
         ],
     )
-    def test_no_other_domain_claims_a_refused_crypto_contract(self, contract_id):
+    def test_no_other_domain_claims_a_refused_crypto_contract(self, contract_id, caplog):
         """A refusal must end the routing loop, not hand the contract onward.
 
         ``DomainRegistry.parse_contract`` iterates parsers and returns the first
@@ -408,26 +482,23 @@ class TestNoUnverifiedMetadataEscapes:
         ``KXBTC-*`` ticker?" becomes load-bearing — a re-route would mean a
         crypto contract priced by another domain's model.
 
-        Registering the FULL plugin set is the point: a crypto-only registry has
-        nothing to fall through to, so it cannot fail this way and cannot test it.
+        The plugin set is DISCOVERED, not listed. An earlier revision named six
+        plugins inline; deleting one from that tuple left the suite green while
+        the docstring went on claiming "the whole plugin set", and it silently
+        omitted ``equities`` and ``futures``, which ship plugins too. A list you
+        maintain by hand is a second copy of a fact, and copies drift.
         """
-        from sibyl.domains.crypto.plugin import CryptoDomainPlugin
-        from sibyl.domains.economics.plugin import EconomicsDomainPlugin
-        from sibyl.domains.mlb.plugin import MLBDomainPlugin
-        from sibyl.domains.nfl.plugin import NFLDomainPlugin
-        from sibyl.domains.nhl.plugin import NHLDomainPlugin
         from sibyl.domains.registry import DomainRegistry
-        from sibyl.domains.weather.plugin import WeatherDomainPlugin
+
+        plugins = _discover_domain_plugins()
+        # Guard the discovery itself: if the walk silently found nothing (a
+        # rename, a moved package), every assertion below passes vacuously.
+        names = {p.name for p in plugins}
+        assert "crypto" in names, f"discovery did not find the crypto plugin: {sorted(names)}"
+        assert len(plugins) >= 6, f"discovery found only {sorted(names)} — too few to fall through"
 
         registry = DomainRegistry()
-        for plugin in (
-            CryptoDomainPlugin(),
-            NFLDomainPlugin(),
-            MLBDomainPlugin(),
-            NHLDomainPlugin(),
-            WeatherDomainPlugin(),
-            EconomicsDomainPlugin(),
-        ):
+        for plugin in plugins:
             registry.register(plugin)
 
         claimers = [name for name, p in registry._parsers if p.can_handle(contract_id)]
@@ -435,7 +506,13 @@ class TestNoUnverifiedMetadataEscapes:
             f"{contract_id} is claimed by {claimers}; a crypto refusal would fall "
             f"through to the next claimant instead of ending the loop"
         )
-        assert registry.parse_contract(contract_id) is None
+        with caplog.at_level("WARNING", logger="sibyl.domains.registry"):
+            assert registry.parse_contract(contract_id) is None
+        # The parser docstring tells the next reader this line exists; pin it so
+        # the prose cannot outlive the code. A silent fall-through here would
+        # make "crypto claimed it and then declined" indistinguishable from
+        # "no domain recognized this ticker at all".
+        assert "claimed can_handle but parse returned None" in caplog.text
 
 
 class TestLedgerGeometryStamping:

@@ -23,6 +23,27 @@ TAIL = "KXBTC-26MAY2017-T90000"
 # mirroring the real `KXBTC-26AUG2909-B69750` / `cap 69799.99` pair.
 LESS_TAIL = "KXBTC-26MAY2017-B69750"
 LESS_TAIL_CAP = 69799.99
+# The spot that discriminates: strictly between the printed label and the venue
+# cap, so a label-reader and a venue-reader give OPPOSITE answers.
+LESS_TAIL_DISCRIMINATING_SPOT = 69775.0
+
+
+def test_the_less_tail_fixture_can_actually_discriminate():
+    """Guards the fixture whose whole job is to separate two readings.
+
+    ``test_the_tail_settles_on_the_venue_bound_not_the_ticker_label`` only works
+    because the label (69750) and the cap (69799.99) differ AND the probe spot
+    sits strictly between them. Move the spot to 69700 — below both — and that
+    test still passes while discriminating nothing: a label-reader and a
+    venue-reader now agree. Nothing would go red, and the fixture would quietly
+    stop being evidence.
+    """
+    label = float(LESS_TAIL.rsplit("-", 1)[1][1:])
+    assert label != LESS_TAIL_CAP, "label and venue cap must differ or nothing is being tested"
+    assert label < LESS_TAIL_DISCRIMINATING_SPOT < LESS_TAIL_CAP, (
+        f"spot {LESS_TAIL_DISCRIMINATING_SPOT} must lie strictly between label {label} "
+        f"and cap {LESS_TAIL_CAP}, or the two readings agree and the test proves nothing"
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -125,7 +146,7 @@ def test_the_tail_settles_on_the_venue_bound_not_the_ticker_label(monkeypatch):
     )
     monkeypatch.setattr(factory, "_kalshi_results_sync", lambda cids: dict.fromkeys(cids, None))
     price_service = MagicMock()
-    price_service.get_prices = MagicMock(return_value=_price_df(69775.0))  # label < spot < cap
+    price_service.get_prices = MagicMock(return_value=_price_df(LESS_TAIL_DISCRIMINATING_SPOT))
     assert factory._make_crypto_settler(price_service)({LESS_TAIL}) == [(LESS_TAIL, True)]
 
 
