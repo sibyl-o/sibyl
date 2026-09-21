@@ -151,22 +151,53 @@ let fit_candidate (points : vol_point list) ~(spot : float)
        the acceptance threshold depend on the absolute variance scale. *)
     Some (p, Float.sqrt residual /. mean_w_val)
 
+(** Does a fitted candidate clear the gate?
+
+    Split out of [fit] so the predicate can be tested at values the optimizer
+    cannot be made to produce on demand — specifically NaN, which is the one
+    input where this function's structure matters.
+
+    The POSITIVE form is the point, and it is what changed. The previous
+    negative form — [if b <= 0.0 || abs rho >= 1.0 || sigma <= 0.0 || ... then
+    None] — is false on NaN in every disjunct, so a NaN-parameter Nelder-Mead
+    result sailed through all three shape constraints AND the threshold, and
+    [not (Float.is_finite relative_rmse)] was the only thing between a diverged
+    optimizer and an accepted surface. Deleting that one disjunct made the gate
+    fail OPEN; measured, it left all thirteen tests green. A review leg named it.
+
+    Written as a conjunction of the conditions that must HOLD, the same values
+    fail closed by construction: NaN and +inf both fail [<= max_relative_rmse],
+    and NaN fails [> 0.0]. Fail-open becomes fail-closed without relying on a
+    reader noticing NaN semantics.
+
+    The explicit [Float.is_finite] calls are not all redundant, and it is worth
+    being exact about which are. For [relative_rmse] the bound already excludes
+    NaN and +inf, so that call is belt-and-braces — measured: removing it keeps
+    the suite green. For the PARAMETERS it is load-bearing, because [> 0.0] and
+    [< 1.0] admit infinities: [Float.(infinity > 0.0)] is true, so without
+    [Float.is_finite p.b] an infinite b is ACCEPTED. That one is pinned. *)
+let accepts_candidate (p : params) ~(relative_rmse : float) : bool =
+  Float.is_finite relative_rmse
+  && Float.is_finite p.b
+  && Float.is_finite p.rho
+  && Float.is_finite p.sigma
+  && Float.(p.b > 0.0)
+  && Float.(Float.abs p.rho < 1.0)
+  && Float.(p.sigma > 0.0)
+  && Float.(relative_rmse <= max_relative_rmse)
+
 (** Fit SVI params to market observations via Nelder-Mead.
 
     Invalid observations (see [is_valid_point]) are dropped; at least
     [min_fit_points] valid ones must remain. Returns [None] when the
-    candidate violates b > 0, |rho| < 1, sigma > 0, or when its
-    total-variance RMSE divided by mean market total variance is not
-    finite or exceeds [max_relative_rmse]. *)
+    candidate fails [accepts_candidate]: a non-finite parameter or score,
+    b <= 0, |rho| >= 1, sigma <= 0, or a total-variance RMSE over mean market
+    total variance exceeding [max_relative_rmse]. *)
 let fit (points : vol_point list) ~(spot : float) : params option =
   match fit_candidate points ~spot with
   | None -> None
   | Some (p, relative_rmse) ->
-    if Float.(p.b <= 0.0) || Float.(Float.abs p.rho >= 1.0)
-       || Float.(p.sigma <= 0.0) || not (Float.is_finite relative_rmse)
-       || Float.(relative_rmse > max_relative_rmse)
-    then None
-    else Some p
+    if accepts_candidate p ~relative_rmse then Some p else None
 
 (** Fit quality diagnostics for SVI arbitrage checks. *)
 type fit_diagnostics =

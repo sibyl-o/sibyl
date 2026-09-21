@@ -125,11 +125,56 @@ let smooth_chain n =
            ; iv = Float.sqrt (Svi.total_variance known k /. tte)
            ; log_moneyness = k })
 
+(* One row per conjunct of [is_valid_point], because the first version covered
+   three of its seven. Dropping `Float.is_finite p.log_moneyness` or
+   `Float.(p.strike > 0.0)` left the whole suite green — the NaN-strike row fails
+   on `is_finite p.strike` FIRST and so never exercises the log-moneyness term.
+   A reviewer named the class; each row below isolates ONE conjunct, every other
+   field valid. *)
 let junk_rows : Svi.vol_point list =
   [ { strike = 100.0; tte_years = 0.5; iv = 0.0; log_moneyness = 0.0 }            (* vendor IV placeholder *)
   ; { strike = Float.nan; tte_years = 0.5; iv = 0.25; log_moneyness = Float.nan } (* junk strike *)
   ; { strike = 100.0; tte_years = Float.nan; iv = 0.25; log_moneyness = 0.0 }     (* junk expiry *)
+  ; { strike = -100.0; tte_years = 0.5; iv = 0.25; log_moneyness = 0.0 }          (* negative strike *)
+  ; { strike = 0.0; tte_years = 0.5; iv = 0.25; log_moneyness = 0.0 }             (* zero strike *)
+  ; { strike = 100.0; tte_years = -0.5; iv = 0.25; log_moneyness = 0.0 }          (* expiry in the past *)
+  ; { strike = 100.0; tte_years = 0.0; iv = 0.25; log_moneyness = 0.0 }           (* expiry now *)
+  ; { strike = 100.0; tte_years = 0.5; iv = Float.nan; log_moneyness = 0.0 }      (* NaN IV *)
+  ; { strike = 100.0; tte_years = 0.5; iv = -0.25; log_moneyness = 0.0 }          (* negative IV *)
+  ; { strike = 100.0; tte_years = 0.5; iv = 0.25; log_moneyness = Float.nan }     (* NaN log-moneyness ONLY *)
+  ; { strike = 100.0; tte_years = 0.5; iv = 0.25; log_moneyness = Float.infinity } (* infinite log-moneyness *)
+    (* Total variance overflows while every field is individually finite and
+       positive — the conjunct that exists for exactly this shape. *)
+  ; { strike = 100.0; tte_years = 1e200; iv = 1e200; log_moneyness = 0.0 }
   ]
+
+let test_the_gate_fails_closed_on_a_non_finite_candidate () =
+  (* The optimizer cannot be made to diverge on demand, so the gate's predicate
+     is tested directly — which is why `accepts_candidate` was split out of
+     `fit`. Every comparison in it is FALSE on NaN (`nan <= 0.0`,
+     `abs nan >= 1.0` and `nan > 0.15` all evaluate false), so without an
+     explicit finiteness check a NaN fit is ACCEPTED and the gate fails OPEN on
+     precisely the input a diverged Nelder-Mead produces. Measured before this
+     existed: deleting `not (Float.is_finite relative_rmse)` from `fit` left all
+     thirteen tests green. Named by one review leg. *)
+  let ok : Svi.params = { a = 0.04; b = 0.1; rho = -0.3; m = 0.0; sigma = 0.1 } in
+  Alcotest.(check bool) "a clean candidate is accepted" true
+    (Svi.accepts_candidate ok ~relative_rmse:0.05);
+  Alcotest.(check bool) "a NaN score is refused" false
+    (Svi.accepts_candidate ok ~relative_rmse:Float.nan);
+  Alcotest.(check bool) "an infinite score is refused" false
+    (Svi.accepts_candidate ok ~relative_rmse:Float.infinity);
+  List.iter
+    [ ({ ok with b = Float.nan }, "b")
+    ; ({ ok with rho = Float.nan }, "rho")
+    ; ({ ok with sigma = Float.nan }, "sigma")
+    ; ({ ok with b = Float.infinity }, "infinite b")
+    ]
+    ~f:(fun ((bad : Svi.params), label) ->
+      Alcotest.(check bool)
+        (Printf.sprintf "a non-finite %s is refused" label)
+        false
+        (Svi.accepts_candidate bad ~relative_rmse:0.05))
 
 let test_one_junk_row_does_not_veto_the_surface () =
   (* Three readings: the junk row vetoes the fit (all-or-nothing); the
@@ -257,6 +302,8 @@ let () =
       ; Alcotest.test_case "invalid fit observations" `Quick test_invalid_fit_inputs
       ; Alcotest.test_case "fit bar pinned from both sides" `Quick test_fit_bar_is_pinned_from_both_sides
       ; Alcotest.test_case "one junk row does not veto" `Quick test_one_junk_row_does_not_veto_the_surface
+      ; Alcotest.test_case "gate fails closed on non-finite" `Quick
+          test_the_gate_fails_closed_on_a_non_finite_candidate
       ; Alcotest.test_case "mispricing score units" `Quick test_mispricing_scores_use_variance_units
       ; Alcotest.test_case "mispricing score direction" `Quick test_mispricing_sign_is_direction
       ; Alcotest.test_case "mispricing scores across expiries" `Quick test_mispricing_scores_across_expiries

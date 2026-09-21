@@ -139,6 +139,52 @@ row in every variant, including relative RMSE of 113%):
 Bar-versus-acceptance on the production-shaped input (published IV):
 0.10 → 21/294, 0.15 → 65, 0.20 → 103, 0.30 → 209, 0.50 → 285.
 
+**The bar stays at 0.15, and this is the defence.** Round 1 asked for the
+measurement; round 2 correctly pointed out that publishing a sweep is not the
+same as defending a number, and that the PR's own data can be read against 0.15
+— median relative RMSE on the production shape is 0.238, so the bar rejects the
+*median* chain. The panel split three ways on it. The decision, stated so it can
+be argued with rather than inferred:
+
+1. **The old predicate was not a gate.** `MSE / mean_w <= 0.15` accepted
+   **294 of 294**, including a chain at 113% relative RMSE. At mean total
+   variance 0.0225 it admitted relative RMSE up to ~258%. There is no reading
+   under which that number was doing work, so "22% is a big drop" is a
+   comparison against nothing.
+2. **No constant restores coverage, because the rejection is not marginal.**
+   The median chain misses a single-slice SVI by ~24% of mean total variance.
+   0.30 accepts 209/294 while admitting fits off by a third of mean w; 0.50
+   accepts 285 and is the old non-gate in dimensionless costume. The choice is
+   not "where to put the line" but "what the gate means": either it says *this
+   surface explains its quotes*, or it says *the universe stays populated*.
+3. **The rejection is model misspecification, not data junk, and the data says
+   which.** The same universe accepts at 65% when restricted to the nearest
+   expiry, OTM side (median 0.112), and Deribit BTC/ETH goes 0/2 pooled across
+   11 expiries (0.91, 1.00) but 2/2 on a single 21-45d expiry (0.049, 0.014).
+   That contrast is the tell: one SVI slice cannot describe a chain pooled
+   across a month of expiries, which is what `calibrate_underlying` hands it.
+   Raising the bar would buy coverage by accepting fits we have measured to be
+   wrong; the fix is a per-expiry fit or eSSVI, which is a separate change.
+4. **The blast radius of rejecting is bounded and the blast radius of accepting
+   is not.** No surface means no vol-arb signal for that name. A bad surface
+   means every downstream mispricing z-score for that name is divided by an
+   RMSE that does not describe the quotes. The system is 99% paper and no domain
+   is live-routed, so the cost of the first is research coverage and the cost of
+   the second is silently wrong research.
+
+**The constant will not be raised to chase coverage.** If it moves, it should
+move because a per-expiry decomposition shows single-slice fits clustering
+somewhere else — which is the measurement this audit does NOT have, and is named
+here as the follow-up rather than implied to be done.
+
+**One limit on all of the above.** The basis is Public.com chains reshaped to
+the producer's rules, not the production feed, because gmk was unreachable and
+Alpaca returned 401. `csp_executor/public_ports.py` records (2026-06-30) that
+the Alpaca paper feed returned `bid = 0 / iv = 0` for every contract; if that is
+still true, the production `options_chain.json` holds no fittable chain and this
+gate never fires for equities at all. That was not verifiable from here, and it
+is the one fact that would change the reading of every number above.
+
 **What the residual is.** An independent scipy least-squares SVI fit
 (five starts) on the same points reaches relative RMSE within 1.0-1.2x of
 the OCaml Nelder-Mead result on 25 of 28 checked chain/subset pairs (14
