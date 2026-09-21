@@ -127,6 +127,47 @@ def test_exec_start_names_an_absolute_script_that_exists() -> None:
     )
 
 
+def test_the_readiness_gate_and_the_run_budget_are_pinned() -> None:
+    """The directives this unit's own prose calls load-bearing, and did not test.
+
+    Five reviewers independently named the same gap, and running it confirmed
+    them: deleting `ExecStartPre=` entirely, or `TimeoutStartSec=900`, left all
+    53 tests green. This file's docstring claims one assertion per plausible
+    tidying mutation; for these two that claim was false.
+
+    Both matter for the same scenario the unit spends a paragraph on. The gate
+    is why a `Persistent=true` catch-up shortly after boot does not race the
+    Docker PG container — without it that fire is a connection error and a page.
+    The 900s budget is why a catch-up pass over a backlog is not SIGKILLed at
+    systemd's 90s default; the unit header records a bulk pass of 171 rows in
+    one day, each needing an ESPN lookup.
+    """
+    gate = _one(_SERVICE, "ExecStartPre")
+    assert "pg_isready" in gate, (
+        f"ExecStartPre={gate!r} no longer waits for PG. A user unit cannot order on "
+        f"the Docker PG container across systemd scopes, so this loop is the only "
+        f"thing standing between a post-boot catch-up and a connection-error page."
+    )
+    assert gate.startswith("/usr/bin/timeout 120 "), (
+        f"ExecStartPre={gate!r} has no timeout bound. Unbounded, a PG that never "
+        f"comes up hangs the unit until TimeoutStartSec instead of failing at 124."
+    )
+    assert _one(_SERVICE, "TimeoutStartSec") == "900", (
+        "TimeoutStartSec is not 900. The systemd default is 90s, which a catch-up "
+        "pass over a settled-row backlog can exceed — and being SIGKILLed mid-pass "
+        "pages AND leaves the fill half-done."
+    )
+
+
+def test_the_resource_and_privilege_bounds_are_pinned() -> None:
+    """Untested surface a tidy would remove silently. Neither is load-bearing for
+    correctness, which is why these sit apart from the gate above — but a oneshot
+    that can grow without bound or gain privileges is not what this unit says it
+    is, and nothing read either directive."""
+    assert _one(_SERVICE, "MemoryMax") == "512M"
+    assert _one(_SERVICE, "NoNewPrivileges") == "yes"
+
+
 def test_the_service_runs_as_a_oneshot_with_the_fleet_environment() -> None:
     assert _one(_SERVICE, "Type") == "oneshot"
     assert _one(_SERVICE, "EnvironmentFile") == "/etc/sibyl/env"
@@ -199,3 +240,17 @@ def test_the_schedule_names_its_zone_and_survives_a_missed_run() -> None:
         f"gmk 2026-09-20 span six distinct weekdays, so a weekly slot leaves rows "
         f"unscored for most of a week."
     )
+    # The HOUR, which the three assertions above do not pin. Three reviewers
+    # named the same mutation and it survived: `*-*-* 23:45:00 America/New_York`
+    # passes everything else in this file while firing during a Sunday or Monday
+    # night game — the exact situation 06:20 was chosen to sit after. "Move it to
+    # off-peak" is the most likely re-schedule anyone makes. The string is a
+    # constant; pin the constant.
+    assert on_calendar == "*-*-* 06:20:00 America/New_York", (
+        f"OnCalendar={on_calendar!r}. 06:20 ET is after the latest kickoff window has "
+        f"gone final (a ~20:15 ET night game, overtime included) and after the venue "
+        f"has had the night to settle; another hour breaks that reasoning silently."
+    )
+    # RandomizedDelaySec only ever pushes LATER, which is the safe direction
+    # here, but nothing read it and a tidy to 0 would remove the spread.
+    assert _one(_TIMER, "RandomizedDelaySec") == "300"

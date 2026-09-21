@@ -590,7 +590,22 @@ class _StatefulDB:
 
         return _cm()
 
-    def execute(self, _sql, params):
+    def execute(self, sql, params):
+        # Read the SQL rather than discarding it. This double REIMPLEMENTS the
+        # `AND realized_value IS NULL` guard in Python, so without this assert it
+        # simulates the guard's intent while the real statement could say
+        # anything — measured: deleting that clause from `_UPDATE_SQL` left all
+        # 44 script tests green, because the double kept refusing the overwrite
+        # on its own. Five reviewers named the same hole. The double cannot run
+        # SQL, but it can refuse to stand in for a statement that no longer
+        # carries the guard the unit's idempotency argument rests on.
+        normalized = " ".join(sql.split()).lower()
+        assert "where prediction_id = %s and realized_value is null" in normalized, (
+            "the UPDATE no longer carries `AND realized_value IS NULL`. That guard is "
+            "why a Persistent=true catch-up is safe rather than merely tolerable, and "
+            "why a re-run cannot overwrite a hand-corrected value. This double "
+            f"enforces it in Python, so it would otherwise hide the change. SQL: {sql!r}"
+        )
         value, pred_id = params
         self.executed.append(params)
         self._rowcount = 0
