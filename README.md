@@ -551,7 +551,7 @@ configs/
 
 ### Deployment
 
-498 systemd units (237 system-scope + 261 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
+500 systemd units (237 system-scope + 263 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
 
 ```
 deploy/systemd/        (system-scope)
@@ -579,7 +579,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1345 files, ~473K LOC |
+| Python source | ~1345 files, ~474K LOC |
 | R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 251 files (131 lib + 120 test, ~25K + ~26K LOC) |
@@ -590,7 +590,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 | Research items | 408 (across 22 categories) |
 | Trained models | 240+ registered (PG registry is source of truth, ADR-011; 6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL `nfl_lf4_20260711` + NHL `nhl_honest_20260711` (ADR-025 rebaseline, version 0) + Weather v2 — MLB `mlb_20260712` REVOKED 2026-08-08 on its failed ADR-025 look-1 verdict; 1 registry shadow label (`equities_v8_use_meta_features_2026-05-31`) that is label VOID (2026-09-01; artifact lost, retired-basis metrics — see `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`) — not soaking (shadow-ic-log fails on the missing model.json, 0 live-IC rows); v8c demoted). Under ADR-028 the equities promotion bar is Rank IC **0.0563** / IR **1.88** (v7's recipe retrained on shared-calendar cross-sections), deliberately not the deployed artifact's own 0.0474. Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist), Tradier (equities+options, sandbox/live), Ironbeam (CME futures execution), Bybit (standalone — crypto perp/LOB capture) |
-| Systemd units | 498 (237 system-scope + 261 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
+| Systemd units | 500 (237 system-scope + 263 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
 | Latest release | **v1.0.0** (2026-06-15) — v1.0 GA cut per ADR-006 (all 12 mechanical criteria met) |
 
