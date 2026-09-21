@@ -518,9 +518,12 @@ let test_fourier_no_arbitrage_envelope () =
      separates PER-BOUND slack from a single shared one, and it exists because
      a shared slack scaled by max(spot, K*e^{-rT}) — an earlier attempt at the
      deep-ITM-put problem — guarded a ceiling of 1.0 with a tolerance of
-     9.5e-4, which is 951229x the bound it was protecting. Measured under that
-     version: this call prices at 1.00040000 on a stock worth 1.00000000 and
-     was ACCEPTED. Per-bound slack rejects it. *)
+     9.5e-4. That is 951229x the slack that bound NEEDED (1e-9 * 1.0 = 1e-9),
+     not 951229x the bound, which would be nonsense — 9.5e-4 is 9.5e-4 OF a
+     bound of 1.0. The wrong phrasing was corrected in heston.ml and survived
+     here, in the second copy, which is the usual way a corrected claim comes
+     back. Measured under that version: this call prices at 1.00040000 on a
+     stock worth 1.00000000 and was ACCEPTED. Per-bound slack rejects it. *)
   (match
      Heston.fourier_price
        ~char_fn:(scaled_bs 1.0037477972 ~variance:0.04 ~rate:0.05 ~tte:1.0)
