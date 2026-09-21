@@ -1,0 +1,196 @@
+{
+  "_provenance": {
+    "captured_at_utc": "2026-09-21T19:14:46Z",
+    "endpoint": "https://api.elections.kalshi.com/trade-api/v2 (unauthenticated GET, HTTP 200)",
+    "note": "Measured venue bytes, not invented. Kalshi rotates settled markets out after ~2-3 months, so the comma-bearing rows below are unreachable from the live API some weeks after this capture: this file IS the archive."
+  },
+  "markets": [
+    {
+      "ticker": "KXBTC15M-26SEP011630-30",
+      "series": "KXBTC15M",
+      "status": "finalized",
+      "result": "no",
+      "expiration_value": "77,362.10",
+      "close_time": "2026-09-01T20:30:00Z",
+      "settlement_ts": "2026-09-01T21:05:01.323052Z",
+      "naive_float": "raises ValueError",
+      "why": "thousands separator; settled 35m after close (late/manual)"
+    },
+    {
+      "ticker": "KXBTC15M-26AUG280800-00",
+      "series": "KXBTC15M",
+      "status": "finalized",
+      "result": "no",
+      "expiration_value": "79,604.96",
+      "close_time": "2026-08-28T12:00:00Z",
+      "settlement_ts": "2026-08-28T17:13:05.809542Z",
+      "naive_float": "raises ValueError",
+      "why": "thousands separator; settled 5h13m after close (late/manual)"
+    },
+    {
+      "ticker": "KXETH15M-26SEP011630-30",
+      "series": "KXETH15M",
+      "status": "finalized",
+      "result": "yes",
+      "expiration_value": "2,418.78",
+      "close_time": "2026-09-01T20:30:00Z",
+      "settlement_ts": "2026-09-01T21:08:41.301255Z",
+      "naive_float": "raises ValueError",
+      "why": "thousands separator; settled 39m after close (late/manual)"
+    },
+    {
+      "ticker": "KXETH15M-26AUG281645-45",
+      "series": "KXETH15M",
+      "status": "finalized",
+      "result": "no",
+      "expiration_value": "2,427.94",
+      "close_time": "2026-08-28T20:45:00Z",
+      "settlement_ts": "2026-08-28T23:19:01.152325Z",
+      "naive_float": "raises ValueError",
+      "why": "thousands separator; settled 2h34m after close (late/manual)"
+    },
+    {
+      "ticker": "KXBTC15M-26SEP211500-00",
+      "series": "KXBTC15M",
+      "status": "finalized",
+      "result": "yes",
+      "expiration_value": "86056.89",
+      "close_time": "2026-09-21T19:00:00Z",
+      "settlement_ts": "2026-09-21T19:00:08.239595Z",
+      "naive_float": "parses",
+      "why": "clean crypto scalar"
+    },
+    {
+      "ticker": "KXBTC15M-26SEP211445-45",
+      "series": "KXBTC15M",
+      "status": "finalized",
+      "result": "yes",
+      "expiration_value": "85961.79",
+      "close_time": "2026-09-21T18:45:00Z",
+      "settlement_ts": "2026-09-21T18:45:08.238478Z",
+      "naive_float": "parses",
+      "why": "clean crypto scalar"
+    },
+    {
+      "ticker": "KXBTC15M-26SEP211430-30",
+      "series": "KXBTC15M",
+      "status": "finalized",
+      "result": "no",
+      "expiration_value": "85917.19",
+      "close_time": "2026-09-21T18:30:00Z",
+      "settlement_ts": "2026-09-21T18:30:08.248643Z",
+      "naive_float": "parses",
+      "why": "clean crypto scalar"
+    },
+    {
+      "ticker": "KXHIGHCHI-26SEP20-T76",
+      "series": "KXHIGHCHI",
+      "status": "finalized",
+      "result": "no",
+      "expiration_value": "69.00",
+      "close_time": "2026-09-21T06:00:00Z",
+      "settlement_ts": "2026-09-21T12:10:04.507469Z",
+      "naive_float": "parses",
+      "why": "clean weather scalar"
+    },
+    {
+      "ticker": "KXHIGHCHI-26SEP19-T79",
+      "series": "KXHIGHCHI",
+      "status": "finalized",
+      "result": "no",
+      "expiration_value": "72.00",
+      "close_time": "2026-09-20T06:00:00Z",
+      "settlement_ts": "2026-09-20T12:09:24.512848Z",
+      "naive_float": "parses",
+      "why": "clean weather scalar"
+    },
+    {
+      "ticker": "KXHIGHCHI-26SEP17-T81",
+      "series": "KXHIGHCHI",
+      "status": "finalized",
+      "result": "yes",
+      "expiration_value": "82.00",
+      "close_time": "2026-09-18T06:00:00Z",
+      "settlement_ts": "2026-09-18T12:09:44.517539Z",
+      "naive_float": "parses",
+      "why": "clean weather scalar"
+    },
+    {
+      "ticker": "KXFED-26SEP-T5.25",
+      "series": "KXFED",
+      "status": "finalized",
+      "result": "no",
+      "expiration_value": "4.00%",
+      "close_time": "2026-09-16T17:55:00Z",
+      "settlement_ts": "2026-09-16T18:20:58.459351Z",
+      "naive_float": "raises ValueError",
+      "why": "percent string"
+    },
+    {
+      "ticker": "KXFED-26JUL-T5.25",
+      "series": "KXFED",
+      "status": "finalized",
+      "result": "no",
+      "expiration_value": "3.75%",
+      "close_time": "2026-07-29T17:55:00Z",
+      "settlement_ts": "2026-07-29T18:12:26.017617Z",
+      "naive_float": "raises ValueError",
+      "why": "percent string"
+    },
+    {
+      "ticker": "KXNFLPASSYDS-26SEP20INDKC-KCPMAHOMES15-400",
+      "series": "KXNFLPASSYDS",
+      "status": "finalized",
+      "result": "no",
+      "expiration_value": "passing_yards",
+      "close_time": "2026-09-21T04:01:23Z",
+      "settlement_ts": "2026-09-21T04:03:24.541748Z",
+      "naive_float": "raises ValueError",
+      "why": "stat name"
+    },
+    {
+      "ticker": "KXMLBGAME-26SEP201920MILBAL-MIL",
+      "series": "KXMLBGAME",
+      "status": "finalized",
+      "result": "yes",
+      "expiration_value": "Milwaukee",
+      "close_time": "2026-09-21T02:19:32Z",
+      "settlement_ts": "2026-09-21T02:22:34.56292Z",
+      "naive_float": "raises ValueError",
+      "why": "team name"
+    },
+    {
+      "ticker": "KXMLBGAME-26SEP201607MINLAA-MIN",
+      "series": "KXMLBGAME",
+      "status": "finalized",
+      "result": "yes",
+      "expiration_value": "Minnesota",
+      "close_time": "2026-09-20T22:54:46Z",
+      "settlement_ts": "2026-09-20T22:57:54.519011Z",
+      "naive_float": "raises ValueError",
+      "why": "team name"
+    },
+    {
+      "ticker": "KXMLBGAME-26SEP201610MIASD-SD",
+      "series": "KXMLBGAME",
+      "status": "finalized",
+      "result": "yes",
+      "expiration_value": "San Diego",
+      "close_time": "2026-09-20T22:30:10Z",
+      "settlement_ts": "2026-09-20T22:33:14.522738Z",
+      "naive_float": "raises ValueError",
+      "why": "team name"
+    },
+    {
+      "ticker": "KXBTC15M-26SEP211515-15",
+      "series": "KXBTC15M",
+      "status": "active",
+      "result": "",
+      "expiration_value": "",
+      "close_time": "2026-09-21T19:15:00Z",
+      "settlement_ts": null,
+      "naive_float": "raises ValueError",
+      "why": "unsettled -> empty"
+    }
+  ]
+}
