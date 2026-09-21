@@ -82,8 +82,9 @@ within `8.4e-7`; selected values are enforced by new `test_pricing.ml` assertion
 1000/2000 time steps and 64-node quadrature. It does not reuse the OCaml implicit endpoint scheme.
 The independently converged prices differ from OCaml's default 200-step approximation by at most
 `.00132` for the fixture grid — a bias that more steps cannot remove at acceptable cost: the
-Volterra solve is O(n^2), so 16x the steps costs 217x the time (10ms to 2.2s), and row 4 plateaus
-around `1.8e-4` regardless. Pinning that output at `1e-9` and calling it correct is therefore the
+Volterra solve is O(n^2), so 16x the steps costs 217x the time (10ms to 2.2s), and the 30-day
+`H=.05` vector (index 4) stops improving: its error is `3.3e-4` at the 200 steps the fixture pins
+and still `1.8e-4` at 3200, so the last four doublings buy almost nothing. Pinning that output at `1e-9` and calling it correct is therefore the
 wrong shape of assertion, whatever the step count.
 
 So the gap is asserted rather than hidden. Every one of the five vectors — not the first three —
@@ -218,8 +219,8 @@ n-node Gauss-Laguerre integrates `x^m` against `e^{-x}` exactly for `m <= 2n-1`,
 `m!`. That identity is what makes a table correct, so it is what is checked. Measured against the
 weights this change replaced: `m=0` — just the weights summing to 1 — was off by `2.1e-9` against
 the present `1.1e-16`, and by `m=17` the old table was off by more than 1%, reaching 99.9% at
-`m=63`. The sweep stops at `m=24` because of float64 (the identity itself is only representable to
-`~9e-5` by `m=40`), not because of the rule.
+`m=63`. The sweep stops at `m=24`, and the first version of this paragraph gave the wrong reason for
+that — see Round 3.
 
 ### `critical_price = infinity` means two different things
 
@@ -255,3 +256,121 @@ consumes `american_price` only, so the divergence does not reach the live crypto
 | every `adams_2000` regenerated from this engine | all five `reference_vectors`, on the lower bound |
 
 Full `dune test` exits 0 with zero failures; `test_rough_heston_parity.py` passes 7.
+
+## Round 3 — the guards were pinned only where they were written (2026-09-21)
+
+Round 2's panel returned one BLOCK and five HOLDs, and they converged on one defect with six
+different demonstrations of it. Each leg named a distinct edit to the new no-arbitrage envelope
+that the new tests did not catch:
+
+| edit | named by |
+|---|---|
+| `Call lower -> 0.0` | Gemini, DeepSeek, Kimi |
+| `Call lower -> Float.max (spot -. strike) 0.0` | Kimi |
+| `Call upper -> 100.0` | Grok |
+| `Call upper -> spot *. exp (-.rate *. tte)` | GLM |
+| `Call upper -> spot *. 1.0001` | Mistral |
+| `slack -> 0.0` | GLM, Kimi |
+
+One root cause. An ACCEPT case fails only when a bound moves inward; a REJECT case fails only when
+one moves outward. Round 2 shipped seven accept cases that all sat far from every bound, and two
+reject cases that both tripped an UPPER bound. Between them they established that the bounds exist
+and nothing about where they are. The round-1 verdict was about assertions that cannot fail for the
+reason they claim; this was the same defect, one layer in, in the fix for it.
+
+### What the envelope test is now
+
+Every case is annotated with the edit it kills, and the halves bracket each bound from both sides.
+The accept side gained a deep-ITM call (strike 20, tte 5) whose price `84.4340` exceeds
+`spot*e^{-rT} = 77.8801`, which is the only thing that says a call's ceiling is `S` and not the
+discounted strike; a deep-ITM put sitting `2.8e-4` above its own lower bound, the tightest
+legitimate case in the file and the one that bounds the false-rejection risk the panel raised; a
+crypto-scale case at spot `95000`, because nothing else left spot 100; a case at rate `0.20`,
+because nothing else left `0.05`; and three Bates cases, because Bates reaches `fourier_price`
+through the same entry point and nothing was exercising the guard on its path.
+
+The reject side gained a dial. Scaling the Black-Scholes transform by a constant moves the price
+along a straight line through the BS value, because the control variate makes the integral
+proportional to `(scale - 1)`. Scale `0` overshoots the upper bound (`100.003` on a spot of 100);
+scale `1.5` walks the price down through the lower bound while staying positive (call `28.66`
+against a `52.44` floor, put `40.25` against `90.25`); and scale `1.0256` lands the call at `51.22`,
+between `max(S-K,0) = 50` and `max(S-Ke^{-rT},0) = 52.4385`, which is the only case that separates
+those two and therefore the only one that catches a forgotten discount. Every one of these is
+finite and positive, so the acceptance condition this PR replaced returned all of them as prices.
+
+Measured: all seven bound edits above now fail.
+
+### Three edits still survive, and they are named in the test
+
+`slack -> 0.0`, `slack -> 1e-6`, and deleting the `price >= 0.0` conjunct all leave the suite
+green. All three live inside a window about `1e-7` wide around a bound, and a price placed in that
+window would be measuring the difference between two libm implementations rather than the guard.
+The bounds' positions are pinned; the slack's magnitude is not, and cannot portably be. Written
+into the test rather than left for the next reviewer to rediscover.
+
+Mistral's HOLD asked for absolute slack instead of spot-scaled. Not taken, and the reason is the
+opposite case Gemini raised: for a deep-ITM put the bound is `K*e^{-rT}`, which can be many times
+spot, so slack tied to spot alone is tighter there than the quadrature can honour. The slack now
+scales with `max spot (strike*e^{-rT})` — the magnitude of the quantity actually being bounded.
+At a `95000` spot that is `9.5e-5` absolute, which is `1e-9` relative and below any tick.
+
+### Claims corrected because the panel was right
+
+- **"`bias > hi` means the scheme drifted."** It cannot. `expected.price` is pinned at `1e-9` and
+  every band upper bound is `1e-4` or wider, so real drift trips the pin first and never reaches
+  the band. The upper bound fires in exactly one situation: the pin was regenerated from a changed
+  scheme and the band left behind. Grok, GLM and DeepSeek each caught this. The header and the
+  failure message now say so, and say plainly that the LOWER bound is the half doing new work.
+- **"6.0e-6 is two orders below the narrowest band."** It is one — `6.0e-6` against `6.0e-5`.
+  Kimi and GLM both caught it. Stated twice, corrected in both places.
+- **"A zeroed tree misses the Jarrow-Rudd check by whole currency units."** Overstated. A zeroed
+  tree returns `max(european, 0) = 5.859` and misses by the early-exercise premium, about `0.40`.
+  A wrong risk-neutral probability is the case that misses by units. The measured CRR-JR gap is
+  `1.94e-4`, so the `2.0e-4` tolerance is the measurement plus a little, not a round number.
+- **"The moment sweep stops at m=24 because float64 cannot represent the identity further out."**
+  False, and GLM said so. Recomputing the same sums in 60-digit decimal gives byte-identical
+  errors, so the residual is the table's, not the arithmetic's. The real cause is that ten of the
+  thirty-two NODES are wrong, up to `8.6e-6` relative: this PR corrected the weights and left the
+  nodes. PR #2303 fixes them, after which the identity holds to `1.29e-14` across all sixty-four
+  moments. The comment now records the correction rather than the original guess.
+- **"A wrong weight cannot satisfy the identity."** True only above a magnitude threshold; a typo
+  in the eighth significant figure of a mid-table weight slips through the `1e-5` band. It catches
+  gross corruption, which is the kind that moves prices. Said that way now.
+- **`Float.max (100. -. 100.) 0.`** is literally `0.` — dead code that four legs flagged. Written
+  as `Float.max (atm.spot -. atm.strike) 0.`, which is self-documenting and not dead.
+- **The `n_steps` default** was unpinned: the vectors test passes `~n_steps:200` explicitly while
+  the test it replaced used the default, so a change to the default would silently stop being
+  covered. Three legs raised it; there is now a test asserting the two calls agree exactly.
+
+### Unsubstantiated-prose claims the panel could not check, now checked
+
+Every leg correctly flagged that the diff cannot falsify the claims about `american_reference.json`
+and the Python twin. Verified against the repository: six of the nine vectors carry a
+`critical_price` of exactly `10x strike` and a seventh `1.5x strike`; `test_american_vectors.py`
+pins them at `abs=1e-4`; `options_implied.py` constructs a `BAWPricer` per call; and
+`implied_probability` reads `american_price` only, so the twin divergence does not reach the live
+crypto feature path.
+
+A follow-up worth filing separately, and it is worse than it first looked. That same function
+computes `am_ratio = min(c_am / c_eu, 2.0)` and multiplies the implied probability by it. The first
+draft of this paragraph asserted the ratio is identically 1 for a non-dividend call, inferred from
+all nine fixture vectors carrying `early_exercise_premium = 0.0`. Measured against the pricer
+instead, that is false — the fixture is simply short-dated:
+
+| S | K | T | vol | r | premium | am_ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| 100 | 100 | 0.25 | 0.3 | 0.05 | `0.000e+00` | 1.000000 |
+| 100 | 120 | 2.0 | 0.5 | 0.05 | `1.226e-04` | 1.000005 |
+| 100 | 100 | 5.0 | 0.8 | 0.10 | `2.679e-01` | **1.003739** |
+
+For a non-dividend call at a nonnegative rate, early exercise is never optimal and the premium is
+exactly zero — a theorem, which is the same basis on which the OCaml side was rewritten. So the
+Python pricer is reporting a spurious premium that reaches `0.268` at five years and 80% vol, and
+feeding it straight into the probability as a `1.0037` multiplier. It is zero everywhere the
+fixture looks and nonzero in the regime the fixture never covers.
+
+Separately and reproducibly, `BAWPricer(risk_free_rate=0.0).price_call(...)` raises
+`ZeroDivisionError` at `american_pricer.py:179` (`4 * M / K_val` with `K_val = 1 - e^{-rT} = 0`) —
+the latent bug the OCaml module's original docstring recorded before this PR removed it.
+`options_implied.py` wraps the call in `except Exception`, so on that path it degrades to a missing
+probability rather than a crash.

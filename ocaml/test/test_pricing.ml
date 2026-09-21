@@ -313,54 +313,142 @@ let test_fourier_independent_oracles () =
    vectors covered, and a band that fails if the oracle stops being independent.
    Generator: ocaml/test/reference_rough_prices.py. *)
 
-(* Two halves of one property, because only together do they discriminate.
+(* Two halves of one property, because only together do they discriminate, and
+   because each half can only kill mutations in one direction.
 
-   The sweep says every price the real model returns sits inside the
-   no-arbitrage envelope — true, and it would stay true if the check inside
-   fourier_price were deleted, because the model is accurate. A passing sweep
-   proves the model, not the guard.
+   An ACCEPT case fails when a bound is moved INWARD — it catches tightening.
+   A REJECT case fails when a bound is moved OUTWARD — it catches loosening.
+   The first version of this test had seven accept cases that all sat far from
+   every bound, and two reject cases that both tripped an UPPER bound. Between
+   them they pinned that the bounds exist. They pinned nothing about where the
+   bounds are: a round-2 panel produced six different surviving edits, among
+   them `Call lower -> 0.0`, `Call upper -> 100.0` (every case used spot 100),
+   `Call upper -> spot *. exp (-.rate *. tte)`, and `Call upper -> spot *.
+   1.0001`. Every one of them passed.
 
-   The rejection half is what tests the GUARD. fourier_price takes char_fn as an
-   argument, so an unpriceable transform can be handed to it directly rather
-   than inferred: a CF that is identically zero leaves the Black-Scholes control
-   variate subtracted with nothing added back, and the result lands outside the
-   envelope while staying finite and positive — exactly the shape the previous
-   acceptance condition, `price >= 0.0`, waved through. *)
+   So each case below is annotated with the edit it kills, and the two halves
+   are built to bracket each bound from both sides. Measured 2026-09-21: all
+   seven of those bound edits now fail this test.
+
+   THREE EDITS STILL SURVIVE IT, and they are named here rather than left for
+   the next reviewer to find. Setting the library's slack to 0.0, widening it
+   to 1e-6, and deleting the `price >= 0.0` conjunct all leave the suite green.
+   All three live inside a window of width ~1e-7 around a bound, and a test
+   that placed a price in that window would be measuring the difference
+   between two libm implementations rather than this guard. The bounds'
+   POSITIONS are pinned; the slack's magnitude is not, and cannot portably be. *)
 let test_fourier_no_arbitrage_envelope () =
+  let inside label p ~lower ~upper ~spot ~discounted_strike =
+    (* The same slack expression the library uses, not a separate literal — an
+       independently written tolerance here would drift from the one under
+       test and quietly stop measuring it. *)
+    let slack = 1e-9 *. Float.max 1.0 (Float.max spot discounted_strike) in
+    if not (Float.compare p (lower -. slack) >= 0 && Float.compare p (upper +. slack) <= 0) then
+      Alcotest.failf "%s: priced %.10f, outside [%.10f, %.10f]" label p lower upper
+  in
   List.iter
-    (fun (v0, kappa, theta, sigma, rho, strike, tte, ty) ->
+    (fun (v0, kappa, theta, sigma, rho, spot, strike, tte, rate, ty, label) ->
       let h = Heston.{v0;kappa;theta;sigma;rho} in
-      match Heston.price h ~spot:100. ~strike ~tte ~rate:0.05 ~option_type:ty with
-      | None -> Alcotest.failf "envelope sweep: priced None at strike %.0f tte %.3f" strike tte
+      match Heston.price h ~spot ~strike ~tte ~rate ~option_type:ty with
+      | None -> Alcotest.failf "%s: legitimate parameters priced None" label
       | Some p ->
-        let k_pv = strike *. exp (-0.05 *. tte) in
+        let discounted_strike = strike *. exp (-.rate *. tte) in
         let lower, upper =
           match ty with
-          | Call -> Float.max (100. -. k_pv) 0., 100.
-          | Put -> Float.max (k_pv -. 100.) 0., k_pv
+          | Call -> Float.max (spot -. discounted_strike) 0., spot
+          | Put -> Float.max (discounted_strike -. spot) 0., discounted_strike
         in
-        Alcotest.(check bool)
-          (Printf.sprintf "strike %.0f tte %.3f inside [%.6f, %.6f]" strike tte lower upper)
-          true
-          (Float.compare p (lower -. 1e-9) >= 0 && Float.compare p (upper +. 1e-9) <= 0))
-    [ (0.04, 1.5, 0.04, 0.3, -0.6, 50., 1.0, Call)
-    ; (0.04, 1.5, 0.04, 0.3, -0.6, 200., 1.0, Call)
-    ; (0.04, 1.5, 0.04, 0.3, -0.6, 50., 1.0, Put)
-    ; (0.04, 1.5, 0.04, 0.3, -0.6, 200., 1.0, Put)
-    ; (0.09, 1.0, 0.09, 0.4, -0.5, 100., 2.0, Call)
-    ; (0.04, 2.0, 0.04, 0.35, -0.7, 100., 30. /. 365., Call)
-    ; (0.01, 3.0, 0.01, 0.1, 0.0, 130., 0.25, Put) ];
-  let unpriceable _ = Complex.{ re = 0.0; im = 0.0 } in
+        inside label p ~lower ~upper ~spot ~discounted_strike)
+    [ (0.04, 1.5, 0.04, 0.3, -0.6, 100., 50., 1.0, 0.05, Call, "ITM call")
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 200., 1.0, 0.05, Call, "OTM call")
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 50., 1.0, 0.05, Put, "OTM put")
+    ; (0.09, 1.0, 0.09, 0.4, -0.5, 100., 100., 2.0, 0.05, Call, "two-year ATM call")
+    ; (0.04, 2.0, 0.04, 0.35, -0.7, 100., 100., 30. /. 365., 0.05, Call, "30-day ATM call")
+    ; (0.01, 3.0, 0.01, 0.1, 0.0, 100., 130., 0.25, 0.05, Put, "low-vol OTM put")
+      (* Price 84.4340 against spot*e^{-rT} = 77.8801. A call can be worth up
+         to S when the strike goes to zero, so "discount the upper bound the
+         way the put arm does" is wrong, and this is the only case that says
+         so. It also sits 1.0e-2 above its own lower bound — the tightest
+         legitimate call here, which is what bounds the false-rejection risk. *)
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 20., 5.0, 0.05, Call, "deep ITM call, upper bound is S not S*e^{-rT}")
+      (* Price 90.24616 against a lower bound of 90.245885: 2.8e-4 of room,
+         the tightest legitimate case in the file. Forgetting to discount the
+         put's lower bound gives max(K-S,0) = 100, which rejects this. *)
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 200., 1.0, 0.05, Put, "deep ITM put, lower bound is Ke^{-rT}-S not K-S")
+      (* Nothing else leaves spot = 100, so every bound could be hardcoded to
+         it and the suite would not notice. Price 9829.93 on a 95000 spot. *)
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 95000., 95000., 1.0, 0.05, Call, "crypto scale, spot is not 100")
+      (* Likewise rate: every other case is 0.05. *)
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 100., 1.0, 0.20, Call, "rate is not 0.05") ];
+
+  (* Bates reaches fourier_price through the same entry point with a jump CF,
+     so the guard is on its path too and nothing was exercising it there. *)
+  let b = Bates.{heston = Heston.{v0=0.04;kappa=1.5;theta=0.04;sigma=0.3;rho= -.0.6}
+                ; jump = {intensity=0.5; mean= -.0.1; vol_jump=0.15}} in
   List.iter
-    (fun (strike, ty, label) ->
+    (fun (strike, tte, ty, label) ->
+      match Bates.price b ~spot:100. ~strike ~tte ~rate:0.05 ~option_type:ty with
+      | None -> Alcotest.failf "%s: legitimate Bates parameters priced None" label
+      | Some p ->
+        let discounted_strike = strike *. exp (-0.05 *. tte) in
+        let lower, upper =
+          match ty with
+          | Call -> Float.max (100. -. discounted_strike) 0., 100.
+          | Put -> Float.max (discounted_strike -. 100.) 0., discounted_strike
+        in
+        inside label p ~lower ~upper ~spot:100. ~discounted_strike)
+    [ (100., 1.0, Call, "Bates ATM call")
+    ; (50., 1.0, Call, "Bates deep ITM call")
+    ; (200., 1.0, Put, "Bates deep ITM put") ];
+
+  (* The rejection half. fourier_price takes char_fn as an argument, so an
+     unpriceable transform goes in directly instead of being inferred.
+
+     Scaling the Black-Scholes transform by a constant moves the price along a
+     straight line through the BS value, because the control variate makes the
+     integral proportional to (scale - 1). That gives a dial: scale 1 is the BS
+     price, scale 0 overshoots above the upper bound, and scale > 1 walks the
+     price down through the lower bound. Every value below stays finite and
+     POSITIVE, so the previous acceptance condition `price >= 0.0` returned all
+     of them as prices. *)
+  let scaled_bs scale ~variance ~rate ~tte u =
+    let iu = Complex.mul Complex.i u in
+    let bs =
+      Complex.exp
+        (Complex.sub
+           (Complex.mul Complex.{re = rate *. tte; im = 0.} iu)
+           (Complex.mul Complex.{re = 0.5 *. variance; im = 0.} (Complex.add (Complex.mul u u) iu)))
+    in
+    Complex.mul Complex.{re = scale; im = 0.} bs
+  in
+  List.iter
+    (fun (scale, strike, ty, label) ->
       match
-        Heston.fourier_price ~char_fn:unpriceable ~variance:0.04 ~spot:100. ~strike ~tte:1.0
-          ~rate:0.05 ~option_type:ty
+        Heston.fourier_price
+          ~char_fn:(scaled_bs scale ~variance:0.04 ~rate:0.05 ~tte:1.0)
+          ~variance:0.04 ~spot:100. ~strike ~tte:1.0 ~rate:0.05 ~option_type:ty
       with
       | None -> ()
-      | Some p -> Alcotest.failf "%s: returned %.10f, outside the no-arbitrage envelope" label p)
-    [ (50., Call, "deep ITM call from a null transform")
-    ; (200., Put, "deep ITM put from a null transform") ]
+      | Some p -> Alcotest.failf "%s: returned %.10f as a price" label p)
+    [ (* Above the upper bound. 0.0 gives 100.003 on a spot of 100 — a call
+         worth more than the stock it is written on. That alone kills
+         `upper -> spot *. 1.0001`, because a reject case fails the moment the
+         bound is loosened past the price, not only when the price clears the
+         loosened bound. -1.0 at 147.57 is the same assertion with four orders
+         more room, so a much larger loosening cannot hide either. *)
+      (0.0, 50., Call, "call at 100.003 on a spot of 100")
+    ; (-1.0, 50., Call, "call at 147.57 on a spot of 100")
+    ; (0.0, 200., Put, "put above K*e^{-rT}")
+      (* Below the lower bound, still positive. 1.5 puts the call at 28.66
+         against an intrinsic floor of 52.44, and the put at 40.25 against
+         90.25. These are what kill `lower -> 0.0` on each arm. *)
+    ; (1.5, 50., Call, "call at 28.66 below its 52.44 intrinsic floor")
+    ; (1.5, 200., Put, "put at 40.25 below its 90.25 intrinsic floor")
+      (* Between the undiscounted and discounted call floors: 51.22 sits above
+         max(S-K,0) = 50 and below max(S-K*e^{-rT},0) = 52.4385. This is the
+         only case that separates the two, so it is what kills
+         `lower -> Float.max (spot -. strike) 0.0`. *)
+    ; (1.0256, 50., Call, "call at 51.22, above S-K but below S-Ke^{-rT}") ]
 
 (* Gauss-Laguerre quadrature with n nodes integrates x^m against e^{-x} on
    [0,inf) EXACTLY for m <= 2n-1, and the exact value is m!. That identity is
@@ -371,12 +459,23 @@ let test_fourier_no_arbitrage_envelope () =
    Measured against the weights this file replaced, whose low-order moments were
    truncated: m=0 (which is just the weights summing to 1) was off by 2.1e-9
    against the present 1.1e-16, and by m=17 the old table was off by more than
-   1%, reaching 99.9% at m=63. The bands below are the measured envelope of the
-   present table plus room: they fail on the old table at BOTH ends.
+   1%, reaching 99.9% at m=63.
 
-   The sweep stops at m=24 because of float64, not because of the rule: x^m for
-   the largest node (111.75) and m=40 loses enough precision that the identity
-   itself is only representable to ~9e-5. *)
+   A CORRECTION TO THIS COMMENT, since the first version of it was wrong.
+   It claimed the sweep stops at m=24 because float64 cannot represent the
+   identity further out. That is false: recomputing the same sums in 60-digit
+   decimal gives byte-identical errors, so the residual is the TABLE's, not the
+   arithmetic's. The real cause is that ten of the thirty-two NODES are wrong,
+   up to 8.6e-6 relative — this file corrected the weights and left the nodes.
+   With a corrected node table the identity holds to 1.29e-14 across all
+   sixty-four moments, nine orders tighter than the band below. PR #2303 fixes
+   the nodes and replaces this test with one that runs to m=63 at 1e-13.
+
+   Until then the band here is set by the node errors, and "a wrong weight
+   cannot satisfy it" is true only above a magnitude threshold: a typo in the
+   eighth significant figure of a mid-table weight moves these moments by far
+   less than 1e-5 and would slip through. It catches gross corruption, which is
+   the kind that moves prices. *)
 let test_gauss_laguerre_moments () =
   let nodes = Heston.gl_nodes and weights = Heston.gl_weights in
   Alcotest.(check int) "one weight per node" (Array.length nodes) (Array.length weights);
@@ -447,11 +546,17 @@ let test_american_negative_rate () =
   let r=unwrap(American.price_call atm) in
   check_float "European baseline unchanged by the tree" ~tol:1e-9 5.859286811585 r.european_price;
   Alcotest.(check bool) "the tree's value is what is returned, not a floor" true
-    (r.american_price > r.european_price +. 0.1 && r.american_price > Float.max (100. -. 100.) 0.);
+    (r.american_price > r.european_price +. 0.1
+     && r.american_price > Float.max (atm.spot -. atm.strike) 0.);
   (* The library's convergence rule stops at 2048 steps here; JR at 2048 is the
-     independent number. They agree to 2.0e-4 — a lattice-discretization gap, not
-     a tolerance chosen to fit. A tree returning zero, or a wrong risk-neutral
-     probability, misses this by whole currency units. *)
+     independent number. Measured gap 1.94e-4, so the 2.0e-4 tolerance is the
+     measurement plus a little, not a round number chosen to fit.
+
+     An earlier version of this comment said a zeroed tree "misses this by whole
+     currency units". That was overstated and the panel was right to say so: a
+     zeroed tree returns max(european, 0) = 5.859, which misses JR by the
+     early-exercise premium, about 0.40 — caught easily, but not by whole units.
+     A wrong risk-neutral probability is the case that misses by units. *)
   let reference = jarrow_rudd_call ~s:100. ~k:100. ~tte:1. ~vol:0.2 ~rate:(-0.05) ~steps:2048 in
   check_float "CRR agrees with an independent Jarrow-Rudd lattice" ~tol:2.0e-4
     reference r.american_price;
@@ -464,6 +569,21 @@ let test_american_negative_rate () =
      null, which conflates them further. Follow-up: make it a variant. *)
   Alcotest.(check bool) "r<0 has a real premium but reports no boundary" true
     (r.early_exercise_premium > 0. && r.critical_price = infinity)
+
+(* The vectors test passes ~n_steps:200 explicitly while the old test it
+   replaced used the default. Nothing pinned that those are the same call, so a
+   change to the default would silently stop being covered. This is that pin. *)
+let test_rough_default_n_steps_is_200 () =
+  let p = Rough_heston.{v0=0.04;kappa=1.5;theta=0.04;sigma=0.3;rho= -.0.6;h=0.1} in
+  let explicit =
+    some (Rough_heston.price p ~spot:100. ~strike:100. ~tte:(90./.365.) ~rate:0.05
+            ~option_type:Call ~n_steps:200 ())
+  and defaulted =
+    some (Rough_heston.price p ~spot:100. ~strike:100. ~tte:(90./.365.) ~rate:0.05
+            ~option_type:Call ())
+  in
+  check_float "the default n_steps is the 200 the shared vectors pin" ~tol:0.0
+    explicit defaulted
 
 (* Fail closed rather than return a price that admits arbitrage: with vol so low
    that e^{r dt} falls outside [d, u] at every step count, the tree has no
@@ -506,6 +626,7 @@ let () =
         ; Alcotest.test_case "gauss_laguerre_moments" `Quick test_gauss_laguerre_moments
         ; Alcotest.test_case "american_nondividend" `Quick test_american_nondividend
         ; Alcotest.test_case "american_negative" `Quick test_american_negative_rate
+        ; Alcotest.test_case "rough_default_n_steps" `Quick test_rough_default_n_steps_is_200
         ; Alcotest.test_case "american_tree_refuses" `Quick test_american_tree_refuses_when_unpriceable
         ; Alcotest.test_case "merton_identity" `Quick test_merton_identity_jumps
         ; Alcotest.test_case "cashflow_discount" `Quick test_exotic_cashflow_discount ] )

@@ -12,16 +12,26 @@
     solver on 64-node Gauss-Laguerre quadrature at 2000 steps, in
     ocaml/test/reference_rough_prices.py, sharing no code with the OCaml scheme.
     The 200-step endpoint scheme is measurably biased against it — up to 1.3e-3
-    on vector 1 — so the gap is asserted to lie inside a MEASURED
+    on the 110-strike vector — so the gap is asserted to lie inside a MEASURED
     [abs_bias_band], not asserted to be zero.
 
-    The band is checked in BOTH directions on purpose. Too large means the
-    scheme drifted. Too small means the reference stopped being independent:
-    regenerate [adams_2000] from this engine instead of the Python oracle and
-    the gap collapses to zero, at which point a one-sided bound would pass more
-    easily than ever while testing nothing. Adams self-convergence (1000->2000)
-    is at most 6.0e-6 on every vector, two orders below the narrowest band, so
-    the band measures the OCaml scheme and not the reference's own noise.
+    The band is checked in BOTH directions, and the two directions do NOT do
+    equal work. An earlier version of this comment said the upper bound catches
+    the scheme drifting; a review pointed out that it cannot, and that is
+    right. [expected.price] is pinned to this engine at 1e-9 while every band
+    upper bound is 1e-4 or wider, so any real drift trips the pin first and
+    never reaches the band. The upper bound fires in exactly one situation:
+    somebody regenerated the pin from a changed scheme and left the band
+    behind. That is a process check, and worth having, but it is not a drift
+    detector.
+
+    The LOWER bound is the one that does new work. Regenerate [adams_2000] from
+    this engine instead of the Python oracle and the gap collapses to zero — at
+    which point a one-sided bound would pass more easily than ever while
+    testing nothing. Adams self-convergence (1000->2000) is at most 6.0e-6 on
+    every vector, one order below the narrowest band bound of 6.0e-5 (an
+    earlier version of this line said two), so the band still measures the
+    OCaml scheme rather than the reference's own noise.
 
     Correctness is additionally anchored by a closed-form limit in
     tests/unit/trading/hedging/test_rough_heston_parity.py (h→0.5 approaches
@@ -84,8 +94,10 @@ let run_vector (vector : Yojson.Safe.t) (tolerances : Yojson.Safe.t) (idx : int)
     then
       Alcotest.failf
         "vector %d: the 200-step scheme is %.6e from the independent Adams@2000 \
-         reference %.15f, above the measured band upper bound %.3g. The scheme \
-         moved away from the oracle — do not widen the band, find what changed."
+         reference %.15f, above the measured band upper bound %.3g. Since the \
+         1e-9 pin above still passed, the scheme did not drift — the pin was \
+         regenerated from a changed scheme and this band was left behind. \
+         Regenerate both together, deliberately; do not widen the band alone."
         idx bias adams hi;
     if Float.(bias < lo)
     then

@@ -185,19 +185,41 @@ let fourier_price ~char_fn ~variance ~spot ~strike ~tte ~rate ~option_type =
          caller a tradeable lie, so the envelope is a hard accept/reject.
 
          It is exact for non-dividend European calls and puts under ANY
-         risk-neutral model, Heston and Bates included, so it is not a quality
-         heuristic and it cannot be satisfied by an accurate-but-wrong model —
-         only by an unpriceable one. The slack is float noise at the boundary,
-         where deep in the money the correct price IS the bound; it is stated
-         relative to spot rather than tuned to make a case pass. *)
+         risk-neutral model, Heston and Bates included — it follows from
+         pathwise payoff dominance, which jumps do not touch — so it is not a
+         quality heuristic and cannot be satisfied by an accurate-but-wrong
+         model, only by an unpriceable one.
+
+         The slack is float noise at the boundary, where deep in the money the
+         correct price IS the bound: test_pricing.ml prices a put that sits
+         2.8e-4 above its own lower bound, and a call 1.0e-2 above its own. It
+         scales with [Float.max spot discounted_strike] rather than with spot,
+         because that is the magnitude of the quantity being bounded — for a
+         deep-ITM put the bound is K*e^{-rT}, which can be many times spot, and
+         slack tied to spot alone would be tighter there than the quadrature
+         can honour.
+
+         What is NOT pinned by a test is the slack's MAGNITUDE. Only its
+         existence and its scaling are. Pinning the magnitude would need a
+         price landing inside a 1e-9-relative window of a bound, which is
+         narrower than the difference between two libm implementations, so such
+         a test would measure the platform rather than this guard. Stated here
+         rather than left for a reader to discover.
+
+         [price >= 0.0] is kept as a separate conjunct. It is not implied: when
+         an option is out of the money the lower bound is 0, so the envelope
+         alone would admit a price of -slack. *)
       let discounted_strike = strike *. Float.exp (-.rate *. tte) in
       let lower, upper =
         match option_type with
         | Sibyl_contract.Instrument.Call -> Float.max (spot -. discounted_strike) 0.0, spot
         | Put -> Float.max (discounted_strike -. spot) 0.0, discounted_strike
       in
-      let slack = 1e-9 *. Float.max 1.0 spot in
-      if Float.is_finite price && Float.(price >= lower -. slack) && Float.(price <= upper +. slack)
+      let slack = 1e-9 *. Float.max 1.0 (Float.max spot discounted_strike) in
+      if Float.is_finite price
+         && Float.(price >= 0.0)
+         && Float.(price >= lower -. slack)
+         && Float.(price <= upper +. slack)
       then Some price
       else None
 
