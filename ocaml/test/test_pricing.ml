@@ -392,7 +392,14 @@ let test_fourier_no_arbitrage_envelope () =
       (* The deep ITM call above prices 84.434 against a spot of 100, so it does
          not pin the ceiling tightly: `Call upper -> spot *. 0.9` still accepts
          it. This one prices 95.285, above 0.9*spot. *)
-    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 5., 1.0, 0.05, Call, "ITM call priced above 0.9*spot") ];
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 5., 1.0, 0.05, Call, "ITM call priced above 0.9*spot")
+      (* The tightest call the real model gives, and it was sitting in the
+         measurement table below this test as PROSE while `Call upper ->
+         spot *. 0.96` stayed alive. Price 99.070 on a spot of 100 — 0.9907 of
+         the ceiling — so any ceiling shaved below 0.99*spot now refuses a
+         legitimate price. Five panel legs named the 0.96 mutation; one pointed
+         out the answer was already written down here. *)
+    ; (0.04, 1.5, 0.04, 0.3, -0.6, 100., 1., 1.0, 0.05, Call, "ITM call priced at 0.99*spot") ];
 
   (* Bates reaches fourier_price through the same entry point with a jump CF,
      so the guard is on its path too and nothing was exercising it there. *)
@@ -486,18 +493,26 @@ let test_fourier_no_arbitrage_envelope () =
      caller that priced deep ITM calls before will now see None, and that
      belongs in the record rather than in a surprise. Fixing the accuracy needs
      more nodes or a different contour, not a wider envelope. *)
-  (match
+  (* Pinned as the INVARIANT, not as today's inaccuracy. An earlier version
+     asserted None outright, which would have gone red the day someone added
+     nodes or moved the contour — punishing the fix this comment asks for.
+     Four legs said so. What must hold forever is that this function never
+     returns a price below the no-arbitrage floor; whether it returns None or a
+     correct number is the scheme's business. *)
+  (let floor_at_k2 = 100. -. 2. *. exp (-0.05) in
+   match
      Heston.price Heston.{v0=0.04;kappa=1.5;theta=0.04;sigma=0.3;rho= -.0.6}
        ~spot:100. ~strike:2. ~tte:1.0 ~rate:0.05 ~option_type:Call
    with
-   | None -> ()
+   | None -> ()                                   (* today: 98.0517 < floor, refused *)
+   | Some p when Float.compare p (floor_at_k2 -. 1e-7) >= 0 -> ()  (* improved quadrature *)
    | Some p ->
      Alcotest.failf
-       "deep ITM call at strike 2 returned %.8f; the no-arbitrage floor is \
-        98.09754115 and this scheme computes 98.05172443, so the only correct \
-        answer is None. If this now prices, the quadrature improved — re-measure \
-        the table above before relaxing anything."
-       p);
+       "deep ITM call at strike 2 returned %.8f, below the no-arbitrage floor \
+        %.8f. A number under the floor is not a price. This scheme computed \
+        98.05172443 when the test was written and correctly refused; if it now \
+        returns a number it must be at or above the floor."
+       p floor_at_k2);
 
   (* A deep-OTM call whose ceiling is spot while its strike is enormous. This
      separates PER-BOUND slack from a single shared one, and it exists because
@@ -517,6 +532,46 @@ let test_fourier_no_arbitrage_envelope () =
        "deep OTM call priced %.10f on a spot of 1.0 — a call cannot be worth more \
         than the stock it is written on, and the strike must not set the slack \
         for a bound made of spot"
+       p);
+
+  (* THE MIRROR OF THE CASE ABOVE, on the side an earlier comment here called
+     unpinnable. Same geometry — spot 1, strike 1e6 — where the put's floor is
+     K*e^{-rT} - spot = 951228.4245 and the two candidate slacks are
+     1e-9 * 951228.4 = 9.5e-4 (per bound) against 1e-9 * 1.0 = 1e-9 (spot
+     only). That is a 9.5e-4 window, the same width as the call window, so it
+     is hittable by exactly the technique the call case uses.
+
+     The transform is tuned to land the price 1e-5 BELOW the floor: quadrature
+     noise of that size on a bound of 951228 is 1e-11 relative, which the
+     scheme must tolerate. Per-bound slack accepts it; spot-only slack refuses
+     it. So this test fails if the put's slack ever stops scaling with the
+     bound it guards — the mutation the comment previously admitted survived. *)
+  (match
+     Heston.fourier_price
+       ~char_fn:(scaled_bs 0.999999962537 ~variance:0.04 ~rate:0.05 ~tte:1.0)
+       ~variance:0.04 ~spot:1. ~strike:1_000_000. ~tte:1.0 ~rate:0.05 ~option_type:Put
+   with
+   | Some _ -> ()
+   | None ->
+     Alcotest.fail
+       "deep ITM put refused at 1e-5 below a floor of 951228.4245: the slack \
+        must scale with K*e^{-rT}, the bound being guarded, not with spot");
+
+  (* And the put ceiling from ABOVE, which nothing pinned: every legitimate put
+     sits far below K*e^{-rT}, so `Put upper -> discounted_strike *. 0.58` and
+     `Put upper -> spot *. 1.5` both survived. This prices 951230.4245 against
+     a ceiling of 951229.4245 — a put worth more than the discounted strike it
+     can pay out, which is a free lunch. *)
+  (match
+     Heston.fourier_price
+       ~char_fn:(scaled_bs 1.007492597345 ~variance:0.04 ~rate:0.05 ~tte:1.0)
+       ~variance:0.04 ~spot:1. ~strike:1_000_000. ~tte:1.0 ~rate:0.05 ~option_type:Put
+   with
+   | None -> ()
+   | Some p ->
+     Alcotest.failf
+       "put priced %.6f above its own ceiling K*e^{-rT} = 951229.424501; a put \
+        cannot be worth more than the discounted strike it pays"
        p)
 
 (* Gauss-Laguerre quadrature with n nodes integrates x^m against e^{-x} on

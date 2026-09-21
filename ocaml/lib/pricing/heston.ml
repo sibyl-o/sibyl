@@ -202,23 +202,28 @@ let fourier_price ~char_fn ~variance ~spot ~strike ~tte ~rate ~option_type =
          tolerance tighter than the quadrature can honour. But a deep-OTM CALL
          has the opposite shape: its ceiling is [spot] while discounted_strike
          is enormous, so the shared slack guarded a bound of 1.0 with a
-         tolerance of 9.5e-4. Measured at spot 1, strike 1e6: 951229x the bound
-         it was protecting, and a call priced at 1.00040000 on a stock worth
-         1.00000000 was accepted as a price. Per-bound slack gives the put its
-         room and the call its ceiling.
+         tolerance of 9.5e-4. An earlier version said that was "951229x the
+         bound it was protecting", which is wrong by inspection — 9.5e-4 is
+         9.5e-4 OF a bound of 1.0. The true statement is that the shared slack
+         was 951229x the slack that bound needed: 1e-9 * max(spot,
+         K*e^{-rT}) = 9.5e-4 where 1e-9 * 1.0 = 1e-9 was correct. The
+         consequence is unchanged and was measured: a call priced 1.00040000 on
+         a stock worth 1.00000000 was accepted as a price. Per-bound slack
+         gives the put its room and the call its ceiling.
 
          The floor of 1.0 keeps the tolerance from collapsing to zero on an
          out-of-the-money bound, which is 0; [price >= 0.0] guards that side.
 
-         WHAT IS AND IS NOT PINNED, precisely, because "per-bound slack" is
-         two claims and only one of them has a test. The CALL side is pinned:
-         the deep-OTM case in test_pricing.ml fails under a shared slack, which
-         was measured. The PUT side is not — it rests on the argument that a
-         deep-ITM put's bound is K*e^{-rT} and slack tied to spot alone would
-         be tighter there than the quadrature can honour, and reverting to
-         spot-only slack leaves the whole suite green. Pinning it needs a
-         legitimate put whose quadrature error falls between 1e-9*spot and
-         1e-9*K*e^{-rT}, a window too narrow to hit portably.
+         BOTH SIDES ARE PINNED, and an earlier version of this comment claimed
+         the put side could not be. That claim was wrong, and wrong in a
+         specific way worth recording: it asked the put question at spot 100 /
+         K 250, where the window between 1e-9*spot and 1e-9*K*e^{-rT} really is
+         3.8e-8 and unhittable — and did not ask it at the asymmetric geometry
+         the CALL case in test_pricing.ml already uses. At spot 1 / K 1e6 the
+         same window is 9.5e-4 wide, the same width as the call window that was
+         hit, and a synthetic transform lands a put inside it. The comment
+         named "built to order rather than by asking the symmetric question" as
+         the previous round's failure and then committed it again.
 
          The slack's MAGNITUDE is not pinned either, and an earlier version of
          this comment gave the wrong reason for that. It blamed libm: a price
