@@ -32,6 +32,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from sibyl.build import build_sha_pinned
+
 logger = logging.getLogger(__name__)
 
 #: HOW the metrics in this trainer's `metadata.json` were measured. Stamped into
@@ -130,6 +132,29 @@ def _pit_utc_ts(dt: Any) -> pd.Timestamp:
     """
     ts = pd.Timestamp(dt)
     return ts.tz_localize("UTC") if ts.tz is None else ts.tz_convert("UTC")
+
+
+class PurgeInfeasibleError(ValueError):
+    """A walk-forward purge could not be carried out, or could not be verified.
+
+    Raised instead of returning a split the embargo did not actually clean.
+    A purge that cannot demonstrate its own effect is indistinguishable from
+    no purge at all, and a caller that asked for an embargo and silently got
+    none is the fail-open shape this repo refuses everywhere else.
+
+    Subclasses ``ValueError`` to match the two sibling RAISE SITES in
+    ``_walk_forward_split`` (empty train, empty val), so a caller narrowed to
+    ``ValueError`` — e.g. ``sibyl train equities``, which turns any exception
+    out of ``train()`` into ``typer.Exit(1)`` — cannot let this one past. The
+    distinct name stays greppable and catchable on its own. Mirrors
+    ``sibyl.domains.equities.labeling.BasisMismatchError``.
+
+    One in-tree caller does NOT honour it: the multi-horizon sibling loop
+    wraps a nested ``train()`` in ``except Exception: logger.warning(...)``,
+    so under ``multi_horizon=True`` this refusal degrades to warn-and-continue.
+    That loop is default-off and pre-dates this guard; tightening it is a
+    behaviour change to an unrelated path, not a ride-along.
+    """
 
 
 @dataclass
@@ -1190,6 +1215,13 @@ class EquitiesModelTrainer:
                 features["_fwd_return"] = float(fwd_return.loc[dt])
                 all_rows.append(features)
 
+        # Same shape as the shrinkage report below. `build_feature_row` logs the
+        # FIRST gkx failure of each kind with its traceback and only COUNTS the
+        # rest, so the tally has to be stated somewhere or the scale of a systemic
+        # break is lost. End of the loop, so the count belongs to the run that
+        # produced it.
+        _efa.flush_gkx_failure_summary()
+
         # STATE THE SHRINKAGE. `if not all_rows` below catches only a TOTAL failure;
         # this names a partial one, which is the shape that actually happened (the
         # median cross-section carried 27 of 439 names and nothing said so for four
@@ -1228,7 +1260,10 @@ class EquitiesModelTrainer:
                     FactorReturnFetcher,
                     construct_factors_from_etfs,
                 )
-                from sibyl.domains.equities.labeling import TargetGenerator
+                from sibyl.domains.equities.labeling import (
+                    BasisMismatchError,
+                    TargetGenerator,
+                )
 
                 tgt_gen = TargetGenerator(data_dir=self.config.data_dir)
 
@@ -1259,12 +1294,51 @@ class EquitiesModelTrainer:
                         window=252,
                     )
                     df["fwd_return"] = residualized["fwd_return"].values
+                    _n_moved = int(
+                        (
+                            residualized["fwd_return"].to_numpy()
+                            != returns_for_resid["fwd_return"].to_numpy()
+                        ).sum()
+                    )
                     logger.info(
-                        "Target residualized: mean shift %.4f",
+                        "Target residualized: %d/%d rows moved, mean shift %.4f",
+                        _n_moved,
+                        len(returns_for_resid),
                         residualized["fwd_return"].mean() - returns_for_resid["fwd_return"].mean(),
                     )
+                    if _n_moved == 0:
+                        # `train()` stamps `metrics["residualize_target"] =
+                        # cfg.residualize_target` — the CONFIG, not the outcome —
+                        # so an artifact trained on raw returns still reports the
+                        # lever as on, and nothing downstream can tell.
+                        # A mean shift of 0.0000 is what that looks like from the
+                        # log, and it looked like that for five months (#2108).
+                        logger.warning(
+                            "residualize_target=True but residualization moved 0 of %d "
+                            "rows — the target is the RAW forward return. Any ablation "
+                            "against a non-residualized arm is comparing a model with "
+                            "itself; see the tally logged by residualize_with_betas.",
+                            len(returns_for_resid),
+                        )
                 else:
                     logger.warning("Empty factor returns, skipping residualization")
+            except BasisMismatchError:
+                # FAIL CLOSED. `raise` in the callee is only as loud as the
+                # handler below lets it be, and that handler turns every
+                # exception into raw targets under a residualized name — the
+                # #2108 outcome, reached through the `except` instead of through
+                # the silent `continue` it replaced. Raw returns are a
+                # legitimate fallback for a factor download that failed; they
+                # are not a fallback for two indexes that disagree about what a
+                # day is, because nothing about the run makes that true. The
+                # config flag stays on either way (`train()` line ~880 stamps
+                # `metrics["residualize_target"] = cfg.residualize_target`), so
+                # a swallowed mismatch is undetectable downstream.
+                logger.error(
+                    "Residualization basis mismatch — aborting instead of training on "
+                    "raw targets that would be recorded as residualized. See #2108."
+                )
+                raise
             except Exception:
                 logger.warning(
                     "Factor residualization failed, using raw returns",
@@ -1545,25 +1619,130 @@ class EquitiesModelTrainer:
                 len(X_val_cal),
             )
 
-        # Purge val_cal tail: the calibration map (isotonic/beta) must not be
-        # fit on labels that overlap the test period, or it learns from
-        # test-period outcomes and inflates test calibration/IC. (The
-        # val_es->val_cal overlap is a documented minor residual — early
-        # stopping is robust to it — and is handled in a follow-up.)
+        # Purge val_cal tail: the calibration map (isotonic / beta / Venn-Abers)
+        # must not be fit on labels whose forward-return window reaches into the
+        # test period, or it learns from test-period outcomes and inflates test
+        # calibration/IC.
+        #
+        # This purge FAILS CLOSED (#2185). It used to log a warning and return
+        # val_cal UNPURGED whenever nothing would survive — and under the
+        # production geometry (252-trading-day horizon -> 353-calendar-day
+        # embargo, val_years=1) that fallback was the ONLY reachable branch, so
+        # the purge was vacuous: it reported success while 100% of the
+        # calibration rows still carried test-overlapping labels.
+        #
+        # val_cal is the LATER 40% of the val window, so the purge is feasible
+        # only when the earliest val_cal date precedes test_start - embargo.
+        # The val_es->test seam is the other half of the same geometry and is
+        # tracked separately in #2143; it is NOT fixed here, and the older claim
+        # that "early stopping is robust to it" was an unevidenced assertion
+        # about the val_es->val_cal seam, not about the val_es->test seam that
+        # actually matters.
         cal_dates = X_val_cal.index.get_level_values("date")
-        cal_keep = cal_dates < (test_start - embargo)
-        if cal_keep.any():
-            X_val_cal = X_val_cal[cal_keep]
-            y_val_cal = y_val_cal[cal_keep]
-        else:
-            logger.warning(
-                "val_cal purge would empty the calibration set "
-                "(val_years=%d, embargo=%dd); keeping it unpurged",
-                cfg.val_years,
-                embargo_days,
+        cal_cutoff = test_start - embargo
+        cal_keep = cal_dates < cal_cutoff
+        n_cal = len(cal_dates)
+        geometry = (
+            f"Geometry: target_horizon_days={cfg.target_horizon_days} "
+            f"(embargo={embargo_days}d), val_years={cfg.val_years}, "
+            f"test_months={cfg.test_months}."
+        )
+        if n_cal == 0:
+            # Reachable BEFORE the purge does anything: with few unique val
+            # dates the 60/40 cut can leave val_cal empty (e.g. 2 unique dates
+            # -> int(2*0.6)=1 -> es_mask covers both -> ~es_mask is empty).
+            # The pre-#2185 code returned that empty set with a warning. Keep
+            # this message separate: the infeasible-purge text below reports a
+            # measured span and shortfall, and there is nothing here to measure.
+            raise PurgeInfeasibleError(
+                f"val_cal is EMPTY before the val_cal->test purge runs: the 60/40 "
+                f"val split left no calibration rows (val window has too few unique "
+                f"dates). {geometry} Refusing to return an empty calibration set."
+            )
+        if not cal_keep.any():
+            shortfall = (cal_dates.min() - cal_cutoff).days  # measured, not derived
+            raise PurgeInfeasibleError(
+                f"val_cal->test purge is INFEASIBLE under this split geometry: all "
+                f"{n_cal} calibration rows are dated at/after the purge cutoff, so "
+                f"their forward-return label windows reach into the test period and "
+                f"no row survives the purge. val_cal spans "
+                f"{cal_dates.min().isoformat()}..{cal_dates.max().isoformat()}; the "
+                f"purge cutoff is {cal_cutoff.isoformat()} "
+                f"(test_start={test_start.isoformat()} minus the trainer's "
+                f"{embargo_days}-calendar-day embargo), i.e. the earliest val_cal "
+                f"date is {shortfall} days PAST the cutoff. {geometry} "
+                f"NOTE: {embargo_days}d is the trainer's embargo, NOT a measurement "
+                f"of the label window — `(h*7+4)//5` counts weekends only. At "
+                f"h=252 the true window measures 365-370 calendar days against the "
+                f"formula's 353 (short in 2503/2503 start dates, by up to 17: each "
+                f"holiday costs a weekday AND its week-fraction, so the gap exceeds "
+                f"the holiday count). The embargo is therefore a LOWER bound at long "
+                f"horizons; at small h, in a window with no holidays, it can instead "
+                f"over-purge. "
+                f"Refusing to return a calibration set the embargo did not clean "
+                f"(this was a logger.warning that fell through and kept the leaky "
+                f"set). Ways out, all explicit: widen the val window so val_cal's "
+                f"later 40% starts before the cutoff; shorten target_horizon_days; "
+                f"set purge_embargo_days=0 to declare NO embargo at any seam (an "
+                f"experiment knob, never production); or land the structural fix "
+                f"that makes val_cal the EARLIER val slice "
+                f"(docs/superpowers/plans/2026-06-15-v1.1-purge-gap.md Follow-up 0), "
+                f"which is a modeling change requiring a paired retrain and gate."
             )
 
+        X_val_cal = X_val_cal[cal_keep]
+        y_val_cal = y_val_cal[cal_keep]
+        self._assert_val_cal_purged(X_val_cal, y_val_cal, cal_cutoff)
+
         return X_train, X_val_es, X_val_cal, X_test, y_train, y_val_es, y_val_cal, y_test
+
+    @staticmethod
+    def _assert_val_cal_purged(
+        X_val_cal: pd.DataFrame,
+        y_val_cal: pd.Series,
+        cal_cutoff: pd.Timestamp,
+    ) -> None:
+        """Post-condition of the val_cal->test purge — prove the effect, or raise.
+
+        The filter above is one expression; this is the independent check that
+        the expression did what it claims. Three ways it can be wrong. Only the
+        first was ever observed silently (it is #2185); the other two are shapes
+        a future edit to the mask could introduce, and nothing downstream would
+        notice them either:
+
+        1. a surviving row still dated at/after ``cal_cutoff`` (the purge did
+           not purge — the #2185 fail-open, now unreachable via the raise but
+           still reachable through any future edit to the mask);
+        2. an empty calibration set (nothing left to calibrate on);
+        3. ``X_val_cal`` and ``y_val_cal`` out of sync. The calibration fit
+           consumes them POSITIONALLY (``model.predict_proba(X_val_cal)`` zipped
+           against ``y_val_cal.values``), so a mask applied to one and not the
+           other silently fits the map on mismatched labels rather than failing.
+        """
+        cal_dates = X_val_cal.index.get_level_values("date")
+        if len(cal_dates) == 0:
+            raise PurgeInfeasibleError(
+                f"val_cal->test purge left an EMPTY calibration set "
+                f"(cutoff={pd.Timestamp(cal_cutoff).isoformat()}); refusing to return it."
+            )
+        leaked = cal_dates >= cal_cutoff
+        n_leaked = int(leaked.sum())
+        if n_leaked:
+            raise PurgeInfeasibleError(
+                f"val_cal->test purge did NOT take effect: {n_leaked}/{len(cal_dates)} "
+                f"surviving calibration rows are dated at/after the cutoff "
+                f"{pd.Timestamp(cal_cutoff).isoformat()} (latest surviving date "
+                f"{cal_dates.max().isoformat()}). A purge that cannot verify its own "
+                f"effect must not report success."
+            )
+        if len(y_val_cal) != len(X_val_cal) or not X_val_cal.index.equals(y_val_cal.index):
+            raise PurgeInfeasibleError(
+                f"val_cal purge desynchronised features and labels: "
+                f"{len(X_val_cal)} feature rows vs {len(y_val_cal)} label rows "
+                f"(index match={X_val_cal.index.equals(y_val_cal.index)}). The "
+                f"calibration fit zips them positionally, so this would silently "
+                f"calibrate against the wrong labels."
+            )
 
     def _purge_embargo_calendar_days(self) -> int:
         """The label horizon as CALENDAR days — the one purge unit here.
@@ -2347,6 +2526,25 @@ class EquitiesModelTrainer:
             "lgbm_deterministic": self.config.lgbm_deterministic,
             "meta_feature_columns": list(self._meta_feature_columns),
             "injected_adopted_features": list(self._injected_adopted_features),
+            # WHICH FEATURE CODE COMPUTED THIS. `basis` above attests how the
+            # metric was SAMPLED; nothing attested what the features WERE. PR
+            # #2115 changes gkx market-relative values (beta / beta_squared /
+            # coskewness / downside_beta gain a populated SPY block), so artifacts
+            # either side of it are two different measurement processes — and the
+            # draw series pools them into one `sd` unless a row says which. Read
+            # by `draw_series.resolve_code_build`.
+            #
+            # `build_sha_pinned`, not `build_sha`: the display resolver falls back
+            # to the deploy stamp file and `git rev-parse HEAD`, which describe THE
+            # CHECKOUT, so a fit started before a deploy would stamp the sha that
+            # landed during it. `None` is recorded honestly as unknown downstream
+            # rather than defaulted to anything.
+            #
+            # The live draw-series hook below could read this from the env itself;
+            # writing it INTO the artifact is what lets a later HARVEST of the same
+            # directory recover it too. The live append is fail-soft, so the
+            # harvester is the back-fill and must not be blind.
+            "build_sha": build_sha_pinned(),
         }
 
         if boruta_result is not None:

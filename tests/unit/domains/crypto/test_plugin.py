@@ -188,12 +188,38 @@ class TestRegistryIntegration:
         assert plugin.name == "crypto"
 
     def test_parse_through_registry(self):
+        """A SCANNED contract routes and parses with the venue's geometry."""
+        from sibyl.domains.crypto.bracket_scan import (
+            clear_scanned_markets,
+            register_scanned_markets,
+        )
+
+        register_scanned_markets(
+            [
+                {
+                    "ticker": "KXBTC-260215-T95000",
+                    "strike_type": "greater",
+                    "floor_strike": 95000,
+                    "cap_strike": None,
+                }
+            ]
+        )
+        try:
+            registry = DomainRegistry()
+            registry.register(CryptoDomainPlugin())
+            meta = registry.parse_contract("KXBTC-260215-T95000")
+            assert meta is not None
+            assert meta.domain == "crypto"
+            assert meta.contract_type == "price_above"
+            assert meta.extra["asset"] == "BTC"
+        finally:
+            clear_scanned_markets()
+
+    def test_unscanned_contract_does_not_parse_through_registry(self):
+        """#2283: no venue strike_type -> no metadata -> no signal downstream."""
         registry = DomainRegistry()
         registry.register(CryptoDomainPlugin())
-        meta = registry.parse_contract("KXBTC-260215-T95000")
-        assert meta is not None
-        assert meta.domain == "crypto"
-        assert meta.extra["asset"] == "BTC"
+        assert registry.parse_contract("KXBTC-260215-T95000") is None
 
     def test_nfl_not_routed_to_crypto(self):
         registry = DomainRegistry()

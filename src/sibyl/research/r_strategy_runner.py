@@ -10,27 +10,29 @@ JSONL (``{"date": ..., "return": ...}`` per line) — the exact shape
 
 The harness invokes the script, **surfaces failure LOUDLY**, and scores the
 result as a tournament round. The loudness is the point: the recurring R failure
-mode (audit 2026-06-20) is a *silent* degradation — a missing package or a script
-error that falls back to an empty/degenerate series, which the PSR scorer cannot
-distinguish from a real no-edge strategy and which could let a hollow entrant
-masquerade as the incumbent. Here a non-zero exit, a missing-package error, or an
-empty series returns an explicit ``ok=False`` result with the captured stderr, so
-the failure is visible in logs and the round is *skipped*, never scored as 0.
+mode (audit 2026-06-20) is a *silent* degradation — a missing package, a script
+error, or a stale/malformed artifact that could let a hollow entrant masquerade
+as the incumbent. Here those cases return an explicit ``ok=False`` result with
+the captured error. A freshly created empty series remains a valid no-signal
+result, but is skipped by the scorer rather than recorded as a zero score.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
+from uuid import uuid4
 
 from sibyl.research.strategy_tournament import (
     RoundResult,
-    _load_returns,
     score_round_for_strategy_pnl,
 )
 
@@ -68,6 +70,167 @@ class RStrategyResult:
 def _stderr_tail(stderr: str, max_lines: int = 12) -> str:
     lines = [ln for ln in stderr.splitlines() if ln.strip()]
     return "\n".join(lines[-max_lines:])
+
+
+_ISO_DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
+
+
+def _parse_iso_date(value: object, *, field: str) -> date:
+    if not isinstance(value, str) or _ISO_DATE_RE.fullmatch(value) is None:
+        raise ValueError(f"{field} must be an ISO date in YYYY-MM-DD form")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"{field} is not a valid calendar date: {value!r}") from exc
+
+
+def _jsonl_rows(path: Path) -> list[tuple[int, dict[str, object]]]:
+    """Load nonblank JSONL rows without accepting JSON's non-standard NaN values."""
+
+    def reject_constant(value: str) -> None:
+        raise ValueError(f"non-standard numeric constant {value}")
+
+    def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        row: dict[str, object] = {}
+        for key, value in pairs:
+            if key in row:
+                raise ValueError(f"duplicate object key {key!r}")
+            row[key] = value
+        return row
+
+    rows: list[tuple[int, dict[str, object]]] = []
+    for line_number, raw_line in enumerate(path.read_text().splitlines(), start=1):
+        if not raw_line.strip():
+            continue
+        try:
+            row = json.loads(
+                raw_line,
+                parse_constant=reject_constant,
+                object_pairs_hook=reject_duplicate_keys,
+            )
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValueError(f"line {line_number} is not valid JSON: {exc}") from exc
+        if not isinstance(row, dict):
+            raise ValueError(f"line {line_number} must be a JSON object")
+        rows.append((line_number, row))
+    return rows
+
+
+def _validate_dated_rows(
+    rows: list[tuple[int, dict[str, object]]], *, as_of_date: date
+) -> list[tuple[int, dict[str, object], str]]:
+    validated: list[tuple[int, dict[str, object], str]] = []
+    previous: date | None = None
+    for line_number, row in rows:
+        if "date" not in row:
+            raise ValueError(f"line {line_number} is missing required field 'date'")
+        parsed = _parse_iso_date(row["date"], field=f"line {line_number} date")
+        if parsed > as_of_date:
+            raise ValueError(
+                f"line {line_number} date {parsed.isoformat()} is after as_of "
+                f"{as_of_date.isoformat()}"
+            )
+        if previous is not None and parsed <= previous:
+            raise ValueError(f"line {line_number} dates must be unique and strictly ascending")
+        previous = parsed
+        validated.append((line_number, row, parsed.isoformat()))
+    return validated
+
+
+def _validate_returns(path: Path, *, as_of_date: date) -> list[tuple[str, float]]:
+    returns: list[tuple[str, float]] = []
+    for line_number, row, row_date in _validate_dated_rows(
+        _jsonl_rows(path), as_of_date=as_of_date
+    ):
+        if "return" not in row:
+            raise ValueError(f"line {line_number} is missing required field 'return'")
+        value = row["return"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"line {line_number} return must be numeric and non-boolean")
+        try:
+            numeric = float(value)
+        except OverflowError as exc:
+            raise ValueError(f"line {line_number} return is outside the supported range") from exc
+        if not math.isfinite(numeric):
+            raise ValueError(f"line {line_number} return must be finite")
+        returns.append((row_date, numeric))
+    return returns
+
+
+def _validate_weights(path: Path, *, as_of_date: date) -> list[tuple[str, dict[str, float]]]:
+    weights: list[tuple[str, dict[str, float]]] = []
+    for line_number, row, row_date in _validate_dated_rows(
+        _jsonl_rows(path), as_of_date=as_of_date
+    ):
+        if "weights" not in row:
+            raise ValueError(f"line {line_number} is missing required field 'weights'")
+        raw_weights = row["weights"]
+        if not isinstance(raw_weights, dict):
+            raise ValueError(f"line {line_number} weights must be a JSON object")
+        parsed_weights: dict[str, float] = {}
+        for ticker, value in raw_weights.items():
+            if not isinstance(ticker, str) or not ticker.strip():
+                raise ValueError(f"line {line_number} ticker keys must be nonempty strings")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(
+                    f"line {line_number} weight for {ticker!r} must be numeric and non-boolean"
+                )
+            try:
+                numeric = float(value)
+            except OverflowError as exc:
+                raise ValueError(
+                    f"line {line_number} weight for {ticker!r} is outside the supported range"
+                ) from exc
+            if not math.isfinite(numeric):
+                raise ValueError(f"line {line_number} weight for {ticker!r} must be finite")
+            parsed_weights[ticker] = numeric
+        weights.append((row_date, parsed_weights))
+    return weights
+
+
+def _new_staging_path(destination: Path) -> Path:
+    """Return an initially absent path beside ``destination`` for atomic publish."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if not destination.parent.is_dir():
+        raise OSError(f"destination parent is not a directory: {destination.parent}")
+    for _ in range(10):
+        candidate = destination.parent / f".{destination.name}.{uuid4().hex}.tmp"
+        if not candidate.exists():
+            return candidate
+    raise OSError(f"could not allocate a unique staging path beside {destination}")
+
+
+def _publish_artifacts(artifacts: list[tuple[Path, Path]]) -> None:
+    """Atomically replace validated artifacts, restoring canonical bytes on failure."""
+    originals: dict[Path, bytes | None] = {}
+    for _, destination in artifacts:
+        originals[destination] = destination.read_bytes() if destination.exists() else None
+
+    try:
+        for staging, destination in artifacts:
+            os.replace(staging, destination)
+    except OSError:
+        for _, destination in artifacts:
+            original = originals[destination]
+            restore: Path | None = None
+            try:
+                if original is None:
+                    destination.unlink(missing_ok=True)
+                else:
+                    restore = _new_staging_path(destination)
+                    restore.write_bytes(original)
+                    os.replace(restore, destination)
+            except OSError:
+                logger.exception(
+                    "could not restore canonical artifact %s after publish failure", destination
+                )
+            finally:
+                if restore is not None:
+                    try:
+                        restore.unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning("could not remove restore staging file %s", restore)
+        raise
 
 
 def load_weights(path: str | None) -> list[tuple[str, dict[str, float]]]:
@@ -189,62 +352,126 @@ def run_r_strategy(
     oversubscribe the box (and BLAS FP reduction order stays stable).
     """
     name = os.path.basename(script_path)
-    if shutil.which(rscript) is None and not os.path.exists(rscript):
-        msg = f"Rscript binary {rscript!r} not found on PATH"
-        logger.warning("run_r_strategy[%s]: %s", name, msg)
-        return RStrategyResult(name=name, returns_path=out_path, n_returns=0, ok=False, error=msg)
 
-    cmd = [
-        rscript,
-        script_path,
-        "--as-of",
-        as_of,
-        "--data-dir",
-        data_dir,
-        "--out",
-        out_path,
-    ]
-    if weights_out is not None:
-        cmd += ["--weights-out", weights_out]
-    cmd += list(extra_args)
-    # Match the gmk/CI worker convention: disable the renv autoloader so the
-    # shared user library is used deterministically (the renv lib is gitignored
-    # and absent in those contexts). ``extra_env`` (per-worker thread pins) is
-    # merged LAST so it wins over any inherited value.
-    env = {**os.environ, "RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", **(extra_env or {})}
+    def failure(message: str) -> RStrategyResult:
+        logger.warning("run_r_strategy[%s]: %s", name, message)
+        return RStrategyResult(
+            name=name, returns_path=out_path, n_returns=0, ok=False, error=message
+        )
 
     try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout_s, env=env, check=False
+        as_of_date = _parse_iso_date(as_of, field="as_of")
+    except ValueError as exc:
+        return failure(f"invalid as_of: {exc}")
+
+    if shutil.which(rscript) is None and not os.path.exists(rscript):
+        msg = f"Rscript binary {rscript!r} not found on PATH"
+        return failure(msg)
+
+    returns_destination = Path(out_path)
+    weights_destination = Path(weights_out) if weights_out is not None else None
+    if weights_destination is not None:
+        try:
+            destinations_alias = returns_destination.resolve() == weights_destination.resolve()
+        except (OSError, RuntimeError) as exc:
+            return failure(f"could not resolve output destinations: {exc}")
+        if destinations_alias:
+            return failure("returns and weights destinations must be different files")
+
+    staging_paths: list[Path] = []
+    try:
+        try:
+            returns_staging = _new_staging_path(returns_destination)
+            staging_paths.append(returns_staging)
+            weights_staging = (
+                _new_staging_path(weights_destination) if weights_destination is not None else None
+            )
+            if weights_staging is not None:
+                staging_paths.append(weights_staging)
+        except OSError as exc:
+            return failure(f"could not prepare output staging: {exc}")
+
+        cmd = [
+            rscript,
+            script_path,
+            "--as-of",
+            as_of,
+            "--data-dir",
+            data_dir,
+            "--out",
+            str(returns_staging),
+        ]
+        if weights_staging is not None:
+            cmd += ["--weights-out", str(weights_staging)]
+        cmd += list(extra_args)
+        # Match the gmk/CI worker convention: disable the renv autoloader so the
+        # shared user library is used deterministically (the renv lib is gitignored
+        # and absent in those contexts). ``extra_env`` (per-worker thread pins) is
+        # merged LAST so it wins over any inherited value.
+        env = {**os.environ, "RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE", **(extra_env or {})}
+
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=timeout_s, env=env, check=False
+            )
+        except subprocess.TimeoutExpired:
+            return failure(f"timed out after {timeout_s}s")
+        except OSError as exc:
+            return failure(f"failed to start Rscript: {exc}")
+
+        if proc.returncode != 0:
+            tail = _stderr_tail(proc.stderr)
+            # The single most common — and most dangerous — failure: an uninstalled
+            # specialist package. Call it out explicitly so it is never mistaken for
+            # a no-edge result.
+            if "there is no package called" in proc.stderr:
+                msg = f"missing R package — install it on this host:\n{tail}"
+            else:
+                msg = f"exited {proc.returncode}:\n{tail}"
+            return failure(msg)
+
+        if not returns_staging.is_file():
+            return failure("Rscript exited 0 but did not create a fresh returns artifact")
+        if weights_staging is not None and not weights_staging.is_file():
+            return failure("Rscript exited 0 but did not create a fresh requested weights artifact")
+
+        try:
+            returns = _validate_returns(returns_staging, as_of_date=as_of_date)
+        except (OSError, ValueError) as exc:
+            return failure(f"invalid returns artifact: {exc}")
+
+        weights: list[tuple[str, dict[str, float]]] = []
+        if weights_staging is not None:
+            try:
+                weights = _validate_weights(weights_staging, as_of_date=as_of_date)
+            except (OSError, ValueError) as exc:
+                return failure(f"invalid weights artifact: {exc}")
+
+        artifacts = [(returns_staging, returns_destination)]
+        if weights_staging is not None and weights_destination is not None:
+            artifacts.append((weights_staging, weights_destination))
+        try:
+            _publish_artifacts(artifacts)
+        except OSError as exc:
+            return failure(f"could not publish validated artifacts: {exc}")
+
+        return RStrategyResult(
+            name=name,
+            returns_path=out_path,
+            n_returns=len(returns),
+            ok=True,
+            error=None,
+            weights_path=weights_out,
+            n_weights=len(weights),
         )
-    except subprocess.TimeoutExpired:
-        msg = f"timed out after {timeout_s}s"
-        logger.warning("run_r_strategy[%s]: %s", name, msg)
-        return RStrategyResult(name=name, returns_path=out_path, n_returns=0, ok=False, error=msg)
-
-    if proc.returncode != 0:
-        tail = _stderr_tail(proc.stderr)
-        # The single most common — and most dangerous — failure: an uninstalled
-        # specialist package. Call it out explicitly so it is never mistaken for
-        # a no-edge result.
-        if "there is no package called" in proc.stderr:
-            msg = f"missing R package — install it on this host:\n{tail}"
-        else:
-            msg = f"exited {proc.returncode}:\n{tail}"
-        logger.warning("run_r_strategy[%s]: %s", name, msg)
-        return RStrategyResult(name=name, returns_path=out_path, n_returns=0, ok=False, error=msg)
-
-    returns = _load_returns(out_path)
-    n_weights = len(load_weights(weights_out)) if weights_out is not None else 0
-    return RStrategyResult(
-        name=name,
-        returns_path=out_path,
-        n_returns=len(returns),
-        ok=True,
-        error=None,
-        weights_path=weights_out,
-        n_weights=n_weights,
-    )
+    finally:
+        for staging in staging_paths:
+            try:
+                staging.unlink(missing_ok=True)
+            except OSError:
+                logger.warning(
+                    "run_r_strategy[%s]: could not remove staging file %s", name, staging
+                )
 
 
 def score_r_strategy(

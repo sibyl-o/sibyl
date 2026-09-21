@@ -182,8 +182,11 @@ def markets_to_synthetic(contract_ids: list[str]) -> list[dict[str, Any]]:
     """Wrap synthetic contract-id strings as minimal market dicts (no geometry).
 
     Lets the offline/CI fallback path (``generate_paper_contracts``) flow through
-    the same market-dict pipeline; ``strike_type`` absent → ``parse_from_market``
-    falls back to the string heuristic.
+    the same market-dict pipeline. These dicts carry no ``strike_type``, and since
+    #2283 ``parse_from_market`` REFUSES such a dict (returns ``None``) instead of
+    falling back to the ticker letter — the letter labels the rung, it does not
+    say which side settles YES. So a cycle that lands here scores nothing and
+    says so; it no longer scores a guessed direction.
     """
     return [{"ticker": cid} for cid in contract_ids]
 

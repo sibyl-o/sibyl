@@ -37,9 +37,55 @@ from sibyl.domains.equities.trainer import _pit_utc_ts
 logger = logging.getLogger(__name__)
 _summarize_insider = _Trainer._summarize_insider
 
+# gkx failures seen since the last summary, keyed by a TICKER-INDEPENDENT reason.
+# `build_feature_row` runs once per (ticker, as_of), so a SYSTEMIC gkx break — a
+# bad import, a format change — would otherwise emit one WARNING with a full
+# traceback per panel row (10^3-10^6 of them), stalling the run and burying the
+# first useful stack. The first occurrence of each reason carries the traceback;
+# the rest are counted and stated once by `flush_gkx_failure_summary`. A bare
+# `pass` was invisible; a flood is a different way of being invisible.
+_gkx_failures: dict[str, int] = {}
+
+
+def _gkx_failure_reason(exc: BaseException) -> str:
+    """Ticker-independent key for a gkx failure: type + innermost frame.
+
+    Keyed on where it broke rather than on the message, because the message
+    carries the ticker and the as_of — the two things that would make every row
+    look like a new problem.
+    """
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    if tb is None:
+        return type(exc).__name__
+    return f"{type(exc).__name__} at {Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}"
+
+
+def flush_gkx_failure_summary() -> None:
+    """State the scale of the gkx failures suppressed since the last flush.
+
+    Called at the END of the trainer's panel loop (where the count belongs to the
+    run that produced it) and at the START of ``build_shared_context`` as a
+    backstop — a caller that never flushes explicitly then gets its tally one run
+    late, which beats discarding it silently.
+    """
+    for reason, n in sorted(_gkx_failures.items()):
+        if n > 1:
+            logger.warning(
+                "gkx features unavailable for %d rows (%s) — the first carried the traceback",
+                n,
+                reason,
+            )
+    _gkx_failures.clear()
+
 
 def build_shared_context(store: Any, config: Any) -> dict[str, Any]:
     """Once-per-run setup shared across all (ticker, date) feature rows."""
+    # A new run starts a new tally, so the next systemic break gets its own
+    # traceback instead of being suppressed as a duplicate of the last run's.
+    flush_gkx_failure_summary()
+
     # UW market-wide tide (single file, not per-ticker). Loaded once
     # and PIT-filtered per date inside the ticker loop.
     try:
@@ -928,6 +974,11 @@ def build_feature_row(
     # the shared builder so the score-time paths (live predict,
     # ValueScorer, Festina scorer) produce byte-identical gkx_*
     # features — closes the present-at-train / NaN-at-serve skew.
+    # Seeded BEFORE the try: the handler below logs `_as_of`, and the import and
+    # the coarsening are both inside the try, so an early failure would otherwise
+    # raise NameError out of the handler — turning a fail-soft path into a hard
+    # one at exactly the moment it is trying to report a problem.
+    _as_of: Any = as_of
     try:
         from sibyl.domains.equities.firm_characteristics import (
             compute_gkx_features,
@@ -943,8 +994,25 @@ def build_feature_row(
                 spy_prices=spy_prices if not spy_prices.empty else None,
             )
         )
-    except Exception:
-        pass  # GKX features are optional; extractor features suffice
+    except Exception as exc:
+        # Stay fail-soft — a gkx failure must not cost the whole row — but SAY SO.
+        # This is the one gkx call site whose output becomes a TRAINING SET rather
+        # than a single scored row, and it is the site that produced the original
+        # as_of-coarsening bug. It swallowed with a bare `pass`, so a gkx block
+        # that silently stopped computing left no trace anywhere. The other three
+        # sites (model.py, serving_features.py, scripts/paper_equities.py) stay at
+        # DEBUG deliberately: they run per-ticker inside serve loops, where WARNING
+        # would be a log-volume change, not an observability one.
+        #
+        # BOUNDED, though — this loop is the LARGEST of them all. One traceback per
+        # distinct reason, then a count; see `_gkx_failures` above.
+        _reason = _gkx_failure_reason(exc)
+        _seen = _gkx_failures.get(_reason, 0)
+        _gkx_failures[_reason] = _seen + 1
+        if _seen == 0:
+            logger.warning("gkx features unavailable for %s at %s", ticker, _as_of, exc_info=True)
+        else:
+            logger.debug("gkx features unavailable for %s at %s (%s)", ticker, _as_of, _reason)
 
     # Derived pointwise formula features (approach C-A) — computed in this shared
     # builder (alongside gkx above) so train and score produce the identical

@@ -121,8 +121,11 @@ scorer — honest evaluation is prerequisite to the entire DL line.*
 
 **Integrity block (lateral-scan findings — fix first):**
 - **Label-overlap purge** ✅ **shipped (#954)** — purge/embargo gap ≥ target horizon
-  at the `_walk_forward_split` seams (train→val effective for v7; val_cal→test a
-  documented no-op for the 252d horizon, follow-up tracked).
+  at the `_walk_forward_split` seams (train→val effective for v7; val_cal→test
+  INFEASIBLE at the 252d horizon and now **fail-closed** — it raises
+  `PurgeInfeasibleError` instead of returning the unpurged set (#2185). Making
+  that seam feasible is a modeling change, still tracked as Follow-up 0; the
+  val_es→test seam is #2143).
 - **Uniqueness weighting** ✅ **shipped (#958 trainer weights + #959 honest DSR
   `n_observations`)** — per-ticker AFML uniqueness in training; effective-round-count
   (not ticker-count-sum) for the tournament DSR.

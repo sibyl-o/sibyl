@@ -23,6 +23,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sibyl.domains.crypto.expiry import time_to_expiry_days
+
 if TYPE_CHECKING:
     from sibyl.domains.crypto.data.price_service import CryptoPriceService
     from sibyl.domains.registry import DomainRegistry
@@ -195,17 +197,16 @@ class PaperPriceFeed:
 
         spot = float(prices["close"].iloc[-1])
 
-        # Time to expiry
-        year = metadata.extra.get("expiry_year", 2026)
-        month = metadata.extra.get("expiry_month", 6)
-        day = metadata.extra.get("expiry_day", 15)
-        try:
-            expiry = datetime(year, month, day, 23, 59, 59, tzinfo=UTC)
-        except ValueError:
+        # Time to expiry, from the one crypto expiry contract
+        # (domains/crypto/expiry.py). This used to rebuild the expiry as
+        # 23:59:59 on the UTC expiry day and discard the ET hour the parser had
+        # already resolved, so a Kalshi hourly crypto contract was priced at a
+        # horizon of up to a full day: a synthetic quote pushed toward 50c, and
+        # an edge measured against a price the real market never showed.
+        tte_days = time_to_expiry_days(metadata.extra, datetime.now(UTC))
+        if tte_days is None:
             return
-
-        now = datetime.now(UTC)
-        tte = max(0.0, (expiry - now).total_seconds() / (86400.0 * 365.25))
+        tte = tte_days / 365.25
 
         vol = _DEFAULT_VOL.get(asset, 0.65)
         prob = _bs_prob(spot, strike, tte, vol)

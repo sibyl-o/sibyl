@@ -139,11 +139,21 @@ KXBTC-260215-T95000  ────▶  CanonicalContract  ◀────  token_
 
 | Format | Example |
 |--------|---------|
-| `KXBTC-{YYMMDD}-{T\|B}{STRIKE}` | `KXBTC-260215-T95000` (BTC > $95K) |
-| `KXETH-{YY}{MON}{DD}{HH}-{T\|B}{STRIKE}` | `KXETH-26FEB2017-B2700` (ETH < $2700) |
+| `KXBTC-{YYMMDD}-{T\|B}{LABEL}` | `KXBTC-260215-T95000` |
+| `KXETH-{YY}{MON}{DD}{HH}-{T\|B}{LABEL}` | `KXETH-26FEB2017-B2700` |
 | Generic fallback | `KXBTC-*` / `KXETH-*` |
 
-Direction: `T` = above (price_above), `B` = below (price_below)
+**The `T`/`B` letter is a rung LABEL, not a direction (#2283).** Read live on
+2026-09-16, one Kalshi event carried `KXBTC-26SEP1717-T85249.99` with
+`strike_type=greater` and `KXBTC-26SEP1717-T65750` with `strike_type=less`; a
+`B` ticker is commonly a two-sided `between` band. Direction therefore comes
+only from the venue's `strike_type`:
+
+| API call | Returns |
+|----------|---------|
+| `parse_from_market(market)` | `price_above` / `price_below` / `price_between` from `strike_type`; `None` when the market carries no **supported** `strike_type` — absent, null, or a value outside `SUPPORTED_STRIKE_TYPES` such as Kalshi's own `"custom"` |
+| `parse(contract_id)` | the same, via the `bracket_scan` cache; `None` for an unscanned contract **and** for a scanned one whose `strike_type` is unsupported |
+| `parse_expiry_fields(contract_id)` | a plain dict of ticker-string facts (asset, expiry instant, strike label) — never a direction, never a `ContractMetadata`. A `KXBTC-WEEKLY-*` generic ticker has no expiry in its string, so the expiry keys are absent; check before relying on them |
 
 ### Polymarket (PolymarketCryptoParser)
 
@@ -166,6 +176,7 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 |------|---------|
 | `plugin.py` | `CryptoDomainPlugin` -- EWMA correlation tracker, 7 feature health groups |
 | `parser.py` | `CryptoContractParser` -- Kalshi KXBTC/KXETH regex (numeric + alpha date) |
+| `expiry.py` | `contract_expiry` / `time_to_expiry_days` -- the ONE answer to "when does this contract settle". Kalshi crypto settles on an EASTERN wall-clock hour (`Basis.KALSHI_ET`; the ticker's trailing `HH` is ET, and the venue's `rules_primary` states the instant as e.g. "5 PM EDT"), so an end-of-UTC-day stand-in is a different quantity, not an approximation. Read by `features/extractor.py`, `model._time_to_expiry` and `execution/price_feed.py`; synthetic training/backtest metadata with no resolved hour keeps its historical end-of-`Basis.INTERNAL_UTC`-day instant |
 | `model.py` | `CryptoPredictionModel` -- XGBoost ML + BS fallback + ensemble + stacking |
 | `trainer.py` | `CryptoModelTrainer` -- 4-way val split, decay 60d, diverse ensemble training |
 | `backtest.py` | Walk-forward backtesting for crypto models |

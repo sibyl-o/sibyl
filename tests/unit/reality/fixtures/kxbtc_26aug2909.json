@@ -1,0 +1,68 @@
+{
+  "_captured_at": "2026-09-20T19:35:55.591045+00:00",
+  "_note": "Raw Kalshi public-market responses for one SETTLED crypto scalar-bracket partition (KXBTC-26AUG2909), captured live. Only the fields this instrument reads (ticker/result/status/expiration_value) plus the geometry fields quoted for context are kept; sha256 is of the FULL response body as received. The full event carries 188 brackets; the four here are the two tails, the single YES bracket, and its lower neighbour.",
+  "markets": {
+    "KXBTC-26AUG2909-T69700": {
+      "market": {
+        "cap_strike": 69700,
+        "close_time": "2026-08-29T13:00:00Z",
+        "event_ticker": "KXBTC-26AUG2909",
+        "expiration_value": "77583.15",
+        "result": "no",
+        "rules_primary": "If the simple average of the sixty seconds of CF Benchmarks' Bitcoin Real-Time Index (BRTI) before 9 AM EDT is below 69700 at 9 AM EDT on Aug 29, 2026, then the market resolves to Yes.",
+        "status": "finalized",
+        "strike_type": "less",
+        "ticker": "KXBTC-26AUG2909-T69700"
+      },
+      "sha256_of_response": "71533953b77186359d7d2c2e87ec399428c74e4ee7cf77fe20db09be6f721561",
+      "url": "https://api.elections.kalshi.com/trade-api/v2/markets/KXBTC-26AUG2909-T69700"
+    },
+    "KXBTC-26AUG2909-B77450": {
+      "market": {
+        "cap_strike": 77499.99,
+        "close_time": "2026-08-29T13:00:00Z",
+        "event_ticker": "KXBTC-26AUG2909",
+        "expiration_value": "77583.15",
+        "floor_strike": 77400,
+        "result": "no",
+        "rules_primary": "If the simple average of the sixty seconds of CF Benchmarks' Bitcoin Real-Time Index (BRTI) before 9 AM EDT is between 77400-77499.99 at 9 AM EDT on Aug 29, 2026, then the market resolves to Yes.",
+        "status": "finalized",
+        "strike_type": "between",
+        "ticker": "KXBTC-26AUG2909-B77450"
+      },
+      "sha256_of_response": "1f93997b4bb9510ae948893506a93c87403763e58e1855ff8d163b033824616f",
+      "url": "https://api.elections.kalshi.com/trade-api/v2/markets/KXBTC-26AUG2909-B77450"
+    },
+    "KXBTC-26AUG2909-B77550": {
+      "market": {
+        "cap_strike": 77599.99,
+        "close_time": "2026-08-29T13:00:00Z",
+        "event_ticker": "KXBTC-26AUG2909",
+        "expiration_value": "77583.15",
+        "floor_strike": 77500,
+        "result": "yes",
+        "rules_primary": "If the simple average of the sixty seconds of CF Benchmarks' Bitcoin Real-Time Index (BRTI) before 9 AM EDT is between 77500-77599.99 at 9 AM EDT on Aug 29, 2026, then the market resolves to Yes.",
+        "status": "finalized",
+        "strike_type": "between",
+        "ticker": "KXBTC-26AUG2909-B77550"
+      },
+      "sha256_of_response": "08048bbc9fc4efb6f0f286a46ca7f807fa3cb9ab35a466529732fd13d652d5d6",
+      "url": "https://api.elections.kalshi.com/trade-api/v2/markets/KXBTC-26AUG2909-B77550"
+    },
+    "KXBTC-26AUG2909-T88299.99": {
+      "market": {
+        "close_time": "2026-08-29T13:00:00Z",
+        "event_ticker": "KXBTC-26AUG2909",
+        "expiration_value": "77583.15",
+        "floor_strike": 88299.99,
+        "result": "no",
+        "rules_primary": "If the simple average of the sixty seconds of CF Benchmarks' Bitcoin Real-Time Index (BRTI) before 9 AM EDT is above 88299.99 at 9 AM EDT on Aug 29, 2026, then the market resolves to Yes.",
+        "status": "finalized",
+        "strike_type": "greater",
+        "ticker": "KXBTC-26AUG2909-T88299.99"
+      },
+      "sha256_of_response": "b4815014030798f93946dd0b4f7a6a31613dd644a86372fa581eef4a4a54c703",
+      "url": "https://api.elections.kalshi.com/trade-api/v2/markets/KXBTC-26AUG2909-T88299.99"
+    }
+  }
+}

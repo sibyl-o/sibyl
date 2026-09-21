@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl weekly playbook synthesizer (Sun 12:30 UTC)
+Description=Sibyl weekly playbook synthesizer (Sun 12:30 ET)
 After=network-online.target sibyl-lessons-weekly-synth.service
 Wants=network-online.target
 

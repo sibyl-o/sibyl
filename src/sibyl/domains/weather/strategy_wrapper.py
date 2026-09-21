@@ -20,6 +20,7 @@ import logging
 from typing import Any
 
 from sibyl.domains.weather.city_codes import normalize_city
+from sibyl.domains.weather.station_tz import latest_closed_local_day
 from sibyl.trading.strategy import TradingStrategy
 
 logger = logging.getLogger(__name__)
@@ -72,12 +73,26 @@ class WeatherStrategyWrapper(TradingStrategy):
     async def on_cycle_start(self, positions: list[Any] | None = None) -> None:
         from datetime import UTC, datetime, timedelta
 
-        cutoff = (datetime.now(UTC).date() - timedelta(days=2)).isoformat()
-        self._observed = {
-            cid: (raw, norm, d, t)
-            for cid, (raw, norm, d, t) in self._observed.items()
-            if d >= cutoff
-        }
+        # Evict per CITY, on that station's calendar. `d` is the contract's
+        # target date, which Kalshi settles on the STATION's local civil day, so
+        # comparing it against a single `datetime.now(UTC).date()` compared two
+        # different calendars — for up to EIGHT hours a day the UTC date is one
+        # ahead of a Pacific station's (7 under PDT, 8 under PST), and the entry
+        # was evicted that much early.
+        #
+        # Early eviction is the harmful direction and late eviction is not: an
+        # entry dropped while its contract is still live stops that city being
+        # fed for the rest of the session (the cold-start defect this wrapper
+        # exists to prevent), whereas an entry kept an extra day costs one
+        # redundant refresh. Both the per-station anchor and the unresolvable-city
+        # branch below therefore err toward KEEPING.
+        now = datetime.now(UTC)
+        kept: dict[str, tuple[str, str, str, str]] = {}
+        for cid, (raw, norm, d, t) in self._observed.items():
+            anchor = latest_closed_local_day(norm, now=now)
+            if anchor is None or d >= (anchor - timedelta(days=1)).isoformat():
+                kept[cid] = (raw, norm, d, t)
+        self._observed = kept
         contracts = list(self._observed.values())  # [(raw, norm, date, type), ...]
         # Cities set uses CITY_COORDS keys for the service refresh call.
         cities = {norm for (_raw, norm, _d, _t) in contracts}

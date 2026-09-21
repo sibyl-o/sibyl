@@ -11,9 +11,13 @@ setdefault.
 Override SIBYL_TEST_MODE with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
 """
 
+import atexit
 import logging
 import os
+import pathlib
+import shutil
 import sys
+import tempfile
 import threading
 import time
 
@@ -21,6 +25,36 @@ import pytest
 
 os.environ.setdefault("SIBYL_TEST_MODE", "1")
 os.environ.setdefault("SIBYL_AUTH_DISABLED", "1")
+
+# ---------------------------------------------------------------------------
+# DX IPC isolation, part 1 of 2 (#2249) — see `_isolate_dx_ipc` below for the
+# incident. This half runs at conftest IMPORT time, which is earlier than any
+# fixture, and puts the redirect in the ENVIRONMENT, which is the only channel
+# that survives fork/exec.
+#
+# Both matter. A function-scoped fixture is not active during collection or
+# inside a session/module-scoped fixture, and `PYTEST_CURRENT_TEST` is unset in
+# those phases too. And monkeypatching cannot reach a child process: 135 test
+# files import `subprocess`, and `tests/unit/test_sibyl_main.py` runs
+# `python -m sibyl ...` — a child that inherits PYTEST_CURRENT_TEST but has no
+# pytest in sys.modules and none of the parent's patches, so before this it
+# would have resolved the production IPC path and run `cleanup_stale()` on it.
+#
+# `DXBridge` consults this var ONLY when the default it resolved is the
+# production path, so the per-test redirect below still wins in-process; and it
+# treats the var's presence as "this is a test process", so an explicit
+# production path is refused in a child too.
+# The sentinel file is what makes the redirect PROVABLE rather than merely
+# claimed: DXBridge honours the variable only when this file is present, so a
+# leaked SIBYL_IPC_TEST_DIR in a production environment cannot silently divert a
+# real write into a dead temp directory — it falls through to the production
+# path and the seal refuses it loudly instead. Assignment, not setdefault: this
+# session owns its own directory, and a value inherited from an outer process
+# would point at a directory this session does not control.
+_DX_IPC_TEST_DIR = tempfile.mkdtemp(prefix="sibyl-dx-pytest-")
+(pathlib.Path(_DX_IPC_TEST_DIR) / ".sibyl-pytest-isolation").write_text("1")
+os.environ["SIBYL_IPC_TEST_DIR"] = _DX_IPC_TEST_DIR
+atexit.register(shutil.rmtree, _DX_IPC_TEST_DIR, True)
 
 # Force every native thread pool to one thread — *assignment, not setdefault*.
 # The unit suite runs under pytest-xdist `-n 4` (pyproject addopts), and the
@@ -189,6 +223,47 @@ def _neutralize_operational_flags(request, monkeypatch):
     """
     for var in _OPERATIONAL_FLAG_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_dx_ipc(monkeypatch, tmp_path_factory):
+    """Redirect the DXBridge default base_dir away from the production IPC dir.
+
+    ``sibyl.constants.IPC_BASE_DIR`` is ``/tmp/sibyl-dx`` — the directory the
+    OCaml sibyl-dx engine reads every cycle. It is a HARDCODED constant and
+    ``DXBridge()`` takes it as its default, so any test that drives a code path
+    reaching a no-argument ``DXBridge()`` writes production IPC. That is not
+    hypothetical: ``tests/unit/cli/test_festina_cli.py`` patched only
+    ``FestinaRunRepository`` and ``_make_broker_client``, so ``festina execute``
+    ran ``_publish_festina_conviction_ipc`` for real and overwrote the live
+    301-ticker Festina allocation with its own fixture — reduced to
+    ``{"tickers":[],"run_id":9}`` because that fixture's second invocation sets
+    ``operator_override={"AAPL": "EXIT"}`` and the publisher drops TRIM/EXIT.
+    gmk's self-hosted runners run as uid 1000 (``sibyl``), the same uid that
+    owns ``/tmp/sibyl-dx``, so DXBridge's ownership guard passed and the write
+    landed. The OCaml CSP strategy then found every ticker absent from the
+    conviction set and produced zero candidates, silently, every cycle (#2249).
+    Constructing a bridge is destructive on its own, too: ``__init__`` calls
+    ``cleanup_stale()``, which deletes peer IPC files.
+
+    Autouse and unconditional — integration tests included. An integration test
+    is the kind that reaches real infrastructure, so exempting it would leave
+    the only tests that CAN write production as the only ones unprotected (the
+    same reasoning as ``_neutralize_operational_flags``).
+
+    This fixture is part 2 of 2 and is the ergonomics layer: it gives each test
+    its own IPC directory. Part 1 is the ``SIBYL_IPC_TEST_DIR`` export at the
+    top of this file, which covers collection, session-scoped fixtures and
+    child processes — everything a function-scoped monkeypatch cannot reach.
+
+    Neither is the guarantee. The fail-closed seal is ``DXBridge.__init__``
+    itself, which raises ``ProductionIPCWriteRefused`` when a test process
+    resolves to the production path — so neutering this fixture turns tests RED
+    rather than turning production writes back on.
+    """
+    ipc_dir = tmp_path_factory.mktemp("dx-ipc")
+    monkeypatch.setattr("sibyl.ipc.bridge.DEFAULT_BASE_DIR", str(ipc_dir))
+    return ipc_dir
 
 
 # Named worker-thread prefixes the leak guard blames on the spawning test.

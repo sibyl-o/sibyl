@@ -764,11 +764,74 @@ class FirmCharacteristicsCalculator:
         # Beta (requires aligned market returns)
         has_market = len(market_returns) > 0
         if has_market:
-            # Align by taking the last min(n, len(market)) observations
-            m = market_returns.values.astype(float)
-            overlap = min(len(r), len(m))
-            r_aligned = r[-overlap:]
-            m_aligned = m[-overlap:]
+            # Align on the INDEX, never by position.
+            #
+            # The previous version took the last `min(len(r), len(m))` observations
+            # of each series. That is correct only while the two are the same
+            # length: one extra or missing row shifts every pair by a session, and
+            # daily equity returns have near-zero autocorrelation, so beta
+            # collapses toward zero. A live market exposure then reads as absent —
+            # the silencing direction, and invisible to drift monitors because
+            # training and serving share this same function.
+            #
+            # It was reachable. `equity_feature_assembly.py` coarsened a tz-aware
+            # `as_of` to a date STRING; session stamps sit at 04:00:00+00:00 (ET
+            # midnight in UTC) and the string parses to 00:00:00+00:00, so the
+            # market frame silently lost the as_of session that the ticker frame
+            # kept. On the checked-in AAPL/SPY parquet that moved beta from 1.2474
+            # to -0.0694 — AAPL reported as a slightly NEGATIVE-beta name.
+            #
+            # Both series carry a DatetimeIndex at every production call site, so
+            # the join is available. An empty intersection yields NaN below rather
+            # than a number computed from two unrelated periods: a fabricated
+            # verdict is worse than an absent one.
+            # The join is only an alignment if the labels ARE dates. On a
+            # RangeIndex it intersects integer positions and quietly takes the
+            # HEAD of the longer series where the old code took the tail — a
+            # different wrong answer, not a fix. Duplicate labels are worse:
+            # pandas joins many-to-many, so one double-sent bar silently
+            # double-weights that session instead of raising.
+            #
+            # Verified DatetimeIndex/unique/UTC on both sides through the real
+            # producer, so this guard is a contract, not a workaround.
+            #
+            # But it is a contract for TESTS AND NEW CALLERS — not a production
+            # alarm. Do not read the raise as "this cannot hide". Every existing
+            # path into `compute_gkx_features` wraps it in a blanket
+            # `except Exception`, with no intermediate handler, so in production
+            # these raises are swallowed exactly like any other failure:
+            #
+            #   model.py:819                    logger.debug(..., exc_info=True)
+            #   serving_features.py:84          logger.debug(...)
+            #   scripts/paper_equities.py:339   logger.debug(...)
+            #   equity_feature_assembly.py:946  logger.warning(..., exc_info=True)
+            #
+            # Only the last of those is above DEBUG, and only because this review
+            # promoted it — it was a bare `pass`. So the raise buys a loud
+            # failure in the test suite and for any future caller that does not
+            # blanket-catch; on the four live paths it buys a log line, and on
+            # three of them a quiet one.
+            #
+            # Same swallow, one more way in: `.align(join="inner")` raises
+            # TypeError ("Cannot join tz-naive with tz-aware DatetimeIndex") on a
+            # tz mismatch. Inside `compute_gkx_features` both indexes come from
+            # the same store so they agree, but `model.py` takes `prices` and
+            # `spy_prices` from two independent context keys, so a mismatch is
+            # representable and would land in the same DEBUG line.
+            for _name, _s in (("returns", returns), ("market_returns", market_returns)):
+                if not isinstance(_s.index, pd.DatetimeIndex):
+                    raise TypeError(
+                        f"risk_features requires a DatetimeIndex on {_name}; got "
+                        f"{type(_s.index).__name__}. Positional labels cannot align sessions."
+                    )
+                if not _s.index.is_unique:
+                    raise ValueError(
+                        f"risk_features cannot align {_name}: duplicate session labels "
+                        "would be joined many-to-many and silently re-weighted."
+                    )
+            r_s, m_s = returns.align(market_returns, join="inner")
+            r_aligned = r_s.values.astype(float)
+            m_aligned = m_s.values.astype(float)
 
             # Remove NaN pairs
             valid = ~(np.isnan(r_aligned) | np.isnan(m_aligned))
@@ -979,12 +1042,19 @@ def compute_gkx_features(
         fund_dict: Most-recent-as-of fundamentals dict (or ``None``).
         ticker: Ticker symbol.
         as_of: Evaluation date (``YYYY-MM-DD`` or anything ``compute_all``
-            accepts as ``as_of_date``).
+            accepts as ``as_of_date``). Used to cut ``spy_prices``: a date-only
+            value means "through the END of that session"; a value carrying a
+            time (tz-aware, or naive and then read in the price column's own
+            tz) cuts at that exact instant; anything that parses to ``NaT``
+            (``""``, ``None``, ``NaN``) means "no usable SPY history".
         spy_prices: Optional SPY OHLCV frame. Filtered to ``date <= as_of``
             and converted to a daily-return series for the beta /
             coskewness / downside-beta risk features. When ``None`` or too
-            short (≤20 rows), those 6 risk features come back NaN — exactly
-            as the trainer behaves when SPY history is thin.
+            short (≤20 rows), the 4 market-relative risk features (beta,
+            beta_squared, coskewness, downside_beta) come back NaN — exactly
+            as the trainer behaves when SPY history is thin. The other two
+            risk features (tail_risk, max_drawdown) need only the ticker's
+            own returns and are still computed.
         calc: Optional pre-built calculator (lets a batch caller reuse one
             instance across tickers). Defaults to a fresh
             ``FirmCharacteristicsCalculator()``.
@@ -1006,7 +1076,84 @@ def compute_gkx_features(
     # when there is enough history (>20 rows) for a stable beta estimate.
     spy_rets: pd.Series | None = None
     if spy_prices is not None and not spy_prices.empty:
-        spy_pit = spy_prices[spy_prices["date"] <= as_of].sort_values("date")
+        # A date-only `as_of` means "through the END of that session", not
+        # "before its stamp". Session stamps sit at 04:00:00+00:00 (ET midnight
+        # in UTC) while the string 'YYYY-MM-DD' parses to 00:00:00+00:00, so a
+        # naive `<=` silently excluded the as_of session from the MARKET frame
+        # while the ticker frame — filtered upstream with the tz-aware value —
+        # kept it. The date join in `risk_features` now prevents that mismatch
+        # from LAGGING the pairing; this stops it losing the observation at all.
+        _cut = pd.Timestamp(as_of)
+        _d = spy_prices["date"]
+        _col_tz = getattr(_d.dt, "tz", None)
+        if _cut is pd.NaT:
+            # `model.py` passes `str(as_of) if as_of is not None else ""` on the
+            # LIVE predict path, and `pd.Timestamp("")` is NaT (so are None and
+            # NaN). NaT.tzinfo is None, so a guard reading
+            # `_cut.tzinfo is None and _cut != _cut.normalize()` evaluates its
+            # right operand and NaT.normalize() raises AttributeError. The
+            # date-only/with-a-time split below asks `_cut != _cut.normalize()`
+            # for every naive cut, so testing NaT inside that chain is not enough
+            # — the guard has to precede the whole block.
+            #
+            # A raise here would not surface. Every caller wraps this in a blanket
+            # `except Exception`, so it silently trades "the 4 market-relative
+            # risk features are NaN" for "all 63 gkx features are absent" — ~28%
+            # of v7's trained importance, lost toward silence.
+            #
+            # An unusable cut means no usable SPY history, which is exactly what
+            # the plain `<= as_of` mask produced before this branch existed:
+            # all-False. Keep that. `len(spy_pit) > 20` is then False and
+            # `spy_rets` stays None, so the 4 market-relative risk features come
+            # back NaN and every other gkx feature is still computed.
+            spy_pit = spy_prices.iloc[0:0]
+        else:
+            # Four cases, in the order they must be tested. Only the third is new;
+            # the other three reproduce what this code already did.
+            if _cut.tzinfo is not None:
+                # TZ-AWARE — an unambiguous instant. Compare at it.
+                _mask = _d <= _cut
+            elif _cut != _cut.normalize():
+                # NAIVE, CARRYING A TIME. Localize to the price column's OWN tz
+                # and compare at that instant — which is exactly what pandas was
+                # already doing implicitly, made explicit. Measured on the pinned
+                # pandas 2.3.3, against a datetime64[ns, UTC] column whose session
+                # stamps sit at 04:00:00+00:00:
+                #
+                #   <= "2024-03-08"        -> kept 7, last 03-07 04:00 UTC
+                #                             (the real bug the next branch fixes)
+                #   <= "2024-03-08 13:45"  -> kept 8, last 03-08 04:00 UTC
+                #   <= "2024-03-08 02:00"  -> kept 7 (session stamp is later)
+                #
+                # Do NOT .normalize() this: widening a 02:00 cut to the whole
+                # 03-08 session admits the 04:00 bar, which is lookahead on a
+                # shared train/serve path. The exact instant is the strictly
+                # earlier cut, so there is nothing to look ahead at.
+                #
+                # An earlier round REFUSED this input with ValueError. That was
+                # wrong in the silencing direction: all four production callers
+                # wrap this function in a blanket `except Exception`, so the raise
+                # would not have surfaced — it would have traded "the 4 market-
+                # relative risk features are NaN" for "all 63 gkx features are
+                # absent", ~28% of v7's trained importance, at DEBUG. And the
+                # input is REACHABLE: `plugin.get_prediction_context` copies
+                # caller-supplied `metadata.extra["as_of"]` into the context
+                # verbatim, and `model._extract_features` then passes
+                # `str(as_of)` — a backtest handing it a naive `datetime` yields
+                # exactly "2024-03-08 13:45:00". (The plugin's OWN default is
+                # `datetime.now(UTC)`, tz-aware, and takes the first branch.)
+                _mask = _d <= (_cut.tz_localize(_col_tz) if _col_tz is not None else _cut)
+            elif _col_tz is not None:
+                # DATE-ONLY against a tz-aware column — "through the END of that
+                # session". This is the branch that fixes the lost as_of session.
+                _mask = _d.dt.tz_convert("UTC").dt.normalize() <= _cut.normalize().tz_localize(
+                    "UTC"
+                )
+            else:
+                # DATE-ONLY against a naive column. Unchanged, and unexercised in
+                # production (the price store emits tz-aware stamps on both sides).
+                _mask = _d <= _cut
+            spy_pit = spy_prices[_mask].sort_values("date")
         if len(spy_pit) > 20:
             spy_rets = spy_pit.set_index("date")["close"].pct_change().dropna()
 

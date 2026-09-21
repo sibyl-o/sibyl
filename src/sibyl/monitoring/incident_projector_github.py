@@ -5,9 +5,11 @@ create a GitHub issue for an incident — no other code calls
 ``GitHubClient.create_issue``. It makes issue creation idempotent across
 crashes (a create-then-store-write-crash must not create a duplicate on the
 next call) via adopt-by-marker, and routes D4 reopen semantics: a recurrence
-of a signature whose prior incident was auto-resolved reopens that same
-issue; a recurrence of a signature the operator deliberately closed gets a
-NEW issue that links back (never overriding the operator's close).
+of a signature whose prior incident was closed reopens that same issue rather
+than filing a duplicate. Which close reasons reopen, and why that is no longer
+just ``auto_resolved``, is `_REOPEN_COMMENTS`. A create still happens when
+there is no prior issue at all, or when the reopen itself fails — that issue
+links back with ``Relates to #N``.
 """
 
 from __future__ import annotations
@@ -108,6 +110,73 @@ def _issue_body_context(inc: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+# ── D4 reopen policy: which close reasons a recurrence reopens ──────────
+#
+# Locked D4 (spec 2026-07-25-incident-p1b-github-projection-design §3 D) reopened
+# only on `auto_resolved` and minted a NEW issue linked `Relates to #N` for
+# every other close. Measured 2026-09-16 on the live PG, that inverted the
+# intent: of 248 closed incidents carrying a GitHub issue, 11 were
+# auto_resolved, 116 operator_resolved and 59 ttl_expired, and the recurrence
+# of a closed signature minted a NEW issue 72 times — 28 of them after an
+# operator_resolved close, 18 after a ttl_expired one. Operator diligence
+# GENERATED backlog: closing the issue was the act that guaranteed the next
+# occurrence arrived as a new number with no history.
+#
+# The alternative considered was a rate limit (suppress the create for N days
+# after a close). Rejected on two counts. It does not BOUND the series — it
+# only slows it, so the same signature still accumulates issues forever — and
+# during the cooldown the incident is invisible on GitHub, which trades a
+# backlog problem for a silence problem on a page-worthy fault. Reopening
+# bounds the series by construction: one issue per signature, for good.
+#
+# `operator_resolved` reopening is not an override of the operator's judgment.
+# Today's behaviour does not honour that close either — the condition comes
+# back as a NEW issue, one they must triage again with none of the history
+# attached. The change is only about WHERE the recurrence lands. The close
+# itself survives in the issue timeline, and the comment below names it.
+#
+# `ttl_expired` is the weaker claim of the two and reopens for the same reason:
+# a TTL close explicitly means "no recovery was ever observed, we stopped
+# waiting" (migration 059 made it a distinct reason from auto_resolved for
+# exactly this), so a recurrence is the same incident resuming, not a new one.
+#
+# `superseded` deliberately does NOT reopen: `run_supersede_sweep` closes an
+# incident because a NEWER one of the same family strictly contains it, so the
+# successor is live and reopening the subset would duplicate it.
+#
+# KNOWN GAP, deliberately not closed here (panel, 2026-09-16). A reopen does not
+# refresh the issue's TITLE or `sev/` LABELS — a create did, because it wrote
+# them fresh — so a recurrence at a higher severity lands on an issue still
+# labelled from its first filing, invisible to a `label:sev/critical` filter.
+# The comment states the current severity so the escalation is on the issue;
+# re-labelling needs `add_label` on the client Protocol plus a decision about
+# REMOVING the stale label, which is a change of its own.
+#
+# The other KNOWN GAP: there is no sticky close. An operator who wants a
+# signature to stay closed has no `wontfix` today — but they had none before
+# this change either (the recurrence simply arrived as a new NUMBER), so this
+# removes nothing that existed. A fifth `close_reason` excluded from this table,
+# set from the Slack action handler, is the shape that would add one.
+#
+# Every entry is safe under the "pure or idempotent-only above the create gate"
+# invariant: `GitHubClient.reopen` short-circuits an already-open issue to
+# success (`_run_idempotent_or_retry`), and the first success stamps
+# `gh_issue_number`, so the next call returns at the top of `ensure_issue`.
+_REOPEN_COMMENTS: dict[str, str] = {
+    "auto_resolved": "Recurred after auto-resolve.",
+    "operator_resolved": (
+        "Recurred after this issue was closed by hand. Reopening the existing "
+        "issue rather than filing a new one — the incident signature is "
+        "unchanged, so a new issue would be a duplicate with none of this "
+        "history. Your close is preserved in the timeline above."
+    ),
+    "ttl_expired": (
+        "Recurred after a TTL close. The TTL close meant only that no recovery "
+        "event was ever observed, so this is the same incident resuming."
+    ),
+}
+
+
 def ensure_issue(
     client: _GitHubClientLike,
     store: _IncidentStoreLike,
@@ -119,11 +188,11 @@ def ensure_issue(
 ) -> int | None:
     """Idempotently ensure a GitHub issue exists for ``incident_id``.
 
-    Order: return-existing -> adopt-by-marker -> D4 (reopen-first on
-    auto_resolved / relates-to on operator_resolved) -> create. Best-effort:
-    failures during reopen/create are caught and result in ``None`` (leaving
-    ``gh_issue_number`` NULL so the next call retries — dedup-safe via the
-    adopt-by-marker step).
+    Order: return-existing -> adopt-by-marker -> D4 (reopen the prior issue for
+    every close reason in ``_REOPEN_COMMENTS``; relates-to only when that reopen
+    fails) -> create. Best-effort: failures during reopen/create are caught and
+    result in ``None`` (leaving ``gh_issue_number`` NULL so the next call
+    retries — dedup-safe via the adopt-by-marker step).
 
     ``allow_create`` defaults to ``False`` (fail-closed): unless the caller
     explicitly opts in, this function never reaches the create block, no
@@ -156,9 +225,35 @@ def ensure_issue(
     prior = store.most_recent_closed(signature_hash)
     if prior is not None and prior["gh_issue_number"] is not None:
         prior_number = int(prior["gh_issue_number"])
-        if prior["close_reason"] == "auto_resolved":
+        # The trail is unconditional; only the REOPEN is a policy verdict. A
+        # prior issue that is not reopened still gets linked, so a close reason
+        # outside this table (a future sweep's, or a legacy NULL) cannot quietly
+        # reinstate the unlinked duplicate series this change exists to end.
+        relates = prior_number
+        reopen_comment = _REOPEN_COMMENTS.get(prior["close_reason"])
+        if reopen_comment is None:
+            # Says what was DECIDED, not what will happen — the create below is
+            # still gated on `allow_create`, so this call may link nothing.
+            logger.info(
+                "ensure_issue: close_reason %r has no reopen policy for incident "
+                "%s; #%s will be linked rather than reopened if an issue is created",
+                prior["close_reason"],
+                incident_id,
+                prior_number,
+            )
+        else:
+            # A CREATE writes the current severity into the new issue's LABELS
+            # and the current values into its BODY (#1721). A reopen updates
+            # neither — the labels were set when the issue was first filed — so
+            # the comment has to carry both, or replacing the create with a
+            # reopen loses information the create had. `inc` is already in
+            # hand, so this is free.
+            reopen_comment += f"\n\nCurrent severity: **{inc['severity']}**."
+            observed = _observed_values(inc)
+            if observed:
+                reopen_comment += "\n\n### Observed values (current)\n\n" + _fenced(observed)
             try:
-                client.reopen(prior_number, "Recurred after auto-resolve.")
+                client.reopen(prior_number, redactor(reopen_comment))
             except GitHubError:
                 logger.warning(
                     "ensure_issue: reopen of #%s failed, falling through to create",
@@ -169,8 +264,6 @@ def ensure_issue(
                 store.set_gh_issue_number(incident_id, prior_number)
                 store.increment_reopen_count(incident_id)
                 return prior_number
-        elif prior["close_reason"] == "operator_resolved":
-            relates = prior_number
 
     if not allow_create:
         return None

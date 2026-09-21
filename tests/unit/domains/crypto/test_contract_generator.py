@@ -11,16 +11,29 @@ class TestGeneratePaperContracts:
         contracts = generate_paper_contracts({"BTC": 97000.0})
         assert len(contracts) > 0
 
-    def test_all_parseable(self):
-        """Every generated ticker must be parseable by CryptoContractParser."""
+    def test_labels_are_parseable(self):
+        """Every generated ticker yields the ticker-string facts."""
         parser = CryptoContractParser()
         contracts = generate_paper_contracts({"BTC": 97000.0, "ETH": 2650.0})
+        assert contracts
         for cid in contracts:
             assert parser.can_handle(cid), f"Parser can't handle {cid}"
-            meta = parser.parse(cid)
-            assert meta is not None, f"Parser returned None for {cid}"
-            assert meta.domain == "crypto"
-            assert meta.extra["asset"] in ("BTC", "ETH")
+            fields = parser.parse_expiry_fields(cid)
+            assert fields is not None, f"Parser returned None for {cid}"
+            assert fields["asset"] in ("BTC", "ETH")
+
+    def test_no_generated_ticker_is_tradeable(self):
+        """These tickers are SYNTHETIC — no venue ever issued them.
+
+        Since #2283 the parser will not hand out a directional metadata object
+        for one, so nothing downstream can price it. This is the fallback path
+        going visibly empty instead of trading a guessed direction (the
+        production path uses ``bracket_scan``, which carries real geometry).
+        """
+        parser = CryptoContractParser()
+        contracts = generate_paper_contracts({"BTC": 97000.0, "ETH": 2650.0})
+        assert contracts
+        assert all(parser.parse(cid) is None for cid in contracts)
 
     def test_both_directions(self):
         """Should generate both T (above) and B (below) contracts."""
@@ -37,9 +50,9 @@ class TestGeneratePaperContracts:
         contracts = generate_paper_contracts({"BTC": spot})
         strikes = []
         for cid in contracts:
-            meta = parser.parse(cid)
-            if meta and "strike" in meta.extra:
-                strikes.append(meta.extra["strike"])
+            fields = parser.parse_expiry_fields(cid)
+            assert fields is not None and "strike" in fields
+            strikes.append(fields["strike"])
         assert any(s > spot for s in strikes), "No strikes above spot"
         assert any(s < spot for s in strikes), "No strikes below spot"
 
@@ -49,9 +62,9 @@ class TestGeneratePaperContracts:
         contracts = generate_paper_contracts({"BTC": 97000.0}, expiry_days=[1, 30])
         days_seen = set()
         for cid in contracts:
-            meta = parser.parse(cid)
-            if meta and "expiry_day" in meta.extra:
-                days_seen.add(meta.extra["expiry_day"])
+            fields = parser.parse_expiry_fields(cid)
+            assert fields is not None and "expiry_day" in fields
+            days_seen.add(fields["expiry_day"])
         # Should have at least 2 different expiry days
         assert len(days_seen) >= 2
 
@@ -71,21 +84,23 @@ class TestGeneratePaperContracts:
         """BTC strikes should be rounded to nearest 500."""
         parser = CryptoContractParser()
         contracts = generate_paper_contracts({"BTC": 97123.0}, expiry_days=[3])
+        assert contracts
         for cid in contracts:
-            meta = parser.parse(cid)
-            if meta and "strike" in meta.extra:
-                strike = meta.extra["strike"]
-                assert strike % 500 == 0, f"BTC strike {strike} not rounded to 500"
+            fields = parser.parse_expiry_fields(cid)
+            assert fields is not None and "strike" in fields
+            strike = fields["strike"]
+            assert strike % 500 == 0, f"BTC strike {strike} not rounded to 500"
 
     def test_eth_strike_rounding(self):
         """ETH strikes should be rounded to nearest 10."""
         parser = CryptoContractParser()
         contracts = generate_paper_contracts({"ETH": 2647.0}, expiry_days=[3])
+        assert contracts
         for cid in contracts:
-            meta = parser.parse(cid)
-            if meta and "strike" in meta.extra:
-                strike = meta.extra["strike"]
-                assert strike % 10 == 0, f"ETH strike {strike} not rounded to 10"
+            fields = parser.parse_expiry_fields(cid)
+            assert fields is not None and "strike" in fields
+            strike = fields["strike"]
+            assert strike % 10 == 0, f"ETH strike {strike} not rounded to 10"
 
     def test_empty_spot_prices(self):
         contracts = generate_paper_contracts({})

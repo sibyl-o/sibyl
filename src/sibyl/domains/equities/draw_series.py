@@ -16,11 +16,18 @@ append-only.
 
 So the contract lives here and the script is a CLI over it.
 
-IMPORT WEIGHT. This module is pure stdlib. Importing it does pull
-`sibyl.domains.equities.__init__` (~0.4s, pandas) which a metadata reader does
-not need — the original script avoided that deliberately. That cost is accepted:
-a slow import is recoverable, a drifted identity hash in an append-only safety
-input is not. Nothing here imports the trainer, so there is no cycle.
+IMPORT WEIGHT. This module is stdlib plus `sibyl.build`, which is itself pure
+stdlib and deliberately does no eager subprocess at import. Importing this module
+does pull `sibyl.domains.equities.__init__` (~0.4s, pandas) which a metadata
+reader does not need — the original script avoided that deliberately. That cost
+is accepted: a slow import is recoverable, a drifted identity hash in an
+append-only safety input is not. Nothing here imports the trainer, so there is no
+cycle.
+
+CODE IDENTITY IS RECORDED, NEVER HASHED. See :data:`CODE_BUILD_FIELD`. A row says
+which build computed it so a reader can SEGMENT on feature-code regime; the value
+is deliberately outside `draw_id`/`replicate_group`, because a provenance stamp
+inside an identity digest expires the reference on every deploy.
 
 WHAT IS DELIBERATELY DUPLICATED. `CURRENT_BASIS` restates
 `trainer.SAMPLING_BASIS` rather than importing it, because importing the trainer
@@ -37,12 +44,14 @@ import logging
 import math
 import os
 import socket
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from sibyl.build import build_sha_pinned
 
 CURRENT_BASIS = "shared_calendar_cross_section"
 
@@ -120,6 +129,15 @@ IDENTITY_FIELDS: tuple[str, ...] = (
     # degenerate VS-10 case where Boruta keeps zero meta columns, in which the
     # two arms are the same model and produce identical numbers.
     "use_meta_features",
+    # DO NOT ADD `code_build_sha` HERE. It is a recorded provenance field, not a
+    # component of identity, and the difference is load-bearing — see
+    # CODE_BUILD_FIELD. A build stamp inside an identity digest forks the
+    # replicate groups on every deploy, so the series can never accumulate and a
+    # reference measurement expires the moment anything merges. This repo has
+    # already paid for that lesson once (`instrument_sha` folded into an A9
+    # corpus-row digest: a merge landing 1h56m into a 7.4-hour baseline
+    # invalidated it with zero draws moved). Pinned by
+    # `test_identity_is_unchanged_by_a_differing_build_sha`.
 )
 
 #: Provenance/config fields read from the metadata ROOT. Absence is recorded.
@@ -169,6 +187,115 @@ _ON_BASIS_FIELDS: tuple[str, ...] = (
     "gate_bar_rank_ic",
     "gate_bar_rank_ic_ir",
 )
+
+
+# ---------------------------------------------------------------------------
+# Code identity — WHICH FEATURE-CODE REGIME COMPUTED THIS DRAW
+# ---------------------------------------------------------------------------
+
+#: The row field naming the git sha of the code that computed this draw.
+#:
+#: WHY. `basis` says how the metric was SAMPLED; nothing said what the FEATURES
+#: were. PR #2115 changes gkx market-relative feature values — a naive `as_of`
+#: carrying a time now resolves to an exact-instant cut instead of being refused,
+#: so `beta`, `beta_squared`, `coskewness` and `downside_beta` get a populated SPY
+#: block where they previously got an empty one. Draws computed either side of
+#: that merge are two different measurement processes, and pooling them into one
+#: `sd` is exactly what this series exists to prevent: the consuming decision
+#: (TODOS VS-20) derives a halt floor as `reference - k*sd`, the revalidation
+#: gate's next fire is 2026-10-01, and NARROW is the dangerous direction.
+#:
+#: WHY IT IS NOT IN :data:`IDENTITY_FIELDS`. A stamp folded into an identity
+#: digest forks the identity on every deploy — every merge would mint fresh
+#: `replicate_group`s, the collapse would stop collapsing, and an append-only
+#: series would never accumulate. Recorded beside `basis`, segmented on by a
+#: reader; never hashed.
+#:
+#: NAMED `code_build_sha`, NOT `build_sha`, because the row already carries
+#: `content_sha256` (the hash of the artifact's metadata BYTES). The two answer
+#: different questions and a reader must not confuse them. The artifact's own
+#: metadata key stays `build_sha`, matching `execution/options_trade_log.py`'s
+#: ledger field — that is the producer describing itself, in the repo's existing
+#: vocabulary.
+CODE_BUILD_FIELD = "code_build_sha"
+
+#: Where :data:`CODE_BUILD_FIELD` came from — the caveat travels with the value,
+#: the same discipline `sibyl.build.build_provenance` applies.
+CODE_BUILD_SOURCE_FIELD = "code_build_sha_source"
+
+#: The artifact stated it in its own ``metadata.json``. The strongest form: it
+#: survives archiving and re-harvest, and it is the PRODUCER's claim about
+#: itself rather than a bystander's inference.
+CODE_BUILD_SOURCE_ARTIFACT = "artifact_metadata"
+
+#: The exec-pinned env of the process appending the row. Admissible ONLY on the
+#: live path, where the writer IS the producer (the trainer appends its own row
+#: at the end of its own run). The harvester must never supply this: its build is
+#: the build of a *reader*, walking artifacts that may be months old, and
+#: recording it would be precisely the default-bucket lie this series refuses.
+CODE_BUILD_SOURCE_WRITER_ENV = "live_writer_env"
+
+#: A row written BEFORE this field existed — the key is absent entirely. The ~8
+#: rows already banked on gmk are all of these. Distinct from
+#: :data:`CODE_REGIME_UNKNOWN`: "nobody was asking" is not "we asked and could
+#: not tell".
+CODE_REGIME_UNSTAMPED = "unstamped_legacy"
+
+#: The field is present and null: the build was ASKED FOR and was unavailable.
+#: Never silently replaced by the reader's or writer's current build — this repo
+#: carries 1.1M `alpha_event_ledger.regime_id` rows of a literal `1` because a
+#: missing signal became a default bucket, and that is not repeated here.
+CODE_REGIME_UNKNOWN = "unknown"
+
+
+def resolve_code_build(
+    doc: Mapping[str, Any], *, writer_env_sha: str | None
+) -> tuple[str | None, str | None]:
+    """Return ``(sha, source)`` for the code that COMPUTED this artifact.
+
+    ARTIFACT FIRST. The artifact's own ``build_sha`` is the producer's statement
+    about itself and is the only thing that stays true after the run ends, so it
+    wins over the appending process's env. That also keeps a live row and a later
+    harvest of the same artifact from disagreeing about the regime.
+
+    ``writer_env_sha`` is expected to be :func:`sibyl.build.build_sha_pinned` —
+    the ENV-ONLY resolver — and never :func:`sibyl.build.build_sha`. The display
+    variant falls back to the deploy stamp file and to ``git rev-parse HEAD``,
+    both of which describe THE CHECKOUT rather than the running process: a
+    long-lived process still on build A would start reporting B the instant a
+    deploy rewrote the stamp underneath it. For a measurement that feeds a
+    pre-registered decision that is an over-claim in the flattering direction,
+    so the pinned variant is the only admissible one here.
+
+    ``(None, None)`` means unknown, and unknown is recorded as unknown.
+    """
+    stated = doc.get("build_sha")
+    if isinstance(stated, str) and stated.strip():
+        return stated.strip(), CODE_BUILD_SOURCE_ARTIFACT
+    if writer_env_sha and writer_env_sha.strip():
+        return writer_env_sha.strip(), CODE_BUILD_SOURCE_WRITER_ENV
+    return None, None
+
+
+def code_regime_of(row: Mapping[str, Any]) -> str:
+    """Which feature-code regime a series row belongs to — for SEGMENTING.
+
+    Returns the build sha, :data:`CODE_REGIME_UNKNOWN`, or
+    :data:`CODE_REGIME_UNSTAMPED`. The three are deliberately distinguishable and
+    none of them is ever the caller's own build: a legacy row, a row whose
+    producer could not name its build, and a row from build X are three different
+    facts, and collapsing any two of them re-creates the pooling this field
+    exists to expose.
+
+    Total on any mapping, including a legacy row that lacks the key — the series
+    is append-only and the existing rows are never rewritten.
+    """
+    if CODE_BUILD_FIELD not in row:
+        return CODE_REGIME_UNSTAMPED
+    sha = row.get(CODE_BUILD_FIELD)
+    if not isinstance(sha, str) or not sha.strip():
+        return CODE_REGIME_UNKNOWN
+    return sha.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -434,8 +561,17 @@ def validate_metric(value: Any) -> str | None:
     return None
 
 
-def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
-    """Read one ``metadata.json`` and either admit it or skip it with a reason."""
+def read_artifact(
+    metadata_path: Path, *, source_root: Path, writer_env_sha: str | None = None
+) -> Draw | Skip:
+    """Read one ``metadata.json`` and either admit it or skip it with a reason.
+
+    ``writer_env_sha`` is the exec-pinned build of the process appending the row,
+    and defaults to ``None`` so that the HARVESTER — the caller that walks
+    artifacts it did not write — cannot accidentally stamp its own build onto
+    somebody else's measurement. Only :func:`append_live_row` passes it, because
+    only there is the writer the producer.
+    """
     try:
         rel = str(metadata_path.relative_to(source_root))
     except ValueError:  # pragma: no cover - defensive
@@ -587,6 +723,19 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
 
     values: dict[str, Any] = {"basis": metrics.get("basis"), "measurement_kind": kind}
     absent: list[str] = []
+
+    # BESIDE `basis`, NOT INSIDE THE IDENTITY. `basis` says how the metric was
+    # sampled; this says which code computed the features it was sampled from.
+    # A reader segments on it; `draw_id_for`/`replicate_group_for` never see it.
+    code_sha, code_sha_source = resolve_code_build(doc, writer_env_sha=writer_env_sha)
+    values[CODE_BUILD_FIELD] = code_sha
+    values[CODE_BUILD_SOURCE_FIELD] = code_sha_source
+    if code_sha is None:
+        # Named in `absent_fields` like every other honest gap, so a reader can
+        # tell "asked, unavailable" from "stated". A row from before the field
+        # existed carries neither the key nor this name — three states, see
+        # `code_regime_of`.
+        absent.append(CODE_BUILD_FIELD)
 
     for key in _METRIC_FIELDS:
         if key in metrics and metrics[key] is not None:
@@ -1002,7 +1151,17 @@ def append_live_row(
             )
             return None
 
-        outcome = read_artifact(metadata_path, source_root=metadata_path.parent.parent)
+        # THE WRITER IS THE PRODUCER HERE, and only here: this runs inside the
+        # training process that just wrote the artifact, so its exec-pinned build
+        # IS the build that computed the features. `build_sha_pinned` (env only),
+        # never `build_sha` — see `resolve_code_build`. If the artifact already
+        # states its own `build_sha` that wins, and if neither exists the row
+        # records unknown rather than inventing one.
+        outcome = read_artifact(
+            metadata_path,
+            source_root=metadata_path.parent.parent,
+            writer_env_sha=build_sha_pinned(),
+        )
         stamped = (now or datetime.now(UTC)).isoformat()
         host = source_host or socket.gethostname()
         src_root = str(metadata_path.parent.parent)

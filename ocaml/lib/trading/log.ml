@@ -135,10 +135,21 @@ let log_pnl (t : t) ~(realized_cents : int) ~(unrealized_cents : int)
          ; "equity_cents", `Int equity_cents
          ])
 
-(** Log a cycle result. *)
+(** Log a cycle result.
+
+    Always Info.  This event is the ONLY carrier of [signals_generated] and
+    [orders_placed], and it used to demote itself to Debug whenever [errors]
+    was empty — so a HEALTHY engine said nothing at all about what it did.  The
+    sibyl-dx-paper cycle events were visible for 46 days only because a
+    pre-flight kill latch kept putting a string in [errors]; clearing the latch
+    deleted the only evidence, and the next 199 cycles produced zero decision
+    telemetry while the engine placed zero orders (#2249).  A quiet cycle is
+    exactly the one worth recording — it is indistinguishable from a dead one
+    otherwise.  [errors] is still in the payload, so a consumer that wants only
+    the failures filters on it. *)
 let log_cycle (t : t) ~(cycle : int) ~(signals : int) ~(orders : int)
     ~(errors : string list) ~(net_delta : float) =
-  let level = if List.is_empty errors then Debug else Info in
+  let level = Info in
   if should_log t level then
     write_json t
       (`Assoc
