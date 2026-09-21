@@ -44,7 +44,18 @@ that is occasionally formatted oddly. ``'Milwaukee'`` is not a malformed float, 
 stripping separators unconditionally would be the wrong repair: it would manufacture a
 number the venue never published. Empty and NULL mean "not settled / unknown" and must
 never become ``0.0`` — a silent zero is a wrong settlement value, which is the defect
-class this repo cares about most.
+class this repo cares about most. Both halves of that sentence are exercised: the empty
+string is a measured corpus row, and JSON ``null`` is one of the synthetic non-string
+scalars below, where the scalar drops to ``None`` and never to a number.
+
+ACCEPT CASES AND REJECT CASES
+-----------------------------
+The corpus-driven tests are all ACCEPT cases: they assert that a strange string is
+kept, that it is not an anomaly, and that the verdict survives. An accept case can
+only fail when behaviour moves in one direction, so seventeen of them still leave
+``scalar_anomaly = None`` and ``is_usable = True`` indistinguishable from the real
+implementations. The REJECT cases further down exist for the other direction, and
+each one is there because a specific mutation survived without it.
 """
 
 from __future__ import annotations
@@ -157,6 +168,154 @@ def test_a_strange_scalar_never_destroys_the_verdict() -> None:
         assert determination.venue_result == market["result"]
 
 
+# ---------------------------------------------------------------------------
+# REJECT CASES
+#
+# Everything above is an ACCEPT case, and an accept case only fails when
+# behaviour moves in ONE direction. Seventeen rows assert ``scalar_anomaly is
+# None`` and four assert ``is_usable``; hardcoding either side — ``scalar_anomaly
+# = None``, ``is_usable = True`` — passes every one of them. That is the
+# same-answer-under-both-rules shape, and it is the second time in two days it has
+# reached a PR of mine.
+#
+# Six review legs reached for this gap and all six mis-read the mechanism: they
+# took ``scalar_anomaly`` to mean "the scalar does not parse as a number", so they
+# asked for the assertions above to be WEAKENED. The source says otherwise — it
+# fires on a non-string TYPE (``_transcribe``), and a strange string is not one,
+# so those assertions are the contract and stay. The gap they were circling is
+# real even though the diagnosis was not: the FIRING direction is never exercised.
+#
+# These bodies are synthetic and live here rather than in the corpus deliberately.
+# The corpus claims to be measured venue bytes; an invented row inside it would
+# make that claim false, and that claim is the whole reason the corpus is worth
+# keeping once these markets rotate out of the venue.
+# ---------------------------------------------------------------------------
+
+
+def _synthetic_body(**overrides: object) -> dict:
+    """A well-formed venue body with named fields replaced. SYNTHETIC, not measured."""
+    market: dict[str, object] = {
+        "ticker": "KXBTC15M-26SEP011630-30",
+        "result": "no",
+        "status": "finalized",
+        "expiration_value": "86056.89",
+        "close_time": "2026-09-01T20:30:00Z",
+        "settlement_ts": "2026-09-01T20:30:08Z",
+    }
+    market.update(overrides)
+    return {"market": market}
+
+
+@pytest.mark.parametrize(
+    "scalar",
+    [77583.15, 0, None, True, ["86056.89"], {"value": "86056.89"}],
+    ids=["json-number", "zero", "json-null", "bool", "list", "object"],
+)
+def test_a_non_string_scalar_is_an_anomaly_that_still_keeps_the_verdict(
+    scalar: object,
+) -> None:
+    """The firing direction of ``scalar_anomaly`` — and a regression tripwire.
+
+    This is not hypothetical. Measured on this code on 2026-09-20, a body carrying
+    ``result='no'``, ``status='finalized'`` and ``expiration_value=77583.15`` (a
+    JSON number) transcribed the verdict perfectly and returned ``is_usable=False``,
+    while the SAME field merely ABSENT returned ``is_usable=True`` — a type change
+    treated as a worse signal than absence. That is fixed; nothing in this file
+    would have caught it coming back.
+
+    The scalar is an OBSERVATION key, so a type error is reported and dropped, never
+    fatal: the anomaly is set, the scalar is dropped to ``None``, and the venue's
+    genuine verdict survives.
+    """
+    determination = fetch_determination(
+        _Client(_synthetic_body(expiration_value=scalar)),
+        "KXBTC15M-26SEP011630-30",
+        throttle_s=0.0,
+    )
+
+    assert determination.scalar_anomaly is not None, (
+        "a non-string scalar must set scalar_anomaly; if this passes with it "
+        "hardcoded to None, every assertion in this file is vacuous"
+    )
+    assert determination.venue_expiration_value is None
+    assert determination.is_usable, (
+        "a type error in an OBSERVATION key must not discard the verdict"
+    )
+    assert determination.venue_result == "no"
+
+
+def test_a_non_string_status_destroys_usability() -> None:
+    """The firing direction of ``is_usable``.
+
+    ``status`` is the only key in ``USABILITY_KEYS`` with no independent backstop —
+    a non-string ``ticker`` already dies via ``attachment`` and a non-string
+    ``result`` via ``bool(venue_result)``, so ``status`` is the one place where
+    routing is the sole thing standing between a garbled body and a capture that
+    looks clean. It is therefore the case that distinguishes real routing from
+    ``is_usable = True``.
+    """
+    determination = fetch_determination(
+        _Client(_synthetic_body(status=42)), "KXBTC15M-26SEP011630-30", throttle_s=0.0
+    )
+
+    assert not determination.is_usable
+    assert determination.fetch_error is not None
+
+
+def test_surrounding_whitespace_survives_byte_identical() -> None:
+    """``.strip()`` is the mutation the measured corpus cannot kill.
+
+    No captured value carries padding, so "byte-identical" is asserted seventeen
+    times only over values that are invariant under ``.strip()``. The venue has not
+    sent a padded scalar; the claim in this module's docstring is nonetheless that
+    bytes are preserved, and this is what makes that claim falsifiable rather than
+    lucky.
+    """
+    determination = fetch_determination(
+        _Client(_synthetic_body(expiration_value="  86056.89  ")),
+        "KXBTC15M-26SEP011630-30",
+        throttle_s=0.0,
+    )
+
+    assert determination.venue_expiration_value == "  86056.89  "
+
+
+def test_the_listing_parser_floats_the_strikes_it_refuses_to_float_the_scalar() -> None:
+    """The CONTRAST this module claims, asserted instead of narrated.
+
+    ``test_the_listing_parser_passes_the_venue_string_through`` argues passthrough is
+    a decision by pointing at ``floor_strike``/``cap_strike`` going through
+    ``_opt_float`` in the same return dict — but no test read a strike, so dropping
+    ``_opt_float`` from both strikes left the whole file green while making the
+    stated contrast false. Prose cannot fail; this can.
+    """
+    parsed = parse_market_listing(
+        {
+            "ticker": "KXBTC15M-26SEP011630-30",
+            "event_ticker": "KXBTC15M-26SEP011630",
+            "status": "finalized",
+            "result": "no",
+            "expiration_value": "77,362.10",
+            # Both strikes are ints, deliberately. An earlier revision passed
+            # ``cap_strike=113000.5``; dropping ``_opt_float`` from that strike then
+            # returned the identical float and the assertion below could not tell the
+            # two rules apart — the mutation survived while looking covered. Only a
+            # value that is NOT already a float makes the coercion load-bearing.
+            "floor_strike": 112000,
+            "cap_strike": 113000,
+            "close_time": "2026-09-01T20:30:00Z",
+        }
+    )
+
+    assert parsed["floor_strike"] == 112000.0
+    assert isinstance(parsed["floor_strike"], float)
+    assert parsed["cap_strike"] == 113000.0
+    assert isinstance(parsed["cap_strike"], float)
+    # Same dict, same call, opposite policy.
+    assert parsed["expiration_value"] == "77,362.10"
+    assert isinstance(parsed["expiration_value"], str)
+
+
 def test_the_corpus_still_models_the_source() -> None:
     """Fixture-integrity guard: the corpus must keep the shapes that hurt.
 
@@ -170,16 +329,33 @@ def test_the_corpus_still_models_the_source() -> None:
     assert any(v == "" for v in values), "lost: the unsettled empty string"
     assert any(v.replace("_", "").isalpha() for v in values), "lost: word-valued rows"
 
-    unparseable = [v for v in values if not _parses_as_float(v)]
-    assert len(unparseable) >= 8, (
-        "the corpus no longer carries enough float()-rejecting venue values to be "
-        f"evidence of anything; got {len(unparseable)}: {unparseable}"
-    )
+    # The EXACT multiset, not a floor. An earlier revision asserted
+    # ``len(unparseable) >= 8``, and three review legs independently named what that
+    # buys: nothing against dilution (adding twenty clean rows keeps it green) and
+    # nothing precise against deletion (any three of these could go). Pinning the
+    # values themselves makes a removed shape name itself in the diff.
+    assert sorted(v for v in values if not _parses_as_float(v)) == [
+        "",
+        "2,418.78",
+        "2,427.94",
+        "3.75%",
+        "4.00%",
+        "77,362.10",
+        "79,604.96",
+        "Milwaukee",
+        "Minnesota",
+        "San Diego",
+        "passing_yards",
+    ]
 
 
-def _parses_as_float(value: str) -> bool:
+def _parses_as_float(value: object) -> bool:
+    # ``TypeError`` as well as ``ValueError``: ``float(None)`` raises the former, and a
+    # JSON ``null`` scalar is a shape the venue can send (see the non-string tests
+    # below). Catching only ``ValueError`` would turn a corpus addition into a crash
+    # inside the guard that exists to make corpus additions safe.
     try:
-        float(value)
-    except ValueError:
+        float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
         return False
     return True

@@ -2,7 +2,9 @@
   "_provenance": {
     "captured_at_utc": "2026-09-21T19:14:46Z",
     "endpoint": "https://api.elections.kalshi.com/trade-api/v2 (unauthenticated GET, HTTP 200)",
-    "note": "Measured venue bytes, not invented. Kalshi rotates settled markets out after ~2-3 months, so the comma-bearing rows below are unreachable from the live API some weeks after this capture: this file IS the archive."
+    "note": "Measured venue bytes, not invented. Kalshi rotates settled markets out after ~2-3 months, so the comma-bearing rows below are unreachable from the live API some weeks after this capture: this file IS the archive.",
+    "time_basis": "Ticker suffixes are US/Eastern (KXBTC15M-26SEP011630 = 16:30 ET); close_time and settlement_ts are UTC. Stated because the 'settled late' annotations below are not re-derivable without it.",
+    "annotations": "`why` and `naive_float` are the author's notes, NOT venue bytes. Only ticker/series/status/result/expiration_value/close_time/settlement_ts came off the wire."
   },
   "markets": [
     {
@@ -14,7 +16,7 @@
       "close_time": "2026-09-01T20:30:00Z",
       "settlement_ts": "2026-09-01T21:05:01.323052Z",
       "naive_float": "raises ValueError",
-      "why": "thousands separator; settled 35m after close (late/manual)"
+      "why": "thousands separator; settled 35m after close; late is measured, 'manual settlement' is an unconfirmed hypothesis"
     },
     {
       "ticker": "KXBTC15M-26AUG280800-00",
@@ -25,7 +27,7 @@
       "close_time": "2026-08-28T12:00:00Z",
       "settlement_ts": "2026-08-28T17:13:05.809542Z",
       "naive_float": "raises ValueError",
-      "why": "thousands separator; settled 5h13m after close (late/manual)"
+      "why": "thousands separator; settled 5h13m after close; late is measured, 'manual settlement' is an unconfirmed hypothesis"
     },
     {
       "ticker": "KXETH15M-26SEP011630-30",
@@ -36,7 +38,7 @@
       "close_time": "2026-09-01T20:30:00Z",
       "settlement_ts": "2026-09-01T21:08:41.301255Z",
       "naive_float": "raises ValueError",
-      "why": "thousands separator; settled 39m after close (late/manual)"
+      "why": "thousands separator; settled 39m after close; late is measured, 'manual settlement' is an unconfirmed hypothesis"
     },
     {
       "ticker": "KXETH15M-26AUG281645-45",
@@ -47,7 +49,7 @@
       "close_time": "2026-08-28T20:45:00Z",
       "settlement_ts": "2026-08-28T23:19:01.152325Z",
       "naive_float": "raises ValueError",
-      "why": "thousands separator; settled 2h34m after close (late/manual)"
+      "why": "thousands separator; settled 2h34m after close; late is measured, 'manual settlement' is an unconfirmed hypothesis"
     },
     {
       "ticker": "KXBTC15M-26SEP211500-00",
