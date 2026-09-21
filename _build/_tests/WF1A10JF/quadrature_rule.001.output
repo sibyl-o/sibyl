@@ -1,0 +1,7 @@
+[33mASSERT[0m the historical node defect (node 21 off by 8.6e-6 relative) produced a worst relative moment error of only 9.126e-05 at m=41, which fits inside the configured bands. The moment sweep can no longer see the defect it exists to catch — check whether `band_for` was loosened or the m range shortened.
+[31mFAIL[0m the historical node defect (node 21 off by 8.6e-6 relative) produced a worst relative moment error of only 9.126e-05 at m=41, which fits inside the configured bands. The moment sweep can no longer see the defect it exists to catch — check whether `band_for` was loosened or the m range shortened.
+Raised at Alcotest_engine__Test.check_err in file "src/alcotest-engine/test.ml", line 173, characters 20-48
+Called from Dune__exe__Test_gauss_laguerre_table.test_the_moment_sweep_catches_the_defect_th in file "test/test_gauss_laguerre_table.ml", lines 127-132, characters 4-19
+Called from Alcotest_engine__Core.Make.protect_test.(fun) in file "src/alcotest-engine/core.ml", line 186, characters 17-23
+Called from Alcotest_engine__Monad.Identity.catch in file "src/alcotest-engine/monad.ml", line 24, characters 31-35
+

@@ -12,12 +12,31 @@
 
     The second way was the nodes, which the parent commit left alone: ten of
     the thirty-two are wrong, up to 8.6e-6 relative at index 21. Correcting
-    them moves the pricer 7x to 666x closer to the independent adaptive-
-    quadrature oracles this repository already pins.
+    them moves the pricer closer to the independent adaptive-quadrature oracles
+    this repository already pins, by 116x to 667x on the three vectors measured
+    (Heston vec0 2.705e-07 -> 4.058e-10; Bates vec0 1.373e-07 -> 9.846e-10;
+    Heston put vec2 2.125e-07 -> 1.833e-09). An earlier version of this sentence
+    said "7x to 666x", which matched none of them.
 
     The checks below are properties, not a transcription of somebody else's
     table. A transcription test proves you copied correctly; these prove the
-    table IS a Gauss-Laguerre rule, which is the thing that was false. *)
+    table IS a Gauss-Laguerre rule, which is the thing that was false.
+
+    One correction to that argument, because the first version of it was wrong
+    in a way worth recording. Refusing the transcription check was defended as
+    "the moment identity subsumes it". It does not. A reviewer demonstrated the
+    counterexample: the correct 31-NODE rule satisfies all 64 moments to ~4e-19,
+    because its error term at m=62 is (31!)^2/62!. A rule for the wrong n sails
+    through the moment sweep.
+
+    What actually excludes it is the combination — the [Array.length = 32] pin,
+    and, load-bearing and not obviously so, the [w*exp(x) >= 0.1] floor below.
+    Padding a 31-node rule with a 32nd pair needs a weight small enough to keep
+    moment 63 in band, which forces w*exp(x) <= ~2.5e-12: five orders under the
+    floor. So the floor check is doing work the moment identity provably cannot,
+    and deleting it as "a heuristic" would open the wrong-n hole. The conclusion
+    (no transcription test) stands; the reason it stands is this, not
+    subsumption. *)
 
 let nodes = Sibyl_pricing.Heston.gl_nodes
 let weights = Sibyl_pricing.Heston.gl_weights
@@ -35,12 +54,43 @@ let weights = Sibyl_pricing.Heston.gl_weights
    irrelevant to a price, which is the honest defence of this test — not that
    nothing can slip through, but that nothing that slips through matters.
 
-   The band is measured, not chosen. With the corrected table the worst
-   relative error over the whole range is 1.29e-14, at m=63; 1e-13 leaves
-   about 8x for libm differences. Computed in 60-digit arithmetic the errors
-   are identical, so the residual is the table's, not float64's — which is
-   also how the node defect was found: the previous table could not do better
-   than 9e-5 at m=40 no matter what precision it was summed in. *)
+   The bands are measured, not chosen, and they are PER RANGE OF m. A single
+   1e-13 band was ~8x headroom at m=63 but about 5000x at m<=20, and a reviewer
+   pointed out that the slack is where perturbations hide. Measured in 60-digit
+   arithmetic over the corrected table:
+
+     m  0-20 : worst 2.21e-15     band 2e-14   (~9x)
+     m 21-55 : worst 5.30e-15     band 5e-14   (~9x)
+     m 56-63 : worst 1.21e-14     band 1e-13   (~8x)
+
+   Every tier keeps the same ~8-9x margin for libm differences, so tightening
+   the low end costs no cross-platform safety. Computed in 60-digit arithmetic
+   the errors are unchanged, so the residual is the table's, not float64's —
+   which is also how the node defect was found: the previous table could not do
+   better than 9e-5 at m=40 no matter what precision it was summed in.
+
+   Honest limit, since this comment retracted an overclaim once already:
+   tightening the tiers does NOT kill every perturbation a reviewer named. A
+   node[0] += 1e-13 edit moves m=1 by w0*1e-13 = 1.1e-14 and still fits under
+   2e-14. It is price-irrelevant by six orders of magnitude; it is not caught. *)
+let band_for m = if m <= 20 then 2e-14 else if m <= 55 then 5e-14 else 1e-13
+
+(* The worst relative moment error of an ARBITRARY table, so the canary below
+   can run the identical computation over a deliberately corrupted copy. Returns
+   (worst_rel, worst_m, exceeded) where `exceeded` is true if any m broke its
+   band. *)
+let moment_scan ~nodes ~weights =
+  let factorial = ref 1.0 and worst = ref 0.0 and worst_m = ref 0 and exceeded = ref false in
+  for m = 0 to 63 do
+    if m > 0 then factorial := !factorial *. float_of_int m;
+    let quadrature = ref 0.0 in
+    Array.iteri (fun i x -> quadrature := !quadrature +. weights.(i) *. (x ** float_of_int m)) nodes;
+    let rel = abs_float (!quadrature -. !factorial) /. !factorial in
+    if rel > !worst then (worst := rel; worst_m := m);
+    if rel > band_for m then exceeded := true
+  done;
+  (!worst, !worst_m, !exceeded)
+
 let test_moment_identity () =
   Alcotest.(check int) "one weight per node" (Array.length nodes) (Array.length weights);
   Alcotest.(check int) "thirty-two nodes" 32 (Array.length nodes);
@@ -50,13 +100,59 @@ let test_moment_identity () =
     let quadrature = ref 0.0 in
     Array.iteri (fun i x -> quadrature := !quadrature +. weights.(i) *. (x ** float_of_int m)) nodes;
     let rel = abs_float (!quadrature -. !factorial) /. !factorial in
-    if rel > 1e-13 then
+    if rel > band_for m then
       Alcotest.failf
         "Gauss-Laguerre moment m=%d: quadrature %.17g vs exact %d! = %.17g, relative \
-         error %.3e exceeds 1e-13. The node/weight table is not a 32-node \
-         Gauss-Laguerre rule."
-        m !quadrature m !factorial rel
+         error %.3e exceeds the band %.1e for this m. The node/weight table is not \
+         a 32-node Gauss-Laguerre rule."
+        m !quadrature m !factorial rel (band_for m)
   done
+
+(* THE CANARY: proof that the test above has the sensitivity it claims.
+
+   A reviewer named the mutation that matters most and it is not to the table —
+   it is to this file. Loosen `band_for` to 1e-6, or shorten the sweep to
+   `m = 0 to 7`, and the entire defect class this PR exists for becomes
+   invisible while every test stays green. Tests do not test themselves: the
+   moment sweep cannot notice that it has been blinded.
+
+   So re-run the identical computation over a copy of the table carrying the
+   HISTORICAL defect — node 21 wrong by 8.6e-6 relative, which is exactly what
+   shipped — and assert it is caught. This fails if the bands are loosened past
+   the real defect, if the sweep no longer reaches the m where that defect shows,
+   or if `moment_scan` stops looking. It is a control that must FAIL on the
+   broken table for the passing result above to mean anything.
+
+   Measured rather than estimated, because the estimate was wrong. That single
+   corrupted node gives a worst relative moment error of 9.126e-05 at m=41 — the
+   reviewer who proposed loosening the band to 1e-6 as the blinding mutation put
+   it at ~4.2e-7, low by about 200x, so 1e-6 does NOT in fact blind this. Both
+   named blindings were run and neither blinded:
+
+     band_for -> 1e-6      still caught (9.1e-5 > 1e-6)
+     sweep m = 0 to 7      still caught, and this one is worth keeping: the
+                           defect shows as 3.27e-14 at m=7, which the TIGHTENED
+                           2e-14 low-m tier catches and the old flat 1e-13 band
+                           would have missed. Tightening the tiers is what made
+                           the truncation non-blinding.
+
+   What does defeat it, verified: `band_for -> 1e-3`, and defeating the control
+   itself by perturbing nothing. Both produce the failure message below. *)
+let test_the_moment_sweep_catches_the_defect_that_shipped () =
+  let corrupted_nodes = Array.copy nodes in
+  corrupted_nodes.(21) <- nodes.(21) *. (1.0 +. 8.6e-6);
+  let worst, worst_m, exceeded = moment_scan ~nodes:corrupted_nodes ~weights in
+  if not exceeded then
+    Alcotest.failf
+      "the historical node defect (node 21 off by 8.6e-6 relative) produced a worst \
+       relative moment error of only %.3e at m=%d, which fits inside the configured \
+       bands. The moment sweep can no longer see the defect it exists to catch — \
+       check whether `band_for` was loosened or the m range shortened."
+      worst worst_m;
+  (* And the table actually shipped is inside its bands, scanned the same way. *)
+  let clean_worst, clean_m, clean_exceeded = moment_scan ~nodes ~weights in
+  if clean_exceeded then
+    Alcotest.failf "the shipped table exceeds its own band: %.3e at m=%d" clean_worst clean_m
 
 (* The tripwire for the defect that actually shipped. A weight of exactly 0.0
    is not a small contribution, it is a deleted node: the rule silently
@@ -107,7 +203,14 @@ let test_no_weight_is_negligible_after_exp_compensation () =
      only checking the endpoints: monotone is the property that makes "the high
      nodes contribute least" false at every index, not just at the extremes.
      Measured on the corrected table, the smallest consecutive ratio is 1.0773,
-     so strict increase holds with room. *)
+     so strict increase holds with room.
+
+     Asked whether this is a THEOREM for Gauss-Laguerre or an empirical fact of
+     n=32, the reviewers split — one gave a proof sketch, another said no, only
+     classical results for Christoffel numbers in n. Unresolved, so this is
+     asserted as a MEASURED property of the n=32 table and nothing more. If the
+     repository ever adopts a different n, expect to re-measure rather than to
+     inherit this; the failure message says so. *)
   for i = 1 to Array.length nodes - 1 do
     let prev = weights.(i - 1) *. exp nodes.(i - 1) and cur = weights.(i) *. exp nodes.(i) in
     if not (cur > prev) then
@@ -139,6 +242,8 @@ let () =
     "gauss_laguerre_table"
     [ ( "quadrature_rule"
       , [ Alcotest.test_case "moment identity m=0..63" `Quick test_moment_identity
+        ; Alcotest.test_case "the sweep still catches the shipped defect" `Quick
+            test_the_moment_sweep_catches_the_defect_that_shipped
         ; Alcotest.test_case "weights positive, nodes ordered" `Quick
             test_every_weight_is_strictly_positive
         ; Alcotest.test_case "no weight negligible after exp compensation" `Quick
