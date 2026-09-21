@@ -33,6 +33,39 @@ from sibyl.trading.directional import DirectionalConfig, DirectionalStrategy
 pytestmark = [pytest.mark.anyio, pytest.mark.integration]
 
 
+# The venue's geometry for the crypto tickers below. Since #2283 the parser
+# refuses a contract whose direction the venue never stated, so without this
+# the crypto half of these tests parses to ``None`` and routes nowhere.
+#
+# One rung per EVENT deliberately: two rungs of one event make the model price
+# them as a ladder, and a ladder of two overlapping tails does not sum to 1, so
+# every probability silently degrades to 0.5. That is why the two tickers carry
+# different dates.
+_CRYPTO_VENUE_GEOMETRY = [
+    {"ticker": "KXBTC-270615-T100000", "strike_type": "greater", "floor_strike": 100000},
+    {"ticker": "KXBTC-270616-T50000", "strike_type": "greater", "floor_strike": 50000},
+]
+
+
+@pytest.fixture(autouse=True)
+def _publish_crypto_venue_geometry():
+    from sibyl.domains.crypto.bracket_scan import (
+        clear_scanned_markets,
+        register_scanned_markets,
+    )
+
+    clear_scanned_markets()
+    register_scanned_markets(_CRYPTO_VENUE_GEOMETRY)
+    yield
+    clear_scanned_markets()
+
+
+def test_the_crypto_geometry_holds_one_rung_per_event():
+    """See the comment above ``_CRYPTO_VENUE_GEOMETRY`` — silent 0.5 otherwise."""
+    events = [str(m["ticker"]).rsplit("-", 1)[0] for m in _CRYPTO_VENUE_GEOMETRY]
+    assert len(events) == len(set(events)), f"two rungs share an event: {events}"
+
+
 def _make_ohlcv(n: int = 120, base_price: float = 95000.0) -> pd.DataFrame:
     """Create realistic BTC OHLCV DataFrame."""
     dates = pd.date_range("2025-09-01", periods=n, freq="D", tz=UTC)
@@ -178,7 +211,7 @@ class TestCryptoPaperLoop:
 
     async def test_fills_update_pnl(self):
         """Verify that fills flow through to PnL tracker."""
-        contract_ids = ["KXBTC-270615-T50000"]  # Deep ITM — high prob
+        contract_ids = ["KXBTC-270616-T50000"]  # Deep ITM — high prob
         registry = _make_crypto_registry()
         trader, client = _make_paper_trader(
             registry,
@@ -187,7 +220,7 @@ class TestCryptoPaperLoop:
         )
 
         # Set price to something where model will likely find edge
-        client.set_price("KXBTC-270615-T50000", 20)
+        client.set_price("KXBTC-270616-T50000", 20)
 
         await trader.start()
         try:

@@ -4367,8 +4367,20 @@ def _make_crypto_settler(price_service):
     YES). Settlement uses Kalshi's AUTHORITATIVE ``result`` — required for
     scalar-bracket (between) contracts, which a single spot-vs-strike test cannot
     resolve. Genuine tails (greater/less) fall back to spot-vs-bound only when
-    Kalshi is unreachable; between contracts are skipped if Kalshi can't be read
-    (never self-settled wrongly).
+    Kalshi is unreachable; anything else is skipped if Kalshi can't be read.
+
+    That makes it impossible to self-settle on a GUESSED GEOMETRY. It does not
+    make the spot fallback infallible — a bad print from the price service
+    during a Kalshi outage still settles wrongly, and this path has no second
+    source to catch that.
+
+    The EXPIRY gate reads the ticker string (``parse_expiry_fields``), which
+    carries the settlement instant for the dated ticker forms (a generic
+    ``KXBTC-WEEKLY-*`` has none and is skipped), so a contract the live scan
+    never published still reaches the authoritative Kalshi lookup. The DIRECTION
+    is a different matter: since #2283 it comes only from the venue's
+    ``strike_type``, so the spot fallback runs for a verified ``greater``/``less``
+    tail and for nothing else.
     """
     from datetime import UTC, datetime
 
@@ -4376,24 +4388,32 @@ def _make_crypto_settler(price_service):
 
     parser = CryptoContractParser()
 
-    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
-        now = datetime.now(UTC)
+    def _settle(position_ids: set[str], *, now: datetime | None = None) -> list[tuple[str, bool]]:
+        # ``now`` is injectable for tests only; production calls pass nothing.
+        # The expiry gate below is the one line here that must never open early
+        # — a contract that is still open returns no `result` from Kalshi, and
+        # an unresolved result falls through to the spot branch — but with a
+        # wall-clock `now` it could only be tested by fixtures far past expiry,
+        # so a gate moved by up to 22 hours went unnoticed by every test.
+        now = datetime.now(UTC) if now is None else now
         # First pass: expired contracts + their (cache-aware) parsed geometry.
         expired: list[tuple[str, dict]] = []
         for cid in position_ids:
-            meta = parser.parse(cid)
-            if meta is None:
+            labels = parser.parse_expiry_fields(cid)
+            if labels is None:
                 continue
-            extra = meta.extra
-            year = extra.get("expiry_year")
-            month = extra.get("expiry_month")
-            day = extra.get("expiry_day")
+            year = labels.get("expiry_year")
+            month = labels.get("expiry_month")
+            day = labels.get("expiry_day")
             if year is None or month is None or day is None:
                 continue
             # Kalshi settles 5PM ET = 22:00 UTC (EST) / 21:00 UTC (EDT); 22:00 conservative.
             if now < datetime(year, month, day, 22, 0, tzinfo=UTC):
                 continue  # not yet expired
-            expired.append((cid, extra))
+            # Venue geometry when the live scan published it; the ticker's own
+            # labels (no direction) otherwise.
+            meta = parser.parse(cid)
+            expired.append((cid, meta.extra if meta is not None else labels))
 
         if not expired:
             return []
@@ -4405,9 +4425,12 @@ def _make_crypto_settler(price_service):
             if res is not None:
                 settlements.append((cid, res == "yes"))  # authoritative
                 continue
-            # Kalshi unreadable. A between bracket cannot be settled by a single
-            # spot-vs-strike test — skip rather than record a wrong outcome.
-            if extra.get("strike_type") == "between":
+            # Kalshi unreadable. Self-settling needs a DIRECTION, and the venue's
+            # strike_type is the only source of one (#2283). A `between` bracket
+            # cannot be settled by a single spot-vs-strike test, and a contract
+            # the scan never published has no direction at all — skip both rather
+            # than record an outcome derived from the ticker letter.
+            if extra.get("strike_type") not in ("greater", "less"):
                 continue
             asset = extra.get("asset", "")
             strike = extra.get("strike", 0)
