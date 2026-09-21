@@ -351,8 +351,8 @@ def test_the_corpus_still_models_the_source() -> None:
 
 def _parses_as_float(value: object) -> bool:
     # ``TypeError`` as well as ``ValueError``: ``float(None)`` raises the former, and a
-    # JSON ``null`` scalar is a shape the venue can send (see the non-string tests
-    # below). Catching only ``ValueError`` would turn a corpus addition into a crash
+    # JSON ``null`` scalar is a shape the venue can send (see the non-string reject
+    # cases above). Catching only ``ValueError`` would turn a corpus addition into a crash
     # inside the guard that exists to make corpus additions safe.
     try:
         float(value)  # type: ignore[arg-type]
