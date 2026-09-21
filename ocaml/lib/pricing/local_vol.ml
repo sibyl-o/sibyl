@@ -35,10 +35,11 @@ let local_vol (params : Vol_surface.params) ~log_moneyness:k ~tte:t =
          A proper multi-tenor model (eSSVI) would give exact dw/dT. *)
       let dw_dt = w /. t in
 
-      (* Dupire denominator *)
+      (* Dupire denominator: the density factor g(k) of Gatheral/Jacquier
+         (2014), equation (2.1), is the WHOLE sum term1² + term2 + term3.
+         term1² already contains k²w'²/(4w²), so term2 must not add it
+         again (the pre-2026-09-15 form did, double-counting it). *)
       let term1 = 1.0 -. (k *. dw_dk /. (2.0 *. w)) in
-      (* The k²w'²/(4w²) term is already in term1². This is the
-         density factor g(k), Gatheral/Jacquier (2014), equation (2.1). *)
       let term2 = -. (dw_dk *. dw_dk /. 4.0) *. (0.25 +. (1.0 /. w)) in
       let term3 = d2w_dk2 /. 2.0 in
       let denom = (term1 *. term1) +. term2 +. term3 in

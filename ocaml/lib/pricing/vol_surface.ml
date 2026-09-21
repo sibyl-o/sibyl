@@ -75,21 +75,34 @@ let extract_features_or_nan = function
 (* Nelder-Mead now lives in Math_utils for reuse by SABR/Heston. *)
 let minimize = Math_utils.minimize
 
-(** Fit SVI params to market observations via Nelder-Mead.
+(** An observation the fit can use: finite positive strike, maturity and
+    IV, finite log-moneyness, finite total variance. Rows that fail this
+    (a vendor `iv = 0` placeholder, a NaN strike, a junk expiry) are
+    DROPPED by [fit]; one bad row never vetoes the whole surface. *)
+let is_valid_point (p : vol_point) =
+  Float.is_finite p.strike && Float.(p.strike > 0.0)
+  && Float.is_finite p.tte_years && Float.(p.tte_years > 0.0)
+  && Float.is_finite p.iv && Float.(p.iv > 0.0)
+  && Float.is_finite p.log_moneyness
+  && Float.is_finite (p.iv *. p.iv *. p.tte_years)
 
-    Requires >= 6 finite, positive observations. Returns None if the
-    total-variance RMSE divided by mean market total variance exceeds 15%. *)
-let fit (points : vol_point list) ~(spot : float) : params option =
-  let valid_point p =
-    Float.is_finite p.strike && Float.(p.strike > 0.0)
-    && Float.is_finite p.tte_years && Float.(p.tte_years > 0.0)
-    && Float.is_finite p.iv && Float.(p.iv > 0.0)
-    && Float.is_finite p.log_moneyness
-    && Float.is_finite (p.iv *. p.iv *. p.tte_years)
-  in
-  if List.length points < 6
+(** Minimum number of valid observations for a 5-parameter SVI fit. *)
+let min_fit_points = 6
+
+(** Acceptance bar: total-variance RMSE / mean market total variance.
+    Dimensionless, so 15% means the same thing at every variance scale. *)
+let max_relative_rmse = 0.15
+
+(** Run the optimizer on the valid observations and return the candidate
+    params together with their relative RMSE — the number [fit]'s gate is
+    applied to. [None] only when there is nothing to fit (bad spot, fewer
+    than [min_fit_points] valid observations). Exposed so a replay tool
+    can score a chain under any bar without re-implementing the fit. *)
+let fit_candidate (points : vol_point list) ~(spot : float)
+  : (params * float) option =
+  let points = List.filter points ~f:is_valid_point in
+  if List.length points < min_fit_points
      || not (Float.is_finite spot && Float.(spot > 0.0))
-     || not (List.for_all points ~f:valid_point)
   then None
   else
     let points_arr = Array.of_list points in
@@ -126,21 +139,32 @@ let fit (points : vol_point list) ~(spot : float) : params option =
     let result = minimize ~f:objective ~x0 ~max_iter:2000 () in
     let p = { a = result.(0); b = result.(1); rho = result.(2)
             ; m = result.(3); sigma = result.(4) } in
-    (* Validate: b > 0, |rho| < 1, sigma > 0, relative residual < 15% *)
     let residual = objective result in
-    (* Compute mean market total variance for relative threshold *)
+    (* Every valid observation has w > 0 and n >= min_fit_points, so the
+       mean is positive: no fallback branch is reachable here. *)
     let mean_w = ref 0.0 in
     for i = 0 to n - 1 do
       mean_w := !mean_w +. market_w.(i)
     done;
-    let mean_w_val = if n > 0 then !mean_w /. n_f else 1.0 in
+    let mean_w_val = !mean_w /. n_f in
     (* RMSE and mean_w have the same units. MSE / mean_w wrongly makes
        the acceptance threshold depend on the absolute variance scale. *)
-    let relative_residual = if Float.(mean_w_val > 0.0)
-      then Float.sqrt residual /. mean_w_val else Float.infinity in
+    Some (p, Float.sqrt residual /. mean_w_val)
+
+(** Fit SVI params to market observations via Nelder-Mead.
+
+    Invalid observations (see [is_valid_point]) are dropped; at least
+    [min_fit_points] valid ones must remain. Returns [None] when the
+    candidate violates b > 0, |rho| < 1, sigma > 0, or when its
+    total-variance RMSE divided by mean market total variance is not
+    finite or exceeds [max_relative_rmse]. *)
+let fit (points : vol_point list) ~(spot : float) : params option =
+  match fit_candidate points ~spot with
+  | None -> None
+  | Some (p, relative_rmse) ->
     if Float.(p.b <= 0.0) || Float.(Float.abs p.rho >= 1.0)
-       || Float.(p.sigma <= 0.0) || not (Float.is_finite relative_residual)
-       || Float.(relative_residual > 0.15)
+       || Float.(p.sigma <= 0.0) || not (Float.is_finite relative_rmse)
+       || Float.(relative_rmse > max_relative_rmse)
     then None
     else Some p
 
@@ -194,7 +218,9 @@ let fit_with_diagnostics (points : vol_point list) ~(spot : float) : (params * f
   match fit points ~spot with
   | None -> None
   | Some p ->
-    let points_arr = Array.of_list points in
+    (* Diagnose the set that was fitted: a dropped junk row must not
+       enter the MSE that every downstream z-score is divided by. *)
+    let points_arr = Array.of_list (List.filter points ~f:is_valid_point) in
     let ks = Array.map points_arr ~f:(fun pt ->
       if Float.(pt.log_moneyness <> 0.0) then pt.log_moneyness
       else Float.log (pt.strike /. spot)) in
