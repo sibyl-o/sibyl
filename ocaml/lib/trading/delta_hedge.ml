@@ -119,14 +119,21 @@ let whalley_wilmott_bandwidth ~(cost : float) ~(gamma : float) ~(spot : float) ~
     Rounds to NEAREST, not up. Ceiling reads as the conservative choice and is
     not: at multiplier 50 a 50.5-share exposure buys two lots — 100 shares —
     leaving a residual of −49.5, larger than the exposure it was hedging and
-    pointed the other way. Since these paths run with `tolerance = 0` and bypass
-    the Whalley–Wilmott band that exists in this module precisely to damp
-    rebalancing, that also oscillates one lot per tick, paying the spread each
-    time. Nearest bounds the residual by multiplier/2 with a symmetric sign, and
-    drops sub-half-lot crumbs instead of turning 1e-15 of delta into a lot.
+    pointed the other way. Nearest bounds the residual by multiplier/2 with a
+    symmetric sign, and drops sub-half-lot crumbs instead of turning 1e-15 of
+    delta into a lot.
 
-    This is a deliberate policy choice, not an accuracy detail: ceiling never
-    under-hedges, but "never under-hedge" is not free when a lot is coarse
+    On churn: EVERY rounding rule re-trades when delta wanders across its own
+    boundary, and with `tolerance = 0` these paths bypass the Whalley–Wilmott
+    band that exists in this module to damp exactly that — so the band, not the
+    rounding rule, is what stops oscillation. What ceiling adds is that its
+    boundary sits where the residual also flips sign, so each re-trade crosses
+    from one side of flat to the other rather than settling near it.
+
+    This is a deliberate policy choice, not an accuracy detail: ceiling
+    guarantees the hedge is at least the absolute exposure — it does not
+    minimise residual RISK, and for a fractional lot it reverses the residual's
+    sign. "Never under-hedge" is not free when a lot is coarse
     relative to the exposure. To retain directional exposure on purpose, widen
     `tolerance` or use floor — both leave the residual on the SAME side as the
     position, which ceiling does not.

@@ -179,31 +179,100 @@ let test_vol_arb_multiplier () =
        hedge that doubles exposure instead of cancelling it, in the same failure
        class this PR fixes in delta_hedge.ml (SELL 25 where BUY 5 was right).
        The entry is a long option (positive delta), so the hedge must SELL. *)
+    (* Assert the ENTRY side too: without it, this test and the short-option one
+       below could both be satisfied by a constant. *)
+    let option_signal = List.find_exn signals ~f:(fun s ->
+      match s.T.Strategy_intf.instrument with Option _ -> true | _ -> false) in
+    Alcotest.(check bool) "fixture actually buys the option"
+      true (equal_side option_signal.side Buy);
     Alcotest.(check bool) "long option delta is hedged by SELLING the future"
       true (equal_side hedge_signal.side Sell))
 
 let test_vol_arb_hedge_side_short_option () =
-  (* The other side of the same rule, so the assertion above cannot be passed by
-     a constant: a SHORT option carries negative delta and must be hedged by
-     BUYING. If vol_arb ever emits one side unconditionally, one of these two
-     fails. *)
+  (* An earlier revision of this test used the SAME fixture as the one above —
+     `ob (option_ Call) 100` — so its option leg was a BUY, and its only
+     assertion was `opt.side <> hedge.side`. A vol_arb emitting `Sell`
+     UNCONDITIONALLY satisfied both tests, which is the mutation this pair was
+     added to kill. Verified: always-Sell passed 18/18.
+     Its comment claimed the opposite in so many words.
+
+     The fix is a fixture where the ENTRY side actually flips. At an option
+     price of 1600 the market is rich against the surface, so vol_arb SELLS the
+     option — measured through this path — and the hedge must then BUY. The
+     assertions are absolute (Sell / Buy), not relational, so no constant
+     satisfies both this test and the one above. *)
   let hedge = future 1 in
   let config : T.Vol_arb.config =
     { entry_z = 0.01; exit_z = 0.; max_lots = 5; refit_ticks = 10
     ; instrument = hedge; rate = 0.; surface_model = SVI } in
   let state = T.Vol_arb.create config ~spot_price:100. in
   let state = { state with surface = Some svi } in
-  let signals = T.Vol_arb.generate_signals state [ob (option_ Call) 100] in
-  let option_signal = List.find signals ~f:(fun s ->
+  let signals = T.Vol_arb.generate_signals state [ob (option_ Call) 1600] in
+  let option_signal = List.find_exn signals ~f:(fun s ->
     match s.T.Strategy_intf.instrument with Option _ -> true | _ -> false) in
   let hedge_signal = List.find_exn signals ~f:(fun s ->
     match s.T.Strategy_intf.instrument with Future _ -> true | _ -> false) in
-  match option_signal with
-  | None -> Alcotest.fail "no option leg emitted, so the hedge side proves nothing"
-  | Some opt ->
-    (* Whatever the entry side, the hedge must OPPOSE the option's delta. *)
-    Alcotest.(check bool) "hedge opposes the option leg"
-      true (not (equal_side opt.side hedge_signal.side))
+  (* Guards the fixture: if the entry ever stops being short, the BUY assertion
+     below stops discriminating and this line says so instead of passing. *)
+  Alcotest.(check bool) "fixture actually shorts the option"
+    true (equal_side option_signal.side Sell);
+  Alcotest.(check bool) "a short option's negative delta is hedged by BUYING"
+    true (equal_side hedge_signal.side Buy)
+
+let test_lots_for_delta_table () =
+  (* `lots_for_delta` is pinned through the strategy above, which only ever
+     asserts the COUNTS (50 and 1). Floor produces those same counts, so
+     `round_nearest -> round_down` survived the whole suite — the tests pinned
+     the numbers, not the rule. These call it directly, at the inputs where the
+     candidate rules disagree.
+
+     Also pins the guards and the saturation, which the strategy path never
+     reaches. The multiplier guard matters MORE since saturation landed: with
+     `multiplier = 0`, `|delta| /. 0.` is infinity, `round_nearest infinity` is
+     infinity, and `Float.min infinity 1e9` is a clean 1e9 — so a zero
+     multiplier would now produce a full-size hedge rather than the old
+     undefined behaviour. *)
+  let f = future 1 and f50 = future 50 in
+  let lots instrument delta = T.Delta_hedge.lots_for_delta ~instrument ~delta in
+  (* Nearest vs floor disagree only when the fraction is >= 1/2. *)
+  check_i "50.5 rounds to 51, not 50" 51 (lots f 50.5);
+  check_i "negative delta uses magnitude" 51 (lots f (-50.5));
+  check_i "74.9 at multiplier 50 is 1 lot" 1 (lots f50 74.9);
+  check_i "75.5 at multiplier 50 is 2 lots" 2 (lots f50 75.5);
+  (* Sub-half-lot crumbs produce no hedge rather than a full lot. *)
+  check_i "0.4 is not worth a lot" 0 (lots f 0.4);
+  check_i "a 1e-15 crumb is not worth a lot" 0 (lots f 1e-15);
+  (* Guards: an unhedgeable instrument yields no hedge, never a wrong one. *)
+  check_i "zero multiplier refuses" 0 (lots (future 0) 50.5);
+  check_i "negative multiplier refuses" 0 (lots (future (-50)) 50.5);
+  check_i "nan delta refuses" 0 (lots f Float.nan);
+  check_i "infinite delta refuses" 0 (lots f Float.infinity);
+  (* Saturation: a finite but absurd delta clamps instead of wrapping to -1,
+     which `Int.min` would carry into "no hedge at all" on the largest book. *)
+  check_i "1e300 saturates rather than wrapping" 1_000_000_000 (lots f 1e300)
+
+let test_the_display_key_really_collides () =
+  (* Documents the deferred identity collision and pins `realized_on_fill`
+     against the right basis. It deliberately does NOT claim to pin the
+     trader's lookup: reverting that lookup to the string key still passes this
+     suite, and cannot be made to fail end-to-end, because `Paper` and
+     `Backtest` key their own position tables by the same colliding string —
+     the two strikes are merged before the trader ever sees them. See the
+     comment at that call site. *)
+  let at strike = Option {underlying="SPY";strike_cents=strike;option_type=Call;
+    style=American;expiry=Date.add_days (Date.today ~zone:Time_float.Zone.utc) 30;
+    multiplier=100;exchange=Alpaca} in
+  let a = at 10000 and b = at 10050 in
+  (* The premise: they really do collide on the display key. If a future change
+     makes `instrument_to_string` faithful, this assertion fails and tells the
+     reader the test is no longer discriminating, rather than passing quietly. *)
+  Alcotest.(check string) "the two strikes share a display key"
+    (instrument_to_string a) (instrument_to_string b);
+  Alcotest.(check bool) "but are structurally distinct" false (equal_instrument a b);
+  (* Given the RIGHT position, realized P&L uses its basis. This is the half
+     that is genuinely pinned. *)
+  let realized = T.Pnl_tracker.realized_on_fill ~position:(pos b 1 200) (fill b Sell 1 250) in
+  check_i "realized against the matching position's basis" 5000 realized
 
 let test_binary_multiplier_round_trip () =
   (* No test constructed a Binary instrument, so `| Binary _ -> 1` in the three
@@ -244,6 +313,8 @@ let () =
           ; "vol arb multiplier", test_vol_arb_multiplier
           ; "vol arb hedge opposes option", test_vol_arb_hedge_side_short_option
           ; "binary multiplier", test_binary_multiplier_round_trip
+          ; "lots_for_delta table", test_lots_for_delta_table
+          ; "display key collides", test_the_display_key_really_collides
           ]
           ~f:(fun (name, f) -> Alcotest.test_case name `Quick f) )
     ]
