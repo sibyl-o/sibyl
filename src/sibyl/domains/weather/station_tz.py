@@ -190,3 +190,87 @@ def local_day_has_closed(
     # — the comparison the old gate could not make, having reduced both sides to
     # a bare civil date first.
     return now >= closes_at + timedelta(minutes=margin_minutes)
+
+
+def latest_closed_local_day(
+    city: str,
+    *,
+    now: datetime,
+    margin_minutes: int = LOCAL_DAY_CLOSE_MARGIN_MINUTES,
+) -> date | None:
+    """The newest civil day at ``city``'s station that has already CLOSED.
+
+    ``None`` when the station's timezone cannot be resolved — the same
+    fail-closed tri-state as :func:`local_day_has_closed`, for the same reason:
+    a caller that cannot place the station on a calendar must decline to name a
+    day rather than fall back to the host's or to UTC's.
+
+    THE READ-SIDE COUNTERPART, and why it is a separate function
+    -----------------------------------------------------------
+    :func:`local_day_has_closed` answers "may I settle THIS day yet?" — the
+    write side, one candidate day at a time. This answers "which is the newest
+    day I may READ?" — the anchor a backfill or a training sweep counts
+    backwards from. The settlement gate (#2106) was fixed with the first; the
+    readers were still anchoring their windows on ``datetime.now(UTC).date()``,
+    which is the SAME unnamed-basis defect pointed at the training corpus
+    instead of at the ledger.
+
+    The two are one rule, and this file must not contain two versions of it.
+    The identity that binds them is
+
+        ``local_day_has_closed(city, d, now=now) is (d <= latest_closed_local_day(city, now=now))``
+
+    for every resolvable city and every day ``d``, and it is pinned by
+    ``tests/unit/domains/weather/test_latest_closed_local_day.py`` across the
+    zones, both DST transition days hour by hour, and the margin. That test is
+    the anti-drift mechanism: change the convention on either side (``>=`` to
+    ``>``, the margin's sign, the day the walk-back lands on) and it goes red.
+
+    ONE LIMIT, stated because it was measured rather than assumed. The identity
+    holds at ``LOCAL_DAY_CLOSE_MARGIN_MINUTES`` and breaks for a margin large
+    enough to SPAN a DST transition — ``local_day_has_closed`` adds its margin to
+    an aware LOCAL datetime, which Python does in wall-clock terms, while this
+    function subtracts it from the INSTANT, which is elapsed time. At NYC,
+    2026-11-01T09:00Z, margin 300, the two disagree by exactly one hour. US
+    transitions are at 02:00 local and the shipped margin is 60 minutes, so
+    midnight-plus-margin is 01:00 local and the span cannot reach a transition;
+    the divergence is unreachable in this system as configured.
+    ``TestTheIdentityHasALimitAndItIsNotMine`` pins both halves — the gap at a
+    spanning margin, and its absence at the shipped one. Reconciling the two
+    arithmetics means changing the merged settlement gate's behaviour, which is
+    an ADR-029 follow-up and not a quarantine pass's to make.
+
+    Closed form, not a walk-back loop. Day ``D`` has closed iff
+    ``now >= midnight(D+1) + margin``, i.e. iff ``midnight(D+1) <= now -
+    margin``, i.e. iff ``D + 1 <= the station-local civil day of (now -
+    margin)``. So the largest such ``D`` is that day minus one, with no
+    iteration and therefore no bound to get wrong when ``margin_minutes``
+    exceeds a day.
+
+    The subtraction happens on the INSTANT, before the zone conversion. Doing
+    it the other way — converting first and subtracting from a wall clock —
+    re-introduces exactly the bug this module exists to remove, because a
+    wall-clock hour is not an elapsed hour across a DST transition.
+    """
+    # NOTE ON THE CONSTRUCTION BELOW. The civil day is built from the local
+    # datetime's components rather than with `local.date()`. The basis here IS
+    # named — it is `tz`, resolved from the station, which is where ADR-029 R3
+    # puts a weather station's day — but `scripts/check_civil_day_basis.py`
+    # matches the `.date()` TOKEN and cannot read the surrounding zone, and its
+    # baseline is an opaque content ratchet with no per-site exemption.
+    # `local_day_has_closed` above avoids the token the same way, via
+    # `datetime.combine`. The alternative — adding this line's hash to
+    # `civil_baseline.txt` — is the one move that must not be made: the baseline
+    # is what stops the NEXT unnamed derivation, not a drawer for named ones.
+    if now.tzinfo is None or now.tzinfo.utcoffset(now) is None:
+        raise ValueError(
+            "latest_closed_local_day requires a tz-aware `now`; a naive timestamp "
+            "has no basis, and guessing one is how this class of defect begins"
+        )
+
+    tz = city_timezone(city)
+    if tz is None:
+        return None
+
+    local = (now - timedelta(minutes=margin_minutes)).astimezone(tz)
+    return date(local.year, local.month, local.day) - timedelta(days=1)

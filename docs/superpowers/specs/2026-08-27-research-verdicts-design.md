@@ -524,9 +524,13 @@ over-charges cheap tails suppresses the evidence that could refute the ADR — a
 epistemically closed loop.
 
 **Quantifying the bias.** The ceil is the entire source of the `n`-dependence.
-The exact unrounded per-contract rate is `7·p·(100−p)/10000` cents:
+The exact unrounded per-contract rate is `7·p·(100−p)/10000` cents. This table is
+about the **gate**, not the venue: it compares what Rule 5 charges at a
+hardcoded `n=1` against the asymptotic amortized cost the book actually pays at
+size, and it holds at either membership tier (see the Consequence below, where a
+numerically identical `7.29×` means something different and is corrected):
 
-| price | unrounded per-contract | gate charges (ceil @ n=1) | over-charge |
+| price | unrounded per-contract | gate charges (ceil @ n=1) | gate's over-charge vs amortized |
 |---|---|---|---|
 | 2¢ | 0.1372¢ | 1.0¢ | **7.29×** |
 | 10¢ | 0.63¢ | 1.0¢ | 1.59× |
@@ -603,28 +607,93 @@ revenue `-$0.055000` and model fee `$0.00363825` yields trade fee `$0.003639`.
 Computing `0.07 × 1 × 0.055 × 0.945` gives `$0.00363825` — an exact match, which
 confirms both the rate and that `P` is the price in dollars.
 
-**Consequence: the ceil in `kalshi_fee_cents` is an artifact, not the venue.**
-With `p` in integer cents, `7·n·p·(100−p)` is the fee *exactly*, in units of
-1/10000 cent — which is precisely `$0.000001`, the venue's rounding granularity.
-**For integer-cent prices the venue's rounding is therefore a no-op.** The repo's
-extra `ceil` to whole cents is an over-charge the venue never levies:
+**Consequence: whether the ceil in `kalshi_fee_cents` is an artifact depends
+entirely on the membership tier — and under one of the two answers it is the
+venue exactly.** *(This paragraph, the table beneath it, the caveat that used to
+follow them, and §10.1's opening were rewritten on 2026-09-08. As first written
+on 2026-08-27 they asserted the over-charge unconditionally, stopping one step
+short of the venue's balance alignment; that version was then cited into a 7-leg
+panel with its own caveat dropped, and five legs re-derived the arithmetic and
+inherited the error. The arithmetic was never the defect. The heading was — so it
+is replaced here rather than annotated, which is also why you are not reading a
+correction banner above stale text.)*
 
-| p | n | true fee (cents) | `kalshi_fee_cents` | over-charge |
-|---|---|---|---|---|
-| 2 | 1 | 0.1372 | 1 | **7.29×** |
-| 10 | 1 | 0.6300 | 1 | 1.59× |
-| 50 | 1 | 1.7500 | 2 | 1.14× |
-| 2 | 50 | 6.8600 | 7 | 1.02× |
-| 2 | 1250 | 171.5000 | 172 | 1.00× |
+With `p` in integer cents, `7·n·p·(100−p)` is the raw **trade** fee *exactly*,
+in units of 1/10000 cent — which is precisely `$0.000001`, the venue's trade-fee
+granularity, so for integer-cent prices that granularity is a no-op. What is not
+a no-op is the balance alignment that follows it. The page defines
 
-**One caveat that this spec does NOT resolve.** For a *non-direct* member the
-balance aligns to whole cents, and the docs do not state whether a single-fill
-order's accumulated rounding is ever rebated — with under `$0.01` accumulated, no
-rebate triggers. So for a non-direct member's single-fill order the whole-cent
-effect is real and the repo's ceil is approximately right *by coincidence*
-(though it ceils the **fee alone**, whereas the venue aligns **revenue + fee** —
-different quantities that only sometimes agree). Resolving this requires knowing
-Sibyl's Kalshi membership tier, which is an operator question, not a code one.
+    net fee = trade fee + rounding fee − rebate      (always ≥ $0.00)
+
+where the rounding fee is the adjustment that restores the user's target balance
+precision — `$0.01` for a non-direct member, `$0.0001` for a direct one. At an
+integer-cent price and an integer contract count the stake `n·p` is already
+aligned to *both* targets, so the alignment falls entirely on the fee, and the
+venue's net fee is `ceil_to_precision(raw fee)`. Read at the two precisions that
+resolves in opposite directions:
+
+* **Non-direct member (`$0.01`): `kalshi_fee_cents` is exactly right**, because
+  `ceil_to_$0.01(raw fee)` *is* `ceil_cent(raw fee)`. Checked exhaustively on
+  2026-09-08 over all 99 integer-cent prices × 1–2000 contracts in exact
+  `Decimal`: **0 mismatches.** That check is exact for **taker fills compared on
+  the order aggregate at integer-cent prices and integer contract counts**; it
+  does not vary the maker/rebate leg, the sell-side alignment direction, or a
+  multi-fill order at mixed prices.
+* **Direct member (`$0.0001`): the whole-cent ceil over-charges.** The residual
+  is the gap between a whole cent and a hundredth of one — at (2¢, n=1) the
+  venue's aligned net fee is `$0.0014` against the repo's `$0.01`, a residual of
+  **`$0.0086`**, nearly the entire cent. (An earlier version of this correction
+  said the residual was "bounded by `$0.0001` granularity". That was wrong:
+  `$0.0001` is the *alignment* grain, not the size of the discrepancy.)
+
+The domain restriction is load-bearing, and the venue's own worked example shows
+why: it prices a fill at `$0.055` — a half-cent price, off the integer-cent grid
+— where `stake + fee` aligns to a net fee of `$0.005`, while `ceil_cent(fee)`
+would give `$0.01`. At a half-cent price the two quantities genuinely differ. At
+Kalshi's integer-cent binary grid they cannot.
+
+The over-charge table is therefore a **direct-member** table, and its
+denominator is that member's aligned net fee, not the unrounded rate:
+
+| p | n | raw fee (¢) | direct-member net fee (¢) | `kalshi_fee_cents` (¢) | over-charge, DIRECT member only |
+|---|---|---|---|---|---|
+| 2 | 1 | 0.1372 | 0.14 | 1 | **7.14×** (residual $0.0086) |
+| 10 | 1 | 0.6300 | 0.63 | 1 | 1.59× |
+| 50 | 1 | 1.7500 | 1.75 | 2 | 1.14× |
+| 2 | 50 | 6.8600 | 6.86 | 7 | 1.02× |
+| 2 | 1250 | 171.5000 | 171.50 | 172 | 1.00× |
+
+For a **non-direct** member every row of that column is `1.00×`. Only the first
+row moves when the denominator is corrected — `0.1372¢` is the sole entry not
+already on the `$0.0001` grid — so the `7.29×` this spec published on 2026-08-27
+was measured against the *unrounded* rate, which no tier pays. Against a direct
+member's actual net fee it is `7.14×`.
+
+**On the caveat that used to sit below this table.** An earlier draft worried
+that a non-direct member's single-fill whole-cent effect made the repo's ceil
+"approximately right *by coincidence*", since the repo ceils the **fee alone**
+while the venue aligns **revenue + fee** — "different quantities that only
+sometimes agree." Both halves are now settled and neither survives as written.
+The two quantities always agree at integer-cent prices and integer contract
+counts, for the structural reason above; and the whole-cent effect on a
+non-direct member is not something the ceil approximates by luck — it *is* the
+venue's own alignment, reproduced exactly.
+
+**The tier is unknown and it decides which column is our cost.** That is the
+operator question §10.1 names. It is not, however, the *only* thing in the way:
+the identity is established for taker fills on the order aggregate at
+integer-cent prices, and maker/rebate legs, sell-side alignment, off-grid prices
+and multi-fill orders are untested. So the honest short form is not "the repo is
+right unless we are a direct member" — it is **"inside that domain the repo is
+right unless we are a direct member, and outside it nobody has checked."** An
+earlier draft of this paragraph used the shorter version, which is the form a
+reader would quote and the one that drops the domain.
+
+**The §10 gate fix above is tier-independent and is not affected by any of
+this.** Its defect is that the gate charges a *one-contract* fee against a
+per-contract edge: at n=50 on a 2¢ contract the true amortized cost is 0.14¢
+non-direct (7¢ aggregate ÷ 50) or 0.1372¢ direct, against the gate's 1.0¢. The
+two-pass fix stands at either tier.
 
 **Scope note.** Correcting `kalshi_fee_cents` itself is deliberately *out of
 scope* for this spec — see §10.1.
@@ -650,23 +719,69 @@ met — v18 is blocked on a gate whose producer does not exist. Same class as
 
 ### 10.1 Out of scope, and why — the canonical fee function
 
-The venue citation above establishes that `kalshi_fee_cents`'s whole-cent ceil is
-an over-charge of up to 7.29× at cheap tails. Fixing *that* is a materially wider
-change than the RV gate, and it is not attempted here. Its blast radius:
+The venue citation above establishes a fee identity, not a bug: for **taker buys
+compared on the order aggregate at integer-cent prices**, `kalshi_fee_cents` is
+**exactly** the venue's net fee for a **non-direct** member (0 mismatches over
+198,000 price × size pairs, re-run independently 2026-09-11 and extended clean to
+`C=1..2500`, which covers `max_leg_cents = 2_500` at 1¢) and **over-charges a
+direct member by up to 14.29× — at 1¢ *and* at 99¢, both at C=1.** An earlier
+draft of this sentence said "up to ~7.1× at cheap tails", which is the value at
+2¢ and is not the maximum; the argmax over the same grid is:
+
+    MAX direct-member over-charge ratio over p=1..99 x C=1..2500: 14.2857x at p=1c C=1
+     p   raw($)      direct_aligned($)  repo($)   ratio
+      1  0.000693    0.0007             0.01      14.2857x
+      2  0.001372    0.0014             0.01      7.1429x
+     99  0.000693    0.0007             0.01      14.2857x
+    MAX residual: $0.0099, attained at 2258 of the 247500 grid cells
+                  (every cell with 7*C*p*(100-p) mod 10000 in [1,100]),
+                  e.g. (1c, C=29) and (99c, C=29); 118 of those cells are
+                  orderable under max_leg_cents=2500, and (99c, C=2482) --
+                  a $2457.18 leg -- is NOT one of them
+
+The ratio argmax is exactly two cells, `(1¢, C=1)` and `(99¢, C=1)`; the
+residual maximum is a **set**, not a point, so it is stated above as a value
+plus its condition rather than as a location. An earlier draft named
+`(99¢, C=2482)` as if it were the argmax: that cell does attain `$0.0099`, but
+it is one of 2258 that do, its symmetric partner `(1¢, C=2482)` was dropped by
+the same omission this fold corrects for the ratio, and at 99¢ it is an order
+the `$25/leg` cap forbids — the grid runs to `C=2500` because that cap permits
+2500 contracts **at 1¢**, not at any price.
+
+"At cheap tails" was also wrong on its face: `p·(100−p)` is symmetric, so the
+**expensive** tail is taxed identically in ratio terms — 99¢ is as bad as 1¢.
+That symmetry is in the over-charge *ratio* only; fee as a share of stake is
+`0.0007·(100−p)`, which is steeply asymmetric and still heaviest at the cheap
+tail. The domain is part of the claim:
+maker/rebate legs, sell-side alignment, off-grid prices and multi-fill orders
+were not checked. Which tier we are is unrecorded. Fixing the function is
+therefore conditional on an answer we do not have — and under the non-direct
+answer "fixing" it would *introduce*
+the error rather than remove it. Either way it is a materially wider change than
+the RV gate and is not attempted here. Its blast radius is the same under either
+tier — and as of 2026-09-11 this table is no longer a pure *caller* list: the
+last row is a fee path that never calls the function, which is why a
+caller-inventory had missed it:
 
 | Consumer | Site | Why it matters |
 |---|---|---|
 | Net-PnL accounting in the measurement SoT | `alpha_event_ledger.py:1039` (`_derive_cost_cents`) | Net PnL is under-reported for small orders — the ADR-021 measurement spine |
 | Execution cost model | `trade_executor.py:233` — and it passes `n=1`, the *same* defect as the RV gate | Every cost estimate on the Kalshi path |
 | RV soak booking | `run_crypto_rv_soak.py:323` | The instrument this spec's §10 fix serves |
-| **Six private re-implementations** | `paper_economics_live.py:44`, `paper_mm_kalshi.py:42`, `paper_vrp.py:54`, `paper_edge_harvester.py:45`, `crypto_edge_scan.py:27` | Each a separate `def kalshi_fee_cents(price_cents: float)` with a **different signature** — no contract count at all. A money function duplicated six ways. |
+| **Six private re-implementations** | `paper_economics_live.py:44`, `paper_mm_kalshi.py:42`, `paper_vrp.py:54`, `paper_edge_harvester.py:45`, `crypto_edge_scan.py:27`, `economics_edge_scan.py` | Each a separate `def kalshi_fee_cents(price_cents: float)` with a **different signature** — no contract count at all. A money function duplicated six ways. (`economics_edge_scan.py` was missing from this list until 2026-09-11, so the row said "Six" over five paths; `rg -c "def kalshi_fee_cents" -g '*.py'` returns six under `scripts/`.) |
+| **A flat-constant fee path — not a caller, which is why a grep missed it** | `execution/maker_taker.py:6,43,49` | *"Kalshi fees are flat 1 cent/side (no maker/taker differential)"*, `fee_cents: float = 1.0`, used in both `taker_ev` and `maker_ev`. It never calls `kalshi_fee_cents`, so a caller-inventory does not reach it. At 50¢ the raw schedule is 1.75¢/contract (2¢ at one lot after the `ceil`) against this 1¢, and the constant does not vary with price or size — the one-lot whole-cent assumption §10 exists to correct, frozen as a default. Added 2026-09-11. |
 
 Two reasons to keep it separate rather than fold it in:
 
-1. **It needs the membership-tier answer first.** For a non-direct member's
-   single-fill order the current behaviour may be approximately correct; for a
-   direct member or any multi-fill order it is not. Changing a money path before
-   that is settled would be guessing.
+1. **It needs the membership-tier answer first.** For a non-direct member the
+   current behaviour is exact at integer-cent prices, not approximately correct,
+   and there is nothing to fix; for a direct member it over-charges, and the
+   over-charge *ratio* is symmetric — 14.29× at 1¢ and at 99¢ alike, both at
+   C=1. (This reason read "worst at cheap tails" until 2026-09-11; that is the
+   phrase the top of this section retracts, and leaving it here would have made
+   the section contradict itself. Only as a share of *stake* does the cheap tail
+   dominate.) Changing a money path before that is settled would be guessing —
+   and it would be guessing in a direction that is wrong half the time.
 2. **It touches net-PnL history.** Any correction changes previously recorded
    costs, which is a measurement-continuity decision (restate? forward-only?),
    not a bug fix — and this repo's own ADR-028 precedent is that silently

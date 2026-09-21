@@ -168,43 +168,67 @@ def test_bottom_sentinel_is_one_gap_below():
 # ── T/B unification ─────────────────────────────────────────────────────────
 
 
-def test_unify_T_contract_keeps_prob_and_outcome():
+def test_unify_refuses_a_lone_tail_with_no_intervals():
+    """A `T` leg alone cannot be placed: the letter does not say which tail it is.
+
+    Kalshi puts a `less` tail at the BOTTOM of a weather ladder and a `greater` tail at
+    the TOP, both spelled `T`. With no intervals to sit beside, nothing in the data says
+    which one this is, so the honest answer is to refuse the event. The previous contract
+    guessed "at or above", which inverted every bottom tail.
+    """
     legs = [{"threshold": 79.0, "direction": "T", "predicted_prob": 0.7, "outcome": True}]
-    # < 2 legs returns a 1-element list (the gate elsewhere rejects < 2); check mapping.
-    unified = unify_legs_to_exceedance(legs)
-    assert unified is not None
-    leg = unified[0]
-    assert leg.threshold == 79.0
-    assert leg.exceedance_prob == pytest.approx(0.7)  # P(Y>=79) == prob
-    assert leg.exceedance_outcome is True  # T YES == exceedance YES
+    assert unify_legs_to_exceedance(legs) is None
 
 
-def test_unify_B_contract_flips_prob_and_outcome():
-    # B83.5 = P(Y < 83.5). Realized 80 -> B settles YES (80 < 83.5).
-    legs = [{"threshold": 83.5, "direction": "B", "predicted_prob": 0.7, "outcome": True}]
-    leg = unify_legs_to_exceedance(legs)[0]
-    assert leg.exceedance_prob == pytest.approx(0.3)  # P(Y>=83.5) == 1 - 0.7
-    assert leg.exceedance_outcome is False  # Y>=83.5 did NOT happen
-
-
-def test_unify_mixed_TB_into_single_ascending_cdf():
-    # Realized high = 80. T75/T79 YES; B83/B85 YES (80<83, 80<85) -> exceedance NO.
+def test_unify_refuses_a_tail_that_sits_inside_the_interval_range():
+    """A `T` between the intervals is neither tail and cannot be placed."""
     legs = [
-        {"threshold": 79.0, "direction": "T", "predicted_prob": 0.6, "outcome": True},
-        {"threshold": 75.0, "direction": "T", "predicted_prob": 0.85, "outcome": True},
-        {"threshold": 85.0, "direction": "B", "predicted_prob": 0.95, "outcome": True},
-        {"threshold": 83.0, "direction": "B", "predicted_prob": 0.80, "outcome": True},
+        {"threshold": 70.5, "direction": "B", "predicted_prob": 0.3, "outcome": False},
+        {"threshold": 72.5, "direction": "B", "predicted_prob": 0.3, "outcome": True},
+        {"threshold": 71.0, "direction": "T", "predicted_prob": 0.5, "outcome": False},
+    ]
+    assert unify_legs_to_exceedance(legs) is None
+
+
+def test_unify_builds_a_descending_cdf_from_the_real_partition():
+    """The venue's actual shape: less tail, disjoint intervals, greater tail.
+
+    Masses: P(Y<70)=0.10, P([70,71])=0.20, P([72,73])=0.60, P(Y>73)=0.10, and the high
+    landed in [72,73]. Exceedance is the mass at or above each threshold::
+
+        P(Y >= 70) = 0.20 + 0.60 + 0.10 = 0.90
+        P(Y >= 72) =        0.60 + 0.10 = 0.70
+        P(Y >= 74) =               0.10 = 0.10
+    """
+    legs = [
+        {"threshold": 72.5, "direction": "B", "predicted_prob": 0.60, "outcome": True},
+        {"threshold": 70.0, "direction": "T", "predicted_prob": 0.10, "outcome": False},
+        {"threshold": 73.0, "direction": "T", "predicted_prob": 0.10, "outcome": False},
+        {"threshold": 70.5, "direction": "B", "predicted_prob": 0.20, "outcome": False},
     ]
     unified = unify_legs_to_exceedance(legs)
-    assert [leg.threshold for leg in unified] == [75.0, 79.0, 83.0, 85.0]  # ascending
-    probs = [leg.exceedance_prob for leg in unified]
-    assert probs == pytest.approx([0.85, 0.6, 0.2, 0.05])  # B -> 1-prob, non-increasing
-    outs = [leg.exceedance_outcome for leg in unified]
-    assert outs == [True, True, False, False]  # monotone step at 80
+    assert unified is not None
+    assert [leg.threshold for leg in unified] == [70.0, 72.0, 74.0]
+    assert [leg.exceedance_prob for leg in unified] == pytest.approx([0.90, 0.70, 0.10])
+    assert is_coherent_exceedance([leg.exceedance_prob for leg in unified]) is True
+    # The high was in [72,73]: it exceeded 70 and 72, and did not reach 74.
+    assert [leg.exceedance_outcome for leg in unified] == [True, True, False]
+
+
+def test_unify_refuses_two_winners_because_a_partition_has_one():
+    """Exactly one cell of a partition settles YES. Two is incoherent settlement data."""
+    legs = [
+        {"threshold": 70.0, "direction": "T", "predicted_prob": 0.10, "outcome": True},
+        {"threshold": 70.5, "direction": "B", "predicted_prob": 0.20, "outcome": True},
+        {"threshold": 72.5, "direction": "B", "predicted_prob": 0.60, "outcome": False},
+        {"threshold": 73.0, "direction": "T", "predicted_prob": 0.10, "outcome": False},
+    ]
+    assert unify_legs_to_exceedance(legs) is None
 
 
 def test_unify_duplicate_threshold_conflict_rejected():
-    # A T79 and a B79 at the same strike with CONFLICTING settled outcomes -> reject.
+    # Under the partition grammar a `T` at the same strike as a `B` is neither tail, so
+    # it cannot be placed — rejected for that reason rather than by outcome collision.
     legs = [
         {"threshold": 79.0, "direction": "T", "predicted_prob": 0.6, "outcome": True},
         {"threshold": 79.0, "direction": "B", "predicted_prob": 0.6, "outcome": True},
@@ -274,17 +298,49 @@ def _high_leg(city, date, thr, direction, prob, outcome, *, predicted_at=_T0):
     }
 
 
-def _high_event(city, date, probs, outcomes, *, thresholds=(75, 79, 83), predicted_at=_T0):
-    return [
-        _high_leg(city, date, t, "T", probs[i], outcomes[i], predicted_at=predicted_at)
-        for i, t in enumerate(thresholds)
+# The VENUE's real ladder, fetched from Kalshi 2026-09-18 (KXHIGHCHI-26SEP18 in full):
+#
+#     T70     less     cap=70     "is less than 70 degrees"
+#     B70.5   between  [70, 71]
+#     B72.5   between  [72, 73]
+#     T73     greater  floor=73   "is greater than 73 degrees"
+#
+# An earlier version of this fixture built `thresholds=(75, 79, 83)` with EVERY leg a
+# "T", i.e. a pure threshold ladder with no intervals at all. That shape does not exist:
+# across all 360 weather events in the ledger, on all five stations, 100% carry intervals
+# and NOT ONE is a pure-T ladder. The fixture was invented, and because the scorer was
+# written to match it, fourteen tests passed while the scorer inverted every bottom tail
+# in production. A fixture that does not model the source cannot catch a convention bug —
+# this one encoded the bug and then defended it.
+#
+# `probs`/`outcomes` are over the partition CELLS in ascending order:
+#     (Y < 70, [70,71], [72,73], Y > 73)
+# Exactly one cell settles YES, because the event is a partition.
+_LESS_STRIKE = 70
+_BRACKETS = ("70.5", "72.5")
+_GREATER_STRIKE = 73
+
+
+def _high_event(city, date, probs, outcomes, *, predicted_at=_T0):
+    legs = [
+        _high_leg(city, date, _LESS_STRIKE, "T", probs[0], outcomes[0], predicted_at=predicted_at)
     ]
+    for i, b in enumerate(_BRACKETS):
+        legs.append(
+            _high_leg(city, date, b, "B", probs[i + 1], outcomes[i + 1], predicted_at=predicted_at)
+        )
+    legs.append(
+        _high_leg(
+            city, date, _GREATER_STRIKE, "T", probs[3], outcomes[3], predicted_at=predicted_at
+        )
+    )
+    return legs
 
 
 def test_scoreboard_scores_two_complete_events():
     # Two NY-high events, realized in [79,83) both times (T75/T79 YES, T83 NO).
-    rows = _high_event("NY", "26JUN28", (0.9, 0.7, 0.1), (True, True, False))
-    rows += _high_event("NY", "26JUN29", (0.95, 0.6, 0.05), (True, True, False))
+    rows = _high_event("NY", "26JUN28", (0.1, 0.2, 0.6, 0.1), (False, False, True, False))
+    rows += _high_event("NY", "26JUN29", (0.05, 0.25, 0.65, 0.05), (False, False, True, False))
     r = compute_weather_crps_scoreboard(
         rows,
         model_id="weather_v2",
@@ -307,7 +363,7 @@ def test_scoreboard_scores_two_complete_events():
 
 def test_scoreboard_perfect_forecast_event_scores_zero():
     # A step forecast that nails the [79,83) bracket -> per-event CRPS 0.
-    rows = _high_event("NY", "26JUN28", (1.0, 1.0, 0.0), (True, True, False))
+    rows = _high_event("NY", "26JUN28", (0.0, 0.0, 1.0, 0.0), (False, False, True, False))
     r = compute_weather_crps_scoreboard(
         rows,
         model_id="m",
@@ -320,9 +376,9 @@ def test_scoreboard_perfect_forecast_event_scores_zero():
 
 
 def test_scoreboard_decision_time_dedup_keeps_earliest():
-    rows = _high_event("NY", "26JUN28", (0.9, 0.7, 0.1), (True, True, False))
-    # A later rescan of the T79 leg with a different prob must NOT win.
-    rows.append(_high_leg("NY", "26JUN28", 79, "T", 0.2, True, predicted_at=_T1))
+    rows = _high_event("NY", "26JUN28", (0.1, 0.2, 0.6, 0.1), (False, False, True, False))
+    # A later rescan of the [72,73] leg with a different prob must NOT win.
+    rows.append(_high_leg("NY", "26JUN28", "72.5", "B", 0.2, True, predicted_at=_T1))
     r = compute_weather_crps_scoreboard(
         rows,
         model_id="m",
@@ -331,7 +387,7 @@ def test_scoreboard_decision_time_dedup_keeps_earliest():
         metric="daily_high",
     )
     baseline = compute_weather_crps_scoreboard(
-        _high_event("NY", "26JUN28", (0.9, 0.7, 0.1), (True, True, False)),
+        _high_event("NY", "26JUN28", (0.1, 0.2, 0.6, 0.1), (False, False, True, False)),
         model_id="m",
         model_version=1,
         domain="weather",
@@ -342,8 +398,12 @@ def test_scoreboard_decision_time_dedup_keeps_earliest():
 
 
 def test_scoreboard_incomplete_event_dropped_and_counted():
-    rows = _high_event("NY", "26JUN28", (0.9, 0.7, 0.1), (True, True, None))  # leg unsettled
-    rows += _high_event("NY", "26JUN29", (0.95, 0.6, 0.05), (True, True, False))  # good
+    rows = _high_event(
+        "NY", "26JUN28", (0.1, 0.2, 0.6, 0.1), (False, False, None, False)
+    )  # leg unsettled
+    rows += _high_event(
+        "NY", "26JUN29", (0.05, 0.25, 0.65, 0.05), (False, False, True, False)
+    )  # good
     r = compute_weather_crps_scoreboard(
         rows,
         model_id="m",
@@ -355,10 +415,21 @@ def test_scoreboard_incomplete_event_dropped_and_counted():
     assert r.health["n_incomplete_events"] == 1
 
 
-def test_scoreboard_incoherent_event_dropped_and_counted():
-    # An incoherent (increasing) exceedance ladder is surfaced, never scored.
-    rows = _high_event("NY", "26JUN28", (0.1, 0.5, 0.9), (True, True, False))  # rising p
-    rows += _high_event("NY", "26JUN29", (0.95, 0.6, 0.05), (True, True, False))  # good
+def test_a_partition_cannot_produce_an_incoherent_ladder():
+    """Exceedance is a CUMULATIVE SUM over the partition, so it is monotone by construction.
+
+    This test previously fed "rising probabilities" and asserted the event was dropped as
+    incoherent. Under the real geometry that input is not incoherent at all — it is simply
+    a distribution with more mass low down, and the cumulative sum is non-increasing
+    whatever the masses are. The incoherent ladders the old code surfaced were an artifact
+    of reading each leg as an independent exceedance; they were never a property of the
+    venue's data.
+
+    `is_coherent_exceedance` is still exercised directly by
+    `test_increasing_exceedance_rejected`, which is where that gate belongs.
+    """
+    rows = _high_event("NY", "26JUN28", (0.5, 0.3, 0.1, 0.1), (False, False, True, False))
+    rows += _high_event("NY", "26JUN29", (0.05, 0.25, 0.65, 0.05), (False, False, True, False))
     r = compute_weather_crps_scoreboard(
         rows,
         model_id="m",
@@ -366,8 +437,8 @@ def test_scoreboard_incoherent_event_dropped_and_counted():
         domain="weather",
         metric="daily_high",
     )
-    assert r.n_events == 1
-    assert r.health["n_incoherent_events"] == 1
+    assert r.n_events == 2, "both events are coherent under the partition construction"
+    assert r.health["n_incoherent_events"] == 0
 
 
 def test_scoreboard_single_threshold_event_rejected():
@@ -385,7 +456,7 @@ def test_scoreboard_single_threshold_event_rejected():
 
 def test_scoreboard_filters_to_target_metric():
     # A daily_high event + a snowfall event; ask for daily_high only.
-    high = _high_event("NY", "26JUN28", (0.9, 0.7, 0.1), (True, True, False))
+    high = _high_event("NY", "26JUN28", (0.1, 0.2, 0.6, 0.1), (False, False, True, False))
     snow = [
         {
             "contract_id": "KXSNOW-26JUN28-NY-S2",
@@ -415,7 +486,7 @@ def test_scoreboard_filters_to_target_metric():
 
 def test_scoreboard_explicit_realized_value_preferred():
     # Provide the true temperature (81.4) — more precise than the boundary (79).
-    rows = _high_event("NY", "26JUN28", (1.0, 1.0, 0.0), (True, True, False))
+    rows = _high_event("NY", "26JUN28", (0.0, 0.0, 1.0, 0.0), (False, False, True, False))
     for row in rows:
         row["realized_value"] = 81.4
     r = compute_weather_crps_scoreboard(
@@ -425,12 +496,13 @@ def test_scoreboard_explicit_realized_value_preferred():
         domain="weather",
         metric="daily_high",
     )
-    # Mass all at 79; |79 - 81.4| = 2.4.
-    assert r.crps == pytest.approx(2.4, abs=1e-9)
+    # All mass in [72,73], so the reconstructed atom is at the bracket floor 72;
+    # |72 - 81.4| = 9.4.
+    assert r.crps == pytest.approx(9.4, abs=1e-9)
 
 
 def test_scoreboard_below_two_events_has_no_ci():
-    rows = _high_event("NY", "26JUN28", (0.9, 0.7, 0.1), (True, True, False))
+    rows = _high_event("NY", "26JUN28", (0.1, 0.2, 0.6, 0.1), (False, False, True, False))
     r = compute_weather_crps_scoreboard(
         rows,
         model_id="m",
@@ -445,10 +517,10 @@ def test_scoreboard_below_two_events_has_no_ci():
 def test_scoreboard_handles_mixed_TB_legs_via_parser():
     # A real mixed ladder (T and B contracts), parsed from contract ids. Realized 80.
     rows = [
-        _high_leg("NY", "26JUN28", 75, "T", 0.85, True),
-        _high_leg("NY", "26JUN28", 79, "T", 0.60, True),
-        _high_leg("NY", "26JUN28", 83, "B", 0.80, True),  # B83 YES (80<83)
-        _high_leg("NY", "26JUN28", 85, "B", 0.95, True),  # B85 YES (80<85)
+        _high_leg("NY", "26JUN28", 70, "T", 0.10, False),  # less tail:   Y < 70
+        _high_leg("NY", "26JUN28", "70.5", "B", 0.20, False),  # [70, 71]
+        _high_leg("NY", "26JUN28", "72.5", "B", 0.60, True),  # [72, 73] <- settled
+        _high_leg("NY", "26JUN28", 73, "T", 0.10, False),  # greater tail: Y > 73
     ]
     r = compute_weather_crps_scoreboard(
         rows,
@@ -458,7 +530,10 @@ def test_scoreboard_handles_mixed_TB_legs_via_parser():
         metric="daily_high",
     )
     assert r.n_events == 1
-    assert r.n_legs == 4
+    # Four contracts, three thresholds: the interval floors (70, 72) plus the top tail's
+    # first integer (74). The bottom tail contributes no threshold of its own — its
+    # complement IS the exceedance at the lowest interval floor.
+    assert r.n_legs == 3
     assert r.crps is not None and r.crps >= 0
 
 
@@ -466,8 +541,8 @@ def test_scoreboard_handles_mixed_TB_legs_via_parser():
 
 
 def test_sidecar_record_shape():
-    rows = _high_event("NY", "26JUN28", (0.9, 0.7, 0.1), (True, True, False))
-    rows += _high_event("NY", "26JUN29", (0.95, 0.6, 0.05), (True, True, False))
+    rows = _high_event("NY", "26JUN28", (0.1, 0.2, 0.6, 0.1), (False, False, True, False))
+    rows += _high_event("NY", "26JUN29", (0.05, 0.25, 0.65, 0.05), (False, False, True, False))
     r = compute_weather_crps_scoreboard(
         rows,
         model_id="weather_v2",
@@ -527,10 +602,10 @@ def test_scoreboard_counts_explicit_vs_fallback_y():
     # One event carries an explicit realized_value (DECISION 1, width-invariant), the
     # other falls back to the boundary; the mix is surfaced so heavy fallback reliance
     # (a conditional-bias risk) is measurable.
-    explicit = _high_event("NY", "26JUN28", (1.0, 1.0, 0.0), (True, True, False))
+    explicit = _high_event("NY", "26JUN28", (0.0, 0.0, 1.0, 0.0), (False, False, True, False))
     for row in explicit:
         row["realized_value"] = 81.4
-    fallback = _high_event("NY", "26JUN29", (0.95, 0.6, 0.05), (True, True, False))
+    fallback = _high_event("NY", "26JUN29", (0.05, 0.25, 0.65, 0.05), (False, False, True, False))
     r = compute_weather_crps_scoreboard(
         explicit + fallback, model_id="m", model_version=1, domain="weather", metric="daily_high"
     )
@@ -540,9 +615,10 @@ def test_scoreboard_counts_explicit_vs_fallback_y():
 
 
 def test_scoreboard_counts_below_ladder_and_subthreshold_mass():
-    # Realized 60 is below the lowest strike (75) and the forecast leaves real mass
-    # below it (p1=0.7 ⇒ 0.3 sub-threshold). Both sentinel-influence flags fire.
-    rows = _high_event("NY", "26JUN28", (0.7, 0.4, 0.1), (False, False, False))
+    # Realized 60 is below the lowest strike (70) and the forecast leaves real mass
+    # below it (P(Y<70)=0.3). Both sentinel-influence flags fire.
+    # Realized 60 is below the whole ladder, so the `less` tail is the cell that settled.
+    rows = _high_event("NY", "26JUN28", (0.3, 0.3, 0.3, 0.1), (True, False, False, False))
     for row in rows:
         row["realized_value"] = 60.0
     r = compute_weather_crps_scoreboard(

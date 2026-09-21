@@ -53,10 +53,17 @@ def crypto_scalar_bracket_fields(
     needs (``_bracket_sort_key`` orders on ``floor_strike``;
     ``scalar_bracket_event_id`` groups the legs). Best-effort: any parse
     miss yields ``None`` so the row still lands (the completeness gate
-    drops geometry-less events). Authoritative geometry comes from the live
-    scan cache via ``CryptoContractParser.parse``; when only the ticker
-    string is available (offline/CI) we map the tail direction onto
-    ``greater``/``less`` so a tail still orders correctly.
+    drops geometry-less events).
+
+    Geometry comes from the venue and nowhere else — the live scan cache, via
+    ``CryptoContractParser.parse``, which itself returns ``None`` when the
+    venue's ``strike_type`` for that contract is not available. This function
+    used to fall back to the ticker letter (``T -> greater``, ``B -> less``)
+    when the cache was cold, stamping a GUESSED direction into an append-only
+    ledger whose rows are later scored against the venue's own settlement
+    (#2283). That fallback is gone: an unscanned contract lands with
+    ``strike_type=None`` and is dropped by the completeness gate — a visible
+    absence instead of a confident wrong ordering.
     """
     event_ticker: str | None = None
     strike_type: str | None = None
@@ -77,16 +84,6 @@ def crypto_scalar_bracket_fields(
                 cp = extra.get("cap")
                 floor_strike = float(fl) if fl is not None else None
                 cap_strike = float(cp) if cp is not None else None
-            else:
-                # String-only fallback (no live scan cache): the ticker encodes a
-                # single tail threshold. Map it onto the partition's tail geometry
-                # so the bracket still orders on floor_strike.
-                direction = extra.get("direction")
-                strike = extra.get("strike")
-                if direction == "above" and strike is not None:
-                    strike_type, floor_strike = "greater", float(strike)
-                elif direction == "below" and strike is not None:
-                    strike_type, cap_strike = "less", float(strike)
     except Exception:  # noqa: BLE001 — never block the trade path
         logger.debug("crypto scalar-bracket geometry parse failed", exc_info=True)
     return event_ticker, strike_type, floor_strike, cap_strike
@@ -103,12 +100,16 @@ def crypto_horizon_bucket(signal: Any) -> str:
     events span intraday -> multi-day, so a single constant bucket would be
     a lie; this returns a real per-prediction bucket and only falls back to
     ``"unknown"`` when the expiry truly cannot be parsed.
+
+    Reads ``parse_expiry_fields``, not ``parse``: the expiry instant IS in the
+    ticker string, so it stays available for an unscanned contract that ``parse``
+    now refuses over its unverifiable direction (#2283). Nothing here reads a
+    direction, and the dict it gets back does not carry one.
     """
     try:
-        meta = _CRYPTO_PARSER.parse(getattr(signal, "contract_id", "") or "")
-        if meta is None:
+        extra = _CRYPTO_PARSER.parse_expiry_fields(getattr(signal, "contract_id", "") or "")
+        if extra is None:
             return "unknown"
-        extra = meta.extra or {}
         y = extra.get("expiry_year")
         mo = extra.get("expiry_month")
         d = extra.get("expiry_day")

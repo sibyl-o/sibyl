@@ -2,7 +2,7 @@
 Description=Sibyl correlation-stress check timer (weekly, Mon 03:30)
 
 [Timer]
-OnCalendar=Mon *-*-* 03:30:00
+OnCalendar=Mon *-*-* 03:30:00 America/New_York
 Persistent=true
 RandomizedDelaySec=600
 

@@ -463,17 +463,21 @@ class TestRiskFeatures:
         """Beta of the market against itself should be ~1.0."""
         calc = FirmCharacteristicsCalculator()
         rng = np.random.default_rng(42)
-        market = pd.Series(rng.normal(0.0005, 0.01, 252))
+        # Date-indexed: `risk_features` aligns on session labels, and a
+        # RangeIndex cannot express a session. Production always supplies one.
+        _idx = pd.bdate_range("2024-01-02", periods=252, tz="UTC")
+        market = pd.Series(rng.normal(0.0005, 0.01, 252), index=_idx)
         # Stock = market + small noise → beta ≈ 1
-        stock = market + pd.Series(rng.normal(0, 0.002, 252))
+        stock = market + pd.Series(rng.normal(0, 0.002, 252), index=_idx)
         risk = calc.risk_features(stock, market)
         assert risk["beta"] == pytest.approx(1.0, abs=0.15)
 
     def test_beta_squared(self):
         calc = FirmCharacteristicsCalculator()
         rng = np.random.default_rng(42)
-        market = pd.Series(rng.normal(0, 0.01, 252))
-        stock = 1.5 * market + pd.Series(rng.normal(0, 0.003, 252))
+        _idx2 = pd.bdate_range("2024-01-02", periods=252, tz="UTC")
+        market = pd.Series(rng.normal(0, 0.01, 252), index=_idx2)
+        stock = 1.5 * market + pd.Series(rng.normal(0, 0.003, 252), index=_idx2)
         risk = calc.risk_features(stock, market)
         assert risk["beta_squared"] == pytest.approx(risk["beta"] ** 2)
 
@@ -549,8 +553,17 @@ class TestComputeAll:
         pdf = _make_price_df(300)
         fund = _make_fundamentals()
         rng = np.random.default_rng(42)
-        market = pd.Series(rng.normal(0, 0.01, 299))
+        # Date-indexed and aligned to the price frame's own sessions. Before
+        # this, the market series carried a RangeIndex while `pdf` was
+        # date-indexed, so their intersection was EMPTY and the whole beta
+        # family came back NaN — and the test passed anyway, because it counts
+        # features rather than checking them. That is the vacuity this file
+        # exists to prevent.
+        market = pd.Series(rng.normal(0, 0.01, len(pdf) - 1), index=pdf.index[1:])
         result = calc.compute_all(pdf, fund, "AAPL", "2025-06-15", market_returns=market)
+        assert not np.isnan(result.characteristics["beta"]), (
+            "the market-relative features must actually be COMPUTED, not silently NaN"
+        )
         # Should have all 9 categories
         assert len(result.category_counts) == 9
         for cat in FirmCharacteristicsCalculator.CATEGORIES:
@@ -669,3 +682,75 @@ class TestWinsorizeCharacteristics:
         calc = FirmCharacteristicsCalculator()
         result = calc.winsorize_characteristics([])
         assert result == []
+
+
+class TestRiskFeaturesAlignByDateNotPosition:
+    """`risk_features` must pair a ticker return with the SAME SESSION's market
+    return, matched by date — never by position from the tail.
+
+    The positional version (`r[-overlap:]` / `m[-overlap:]`) is correct only while
+    the two series have identical length. Any row-count mismatch silently lags one
+    against the other, and daily equity returns have near-zero autocorrelation, so
+    a one-session lag collapses beta toward zero — a live market exposure reads as
+    absent, which is the silencing direction.
+
+    That mismatch is not hypothetical. In production it was produced by
+    `equity_feature_assembly.py:936` coarsening a tz-aware `as_of` to a date
+    STRING: session stamps sit at 04:00:00+00:00 (ET midnight in UTC) and the
+    string parses to 00:00:00+00:00, four hours earlier, so the market frame lost
+    the as_of session while the ticker frame kept it. Measured on the checked-in
+    AAPL/SPY parquet, beta went from 1.2474 to -0.0694.
+
+    Both series carry a DatetimeIndex at every call site
+    (`firm_characteristics.py:1010` sets one on the price frame; `:1012` builds the
+    SPY series with `set_index("date")`), so a date join is available and is the
+    only alignment that cannot lag.
+    """
+
+    @staticmethod
+    def _series(n=300, seed=0, beta=1.5):
+        rng = np.random.default_rng(seed)
+        idx = pd.bdate_range("2024-01-02", periods=n, tz="UTC")
+        mkt = pd.Series(rng.normal(0, 0.01, n), index=idx)
+        # a genuinely high-beta name: mostly market, a little idiosyncratic noise
+        tkr = pd.Series(beta * mkt.values + rng.normal(0, 0.002, n), index=idx)
+        return tkr, mkt
+
+    def test_a_market_series_missing_its_last_row_does_not_lag_the_pairing(self):
+        calc = FirmCharacteristicsCalculator()
+        tkr, mkt = self._series()
+        # Exactly the production shape: the market frame lost the most recent
+        # session, the ticker frame kept it.
+        short_mkt = mkt.iloc[:-1]
+
+        full = calc.risk_features(tkr, mkt)["beta"]
+        clipped = calc.risk_features(tkr, short_mkt)["beta"]
+
+        assert full == pytest.approx(1.5, abs=0.15), "sanity: the fixture is high-beta"
+        assert clipped == pytest.approx(full, abs=0.15), (
+            f"beta collapsed from {full:.4f} to {clipped:.4f} when the market series "
+            "lost one row — the series were paired by POSITION, so every ticker "
+            "return met the previous session's market return"
+        )
+
+    def test_a_leading_gap_is_also_handled(self):
+        """A ticker that IPO'd mid-window has fewer OLD rows, not fewer new ones."""
+        calc = FirmCharacteristicsCalculator()
+        tkr, mkt = self._series()
+        full = calc.risk_features(tkr, mkt)["beta"]
+        late = calc.risk_features(tkr.iloc[50:], mkt)["beta"]
+        assert late == pytest.approx(full, abs=0.2)
+
+    def test_non_overlapping_dates_do_not_fabricate_a_beta(self):
+        """Disjoint windows share no session, so there is nothing to estimate.
+
+        Positional alignment happily pairs them and returns a number computed from
+        two unrelated periods — a fabricated verdict, which is worse than NaN.
+        """
+        calc = FirmCharacteristicsCalculator()
+        tkr, mkt = self._series()
+        moved = pd.Series(mkt.values, index=mkt.index + pd.Timedelta(days=5000))
+        out = calc.risk_features(tkr, moved)
+        assert np.isnan(out["beta"]), (
+            "two series sharing no date produced a beta — that is invented, not measured"
+        )

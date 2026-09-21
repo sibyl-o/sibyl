@@ -353,9 +353,18 @@ def test_zero_filled_quantity_partial_stays_unprocessed_then_books_on_filled():
 # --- Fix D: cumulative fill tracking (partial -> filled books only the increment) ---
 
 
+# The 310 on the second print is the venue's CUMULATIVE AVERAGE over all 10
+# contracts, so the 6 new ones did NOT fill at 310 (#1881): the cumulative
+# notional is 10*310 = 3100c/contract-units against 4*300 = 1200 already
+# booked, leaving 1900 for 6 => 316.67c each. These two tests asserted
+# 6*310*100 before the fix — they encoded the running-average model.
+_D_GROSS_1 = 4 * 300 * 100  # first print: 4 @ 300, the average IS the increment
+_D_GROSS_2 = (10 * 310 - 4 * 300) * 100  # second print: cumulative difference
+_D_COST_REF_2 = (10 * 310 - 4 * 300) // 6  # 316 — FLOOR of the increment's own price
+_D_CASH = _D_GROSS_1 + _D_GROSS_2 - _opt_cost(300, 4) - _opt_cost(_D_COST_REF_2, 6)
+
+
 def test_partial_then_filled_books_only_the_increment():
-    # partial(4)@300 then filled(10)@310, single-leg sell:
-    # cash = 4*300*100 + 6*310*100 = 120_000 + 186_000 = 306_000 (gross); position -10
     leg = {"symbol": "AAPL260117P00200000", "side": "sell", "qty": 10, "limit_price_cents": 300}
     e1 = _entry(
         "rD1", "csp", [dict(leg)], status="partial", fill_price_cents=300, filled_quantity=4
@@ -367,8 +376,10 @@ def test_partial_then_filled_books_only_the_increment():
     ledger.replay([e1])
     states = ledger.replay([e2])
     s = states["csp"]
-    assert s.cash_cents == 306_000 - _opt_cost(300, 4) - _opt_cost(310, 6)
+    assert s.cash_cents == _D_CASH
     assert s.positions == {"AAPL260117P00200000": -10}
+    # The booked notionals telescope EXACTLY to the final cumulative notional.
+    assert _D_GROSS_1 + _D_GROSS_2 == 10 * 310 * 100
 
 
 def test_partial_then_filled_replayed_twice_is_idempotent():
@@ -384,7 +395,7 @@ def test_partial_then_filled_replayed_twice_is_idempotent():
     s = ledger.states["csp"]
     cash_once, pos_once = s.cash_cents, dict(s.positions)
     ledger.replay([e1, e2])  # replay BOTH again
-    assert s.cash_cents == cash_once == 306_000 - _opt_cost(300, 4) - _opt_cost(310, 6)
+    assert s.cash_cents == cash_once == _D_CASH
     assert s.positions == pos_once == {"AAPL260117P00200000": -10}
 
 

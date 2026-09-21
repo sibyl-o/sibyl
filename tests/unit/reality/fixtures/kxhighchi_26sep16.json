@@ -1,0 +1,66 @@
+{
+  "_captured_at": "2026-09-17T17:52:13.578997+00:00",
+  "_note": "Raw Kalshi public-market responses, captured live. Only the fields this instrument reads (ticker/result/status) plus the spec fields quoted in the ADR are kept; sha256 is of the FULL response body as received.",
+  "markets": {
+    "KXHIGHCHI-26SEP16-B75.5": {
+      "market": {
+        "cap_strike": 76,
+        "close_time": "2026-09-17T06:00:00Z",
+        "event_ticker": "KXHIGHCHI-26SEP16",
+        "floor_strike": 75,
+        "result": "yes",
+        "rules_primary": "If the maximum temperature recorded at Chicago (CLIMDW) for Sep 16, 2026, is between 75-76\u00b0 fahrenheit according to The Weather Company, then the market resolves to Yes.",
+        "status": "finalized",
+        "strike_type": "between",
+        "ticker": "KXHIGHCHI-26SEP16-B75.5"
+      },
+      "sha256_of_response": "ebf5bc4ca7519abe6d41956df5536819c7503f487a3f1286f2017cac2a129efc",
+      "url": "https://api.elections.kalshi.com/trade-api/v2/markets/KXHIGHCHI-26SEP16-B75.5"
+    },
+    "KXHIGHCHI-26SEP16-B77.5": {
+      "market": {
+        "cap_strike": 78,
+        "close_time": "2026-09-17T06:00:00Z",
+        "event_ticker": "KXHIGHCHI-26SEP16",
+        "floor_strike": 77,
+        "result": "no",
+        "rules_primary": "If the maximum temperature recorded at Chicago (CLIMDW) for Sep 16, 2026, is between 77-78\u00b0 fahrenheit according to The Weather Company, then the market resolves to Yes.",
+        "status": "finalized",
+        "strike_type": "between",
+        "ticker": "KXHIGHCHI-26SEP16-B77.5"
+      },
+      "sha256_of_response": "c853a3daa7e448406ba6cc48428915d57a806bd2ba7417429664b7fd0c57029b",
+      "url": "https://api.elections.kalshi.com/trade-api/v2/markets/KXHIGHCHI-26SEP16-B77.5"
+    },
+    "KXHIGHCHI-26SEP16-T71": {
+      "market": {
+        "cap_strike": 71,
+        "close_time": "2026-09-17T06:00:00Z",
+        "event_ticker": "KXHIGHCHI-26SEP16",
+        "floor_strike": null,
+        "result": "no",
+        "rules_primary": "If the maximum temperature recorded at Chicago (CLIMDW) for Sep 16, 2026, is less than 71\u00b0 fahrenheit according to The Weather Company, then the market resolves to Yes.",
+        "status": "finalized",
+        "strike_type": "less",
+        "ticker": "KXHIGHCHI-26SEP16-T71"
+      },
+      "sha256_of_response": "183d97e46324373986f93bcb34c7ccac4964f724b59e41d304b09376bf58af43",
+      "url": "https://api.elections.kalshi.com/trade-api/v2/markets/KXHIGHCHI-26SEP16-T71"
+    },
+    "KXHIGHCHI-26SEP16-T78": {
+      "market": {
+        "cap_strike": null,
+        "close_time": "2026-09-17T06:00:00Z",
+        "event_ticker": "KXHIGHCHI-26SEP16",
+        "floor_strike": 78,
+        "result": "no",
+        "rules_primary": "If the maximum temperature recorded at Chicago (CLIMDW) for Sep 16, 2026, is greater than 78\u00b0 fahrenheit according to The Weather Company, then the market resolves to Yes.",
+        "status": "finalized",
+        "strike_type": "greater",
+        "ticker": "KXHIGHCHI-26SEP16-T78"
+      },
+      "sha256_of_response": "1019346210ea798760414bdadfb06541a37d9ab4106990e7db4f6446ad474388",
+      "url": "https://api.elections.kalshi.com/trade-api/v2/markets/KXHIGHCHI-26SEP16-T78"
+    }
+  }
+}

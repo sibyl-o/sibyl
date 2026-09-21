@@ -344,11 +344,20 @@ class FestinaConvictionQueue:
 
     `run_id` lets OCaml detect fresh runs and log when they rotate.
     `max_age_hours` is an advisory staleness threshold the reader uses.
+
+    `updated_at` is stamped at WRITE time, so it ages the WRITE, not the
+    decision. Any writer — including a stray one — therefore produces a
+    "fresh" file, which is how a four-month-old ``run_id=9`` allocation wore a
+    three-hour-old timestamp past a 168h staleness guard for weeks (#2249).
+    `run_at` carries the allocation's OWN ``festina_runs.run_at`` so the reader
+    can age the DECISION. Empty string means "the writer did not know", which
+    the OCaml reader treats as stale (fail closed).
     """
 
     tickers: list[FestinaConviction]
     run_id: int
     updated_at: str
+    run_at: str = ""
 
 
 # ── Vol arb status (OCaml writes, Python reads) ─────────────
@@ -799,6 +808,9 @@ def festina_conviction_queue_from_json(data: dict) -> FestinaConvictionQueue:
         tickers=tickers,
         run_id=int(data["run_id"]),
         updated_at=data["updated_at"],
+        # Tolerant: a file written before #2249 has no run_at. "" means
+        # unknown, which every reader must treat as stale.
+        run_at=str(data.get("run_at") or ""),
     )
 
 

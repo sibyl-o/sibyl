@@ -40,6 +40,25 @@ A domain-agnostic prediction-market trading system, 7 domains (NFL, Crypto, Econ
 
 Every assertion of the form *"X is merged / closed / enabled / = N / verified"* either quotes the tool output it rests on **in the same message** or carries the tag `[UNVERIFIED]`. Eight of twelve wrong claims in the 2026-09-08 forensic had the correcting fact already on screen; the model re-derived from a cheaper proxy. A panel majority is a prior, not a source. Measured record: `docs/process/2026-09-09-context-proposal/transcript_forensics_12_claims.md`.
 
+## Audit against reality, not against ourselves (ADR-031)
+
+**Every gate here compares code to code; none of them can see a wrong event.** On 2026-09-17 a
+sweep found seven subsystems predicting something other than what the venue settles: Kalshi
+`B75.5` is the **interval 75–76°F at Chicago Midway**, not "below 75.5" at a city centroid;
+`T` is a strict inequality whose direction is not in the letter (`T74` = "73 or below"), so
+`T74`/`T71` were scored as the **exact complement** across 6,257 settled rows. Also: MLB away
+contracts scored with the home probability, NFL calibrating one model and serving another, a
+100-share option booking 100¢ instead of 10,000¢. Weeks of internal-consistency work could not
+have found any of it. **Before trusting a derived quantity, go read the venue's own record** —
+contract terms, `strike_type`/`floor_strike`/`cap_strike`, the settlement source and station.
+A ratchet fails when our code moves; a reality-contact assertion fails when the world moves.
+A domain without one is not instrumented, whatever its test count.
+
+**A count is never a finding.** Report `X of N` with the query, never a bare number — five
+claims died in one day because the scan's denominator was quoted as its result (MLB "574
+contaminated rows" → 20; weather "6,428" → 3,063). A number written once and requoted later is
+not a measurement; re-derive it.
+
 ## Enforced orderings and fail-closed gates (contracts, not inheritance)
 
 - `RiskManager.check_signal()` runs a FIXED 6-layer ladder — KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate (optional VPIN + futures Margin sub-layers between PositionLimits and Liquidity). Reordering or skipping is a bug; the OCaml twin makes it a compile error (`gated.ml`).
@@ -90,7 +109,7 @@ torch comes from the `pytorch-rocm` index on linux; **several DL modules still c
 
 - `deploy/`: 498 systemd units (237 system + 261 user), post-receive hook, 3 bootstraps. See `deploy/README.md`.
 
-- ~1335 Python src + 85 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 249 OCaml + 498 deploy units, ~463K LOC src, 65 alembic migrations
+- ~1345 Python src + 85 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 251 OCaml + 498 deploy units, ~473K LOC src, 67 alembic migrations
 
 ## Documentation sync
 

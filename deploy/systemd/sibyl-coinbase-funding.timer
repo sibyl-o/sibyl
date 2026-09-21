@@ -4,7 +4,9 @@
 Description=Sibyl Coinbase funding series timer (hourly at :20, measurement-only)
 
 [Timer]
-OnCalendar=*-*-* *:20:00
+# UTC because this is a CADENCE, not a wall-clock rule: a host-local spec
+# skips the hour DST repeats (60 min with no run, measured in #2117).
+OnCalendar=*-*-* *:20:00 UTC
 Persistent=true
 RandomizedDelaySec=60
 

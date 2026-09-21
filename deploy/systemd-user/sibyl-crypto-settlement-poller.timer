@@ -6,7 +6,9 @@ Description=Sibyl crypto shadow-settlement poller timer (hourly; must beat Kalsh
 # ~2-3 day result-availability window even across a reboot. Idempotent: once a
 # result is written/cached the poller no longer queries that contract, so
 # repeated runs are near no-ops. Persistent=true catches up after downtime.
-OnCalendar=hourly
+# UTC because this is a CADENCE, not a wall-clock rule: a host-local spec
+# skips the hour DST repeats (60 min with no run, measured in #2117).
+OnCalendar=*-*-* *:00:00 UTC
 Persistent=true
 Unit=sibyl-crypto-settlement-poller.service
 

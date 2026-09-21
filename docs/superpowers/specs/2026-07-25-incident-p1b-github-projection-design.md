@@ -32,7 +32,7 @@ P0 built the incident dedup core (dry-run); P1a made inhibition/recovery reachab
 | A | **Separate flag:** `SIBYL_INCIDENTS_GITHUB` (truthy) swaps `DryRunProjector` → `GitHubProjector`. Requires `SIBYL_INCIDENTS_ENABLED=1` (GitHub implies recording) AND a PAT; missing PAT ⇒ fail-soft to dry-run with a loud warning. |
 | B | **`gh` CLI** client (shell out to `gh issue create/comment/close/reopen/list`, `GH_TOKEN` + `--repo`), consistent with `kill_switch_investigator`/`dispatch`. |
 | C | **Gate create on `gh_issue_number IS NULL`** (panel precondition). Store the number on success. |
-| D | **Reopen policy (locked D4):** recurrence while open → comment; after **auto_resolved** → reopen the same issue (`reopen_count++`); after **operator_resolved** → new issue `Relates to #N`. |
+| D | **Reopen policy (locked D4; AMENDED 2026-09-16, see below):** recurrence while open → comment; after **auto_resolved** → reopen the same issue (`reopen_count++`); after **operator_resolved** → new issue `Relates to #N`. |
 | E | **Fine-scoped PAT** (single-repo `sibyl-o/sibyl`, issues+PR write) in `/etc/sibyl/env` as `SIBYL_INCIDENTS_GH_TOKEN` — **operator action**, cannot be minted here. |
 | F | **Redaction** is mandatory on every off-box string (title/body/comment). |
 
@@ -91,6 +91,50 @@ When `record()` returns `inserted=True` (a NEW active row for a signature), cons
 - prior close `operator_resolved` → emit **open-relates** (new issue, `Relates to #old`).
 - none → emit **open**.
 (Implemented in the ingress after `record()`, using the store helper; the projector just executes the emitted action.)
+
+#### Amendment 1 — 2026-09-16: `operator_resolved` and `ttl_expired` reopen too
+
+D4 as locked reopened on ONE of the four close reasons. Measured on the live PG
+(`docker exec sibyl-db-1 psql -U sibyl -d sibyl`, 2026-09-16), that was the rare
+one:
+
+```
+select close_reason, count(*) from incidents
+where gh_issue_number is not null and state='resolved' group by 1;
+  operator_resolved 116 | superseded 62 | ttl_expired 59 | auto_resolved 11
+```
+
+and a recurrence of a signature that already had an issue minted a NEW issue 72
+times — 28 after an `operator_resolved` close, 26 after `superseded`, 18 after
+`ttl_expired`. Closing an issue by hand was the act that guaranteed the next
+occurrence arrived as a new number with none of the history: operator diligence
+generated backlog. Of 251 incident-labeled issues ever filed, 176 are distinct
+signatures — **75 are same-signature repeats**, e.g. `positions_reconcile_drift`
+at 9 issues for 1 signature (#2204/#2138/#2061/#1909/#1812/#1762/#1711/#1608/#1539).
+
+`_REOPEN_COMMENTS` in `incident_projector_github.py` is now the policy:
+
+- `auto_resolved`, `operator_resolved`, `ttl_expired` → **reopen** the prior
+  issue with a per-reason comment carrying the current observed values.
+- `superseded` → **do not** reopen: `run_supersede_sweep` closed it because a
+  NEWER incident of the same family strictly contains it, so the successor is
+  live and reopening the subset would duplicate it.
+- anything unrecognised → do not reopen (a future `close_reason` opts in by
+  getting an entry, it does not inherit).
+- `Relates to #N` survives as the FALLBACK, taken only when the reopen raises.
+
+The alternative considered was a **rate limit** (suppress the create for N days
+after a close). Rejected: it does not BOUND the series — the same signature
+still accumulates issues forever, just more slowly — and during the cooldown the
+incident is invisible on GitHub, trading a backlog problem for a silence problem
+on a page-worthy fault. Reopening bounds it by construction: one issue per
+signature, permanently.
+
+Reopening `operator_resolved` is not an override of the operator's judgment.
+The locked policy did not honour that close either; the condition came back as a
+NEW issue they had to triage again from scratch. The change is only about WHERE
+the recurrence lands. The close survives in the issue timeline and the reopen
+comment names it.
 
 ### 5.7 Sweep + reconcile-on-boot (`incident_reconcile.py` + `scripts/incident_sweep.py` + a timer)
 A periodic job (systemd `sibyl-incident-sweep.timer`, user-scope, gated on both flags):

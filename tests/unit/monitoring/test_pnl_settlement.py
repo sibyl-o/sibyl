@@ -117,24 +117,32 @@ class TestSettlerWithParser:
     """Test the factory settler with real contract parsing."""
 
     def test_settler_with_real_parser(self):
-        """_make_crypto_settler correctly determines outcomes."""
+        """The settler's direction comes from the venue, not the ticker letter.
+
+        #2283: ``T``/``B`` labels the rung. A bare ticker yields no metadata at
+        all, so there is nothing for the settler to decide an outcome from until
+        the venue's ``strike_type`` is in hand.
+        """
+        from sibyl.domains.crypto.bracket_scan import clear_scanned_markets
         from sibyl.domains.crypto.parser import CryptoContractParser
 
         parser = CryptoContractParser()
-
-        # Contract: BTC above 95000, expiry 2026-02-10
         cid = "KXBTC-260210-T95000"
-        meta = parser.parse(cid)
+
+        clear_scanned_markets()
+        assert parser.parse(cid) is None  # no venue geometry → nothing to settle
+
+        meta = parser.parse_from_market(
+            {"ticker": cid, "strike_type": "greater", "floor_strike": 95000}
+        )
         assert meta is not None
         assert meta.extra["asset"] == "BTC"
         assert meta.extra["strike"] == 95000
+        assert meta.extra["direction"] == "above"
 
-        # Settler logic: spot > strike → YES wins for "above" (T prefix)
-        # We replicate the settler's decision logic:
+        # Settler logic for direction "above": market_yes = spot > strike.
         spot_above = 96000.0
         spot_below = 94000.0
-
-        # Direction "above": market_yes = spot > strike
         assert spot_above > 95000  # YES outcome
         assert not (spot_below > 95000)  # NO outcome
 

@@ -10,7 +10,7 @@ invoked for HARD problems). Two legs carry a PERMANENT low-effort ceiling (_EFFO
 operator decision 2026-08-06 after a 4-round scored adjudication) — they stay on the
 roster for convergence/dissent signal, priced accordingly:
     Gemini    gemini-3.1-pro-preview      thinkingLevel=high   (max for 3.x; also the default)
-    OpenAI    gpt-5.6-sol (codex CLI)     model_reasoning_effort=max  (SUBSCRIPTION, no API)
+    OpenAI    gpt-6-astra (codex CLI)     model_reasoning_effort=max  (SUBSCRIPTION, no API)
     Grok      grok-4.6                    reasoning_effort=high (the /chat/completions ceiling)
     DeepSeek  deepseek-v4-pro             CAPPED low  (fabrication risk under uncertainty)
     GLM       glm-5.3                     reasoning_effort=max + thinking enabled
@@ -114,8 +114,12 @@ GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 # OpenAI leg = codex CLI on the ChatGPT SUBSCRIPTION (2026-08-04) — not the paid API.
 # Auth = `codex login` (ChatGPT); model/effort floor come from ~/.codex/config.toml but
 # we pin both explicitly per call. No OpenAI API key anywhere in this server.
-OPENAI_DEFAULT = "gpt-5.6-sol"
-OPENAI_CODE_DEFAULT = "gpt-5.6-sol"
+# gpt-5.6-sol -> gpt-6-astra 2026-09-15 (codex-cli 0.154.0; ~/.codex/config.toml already
+# read gpt-6-astra, but the per-call `-m` pin overrode it — the config is not the source of
+# truth for what this leg sends). Bumping these two also moves the effort table below:
+# see _CODEX_PROBED_MODEL.
+OPENAI_DEFAULT = "gpt-6-astra"
+OPENAI_CODE_DEFAULT = "gpt-6-astra"
 
 GROK_DEFAULT = "grok-4.6"  # flagship (frontier as of 2026-08-14; was grok-4.5)
 GROK_API_BASE = "https://api.x.ai/v1"
@@ -170,6 +174,64 @@ STREAM_TOTAL_TIMEOUT = 1500.0
 # ---------------------------------------------------------------------------
 # Small pure helpers (unit-tested in test_server.py)
 # ---------------------------------------------------------------------------
+
+
+def _norm_effort(effort) -> str:
+    """Canonical form of a caller-supplied effort: trimmed, lower-cased, never None.
+
+    ONE definition, called at the entry of every leg that reads `effort`: `_grok_extra`,
+    `_glm_extra`, `_mistral_extra`, `_gemini_respond`, `_cap_effort`, `_codex_effort`. (Not
+    `_gemini_thinking_config`, which is a helper of `_gemini_respond` and documents that its
+    argument is already canonical.)
+
+    Why a miss is worse than an error: `_reasoning_on` compares against the single literal
+    "off", and each leg's table is an exact key lookup, so an un-normalised argument does not
+    fail — it MISSES both. `_grok_extra("grok-4.6", "OFF")` returned
+    `{"reasoning_effort": "high"}` before this function existed (#2181): a request to switch
+    thinking off, answered at that leg's ceiling.
+
+    WHERE a miss lands is per-leg and is not one rule. Measured, all six:
+
+        _grok_extra("grok-4.6", "BOGUS")     -> {"reasoning_effort": "high"}   ceiling
+        _glm_extra("glm-5.3", "BOGUS")       -> {"reasoning_effort": "max"}    ceiling
+        _gemini_thinking_config(d, "BOGUS")  -> {"thinkingLevel": "high"}      ceiling
+        _codex_effort("BOGUS")               -> "medium"                       MIDDLE
+        _cap_effort("DeepSeek", "BOGUS")     -> "low"  -> wire "low"           FLOOR
+        _cap_effort("Mistral", "BOGUS")      -> "low"  -> "none"               FLOOR
+
+    Two earlier drafts of this paragraph were wrong, in the two obvious ways: "the expensive
+    end on every leg but codex" (false — the capped legs clamp to the floor) and then "on the
+    UNCAPPED legs" (false — codex is uncapped and lands on the middle). The table above is
+    there so the next draft does not have to be a third summary sentence.
+
+    Each leg normalises at its own entry rather than trusting one upstream call, because there
+    is no single choke point: `panel_consult`/`panel_review` reach the legs through
+    `_gather_panel`, the `ask_*` tools call `_*_respond` directly, and the tests call the pure
+    helpers directly again. `_cap_effort` LOOKS like the choke point and is not — it runs only
+    for the two capped providers, which is exactly how #2181 survived #2180.
+
+    `str()` keeps a non-string argument on the graceful path rather than raising AttributeError
+    out of a pure helper and losing the leg. A TRUTHY non-string becomes an unrecognised key
+    ("7"), taking the rows above. A FALSY one — 0, False, [], None — becomes "", and "" is NOT
+    a uniform "no effort named": only three legs read it that way. Measured:
+
+        _grok_extra("grok-4.6", "")   -> None            dial omitted
+        _glm_extra("glm-5.3", "")     -> None            dial omitted
+        _gemini_respond(..., "")      -> no thinkingConfig
+        _codex_effort(None)           -> "medium"        same value as "BOGUS"
+        _cap_effort("DeepSeek", None) -> "low", and it PRINTS "[effort-cap] DeepSeek: ''
+                                         clamped to 'low'" — "" is not in _EFFORT_RANK, so it
+                                         ranks as max exactly like garbage. The leg then sends
+                                         {"reasoning_effort": "low", "thinking": enabled}:
+                                         reasoning ON, from an effort nobody named.
+        _cap_effort("Mistral", None)  -> "low" -> {"reasoning_effort": "none"}
+
+    That DeepSeek row is a real wart and it is not this function's to fix — `_cap_effort` is
+    where an empty effort would have to be distinguished from a typo. Recorded here, and
+    pinned by test_every_leg_pins_what_an_unnamed_effort_does, so the next reader gets the
+    measurement rather than a third confident summary of it.
+    """
+    return str(effort or "").strip().lower()
 
 
 def _exc_str(exc: BaseException) -> str:
@@ -270,14 +332,110 @@ def _delta_text(chunk: dict) -> tuple[str, str | None]:
 # Codex CLI leg (OpenAI via ChatGPT subscription) — pure helpers
 # ---------------------------------------------------------------------------
 
-# Panel semantic effort -> codex `model_reasoning_effort`. sol-tier models reject
-# low efforts (the retired API leg clamped -pro models for the same reason), so
-# low/off/unknown clamp to medium rather than 400 the leg.
-_CODEX_EFFORT = {"max": "max", "xhigh": "xhigh", "high": "high", "medium": "medium"}
+# Panel semantic effort -> codex `model_reasoning_effort`. The panel's vocabulary
+# (off | minimal | low | medium | high | xhigh | max) is WIDER than the dial codex accepts,
+# so it cannot be passed through raw: this table, not the caller, decides what reaches the
+# wire.
+#
+# PROBED 2026-09-15, codex-cli 0.154.0, one `codex exec -m gpt-6-astra -c
+# model_reasoning_effort=<v>` per value:
+#     max | xhigh | high | medium | low   -> rc=0, answered
+#     minimal -> 400 "Unsupported value: 'minimal' is not supported with the 'gpt-6-astra'
+#                model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'."
+#                (code "unsupported_value", param "reasoning.effort")
+#     off     -> 400 "[ReasoningEffortParam] [reasoning.effort] [invalid_enum_value] Invalid
+#                value: 'off'. Supported values are: 'none', 'minimal', 'low', 'medium',
+#                'high', 'xhigh', and 'max'."
+#     none    -> 400 "Unsupported value: 'none' is not supported with the 'gpt-6-astra'
+#                model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'."
+# TWO validation layers, not one: "off" is refused by the PARAMETER's allowed values (which
+# do list 'none' and 'minimal'), while "minimal" and "none" get past that and are refused by
+# the MODEL's own narrower list. Allowed-for-the-parameter is therefore not the same as
+# supported-by-this-model, which is why the accepted set below is named for a model.
+#
+# So "low" passes through; "minimal" and "off" clamp to "low", the lowest effort the model
+# accepts. There is no off switch to reach for: "off" is not a parameter value and its one
+# plausible synonym, "none", is refused by this model (both measured above, not assumed) —
+# and this leg has no `_reasoning_on` gate, `-c model_reasoning_effort=` is ALWAYS sent, so
+# every panel value must resolve to something. Anything unrecognised clamps to "medium".
+#
+# The rationale this block replaced read "sol-tier models reject low efforts". That is NOT
+# reproducible: `codex exec -m gpt-5.6-sol -c model_reasoning_effort=low` returned rc=0 and
+# answered on the same date. Whatever justified the 2026-08-04 clamp, the low rung is
+# accepted by BOTH tiers today, so the retired model is not what licenses the pass-through —
+# the astra probe is. Do not re-inherit that sentence: carried into a 7-leg review of this
+# very change, it had six legs build a MAJOR finding on a 400 that does not happen.
+#
+# RESIDUAL, accepted with eyes open: `_codex_effort` is model-BLIND while this table is
+# licensed against ONE model, and `panel_review(..., openai_model=...)` / `ask_openai(model=)`
+# take free-form caller strings. Gating the low rung on `model == _CODEX_PROBED_MODEL` was
+# considered and rejected ON MEASUREMENT: gpt-5.6-sol accepts "low" (rc=0, same date), so the
+# gate would send it "medium" instead — DEARER than asked and an effort nobody requested, on
+# the leg with the exhaustible quota, to prevent a rejection that does not occur. (No call
+# site in this repo pins an OpenAI model at all — `rg 'openai_model\s*=' ` outside this file
+# returns nothing — so the parameter's only users are ad-hoc; gpt-5.6-sol is simply the only
+# other model measured.) No fixed value is provably valid on an arbitrary caller-supplied
+# model anyway; the old "medium" had exactly the same unguaranteed property. The failure mode
+# is loud and self-describing: `_openai_respond` returns "[ERROR] OpenAI (<model>) codex exit
+# N: <stderr tail>" and that tail carries the API's own "Supported values are: ..." list.
+#
+# Unknown strings (unknown AFTER normalisation — a mis-cased rung is recognised and honoured)
+# land on "medium": deliberately NOT "max" (this leg's scarce resource is an exhaustible
+# ChatGPT subscription quota, out for the week to 2026-09-15) and deliberately NOT "low" (a
+# mistyped "high" should not answer at the floor). Every substitution prints — see below.
+_CODEX_EFFORT = {
+    "max": "max",
+    "xhigh": "xhigh",
+    "high": "high",
+    "medium": "medium",
+    "low": "low",
+    "minimal": "low",
+    "off": "low",
+}
+# The accepted set is the MODEL'S OWN list, quoted from its 400 above ("Supported values
+# are: 'low', 'medium', 'high', 'xhigh', and 'max'"), beside the model it came from. The
+# suite pins both EXACTLY, not by subset: widening the licence is then a deliberate, visible
+# act, and a default bump to a tier nobody re-probed reddens
+# test_default_models_pass_reasoning_gates instead of 400-ing a live panel leg.
+_CODEX_PROBED_MODEL = "gpt-6-astra"
+_CODEX_ACCEPTED_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 
 def _codex_effort(effort: str | None) -> str:
-    return _CODEX_EFFORT.get(effort or "", "medium")
+    """Map a panel effort onto a value `_CODEX_PROBED_MODEL` accepts, and say so out loud.
+
+    Normalised HERE because nothing upstream does it for this leg: `_cap_effort` normalises
+    too, but it is only CALLED from the capped providers' respond functions (DeepSeek,
+    Mistral) and codex is not one of them. Without it, "MAX" misses the table and silently
+    lands on "medium" — the same bug class #2180 closed for GLM and #2181 closed for Grok and
+    Gemini. The shared `_norm_effort` is what every leg now calls; see its docstring for why
+    each entry point normalises instead of one upstream caller doing it once.
+
+    Prints whenever the value sent differs from the value asked for, mirroring `_cap_effort`'s
+    "[effort-cap]" line: a leg running at an effort nobody asked for, with nothing printed
+    anywhere, is the #1431 injury. It substitutes on two mapped rungs ("minimal", "off") and
+    on every unrecognised string, so the print is not a rare path — and it logs the RAW
+    argument, not the normalised key, because what the caller sent is the diagnostic.
+    """
+    asked = _norm_effort(effort)
+    mapped = _CODEX_EFFORT.get(asked, "medium")
+    if mapped != asked:
+        print(f"[effort-map] OpenAI: {effort!r} -> {mapped!r}", flush=True)
+    return mapped
+
+
+def _codex_effort_codomain_is_probed() -> bool:
+    """Every value this leg can send is in the RECORDED probe result above.
+
+    Bookkeeping, not a live probe: it checks the table's codomain and the unknown-string
+    fallback against `_CODEX_ACCEPTED_EFFORTS`, which the suite pins to the exact five values
+    the model's own 400 named. Re-running `codex exec` is an operator act; this only stops the
+    two constants drifting apart. It says nothing about a caller-pinned model — see RESIDUAL.
+    """
+    return (
+        set(_CODEX_EFFORT.values()) <= _CODEX_ACCEPTED_EFFORTS
+        and _codex_effort("no-such-effort") in _CODEX_ACCEPTED_EFFORTS
+    )
 
 
 def _codex_prompt(system: str, prompt: str) -> str:
@@ -361,11 +519,91 @@ async def _reap(proc) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Panel semantic effort -> Gemini 3.x thinkingLevel. PROBED live 2026-09-16 against
+# GEMINI_DEFAULT (gemini-3.1-pro-preview), one fixed prompt, one request per case,
+# thought tokens billed by Google:
+#     thinkingConfig OMITTED -> HTTP 200, thoughtsTokenCount=114
+#     thinkingLevel=low      -> HTTP 200, thoughtsTokenCount=112
+#     thinkingLevel=high     -> HTTP 200, thoughtsTokenCount=160
+#     thinkingBudget=0       -> HTTP 400 {"code":400,"message":"Budget 0 is invalid. This
+#                               model only works in thinking mode.","status":
+#                               "INVALID_ARGUMENT"}
+#
+# Two measured facts decide this table, and they are the #2181 hole on this leg:
+#   1. OMITTING thinkingConfig does NOT disable thinking — 114 thought tokens, not 0. The
+#      old code implemented "off" by leaving the param out (`if effort and effort != "off"`),
+#      so the one value that is supposed to stop the leg thinking was the only value that
+#      left the dial to the model. "Off" never reached the wire as anything.
+#   2. A 3.x model has NO off switch to reach for: thinkingBudget=0 is refused outright, in
+#      the model's own words. So the honest floor is thinkingLevel="low" — the same clamp
+#      `_CODEX_EFFORT` makes for the same reason ("off": "low"), on the same evidence shape.
+#
+# The n=1 caveat, stated rather than hidden: 114 (omitted) vs 112 (low) vs 160 (high) is ONE
+# trivial prompt, so it is evidence that the omitted default sits near the low rung, and it
+# is NOT a measurement of what the default IS. Nothing here rests on that reading — fact (1)
+# needs only thoughts > 0, which is categorical.
+#
+# xhigh mapped to the FLOOR before this table existed: the old expression was
+# `"high" if level in ("high", "max") else "low"`, and xhigh ranks ABOVE high in
+# `_EFFORT_RANK`, so the panel's second-strongest rung ran this leg at its weakest — the
+# #1431 injury (a leg silently weaker than asked) with no bump required to cause it.
+#
+# Unknown strings resolve to "high" — the same POLICY as `_GROK_EFFORT`/`_GLM_EFFORT` (an
+# unrecognised effort must not be the one that makes the panel quieter), not the same value:
+# measured, `_grok_extra("grok-4.6", "BOGUS")` sends "high" and `_glm_extra("glm-5.3",
+# "BOGUS")` sends "max", because each leg's expensive end is named differently. "high" is this
+# leg's, since `_GEMINI_ACCEPTED_LEVELS` is {low, high}. (`_CODEX_EFFORT` lands unknowns on
+# "medium" instead, a deliberate exception: that leg spends an exhaustible subscription quota
+# rather than metered tokens.)
+_GEMINI_THINKING_LEVEL = {
+    "max": "high",
+    "xhigh": "high",
+    "high": "high",
+    "medium": "low",
+    "low": "low",
+    "minimal": "low",
+    "off": "low",
+}
+# The probed codomain, beside the model it was probed against — same shape as
+# `_CODEX_PROBED_MODEL`/`_CODEX_ACCEPTED_EFFORTS`. Gemini 3.x may well accept other level
+# names; none were probed, so none may be emitted. This leg had NO #1431 bump guard at all
+# before #2181: every other leg's gate is a model tuple that `test_default_models_pass_
+# reasoning_gates` can check, and Gemini's gate is this table, so the equality below is what
+# a default bump to an unprobed model now has to argue with.
+_GEMINI_PROBED_MODEL = "gemini-3.1-pro-preview"
+_GEMINI_ACCEPTED_LEVELS = frozenset({"low", "high"})
+
+
 def _gemini_thinking_config(model: str, level: str) -> dict:
-    """Gemini 3.x: thinkingLevel (low|high). 2.5: thinkingBudget (-1 = dynamic max)."""
+    """Gemini thinkingConfig for an ALREADY-NORMALISED level (see `_norm_effort`).
+
+    3.x: thinkingLevel (low|high), table above. 2.5/2.0: thinkingBudget, where 0 is a real
+    off — that branch is why the model test comes first, and it is now REACHABLE. It was
+    dead code from the day it was written: 996f2f9b9 (2026-06-28) introduced it in the same
+    commit that set GEMINI_DEFAULT to gemini-3.1-pro-preview, and its only caller guarded
+    `effort != "off"`, so `level == "off"` could never be true. Sending it to a 3.x model is
+    a 400 that loses the leg for the round (probed above), so the branch order is load-bearing.
+    """
     if "2.5" in model or "2.0" in model:
         return {"thinkingBudget": 0 if level == "off" else -1}
-    return {"thinkingLevel": "high" if level in ("high", "max") else "low"}
+    return {"thinkingLevel": _GEMINI_THINKING_LEVEL.get(level, "high")}
+
+
+def _gemini_level_codomain_is_probed() -> bool:
+    """Every level this leg can send is in the RECORDED probe result above. Suite-asserted.
+
+    Bookkeeping, not a live probe: it checks the table's codomain and the unknown-string
+    fallback, and says nothing about a caller-pinned model. Asked against
+    `_GEMINI_PROBED_MODEL`, never `GEMINI_DEFAULT` — a default bumped to a 2.5 id would take
+    the thinkingBudget branch, and a `["thinkingLevel"]` subscript on that dict is a KeyError
+    raised out of a suite-asserted predicate, which fails for the wrong reason and names the
+    wrong problem. The default/probed equality is asserted separately, where it reads as the
+    bump guard it is.
+    """
+    return set(_GEMINI_THINKING_LEVEL.values()) <= _GEMINI_ACCEPTED_LEVELS and (
+        _gemini_thinking_config(_GEMINI_PROBED_MODEL, "no-such-effort")["thinkingLevel"]
+        in _GEMINI_ACCEPTED_LEVELS
+    )
 
 
 async def _gemini_respond(
@@ -375,7 +613,13 @@ async def _gemini_respond(
     if not api_key:
         return "[ERROR] GEMINI_API_KEY not set"
     gen: dict = {"maxOutputTokens": max_tokens}
-    if effort and effort != "off":
+    # Normalised here for the same reason as every other leg (see `_norm_effort`). The guard
+    # keeps ONLY its falsy arm: "the caller named no effort, so send no thinkingConfig and
+    # leave the dial to the model". The `!= "off"` arm is gone — that arm was the bug, not
+    # the safety: it routed the one value meaning "stop thinking" into the one branch that
+    # sends nothing, and omitting the param measured 114 thought tokens (probe above).
+    effort = _norm_effort(effort)
+    if effort:
         gen["thinkingConfig"] = _gemini_thinking_config(model, effort)
     body: dict = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -573,6 +817,16 @@ async def _chat_compat_respond(
 
 
 def _reasoning_on(effort) -> bool:
+    """True unless the caller asked for no reasoning. Argument must ALREADY be normalised.
+
+    This is an exact `!= "off"` test and deliberately stays one. Folding `_norm_effort` in
+    here would be the wrong repair: it would make a leg that forgot to normalise LOOK fixed —
+    its off-switch would start working — while its table lookup stayed case-sensitive, so
+    "LOW" would still resolve to the leg's expensive default. That is half a fix wearing the
+    costume of a whole one, and it would have hidden #2181 rather than surfaced it. Every
+    caller normalises at its own entry; the cross-leg test in test_server.py is what notices
+    when one does not.
+    """
     return bool(effort) and effort != "off"
 
 
@@ -598,7 +852,7 @@ def _cap_effort(provider: str, effort: str) -> str:
     # Normalize before ranking so "High"/" low " don't dodge or over-trip the
     # ceiling. Unknown strings rank as max — fail-CLOSED toward the cap: on a
     # cost ceiling the safe direction for garbage input is cheap, not expensive.
-    effort = (effort or "").strip().lower()
+    effort = _norm_effort(effort)
     cap = _EFFORT_CAP.get(provider)
     if cap is None:
         return effort
@@ -640,7 +894,17 @@ _GROK_REASONING_MODELS = ("grok-4.3", "grok-4.5", "grok-4.6")
 
 
 def _grok_extra(model: str, effort: str) -> dict | None:
-    """reasoning_effort extra_body for Grok, or None when gated off/unsupported."""
+    """reasoning_effort extra_body for Grok, or None when gated off/unsupported.
+
+    `effort` is normalised here because nothing downstream of this leg cleans it up — the
+    #2181 hole, and the one `_glm_extra`'s docstring named as still open when #2180 shipped.
+    Grok is uncapped, so `_cap_effort` never runs for it; without normalisation
+    `_reasoning_on` read "OFF" as reasoning-ON and `_GROK_EFFORT.get("OFF", "high")` missed
+    the table, so a request to switch thinking off ran the leg at its ceiling. Measured on
+    `main` at 6c835ae7b before this change: "off" -> None, but "OFF" / " off " / "Off" ->
+    {"reasoning_effort": "high"}.
+    """
+    effort = _norm_effort(effort)
     if not (_reasoning_on(effort) and any(v in model for v in _GROK_REASONING_MODELS)):
         return None
     return {"reasoning_effort": _GROK_EFFORT.get(effort, "high")}
@@ -715,17 +979,18 @@ def _glm_extra(model: str, effort: str) -> dict | None:
     models: an unknown ID gets nothing rather than a 400 mid-panel.
 
     `effort` is normalised here because nothing downstream of this leg cleans it up:
-    _cap_effort does the same `.strip().lower()`, but it is only CALLED from the capped
-    providers' respond functions (DeepSeek, Mistral) and GLM is not one of them. Without it
-    `_reasoning_on` — an exact `!= "off"` test — reads "OFF" as reasoning-on and the table
-    miss sends "max", turning a request to switch thinking OFF into the most expensive
-    setting on offer.
+    _cap_effort normalises too, but it is only CALLED from the capped providers' respond
+    functions (DeepSeek, Mistral) and GLM is not one of them. Without it `_reasoning_on` — an
+    exact `!= "off"` test — reads "OFF" as reasoning-on and the table miss sends "max",
+    turning a request to switch thinking OFF into the most expensive setting on offer.
 
-    GLM is NOT the only leg in that position, and this docstring is not a claim that it was:
-    _grok_extra is uncapped and un-normalised too, so `_grok_extra("grok-4.6", "OFF")` still
-    returns {"reasoning_effort": "high"} today. Pre-existing, out of scope for this change.
+    GLM was NOT the only leg in that position, and this docstring never claimed it was: it
+    named `_grok_extra` as still holed, which was #2181. That issue's own blast-radius
+    reading ("uncapped legs only. Grok is the remaining one") was short by one — `_gemini_respond`
+    is uncapped too and had the same hole, in a different shape. Both are closed now, and the
+    shared `_norm_effort` is the single definition all of them call.
     """
-    effort = (effort or "").strip().lower()
+    effort = _norm_effort(effort)
     if not (_reasoning_on(effort) and model in _GLM_REASONING_MODELS):
         return None
     return {
@@ -753,7 +1018,20 @@ def _mistral_extra(model: str, effort: str) -> dict | None:
     none=375, omitted=307 — so "none" ≈ omitted, both ~5x cheaper than high;
     absent does NOT default to high. Capped efforts send an EXPLICIT "none"
     (self-documenting in request logs; immune to a future absent⇒high change).
+
+    Normalised here too, although `_mistral_respond` runs `_cap_effort` first and so already
+    hands this function a canonical string. That upstream safety is BORROWED: it holds only
+    while `_mistral_respond` keeps making that call, and this function cannot see whether it
+    did. One line makes the guarantee local.
+
+    An earlier draft justified the line by claiming that taking Mistral out of `_EFFORT_CAP`
+    would re-open #2181 here "with no other edit anywhere". That is FALSE, and running it is
+    how it was caught: `_cap_effort` normalises BEFORE it looks the provider up, so with the
+    "Mistral" row deleted `_cap_effort("Mistral", "OFF")` still returns "off". Dropping the row
+    changes the ceiling, not the normalisation. The line's real value is narrower — it survives
+    the CALL going away, not the dict entry — and the test that pins it says so.
     """
+    effort = _norm_effort(effort)
     if not (_reasoning_on(effort) and "mistral-medium" in model):
         return None
     if _EFFORT_RANK.get(effort, _EFFORT_RANK["max"]) <= _EFFORT_RANK["medium"]:
@@ -781,7 +1059,12 @@ async def _grok_respond(
 async def _deepseek_respond(
     system, prompt, model=DEEPSEEK_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    # deepseek-v4-pro "Think Max": reasoning_effort + thinking enabled; absent ⇒ "high".
+    # deepseek-v4-pro "Think Max": reasoning_effort + thinking enabled. Absent ⇒ "high" is
+    # INHERITED, not measured here: no probe record accompanies it, and the leg answered HTTP
+    # 402 Insufficient Balance on 2026-09-16, so it could not be re-checked. It matters
+    # because "off" is implemented by omission on this leg — see
+    # test_what_off_itself_sends_is_pinned_per_leg, which pins that and says why it was not
+    # changed. Note "high" is one rung BELOW this table's ceiling, which is "max".
     # CoT bills toward max_tokens (keep ≤64K). Don't add logprobs or echo reasoning_content.
     effort = _cap_effort("DeepSeek", effort)
     extra = (
@@ -1127,7 +1410,7 @@ async def ask_openai(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     reasoning_effort: str = "max",
 ) -> str:
-    """Ask OpenAI (SUBSCRIPTION via codex CLI; default gpt-5.6-sol, model_reasoning_effort=max)."""
+    """Ask OpenAI (SUBSCRIPTION via codex CLI; default gpt-6-astra, model_reasoning_effort=max)."""
     return await _openai_respond(system, prompt, model, max_tokens, reasoning_effort)
 
 
@@ -1252,7 +1535,7 @@ async def panel_review(
 ) -> str:
     """
     Independent code reviews from external models. The OpenAI leg runs on the codex CLI
-    subscription (gpt-5.6-sol). One provider failing won't fail the panel.
+    subscription (gpt-6-astra). One provider failing won't fail the panel.
 
     Args:
         code: The code to review.

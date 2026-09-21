@@ -54,6 +54,7 @@ import numpy as np
 import pandas as pd
 
 from sibyl.domains.base import ContractMetadata
+from sibyl.domains.crypto.expiry import time_to_expiry_days
 from sibyl.domains.crypto.features.calendar import extract_calendar_features
 from sibyl.domains.crypto.features.macro import extract_macro_features
 from sibyl.domains.crypto.features.momentum import extract_momentum_features
@@ -1084,24 +1085,32 @@ class CryptoFeatureExtractor:
         implied_vol: float | None = None,
         vol_features: dict[str, float] | None = None,
     ) -> dict[str, float]:
-        """Contract-specific features: moneyness, TTE, distance to strike."""
-        strike = metadata.extra.get("strike", 0)
-        year = metadata.extra.get("expiry_year", 2026)
-        month = metadata.extra.get("expiry_month", 6)
-        day = metadata.extra.get("expiry_day", 15)
+        """Contract-specific features: moneyness, TTE, distance to strike.
 
-        try:
-            expiry = datetime(year, month, day, 23, 59, 59, tzinfo=UTC)
-        except ValueError:
+        ``tte_days`` is the horizon to the VENUE's settlement instant, via the
+        one crypto expiry contract (``domains/crypto/expiry.py``) — the same
+        instant ``_implied_prior_features`` and ``model._time_to_expiry`` use,
+        so one feature vector carries one horizon. This used to rebuild the
+        expiry as ``23:59:59`` on the UTC expiry day, discarding the ET hour
+        the parser had already resolved; Kalshi runs one crypto event per
+        Eastern hour, so that was wrong for every recorded row (1,875,551 of
+        1,875,551, gmk 2026-09-16; median ``tte_days`` inflated 28.5x).
+        """
+        strike = metadata.extra.get("strike", 0)
+
+        tte_days = time_to_expiry_days(metadata.extra, as_of)
+        if tte_days is None:
+            # Unparseable or absent expiry metadata. NaN, never a substitute
+            # date: the old `expiry_year=2026, month=6, day=15` defaults gave a
+            # contract with no expiry a plausible horizon and a finite
+            # norm_distance, which nothing downstream could distinguish from a
+            # real one.
             return {
                 "moneyness": float("nan"),
                 "tte_days": float("nan"),
                 "norm_distance": float("nan"),
                 "iv_rv_gap": float("nan"),
             }
-
-        tte_seconds = max(0, (expiry - as_of).total_seconds())
-        tte_days = tte_seconds / 86400.0
 
         if strike > 0 and current_price > 0:
             moneyness = math.log(current_price / strike)
@@ -2157,19 +2166,15 @@ class CryptoFeatureExtractor:
         if fitted_surface is None or current_price <= 0:
             return out
 
-        # Contract horizon from parser extras (mirrors _contract_features,
-        # plus the hourly-contract expiry_hour_utc/expiry_minute_utc keys).
-        year = metadata.extra.get("expiry_year", 2026)
-        month = metadata.extra.get("expiry_month", 6)
-        day = metadata.extra.get("expiry_day", 15)
-        hour = metadata.extra.get("expiry_hour_utc", 23)
-        minute = metadata.extra.get("expiry_minute_utc", 59)
-        try:
-            expiry = datetime(year, month, day, int(hour), int(minute), 59, tzinfo=UTC)
-        except (TypeError, ValueError):
+        # Contract horizon from the one crypto expiry contract — the SAME
+        # instant _contract_features uses, so the merged feature vector carries
+        # one horizon rather than two. (It carried two until 2026-09-16: this
+        # block read the resolved ET hour while _contract_features rebuilt
+        # 23:59:59 on the UTC day and ignored it.)
+        tte_days = time_to_expiry_days(metadata.extra, as_of)
+        if tte_days is None:
             return out
-        ref = as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=UTC)
-        horizon_hours = (expiry - ref).total_seconds() / 3600.0
+        horizon_hours = tte_days * 24.0
         if horizon_hours <= 0:
             return out
 
