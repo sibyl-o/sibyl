@@ -14,7 +14,9 @@ from sibyl.domains.crypto.parser import UNVERIFIED_GEOMETRY, CryptoContractParse
 from sibyl.execution.price_feed import (
     PaperPriceFeed,
     _bs_band_prob,
+    _bs_below_prob,
     _bs_prob,
+    _post_cents,
     model_init_price,
 )
 
@@ -23,6 +25,7 @@ pytestmark = pytest.mark.anyio
 # One day to settlement, in years — the horizon every value assertion below is
 # pinned at (the feed's own `time_to_expiry_days` is monkeypatched to 1.0 day).
 _ONE_DAY_YEARS = 1.0 / 365.25
+_ONE_HOUR_YEARS = _ONE_DAY_YEARS / 24.0
 _BTC_VOL = 0.65  # the feed's _DEFAULT_VOL["BTC"]
 _RISK_FREE = 0.045  # the feed's _DEFAULT_RISK_FREE
 
@@ -31,13 +34,18 @@ def _survival(spot: float, strike: float, tte_years: float = _ONE_DAY_YEARS) -> 
     """Independent Black-Scholes P(S_T > strike), math.erfc only.
 
     Deliberately NOT `_bs_prob` from the module under test: an oracle that
-    calls the code it checks cannot fail. Unclamped — the feed's [0.02, 0.98]
-    clamp never binds at the geometries below.
+    calls the code it checks cannot fail. A bare probability, like the feed's
+    helpers: the venue tick is applied to the POSTED price, not here.
     """
     d2 = (math.log(spot / strike) + (_RISK_FREE - 0.5 * _BTC_VOL**2) * tte_years) / (
         _BTC_VOL * math.sqrt(tte_years)
     )
     return 0.5 * math.erfc(-d2 / math.sqrt(2.0))
+
+
+def _tick(prob: float) -> int:
+    """The venue's tick, independently: 1..99 whole cents."""
+    return max(1, min(99, round(prob * 100)))
 
 
 def _venue_between(ticker: str, floor: float | None, cap: float | None) -> ContractMetadata:
@@ -55,6 +63,72 @@ def _venue_between(ticker: str, floor: float | None, cap: float | None) -> Contr
     meta = CryptoContractParser().parse_from_market(market)
     assert meta is not None and meta.contract_type == "price_between"
     return meta
+
+
+def _venue_ladder(lo: float, hi: float, width: float, event: str = "KXBTC-26SEP2115") -> list[dict]:
+    """A crypto event's rungs exactly as the venue lists them.
+
+    Geometry read off ``KXBTC-26SEP2115`` on 2026-09-21: the `less` tail's
+    ``cap_strike`` IS the first band's ``floor_strike`` (``T70700`` / ``B70750``
+    both 70700), consecutive bands are separated by the index's 0.01 tick
+    (``70799.99`` / ``70800``), and the `greater` tail's ``floor_strike`` IS
+    the last band's ``cap_strike`` (``B89250`` cap 89299.99 / ``T89299.99``).
+    """
+    markets: list[dict] = [{"ticker": f"{event}-T{lo:g}", "strike_type": "less", "cap_strike": lo}]
+    floor = lo
+    while floor < hi:
+        cap = round(floor + width - 0.01, 2)
+        markets.append(
+            {
+                "ticker": f"{event}-B{floor + width / 2:g}",
+                "strike_type": "between",
+                "floor_strike": floor,
+                "cap_strike": cap,
+            }
+        )
+        floor = round(floor + width, 2)
+    top = markets[-1]["cap_strike"]
+    markets.append({"ticker": f"{event}-T{top:g}", "strike_type": "greater", "floor_strike": top})
+    return markets
+
+
+def _oracle_prob(market: dict, spot: float, tte_years: float) -> float:
+    """The independent oracle's probability for one venue rung."""
+    if market["strike_type"] == "less":
+        return 1.0 - _survival(spot, market["cap_strike"], tte_years)
+    if market["strike_type"] == "greater":
+        return _survival(spot, market["floor_strike"], tte_years)
+    return _survival(spot, market["floor_strike"], tte_years) - _survival(
+        spot, market["cap_strike"], tte_years
+    )
+
+
+async def _post_ladder(
+    monkeypatch, markets: list[dict], spot: float, tte_days: float
+) -> dict[str, int]:
+    """Drive the REAL feed path over a ladder; return {ticker: posted cents}.
+
+    Every rung goes through `parse_from_market` (the production parser), the
+    feed's dispatch on `contract_type`, the pricing helper and the posting
+    clamp — nothing is computed in the test but the oracle it is compared to.
+    """
+    parser = CryptoContractParser()
+    metas = {m["ticker"]: parser.parse_from_market(m) for m in markets}
+    assert all(meta is not None for meta in metas.values())
+    client = MagicMock()
+    price_service = MagicMock()
+    price_service.refresh = AsyncMock(return_value=0)
+    price_service.refresh_iv = AsyncMock(return_value=None)
+    price_service.refresh_options_summaries = AsyncMock(return_value=None)
+    price_service.get_prices.return_value = _make_price_df(spot)
+    registry = MagicMock()
+    registry.parse_contract.side_effect = lambda cid: metas[cid]
+    monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: tte_days)
+    feed = PaperPriceFeed(client, price_service, registry)
+    await feed.update(list(metas))
+    posted = {c.args[0]: c.args[1] for c in client.set_price.call_args_list}
+    assert set(posted) == set(metas), "every rung of the partition must post"
+    return posted
 
 
 def _make_metadata(
@@ -109,26 +183,87 @@ class TestBsProb:
         assert prob < 0.2
 
     def test_zero_tte_itm(self):
-        """Zero TTE returns intrinsic: spot > strike → 0.98."""
+        """Zero TTE returns intrinsic: spot > strike → 1.0."""
         prob = _bs_prob(spot=100001.0, strike=100000.0, tte_years=0.0, vol=0.65)
-        assert prob == 0.98
+        assert prob == 1.0
 
     def test_zero_tte_otm(self):
-        """Zero TTE returns intrinsic: spot < strike → 0.02."""
+        """Zero TTE returns intrinsic: spot < strike → 0.0."""
         prob = _bs_prob(spot=99999.0, strike=100000.0, tte_years=0.0, vol=0.65)
-        assert prob == 0.02
+        assert prob == 0.0
 
-    def test_zero_tte_atm(self):
-        """Zero TTE at-the-money (spot == strike) → 0.02 (not above)."""
+    def test_zero_tte_atm_is_not_above(self):
+        """spot == strike at expiry → 0.0: the venue's `greater` is strict.
+
+        ``KXBTC-26SEP2115-T89299.99`` (floor_strike 89299.99) reads "is above
+        89299.99" / "$89,300 or above"; the point belongs to the band below.
+        """
         prob = _bs_prob(spot=100000.0, strike=100000.0, tte_years=0.0, vol=0.65)
-        assert prob == 0.02
+        assert prob == 0.0
 
-    def test_clamped(self):
-        """Probability is clamped to [0.02, 0.98]."""
-        prob = _bs_prob(spot=1000000.0, strike=1.0, tte_years=0.001, vol=0.01)
-        assert prob <= 0.98
-        prob = _bs_prob(spot=1.0, strike=1000000.0, tte_years=0.001, vol=0.01)
-        assert prob >= 0.02
+    def test_no_floor_no_ceiling(self):
+        """A bare probability: deep ITM → 1.0, deep OTM → 0.0, not 0.98 / 0.02.
+
+        The [0.02, 0.98] clamp this replaced put 2c under every rung of a
+        partition (TestLadderPartition); the venue tick lives in `_post_cents`.
+        """
+        assert _bs_prob(spot=1000000.0, strike=1.0, tte_years=0.001, vol=0.01) == pytest.approx(
+            1.0, abs=1e-12
+        )
+        assert _bs_prob(spot=1.0, strike=1000000.0, tte_years=0.001, vol=0.01) == pytest.approx(
+            0.0, abs=1e-12
+        )
+
+
+class TestBsBelowProb:
+    """`_bs_below_prob` is P(S < strike): the event a Kalshi `less` tail settles."""
+
+    def test_is_the_complement_while_time_remains(self):
+        prob = _bs_below_prob(95000.0, 90000.0, _ONE_DAY_YEARS, _BTC_VOL)
+        assert prob == pytest.approx(1.0 - _survival(95000.0, 90000.0), abs=1e-12)
+        assert round(prob * 100) == 6
+
+    def test_zero_tte_is_strictly_below(self):
+        """At expiry the tail pays iff spot < strike — never AT the strike.
+
+        ``KXBTC-26SEP2115-T70700`` (cap_strike 70700) reads "is below 70700" /
+        "$70,699.99 or below". Two readings, one input: `1 - _bs_prob` (the
+        pre-fix path) pays 1.0 at spot == 70700; the venue pays 0.
+        """
+        assert _bs_below_prob(70699.99, 70700.0, 0.0, _BTC_VOL) == 1.0
+        assert _bs_below_prob(70700.0, 70700.0, 0.0, _BTC_VOL) == 0.0
+        assert _bs_below_prob(70700.01, 70700.0, 0.0, _BTC_VOL) == 0.0
+
+    def test_shared_bound_pays_exactly_one_rung(self):
+        """The tail's cap IS the first band's floor at the venue (both 70700).
+
+        At spot == 70700 the tail pays 0 and the band pays 1; the sum is 1,
+        not 2 (the pre-fix `1 - _bs_prob` + inclusive band) and not 0 (a band
+        made `floor < spot`, which the venue's record refutes).
+        """
+        tail = _bs_below_prob(70700.0, 70700.0, 0.0, _BTC_VOL)
+        band = _bs_band_prob(70700.0, 70700.0, 70799.99, 0.0, _BTC_VOL)
+        assert (tail, band) == (0.0, 1.0)
+
+
+class TestPostCents:
+    """`_post_cents` is the venue's tick — the ONE clamp on the crypto path."""
+
+    @pytest.mark.parametrize(
+        ("prob", "cents"),
+        [
+            (0.0, 1),
+            (0.004, 1),  # rounds to 0 → the tick floors it
+            (0.006, 1),
+            (0.02, 2),
+            (0.5, 50),
+            (0.994, 99),
+            (0.996, 99),  # rounds to 100 → the tick caps it
+            (1.0, 99),
+        ],
+    )
+    def test_tick(self, prob, cents):
+        assert _post_cents(prob) == cents
 
 
 class TestBsBandProb:
@@ -144,39 +279,63 @@ class TestBsBandProb:
     def test_a_ladder_partitions_the_line(self):
         """less tail + betweens + greater tail telescope to exactly 1.
 
-        Bounds sit within a daily sigma of spot so no term is clamped. This
-        proves normalization only; event identity is the consumer test's job.
+        Helper-level normalization only; the posted partition over the real
+        path is TestLadderPartition, and event identity is the consumer test's
+        job.
         """
         spot, a, b, c = 100000.0, 98000.0, 100000.0, 102000.0
-        less = 1.0 - _bs_prob(spot, a, _ONE_DAY_YEARS, _BTC_VOL)
+        less = _bs_below_prob(spot, a, _ONE_DAY_YEARS, _BTC_VOL)
         band_ab = _bs_band_prob(spot, a, b, _ONE_DAY_YEARS, _BTC_VOL)
         band_bc = _bs_band_prob(spot, b, c, _ONE_DAY_YEARS, _BTC_VOL)
         greater = _bs_prob(spot, c, _ONE_DAY_YEARS, _BTC_VOL)
         assert band_ab is not None and band_bc is not None
-        for term in (less, band_ab, band_bc, greater):
-            assert 0.02 < term < 0.98  # the clamp is not what makes this sum
         assert less + band_ab + band_bc + greater == pytest.approx(1.0, abs=1e-12)
 
-    def test_clamped_once_on_the_mass_not_per_term(self):
-        """Floor deep in the money: P(S > floor) is 1.0 unclamped, 0.98 clamped.
+    def test_a_deep_itm_floor_keeps_its_full_mass(self):
+        """Floor deep in the money: P(S > floor) is 1.0; the band's mass is 51c.
 
-        Subtracting two per-term-clamped survivals posts 49c for a band whose
-        mass is 51c; the helper clamps the mass once.
+        Clamping each survival to [0.02, 0.98] BEFORE subtracting (the
+        per-term reading) posts 49c for it and credits the missing 2c to the
+        tail below — the partition still sums to 1, the rung is wrong.
         """
         spot, floor, cap = 100000.0, 50000.0, 100000.0
         mass = _bs_band_prob(spot, floor, cap, _ONE_DAY_YEARS, _BTC_VOL)
-        per_term = _bs_prob(spot, floor, _ONE_DAY_YEARS, _BTC_VOL) - _bs_prob(
-            spot, cap, _ONE_DAY_YEARS, _BTC_VOL
+        per_term = min(0.98, max(0.02, _survival(spot, floor))) - min(
+            0.98, max(0.02, _survival(spot, cap))
         )
         assert round(per_term * 100) == 49
         assert round(mass * 100) == 51
+        assert mass == pytest.approx(_survival(spot, floor) - _survival(spot, cap), abs=1e-12)
 
-    def test_expired_is_intrinsic(self):
+    def test_no_floor_under_a_deep_otm_band(self):
+        """A band eight sigma out one hour from settlement has mass ~0, not 0.02.
+
+        The clamp this replaced floored every such rung at 2c; on a 42-rung
+        ladder that is 0.48 of manufactured probability (TestLadderPartition).
+        """
+        mass = _bs_band_prob(100000.0, 110000.0, 110249.99, _ONE_HOUR_YEARS, _BTC_VOL)
+        assert mass is not None
+        assert mass < 1e-9
+        assert _post_cents(mass) == 1  # the venue tick, applied at posting
+
+    def test_expired_is_intrinsic_and_inclusive_at_both_bounds(self):
+        """Inside → 1.0, outside → 0.0, and each bound belongs to the band.
+
+        The venue: ``floor_strike`` is "Minimum expiration value that leads to
+        a YES settlement", ``cap_strike`` the maximum; and on the settled
+        record ``KXXRP-26SEP2008-B1.3899500`` [1.38, 1.3999] paid YES at an
+        expiration_value of exactly 1.3800 (1 of 75 rungs; [1.36, 1.3799] and
+        both tails paid NO), ``KXXRP-26SEP1819-B1.3899500`` at exactly 1.3999.
+        """
         floor, cap = 69700.0, 69799.99
-        assert _bs_band_prob(69750.0, floor, cap, 0.0, _BTC_VOL) == 0.98
-        assert _bs_band_prob(69699.0, floor, cap, 0.0, _BTC_VOL) == 0.02
+        assert _bs_band_prob(69750.0, floor, cap, 0.0, _BTC_VOL) == 1.0
+        assert _bs_band_prob(69699.99, floor, cap, 0.0, _BTC_VOL) == 0.0
+        assert _bs_band_prob(69800.0, floor, cap, 0.0, _BTC_VOL) == 0.0
         # The venue's own expiration_value for KXBTC-26AUG2909-B69750: it settled NO.
-        assert _bs_band_prob(77583.15, floor, cap, 0.0, _BTC_VOL) == 0.02
+        assert _bs_band_prob(77583.15, floor, cap, 0.0, _BTC_VOL) == 0.0
+        # The bounds themselves, as the XRP record settled them.
+        assert _bs_band_prob(1.38, 1.38, 1.3999, 0.0, _BTC_VOL) == 1.0
+        assert _bs_band_prob(1.3999, 1.38, 1.3999, 0.0, _BTC_VOL) == 1.0
 
     @pytest.mark.parametrize(
         ("spot", "floor", "cap"),
@@ -615,7 +774,7 @@ class TestBetweenBandPricing:
         ("spot", "floor", "cap", "label", "expected_cents", "midpoint_cents"),
         [
             # Band entirely ABOVE spot. Three-way discriminator: the true mass
-            # is 31c, the midpoint survival 19c, swapped bounds clamp to 1c and
+            # is 31c, the midpoint survival 19c, swapped bounds are refused and
             # the complement of the mass is 69c — no two agree.
             pytest.param(100000.0, 101000.0, 105000.0, 103000, 31, 19, id="band-above-spot"),
             # Band entirely BELOW spot: the midpoint rule posts 81c for a band
@@ -658,3 +817,126 @@ class TestBetweenBandPricing:
         await feed.update([self.REAL_TICKER])
 
         client.set_price.assert_not_called()
+
+
+class TestLadderPartition:
+    """A crypto event is a PARTITION: exactly one rung settles YES, so the
+    prices the feed posts for its rungs must sum to ~1.
+
+    The ladder is a BTC hourly event as the venue lists one (`_venue_ladder`):
+    spot 100,000, one `less` tail, 40 `between` bands of width 250 spanning
+    +/-5,000, one `greater` tail, vol 0.65, one hour to settlement. It is
+    deliberately WIDE: 24 of its 42 rungs carry true mass below 0.001, which
+    is what a probability floor cannot hide behind. Every rung is priced over
+    the real path — production parser, feed dispatch, helper, posting clamp.
+
+    Two readings, one ladder. Clamp the PROBABILITY (the [0.02, 0.98] clamp
+    the feed shipped with, applied once on the mass): 32 of 42 rungs post 2c
+    and the ladder posts 1.57 of probability. Clamp the POSTED PRICE to the
+    venue's tick (1..99c, `_post_cents`): 30 rungs post 1c and the ladder
+    posts 1.27 — one tick per rung that rounds to zero, the venue's own
+    representation limit, and nothing more.
+    """
+
+    SPOT = 100_000.0
+    TTE_DAYS = 1.0 / 24.0
+
+    @pytest.fixture
+    def ladder(self) -> list[dict]:
+        markets = _venue_ladder(lo=95_000.0, hi=105_000.0, width=250.0)
+        assert len(markets) == 42
+        return markets
+
+    @pytest.fixture
+    async def posted(self, monkeypatch, ladder) -> dict[str, int]:
+        return await _post_ladder(monkeypatch, ladder, self.SPOT, self.TTE_DAYS)
+
+    def test_the_ladder_is_wide_enough_to_see_a_floor(self, ladder):
+        """Guard on the fixture, from the oracle: a ladder whose every rung
+        rounds to a whole cent above zero could not tell a floor from a tick."""
+        below_half_cent = sum(
+            1 for m in ladder if _oracle_prob(m, self.SPOT, _ONE_HOUR_YEARS) < 0.005
+        )
+        assert below_half_cent >= 20
+
+    async def test_posted_values_sum_to_one_within_the_venue_tick(self, posted):
+        """|sum - 1| is bounded by one tick per rung, and the excess is
+        explained by the rungs sitting AT the tick floor: each of those may
+        carry up to 0.01 of representation error, every other rung up to
+        0.005 of rounding. A probability floor breaks the bound at once."""
+        n = len(posted)
+        at_floor = sum(1 for cents in posted.values() if cents == 1)
+        total = sum(posted.values()) / 100.0
+        upper = 1.0 + 0.01 * at_floor + 0.005 * (n - at_floor)
+        lower = 1.0 - 0.005 * n
+        assert lower <= total <= upper, (
+            f"the feed posted {total:.4f} of probability over a partition of {n} rungs "
+            f"({at_floor} at the 1c tick); the venue tick allows [{lower:.4f}, {upper:.4f}]"
+        )
+
+    async def test_every_rung_posts_its_own_mass_at_the_venue_tick(self, ladder, posted):
+        """Rung by rung: the posted price is the oracle's probability at the
+        tick — no floor, no ceiling, no per-term shave at the extremes."""
+        mismatched = {
+            m["ticker"]: (posted[m["ticker"]], _tick(_oracle_prob(m, self.SPOT, _ONE_HOUR_YEARS)))
+            for m in ladder
+            if posted[m["ticker"]] != _tick(_oracle_prob(m, self.SPOT, _ONE_HOUR_YEARS))
+        }
+        assert mismatched == {}, f"(posted, expected) per rung: {mismatched}"
+
+
+class TestExpiryBoundary:
+    """At expiry, with spot known exactly, every settlement value pays exactly
+    one rung — including the values that sit ON a bound.
+
+    The rungs are the venue's own (bottom of ``KXBTC-26SEP2115``, 2026-09-21):
+    ``T70700`` `less` cap 70700; ``B70750`` [70700, 70799.99]; ``B70850``
+    [70800, 70899.99]; and a `greater` tail whose floor is the last cap. The
+    tail and the band SHARE 70700. The venue reads the tail as "is below
+    70700" / "$70,699.99 or below" and the band as "between 70700-70799.99",
+    and settled ``KXXRP-26SEP2008-B1.3899500`` [1.38, 1.3999] YES at exactly
+    1.3800 — the shared point belongs to the band.
+
+    Two wrong readings, one input, spot == 70700.00: a `less` tail priced as
+    `1 - P(S > cap)` (the pre-fix path, which pays at spot <= cap) posts 99
+    for BOTH ``T70700`` and ``B70750``; a band made ``floor < spot`` (the
+    proposed fix, refuted by the record above) posts 99 for NEITHER.
+    """
+
+    LADDER = [
+        {"ticker": "KXBTC-26SEP2115-T70700", "strike_type": "less", "cap_strike": 70700.0},
+        {
+            "ticker": "KXBTC-26SEP2115-B70750",
+            "strike_type": "between",
+            "floor_strike": 70700.0,
+            "cap_strike": 70799.99,
+        },
+        {
+            "ticker": "KXBTC-26SEP2115-B70850",
+            "strike_type": "between",
+            "floor_strike": 70800.0,
+            "cap_strike": 70899.99,
+        },
+        {"ticker": "KXBTC-26SEP2115-T70899.99", "strike_type": "greater", "floor_strike": 70899.99},
+    ]
+
+    @pytest.mark.parametrize(
+        ("spot", "pays"),
+        [
+            pytest.param(70699.99, "KXBTC-26SEP2115-T70700", id="one-tick-under-the-shared-bound"),
+            pytest.param(70700.00, "KXBTC-26SEP2115-B70750", id="ON-the-tail-band-bound"),
+            pytest.param(70750.00, "KXBTC-26SEP2115-B70750", id="inside-a-band"),
+            pytest.param(70799.99, "KXBTC-26SEP2115-B70750", id="ON-a-band-cap"),
+            pytest.param(70800.00, "KXBTC-26SEP2115-B70850", id="ON-a-band-floor"),
+            pytest.param(70899.99, "KXBTC-26SEP2115-B70850", id="ON-the-band-greater-bound"),
+            pytest.param(
+                70900.00, "KXBTC-26SEP2115-T70899.99", id="one-tick-over-the-shared-bound"
+            ),
+        ],
+    )
+    async def test_exactly_one_rung_pays(self, monkeypatch, spot, pays):
+        posted = await _post_ladder(monkeypatch, self.LADDER, spot, tte_days=0.0)
+
+        winners = {ticker for ticker, cents in posted.items() if cents == 99}
+        assert winners == {pays}, f"at spot {spot} the feed paid {sorted(winners)}"
+        assert all(cents == 1 for t, cents in posted.items() if t != pays), posted

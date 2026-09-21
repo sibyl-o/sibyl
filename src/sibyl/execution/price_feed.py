@@ -49,6 +49,27 @@ def _bs_survival(spot: float, strike: float, tte_years: float, vol: float, r: fl
     return _normal_cdf(d2)
 
 
+# The three helpers below return PROBABILITIES, never prices. They carry no
+# floor and no ceiling. The venue's tick (1..99c) is a constraint on what can
+# be POSTED, and it is applied exactly once, in `_post_cents`, where the price
+# is posted. The two operations used to be conflated here as a [0.02, 0.98]
+# clamp on the probability, and on a single binary contract that reads as a
+# harmless "a market never quotes certainty" — but the crypto event is a
+# PARTITION (one `less` tail, many `between` bands, one `greater` tail;
+# exactly one settles YES), and a floor under every rung's probability
+# manufactures mass. Measured over this feed's real path on a BTC hourly
+# ladder (spot 100,000, 40 bands of width 250 spanning +/-5,000, vol 0.65,
+# one hour out): true partition mass 1.0000, posted sum with the 2c floor
+# 1.5700 — 24 of the 42 rungs have true mass below 0.001 and each was floored
+# to 2c. A per-term clamp (clamping the two survivals before subtracting) is
+# the other wrong answer: it preserves the sum but shaves the outermost band
+# by 2c and credits it to the adjacent tail. The tick clamp is the only one
+# whose distortion is bounded — at most one tick per rung — and it is the
+# venue's own representation limit, not a statement about probability.
+# Pinned by TestLadderPartition (sum over the real path) and by the per-rung
+# tick assertions beside it.
+
+
 def _bs_prob(
     spot: float,
     strike: float,
@@ -56,13 +77,48 @@ def _bs_prob(
     vol: float,
     r: float = _DEFAULT_RISK_FREE,
 ) -> float:
-    """Black-Scholes probability that price > strike at expiry."""
+    """Black-Scholes P(S_T > strike): the event a Kalshi ``greater`` tail settles.
+
+    The venue's ``greater`` is STRICT — ``KXBTC-26SEP2115-T89299.99``
+    (``floor_strike`` 89299.99) reads "is above 89299.99" / "$89,300 or
+    above", and the strike_type vocabulary carries a separate
+    ``greater_or_equal`` — so at expiry the tail pays iff ``spot > strike``;
+    the point ``spot == strike`` belongs to the ``between`` band whose cap it
+    is. A bare probability: no floor, no ceiling (see `_post_cents`).
+    """
     if strike <= 0 or spot <= 0:
         return 0.5
     if tte_years <= 0:
-        # Expired: return intrinsic value
-        return 0.98 if spot > strike else 0.02
-    return max(0.02, min(0.98, _bs_survival(spot, strike, tte_years, vol, r)))
+        # Expired: intrinsic. Strictly above, per the venue.
+        return 1.0 if spot > strike else 0.0
+    return _bs_survival(spot, strike, tte_years, vol, r)
+
+
+def _bs_below_prob(
+    spot: float,
+    strike: float,
+    tte_years: float,
+    vol: float,
+    r: float = _DEFAULT_RISK_FREE,
+) -> float:
+    """Black-Scholes P(S_T < strike): the event a Kalshi ``less`` tail settles.
+
+    The venue's ``less`` is STRICT — ``KXBTC-26SEP2115-T70700`` (``cap_strike``
+    70700) reads "is below 70700" / "$70,699.99 or below", and the vocabulary
+    carries a separate ``less_or_equal``. While time remains, P(S < K) and
+    1 - P(S > K) are the same number (the model is continuous). At expiry,
+    with spot known exactly, they differ at the one point ``spot == strike``:
+    ``1 - _bs_prob`` paid there, and so did the ``between`` band whose floor
+    is that same number (the tail and the first band SHARE their bound at
+    the venue: ``T70700`` cap 70700, ``B70750`` floor 70700), so the feed
+    priced both rungs at the money on one outcome. The band owns the point.
+    """
+    if strike <= 0 or spot <= 0:
+        return 0.5
+    if tte_years <= 0:
+        # Expired: intrinsic. Strictly below, per the venue.
+        return 1.0 if spot < strike else 0.0
+    return 1.0 - _bs_survival(spot, strike, tte_years, vol, r)
 
 
 def _bs_band_prob(
@@ -82,9 +138,20 @@ def _bs_band_prob(
     band straddling spot is ~0.5 while the band's mass is ~0.02 (#2300: 49c
     posted against a true 2c on ``KXBTC-26AUG2909-B69750``).
 
-    Clamped ONCE on the mass rather than per term: subtracting two survivals
-    that were each clamped to [0.02, 0.98] shaves a band whose floor is deep
-    in the money (P(S > floor) -> 1.0, clamped to 0.98) by up to 2c.
+    Both bounds are INCLUSIVE, per the venue: ``floor_strike`` is documented
+    as "Minimum expiration value that leads to a YES settlement" and
+    ``cap_strike`` as the maximum; ``KXBTC-26SEP2115-B70750`` reads "between
+    70700-70799.99" / "$70,700 to 70,799.99"; and on the settled record
+    ``KXXRP-26SEP2008-B1.3899500`` [1.38, 1.3999] paid YES on an
+    ``expiration_value`` of exactly 1.3800 (1 of that event's 75 rungs; its
+    lower neighbour [1.36, 1.3799] and both tails paid NO), while
+    ``KXXRP-26SEP1819-B1.3899500`` paid YES at exactly 1.3999. The tails are
+    strict (`_bs_prob`, `_bs_below_prob`), so a bound shared with a tail pays
+    exactly one rung.
+
+    No clamp on the mass — see the note above `_bs_prob`. The mass is a
+    probability in [0, 1] by construction (two survivals of one distribution,
+    monotone in the strike).
 
     ``None`` when the arguments do not describe a band — a non-positive bound
     or ``floor >= cap`` — so the caller posts nothing rather than a number for
@@ -93,10 +160,22 @@ def _bs_band_prob(
     if spot <= 0 or floor <= 0 or cap <= 0 or floor >= cap:
         return None
     if tte_years <= 0:
-        # Expired: intrinsic, mirroring _bs_prob's 0.98 / 0.02.
-        return 0.98 if floor <= spot <= cap else 0.02
-    mass = _bs_survival(spot, floor, tte_years, vol, r) - _bs_survival(spot, cap, tte_years, vol, r)
-    return max(0.02, min(0.98, mass))
+        # Expired: intrinsic. Inclusive at both bounds, per the venue.
+        return 1.0 if floor <= spot <= cap else 0.0
+    return _bs_survival(spot, floor, tte_years, vol, r) - _bs_survival(spot, cap, tte_years, vol, r)
+
+
+def _post_cents(prob: float) -> int:
+    """The venue's tick for a probability: 1..99 whole cents.
+
+    This is the ONLY clamp on the crypto path, and it is a posting constraint:
+    Kalshi quotes 1c to 99c, so a probability that rounds to 0 posts 1c and
+    one that rounds to 100 posts 99c. It says nothing about the probability
+    itself, and its distortion is bounded — at most one tick per rung — which
+    is what lets a partition's posted values still sum to ~1 (the probability
+    clamp this replaced did not: see `_bs_prob`).
+    """
+    return max(1, min(99, round(prob * 100)))
 
 
 def _as_bound(value: object) -> float | None:
@@ -260,12 +339,17 @@ class PaperPriceFeed:
         # Price the event the venue settles. contract_type is the venue's own
         # strike_type as mapped by CryptoContractParser.parse_from_market, the
         # only path that may assign one (#2283):
-        #   price_above   (greater)  P(S > strike)
-        #   price_below   (less)     P(S < strike) = 1 - P(S > strike)
-        #   price_between (between)  P(floor <= S <= cap) from the bounds the
-        #                            parser carries in extra["floor"/"cap"].
-        #                            extra["strike"] is the ticker LABEL — the
-        #                            band's midpoint — and is not a bound.
+        #   price_above   (greater)  P(S > strike)          strict tail
+        #   price_below   (less)     P(S < strike)          strict tail
+        #   price_between (between)  P(floor <= S <= cap)   inclusive band,
+        #                            from the bounds the parser carries in
+        #                            extra["floor"/"cap"]. extra["strike"] is
+        #                            the ticker LABEL — the band's midpoint —
+        #                            and is not a bound.
+        # The tails are their own helpers, not `1 - P(S > K)` for `less`: the
+        # two agree while time remains and disagree at expiry at the one
+        # point the tail shares with its neighbouring band, where the venue
+        # pays the band (see `_bs_below_prob`).
         # Any other type (UNVERIFIED_GEOMETRY, "generic", one added later)
         # names no settlement event this feed can price, so it posts NOTHING.
         # Until #2300 everything that was not price_below fell through to
@@ -291,14 +375,16 @@ class PaperPriceFeed:
             strike = metadata.extra.get("strike", 0)
             if strike <= 0:
                 return
-            prob = _bs_prob(spot, strike, tte, vol)
             if contract_type == "price_below":
-                prob = 1.0 - prob
+                prob = _bs_below_prob(spot, strike, tte, vol)
+            else:
+                prob = _bs_prob(spot, strike, tte, vol)
         else:
             return
 
-        price_cents = max(1, min(99, round(prob * 100)))
-        self._client.set_price(contract_id, price_cents)
+        # The one and only clamp on this path — the venue's tick, applied to
+        # the POSTED price, never to the probability.
+        self._client.set_price(contract_id, _post_cents(prob))
 
 
 # ---------------------------------------------------------------------------
