@@ -98,6 +98,15 @@ _FRAME = _price_frame(
 # not the side that settles YES.
 _CID_ABOVE = "KXBTC-260110-T49000"  # strike_type greater; spot 50000 > 49000 → YES
 _CID_BELOW = "KXBTC-260110-B49000"  # strike_type less; spot 50000 not < 49000 → NO
+# Both of the above have letter AGREEING with venue type (T=greater, B=less), so
+# together they cannot tell a venue-reader from a letter-reader. This one
+# disagrees: a `T` the venue calls `less`. Under the deleted heuristic it is
+# "above" and spot 50000 > 51000 is NO; read from the venue it is "below" and
+# spot 50000 < 51000 is YES. Opposite answers from the same inputs.
+#
+# It is also the majority shape: of the live ledger's `T` rows, 11,197 are
+# `less` against 8,855 `greater`.
+_CID_T_LESS = "KXBTC-260110-T51000"  # strike_type less; spot 50000 < 51000 → YES
 _AFTER_EXPIRY = datetime(2026, 2, 1, tzinfo=UTC)
 
 
@@ -124,8 +133,24 @@ def _venue_geometry(_no_stale_geometry):
         [
             {"ticker": _CID_ABOVE, "strike_type": "greater", "floor_strike": 49000},
             {"ticker": _CID_BELOW, "strike_type": "less", "cap_strike": 49000},
+            {"ticker": _CID_T_LESS, "strike_type": "less", "cap_strike": 51000},
         ]
     )
+
+
+def test_the_fixtures_include_a_letter_type_disagreement():
+    """Without one, this file cannot tell the venue from the ticker letter.
+
+    ``_CID_ABOVE``/``_CID_BELOW`` both have the letter agreeing with the venue
+    type, so a settler that had gone back to reading the letter would satisfy
+    both. That is the #2283 defect passing its own regression test.
+    """
+    letter_of = {"T": "greater", "B": "less"}
+    fixtures = {_CID_ABOVE: "greater", _CID_BELOW: "less", _CID_T_LESS: "less"}
+    disagreements = [
+        cid for cid, st in fixtures.items() if letter_of[cid.rsplit("-", 1)[1][0]] != st
+    ]
+    assert disagreements, "every fixture's letter agrees with its venue strike_type"
 
 
 def _outcomes(path: Path) -> list[dict]:
@@ -181,6 +206,37 @@ class TestSettle:
         # spot=50000 (the expiry bar, NOT the 99999 post-expiry bar) > 49000 → YES.
         assert all(r["actual_outcome_yes"] is True for r in rows)
         assert {r["model_id"] for r in rows} == {"crypto_tft_v17", "crypto_mamba_v17"}
+
+    def test_a_T_ticker_the_venue_calls_less_settles_on_the_venue(
+        self, tmp_path, monkeypatch, _venue_geometry
+    ):
+        """The disagreement case — the only one here with discriminating power.
+
+        `_CID_T_LESS` prints `T` and the venue calls it `less`, cap 51000. The
+        expiry spot is 50000, which is BELOW the cap, so it settles YES. A
+        settler reading the letter would call it "above", ask 50000 > 51000, and
+        write NO — the exact complement, into an append-only outcomes file the
+        tournament scorer reads.
+        """
+        _patch_store(monkeypatch, _FRAME)
+        dec = tmp_path / "d.jsonl"
+        out = tmp_path / "o.jsonl"
+        ckpt = tmp_path / "c.json"
+        _write_decisions(dec, [_CID_T_LESS])
+        counts = mod.settle(
+            data_dir="x",
+            decisions_path=dec,
+            outcomes_path=out,
+            checkpoint_path=ckpt,
+            now=_AFTER_EXPIRY,
+        )
+        assert counts["settled_now"] == 1
+        rows = _outcomes(out)
+        assert rows, "nothing settled, so the assertion below would be vacuous"
+        assert all(r["actual_outcome_yes"] is True for r in rows), (
+            "spot 50000 is below the venue cap 51000, so a `less` tail settles YES; "
+            "NO means the direction came from the `T` letter"
+        )
 
     def test_below_outcome_no(self, tmp_path, monkeypatch, _venue_geometry):
         _patch_store(monkeypatch, _FRAME)

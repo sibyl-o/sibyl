@@ -4388,8 +4388,14 @@ def _make_crypto_settler(price_service):
 
     parser = CryptoContractParser()
 
-    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
-        now = datetime.now(UTC)
+    def _settle(position_ids: set[str], *, now: datetime | None = None) -> list[tuple[str, bool]]:
+        # ``now`` is injectable for tests only; production calls pass nothing.
+        # The expiry gate below is the one line here that must never open early
+        # — a contract that is still open returns no `result` from Kalshi, and
+        # an unresolved result falls through to the spot branch — but with a
+        # wall-clock `now` it could only be tested by fixtures far past expiry,
+        # so a gate moved by up to 22 hours went unnoticed by every test.
+        now = datetime.now(UTC) if now is None else now
         # First pass: expired contracts + their (cache-aware) parsed geometry.
         expired: list[tuple[str, dict]] = []
         for cid in position_ids:

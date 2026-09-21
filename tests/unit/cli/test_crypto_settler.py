@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -160,6 +161,63 @@ def test_unscanned_tail_is_not_self_settled(monkeypatch):
     price_service.get_prices = MagicMock(return_value=_price_df(95000.0))
     settle = factory._make_crypto_settler(price_service)
     assert settle({TAIL}) == []
+
+
+class TestTheExpiryGateDoesNotOpenEarly:
+    """The gate is 22:00 UTC on the expiry day, and that hour is load-bearing.
+
+    Kalshi crypto settles 17:00 ET = 22:00 UTC (EST) / 21:00 UTC (EDT), so 22:00
+    is deliberately conservative. Open it early and the contract is still LIVE:
+    ``_kalshi_results_sync`` returns no result for an unfinalized market, which
+    drops straight through to the spot branch, and the paper book closes a live
+    position on that moment's spot.
+
+    Every other test in this file settles fixtures months past expiry, and the
+    only negative case is a year-2099 ticker — so the gate could move by up to
+    22 hours in either direction and nothing here would notice. Three
+    independent reviewers proposed exactly that mutation.
+
+    ``now`` is injected because the settler reads the wall clock otherwise; this
+    tree deliberately carries no ``freezegun``/``time_machine``
+    (see ``tests/unit/test_host_clock_basis.py``).
+    """
+
+    # KXBTC-26MAY2017-T90000: 2026-05-20 17:00 ET -> the parser resolves this to
+    # expiry_day 2026-05-20, expiry_hour_utc 21 (EDT). The gate uses 22:00 on
+    # that resolved day regardless of the hour.
+    GATE = datetime(2026, 5, 20, 22, 0, tzinfo=UTC)
+
+    @pytest.fixture(autouse=True)
+    def _scanned_tail(self, monkeypatch):
+        register_scanned_markets(
+            [{"ticker": TAIL, "strike_type": "greater", "floor_strike": 90000}]
+        )
+        # Kalshi unreachable, so anything the gate lets through self-settles
+        # from spot — which is what makes an early gate visible here.
+        monkeypatch.setattr(factory, "_kalshi_results_sync", lambda cids: dict.fromkeys(cids, None))
+
+    def _settle_at(self, when):
+        price_service = MagicMock()
+        price_service.get_prices = MagicMock(return_value=_price_df(95000.0))
+        return factory._make_crypto_settler(price_service)({TAIL}, now=when)
+
+    def test_one_second_before_the_gate_nothing_settles(self):
+        from datetime import timedelta
+
+        assert self._settle_at(self.GATE - timedelta(seconds=1)) == []
+
+    def test_at_the_gate_it_settles(self):
+        assert self._settle_at(self.GATE) == [(TAIL, True)]
+
+    def test_midnight_on_the_expiry_day_is_too_early(self):
+        # The mutation three reviewers proposed: treat the contract as expired
+        # once its UTC day has begun. That is 22 hours before Kalshi settles it.
+        assert self._settle_at(datetime(2026, 5, 20, 0, 0, tzinfo=UTC)) == []
+
+    def test_the_whole_day_before_the_gate_is_too_early(self):
+        for hour in (1, 6, 12, 18, 21):
+            when = datetime(2026, 5, 20, hour, 0, tzinfo=UTC)
+            assert self._settle_at(when) == [], f"settled at {hour:02d}:00 UTC, before the gate"
 
 
 def test_tail_prefers_kalshi_result_over_spot(monkeypatch):
