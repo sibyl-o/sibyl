@@ -155,9 +155,21 @@ let char_fn (p : params) ~(r : float) ~(tau : float) (u : C.t) : C.t =
     tolerance. One definition, referenced from both, makes the claim true
     instead of softening it.
 
+    One definition is not the whole fix, though, and the second half took
+    another round to see: sharing it makes every envelope assertion MONOTONE in
+    the slack, because widening the tolerance loosens the guard and the test in
+    the same step. So the VALUE was constrained by nothing — [1e-9 -> 1e-8]
+    survived the suite, as did deleting the floor. Six review legs named that
+    independently. Sharing prevents DRIFT between the two; only a pin prevents
+    silent LOOSENING of both, and they are different failure modes.
+
     The [Float.max 1.0] floor keeps the tolerance from collapsing on a
-    sub-dollar bound; see [fourier_price]'s comment for why it is unexercised
-    and kept anyway. *)
+    sub-dollar bound, and is now PINNED rather than merely kept:
+    [test_fourier_no_arbitrage_envelope] asserts this function against literals
+    at 0.0, 0.5, 1.0, 2.0 and 100.0, which exercises both branches of the
+    [Float.max]. Recalibrating the tolerance therefore takes a deliberate edit
+    to those literals, which is the review ceremony a calibrated constant in
+    this file should cost. *)
 let arb_slack bound = 1e-9 *. Float.max 1.0 bound
 
 (** Lewis integration with a Black-Scholes control variate.

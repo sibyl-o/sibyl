@@ -338,6 +338,41 @@ let test_fourier_independent_oracles () =
    between two libm implementations rather than this guard. The bounds'
    POSITIONS are pinned; the slack's magnitude is not, and cannot portably be. *)
 let test_fourier_no_arbitrage_envelope () =
+  (* THE SLACK'S VALUE, pinned against literals — the half that sharing one
+     definition cannot supply, and that all six review legs named.
+     Referencing `Heston.arb_slack` below makes the test track the guard, which
+     is what round 1 asked for; it also makes every envelope assertion MONOTONE
+     in the slack, because widening it loosens the library and the test in the
+     same step. So `1e-9 -> 1e-8` survived every check here, as did deleting the
+     `Float.max 1.0` floor. Sharing prevents DRIFT; only a pin prevents silent
+     LOOSENING, and the two are different failure modes.
+     The expectations are written as literals on purpose. Writing them as
+     `1e-9 *. Float.max 1.0 bound` would recreate the second copy that round 1
+     was about — a pin has to be an assertion ON the constant, not a
+     recomputation OF it.
+     0.5 and 0.0 exercise the floor, whose only live domain is bounds in
+     (0, 1) and which the docstring previously admitted was unexercised.
+
+     Compared to a RELATIVE 1e-9, not bit-exactly: `1e-9 *. 100.0` is not the
+     same double as the literal `1e-7` (they print identically and differ in
+     the last bits), so an exact compare here failed on correct code — measured.
+     A part-per-billion window is still ~10 orders tighter than any real
+     recalibration, which moves the constant by 2x or more. *)
+  List.iter
+    (fun (bound, expected) ->
+      let got = Heston.arb_slack bound in
+      if Float.compare (Float.abs (got -. expected)) (1e-9 *. expected) > 0 then
+        Alcotest.failf
+          "arb_slack %.4f is %.6e, expected %.6e. The guard's tolerance is 1e-9 \
+           scaled by the bound with a floor of 1.0; if you are recalibrating it, \
+           update these literals in the same commit."
+          bound got expected)
+    [ (0.0, 1e-9)    (* floor: a zero bound must not collapse the tolerance *)
+    ; (0.5, 1e-9)    (* floor: the only domain where Float.max 1.0 is live *)
+    ; (1.0, 1e-9)    (* the floor's boundary *)
+    ; (2.0, 2e-9)    (* scaling begins above 1.0 *)
+    ; (100.0, 1e-7)  (* scaling at the magnitude the envelope actually sees *)
+    ];
   let inside label p ~lower ~upper =
     (* The library's OWN slack function, referenced — not a local copy of its
        expression. An earlier revision re-declared `1e-9 *. Float.max 1.0 bound`
