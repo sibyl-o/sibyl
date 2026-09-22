@@ -21,6 +21,7 @@ only checked ``margin > 0`` would reproduce the blind spot it is meant to close.
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -649,7 +650,18 @@ class _StatefulDB:
         # while staying indifferent to conjunct order, aliases and parentheses —
         # the false-reds the split was introduced to fix. If a future rewrite
         # genuinely needs an OR, that is a change a human should have to look at.
-        assert " or " not in normalized, (
+        #
+        # A WORD-BOUNDARY match, not `" or " in normalized`. The substring form
+        # was the first attempt and it MISSES the no-space spellings, which are
+        # valid SQL: `WHERE prediction_id = %s OR(realized_value IS NULL)` and
+        # `WHERE (prediction_id = %s)OR(realized_value IS NULL)` both pass it,
+        # and both are the exact defect this line exists to catch. Measured over
+        # eleven spellings: `\bor\b` flags all five disjunctions including those
+        # two, and stays quiet on `ORDER BY`, a `for_value` column, a
+        # `coordinator` column and a table named `sensor` — the substring form
+        # agreed on every case except the two it missed. Negative space has to
+        # be as robust as the thing it is standing in for.
+        assert not re.search(r"\bor\b", normalized), (
             "the UPDATE contains a disjunction. `WHERE prediction_id = %s OR "
             "realized_value IS NULL` satisfies every fragment above while making the "
             "IS NULL guard optional — it would overwrite hand-corrected values on "
