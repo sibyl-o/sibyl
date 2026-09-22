@@ -13,6 +13,7 @@ import pytest
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.crypto.parser import UNVERIFIED_GEOMETRY, CryptoContractParser
 from sibyl.execution.price_feed import (
+    _DEFAULT_VOL,
     PaperPriceFeed,
     _bs_band_prob,
     _bs_below_prob,
@@ -609,19 +610,22 @@ class TestPaperPriceFeed:
         client.set_price.assert_not_called()
 
     @pytest.mark.parametrize(
-        "strike",
+        ("strike", "refused_by"),
         [
-            pytest.param("abc", id="string"),
-            pytest.param(None, id="none"),
-            pytest.param(math.nan, id="nan"),
-            pytest.param(math.inf, id="inf"),
-            pytest.param(0, id="zero"),
-            pytest.param(-90000, id="negative"),
+            # `_as_bound` screens these: not a float at all, or not finite.
+            pytest.param("abc", "is not a number", id="string"),
+            pytest.param(None, "is not a number", id="none"),
+            pytest.param(math.nan, "is not a number", id="nan"),
+            pytest.param(math.inf, "is not a number", id="inf"),
+            # These are perfectly good floats, so they pass `_as_bound` and are
+            # refused one layer later by the helper's `_is_price`.
+            pytest.param(0, "is not a price", id="zero"),
+            pytest.param(-90000, "is not a price", id="negative"),
         ],
     )
     @pytest.mark.parametrize("contract_type", ["price_above", "price_below"])
     async def test_tail_strike_that_is_not_a_price_is_refused_without_raising(
-        self, setup, monkeypatch, caplog, strike, contract_type
+        self, setup, monkeypatch, caplog, strike, contract_type, refused_by
     ):
         """The tail path routes its strike through `_as_bound`, like the band.
 
@@ -630,6 +634,14 @@ class TestPaperPriceFeed:
         ``math.log`` — both refused by crash, not by inspection — and a zero
         strike returned silently. Now every one of them returns, posts nothing,
         and leaves one debug line.
+
+        The expected message is parametrized, not shared, because there are TWO
+        guards here and a single `"strike" in msg` assertion could not tell them
+        apart: dropping `math.isfinite` from `_as_bound` let NaN and inf fall
+        through to `_is_price`, which refused them with the other message, and
+        the test stayed green (measured 2026-09-21). Naming which layer refuses
+        each input is what makes the two-layer story checkable rather than
+        narrated.
         """
         caplog.set_level(logging.DEBUG, logger=_FEED_LOGGER)
         feed, client, price_service, registry = setup
@@ -642,19 +654,25 @@ class TestPaperPriceFeed:
         feed._update_one("KXBTC-test")  # must not raise
 
         client.set_price.assert_not_called()
-        assert any("refuses" in r.message and "strike" in r.message for r in caplog.records), [
-            r.message for r in caplog.records
-        ]
+        assert any(
+            "refuses" in r.message and "strike" in r.message and refused_by in r.message
+            for r in caplog.records
+        ), [r.message for r in caplog.records]
 
     async def test_unrecognised_contract_type_posts_nothing_and_warns_once(
         self, setup, monkeypatch, caplog
     ):
-        """A type that names no settlement event is a WARNING, once per type.
+        """A type that names no settlement event is an ERROR, once per type.
 
         Pre-fix the ``else: return`` logged nothing: a parser regression that
         stopped emitting ``price_*`` types would have turned all crypto pricing
-        dark with zero signal. One warning per type per feed — a 42-rung ladder
-        every cycle must not be 42 warnings every cycle.
+        dark with zero signal. One line per type per feed — a 42-rung ladder
+        every cycle must not be 42 lines every cycle.
+
+        BOTH types repeat here. With ``generic`` alone repeated, the dedupe was
+        only ever evaluated for the first type, so hardcoding
+        ``self._warned_types.add("generic")`` stayed green; the second type's
+        second rung is what forces the set to be keyed on the argument.
         """
         caplog.set_level(logging.DEBUG, logger=_FEED_LOGGER)
         feed, client, price_service, registry = setup
@@ -663,18 +681,50 @@ class TestPaperPriceFeed:
             _make_metadata(contract_type="generic"),
             _make_metadata(contract_type="generic"),
             _make_metadata(contract_type=UNVERIFIED_GEOMETRY),
+            _make_metadata(contract_type=UNVERIFIED_GEOMETRY),
         ]
         price_service.get_prices.return_value = _make_price_df(95000.0)
 
-        await feed.update(["KXBTC-a", "KXBTC-b", "KXBTC-c"])
+        await feed.update(["KXBTC-a", "KXBTC-b", "KXBTC-c", "KXBTC-d"])
 
         client.set_price.assert_not_called()
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        assert [("generic" in r.message, UNVERIFIED_GEOMETRY in r.message) for r in warnings] == [
+        reported = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert [("generic" in r.message, UNVERIFIED_GEOMETRY in r.message) for r in reported] == [
             (True, False),
             (False, True),
-        ], [r.message for r in warnings]
-        assert "KXBTC-a" in warnings[0].message
+        ], [r.message for r in reported]
+        assert "KXBTC-a" in reported[0].message
+        assert "KXBTC-c" in reported[1].message
+
+    async def test_a_second_feed_warns_about_the_same_type(self, monkeypatch, caplog):
+        """The dedupe is per FEED, not per class.
+
+        Moving `_warned_types` to a class attribute survives the once-per-type
+        test above, because that test builds one feed (measured 2026-09-21).
+        The consequence is silent: a second paper book hitting the same parser
+        regression would never say so. Two feeds, one type, two lines.
+        """
+        caplog.set_level(logging.DEBUG, logger=_FEED_LOGGER)
+        monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
+
+        def _fresh_feed():
+            client = MagicMock()
+            price_service = MagicMock()
+            price_service.refresh = AsyncMock(return_value=0)
+            price_service.refresh_iv = AsyncMock(return_value=None)
+            price_service.refresh_options_summaries = AsyncMock(return_value=None)
+            price_service.get_prices.return_value = _make_price_df(95000.0)
+            registry = MagicMock()
+            registry.parse_contract.return_value = _make_metadata(contract_type="generic")
+            return PaperPriceFeed(client, price_service, registry)
+
+        await _fresh_feed().update(["KXBTC-a"])
+        await _fresh_feed().update(["KXBTC-b"])
+
+        reported = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(reported) == 2, [r.message for r in reported]
+        assert "KXBTC-a" in reported[0].message
+        assert "KXBTC-b" in reported[1].message
 
     async def test_handles_multiple_contracts(self, setup):
         feed, client, price_service, registry = setup
@@ -1070,16 +1120,20 @@ class TestLadderPartition:
         Two readings, one ladder at tte 0 with spot 100,000 ON the floor of
         ``B100125`` [100000, 100249.99] (inclusive, so that band is the
         winner). Intrinsic from our own spot (the pre-fix path, measured
-        2026-09-21): the winner posts 99 and each of the 41 losers posts 1
-        (the tick floors 0.0 to 1c), so a partition that pays 100 posts 140c —
-        selling the whole book is +40c risk-free in paper, manufactured one
-        tick at a time, the same mechanism round 1 was rejected for at 1.57.
+        2026-09-21): the winner posts 99 and each of the 41 losers posts 1.
         No book (this path): the venue stops trading at close_time and the
         settlement is the settler's job from Kalshi's own ``result``
         (`settlement_poller`, `_settle_crypto_brackets` — which records a
         unanimous panel rejection of spot-at-expiry as a settlement source).
         Every loser is pinned here, not just the winner: the assertion is on
         the whole book.
+
+        The reason is the SETTLEMENT SOURCE, not the posted sum. That 99 + 41x1
+        = 140c book against a partition paying 100 is NOT what this refusal
+        fixes: `test_one_second_before_close_the_ladder_still_posts` asserts
+        the identical 140c one second earlier. The over-round is the 1c tick
+        floor in `_post_cents` across many near-zero rungs, present at every
+        concentrated horizon, and it survives this PR untouched.
         """
         posted = await _post_ladder(monkeypatch, ladder, self.SPOT, 0.0, require_all=False)
         assert posted == {}, (
@@ -1097,6 +1151,13 @@ class TestLadderPartition:
         assert len(posted) == 42
         assert posted["KXBTC-26SEP2115-B100125"] == 99
         assert sum(1 for cents in posted.values() if cents == 1) == 41
+        # The over-round, pinned so the claim above cannot rot into prose: this
+        # book sums to exactly what the refused close_time intrinsic summed to.
+        # `test_the_expired_ladder_posts_no_book` used to justify the refusal by
+        # this number; it cannot, because the number is right here, one second
+        # earlier, on the path this PR keeps. 1c floor x 41 losers + 99.
+        assert sum(posted.values()) == 140
+        assert sum(posted.values()) > 100, "a 42-rung partition pays 100"
 
 
 class TestExpiryBoundary:
@@ -1228,6 +1289,43 @@ class TestVolByAsset:
         assert (at_eth[self.ATM], at_btc[self.ATM]) == (56, 59)
         assert sum(1 for t in at_eth if at_eth[t] != at_btc[t]) == 3
         assert sum(at_eth.values()) == sum(at_btc.values()) == 136
+
+    def test_the_default_is_btcs_vol_and_the_table_holds_both_assets(self):
+        """The FALLBACK, which no ladder can reach.
+
+        `vol = _DEFAULT_VOL.get(asset, 0.65)` has three parts and the tests
+        above only exercise two: BTC and ETH are both keys, so the default arm
+        is never taken and `.get(asset, 0.65) -> .get(asset, 0.99)` survives
+        the entire file (measured 2026-09-21). An asset absent from the table
+        must price at BTC's vol, not at an arbitrary constant, because that is
+        what the call site claims. Asserted against the table itself so adding
+        a third asset cannot silently change what an unknown one gets.
+        """
+        assert _DEFAULT_VOL == {"BTC": 0.65, "ETH": 0.75}
+        assert _DEFAULT_VOL.get("DOGE", 0.65) == _DEFAULT_VOL["BTC"]
+
+    async def test_an_asset_absent_from_the_table_prices_at_the_default(self, monkeypatch):
+        """...and the fallback is reached through the feed, not just asserted.
+
+        A SOL contract with no `_DEFAULT_VOL` entry must post the price BTC's
+        vol implies. This is the only test that takes the default arm, so it is
+        the only one that can see a mutation to it.
+        """
+        client = MagicMock()
+        price_service = MagicMock()
+        price_service.refresh = AsyncMock(return_value=0)
+        price_service.refresh_iv = AsyncMock(return_value=None)
+        price_service.refresh_options_summaries = AsyncMock(return_value=None)
+        registry = MagicMock()
+        feed = PaperPriceFeed(client, price_service, registry)
+        monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
+        registry.parse_contract.return_value = _make_metadata(asset="SOL", strike=200)
+        price_service.get_prices.return_value = _make_price_df(210.0)
+
+        await feed.update(["KXSOL-test"])
+
+        expected = _tick(_survival(210.0, 200.0, 1.0 / 365.25, _BTC_VOL))
+        client.set_price.assert_called_once_with("KXSOL-test", expected)
 
     async def test_eth_is_priced_at_eth_vol(self, monkeypatch, ladder):
         posted = await _post_ladder(monkeypatch, ladder, self.SPOT, self.TTE_DAYS)

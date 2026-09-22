@@ -83,6 +83,29 @@ def _is_price(value: float) -> bool:
 # venue's own representation limit, not a statement about probability.
 # Pinned by TestLadderPartition (sum over the real path) and by the per-rung
 # tick assertions beside it.
+#
+# Each helper also carries a ``tte_years <= 0`` branch stating the VENUE'S
+# settlement rule for an exact settlement value (strict tails, inclusive bands,
+# the point a tail shares with its neighbour pays the BAND — evidenced by
+# settled ``KXXRP-26SEP2008-B1.3899500`` [1.38, 1.3999] paying YES at exactly
+# 1.3800). Two things about those branches, because reviewers have read them
+# both ways:
+#   1. They are UNREACHABLE in production. `PaperPriceFeed._update_one` returns
+#      on `tte_days <= 0.0` before dispatching, and nothing outside this module
+#      imports these helpers (checked against origin/main, 2026-09-21). They
+#      are reached only by their unit tests.
+#   2. They are NOT a settlement source, and must not become one. This feed's
+#      spot is a Binance bar, not the venue's `expiration_value`; settlement is
+#      the settler's job from Kalshi's `result`. A future caller wanting to
+#      settle must read the venue, not call these.
+# They are kept anyway because they are this module's only machine-checked
+# statement of the venue's geometry, and that rule is what #2300 and the
+# weather `T`-direction defect were both about. It IS pinned, not narrated:
+# `test_zero_tte_atm_is_not_above`, `test_zero_tte_is_strictly_below` (asserting
+# `_bs_below_prob(70700, 70700, 0.0) == 0.0`, the shared point NOT paying the
+# tail) and the band's inclusive-bound cases at 1.38/1.3999. Flipping any of
+# those three inequalities turns those tests red — measured 2026-09-21, after a
+# reviewer proposed deleting the branches as untested dead code.
 
 
 def _bs_prob(
@@ -236,8 +259,12 @@ class PaperPriceFeed:
         # (IV + options-summaries) refresh tasks — without a strong reference
         # asyncio may GC a running task mid-flight.
         self._iv_tasks: set[asyncio.Task[None]] = set()
-        # contract_types this feed has already warned it cannot price — one
-        # WARNING per type per process, not one per rung per cycle.
+        # contract_types this feed has already complained it cannot price — one
+        # log line per type per FEED INSTANCE, not one per rung per cycle. Per
+        # instance, deliberately: an instance is one paper book, and a second
+        # book hitting the same parser regression is a separate fact worth its
+        # own line. (Making this a class attribute would silence the second
+        # book; `test_a_second_feed_warns_about_the_same_type` pins that.)
         self._warned_types: set[str] = set()
 
     async def refresh_assets(self, assets: list[str] | None = None) -> None:
@@ -386,13 +413,25 @@ class PaperPriceFeed:
         # bar, the venue settles on its own index (`expiration_value`, #2296),
         # and settlement is the settler's job from Kalshi's `result`
         # (`settlement_poller`; `_settle_crypto_brackets` records a unanimous
-        # panel rejection of spot-at-expiry as a settlement source). Pricing
-        # here used to post the winner at 99 and each loser at the 1c tick —
-        # 140c on a 42-rung partition that pays 100, +40c risk-free to sell in
-        # paper — and at an off-grid spot (70799.995, between two bands'
-        # bounds; the venue prints on a 0.01 grid, our spot does not) paid no
+        # panel rejection of spot-at-expiry as a settlement source). What is
+        # peculiar to close_time is the SOURCE, not the arithmetic: marks
+        # manufactured after the venue stopped trading, from a bar that is not
+        # the settlement value — and the off-grid seam, where a spot of
+        # 70799.995 (between two bands' bounds; the venue prints on a 0.01
+        # grid, our spot does not) satisfies NO band and the intrinsic paid no
         # rung at all. The last price posted before close_time stands as the
         # mark until the settler resolves the position.
+        #
+        # What this refusal does NOT fix, stated because an earlier draft of
+        # this comment claimed it did: the 42-rung book summing to 140c against
+        # a partition that pays 100. That over-round is `_post_cents`'s 1c
+        # floor across many near-zero rungs, and it is present at EVERY horizon
+        # where the mass has concentrated on one rung — one second before close
+        # the same ladder posts the same 99 + 41x1 = 140c, which
+        # `test_one_second_before_close_the_ladder_still_posts` pins on
+        # purpose. The ETH book an hour out sums to 136c for the same reason.
+        # Refusing at tte <= 0 removes a wrong settlement source; closing the
+        # over-round is a separate change to the posting clamp.
         if tte_days <= 0.0:
             logger.debug(
                 "Price feed posts nothing for %s: at or past close_time — settlement is "
@@ -470,10 +509,16 @@ class PaperPriceFeed:
         else:
             if contract_type not in self._warned_types:
                 self._warned_types.add(contract_type)
-                logger.warning(
+                # ERROR, not WARNING: in production `parse()` emits only the
+                # three types above or None, so a fourth arriving here is a
+                # defect signal, not a runtime condition — and its symptom is
+                # that crypto pricing goes dark, where the empty book is the
+                # only other evidence. Fires once per type, so the level costs
+                # one line per regression, not one per rung per cycle.
+                logger.error(
                     "Price feed posts nothing for %s: contract_type %r names no settlement "
                     "event this feed prices (price_above / price_below / price_between) — "
-                    "a parser regression lands here; warned once per type",
+                    "a parser regression lands here; reported once per type per feed",
                     contract_id,
                     contract_type,
                 )
