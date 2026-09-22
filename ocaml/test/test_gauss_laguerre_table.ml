@@ -361,13 +361,35 @@ let test_moment_identity () =
      nothing, which is the fifth time that exact shape has appeared in this
      file's history. *)
   let scanned = nodes in
-  let largest_node = Array.fold_left Float.max Float.neg_infinity scanned in
-  if Float.compare largest_node 100.0 < 0 then
+  (* `node_scale_floor` is not a calibrated constant like the bound above; its
+     only job is to SEPARATE the nodes from any other array in scope, which it
+     can do anywhere in (max weight, max node) = (0.109, 111.75). So it is
+     pinned as exactly that — from below against the weights, from above
+     against the nodes — rather than left as one more magic number in a file
+     whose whole history is magic numbers pinned by nothing.
+
+     Measured why both sides are needed: with only the upper check,
+     `node_scale_floor -> 0.0` survives, and TOGETHER with `scanned -> weights`
+     it survives too, reopening the hole the floor was added to close. The
+     lower check makes the floor's own value load-bearing: every weight must
+     fall under it. *)
+  let node_scale_floor = 100.0 in
+  let largest_weight = Array.fold_left Float.max Float.neg_infinity weights in
+  if Float.compare largest_weight node_scale_floor >= 0 then
     Alcotest.failf
-      "the largest value scanned for the node bound is %.6f, which is nowhere near \
-       the 32-point rule's largest node of 111.7514. This loop is reading the wrong \
-       array — weights, or a subrange — so its upper bound is excluding nothing."
-      largest_node;
+      "the node-scale floor %.1f does not separate the nodes from the weights — the \
+       largest weight is %.6g, at or above it. The floor exists so that a loop \
+       pointed at the wrong array is caught by magnitude; a floor the weights clear \
+       catches nothing."
+      node_scale_floor largest_weight;
+  let largest_node = Array.fold_left Float.max Float.neg_infinity scanned in
+  if Float.compare largest_node node_scale_floor < 0 then
+    Alcotest.failf
+      "the largest value scanned for the node bound is %.6f, under the node-scale \
+       floor of %.1f and nowhere near the 32-point rule's largest node of 111.7514. \
+       This loop is reading the wrong array — weights, or a subrange — so its upper \
+       bound is excluding nothing."
+      largest_node node_scale_floor;
   Array.iteri
     (fun i x ->
       if Float.compare x largest_node_bound >= 0 then
