@@ -143,6 +143,23 @@ let char_fn (p : params) ~(r : float) ~(tau : float) (u : C.t) : C.t =
   in
   exp (add c_coeff (mul d_coeff (c_of_float v0)))
 
+(** Tolerance the no-arbitrage envelope allows around ONE bound, scaled by that
+    bound's own magnitude.
+
+    Exported, and that is the point rather than an accident. It lived as a
+    [let] inside [fourier_price], and [test_pricing.ml] re-declared the same
+    expression locally — then a comment there claimed "writing it as the guard's
+    expression means a change to the guard's slack moves this test with it",
+    which was FALSE: a second copy tracks nothing. Four review legs caught the
+    claim in the very commit that was removing an independently-written
+    tolerance. One definition, referenced from both, makes the claim true
+    instead of softening it.
+
+    The [Float.max 1.0] floor keeps the tolerance from collapsing on a
+    sub-dollar bound; see [fourier_price]'s comment for why it is unexercised
+    and kept anyway. *)
+let arb_slack bound = 1e-9 *. Float.max 1.0 bound
+
 (** Lewis integration with a Black-Scholes control variate.
     Integrating phi - phi_BS removes the slowly decaying zero-maturity
     contribution. Full-precision GL weights are essential before exp(u)
@@ -265,11 +282,10 @@ let fourier_price ~char_fn ~variance ~spot ~strike ~tte ~rate ~option_type =
         | Sibyl_contract.Instrument.Call -> Float.max (spot -. discounted_strike) 0.0, spot
         | Put -> Float.max (discounted_strike -. spot) 0.0, discounted_strike
       in
-      let slack_of bound = 1e-9 *. Float.max 1.0 bound in
       if Float.is_finite price
          && Float.(price >= 0.0)
-         && Float.(price >= lower -. slack_of lower)
-         && Float.(price <= upper +. slack_of upper)
+         && Float.(price >= lower -. arb_slack lower)
+         && Float.(price <= upper +. arb_slack upper)
       then Some price
       else None
 

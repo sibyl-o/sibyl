@@ -339,10 +339,12 @@ let test_fourier_independent_oracles () =
    POSITIONS are pinned; the slack's magnitude is not, and cannot portably be. *)
 let test_fourier_no_arbitrage_envelope () =
   let inside label p ~lower ~upper =
-    (* The same PER-BOUND slack the library uses, not a separate literal — an
-       independently written tolerance here would drift from the one under test
-       and quietly stop measuring it. *)
-    let slack_of bound = 1e-9 *. Float.max 1.0 bound in
+    (* The library's OWN slack function, referenced — not a local copy of its
+       expression. An earlier revision re-declared `1e-9 *. Float.max 1.0 bound`
+       here and a comment claimed that made the test track the guard; four
+       review legs pointed out that a second copy tracks nothing. `Heston.arb_slack`
+       is now exported so there is one definition. *)
+    let slack_of = Heston.arb_slack in
     if not (Float.compare p (lower -. slack_of lower) >= 0
             && Float.compare p (upper +. slack_of upper) <= 0) then
       Alcotest.failf "%s: priced %.10f, outside [%.10f, %.10f]" label p lower upper
@@ -530,21 +532,23 @@ let test_fourier_no_arbitrage_envelope () =
      Four legs said so. What must hold forever is that this function never
      returns a price below the no-arbitrage floor; whether it returns None or a
      correct number is the scheme's business. *)
-  (* The grace is the GUARD'S OWN slack expression, not a literal. An earlier
-     revision wrote `-. 1e-7` — a third number, neither zero nor what the guard
-     uses (1e-9 * max(1, 98.0975) = 9.81e-8) — forty lines after `inside`'s
-     comment argues that an independently written tolerance drifts from the one
-     under test and quietly stops measuring it. Four legs caught the
-     contradiction. Writing it as the guard's expression means a change to the
-     guard's slack moves this test with it. *)
+  (* The grace is the GUARD'S OWN function, called — not a literal and not a
+     copy of its expression. Two corrections, both from review. First: an
+     earlier revision wrote `-. 1e-7`, a third number that is neither zero nor
+     what the guard uses (9.81e-8 at this bound), forty lines after `inside`'s
+     comment argues against an independently written tolerance. Second, and this
+     is the one that mattered: the fix for THAT re-declared `slack_of` locally
+     and claimed "a change to the guard's slack moves this test with it" — false,
+     because a second copy tracks nothing. Four legs caught it. `Heston.arb_slack`
+     is exported, so the claim is now true by construction rather than by
+     assertion. *)
   (let floor_at_k2 = 100. -. 2. *. exp (-0.05) in
-   let slack_of bound = 1e-9 *. Float.max 1.0 bound in
    match
      Heston.price Heston.{v0=0.04;kappa=1.5;theta=0.04;sigma=0.3;rho= -.0.6}
        ~spot:100. ~strike:2. ~tte:1.0 ~rate:0.05 ~option_type:Call
    with
    | None -> ()                                   (* today: 98.0517 < floor, refused *)
-   | Some p when Float.compare p (floor_at_k2 -. slack_of floor_at_k2) >= 0 -> ()
+   | Some p when Float.compare p (floor_at_k2 -. Heston.arb_slack floor_at_k2) >= 0 -> ()
    | Some p ->
      Alcotest.failf
        "deep ITM call at strike 2 returned %.8f, below the no-arbitrage floor \
