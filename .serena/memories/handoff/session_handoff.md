@@ -82,7 +82,42 @@ Dependency order:
    fills, not calendar ("163 fills ever, 9/11 arms never traded"). More fills
    without (1) only generate more unscoreable rows.
 
-A read-only audit agent was dispatched 2026-09-22 to ground each link with
+## AUDIT RESULTS (2026-09-22, gmk 11:51–12:05Z) — THESE SUPERSEDE THE ABOVE
+
+- Economics coverage **18.11% (799/4,413), not 83%** (the 83% was 799/938 — a
+  denominator swap). Crypto's 0 of 1.87M is **BY DESIGN** (RPS scores the
+  partition). MLB ledger dead since **08-08**, crypto since **08-29**
+  (`sibyl-paper-crypto.service` disabled). Equities: `predicted_prob = NaN` on
+  all 8,175 rows, **zero paper fills ever**, `trades` 0 rows.
+- **≥3 (prob, price) conventions coexist with no per-row marker.** Economics
+  SWITCHED convention June→July (4.9% → 85.3% P(YES)-consistent) with both
+  cohorts in one table; MLB and NFL-Aug/Sep fit NEITHER, because
+  `market_price_cents` falls back to the TRADED-side price for NO rows. The
+  writer's tripwire logs and writes the row anyway.
+- **MLB July NO rows are minted on games already decided**: 741/862 have
+  `predicted_at` > first pitch + 3h, 631 at ≤5c. A 2c bet on a decided game
+  recorded as `edge_cents 35`. These fed `mlb_20260712`'s tournament verdicts
+  and the M4 look-1.
+- **Weather R2 is FAIL**: 46 disagreements (40 ledger-YES/venue-NO) + **20
+  multi-YES events in 4 days**. Root cause `cli/factory.py::_resolve_outcome`
+  — **#2289 fixed the pricer and never touched the settler**, and
+  `reality/README.md:156-158` already describes the bug. The lesson written
+  above code that violates it, in production.
+- **ADR-026 amended 09-17**: M1–M9 demoted to consequences; v1.1 = **R1–R4 on
+  ≥1 anchored domain**. R1 weather-only, R2 FAIL, R3 no mechanism (paper books
+  have no venue statement), R4 unverified.
+- **A9 never started.** #2093 and #2087 both merged 09-02; 4 launch attempts,
+  4 refusals; `verdict.json` unchanged 16 days. Bus carries **zero
+  anomaly/tournament/shadow events ever**; `research_verdicts` 154 rows, 0 PASS.
+- **REVISED step zero:** fix the weather settler + exactly-one-YES guard with a
+  control test that fails on current code. Then prob_basis/price_basis per row
+  + post-decision mint guard; bind the tournament to the agreement verdict;
+  extend R1 to crypto; THEN RSI.
+- Unverified by the audit: whether every ledger reader side-converts
+  `predicted_prob`; dx-paper fill count; whether the agreement script has ever
+  run; R4 branch coverage; the NFL 80.7% mechanism.
+
+(Original dispatch note:) A read-only audit agent was dispatched 2026-09-22 to ground each link with
 measured evidence: realized_value coverage per domain, whether `predicted_prob`
 semantics are recorded anywhere, whether any reality-contact assertion exists,
 fill counts, #2093's real state, and the v1.1 gate list. **Its findings
