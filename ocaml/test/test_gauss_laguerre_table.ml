@@ -117,6 +117,19 @@ let weights = Sibyl_pricing.Heston.gl_weights
    2e-14. It is price-irrelevant by six orders of magnitude; it is not caught. *)
 let band_for m = if m <= 20 then 2e-14 else if m <= 55 then 5e-14 else 1e-13
 
+(* The exp-compensation floor: every node must carry w*exp(x) at least this
+   much. TWO tests read it and they must read the SAME one.
+   [test_no_weight_is_negligible_after_exp_compensation] asserts the real table
+   clears it; [test_moment_identity]'s largest-node bound is calibrated AGAINST
+   it, because the bound is only valid while no band-compatible pad can clear
+   this floor at the bound. Spelled twice, lowering it in the floor test alone
+   would move the crossing down past the bound and silently re-open the
+   wrong-n hole with the suite green — measured, `0.1 -> 0.01` there plus
+   `bound -> 135.0` passes everything. Sharing is safe here for the same reason
+   it is safe for the bound: the pin's other side is a pad weight derived from
+   the m=63 band and 63!, so it does not move when this does. *)
+let exp_compensation_floor = 0.1
+
 (* The worst relative moment error of an ARBITRARY table, so the canary below
    can run the identical computation over a deliberately corrupted copy. Returns
    (worst_rel, worst_m, exceeded) where `exceeded` is true if any m broke its
@@ -175,19 +188,36 @@ let test_moment_identity () =
      leaving every value below the crossing free — which is correct: those are
      equivalent, they exclude the same set of tables.
 
-     The bound is ONE binding used by both this pin and the node loop. The
-     first version of this check spelled 125.0 a second time inside the pin,
-     and measured, `125.0 -> 140.0` and `-> 150.0` both still passed: a second
-     copy of a constant tracks nothing, which is the same defect the sibling PR
-     to this one was fixing in `arb_slack` the same evening. Sharing it is safe
-     here, unlike there, because the comparison target is 0.1 — a physical
-     floor every node must clear — and not a recomputation of the bound.
-     Measured after the fix, against a green baseline in the same harness:
+     BOTH constants this pin rests on are single bindings, and each was a
+     second copy first. The bound was spelled again inside the pin, so
+     `125.0 -> 140.0` and `-> 150.0` still passed; the floor was spelled again
+     in [test_no_weight_is_negligible_after_exp_compensation], so lowering it
+     there moved the crossing without moving the bound. Both are the same
+     defect the sibling PR was fixing in `arb_slack` the same evening: a second
+     copy of a constant tracks nothing. Sharing is safe for each, unlike there,
+     because neither side of this comparison is a recomputation of the other —
+     the left side is a pad weight from the m=63 band and 63!, the right is the
+     floor every node must clear.
 
-       bound -> 130.0, 136.0   SURVIVE  (below the crossing; equivalent)
-       bound -> 137.0, 140.0, 150.0, 100.0   DIE
-       band_for 63 1e-13 -> 1e-10   DIE  (widening the band drags the
-                                          crossing down under the bound) *)
+     COMPUTED IN LOG SPACE, which is not cosmetic. The ratio form overflows:
+     the numerator goes infinite past bound ~539 and the denominator past
+     ~78,190, and inf/inf is nan. `Float.compare nan 0.1 >= 0` is FALSE in
+     OCaml — verified, because the opposite was asserted during review, and it
+     is the kind of thing everyone gets backwards — so the ratio form went
+     SILENT at bound = 100000.0 and the hole reopened at the top of the range.
+     Logs never overflow, so the pin now holds over the whole domain.
+
+     Measured after both fixes, green baseline in the same harness:
+
+       bound -> 130.0, 136.0                  SURVIVE (below the crossing)
+       bound -> 137.0, 150.0, 100.0, 100000.0 DIE
+       floor -> 0.01 AND bound -> 135.0       DIE     (the composite hole)
+       band_for 63 1e-13 -> 1e-10             DIE     (2 failures)
+
+     `floor -> 0.01` on its own SURVIVES, and should: it moves the crossing to
+     131.88, still above 125.0, so the bound stays valid. The pin admits every
+     bound below the crossing by design — those are equivalent, they exclude
+     the same set of tables. *)
   let largest_node_bound = 125.0 in
   let fact63 =
     let f = ref 1.0 in
@@ -196,17 +226,19 @@ let test_moment_identity () =
     done;
     !f
   in
-  let floor_reach_at_bound =
-    band_for 63 *. fact63 *. exp largest_node_bound
-    /. (largest_node_bound ** 63.0)
+  let log_floor_reach_at_bound =
+    log (band_for 63) +. log fact63 +. largest_node_bound
+    -. (63.0 *. log largest_node_bound)
   in
-  if Float.compare floor_reach_at_bound 0.1 >= 0 then
+  if Float.compare log_floor_reach_at_bound (log exp_compensation_floor) >= 0 then
     Alcotest.failf
       "the largest-node bound %.1f is at or past the floor-crossing: the biggest pad \
-       the m=63 band (%.1e) admits there reaches w*exp(x) = %.4g against the 0.1 floor, \
-       so a pad AT the bound satisfies both and the wrong-n hole is open again. \
-       Re-derive the bound below the crossing; do not widen it."
-      largest_node_bound (band_for 63) floor_reach_at_bound;
+       the m=63 band (%.1e) admits there reaches w*exp(x) = %.4g against the %.3g \
+       floor, so a pad AT the bound satisfies both and the wrong-n hole is open \
+       again. Re-derive the bound below the crossing; do not widen it, and do not \
+       lower the floor instead."
+      largest_node_bound (band_for 63)
+      (exp log_floor_reach_at_bound) exp_compensation_floor;
   Array.iteri
     (fun i x ->
       if Float.compare x largest_node_bound >= 0 then
@@ -354,7 +386,10 @@ let test_the_moment_sweep_catches_the_defect_that_shipped () =
      5.643e-14, which is 2.8x above the low end and 1.8x under the high one, so
      every window whose ends straddle that value is green by construction. What
      the assertion does pin is the canary staying inside the pocket: raise the
-     low end past 5.643e-14, or drop the high end below it, and it fails. *)
+     low end past 5.643e-14, or drop the high end below it, and it fails.
+     Note where the real protection lives: a mutation of `band_for` ITSELF is
+     caught by the sixty-four-literal tier pin above, not here. This window's
+     only job is to prove the perturbation still separates the two tiers. *)
   if Float.compare low_worst (band_for 0) <= 0
      || Float.compare low_worst (band_for 63) >= 0
   then
@@ -408,8 +443,12 @@ let test_no_weight_is_negligible_after_exp_compensation () =
       if contribution < !smallest then smallest := contribution;
       if contribution > !largest then largest := contribution)
     weights;
-  if !smallest < 0.1 then
-    Alcotest.failf "smallest w*exp(x) is %.6g; expected every node to carry at least O(0.1)" !smallest;
+  if !smallest < exp_compensation_floor then
+    Alcotest.failf
+      "smallest w*exp(x) is %.6g; expected every node to carry at least %.3g. \
+       test_moment_identity's largest-node bound is calibrated against this \
+       same floor, so lowering it moves that bound's validity too."
+      !smallest exp_compensation_floor;
   (* The comment above asserts this factor GROWS with i. Assert it, rather than
      only checking the endpoints: monotone is the property that makes "the high
      nodes contribute least" false at every index, not just at the extremes.
