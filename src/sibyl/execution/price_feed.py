@@ -433,14 +433,25 @@ class PaperPriceFeed:
         # Refusing at tte <= 0 removes a wrong settlement source; it does not
         # touch that arithmetic.
         #
-        # And closing the over-round is NOT a change to the clamp, which an
-        # earlier draft of this sentence promised: 0c is not a legal venue
-        # quote, so the floor cannot simply be relaxed, and the 99 ceiling
-        # leaves a 1c under-round of its own even if it were. A per-rung clamp
-        # bounded to [1, 99] cannot make a 42-rung book sum to 100 at all. The
-        # fix is in which rungs get POSTED (skip a rung whose probability
-        # rounds below the tick) or in normalising the book as a whole — both
-        # book-level decisions, neither expressible in `_post_cents`.
+        # And closing the over-round is NOT a change to the clamp: 0c is not a
+        # legal venue quote, so the floor cannot simply be relaxed, and the 99
+        # ceiling leaves a 1c under-round of its own even if it were.
+        #
+        # Precisely, because a looser version of this sentence was false and
+        # four reviewers produced the counterexample: a [1, 99] per-rung clamp
+        # CAN yield a 42-rung book summing to 100 (59 + 41x1 is one). What it
+        # cannot do is (i) repair THIS book — the 41 losers already sit on the
+        # floor and the winner's 99 is its own rounded value, so no per-rung
+        # edit reaches the 40c — or (ii) GUARANTEE 100 for an arbitrary book:
+        # 42 equal rungs of 1/42 round to 2c each and post 84.
+        #
+        # So the fix is book-level. Normalising the posted book is the complete
+        # form. Skipping a rung whose probability rounds below the tick is a
+        # partial one and carries its own cost: this feed would then quote a
+        # hole in a partition where every rung is a real market, and the
+        # skipped sub-tick mass leaves the book silently. Neither is
+        # expressible in `_post_cents`, which is the only claim this comment
+        # needs to make.
         if tte_days <= 0.0:
             logger.debug(
                 "Price feed posts nothing for %s: at or past close_time — settlement is "
@@ -450,24 +461,17 @@ class PaperPriceFeed:
             return
         tte = tte_days / 365.25
 
-        # The default is BTC's entry BY REFERENCE, not a copy of its literal.
-        # `_DEFAULT_VOL.get(asset, 0.65)` duplicated the constant, and a
-        # duplicate can drift: four reviewers independently found that mutating
-        # the call-site literal to 0.66 or 0.67 survived the whole suite,
-        # because a digital's vol sensitivity here is ~0.33c per 0.01 of vol —
-        # below the half-cent resolution of the posting tick, so NO single-rung
-        # exact-cents assertion can separate adjacent vols. Rather than chase
-        # that with a knife-edge fixture, encode the claim: an asset absent
-        # from the table prices at BTC's vol because it READS BTC's vol.
+        # The default is BTC's entry BY REFERENCE, not a copy of its literal, so
+        # the table and the default cannot drift apart: `_DEFAULT_VOL["BTC"]`
+        # moving to 0.66 now goes red (3 tests).
         #
-        # Precisely what that buys, measured rather than asserted: the table
-        # and the default can no longer DISAGREE, so `_DEFAULT_VOL["BTC"]`
-        # moving to 0.66 now goes red (3 tests). What it does not buy is
-        # immunity to someone writing a literal back — `.get(asset, 0.66)`
-        # still passes, because the ~0.33c sensitivity is a property of the
-        # instrument, not of this line. That mutation is now a visible
-        # de-duplication regression rather than a silent divergence, which is
-        # the most this line can be made to guarantee.
+        # What that does NOT buy, stated because it is the interesting half:
+        # writing a literal back still passes. `.get(asset, 0.66)` survives the
+        # suite, and no fixture can change that — a digital's vol sensitivity
+        # here is ~0.33c per 0.01 of vol, below the half-cent resolution of the
+        # posting tick, so no single-rung exact-cents assertion can separate
+        # adjacent vols. The reference turns a silent divergence into a visible
+        # de-duplication regression, which is the most this line can guarantee.
         vol = _DEFAULT_VOL.get(asset, _DEFAULT_VOL["BTC"])
 
         # Price the event the venue settles. contract_type is the venue's own

@@ -1302,20 +1302,37 @@ class TestVolByAsset:
         This test does NOT pin the call-site literal tightly, and cannot — a
         digital's vol sensitivity at these horizons is ~0.33c per 0.01 of vol,
         under the tick's half-cent resolution, so an exact-cents assertion
-        cannot separate 0.65 from 0.66 (four reviewers found exactly that
-        survivor, measured 2026-09-21). The call site now reads
-        `_DEFAULT_VOL["BTC"]` instead of a copy of its value, which removes the
-        drift structurally rather than testing for it. What is left to assert
-        is the two things a reader relies on: the entries exist with the values
-        the feed's comments quote, and an unknown asset resolves to BTC's.
+        cannot separate 0.65 from 0.66 (measured 2026-09-21). The call site now
+        reads `_DEFAULT_VOL["BTC"]` instead of a copy of its value, which
+        removes the drift structurally rather than testing for it. What is left
+        to assert is the entries a reader relies on, with the values the feed's
+        comments quote.
 
         Membership + per-key values, not whole-table equality: a legitimate
         third asset should not turn this red, because a red test whose fix is
         "delete the assertion" protects nothing.
+
+        The third assertion is a PREMISE GUARD, not a fallback check. An earlier
+        version asserted `_DEFAULT_VOL.get("DOGE", _DEFAULT_VOL["BTC"]) ==
+        _DEFAULT_VOL["BTC"]`, which is `X == X` for any dict lacking the key —
+        it exercised `dict.get`, not this module, and five reviewers said so.
+        Worse, its only red mode was a third asset carrying a different vol,
+        i.e. exactly the case the paragraph above calls legitimate: a booby
+        trap whose fix would be deleting the assertion.
+        What actually needs guarding is the SIBLING test's premise.
+        `test_an_asset_absent_from_the_table_prices_at_the_default` prices SOL
+        to reach the default arm; if SOL were ever added to the table that test
+        would silently exercise the KNOWN arm and stay green while pinning
+        nothing. The unknown-asset behaviour itself is pinned there, through the
+        feed, not here.
         """
         assert _DEFAULT_VOL["BTC"] == 0.65
         assert _DEFAULT_VOL["ETH"] == 0.75
-        assert _DEFAULT_VOL.get("DOGE", _DEFAULT_VOL["BTC"]) == _DEFAULT_VOL["BTC"]
+        assert "SOL" not in _DEFAULT_VOL, (
+            "test_an_asset_absent_from_the_table_prices_at_the_default uses SOL as its "
+            "unknown asset; adding SOL here would make it exercise the known arm and "
+            "pass without testing the default at all. Pick another absent asset there."
+        )
 
     async def test_an_asset_absent_from_the_table_prices_at_the_default(self, monkeypatch):
         """...and the fallback is reached through the feed, not just asserted.
