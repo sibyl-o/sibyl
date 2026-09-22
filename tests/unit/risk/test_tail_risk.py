@@ -1526,8 +1526,15 @@ class TestPOTQuantileSurvival:
         ValueError, which is the wrong label for corrupt state.
         """
         est = _pot_estimator(shape, scale=0.01, n_total=100, n_exceed=10)
-        with pytest.raises(TailFitInvariantError, match="POT fit invariant violated"):
+        with pytest.raises(TailFitInvariantError, match="POT fit invariant violated") as exc:
             est.var(0.95)
+        # And the message must NAME the shape, because here the shape is the
+        # only culprit: k, n and scale are all healthy, so a message listing
+        # only those three reads as a refusal with no reason. Pinned rather
+        # than left to the prefix match above, which cannot see the tail of the
+        # string — measured, deleting `shape={xi!r}` from the raise site left
+        # all 157 tests in this file green.
+        assert f"shape={shape!r}" in str(exc.value)
 
     def test_a_nan_shape_would_otherwise_return_the_fail_open_zero(self):
         """The control that shows WHY the shape conjunct matters, not just that

@@ -517,8 +517,10 @@ class TailRiskEstimator:
             # The message names the SHAPE too, now that the guard rejects on it.
             # Without it a NaN-shape refusal printed three healthy-looking
             # parameters and omitted the culprit — the same mislabelling this
-            # guard exists to stop, one layer out, and invisible to the tests
-            # because they match only the prefix. Two reviewers named it.
+            # guard exists to stop, one layer out. The `pytest.raises(match=)`
+            # calls only see the prefix, so deleting `shape={xi!r}` here left
+            # all 157 tests green; the non-finite-shape test now asserts the
+            # rendered tail, and deleting it fails three.
             raise TailFitInvariantError(
                 f"POT fit invariant violated: n_exceed={k}, n_total={n}, "
                 f"scale={sigma!r}, shape={xi!r}"
