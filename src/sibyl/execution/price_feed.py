@@ -488,18 +488,21 @@ class PaperPriceFeed:
         # the table and the default cannot drift apart: `_DEFAULT_VOL["BTC"]`
         # moving to 0.66 now goes red (3 tests).
         #
-        # Writing a WRONG literal back is caught, but not by any posted-cents
+        # Writing a literal back is caught, but not by any posted-cents
         # assertion: a digital's vol sensitivity here is ~0.33c per 0.01 of vol,
         # UNDER the tick's half-cent resolution, so `.get(asset, 0.66)` survives
-        # every exact-cents test in the file. It is caught at the seam instead —
-        # `test_the_default_arm_hands_the_pricer_btcs_vol_exactly` asserts the
-        # vol this line produces, one layer before the tick quantises it away.
+        # every exact-cents test in the file, and `.get(asset, 0.65)` changes no
+        # output at all.
         #
-        # What nothing catches, and cannot: `.get(asset, 0.65)`. That is the
-        # same VALUE by a different route, so it is an equivalent mutant today
-        # and differs only in what happens on a future BTC recalibration. No
-        # behavioural test can see it; reading the table by reference is the
-        # only thing that prevents it.
+        # `test_the_default_arm_reads_the_table_not_a_copy_of_its_value` catches
+        # both, by patching `_DEFAULT_VOL["BTC"]` to a sentinel and asserting
+        # the vol handed to the pricer follows it. An earlier version of this
+        # comment claimed the same-value literal was an equivalent mutant no
+        # behavioural test could see. That was wrong, and two reviewers said so:
+        # the table is an INPUT the test controls, so the correct code follows
+        # the patch and every decoupled variant stays behind. The same
+        # assertion kills the value-preserving family — `max(vol, 0.65)`,
+        # `round(vol, 2)` — that an unperturbed comparison also cannot see.
         vol = _DEFAULT_VOL.get(asset, _DEFAULT_VOL["BTC"])
 
         # Price the event the venue settles. contract_type is the venue's own

@@ -163,18 +163,26 @@ def _make_metadata(
     expiry_year: int = 2027,
     expiry_month: int = 6,
     expiry_day: int = 15,
+    floor: object = None,
+    cap: object = None,
 ) -> ContractMetadata:
+    extra: dict = {
+        "asset": asset,
+        "strike": strike,
+        "expiry_year": expiry_year,
+        "expiry_month": expiry_month,
+        "expiry_day": expiry_day,
+    }
+    # `price_between` reads its bounds from `floor`/`cap`, not from `strike`.
+    if floor is not None:
+        extra["floor"] = floor
+    if cap is not None:
+        extra["cap"] = cap
     return ContractMetadata(
         domain="crypto",
         contract_type=contract_type,
         raw_id=f"KX{asset}-test",
-        extra={
-            "asset": asset,
-            "strike": strike,
-            "expiry_year": expiry_year,
-            "expiry_month": expiry_month,
-            "expiry_day": expiry_day,
-        },
+        extra=extra,
     )
 
 
@@ -1372,33 +1380,64 @@ class TestVolByAsset:
         expected = _tick(_survival(210.0, 200.0, 1.0 / 365.25, _BTC_VOL))
         client.set_price.assert_called_once_with(f"KX{_UNKNOWN_ASSET}-test", expected)
 
-    async def test_the_default_arm_hands_the_pricer_btcs_vol_exactly(self, monkeypatch):
-        """The same fallback, asserted at the seam instead of at the tick.
+    @pytest.mark.parametrize(
+        "pricer,meta_kwargs",
+        [
+            ("_bs_prob", {"contract_type": "price_above", "strike": 200}),
+            ("_bs_below_prob", {"contract_type": "price_below", "strike": 200}),
+            (
+                "_bs_band_prob",
+                {"contract_type": "price_between", "floor": 200, "cap": 220},
+            ),
+        ],
+        ids=["above", "below", "between"],
+    )
+    async def test_the_default_arm_reads_the_table_not_a_copy_of_its_value(
+        self, monkeypatch, pricer, meta_kwargs
+    ):
+        """The fallback, asserted at the seam AND against a perturbed table.
 
-        The test above compares POSTED CENTS, and cents cannot see this: a 0.01
-        change in vol moves a rung ~0.33c here, under the tick's half-cent
-        resolution, so `.get(asset, 0.66)` survives it — measured. Chasing that
-        with a fixture whose rung happens to sit within 0.33c of a rounding
-        boundary would be a knife-edge: nothing in such a fixture records that
-        its killing power comes from float position, so any change to the
-        day-count, the pricer, or the fixture itself slides it off the edge and
-        the mutation silently survives again.
+        Two things defeat a posted-cents assertion here. A 0.01 change in vol
+        moves a rung ~0.33c, under the tick's half-cent resolution, so
+        `.get(asset, 0.66)` survives every exact-cents test in this file —
+        measured. And a literal written back at the SAME value,
+        `.get(asset, 0.65)`, changes no output at all while silently decoupling
+        the fallback from the table it is supposed to follow.
 
-        So assert the quantity itself, one layer before the tick quantises it
-        away. This holds at any resolution and states the actual invariant: the
-        default arm reads the SAME vol the table gives BTC. It is written
-        against `_DEFAULT_VOL["BTC"]` rather than the `_BTC_VOL` literal for
-        that reason — the claim is "these two agree", not "this equals 0.65",
-        which the sibling above already pins.
+        The fix for both is to stop comparing outputs and start controlling the
+        input. `_DEFAULT_VOL["BTC"]` is read eagerly at each call, so patching
+        the table to a sentinel makes the CORRECT code follow it and every
+        decoupled variant stay behind. That is resolution-independent, it needs
+        no knife-edge fixture sitting within 0.33c of a rounding boundary, and
+        it states the invariant directly: the default arm reads this table
+        entry, whatever it happens to hold.
+
+        It also kills the value-preserving family — `max(vol, 0.65)`,
+        `round(vol, 2)`, `float(vol)` inserted between the read and the call —
+        which an assertion against the unperturbed table cannot see.
+
+        The spy calls through to the real pricer so the rest of `update` runs
+        on a genuine probability rather than a constant, and takes `**_kw` so a
+        new pricer parameter does not break this test for an unrelated reason.
+        `seen` is compared as a LIST on purpose: `all(v == x for v in seen)` is
+        vacuously true on an empty list, so it would survive the arm calling a
+        different pricer entirely.
         """
+        # Distinct from every entry in _DEFAULT_VOL, and deliberately NOT a
+        # round number: a 2dp sentinel like 0.42 survives `round(vol, 2)`
+        # inserted between the read and the call, which is one of the
+        # value-preserving transforms this test exists to catch. Measured.
+        sentinel = 0.4321987
+        monkeypatch.setitem(_DEFAULT_VOL, "BTC", sentinel)
         seen: list[float] = []
-        real = price_feed_module._bs_prob
+        real = getattr(price_feed_module, pricer)
 
-        def spy(spot, strike, tte, vol):
-            seen.append(vol)
-            return real(spot, strike, tte, vol)
+        def spy(*args, **kwargs):
+            # vol is the last positional argument in all three pricers.
+            seen.append(args[-1])
+            return real(*args, **kwargs)
 
-        monkeypatch.setattr("sibyl.execution.price_feed._bs_prob", spy)
+        monkeypatch.setattr(f"sibyl.execution.price_feed.{pricer}", spy)
         client = MagicMock()
         price_service = MagicMock()
         price_service.refresh = AsyncMock(return_value=0)
@@ -1407,16 +1446,16 @@ class TestVolByAsset:
         registry = MagicMock()
         feed = PaperPriceFeed(client, price_service, registry)
         monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
-        registry.parse_contract.return_value = _make_metadata(asset=_UNKNOWN_ASSET, strike=200)
+        registry.parse_contract.return_value = _make_metadata(asset=_UNKNOWN_ASSET, **meta_kwargs)
         price_service.get_prices.return_value = _make_price_df(210.0)
 
         await feed.update([f"KX{_UNKNOWN_ASSET}-test"])
 
-        assert seen == [_DEFAULT_VOL["BTC"]], (
-            f"the default arm priced {_UNKNOWN_ASSET!r} at {seen!r}, not at the table's "
-            f"BTC vol {_DEFAULT_VOL['BTC']!r}. The fallback has been decoupled from the "
-            f"table — a literal written back into the `.get` default, most likely, which "
-            f"the posted-cents test cannot see."
+        assert seen == [sentinel], (
+            f"the default arm priced {_UNKNOWN_ASSET!r} at {seen!r} while the table's "
+            f"BTC entry was patched to {sentinel!r}. The fallback is not reading the "
+            f"table — a literal has been written back into the `.get` default, or the "
+            f"value is being transformed between the read and the pricer."
         )
 
     async def test_eth_is_priced_at_eth_vol(self, monkeypatch, ladder):
