@@ -170,16 +170,39 @@ let fit_candidate (points : vol_point list) ~(spot : float)
     and NaN fails [> 0.0]. Fail-open becomes fail-closed without relying on a
     reader noticing NaN semantics.
 
-    The explicit [Float.is_finite] calls are not all redundant, and it is worth
-    being exact about which are. For [relative_rmse] the bound already excludes
-    NaN and +inf, so that call is belt-and-braces — measured: removing it keeps
-    the suite green. For the PARAMETERS it is load-bearing, because [> 0.0] and
-    [< 1.0] admit infinities: [Float.(infinity > 0.0)] is true, so without
-    [Float.is_finite p.b] an infinite b is ACCEPTED. That one is pinned. *)
+    WHICH FINITENESS CHECKS ARE LOAD-BEARING, corrected. An earlier version of
+    this comment got it wrong in both directions and reviewers caught both:
+
+    - [relative_rmse]: called belt-and-braces. It is NOT. [nan <= 0.15] and
+      [+inf <= 0.15] are both false, so the bound does kill those — but
+      [-inf <= 0.15] is TRUE, and [Float.is_finite] is the only thing that
+      refuses it. "Removing it keeps the suite green" was a measurement of the
+      TESTS, not a proof of redundancy; no test drives a negative score. An RMSE
+      is a square root and should never be negative, but that is an invariant of
+      [fit_candidate], not of this predicate.
+    - [p.rho]: called load-bearing because "[< 1.0] admits infinities". False
+      for the expression actually written: [Float.abs] makes both infinities
+      [+inf], and [+inf < 1.0] is false, as is [abs nan < 1.0]. This call is
+      genuinely redundant. Kept for symmetry with b and sigma, and so a future
+      rewrite of the [abs] conjunct cannot quietly open a hole.
+
+    Load-bearing, precisely: [is_finite relative_rmse] (for -inf),
+    [is_finite p.b] and [is_finite p.sigma] (for +inf, since
+    [Float.(infinity > 0.0)] is true). Redundant: [is_finite p.rho].
+
+    [a] and [m] are checked too, which they were not. They are unconstrained
+    reals in SVI — [a] is a vertical shift, [m] a horizontal one — so there is
+    no shape bound to catch a NaN in them, and a NaN [a] makes the surface NaN
+    at every point. The argument that it is unreachable (a NaN [a] poisons the
+    RMSE, which then fails the bound) applies equally to [b], [rho] and [sigma],
+    which are checked anyway. Three legs pointed out the exemption contradicted
+    this function's own fail-closed thesis. *)
 let accepts_candidate (p : params) ~(relative_rmse : float) : bool =
   Float.is_finite relative_rmse
+  && Float.is_finite p.a
   && Float.is_finite p.b
   && Float.is_finite p.rho
+  && Float.is_finite p.m
   && Float.is_finite p.sigma
   && Float.(p.b > 0.0)
   && Float.(Float.abs p.rho < 1.0)
