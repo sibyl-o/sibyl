@@ -39,10 +39,18 @@ def _load():
 
 mod = _load()
 
+
 # The script's own statement, normalised the way _StatefulDB.execute normalises
 # it. DERIVED from the script rather than transcribed, so the accept-case below
 # cannot drift away from what actually runs.
-_SCRIPT_SQL_NORMALIZED = " ".join(mod._UPDATE_SQL.split()).lower()
+def _normalize(sql: str) -> str:
+    """The double's view of a statement. ONE definition: the contract tests match
+    against this too, so a case written with natural spacing or a newline cannot
+    false-red against a double that would have accepted the real thing."""
+    return " ".join(sql.split()).lower()
+
+
+_SCRIPT_SQL_NORMALIZED = _normalize(mod._UPDATE_SQL)
 
 
 # ── the six real NFL tickers in the ledger, with their real box scores ──────────
@@ -583,7 +591,11 @@ _BY_ID = rf"{_COL}prediction_id\s*=\s*%s"
 _UNSET = rf"{_COL}realized_value\s+is\s+null"
 _UPDATE_CONTRACT = re.compile(
     r"update\s+alpha_event_ledger"
-    r"(?:\s+(?:as\s+)?(?!set\b)\w+)?"  # optional table alias
+    # The optional table alias. `(?!set\b)` stops the alias swallowing the SET
+    # keyword; dropping it admits only `... set set realized_value ...`, which
+    # Postgres will not parse. Cheap insurance, deliberately without a reject
+    # case: cases for unparseable SQL dilute the list.
+    r"(?:\s+(?:as\s+)?(?!set\b)\w+)?"
     r"\s+set\s+realized_value\s*=\s*%s"
     rf"\s+where\s+(?:{_BY_ID}\s+and\s+{_UNSET}|{_UNSET}\s+and\s+{_BY_ID})"
     r"\s*;?"
@@ -658,6 +670,34 @@ _CONTRACT_REJECTS_WRONG_WRITE = [
         "update alpha_event_ledger_backup set realized_value = %s "
         "where prediction_id = %s and realized_value is null",
     ),
+    # ELISION, which the rest of this list does not cover. Substitution,
+    # negation and extension are all here; deleting a predicate outright was
+    # not, and that is the original regression this whole file exists for. Two
+    # legs found it by loosening the WHERE alternation with one extra branch:
+    # every other case below stays green while the guard-deleted statement
+    # becomes legal again.
+    (
+        "the idempotency guard deleted — the regression this file exists for",
+        "update alpha_event_ledger set realized_value = %s where prediction_id = %s",
+    ),
+    (
+        "the id predicate deleted — every unset row in the ledger takes this value",
+        "update alpha_event_ledger set realized_value = %s where realized_value is null",
+    ),
+    (
+        "no WHERE at all — every row in the ledger takes this value",
+        "update alpha_event_ledger set realized_value = %s",
+    ),
+    (
+        "a literal id instead of a bind parameter, which writes to a fixed row",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = 42 and realized_value is null",
+    ),
+    (
+        "a literal value instead of a bind parameter",
+        "update alpha_event_ledger set realized_value = 0 "
+        "where prediction_id = %s and realized_value is null",
+    ),
     (
         "a different SET column, which leaves realized_value NULL forever",
         "update alpha_event_ledger set margin = %s "
@@ -707,6 +747,16 @@ _CONTRACT_REJECTS_ON_PURPOSE = [
         "where l.prediction_id = %s and l.realized_value is null",
     ),
     (
+        "a leading CTE",
+        "with t as (select 1) update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "a trailing SQL comment (normalisation strips neither -- nor /* */)",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value is null -- only unset rows",
+    ),
+    (
         "a cast on a bind parameter",
         "update alpha_event_ledger set realized_value = %s::numeric "
         "where prediction_id = %s and realized_value is null",
@@ -716,7 +766,7 @@ _CONTRACT_REJECTS_ON_PURPOSE = [
 
 @pytest.mark.parametrize("why,sql", _CONTRACT_ACCEPTS, ids=[c[0] for c in _CONTRACT_ACCEPTS])
 def test_the_update_contract_accepts_the_spellings_that_mean_the_same_thing(why, sql):
-    assert _UPDATE_CONTRACT.fullmatch(sql), (
+    assert _UPDATE_CONTRACT.fullmatch(_normalize(sql)), (
         f"the contract rejects {why}, which writes exactly what the script writes. "
         f"A false red here trains a reader to wave the real regression through. SQL: {sql!r}"
     )
@@ -728,11 +778,35 @@ def test_the_update_contract_accepts_the_spellings_that_mean_the_same_thing(why,
     ids=[c[0] for c in _CONTRACT_REJECTS_WRONG_WRITE + _CONTRACT_REJECTS_ON_PURPOSE],
 )
 def test_the_update_contract_rejects_everything_else(why, sql):
-    assert not _UPDATE_CONTRACT.fullmatch(sql), (
+    assert not _UPDATE_CONTRACT.fullmatch(_normalize(sql)), (
         f"the contract now admits {why}. If that was deliberate, move this case into "
         f"_CONTRACT_ACCEPTS and say why in the same commit; if it was not, the "
         f"contract has been loosened. SQL: {sql!r}"
     )
+
+
+@pytest.mark.parametrize(
+    "why,sql",
+    [
+        ("a statement merely CONTAINING the UPDATE", f"begin; {mod._UPDATE_SQL}"),
+        ("something appended after it", f"{mod._UPDATE_SQL} and 1 = 1"),
+        ("EXPLAIN in front of it", f"explain {mod._UPDATE_SQL}"),
+    ],
+    ids=["prefixed", "suffixed", "explained"],
+)
+def test_the_double_refuses_sql_that_merely_contains_the_update(why, sql):
+    """The DOUBLE's anchoring, which the contract test above does not cover.
+
+    The cases above exercise the regex object; this one exercises the call
+    site. Measured: weakening `_StatefulDB.execute`'s `fullmatch` to `search`
+    left all 66 tests green, because nothing drove the double with a statement
+    that merely CONTAINS the contract. A double that accepts a prefixed or
+    suffixed statement stands in for SQL that does more than the one write its
+    idempotency argument rests on.
+    """
+    db = _StatefulDB([(1, "m", 1, "c", "yes", None, False)])
+    with pytest.raises(AssertionError, match="no longer has the shape"):
+        db.execute(sql, (1.0, 1))
 
 
 class _StatefulDB:
@@ -788,15 +862,14 @@ class _StatefulDB:
         # accept/reject set of `_UPDATE_CONTRACT` is pinned by
         # `test_the_update_contract_accepts_only_the_statements_it_should`,
         # which is what keeps this from rotting silently.
-        normalized = " ".join(sql.split()).lower()
+        normalized = _normalize(sql)
         assert _UPDATE_CONTRACT.fullmatch(normalized), (
             "the UPDATE no longer has the shape this double stands in for. Either it "
-            "changed what gets written — a negation, an extra conjunct, an extra SET "
-            "target, a different relation — or it is an equivalent spelling the "
-            "contract does not yet allow (`UPDATE ONLY`, a schema qualifier, "
-            "`ISNULL`, a CTE, a cast on a bind parameter, an SQL comment). The first "
-            "needs a human; the second is a deliberate widening of the contract, with "
-            "a case added to its test. Neither is a reason to delete this line. "
+            "changed what gets written, which needs a human, or it is an equivalent "
+            "spelling the contract does not yet allow, which is a deliberate widening "
+            "with a case moved in the same commit. _CONTRACT_REJECTS_ON_PURPOSE lists "
+            "the legal spellings refused on purpose; naming them here too would be a "
+            "second copy that can drift. Neither is a reason to delete this line. "
             f"SQL: {sql!r}"
         )
         value, pred_id = params
