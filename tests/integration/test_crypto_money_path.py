@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -133,9 +133,11 @@ def test_the_geometry_table_holds_one_rung_per_event():
     so five probability assertions failed for a reason with nothing to do with
     the code under test.
 
-    That counter reporting 0 against a mass sum of 2.5 is its own defect, in the
-    model rather than here: issue #2298. This guard is not a fix for it — it only
-    keeps THIS file's fixtures off that path.
+    That counter reporting 0 against a mass sum of 2.5 was its own defect, in
+    the model rather than here: issue #2298, closed by
+    ``LadderResult.mass_violation``. The two tests after this one drive that
+    exact input, and a genuine partition, through the real model. This guard
+    only keeps THIS file's other fixtures off the coherent-ladder path.
 
     Registering ONE rung per event is a partial scan, which really happens.
     Five overlapping tails in one event does not.
@@ -146,6 +148,92 @@ def test_the_geometry_table_holds_one_rung_per_event():
         f"{duplicates} carry more than one rung, so the model prices them as a "
         f"ladder whose masses do not sum to 1 and degrades to 0.5"
     )
+
+
+def _future_event() -> str:
+    """An event a year out, so the ladder has real mass — a fixed date would
+    become a flat-0.5 expired ladder the day it passed."""
+    return f"KXBTC-{datetime.now(UTC) + timedelta(days=365):%y%m%d}"
+
+
+def test_a_genuine_three_rung_partition_prices_coherently_and_the_mass_check_is_quiet():
+    """The coherent-ladder path's first integration coverage.
+
+    Every money-path ticker is one rung per event, so nothing in this file had
+    ever taken that path. A real partition — ``less`` | ``between`` |
+    ``greater`` tiling the line — must price through it, telescope to 1, and
+    report neither a monotonicity nor a mass violation. Registered ON TOP of the
+    venue table (``replace=False``) so the autouse fixture's geometry stays.
+    """
+    from sibyl.domains.crypto.bracket_scan import register_scanned_markets
+
+    event = _future_event()
+    partition = [
+        {"ticker": f"{event}-B50000", "strike_type": "less", "cap_strike": 50000},
+        {
+            "ticker": f"{event}-B60000",
+            "strike_type": "between",
+            "floor_strike": 50000,
+            "cap_strike": 70000,
+        },
+        {"ticker": f"{event}-T70000", "strike_type": "greater", "floor_strike": 70000},
+    ]
+    register_scanned_markets(partition, replace=False)
+
+    parser = CryptoContractParser()
+    model = CryptoPredictionModel(model_dir="", btc_price=60000.0, btc_vol=0.65)
+    model.load()
+    results = {}
+    for m in partition:
+        meta = parser.parse(str(m["ticker"]))
+        assert meta is not None
+        results[m["ticker"]] = model.predict_full(
+            str(m["ticker"]), meta, spot_price=60000.0, as_of=datetime.now(UTC)
+        )
+
+    assert {r["model_type"] for r in results.values()} == {"crypto_coherent_ladder"}
+    assert sum(r["probability"] for r in results.values()) == pytest.approx(1.0, abs=1e-4)
+    assert {r["coherent_n_violations"] for r in results.values()} == {0}
+    assert {r["coherent_mass_violation"] for r in results.values()} == {False}
+    # Real mass, not a flat 0.5 apiece: at spot 60000 with a year to run every
+    # rung carries a substantive share.
+    assert all(0.05 < r["probability"] < 0.95 for r in results.values())
+
+
+def test_five_overlapping_tails_under_one_event_fire_the_mass_check():
+    """The exact input the guard above describes, driven through the real model.
+
+    The original draft of ``_VENUE_GEOMETRY`` put these five tails under
+    ``KXBTC-260430``. That event has expired, so the lognormal survival is a
+    flat 0.5 at every boundary: monotone (``coherent_n_violations`` 0 is
+    correct) and 0.5 x 5 = ``coherent_prob_sum`` 2.5. The two readings: a
+    counter that checks monotonicity only reports this input as clean; one
+    that checks the mass says it was never a partition.
+    """
+    from sibyl.domains.crypto.bracket_scan import register_scanned_markets
+
+    five_tails = [
+        {"ticker": "KXBTC-260430-T95000", "strike_type": "greater", "floor_strike": 95000},
+        {"ticker": "KXBTC-260430-T80000", "strike_type": "greater", "floor_strike": 80000},
+        {"ticker": "KXBTC-260430-T20000", "strike_type": "greater", "floor_strike": 20000},
+        {"ticker": "KXBTC-260430-T200000", "strike_type": "greater", "floor_strike": 200000},
+        {"ticker": "KXBTC-260430-B50000", "strike_type": "less", "cap_strike": 50000},
+    ]
+    register_scanned_markets(five_tails, replace=False)
+
+    parser = CryptoContractParser()
+    model = CryptoPredictionModel(model_dir="", btc_price=60000.0, btc_vol=0.65)
+    model.load()
+    meta = parser.parse("KXBTC-260430-T95000")
+    assert meta is not None
+    res = model.predict_full(
+        "KXBTC-260430-T95000", meta, spot_price=60000.0, as_of=datetime.now(UTC)
+    )
+    assert res["model_type"] == "crypto_coherent_ladder"
+    assert res["coherent_prob_sum"] == 2.5
+    assert res["coherent_n_violations"] == 0
+    assert res["probability"] == 0.5
+    assert res["coherent_mass_violation"] is True
 
 
 async def test_the_money_path_refuses_a_ticker_the_venue_never_described():

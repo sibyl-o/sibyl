@@ -148,6 +148,26 @@ def test_a_quote_just_inside_the_age_bound_is_still_usable(monkeypatch):
     assert got is not None and got[:2] == (40, 44)
 
 
+def test_two_missed_hourly_scans_is_a_dead_scanner_at_an_absolute_age(monkeypatch):
+    """The absolute twin of the two relative tests above (#2301 item 5).
+
+    Those are written as ``SCAN_QUOTE_MAX_AGE_S +/- 60`` and move with the
+    constant: set it to ``24 * CONTRACT_REFRESH_INTERVAL_S`` and both stay green
+    while a scanner that died yesterday still passes the freshness check. This
+    one names the failure in seconds. The refresher runs every 3600s
+    (``contract_refresh_interval_seconds`` in both crypto configs — pinned
+    against the constant by
+    ``test_the_configured_refresh_interval_still_matches_the_constant``), and
+    the constant's own comment promises it "catches a refresher that has missed
+    two consecutive scans". Two missed scans is any age over 7200s; 7260s is one
+    minute past that, and it must read as absent.
+    """
+    bracket_scan.register_scanned_markets([_market()])
+    two_missed_scans = datetime.now(UTC) - timedelta(seconds=7260)
+    monkeypatch.setattr(bracket_scan, "_SCANNED_AT", two_missed_scans)
+    assert _scanned_quote_cents(TICKER) is None, "two missed hourly scans must read as absent"
+
+
 def test_a_future_stamp_is_rejected_rather_than_trusted(monkeypatch):
     """Clock skew must not create an infinitely-fresh quote."""
     bracket_scan.register_scanned_markets([_market()])

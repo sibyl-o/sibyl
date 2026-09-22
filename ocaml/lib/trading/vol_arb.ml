@@ -289,11 +289,9 @@ let generate_signals
                           option_delta ~spot ~strike ~tte ~vol:iv ~rate:cfg.rate
                             ~option_type:o.option_type
                         in
-                        let hedge_qty_f =
-                          Float.abs delta *. Float.of_int qty
-                        in
                         let hedge_qty =
-                          Float.to_int (Float.round_up hedge_qty_f)
+                          Delta_hedge.lots_for_delta ~instrument:cfg.instrument
+                            ~delta:(delta *. Float.of_int qty *. Float.of_int o.multiplier)
                         in
                         if hedge_qty > 0 then 1 else 0
                       in
@@ -318,11 +316,9 @@ let generate_signals
                         option_delta ~spot ~strike ~tte ~vol:iv ~rate:cfg.rate
                           ~option_type:o.option_type
                       in
-                      let hedge_qty_f =
-                        Float.abs delta *. Float.of_int qty
-                      in
                       let hedge_qty =
-                        Float.to_int (Float.round_up hedge_qty_f)
+                        Delta_hedge.lots_for_delta ~instrument:cfg.instrument
+                          ~delta:(delta *. Float.of_int qty *. Float.of_int o.multiplier)
                       in
                       if hedge_qty > 0
                       then (

@@ -1,5 +1,5 @@
 {
-  "_comment": "Bates (1996) SV+jumps golden FROZEN from the OCaml engine (no Python twin). Regression pin; correctness anchored by closed-form limit in test_bates_parity.py (intensity->0 == Heston, put-call parity).",
+  "_comment": "bates: OCaml regression pins regenerated 2026-09-15 after the pricing math audit. These pins are NOT independent correctness oracles. test_pricing.ml checks separate adaptive-Fourier/fractional-Adams references and exact limits; generators: ocaml/test/reference_fourier_prices.py and reference_rough_prices.py. Schema and 1e-9 regression tolerances unchanged. Rough prices use the 200-step implicit endpoint scheme. See docs/audits/2026-09-15-dx-pricing-math.md.",
   "tolerances": {
     "price": 1e-09
   },
@@ -21,7 +21,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 5.065929042091412
+        "price": 5.070686001699246
       }
     },
     {
@@ -41,7 +41,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 1.523576570473594
+        "price": 1.5241406523239827
       }
     },
     {
@@ -61,7 +61,7 @@
         "is_put": true
       },
       "expected": {
-        "price": 1.4765920106488848
+        "price": 1.481199420796543
       }
     },
     {
@@ -81,7 +81,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 14.316617300442118
+        "price": 14.320630048231088
       }
     },
     {
@@ -101,7 +101,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 2.9202667818679515
+        "price": 2.9132368858903295
       }
     }
   ]

@@ -99,80 +99,15 @@ let char_fn (p : params) ~(r : float) ~(tau : float) (u : C.t) : C.t =
   let phi_j = jump_char_fn p.jump ~tau u in
   C.mul phi_h phi_j
 
-(* ── Gauss-Laguerre quadrature — shared with [Heston.price] ──
-   We re-use Heston's node/weight tables via a small inline duplicate
-   here to keep [Bates] independent of any future refactor that might
-   move Heston's quadrature private.  The values are identical; if a
-   shared utility lands later, both modules can switch to it. *)
+(* Public aliases preserve the previous table API without another copy. *)
+let gl_nodes = Heston.gl_nodes
+let gl_weights = Heston.gl_weights
 
-let gl_nodes = [|
-  0.04448936583326526; 0.23452610951961854; 0.57688462930188643;
-  1.07244875381781763; 1.72240877644464544; 2.52833670642579488;
-  3.49221327302199449; 4.61645676974976739; 5.90395850417424395;
-  7.35812673318624111; 8.98294092421259610; 10.78301863254472174;
-  12.76369798425998815; 14.93113975910259834; 17.29245433671531289;
-  19.85586639073556917; 22.63089579768989740; 25.62863602245924903;
-  28.86210181086639606; 32.34662915396963996; 36.10049444036913479;
-  40.14537356696428982; 44.50920799575493457; 49.22439498730839810;
-  54.33372133339905680; 59.89279068491831864; 65.97539642180494825;
-  72.68762809066270940; 80.18744697791872985; 88.73534883649875610;
-  98.82954286828711700; 111.75139809793769521
-|]
-
-let gl_weights = [|
-  0.10921834195238497; 0.21044310793881324; 0.23521322966984800;
-  0.19590333597288104; 0.12998378628607176; 0.07057862386571744;
-  0.03176091250917532; 0.01191821483483856; 0.00373881629461154;
-  0.00098080331147953; 0.00021486491880136; 0.00003920897267044;
-  0.00000593278701512; 0.00000074028370562; 0.00000007575893342;
-  0.00000000628138321; 0.00000000041738845; 0.00000000002190984;
-  0.00000000000089324; 0.00000000000002768; 0.00000000000000063;
-  0.00000000000000001; 0.00000000000000000; 0.00000000000000000;
-  0.00000000000000000; 0.00000000000000000; 0.00000000000000000;
-  0.00000000000000000; 0.00000000000000000; 0.00000000000000000;
-  0.00000000000000000; 0.00000000000000000
-|]
-
-(** Price a European option under Bates via the Lewis (2001) single-strike
-    Fourier formula.
-
-    C = S - (sqrt(S·K)·e^{-rT}/π) · ∫_0^∞ Re[ e^{-i·u·ln(K/S)} · phi(u - i/2) / (u² + 1/4) ] du
-
-    Returns [None] for degenerate inputs or if the integral produces a
-    negative/NaN price.  Mirrors [Heston.price] one-to-one — the only
-    difference is the CF source (Bates vs Heston). *)
-let price (p : params) ~(spot : float) ~(strike : float) ~(tte : float)
-    ~(rate : float) ~(option_type : Sibyl_contract.Instrument.option_type)
-  : float option
-  =
-  if Float.(tte <= 0.0) || Float.(spot <= 0.0) || Float.(strike <= 0.0)
-     || Float.(p.jump.intensity < 0.0) || Float.(p.jump.vol_jump < 0.0)
-  then None
-  else
-    let log_ks = Float.log (strike /. spot) in
-    let df = Float.exp (Float.neg rate *. tte) in
-    let integral = ref 0.0 in
-    for i = 0 to 31 do
-      let u_val = gl_nodes.(i) in
-      if Float.(gl_weights.(i) > 0.0) then begin
-        let u_shifted = C.{ re = u_val; im = -0.5 } in
-        let phi = char_fn p ~r:rate ~tau:tte u_shifted in
-        let exponent = C.mul C.{ re = 0.0; im = Float.neg u_val } (c_of_float log_ks) in
-        let phase = C.exp exponent in
-        let denom = u_val *. u_val +. 0.25 in
-        let integrand = C.div (C.mul phase phi) (c_of_float denom) in
-        integral := !integral +. (integrand.re *. gl_weights.(i) *. Float.exp u_val)
-      end
-    done;
-    let call_price = spot -. (Float.sqrt (spot *. strike) *. df /. Float.pi) *. !integral in
-    let option_price =
-      match option_type with
-      | Call -> call_price
-      | Put -> call_price -. spot +. strike *. df
-    in
-    if Float.is_nan option_price || Float.(option_price < 0.0)
-    then None
-    else Some option_price
+let price (p : params) ~spot ~strike ~tte ~rate ~option_type =
+  if Float.(p.jump.intensity < 0.0 || p.jump.vol_jump < 0.0) then None
+  else Heston.fourier_price ~char_fn:(char_fn p ~r:rate ~tau:tte)
+    ~variance:(Heston.integrated_variance p.heston tte)
+    ~spot ~strike ~tte ~rate ~option_type
 
 (** Extract BS implied vol from a Bates model price.
 

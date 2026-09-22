@@ -298,7 +298,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       (* Short call reduces delta, adds negative gamma *)
       let delta_per = -0.10 *. Float.of_int cc.contracts *. 100.0 in
       let approx_theta_per_day =
-        Float.of_int cc.premium_received_cents /. 30.0 in
+        Float.of_int cc.premium_received_cents /. 100.0 /. 30.0 in
       total := { !total with
         delta = !total.delta +. delta_per;
         gamma = !total.gamma -. (0.005 *. Float.of_int cc.contracts *. 100.0);

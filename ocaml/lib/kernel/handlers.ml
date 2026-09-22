@@ -255,11 +255,9 @@ let handle_sabr_iv (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
   | Some iv -> Ok (`Assoc [ "iv", `Float iv ])
   | None -> Error "sabr.iv returned None (check params / tte)"
 
-(** Barone-Adesi-Whaley American-call price (the early-close model crypto uses
-    for prediction-market contracts). OCaml port of crypto/american_pricer.py,
-    validated cross-language at ~1e-9. params: \{spot, strike, vol, tte_days?,
-    rate?\}. Returns european_price / american_price / early_exercise_premium /
-    critical_price. Call-only. *)
+(** Non-dividend American-call price. Nonnegative rates reduce to European
+    BS; negative rates use a convergence-checked CRR tree. The critical_price
+    field is JSON null when no finite exercise boundary is available. *)
 let handle_american (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
   let open Result.Let_syntax in
   let%bind spot = req_float "spot" json in
@@ -274,7 +272,7 @@ let handle_american (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
          [ "european_price", `Float r.european_price
          ; "american_price", `Float r.american_price
          ; "early_exercise_premium", `Float r.early_exercise_premium
-         ; "critical_price", `Float r.critical_price
+         ; "critical_price", (if Float.is_finite r.critical_price then `Float r.critical_price else `Null)
          ])
   | Error e -> Error (Sexp.to_string_hum (American.sexp_of_error e))
 

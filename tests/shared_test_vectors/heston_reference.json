@@ -1,5 +1,5 @@
 {
-  "_comment": "Heston (Gauss-Laguerre) golden FROZEN from the OCaml engine (no Python twin). Regression pin; correctness anchored by closed-form limits in test_heston_parity.py (sigma->0 ~ BS, put-call parity). See ADR-009.",
+  "_comment": "heston: OCaml regression pins regenerated 2026-09-15 after the pricing math audit. These pins are NOT independent correctness oracles. test_pricing.ml checks separate adaptive-Fourier/fractional-Adams references and exact limits; generators: ocaml/test/reference_fourier_prices.py and reference_rough_prices.py. Schema and 1e-9 regression tolerances unchanged. Rough prices use the 200-step implicit endpoint scheme. See docs/audits/2026-09-15-dx-pricing-math.md.",
   "tolerances": {
     "price": 1e-09,
     "iv": 1e-09
@@ -19,8 +19,8 @@
         "is_put": false
       },
       "expected": {
-        "price": 4.538979373584098,
-        "iv": 0.19794725360354665
+        "price": 4.543239520022047,
+        "iv": 0.19816560416965345
       }
     },
     {
@@ -37,8 +37,8 @@
         "is_put": false
       },
       "expected": {
-        "price": 0.879990623856628,
-        "iv": 0.1794434157953964
+        "price": 0.8812279108044736,
+        "iv": 0.17953593395231082
       }
     },
     {
@@ -55,8 +55,8 @@
         "is_put": true
       },
       "expected": {
-        "price": 0.7283725601266708,
-        "iv": 0.2190403816749732
+        "price": 0.7333480033046238,
+        "iv": 0.21951881798088127
       }
     },
     {
@@ -73,8 +73,8 @@
         "is_put": false
       },
       "expected": {
-        "price": 2.4956302941847213,
-        "iv": 0.2001980225591055
+        "price": 2.4824950713616367,
+        "iv": 0.19904376400758386
       }
     },
     {
@@ -91,8 +91,8 @@
         "is_put": false
       },
       "expected": {
-        "price": 12.79139453824078,
-        "iv": 0.28728130308481903
+        "price": 12.795421885682305,
+        "iv": 0.28738540831237247
       }
     },
     {
@@ -109,8 +109,8 @@
         "is_put": false
       },
       "expected": {
-        "price": 23.1928271122013,
-        "iv": 0.22475154183242774
+        "price": 23.197156235348046,
+        "iv": 0.22508960537551978
       }
     }
   ]

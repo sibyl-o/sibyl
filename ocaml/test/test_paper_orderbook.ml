@@ -187,9 +187,9 @@ let test_equity_reflects_unrealized () =
     let%bind bal = Sibyl_exchange.Paper.get_balance conn in
     (match bal with
      | Ok b ->
-       (* unrealized = (60_00 - 50_00) * 2 = 20_00 *)
-       let expected_equity = b.available_cents + 20_00 in
-       Alcotest.(check int) "equity = available + unrealized"
+       (* Cash paid for the two shares; NAV adds their full current mark. *)
+       let expected_equity = b.available_cents + 2 * 60_00 in
+       Alcotest.(check int) "equity = cash + marked positions"
          expected_equity b.total_equity_cents
      | Error e -> Alcotest.fail e);
     return ())

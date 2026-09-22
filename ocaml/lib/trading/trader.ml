@@ -970,28 +970,34 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                  (* Record realized P&L from position closes *)
                  (match pnl_tracker with
                   | Some pt ->
-                    let key = instrument_to_string sig_.instrument in
-                    let pre_qty = match List.find pre_positions
-                      ~f:(fun p -> String.equal (instrument_to_string p.instrument) key) with
-                      | Some p -> p.quantity
-                      | None -> 0
-                    in
-                    let was_long = pre_qty > 0 in
-                    let is_closing =
-                      (was_long && equal_side filled.side Sell)
-                      || ((not was_long) && pre_qty < 0 && equal_side filled.side Buy)
-                    in
+                    (* Matched STRUCTURALLY. `instrument_to_string` renders
+                       `strike_cents / 100`, so $100 and $100.50 options share a
+                       display string (the audit's deferred identity-collision
+                       finding), and realized P&L is written once, never
+                       recomputed.
+
+                       This is NOT a fix for that collision and must not be read
+                       as one. `Paper`/`Backtest` key their position tables by
+                       the same string (`paper.ml:86,121,187`), so two colliding
+                       strikes are already merged into ONE position before
+                       `pre_positions` is built. In that state this structural
+                       compare finds no match and realizes 0, where the string
+                       compare found the merged position and realized against
+                       whichever basis it happened to hold. Both are wrong; they
+                       are wrong differently.
+
+                       What it does buy: for every non-colliding instrument —
+                       all of them today — identity here no longer rests on a
+                       lossy display format, so this site will not need
+                       revisiting when the collision is fixed at its source.
+                       That fix is a stable structural key separated from the
+                       display/IPC string across the exchange and portfolio
+                       maps, and it is out of scope here. *)
                     let realized =
-                      if is_closing then
-                        let avg_entry = match List.find pre_positions
-                          ~f:(fun p -> String.equal (instrument_to_string p.instrument) key) with
-                          | Some p -> p.avg_price_cents
-                          | None -> filled.price_cents
-                        in
-                        let closed_qty = Int.min (Int.abs pre_qty) filled.filled_quantity in
-                        (filled.price_cents - avg_entry) * closed_qty
-                        * (if was_long then 1 else -1)
-                      else 0  (* opening trade: no realized PnL yet *)
+                      match List.find pre_positions ~f:(fun p ->
+                        equal_instrument p.instrument sig_.instrument) with
+                      | Some position -> Pnl_tracker.realized_on_fill ~position fill
+                      | None -> 0
                     in
                     Pnl_tracker.record_fill pt ~realized_cents:realized
                   | None -> ());

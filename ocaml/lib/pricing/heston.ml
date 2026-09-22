@@ -45,17 +45,38 @@ let gl_nodes = [|
 |]
 
 let gl_weights = [|
-  0.10921834195238497; 0.21044310793881324; 0.23521322966984800;
-  0.19590333597288104; 0.12998378628607176; 0.07057862386571744;
-  0.03176091250917532; 0.01191821483483856; 0.00373881629461154;
-  0.00098080331147953; 0.00021486491880136; 0.00003920897267044;
-  0.00000593278701512; 0.00000074028370562; 0.00000007575893342;
-  0.00000000628138321; 0.00000000041738845; 0.00000000002190984;
-  0.00000000000089324; 0.00000000000002768; 0.00000000000000063;
-  0.00000000000000001; 0.00000000000000000; 0.00000000000000000;
-  0.00000000000000000; 0.00000000000000000; 0.00000000000000000;
-  0.00000000000000000; 0.00000000000000000; 0.00000000000000000;
-  0.00000000000000000; 0.00000000000000000
+  0.10921834195241631;
+  0.21044310793883672;
+  0.23521322966983194;
+  0.19590333597286291;
+  0.12998378628606097;
+  0.070578623865711732;
+  0.031760912509172262;
+  0.011918214834837557;
+  0.003738816294611212;
+  0.00098080330661487317;
+  0.00021486491880134604;
+  3.9203419679876094e-05;
+  5.934541612868126e-06;
+  7.4164045786669346e-07;
+  7.6045678791201831e-08;
+  6.3506022266252712e-09;
+  4.2813829710405056e-10;
+  2.3058994918911269e-11;
+  9.7993792887261706e-13;
+  3.2378016577290033e-14;
+  8.171823443420105e-16;
+  1.5421338333936845e-17;
+  2.1197922901634581e-19;
+  2.054429673787832e-21;
+  1.3469825866373068e-23;
+  5.6612941303969169e-26;
+  1.4185605454629279e-28;
+  1.91337549445389e-31;
+  1.1922487600980343e-34;
+  2.6715112192398583e-38;
+  1.3386169421063085e-42;
+  4.5105361938984096e-48
 |]
 
 (* ── Complex helpers ──────────────────────────── *)
@@ -122,111 +143,178 @@ let char_fn (p : params) ~(r : float) ~(tau : float) (u : C.t) : C.t =
   in
   exp (add c_coeff (mul d_coeff (c_of_float v0)))
 
-(** Price with Kahl-Jäckel rotation tracking for long maturities.
+(** Tolerance the no-arbitrage envelope allows around ONE bound, scaled by that
+    bound's own magnitude.
 
-    A variant of the Lewis (2001) formula that tracks branch rotations
-    in the complex characteristic function to avoid discontinuities
-    when d*tau wraps around 2π.  Use for tte > 2.0. *)
-let price_kj (p : params) ~(spot : float) ~(strike : float) ~(tte : float)
-    ~(rate : float) ~(option_type : Sibyl_contract.Instrument.option_type)
-  : float option
-  =
-  if Float.(tte <= 0.0) || Float.(spot <= 0.0) || Float.(strike <= 0.0)
+    Exported, and that is the point rather than an accident. It lived as a
+    [let] inside [fourier_price], and [test_pricing.ml] re-declared the same
+    expression locally — then a comment there claimed "writing it as the guard's
+    expression means a change to the guard's slack moves this test with it",
+    which was FALSE: a second copy tracks nothing. One definition, referenced
+    from both, makes the claim true instead of softening it.
+
+    One definition is not the whole fix. Sharing it makes every envelope
+    assertion MONOTONE in the slack, because widening the tolerance loosens the
+    guard and the test in the same step — so the VALUE was constrained by
+    nothing, and [1e-9 -> 1e-8] survived the suite, as did deleting the floor.
+    Sharing prevents DRIFT between the two; only a pin prevents silent
+    LOOSENING of both, and they are different failure modes.
+
+    The [Float.max 1.0] floor keeps the tolerance from collapsing on a
+    sub-dollar bound, and is now PINNED rather than merely kept:
+    [test_fourier_no_arbitrage_envelope] asserts this function against literals
+    at 0.0, 0.5, 1.0, 2.0 and 100.0, which exercises both branches of the
+    [Float.max]. Recalibrating the constant IN THIS DEFINITION therefore takes
+    a deliberate edit to those literals. The pin constrains this function, not
+    what callers hand it: scaling the argument at a call site
+    ([arb_slack (2.0 *. bound)]) would widen the effective tolerance without
+    tripping it. Both call sites are ten lines apart in this file and visible
+    in the same diff, which is the reason that is acceptable and not a second
+    hole. *)
+let arb_slack bound = 1e-9 *. Float.max 1.0 bound
+
+(** Lewis integration with a Black-Scholes control variate.
+    Integrating phi - phi_BS removes the slowly decaying zero-maturity
+    contribution. Full-precision GL weights are essential before exp(u)
+    compensation. Reference: QuantLib AnalyticHestonEngine control variates. *)
+let fourier_price ~char_fn ~variance ~spot ~strike ~tte ~rate ~option_type =
+  if Float.(tte <= 0.0 || spot <= 0.0 || strike <= 0.0 || variance < 0.0)
   then None
   else
-    let log_ks = Float.log (strike /. spot) in
-    let df = Float.exp (Float.neg rate *. tte) in
-    let integral = ref 0.0 in
-    for i = 0 to 31 do
-      let u_val = gl_nodes.(i) in
-      if Float.(gl_weights.(i) > 0.0) then begin
-        let u_shifted = C.{ re = u_val; im = -0.5 } in
-        let phi = char_fn p ~r:rate ~tau:tte u_shifted in
-        (* Kahl-Jäckel: compute d*tau to track branch rotations *)
-        let kf = c_of_float p.kappa in
-        let sf = c_of_float p.sigma in
-        let rf = c_of_float p.rho in
-        let rsi_u = C.mul (C.mul rf sf) (C.mul c_i u_shifted) in
-        let a = C.sub kf rsi_u in
-        let s2 = c_of_float (p.sigma *. p.sigma) in
-        let u2 = C.mul u_shifted u_shifted in
-        let iu = C.mul c_i u_shifted in
-        let b = C.mul s2 (C.add iu u2) in
-        let d = C.sqrt (C.add (C.mul a a) b) in
-        let d_tau = C.mul d (c_of_float tte) in
-        let n_rot = Float.round_down (d_tau.im /. (2.0 *. Float.pi)) in
-        let phase_correction = 2.0 *. Float.pi *. n_rot in
-        let phi_corrected =
-          if Float.(Float.abs phase_correction > 1e-10)
-          then C.mul phi (C.exp C.{ re = 0.0; im = phase_correction })
-          else phi
-        in
-        let exponent = C.mul C.{ re = 0.0; im = Float.neg u_val } (c_of_float log_ks) in
-        let phase = C.exp exponent in
-        let denom = u_val *. u_val +. 0.25 in
-        let integrand = C.div (C.mul phase phi_corrected) (c_of_float denom) in
-        integral := !integral +. (integrand.re *. gl_weights.(i) *. Float.exp u_val)
-      end
-    done;
-    let call_price = spot -. (Float.sqrt (spot *. strike) *. df /. Float.pi) *. !integral in
-    let option_price =
-      match option_type with
-      | Call -> call_price
-      | Put -> call_price -. spot +. strike *. df
+    let vol = Float.sqrt (variance /. tte) in
+    let baseline_result =
+      if Float.(variance = 0.0) then
+        let discounted_strike = strike *. Float.exp (-.rate *. tte) in
+        Ok (match option_type with
+          | Sibyl_contract.Instrument.Call -> Float.max (spot -. discounted_strike) 0.0
+          | Put -> Float.max (discounted_strike -. spot) 0.0)
+      else Black_scholes.price Black_scholes.{spot;strike;tte;vol;rate;option_type}
     in
-    if Float.is_nan option_price || Float.(option_price < 0.0)
-    then None
-    else Some option_price
+    match baseline_result with
+    | Error _ -> None
+    | Ok baseline ->
+      let log_ks = Float.log (strike /. spot) in
+      let integral = ref 0.0 in
+      for i = 0 to Array.length gl_nodes - 1 do
+        let x = gl_nodes.(i) in
+        let u = C.{re=x; im= -0.5} in
+        let iu = C.mul C.i u in
+        let bs_phi = C.exp (C.sub (C.mul (c_of_float (rate *. tte)) iu)
+          (C.mul (c_of_float (0.5 *. variance)) (C.add (C.mul u u) iu))) in
+        let phase = C.exp C.{re=0.0; im= -.x *. log_ks} in
+        let diff = C.mul phase (C.sub (char_fn u) bs_phi) in
+        integral := !integral +. diff.re /. (x *. x +. 0.25)
+                    *. gl_weights.(i) *. Float.exp x
+      done;
+      let price = baseline -. Float.sqrt (spot *. strike)
+        *. Float.exp (-.rate *. tte) /. Float.pi *. !integral in
+      (* [price >= 0.0] is not enough to call something a price. A European call
+         below (S - K e^{-rT})+ or above S, or a put outside [ (K e^{-rT} - S)+,
+         K e^{-rT} ], is a static arbitrage: buy it, hedge it, collect the
+         difference with no risk. Returning such a number as [Some] hands a
+         caller a tradeable lie, so the envelope is a hard accept/reject.
 
-(** Price a European option using the Lewis (2001) single-strike formula.
+         It is exact for non-dividend European calls and puts under ANY
+         risk-neutral model, Heston and Bates included — it follows from
+         pathwise payoff dominance, which jumps do not touch — so it is not a
+         quality heuristic and cannot be satisfied by an accurate-but-wrong
+         model, only by an unpriceable one.
 
-    C = S - (sqrt(S*K) * exp(-r*T) / pi) * integral_0^inf
-        Re[exp(-i*u*ln(K/S)) * phi(u - i/2) / (u^2 + 1/4)] du
+         The slack is float noise at the boundary, where deep in the money the
+         correct price IS the bound: test_pricing.ml prices a put that sits
+         2.8e-4 above its own lower bound, and a call 1.0e-2 above its own.
 
-    Evaluated via 32-node Gauss-Laguerre quadrature.
-    For tte > 2.0, delegates to [price_kj] to avoid branch-cut issues.
-    Returns [None] if result is negative or NaN. *)
-let price (p : params) ~(spot : float) ~(strike : float) ~(tte : float)
-    ~(rate : float) ~(option_type : Sibyl_contract.Instrument.option_type)
-  : float option
-  =
-  if Float.(tte <= 0.0) || Float.(spot <= 0.0) || Float.(strike <= 0.0)
-  then None
-  else if Float.(tte > 2.0)
-  then price_kj p ~spot ~strike ~tte ~rate ~option_type
-  else
-    let log_ks = Float.log (strike /. spot) in
-    let df = Float.exp (Float.neg rate *. tte) in
-    (* Gauss-Laguerre computes: ∫₀∞ f(x)e^{-x} dx ≈ Σ wᵢ f(xᵢ)
-       Lewis integral has no exp(-x) factor, so compensate: multiply by exp(xᵢ).
-       This works because |phi(u)| decays exponentially for large u. *)
-    let integral = ref 0.0 in
-    for i = 0 to 31 do
-      let u_val = gl_nodes.(i) in
-      if Float.(gl_weights.(i) > 0.0) then begin
-        (* phi(u - i/2) *)
-        let u_shifted = C.{ re = u_val; im = -0.5 } in
-        let phi = char_fn p ~r:rate ~tau:tte u_shifted in
-        (* exp(-i*u*ln(K/S)) *)
-        let exponent = C.mul C.{ re = 0.0; im = Float.neg u_val } (c_of_float log_ks) in
-        let phase = C.exp exponent in
-        (* u^2 + 1/4 *)
-        let denom = u_val *. u_val +. 0.25 in
-        let integrand = C.div (C.mul phase phi) (c_of_float denom) in
-        (* exp(u_val) compensates for Gauss-Laguerre's built-in exp(-u) *)
-        integral := !integral +. (integrand.re *. gl_weights.(i) *. Float.exp u_val)
-      end
-    done;
-    (* Lewis (2001) prefactor: √(S·K)·e^{-rT}/π, not K·e^{-rT}/π *)
-    let call_price = spot -. (Float.sqrt (spot *. strike) *. df /. Float.pi) *. !integral in
-    let option_price =
-      match option_type with
-      | Call -> call_price
-      | Put -> call_price -. spot +. strike *. df  (* put-call parity *)
-    in
-    if Float.is_nan option_price || Float.(option_price < 0.0)
-    then None
-    else Some option_price
+         It is computed PER BOUND, from the magnitude of that bound, and the
+         reason is a hole an earlier revision of this comment introduced. That
+         revision used one slack for both, scaled by
+         [Float.max spot discounted_strike], to stop a deep-ITM put — whose
+         bound is K*e^{-rT} and can be many times spot — from being held to a
+         tolerance tighter than the quadrature can honour. But a deep-OTM CALL
+         has the opposite shape: its ceiling is [spot] while discounted_strike
+         is enormous, so the shared slack guarded a bound of 1.0 with a
+         tolerance of 9.5e-4. An earlier version said that was "951229x the
+         bound it was protecting", which is wrong by inspection — 9.5e-4 is
+         9.5e-4 OF a bound of 1.0. The true statement is that the shared slack
+         was 951229x the slack that bound needed: 1e-9 * max(spot,
+         K*e^{-rT}) = 9.5e-4 where 1e-9 * 1.0 = 1e-9 was correct. The
+         consequence is unchanged and was measured: a call priced 1.00040000 on
+         a stock worth 1.00000000 was accepted as a price. Per-bound slack
+         gives the put its room and the call its ceiling.
+
+         The floor of 1.0 keeps the tolerance from collapsing on a SUB-DOLLAR
+         bound. It is not pinned by a test, and saying so beats the earlier
+         claim that it guards the out-of-the-money case: at an OTM bound of 0
+         the separate [price >= 0.0] conjunct already does that, so this floor
+         only ever widens the tolerance on a bound in (0, 1). Three legs called
+         it dead code on that basis and they are half right — it is unexercised,
+         not useless. Measured at spot 0.5, the window between the floored slack
+         (1e-9) and the unfloored one (5e-10) is 5e-10 wide, while this scheme's
+         granularity at that geometry is ~1e-3, so no test can land a price
+         inside it. Kept because a collapsing tolerance on a sub-dollar
+         underlying is a real hazard and deleting it would be an untested change
+         in the other direction. Flagged rather than left to look load-bearing.
+
+         BOTH BOUNDS ARE PINNED ON BOTH SIDES, and an earlier version of this
+         comment claimed the put side could not be. That claim was wrong, and
+         wrong in a specific way worth recording: it asked the put question at
+         spot 100 / K 250, where the window between 1e-9*spot and
+         1e-9*K*e^{-rT} is 1.378e-7 and unhittable — an earlier version of this
+         sentence said 3.8e-8, which matches neither term of the formula it
+         names; three legs computed the right value independently — and did not
+         ask it at the asymmetric geometry
+         the CALL case in test_pricing.ml already uses. At spot 1 / K 1e6 the
+         same window is 9.5e-4 wide, the same width as the call window that was
+         hit, and a synthetic transform lands a put inside it. The comment
+         named "built to order rather than by asking the symmetric question" as
+         the previous round's failure and then committed it again.
+
+         The slack's MAGNITUDE is not pinned either, and an earlier version of
+         this comment gave the wrong reason for that. It blamed libm: a price
+         inside a 1e-9-relative window of a bound would supposedly measure the
+         platform rather than the guard. A review said the real reason is this
+         scheme's own quadrature error, and measurement agrees. Walking the
+         strike down at spot 100, tte 1, rate 0.05, the computed price crosses
+         its own floor repeatedly — +5.6e-4 at K=20, -1.2e-2 at K=10, +4.1e-2
+         at K=5, -4.6e-2 at K=2 — oscillating in sign because
+         exp(-i*x*log(K/S)) outruns 32 Gauss-Laguerre nodes. That error is five
+         orders larger than the 1e-7 slack at this spot, so no test can place a
+         price inside the slack window on purpose: the scheme cannot aim that
+         finely. libm never enters into it.
+
+         The same measurement is why deep ITM calls now return None where they
+         previously returned a number below the no-arbitrage floor. That is a
+         real behaviour change, it is deliberate, and test_pricing.ml pins it
+         at K=2. Both stated here rather than left for a reader to discover.
+
+         [price >= 0.0] is kept as a separate conjunct. It is not implied: when
+         an option is out of the money the lower bound is 0, so the envelope
+         alone would admit a price of -slack. *)
+      let discounted_strike = strike *. Float.exp (-.rate *. tte) in
+      let lower, upper =
+        match option_type with
+        | Sibyl_contract.Instrument.Call -> Float.max (spot -. discounted_strike) 0.0, spot
+        | Put -> Float.max (discounted_strike -. spot) 0.0, discounted_strike
+      in
+      if Float.is_finite price
+         && Float.(price >= 0.0)
+         && Float.(price >= lower -. arb_slack lower)
+         && Float.(price <= upper +. arb_slack upper)
+      then Some price
+      else None
+
+let integrated_variance (p : params) tte =
+  if Float.(Float.abs p.kappa < 1e-10) then p.v0 *. tte
+  else p.theta *. tte +. (p.v0 -. p.theta)
+       *. (-.Float.expm1 (-.p.kappa *. tte)) /. p.kappa
+
+(** The little-Heston-trap CF already avoids the original log-branch issue.
+    The former exp(i*2*pi*integer) correction was identically one. Retain the
+    public name for compatibility; use the same stable integral at all tenors. *)
+let price_kj (p : params) ~spot ~strike ~tte ~rate ~option_type =
+  fourier_price ~char_fn:(char_fn p ~r:rate ~tau:tte)
+    ~variance:(integrated_variance p tte) ~spot ~strike ~tte ~rate ~option_type
+
+let price = price_kj
 
 (** Extract BS implied vol from Heston model price.
 
