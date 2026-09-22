@@ -793,3 +793,49 @@ class TestTheSettleGateCannotDisableItselfInSilence:
         assert report.usable_determinations_seen == 2
         text = _mod()._render(report, window_hours=720)
         assert "3 (all rows, 2 usable)" in text
+
+
+class TestInheritedStillHasToShowItsEvidence:
+    """An INHERITED row is excused the COMPARISON, not the evidence.
+
+    The tautology argument — "no property of the capture can make 'the venue agrees
+    with the venue' informative" — justifies skipping the outcome comparison. It does
+    not justify skipping the question of whether a capture exists. A row claiming venue
+    provenance with nothing usable behind it is an unverifiable claim, and it is the
+    one shape in which a settler bug that stamped the wrong `settle_reason`, or a
+    hand-written correction, would be invisible to this check.
+    """
+
+    def test_an_inherited_row_with_no_usable_capture_fails(self):
+        mod = _mod()
+        rows = [_row("A", True, settle_reason="venue_determination")]
+        # A capture exists but is misattached — the venue answered about a DIFFERENT
+        # market, which ADR-031 §1.0 says is not evidence about this one.
+        dets = [_det("A", "yes", attachment="unverifiable")]
+        _, report = _evaluate(rows, dets)
+
+        assert report.state_counts.get(mod.INHERITED_UNVERIFIABLE) == 1
+        assert report.inherited_rows == 0, "it did not inherit anything checkable"
+        assert report.verdict == "FAIL"
+
+    def test_an_inherited_row_with_no_capture_at_all_fails(self):
+        mod = _mod()
+        rows = [_row("A", True, settle_reason="venue_determination")]
+        _, report = _evaluate(rows, [])
+
+        assert report.state_counts.get(mod.INHERITED_UNVERIFIABLE) == 1
+        assert report.verdict == "FAIL"
+
+    def test_an_inherited_row_backed_by_a_usable_capture_is_excluded_not_failed(self):
+        # The control that must stay green: real provenance, so INHERITED is correct
+        # and the row leaves the comparison rather than failing it.
+        mod = _mod()
+        rows = [_row("A", True, settle_reason="venue_determination")]
+        dets = [_det("A", "yes")]
+        _, report = _evaluate(rows, dets)
+
+        assert report.state_counts.get(mod.INHERITED) == 1
+        assert report.state_counts.get(mod.INHERITED_UNVERIFIABLE) is None
+        assert report.inherited_rows == 1
+        assert report.compared == 0
+        assert report.verdict == mod.INSUFFICIENT

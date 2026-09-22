@@ -5988,10 +5988,15 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
         # been captured yet — see the PENDING paragraph in this factory's docstring.
         # Not a miss, not a settlement.
         pending: set[str] = set()
-        # One warning per contract per sweep for captures that contradict each other.
-        warned_contradictory: set[str] = set()
-        # …and one for a contract we have stopped waiting on.
-        warned_no_verdict: set[str] = set()
+        # No per-contract "already warned" set for the venue-verdict warnings below, and
+        # the absence is deliberate. An earlier revision had two, guarded by
+        # `if cid not in warned_x` — which suppressed nothing: the set is rebuilt every
+        # sweep and each contract is visited exactly once within one, so the guard could
+        # never be False. `warned_unresolvable` immediately below is NOT the same shape
+        # and keeps its guard, because its key is `(city, target_date)` — coarser than
+        # the thing being iterated, so one broken city really does collapse from
+        # hundreds of lines to one.
+        #
         # One warning per (city, target_date) per sweep, not per contract: a city
         # whose zone stops resolving has every open strike in `position_ids`, and
         # a per-contract line turns one broken instrument into hundreds of
@@ -6097,10 +6102,30 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
 
         # ONE lookup for the whole sweep, for every contract that got this far. The
         # verdict is the venue's, so it is READ once rather than derived per contract.
-        # A failed lookup returns empty and every contract falls to PENDING, which is
-        # the safe direction: a dead reader can withhold settlements, never invent one.
         candidates = [cid for entries in grouped.values() for cid, _meta in entries]
         verdicts = venue_verdicts(candidates, domain="weather", db=db)
+
+        if verdicts.lookup_failed:
+            # "The database did not answer" is not "the venue has not ruled", and the
+            # difference only shows up at the end of the wait window. An earlier
+            # revision returned the same empty result for both, and a comment here
+            # claimed that was safe because a dead reader "can only withhold
+            # settlements". That was true inside the window and false outside it: past
+            # the bound the contract drops out of `pending`, and three consecutive
+            # failing sweeps — fifteen minutes at a 300s poll — dead-letter it until the
+            # process restarts, for a verdict that may have been sitting in Postgres
+            # unread the whole time. A DB outage is exactly the thing that lasts three
+            # sweeps. So a failed lookup pends EVERYTHING and the window is not
+            # consulted: we have learned nothing about these contracts, including
+            # whether we have waited long enough to give up on them.
+            pending.update(candidates)
+            logger.warning(
+                "weather settle: venue verdict lookup failed for %d contract(s) — "
+                "holding all of them PENDING rather than reading the silence as 'no "
+                "verdict'",
+                len(candidates),
+            )
+            return SettlementBatch(settlements, pending=pending)
 
         # HOW LONG "not yet" is allowed to mean "not yet".
         #
@@ -6142,13 +6167,26 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                     # contradictory evidence. PENDING rather than unresolvable: a later
                     # capture can break the tie, and dead-lettering would drop the
                     # contract out of `attempted` and stop this warning firing at all.
-                    if cid not in warned_contradictory:
-                        warned_contradictory.add(cid)
-                        logger.warning(
-                            "weather settle: venue captures disagree for %s — refusing to "
-                            "choose between them",
-                            cid,
-                        )
+                    logger.warning(
+                        "weather settle: venue captures disagree for %s — refusing to "
+                        "choose between them",
+                        cid,
+                    )
+                    pending.add(cid)
+                    continue
+                if cid in verdicts.unreadable:
+                    # The venue answered with something that is not yes/no. Not a
+                    # disagreement and not a silence, so it gets its own line: an
+                    # operator seeing "captures disagree" would go looking for two
+                    # captures, and seeing "no verdict" would wait for one that has
+                    # already arrived. Pending, because a later capture can supersede
+                    # it — the table is append-only, so the unreadable row stays but a
+                    # readable sibling would make the set disagree rather than settle.
+                    logger.warning(
+                        "weather settle: venue verdict for %s is neither 'yes' nor 'no' "
+                        "— refusing to score it",
+                        cid,
+                    )
                     pending.add(cid)
                     continue
                 outcome = verdicts.decided.get(cid)
@@ -6160,8 +6198,7 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                     # `pending` so the sweep's dead-letter accounting can see it.
                     if still_worth_waiting:
                         pending.add(cid)
-                    elif cid not in warned_no_verdict:
-                        warned_no_verdict.add(cid)
+                    else:
                         logger.warning(
                             "weather settle: no venue verdict for %s more than %s after "
                             "its target day ended — no longer waiting on it",

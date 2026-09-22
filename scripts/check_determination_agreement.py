@@ -159,6 +159,16 @@ OURS_MISSING = "our_outcome_is_null"
 #: genuinely nothing here to check — which must read as "no evidence", never as "PASS".
 INHERITED = "inherited_from_venue"
 
+#: The row SAYS it inherited the venue's verdict and no usable capture backs that up.
+#: A FAILING state, unlike ``INHERITED``: the tautology argument excuses skipping the
+#: outcome COMPARISON, because no property of the capture can make "the venue agrees
+#: with the venue" informative. It does not excuse skipping the question of whether the
+#: capture exists at all. "We took this from the venue" with nothing to point at is an
+#: unverifiable provenance claim, and those are exactly what ADR-031 §1.0 exists to
+#: refuse — it is also the only shape in which a settler bug that stamped the wrong
+#: `settle_reason`, or a hand-written correction, would be invisible to this check.
+INHERITED_UNVERIFIABLE = "inherited_but_unverifiable"
+
 _FAILING_STATES = frozenset(
     {
         MISMATCH,
@@ -169,6 +179,7 @@ _FAILING_STATES = frozenset(
         UNREADABLE,
         UNSTABLE,
         OURS_MISSING,
+        INHERITED_UNVERIFIABLE,
     }
 )
 
@@ -304,10 +315,19 @@ def _classify(
     this check degrading into the inner join ADR-031 predicts.
 
     The one row this refuses to judge is one that took its outcome FROM the venue —
-    see ``INHERITED``. That test comes first, before capture quality is even looked
-    at, because no property of the capture can make a tautology informative.
+    see ``INHERITED``. It still has to SHOW the capture it inherited from: the
+    tautology argument excuses the comparison, not the evidence, so a row claiming
+    venue provenance with nothing usable behind it fails as
+    ``INHERITED_UNVERIFIABLE`` rather than being waved through.
     """
     if str(row.get("settle_reason") or "") == "venue_determination":
+        if not any(_usable(d) for d in determinations):
+            return (
+                INHERITED_UNVERIFIABLE,
+                None,
+                "the row says it took its outcome from the venue, but no usable "
+                "determination exists to have taken it from",
+            )
         return (
             INHERITED,
             None,

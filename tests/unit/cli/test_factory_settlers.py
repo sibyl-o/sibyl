@@ -726,6 +726,183 @@ class TestWeatherSettler:
             if r.levelno >= logging.WARNING
         ), "giving up must be announced, and must name the contract"
 
+    def test_a_failed_lookup_pends_everything_even_past_the_wait_window(self, monkeypatch, caplog):
+        """ "The database did not answer" must never read as "the venue has not ruled".
+
+        Same contract, same clock, same absent verdict as the bounded-wait test above —
+        the ONLY difference is that the lookup raises instead of returning no rows. That
+        test asserts the contract falls out of `pending` so it can dead-letter. This one
+        asserts the opposite, because a failure teaches us nothing, including whether we
+        have waited long enough to give up.
+
+        Without the distinction, a DB outage lasting three sweeps (fifteen minutes at a
+        300s poll) permanently dead-letters contracts whose verdict was sitting in
+        Postgres unread the whole time — and an outage is exactly the thing that lasts
+        three sweeps.
+        """
+        import logging
+
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        iso = "2026-08-14"
+        obs = ObservationData(
+            city="DEN",
+            target_date=iso,
+            observed_high_f=72.0,
+            observed_low_f=35.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+
+        class _BrokenDb:
+            def fetch_all_dicts(self, query, params=None):
+                raise RuntimeError("connection reset by peer")
+
+        settle = factory_mod._make_weather_settler(
+            _BrokenDb(),
+            # 25h past the target day's UTC end — past the bound, where the
+            # bounded-wait test asserts NOT pending.
+            now_fn=lambda: datetime(2026, 8, 16, 1, 0, tzinfo=UTC),
+        )
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            batch = settle({cid})
+        assert list(batch) == []
+        assert batch.pending == {cid}, (
+            "a lookup failure past the window must still PEND — dead-lettering here "
+            "discards a verdict we simply failed to read"
+        )
+
+    def test_no_database_at_all_pends_rather_than_dead_letters(self, monkeypatch):
+        """A deployment with no reality store must stall loudly, not settle quietly.
+
+        `handle is None` is a different branch from a raising lookup but has to reach
+        the same conclusion: we cannot ask, so we know nothing. Without it the whole
+        weather book would dead-letter one window after each target day — an entire
+        domain silently draining on a missing config, which is the shape this repo has
+        already paid for once when a consumer's producer was never wired.
+        """
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+        from sibyl.reality import determination_store as ds
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        iso = "2026-08-14"
+        obs = ObservationData(
+            city="DEN",
+            target_date=iso,
+            observed_high_f=72.0,
+            observed_low_f=35.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+        monkeypatch.setattr(ds.DeterminationStore, "_db", property(lambda self: None))
+
+        settle = factory_mod._make_weather_settler(
+            # No db passed, so the factory falls through to the store's own handle.
+            now_fn=lambda: datetime(2026, 8, 16, 1, 0, tzinfo=UTC),  # past the bound
+        )
+        batch = settle({cid})
+        assert list(batch) == []
+        assert batch.pending == {cid}, "no database is 'we could not ask', not 'no verdict'"
+
+    def test_an_unreadable_verdict_is_refused_rather_than_scored(self, monkeypatch, caplog):
+        """A venue answer that is not yes/no is refused, and says so in its own words.
+
+        Measured 2026-09-22: no such value exists in 5,713 captures — the venue writes
+        only '', 'yes' and 'no' — so this guards against a venue that changes rather
+        than a path anything travels today. It earns its place because the refusal has
+        to be DISTINGUISHABLE: "captures disagree" sends an operator looking for two
+        captures and "no verdict" sends them waiting for one that already arrived.
+        """
+        import logging
+
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        iso = "2026-08-14"
+        obs = ObservationData(
+            city="DEN",
+            target_date=iso,
+            observed_high_f=72.0,
+            observed_low_f=35.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+
+        settle = factory_mod._make_weather_settler(
+            self._db({cid: ["void"]}),
+            now_fn=lambda: datetime(2026, 8, 15, 12, 0, tzinfo=UTC),
+        )
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            batch = settle({cid})
+        assert list(batch) == [], "an unreadable verdict must never be scored as NO"
+        assert batch.pending == {cid}
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert any("neither 'yes' nor 'no'" in m and cid in m for m in warnings), (
+            f"the refusal must name its own reason, not borrow another's. {warnings}"
+        )
+
+    def test_one_readable_verdict_beside_an_unreadable_one_is_a_disagreement(self, monkeypatch):
+        """The case that made the SQL-side binary filter a defect.
+
+        With `AND lower(venue_result) IN ('yes','no')` in the WHERE clause, the
+        unreadable sibling was deleted BEFORE `array_agg`, the ticker aggregated to a
+        unanimous {'yes'}, and the contract settled YES on half its evidence. Filtering
+        in Python — where both answers are still visible — makes it a disagreement.
+        """
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        iso = "2026-08-14"
+        obs = ObservationData(
+            city="DEN",
+            target_date=iso,
+            observed_high_f=72.0,
+            observed_low_f=35.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+
+        settle = factory_mod._make_weather_settler(
+            self._db({cid: ["yes", "void"]}),
+            now_fn=lambda: datetime(2026, 8, 15, 12, 0, tzinfo=UTC),
+        )
+        batch = settle({cid})
+        assert list(batch) == [], "a lone 'yes' beside an unreadable capture is not unanimous"
+        assert batch.pending == {cid}
+
+    def test_a_verdict_is_read_case_insensitively(self, monkeypatch):
+        """The venue writes lowercase today; the reader must not depend on that.
+
+        Measured 2026-09-22: every one of 5,713 captures is '', 'yes' or 'no', all
+        lowercase — so nothing exercises the fold, and without this test both the SQL
+        `lower()` and the Python `.lower()` could be deleted with the suite still green.
+        A venue that starts answering 'YES' would otherwise stop settling entirely and
+        look exactly like a venue that stopped answering.
+        """
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        iso = "2026-08-14"
+        obs = ObservationData(
+            city="DEN",
+            target_date=iso,
+            observed_high_f=72.0,
+            observed_low_f=35.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+        settle = factory_mod._make_weather_settler(
+            self._db({cid: ["  YES  "]}),
+            now_fn=lambda: datetime(2026, 8, 15, 12, 0, tzinfo=UTC),
+        )
+        assert settle({cid}) == [(cid, True, 35.0, "venue_determination")]
+
     def test_contradictory_captures_are_refused_rather_than_resolved(self, monkeypatch, caplog):
         """Two usable captures disagreeing is evidence of a problem, not a tiebreak.
 

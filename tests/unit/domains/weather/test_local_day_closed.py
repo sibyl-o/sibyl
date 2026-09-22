@@ -624,7 +624,15 @@ class TestAnOpenDayIsPENDINGNotAMiss:
 
     def test_a_closed_day_is_not_pending(self, monkeypatch):
         """The other direction: `pending` must not swallow everything, or the
-        dead-letter guard stops working for genuinely unresolvable ids."""
+        dead-letter guard stops working for genuinely unresolvable ids.
+
+        The db handle is supplied and returns NO ROWS, which is the whole point: it
+        means "the venue has not ruled", not "we could not ask". Constructing the
+        settler without one would make `venue_verdicts` report a LOOKUP FAILURE, and a
+        failed lookup pends everything by design — we have learned nothing, including
+        whether we have waited long enough to give up. Passing no handle here would
+        therefore exercise the opposite branch and assert the opposite thing.
+        """
         import sibyl.cli.factory as fac
         from sibyl.domains.weather.data import nws_fetcher as nws
 
@@ -635,8 +643,14 @@ class TestAnOpenDayIsPENDINGNotAMiss:
             async def close(self):
                 return None
 
+        class _NoVerdicts:
+            def fetch_all_dicts(self, query, params=None):
+                return []
+
         monkeypatch.setattr(nws, "NWSFetcher", _RecordingFetcher)
-        settle = fac._make_weather_settler(now_fn=lambda: datetime(2026, 8, 16, 12, 0, tzinfo=UTC))
+        settle = fac._make_weather_settler(
+            _NoVerdicts(), now_fn=lambda: datetime(2026, 8, 16, 12, 0, tzinfo=UTC)
+        )
         out = settle(["KXHIGH-26AUG14-DEN-T50"])
         assert out.pending == frozenset()
 

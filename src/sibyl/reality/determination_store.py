@@ -76,18 +76,31 @@ _USABLE_SQL = """
     AND d.venue_result <> ''
 """
 
-# Case-folded because PostgreSQL ``IN`` is case-sensitive: a venue that ever answered
-# ``'YES'`` would otherwise be invisible rather than loud.
-_BINARY_VERDICT_SQL = "lower(d.venue_result) IN ('yes','no')"
+# There is deliberately NO `_BINARY_VERDICT_SQL` beside the usability predicate. The
+# readable-verdict test lives in `venue_verdicts`' Python, once, for the reason given on
+# `_VERDICTS_FOR_TICKERS` below: applied in SQL it runs before aggregation and deletes
+# evidence the caller needs. `scripts/remediate_weather_from_venue.py` keeps its own SQL
+# form because it filters rows it is about to UPDATE rather than rows it must weigh.
 
 
-# Every usable, readable verdict the venue has given for a set of tickers.
+# Every USABLE verdict the venue has given for a set of tickers — readable or not.
 #
 # Returns the DISTINCT verdicts per ticker rather than one, because "the captures
 # disagree" is a state this must be able to report. Kalshi does restate settlements, so
 # a flip may be legitimate; it may equally be a capture defect, and from the table alone
 # the two are indistinguishable. Taking the newest would silently resolve contradictory
 # evidence, which is the one thing a reader feeding a settler must not do.
+#
+# `_BINARY_VERDICT_SQL` is deliberately NOT in this WHERE clause, and putting it there
+# was a real defect rather than a style choice. The filter runs BEFORE `array_agg`, so a
+# ticker holding one usable `yes` and one usable unreadable capture aggregated to
+# `{'yes'}` — a unanimous verdict — and settled YES while the sibling evidence was
+# deleted on the way out of the database. The split this module draws between "the
+# capture is usable" and "the verdict is readable" only survives if the second test runs
+# where both answers are still visible, which is Python. Measured 2026-09-22: no
+# unreadable value exists in 5,713 captures (the venue writes only '', 'yes', 'no'), so
+# this was latent rather than firing — but it was one WHERE clause away from settling a
+# contract on half its evidence.
 _VERDICTS_FOR_TICKERS = f"""
 SELECT d.requested_ticker AS ticker,
        array_agg(DISTINCT lower(d.venue_result)) AS verdicts
@@ -95,7 +108,6 @@ SELECT d.requested_ticker AS ticker,
  WHERE d.domain = %s
    AND d.requested_ticker = ANY(%s)
    AND {_USABLE_SQL}
-   AND {_BINARY_VERDICT_SQL}
  GROUP BY d.requested_ticker
 """
 
@@ -304,17 +316,33 @@ def uncaptured_settled_tickers(
 
 @dataclass(frozen=True)
 class VenueVerdicts:
-    """What the venue has said about a set of tickers, and where it said two things.
+    """What the venue has said about a set of tickers — and every way it failed to.
 
-    ``decided`` carries only tickers with exactly ONE usable, readable verdict.
-    ``contradictory`` names the tickers whose usable captures disagree — deliberately a
-    separate set rather than an absence, so a caller can report them instead of quietly
-    treating "the evidence conflicts" as "no evidence yet". A ticker appears in at most
-    one of the two, and a ticker in neither simply has no usable verdict.
+    Four outcomes per ticker, kept apart on purpose, because collapsing any two of
+    them is how a scoring population fills with verdicts nobody checked:
+
+    * in ``decided`` — exactly one usable capture, readable as ``yes`` or ``no``;
+    * in ``contradictory`` — usable captures that disagree. Never resolved by
+      recency: Kalshi does restate settlements, but a capture defect is
+      indistinguishable from a restatement here, so the caller is told, not guessed at;
+    * in ``unreadable`` — usable captures the venue gave a value we cannot score
+      (anything that is not ``yes``/``no``). Separate from ``contradictory`` because
+      one unreadable answer is not a disagreement, and separate from absence because
+      the venue DID answer. Measured 2026-09-22: zero such rows exist in 5,713
+      captures — the venue only ever writes ``''``, ``yes`` or ``no`` — so this is a
+      guard against a venue that changes, not a path anything travels today;
+    * in none of the three — the venue has not ruled yet.
+
+    ``lookup_failed`` is orthogonal to all four and is the one that bites. Without
+    it, "the database did not answer" and "the venue has not ruled" are the same
+    empty result, and a caller that eventually gives up waiting would give up on a
+    verdict that exists and was merely unread. It is a fact about US, not the venue.
     """
 
     decided: dict[str, bool]
     contradictory: frozenset[str]
+    unreadable: frozenset[str] = frozenset()
+    lookup_failed: bool = False
 
 
 def venue_verdicts(
@@ -348,24 +376,46 @@ def venue_verdicts(
     keys = [str(t) for t in dict.fromkeys(tickers) if t]
     if not keys:
         return VenueVerdicts(decided={}, contradictory=frozenset())
-    try:
-        handle = db if db is not None else DeterminationStore()._db
-        if handle is None:
-            return VenueVerdicts(decided={}, contradictory=frozenset())
-        rows = handle.fetch_all_dicts(_VERDICTS_FOR_TICKERS, (domain, keys))
-    except Exception:  # noqa: BLE001 — a verdict lookup must never break a settle
-        logger.warning("venue_verdicts: lookup failed (domain=%s)", domain, exc_info=True)
-        return VenueVerdicts(decided={}, contradictory=frozenset())
 
     decided: dict[str, bool] = {}
     conflicted: set[str] = set()
-    for row in rows:
-        ticker = str(row.get("ticker") or "")
-        if not ticker:
-            continue
-        verdicts = {str(v) for v in (row.get("verdicts") or [])}
-        if len(verdicts) != 1:
-            conflicted.add(ticker)
-            continue
-        decided[ticker] = verdicts.pop() == "yes"
-    return VenueVerdicts(decided=decided, contradictory=frozenset(conflicted))
+    illegible: set[str] = set()
+    try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return VenueVerdicts(decided={}, contradictory=frozenset(), lookup_failed=True)
+        rows = handle.fetch_all_dicts(_VERDICTS_FOR_TICKERS, (domain, keys))
+        # The row loop is INSIDE the try on purpose. It was outside, and the contract
+        # this function advertises — "a verdict lookup must never break a settle" — was
+        # then only true of the query, not of reading its result. A driver that hands
+        # back a shape this does not expect would have unwound through the settler and
+        # taken the whole sweep with it.
+        for row in rows:
+            ticker = str(row.get("ticker") or "")
+            if not ticker:
+                continue
+            # Lower-cased HERE as well as in SQL. The two are not redundant: the SQL
+            # `lower()` decides which rows come back, this one decides how they read,
+            # and leaving it to SQL alone makes the Python silently case-sensitive if
+            # the query is ever edited.
+            verdicts = {str(v).strip().lower() for v in (row.get("verdicts") or [])}
+            if len(verdicts) > 1:
+                conflicted.add(ticker)
+                continue
+            # An empty aggregate cannot happen — `GROUP BY` only emits a row when at
+            # least one passed the WHERE, and the WHERE excludes NULL and ''. Treated
+            # as illegible rather than ignored, so that if it ever DOES happen the
+            # ticker withholds instead of quietly disappearing.
+            if not verdicts or not verdicts <= {"yes", "no"}:
+                illegible.add(ticker)
+                continue
+            decided[ticker] = verdicts.pop() == "yes"
+    except Exception:  # noqa: BLE001 — a verdict lookup must never break a settle
+        logger.warning("venue_verdicts: lookup failed (domain=%s)", domain, exc_info=True)
+        return VenueVerdicts(decided={}, contradictory=frozenset(), lookup_failed=True)
+
+    return VenueVerdicts(
+        decided=decided,
+        contradictory=frozenset(conflicted),
+        unreadable=frozenset(illegible),
+    )
