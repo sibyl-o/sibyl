@@ -59,11 +59,26 @@ S-values still telescope; it does not absorb a clamp applied to the BAND masses
 after differencing. A survival that escapes [0, 1] can produce a band above 1,
 and clipping that band breaks the cancellation — the model would then move the
 total. Today it cannot: the only clip here is `max(0.0, min(1.0, p))` and it is
-a no-op, because PAVA leaves the curve non-increasing so `pa[floor] >= pa[cap]`
-and every band is already in [0, 1] (measured across complete partitions at ATM,
-deep-OTM and deep-ITM: deviation 0.000e+00). The qualification is therefore a
-constraint on future edits, not a live hole: keep the bound on the curve, not on
-the bands.
+a no-op FOR FINITE INPUTS, because PAVA leaves the curve non-increasing so
+`pa[floor] >= pa[cap]` gives band >= 0, and band <= 1 follows from PAVA
+preserving its input range while the survival values are constructed in [0, 1]
+(measured across complete partitions at ATM, deep-OTM and deep-ITM: deviation
+0.000e+00). Monotonicity alone buys only the lower bound; the upper one needs
+that range premise, which is why it is stated rather than implied. The
+qualification is therefore a constraint on future edits, not a live hole: keep
+the bound on the curve, not on the bands.
+
+DO NOT DELETE THE CLIP. It is a no-op for finite inputs and load-bearing for
+NaN, which is the one input where the paragraph above does not hold — and the
+direction is the opposite of what it looks like. Measured 2026-09-22 in CPython:
+`min(1.0, nan)` returns 1.0, because min keeps its first argument when the
+comparison is false. So a NaN survival does not propagate as NaN; the clip turns
+each poisoned band into 1.0, two adjacent bands go to 1.0, the total lands far
+from 1 (2.2 on a 3-band ladder) and the MASS CHECK FIRES. Remove the clip, as a
+reviewer proposed in order to "let NaN blow up the mass sum and fail loudly",
+and NaN reaches the check instead, where `abs(nan - 1.0) > MASS_TOL` is False —
+the check goes quiet and the defect ships silently. The clip is what makes a NaN
+curve fail CLOSED.
 
 WHAT Σp ≈ 1 DOES NOT PROVE. It is necessary, not sufficient. Two overlapping
 tails under a flat-0.5 survival sum to exactly 1.0 and this check stays quiet on
