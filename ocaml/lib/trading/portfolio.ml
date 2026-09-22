@@ -58,16 +58,27 @@ let position_greeks_of
     in
     let per_unit_greeks =
       match Sibyl_pricing.Black_scholes.greeks params with
-      | Ok g -> g
-      | Error _ -> Sibyl_contract.Greeks.zero
+      | Ok g when List.for_all [g.delta; g.gamma; g.theta; g.vega; g.rho]
+                    ~f:Float.is_finite -> g
+      | Ok _ | Error _ -> Sibyl_contract.Greeks.zero
     in
-    (* Validate and clamp per-unit Greeks *)
+    (* `clamp:false` because a valid low-price option genuinely has large gamma
+       (a $1 ATM option is ~6.95/share) and clamping it to the 0.1 bound hid
+       that from the portfolio gamma gate — a bound that suppresses risk instead
+       of reporting it.
+
+       The bounds do not become "diagnostics" by being unclamped: the violation
+       list is bound to `_violations` and DISCARDED right here, so at this call
+       site they report nothing to anyone. The real gate is
+       `Greeks_risk.check_greeks` on the aggregate, downstream. Wiring these
+       per-unit violations into a log or a counter is worth doing; until then
+       this call is a pure pass-through and should not be read as a check. *)
     let per_unit_greeks, _violations =
       Sibyl_risk.Greeks_validator.validated_greeks
         Sibyl_risk.Greeks_validator.default_bounds
         ~greeks:per_unit_greeks ~quantity:1
         ~instrument:(instrument_to_string pos.instrument)
-        ~clamp:true
+        ~clamp:false
     in
     (* Scale by quantity × multiplier for notional exposure.
        Deribit options: multiplier=1 → unchanged.
@@ -129,6 +140,9 @@ let apply_fill (t : t) (fill : fill) ~(spot_price : float) ~(rate : float) : t =
                        +. Float.of_int fill.price_cents *. abs_new)
                       /. (abs_old +. abs_new)))
               else fill.price_cents
+            else if (old_qty > 0 && new_total < 0)
+                    || (old_qty < 0 && new_total > 0) then
+              fill.price_cents  (* the residual opens at this fill's price *)
             else
               pg.position.avg_price_cents
           in

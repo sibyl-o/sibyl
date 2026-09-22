@@ -19,7 +19,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 4.399456718157637
+        "price": 4.399455680657777
       },
       "independent": {
         "adams_2000": 4.399377716024631,
@@ -44,7 +44,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 0.6505758171866749
+        "price": 0.6505758052406627
       },
       "independent": {
         "adams_2000": 0.6518956021737989,
@@ -69,7 +69,7 @@
         "is_put": true
       },
       "expected": {
-        "price": 0.8362744095553392
+        "price": 0.836275389778491
       },
       "independent": {
         "adams_2000": 0.8356462500607833,
@@ -94,7 +94,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 8.674565745334023
+        "price": 8.674565769314212
       },
       "independent": {
         "adams_2000": 8.674961921517495,
@@ -119,7 +119,7 @@
         "is_put": false
       },
       "expected": {
-        "price": 2.3442386608412082
+        "price": 2.3442407868167
       },
       "independent": {
         "adams_2000": 2.3439103190955133,

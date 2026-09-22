@@ -189,6 +189,12 @@ class CycleResult:
     buffer_size: int = 0  # retained field name for log/back-compat (0 = N/A)
     events_processed: int = 0  # scalar-bracket events run through the event-ladder
     coherence_violations: int = 0  # Σ isotonic violations across event×challenger ladders
+    # #2298: event×challenger ladders whose recorded masses do not sum to 1 —
+    # the markets were not a partition (a capped ladder with a gap between the
+    # kept betweens and the tails is the common live shape). Independent of
+    # coherence_violations: that one counts monotonicity breaks in the raw
+    # sweep and is 0 for every such ladder.
+    mass_violations: int = 0
     # P0-1 honesty counters (2026-07-15): the dead-stream tripwires. From
     # ~mid-June to 2026-07-15 the ladder path silently 0.5-filled boundaries
     # whose sequence failed to build, and the telescoping then manufactured
@@ -672,6 +678,10 @@ class CohortShadowDaemon:
             # broke monotonicity (a model-incoherence signal the isotonic step
             # corrected). Surfaced per cycle for the PR6 dashboard metric.
             result.coherence_violations += ladder.n_violations
+            # Mass telemetry (#2298): a monotone sweep over a non-partition has
+            # zero violations and any Σp; count that separately so the cohort
+            # metric can no longer certify a 2.5-mass ladder as coherent.
+            result.mass_violations += int(ladder.mass_violation)
             for m in markets:
                 ticker = m.get("ticker") or m.get("contract_id")
                 if ticker is None:
@@ -687,6 +697,7 @@ class CohortShadowDaemon:
                     extra_metadata={
                         "band_prob_method": "event_ladder",
                         "coherence_violations": ladder.n_violations,
+                        "mass_violation": ladder.mass_violation,
                         "strike_type": m.get("strike_type"),
                         "floor": m.get("floor_strike"),
                         "cap": m.get("cap_strike"),
@@ -775,8 +786,8 @@ class CohortShadowDaemon:
                 result = self.cycle()
                 logger.info(
                     "cohort cycle %d: contracts=%d extracted=%d recorded=%d skipped=%d "
-                    "events=%d coherence_violations=%d seq_missing=%d ev_incomplete=%d "
-                    "flat_sweeps=%d predict_failures=%d",
+                    "events=%d coherence_violations=%d mass_violations=%d seq_missing=%d "
+                    "ev_incomplete=%d flat_sweeps=%d predict_failures=%d",
                     n + 1,
                     result.n_contracts_seen,
                     result.n_contracts_extracted,
@@ -784,6 +795,7 @@ class CohortShadowDaemon:
                     result.n_rows_skipped,
                     result.events_processed,
                     result.coherence_violations,
+                    result.mass_violations,
                     result.boundaries_missing_seq,
                     result.events_skipped_incomplete,
                     result.flat_sweeps,

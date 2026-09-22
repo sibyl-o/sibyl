@@ -1,6 +1,14 @@
 (** P&L tracker — accumulates realized/unrealized P&L across trading session.
 
-    Realized P&L: accumulated on each fill (fill_price - signal_price) * qty * side_sign.
+    Realized P&L: closed quantity × price change × position direction × multiplier.
+
+    This is GROSS realized P&L. Fees are not deducted here — and, as of this
+    writing, nowhere: `fill.fee_cents` is constructed as 0 at every site that
+    builds a fill (`trader.ml`, `deribit_client.ml`) and is never read back, so
+    every number this module produces is pre-fee and nothing downstream makes it
+    net. Saying fees are "handled by the exchange" would be a guess; they are
+    simply absent, and a strategy judged on these totals is judged before costs.
+
     Unrealized P&L: computed from positions each cycle (mark_price - avg_cost) * qty.
     Session totals reset on restart; checkpoint persists them. *)
 
@@ -23,6 +31,19 @@ let create ?(initial_equity_cents = 0) () =
   ; peak_equity_cents = initial_equity_cents
   ; trough_equity_cents = initial_equity_cents
   }
+
+(** Gross realized P&L for the part of a fill that closes an existing position.
+    A reversal realizes only the old position; its residual is a new opening. *)
+let realized_on_fill ~(position : Sibyl_contract.Instrument.position)
+    (fill : Sibyl_contract.Instrument.fill) : int =
+  let open Sibyl_contract.Instrument in
+  let direction = if position.quantity > 0 then 1 else -1 in
+  if position.quantity = 0 || side_sign fill.side = direction then 0
+  else
+    let closed = Int.min (Int.abs position.quantity) fill.quantity in
+    let multiplier = match fill.instrument with
+      | Option o -> o.multiplier | Future f -> f.multiplier | Binary _ -> 1 in
+    (fill.price_cents - position.avg_price_cents) * closed * direction * multiplier
 
 (** Record realized P&L from a fill. *)
 let record_fill t ~realized_cents =

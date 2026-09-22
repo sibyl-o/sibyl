@@ -338,11 +338,56 @@ let test_fourier_independent_oracles () =
    between two libm implementations rather than this guard. The bounds'
    POSITIONS are pinned; the slack's magnitude is not, and cannot portably be. *)
 let test_fourier_no_arbitrage_envelope () =
+  (* THE SLACK'S VALUE, pinned against literals — the half that sharing one
+     definition cannot supply. Referencing `Heston.arb_slack` below makes the
+     test track the guard, but it also makes every envelope assertion MONOTONE
+     in the slack, because widening it loosens the library and the test in the
+     same step. So `1e-9 -> 1e-8` survived every check here, as did deleting the
+     `Float.max 1.0` floor. Sharing prevents DRIFT; only a pin prevents silent
+     LOOSENING, and the two are different failure modes.
+     The expectations are written as literals on purpose. Writing them as
+     `1e-9 *. Float.max 1.0 bound` would recreate the second copy — a pin has to
+     be an assertion ON the constant, not a recomputation OF it.
+     0.5 and 0.0 exercise the floor, whose only live domain is bounds in
+     (0, 1) and which the docstring previously admitted was unexercised.
+
+     Compared to a RELATIVE 1e-9, not bit-exactly, but only ONE row needs the
+     window: multiplying by 1.0 and by 2.0 is exact in IEEE-754, so the first
+     four rows compare bit-identically and their residual is exactly zero. 100
+     is not a power of two, `1e-9 *. 100.0` is not the same double as the
+     literal `1e-7` (they print identically and differ in the last bits), and an
+     exact compare here failed on correct code — measured. A part-per-billion
+     window is still ~10 orders tighter than any real recalibration, which moves
+     the constant by 2x or more.
+
+     One wrong body survives all five rows: `1e-9 *. Float.max 1.0 (Float.abs
+     bound)`, which differs only for bound < -1. No row pins it because no
+     caller can reach it — `fourier_price` returns None unless `spot > 0.0` and
+     `strike > 0.0`, so `lower` is a `Float.max _ 0.0` and `upper` is a spot or
+     a discounted strike. A row at -1.0 would pin a domain the guard at the top
+     of `fourier_price` already excludes. Named here rather than asserted,
+     because that is what an equivalent-on-domain mutant is owed. *)
+  List.iter
+    (fun (bound, expected) ->
+      let got = Heston.arb_slack bound in
+      if Float.compare (Float.abs (got -. expected)) (1e-9 *. expected) > 0 then
+        Alcotest.failf
+          "arb_slack %.4f is %.6e, expected %.6e. If you are recalibrating the \
+           envelope's tolerance, update these literals in the same commit."
+          bound got expected)
+    [ (0.0, 1e-9)    (* floor: a zero bound must not collapse the tolerance *)
+    ; (0.5, 1e-9)    (* floor: the only domain where Float.max 1.0 is live *)
+    ; (1.0, 1e-9)    (* the floor's boundary *)
+    ; (2.0, 2e-9)    (* scaling begins above 1.0 *)
+    ; (100.0, 1e-7)  (* scaling at the magnitude the envelope actually sees *)
+    ];
   let inside label p ~lower ~upper =
-    (* The same PER-BOUND slack the library uses, not a separate literal — an
-       independently written tolerance here would drift from the one under test
-       and quietly stop measuring it. *)
-    let slack_of bound = 1e-9 *. Float.max 1.0 bound in
+    (* The library's OWN slack function, referenced — not a local copy of its
+       expression. An earlier revision re-declared `1e-9 *. Float.max 1.0 bound`
+       here and a comment claimed that made the test track the guard, but a
+       second copy tracks nothing. `Heston.arb_slack` is now exported so there
+       is one definition. *)
+    let slack_of = Heston.arb_slack in
     if not (Float.compare p (lower -. slack_of lower) >= 0
             && Float.compare p (upper +. slack_of upper) <= 0) then
       Alcotest.failf "%s: priced %.10f, outside [%.10f, %.10f]" label p lower upper
@@ -530,21 +575,23 @@ let test_fourier_no_arbitrage_envelope () =
      Four legs said so. What must hold forever is that this function never
      returns a price below the no-arbitrage floor; whether it returns None or a
      correct number is the scheme's business. *)
-  (* The grace is the GUARD'S OWN slack expression, not a literal. An earlier
-     revision wrote `-. 1e-7` — a third number, neither zero nor what the guard
-     uses (1e-9 * max(1, 98.0975) = 9.81e-8) — forty lines after `inside`'s
-     comment argues that an independently written tolerance drifts from the one
-     under test and quietly stops measuring it. Four legs caught the
-     contradiction. Writing it as the guard's expression means a change to the
-     guard's slack moves this test with it. *)
+  (* The grace is the GUARD'S OWN function, called — not a literal and not a
+     copy of its expression. Two corrections, both from review. First: an
+     earlier revision wrote `-. 1e-7`, a third number that is neither zero nor
+     what the guard uses (9.81e-8 at this bound), forty lines after `inside`'s
+     comment argues against an independently written tolerance. Second, and this
+     is the one that mattered: the fix for THAT re-declared `slack_of` locally
+     and claimed "a change to the guard's slack moves this test with it" — false,
+     because a second copy tracks nothing. `Heston.arb_slack`
+     is exported, so the claim is now true by construction rather than by
+     assertion. *)
   (let floor_at_k2 = 100. -. 2. *. exp (-0.05) in
-   let slack_of bound = 1e-9 *. Float.max 1.0 bound in
    match
      Heston.price Heston.{v0=0.04;kappa=1.5;theta=0.04;sigma=0.3;rho= -.0.6}
        ~spot:100. ~strike:2. ~tte:1.0 ~rate:0.05 ~option_type:Call
    with
    | None -> ()                                   (* today: 98.0517 < floor, refused *)
-   | Some p when Float.compare p (floor_at_k2 -. slack_of floor_at_k2) >= 0 -> ()
+   | Some p when Float.compare p (floor_at_k2 -. Heston.arb_slack floor_at_k2) >= 0 -> ()
    | Some p ->
      Alcotest.failf
        "deep ITM call at strike 2 returned %.8f, below the no-arbitrage floor \
@@ -628,14 +675,50 @@ let test_fourier_no_arbitrage_envelope () =
         cannot be worth more than the discounted strike it pays"
        p)
 
-(* The Gauss-Laguerre moment sweep that lived here ran to m=24 at a 1e-5 band,
-   because ten of the thirty-two NODES were wrong by up to 8.6e-6 and that was
-   the best the table could do. This commit corrects the nodes, so the same
-   identity now holds to 1.29e-14 across all sixty-four moments — nine orders
-   tighter. It moved to ocaml/test/test_gauss_laguerre_table.ml, where it runs
-   m=0..63 at 1e-13 and sits beside two tripwires for the weight-underflow
-   defect that preceded it. Keeping a 1e-5 copy here would be a second, weaker
-   assertion about the same array. *)
+(* Gauss-Laguerre quadrature with n nodes integrates x^m against e^{-x} on
+   [0,inf) EXACTLY for m <= 2n-1, and the exact value is m!. That identity is
+   what makes the node/weight table correct or not, so it — not a transcription
+   of someone else's table — is what this checks: a wrong weight cannot satisfy
+   it, and satisfying it does not depend on where the table came from.
+
+   Measured against the weights this file replaced, whose low-order moments were
+   truncated: m=0 (which is just the weights summing to 1) was off by 2.1e-9
+   against the present 1.1e-16, and by m=17 the old table was off by more than
+   1%, reaching 99.9% at m=63.
+
+   A CORRECTION TO THIS COMMENT, since the first version of it was wrong.
+   It claimed the sweep stops at m=24 because float64 cannot represent the
+   identity further out. That is false: recomputing the same sums in 60-digit
+   decimal gives byte-identical errors, so the residual is the TABLE's, not the
+   arithmetic's. The real cause is that ten of the thirty-two NODES are wrong,
+   up to 8.6e-6 relative — this file corrected the weights and left the nodes.
+   With a corrected node table the identity holds to 1.29e-14 across all
+   sixty-four moments, nine orders tighter than the band below. PR #2303 fixes
+   the nodes and replaces this test with one that runs to m=63 at 1e-13.
+
+   Until then the band here is set by the node errors, and "a wrong weight
+   cannot satisfy it" is true only above a magnitude threshold: a typo in the
+   eighth significant figure of a mid-table weight moves these moments by far
+   less than 1e-5 and would slip through. It catches gross corruption, which is
+   the kind that moves prices. *)
+let test_gauss_laguerre_moments () =
+  let nodes = Heston.gl_nodes and weights = Heston.gl_weights in
+  Alcotest.(check int) "one weight per node" (Array.length nodes) (Array.length weights);
+  let factorial = ref 1.0 in
+  for m = 0 to 24 do
+    if m > 0 then factorial := !factorial *. float_of_int m;
+    let quadrature = ref 0.0 in
+    Array.iteri (fun i x -> quadrature := !quadrature +. weights.(i) *. (x ** float_of_int m)) nodes;
+    let rel = abs_float (!quadrature -. !factorial) /. !factorial in
+    (* m=0 is the normalisation, exactly representable; the rest degrade with
+       the dynamic range of x^m. Both bounds are measured, not chosen. *)
+    let tol = if m = 0 then 1e-13 else 1e-5 in
+    if rel > tol then
+      Alcotest.failf
+        "Gauss-Laguerre moment m=%d: quadrature %.17g vs exact %d! = %.17g, \
+         relative error %.3e exceeds %.1e — the node/weight table is wrong"
+        m !quadrature m !factorial rel tol
+  done
 
 let test_american_nondividend () =
   let p=American.{spot=100.;strike=100.;tte=1.;vol=2.;rate=0.05} in
@@ -765,6 +848,7 @@ let () =
         ; Alcotest.test_case "rough_fractional_convergence" `Quick test_rough_fractional_convergence
         ; Alcotest.test_case "fourier_oracles" `Quick test_fourier_independent_oracles
         ; Alcotest.test_case "fourier_arb_envelope" `Quick test_fourier_no_arbitrage_envelope
+        ; Alcotest.test_case "gauss_laguerre_moments" `Quick test_gauss_laguerre_moments
         ; Alcotest.test_case "american_nondividend" `Quick test_american_nondividend
         ; Alcotest.test_case "american_negative" `Quick test_american_negative_rate
         ; Alcotest.test_case "rough_default_n_steps" `Quick test_rough_default_n_steps_is_200
