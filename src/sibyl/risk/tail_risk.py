@@ -463,14 +463,15 @@ class TailRiskEstimator:
 
         Raises:
             RuntimeError: If estimator has not been fitted.
-            TailFitInvariantError: If the fitted counts or scale are impossible
-                (``n_exceed < 1``, ``n_exceed > n_total`` or ``scale <= 0``).
+            TailFitInvariantError: If the fitted counts, scale or shape are
+                impossible — ``n_exceed < 1``, ``n_exceed > n_total``, a scale
+                that is not finite and positive, or a shape that is not finite.
         """
         if not self._fitted:
             raise RuntimeError("TailRiskEstimator not fitted")
 
-        k, n, sigma = self._n_exceed, self._n_total, self._sigma
-        if not (1 <= k <= n) or not (sigma > 0.0):
+        k, n, sigma, xi = self._n_exceed, self._n_total, self._sigma, self._c
+        if not (1 <= k <= n) or not (math.isfinite(sigma) and sigma > 0.0) or not math.isfinite(xi):
             # No IN-REPO fit path produces this (see TailFitInvariantError), so it
             # is corrupted state, and a risk gate fails CLOSED on corrupted state:
             # refuse rather than return a number. On origin/main (which carries no
@@ -481,18 +482,38 @@ class TailRiskEstimator:
             # risk" through cvar() -> cvar_cents() -> CVaRGate.check() and approve
             # everything.
             #
-            # `not (sigma > 0.0)`, never `sigma <= 0.0`: every IEEE comparison with
-            # NaN is false, so the negative form ADMITS a NaN scale while the
-            # positive conjunction refuses it by construction. `1 <= k <= n` is
-            # already NaN-safe for the same reason — a NaN count makes the chain
-            # false and `not False` raises — so sigma was the one asymmetric
-            # conjunct. A NaN scale does not reach the gate as an APPROVAL even
-            # today (cvar_cents is `max(0, round(...))` and round(nan) raises
-            # ValueError, caught one clause below this error's in
-            # CVaRGate.check), but it arrives there labelled
-            # "infinite_mean_tail_risk (GPD shape >= 1.0)" — the wrong reason for
-            # a corrupt scale, and the taxonomy this error exists to establish.
-            # Refusing here is what makes that label true.
+            # FINITENESS is required, not just positivity, and it is required of
+            # the SHAPE as well as the scale. `1 <= k <= n` is NaN-safe for free
+            # (every IEEE comparison with NaN is false, so the chain is false and
+            # `not False` raises), but the float parameters each needed saying,
+            # and each non-finite value fails differently. Measured 2026-09-21:
+            #
+            #   scale NaN  — `sigma <= 0.0` was False, so the negative form
+            #                ADMITTED it. Downstream, cvar_cents is
+            #                `max(0, round(...))` and `round(nan)` raises
+            #                ValueError, which CVaRGate.check catches one clause
+            #                below this error's and blocks — fail-closed, but
+            #                labelled "infinite_mean_tail_risk (GPD shape >= 1.0)",
+            #                the wrong reason for a corrupt scale.
+            #   scale +inf — `inf > 0.0` is True, so positivity alone still admits
+            #                it. var() then returns +inf, and `round(inf)` raises
+            #                OverflowError, which is NOT a ValueError or a
+            #                RuntimeError: it matches NO clause in the gate's
+            #                ladder, so the gate RAISES instead of answering.
+            #                Strictly worse than the NaN case.
+            #   shape NaN  — passes both `abs(xi) < 1e-10` (False) and the
+            #                `xi >= 1.0` infinite-mean check (False), reaches the
+            #                inversion, and `max(0.0, nan)` returns **0.0** in
+            #                CPython because the comparison is false and max keeps
+            #                its first argument. That is var() itself emitting the
+            #                fail-open "no tail risk" this whole change exists to
+            #                eliminate — the most severe of the three.
+            #
+            # So the conjunction is `isfinite(sigma) and sigma > 0.0` plus
+            # `isfinite(xi)`, matching the form the R bridge already uses for the
+            # same two quantities (`isfinite(shape) and isfinite(scale) and
+            # scale > 0`). Refusing here is also what makes the gate's labels
+            # true, rather than merely lucky.
             raise TailFitInvariantError(
                 f"POT fit invariant violated: n_exceed={k}, n_total={n}, scale={sigma!r}"
             )

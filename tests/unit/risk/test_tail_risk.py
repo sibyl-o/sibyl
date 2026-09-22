@@ -1506,6 +1506,41 @@ class TestPOTQuantileSurvival:
         assert est._n_exceed / est._n_total < 0.05  # the regime is real, not staged
         assert est.var(0.95) == est._u
 
+    @pytest.mark.parametrize(
+        "shape", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "-inf"]
+    )
+    def test_a_non_finite_shape_refuses_and_never_returns_zero(self, shape: float):
+        """The shape needed a finiteness conjunct too, and NaN was the worst case.
+
+        A NaN shape passes both existing shape branches — `abs(xi) < 1e-10` is
+        False and the `xi >= 1.0` infinite-mean check is False — so it reached
+        the inversion, where `max(0.0, nan)` returns **0.0** in CPython (the
+        comparison is false, so max keeps its first argument). That is `var()`
+        itself emitting the fail-open "no tail risk" this whole change exists to
+        eliminate: 0.0 through cvar() -> cvar_cents() -> CVaRGate.check()
+        approves everything. Measured 2026-09-21, after a reviewer pointed at
+        the missing conjunct.
+
+        The two infinities are less severe but equally unwanted: -inf reaches
+        the inversion, and +inf is swallowed by the `xi >= 1.0` infinite-mean
+        ValueError, which is the wrong label for corrupt state.
+        """
+        est = _pot_estimator(shape, scale=0.01, n_total=100, n_exceed=10)
+        with pytest.raises(TailFitInvariantError, match="POT fit invariant violated"):
+            est.var(0.95)
+
+    def test_a_nan_shape_would_otherwise_return_the_fail_open_zero(self):
+        """The control that shows WHY the shape conjunct matters, not just that
+        it fires: `max(0.0, nan)` is the fail-open value, and it is 0.0.
+
+        Asserted on IEEE/CPython semantics directly rather than on the module,
+        because once the guard is in place the module can no longer reach the
+        expression. If this ever becomes nan, the guard is belt-and-braces; as
+        long as it is 0.0, the guard is load-bearing.
+        """
+        assert max(0.0, float("nan")) == 0.0, "the fail-open path is no longer 0.0"
+        assert math.isnan(max(float("nan"), 0.0)), "max is argument-order dependent on NaN"
+
     @pytest.mark.parametrize("shape", [0.2, -0.3, 0.0], ids=["xi>0", "xi<0", "xi~0"])
     def test_at_the_threshold_exactly_both_branches_agree(self, shape: float):
         """tail_prob == 1.0 EXACTLY: the early return and the inversion coincide.
@@ -1547,6 +1582,13 @@ class TestPOTQuantileSurvival:
             (100, 10, float("nan")),
             (100, float("nan"), 0.01),
             (float("nan"), 10, 0.01),
+            # +inf is the case POSITIVITY alone cannot see, and it is strictly
+            # worse than NaN: `inf > 0.0` is True, var() returns +inf, and
+            # `round(inf)` raises OverflowError — which is neither a ValueError
+            # nor a RuntimeError, so it matches NO clause in CVaRGate.check's
+            # ladder and the gate raises instead of answering. Finiteness, not
+            # positivity, is the requirement.
+            (100, 10, float("inf")),
         ],
         ids=[
             "k=0",
@@ -1558,6 +1600,7 @@ class TestPOTQuantileSurvival:
             "sigma=nan",
             "k=nan",
             "n=nan",
+            "sigma=inf",
         ],
     )
     def test_impossible_fit_parameters_refuse(self, n_total: int, n_exceed: int, scale: float):
@@ -1585,7 +1628,13 @@ class TestPOTQuantileSurvival:
         # fail-closed signal entirely. It now names it, so three NaNs beside
         # "fitted": True cannot be mistaken for "metrics temporarily unavailable".
         summary = est.summary()
+        # All THREE metrics, not just var_95: pinning one left
+        # `var95 = nan; cvar95 = cvar99 = 0.0` alive in the except body, which
+        # would leak a fabricated zero for the two quantities the gate actually
+        # reads. Named by a reviewer as a surviving mutation.
         assert math.isnan(summary["var_95"])
+        assert math.isnan(summary["cvar_95"])
+        assert math.isnan(summary["cvar_99"])
         assert "POT fit invariant violated" in summary["fit_invariant_violated"]
 
 
@@ -1657,3 +1706,24 @@ class TestCVaRGateRefusesCorruptFit:
         summary = est.summary()
         assert "fit_invariant_violated" not in summary
         assert not math.isnan(summary["var_95"])
+
+    def test_an_infinite_mean_fit_is_nan_in_summary_but_not_labelled_corrupt(self):
+        """summary()'s reject case, the mirror of the gate's.
+
+        summary() has the same two-clause shape as CVaRGate.check, and the same
+        gap: every other test here raises TailFitInvariantError, which IS a
+        ValueError, so widening summary()'s `except TailFitInvariantError` to
+        `except ValueError` stayed green. A shape >= 1 fit is the input that
+        separates them — it must still degrade to NaN (the pre-existing broad
+        clause) WITHOUT being labelled corrupted state, because an infinite
+        mean is a legitimate heavy tail, not an impossible parameter set.
+        """
+        est = _pot_estimator(1.2, n_total=100, n_exceed=10)
+
+        summary = est.summary()
+
+        assert summary["fitted"] is True
+        assert math.isnan(summary["cvar_95"]), "shape >= 1 has no finite mean"
+        assert "fit_invariant_violated" not in summary, (
+            "an infinite-mean fit is not corrupted state"
+        )
