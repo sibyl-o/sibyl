@@ -188,6 +188,17 @@ let test_exchange_cash_and_nav_honour_the_multiplier () =
     let%bind _ = Sibyl_exchange.Paper.place_order conn (order b Buy 3 40) in
     check_i "a binary costs price x quantity, not nothing"
       (before - 120) conn.balance.available_cents;
+    (* And MARK it — the cash line above pins the `place_order` copy of the
+       multiplier match, not the `update_unrealized_pnl` one. An earlier
+       revision never marked the binary, so `| Binary _ -> 0` in the NAV match
+       survived in both exchanges: every held binary contributed nothing to
+       equity and the suite stayed green. Two legs named it; running it
+       confirmed them. 3 contracts, 40c -> 45c, multiplier 1 = +15c. *)
+    let nav_before = conn.balance.total_equity_cents in
+    Sibyl_exchange.Paper.inject_orderbook conn (ob b 45);
+    Sibyl_exchange.Paper.update_unrealized_pnl conn;
+    check_i "binary mark gain carries multiplier 1, not 0"
+      (nav_before + 15) conn.balance.total_equity_cents;
     return ())
 
 let test_backtest_cash_honours_the_multiplier () =
@@ -209,6 +220,18 @@ let test_backtest_cash_honours_the_multiplier () =
     let before = conn.balance.available_cents in
     let%bind _ = BT.place_order conn (order b Buy 3 40) in
     check_i "backtest binary costs price x quantity" (before - 120) conn.balance.available_cents;
+    (* And MARK it. An earlier revision bought the binary after the last
+       `update_unrealized_pnl` and never marked it, so `| Binary _ -> 0` in the
+       NAV match — as opposed to the cash match, which the line above pins —
+       survived in both exchanges. Two legs named it independently and running
+       it confirmed them: binary positions contributed nothing to NAV and the
+       suite stayed green. The future's NAV arm was already pinned by the
+       2_010_000 assertion; the binary's was not. *)
+    let nav_before = conn.balance.total_equity_cents in
+    Hashtbl.set conn.orderbooks ~key:(instrument_to_string b) ~data:(ob b 45);
+    BT.update_unrealized_pnl conn;
+    check_i "backtest binary mark gain carries multiplier 1, not 0"
+      (nav_before + 15) conn.balance.total_equity_cents;
     return ())
 
 let test_sticky_option_scaling () =
