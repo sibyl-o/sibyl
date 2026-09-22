@@ -28,6 +28,16 @@ pytestmark = pytest.mark.anyio
 # pinned at (the feed's own `time_to_expiry_days` is monkeypatched to 1.0 day).
 _ONE_DAY_YEARS = 1.0 / 365.25
 _ONE_HOUR_YEARS = _ONE_DAY_YEARS / 24.0
+# The asset the default-arm test prices, and the asset the table test guards
+# the absence of. ONE definition, because those two only work together: spelled
+# twice, renaming it in one place leaves the other guarding an asset nobody
+# prices — the guard then passes vacuously while the default-arm test silently
+# exercises the KNOWN arm. Four review legs named that two-step drift.
+# (`_BTC_VOL` below is deliberately NOT shared with `_DEFAULT_VOL["BTC"]`: it is
+# an independent literal oracle, and a divergence there goes red, which is the
+# opposite failure mode.)
+_UNKNOWN_ASSET = "SOL"
+
 _BTC_VOL = 0.65  # the feed's _DEFAULT_VOL["BTC"]
 _ETH_VOL = 0.75  # the feed's _DEFAULT_VOL["ETH"]
 _RISK_FREE = 0.045  # the feed's _DEFAULT_RISK_FREE
@@ -1315,31 +1325,35 @@ class TestVolByAsset:
         The third assertion is a PREMISE GUARD, not a fallback check. An earlier
         version asserted `_DEFAULT_VOL.get("DOGE", _DEFAULT_VOL["BTC"]) ==
         _DEFAULT_VOL["BTC"]`, which is `X == X` for any dict lacking the key —
-        it exercised `dict.get`, not this module, and five reviewers said so.
+        it exercised `dict.get`, not this module.
         Worse, its only red mode was a third asset carrying a different vol,
         i.e. exactly the case the paragraph above calls legitimate: a booby
         trap whose fix would be deleting the assertion.
         What actually needs guarding is the SIBLING test's premise.
-        `test_an_asset_absent_from_the_table_prices_at_the_default` prices SOL
-        to reach the default arm; if SOL were ever added to the table that test
-        would silently exercise the KNOWN arm and stay green while pinning
-        nothing. The unknown-asset behaviour itself is pinned there, through the
-        feed, not here.
+        `test_an_asset_absent_from_the_table_prices_at_the_default` prices
+        `_UNKNOWN_ASSET` to reach the default arm; if that asset were ever added
+        to the table, it would silently exercise the KNOWN arm and stay green
+        while pinning nothing. The unknown-asset behaviour itself is pinned
+        there, through the feed, not here. Both sites read the one module-level
+        name, so a rename cannot leave this guarding an asset nobody prices.
         """
         assert _DEFAULT_VOL["BTC"] == 0.65
         assert _DEFAULT_VOL["ETH"] == 0.75
-        assert "SOL" not in _DEFAULT_VOL, (
-            "test_an_asset_absent_from_the_table_prices_at_the_default uses SOL as its "
-            "unknown asset; adding SOL here would make it exercise the known arm and "
-            "pass without testing the default at all. Pick another absent asset there."
+        assert _UNKNOWN_ASSET not in _DEFAULT_VOL, (
+            f"test_an_asset_absent_from_the_table_prices_at_the_default uses "
+            f"{_UNKNOWN_ASSET!r} as its unknown asset; adding it here would make that "
+            f"test exercise the known arm and pass without testing the default at all. "
+            f"Point _UNKNOWN_ASSET at an asset the table does not carry."
         )
 
     async def test_an_asset_absent_from_the_table_prices_at_the_default(self, monkeypatch):
         """...and the fallback is reached through the feed, not just asserted.
 
-        A SOL contract with no `_DEFAULT_VOL` entry must post the price BTC's
-        vol implies. This is the only test that takes the default arm, so it is
-        the only one that can see a mutation to it.
+        A `_UNKNOWN_ASSET` contract with no `_DEFAULT_VOL` entry must post the
+        price BTC's vol implies. This is the only test that takes the default
+        arm, so it is the only one that can see a mutation to it — which is why
+        its premise (that the asset really is absent) is guarded in the table
+        test above rather than assumed here.
         """
         client = MagicMock()
         price_service = MagicMock()
@@ -1349,13 +1363,13 @@ class TestVolByAsset:
         registry = MagicMock()
         feed = PaperPriceFeed(client, price_service, registry)
         monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
-        registry.parse_contract.return_value = _make_metadata(asset="SOL", strike=200)
+        registry.parse_contract.return_value = _make_metadata(asset=_UNKNOWN_ASSET, strike=200)
         price_service.get_prices.return_value = _make_price_df(210.0)
 
-        await feed.update(["KXSOL-test"])
+        await feed.update([f"KX{_UNKNOWN_ASSET}-test"])
 
         expected = _tick(_survival(210.0, 200.0, 1.0 / 365.25, _BTC_VOL))
-        client.set_price.assert_called_once_with("KXSOL-test", expected)
+        client.set_price.assert_called_once_with(f"KX{_UNKNOWN_ASSET}-test", expected)
 
     async def test_eth_is_priced_at_eth_vol(self, monkeypatch, ladder):
         posted = await _post_ladder(monkeypatch, ladder, self.SPOT, self.TTE_DAYS)

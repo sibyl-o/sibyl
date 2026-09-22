@@ -437,21 +437,39 @@ class PaperPriceFeed:
         # legal venue quote, so the floor cannot simply be relaxed, and the 99
         # ceiling leaves a 1c under-round of its own even if it were.
         #
-        # Precisely, because a looser version of this sentence was false and
-        # four reviewers produced the counterexample: a [1, 99] per-rung clamp
-        # CAN yield a 42-rung book summing to 100 (59 + 41x1 is one). What it
-        # cannot do is (i) repair THIS book — the 41 losers already sit on the
-        # floor and the winner's 99 is its own rounded value, so no per-rung
-        # edit reaches the 40c — or (ii) GUARANTEE 100 for an arbitrary book:
-        # 42 equal rungs of 1/42 round to 2c each and post 84.
+        # Precisely, because a looser version of this sentence was false: a
+        # [1, 99] per-rung clamp CAN yield a 42-rung book summing to 100
+        # (59 + 41x1 is one). What it cannot do is (i) repair THIS book, or
+        # (ii) GUARANTEE 100 for an arbitrary book — 42 equal rungs of 1/42 are
+        # 2.38c each, round to 2c, and post 84.
         #
-        # So the fix is book-level. Normalising the posted book is the complete
-        # form. Skipping a rung whose probability rounds below the tick is a
-        # partial one and carries its own cost: this feed would then quote a
-        # hole in a partition where every rung is a real market, and the
-        # skipped sub-tick mass leaves the book silently. Neither is
-        # expressible in `_post_cents`, which is the only claim this comment
-        # needs to make.
+        # On (i), stated correctly this time: at close every rung is already AT
+        # the boundary its true value is clamped to. The 41 losers are at 0 and
+        # clamp UP to the 1c floor; the winner is at 1.0, `round(1.0 * 100)` is
+        # 100, and `min(99, ...)` clamps it DOWN to the 99c ceiling. So the 40c
+        # excess is the clamp's own distortion at both ends, and no per-rung
+        # edit inside [1, 99] can reach it. (An earlier version of this line
+        # called 99 "its own rounded value", which is wrong — it is the
+        # ceiling.)
+        #
+        # So the fix is book-level, and NEITHER book-level form is complete:
+        #   - Proportional rescaling misses in BOTH directions on its own
+        #     counterexample, computed rather than asserted. Rescale the POSTED
+        #     cents by 100/84 and each 2c becomes 2.381c, rounds back to 2c, and
+        #     the book posts 84 again — a fixed point. Rescale the
+        #     PROBABILITIES instead and each 2.381c becomes 2.833c, rounds to
+        #     3c, and the book posts 126. Only a largest-remainder
+        #     apportionment lands on exactly 100, and with 42 identical rungs
+        #     the choice of which sixteen get the extra cent is an arbitrary
+        #     tie-break.
+        #   - Skipping a rung whose probability rounds below the tick carries
+        #     its own cost: this feed would quote a hole in a partition where
+        #     every rung is a real market, and the skipped sub-tick mass leaves
+        #     the book silently.
+        #   - And with more than 100 rungs the 1c floor makes a 100c sum
+        #     arithmetically impossible, whatever either form does.
+        # Neither is expressible in `_post_cents`, which is the only claim this
+        # comment needs to make.
         if tte_days <= 0.0:
             logger.debug(
                 "Price feed posts nothing for %s: at or past close_time — settlement is "
@@ -465,13 +483,16 @@ class PaperPriceFeed:
         # the table and the default cannot drift apart: `_DEFAULT_VOL["BTC"]`
         # moving to 0.66 now goes red (3 tests).
         #
-        # What that does NOT buy, stated because it is the interesting half:
-        # writing a literal back still passes. `.get(asset, 0.66)` survives the
-        # suite, and no fixture can change that — a digital's vol sensitivity
-        # here is ~0.33c per 0.01 of vol, below the half-cent resolution of the
-        # posting tick, so no single-rung exact-cents assertion can separate
-        # adjacent vols. The reference turns a silent divergence into a visible
-        # de-duplication regression, which is the most this line can guarantee.
+        # What that does NOT buy: writing a literal back still passes.
+        # `.get(asset, 0.66)` survives the suite. The scope of that claim
+        # matters, because the unqualified version of it was wrong — a digital's
+        # vol sensitivity here is ~0.33c per 0.01 of vol, UNDER the half-cent
+        # resolution of the posting tick, so no single-rung exact-cents
+        # assertion can separate ADJACENT vols. A larger move is a different
+        # story and is caught: `.get(asset, _DEFAULT_VOL["ETH"])` is a 0.10 step
+        # (~3.3c) and goes red. The reference turns a silent divergence into a
+        # visible de-duplication regression, which is the most this line can
+        # guarantee.
         vol = _DEFAULT_VOL.get(asset, _DEFAULT_VOL["BTC"])
 
         # Price the event the venue settles. contract_type is the venue's own
