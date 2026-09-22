@@ -514,13 +514,11 @@ class TailRiskEstimator:
             # same two quantities (`isfinite(shape) and isfinite(scale) and
             # scale > 0`). Refusing here is also what makes the gate's labels
             # true, rather than merely lucky.
-            # The message names the SHAPE too, now that the guard rejects on it.
-            # Without it a NaN-shape refusal printed three healthy-looking
-            # parameters and omitted the culprit — the same mislabelling this
-            # guard exists to stop, one layer out. The `pytest.raises(match=)`
-            # calls only see the prefix, so deleting `shape={xi!r}` here left
-            # all 157 tests green; the non-finite-shape test now asserts the
-            # rendered tail, and deleting it fails three.
+            # The message names the SHAPE too, now that the guard rejects on
+            # it: for a non-finite-shape refusal the other three parameters are
+            # healthy, so omitting the shape prints a refusal with no culprit.
+            # The `pytest.raises(match=)` calls see only the prefix, so the
+            # non-finite-shape test asserts the rendered tail instead.
             raise TailFitInvariantError(
                 f"POT fit invariant violated: n_exceed={k}, n_total={n}, "
                 f"scale={sigma!r}, shape={xi!r}"

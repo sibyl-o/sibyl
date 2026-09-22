@@ -1528,12 +1528,10 @@ class TestPOTQuantileSurvival:
         est = _pot_estimator(shape, scale=0.01, n_total=100, n_exceed=10)
         with pytest.raises(TailFitInvariantError, match="POT fit invariant violated") as exc:
             est.var(0.95)
-        # And the message must NAME the shape, because here the shape is the
-        # only culprit: k, n and scale are all healthy, so a message listing
-        # only those three reads as a refusal with no reason. Pinned rather
-        # than left to the prefix match above, which cannot see the tail of the
-        # string — measured, deleting `shape={xi!r}` from the raise site left
-        # all 157 tests in this file green.
+        # The message must NAME the shape: here the shape is the only culprit,
+        # so a message listing k, n and scale reads as a refusal with no reason.
+        # `match=` above sees only the prefix and cannot check the tail, which
+        # is why this is a separate assertion rather than a wider `match=`.
         assert f"shape={shape!r}" in str(exc.value)
 
     def test_a_nan_shape_would_otherwise_return_the_fail_open_zero(self):
@@ -1730,15 +1728,25 @@ class TestCVaRGateRefusesCorruptFit:
         summary = est.summary()
 
         assert summary["fitted"] is True
-        # ALL THREE metrics, exactly as the TailFitInvariantError sibling pins
-        # them, and for the same reason: this test is the ONLY coverage of the
-        # broad `except (RuntimeError, ValueError)` clause — measured, mutating
-        # that clause's body is caught here and nowhere else — so a metric left
-        # unasserted is a metric that clause may fabricate. Pinning cvar_95
-        # alone left `cvar99 = 0.0` alive; pinning both still left
-        # `var95 = 0.0` alive, which is a fabricated zero VaR reported beside
-        # `"fitted": True`. The clause NaNs the triple together; assert the
-        # triple together.
+        # ALL THREE metrics, as the TailFitInvariantError sibling pins them.
+        # Measured, this is the only test whose assertions are sensitive to what
+        # the broad `except (RuntimeError, ValueError)` clause writes — mutating
+        # that clause's body fails here and nowhere else in the file. (That is
+        # weaker than "the only test that reaches the clause": one that checked
+        # only key presence would execute it and survive. Sensitivity is what
+        # matters here.) So a metric left unasserted is a metric that clause may
+        # fabricate: pinning cvar_95 alone left `cvar99 = 0.0` alive, and
+        # pinning both still left `var95 = 0.0` — a fabricated zero VaR beside
+        # `"fitted": True`.
+        #
+        # `var_95` being NaN here is an ARTIFACT, not a contract worth wanting:
+        # for shape >= 1 the mean is infinite but the 95% quantile is perfectly
+        # computable, and `var(0.95)` does compute it — the `except` simply
+        # wraps all three assignments, so the CVaR raise clobbers a result
+        # already in hand. Pinned anyway, because NaN fails CLOSED and the
+        # alternative available to this test is leaving the fabricated zero
+        # alive. Computing var95 outside the try is the real fix and is a
+        # change to summary()'s contract, not to its coverage.
         assert math.isnan(summary["var_95"]), "the broad clause NaNs all three"
         assert math.isnan(summary["cvar_95"]), "shape >= 1 has no finite mean"
         assert math.isnan(summary["cvar_99"]), "shape >= 1 has no finite mean"
