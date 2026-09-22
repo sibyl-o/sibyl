@@ -1730,10 +1730,16 @@ class TestCVaRGateRefusesCorruptFit:
         summary = est.summary()
 
         assert summary["fitted"] is True
-        # BOTH CVaR metrics, not just the 95. Pinning one left
-        # `cvar95 = nan; cvar99 = 0.0` alive in the BROAD except clause — the
-        # sibling of the leak already pinned on the TailFitInvariantError path,
-        # and the two clauses are separate bodies. Two reviewers named it.
+        # ALL THREE metrics, exactly as the TailFitInvariantError sibling pins
+        # them, and for the same reason: this test is the ONLY coverage of the
+        # broad `except (RuntimeError, ValueError)` clause — measured, mutating
+        # that clause's body is caught here and nowhere else — so a metric left
+        # unasserted is a metric that clause may fabricate. Pinning cvar_95
+        # alone left `cvar99 = 0.0` alive; pinning both still left
+        # `var95 = 0.0` alive, which is a fabricated zero VaR reported beside
+        # `"fitted": True`. The clause NaNs the triple together; assert the
+        # triple together.
+        assert math.isnan(summary["var_95"]), "the broad clause NaNs all three"
         assert math.isnan(summary["cvar_95"]), "shape >= 1 has no finite mean"
         assert math.isnan(summary["cvar_99"]), "shape >= 1 has no finite mean"
         assert "fit_invariant_violated" not in summary, (
