@@ -632,17 +632,30 @@ class _StatefulDB:
         # The table is pinned too: `UPDATE some_other_table SET realized_value
         # = %s WHERE ...` satisfied every fragment, and this double ignores the
         # table name entirely.
-        for fragment, why in (
-            ("update alpha_event_ledger", "the UPDATE no longer targets alpha_event_ledger"),
-            ("set realized_value = %s", "the UPDATE no longer targets realized_value"),
-            ("prediction_id = %s", "the UPDATE no longer selects by prediction_id"),
-            ("realized_value is null", "the UPDATE lost `AND realized_value IS NULL`"),
-            (" and ", "the two WHERE predicates are no longer conjoined"),
+        # The table is matched with a WORD BOUNDARY, not as a prefix. A bare
+        # substring `"update alpha_event_ledger"` is satisfied by
+        # `UPDATE alpha_event_ledger_backup` — measured — so the pin admitted the
+        # suffix family while rejecting only the prefix-breaking mutation the
+        # round-2 sweep happened to try. One leg named the direction substring
+        # matching is blind to. `\b` after `ledger` rejects `_backup` because `_`
+        # is a word character. A schema-qualified `public.alpha_event_ledger`
+        # also fails, and that is deliberate rather than incidental: qualifying
+        # the table is a change to which relation this statement writes, which is
+        # the one thing this assertion exists to notice.
+        for pattern, why in (
+            (
+                r"\bupdate\s+alpha_event_ledger\b",
+                "the UPDATE no longer targets the alpha_event_ledger table exactly",
+            ),
+            (r"\bset\s+realized_value\s*=\s*%s", "the UPDATE no longer targets realized_value"),
+            (r"\bprediction_id\s*=\s*%s", "the UPDATE no longer selects by prediction_id"),
+            (r"\brealized_value\s+is\s+null", "the UPDATE lost `AND realized_value IS NULL`"),
+            (r"\band\b", "the two WHERE predicates are no longer conjoined"),
         ):
-            assert fragment in normalized, (
+            assert re.search(pattern, normalized), (
                 f"{why}. This double enforces the statement's contract in Python, so "
                 f"without this assertion it would stand in for SQL that no longer has "
-                f"it. Missing {fragment!r}. SQL: {sql!r}"
+                f"it. No match for {pattern!r}. SQL: {sql!r}"
             )
         # Negative space, and the decisive half: `" and "` being present does not
         # stop `A AND B OR C`. There is no legitimate disjunction in this

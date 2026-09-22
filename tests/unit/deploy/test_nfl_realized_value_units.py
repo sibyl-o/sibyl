@@ -197,10 +197,18 @@ def test_the_resource_and_privilege_bounds_are_pinned() -> None:
         f"do percentages and K/T suffixes, which are legal systemd but not what this "
         f"unit means."
     )
+    # `isascii() and isdigit()`, not `isdigit()` alone: `"²".isdigit()` is True
+    # while `int("²")` RAISES, so the bare predicate would pass the gate and then
+    # die on the next line with a traceback instead of this message — the exact
+    # failure mode this assertion exists to replace. Five reviewers named the
+    # predicate; measured, `isascii() and isdigit()` agrees with what `int()`
+    # accepts on every ASCII case and rejects the two non-ASCII ones in the safe
+    # direction.
     mantissa = memory_max[:-1]
-    assert mantissa.isdigit(), (
+    assert mantissa.isascii() and mantissa.isdigit(), (
         f"MemoryMax={memory_max!r} has a non-integer size {mantissa!r}. Legal systemd, "
-        f"but express it as whole M or G here so the bound below reads unambiguously."
+        f"but express it as whole ASCII M or G here so the bound below reads "
+        f"unambiguously."
     )
     megabytes = int(mantissa) * (1024 if suffix == "G" else 1)
     assert 128 <= megabytes <= 2048, (
