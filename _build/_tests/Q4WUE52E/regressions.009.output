@@ -1,0 +1,15 @@
+[33mASSERT[0m a clean candidate is accepted
+[33mASSERT[0m a NaN score is refused
+[33mASSERT[0m an infinite score is refused
+[33mASSERT[0m a negative-infinite score is refused
+[1mFile "test/test_surface_math_audit.ml", line 177, character 2:
+[0m[31mFAIL[0m a negative-infinite score is refused
+
+   Expected: `[32mfalse[0m'
+   Received: `[31mtrue[0m'
+
+Raised at Alcotest_engine__Test.check in file "src/alcotest-engine/test.ml", lines 216-226, characters 4-19
+Called from Dune__exe__Test_surface_math_audit.test_the_gate_fails_closed_on_a_non_finite_ca in file "test/test_surface_math_audit.ml", lines 177-178, characters 2-64
+Called from Alcotest_engine__Core.Make.protect_test.(fun) in file "src/alcotest-engine/core.ml", line 186, characters 17-23
+Called from Alcotest_engine__Monad.Identity.catch in file "src/alcotest-engine/monad.ml", line 24, characters 31-35
+

@@ -129,14 +129,13 @@ let smooth_chain n =
    three of its seven. Dropping `Float.is_finite p.log_moneyness` or
    `Float.(p.strike > 0.0)` left the whole suite green — the NaN-strike row fails
    on `is_finite p.strike` FIRST and so never exercises the log-moneyness term.
-   A reviewer named the class; each row below isolates ONE conjunct, every other
-   field valid. *)
+   Each row below isolates ONE conjunct, every other field valid. *)
 let junk_rows : Svi.vol_point list =
   [ { strike = 100.0; tte_years = 0.5; iv = 0.0; log_moneyness = 0.0 }            (* vendor IV placeholder *)
   ; { strike = Float.nan; tte_years = 0.5; iv = 0.25; log_moneyness = Float.nan } (* junk strike *)
     (* Strike alone, every other field valid. The row above has TWO invalid
        fields, so it fails on log-moneyness even with `is_finite strike`
-       deleted — two legs pointed out the isolation claim did not hold for it.
+       deleted, so it does not isolate the strike conjunct on its own.
        And an INFINITE strike, which `strike > 0.0` accepts (`infinity > 0.0`
        is true), so only finiteness refuses it. *)
   ; { strike = Float.nan; tte_years = 0.5; iv = 0.25; log_moneyness = 0.0 }
@@ -145,7 +144,7 @@ let junk_rows : Svi.vol_point list =
        strike with a non-finite log-moneyness. The original junk row had BOTH
        fields bad, so `&& Float.is_finite p.log_moneyness` in the admission
        predicate could be deleted and row 2 was still excluded by the strike
-       check. One leg named the asymmetry after I fixed only the strike half. *)
+       check. The strike half was fixed first and left this one open. *)
   ; { strike = 100.0; tte_years = 0.5; iv = 0.25; log_moneyness = Float.nan }
   ; { strike = 100.0; tte_years = 0.5; iv = 0.25; log_moneyness = Float.infinity }
   ; { strike = 100.0; tte_years = Float.nan; iv = 0.25; log_moneyness = 0.0 }     (* junk expiry *)
@@ -170,7 +169,7 @@ let test_the_gate_fails_closed_on_a_non_finite_candidate () =
      explicit finiteness check a NaN fit is ACCEPTED and the gate fails OPEN on
      precisely the input a diverged Nelder-Mead produces. Measured before this
      existed: deleting `not (Float.is_finite relative_rmse)` from `fit` left all
-     thirteen tests green. Named by one review leg. *)
+     thirteen tests green. *)
   let ok : Svi.params = { a = 0.04; b = 0.1; rho = -0.3; m = 0.0; sigma = 0.1 } in
   Alcotest.(check bool) "a clean candidate is accepted" true
     (Svi.accepts_candidate ok ~relative_rmse:0.05);
@@ -178,39 +177,43 @@ let test_the_gate_fails_closed_on_a_non_finite_candidate () =
     (Svi.accepts_candidate ok ~relative_rmse:Float.nan);
   Alcotest.(check bool) "an infinite score is refused" false
     (Svi.accepts_candidate ok ~relative_rmse:Float.infinity);
-  (* A NEGATIVE score. `-inf <= max_relative_rmse` is TRUE, so `Float.is_finite
-     relative_rmse` is the only conjunct that refuses it — the opposite of the
-     "belt-and-braces" the comment used to claim. Two legs caught that. *)
+  (* A NEGATIVE score. `-inf <= max_relative_rmse` is TRUE, so before the
+     `relative_rmse >= 0.0` conjunct below existed, `Float.is_finite` was the
+     only thing refusing this row — the opposite of the "belt-and-braces" the
+     comment used to claim. Both now refuse it, which is why deleting the
+     `is_finite` call survives this test today; see the two-sided walk in
+     `accepts_candidate`'s docstring. *)
   Alcotest.(check bool) "a negative-infinite score is refused" false
     (Svi.accepts_candidate ok ~relative_rmse:Float.neg_infinity);
   (* THE THRESHOLD CONJUNCT ITSELF, which nothing pinned. Every non-finite row
      above is caught by an `is_finite` call, so deleting
-     `relative_rmse <= max_relative_rmse` — the conjunct round 1 was entirely
-     about — left this test green. Named by one leg. These two rows pin both the
-     conjunct and its INCLUSIVE direction. *)
+     `relative_rmse <= max_relative_rmse` left this test green. These two rows
+     pin both the conjunct and its INCLUSIVE direction: weakening `<=` to `<`
+     fails the first of them. *)
   Alcotest.(check bool) "a score exactly at the bar is accepted" true
     (Svi.accepts_candidate ok ~relative_rmse:Svi.max_relative_rmse);
   Alcotest.(check bool) "a score a hair over the bar is refused" false
     (Svi.accepts_candidate ok ~relative_rmse:(Svi.max_relative_rmse +. 1e-9));
-  (* On that epsilon: 1e-9 is ~3.6e7 ulps at 0.15, whose binary64 spacing is
-     2.776e-17 — measured, because one reviewer called this CRITICAL on the
-     grounds that `0.15 +. 1e-9` rounds back to 0.15. 5.96e-9 is the FLOAT32
-     spacing at 0.15; in binary64 the two values are 36 million representable
-     doubles apart. Four other legs computed the same. *)
+  (* On that epsilon: the binary64 spacing at 0.15 is 2.776e-17, so 1e-9 is
+     ~3.6e7 representable doubles and `0.15 +. 1e-9` is emphatically not
+     `0.15`. Measured, because a reviewer called the row a no-op on the grounds
+     that it rounds back — reaching for 5.96e-9, which is neither the spacing
+     nor a binary64 quantity: it is how far the nearest FLOAT32 to 0.15 sits
+     from 0.15. (The float32 spacing there is 2^-26 = 1.49e-8.) *)
   (* A FINITE NEGATIVE score, which is the gap the -inf row above does NOT
      cover: `is_finite (-1.0)` is true and `-1.0 <= 0.15` is true, so an
      earlier revision refused -inf and ACCEPTED -1.0 — and defended that by
      assigning "an RMSE is non-negative" to fit_candidate, which is the same
-     argument this gate rejects for `a` and `m`. Four legs named the
-     inconsistency. Now bounded below, with 0.0 pinning the inclusive edge. *)
+     argument this gate rejects for `a` and `m`. Now bounded below, with 0.0
+     pinning the inclusive edge: weakening `>= 0.0` to `> 0.0` fails it. *)
   Alcotest.(check bool) "a finite negative score is refused" false
     (Svi.accepts_candidate ok ~relative_rmse:(-1.0));
   Alcotest.(check bool) "a zero score is accepted" true
     (Svi.accepts_candidate ok ~relative_rmse:0.0);
   (* THE SHAPE BOUNDS, for FINITE violations — which nothing pinned. Every `b`
      and `sigma` row below is non-finite, so `b > 0.0` and `sigma > 0.0` could
-     be deleted, or weakened to `>= 0.0`, and this test stayed green. Two legs
-     named it, and the consequence is the failure mode the whole PR is about:
+     be deleted, or weakened to `>= 0.0`, and this test stayed green. The
+     consequence is the failure mode the whole PR is about:
      with b < 0 or sigma < 0 the total variance goes negative for some k, and
      the IV conversion `sqrt w` yields NaN at those points — reached with
      perfectly finite inputs. *)
@@ -232,7 +235,7 @@ let test_the_gate_fails_closed_on_a_non_finite_candidate () =
     ; ({ ok with b = Float.infinity }, "infinite b")
       (* sigma's infinity twin: `infinity > 0.0` is true, so `is_finite p.sigma`
          is load-bearing exactly as `is_finite p.b` is. An earlier revision
-         pinned only the b half — one leg named the asymmetry. *)
+         pinned only the b half. *)
     ; ({ ok with sigma = Float.infinity }, "infinite sigma")
       (* `a` and `m` were unconstrained entirely: a NaN in either passed the
          gate and makes the surface NaN at every point. *)
@@ -242,7 +245,7 @@ let test_the_gate_fails_closed_on_a_non_finite_candidate () =
       (* m's infinity twin, and the negative infinities for both. With only the
          NaN row, `is_finite p.m` -> `not (Float.is_nan p.m)` survived: nothing
          else in the gate mentions `m`, so a NaN row pins the conjunct's
-         EXISTENCE but not that it refuses infinities. Four legs named it — the
+         EXISTENCE but not that it refuses infinities — the
          same asymmetry the sigma twin above fixed, recreated one row short. *)
     ; ({ ok with m = Float.infinity }, "infinite m")
     ; ({ ok with a = Float.neg_infinity }, "negative-infinite a")
@@ -253,7 +256,9 @@ let test_the_gate_fails_closed_on_a_non_finite_candidate () =
         (Printf.sprintf "a non-finite %s is refused" label)
         false
         (Svi.accepts_candidate bad ~relative_rmse:0.05));
-  (* The |rho| = 1 boundary, which `< 1.0` rejects and `<= 1.0` would not. *)
+  (* The |rho| = 1 boundary, which `< 1.0` rejects and `<= 1.0` would not.
+     Both signs, because the NEGATIVE one is the only row that kills dropping
+     the `Float.abs`: `-1.0 < 1.0` is true, so the mutant accepts it. *)
   List.iter [ 1.0; -1.0 ] ~f:(fun rho ->
     Alcotest.(check bool)
       (Printf.sprintf "rho = %.1f is degenerate and refused" rho)

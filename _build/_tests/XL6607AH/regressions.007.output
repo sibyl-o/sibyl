@@ -1,0 +1,14 @@
+[33mASSERT[0m achieved >= attainable minimum
+[33mASSERT[0m achieved 0.1400 below the bar
+[33mASSERT[0m best attainable 14% relative RMSE is accepted
+[33mASSERT[0m achieved >= attainable minimum
+[33mASSERT[0m best attainable 16% relative RMSE is rejected
+[31mFAIL[0m best attainable 16% relative RMSE is rejected
+
+   Expected: `[32mtrue[0m'
+   Received: `[31mfalse[0m'
+
+Raised at Alcotest_engine__Test.check in file "src/alcotest-engine/test.ml", lines 216-226, characters 4-19
+Called from Alcotest_engine__Core.Make.protect_test.(fun) in file "src/alcotest-engine/core.ml", line 186, characters 17-23
+Called from Alcotest_engine__Monad.Identity.catch in file "src/alcotest-engine/monad.ml", line 24, characters 31-35
+

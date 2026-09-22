@@ -1,0 +1,18 @@
+[33mASSERT[0m a clean candidate is accepted
+[33mASSERT[0m a NaN score is refused
+[33mASSERT[0m an infinite score is refused
+[33mASSERT[0m a non-finite b is refused
+[33mASSERT[0m a non-finite rho is refused
+[33mASSERT[0m a non-finite sigma is refused
+[33mASSERT[0m a non-finite infinite b is refused
+[1mFile "src/list0.ml", line 66, character 4:
+[0m[31mFAIL[0m a non-finite infinite b is refused
+
+   Expected: `[32mfalse[0m'
+   Received: `[31mtrue[0m'
+
+Raised at Alcotest_engine__Test.check in file "src/alcotest-engine/test.ml", lines 216-226, characters 4-19
+Called from Base__List0.iter in file "src/list0.ml", line 66, characters 4-7
+Called from Alcotest_engine__Core.Make.protect_test.(fun) in file "src/alcotest-engine/core.ml", line 186, characters 17-23
+Called from Alcotest_engine__Monad.Identity.catch in file "src/alcotest-engine/monad.ml", line 24, characters 31-35
+

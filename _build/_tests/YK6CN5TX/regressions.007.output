@@ -1,0 +1,5 @@
+[33mASSERT[0m achieved >= attainable minimum
+[33mASSERT[0m achieved 0.1400 below the bar
+[33mASSERT[0m best attainable 14% relative RMSE is accepted
+[33mASSERT[0m achieved >= attainable minimum
+[33mASSERT[0m best attainable 16% relative RMSE is rejected

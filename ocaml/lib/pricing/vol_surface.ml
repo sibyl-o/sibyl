@@ -163,58 +163,44 @@ let fit_candidate (points : vol_point list) ~(spot : float)
     result sailed through all three shape constraints AND the threshold, and
     [not (Float.is_finite relative_rmse)] was the only thing between a diverged
     optimizer and an accepted surface. Deleting that one disjunct made the gate
-    fail OPEN; measured, it left all thirteen tests green. A review leg named it.
+    fail OPEN; measured, it left all thirteen tests green.
 
     Written as a conjunction of the conditions that must HOLD, the same values
     fail closed by construction: NaN and +inf both fail [<= max_relative_rmse],
     and NaN fails [> 0.0]. Fail-open becomes fail-closed without relying on a
     reader noticing NaN semantics.
 
-    WHICH FINITENESS CHECKS ARE LOAD-BEARING, corrected. An earlier version of
-    this comment got it wrong in both directions and reviewers caught both:
+    WHICH FINITENESS CHECKS ARE LOAD-BEARING. Four of the six. That count has
+    been wrong every time this paragraph was rewritten, so check it against the
+    conjuncts below rather than trusting the numeral:
 
-    - [relative_rmse]: called belt-and-braces. It is NOT. [nan <= 0.15] and
-      [+inf <= 0.15] are both false, so the bound does kill those — but
-      [-inf <= 0.15] is TRUE, and [Float.is_finite] is the only thing that
-      refuses it. "Removing it keeps the suite green" was a measurement of the
-      TESTS, not a proof of redundancy; no test drives a negative score. An RMSE
-      is a square root and should never be negative, but that is an invariant of
-      [fit_candidate], not of this predicate.
-    - [p.rho]: called load-bearing because "[< 1.0] admits infinities". False
-      for the expression actually written: [Float.abs] makes both infinities
-      [+inf], and [+inf < 1.0] is false, as is [abs nan < 1.0]. This call is
-      genuinely redundant. Kept for symmetry with b and sigma, and so a future
-      rewrite of the [abs] conjunct cannot quietly open a hole.
+    - [is_finite p.a] and [is_finite p.m] carry MORE weight than anything else
+      here. [a] and [m] have no shape bound at all — in SVI they are
+      unconstrained reals, [a] a vertical shift and [m] a horizontal one — so
+      these two calls are the ONLY constraint on them, and they refuse NaN and
+      both infinities. A NaN [a] makes the surface NaN at every point. The
+      argument that this is unreachable (a NaN [a] poisons the RMSE, which then
+      fails the bound) applies equally to [b], [rho] and [sigma], which are
+      checked anyway.
+    - [is_finite p.b] and [is_finite p.sigma] are load-bearing for +inf ONLY:
+      [Float.(infinity > 0.0)] is true, while NaN and -inf already die on
+      [> 0.0].
+    - [is_finite p.rho] and [is_finite relative_rmse] are load-bearing for
+      NOTHING. [Float.abs] maps both infinities to [+inf] and NaN to NaN, and
+      [+inf < 1.0] and [abs nan < 1.0] are both false; the score is bounded on
+      BOTH sides, so NaN dies on both bounds, +inf on the upper and -inf on the
+      lower. They are redundant-but-retained, so that a future rewrite of the
+      conjunct covering each cannot quietly open a hole. That redundancy is
+      measured rather than argued: deleting either one leaves
+      [test_surface_math_audit] green, and those two are the only deletions in
+      this predicate that survive it.
 
-    Load-bearing, precisely — FIVE, not three. This list has now been wrong
-    three times and five reviewers corrected it: [is_finite p.a] and
-    [is_finite p.m] carry MORE weight than any other conjunct here, because [a]
-    and [m] have no shape bound at all, so those calls are the only constraint
-    on them and they refuse NaN and both infinities. [is_finite p.b] and
-    [is_finite p.sigma] are load-bearing for +inf ONLY (NaN and -inf already die
-    on [> 0.0], since [Float.(infinity > 0.0)] is true while the other two
-    comparisons are false). [is_finite relative_rmse] is load-bearing for
-    nothing now — see the two-sided bound below — and joins [is_finite p.rho]
-    as redundant-but-retained, so that a future rewrite of the conjunct
-    covering it cannot quietly open a hole.
-
-    A FINITE NEGATIVE SCORE is refused too, by [relative_rmse >= 0.0]. Four
-    reviewers named the inconsistency and were right: an earlier version
-    refused -inf (via [is_finite]) while ACCEPTING -1.0, and defended that by
-    saying a non-negative RMSE "is an invariant of [fit_candidate], not of this
-    predicate" — which is verbatim the argument this docstring rejects two
-    paragraphs down for [a] and [m]. A gate that declines to trust its producer
-    cannot trust it selectively. With both bounds present every non-finite
-    score dies on one of them: NaN on both, +inf on the upper, -inf on the
-    lower.
-
-    [a] and [m] are checked too, which they were not. They are unconstrained
-    reals in SVI — [a] is a vertical shift, [m] a horizontal one — so there is
-    no shape bound to catch a NaN in them, and a NaN [a] makes the surface NaN
-    at every point. The argument that it is unreachable (a NaN [a] poisons the
-    RMSE, which then fails the bound) applies equally to [b], [rho] and [sigma],
-    which are checked anyway. Three legs pointed out the exemption contradicted
-    this function's own fail-closed thesis. *)
+    A FINITE NEGATIVE SCORE is refused by [relative_rmse >= 0.0]. An earlier
+    version refused -inf (via [is_finite]) while ACCEPTING -1.0, and defended
+    that by saying a non-negative RMSE "is an invariant of [fit_candidate], not
+    of this predicate" — which is verbatim the argument this docstring rejects
+    for [a] and [m]. A gate that declines to trust its producer cannot trust it
+    selectively. *)
 let accepts_candidate (p : params) ~(relative_rmse : float) : bool =
   Float.is_finite relative_rmse
   && Float.is_finite p.a

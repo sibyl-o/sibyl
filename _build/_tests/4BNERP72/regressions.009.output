@@ -1,0 +1,16 @@
+[33mASSERT[0m a clean candidate is accepted
+[33mASSERT[0m a NaN score is refused
+[33mASSERT[0m an infinite score is refused
+[33mASSERT[0m a negative-infinite score is refused
+[33mASSERT[0m a score exactly at the bar is accepted
+[33mASSERT[0m a score a hair over the bar is refused
+[33mASSERT[0m a non-finite b is refused
+[33mASSERT[0m a non-finite rho is refused
+[33mASSERT[0m a non-finite sigma is refused
+[33mASSERT[0m a non-finite infinite b is refused
+[33mASSERT[0m a non-finite infinite sigma is refused
+[33mASSERT[0m a non-finite a is refused
+[33mASSERT[0m a non-finite m is refused
+[33mASSERT[0m a non-finite infinite a is refused
+[33mASSERT[0m rho = 1.0 is degenerate and refused
+[33mASSERT[0m rho = -1.0 is degenerate and refused

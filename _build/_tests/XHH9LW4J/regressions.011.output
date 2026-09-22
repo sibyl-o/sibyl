@@ -1,0 +1,10 @@
+[33mASSERT[0m AUDIT0: sign(zscore) = sign(market_iv - fitted_iv)
+[33mASSERT[0m AUDIT1: sign(zscore) = sign(market_iv - fitted_iv)
+[33mASSERT[0m AUDIT2: sign(zscore) = sign(market_iv - fitted_iv)
+[33mASSERT[0m AUDIT3: sign(zscore) = sign(market_iv - fitted_iv)
+[33mASSERT[0m AUDIT4: sign(zscore) = sign(market_iv - fitted_iv)
+[33mASSERT[0m AUDIT5: sign(zscore) = sign(market_iv - fitted_iv)
+[33mASSERT[0m AUDIT6: sign(zscore) = sign(market_iv - fitted_iv)
+[33mASSERT[0m fixture has both rich and cheap contracts
+[33mASSERT[0m highest-IV contract is rich (z > 0)
+[33mASSERT[0m lowest-IV contract is cheap (z < 0)

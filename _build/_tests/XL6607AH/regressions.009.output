@@ -1,0 +1,17 @@
+[33mASSERT[0m a clean candidate is accepted
+[33mASSERT[0m a NaN score is refused
+[33mASSERT[0m an infinite score is refused
+[33mASSERT[0m a negative-infinite score is refused
+[33mASSERT[0m a score exactly at the bar is accepted
+[33mASSERT[0m a score a hair over the bar is refused
+[1mFile "test/test_surface_math_audit.ml", line 186, character 2:
+[0m[31mFAIL[0m a score a hair over the bar is refused
+
+   Expected: `[32mfalse[0m'
+   Received: `[31mtrue[0m'
+
+Raised at Alcotest_engine__Test.check in file "src/alcotest-engine/test.ml", lines 216-226, characters 4-19
+Called from Dune__exe__Test_surface_math_audit.test_the_gate_fails_closed_on_a_non_finite_ca in file "test/test_surface_math_audit.ml", lines 186-187, characters 2-77
+Called from Alcotest_engine__Core.Make.protect_test.(fun) in file "src/alcotest-engine/core.ml", line 186, characters 17-23
+Called from Alcotest_engine__Monad.Identity.catch in file "src/alcotest-engine/monad.ml", line 24, characters 31-35
+
