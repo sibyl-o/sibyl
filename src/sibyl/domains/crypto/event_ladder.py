@@ -46,12 +46,24 @@ TELESCOPING that makes the sum 1, not PAVA::
 
     (1 − S(b₀)) + Σᵢ (S(bᵢ) − S(bᵢ₊₁)) + S(b_m) = 1
 
-and that identity holds for ANY boundary values whatsoever — monotone or not,
-clamped or not — because every interior term appears once with each sign. PAVA's
-job is to stop a band coming out NEGATIVE; it never moves the total. The
-practical consequence is the useful one: **a mass defect can only come from the
-market set, never from the model.** That is what makes the two diagnostics
-independent, and it is a stronger statement than the one it replaces.
+and that identity holds for ANY boundary values whatsoever — monotone or not —
+because every interior term appears once with each sign. PAVA's job is to stop a
+band coming out NEGATIVE; it never moves the total.
+
+The practical consequence, stated with the qualification it needs: **a mass
+defect can only come from the market set, never from the model — PROVIDED every
+band is a difference of per-boundary survival values.** An earlier version said
+this unqualified and four reviewers independently supplied the counterexample.
+The telescoping absorbs a clamp applied to the SURVIVAL, because clamped
+S-values still telescope; it does not absorb a clamp applied to the BAND masses
+after differencing. A survival that escapes [0, 1] can produce a band above 1,
+and clipping that band breaks the cancellation — the model would then move the
+total. Today it cannot: the only clip here is `max(0.0, min(1.0, p))` and it is
+a no-op, because PAVA leaves the curve non-increasing so `pa[floor] >= pa[cap]`
+and every band is already in [0, 1] (measured across complete partitions at ATM,
+deep-OTM and deep-ITM: deviation 0.000e+00). The qualification is therefore a
+constraint on future edits, not a live hole: keep the bound on the curve, not on
+the bands.
 
 WHAT Σp ≈ 1 DOES NOT PROVE. It is necessary, not sufficient. Two overlapping
 tails under a flat-0.5 survival sum to exactly 1.0 and this check stays quiet on
@@ -90,6 +102,15 @@ _P_MAX = 1.0 - 1e-4
 # check: test_the_tolerance_is_numerical_not_policy fails if it is widened to
 # 1e-3, test_the_tolerance_is_pinned_from_BELOW_too fails if it is narrowed.
 # Measured before those existed, 1e-13 left the entire suite green.
+#
+# The window those two leave is [5e-7, 2e-6), measured rather than asserted, and
+# the endpoints are not symmetric — an earlier comment wrote it as the open
+# interval (5e-7, 2e-6) and was wrong at the bottom. The quiet case's realised
+# defect is 4.999999999588667e-07, so `dev > 5e-7` is false and MASS_TOL = 5e-7
+# SURVIVES; the firing case's is 1.999999999946489e-06, so `dev > 2e-6` is false
+# and MASS_TOL = 2e-6 does NOT. One reviewer got the lower endpoint right and
+# another got the upper one wrong in the same round; both were settled by
+# running it. A factor-of-four window is what a two-sided bracket buys.
 #
 # `>` rather than `>=` below is not pinned and cannot be: reaching
 # |Σp − 1| == MASS_TOL exactly needs a float x with |x − 1.0| == 1e-6 exactly,
