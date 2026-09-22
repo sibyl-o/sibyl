@@ -1,4 +1,0 @@
-[33mASSERT[0m BTC call price > 0
-[33mASSERT[0m BTC call price < spot
-[33mASSERT[0m BTC call delta < 0.5
-[33mASSERT[0m BTC call delta > 0
