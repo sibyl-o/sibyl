@@ -514,8 +514,14 @@ class TailRiskEstimator:
             # same two quantities (`isfinite(shape) and isfinite(scale) and
             # scale > 0`). Refusing here is also what makes the gate's labels
             # true, rather than merely lucky.
+            # The message names the SHAPE too, now that the guard rejects on it.
+            # Without it a NaN-shape refusal printed three healthy-looking
+            # parameters and omitted the culprit — the same mislabelling this
+            # guard exists to stop, one layer out, and invisible to the tests
+            # because they match only the prefix. Two reviewers named it.
             raise TailFitInvariantError(
-                f"POT fit invariant violated: n_exceed={k}, n_total={n}, scale={sigma!r}"
+                f"POT fit invariant violated: n_exceed={k}, n_total={n}, "
+                f"scale={sigma!r}, shape={xi!r}"
             )
 
         # Peaks-over-threshold: P(X > x) = (k/n) * S_u(x) for x > u, where S_u is
