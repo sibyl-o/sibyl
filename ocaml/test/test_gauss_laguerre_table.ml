@@ -360,47 +360,75 @@ let test_moment_identity () =
      survived anyway — a second reference to the thing under test tracks
      nothing, which is the fifth time that exact shape has appeared in this
      file's history. *)
-  let scanned = nodes in
-  (* `node_scale_floor` is not a calibrated constant like the bound above; its
-     only job is to SEPARATE the nodes from any other array in scope, which it
-     can do anywhere in (max weight, max node) = (0.109, 111.75). So it is
-     pinned as exactly that — from below against the weights, from above
-     against the nodes — rather than left as one more magic number in a file
-     whose whole history is magic numbers pinned by nothing.
+  (* ONE REDUCTION feeds both bounds. The previous version bound `scanned` once
+     and then read it TWICE — a fold for the lower check and an `Array.iteri`
+     for the upper — so the binding was shared and the USE SITES were not.
+     Measured: pointing only the `iteri` at `weights` survived, as did pointing
+     it at `[||]`, and so did seeding the fold with `+infinity`. That is the
+     same "a second reference tracks nothing" defect this comment used to
+     narrate, inside the fix for the previous instance of it. Three reviewers
+     named it.
 
-     Measured why both sides are needed: with only the upper check,
-     `node_scale_floor -> 0.0` survives, and TOGETHER with `scanned -> weights`
-     it survives too, reopening the hole the floor was added to close. The
-     lower check makes the floor's own value load-bearing: every weight must
-     fall under it. *)
+     Checking the maximum IS checking every node — if the largest is under the
+     bound, all of them are — so one fold suffices and the per-node loop moves
+     to the failure path, where it only names the offending index. A trailing
+     `failf` after that loop keeps the failure unconditional, so neutering the
+     loop's operand cannot turn a detected violation back into a pass.
+
+     The second-largest comes out of the same fold because the scale floor
+     needs it: see below. *)
+  let scanned = nodes in
+  let largest_node, second_largest_node =
+    Array.fold_left
+      (fun (m1, m2) x ->
+        if Float.compare x m1 > 0 then (x, m1)
+        else if Float.compare x m2 > 0 then (m1, x)
+        else (m1, m2))
+      (Float.neg_infinity, Float.neg_infinity)
+      scanned
+  in
+  (* `node_scale_floor` is not calibrated like the bound above; its job is to
+     catch a fold pointed at the wrong array or a truncated one, by magnitude.
+     Its valid window is therefore (second largest, largest] = (98.8295,
+     111.7514], and it is pinned to exactly that from BOTH sides rather than
+     left as one more magic number in a file whose history is magic numbers
+     pinned by nothing.
+
+     Measured why both sides are needed. With only the upper side,
+     `node_scale_floor -> 0.0` survived, and together with a fold over
+     `weights` it survived too, reopening the hole the floor was added to
+     close. With only a weights-based lower pin, `-> 98.5` survived and took
+     `Array.sub nodes 0 31` with it — dropping the largest node leaves a max of
+     98.8295, which clears 98.5. Separating the top TWO values pins the window
+     exactly and needs nothing but the nodes themselves. *)
   let node_scale_floor = 100.0 in
-  let largest_weight = Array.fold_left Float.max Float.neg_infinity weights in
-  if Float.compare largest_weight node_scale_floor >= 0 then
+  if
+    not
+      (Float.compare second_largest_node node_scale_floor < 0
+      && Float.compare node_scale_floor largest_node <= 0)
+  then
     Alcotest.failf
-      "the node-scale floor %.1f does not separate the nodes from the weights — the \
-       largest weight is %.6g, at or above it. The floor exists so that a loop \
-       pointed at the wrong array is caught by magnitude; a floor the weights clear \
-       catches nothing."
-      node_scale_floor largest_weight;
-  let largest_node = Array.fold_left Float.max Float.neg_infinity scanned in
-  if Float.compare largest_node node_scale_floor < 0 then
+      "the node-scale floor %.1f does not separate the largest scanned value \
+       (%.6f) from the next one down (%.6f). The floor exists so that a fold \
+       pointed at the wrong array, or at a truncated one, is caught by \
+       magnitude; a floor outside (second largest, largest] catches neither."
+      node_scale_floor largest_node second_largest_node;
+  if Float.compare largest_node largest_node_bound >= 0 then begin
+    Array.iteri
+      (fun i x ->
+        if Float.compare x largest_node_bound >= 0 then
+          Alcotest.failf
+            "node %d is %.6f, at or beyond the largest-node bound %.1f. The 32-point \
+             rule's largest node is 111.7514; a node past this bound is the far-tail \
+             pad signature of a rule for the wrong n (see the docstring). If a \
+             legitimate table refinement really moved a node out here, re-derive the \
+             bound against the floor-crossing at x = 136.22 rather than widening it."
+            i x largest_node_bound)
+      scanned;
     Alcotest.failf
-      "the largest value scanned for the node bound is %.6f, under the node-scale \
-       floor of %.1f and nowhere near the 32-point rule's largest node of 111.7514. \
-       This loop is reading the wrong array — weights, or a subrange — so its upper \
-       bound is excluding nothing."
-      largest_node node_scale_floor;
-  Array.iteri
-    (fun i x ->
-      if Float.compare x largest_node_bound >= 0 then
-        Alcotest.failf
-          "node %d is %.6f, at or beyond the largest-node bound %.1f. The 32-point \
-           rule's largest node is 111.7514; a node past this bound is the far-tail pad \
-           signature of a rule for the wrong n (see the docstring). If a legitimate \
-           table refinement really moved a node out here, re-derive the bound against \
-           the floor-crossing at x = 136.22 rather than widening it."
-          i x largest_node_bound)
-    scanned;
+      "the largest scanned value %.6f is at or beyond the largest-node bound %.1f."
+      largest_node largest_node_bound
+  end;
   let factorial = ref 1.0 in
   for m = 0 to 63 do
     if m > 0 then factorial := !factorial *. float_of_int m;
