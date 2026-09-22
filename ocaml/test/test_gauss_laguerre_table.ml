@@ -55,22 +55,27 @@
     reviewer constructed exactly that and was right. (Even for in-range padding
     the stated margin was wrong: 0.1 / 2.5e-12 is ~10.6 orders, not five.)
 
-    WHAT THIS MEANS FOR THE REFUSAL. The floor closes IN-RANGE padding and
-    nothing further; wrong-n with a far-tail pad is not excluded by anything in
-    this file. The honest position is therefore narrower than either previous
-    version: no test here rules out a correct rule for the wrong n plus a
-    far-tail pad. It is not a shape a transcription check would catch either —
-    a transcription check compares against a specific table and would reject
-    any wrong-n rule, padded or not, so on THIS point the transcription check
-    is strictly stronger and the refusal is weaker than advertised.
+    WHAT THIS MEANT FOR THE REFUSAL, AND WHAT CLOSED IT. The floor closes
+    IN-RANGE padding and nothing further, so for two revisions nothing in this
+    file excluded a correct rule for the wrong n plus a far-tail pad — and on
+    that one point a transcription check IS strictly stronger, since it
+    compares against specific digits and rejects any wrong-n rule, padded or
+    not. That was a real gap, not a rhetorical one.
 
-    The refusal still stands, for a reason that does not depend on the floor:
-    a transcription test asserts you copied somebody else's digits, which is
-    what the parent PR did correctly and still shipped a broken table, because
-    the source formatting underflowed. The property tests catch that class; a
-    transcription test catches the wrong-n class. Closing wrong-n properly
-    wants a largest-node bound or a w*exp(x) ceiling, which is a follow-up and
-    is named here rather than implied to be done. *)
+    It is now closed, by the largest-node bound in [test_moment_identity]: the
+    pad has to sit past x ~ 136 to clear the floor, and the real table's
+    largest node is 111.7514, so a bound at 125.0 separates them. Note what
+    does NOT work, because an earlier draft of this note proposed it: a
+    w*exp(x) CEILING cannot close this. Any pad that clears the floor can set
+    w*exp(x) = 0.1 exactly, so a ceiling above 0.1 excludes no feasible pad and
+    one below 0.1 contradicts the floor.
+
+    So the refusal now stands on its own merits rather than on an unclosed
+    hole. A transcription test asserts you copied somebody else's digits, which
+    is exactly what the parent PR did correctly while still shipping a broken
+    table, because the source formatting had underflowed. The property tests
+    catch that class; the node bound catches the wrong-n class; between them
+    there is nothing a transcription test would add. *)
 
 let nodes = Sibyl_pricing.Heston.gl_nodes
 let weights = Sibyl_pricing.Heston.gl_weights
@@ -129,6 +134,39 @@ let moment_scan ~nodes ~weights =
 let test_moment_identity () =
   Alcotest.(check int) "one weight per node" (Array.length nodes) (Array.length weights);
   Alcotest.(check int) "thirty-two nodes" 32 (Array.length nodes);
+  (* THE LARGEST-NODE BOUND, which closes the wrong-n hole the docstring
+     describes. A correct 31-node rule padded with a far-tail pair at x ~ 150,
+     w ~ 1e-63 satisfies the length pin, every moment band, the ordering check
+     and the w*exp(x) floor — so none of those exclude a rule for the wrong n.
+     A bound on the largest node does, because the pad has to sit far out to
+     keep its moment-63 contribution inside the band while still clearing the
+     floor.
+
+     125.0 is calibrated, not guessed, and the calibration is the whole
+     difficulty. Measured: this table's largest node is 111.7514, and the
+     allowed w*exp(x) for a pad crosses the 0.1 floor at x ~ 136.5. So the
+     bound must sit strictly between those two, and 125.0 leaves 13.2 of
+     headroom above the real table while still excluding every pad that can
+     clear the floor. Three reviewers independently warned that `x_max < 100` —
+     which two others proposed as the one-line fix — would REJECT THE CORRECT
+     TABLE; measuring rather than guessing is the only reason this assertion is
+     not a build break.
+
+     A w*exp(x) CEILING cannot substitute for this, which an earlier draft of
+     the follow-up note got wrong: any pad that clears the floor can set
+     w*exp(x) = 0.1 exactly, so a ceiling above 0.1 excludes no feasible pad
+     and a ceiling below 0.1 contradicts the floor. Only the node bound works. *)
+  Array.iteri
+    (fun i x ->
+      if Float.compare x 125.0 >= 0 then
+        Alcotest.failf
+          "node %d is %.6f, at or beyond the largest-node bound 125.0. The 32-point \
+           rule's largest node is 111.7514; a node past this bound is the far-tail pad \
+           signature of a rule for the wrong n (see the docstring). If a legitimate \
+           table refinement really moved a node out here, re-derive the bound against \
+           the floor-crossing at x ~ 136.5 rather than widening it."
+          i x)
+    nodes;
   let factorial = ref 1.0 in
   for m = 0 to 63 do
     if m > 0 then factorial := !factorial *. float_of_int m;
@@ -209,17 +247,26 @@ let test_the_moment_sweep_catches_the_defect_that_shipped () =
      These constants are measured worsts plus ~9x, so their value carries the
      reason and an exact pin is right: changing a tier should force the person
      changing it to re-measure and update this line, which is the prompt the
-     band comment asks for. One reviewer proposed exactly this. *)
+     band comment asks for. One reviewer proposed exactly this.
+
+     ALL SIXTY-FOUR values, not six samples. Six pinned the two boundaries and
+     the three tier values, and three reviewers independently named what six
+     cannot see: a carve-out for a single unsampled m, e.g.
+     `if m = 40 then 1e-12 else ...`, widens that band 20x and every test stays
+     green — 58 of the 64 band values were unobserved. Restating the whole
+     function as data costs one line and removes the class rather than the
+     instance. *)
   List.iter
     (fun (m, expected) ->
       let got = band_for m in
       if Float.compare got expected <> 0 then
         Alcotest.failf
           "band_for %d is %.1e, expected %.1e. The tiers are measured worsts plus \
-           ~9x headroom; if you are moving one, re-measure it and update this list \
-           in the same commit."
+           ~9x headroom; if you are moving one, re-measure it and update the spec in \
+           this test in the same commit."
           m got expected)
-    [ (0, 2e-14); (20, 2e-14); (21, 5e-14); (55, 5e-14); (56, 1e-13); (63, 1e-13) ];
+    (List.init 64 (fun m ->
+         (m, if m <= 20 then 2e-14 else if m <= 55 then 5e-14 else 1e-13)));
   let low_tier_nodes = Array.copy nodes in
   low_tier_nodes.(0) <- nodes.(0) +. 5e-13;
   let low_worst, low_m, low_exceeded = moment_scan ~nodes:low_tier_nodes ~weights in
@@ -229,6 +276,22 @@ let test_the_moment_sweep_catches_the_defect_that_shipped () =
        m=%d and was NOT caught. That defect is under a flat 1e-13 band and over \
        the 2e-14 low tier, so this failing means the low tier was widened — the \
        exact slack this PR narrowed."
+      low_worst low_m;
+  (* And the canary must land in its intended WINDOW, not merely somewhere over
+     some band. `not low_exceeded` alone is satisfied by any perturbation large
+     enough to trip anything, so `5e-13 -> 1e-10` survived it — four reviewers
+     named that, each with a different multiplier — and the canary silently
+     stops discriminating the low tier from the flat band it was written to
+     distinguish. Measured: w0 = 0.10921834, so w0 * 5e-13 = 5.4609e-14 at
+     m=1, plus the clean table's own constructive m=1 error of ~1.8e-15, giving
+     the 5.643e-14 the comment above quotes. Both bounds asserted, so the
+     perturbation cannot drift out of the pocket in either direction. *)
+  if Float.compare low_worst 2e-14 <= 0 || Float.compare low_worst 1e-13 >= 0 then
+    Alcotest.failf
+      "the low-tier canary produced %.3e at m=%d, outside its intended window \
+       (2e-14, 1e-13). It has to exceed the low tier and sit UNDER a flat 1e-13, \
+       or it no longer distinguishes the two. Re-size the shift; do not widen \
+       this window."
       low_worst low_m
 
 (* The tripwire for the defect that actually shipped. A weight of exactly 0.0
