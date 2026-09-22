@@ -1,7 +1,0 @@
-[33mASSERT[0m a clean candidate is accepted
-[33mASSERT[0m a NaN score is refused
-[33mASSERT[0m an infinite score is refused
-[33mASSERT[0m a non-finite b is refused
-[33mASSERT[0m a non-finite rho is refused
-[33mASSERT[0m a non-finite sigma is refused
-[33mASSERT[0m a non-finite infinite b is refused

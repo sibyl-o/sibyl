@@ -5,6 +5,9 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+# dune's ROOT output tree — `build/` above does not match it (leading
+# underscore); ocaml/.gitignore only covers ocaml/_build/.
+_build/
 .venv
 .env
 .mcp.json
