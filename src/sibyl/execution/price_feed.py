@@ -430,8 +430,17 @@ class PaperPriceFeed:
         # the same ladder posts the same 99 + 41x1 = 140c, which
         # `test_one_second_before_close_the_ladder_still_posts` pins on
         # purpose. The ETH book an hour out sums to 136c for the same reason.
-        # Refusing at tte <= 0 removes a wrong settlement source; closing the
-        # over-round is a separate change to the posting clamp.
+        # Refusing at tte <= 0 removes a wrong settlement source; it does not
+        # touch that arithmetic.
+        #
+        # And closing the over-round is NOT a change to the clamp, which an
+        # earlier draft of this sentence promised: 0c is not a legal venue
+        # quote, so the floor cannot simply be relaxed, and the 99 ceiling
+        # leaves a 1c under-round of its own even if it were. A per-rung clamp
+        # bounded to [1, 99] cannot make a 42-rung book sum to 100 at all. The
+        # fix is in which rungs get POSTED (skip a rung whose probability
+        # rounds below the tick) or in normalising the book as a whole — both
+        # book-level decisions, neither expressible in `_post_cents`.
         if tte_days <= 0.0:
             logger.debug(
                 "Price feed posts nothing for %s: at or past close_time — settlement is "
@@ -441,7 +450,25 @@ class PaperPriceFeed:
             return
         tte = tte_days / 365.25
 
-        vol = _DEFAULT_VOL.get(asset, 0.65)
+        # The default is BTC's entry BY REFERENCE, not a copy of its literal.
+        # `_DEFAULT_VOL.get(asset, 0.65)` duplicated the constant, and a
+        # duplicate can drift: four reviewers independently found that mutating
+        # the call-site literal to 0.66 or 0.67 survived the whole suite,
+        # because a digital's vol sensitivity here is ~0.33c per 0.01 of vol —
+        # below the half-cent resolution of the posting tick, so NO single-rung
+        # exact-cents assertion can separate adjacent vols. Rather than chase
+        # that with a knife-edge fixture, encode the claim: an asset absent
+        # from the table prices at BTC's vol because it READS BTC's vol.
+        #
+        # Precisely what that buys, measured rather than asserted: the table
+        # and the default can no longer DISAGREE, so `_DEFAULT_VOL["BTC"]`
+        # moving to 0.66 now goes red (3 tests). What it does not buy is
+        # immunity to someone writing a literal back — `.get(asset, 0.66)`
+        # still passes, because the ~0.33c sensitivity is a property of the
+        # instrument, not of this line. That mutation is now a visible
+        # de-duplication regression rather than a silent divergence, which is
+        # the most this line can be made to guarantee.
+        vol = _DEFAULT_VOL.get(asset, _DEFAULT_VOL["BTC"])
 
         # Price the event the venue settles. contract_type is the venue's own
         # strike_type as mapped by CryptoContractParser.parse_from_market, the
@@ -513,8 +540,10 @@ class PaperPriceFeed:
                 # three types above or None, so a fourth arriving here is a
                 # defect signal, not a runtime condition — and its symptom is
                 # that crypto pricing goes dark, where the empty book is the
-                # only other evidence. Fires once per type, so the level costs
-                # one line per regression, not one per rung per cycle.
+                # only other evidence. The dedupe bounds this at one line per
+                # type per FEED (see `__init__`), so a 42-rung ladder is one
+                # line, not 42 — but N paper books hitting the same parser
+                # regression are N lines, deliberately.
                 logger.error(
                     "Price feed posts nothing for %s: contract_type %r names no settlement "
                     "event this feed prices (price_above / price_below / price_between) — "

@@ -1156,8 +1156,10 @@ class TestLadderPartition:
         # `test_the_expired_ladder_posts_no_book` used to justify the refusal by
         # this number; it cannot, because the number is right here, one second
         # earlier, on the path this PR keeps. 1c floor x 41 losers + 99.
-        assert sum(posted.values()) == 140
-        assert sum(posted.values()) > 100, "a 42-rung partition pays 100"
+        assert sum(posted.values()) == 140, (
+            "a 42-rung partition pays 100; this book posts the 1c floor on 41 "
+            "certain losers plus 99 on the winner"
+        )
 
 
 class TestExpiryBoundary:
@@ -1293,16 +1295,27 @@ class TestVolByAsset:
     def test_the_default_is_btcs_vol_and_the_table_holds_both_assets(self):
         """The FALLBACK, which no ladder can reach.
 
-        `vol = _DEFAULT_VOL.get(asset, 0.65)` has three parts and the tests
-        above only exercise two: BTC and ETH are both keys, so the default arm
-        is never taken and `.get(asset, 0.65) -> .get(asset, 0.99)` survives
-        the entire file (measured 2026-09-21). An asset absent from the table
-        must price at BTC's vol, not at an arbitrary constant, because that is
-        what the call site claims. Asserted against the table itself so adding
-        a third asset cannot silently change what an unknown one gets.
+        `vol = _DEFAULT_VOL.get(asset, _DEFAULT_VOL["BTC"])` has three parts
+        and the ladders above exercise only two: BTC and ETH are both keys, so
+        the default arm is never taken.
+
+        This test does NOT pin the call-site literal tightly, and cannot — a
+        digital's vol sensitivity at these horizons is ~0.33c per 0.01 of vol,
+        under the tick's half-cent resolution, so an exact-cents assertion
+        cannot separate 0.65 from 0.66 (four reviewers found exactly that
+        survivor, measured 2026-09-21). The call site now reads
+        `_DEFAULT_VOL["BTC"]` instead of a copy of its value, which removes the
+        drift structurally rather than testing for it. What is left to assert
+        is the two things a reader relies on: the entries exist with the values
+        the feed's comments quote, and an unknown asset resolves to BTC's.
+
+        Membership + per-key values, not whole-table equality: a legitimate
+        third asset should not turn this red, because a red test whose fix is
+        "delete the assertion" protects nothing.
         """
-        assert _DEFAULT_VOL == {"BTC": 0.65, "ETH": 0.75}
-        assert _DEFAULT_VOL.get("DOGE", 0.65) == _DEFAULT_VOL["BTC"]
+        assert _DEFAULT_VOL["BTC"] == 0.65
+        assert _DEFAULT_VOL["ETH"] == 0.75
+        assert _DEFAULT_VOL.get("DOGE", _DEFAULT_VOL["BTC"]) == _DEFAULT_VOL["BTC"]
 
     async def test_an_asset_absent_from_the_table_prices_at_the_default(self, monkeypatch):
         """...and the fallback is reached through the feed, not just asserted.
