@@ -217,7 +217,24 @@ let test_moment_identity () =
      `floor -> 0.01` on its own SURVIVES, and should: it moves the crossing to
      131.88, still above 125.0, so the bound stays valid. The pin admits every
      bound below the crossing by design — those are equivalent, they exclude
-     the same set of tables. *)
+     the same set of tables.
+
+     LOGS HAVE THEIR OWN EDGES, and moving the hole from the top of the domain
+     to the bottom would be the same defect mirrored, so all four were run.
+     Every one dies, but only two die HERE:
+
+       bound -> 0.0     log 0 = -inf, so log_reach is +inf and this pin fires
+       bound -> -1.0    log(-1) = nan and this pin is SILENT (nan sorts below
+                        in Float.compare) — the node loop below catches it,
+                        because every real node exceeds -1.0
+       band_for -> 0.0  log 0 = -inf, so log_reach is -inf and this pin is
+                        SILENT — the moment sweep and the tier pin catch it
+       floor -> 0.0     log 0 = -inf is the TARGET, so every reach is >= it
+                        and this pin fires
+
+     Two of the four are covered by a different assertion, which is exactly the
+     kind of fact that rots: if either neighbour is ever weakened, re-run these
+     four rather than assuming the pin still spans its domain. *)
   let largest_node_bound = 125.0 in
   let fact63 =
     let f = ref 1.0 in
