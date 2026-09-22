@@ -364,14 +364,25 @@ def venue_verdicts(
       §1.0 names. Joining on ``requested_ticker`` alone would admit exactly that.
     * **Contradictions are reported, not resolved.** Two usable captures that disagree
       land in ``contradictory``; nothing here picks the newer one.
-    * **Absence is absence.** A ticker the venue has not yet ruled on is simply missing
-      from both sets. It is never defaulted to NO — "we could not decide" and "it settled
-      NO" are different facts, and collapsing them is how a scoring population fills with
-      fabricated verdicts.
+    * **Unreadable is not absent and not a disagreement.** A usable capture the venue
+      filled with something other than ``yes``/``no`` lands in ``unreadable``. The test
+      is applied HERE and not in the WHERE clause, because in SQL it would run before
+      ``array_agg`` and delete the row from a ticker that also holds a readable one —
+      which read as unanimous and settled.
+    * **Absence is absence.** A ticker the venue has not yet ruled on is missing from
+      all three sets. It is never defaulted to NO — "we could not decide" and "it
+      settled NO" are different facts, and collapsing them is how a scoring population
+      fills with fabricated verdicts.
 
-    Fail-soft, and safe in that direction: any error returns empty sets, so every caller
-    sees "no verdict yet" and settles nothing. A dead lookup can only withhold
-    settlements, never invent one.
+    **Failure is not absence either, and this is the one that bit.** An earlier revision
+    of this docstring said: "any error returns empty sets, so every caller sees 'no
+    verdict yet' and settles nothing. A dead lookup can only withhold settlements, never
+    invent one." The first sentence was accurate and the second did not follow from it.
+    A caller that treats absence as "not yet" eventually stops waiting — and then a
+    database error reads as the venue having no verdict, for a verdict that exists and
+    was merely unread. Three external reviewers found this independently. So an error
+    sets ``lookup_failed`` and leaves every set empty, and callers are expected to branch
+    on it BEFORE any timeout logic: it is a fact about us, not about the venue.
     """
     keys = [str(t) for t in dict.fromkeys(tickers) if t]
     if not keys:

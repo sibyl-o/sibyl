@@ -5865,6 +5865,15 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
     contract is PENDING, never guessed — see the PENDING paragraph below, which is
     what makes waiting free rather than a dead-letter.
 
+    The waiting itself is bounded at 24h past the target day's UTC end, because a
+    contract the venue will never rule on is not "not yet" and parking it forever
+    disarms the dead-letter guard. The one thing that must NOT start that clock is our
+    own failure to read: a lookup error sets ``lookup_failed`` and every candidate is
+    held PENDING without the window being consulted at all, since a failure says
+    nothing about these contracts — including whether we have waited long enough to
+    give up on them. Without that split, a database outage lasting three sweeps would
+    dead-letter contracts whose verdict was in Postgres the whole time.
+
     Wind contracts (KXWIND) skip — the parser does not emit a decidable type for
     them. Skipping is honest: returning the wrong outcome would poison the flywheel.
 
