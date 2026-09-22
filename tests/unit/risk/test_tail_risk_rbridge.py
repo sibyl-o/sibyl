@@ -86,6 +86,31 @@ def test_impossible_exceedance_count_from_bridge_falls_back(bad_count: int) -> N
     assert est.var(0.95) > 0.0  # and it does not refuse
 
 
+@pytest.mark.parametrize("at_bound", [True, False], ids=["n_exc==n", "n_exc==1"])
+def test_exceedance_count_at_the_bounds_is_accepted(at_bound: bool) -> None:
+    """The ACCEPT cases at the two bounds, which the reject cases cannot supply.
+
+    `test_impossible_exceedance_count_from_bridge_falls_back` only drives values
+    OUTSIDE [1, n] (0, -1, 10_000), and a reject case fails only when a bound
+    moves OUTWARD. Tightening the guard to `1 < n_exceed < len(losses)` — or to
+    `n_exceed >= 10`, which every real R payload satisfies — leaves all three of
+    them green while silently sending legitimate payloads to the scipy fallback.
+    Only a case sitting ON each bound fails when the bound moves inward.
+    """
+    returns = _heavy_tailed_returns()
+    n_losses = len([r for r in returns if r < 0])
+    count = n_losses if at_bound else 1
+
+    est = TailRiskEstimator(TailRiskConfig(min_observations=30))
+    est.fit(returns, rbridge=_FakeBridge({**_GOOD, "n_exceedances": count}))
+
+    assert est.fitted
+    assert est.shape_ci == (0.05, 0.45), "the R payload was rejected at a legal bound"
+    assert abs(est._c - 0.25) < 1e-9  # R-supplied shape drove the fit
+    assert est._n_exceed == count
+    assert est._n_total == n_losses
+
+
 def test_null_ci_still_valid_fit() -> None:
     est = TailRiskEstimator(TailRiskConfig(min_observations=30))
     result = {**_GOOD, "shape_ci_lo": None, "shape_ci_hi": None}

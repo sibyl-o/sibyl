@@ -1506,6 +1506,28 @@ class TestPOTQuantileSurvival:
         assert est._n_exceed / est._n_total < 0.05  # the regime is real, not staged
         assert est.var(0.95) == est._u
 
+    @pytest.mark.parametrize("shape", [0.2, -0.3, 0.0], ids=["xi>0", "xi<0", "xi~0"])
+    def test_at_the_threshold_exactly_both_branches_agree(self, shape: float):
+        """tail_prob == 1.0 EXACTLY: the early return and the inversion coincide.
+
+        k=1, n=2, confidence=0.5 makes `n / k * (1 - confidence)` exactly 1.0 in
+        IEEE (no rounding), which is the one input that can tell `tail_prob > 1.0`
+        from `>= 1.0`. It cannot: at 1.0 the GPD inversion gives
+        `u + (sigma/xi)*(1.0**(-xi) - 1) == u` and the exponential branch gives
+        `u - sigma*ln(1.0) == u`, both bit-exactly, for every shape.
+
+        So `> 1.0` -> `>= 1.0` is a SURVIVING mutation, and it is meant to: it is
+        an equivalence, not a gap. Recorded here because a reviewer proposed
+        `>=` as a boundary FIX, and the next reader deserves to know the two
+        forms were measured equal rather than assumed so. What this test does
+        pin is the VALUE at the boundary — if the inversion or the
+        `max(0.0, raw)` clamp below it ever made the branches diverge (a
+        negative threshold would), this goes red.
+        """
+        est = _pot_estimator(shape, scale=0.01, threshold=0.02, n_total=2, n_exceed=1)
+        assert 2 / 1 * (1.0 - 0.5) == 1.0, "the boundary input is no longer exact"
+        assert est.var(0.5) == est._u
+
     @pytest.mark.parametrize(
         ("n_total", "n_exceed", "scale"),
         [
@@ -1515,17 +1537,41 @@ class TestPOTQuantileSurvival:
             (10, 100, 0.01),
             (100, 10, 0.0),
             (100, 10, -0.01),
+            # NaN is the case a NEGATIVE-form guard cannot see: `nan <= 0.0` is
+            # False, so `sigma <= 0.0` would admit a NaN scale and the guard whose
+            # whole purpose is catching impossible state would pass it. The
+            # positive form `not (sigma > 0.0)` refuses it. The counts are
+            # NaN-safe for the same IEEE reason, by accident of the chained
+            # comparison (`1 <= nan <= n` is False, so `not False` raises) —
+            # pinned here so the accident becomes a contract.
+            (100, 10, float("nan")),
+            (100, float("nan"), 0.01),
+            (float("nan"), 10, 0.01),
         ],
-        ids=["k=0", "n=0", "k=n=0", "k>n", "sigma=0", "sigma<0"],
+        ids=[
+            "k=0",
+            "n=0",
+            "k=n=0",
+            "k>n",
+            "sigma=0",
+            "sigma<0",
+            "sigma=nan",
+            "k=nan",
+            "n=nan",
+        ],
     )
     def test_impossible_fit_parameters_refuse(self, n_total: int, n_exceed: int, scale: float):
         """No fit path produces these, so a fitted estimator carrying them is
         corrupt, and a risk quantity must not be fabricated from corrupt state.
         An earlier revision of this fix returned 0.0 here, which cvar_cents()
-        turned into "0 cents of tail risk" and the gate approved; the OCaml twin
-        still does (ocaml/lib/risk/cvar_gate.ml:119 on #2209's branch). The
-        refusal is a ValueError — the gate BLOCKS on it — and deliberately not
-        the RuntimeError the gate treats as a cold start and passes through."""
+        turned into "0 cents of tail risk" and the gate approved; the OCaml
+        twin's `var_gpd` still does — `if n_exceed = 0 || n_total = 0 then 0.0`
+        in ocaml/lib/risk/cvar_gate.ml, quoted from origin/main on 2026-09-21,
+        i.e. AFTER #2209 merged (it fixed the inverted ratio there, not this
+        fail-open). Cited by expression, not line: the line first cited here
+        (:119) had moved to 146 by the time #2209 landed. The refusal is a
+        ValueError — the gate BLOCKS on it — and deliberately not the
+        RuntimeError the gate treats as a cold start and passes through."""
         est = _pot_estimator(0.2, scale=scale, n_total=n_total, n_exceed=n_exceed)
         with pytest.raises(TailFitInvariantError, match="POT fit invariant violated"):
             est.var(0.95)
@@ -1533,8 +1579,14 @@ class TestPOTQuantileSurvival:
             est.cvar(0.95)
         assert issubclass(TailFitInvariantError, ValueError)
         assert not issubclass(TailFitInvariantError, RuntimeError)
-        # summary() already maps fit errors to NaN rather than to a number.
-        assert math.isnan(est.summary()["var_95"])
+        # summary() maps fit errors to NaN rather than to a number — and, because
+        # TailFitInvariantError IS a ValueError, its pre-existing broad
+        # `except ValueError` was the one place in the repo that swallowed this
+        # fail-closed signal entirely. It now names it, so three NaNs beside
+        # "fitted": True cannot be mistaken for "metrics temporarily unavailable".
+        summary = est.summary()
+        assert math.isnan(summary["var_95"])
+        assert "POT fit invariant violated" in summary["fit_invariant_violated"]
 
 
 class TestCVaRGateRefusesCorruptFit:
@@ -1571,3 +1623,37 @@ class TestCVaRGateRefusesCorruptFit:
         # The refusal is a ValueError precisely so that it does not land here.
         gate = CVaRGate()
         assert gate.check(_signal()).reason == "cold_start"
+
+    def test_an_infinite_mean_fit_keeps_its_own_reason_not_the_corrupt_one(self):
+        """The reject case for the corrupt-state clause, which the accept cases
+        above cannot supply.
+
+        Every other test in this class raises TailFitInvariantError, and that IS
+        a ValueError — so widening `except TailFitInvariantError` to
+        `except ValueError` in CVaRGate.check leaves all of them green (the
+        clause still catches, still blocks, still formats the same reason). The
+        mutation is only visible from the OTHER side: a shape >= 1 fit, which is
+        a plain ValueError and must keep the infinite-mean label. Without this
+        case a legitimate heavy-tail fit could be relabelled corrupted state and
+        nothing would fail. Run both `except` clauses' inputs or neither is
+        pinned.
+        """
+        gate = CVaRGate(TailRiskConfig(equity_cents=100_000))
+        gate._estimator = _pot_estimator(1.2, n_total=100, n_exceed=10)
+
+        result = gate.check(_signal())
+
+        assert result.approved is False
+        assert result.scale == 0.0
+        assert result.is_extreme is True
+        assert result.reason == "infinite_mean_tail_risk (GPD shape >= 1.0)"
+        assert "tail_fit_invalid" not in result.reason
+
+    def test_a_healthy_fit_carries_no_invariant_key_in_its_summary(self):
+        """The control for the new summary key: it must be ABSENT on a good fit,
+        or `fit_invariant_violated` degenerates into a field that is always
+        there and says nothing."""
+        est = _pot_estimator(0.2, n_total=100, n_exceed=10)
+        summary = est.summary()
+        assert "fit_invariant_violated" not in summary
+        assert not math.isnan(summary["var_95"])
