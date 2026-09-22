@@ -173,8 +173,8 @@ let fallback_on_tick (state : state) (ob : orderbook) tolerance
   else
     let net_delta = state.portfolio.net_delta in
     let side = if Float.(net_delta > 0.0) then Sell else Buy in
-    let abs_delta = Float.abs net_delta in
-    let raw_lots = Float.to_int (Float.round_up abs_delta) in
+    let raw_lots = Delta_hedge.lots_for_delta
+      ~instrument:state.config.hedge_instrument ~delta:net_delta in
     let quantity = Int.min raw_lots state.config.max_hedge_lots in
     if quantity <= 0
     then ([], state)

@@ -8,6 +8,29 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-09-21 (dx accounting audit: the risk/return dials)
+
+Provenance: PR #2210 round-1 panel (1 BLOCK / 5 HOLD, 2026-09-21) and the operator decision on
+`lots_for_delta` rounding. Operator stance, recorded verbatim because it sets the bar for all five:
+*"since its all paper and not real capital yet id like to always go with higher risk higher reward."*
+
+**Why these are filed together, and the one caveat.** The rounding question that produced them was
+NOT a risk dial — ceiling vs nearest changes the SIGN of the hedge residual, so ceiling was more
+risk *and* worse expected return (churn), which is why nearest shipped. These five are the levers
+that actually trade risk for return, so that the stance above has somewhere legitimate to act.
+**None of them means anything until the dx engine produces measurable paper P&L** — turning up
+exposure on a book whose realized numbers are pre-fee and whose strategies may not be deployed
+changes the variance of a number nobody is reading yet. Sequence: measurement first, then dial.
+
+- [ ] **DX-RISK-1 (P2) — `max_lots` / `max_hedge_lots`: how large a position each strategy may take.** `Vol_arb.config.max_lots` (5 in the audit fixture) and `Delta_hedge.config.max_hedge_lots` / `Deep_hedger.config.max_hedge_lots` (100) cap the position and the hedge independently. Raising the first increases directional AND vol exposure; raising the second only lets the hedge keep up. Note the asymmetry: lifting `max_lots` without `max_hedge_lots` silently converts a vol trade into a directional one, because the hedge saturates while the option leg does not. Establish the current binding constraint before moving either. (#2210 panel, 2026-09-21)
+- [ ] **DX-RISK-2 (P2) — the `tolerance` band: how far delta drifts before hedging at all.** `Delta_hedge.config.tolerance` is 0 in the audit fixtures, i.e. hedge every tick. Widening it deliberately retains directional exposure between rebalances and cuts transaction costs — the coherent "keep more of the bet" lever, and the one with a principled setting already in the module: `whalley_wilmott_bandwidth` computes a cost/risk-aversion-aware no-trade band that the entry and fallback paths currently BYPASS (`use_whalley_wilmott=false` in the fixture). Wiring those paths through it is both the risk dial and a correctness improvement. (#2210 panel A3/GLM, 2026-09-21)
+- [ ] **DX-RISK-3 (P2) — `entry_z`: how strong a vol signal is required to trade.** `Vol_arb.config.entry_z` (0.01 in the audit fixture — effectively "always") gates entry on the z-score of implied-vs-model vol. Lowering it trades more often on weaker signal (more exposure, worse average edge); raising it is the opposite. This is the cleanest single knob for "more trades, thinner edge" and the easiest to measure, because every entry already carries its z in the signal reason string. (#2210 panel, 2026-09-21)
+- [ ] **DX-RISK-4 (P2) — Kelly fraction / `kelly_fraction_cap` on the Python side.** `DirectionalConfig.kelly_fraction_cap` (0.25 in the integration fixtures) caps position size as a fraction of full Kelly. Full Kelly maximises long-run growth and is famously too volatile to hold; the cap is the risk/return dial proper. Unlike DX-RISK-1..3 this one is domain-wide, not dx-specific, so it moves every paper book at once — change it deliberately and separately, and note that `bankroll_cents` interacts multiplicatively. (#2210 panel, 2026-09-21)
+- [ ] **DX-RISK-5 (P3) — hedge less often, or `floor` rounding.** The other end of DX-RISK-2: hedging on a timer rather than every tick, or rounding hedge lots DOWN. Floor leaves the residual on the SAME side as the position, so it retains the bet you actually made — unlike ceiling, which over-hedges past neutral and hands you an unintended opposite-side position plus churn (this is what #2210 removed). If this is ever adopted it belongs behind a named config field with its own test, not as a silent change to `lots_for_delta`, whose docstring now records nearest as the deliberate policy. (#2210 panel, 2026-09-21)
+- [ ] **DX-MEAS-1 (P1, blocks all of DX-RISK-*) — the dx engine's P&L is PRE-FEE and nothing makes it net.** `fill.fee_cents` is constructed as `0` at every site that builds a fill (`trader.ml:857`, `deribit_client.ml:363`) and is never read back, so every realized/unrealized number the OCaml engine reports excludes costs. Any risk/return dial turned before this is measured against a P&L that cannot see the transaction costs the dial changes — and DX-RISK-2/5 are explicitly cost-vs-exposure trades. Decide where fees land (exchange model, or debit at fill) and make the P&L net. (#2210 panel F/GLM, verified by grep 2026-09-21)
+
+---
+
 ## Open — Session 2026-09-01 (M1 deploy + first adjudication follow-ups)
 
 Provenance: gmk deploy of #2054 (SESSION_LOG 2026-08-31/09-01 entry), the adopted A7 adjudication (PR #2067, `adjudications.log` row 1), panel F8 adjudication (`.claude/handoff/2026-08-31/fleet_panel_F8_adjudication.md`), and /sync L10 2026-09-01.
