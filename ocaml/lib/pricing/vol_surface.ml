@@ -186,9 +186,27 @@ let fit_candidate (points : vol_point list) ~(spot : float)
       genuinely redundant. Kept for symmetry with b and sigma, and so a future
       rewrite of the [abs] conjunct cannot quietly open a hole.
 
-    Load-bearing, precisely: [is_finite relative_rmse] (for -inf),
-    [is_finite p.b] and [is_finite p.sigma] (for +inf, since
-    [Float.(infinity > 0.0)] is true). Redundant: [is_finite p.rho].
+    Load-bearing, precisely — FIVE, not three. This list has now been wrong
+    three times and five reviewers corrected it: [is_finite p.a] and
+    [is_finite p.m] carry MORE weight than any other conjunct here, because [a]
+    and [m] have no shape bound at all, so those calls are the only constraint
+    on them and they refuse NaN and both infinities. [is_finite p.b] and
+    [is_finite p.sigma] are load-bearing for +inf ONLY (NaN and -inf already die
+    on [> 0.0], since [Float.(infinity > 0.0)] is true while the other two
+    comparisons are false). [is_finite relative_rmse] is load-bearing for
+    nothing now — see the two-sided bound below — and joins [is_finite p.rho]
+    as redundant-but-retained, so that a future rewrite of the conjunct
+    covering it cannot quietly open a hole.
+
+    A FINITE NEGATIVE SCORE is refused too, by [relative_rmse >= 0.0]. Four
+    reviewers named the inconsistency and were right: an earlier version
+    refused -inf (via [is_finite]) while ACCEPTING -1.0, and defended that by
+    saying a non-negative RMSE "is an invariant of [fit_candidate], not of this
+    predicate" — which is verbatim the argument this docstring rejects two
+    paragraphs down for [a] and [m]. A gate that declines to trust its producer
+    cannot trust it selectively. With both bounds present every non-finite
+    score dies on one of them: NaN on both, +inf on the upper, -inf on the
+    lower.
 
     [a] and [m] are checked too, which they were not. They are unconstrained
     reals in SVI — [a] is a vertical shift, [m] a horizontal one — so there is
@@ -207,6 +225,7 @@ let accepts_candidate (p : params) ~(relative_rmse : float) : bool =
   && Float.(p.b > 0.0)
   && Float.(Float.abs p.rho < 1.0)
   && Float.(p.sigma > 0.0)
+  && Float.(relative_rmse >= 0.0)
   && Float.(relative_rmse <= max_relative_rmse)
 
 (** Fit SVI params to market observations via Nelder-Mead.

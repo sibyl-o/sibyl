@@ -141,6 +141,13 @@ let junk_rows : Svi.vol_point list =
        is true), so only finiteness refuses it. *)
   ; { strike = Float.nan; tte_years = 0.5; iv = 0.25; log_moneyness = 0.0 }
   ; { strike = Float.infinity; tte_years = 0.5; iv = 0.25; log_moneyness = 0.0 }
+    (* And the MIRROR of that isolation, which the strike fix left open: a valid
+       strike with a non-finite log-moneyness. The original junk row had BOTH
+       fields bad, so `&& Float.is_finite p.log_moneyness` in the admission
+       predicate could be deleted and row 2 was still excluded by the strike
+       check. One leg named the asymmetry after I fixed only the strike half. *)
+  ; { strike = 100.0; tte_years = 0.5; iv = 0.25; log_moneyness = Float.nan }
+  ; { strike = 100.0; tte_years = 0.5; iv = 0.25; log_moneyness = Float.infinity }
   ; { strike = 100.0; tte_years = Float.nan; iv = 0.25; log_moneyness = 0.0 }     (* junk expiry *)
   ; { strike = -100.0; tte_years = 0.5; iv = 0.25; log_moneyness = 0.0 }          (* negative strike *)
   ; { strike = 0.0; tte_years = 0.5; iv = 0.25; log_moneyness = 0.0 }             (* zero strike *)
@@ -185,6 +192,39 @@ let test_the_gate_fails_closed_on_a_non_finite_candidate () =
     (Svi.accepts_candidate ok ~relative_rmse:Svi.max_relative_rmse);
   Alcotest.(check bool) "a score a hair over the bar is refused" false
     (Svi.accepts_candidate ok ~relative_rmse:(Svi.max_relative_rmse +. 1e-9));
+  (* On that epsilon: 1e-9 is ~3.6e7 ulps at 0.15, whose binary64 spacing is
+     2.776e-17 — measured, because one reviewer called this CRITICAL on the
+     grounds that `0.15 +. 1e-9` rounds back to 0.15. 5.96e-9 is the FLOAT32
+     spacing at 0.15; in binary64 the two values are 36 million representable
+     doubles apart. Four other legs computed the same. *)
+  (* A FINITE NEGATIVE score, which is the gap the -inf row above does NOT
+     cover: `is_finite (-1.0)` is true and `-1.0 <= 0.15` is true, so an
+     earlier revision refused -inf and ACCEPTED -1.0 — and defended that by
+     assigning "an RMSE is non-negative" to fit_candidate, which is the same
+     argument this gate rejects for `a` and `m`. Four legs named the
+     inconsistency. Now bounded below, with 0.0 pinning the inclusive edge. *)
+  Alcotest.(check bool) "a finite negative score is refused" false
+    (Svi.accepts_candidate ok ~relative_rmse:(-1.0));
+  Alcotest.(check bool) "a zero score is accepted" true
+    (Svi.accepts_candidate ok ~relative_rmse:0.0);
+  (* THE SHAPE BOUNDS, for FINITE violations — which nothing pinned. Every `b`
+     and `sigma` row below is non-finite, so `b > 0.0` and `sigma > 0.0` could
+     be deleted, or weakened to `>= 0.0`, and this test stayed green. Two legs
+     named it, and the consequence is the failure mode the whole PR is about:
+     with b < 0 or sigma < 0 the total variance goes negative for some k, and
+     the IV conversion `sqrt w` yields NaN at those points — reached with
+     perfectly finite inputs. *)
+  List.iter
+    [ ({ ok with b = 0.0 }, "b = 0")
+    ; ({ ok with b = -1.0 }, "b < 0")
+    ; ({ ok with sigma = 0.0 }, "sigma = 0")
+    ; ({ ok with sigma = -1.0 }, "sigma < 0")
+    ]
+    ~f:(fun ((bad : Svi.params), label) ->
+      Alcotest.(check bool)
+        (Printf.sprintf "a finite out-of-shape %s is refused" label)
+        false
+        (Svi.accepts_candidate bad ~relative_rmse:0.05));
   List.iter
     [ ({ ok with b = Float.nan }, "b")
     ; ({ ok with rho = Float.nan }, "rho")
@@ -199,6 +239,14 @@ let test_the_gate_fails_closed_on_a_non_finite_candidate () =
     ; ({ ok with a = Float.nan }, "a")
     ; ({ ok with m = Float.nan }, "m")
     ; ({ ok with a = Float.infinity }, "infinite a")
+      (* m's infinity twin, and the negative infinities for both. With only the
+         NaN row, `is_finite p.m` -> `not (Float.is_nan p.m)` survived: nothing
+         else in the gate mentions `m`, so a NaN row pins the conjunct's
+         EXISTENCE but not that it refuses infinities. Four legs named it — the
+         same asymmetry the sigma twin above fixed, recreated one row short. *)
+    ; ({ ok with m = Float.infinity }, "infinite m")
+    ; ({ ok with a = Float.neg_infinity }, "negative-infinite a")
+    ; ({ ok with m = Float.neg_infinity }, "negative-infinite m")
     ]
     ~f:(fun ((bad : Svi.params), label) ->
       Alcotest.(check bool)
