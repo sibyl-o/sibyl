@@ -200,10 +200,17 @@ def test_the_resource_and_privilege_bounds_are_pinned() -> None:
     # `isascii() and isdigit()`, not `isdigit()` alone: `"²".isdigit()` is True
     # while `int("²")` RAISES, so the bare predicate would pass the gate and then
     # die on the next line with a traceback instead of this message — the exact
-    # failure mode this assertion exists to replace. Five reviewers named the
-    # predicate; measured, `isascii() and isdigit()` agrees with what `int()`
-    # accepts on every ASCII case and rejects the two non-ASCII ones in the safe
-    # direction.
+    # failure mode this assertion exists to replace.
+    #
+    # The gate is NOT equivalent to `int()`, and an earlier version of this
+    # comment claimed it was. Measured: `int("+5")`, `int("5_0")` (PEP 515) and
+    # `int(" 5")` all succeed where this predicate is False. What IS true is the
+    # half that matters — the predicate's True-set is exactly the non-empty
+    # ASCII-digit strings, every one of which `int()` accepts — so the
+    # pass-the-gate-then-traceback mode is closed, and every disagreement is in
+    # the rejecting direction, which fails with this message. Stricter than
+    # `int()` is also correct here: systemd size syntax has no signs, spaces or
+    # underscores.
     mantissa = memory_max[:-1]
     assert mantissa.isascii() and mantissa.isdigit(), (
         f"MemoryMax={memory_max!r} has a non-integer size {mantissa!r}. Legal systemd, "

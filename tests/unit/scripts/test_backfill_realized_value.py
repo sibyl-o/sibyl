@@ -555,6 +555,24 @@ def test_an_apply_failure_exits_one_with_a_record_not_a_traceback(monkeypatch, t
 _RV_COLUMN = 5  # (prediction_id, model_id, model_version, contract_id, outcome, rv, quar)
 
 
+# The statement's whole shape, anchored, against the lowercased single-spaced
+# form. `_COL` allows an optional table qualifier (`l.realized_value`) so a
+# table alias stays legal; the two WHERE predicates are alternated so conjunct
+# order stays legal. Everything else is fixed, which is the point: see the long
+# note in `_StatefulDB.execute` for the four mutations that passed the
+# fragment checks and why no additional fragment can close them.
+_COL = r"(?:\w+\.)?"
+_BY_ID = rf"{_COL}prediction_id\s*=\s*%s"
+_UNSET = rf"{_COL}realized_value\s+is\s+null"
+_UPDATE_CONTRACT = re.compile(
+    r"update\s+alpha_event_ledger"
+    r"(?:\s+(?:as\s+)?(?!set\b)\w+)?"  # optional table alias
+    rf"\s+set\s+{_COL}realized_value\s*=\s*%s"
+    rf"\s+where\s+(?:{_BY_ID}\s+and\s+{_UNSET}|{_UNSET}\s+and\s+{_BY_ID})"
+    r"\s*;?"
+)
+
+
 class _StatefulDB:
     """A ledger that REMEMBERS what was written, so a second run sees the first.
 
@@ -635,13 +653,16 @@ class _StatefulDB:
         # The table is matched with a WORD BOUNDARY, not as a prefix. A bare
         # substring `"update alpha_event_ledger"` is satisfied by
         # `UPDATE alpha_event_ledger_backup` — measured — so the pin admitted the
-        # suffix family while rejecting only the prefix-breaking mutation the
-        # round-2 sweep happened to try. One leg named the direction substring
-        # matching is blind to. `\b` after `ledger` rejects `_backup` because `_`
-        # is a word character. A schema-qualified `public.alpha_event_ledger`
-        # also fails, and that is deliberate rather than incidental: qualifying
-        # the table is a change to which relation this statement writes, which is
-        # the one thing this assertion exists to notice.
+        # whole suffix family. `\b` after `ledger` rejects `_backup` because `_`
+        # is a word character.
+        #
+        # A schema-qualified `public.alpha_event_ledger` also fails. That is a
+        # deliberate red, but NOT for the reason an earlier version of this
+        # comment gave: under a fixed search_path `public.alpha_event_ledger`
+        # IS this relation, so qualifying it pins the target harder rather than
+        # changing it. The red is worth keeping because any edit to the table
+        # reference deserves a human glance; the claim that it retargets the
+        # write was wrong.
         for pattern, why in (
             (
                 r"\bupdate\s+alpha_event_ledger\b",
@@ -668,17 +689,51 @@ class _StatefulDB:
         # was the first attempt and it MISSES the no-space spellings, which are
         # valid SQL: `WHERE prediction_id = %s OR(realized_value IS NULL)` and
         # `WHERE (prediction_id = %s)OR(realized_value IS NULL)` both pass it,
-        # and both are the exact defect this line exists to catch. Measured over
-        # eleven spellings: `\bor\b` flags all five disjunctions including those
-        # two, and stays quiet on `ORDER BY`, a `for_value` column, a
-        # `coordinator` column and a table named `sensor` — the substring form
-        # agreed on every case except the two it missed. Negative space has to
-        # be as robust as the thing it is standing in for.
+        # and both are the exact defect this line exists to catch. `\bor\b`
+        # stays quiet on `ORDER BY` and on identifiers containing `or`. The
+        # statement is fully parameterised — both values are `%s` — so it cannot
+        # carry a string literal, which is what makes a bare word search sound
+        # here.
         assert not re.search(r"\bor\b", normalized), (
             "the UPDATE contains a disjunction. `WHERE prediction_id = %s OR "
             "realized_value IS NULL` satisfies every fragment above while making the "
             "IS NULL guard optional — it would overwrite hand-corrected values on "
             f"every run. SQL: {sql!r}"
+        )
+        # AND THE WHOLE SHAPE, anchored. Everything above tests for the PRESENCE
+        # of fragments, and presence cannot pin polarity or clause attachment —
+        # which is the ceiling of this whole approach, not an oversight in the
+        # patterns. Four mutations of the script's SQL passed every check above,
+        # measured, and two of them INVERT the guard this double exists to
+        # defend:
+        #
+        #   ... AND NOT realized_value IS NULL   inverted: overwrites only the
+        #                                        rows the guard protects, and
+        #                                        backfills nothing
+        #   WHERE NOT prediction_id = %s AND ... writes every OTHER row
+        #   ... AND realized_value IS NULL AND prediction_id > 0
+        #                                        silently narrows the backfill
+        #   SET realized_value = %s, quarantined = TRUE
+        #                                        a second write nobody asked for
+        #
+        # `NOT realized_value IS NULL` parses as `NOT (realized_value IS NULL)`
+        # and CONTAINS the substring the fragment above looks for, so no
+        # membership test can ever see it. Adding a sixth fragment per mutation
+        # is the game this cannot win; anchoring the statement ends it, because
+        # the contract is a fixed shape and anything outside it is a change a
+        # human should look at.
+        #
+        # What the anchor still tolerates, deliberately, because round 2 added
+        # that tolerance to stop false reds: whitespace anywhere `\s` appears, a
+        # table alias, qualified column references, a trailing semicolon, and
+        # the two WHERE predicates in either order.
+        assert _UPDATE_CONTRACT.fullmatch(normalized), (
+            "the UPDATE no longer has the shape this double stands in for. The "
+            "fragments above are present, so this is a structural change — a "
+            "negation, an extra conjunct, an extra SET target, or a reordering "
+            "the contract does not allow. Adding one is a change to what the "
+            "daily backfill writes, and it needs a human, not a wider regex. "
+            f"SQL: {sql!r}"
         )
         value, pred_id = params
         self.executed.append(params)
