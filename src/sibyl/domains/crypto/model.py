@@ -1113,9 +1113,12 @@ class CryptoPredictionModel(PredictionModel):
 
         Memoized on ``(event_ticker, spot, vol, tte)`` so every leg of the event in
         one scan cycle reads the IDENTICAL telescoping partition. Returns
-        ``{"probs": {ticker: P(YES)}, "prob_sum", "n_violations", "boundaries"}`` or
-        ``None`` (caller falls back to the per-contract path). Fail-soft: any error
-        drops the whole event.
+        ``{"probs": {ticker: P(YES)}, "prob_sum", "n_violations", "mass_violation",
+        "boundaries"}`` or ``None`` (caller falls back to the per-contract path).
+        Fail-soft: any error drops the whole event. ``mass_violation`` (#2298) is
+        the ladder's verdict that the recorded markets are not a partition — it
+        is surfaced as a diagnostic beside ``n_violations`` and does not change
+        which path prices the contract.
 
         p_above source — LOGNORMAL, not the XGB sweep (2026-07-14 revision of P1a
         Option B): live rows proved the ``_raw_p_above`` XGB sweep is FLAT in the
@@ -1153,6 +1156,7 @@ class CryptoPredictionModel(PredictionModel):
                     "probs": ladder.probs,
                     "prob_sum": ladder.prob_sum,
                     "n_violations": ladder.n_violations,
+                    "mass_violation": ladder.mass_violation,
                     "boundaries": ladder.boundaries,
                     "band_prob_method": (
                         "studentt_ladder"
@@ -1289,6 +1293,10 @@ class CryptoPredictionModel(PredictionModel):
                             "spot": _spot,
                             "coherent_prob_sum": round(_partition["prob_sum"], 4),
                             "coherent_n_violations": _partition["n_violations"],
+                            # #2298: Σp away from 1 is its own verdict. A flat 0.5
+                            # over five overlapping tails is monotone (0 violations)
+                            # and sums to 2.5; this is the field that says so.
+                            "coherent_mass_violation": _partition["mass_violation"],
                         }
             except Exception:  # noqa: BLE001 — fail-soft; never break the trade path
                 logger.debug(
