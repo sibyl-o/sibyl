@@ -249,60 +249,125 @@ let test_moment_identity () =
      kind of fact that rots: if either neighbour is ever weakened, re-run these
      four rather than assuming the pin still spans its domain. *)
   let largest_node_bound = 125.0 in
-  let fact63 =
+  (* ONE integer degree, read by the factorial and by the exponent. Not to stop
+     them drifting apart — the canary below catches that — but to make the
+     SMALLEST possible mutation a whole step. As two separate literals, `63.0`
+     was a float and `63.0 -> 63.05` slid the crossing only 0.46, inside the
+     canary's bracket and green. Shared as an int, the minimum mutation is +-1,
+     which moves the crossing by 7.7 (the factorial) or 9.1 (the exponent) and
+     breaks a bracket ten times narrower. *)
+  let tier_degree = 63 in
+  let fact_tier =
     let f = ref 1.0 in
-    for m = 1 to 63 do
+    for m = 1 to tier_degree do
       f := !f *. float_of_int m
     done;
     !f
   in
-  let log_floor_reach b = log (band_for 63) +. log fact63 +. b -. (63.0 *. log b) in
+  let log_floor_reach b =
+    log (band_for tier_degree) +. log fact_tier +. b
+    -. (float_of_int tier_degree *. log b)
+  in
   let log_floor = log exp_compensation_floor in
-  (* THE BOUND MUST BE A FINITE POSITIVE NUMBER, asserted before it is used.
-     `infinity` is the one value that silences BOTH guards: the pin computes
-     `finite +. infinity -. infinity` = nan and nan sorts below in
-     `Float.compare`, while the node loop asks `x >= infinity`, false for every
-     real node. That is precisely the round-4 defect — a bound so large the
-     check stopped meaning anything — mirrored onto a single point, and it
-     survived the whole suite until a reviewer named it. nan is caught here for
-     the same reason (`Float.compare nan 0.0 > 0` is false). *)
-  if not (Float.is_finite largest_node_bound && Float.compare largest_node_bound 0.0 > 0)
-  then
+  (* THE BOUND MUST BE FINITE AND POSITIVE. `infinity` is the one value that
+     silences BOTH guards below: the pin computes `finite +. inf -. inf` = nan
+     and nan sorts below in `Float.compare`, while the node loop asks
+     `x >= infinity`, false for every real node.
+
+     The predicate is named and its truth table asserted, because a guard that
+     never fires on any test input is a guard whose CONNECTIVE is free. Measured
+     before this: `&&` -> `||` survived alone, and survived together with
+     `bound -> infinity` — reopening the exact hole this precondition was added
+     to close, one operator away. Three reviewers named it. Listing the
+     degenerate values makes the connective, the finiteness leg and the
+     strictness all load-bearing at once. The residue is honest and stated: an
+     editor can still delete a value from the list. *)
+  let bound_is_valid b = Float.is_finite b && Float.compare b 0.0 > 0 in
+  List.iter
+    (fun b ->
+      if bound_is_valid b then
+        Alcotest.failf
+          "bound_is_valid accepts %f. A non-finite or non-positive bound excludes \
+           nothing — an infinite one silences the floor-crossing pin (inf -. inf is \
+           nan, which sorts below) AND the node loop (no node is >= infinity). The \
+           finiteness leg, the connective or the strictness has drifted."
+          b)
+    [ Float.infinity; Float.neg_infinity; Float.nan; 0.0; -0.0; -1.0 ];
+  if not (bound_is_valid largest_node_bound) then
     Alcotest.failf
-      "the largest-node bound is %f, which is not a finite positive number. An \
-       infinite or NaN bound silences this pin (inf -. inf is nan) AND the node \
-       loop below (no node is >= infinity), so it excludes nothing at all."
+      "the largest-node bound is %f, which is not finite and positive."
       largest_node_bound;
-  (* THE CALIBRATION ITSELF, pinned from BOTH sides at the crossing. The pin
-     above reads three constants of its own — `band_for 63`, the `for m = 1 to
-     63` that builds 63!, and the `63.0` exponent — and the first is the only
-     one anything else looks at. Measured: `to 62` alone survives, and `to 62`
-     together with a bound of 140.0 survives while the hole is open, because
-     62! moves the crossing out to ~143.9. Same for `63.0 -> 64.0`.
-     Single-sourcing the two 63s would not help — mutating one binding moves
-     both — so the fix is to pin the crossing they produce, not the constants.
-     136.0 must stay silent and 137.0 must fire, which brackets the measured
-     crossing (136.2215) to within one unit; any drift in 63! or the exponent
-     slides the crossing by several units and breaks one side. *)
-  if Float.compare (log_floor_reach 136.0) log_floor >= 0
-     || Float.compare (log_floor_reach 137.0) log_floor < 0
-  then
+  (* THE CALIBRATION, pinned from BOTH sides of the crossing. The reach above
+     reads three constants of its own, and only `band_for` is watched by
+     anything else. 136.0 must stay SILENT and 137.0 must FIRE, which brackets
+     the measured crossing (136.2215) to within one unit; the minimum mutation
+     of `tier_degree` moves it 7.7 or 9.1, so one unit is ten times wider than
+     it needs to be.
+
+     TWO independent `if`s, not one with a connective: `||` -> `&&` survived,
+     and survived together with the factorial loop shortened — which is the
+     mutation the canary exists to catch, silenced by the operator joining its
+     two halves. The same lesson as the precondition above, so it gets the same
+     treatment.
+
+     Each leg catches one direction, measured by disabling the other:
+     `tier_degree -> 62` is caught ONLY by the 136.0 leg (both the factorial and
+     the exponent shrink, and the reach at 136.0 rises to 0.1917, over the floor),
+     and `-> 64` ONLY by the 137.0 leg (the reach at 137.0 falls to 0.0711, under
+     it). Delete either and the corresponding drift goes silent. That is what
+     two-sided means here, and it is why one `if` per side rather than one `if`
+     with two clauses.
+
+     What still survives, stated rather than chased: WIDENING the bracket
+     (136.0 -> 100.0, or 137.0 -> 200.0). A looser bracket still brackets the
+     crossing, so it is conservative rather than wrong — and no assertion of the
+     form `|computed - literal| < t` can pin its own `t`, because nothing else
+     reads it. Deriving the bracket by solving for the crossing only relocates
+     the tolerance into the solver. *)
+  if Float.compare (log_floor_reach 136.0) log_floor >= 0 then
     Alcotest.failf
-      "this pin has lost its calibration: it must be SILENT at 136.0 (reach %.4g) \
-       and FIRE at 137.0 (reach %.4g) against the %.3g floor, bracketing the \
-       floor-crossing at 136.2215. It no longer does, so 63!, the 63.0 exponent \
-       or the m=63 band has moved and the bound below is calibrated against a \
-       crossing that is not there any more."
-      (exp (log_floor_reach 136.0)) (exp (log_floor_reach 137.0)) exp_compensation_floor;
+      "the floor-crossing pin fires at 136.0 (reach %.4g against the %.3g floor), \
+       below the measured crossing of 136.2215. `tier_degree` or the m=%d band has \
+       moved, and the bound below is calibrated against a crossing that is not there \
+       any more."
+      (exp (log_floor_reach 136.0)) exp_compensation_floor tier_degree;
+  if Float.compare (log_floor_reach 137.0) log_floor < 0 then
+    Alcotest.failf
+      "the floor-crossing pin is SILENT at 137.0 (reach %.4g against the %.3g floor), \
+       above the measured crossing of 136.2215. `tier_degree` or the m=%d band has \
+       moved, and this pin no longer excludes the pads it was calibrated to exclude."
+      (exp (log_floor_reach 137.0)) exp_compensation_floor tier_degree;
   if Float.compare (log_floor_reach largest_node_bound) log_floor >= 0 then
     Alcotest.failf
       "the largest-node bound %.1f is at or past the floor-crossing: the biggest pad \
-       the m=63 band (%.1e) admits just below it reaches w*exp(x) = %.4g against the \
+       the m=%d band (%.1e) admits just below it reaches w*exp(x) = %.4g against the \
        %.3g floor, so such a pad satisfies both and the wrong-n hole is open again. \
        Re-derive the bound below the crossing; do not widen it, and do not lower the \
        floor instead."
-      largest_node_bound (band_for 63)
+      largest_node_bound tier_degree (band_for tier_degree)
       (exp (log_floor_reach largest_node_bound)) exp_compensation_floor;
+  (* THE LARGEST NODE, bounded from BOTH sides. Above by the crossing, which is
+     the wrong-n exclusion; below by 100.0, which pins the loop's OPERAND.
+     Measured: `nodes` -> `weights` survived — every weight is far under 125, so
+     the loop simply never fired and the bound bounded nothing. A loop that only
+     asserts an upper bound cannot tell which array it was handed. 100.0 is
+     safely under the real 111.7514 and far above any weight (the largest is
+     ~0.11).
+
+     ONE binding, `scanned`, for the fold and the loop. The first version of
+     this check folded over `nodes` in its own statement, so pointing the LOOP
+     at `weights` left the fold looking at the right array and the mutation
+     survived anyway — a second reference to the thing under test tracks
+     nothing, which is the fifth time that exact shape has appeared in this
+     file's history. *)
+  let scanned = nodes in
+  let largest_node = Array.fold_left Float.max Float.neg_infinity scanned in
+  if Float.compare largest_node 100.0 < 0 then
+    Alcotest.failf
+      "the largest value scanned for the node bound is %.6f, which is nowhere near \
+       the 32-point rule's largest node of 111.7514. This loop is reading the wrong \
+       array — weights, or a subrange — so its upper bound is excluding nothing."
+      largest_node;
   Array.iteri
     (fun i x ->
       if Float.compare x largest_node_bound >= 0 then
@@ -313,7 +378,7 @@ let test_moment_identity () =
            table refinement really moved a node out here, re-derive the bound against \
            the floor-crossing at x = 136.22 rather than widening it."
           i x largest_node_bound)
-    nodes;
+    scanned;
   let factorial = ref 1.0 in
   for m = 0 to 63 do
     if m > 0 then factorial := !factorial *. float_of_int m;
