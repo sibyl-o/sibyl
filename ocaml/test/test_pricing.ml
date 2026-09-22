@@ -339,33 +339,41 @@ let test_fourier_independent_oracles () =
    POSITIONS are pinned; the slack's magnitude is not, and cannot portably be. *)
 let test_fourier_no_arbitrage_envelope () =
   (* THE SLACK'S VALUE, pinned against literals — the half that sharing one
-     definition cannot supply, and that all six review legs named.
-     Referencing `Heston.arb_slack` below makes the test track the guard, which
-     is what round 1 asked for; it also makes every envelope assertion MONOTONE
+     definition cannot supply. Referencing `Heston.arb_slack` below makes the
+     test track the guard, but it also makes every envelope assertion MONOTONE
      in the slack, because widening it loosens the library and the test in the
      same step. So `1e-9 -> 1e-8` survived every check here, as did deleting the
      `Float.max 1.0` floor. Sharing prevents DRIFT; only a pin prevents silent
      LOOSENING, and the two are different failure modes.
      The expectations are written as literals on purpose. Writing them as
-     `1e-9 *. Float.max 1.0 bound` would recreate the second copy that round 1
-     was about — a pin has to be an assertion ON the constant, not a
-     recomputation OF it.
+     `1e-9 *. Float.max 1.0 bound` would recreate the second copy — a pin has to
+     be an assertion ON the constant, not a recomputation OF it.
      0.5 and 0.0 exercise the floor, whose only live domain is bounds in
      (0, 1) and which the docstring previously admitted was unexercised.
 
-     Compared to a RELATIVE 1e-9, not bit-exactly: `1e-9 *. 100.0` is not the
-     same double as the literal `1e-7` (they print identically and differ in
-     the last bits), so an exact compare here failed on correct code — measured.
-     A part-per-billion window is still ~10 orders tighter than any real
-     recalibration, which moves the constant by 2x or more. *)
+     Compared to a RELATIVE 1e-9, not bit-exactly, but only ONE row needs the
+     window: multiplying by 1.0 and by 2.0 is exact in IEEE-754, so the first
+     four rows compare bit-identically and their residual is exactly zero. 100
+     is not a power of two, `1e-9 *. 100.0` is not the same double as the
+     literal `1e-7` (they print identically and differ in the last bits), and an
+     exact compare here failed on correct code — measured. A part-per-billion
+     window is still ~10 orders tighter than any real recalibration, which moves
+     the constant by 2x or more.
+
+     One wrong body survives all five rows: `1e-9 *. Float.max 1.0 (Float.abs
+     bound)`, which differs only for bound < -1. No row pins it because no
+     caller can reach it — `fourier_price` returns None unless `spot > 0.0` and
+     `strike > 0.0`, so `lower` is a `Float.max _ 0.0` and `upper` is a spot or
+     a discounted strike. A row at -1.0 would pin a domain the guard at the top
+     of `fourier_price` already excludes. Named here rather than asserted,
+     because that is what an equivalent-on-domain mutant is owed. *)
   List.iter
     (fun (bound, expected) ->
       let got = Heston.arb_slack bound in
       if Float.compare (Float.abs (got -. expected)) (1e-9 *. expected) > 0 then
         Alcotest.failf
-          "arb_slack %.4f is %.6e, expected %.6e. The guard's tolerance is 1e-9 \
-           scaled by the bound with a floor of 1.0; if you are recalibrating it, \
-           update these literals in the same commit."
+          "arb_slack %.4f is %.6e, expected %.6e. If you are recalibrating the \
+           envelope's tolerance, update these literals in the same commit."
           bound got expected)
     [ (0.0, 1e-9)    (* floor: a zero bound must not collapse the tolerance *)
     ; (0.5, 1e-9)    (* floor: the only domain where Float.max 1.0 is live *)
@@ -376,9 +384,9 @@ let test_fourier_no_arbitrage_envelope () =
   let inside label p ~lower ~upper =
     (* The library's OWN slack function, referenced — not a local copy of its
        expression. An earlier revision re-declared `1e-9 *. Float.max 1.0 bound`
-       here and a comment claimed that made the test track the guard; four
-       review legs pointed out that a second copy tracks nothing. `Heston.arb_slack`
-       is now exported so there is one definition. *)
+       here and a comment claimed that made the test track the guard, but a
+       second copy tracks nothing. `Heston.arb_slack` is now exported so there
+       is one definition. *)
     let slack_of = Heston.arb_slack in
     if not (Float.compare p (lower -. slack_of lower) >= 0
             && Float.compare p (upper +. slack_of upper) <= 0) then
@@ -574,7 +582,7 @@ let test_fourier_no_arbitrage_envelope () =
      comment argues against an independently written tolerance. Second, and this
      is the one that mattered: the fix for THAT re-declared `slack_of` locally
      and claimed "a change to the guard's slack moves this test with it" — false,
-     because a second copy tracks nothing. Four legs caught it. `Heston.arb_slack`
+     because a second copy tracks nothing. `Heston.arb_slack`
      is exported, so the claim is now true by construction rather than by
      assertion. *)
   (let floor_at_k2 = 100. -. 2. *. exp (-0.05) in

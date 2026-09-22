@@ -150,26 +150,27 @@ let char_fn (p : params) ~(r : float) ~(tau : float) (u : C.t) : C.t =
     [let] inside [fourier_price], and [test_pricing.ml] re-declared the same
     expression locally — then a comment there claimed "writing it as the guard's
     expression means a change to the guard's slack moves this test with it",
-    which was FALSE: a second copy tracks nothing. Four review legs caught the
-    claim in the very commit that was removing an independently-written
-    tolerance. One definition, referenced from both, makes the claim true
-    instead of softening it.
+    which was FALSE: a second copy tracks nothing. One definition, referenced
+    from both, makes the claim true instead of softening it.
 
-    One definition is not the whole fix, though, and the second half took
-    another round to see: sharing it makes every envelope assertion MONOTONE in
-    the slack, because widening the tolerance loosens the guard and the test in
-    the same step. So the VALUE was constrained by nothing — [1e-9 -> 1e-8]
-    survived the suite, as did deleting the floor. Six review legs named that
-    independently. Sharing prevents DRIFT between the two; only a pin prevents
-    silent LOOSENING of both, and they are different failure modes.
+    One definition is not the whole fix. Sharing it makes every envelope
+    assertion MONOTONE in the slack, because widening the tolerance loosens the
+    guard and the test in the same step — so the VALUE was constrained by
+    nothing, and [1e-9 -> 1e-8] survived the suite, as did deleting the floor.
+    Sharing prevents DRIFT between the two; only a pin prevents silent
+    LOOSENING of both, and they are different failure modes.
 
     The [Float.max 1.0] floor keeps the tolerance from collapsing on a
     sub-dollar bound, and is now PINNED rather than merely kept:
     [test_fourier_no_arbitrage_envelope] asserts this function against literals
     at 0.0, 0.5, 1.0, 2.0 and 100.0, which exercises both branches of the
-    [Float.max]. Recalibrating the tolerance therefore takes a deliberate edit
-    to those literals, which is the review ceremony a calibrated constant in
-    this file should cost. *)
+    [Float.max]. Recalibrating the constant IN THIS DEFINITION therefore takes
+    a deliberate edit to those literals. The pin constrains this function, not
+    what callers hand it: scaling the argument at a call site
+    ([arb_slack (2.0 *. bound)]) would widen the effective tolerance without
+    tripping it. Both call sites are ten lines apart in this file and visible
+    in the same diff, which is the reason that is acceptable and not a second
+    hole. *)
 let arb_slack bound = 1e-9 *. Float.max 1.0 bound
 
 (** Lewis integration with a Black-Scholes control variate.
