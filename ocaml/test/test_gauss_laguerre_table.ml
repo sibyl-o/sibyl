@@ -301,7 +301,8 @@ let test_the_moment_sweep_catches_the_defect_that_shipped () =
      band comment asks for. One reviewer proposed exactly this.
 
      ALL SIXTY-FOUR values, not six samples. Six pinned the two boundaries and
-     the three tier values, and what six cannot see is this: a carve-out for a single unsampled m, e.g.
+     the three tier values, and what six cannot see is a carve-out for a
+     single unsampled m, e.g.
      `if m = 40 then 1e-12 else ...`, widens that band 20x and every test stays
      green — 58 of the 64 band values were unobserved. Restating the whole
      function as data costs one line and removes the class rather than the
@@ -335,10 +336,9 @@ let test_the_moment_sweep_catches_the_defect_that_shipped () =
       low_worst low_m;
   (* And the canary must land in its intended WINDOW, not merely somewhere over
      some band. `not low_exceeded` alone is satisfied by any perturbation large
-     enough to trip anything, so `5e-13 -> 1e-10` survived it — four reviewers
-     named that — and the canary silently
-     stops discriminating the low tier from the flat band it was written to
-     distinguish. Measured: w0 = 0.10921834, so w0 * 5e-13 = 5.4609e-14 at
+     enough to trip anything, so `5e-13 -> 1e-10` survived it, and the canary
+     silently stops discriminating the low tier from the flat band it was
+     written to distinguish. Measured: w0 = 0.10921834, so w0 * 5e-13 = 5.4609e-14 at
      m=1, plus the clean table's own constructive m=1 error of ~1.8e-15, giving
      the 5.643e-14 the comment above quotes. Both bounds asserted, so the
      perturbation cannot drift out of the pocket in either direction.
