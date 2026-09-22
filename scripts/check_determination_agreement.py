@@ -140,6 +140,25 @@ UNREADABLE = "unreadable_verdict"
 UNSTABLE = "captures_contradict"
 OURS_MISSING = "our_outcome_is_null"
 
+#: The row TOOK its outcome from the venue, so comparing the two would compare the
+#: venue against itself. Neither an agreement nor a failure: excluded from the
+#: comparison entirely.
+#:
+#: This exists because the weather settler now settles on ``venue_determination``
+#: rather than deriving an outcome (``cli/factory.py::_make_weather_settler``). That is
+#: the right thing for the ledger and fatal for this check, which measures whether an
+#: INDEPENDENT derivation matches the venue. An inherited row agrees by construction,
+#: so counting it would let this instrument certify itself green on a population where
+#: it cannot fail — the same "green by erasing its own evidence" shape the module
+#: docstring refuses for quarantined rows, arriving from the opposite direction.
+#:
+#: Note what happens as the migration completes: the derived population shrinks toward
+#: zero and ``compared`` with it, at which point the existing ``compared == 0`` branch
+#: reports INSUFFICIENT. That is correct and deliberate. This check's subject is the
+#: geometry derivation, and when nothing derives a weather outcome any more there is
+#: genuinely nothing here to check — which must read as "no evidence", never as "PASS".
+INHERITED = "inherited_from_venue"
+
 _FAILING_STATES = frozenset(
     {
         MISMATCH,
@@ -187,6 +206,11 @@ class AgreementReport:
     compared: int = 0
     agreements: int = 0
     mismatches: int = 0
+    #: Rows excluded from the comparison because they took their outcome from the
+    #: venue (see ``INHERITED``). Reported rather than netted away: "we compared 40
+    #: rows" and "we compared 40 of 4,000 because the other 3,960 inherited" are very
+    #: different claims about how much this run establishes.
+    inherited_rows: int = 0
     state_counts: dict[str, int] = field(default_factory=dict)
     mismatch_examples: list[dict[str, Any]] = field(default_factory=list)
     #: One worked example per failing state — the operator's first question about
@@ -278,7 +302,18 @@ def _classify(
     ``determinations`` is every capture for this contract — possibly empty. The
     empty case is a FAILING state, never a skip: that single choice is what stops
     this check degrading into the inner join ADR-031 predicts.
+
+    The one row this refuses to judge is one that took its outcome FROM the venue —
+    see ``INHERITED``. That test comes first, before capture quality is even looked
+    at, because no property of the capture can make a tautology informative.
     """
+    if str(row.get("settle_reason") or "") == "venue_determination":
+        return (
+            INHERITED,
+            None,
+            "settled from the venue's own determination; there is no independent "
+            "derivation here to compare against it",
+        )
     if not determinations:
         return MISSING_NO_CAPTURE, None, "no capture attempt exists for this contract"
 
@@ -403,8 +438,12 @@ def evaluate_agreement(
     report.agreements = report.state_counts.get(AGREE, 0)
     report.mismatches = report.state_counts.get(MISMATCH, 0)
     report.compared = report.agreements + report.mismatches
+    report.inherited_rows = report.state_counts.get(INHERITED, 0)
     report.present_rows = report.compared
-    report.missing_rows = report.expected_rows - report.present_rows
+    # Inherited rows are not missing evidence — they are rows this check has no
+    # question about. Leaving them in the subtrahend would turn the settler migration
+    # into a rising coverage failure and fail the check for doing the right thing.
+    report.missing_rows = report.expected_rows - report.present_rows - report.inherited_rows
     report.mismatch_examples = [
         {
             "contract_id": v.contract_id,
@@ -653,6 +692,8 @@ def _render(report: AgreementReport, *, window_hours: float) -> str:
         f"    expected rows           : {report.expected_rows}",
         f"    present (compared)      : {report.present_rows}",
         f"    missing determination   : {report.missing_rows}",
+        f"    inherited from venue    : {report.inherited_rows} (settled ON the venue's "
+        "verdict — excluded, not compared)",
         f"    distinct contracts      : {report.distinct_contracts} "
         f"({report.distinct_contracts_with_determination} with a determination)",
         f"    quarantined rows seen   : {report.quarantined_rows} (compared, never filtered)",

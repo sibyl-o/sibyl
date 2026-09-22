@@ -54,6 +54,52 @@ INSERT INTO venue_determination (
 """
 
 
+# USABILITY, ONCE, IN SQL — the mirror of ``VenueDetermination.is_usable``.
+#
+# This predicate was written out inline in three places (the ``NOT EXISTS`` below,
+# ``scripts/remediate_weather_from_venue.py::_USABLE`` and
+# ``scripts/check_determination_agreement.py::_usable`` in its dict form). Four copies
+# of a rule that decides what counts as evidence is four chances for them to drift
+# apart, and a settler is now a fourth consumer — so the SQL form lives here and the
+# callers import it. Expects the ``venue_determination`` row to be aliased ``d``.
+#
+# The split between USABLE and BINARY is deliberate and is the one the remediation
+# script had to undo once already: usability is a claim about the CAPTURE (the fetch
+# worked, the venue answered about the market we named, it said something), while
+# reading that answer as a scoreable verdict is a separate question applied only where
+# a verdict is consumed. An unsettled market answers ``''`` — a real answer, usable as
+# evidence that the venue has no verdict yet, and not itself a verdict.
+_USABLE_SQL = """
+    d.fetch_error IS NULL
+    AND d.attachment = 'confirmed'
+    AND d.venue_result IS NOT NULL
+    AND d.venue_result <> ''
+"""
+
+# Case-folded because PostgreSQL ``IN`` is case-sensitive: a venue that ever answered
+# ``'YES'`` would otherwise be invisible rather than loud.
+_BINARY_VERDICT_SQL = "lower(d.venue_result) IN ('yes','no')"
+
+
+# Every usable, readable verdict the venue has given for a set of tickers.
+#
+# Returns the DISTINCT verdicts per ticker rather than one, because "the captures
+# disagree" is a state this must be able to report. Kalshi does restate settlements, so
+# a flip may be legitimate; it may equally be a capture defect, and from the table alone
+# the two are indistinguishable. Taking the newest would silently resolve contradictory
+# evidence, which is the one thing a reader feeding a settler must not do.
+_VERDICTS_FOR_TICKERS = f"""
+SELECT d.requested_ticker AS ticker,
+       array_agg(DISTINCT lower(d.venue_result)) AS verdicts
+  FROM venue_determination d
+ WHERE d.domain = %s
+   AND d.requested_ticker = ANY(%s)
+   AND {_USABLE_SQL}
+   AND {_BINARY_VERDICT_SQL}
+ GROUP BY d.requested_ticker
+"""
+
+
 # Which SETTLED contracts still have no usable determination. This is a query for
 # the next QUESTION to ask the venue — never for an answer — so nothing it returns
 # reaches a stored column; the venue's own bytes still do.
@@ -93,7 +139,7 @@ INSERT INTO venue_determination (
 # alphabetical prefix occupy the whole LIMIT and wall off every newly settled row
 # behind it: the healer would never reach the rows it was built to heal. Ordering
 # by settlement time DESC puts the contracts the venue can still answer first.
-_UNCAPTURED_SETTLED = """
+_UNCAPTURED_SETTLED = f"""
 SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
   FROM alpha_event_ledger l
  WHERE l.domain = %s
@@ -104,10 +150,7 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
        SELECT 1
          FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id
-          AND d.fetch_error IS NULL
-          AND d.attachment = 'confirmed'
-          AND d.venue_result IS NOT NULL
-          AND d.venue_result <> ''
+          AND {_USABLE_SQL}
    )
  GROUP BY l.contract_id
  ORDER BY newest_settled_at DESC
@@ -257,3 +300,72 @@ def uncaptured_settled_tickers(
         )
         return []
     return [str(r["contract_id"]) for r in rows if r.get("contract_id")]
+
+
+@dataclass(frozen=True)
+class VenueVerdicts:
+    """What the venue has said about a set of tickers, and where it said two things.
+
+    ``decided`` carries only tickers with exactly ONE usable, readable verdict.
+    ``contradictory`` names the tickers whose usable captures disagree — deliberately a
+    separate set rather than an absence, so a caller can report them instead of quietly
+    treating "the evidence conflicts" as "no evidence yet". A ticker appears in at most
+    one of the two, and a ticker in neither simply has no usable verdict.
+    """
+
+    decided: dict[str, bool]
+    contradictory: frozenset[str]
+
+
+def venue_verdicts(
+    tickers: Iterable[str],
+    *,
+    domain: str,
+    db: _DbLike | None = None,
+) -> VenueVerdicts:
+    """The venue's own YES/NO for ``tickers`` — an ANSWER, unlike the query above.
+
+    This is the read half of ADR-031 for a consumer that wants to SETTLE on the venue's
+    word rather than check its own against it. It is the only reader here that returns a
+    verdict, so the honesty rules it keeps are worth stating:
+
+    * **Attachment is part of the claim.** ``_USABLE_SQL`` requires the venue to have
+      echoed back byte-identically the identifier we asked with. A correctly fetched
+      answer about a differently-spelled market is a genuine record of the WRONG market,
+      and copying it into a ledger stamped as the venue's word is the failure ADR-031
+      §1.0 names. Joining on ``requested_ticker`` alone would admit exactly that.
+    * **Contradictions are reported, not resolved.** Two usable captures that disagree
+      land in ``contradictory``; nothing here picks the newer one.
+    * **Absence is absence.** A ticker the venue has not yet ruled on is simply missing
+      from both sets. It is never defaulted to NO — "we could not decide" and "it settled
+      NO" are different facts, and collapsing them is how a scoring population fills with
+      fabricated verdicts.
+
+    Fail-soft, and safe in that direction: any error returns empty sets, so every caller
+    sees "no verdict yet" and settles nothing. A dead lookup can only withhold
+    settlements, never invent one.
+    """
+    keys = [str(t) for t in dict.fromkeys(tickers) if t]
+    if not keys:
+        return VenueVerdicts(decided={}, contradictory=frozenset())
+    try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return VenueVerdicts(decided={}, contradictory=frozenset())
+        rows = handle.fetch_all_dicts(_VERDICTS_FOR_TICKERS, (domain, keys))
+    except Exception:  # noqa: BLE001 — a verdict lookup must never break a settle
+        logger.warning("venue_verdicts: lookup failed (domain=%s)", domain, exc_info=True)
+        return VenueVerdicts(decided={}, contradictory=frozenset())
+
+    decided: dict[str, bool] = {}
+    conflicted: set[str] = set()
+    for row in rows:
+        ticker = str(row.get("ticker") or "")
+        if not ticker:
+            continue
+        verdicts = {str(v) for v in (row.get("verdicts") or [])}
+        if len(verdicts) != 1:
+            conflicted.add(ticker)
+            continue
+        decided[ticker] = verdicts.pop() == "yes"
+    return VenueVerdicts(decided=decided, contradictory=frozenset(conflicted))

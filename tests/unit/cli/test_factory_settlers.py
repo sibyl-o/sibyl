@@ -597,7 +597,35 @@ class TestWeatherSettler:
         d = datetime.now(UTC).date() - timedelta(days=days_back)
         return d.strftime("%y%b%d").upper(), d.isoformat()
 
-    def test_daily_high_above_threshold_resolves_yes(self, monkeypatch):
+    @staticmethod
+    def _db(verdicts: dict[str, list[str]]):
+        """A db handle answering the settler's venue-verdict lookup.
+
+        Values are the DISTINCT usable verdicts for that ticker, matching the real
+        query's shape — so a two-element list is genuinely contradictory evidence and
+        exercises the settler's refusal rather than being pre-resolved here. A ticker
+        absent from the mapping is one the venue has not ruled on yet.
+        """
+
+        class _Db:
+            def fetch_all_dicts(self, query, params=None):
+                requested = set((params or (None, []))[1] or [])
+                return [
+                    {"ticker": t, "verdicts": list(v)}
+                    for t, v in verdicts.items()
+                    if t in requested
+                ]
+
+        return _Db()
+
+    def test_the_outcome_is_the_venues_even_when_the_ticker_reads_the_other_way(self, monkeypatch):
+        """The regression guard for the defect this settler was rewritten to fix.
+
+        ``T79`` with an observed high of 82 is the textbook case for the old reading:
+        ``direction == "T"`` meant "at or above", so 82 >= 79 settled YES. The venue
+        says NO — ``T79`` is the ``less`` rung of its ladder here, and the letter never
+        encoded a direction. On the pre-fix settler this test fails.
+        """
         from sibyl.domains.weather.data.nws_fetcher import ObservationData
 
         kalshi_date, iso = self._past_date_str(7)
@@ -612,11 +640,113 @@ class TestWeatherSettler:
         )
         self._patch_fetch(monkeypatch, {("NYC", iso): obs})
 
-        settle = factory_mod._make_weather_settler()
-        # ADR-021 #52-weather: settler now carries the observed scalar (NWS high=82.0).
-        assert settle({cid}) == [(cid, True, 82.0)]
+        settle = factory_mod._make_weather_settler(self._db({cid: ["no"]}))
+        # 4th element: WHERE the verdict came from, so the ledger column is not two
+        # conventions wearing one name. 3rd is still the NWS scalar (ADR-021 #52).
+        assert settle({cid}) == [(cid, False, 82.0, "venue_determination")]
 
-    def test_daily_low_below_threshold_compact_b(self, monkeypatch):
+    def test_a_contract_the_venue_has_not_ruled_on_is_pending_never_guessed(self, monkeypatch):
+        """The fail-closed half, and the one that costs settlement latency.
+
+        The venue's determination lands a median of 6.37h after this settler used to
+        resolve. Until then there is no verdict, and the settler must say so rather
+        than derive one — PENDING, which ``_sweep_forecast_domain`` retries instead of
+        counting toward the dead-letter budget. The pre-fix settler settles this row.
+        """
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        # The clock is PINNED rather than relative, because the wait has a bound and a
+        # `days_back` fixture would drift across it. 12:00Z the day after the target
+        # day is 12h past that day's UTC end — inside the window — and also past
+        # Denver's 06:00Z local close, so the day-closed gate is satisfied too.
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        iso = "2026-08-14"
+        obs = ObservationData(
+            city="DEN",
+            target_date=iso,
+            observed_high_f=72.0,
+            observed_low_f=35.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+
+        settle = factory_mod._make_weather_settler(
+            self._db({}), now_fn=lambda: datetime(2026, 8, 15, 12, 0, tzinfo=UTC)
+        )
+        batch = settle({cid})
+        assert list(batch) == []
+        assert batch.pending == {cid}
+
+    def test_waiting_for_a_verdict_is_bounded_so_a_stuck_row_can_dead_letter(
+        self, monkeypatch, caplog
+    ):
+        """PENDING must not swallow everything, or the dead-letter guard stops working.
+
+        A contract the venue will never rule on — rotated out of its API, answering 404
+        forever — is not "not yet", it is stuck, and calling it pending would park it in
+        the sweep permanently. So the wait is bounded at 24h past the target day's UTC
+        end: roughly twice the worst lag ever observed (max 7.07h over 1,008 contracts),
+        and long after every station-local day has closed.
+
+        Same contract and same absent verdict as the test above; only the clock moves.
+        That is the point — the two differ in nothing but how long we have waited.
+        """
+        import logging
+
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        iso = "2026-08-14"
+        obs = ObservationData(
+            city="DEN",
+            target_date=iso,
+            observed_high_f=72.0,
+            observed_low_f=35.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+
+        settle = factory_mod._make_weather_settler(
+            # 25h past the target day's UTC end — one hour past the bound.
+            self._db({}),
+            now_fn=lambda: datetime(2026, 8, 16, 1, 0, tzinfo=UTC),
+        )
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            batch = settle({cid})
+        assert list(batch) == []
+        assert batch.pending == set(), (
+            "past the bound the contract must fall OUT of pending so the sweep's "
+            "dead-letter accounting can see it"
+        )
+        assert any(
+            "no venue verdict" in r.getMessage() and cid in r.getMessage()
+            for r in caplog.records
+            if r.levelno >= logging.WARNING
+        ), "giving up must be announced, and must name the contract"
+
+    def test_contradictory_captures_are_refused_rather_than_resolved(self, monkeypatch, caplog):
+        """Two usable captures disagreeing is evidence of a problem, not a tiebreak.
+
+        Kalshi does restate settlements, so a flip can be legitimate — but a capture
+        defect is indistinguishable from here, and taking the newer one would silently
+        resolve contradictory evidence. PENDING rather than unresolvable, so a later
+        capture can break the tie and the contract does not drop out of ``attempted``
+        (which would also stop the warning firing).
+
+        THE WARNING IS THE ASSERTION, and that is not belt-and-braces. A mutation sweep
+        deleted the settler's contradiction branch outright and every test still passed:
+        ``venue_verdicts`` already withholds a contradicted ticker from ``decided``, so
+        the row falls to PENDING by the missing-verdict path and the observable
+        settlement is identical. The branch's entire job is to say WHICH ticker and WHY
+        — so a test that checks only ``pending`` pins the store's behaviour and leaves
+        the branch free. Silent refusal and announced refusal are different products:
+        the first looks exactly like "the venue has not ruled yet", which is the one
+        state an operator must not confuse this with.
+        """
+        import logging
+
         from sibyl.domains.weather.data.nws_fetcher import ObservationData
 
         kalshi_date, iso = self._past_date_str(8)
@@ -625,15 +755,50 @@ class TestWeatherSettler:
             city="DEN",
             target_date=iso,
             observed_high_f=72.0,
-            observed_low_f=35.0,  # below threshold
+            observed_low_f=35.0,
             precipitation_in=None,
             snowfall_in=None,
         )
         self._patch_fetch(monkeypatch, {("DEN", iso): obs})
-        settle = factory_mod._make_weather_settler()
-        # observed_low (35) < threshold (38.5) AND direction="B" → favorable=True;
-        # the observed scalar (35.0) rides along as the 3rd element (CRPS realized y).
-        assert settle({cid}) == [(cid, True, 35.0)]
+
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            batch = factory_mod._make_weather_settler(self._db({cid: ["yes", "no"]}))({cid})
+        assert list(batch) == []
+        assert batch.pending == {cid}
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert any("captures disagree" in m and cid in m for m in warnings), (
+            f"the refusal was silent; it must name the contract. warnings={warnings}"
+        )
+
+    def test_a_verdict_settles_even_when_nws_has_no_observation(self, monkeypatch):
+        """The outcome no longer depends on NWS, so a missing observation cannot
+        withhold it. The scalar is NULL — honest — rather than fabricated, and the
+        row is still scoreable on its verdict."""
+        kalshi_date, iso = self._past_date_str(9)
+        cid = f"KXHIGHDEN-{kalshi_date}-B60.5"
+        self._patch_fetch(monkeypatch, {("DEN", iso): None})
+
+        settle = factory_mod._make_weather_settler(self._db({cid: ["yes"]}))
+        assert settle({cid}) == [(cid, True, None, "venue_determination")]
+
+    def test_the_observed_scalar_still_comes_from_nws(self, monkeypatch):
+        """The one thing NWS still decides: the realized ``y`` CRPS scores against.
+        The venue publishes a verdict but not the observation it settled on."""
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        kalshi_date, iso = self._past_date_str(8)
+        cid = f"KXLOWDEN-{kalshi_date}-B38.5"
+        obs = ObservationData(
+            city="DEN",
+            target_date=iso,
+            observed_high_f=72.0,
+            observed_low_f=35.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+        settle = factory_mod._make_weather_settler(self._db({cid: ["yes"]}))
+        assert settle({cid}) == [(cid, True, 35.0, "venue_determination")]
 
     def test_skips_future_target_date(self, monkeypatch):
         """target_date >= today → settler must not even fetch."""
@@ -674,8 +839,8 @@ class TestWeatherSettler:
         )
         # Observation map keyed CANONICAL — proves the fetch got 'NYC', not 'NY'.
         self._patch_fetch(monkeypatch, {("NYC", iso): obs})
-        settle = factory_mod._make_weather_settler()
-        assert settle({cid}) == [(cid, True, 84.0)]
+        settle = factory_mod._make_weather_settler(self._db({cid: ["yes"]}))
+        assert settle({cid}) == [(cid, True, 84.0, "venue_determination")]
 
     @pytest.mark.parametrize("city", ["CHI", "LAX", "MIA", "DEN"])
     def test_canonical_city_codes_pass_through_and_settle(self, monkeypatch, city):
@@ -691,7 +856,9 @@ class TestWeatherSettler:
         obs = ObservationData(
             city=city,
             target_date=iso,
-            observed_high_f=86.0,  # below 88.5, direction B -> YES
+            # 86.0 is not why this settles YES any more — the venue is. Kept as-is so
+            # the fetch assertion below still exercises the same path.
+            observed_high_f=86.0,
             observed_low_f=70.0,
             precipitation_in=None,
             snowfall_in=None,
@@ -708,8 +875,8 @@ class TestWeatherSettler:
 
         monkeypatch.setattr(NWSFetcher, "fetch_observation", _fake, raising=True)
         monkeypatch.setattr(NWSFetcher, "close", _close, raising=True)
-        settle = factory_mod._make_weather_settler()
-        assert settle({cid}) == [(cid, True, 86.0)]
+        settle = factory_mod._make_weather_settler(self._db({cid: ["yes"]}))
+        assert settle({cid}) == [(cid, True, 86.0, "venue_determination")]
         assert calls == [(city, iso)]
 
     def test_live_but_unmapped_city_skips_without_fetch(self, monkeypatch):

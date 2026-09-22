@@ -312,7 +312,15 @@ class TestOneSweepSplitsTwoCities:
         # other test stays green while every real sweep that settles anything
         # silently spends its still-running days as dead-letter misses. This
         # assertion is what makes that mutation red.
-        assert out.pending == frozenset({"KXHIGH-26AUG14-DEN-T50"})
+        #
+        # BOTH cities are pending now, for DIFFERENT reasons, and the fetch
+        # assertion above is what still tells them apart. Denver's local day is
+        # still running, so the settler never asks about it. New York's has
+        # closed and was fetched — it is pending because the settler takes its
+        # outcome from the venue's determination and this sweep has none, which
+        # at 05:30Z on the following day is well inside the wait window. The
+        # split this class is named for lives in `fetched`, not in `pending`.
+        assert out.pending == frozenset({"KXHIGH-26AUG14-DEN-T50", "KXHIGH-26AUG14-NYC-T80"})
 
     def test_the_old_utc_rule_would_have_settled_both(self):
         """Pins that the discriminating instant really does discriminate.
