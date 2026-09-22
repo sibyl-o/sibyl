@@ -1,0 +1,6 @@
+[33mASSERT[0m a 5e-13 shift of node 0 produced a worst relative moment error of 5.640e-14 at m=1 and was NOT caught. That defect is under a flat 1e-13 band and over the 2e-14 low tier, so this failing means the low tier was widened — the exact slack this PR narrowed.
+[31mFAIL[0m a 5e-13 shift of node 0 produced a worst relative moment error of 5.640e-14 at m=1 and was NOT caught. That defect is under a flat 1e-13 band and over the 2e-14 low tier, so this failing means the low tier was widened — the exact slack this PR narrowed.
+Raised at Alcotest_engine__Test.check_err in file "src/alcotest-engine/test.ml", line 173, characters 20-48
+Called from Alcotest_engine__Core.Make.protect_test.(fun) in file "src/alcotest-engine/core.ml", line 186, characters 17-23
+Called from Alcotest_engine__Monad.Identity.catch in file "src/alcotest-engine/monad.ml", line 24, characters 31-35
+

@@ -63,12 +63,14 @@
     not. That was a real gap, not a rhetorical one.
 
     It is now closed, by the largest-node bound in [test_moment_identity]: the
-    pad has to sit past x ~ 136 to clear the floor, and the real table's
-    largest node is 111.7514, so a bound at 125.0 separates them. Note what
-    does NOT work, because an earlier draft of this note proposed it: a
-    w*exp(x) CEILING cannot close this. Any pad that clears the floor can set
-    w*exp(x) = 0.1 exactly, so a ceiling above 0.1 excludes no feasible pad and
-    one below 0.1 contradicts the floor.
+    pad has to sit past x = 136.22 to clear the floor, and the real table's
+    largest node is 111.7514, so a bound at 125.0 separates them. The bound is
+    itself pinned against that crossing rather than merely asserted to be
+    calibrated, because the one constant the closure rests on is exactly the
+    one a comment cannot hold. Note what does NOT work, because an earlier
+    draft of this note proposed it: a w*exp(x) CEILING cannot close this. Any
+    pad that clears the floor can set w*exp(x) = 0.1 exactly, so a ceiling
+    above 0.1 excludes no feasible pad and one below 0.1 contradicts the floor.
 
     So the refusal now stands on its own merits rather than on an unclosed
     hole. A transcription test asserts you copied somebody else's digits, which
@@ -144,28 +146,77 @@ let test_moment_identity () =
 
      125.0 is calibrated, not guessed, and the calibration is the whole
      difficulty. Measured: this table's largest node is 111.7514, and the
-     allowed w*exp(x) for a pad crosses the 0.1 floor at x ~ 136.5. So the
+     allowed w*exp(x) for a pad crosses the 0.1 floor at x = 136.22. So the
      bound must sit strictly between those two, and 125.0 leaves 13.2 of
-     headroom above the real table while still excluding every pad that can
-     clear the floor. Three reviewers independently warned that `x_max < 100` —
-     which two others proposed as the one-line fix — would REJECT THE CORRECT
-     TABLE; measuring rather than guessing is the only reason this assertion is
-     not a build break.
+     headroom above the real table and 11.2 below the crossing. `x_max < 100`,
+     proposed as the one-line fix, would REJECT THE CORRECT TABLE; measuring
+     rather than guessing is the only reason this assertion is not a build
+     break.
 
      A w*exp(x) CEILING cannot substitute for this, which an earlier draft of
      the follow-up note got wrong: any pad that clears the floor can set
      w*exp(x) = 0.1 exactly, so a ceiling above 0.1 excludes no feasible pad
-     and a ceiling below 0.1 contradicts the floor. Only the node bound works. *)
+     and a ceiling below 0.1 contradicts the floor. Only the node bound works.
+
+     AND THE BOUND ITSELF IS PINNED, because a magic number a comment calls
+     "calibrated" is calibrated by nothing — the lesson this file already
+     learned twice. `125.0 -> 140.0` excludes no real node and no assertion
+     here could see it, yet 140 sits PAST the crossing and silently re-admits
+     the far-tail pad this bound exists to exclude. Five review legs named that
+     mutation.
+
+     The calibration written as an assertion rather than as prose: at the
+     bound, take the largest pad weight the m=63 band still admits,
+     w = band63 * 63! / x^63, and ask what it contributes to the
+     `w*exp(x) >= 0.1` floor that every node must clear. Below the crossing the
+     product is under 0.1, so no band-compatible pad there can clear the floor;
+     above it, one can. The product is strictly increasing in x through the
+     crossing, so this single comparison pins the bound from above while
+     leaving every value below the crossing free — which is correct: those are
+     equivalent, they exclude the same set of tables.
+
+     The bound is ONE binding used by both this pin and the node loop. The
+     first version of this check spelled 125.0 a second time inside the pin,
+     and measured, `125.0 -> 140.0` and `-> 150.0` both still passed: a second
+     copy of a constant tracks nothing, which is the same defect the sibling PR
+     to this one was fixing in `arb_slack` the same evening. Sharing it is safe
+     here, unlike there, because the comparison target is 0.1 — a physical
+     floor every node must clear — and not a recomputation of the bound.
+     Measured after the fix, against a green baseline in the same harness:
+
+       bound -> 130.0, 136.0   SURVIVE  (below the crossing; equivalent)
+       bound -> 137.0, 140.0, 150.0, 100.0   DIE
+       band_for 63 1e-13 -> 1e-10   DIE  (widening the band drags the
+                                          crossing down under the bound) *)
+  let largest_node_bound = 125.0 in
+  let fact63 =
+    let f = ref 1.0 in
+    for m = 1 to 63 do
+      f := !f *. float_of_int m
+    done;
+    !f
+  in
+  let floor_reach_at_bound =
+    band_for 63 *. fact63 *. exp largest_node_bound
+    /. (largest_node_bound ** 63.0)
+  in
+  if Float.compare floor_reach_at_bound 0.1 >= 0 then
+    Alcotest.failf
+      "the largest-node bound %.1f is at or past the floor-crossing: the biggest pad \
+       the m=63 band (%.1e) admits there reaches w*exp(x) = %.4g against the 0.1 floor, \
+       so a pad AT the bound satisfies both and the wrong-n hole is open again. \
+       Re-derive the bound below the crossing; do not widen it."
+      largest_node_bound (band_for 63) floor_reach_at_bound;
   Array.iteri
     (fun i x ->
-      if Float.compare x 125.0 >= 0 then
+      if Float.compare x largest_node_bound >= 0 then
         Alcotest.failf
-          "node %d is %.6f, at or beyond the largest-node bound 125.0. The 32-point \
+          "node %d is %.6f, at or beyond the largest-node bound %.1f. The 32-point \
            rule's largest node is 111.7514; a node past this bound is the far-tail pad \
            signature of a rule for the wrong n (see the docstring). If a legitimate \
            table refinement really moved a node out here, re-derive the bound against \
-           the floor-crossing at x ~ 136.5 rather than widening it."
-          i x)
+           the floor-crossing at x = 136.22 rather than widening it."
+          i x largest_node_bound)
     nodes;
   let factorial = ref 1.0 in
   for m = 0 to 63 do
@@ -250,12 +301,17 @@ let test_the_moment_sweep_catches_the_defect_that_shipped () =
      band comment asks for. One reviewer proposed exactly this.
 
      ALL SIXTY-FOUR values, not six samples. Six pinned the two boundaries and
-     the three tier values, and three reviewers independently named what six
-     cannot see: a carve-out for a single unsampled m, e.g.
+     the three tier values, and what six cannot see is this: a carve-out for a single unsampled m, e.g.
      `if m = 40 then 1e-12 else ...`, widens that band 20x and every test stays
      green — 58 of the 64 band values were unobserved. Restating the whole
      function as data costs one line and removes the class rather than the
-     instance. *)
+     instance.
+
+     The inline tiers below are an independent LITERAL oracle, not
+     `List.init 64 (fun m -> (m, band_for m))` — which would be the vacuous
+     form, the expected data generated by the code under test. Edit either side
+     alone and they disagree. Only a lockstep edit of both survives, and that is
+     what review is for. *)
   List.iter
     (fun (m, expected) ->
       let got = band_for m in
@@ -280,19 +336,34 @@ let test_the_moment_sweep_catches_the_defect_that_shipped () =
   (* And the canary must land in its intended WINDOW, not merely somewhere over
      some band. `not low_exceeded` alone is satisfied by any perturbation large
      enough to trip anything, so `5e-13 -> 1e-10` survived it — four reviewers
-     named that, each with a different multiplier — and the canary silently
+     named that — and the canary silently
      stops discriminating the low tier from the flat band it was written to
      distinguish. Measured: w0 = 0.10921834, so w0 * 5e-13 = 5.4609e-14 at
      m=1, plus the clean table's own constructive m=1 error of ~1.8e-15, giving
      the 5.643e-14 the comment above quotes. Both bounds asserted, so the
-     perturbation cannot drift out of the pocket in either direction. *)
-  if Float.compare low_worst 2e-14 <= 0 || Float.compare low_worst 1e-13 >= 0 then
+     perturbation cannot drift out of the pocket in either direction.
+
+     The window's two ends are `band_for 0` and `band_for 63` BY REFERENCE, not
+     a third copy of 2e-14 and 1e-13. They are not independent constants — the
+     window IS (the low tier, the flat band), which is the entire claim — so a
+     re-tiering now moves the window with it instead of leaving a stale copy
+     behind. That is all the reference buys: DRIFT, not loosening. Measured,
+     because the distinction has been got wrong in this repo twice this week:
+     replacing `band_for 0` with a bare `1e-14` here SURVIVES the suite. It
+     must, and no form of this assertion could catch it — the canary lands at
+     5.643e-14, which is 2.8x above the low end and 1.8x under the high one, so
+     every window whose ends straddle that value is green by construction. What
+     the assertion does pin is the canary staying inside the pocket: raise the
+     low end past 5.643e-14, or drop the high end below it, and it fails. *)
+  if Float.compare low_worst (band_for 0) <= 0
+     || Float.compare low_worst (band_for 63) >= 0
+  then
     Alcotest.failf
       "the low-tier canary produced %.3e at m=%d, outside its intended window \
-       (2e-14, 1e-13). It has to exceed the low tier and sit UNDER a flat 1e-13, \
+       (%.1e, %.1e). It has to exceed the low tier and sit UNDER the flat band, \
        or it no longer distinguishes the two. Re-size the shift; do not widen \
        this window."
-      low_worst low_m
+      low_worst low_m (band_for 0) (band_for 63)
 
 (* The tripwire for the defect that actually shipped. A weight of exactly 0.0
    is not a small contribution, it is a deleted node: the rule silently
