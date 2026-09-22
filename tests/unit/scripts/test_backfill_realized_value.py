@@ -39,6 +39,11 @@ def _load():
 
 mod = _load()
 
+# The script's own statement, normalised the way _StatefulDB.execute normalises
+# it. DERIVED from the script rather than transcribed, so the accept-case below
+# cannot drift away from what actually runs.
+_SCRIPT_SQL_NORMALIZED = " ".join(mod._UPDATE_SQL.split()).lower()
+
 
 # ── the six real NFL tickers in the ledger, with their real box scores ──────────
 #
@@ -555,22 +560,179 @@ def test_an_apply_failure_exits_one_with_a_record_not_a_traceback(monkeypatch, t
 _RV_COLUMN = 5  # (prediction_id, model_id, model_version, contract_id, outcome, rv, quar)
 
 
-# The statement's whole shape, anchored, against the lowercased single-spaced
-# form. `_COL` allows an optional table qualifier (`l.realized_value`) so a
-# table alias stays legal; the two WHERE predicates are alternated so conjunct
-# order stays legal. Everything else is fixed, which is the point: see the long
-# note in `_StatefulDB.execute` for the four mutations that passed the
-# fragment checks and why no additional fragment can close them.
+# The statement's whole shape, anchored. This is the gate: anything that is not
+# this shape is a change to what the daily backfill writes.
+#
+# Tolerated on purpose, because round 2 added that tolerance to stop false reds
+# on semantically identical SQL: whitespace anywhere `\s` appears, a table
+# alias, qualified column references in the WHERE, the two predicates in either
+# order, and a trailing semicolon.
+#
+# NOT tolerated on the SET target, and that asymmetry is load-bearing rather
+# than an oversight: Postgres rejects a qualified target column outright
+# (`UPDATE t AS l SET l.a = 1` -> `column "l" of relation "t" does not exist`,
+# measured against the local server). Admitting a shape the database itself
+# refuses is dead permissiveness, which is where the next hole lives.
+#
+# The qualifiers in the WHERE are admitted INDEPENDENTLY — `l.prediction_id`
+# beside `m.realized_value` matches. Tying them to the declared alias needs a
+# backreference and buys nothing: a qualifier naming no alias in scope is a
+# Postgres error, not a silent semantic change.
 _COL = r"(?:\w+\.)?"
 _BY_ID = rf"{_COL}prediction_id\s*=\s*%s"
 _UNSET = rf"{_COL}realized_value\s+is\s+null"
 _UPDATE_CONTRACT = re.compile(
     r"update\s+alpha_event_ledger"
     r"(?:\s+(?:as\s+)?(?!set\b)\w+)?"  # optional table alias
-    rf"\s+set\s+{_COL}realized_value\s*=\s*%s"
+    r"\s+set\s+realized_value\s*=\s*%s"
     rf"\s+where\s+(?:{_BY_ID}\s+and\s+{_UNSET}|{_UNSET}\s+and\s+{_BY_ID})"
     r"\s*;?"
 )
+
+# The contract's own accept/reject set, pinned. Without this, `_UPDATE_CONTRACT`
+# is a single regex whose rot is SILENT: loosen it, drop an alternation branch,
+# fat-finger a `?`, and all 55 tests stay green while the statement it is
+# supposed to gate is free again. That is the same shape as the defect this
+# whole file exists for — a measurement that lived only in prose — so the eleven
+# spellings that were measured by hand are now cases.
+_CONTRACT_ACCEPTS = [
+    ("the statement as written", _SCRIPT_SQL_NORMALIZED),
+    (
+        "predicates reordered",
+        "update alpha_event_ledger set realized_value = %s "
+        "where realized_value is null and prediction_id = %s",
+    ),
+    (
+        "no whitespace around =",
+        "update alpha_event_ledger set realized_value=%s "
+        "where prediction_id=%s and realized_value is null",
+    ),
+    (
+        "table alias with qualified where-columns",
+        "update alpha_event_ledger as l set realized_value = %s "
+        "where l.prediction_id = %s and l.realized_value is null",
+    ),
+    (
+        "implicit alias, no AS",
+        "update alpha_event_ledger l set realized_value = %s "
+        "where l.prediction_id = %s and l.realized_value is null",
+    ),
+    ("trailing semicolon", _SCRIPT_SQL_NORMALIZED + ";"),
+]
+
+# Rejections in two classes, because they fail for different reasons and a
+# future reader needs to know which kind they are looking at.
+_CONTRACT_REJECTS_WRONG_WRITE = [
+    (
+        "NOT before the guard, which inverts it and still contains its substring",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and not realized_value is null",
+    ),
+    (
+        "IS NOT NULL, the same inversion spelled differently",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value is not null",
+    ),
+    (
+        "NOT on the id predicate, which writes every other row",
+        "update alpha_event_ledger set realized_value = %s "
+        "where not prediction_id = %s and realized_value is null",
+    ),
+    (
+        "OR instead of AND, the round-1 defect",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s or realized_value is null",
+    ),
+    (
+        "an extra conjunct, which silently narrows the backfill",
+        "update alpha_event_ledger set realized_value = %s where prediction_id = %s "
+        "and realized_value is null and prediction_id > 0",
+    ),
+    (
+        "an extra SET target, a second write nobody asked for",
+        "update alpha_event_ledger set realized_value = %s, quarantined = true "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "a different relation in the suffix family",
+        "update alpha_event_ledger_backup set realized_value = %s "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "a different SET column, which leaves realized_value NULL forever",
+        "update alpha_event_ledger set margin = %s "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "a different WHERE column on the id predicate",
+        "update alpha_event_ledger set realized_value = %s "
+        "where contract_id = %s and realized_value is null",
+    ),
+    (
+        "a different column in the guard",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and margin is null",
+    ),
+    (
+        "COALESCE on the written value",
+        "update alpha_event_ledger set realized_value = coalesce(realized_value, %s) "
+        "where prediction_id = %s and realized_value is null",
+    ),
+]
+
+# Legal, semantically identical, and refused ON PURPOSE. Pinned as rejections so
+# the redness is a recorded decision rather than an accident of the regex: each
+# is a token-level edit to the relation or the predicate, which is exactly the
+# class that should cost a human a glance. Widening the contract to admit one is
+# fine — move its case up to _CONTRACT_ACCEPTS in the same commit.
+_CONTRACT_REJECTS_ON_PURPOSE = [
+    (
+        "schema qualification (same relation under a fixed search_path)",
+        "update public.alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "UPDATE ONLY (changes the write set once the table has children)",
+        "update only alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "ISNULL, a valid non-standard Postgres spelling of IS NULL",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value isnull",
+    ),
+    (
+        "a qualified SET target, which Postgres itself rejects",
+        "update alpha_event_ledger as l set l.realized_value = %s "
+        "where l.prediction_id = %s and l.realized_value is null",
+    ),
+    (
+        "a cast on a bind parameter",
+        "update alpha_event_ledger set realized_value = %s::numeric "
+        "where prediction_id = %s and realized_value is null",
+    ),
+]
+
+
+@pytest.mark.parametrize("why,sql", _CONTRACT_ACCEPTS, ids=[c[0] for c in _CONTRACT_ACCEPTS])
+def test_the_update_contract_accepts_the_spellings_that_mean_the_same_thing(why, sql):
+    assert _UPDATE_CONTRACT.fullmatch(sql), (
+        f"the contract rejects {why}, which writes exactly what the script writes. "
+        f"A false red here trains a reader to wave the real regression through. SQL: {sql!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    "why,sql",
+    _CONTRACT_REJECTS_WRONG_WRITE + _CONTRACT_REJECTS_ON_PURPOSE,
+    ids=[c[0] for c in _CONTRACT_REJECTS_WRONG_WRITE + _CONTRACT_REJECTS_ON_PURPOSE],
+)
+def test_the_update_contract_rejects_everything_else(why, sql):
+    assert not _UPDATE_CONTRACT.fullmatch(sql), (
+        f"the contract now admits {why}. If that was deliberate, move this case into "
+        f"_CONTRACT_ACCEPTS and say why in the same commit; if it was not, the "
+        f"contract has been loosened. SQL: {sql!r}"
+    )
 
 
 class _StatefulDB:
@@ -611,128 +773,30 @@ class _StatefulDB:
 
     def execute(self, sql, params):
         # Read the SQL rather than discarding it. This double REIMPLEMENTS the
-        # `AND realized_value IS NULL` guard in Python, so without this assert it
-        # simulates the guard's intent while the real statement could say
-        # anything — measured: deleting that clause from `_UPDATE_SQL` left all
-        # 44 script tests green, because the double kept refusing the overwrite
-        # on its own. Five reviewers named the same hole. The double cannot run
-        # SQL, but it can refuse to stand in for a statement that no longer
-        # carries the guard the unit's idempotency argument rests on.
+        # `AND realized_value IS NULL` guard in Python (see the loop below), so
+        # without this assertion it simulates the guard's intent while the real
+        # statement could say anything — measured: deleting that clause from the
+        # script left all 44 tests green, because the double kept refusing the
+        # overwrite on its own. That is also why an effect-level test against
+        # THIS double cannot replace the check; only a real database can, and
+        # that is a separate integration test.
+        #
+        # One anchored assertion, not a list of fragments. Fragment presence was
+        # the previous design and it cannot pin polarity or clause attachment:
+        # `AND NOT realized_value IS NULL` inverts the guard and CONTAINS the
+        # substring a fragment looks for, so it passed every one of them. The
+        # accept/reject set of `_UPDATE_CONTRACT` is pinned by
+        # `test_the_update_contract_accepts_only_the_statements_it_should`,
+        # which is what keeps this from rotting silently.
         normalized = " ".join(sql.split()).lower()
-        # Conjunct-wise, not one ordered substring. The first version required
-        # `where prediction_id = %s and realized_value is null` as a single
-        # phrase, which fails on a conjunct reorder, a table alias, parentheses,
-        # or an interleaved conjunct — all semantically identical SQL. Five legs
-        # called it brittle in the false-red direction, which is how a suite
-        # trains its reader to wave the real regression through.
-        #
-        # It was also UNDER-complete, and that is the sharper half: it pinned
-        # only the WHERE. `SET realized_value = %s` -> `SET margin = %s` left the
-        # substring intact, and this double reimplements the write in Python
-        # against its own realized_value column, so the mutation survived — in
-        # production it would write the wrong column, leave realized_value NULL,
-        # keep matching the IS NULL guard, and silently re-derive and re-write
-        # every single day at exit 0 with no page. One leg named that family.
-        #
-        # AND THE CONNECTIVE, which the first conjunct-wise version dropped —
-        # six reviewers named the same survivor independently. Splitting the
-        # phrase into three membership tests made
-        # `WHERE prediction_id = %s OR realized_value IS NULL` pass: all three
-        # fragments are present, and `OR` makes `prediction_id = %s` sufficient
-        # on its own, so every daily run would overwrite every hand-corrected
-        # value, silently, at exit 0. That is the precise inverse of the
-        # property this assertion exists to defend, and it is a FALSE-GREEN
-        # where the thing it replaced was only a false-RED. Splitting an ordered
-        # phrase into independent membership tests discards the relations
-        # between the parts; when one of those relations IS the invariant, the
-        # split has to put it back explicitly.
-        #
-        # The table is pinned too: `UPDATE some_other_table SET realized_value
-        # = %s WHERE ...` satisfied every fragment, and this double ignores the
-        # table name entirely.
-        # The table is matched with a WORD BOUNDARY, not as a prefix. A bare
-        # substring `"update alpha_event_ledger"` is satisfied by
-        # `UPDATE alpha_event_ledger_backup` — measured — so the pin admitted the
-        # whole suffix family. `\b` after `ledger` rejects `_backup` because `_`
-        # is a word character.
-        #
-        # A schema-qualified `public.alpha_event_ledger` also fails. That is a
-        # deliberate red, but NOT for the reason an earlier version of this
-        # comment gave: under a fixed search_path `public.alpha_event_ledger`
-        # IS this relation, so qualifying it pins the target harder rather than
-        # changing it. The red is worth keeping because any edit to the table
-        # reference deserves a human glance; the claim that it retargets the
-        # write was wrong.
-        for pattern, why in (
-            (
-                r"\bupdate\s+alpha_event_ledger\b",
-                "the UPDATE no longer targets the alpha_event_ledger table exactly",
-            ),
-            (r"\bset\s+realized_value\s*=\s*%s", "the UPDATE no longer targets realized_value"),
-            (r"\bprediction_id\s*=\s*%s", "the UPDATE no longer selects by prediction_id"),
-            (r"\brealized_value\s+is\s+null", "the UPDATE lost `AND realized_value IS NULL`"),
-            (r"\band\b", "the two WHERE predicates are no longer conjoined"),
-        ):
-            assert re.search(pattern, normalized), (
-                f"{why}. This double enforces the statement's contract in Python, so "
-                f"without this assertion it would stand in for SQL that no longer has "
-                f"it. No match for {pattern!r}. SQL: {sql!r}"
-            )
-        # Negative space, and the decisive half: `" and "` being present does not
-        # stop `A AND B OR C`. There is no legitimate disjunction in this
-        # statement, so requiring its absence kills the OR family outright
-        # while staying indifferent to conjunct order, aliases and parentheses —
-        # the false-reds the split was introduced to fix. If a future rewrite
-        # genuinely needs an OR, that is a change a human should have to look at.
-        #
-        # A WORD-BOUNDARY match, not `" or " in normalized`. The substring form
-        # was the first attempt and it MISSES the no-space spellings, which are
-        # valid SQL: `WHERE prediction_id = %s OR(realized_value IS NULL)` and
-        # `WHERE (prediction_id = %s)OR(realized_value IS NULL)` both pass it,
-        # and both are the exact defect this line exists to catch. `\bor\b`
-        # stays quiet on `ORDER BY` and on identifiers containing `or`. The
-        # statement is fully parameterised — both values are `%s` — so it cannot
-        # carry a string literal, which is what makes a bare word search sound
-        # here.
-        assert not re.search(r"\bor\b", normalized), (
-            "the UPDATE contains a disjunction. `WHERE prediction_id = %s OR "
-            "realized_value IS NULL` satisfies every fragment above while making the "
-            "IS NULL guard optional — it would overwrite hand-corrected values on "
-            f"every run. SQL: {sql!r}"
-        )
-        # AND THE WHOLE SHAPE, anchored. Everything above tests for the PRESENCE
-        # of fragments, and presence cannot pin polarity or clause attachment —
-        # which is the ceiling of this whole approach, not an oversight in the
-        # patterns. Four mutations of the script's SQL passed every check above,
-        # measured, and two of them INVERT the guard this double exists to
-        # defend:
-        #
-        #   ... AND NOT realized_value IS NULL   inverted: overwrites only the
-        #                                        rows the guard protects, and
-        #                                        backfills nothing
-        #   WHERE NOT prediction_id = %s AND ... writes every OTHER row
-        #   ... AND realized_value IS NULL AND prediction_id > 0
-        #                                        silently narrows the backfill
-        #   SET realized_value = %s, quarantined = TRUE
-        #                                        a second write nobody asked for
-        #
-        # `NOT realized_value IS NULL` parses as `NOT (realized_value IS NULL)`
-        # and CONTAINS the substring the fragment above looks for, so no
-        # membership test can ever see it. Adding a sixth fragment per mutation
-        # is the game this cannot win; anchoring the statement ends it, because
-        # the contract is a fixed shape and anything outside it is a change a
-        # human should look at.
-        #
-        # What the anchor still tolerates, deliberately, because round 2 added
-        # that tolerance to stop false reds: whitespace anywhere `\s` appears, a
-        # table alias, qualified column references, a trailing semicolon, and
-        # the two WHERE predicates in either order.
         assert _UPDATE_CONTRACT.fullmatch(normalized), (
-            "the UPDATE no longer has the shape this double stands in for. The "
-            "fragments above are present, so this is a structural change — a "
-            "negation, an extra conjunct, an extra SET target, or a reordering "
-            "the contract does not allow. Adding one is a change to what the "
-            "daily backfill writes, and it needs a human, not a wider regex. "
+            "the UPDATE no longer has the shape this double stands in for. Either it "
+            "changed what gets written — a negation, an extra conjunct, an extra SET "
+            "target, a different relation — or it is an equivalent spelling the "
+            "contract does not yet allow (`UPDATE ONLY`, a schema qualifier, "
+            "`ISNULL`, a CTE, a cast on a bind parameter, an SQL comment). The first "
+            "needs a human; the second is a deliberate widening of the contract, with "
+            "a case added to its test. Neither is a reason to delete this line. "
             f"SQL: {sql!r}"
         )
         value, pred_id = params
