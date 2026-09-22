@@ -207,12 +207,20 @@ let test_moment_identity () =
      SILENT at bound = 100000.0 and the hole reopened at the top of the range.
      Logs never overflow, so the pin now holds over the whole domain.
 
-     Measured after both fixes, green baseline in the same harness:
+     Measured, green baseline in the same harness, 13/13 as predicted:
 
        bound -> 130.0, 136.0                  SURVIVE (below the crossing)
        bound -> 137.0, 150.0, 100.0, 100000.0 DIE
+       bound -> infinity, nan, -1.0, 0.0      DIE     (the precondition)
        floor -> 0.01 AND bound -> 135.0       DIE     (the composite hole)
        band_for 63 1e-13 -> 1e-10             DIE     (2 failures)
+       fact63 loop -> 62, alone and with bound -> 140.0   DIE  (the canary)
+       63.0 exponent -> 64.0, alone and with bound -> 144.0   DIE
+
+     One class stays unpinnable and is named rather than chased: WIDENING the
+     canary's own bracket (136.0 -> 100.0, or 137.0 -> 200.0) survives. A looser
+     bracket still brackets the crossing, so it is conservative, not wrong —
+     and no assertion can pin its own tolerance from the inside.
 
      `floor -> 0.01` on its own SURVIVES, and should: it moves the crossing to
      131.88, still above 125.0, so the bound stays valid. The pin admits every
@@ -220,8 +228,10 @@ let test_moment_identity () =
      the same set of tables.
 
      LOGS HAVE THEIR OWN EDGES, and moving the hole from the top of the domain
-     to the bottom would be the same defect mirrored, so all four were run.
-     Every one dies, but only two die HERE:
+     to the bottom would be the same defect mirrored, so all of them were run.
+     Every one dies, but they die in three different places — and `infinity`
+     died in NONE of them until the precondition above was added, which is the
+     finding this paragraph originally missed:
 
        bound -> 0.0     log 0 = -inf, so log_reach is +inf and this pin fires
        bound -> -1.0    log(-1) = nan and this pin is SILENT (nan sorts below
@@ -231,6 +241,9 @@ let test_moment_identity () =
                         SILENT — the moment sweep and the tier pin catch it
        floor -> 0.0     log 0 = -inf is the TARGET, so every reach is >= it
                         and this pin fires
+       bound -> inf     `finite +. inf -. inf` is nan on the left AND
+                        `x >= infinity` is false for every node, so BOTH were
+                        silent — closed by the finiteness precondition above
 
      Two of the four are covered by a different assertion, which is exactly the
      kind of fact that rots: if either neighbour is ever weakened, re-run these
@@ -243,19 +256,53 @@ let test_moment_identity () =
     done;
     !f
   in
-  let log_floor_reach_at_bound =
-    log (band_for 63) +. log fact63 +. largest_node_bound
-    -. (63.0 *. log largest_node_bound)
-  in
-  if Float.compare log_floor_reach_at_bound (log exp_compensation_floor) >= 0 then
+  let log_floor_reach b = log (band_for 63) +. log fact63 +. b -. (63.0 *. log b) in
+  let log_floor = log exp_compensation_floor in
+  (* THE BOUND MUST BE A FINITE POSITIVE NUMBER, asserted before it is used.
+     `infinity` is the one value that silences BOTH guards: the pin computes
+     `finite +. infinity -. infinity` = nan and nan sorts below in
+     `Float.compare`, while the node loop asks `x >= infinity`, false for every
+     real node. That is precisely the round-4 defect — a bound so large the
+     check stopped meaning anything — mirrored onto a single point, and it
+     survived the whole suite until a reviewer named it. nan is caught here for
+     the same reason (`Float.compare nan 0.0 > 0` is false). *)
+  if not (Float.is_finite largest_node_bound && Float.compare largest_node_bound 0.0 > 0)
+  then
+    Alcotest.failf
+      "the largest-node bound is %f, which is not a finite positive number. An \
+       infinite or NaN bound silences this pin (inf -. inf is nan) AND the node \
+       loop below (no node is >= infinity), so it excludes nothing at all."
+      largest_node_bound;
+  (* THE CALIBRATION ITSELF, pinned from BOTH sides at the crossing. The pin
+     above reads three constants of its own — `band_for 63`, the `for m = 1 to
+     63` that builds 63!, and the `63.0` exponent — and the first is the only
+     one anything else looks at. Measured: `to 62` alone survives, and `to 62`
+     together with a bound of 140.0 survives while the hole is open, because
+     62! moves the crossing out to ~143.9. Same for `63.0 -> 64.0`.
+     Single-sourcing the two 63s would not help — mutating one binding moves
+     both — so the fix is to pin the crossing they produce, not the constants.
+     136.0 must stay silent and 137.0 must fire, which brackets the measured
+     crossing (136.2215) to within one unit; any drift in 63! or the exponent
+     slides the crossing by several units and breaks one side. *)
+  if Float.compare (log_floor_reach 136.0) log_floor >= 0
+     || Float.compare (log_floor_reach 137.0) log_floor < 0
+  then
+    Alcotest.failf
+      "this pin has lost its calibration: it must be SILENT at 136.0 (reach %.4g) \
+       and FIRE at 137.0 (reach %.4g) against the %.3g floor, bracketing the \
+       floor-crossing at 136.2215. It no longer does, so 63!, the 63.0 exponent \
+       or the m=63 band has moved and the bound below is calibrated against a \
+       crossing that is not there any more."
+      (exp (log_floor_reach 136.0)) (exp (log_floor_reach 137.0)) exp_compensation_floor;
+  if Float.compare (log_floor_reach largest_node_bound) log_floor >= 0 then
     Alcotest.failf
       "the largest-node bound %.1f is at or past the floor-crossing: the biggest pad \
-       the m=63 band (%.1e) admits there reaches w*exp(x) = %.4g against the %.3g \
-       floor, so a pad AT the bound satisfies both and the wrong-n hole is open \
-       again. Re-derive the bound below the crossing; do not widen it, and do not \
-       lower the floor instead."
+       the m=63 band (%.1e) admits just below it reaches w*exp(x) = %.4g against the \
+       %.3g floor, so such a pad satisfies both and the wrong-n hole is open again. \
+       Re-derive the bound below the crossing; do not widen it, and do not lower the \
+       floor instead."
       largest_node_bound (band_for 63)
-      (exp log_floor_reach_at_bound) exp_compensation_floor;
+      (exp (log_floor_reach largest_node_bound)) exp_compensation_floor;
   Array.iteri
     (fun i x ->
       if Float.compare x largest_node_bound >= 0 then
