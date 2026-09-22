@@ -93,6 +93,22 @@ class CVaRCheckResult:
     is_extreme: bool = False
 
 
+class TailFitInvariantError(ValueError):
+    """A fitted estimator whose POT parameters are impossible.
+
+    Raised by :meth:`TailRiskEstimator.var` when ``fitted`` is True but the
+    counts or scale violate ``1 <= n_exceed <= n_total`` / ``scale > 0``. No
+    fit path produces that state (``fit``/``fit_weighted`` need >= 3
+    exceedances and set ``n_total = len(losses)``; the R path rejects
+    ``scale <= 0`` and counts outside ``[1, n]``), so reaching it means
+    corrupted state, and a risk gate fails CLOSED on corrupted state:
+    :meth:`CVaRGate.check` blocks on it. It subclasses ``ValueError`` so it
+    sits with the other "a fit exists but cannot yield the quantity" error
+    (shape >= 1), not with "not fitted" (``RuntimeError``), which the gate
+    treats as a cold start and passes through.
+    """
+
+
 class TailRiskEstimator:
     """Fits GPD to daily P&L losses and computes VaR/CVaR.
 
@@ -227,6 +243,24 @@ class TailRiskEstimator:
             logger.warning("R EVT result malformed (%r); falling back to scipy", res)
             return False
         if not (math.isfinite(shape) and math.isfinite(scale) and scale > 0):
+            return False
+        if not (1 <= n_exceed <= len(losses)):
+            # R's handle_fit_evt refuses n_exc < 10 itself, so this is a malformed
+            # payload. Accepting it would leave a "fitted" estimator that var()
+            # refuses on every call (TailFitInvariantError) until the next refit;
+            # fall back to scipy instead, loudly, like the other malformed cases.
+            #
+            # `len(losses)` is the right n to compare against, and not a second
+            # population: the accept path three lines below sets
+            # `self._n_total = len(losses)`, so this is exactly the n that var()
+            # will later check `1 <= n_exceed <= n_total` against. The R payload
+            # carries no sample size of its own — only shape/scale/threshold/
+            # n_exceedances — so there is no other n available to compare with.
+            logger.warning(
+                "R EVT result has impossible n_exceedances=%d for n=%d; falling back to scipy",
+                n_exceed,
+                len(losses),
+            )
             return False
 
         self._c = shape
@@ -422,16 +456,104 @@ class TailRiskEstimator:
             confidence: Confidence level (e.g. 0.95 for 95% VaR).
 
         Returns:
-            VaR as a positive fraction of portfolio (e.g. 0.05 = 5% loss).
+            VaR as a positive fraction of portfolio (e.g. 0.05 = 5% loss). For
+            ``confidence <= 1 - n_exceed/n_total`` the requested quantile lies
+            below the POT threshold, outside the model, and the threshold itself
+            is returned (see the comment in the body).
 
         Raises:
             RuntimeError: If estimator has not been fitted.
+            TailFitInvariantError: If the fitted counts, scale or shape are
+                impossible — ``n_exceed < 1``, ``n_exceed > n_total``, a scale
+                that is not finite and positive, or a shape that is not finite.
         """
         if not self._fitted:
             raise RuntimeError("TailRiskEstimator not fitted")
 
-        # POT exceedance rate × tail probability (audit: was inverted N_total/N_exceed)
-        tail_prob = self._n_exceed / self._n_total * (1.0 - confidence)
+        k, n, sigma, xi = self._n_exceed, self._n_total, self._sigma, self._c
+        if not (1 <= k <= n) or not (math.isfinite(sigma) and sigma > 0.0) or not math.isfinite(xi):
+            # No IN-REPO fit path produces this (see TailFitInvariantError), so it
+            # is corrupted state, and a risk gate fails CLOSED on corrupted state:
+            # refuse rather than return a number. On origin/main (which carries no
+            # guard here at all) k=0 gave u + 34.5*sigma (xi~0, through the
+            # max(tail_prob, 1e-15) below), raised ZeroDivisionError (xi>0) or the
+            # GPD endpoint u + sigma/|xi| (xi<0), and n=0 raised — loud or
+            # overstated, every case. A 0.0 here would instead read as "no tail
+            # risk" through cvar() -> cvar_cents() -> CVaRGate.check() and approve
+            # everything.
+            #
+            # FINITENESS is required, not just positivity, and it is required of
+            # the SHAPE as well as the scale. `1 <= k <= n` is NaN-safe for free
+            # (every IEEE comparison with NaN is false, so the chain is false and
+            # `not False` raises), but the float parameters each needed saying,
+            # and each non-finite value fails differently. Measured 2026-09-21:
+            #
+            #   scale NaN  — `sigma <= 0.0` was False, so the negative form
+            #                ADMITTED it. Downstream, cvar_cents is
+            #                `max(0, round(...))` and `round(nan)` raises
+            #                ValueError, which CVaRGate.check catches one clause
+            #                below this error's and blocks — fail-closed, but
+            #                labelled "infinite_mean_tail_risk (GPD shape >= 1.0)",
+            #                the wrong reason for a corrupt scale.
+            #   scale +inf — `inf > 0.0` is True, so positivity alone still admits
+            #                it. var() then returns +inf, and `round(inf)` raises
+            #                OverflowError, which is NOT a ValueError or a
+            #                RuntimeError: it matches NO clause in the gate's
+            #                ladder, so the gate RAISES instead of answering.
+            #                Strictly worse than the NaN case.
+            #   shape NaN  — passes both `abs(xi) < 1e-10` (False) and the
+            #                `xi >= 1.0` infinite-mean check (False), reaches the
+            #                inversion, and `max(0.0, nan)` returns **0.0** in
+            #                CPython because the comparison is false and max keeps
+            #                its first argument. That is var() itself emitting the
+            #                fail-open "no tail risk" this whole change exists to
+            #                eliminate — the most severe of the three.
+            #
+            # So the conjunction is `isfinite(sigma) and sigma > 0.0` plus
+            # `isfinite(xi)`, matching the form the R bridge already uses for the
+            # same two quantities (`isfinite(shape) and isfinite(scale) and
+            # scale > 0`). Refusing here is also what makes the gate's labels
+            # true, rather than merely lucky.
+            # The message names the SHAPE too, now that the guard rejects on
+            # it: for a non-finite-shape refusal the other three parameters are
+            # healthy, so omitting the shape prints a refusal with no culprit.
+            # The `pytest.raises(match=)` calls see only the prefix, so the
+            # non-finite-shape test asserts the rendered tail instead.
+            raise TailFitInvariantError(
+                f"POT fit invariant violated: n_exceed={k}, n_total={n}, "
+                f"scale={sigma!r}, shape={xi!r}"
+            )
+
+        # Peaks-over-threshold: P(X > x) = (k/n) * S_u(x) for x > u, where S_u is
+        # the GPD survival CONDITIONAL on having exceeded u. Solving
+        # P(X > VaR) = 1 - confidence for S_u gives S_u(VaR) = (n/k) * (1 - confidence);
+        # both branches below consume tail_prob as S_u and invert it. The same
+        # closed form is in the R worker's `handle_fit_evt`
+        # (src/sibyl/domains/_shared/r_worker.R) as `ratio <- (n / n_exc) * (1 - q)`,
+        # and in the OCaml twin's `var_gpd` (ocaml/lib/risk/cvar_gate.ml) as
+        # `Float.of_int n_total /. Float.of_int n_exceed *. (1.0 -. confidence)` —
+        # both quoted from origin/main on 2026-09-21, the OCaml side having landed
+        # with #2209. Cited by function and expression, not by line: the line this
+        # comment first named (cvar_gate.ml:121) was already 148 by the time #2209
+        # merged, so the line number rotted inside one working session. The
+        # inverted k/n shipped HERE from 2026-04-09 (75693000e) to this fix —
+        # issue #2302.
+        tail_prob = n / k * (1.0 - confidence)
+
+        # The POT model describes x > u only. When confidence < 1 - k/n the
+        # requested quantile lies BELOW the threshold, in the body the GPD never
+        # saw: tail_prob exceeds 1 and both branches extrapolate to a value under
+        # u (and, through the max() below, down to 0.0). Return the threshold
+        # itself — the conservative bound the model can still stand behind;
+        # cvar() then reduces to E[X | X > u] = u + sigma/(1 - xi). Not a corner
+        # case: with EWMA weighting (fit_weighted, the CVaRGate default) a
+        # volatility spike puts the weighted threshold high in the UNWEIGHTED
+        # counts, so k/n < 1 - confidence is REACHABLE after one —
+        # `test_fit_weighted_after_a_volatility_spike_lands_below_threshold`
+        # constructs it. How OFTEN it happens in production is unmeasured, and
+        # this comment does not claim it.
+        if tail_prob > 1.0:
+            return self._u
 
         if abs(self._c) < 1e-10:
             # Exponential tail (shape ~ 0)
@@ -454,7 +576,8 @@ class TailRiskEstimator:
 
         Raises:
             RuntimeError: If estimator has not been fitted.
-            ValueError: If shape parameter >= 1 (infinite mean).
+            ValueError: If shape parameter >= 1 (infinite mean), or a
+                :class:`TailFitInvariantError` (a ``ValueError``) from :meth:`var`.
         """
         if not self._fitted:
             raise RuntimeError("TailRiskEstimator not fitted")
@@ -499,14 +622,27 @@ class TailRiskEstimator:
         if not self._fitted:
             return {"fitted": False}
 
+        invariant_error: str | None = None
         try:
             var95 = self.var(0.95)
             cvar95 = self.cvar(0.95)
             cvar99 = self.cvar(0.99)
+        except TailFitInvariantError as exc:
+            # This clause must sit ABOVE `except ValueError`, because
+            # TailFitInvariantError IS a ValueError: the broad clause below would
+            # otherwise report a corrupted fit as three NaNs beside
+            # `"fitted": True`, which reads as "the metrics are unavailable"
+            # rather than "this estimator's POT parameters are impossible". The
+            # one place in the repo where an existing `except ValueError` did
+            # swallow the new fail-closed signal — surfaced, not re-raised,
+            # because summary() is a diagnostic and must not be the thing that
+            # takes a caller down.
+            var95 = cvar95 = cvar99 = float("nan")
+            invariant_error = str(exc)
         except (RuntimeError, ValueError):
             var95 = cvar95 = cvar99 = float("nan")
 
-        return {
+        summary: dict = {
             "fitted": True,
             "shape": round(self._c, 6),
             "scale": round(self._sigma, 6),
@@ -517,6 +653,9 @@ class TailRiskEstimator:
             "cvar_95": round(cvar95, 6),
             "cvar_99": round(cvar99, 6),
         }
+        if invariant_error is not None:
+            summary["fit_invariant_violated"] = invariant_error
+        return summary
 
 
 def stress_cvar_floor_cents(impact: dict[str, float], equity_cents: int) -> int:
@@ -732,6 +871,19 @@ class CVaRGate:
                     self.config.cvar_confidence,
                     self._equity_cents,  # D8: live equity, not the static config seed
                 )
+            except TailFitInvariantError as exc:
+                # The estimator claims a fit whose POT counts/scale are impossible
+                # (corrupted state — no fit path produces it). Not the not-fitted
+                # cold start handled below: fail closed, and say why.
+                logger.error("CVaR gate: %s; blocking signal", exc)
+                result = CVaRCheckResult(
+                    approved=False,
+                    scale=0.0,
+                    reason=f"tail_fit_invalid: {exc}",
+                    is_extreme=True,
+                )
+                self._publish_breach(signal, result)
+                return result
             except ValueError:
                 # shape >= 1.0 → infinite mean → extreme tail risk, block
                 logger.warning("CVaR undefined (shape >= 1.0), blocking signal")

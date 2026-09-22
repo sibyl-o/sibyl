@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
 from sibyl.markets.base import Side
-from sibyl.risk.tail_risk import CVaRCheckResult, CVaRGate, TailRiskConfig, TailRiskEstimator
+from sibyl.risk.tail_risk import (
+    CVaRCheckResult,
+    CVaRGate,
+    TailFitInvariantError,
+    TailRiskConfig,
+    TailRiskEstimator,
+)
 from sibyl.trading.signal import Signal
 
 # ============================================================
@@ -1336,3 +1344,412 @@ class TestCVaRGateUpdateEquity:
         rm._kill_switch.update_equity.return_value = None
         RiskManager.update_equity(rm, 750_000)
         assert gate._equity_cents == 750_000
+
+
+# ============================================================
+# POT quantile survival (issue #2302) — asserted against the DEFINITION
+# ============================================================
+
+# Second oracle for the survival tests. tail_risk.py itself hard-imports scipy,
+# so a missing scipy already fails at the `sibyl.risk.tail_risk` import above;
+# this declares the dependency at module level (skip, not error) rather than
+# importing inside a test body.
+genpareto = pytest.importorskip("scipy.stats").genpareto
+
+# Count pairs with k/n > 0.05, so a 95% quantile sits inside the POT model. The
+# first three divide evenly (n // k == n / k), so a floor-division mutation
+# survives them; the last three do not divide and are what kills it.
+_IN_MODEL_PAIRS = [(100, 10), (200, 25), (60, 3), (1000, 73), (101, 10), (333, 40)]
+
+
+def _pot_estimator(
+    shape: float,
+    *,
+    scale: float = 0.01,
+    threshold: float = 0.02,
+    n_total: int = 100,
+    n_exceed: int = 10,
+) -> TailRiskEstimator:
+    """An estimator with fitted GPD parameters set directly (no data fit), so the
+    quantile algebra is tested in isolation from threshold selection and MLE.
+    This is also the only way to build the impossible states the refusal tests
+    need — no fit path produces them."""
+    est = TailRiskEstimator()
+    est._fitted = True
+    est._c = shape
+    est._sigma = scale
+    est._u = threshold
+    est._n_total = n_total
+    est._n_exceed = n_exceed
+    return est
+
+
+def _gpd_conditional_survival(x: float, *, shape: float, scale: float, threshold: float) -> float:
+    """P(X > x | X > u) straight from the GPD definition, not from tail_risk.py."""
+    z = x - threshold
+    if abs(shape) < 1e-10:
+        return math.exp(-z / scale)
+    return (1.0 + shape * z / scale) ** (-1.0 / shape)
+
+
+class TestPOTQuantileSurvival:
+    """Port of the OCaml `POT quantile survival` invariant (#2209).
+
+    Peaks-over-threshold gives the UNCONDITIONAL survival P(X > x) = (k/n) *
+    P(X > x | X > u). A VaR at `confidence` is the x where that equals
+    1 - confidence. The survival tests recompute that probability at the VaR
+    the code returns and compare it to the definition, through two oracles (the
+    GPD survival written from its definition, and scipy's). The closed-form
+    test deliberately DOES restate the quantile formula, as a transcription of
+    the R worker's. From 2026-04-09 (75693000e) to #2302 the code used k/n where
+    n/k belongs; the survival, threshold-identity, reference-point and
+    closed-form tests all reject that form. The refusal and below-threshold
+    tests never reach the division — they pin what the fix ships alongside the
+    algebra.
+    """
+
+    # 0.005 sits between the code's 1e-10 "shape ~ 0" cut and any looser one a
+    # mutation might install: at 1e-2 it would take the exponential branch and
+    # miss the survival target by ~6e-5, far outside the 1e-7 tolerance.
+    SHAPES = (0.0, 0.005, 0.2, -0.2)
+
+    @pytest.mark.parametrize("shape", SHAPES)
+    @pytest.mark.parametrize(("n_total", "n_exceed"), _IN_MODEL_PAIRS)
+    def test_unconditional_survival_at_var_equals_one_minus_confidence(
+        self, shape: float, n_total: int, n_exceed: int
+    ):
+        est = _pot_estimator(shape, n_total=n_total, n_exceed=n_exceed)
+        var = est.var(0.95)
+        k_over_n = n_exceed / n_total
+        cond = _gpd_conditional_survival(var, shape=shape, scale=0.01, threshold=0.02)
+        assert k_over_n * cond == pytest.approx(0.05, abs=1e-7)
+        # Second, independent oracle: scipy's GPD survival function.
+        assert k_over_n * genpareto.sf(var - 0.02, c=shape, scale=0.01) == pytest.approx(
+            0.05, abs=1e-7
+        )
+
+    @pytest.mark.parametrize("shape", SHAPES)
+    @pytest.mark.parametrize(
+        ("n_total", "n_exceed"), [(100, 10), (200, 25), (60, 3), (1000, 37), (101, 10)]
+    )
+    def test_var_at_observed_exceedance_frequency_is_the_threshold(
+        self, shape: float, n_total: int, n_exceed: int
+    ):
+        """At confidence = 1 - k/n the quantile IS the threshold u. This identity
+        needs no reference implementation and fails on the inverted form alone.
+        (1000, 37) and (101, 10) do not divide evenly: with `//` the product
+        (n // k) * (k / n) lands at 0.999 / 0.990 instead of 1 and the VaR
+        moves 1e-5 / 1e-4 above u."""
+        est = _pot_estimator(shape, n_total=n_total, n_exceed=n_exceed)
+        assert est.var(1.0 - n_exceed / n_total) == pytest.approx(0.02, abs=1e-12)
+
+    def test_issue_2302_reference_point(self):
+        """n=100, k=10, conf=0.95, xi=0, sigma=0.01, u=0.02: the inverted form
+        returned 0.072983174 (a 2.7x overstatement); the definition gives
+        u + sigma*ln(2) = 0.026931472."""
+        est = _pot_estimator(0.0)
+        var = est.var(0.95)
+        assert var == pytest.approx(0.02 + 0.01 * math.log(2.0), abs=1e-9)
+        assert var == pytest.approx(0.026931472, abs=1e-9)
+        assert abs(var - 0.072983174) > 1e-3
+
+    @pytest.mark.parametrize(("n_total", "n_exceed"), [(600, 60), (1000, 73), (101, 10)])
+    def test_matches_the_gpd_quantile_closed_form(self, n_total: int, n_exceed: int):
+        """Hand transcription of the GPD quantile in both branches. It is the same
+        closed form the R worker uses — `ratio <- (n / n_exc) * (1 - q)` at
+        src/sibyl/domains/_shared/r_worker.R:80, inside handle_fit_evt (:59) —
+        verified by READING that file against origin/main on 2026-09-21. This
+        test does not execute R; the R<->Python round-trip is not asserted here.
+        Python discards R's `var` and recomputes, so the two must not disagree."""
+        for shape in self.SHAPES:
+            est = _pot_estimator(shape, n_total=n_total, n_exceed=n_exceed)
+            ratio = (n_total / n_exceed) * (1 - 0.95)
+            if abs(shape) < 1e-6:
+                r_var = 0.02 + 0.01 * (-math.log(ratio))
+            else:
+                r_var = 0.02 + (0.01 / shape) * (ratio ** (-shape) - 1.0)
+            assert est.var(0.95) == pytest.approx(r_var, abs=1e-12)
+
+    @pytest.mark.parametrize("shape", SHAPES)
+    def test_below_threshold_confidence_returns_the_threshold(self, shape: float):
+        """confidence < 1 - k/n asks for a quantile below u, which the POT model
+        never saw. Unclamped, the corrected algebra extrapolated there anyway:
+        at k/n = 0.10, xi = 0, u = 0.02, sigma = 0.01 it gave 0.015945 at 0.85,
+        0.013069 at 0.80, and 0.0 at 0.01 through max(0.0, raw) — a fabricated
+        sub-threshold VaR, and at the low end the same fail-open zero the count
+        guard exists to refuse. The threshold is the bound the model can stand
+        behind, and CVaR at it is the mean excess E[X | X > u]."""
+        est = _pot_estimator(shape)  # k/n = 0.10 -> boundary at confidence 0.90
+        u = 0.02
+        # The boundary: at 1 - k/n the quantile IS u, and just above it the
+        # formula takes over, monotone in confidence.
+        assert est.var(0.90) == pytest.approx(u, abs=1e-12)
+        assert est.var(0.9001) > u
+        for conf in (0.8999, 0.85, 0.80, 0.50, 0.01):
+            assert est.var(conf) == u
+        assert est.cvar(0.85) == pytest.approx(u + 0.01 / (1.0 - shape), rel=1e-12)
+
+    def test_fit_weighted_after_a_volatility_spike_lands_below_threshold(self):
+        """Not a fixture curiosity. Under DEFAULT config (ewma_halflife_days=30,
+        so CVaRGate.update() takes fit_weighted) a calm history followed by a
+        volatile month puts the EWMA-weighted threshold high in the UNWEIGHTED
+        counts, so k/n < 1 - confidence. Measured 2026-09-21 over 200 seeds of
+        this construction: 200 hit the regime; seed 146 gave k=4, n=119,
+        u=0.072286 and, unclamped, var(0.95)=0.023571 — a 95% VaR one third of
+        the threshold, in exactly the regime the gate exists to tighten."""
+        rng = np.random.default_rng(146)
+        calm = rng.normal(loc=-0.002, scale=0.003, size=120).tolist()
+        volatile = rng.normal(loc=-0.03, scale=0.05, size=20).tolist()
+        est = TailRiskEstimator(TailRiskConfig())
+        est.fit_weighted(calm + volatile)
+        assert est.fitted
+        assert est._n_exceed / est._n_total < 0.05  # the regime is real, not staged
+        assert est.var(0.95) == est._u
+
+    @pytest.mark.parametrize(
+        "shape", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "-inf"]
+    )
+    def test_a_non_finite_shape_refuses_and_never_returns_zero(self, shape: float):
+        """The shape needed a finiteness conjunct too, and NaN was the worst case.
+
+        A NaN shape passes both existing shape branches — `abs(xi) < 1e-10` is
+        False and the `xi >= 1.0` infinite-mean check is False — so it reached
+        the inversion, where `max(0.0, nan)` returns **0.0** in CPython (the
+        comparison is false, so max keeps its first argument). That is `var()`
+        itself emitting the fail-open "no tail risk" this whole change exists to
+        eliminate: 0.0 through cvar() -> cvar_cents() -> CVaRGate.check()
+        approves everything. Measured 2026-09-21, after a reviewer pointed at
+        the missing conjunct.
+
+        The two infinities are less severe but equally unwanted: -inf reaches
+        the inversion, and +inf is swallowed by the `xi >= 1.0` infinite-mean
+        ValueError, which is the wrong label for corrupt state.
+        """
+        est = _pot_estimator(shape, scale=0.01, n_total=100, n_exceed=10)
+        with pytest.raises(TailFitInvariantError, match="POT fit invariant violated") as exc:
+            est.var(0.95)
+        # The message must NAME the shape: here the shape is the only culprit,
+        # so a message listing k, n and scale reads as a refusal with no reason.
+        # `match=` above sees only the prefix and cannot check the tail, which
+        # is why this is a separate assertion rather than a wider `match=`.
+        assert f"shape={shape!r}" in str(exc.value)
+
+    def test_a_nan_shape_would_otherwise_return_the_fail_open_zero(self):
+        """The control that shows WHY the shape conjunct matters, not just that
+        it fires: `max(0.0, nan)` is the fail-open value, and it is 0.0.
+
+        Asserted on IEEE/CPython semantics directly rather than on the module,
+        because once the guard is in place the module can no longer reach the
+        expression. If this ever becomes nan, the guard is belt-and-braces; as
+        long as it is 0.0, the guard is load-bearing.
+        """
+        assert max(0.0, float("nan")) == 0.0, "the fail-open path is no longer 0.0"
+        assert math.isnan(max(float("nan"), 0.0)), "max is argument-order dependent on NaN"
+
+    @pytest.mark.parametrize("shape", [0.2, -0.3, 0.0], ids=["xi>0", "xi<0", "xi~0"])
+    def test_at_the_threshold_exactly_both_branches_agree(self, shape: float):
+        """tail_prob == 1.0 EXACTLY: the early return and the inversion coincide.
+
+        k=1, n=2, confidence=0.5 makes `n / k * (1 - confidence)` exactly 1.0 in
+        IEEE (no rounding), which is the one input that can tell `tail_prob > 1.0`
+        from `>= 1.0`. It cannot: at 1.0 the GPD inversion gives
+        `u + (sigma/xi)*(1.0**(-xi) - 1) == u` and the exponential branch gives
+        `u - sigma*ln(1.0) == u`, both bit-exactly, for every shape.
+
+        So `> 1.0` -> `>= 1.0` is a SURVIVING mutation, and it is meant to: it is
+        an equivalence, not a gap. Recorded here because a reviewer proposed
+        `>=` as a boundary FIX, and the next reader deserves to know the two
+        forms were measured equal rather than assumed so. What this test does
+        pin is the VALUE at the boundary — if the inversion or the
+        `max(0.0, raw)` clamp below it ever made the branches diverge (a
+        negative threshold would), this goes red.
+        """
+        est = _pot_estimator(shape, scale=0.01, threshold=0.02, n_total=2, n_exceed=1)
+        assert 2 / 1 * (1.0 - 0.5) == 1.0, "the boundary input is no longer exact"
+        assert est.var(0.5) == est._u
+
+    @pytest.mark.parametrize(
+        ("n_total", "n_exceed", "scale"),
+        [
+            (100, 0, 0.01),
+            (0, 10, 0.01),
+            (0, 0, 0.01),
+            (10, 100, 0.01),
+            (100, 10, 0.0),
+            (100, 10, -0.01),
+            # NaN is the case a NEGATIVE-form guard cannot see: `nan <= 0.0` is
+            # False, so `sigma <= 0.0` would admit a NaN scale and the guard whose
+            # whole purpose is catching impossible state would pass it. The
+            # positive form `not (sigma > 0.0)` refuses it. The counts are
+            # NaN-safe for the same IEEE reason, by accident of the chained
+            # comparison (`1 <= nan <= n` is False, so `not False` raises) —
+            # pinned here so the accident becomes a contract.
+            (100, 10, float("nan")),
+            (100, float("nan"), 0.01),
+            (float("nan"), 10, 0.01),
+            # +inf is the case POSITIVITY alone cannot see, and it is strictly
+            # worse than NaN: `inf > 0.0` is True, var() returns +inf, and
+            # `round(inf)` raises OverflowError — which is neither a ValueError
+            # nor a RuntimeError, so it matches NO clause in CVaRGate.check's
+            # ladder and the gate raises instead of answering. Finiteness, not
+            # positivity, is the requirement.
+            (100, 10, float("inf")),
+        ],
+        ids=[
+            "k=0",
+            "n=0",
+            "k=n=0",
+            "k>n",
+            "sigma=0",
+            "sigma<0",
+            "sigma=nan",
+            "k=nan",
+            "n=nan",
+            "sigma=inf",
+        ],
+    )
+    def test_impossible_fit_parameters_refuse(self, n_total: int, n_exceed: int, scale: float):
+        """No fit path produces these, so a fitted estimator carrying them is
+        corrupt, and a risk quantity must not be fabricated from corrupt state.
+        An earlier revision of this fix returned 0.0 here, which cvar_cents()
+        turned into "0 cents of tail risk" and the gate approved; the OCaml
+        twin's `var_gpd` still does — `if n_exceed = 0 || n_total = 0 then 0.0`
+        in ocaml/lib/risk/cvar_gate.ml, quoted from origin/main on 2026-09-21,
+        i.e. AFTER #2209 merged (it fixed the inverted ratio there, not this
+        fail-open). Cited by expression, not line: the line first cited here
+        (:119) had moved to 146 by the time #2209 landed. The refusal is a
+        ValueError — the gate BLOCKS on it — and deliberately not the
+        RuntimeError the gate treats as a cold start and passes through."""
+        est = _pot_estimator(0.2, scale=scale, n_total=n_total, n_exceed=n_exceed)
+        with pytest.raises(TailFitInvariantError, match="POT fit invariant violated"):
+            est.var(0.95)
+        with pytest.raises(TailFitInvariantError):
+            est.cvar(0.95)
+        assert issubclass(TailFitInvariantError, ValueError)
+        assert not issubclass(TailFitInvariantError, RuntimeError)
+        # summary() maps fit errors to NaN rather than to a number — and, because
+        # TailFitInvariantError IS a ValueError, its pre-existing broad
+        # `except ValueError` was the one place in the repo that swallowed this
+        # fail-closed signal entirely. It now names it, so three NaNs beside
+        # "fitted": True cannot be mistaken for "metrics temporarily unavailable".
+        summary = est.summary()
+        # All THREE metrics, not just var_95: pinning one left
+        # `var95 = nan; cvar95 = cvar99 = 0.0` alive in the except body, which
+        # would leak a fabricated zero for the two quantities the gate actually
+        # reads. Named by a reviewer as a surviving mutation.
+        assert math.isnan(summary["var_95"])
+        assert math.isnan(summary["cvar_95"])
+        assert math.isnan(summary["cvar_99"])
+        assert "POT fit invariant violated" in summary["fit_invariant_violated"]
+
+
+class TestCVaRGateRefusesCorruptFit:
+    """The gate's response to TailFitInvariantError is a BLOCK with its own
+    label — distinct from the cold start (unfitted -> approve) and from the
+    infinite-mean block, whose reason string is unchanged."""
+
+    def test_corrupt_fitted_estimator_blocks_with_its_own_reason(self):
+        gate = CVaRGate(TailRiskConfig(equity_cents=100_000))
+        gate._estimator = _pot_estimator(0.2, n_total=100, n_exceed=0)
+        result = gate.check(_signal())
+        assert result.approved is False
+        assert result.scale == 0.0
+        assert result.is_extreme is True
+        assert result.reason.startswith("tail_fit_invalid: POT fit invariant violated")
+        assert "shape >= 1" not in result.reason
+
+    def test_block_reaches_the_risk_manager_as_a_cvar_gate_block(self):
+        from sibyl.risk.risk_manager import RiskManager, RiskManagerConfig
+
+        gate = CVaRGate(TailRiskConfig(equity_cents=100_000))
+        gate._estimator = _pot_estimator(0.2, n_total=100, n_exceed=0)
+        rm = RiskManager(
+            bankroll_cents=100_000,
+            config=RiskManagerConfig(enforce_feature_health=False, enforce_cvar_gate=True),
+            cvar_gate=gate,
+        )
+        result = rm.check_signal(_signal(quantity=10))
+        assert not result.approved
+        assert result.layer == "cvar_gate"
+        assert "tail_fit_invalid" in result.reason
+
+    def test_unfitted_estimator_is_still_a_cold_start(self):
+        # The refusal is a ValueError precisely so that it does not land here.
+        gate = CVaRGate()
+        assert gate.check(_signal()).reason == "cold_start"
+
+    def test_an_infinite_mean_fit_keeps_its_own_reason_not_the_corrupt_one(self):
+        """The reject case for the corrupt-state clause, which the accept cases
+        above cannot supply.
+
+        Every other test in this class raises TailFitInvariantError, and that IS
+        a ValueError — so widening `except TailFitInvariantError` to
+        `except ValueError` in CVaRGate.check leaves all of them green (the
+        clause still catches, still blocks, still formats the same reason). The
+        mutation is only visible from the OTHER side: a shape >= 1 fit, which is
+        a plain ValueError and must keep the infinite-mean label. Without this
+        case a legitimate heavy-tail fit could be relabelled corrupted state and
+        nothing would fail. Run both `except` clauses' inputs or neither is
+        pinned.
+        """
+        gate = CVaRGate(TailRiskConfig(equity_cents=100_000))
+        gate._estimator = _pot_estimator(1.2, n_total=100, n_exceed=10)
+
+        result = gate.check(_signal())
+
+        assert result.approved is False
+        assert result.scale == 0.0
+        assert result.is_extreme is True
+        assert result.reason == "infinite_mean_tail_risk (GPD shape >= 1.0)"
+        assert "tail_fit_invalid" not in result.reason
+
+    def test_a_healthy_fit_carries_no_invariant_key_in_its_summary(self):
+        """The control for the new summary key: it must be ABSENT on a good fit,
+        or `fit_invariant_violated` degenerates into a field that is always
+        there and says nothing."""
+        est = _pot_estimator(0.2, n_total=100, n_exceed=10)
+        summary = est.summary()
+        assert "fit_invariant_violated" not in summary
+        assert not math.isnan(summary["var_95"])
+
+    def test_an_infinite_mean_fit_is_nan_in_summary_but_not_labelled_corrupt(self):
+        """summary()'s reject case, the mirror of the gate's.
+
+        summary() has the same two-clause shape as CVaRGate.check, and the same
+        gap: every other test here raises TailFitInvariantError, which IS a
+        ValueError, so widening summary()'s `except TailFitInvariantError` to
+        `except ValueError` stayed green. A shape >= 1 fit is the input that
+        separates them — it must still degrade to NaN (the pre-existing broad
+        clause) WITHOUT being labelled corrupted state, because an infinite
+        mean is a legitimate heavy tail, not an impossible parameter set.
+        """
+        est = _pot_estimator(1.2, n_total=100, n_exceed=10)
+
+        summary = est.summary()
+
+        assert summary["fitted"] is True
+        # ALL THREE metrics, as the TailFitInvariantError sibling pins them.
+        # Measured, this is the only test whose assertions are sensitive to what
+        # the broad `except (RuntimeError, ValueError)` clause writes — mutating
+        # that clause's body fails here and nowhere else in the file. (That is
+        # weaker than "the only test that reaches the clause": one that checked
+        # only key presence would execute it and survive. Sensitivity is what
+        # matters here.) So a metric left unasserted is a metric that clause may
+        # fabricate: pinning cvar_95 alone left `cvar99 = 0.0` alive, and
+        # pinning both still left `var95 = 0.0` — a fabricated zero VaR beside
+        # `"fitted": True`.
+        #
+        # `var_95` being NaN here is an ARTIFACT, not a contract worth wanting:
+        # for shape >= 1 the mean is infinite but the 95% quantile is perfectly
+        # computable, and `var(0.95)` does compute it — the `except` simply
+        # wraps all three assignments, so the CVaR raise clobbers a result
+        # already in hand. Pinned anyway, because NaN fails CLOSED and the
+        # alternative available to this test is leaving the fabricated zero
+        # alive. Computing var95 outside the try is the real fix and is a
+        # change to summary()'s contract, not to its coverage.
+        assert math.isnan(summary["var_95"]), "the broad clause NaNs all three"
+        assert math.isnan(summary["cvar_95"]), "shape >= 1 has no finite mean"
+        assert math.isnan(summary["cvar_99"]), "shape >= 1 has no finite mean"
+        assert "fit_invariant_violated" not in summary, (
+            "an infinite-mean fit is not corrupted state"
+        )
