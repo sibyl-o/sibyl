@@ -614,16 +614,47 @@ class _StatefulDB:
         # production it would write the wrong column, leave realized_value NULL,
         # keep matching the IS NULL guard, and silently re-derive and re-write
         # every single day at exit 0 with no page. One leg named that family.
+        #
+        # AND THE CONNECTIVE, which the first conjunct-wise version dropped —
+        # six reviewers named the same survivor independently. Splitting the
+        # phrase into three membership tests made
+        # `WHERE prediction_id = %s OR realized_value IS NULL` pass: all three
+        # fragments are present, and `OR` makes `prediction_id = %s` sufficient
+        # on its own, so every daily run would overwrite every hand-corrected
+        # value, silently, at exit 0. That is the precise inverse of the
+        # property this assertion exists to defend, and it is a FALSE-GREEN
+        # where the thing it replaced was only a false-RED. Splitting an ordered
+        # phrase into independent membership tests discards the relations
+        # between the parts; when one of those relations IS the invariant, the
+        # split has to put it back explicitly.
+        #
+        # The table is pinned too: `UPDATE some_other_table SET realized_value
+        # = %s WHERE ...` satisfied every fragment, and this double ignores the
+        # table name entirely.
         for fragment, why in (
+            ("update alpha_event_ledger", "the UPDATE no longer targets alpha_event_ledger"),
             ("set realized_value = %s", "the UPDATE no longer targets realized_value"),
             ("prediction_id = %s", "the UPDATE no longer selects by prediction_id"),
             ("realized_value is null", "the UPDATE lost `AND realized_value IS NULL`"),
+            (" and ", "the two WHERE predicates are no longer conjoined"),
         ):
             assert fragment in normalized, (
                 f"{why}. This double enforces the statement's contract in Python, so "
                 f"without this assertion it would stand in for SQL that no longer has "
                 f"it. Missing {fragment!r}. SQL: {sql!r}"
             )
+        # Negative space, and the decisive half: `" and "` being present does not
+        # stop `A AND B OR C`. There is no legitimate disjunction in this
+        # statement, so requiring its absence kills the OR family outright
+        # while staying indifferent to conjunct order, aliases and parentheses —
+        # the false-reds the split was introduced to fix. If a future rewrite
+        # genuinely needs an OR, that is a change a human should have to look at.
+        assert " or " not in normalized, (
+            "the UPDATE contains a disjunction. `WHERE prediction_id = %s OR "
+            "realized_value IS NULL` satisfies every fragment above while making the "
+            "IS NULL guard optional — it would overwrite hand-corrected values on "
+            f"every run. SQL: {sql!r}"
+        )
         value, pred_id = params
         self.executed.append(params)
         self._rowcount = 0

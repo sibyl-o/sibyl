@@ -152,15 +152,20 @@ def test_the_readiness_gate_and_the_run_budget_are_pinned() -> None:
         f"ExecStartPre={gate!r} has no timeout bound. Unbounded, a PG that never "
         f"comes up hangs the unit until TimeoutStartSec instead of failing at 124."
     )
-    # A LOWER BOUND, not the literal. The load-bearing property is "not
-    # systemd's 90s default, and large enough for a 171-row catch-up at one ESPN
-    # lookup each" — raising it after a longer backlog is a legitimate tune, and
-    # four legs pointed out that pinning the exact digits makes that read as a
-    # regression. Deleting the directive still fails (the default is 90).
-    assert int(_one(_SERVICE, "TimeoutStartSec")) >= 900, (
-        "TimeoutStartSec is below 900s. The systemd default is 90s, which a catch-up "
-        "pass over a settled-row backlog can exceed — and being SIGKILLed mid-pass "
-        "pages AND leaves the fill half-done. Raising it is fine; lowering it is not."
+    # A BAND, not the literal. The load-bearing property is "not systemd's 90s
+    # default, and large enough for a 171-row catch-up at one ESPN lookup each" —
+    # raising it after a longer backlog is a legitimate tune, and four legs
+    # pointed out that pinning the exact digits makes that read as a regression.
+    # Two-sided, though: a reviewer noted that a lower bound alone contradicts
+    # the gate message two assertions up, whose named hazard is "a PG that never
+    # comes up hangs the unit until TimeoutStartSec" — and 100000 IS that hazard,
+    # just 27.8 hours slow. 1200 or 3600 passes; an extra digit does not.
+    timeout = int(_one(_SERVICE, "TimeoutStartSec"))
+    assert 900 <= timeout <= 86400, (
+        f"TimeoutStartSec={timeout} is outside [900, 86400]. Below 900, a catch-up "
+        "pass over a settled-row backlog can be SIGKILLed mid-pass, which pages AND "
+        "leaves the fill half-done. Above a day, the directive no longer bounds "
+        "anything a human would be paged for."
     )
 
 
@@ -175,9 +180,29 @@ def test_the_resource_and_privilege_bounds_are_pinned() -> None:
     # absurd. `NoNewPrivileges` is a two-value safety invariant, so it is pinned
     # exactly — the distinction four legs drew, and it is the right one: pin the
     # constants whose value carries the reason, bound the ones that do not.
-    memory_max = _one(_SERVICE, "MemoryMax")
-    assert memory_max.endswith("M") or memory_max.endswith("G"), memory_max
-    megabytes = int(memory_max[:-1]) * (1024 if memory_max.endswith("G") else 1)
+    #
+    # The suffix gate is deliberately a WHITELIST evaluated before any parsing,
+    # and it is what rejects the regression this test exists to catch: systemd's
+    # `MemoryMax=infinity` ends in neither M nor G, so it fails here with the
+    # offending value in the message rather than reaching int(). Measured —
+    # `infinity`, `20%`, `512K`, `2T` and bare bytes all fail at this line, and
+    # four reviewers corrected me when I claimed otherwise. Case-insensitive and
+    # mantissa-checked so a legitimate `512m` is not a false red and a fractional
+    # `1.5G` fails with this message instead of a bare ValueError.
+    memory_max = _one(_SERVICE, "MemoryMax").strip()
+    suffix = memory_max[-1:].upper()
+    assert suffix in {"M", "G"}, (
+        f"MemoryMax={memory_max!r} is not expressed in M or G. `infinity` lands here, "
+        f"which is the unbounded-growth regression this assertion exists to catch; so "
+        f"do percentages and K/T suffixes, which are legal systemd but not what this "
+        f"unit means."
+    )
+    mantissa = memory_max[:-1]
+    assert mantissa.isdigit(), (
+        f"MemoryMax={memory_max!r} has a non-integer size {mantissa!r}. Legal systemd, "
+        f"but express it as whole M or G here so the bound below reads unambiguously."
+    )
+    megabytes = int(mantissa) * (1024 if suffix == "G" else 1)
     assert 128 <= megabytes <= 2048, (
         f"MemoryMax={memory_max} is outside the sane band for a oneshot that reads a "
         f"ledger and calls a box-score API; a bound must exist and mean something."
@@ -270,7 +295,15 @@ def test_the_schedule_names_its_zone_and_survives_a_missed_run() -> None:
     )
     # RandomizedDelaySec only ever pushes LATER, which is the safe direction
     # here, but nothing read it and a tidy to 0 would remove the spread.
-    # Non-zero, not the exact figure: the invariant the comment states is that
-    # the spread exists and only ever pushes LATER. A tidy to 0 removes it; a
-    # tune to 600 does not.
-    assert int(_one(_TIMER, "RandomizedDelaySec")) > 0
+    # A FLOOR, not the exact figure. `> 0` was the first attempt and three
+    # reviewers pointed out it admits `1`, which is a spread that exists in the
+    # config and not in the world — the directive's whole purpose is that the
+    # daily hit on ESPN is not at a fixed instant. A minute is the smallest
+    # spread that means anything here and still admits every plausible tune
+    # (300 today, 600, 1800); a tidy to 0, and now also a tidy to 1, fails.
+    spread = int(_one(_TIMER, "RandomizedDelaySec"))
+    assert spread >= 60, (
+        f"RandomizedDelaySec={spread} is under a minute, which is functionally no "
+        "spread for a once-daily timer. The directive only ever pushes LATER, so "
+        "raising it is safe; removing it in a tidy is what this pins against."
+    )
