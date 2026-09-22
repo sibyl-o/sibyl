@@ -40,6 +40,30 @@ Purpose: a solo operator's cross-area timeline (infra ⇄ ops ⇄ models ⇄ mat
 be pasted into LLM conversations as context. Ask it questions like "what was I doing in
 mid-June" or "when did the equities rebaseline happen".
 
+## 2026-09-21 → 2026-09-27
+
+**areas:** math/stats, risk, exchanges, ci, infra, docs
+
+**shipped:**
+- **The doc-only convergence arc, 7 PRs merged:** #2209, #2310, #2308 (earlier in the arc), then #2211 option pricing limits + the no-arbitrage envelope's slack pinned by value rather than shared by reference, #2307 the POT tail-risk estimator refusing impossible fits instead of returning a fail-open `0.0` into `CVaRGate.check()` (`max(0.0, nan)` is `0.0` in CPython), #2210 contract units preserved through accounting and hedging (a 100-share option had booked 100c instead of 10,000c), #2311 untracking dune's root `_build` tree.
+- **#2311 removed 594 tracked dune artifacts from `main`** and closed the ignore gap that admitted them: `.gitignore`'s `build/` does not match `_build/`, and `ocaml/.gitignore` covers only `ocaml/_build/`. Verified with a probe file plus `git check-ignore -v`, not asserted.
+- Open at week's end, adjudicated through round 6–7 with CI running: #2212 (SVI deploy gate failing open on NaN), #2303 (Gauss-Laguerre wrong-n hole plus four rounds of guard-hardening), #2305 (the backfill's idempotency contract), #2306 (crypto `between` brackets priced as P(S > midpoint) — 49c quoted where 2c was true, on 98.8% of rows).
+
+**decisions:**
+- **Doc-only convergence rule (operator, carried from the prior session):** re-round each PR; merge when a round yields no finding that changes executable behaviour. It terminated — but rounds 1–3 found subject-matter defects while rounds 4–7 found test-structure defects, and a 60-second local mutation sweep out-yielded a six-leg panel 3:0 at round 4. **Standing change for the next arc: sweep first, panel second.**
+- Two disputed facts settled against the database rather than by counting panel votes: `UPDATE t AS l SET l.a = 1` is illegal Postgres (`ERROR: column "l" of relation "t" does not exist`), and `ISNULL` is a valid non-standard spelling (`SELECT 1 WHERE NULL ISNULL` returns a row). Both are now cases in #2305's contract test.
+- **Vector recorded for the next arc** (see SESSION_LOG 2026-09-21/22): close the MEASUREMENT half before pointing RSI at anything, because an RSI loop with an untrustworthy fitness function optimises confidently toward the wrong thing. Order: (1) make one prediction scoreable end-to-end — `predicted_prob` means P(YES) in some domains and P(bet side) in others, unrecorded per row; (2) give the score a reality-contact assertion per ADR-031; (3) then amend A9/#2093's composition criterion against that fitness function; (4) actuation in parallel, not first.
+
+**incidents:**
+- **594 dune build artifacts reached `main` via `git add -A`** from an OCaml worktree where `dune build` had just run (#2211). #2212 carried 319 of its own, #2303 carried 102. The damage was visible an hour before it was understood: #2212 went DIRTY the instant #2211 landed and the ENTIRE conflict was these files — first diagnosed as a source conflict between two OCaml PRs. Untracking them made the same merge resolve with zero conflicts. **Lesson: never `git add -A` in a worktree where a build has run; `git status --short | wc -l` showed 321 staged paths for a two-file edit, on screen, every time.**
+- **CI "CANCELLED" on `test (non-domains, …)` was a 35-minute timeout, not concurrency cancellation** — the same class this log already recorded for 2026-09-07/13, re-derived the hard way. Tell: every OTHER job in the run is green and that one spans ~35 minutes. Root cause was self-inflicted: pushing several branches within minutes put three runs on gmk's 16 shared cores at `load average: 20.26, 23.47, 26.54`. Serialised, the job completes in 14–25 minutes. `gh pr close` + `reopen` ADDS a run to a saturated host; it was used four times before the diagnosis.
+- **A serialised CI driver then reported failure anyway**, because `statusCheckRollup` keeps one entry per run and stale CANCELLED entries read as current — the "a red check has no visible age" lesson, walked into while building the tool meant to avoid it.
+- **The same defect recurred six times, including inside the fix for the fifth.** "A second reference to the thing under test tracks nothing": #2211's `arb_slack`, #2306's `_DEFAULT_VOL["BTC"]` and `_UNKNOWN_ASSET`, #2303's bound and its `0.1` floor, then #2303's `scanned` — bound once but READ twice, so pointing only the loop at `weights` survived. **Diagnosis: the rule had been generalised one level too narrow** — every fix collapsed a duplicated VALUE, while the sixth instance duplicated the PATH from assertion to subject. Second tell, more general: the commit comment narrated the lesson while the code below violated it. Recorded as an enumerable procedure, not a description.
+- **`Float.compare nan 0.1 >= 0` is FALSE in OCaml.** Asserting the opposite in a panel prompt hid a hole for a full round: #2303's ratio-form pin overflowed to `inf/inf` = nan past bound ~539 and went silent at `bound = 100000.0`. One reviewer refused the parenthetical and asked for verification.
+- **The merge gate refused a correct verdict for a correct reason:** `PANEL-VERDICT:` must be the record's FINAL non-blank line. The block said "0 markers across 1 record", which was precise, and was misread as an allowlist problem before the contract in `scripts/_claude_action_predicates.py` was read.
+
+**state:** `main` at `7c8043c3f`, clean of tracked `_build` artifacts with the root ignore rule in place. #2212 and #2303 unblocked (artifacts untracked, main merged in) with CI running; #2305 and #2306 open and adjudicated through round 6. Equities v7 remains frozen production; no domain live-routed.
+
 ## 2026-09-07 → 2026-09-13
 
 **areas:** infra, ops, models, math/stats, risk, monitoring, ci, docs
