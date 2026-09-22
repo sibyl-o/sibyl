@@ -152,10 +152,15 @@ def test_the_readiness_gate_and_the_run_budget_are_pinned() -> None:
         f"ExecStartPre={gate!r} has no timeout bound. Unbounded, a PG that never "
         f"comes up hangs the unit until TimeoutStartSec instead of failing at 124."
     )
-    assert _one(_SERVICE, "TimeoutStartSec") == "900", (
-        "TimeoutStartSec is not 900. The systemd default is 90s, which a catch-up "
+    # A LOWER BOUND, not the literal. The load-bearing property is "not
+    # systemd's 90s default, and large enough for a 171-row catch-up at one ESPN
+    # lookup each" — raising it after a longer backlog is a legitimate tune, and
+    # four legs pointed out that pinning the exact digits makes that read as a
+    # regression. Deleting the directive still fails (the default is 90).
+    assert int(_one(_SERVICE, "TimeoutStartSec")) >= 900, (
+        "TimeoutStartSec is below 900s. The systemd default is 90s, which a catch-up "
         "pass over a settled-row backlog can exceed — and being SIGKILLed mid-pass "
-        "pages AND leaves the fill half-done."
+        "pages AND leaves the fill half-done. Raising it is fine; lowering it is not."
     )
 
 
@@ -164,7 +169,19 @@ def test_the_resource_and_privilege_bounds_are_pinned() -> None:
     correctness, which is why these sit apart from the gate above — but a oneshot
     that can grow without bound or gain privileges is not what this unit says it
     is, and nothing read either directive."""
-    assert _one(_SERVICE, "MemoryMax") == "512M"
+    # MemoryMax: presence and a sane ceiling, not the exact figure. 512M is a
+    # guess, not a decision, so `512M -> 1G` after an OOM is a tune and should
+    # not read as a bug. What must hold is that a bound EXISTS and is not
+    # absurd. `NoNewPrivileges` is a two-value safety invariant, so it is pinned
+    # exactly — the distinction four legs drew, and it is the right one: pin the
+    # constants whose value carries the reason, bound the ones that do not.
+    memory_max = _one(_SERVICE, "MemoryMax")
+    assert memory_max.endswith("M") or memory_max.endswith("G"), memory_max
+    megabytes = int(memory_max[:-1]) * (1024 if memory_max.endswith("G") else 1)
+    assert 128 <= megabytes <= 2048, (
+        f"MemoryMax={memory_max} is outside the sane band for a oneshot that reads a "
+        f"ledger and calls a box-score API; a bound must exist and mean something."
+    )
     assert _one(_SERVICE, "NoNewPrivileges") == "yes"
 
 
@@ -253,4 +270,7 @@ def test_the_schedule_names_its_zone_and_survives_a_missed_run() -> None:
     )
     # RandomizedDelaySec only ever pushes LATER, which is the safe direction
     # here, but nothing read it and a tidy to 0 would remove the spread.
-    assert _one(_TIMER, "RandomizedDelaySec") == "300"
+    # Non-zero, not the exact figure: the invariant the comment states is that
+    # the spread exists and only ever pushes LATER. A tidy to 0 removes it; a
+    # tune to 600 does not.
+    assert int(_one(_TIMER, "RandomizedDelaySec")) > 0

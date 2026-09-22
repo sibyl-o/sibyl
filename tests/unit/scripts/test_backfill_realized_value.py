@@ -600,12 +600,30 @@ class _StatefulDB:
         # SQL, but it can refuse to stand in for a statement that no longer
         # carries the guard the unit's idempotency argument rests on.
         normalized = " ".join(sql.split()).lower()
-        assert "where prediction_id = %s and realized_value is null" in normalized, (
-            "the UPDATE no longer carries `AND realized_value IS NULL`. That guard is "
-            "why a Persistent=true catch-up is safe rather than merely tolerable, and "
-            "why a re-run cannot overwrite a hand-corrected value. This double "
-            f"enforces it in Python, so it would otherwise hide the change. SQL: {sql!r}"
-        )
+        # Conjunct-wise, not one ordered substring. The first version required
+        # `where prediction_id = %s and realized_value is null` as a single
+        # phrase, which fails on a conjunct reorder, a table alias, parentheses,
+        # or an interleaved conjunct — all semantically identical SQL. Five legs
+        # called it brittle in the false-red direction, which is how a suite
+        # trains its reader to wave the real regression through.
+        #
+        # It was also UNDER-complete, and that is the sharper half: it pinned
+        # only the WHERE. `SET realized_value = %s` -> `SET margin = %s` left the
+        # substring intact, and this double reimplements the write in Python
+        # against its own realized_value column, so the mutation survived — in
+        # production it would write the wrong column, leave realized_value NULL,
+        # keep matching the IS NULL guard, and silently re-derive and re-write
+        # every single day at exit 0 with no page. One leg named that family.
+        for fragment, why in (
+            ("set realized_value = %s", "the UPDATE no longer targets realized_value"),
+            ("prediction_id = %s", "the UPDATE no longer selects by prediction_id"),
+            ("realized_value is null", "the UPDATE lost `AND realized_value IS NULL`"),
+        ):
+            assert fragment in normalized, (
+                f"{why}. This double enforces the statement's contract in Python, so "
+                f"without this assertion it would stand in for SQL that no longer has "
+                f"it. Missing {fragment!r}. SQL: {sql!r}"
+            )
         value, pred_id = params
         self.executed.append(params)
         self._rowcount = 0
