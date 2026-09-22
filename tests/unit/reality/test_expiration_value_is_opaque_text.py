@@ -284,6 +284,13 @@ def test_an_empty_result_is_not_usable() -> None:
 
     assert determination.fetch_error is None, "an empty result is not a fetch error"
     assert determination.attachment == "confirmed"
+    # Pin the third operand too. The docstring calls `bool(venue_result)` "the
+    # ONLY thing" that fails here, but asserting only the other two conjuncts
+    # leaves that claim representation-dependent: if `_transcribe` ever stored an
+    # empty result as None instead of "", then `bool(...)` -> `is not None` would
+    # be an equivalent-looking mutation this test could not see. Measured, it
+    # stores the empty string. One leg named exactly that survivor.
+    assert determination.venue_result == "", "the venue's empty string is kept as-is"
     assert not determination.is_usable, "a verdict the venue never populated is not evidence"
 
 
@@ -416,6 +423,13 @@ def test_an_unreadable_strike_is_none_and_never_zero() -> None:
             "status": "finalized",
             "result": "no",
             "expiration_value": "86056.89",
+            # Three shapes, three branches of `_opt_float`: a string that
+            # `float()` refuses (ValueError), an absent value (the early
+            # `if v is None`), and the EMPTY STRING — which a venue sends for an
+            # unset optional field and which `float("")` also refuses. One leg
+            # named the empty case as the gap: a future `if v == "": return 0.0`
+            # would reintroduce the silent zero and neither of the other two
+            # inputs would notice.
             "floor_strike": "not-a-number",
             "cap_strike": None,
             "close_time": "2026-09-01T20:30:00Z",
@@ -424,6 +438,22 @@ def test_an_unreadable_strike_is_none_and_never_zero() -> None:
 
     assert parsed["floor_strike"] is None, "an unreadable strike is unknown, not zero"
     assert parsed["cap_strike"] is None, "an absent strike is unknown, not zero"
+
+    empty = parse_market_listing(
+        {
+            "ticker": "KXBTC15M-26SEP011630-30",
+            "event_ticker": "KXBTC15M-26SEP011630",
+            "status": "finalized",
+            "result": "no",
+            "expiration_value": "86056.89",
+            "floor_strike": "",
+            "close_time": "2026-09-01T20:30:00Z",
+        }
+    )
+    assert empty["floor_strike"] is None, (
+        'an empty strike is unknown, not zero — `float("")` raises, and a future '
+        '`if v == "": return 0.0` is exactly the silent zero this asserts against'
+    )
 
 
 def test_the_corpus_still_models_the_source() -> None:
