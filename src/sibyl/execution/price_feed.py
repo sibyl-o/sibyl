@@ -454,14 +454,19 @@ class PaperPriceFeed:
         #
         # So the fix is book-level, and NEITHER book-level form is complete:
         #   - Proportional rescaling misses in BOTH directions on its own
-        #     counterexample, computed rather than asserted. Rescale the POSTED
-        #     cents by 100/84 and each 2c becomes 2.381c, rounds back to 2c, and
-        #     the book posts 84 again — a fixed point. Rescale the
-        #     PROBABILITIES instead and each 2.381c becomes 2.833c, rounds to
-        #     3c, and the book posts 126. Only a largest-remainder
-        #     apportionment lands on exactly 100, and with 42 identical rungs
-        #     the choice of which sixteen get the extra cent is an arbitrary
-        #     tie-break.
+        #     counterexample: rescale the POSTED cents by 100/84 and each 2c
+        #     becomes 2.381c, rounds back to 2c, and the book posts 84 again;
+        #     rescale the PROBABILITIES and each 2.381c becomes 2.834c, rounds
+        #     to 3c, and the book posts 126.
+        #   - The general statement, since two narrower ones here were wrong
+        #     first: ANY rule that prices identical rungs identically posts a
+        #     multiple of the rung count, and 100 is not a multiple of 42. So
+        #     every rule that does reach 100 must treat equal rungs unequally —
+        #     largest-remainder breaks the tie by lot, cumulative rounding
+        #     (q_i = round(S_i*100) - round(S_(i-1)*100), which telescopes to
+        #     exactly 100) breaks it by position, posting sixteen 3c rungs and
+        #     twenty-six 2c ones. Both are arbitrary with respect to the
+        #     prices; neither is a rounding fix, they are allocation policies.
         #   - Skipping a rung whose probability rounds below the tick carries
         #     its own cost: this feed would quote a hole in a partition where
         #     every rung is a real market, and the skipped sub-tick mass leaves
@@ -483,16 +488,18 @@ class PaperPriceFeed:
         # the table and the default cannot drift apart: `_DEFAULT_VOL["BTC"]`
         # moving to 0.66 now goes red (3 tests).
         #
-        # What that does NOT buy: writing a literal back still passes.
-        # `.get(asset, 0.66)` survives the suite. The scope of that claim
-        # matters, because the unqualified version of it was wrong — a digital's
-        # vol sensitivity here is ~0.33c per 0.01 of vol, UNDER the half-cent
-        # resolution of the posting tick, so no single-rung exact-cents
-        # assertion can separate ADJACENT vols. A larger move is a different
-        # story and is caught: `.get(asset, _DEFAULT_VOL["ETH"])` is a 0.10 step
-        # (~3.3c) and goes red. The reference turns a silent divergence into a
-        # visible de-duplication regression, which is the most this line can
-        # guarantee.
+        # Writing a WRONG literal back is caught, but not by any posted-cents
+        # assertion: a digital's vol sensitivity here is ~0.33c per 0.01 of vol,
+        # UNDER the tick's half-cent resolution, so `.get(asset, 0.66)` survives
+        # every exact-cents test in the file. It is caught at the seam instead —
+        # `test_the_default_arm_hands_the_pricer_btcs_vol_exactly` asserts the
+        # vol this line produces, one layer before the tick quantises it away.
+        #
+        # What nothing catches, and cannot: `.get(asset, 0.65)`. That is the
+        # same VALUE by a different route, so it is an equivalent mutant today
+        # and differs only in what happens on a future BTC recalibration. No
+        # behavioural test can see it; reading the table by reference is the
+        # only thing that prevents it.
         vol = _DEFAULT_VOL.get(asset, _DEFAULT_VOL["BTC"])
 
         # Price the event the venue settles. contract_type is the venue's own

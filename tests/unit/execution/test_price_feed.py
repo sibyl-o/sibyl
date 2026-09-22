@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pandas as pd
 import pytest
 
+import sibyl.execution.price_feed as price_feed_module
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.crypto.parser import UNVERIFIED_GEOMETRY, CryptoContractParser
 from sibyl.execution.price_feed import (
@@ -1370,6 +1371,53 @@ class TestVolByAsset:
 
         expected = _tick(_survival(210.0, 200.0, 1.0 / 365.25, _BTC_VOL))
         client.set_price.assert_called_once_with(f"KX{_UNKNOWN_ASSET}-test", expected)
+
+    async def test_the_default_arm_hands_the_pricer_btcs_vol_exactly(self, monkeypatch):
+        """The same fallback, asserted at the seam instead of at the tick.
+
+        The test above compares POSTED CENTS, and cents cannot see this: a 0.01
+        change in vol moves a rung ~0.33c here, under the tick's half-cent
+        resolution, so `.get(asset, 0.66)` survives it — measured. Chasing that
+        with a fixture whose rung happens to sit within 0.33c of a rounding
+        boundary would be a knife-edge: nothing in such a fixture records that
+        its killing power comes from float position, so any change to the
+        day-count, the pricer, or the fixture itself slides it off the edge and
+        the mutation silently survives again.
+
+        So assert the quantity itself, one layer before the tick quantises it
+        away. This holds at any resolution and states the actual invariant: the
+        default arm reads the SAME vol the table gives BTC. It is written
+        against `_DEFAULT_VOL["BTC"]` rather than the `_BTC_VOL` literal for
+        that reason — the claim is "these two agree", not "this equals 0.65",
+        which the sibling above already pins.
+        """
+        seen: list[float] = []
+        real = price_feed_module._bs_prob
+
+        def spy(spot, strike, tte, vol):
+            seen.append(vol)
+            return real(spot, strike, tte, vol)
+
+        monkeypatch.setattr("sibyl.execution.price_feed._bs_prob", spy)
+        client = MagicMock()
+        price_service = MagicMock()
+        price_service.refresh = AsyncMock(return_value=0)
+        price_service.refresh_iv = AsyncMock(return_value=None)
+        price_service.refresh_options_summaries = AsyncMock(return_value=None)
+        registry = MagicMock()
+        feed = PaperPriceFeed(client, price_service, registry)
+        monkeypatch.setattr("sibyl.execution.price_feed.time_to_expiry_days", lambda e, a: 1.0)
+        registry.parse_contract.return_value = _make_metadata(asset=_UNKNOWN_ASSET, strike=200)
+        price_service.get_prices.return_value = _make_price_df(210.0)
+
+        await feed.update([f"KX{_UNKNOWN_ASSET}-test"])
+
+        assert seen == [_DEFAULT_VOL["BTC"]], (
+            f"the default arm priced {_UNKNOWN_ASSET!r} at {seen!r}, not at the table's "
+            f"BTC vol {_DEFAULT_VOL['BTC']!r}. The fallback has been decoupled from the "
+            f"table — a literal written back into the `.get` default, most likely, which "
+            f"the posted-cents test cannot see."
+        )
 
     async def test_eth_is_priced_at_eth_vol(self, monkeypatch, ladder):
         posted = await _post_ladder(monkeypatch, ladder, self.SPOT, self.TTE_DAYS)
