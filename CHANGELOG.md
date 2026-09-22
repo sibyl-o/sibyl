@@ -17,6 +17,23 @@ single source of truth going forward.
 
 ## [Unreleased]
 
+### Changed
+
+- **`Heston.fourier_price` now returns `None` for some deep-ITM calls that
+  previously returned a number.** The no-arbitrage envelope refuses any price
+  outside the static bounds, and the 32-node Gauss-Laguerre quadrature is
+  inaccurate enough far from the money that it was producing prices *below*
+  discounted intrinsic — a number under the floor is not a price. Measured at
+  spot 100, tte 1, rate 0.05: K=10 returned 90.476 against a floor of 90.488
+  and K=2 returned 98.052 against 98.098; both now refuse. **The refusal is
+  non-monotonic in strike** — K=20, K=5 and K=1 still price — so a caller
+  sweeping strikes sees intermittent `None` with no simple cutoff. The extent
+  depends on the model parameters; the figures above are one parameter set.
+  Callers already handle `option`, so this is not an API break, but a quote
+  that used to exist may now be absent. The fix is quadrature accuracy, not a
+  wider envelope: #2303 corrects ten wrong nodes in that table (116x-667x
+  against independent oracles) and shrinks but does not eliminate the region.
+
 ### Added
 
 - **Auto-promotion evidence trail.** Tournament auto-promotion now stamps a

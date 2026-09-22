@@ -78,7 +78,7 @@ let price (p : params) : (float, string) result =
       let n_f = Float.of_int n in
       let r_n = p.rate -. lambda *. k +. n_f *. Float.log (1.0 +. k) /. p.tte in
       let sigma_n_sq = p.vol *. p.vol +. n_f *. sigma_j *. sigma_j /. p.tte in
-      let sigma_n = Float.sqrt (Float.max 0.001 sigma_n_sq) in
+      let sigma_n = Float.sqrt sigma_n_sq in
 
       (* Poisson weight: e^{-λ'T} (λ'T)^n / n!
          For n=0: weight = e^{-λ'T} directly (avoids 0 * log(…) = NaN). *)

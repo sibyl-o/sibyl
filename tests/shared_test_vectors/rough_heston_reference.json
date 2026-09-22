@@ -1,5 +1,5 @@
 {
-  "_comment": "Rough Heston (fractional vol, Adams solver) golden FROZEN from the OCaml engine (no Python twin). Regression pin; correctness anchored by closed-form limit in test_rough_heston_parity.py (h->0.5 ~ Heston, at the Adams discretization tolerance). n_steps=200 default \u2014 golden is for that grid.",
+  "_comment": "rough_heston: OCaml regression pins regenerated 2026-09-15 after the pricing math audit. `expected.price` is a DRIFT PIN, not a correctness oracle: it is this engine's own 200-step output, frozen. Correctness is carried by `independent.adams_2000` \u2014 a structurally different fractional Adams PECE solver (64-node Gauss-Laguerre, 2000 steps) in ocaml/test/reference_rough_prices.py, which shares no code with the OCaml scheme. `independent.abs_bias_band` brackets the MEASURED discretization gap between the two and is checked in BOTH directions: too large means the scheme drifted, too small means the reference stopped being independent (e.g. regenerated from this engine). Adams self-convergence 1000->2000 is at most 6.0e-6 on every vector here, one order below the narrowest band bound of 6.0e-5. The band's LOWER bound is the load-bearing one: the 1e-9 pin catches any scheme drift long before the band's upper bound could, so that upper bound fires only when the pin has been regenerated and the band left stale. Rough prices use the 200-step implicit endpoint scheme. See docs/audits/2026-09-15-dx-pricing-math.md.",
   "tolerances": {
     "price": 1e-09
   },
@@ -19,7 +19,14 @@
         "is_put": false
       },
       "expected": {
-        "price": 5.3570278589813825
+        "price": 4.399455680657777
+      },
+      "independent": {
+        "adams_2000": 4.399377716024631,
+        "abs_bias_band": [
+          6e-05,
+          0.0001
+        ]
       }
     },
     {
@@ -37,7 +44,14 @@
         "is_put": false
       },
       "expected": {
-        "price": 1.327776697603099
+        "price": 0.6505758052406627
+      },
+      "independent": {
+        "adams_2000": 0.6518956021737989,
+        "abs_bias_band": [
+          0.001,
+          0.0017
+        ]
       }
     },
     {
@@ -55,7 +69,14 @@
         "is_put": true
       },
       "expected": {
-        "price": 1.3274771627299755
+        "price": 0.836275389778491
+      },
+      "independent": {
+        "adams_2000": 0.8356462500607833,
+        "abs_bias_band": [
+          0.0005,
+          0.0008
+        ]
       }
     },
     {
@@ -73,7 +94,14 @@
         "is_put": false
       },
       "expected": {
-        "price": 9.45083615373234
+        "price": 8.674565769314212
+      },
+      "independent": {
+        "adams_2000": 8.674961921517495,
+        "abs_bias_band": [
+          0.0003,
+          0.0005
+        ]
       }
     },
     {
@@ -91,7 +119,14 @@
         "is_put": false
       },
       "expected": {
-        "price": 3.766348296282999
+        "price": 2.3442407868167
+      },
+      "independent": {
+        "adams_2000": 2.3439103190955133,
+        "abs_bias_band": [
+          0.00025,
+          0.00042
+        ]
       }
     }
   ]

@@ -188,7 +188,10 @@ let test_american () =
   | Ok r ->
     let am = num (member "american_price" r) in
     let eu = num (member "european_price" r) in
-    Alcotest.(check bool) "american >= european > 0" true Float.(am >= eu && eu > 0.0)
+    Alcotest.(check bool) "american >= european > 0" true Float.(am >= eu && eu > 0.0);
+    ignore (Yojson.Safe.to_string ~std:true r : string);
+    Alcotest.(check bool) "unavailable boundary is JSON null" true
+      (match member "critical_price" r with `Null -> true | _ -> false)
 
 let test_bates () =
   let p =
