@@ -22,21 +22,55 @@
     table. A transcription test proves you copied correctly; these prove the
     table IS a Gauss-Laguerre rule, which is the thing that was false.
 
-    One correction to that argument, because the first version of it was wrong
-    in a way worth recording. Refusing the transcription check was defended as
-    "the moment identity subsumes it". It does not. A reviewer demonstrated the
-    counterexample: the correct 31-NODE rule satisfies all 64 moments to ~4e-19,
-    because its error term at m=62 is (31!)^2/62!. A rule for the wrong n sails
-    through the moment sweep.
+    TWO corrections to that argument, because both the first version AND its
+    first correction were wrong. This paragraph has now been wrong twice about
+    its own arithmetic, in a file whose subject is arithmetic, so the numbers
+    below are computed rather than recalled.
 
-    What actually excludes it is the combination — the [Array.length = 32] pin,
-    and, load-bearing and not obviously so, the [w*exp(x) >= 0.1] floor below.
-    Padding a 31-node rule with a 32nd pair needs a weight small enough to keep
-    moment 63 in band, which forces w*exp(x) <= ~2.5e-12: five orders under the
-    floor. So the floor check is doing work the moment identity provably cannot,
-    and deleting it as "a heuristic" would open the wrong-n hole. The conclusion
-    (no transcription test) stands; the reason it stands is this, not
-    subsumption. *)
+    (i) Refusing the transcription check was first defended as "the moment
+    identity subsumes it". It does not, and the counterexample is real: a
+    correct 31-NODE rule passes the whole sweep. The figures were wrong, though.
+    Computed: (31!)^2/62! = 2.1486e-18, not the ~4e-19 first written. And m=62
+    is not even the binding moment — at m=63 the error term is
+    (2n^2+2n+1)(n!)^2/63! with n=31, i.e. 6.7697e-17, some 31x larger. Worst
+    over m=0..63 for a 31-node rule is therefore ~6.8e-17, still ~300x under
+    the tightest tier. The conclusion holds by a wide margin; three of the four
+    numbers used to state it did not.
+
+    (ii) The correction then claimed the [w*exp(x) >= 0.1] floor closes the
+    wrong-n hole, because padding a 31-node rule needs w*exp(x) <= ~2.5e-12,
+    "five orders under the floor". BOTH halves are wrong and the second is a
+    real hole. The allowed w*exp(x) for a pad at node x is
+    band * 63! * e^x / x^63, which is MINIMISED near x=63 and GROWS without
+    bound beyond it. Computed:
+
+        x =  63   max w*e^x = 1e-11.7    under the floor
+        x = 100   max w*e^x = 1e-8.3     under the floor
+        x = 134   max w*e^x = 1e-1.5     under the floor
+        x = 150   max w*e^x = 1e+2.3     PASSES the floor
+        x = 200   max w*e^x = 1e+16.2    PASSES the floor
+
+    So a 31-node rule padded with a far-tail pair — x ~ 150, w ~ 1e-63 — passes
+    the length pin, every moment band, the ordering check, and the floor. A
+    reviewer constructed exactly that and was right. (Even for in-range padding
+    the stated margin was wrong: 0.1 / 2.5e-12 is ~10.6 orders, not five.)
+
+    WHAT THIS MEANS FOR THE REFUSAL. The floor closes IN-RANGE padding and
+    nothing further; wrong-n with a far-tail pad is not excluded by anything in
+    this file. The honest position is therefore narrower than either previous
+    version: no test here rules out a correct rule for the wrong n plus a
+    far-tail pad. It is not a shape a transcription check would catch either —
+    a transcription check compares against a specific table and would reject
+    any wrong-n rule, padded or not, so on THIS point the transcription check
+    is strictly stronger and the refusal is weaker than advertised.
+
+    The refusal still stands, for a reason that does not depend on the floor:
+    a transcription test asserts you copied somebody else's digits, which is
+    what the parent PR did correctly and still shipped a broken table, because
+    the source formatting underflowed. The property tests catch that class; a
+    transcription test catches the wrong-n class. Closing wrong-n properly
+    wants a largest-node bound or a w*exp(x) ceiling, which is a follow-up and
+    is named here rather than implied to be done. *)
 
 let nodes = Sibyl_pricing.Heston.gl_nodes
 let weights = Sibyl_pricing.Heston.gl_weights
@@ -55,7 +89,8 @@ let weights = Sibyl_pricing.Heston.gl_weights
    nothing can slip through, but that nothing that slips through matters.
 
    The bands are measured, not chosen, and they are PER RANGE OF m. A single
-   1e-13 band was ~8x headroom at m=63 but about 5000x at m<=20, and a reviewer
+   1e-13 band was ~8x headroom at m=63 but 45x at m<=20 (1e-13 / 2.21e-15 — an
+   earlier version of this line said 5000x, which is ~100x off), and a reviewer
    pointed out that the slack is where perturbations hide. Measured in 60-digit
    arithmetic over the corrected table:
 
@@ -152,7 +187,49 @@ let test_the_moment_sweep_catches_the_defect_that_shipped () =
   (* And the table actually shipped is inside its bands, scanned the same way. *)
   let clean_worst, clean_m, clean_exceeded = moment_scan ~nodes ~weights in
   if clean_exceeded then
-    Alcotest.failf "the shipped table exceeds its own band: %.3e at m=%d" clean_worst clean_m
+    Alcotest.failf "the shipped table exceeds its own band: %.3e at m=%d" clean_worst clean_m;
+  (* THE LOW TIER, which the canary above does not reach. The historical defect
+     trips at m=41, in the MIDDLE tier, so `band_for`'s first tier could be
+     loosened straight back to the flat 1e-13 this PR replaced and every test
+     would stay green — three reviewers named that mutation and running it
+     confirmed them.
+
+     A perturbation sized to land BETWEEN the tiers pins it: node 0 shifted by
+     5e-13 moves m=1 by w0*5e-13 and gives a worst of 5.643e-14, which exceeds
+     the 2e-14 low tier and sits under 1e-13. So this case fails if the low
+     tier is widened past ~5.6e-14, and in particular it fails the moment
+     anyone restores the flat band. Measured both ways. *)
+  (* And the tiers THEMSELVES, values and boundaries, asserted directly.
+     Everything above routes through `exceeded`, which is an OR across all m —
+     so any one tier that catches the defect masks a sibling that has been
+     blinded. Measured: with the low tier pinned below, `5e-14 -> 1e-3` on the
+     MIDDLE tier still passes, because the same corruption trips the low tier
+     at m=7. No canary can close that; an OR cannot pin its own disjuncts.
+
+     These constants are measured worsts plus ~9x, so their value carries the
+     reason and an exact pin is right: changing a tier should force the person
+     changing it to re-measure and update this line, which is the prompt the
+     band comment asks for. One reviewer proposed exactly this. *)
+  List.iter
+    (fun (m, expected) ->
+      let got = band_for m in
+      if Float.compare got expected <> 0 then
+        Alcotest.failf
+          "band_for %d is %.1e, expected %.1e. The tiers are measured worsts plus \
+           ~9x headroom; if you are moving one, re-measure it and update this list \
+           in the same commit."
+          m got expected)
+    [ (0, 2e-14); (20, 2e-14); (21, 5e-14); (55, 5e-14); (56, 1e-13); (63, 1e-13) ];
+  let low_tier_nodes = Array.copy nodes in
+  low_tier_nodes.(0) <- nodes.(0) +. 5e-13;
+  let low_worst, low_m, low_exceeded = moment_scan ~nodes:low_tier_nodes ~weights in
+  if not low_exceeded then
+    Alcotest.failf
+      "a 5e-13 shift of node 0 produced a worst relative moment error of %.3e at \
+       m=%d and was NOT caught. That defect is under a flat 1e-13 band and over \
+       the 2e-14 low tier, so this failing means the low tier was widened — the \
+       exact slack this PR narrowed."
+      low_worst low_m
 
 (* The tripwire for the defect that actually shipped. A weight of exactly 0.0
    is not a small contribution, it is a deleted node: the rule silently
