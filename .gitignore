@@ -5,8 +5,11 @@ __pycache__/
 *.egg-info/
 dist/
 build/
-# dune's ROOT output tree — `build/` above does not match it (leading
-# underscore); ocaml/.gitignore only covers ocaml/_build/.
+# Dune's output tree. `build/` above does NOT match it — the leading
+# underscore is significant — so a `git add -A` run from the repo root after
+# `dune build` swept 594 of these into a commit (PR #2211). `ocaml/.gitignore`
+# already covers `ocaml/_build/`; this covers the root one dune writes when it
+# is invoked with a root above the ocaml/ directory.
 _build/
 .venv
 .env
