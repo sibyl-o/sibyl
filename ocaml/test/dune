@@ -10,6 +10,7 @@
   test_accounting_math
   test_option_intent
   test_pricing
+  test_gauss_laguerre_table
   test_greeks
   test_jsonrpc
   test_price_convert
