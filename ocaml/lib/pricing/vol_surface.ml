@@ -38,7 +38,14 @@ let total_variance params k =
 (** Interpolate implied volatility at (log_moneyness, tte).
 
     Returns iv = sqrt(w / tte). Returns [None] for nonfinite inputs/results,
-    tte <= 0 or w < 0. Zero variance remains a valid degenerate value. *)
+    tte <= 0 or w < 0. Zero variance remains a valid degenerate value.
+
+    The final [is_finite iv] is load-bearing: a finite [w] over a subnormal
+    [tte] overflows ([0.06 /. 1e-310] is +inf). [is_finite log_moneyness] is
+    redundant-but-retained: an infinite or NaN [k] already makes [w]
+    non-finite for any finite params ([inf -. inf], [0.0 *. inf] and NaN
+    propagate as NaN; the rest as +/-inf), so deleting it leaves the suite
+    green by construction, not by omission. *)
 let interpolate_vol params ~log_moneyness ~tte =
   if not (Float.is_finite tte && Float.is_finite log_moneyness) || Float.(tte <= 0.0)
   then None
@@ -76,15 +83,24 @@ let extract_features_or_nan = function
 let minimize = Math_utils.minimize
 
 (** An observation the fit can use: finite positive strike, maturity and
-    IV, finite log-moneyness, finite total variance. Rows that fail this
-    (a vendor `iv = 0` placeholder, a NaN strike, a junk expiry) are
-    DROPPED by [fit]; one bad row never vetoes the whole surface. *)
+    IV, finite log-moneyness, finite POSITIVE total variance. Rows that fail
+    this (a vendor `iv = 0` placeholder, a NaN strike, a junk expiry) are
+    DROPPED by [fit]; one bad row never vetoes the whole surface.
+
+    [w > 0.0] is not implied by [iv > 0.0] and [tte > 0.0]: [iv *. iv *. tte]
+    underflows to [0.0] (iv = 1e-200). Without it such rows were valid, an
+    all-underflow chain had mean_w = 0, and [fit_candidate]'s "the mean is
+    positive" was false — the gate still refused the resulting inf/NaN score,
+    but by accident of IEEE arithmetic rather than by this invariant.
+    [is_finite p.iv] and [is_finite p.tte_years] are redundant-but-retained:
+    NaN and -inf already fail [> 0.0], and +inf makes [w] non-finite. *)
 let is_valid_point (p : vol_point) =
   Float.is_finite p.strike && Float.(p.strike > 0.0)
   && Float.is_finite p.tte_years && Float.(p.tte_years > 0.0)
   && Float.is_finite p.iv && Float.(p.iv > 0.0)
   && Float.is_finite p.log_moneyness
-  && Float.is_finite (p.iv *. p.iv *. p.tte_years)
+  && (let w = p.iv *. p.iv *. p.tte_years in
+      Float.is_finite w && Float.(w > 0.0))
 
 (** Minimum number of valid observations for a 5-parameter SVI fit. *)
 let min_fit_points = 6
@@ -140,8 +156,9 @@ let fit_candidate (points : vol_point list) ~(spot : float)
     let p = { a = result.(0); b = result.(1); rho = result.(2)
             ; m = result.(3); sigma = result.(4) } in
     let residual = objective result in
-    (* Every valid observation has w > 0 and n >= min_fit_points, so the
-       mean is positive: no fallback branch is reachable here. *)
+    (* [is_valid_point] requires w > 0 on every row and n >= min_fit_points,
+       so the mean is positive (rounding is monotone: a mean of positive
+       floats cannot round below the smallest of them). No fallback branch. *)
     let mean_w = ref 0.0 in
     for i = 0 to n - 1 do
       mean_w := !mean_w +. market_w.(i)
@@ -163,7 +180,8 @@ let fit_candidate (points : vol_point list) ~(spot : float)
     result sailed through all three shape constraints AND the threshold, and
     [not (Float.is_finite relative_rmse)] was the only thing between a diverged
     optimizer and an accepted surface. Deleting that one disjunct made the gate
-    fail OPEN; measured, it left all thirteen tests green.
+    fail OPEN; measured, it left every test then in [test_surface_math_audit]
+    (thirteen) green.
 
     Written as a conjunction of the conditions that must HOLD, the same values
     fail closed by construction: NaN and +inf both fail [<= max_relative_rmse],

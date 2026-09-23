@@ -72,6 +72,24 @@ Dupire denominator. Sources: [Gatheral and Jacquier](https://arxiv.org/pdf/1204.
   branch: **118 suites, 1,617 tests, no failures** (`dune test`, macOS,
   2026-09-21). The counts below are from the 2026-09-15 combined run and
   are retained as history:
+- **Later rounds (2026-09-22/23).** The non-finite-gate case made fourteen.
+  The 2026-09-23 panel round and the author's own sweep added three, so the
+  suite now has **seventeen**, each killing a mutation that survived before:
+
+  | Mutation applied | Killed by |
+  |---|---|
+  | `interpolate_vol` final `is_finite iv` deleted (w / subnormal tte = +inf) | overflowed IV is absent |
+  | `is_valid_point` `w > 0.0` → `w >= 0.0`, or deleted (iv = 1e-200 underflows w to 0) | underflowed variance is not an observation |
+  | `usable_contracts` bid filter deleted, or `<=` → `<` | unquoted contract neither fitted nor scored |
+
+  Five finiteness checks are REDUNDANT and survive by construction, not by
+  omission; each names the reason in its comment: `is_finite relative_rmse`
+  and `is_finite p.rho` (`accepts_candidate`), `is_finite log_moneyness`
+  (`interpolate_vol`), `is_finite p.iv` and `is_finite p.tte_years`
+  (`is_valid_point`). One survivor is a decision: the z-score denominator
+  guard `std > 1e-8` → `1e-9` (the outward move is caught). Full suite at
+  that point: **120 suites, 1,671 tests, no failures** (`dune test --force`,
+  macOS, 2026-09-23).
 - Combined verification of all four fix branches: **1,583 OCaml tests across
   120 suites passed**, and the kernel binary built successfully. **67 Python
   pricing/RPC tests passed** against that binary, covering Heston, Bates,

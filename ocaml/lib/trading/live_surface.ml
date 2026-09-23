@@ -106,44 +106,48 @@ let effective_iv
          | Some iv when Float.(iv > 0.0 && iv <= 3.0) -> Some iv
          | _ -> None)))
 
+(** The contracts a surface is fitted to and scored against: quoted (bid > 0),
+    with an effective IV (published when sane, BS-inverted from mid
+    otherwise) and a tenor, each read ONCE.
+
+    The tenor is carried rather than re-read because [tte_years_of_expiry]
+    reads the clock. [calibrate_underlying] used to call it again when
+    building vol points and again when scoring, and substitute a 30-day tenor
+    when it returned [None] — "unreachable, because [effective_iv] already
+    refuses an unparseable expiry". It was reachable: a calibration straddling
+    UTC midnight re-reads a contract on its expiry day as expired, and that
+    contract was then fitted and scored at an invented 30 days. One read, no
+    fallback. Shared with [tools/svi_gate_replay.ml], so the replay cannot
+    drift from the construction it replays. *)
+let usable_contracts
+    ~(spot : float)
+    ~(rate : float)
+    (contracts : Sibyl_ipc.Message.options_chain_contract list)
+  : (Sibyl_ipc.Message.options_chain_contract * float * float) list
+  =
+  List.filter_map contracts ~f:(fun c ->
+    if Float.(c.bid <= 0.0)
+    then None
+    else (
+      match tte_years_of_expiry c.expiry with
+      | None -> None
+      | Some tte -> Option.map (effective_iv ~spot ~rate c) ~f:(fun iv -> c, iv, tte)))
+
+let vol_point_of ~(spot : float) (c, iv, tte) : Sibyl_pricing.Vol_surface.vol_point =
+  { strike = c.Sibyl_ipc.Message.strike
+  ; tte_years = tte
+  ; iv
+  ; log_moneyness = Float.log (c.strike /. spot)
+  }
+
 (** Calibrate SVI surface from live chain data for a single underlying. *)
 let calibrate_underlying
     ~(underlying : string)
     ~(spot : float)
     ~(contracts : Sibyl_ipc.Message.options_chain_contract list)
   : underlying_surface =
-  let rate = default_rate in
-  (* Convert chain contracts to vol_points, using the effective IV
-     (published value when available, BS-inverted from mid otherwise). *)
-  let with_iv =
-    List.filter_map contracts ~f:(fun c ->
-      match effective_iv ~spot ~rate c with
-      | Some iv -> Some (c, iv)
-      | None -> None)
-  in
-  let vol_points =
-    List.filter_map with_iv ~f:(fun (c, iv) ->
-      if Float.(c.bid <= 0.0 || spot <= 0.0) then None
-      else (
-        match tte_years_of_expiry c.expiry with
-        | None ->
-          (* Match previous behavior: 30-day fallback when expiry unparseable.
-             This shouldn't fire in practice because [effective_iv] already
-             rejects unparseable expiries, but keep the safety net. *)
-          let log_m = Float.log (c.strike /. spot) in
-          Some
-            Sibyl_pricing.Vol_surface.
-              { strike = c.strike
-              ; tte_years = 30.0 /. 365.0
-              ; iv
-              ; log_moneyness = log_m
-              }
-        | Some tte ->
-          let log_m = Float.log (c.strike /. spot) in
-          Some
-            Sibyl_pricing.Vol_surface.
-              { strike = c.strike; tte_years = tte; iv; log_moneyness = log_m }))
-  in
+  let usable = usable_contracts ~spot ~rate:default_rate contracts in
+  let vol_points = List.map usable ~f:(vol_point_of ~spot) in
   match Sibyl_pricing.Vol_surface.fit_with_diagnostics vol_points ~spot with
   | None ->
     { underlying
@@ -159,21 +163,21 @@ let calibrate_underlying
        value when the chain didn't have a published IV. *)
     let std = Float.sqrt diag.mse in
     let scored =
-      List.filter_map with_iv ~f:(fun (c, iv) ->
-        if Float.(c.bid <= 0.0 || spot <= 0.0)
-        then None
-        else (
+      List.filter_map usable ~f:(fun (c, iv, tte) ->
           let log_m = Float.log (c.strike /. spot) in
-          let tte =
-            match tte_years_of_expiry c.expiry with
-            | Some t -> t
-            | None -> 30.0 /. 365.0
-          in
+          (* A contract whose fitted w < 0 at its strike is DROPPED ([None]):
+             the surface has no volatility there. Before 2026-09-15 it was
+             scored against fitted_iv = 0, a large spurious "rich" z. *)
           match
             Sibyl_pricing.Vol_surface.interpolate_vol params ~log_moneyness:log_m ~tte
           with
           | None -> None
           | Some fitted_iv ->
+            (* 1e-8 is a zero-denominator guard, not a calibrated bound.
+               Moving it OUT (1e300) is caught by the mispricing-score tests;
+               moving it IN (1e-9) survives, because no chain can be made to
+               fit to an RMSE inside (1e-9, 1e-8] on demand through
+               Nelder-Mead. Named so the survivor is a decision, not a gap. *)
             let z =
               if Float.(std > 1e-8)
               then ((iv *. iv -. fitted_iv *. fitted_iv) *. tte) /. std
@@ -190,7 +194,7 @@ let calibrate_underlying
               ; bid = c.bid
               ; ask = c.ask
               ; delta = c.delta
-              }))
+              })
     in
     { underlying
     ; spot

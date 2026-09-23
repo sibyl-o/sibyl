@@ -40,6 +40,32 @@ let test_zero_variance_is_valid () =
   | Some iv -> Alcotest.(check (float 0.0)) "zero variance is a valid zero IV" 0.0 iv
   | None -> Alcotest.fail "zero variance was rejected"
 
+let test_overflowed_iv_is_absent () =
+  (* w(0) = 0.06 on [wing]; over a subnormal tte, w / tte = 6e308 overflows
+     to +inf and sqrt keeps it there. Round-1 panel (2026-09-23): deleting
+     the final [is_finite iv] survived every test. The 1e-300 control is the
+     same surface at a representable ratio, so the None is the overflow's. *)
+  Alcotest.(check bool) "an overflowed IV is absent, never +inf" true
+    (Option.is_none (Svi.interpolate_vol wing ~log_moneyness:0.0 ~tte:1e-310));
+  Alcotest.(check bool) "control: the same surface at tte = 1e-300 is an IV" true
+    (Option.is_some (Svi.interpolate_vol wing ~log_moneyness:0.0 ~tte:1e-300))
+
+let test_underflowed_variance_is_not_an_observation () =
+  (* iv > 0 and tte > 0 do not imply w > 0: 1e-200^2 underflows to 0.0. Such a
+     row used to be valid, and a chain of them reached fit_candidate's
+     mean_w = 0 — "unreachable" per its comment — scoring 0/0 and being
+     refused only because NaN fails the bar. It must fail the validity filter
+     instead, so fit_candidate never produces a score (the old code returned
+     Some (p, nan) here, which is what the second check tells apart). *)
+  let row iv : Svi.vol_point = { strike = 100.0; tte_years = 1.0; iv; log_moneyness = 0.0 } in
+  Alcotest.(check bool) "w underflowed to 0.0: not an observation" false
+    (Svi.is_valid_point (row 1e-200));
+  Alcotest.(check bool) "control: w = 1e-200 is tiny but positive" true
+    (Svi.is_valid_point (row 1e-100));
+  let chain = List.init 6 ~f:(fun i -> { (row 1e-200) with strike = 90.0 +. Float.of_int (4 * i) }) in
+  Alcotest.(check bool) "an all-underflow chain has no candidate to score" true
+    (Option.is_none (Svi.fit_candidate chain ~spot:100.0))
+
 let test_invalid_local_variance () =
   Alcotest.(check bool) "nonfinite surface rejected" true
     (Option.is_none (Local.local_vol { wing with a = Float.nan }
@@ -297,13 +323,14 @@ let contract ~occ_symbol ~strike ~expiry ~iv : Sibyl_ipc.Message.options_chain_c
   ; iv; delta = 0.5; gamma = 0.01; theta = -0.01; vega = 0.1 }
 
 (** Seven strikes, one 30-day expiry, IVs scattered around 0.255. *)
-let single_expiry_surface () =
+let single_expiry_surface ?(extra = fun ~expiry:_ -> []) () =
   let expiry = Date.to_string (Date.add_days (today ()) 30) in
   let ivs = [| 0.25; 0.27; 0.24; 0.26; 0.25; 0.28; 0.24 |] in
   let contracts = List.init 7 ~f:(fun i ->
     contract ~occ_symbol:(sprintf "AUDIT%d" i)
       ~strike:(85.0 +. Float.of_int (i * 5)) ~expiry ~iv:ivs.(i)) in
-  Live.calibrate_underlying ~underlying:"AUDIT" ~spot:100.0 ~contracts
+  Live.calibrate_underlying ~underlying:"AUDIT" ~spot:100.0
+    ~contracts:(contracts @ extra ~expiry)
 
 (** Two expiries (30d, 90d) on ONE SVI total-variance curve, so the pooled
     single-slice fit is consistent, with per-contract noise so every
@@ -372,6 +399,25 @@ let test_mispricing_scores_across_expiries () =
   check_mean_square_one surface ~n:14;
   check_scores_are_directional surface
 
+let test_an_unquoted_contract_is_neither_fitted_nor_scored () =
+  (* [Live.usable_contracts] drops bid <= 0 ONCE, for the fit and the scores
+     alike (each used to re-check it). Round-2 sweep, 2026-09-23: deleting that
+     filter survived the whole OCaml suite, so a published IV on a no-bid
+     contract would have been fitted and scored. The bid = 1.0 control is the
+     same contract, so the bid = 0.0 absence is the filter's doing. *)
+  let extra ~bid ~expiry =
+    [ { (contract ~occ_symbol:"EXTRA" ~strike:102.5 ~expiry ~iv:0.255) with bid } ]
+  in
+  let has_extra (s : Live.underlying_surface) =
+    List.exists s.contracts ~f:(fun c -> String.equal c.occ_symbol "EXTRA")
+  in
+  let quoted = single_expiry_surface ~extra:(extra ~bid:1.0) () in
+  Alcotest.(check bool) "control: a quoted contract is scored" true (has_extra quoted);
+  Alcotest.(check int) "control: and fitted" 8 quoted.n_points;
+  let unquoted = single_expiry_surface ~extra:(extra ~bid:0.0) () in
+  Alcotest.(check bool) "an unquoted contract is not scored" false (has_extra unquoted);
+  Alcotest.(check int) "nor fitted" 7 unquoted.n_points
+
 let test_published_iv_does_not_resurrect_expired_contract () =
   let yesterday = Date.to_string (Date.add_days (today ()) (-1)) in
   List.iter [ yesterday; "not-a-date" ] ~f:(fun expiry ->
@@ -386,6 +432,9 @@ let () =
       ; Alcotest.test_case "negative butterfly density" `Quick test_negative_density_rejected
       ; Alcotest.test_case "invalid SVI variance" `Quick test_invalid_interpolated_variance
       ; Alcotest.test_case "zero SVI variance is valid" `Quick test_zero_variance_is_valid
+      ; Alcotest.test_case "overflowed IV is absent" `Quick test_overflowed_iv_is_absent
+      ; Alcotest.test_case "underflowed variance is not an observation" `Quick
+          test_underflowed_variance_is_not_an_observation
       ; Alcotest.test_case "invalid local variance" `Quick test_invalid_local_variance
       ; Alcotest.test_case "relative fit error" `Quick test_fit_error_is_relative_rmse
       ; Alcotest.test_case "invalid fit observations" `Quick test_invalid_fit_inputs
@@ -396,5 +445,7 @@ let () =
       ; Alcotest.test_case "mispricing score units" `Quick test_mispricing_scores_use_variance_units
       ; Alcotest.test_case "mispricing score direction" `Quick test_mispricing_sign_is_direction
       ; Alcotest.test_case "mispricing scores across expiries" `Quick test_mispricing_scores_across_expiries
+      ; Alcotest.test_case "unquoted contract neither fitted nor scored" `Quick
+          test_an_unquoted_contract_is_neither_fitted_nor_scored
       ; Alcotest.test_case "expired published IV" `Quick test_published_iv_does_not_resurrect_expired_contract
       ] ]

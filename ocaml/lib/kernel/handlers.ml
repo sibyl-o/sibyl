@@ -204,9 +204,14 @@ let handle_svi_total_variance (json : Yojson.Safe.t) : (Yojson.Safe.t, string) r
   let w = Vol_surface.total_variance Vol_surface.{ a; b; rho; m; sigma } k in
   Ok (`Assoc [ "total_variance", `Float w ])
 
-(** SVI implied vol iv = sqrt(max(0,w) / tte). Twin of
-    crypto/vol_surface.py:VolSurfaceFitter.interpolate_vol. [tte_years] is in
-    YEARS (SVI works in year-fraction directly, unlike the BS handlers' days).
+(** SVI implied vol iv = sqrt(w / tte), an [Error] where w < 0 or any input or
+    the result is non-finite. Twin of
+    crypto/vol_surface.py:VolSurfaceFitter.interpolate_vol for w >= 0 ONLY:
+    the Python side still clamps with [max(w, 0.0)] and returns iv = 0.0 where
+    this refuses (a negative total variance is a broken surface, not a zero
+    vol). test_svi_parity.py's grid has no w < 0 point, so nothing crosses
+    that edge. [tte_years] is in YEARS (SVI works in year-fraction directly,
+    unlike the BS handlers' days).
     params: \{a, b, rho, m, sigma, log_moneyness, tte_years\}. *)
 let handle_svi_iv (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
   let open Result.Let_syntax in

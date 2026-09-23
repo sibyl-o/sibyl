@@ -34,17 +34,11 @@ let read_spots path =
      | _ -> [])
   | _ -> []
 
-(* The vol-point construction of [Live_surface.calibrate_underlying]. *)
+(* The vol-point construction of [Live_surface.calibrate_underlying] — called,
+   not copied, so the replay cannot drift from what it replays. *)
 let vol_points ~spot (contracts : Msg.options_chain_contract list) =
-  List.filter_map contracts ~f:(fun c ->
-    match Live.effective_iv ~spot ~rate:Live.default_rate c with
-    | None -> None
-    | Some iv ->
-      if Float.(c.bid <= 0.0) then None
-      else
-        Option.map (Live.tte_years_of_expiry c.expiry) ~f:(fun tte ->
-          Svi.{ strike = c.strike; tte_years = tte; iv
-              ; log_moneyness = Float.log (c.strike /. spot) }))
+  List.map (Live.usable_contracts ~spot ~rate:Live.default_rate contracts)
+    ~f:(Live.vol_point_of ~spot)
 
 type row =
   { ticker : string
@@ -76,7 +70,8 @@ let () =
     List.filter_map chain.tickers ~f:(fun t ->
       match List.Assoc.find spots ~equal:String.equal t.underlying with
       | None -> Int.incr no_spot; None
-      | Some spot when Float.(spot <= 0.0) -> Int.incr no_spot; None
+      | Some spot when not (Float.is_finite spot && Float.(spot > 0.0)) ->
+        Int.incr no_spot; None
       | Some spot ->
         let pts = vol_points ~spot t.contracts in
         let valid = List.filter pts ~f:Svi.is_valid_point in
@@ -90,14 +85,23 @@ let () =
            let constraints_ok =
              Float.(p.b > 0.0) && Float.(Float.abs p.rho < 1.0) && Float.(p.sigma > 0.0)
            in
-           (* Old gate: [MSE / mean_w > 0.15] rejects. MSE = (rel * mean_w)^2.
-              A NaN score compared false and therefore passed. *)
+           (* Old gate, in its own NEGATIVE form: [b <= 0 || |rho| >= 1 ||
+              sigma <= 0 || MSE / mean_w > 0.15] rejects, MSE = (rel * mean_w)^2.
+              Every comparison is false on NaN, so NaN params AND a NaN score
+              passed it; a positive-form replica ([constraints_ok &&]) refused
+              them and understated what the old gate let through. Its
+              [mean_w <= 0 -> residual] branch cannot fire here: every valid
+              point has w > 0 ([Svi.is_valid_point]). *)
            let old_accept =
-             constraints_ok && not Float.(relative_rmse *. relative_rmse *. mean_w > bar)
+             not
+               (Float.(p.b <= 0.0)
+                || Float.(Float.abs p.rho >= 1.0)
+                || Float.(p.sigma <= 0.0)
+                || Float.(relative_rmse *. relative_rmse *. mean_w > bar))
            in
-           let new_accept =
-             constraints_ok && Float.is_finite relative_rmse && Float.(relative_rmse <= bar)
-           in
+           (* The current gate is CALLED, not replicated: the replica omitted
+              the finiteness checks on a/m/b/sigma/rho and the [>= 0.0] bound. *)
+           let new_accept = Svi.accepts_candidate p ~relative_rmse in
            let live =
              Live.calibrate_underlying ~underlying:t.underlying ~spot ~contracts:t.contracts
            in
