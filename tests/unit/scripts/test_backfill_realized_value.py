@@ -936,3 +936,158 @@ def test_a_disagreement_is_written_so_the_next_run_is_clean(monkeypatch):
 
     assert second == 0, "the same disagreement must not be re-reported tomorrow"
     assert db.executed == [(6.0, "p1")], "run two had nothing to write; the list is unchanged"
+
+
+# ── the statements themselves, executed ──────────────────────────────────────────
+#
+# Every double above returns canned rows WHATEVER SQL it is handed, so `_SETTLED_SQL`
+# was read by nothing. Round-7 panel, each run against the suite: deleting
+# `AND NOT is_backtest`, deleting `AND settled_at IS NOT NULL`, swapping `outcome` and
+# `realized_value` in the SELECT list, and adding `AND realized_value IS NULL` all
+# left it green. The first two let the daily --apply run write margins into backtest
+# or unsettled rows at exit 0; the third makes every row read `already_present`; the
+# fourth makes every caught-up morning resolve nothing and page.
+#
+# A regex contract like `_UPDATE_CONTRACT` answers "is this the statement?" and took
+# seven rounds to stop being wrong about spellings. This answers "what does the
+# statement DO?" by running it: sqlite executes both statements as written, with the
+# placeholder translated (`%s` -> `?`) and nothing else. The predicates used are plain
+# SQL meaning the same in both engines; a statement that grows PG-only syntax raises
+# here instead of passing, which is the safe direction.
+
+
+class _SqliteLedger:
+    """A ledger the script's own SELECT and UPDATE run against."""
+
+    def __init__(self, rows):
+        import sqlite3
+
+        self._conn = sqlite3.connect(":memory:")
+        self._conn.execute(
+            "CREATE TABLE alpha_event_ledger (prediction_id TEXT PRIMARY KEY, model_id TEXT,"
+            " model_version INTEGER, contract_id TEXT, outcome BOOLEAN, realized_value REAL,"
+            " quarantined BOOLEAN, domain TEXT, settled_at TEXT, is_backtest BOOLEAN)"
+        )
+        self._conn.executemany(
+            "INSERT INTO alpha_event_ledger VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows
+        )
+        self._cur = None
+
+    def fetch_all(self, sql, params=None):
+        return self._conn.execute(sql.replace("%s", "?"), params or ()).fetchall()
+
+    def transaction(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _cm():
+            yield self
+
+        return _cm()
+
+    def cursor(self):
+        return self.transaction()
+
+    def execute(self, sql, params):
+        self._cur = self._conn.execute(sql.replace("%s", "?"), params)
+
+    @property
+    def rowcount(self):
+        return self._cur.rowcount
+
+    def values(self):
+        return dict(
+            self._conn.execute("SELECT prediction_id, realized_value FROM alpha_event_ledger")
+        )
+
+
+_CID = "KXNFLGAME-26SEP13TBCIN-CIN"
+_SETTLED_AT = "2026-09-14T04:00:00+00:00"
+
+
+def _ledger_row(pred_id, *, rv=None, domain="nfl", settled_at=_SETTLED_AT, backtest=False):
+    outcome = None if settled_at is None else True
+    return (pred_id, "m", 1, _CID, outcome, rv, False, domain, settled_at, backtest)
+
+
+def test_the_statements_select_the_live_settled_rows_and_write_only_the_unset_one(
+    monkeypatch, tmp_path
+):
+    # ONE scripted ESPN lookup: a decoy that reaches the lookup pops an empty script
+    # and turns the run BROKEN, so each decoy fails loudly, not only by its value.
+    # CIN (home) beats TB 20-10: the CIN contract's margin is +10 and it settled YES.
+    db = _SqliteLedger(
+        [
+            _ledger_row("live"),
+            _ledger_row("valued", rv=3.0),
+            _ledger_row("backtest", backtest=True),
+            _ledger_row("unsettled", settled_at=None),
+            _ledger_row("other_domain", domain="mlb"),
+        ]
+    )
+    record = tmp_path / "run.json"
+
+    rc = _main_against(
+        monkeypatch,
+        db,
+        [("ok", _espn_game(10, 20))],
+        ["--domain", "nfl", "--apply", "--json", str(record)],
+    )
+
+    assert rc == 0
+    assert db.values() == {
+        "live": 10.0,
+        "valued": 3.0,
+        "backtest": None,
+        "unsettled": None,
+        "other_domain": None,
+    }
+    import json as _json
+
+    (result,) = _json.loads(record.read_text())
+    # `settled == 2` is what sees a SELECT that also filters on realized_value.
+    assert {k: result["counts"].get(k) for k in ("settled", "already_present", "agree")} == {
+        "settled": 2,
+        "already_present": 1,
+        "agree": 1,
+    }, result["counts"]
+
+
+def test_a_caught_up_ledger_still_selects_its_rows_and_exits_zero(monkeypatch):
+    # The steady state the daily timer lives in, against the REAL select: every row
+    # already valued. A select that skipped valued rows would find none and page.
+    db = _SqliteLedger([_ledger_row("p1", rv=6.0), _ledger_row("p2", rv=-20.0)])
+
+    rc = _main_against(monkeypatch, db, [], ["--domain", "nfl", "--apply"])
+
+    assert rc == 0, "a caught-up ledger is measured and clean, not BROKEN"
+    assert db.values() == {"p1": 6.0, "p2": -20.0}
+
+
+def test_a_populated_espn_day_maps_home_and_away_from_the_payload(monkeypatch):
+    """No test parsed a game out of a real-shaped payload: the fetch tests cover a
+    malformed body and an empty day, and every run test replaces the scoreboard with
+    `_FakeSched`. So `homeAway == "home"` -> `"away"`, or `if True:`, survived (round
+    7) — inverted margins written at exit 0. The fields are the ones `games_on`
+    reads, scores as strings as ESPN sends them; home listed first as ESPN lists it.
+    """
+    import json as _json
+    import urllib.request as _ur
+
+    def competitor(home_away, abbr, score):
+        return {"homeAway": home_away, "team": {"abbreviation": abbr}, "score": score}
+
+    event = {
+        "status": {"type": {"completed": True}},
+        "competitions": [
+            {"competitors": [competitor("home", "CIN", "20"), competitor("away", "TB", "10")]}
+        ],
+    }
+    body = _json.dumps({"events": [event]}).encode()
+    monkeypatch.setattr(_ur, "urlopen", lambda *a, **k: _FakeResp(body))
+    sb = mod._EspnScoreboard(pause=0.0)
+
+    assert sb.games_on("2026-09-13") == [
+        {"completed": True, "home": "CIN", "home_score": 20, "away": "TB", "away_score": 10}
+    ]
+    assert sb.find("2026-09-13", "TB", "CIN")[0] == "ok"

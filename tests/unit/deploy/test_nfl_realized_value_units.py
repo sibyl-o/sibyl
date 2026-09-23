@@ -34,6 +34,7 @@ unit, and each one is silent in production:
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -104,6 +105,15 @@ def test_exec_start_actually_writes() -> None:
         "this unit is scoped to the NFL book; another domain's outage must not be able "
         "to make NFL's measurement look BROKEN."
     )
+    # EXACT after the interpreter and script. Membership let two silent mutations
+    # survive (round-7 panel, run): `--limit 50` freezes the fill once 50 rows are
+    # valued while the unit stays green, and a trailing `--domain mlb` passes the
+    # `argv.index` read above (the FIRST occurrence) while argparse keeps the LAST.
+    # Every token here carries a reason, so the list is the constant.
+    assert argv[2:] == ["--domain", "nfl", "--apply"], (
+        f"ExecStart arguments are {argv[2:]!r}. Any extra flag changes what the daily "
+        f"fill does without failing the unit."
+    )
 
 
 def test_exec_start_names_an_absolute_script_that_exists() -> None:
@@ -167,6 +177,53 @@ def test_the_readiness_gate_and_the_run_budget_are_pinned() -> None:
         "leaves the fill half-done. Above a day, the directive no longer bounds "
         "anything a human would be paged for."
     )
+
+
+def test_the_readiness_loop_is_the_fleets_loop() -> None:
+    """The gate test above reads a substring and a prefix, and round 7 ran what
+    that admits: `until` -> `while` (inverted polarity), port 5432 -> 5433, a
+    single `pg_isready ... || true` with no wait, `/bin/true pg_isready`, and
+    an unquoted `sh -c` payload all passed it.
+
+    Pinning this unit's literal would be a transcription. The property is that
+    it waits for the SAME database the same way as every other PG-gated user
+    unit (the #1612 pattern) — so the loop is compared to the fleet's, and a
+    fleet-wide change moves this test with it instead of reading as a
+    regression.
+
+    This loop is the ONLY thing ordering the unit after the network and PG.
+    Deleting `After=`/`Wants=network-online.target` survives the suite, and
+    should: measured on gmk 2026-09-23T23:22:58Z, the user manager reports
+    `network-online.target` as `LoadState=not-found`, so both directives are
+    no-ops in user scope, here and in every sibling user unit that carries them.
+    """
+    gate = shlex.split(_one(_SERVICE, "ExecStartPre"))
+    assert gate[:4] == ["/usr/bin/timeout", "120", "/bin/sh", "-c"] and len(gate) == 5, (
+        f"ExecStartPre parses to {gate!r}: not one bounded `sh -c '<loop>'`."
+    )
+    fleet = {
+        unit.name: shlex.split(value)[-1]
+        for unit in sorted(_USER_UNITS.glob("*.service"))
+        if unit != _SERVICE
+        for value in _values(unit, "ExecStartPre")
+        if "pg_isready" in value
+    }
+    # A comparison against nothing passes. Five other units carried the loop when
+    # this was written (2026-09-23); fewer than three would make it a coin flip.
+    assert len(fleet) >= 3, f"too few PG-gated user units to define the fleet loop: {fleet}"
+    assert len(set(fleet.values())) == 1, (
+        f"the fleet's PG-gated user units no longer agree on the readiness loop: {fleet}"
+    )
+    assert gate[4] == next(iter(fleet.values())), (
+        f"this unit waits for PG differently from the rest of the fleet: {gate[4]!r} vs "
+        f"{next(iter(fleet.values()))!r}"
+    )
+
+
+def test_the_timer_fires_this_service() -> None:
+    """Nothing read `Unit=`, so `Unit=some-other.service` survived (round 7): the
+    timer would fire every morning and this fill would never run, all green."""
+    assert _values(_TIMER, "Unit") in ([], [f"{_BASE}.service"]), _values(_TIMER, "Unit")
 
 
 def test_the_resource_and_privilege_bounds_are_pinned() -> None:
@@ -321,4 +378,17 @@ def test_the_schedule_names_its_zone_and_survives_a_missed_run() -> None:
         f"RandomizedDelaySec={spread} is under a minute, which is functionally no "
         "spread for a once-daily timer. The directive only ever pushes LATER, so "
         "raising it is safe; removing it in a tidy is what this pins against."
+    )
+    # And a CEILING — "raising it is safe" held only up to a point, and round 7
+    # found no upper bound (43200 and 86400 both passed). The delay moves the
+    # fire later than the pinned hour, and the reasoning that pins the hour
+    # holds only while the fire lands before the earliest kickoff the timer's
+    # own comment names: 09:30 ET, an international game. 43200 could fire at
+    # 18:20 ET on a Sunday, mid-slate. Derived from the pinned OnCalendar
+    # rather than retyping 06:20, so moving the hour moves this bound.
+    hh, mm, _ss = (int(x) for x in on_calendar.split()[1].split(":"))
+    earliest_kickoff_s = 9 * 3600 + 30 * 60
+    assert spread < earliest_kickoff_s - (hh * 3600 + mm * 60), (
+        f"RandomizedDelaySec={spread} can push the {hh:02d}:{mm:02d} ET fire past the "
+        f"09:30 ET earliest kickoff, which is the situation the hour was chosen to avoid."
     )
