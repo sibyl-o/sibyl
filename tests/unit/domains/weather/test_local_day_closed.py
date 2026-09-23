@@ -312,7 +312,15 @@ class TestOneSweepSplitsTwoCities:
         # other test stays green while every real sweep that settles anything
         # silently spends its still-running days as dead-letter misses. This
         # assertion is what makes that mutation red.
-        assert out.pending == frozenset({"KXHIGH-26AUG14-DEN-T50"})
+        #
+        # BOTH cities are pending now, for DIFFERENT reasons, and the fetch
+        # assertion above is what still tells them apart. Denver's local day is
+        # still running, so the settler never asks about it. New York's has
+        # closed and was fetched — it is pending because the settler takes its
+        # outcome from the venue's determination and this sweep has none, which
+        # at 05:30Z on the following day is well inside the wait window. The
+        # split this class is named for lives in `fetched`, not in `pending`.
+        assert out.pending == frozenset({"KXHIGH-26AUG14-DEN-T50", "KXHIGH-26AUG14-NYC-T80"})
 
     def test_the_old_utc_rule_would_have_settled_both(self):
         """Pins that the discriminating instant really does discriminate.
@@ -616,7 +624,15 @@ class TestAnOpenDayIsPENDINGNotAMiss:
 
     def test_a_closed_day_is_not_pending(self, monkeypatch):
         """The other direction: `pending` must not swallow everything, or the
-        dead-letter guard stops working for genuinely unresolvable ids."""
+        dead-letter guard stops working for genuinely unresolvable ids.
+
+        The db handle is supplied and returns NO ROWS, which is the whole point: it
+        means "the venue has not ruled", not "we could not ask". Constructing the
+        settler without one would make `venue_verdicts` report a LOOKUP FAILURE, and a
+        failed lookup pends everything by design — we have learned nothing, including
+        whether we have waited long enough to give up. Passing no handle here would
+        therefore exercise the opposite branch and assert the opposite thing.
+        """
         import sibyl.cli.factory as fac
         from sibyl.domains.weather.data import nws_fetcher as nws
 
@@ -627,8 +643,14 @@ class TestAnOpenDayIsPENDINGNotAMiss:
             async def close(self):
                 return None
 
+        class _NoVerdicts:
+            def fetch_all_dicts(self, query, params=None):
+                return []
+
         monkeypatch.setattr(nws, "NWSFetcher", _RecordingFetcher)
-        settle = fac._make_weather_settler(now_fn=lambda: datetime(2026, 8, 16, 12, 0, tzinfo=UTC))
+        settle = fac._make_weather_settler(
+            _NoVerdicts(), now_fn=lambda: datetime(2026, 8, 16, 12, 0, tzinfo=UTC)
+        )
         out = settle(["KXHIGH-26AUG14-DEN-T50"])
         assert out.pending == frozenset()
 

@@ -591,7 +591,20 @@ _FORECAST_DEAD_LETTER_MISSES = 3
 
 # One settler result: ``(contract_id, outcome)`` or ``(contract_id, outcome,
 # realized_value)`` — see ``_settle_expired`` for the 3rd element's meaning.
-SettlementItem = tuple[str, bool] | tuple[str, bool, float | None]
+# A settler's per-contract result, grown twice by the same rule: consumers read it
+# POSITIONALLY and default anything they do not find, so a longer tuple is additive and
+# a settler that has nothing extra to say keeps returning the short one.
+#   2-tuple: (contract_id, outcome)
+#   3-tuple: + the realized scalar CRPS scores against (ADR-021 #52-weather)
+#   4-tuple: + the ``settle_reason`` stamped on the ledger row, which exists so that
+#            WHERE a verdict came from is a per-row fact rather than a convention
+#            readers have to know. Weather now settles on the venue's own
+#            determination while every other domain still derives its own outcome, and
+#            an unmarked column holding both would be the same silent
+#            two-conventions-in-one-column defect this repo has already paid for.
+SettlementItem = (
+    tuple[str, bool] | tuple[str, bool, float | None] | tuple[str, bool, float | None, str]
+)
 
 
 class SettlementBatch(list[SettlementItem]):
@@ -4505,6 +4518,14 @@ class LiveTrader:
             # (e.g. the NWS daily-high temp) threaded onto the SettlementEvent so the
             # CRPS scoreboard scores against the real value (ADR-021 #52-weather D1),
             # not a ladder-density-dependent boundary reconstruction.
+            # A 4th element (``settle_reason``) is DELIBERATELY not read here. This is
+            # the POSITION path, which settles through the trade recorder's own reason
+            # (``contract_yes``) and never calls ``mark_settled_forecasts``, so there is
+            # nowhere honest to put it. Today that costs nothing: the only settler that
+            # emits a 4-tuple is weather, whose rows are all ``quantity=0`` observations
+            # and therefore arrive on the forecast sweep instead. Said out loud because
+            # if weather ever holds a real position, its venue-sourced verdict would be
+            # stamped with the position path's reason and the provenance would be lost.
             contract_id, favorable = _settlement_item[0], _settlement_item[1]
             realized_value = _settlement_item[2] if len(_settlement_item) > 2 else None
             # Futures settle to a PRICE, not a binary 0/100¢ payout. record_settlement
@@ -5295,6 +5316,10 @@ class LiveTrader:
             cid = str(item[0])
             favorable = bool(item[1])
             realized_value = item[2] if len(item) > 2 else None
+            # Where this verdict came from, defaulted exactly as `realized_value` is.
+            # A settler that does not say keeps the ledger's own "forecast" default, so
+            # every domain but weather is byte-behaviour-unchanged.
+            settle_reason = str(item[3]) if len(item) > 3 else "forecast"
             # Settle + publish PER LEDGER IDENTITY — one contract can hold open rows
             # from several (model, version) cohorts; each is its own scoreboard series.
             for ident in idents_by_cid.get(cid, []):
@@ -5312,6 +5337,7 @@ class LiveTrader:
                         outcome=favorable,
                         realized_value=realized_value,
                         settled_at=now,
+                        settle_reason=settle_reason,
                     )
                 except Exception:
                     logger.warning(

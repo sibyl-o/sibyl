@@ -54,6 +54,64 @@ INSERT INTO venue_determination (
 """
 
 
+# USABILITY, ONCE, IN SQL — the mirror of ``VenueDetermination.is_usable``.
+#
+# This predicate was written out inline in three places (the ``NOT EXISTS`` below,
+# ``scripts/remediate_weather_from_venue.py::_USABLE`` and
+# ``scripts/check_determination_agreement.py::_usable`` in its dict form). Four copies
+# of a rule that decides what counts as evidence is four chances for them to drift
+# apart, and a settler is now a fourth consumer — so the SQL form lives here and the
+# callers import it. Expects the ``venue_determination`` row to be aliased ``d``.
+#
+# The split between USABLE and BINARY is deliberate and is the one the remediation
+# script had to undo once already: usability is a claim about the CAPTURE (the fetch
+# worked, the venue answered about the market we named, it said something), while
+# reading that answer as a scoreable verdict is a separate question applied only where
+# a verdict is consumed. An unsettled market answers ``''`` — a real answer, usable as
+# evidence that the venue has no verdict yet, and not itself a verdict.
+_USABLE_SQL = """
+    d.fetch_error IS NULL
+    AND d.attachment = 'confirmed'
+    AND d.venue_result IS NOT NULL
+    AND d.venue_result <> ''
+"""
+
+# There is deliberately NO `_BINARY_VERDICT_SQL` beside the usability predicate. The
+# readable-verdict test lives in `venue_verdicts`' Python, once, for the reason given on
+# `_VERDICTS_FOR_TICKERS` below: applied in SQL it runs before aggregation and deletes
+# evidence the caller needs. `scripts/remediate_weather_from_venue.py` keeps its own SQL
+# form because it filters rows it is about to UPDATE rather than rows it must weigh.
+
+
+# Every USABLE verdict the venue has given for a set of tickers — readable or not.
+#
+# Returns the DISTINCT verdicts per ticker rather than one, because "the captures
+# disagree" is a state this must be able to report. Kalshi does restate settlements, so
+# a flip may be legitimate; it may equally be a capture defect, and from the table alone
+# the two are indistinguishable. Taking the newest would silently resolve contradictory
+# evidence, which is the one thing a reader feeding a settler must not do.
+#
+# `_BINARY_VERDICT_SQL` is deliberately NOT in this WHERE clause, and putting it there
+# was a real defect rather than a style choice. The filter runs BEFORE `array_agg`, so a
+# ticker holding one usable `yes` and one usable unreadable capture aggregated to
+# `{'yes'}` — a unanimous verdict — and settled YES while the sibling evidence was
+# deleted on the way out of the database. The split this module draws between "the
+# capture is usable" and "the verdict is readable" only survives if the second test runs
+# where both answers are still visible, which is Python. Measured 2026-09-22: no
+# unreadable value exists in 5,713 captures (the venue writes only '', 'yes', 'no'), so
+# this was latent rather than firing — but it was one WHERE clause away from settling a
+# contract on half its evidence.
+_VERDICTS_FOR_TICKERS = f"""
+SELECT d.requested_ticker AS ticker,
+       array_agg(DISTINCT lower(d.venue_result)) AS verdicts
+  FROM venue_determination d
+ WHERE d.domain = %s
+   AND d.requested_ticker = ANY(%s)
+   AND {_USABLE_SQL}
+ GROUP BY d.requested_ticker
+"""
+
+
 # Which SETTLED contracts still have no usable determination. This is a query for
 # the next QUESTION to ask the venue — never for an answer — so nothing it returns
 # reaches a stored column; the venue's own bytes still do.
@@ -93,7 +151,7 @@ INSERT INTO venue_determination (
 # alphabetical prefix occupy the whole LIMIT and wall off every newly settled row
 # behind it: the healer would never reach the rows it was built to heal. Ordering
 # by settlement time DESC puts the contracts the venue can still answer first.
-_UNCAPTURED_SETTLED = """
+_UNCAPTURED_SETTLED = f"""
 SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
   FROM alpha_event_ledger l
  WHERE l.domain = %s
@@ -104,10 +162,7 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
        SELECT 1
          FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id
-          AND d.fetch_error IS NULL
-          AND d.attachment = 'confirmed'
-          AND d.venue_result IS NOT NULL
-          AND d.venue_result <> ''
+          AND {_USABLE_SQL}
    )
  GROUP BY l.contract_id
  ORDER BY newest_settled_at DESC
@@ -257,3 +312,147 @@ def uncaptured_settled_tickers(
         )
         return []
     return [str(r["contract_id"]) for r in rows if r.get("contract_id")]
+
+
+@dataclass(frozen=True)
+class VenueVerdicts:
+    """What the venue has said about a set of tickers — and every way it failed to.
+
+    Four outcomes per ticker, kept apart on purpose, because collapsing any two of
+    them is how a scoring population fills with verdicts nobody checked:
+
+    * in ``decided`` — exactly one usable capture, readable as ``yes`` or ``no``;
+    * in ``contradictory`` — usable captures that disagree. Never resolved by
+      recency: Kalshi does restate settlements, but a capture defect is
+      indistinguishable from a restatement here, so the caller is told, not guessed at;
+    * in ``unreadable`` — usable captures the venue gave a value we cannot score
+      (anything that is not ``yes``/``no``). Separate from ``contradictory`` because
+      one unreadable answer is not a disagreement, and separate from absence because
+      the venue DID answer. Measured 2026-09-22: zero such rows exist in 5,713
+      captures — the venue only ever writes ``''``, ``yes`` or ``no`` — so this is a
+      guard against a venue that changes, not a path anything travels today;
+    * in none of the three — the venue has not ruled yet.
+
+    ``lookup_failed`` is orthogonal to all four and is the one that bites. Without
+    it, "the database did not answer" and "the venue has not ruled" are the same
+    empty result, and a caller that eventually gives up waiting would give up on a
+    verdict that exists and was merely unread. It is a fact about US, not the venue.
+    """
+
+    decided: dict[str, bool]
+    contradictory: frozenset[str]
+    unreadable: frozenset[str] = frozenset()
+    lookup_failed: bool = False
+
+
+def venue_verdicts(
+    tickers: Iterable[str],
+    *,
+    domain: str,
+    db: _DbLike | None = None,
+) -> VenueVerdicts:
+    """The venue's own YES/NO for ``tickers`` — an ANSWER, unlike the query above.
+
+    This is the read half of ADR-031 for a consumer that wants to SETTLE on the venue's
+    word rather than check its own against it. It is the only reader here that returns a
+    verdict, so the honesty rules it keeps are worth stating:
+
+    * **Attachment is part of the claim.** ``_USABLE_SQL`` requires the venue to have
+      echoed back byte-identically the identifier we asked with. A correctly fetched
+      answer about a differently-spelled market is a genuine record of the WRONG market,
+      and copying it into a ledger stamped as the venue's word is the failure ADR-031
+      §1.0 names. Joining on ``requested_ticker`` alone would admit exactly that.
+    * **Contradictions are reported, not resolved.** Two usable captures that disagree
+      land in ``contradictory``; nothing here picks the newer one.
+    * **Unreadable is not absent and not a disagreement.** A usable capture the venue
+      filled with something other than ``yes``/``no`` lands in ``unreadable``. The test
+      is applied HERE and not in the WHERE clause, because in SQL it would run before
+      ``array_agg`` and delete the row from a ticker that also holds a readable one —
+      which read as unanimous and settled.
+    * **Absence is absence.** A ticker the venue has not yet ruled on is missing from
+      all three sets. It is never defaulted to NO — "we could not decide" and "it
+      settled NO" are different facts, and collapsing them is how a scoring population
+      fills with fabricated verdicts.
+
+    **Failure is not absence either, and this is the one that bit.** An earlier revision
+    of this docstring said: "any error returns empty sets, so every caller sees 'no
+    verdict yet' and settles nothing. A dead lookup can only withhold settlements, never
+    invent one." The first sentence was accurate and the second did not follow from it.
+    A caller that treats absence as "not yet" eventually stops waiting — and then a
+    database error reads as the venue having no verdict, for a verdict that exists and
+    was merely unread. Three external reviewers found this independently. So an error
+    sets ``lookup_failed`` and leaves every set empty, and callers are expected to branch
+    on it BEFORE any timeout logic: it is a fact about us, not about the venue.
+    """
+    keys = [str(t) for t in dict.fromkeys(tickers) if t]
+    if not keys:
+        return VenueVerdicts(decided={}, contradictory=frozenset())
+
+    decided: dict[str, bool] = {}
+    conflicted: set[str] = set()
+    illegible: set[str] = set()
+    try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return VenueVerdicts(decided={}, contradictory=frozenset(), lookup_failed=True)
+        rows = handle.fetch_all_dicts(_VERDICTS_FOR_TICKERS, (domain, keys))
+        # The row loop is INSIDE the try on purpose. It was outside, and the contract
+        # this function advertises — "a verdict lookup must never break a settle" — was
+        # then only true of the query, not of reading its result. A driver that hands
+        # back a shape this does not expect would have unwound through the settler and
+        # taken the whole sweep with it.
+        for row in rows:
+            # PER ROW, so that one unreadable row cannot impersonate a dead database.
+            # The outer handler below reports `lookup_failed`, which makes the settler
+            # pend its entire batch and skip the give-up window — correct for a query
+            # or cursor failure, and catastrophic for a single bad row, because row
+            # data is persistent: the same row raises on every sweep and the whole
+            # weather book stalls until someone restarts the process AND changes code.
+            # Four reviewers raised this independently; two others judged the loop body
+            # total and the risk acceptable. Both are right about different things, so
+            # the split keeps the outer handler for iteration failures (a lazy cursor
+            # dying mid-loop IS a lookup failure) and confines a row to itself.
+            ticker = ""
+            try:
+                ticker = str(row.get("ticker") or "")
+                if not ticker:
+                    continue
+                # `strip()` is the call doing real work here, not `lower()`: `DISTINCT`
+                # is byte-exact, so `'yes'` and `' yes '` aggregate as TWO elements and
+                # would read as a contradiction without it. SQL's `lower()` normalises
+                # before `DISTINCT` and decides nothing about which rows come back —
+                # the WHERE clause does no case comparison at all. Python's `lower()`
+                # is therefore redundant against today's query and kept as insurance
+                # against a future one; an earlier comment here had this backwards and
+                # would have led a reader to delete `strip()` as the redundant one.
+                verdicts = {str(v).strip().lower() for v in (row.get("verdicts") or [])}
+                if len(verdicts) > 1:
+                    conflicted.add(ticker)
+                    continue
+                # An empty aggregate cannot happen — `GROUP BY` only emits a row when at
+                # least one passed the WHERE, and the WHERE excludes NULL and ''. Treated
+                # as illegible rather than ignored, so that if it ever DOES happen the
+                # ticker withholds instead of quietly disappearing.
+                if not verdicts or not verdicts <= {"yes", "no"}:
+                    illegible.add(ticker)
+                    continue
+                decided[ticker] = verdicts.pop() == "yes"
+            except Exception:  # noqa: BLE001 — one bad row is not a dead database
+                logger.warning(
+                    "venue_verdicts: could not read a determination row (domain=%s, "
+                    "ticker=%r) — withholding that ticker and continuing",
+                    domain,
+                    ticker,
+                    exc_info=True,
+                )
+                if ticker:
+                    illegible.add(ticker)
+    except Exception:  # noqa: BLE001 — a verdict lookup must never break a settle
+        logger.warning("venue_verdicts: lookup failed (domain=%s)", domain, exc_info=True)
+        return VenueVerdicts(decided={}, contradictory=frozenset(), lookup_failed=True)
+
+    return VenueVerdicts(
+        decided=decided,
+        contradictory=frozenset(conflicted),
+        unreadable=frozenset(illegible),
+    )

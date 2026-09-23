@@ -3030,15 +3030,25 @@ class TestWeatherForecastSettlement:
         class _Ledger:
             def __init__(self):
                 self.settled: list = []
+                self.reasons: list = []
 
             def open_forecast_rows_for_domain(self, domain):
                 assert domain == "weather"
                 return [_ident(held, 0.9), _ident(fc1, 0.6), _ident(fc2, 0.1)]
 
             def mark_settled_forecasts(
-                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+                self,
+                *,
+                contract_id,
+                model_id,
+                model_version,
+                outcome,
+                realized_value,
+                settled_at,
+                settle_reason="forecast",
             ):
                 self.settled.append((contract_id, model_id, model_version, outcome, realized_value))
+                self.reasons.append(settle_reason)
                 return 1  # one open row settled
 
         ledger = _Ledger()
@@ -3061,6 +3071,11 @@ class TestWeatherForecastSettlement:
         # The ledger was back-filled DIRECTLY (held excluded), not via the bus.
         assert {s[0] for s in ledger.settled} == {fc1, fc2}
         assert all(s[1] == "weather_v2" and s[2] == 1 for s in ledger.settled)
+        # A 3-tuple settler says nothing about provenance, so the ledger's own default
+        # stands. This is the REJECT direction of the pair — the 4-tuple case below is
+        # the ACCEPT one, and a threading bug that hardcoded either value would pass
+        # one of them alone.
+        assert ledger.reasons == ["forecast", "forecast"]
 
         by_cid = {e.contract_id: e for e in captured}
         assert set(by_cid) == {fc1, fc2}  # held excluded; both forecast-only published
@@ -3069,6 +3084,71 @@ class TestWeatherForecastSettlement:
         assert by_cid[fc1].model_id == "weather_v2" and by_cid[fc1].prediction_id == "p_T79"
         assert by_cid[fc1].realized_pnl_cents == 0  # observe-only
         assert {fc1, fc2} <= trader._settled_contract_ids
+
+    def test_a_settlers_settle_reason_reaches_the_ledger(self):
+        """The 4th tuple element is carried, not dropped.
+
+        Weather settles on the venue's determination while every other domain derives
+        its own outcome, and `settle_reason` is the per-row marker that keeps those two
+        distinguishable in one column. The marker is only worth anything if it survives
+        the trip from the settler to `mark_settled_forecasts` — and nothing else pins
+        that hop: every fake ledger accepts the keyword and none checked its value, so
+        replacing the threading with a hardcoded "forecast" survived the whole suite.
+        Paired with the `== ["forecast", "forecast"]` assertion above, which is the
+        other direction: hardcoding the venue value instead would pass this test alone.
+        """
+        from sibyl.learning.settlement_bus import SettlementBus
+
+        trader = _make_bare_trader("PaperMarketClient", "paper")
+        trader._settlement_bus = SettlementBus()
+        trader._config.tournament_model_id = "weather_v2"
+        trader._process_ledger_domain = lambda: "weather"  # type: ignore[method-assign]
+        trader._resolve_alpha_model_identity = lambda _mid: (1, None)  # type: ignore[method-assign]
+        trader._capture_venue_determinations = lambda *a, **k: None  # type: ignore[method-assign]
+
+        cid = "KXHIGHNY-26JUN29-T79"
+
+        class _Ledger:
+            def __init__(self):
+                self.reasons: list = []
+
+            def open_forecast_rows_for_domain(self, domain):
+                return [
+                    {
+                        "contract_id": cid,
+                        "prediction_id": "p1",
+                        "model_id": "weather_v2",
+                        "model_version": 1,
+                        "regime_id": "1",
+                        "predicted_prob": 0.6,
+                    }
+                ]
+
+            def mark_settled_forecasts(
+                self,
+                *,
+                contract_id,
+                model_id,
+                model_version,
+                outcome,
+                realized_value,
+                settled_at,
+                settle_reason="forecast",
+            ):
+                self.reasons.append(settle_reason)
+                return 1
+
+        ledger = _Ledger()
+        trader._alpha_ledger = ledger
+        trader._pnl_tracker.open_position_ids = set()
+        # The shape the weather settler now returns: (cid, outcome, scalar, reason).
+        trader._contract_settler = lambda cids: [  # type: ignore[method-assign]
+            (c, True, 80.5, "venue_determination") for c in sorted(cids)
+        ]
+
+        trader._settle_signal_forecasts()
+
+        assert ledger.reasons == ["venue_determination"]
 
     def _make_weather_trader(self, settled_return, *, raises=False):
         """A bare weather trader whose ledger back-fill returns ``settled_return`` rows
@@ -3222,7 +3302,15 @@ class TestWeatherForecastSettlement:
                 return [_ident(held, 0.7), _ident(s1, 0.6), _ident(s2, 0.4)]
 
             def mark_settled_forecasts(
-                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+                self,
+                *,
+                contract_id,
+                model_id,
+                model_version,
+                outcome,
+                realized_value,
+                settled_at,
+                settle_reason="forecast",
             ):
                 settled.append((contract_id, outcome, realized_value))
                 return 1
@@ -3278,7 +3366,15 @@ class TestWeatherForecastSettlement:
                 return list(rows)
 
             def mark_settled_forecasts(
-                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+                self,
+                *,
+                contract_id,
+                model_id,
+                model_version,
+                outcome,
+                realized_value,
+                settled_at,
+                settle_reason="forecast",
             ):
                 settled.append((contract_id, model_id, model_version, outcome))
                 return 1
@@ -3737,7 +3833,15 @@ class TestCryptoBracketSettlement:
                 return has_settled_bracket  # reconciliation guard (panel review)
 
             def mark_settled_forecasts(
-                self, *, contract_id, model_id, model_version, outcome, realized_value, settled_at
+                self,
+                *,
+                contract_id,
+                model_id,
+                model_version,
+                outcome,
+                realized_value,
+                settled_at,
+                settle_reason="forecast",
             ):
                 mark_attempts.append((contract_id, model_id, model_version))
                 if raise_for is not None and (model_id, model_version) == raise_for:

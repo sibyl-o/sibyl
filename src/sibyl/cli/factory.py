@@ -5821,20 +5821,61 @@ def _make_nfl_settler(db=None):
 # Open-Meteo / NWS fetchers are async. The settler runs inside
 # asyncio.to_thread (live_trader.py:_settle_expired), so a worker
 # thread has no running event loop — asyncio.run() is safe per call.
-def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
+def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None = None):
     """Settler for expired Kalshi / ForecastEx weather contracts.
 
-    Resolves the four mechanically-decidable types against NWS
-    observed weather:
+    THE OUTCOME IS THE VENUE'S, NOT OURS. The YES/NO comes from
+    ``venue_determination`` — Kalshi's own settled verdict, transcribed by a decode
+    path that imports nothing from this one (ADR-031 §1.0). NWS is still fetched, but
+    only for the realized SCALAR that CRPS scores against; it no longer decides
+    anything.
 
-      * daily_high  → observed_high_f vs threshold
-      * daily_low   → observed_low_f  vs threshold
-      * precipitation → precipitation_in vs threshold
-      * snowfall      → snowfall_in vs threshold
+    That is a reversal, and the reason is measured rather than argued. This settler
+    used to read the ticker letter as a direction — ``direction == "T"`` meant "at or
+    above the threshold" and everything else meant "below". The letter never encoded
+    that. ``T77`` is ``strike_type=greater`` while ``T70`` is ``less`` in the SAME
+    event's ladder, and ``B76.5`` is the INTERVAL [76, 77], not "below 76.5". Scored
+    against the venue's own verdicts on 2026-09-22:
 
-    Wind contracts (KXWIND) skip — NWS doesn't surface a daily-max
-    wind. Skipping is honest: returning the wrong outcome would
-    poison the flywheel.
+      * 360 of 7,369 settled contracts disagreed with Kalshi (257 on ``B``, 103 on
+        ``T``) — about 5% on each letter, which is why this survived for months. A
+        straight inversion disagrees half the time and is caught immediately;
+        reading an interval as a bound only diverges inside a half-degree window,
+        so it is silent on most days and wrong on the days that decide contracts.
+      * 260 of 335 events settled MORE THAN ONE YES, against a venue that reports
+        exactly one YES on 344 of 345 events. A weather event is a mutually
+        exclusive partition and we were not producing one.
+      * Rows already corrected from the venue by
+        ``scripts/remediate_weather_from_venue.py`` agree with it 3,598 of 3,598.
+        Rows settled by this path disagreed 315 of 2,988.
+
+    Reading the geometry correctly would not have been enough, and that is the
+    reason this takes the verdict rather than fixing the arithmetic.
+    ``weather.parser.resolve_from_geometry`` — which does implement the venue's rules
+    exactly — reproduces Kalshi only 85.3% of the time overall (99.3% once the
+    observation sits more than 2F from a flip point), because the residual is a
+    SOURCE defect and not a geometry one: we read NWS ``KORD`` while Kalshi settles on
+    The Weather Company at ``CLIMDW``. No amount of correct arithmetic on the wrong
+    station's number reproduces the venue's verdict near a boundary, which is exactly
+    where it matters. The venue's word has no such residual.
+
+    The cost is latency, and it is bounded and measured: the determination becomes
+    available a median of 6.37h after this settler used to resolve (min 6.06h, max
+    7.07h over 1,008 contracts settled since capture began). Until it arrives the
+    contract is PENDING, never guessed — see the PENDING paragraph below, which is
+    what makes waiting free rather than a dead-letter.
+
+    The waiting itself is bounded at 24h past the target day's UTC end, because a
+    contract the venue will never rule on is not "not yet" and parking it forever
+    disarms the dead-letter guard. The one thing that must NOT start that clock is our
+    own failure to read: a lookup error sets ``lookup_failed`` and every candidate is
+    held PENDING without the window being consulted at all, since a failure says
+    nothing about these contracts — including whether we have waited long enough to
+    give up on them. Without that split, a database outage lasting three sweeps would
+    dead-letter contracts whose verdict was in Postgres the whole time.
+
+    Wind contracts (KXWIND) skip — the parser does not emit a decidable type for
+    them. Skipping is honest: returning the wrong outcome would poison the flywheel.
 
     Returns a function: (position_ids: set[str]) -> SettlementBatch of
     (contract_id, outcome, realized_value) where the 3rd element is the true
@@ -5905,42 +5946,29 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
     from sibyl.domains.weather.city_codes import normalize_city
     from sibyl.domains.weather.data.nws_fetcher import CITY_STATIONS, NWSFetcher
     from sibyl.domains.weather.parser import WeatherContractParser
+    from sibyl.reality.determination_store import venue_verdicts
 
     parser = WeatherContractParser()
 
-    def _resolve_outcome(ctype: str, direction: str, threshold: float, obs) -> bool | None:
-        """Return YES/NO or None when the required observation is missing."""
-        if ctype == "daily_high":
-            if obs.observed_high_f is None:
-                return None
-            return bool(
-                obs.observed_high_f >= threshold
-                if direction == "T"
-                else obs.observed_high_f < threshold
-            )
-        if ctype == "daily_low":
-            if obs.observed_low_f is None:
-                return None
-            return bool(
-                obs.observed_low_f >= threshold
-                if direction == "T"
-                else obs.observed_low_f < threshold
-            )
-        if ctype == "precipitation":
-            if obs.precipitation_in is None:
-                return None
-            return bool(obs.precipitation_in >= threshold)
-        if ctype == "snowfall":
-            if obs.snowfall_in is None:
-                return None
-            return bool(obs.snowfall_in >= threshold)
-        return None
+    # `_resolve_outcome` used to live here and decided YES/NO from the ticker letter.
+    # It is gone rather than corrected: see this factory's docstring for why reading
+    # the geometry right still leaves a 14.7% station residual the venue's own verdict
+    # does not have. Nothing derives an outcome in this file any more.
 
     def _observed_value(ctype: str, obs) -> float | None:
         """The true observed scalar for a metric family (CRPS realized y, ADR-021 #52).
 
-        ``obs`` is left unannotated (like ``_resolve_outcome``) so the threadpool's
-        ``object``-typed observation can read its fields without a cast.
+        ``obs`` is left unannotated so the threadpool's ``object``-typed observation
+        can read its fields without a cast.
+
+        This is the ONLY thing NWS still decides. It is the realized ``y`` CRPS scores
+        against, not evidence about the outcome — and the two being different sources
+        is a feature: the venue publishes a verdict but not the observation it settled
+        on, so a scalar from NWS and a verdict from Kalshi is the best pairing
+        available. The known limit rides along unchanged: near a flip point the two
+        can describe different weather (``KORD`` vs ``CLIMDW``), which is why
+        ``src/sibyl/reality/README.md`` records that outcome agreement cannot validate
+        CRPS.
         """
         return {
             "daily_high": obs.observed_high_f,
@@ -5964,10 +5992,20 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
         clock = now_fn if now_fn is not None else (lambda: datetime.now(UTC))
         swept_at = clock()
 
-        settlements: list[tuple[str, bool, float | None]] = []
-        # Ids whose station-local day is still running — see the PENDING
-        # paragraph in this factory's docstring. Not a miss, not a settlement.
+        settlements: list[tuple[str, bool, float | None, str]] = []
+        # Ids whose station-local day is still running, OR whose venue verdict has not
+        # been captured yet — see the PENDING paragraph in this factory's docstring.
+        # Not a miss, not a settlement.
         pending: set[str] = set()
+        # No per-contract "already warned" set for the venue-verdict warnings below, and
+        # the absence is deliberate. An earlier revision had two, guarded by
+        # `if cid not in warned_x` — which suppressed nothing: the set is rebuilt every
+        # sweep and each contract is visited exactly once within one, so the guard could
+        # never be False. `warned_unresolvable` immediately below is NOT the same shape
+        # and keeps its guard, because its key is `(city, target_date)` — coarser than
+        # the thing being iterated, so one broken city really does collapse from
+        # hundreds of lines to one.
+        #
         # One warning per (city, target_date) per sweep, not per contract: a city
         # whose zone stops resolving has every open strike in `position_ids`, and
         # a per-contract line turns one broken instrument into hundreds of
@@ -6071,24 +6109,133 @@ def _make_weather_settler(*, now_fn: Callable[[], _dt.datetime] | None = None):
             logger.warning("weather_settler: asyncio.run failed", exc_info=True)
             return SettlementBatch(settlements, pending=pending)
 
+        # ONE lookup for the whole sweep, for every contract that got this far. The
+        # verdict is the venue's, so it is READ once rather than derived per contract.
+        candidates = [cid for entries in grouped.values() for cid, _meta in entries]
+        verdicts = venue_verdicts(candidates, domain="weather", db=db)
+
+        if verdicts.lookup_failed:
+            # "The database did not answer" is not "the venue has not ruled", and the
+            # difference only shows up at the end of the wait window. An earlier
+            # revision returned the same empty result for both, and a comment here
+            # claimed that was safe because a dead reader "can only withhold
+            # settlements". That was true inside the window and false outside it: past
+            # the bound the contract drops out of `pending`, and three consecutive
+            # failing sweeps — fifteen minutes at a 300s poll — dead-letter it until the
+            # process restarts, for a verdict that may have been sitting in Postgres
+            # unread the whole time. A DB outage is exactly the thing that lasts three
+            # sweeps. So a failed lookup pends EVERYTHING and the window is not
+            # consulted: we have learned nothing about these contracts, including
+            # whether we have waited long enough to give up on them.
+            pending.update(candidates)
+            logger.warning(
+                "weather settle: venue verdict lookup failed for %d contract(s) — "
+                "holding all of them PENDING rather than reading the silence as 'no "
+                "verdict'",
+                len(candidates),
+            )
+            return SettlementBatch(settlements, pending=pending)
+
+        # HOW LONG "not yet" is allowed to mean "not yet".
+        #
+        # Waiting for the venue is only free while the wait is bounded. A contract the
+        # venue will NEVER rule on — rotated out of its API, answering 404 forever — is
+        # not pending, it is unresolvable, and calling it pending would park it in the
+        # sweep permanently and disarm the dead-letter guard that exists to notice
+        # exactly that. `test_a_closed_day_is_not_pending` is the test that says so.
+        #
+        # 24h measured from the END of the target day in UTC, against a measured
+        # maximum lag of 7.07h (median 6.37h, p90 6.75h, over the 1,008 contracts
+        # settled since capture began). Anchoring to the day's end rather than to the
+        # sweep instant is what makes the margin real: no station in CITY_STATIONS is
+        # more than 10h behind UTC, so the station-local day has always closed by
+        # then, and the contract still gets at least ~14h of asking after it does —
+        # about twice the worst wait ever observed. A contract past that is not slow,
+        # it is stuck, and the capture path has ~7x throughput headroom so a backlog
+        # is not the explanation.
+        verdict_wait = _dt.timedelta(hours=24)
+
         for (city, target_date), entries in grouped.items():
             obs = observations.get((city, target_date))
-            if obs is None:
-                continue
+            try:
+                day_end_utc = _dt.datetime.combine(
+                    date.fromisoformat(target_date) + _dt.timedelta(days=1),
+                    _dt.time.min,
+                    tzinfo=UTC,
+                )
+                still_worth_waiting = swept_at - day_end_utc <= verdict_wait
+            except ValueError:
+                # An unparseable date cannot be waited on. Unresolvable, not pending —
+                # the same call the grouping gate above already makes for this shape.
+                still_worth_waiting = False
             for cid, meta in entries:
-                extra = meta.extra
-                direction = str(extra.get("direction", "T")).upper()
-                threshold = extra.get("threshold")
-                if threshold is None:
+                # The next two states share a disposition, and the reason is worth
+                # stating once: BOTH ARE ABSORBING. `venue_determination` is append-only
+                # and the query aggregates DISTINCT over every usable row, so a ticker's
+                # verdict set can only GROW. Once `{yes, no}` exists no later capture
+                # can reduce it to a singleton, and one unreadable row poisons a ticker
+                # the same way — a readable sibling arriving later makes the set
+                # DISAGREE rather than settle. `_UNCAPTURED_SETTLED` would not fetch
+                # that sibling anyway: it only offers tickers holding no usable capture.
+                #
+                # An earlier revision pended both indefinitely, on a comment claiming "a
+                # later capture can break the tie". That is impossible by construction,
+                # and an external reviewer proved it from the two facts above. Waiting
+                # forever is not caution — it is a livelock the dead-letter accounting
+                # cannot see, which is the one failure shape worse than giving up. So
+                # both now use the SAME window as an absent verdict: an operator gets
+                # the warning while the window is open, and after it the contract stops
+                # claiming it will ever resolve.
+                if cid in verdicts.contradictory:
+                    # Deliberately NOT worded "captures disagree". A ticker holding one
+                    # readable verdict beside one unreadable value lands here too, and
+                    # "disagree" would send an operator looking for two verdicts when
+                    # one of the two is garbage.
+                    logger.warning(
+                        "weather settle: the usable venue captures for %s are not a "
+                        "unanimous readable yes/no — refusing to choose between them",
+                        cid,
+                    )
+                    if still_worth_waiting:
+                        pending.add(cid)
                     continue
-                outcome = _resolve_outcome(meta.contract_type, direction, threshold, obs)
+                if cid in verdicts.unreadable:
+                    # Its own message, which is the whole reason this state exists
+                    # separately: an operator told "no verdict" waits for one that has
+                    # already arrived.
+                    logger.warning(
+                        "weather settle: the venue's verdict for %s is neither 'yes' "
+                        "nor 'no' — refusing to score it",
+                        cid,
+                    )
+                    if still_worth_waiting:
+                        pending.add(cid)
+                    continue
+                outcome = verdicts.decided.get(cid)
                 if outcome is None:
+                    # The venue has not ruled yet — median 6.37h out. "Not yet" is
+                    # exactly what PENDING means, and it is what makes waiting for the
+                    # venue free instead of a dead-letter — but only inside the window
+                    # above. Past it, stop claiming it will resolve: leave it out of
+                    # `pending` so the sweep's dead-letter accounting can see it.
+                    if still_worth_waiting:
+                        pending.add(cid)
+                    else:
+                        logger.warning(
+                            "weather settle: no venue verdict for %s more than %s after "
+                            "its target day ended — no longer waiting on it",
+                            cid,
+                            verdict_wait,
+                        )
                     continue
-                # ADR-021 #52-weather (D1): carry the TRUE observed scalar (the same
-                # NWS value used to decide the outcome) so the CRPS scoreboard scores
-                # against reality, not a ladder-density-dependent boundary.
-                observed = _observed_value(meta.contract_type, obs)
-                settlements.append((cid, outcome, observed))
+                # ADR-021 #52-weather (D1): carry the TRUE observed scalar so the CRPS
+                # scoreboard scores against reality rather than a ladder-density
+                # boundary. `None` when NWS has nothing for this (city, date): the
+                # verdict no longer depends on the observation, so a correct outcome
+                # with a NULL scalar is strictly better than withholding both — and an
+                # honest NULL beats a fabricated number either way.
+                observed = _observed_value(meta.contract_type, obs) if obs is not None else None
+                settlements.append((cid, outcome, observed, "venue_determination"))
 
         return SettlementBatch(settlements, pending=pending)
 

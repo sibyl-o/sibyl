@@ -427,7 +427,16 @@ class TestPerDomainSettlerEmitsEvent:
         monkeypatch.setattr(NWSFetcher, "fetch_observation", _fake, raising=True)
         monkeypatch.setattr(NWSFetcher, "close", _close, raising=True)
 
-        settle = fmod._make_weather_settler()
+        # The weather settler takes its outcome from the venue's determination rather
+        # than deriving one, so this round trip needs a verdict to carry. Supplying it
+        # here keeps the test about the SETTLE→BUS path it is named for; whether the
+        # verdict is READ correctly is pinned in tests/unit/cli/test_factory_settlers.py.
+        class _VerdictDb:
+            def fetch_all_dicts(self, query, params=None):
+                requested = set((params or (None, []))[1] or [])
+                return [{"ticker": t, "verdicts": ["yes"]} for t in requested]
+
+        settle = fmod._make_weather_settler(_VerdictDb())
         bus = SettlementBus()
         captured: list = []
         bus.subscribe(type("L", (), {"on_settlement": lambda self, e: captured.append(e)})())

@@ -49,7 +49,10 @@ def _mod():
     return module
 
 
-def _row(contract_id, outcome, *, quarantined=False, prediction_id="p1"):
+def _row(contract_id, outcome, *, quarantined=False, prediction_id="p1", settle_reason="forecast"):
+    # `settle_reason` defaults to "forecast" — a row that DERIVED its own outcome, which
+    # is the only kind this check can say anything about. Pass "venue_determination" for
+    # a row that inherited the venue's verdict instead; those are excluded, not compared.
     return {
         "prediction_id": prediction_id,
         "contract_id": contract_id,
@@ -57,7 +60,7 @@ def _row(contract_id, outcome, *, quarantined=False, prediction_id="p1"):
         "model_version": 1,
         "outcome": outcome,
         "settled_at": NOW - timedelta(hours=1),
-        "settle_reason": "forecast",
+        "settle_reason": settle_reason,
         "quarantined": quarantined,
         "quarantine_reason": None,
     }
@@ -115,20 +118,51 @@ class _Obs:
 class TestItCanActuallyFail:
     """Real settler, real venue determinations, synthetic observation.
 
-    **This class pins the CURRENT, BUGGY settler.** ``assert report.mismatches == 3``
-    is a statement about ``_make_weather_settler`` as it stands at this commit: it
-    reads ``T`` as "at or above" where the venue's ``T71`` settles "less than 71",
-    and ``B75.5`` as a bound where the venue's is the interval [75, 76].
+    **This class used to pin the BUGGY settler** — ``assert report.mismatches == 3``,
+    naming the three contracts of ``KXHIGHCHI-26SEP16`` that the ticker-letter reading
+    got wrong: ``T71`` read as "at or above" where the venue settles "less than 71",
+    and ``B75.5`` / ``B77.5`` read as bounds where the venue's are the intervals
+    [75, 76] and [77, 78]. Its docstring instructed the PR that fixed the settler to
+    update it here, with the expected mismatch set becoming empty and the fixture
+    becoming a regression guard, and not to repair it by stubbing the settler or
+    relaxing the assertion. That is what the tests below do.
 
-    When the parser is fixed this test MUST go red, and it MUST be updated in the
-    SAME PR as the fix — the expected mismatch set becomes empty and the fixture
-    becomes a regression guard. Do not "repair" it by stubbing the settler or
-    relaxing the assertion: that deletes the only evidence in this repository that
-    the instrument would have caught part of the 2026-09-17 audit.
+    ``_make_weather_settler`` no longer derives an outcome at all: it settles on the
+    venue's determination. So the fixture's job has inverted. It used to prove the
+    settler was wrong; it now proves the settler is right on the exact ladder that
+    exposed the defect — and on the old code it goes red, because the old code
+    reproduces the venue on only one of these four.
+
+    Nothing about the settler is stubbed. The two things supplied are the two the
+    settler reads from outside itself: the weather observation (as before) and the
+    venue's captured determinations (new, and the same external fact the check reads).
     """
 
     @staticmethod
-    def _our_outcomes(monkeypatch):
+    def _venue_results() -> dict[str, str]:
+        return {
+            ticker: entry["market"]["result"]
+            for ticker, entry in json.loads(_FIXTURE.read_text())["markets"].items()
+        }
+
+    @staticmethod
+    def _fake_determination_db(venue: dict[str, str]):
+        """A db handle answering the settler's verdict lookup from the fixture.
+
+        Shaped like the real query's result — one row per ticker carrying the DISTINCT
+        usable verdicts — so the settler's own contradiction handling stays live rather
+        than being bypassed by a pre-digested ``{ticker: bool}`` mapping.
+        """
+
+        class _Db:
+            def fetch_all_dicts(self, query, params=None):
+                requested = set((params or (None, []))[1] or [])
+                return [{"ticker": t, "verdicts": [r]} for t, r in venue.items() if t in requested]
+
+        return _Db()
+
+    @classmethod
+    def _our_outcomes(cls, monkeypatch, venue: dict[str, str]):
         import sibyl.domains.weather.data.nws_fetcher as nws
 
         class _FakeFetcher:
@@ -141,36 +175,68 @@ class TestItCanActuallyFail:
         # `_make_weather_settler` imports NWSFetcher inside the factory function,
         # so patching the module attribute before constructing the settler is what
         # reaches it. This drives the PRODUCTION settle path — the parser, the
-        # city→station map, the direction convention — with nothing stubbed but
-        # the weather observation itself.
+        # city→station map, the local-day gate — with nothing stubbed but the two
+        # external facts it reads.
         monkeypatch.setattr(nws, "NWSFetcher", _FakeFetcher)
         from sibyl.cli.factory import _make_weather_settler
 
-        settler = _make_weather_settler()
-        tickers = list(json.loads(_FIXTURE.read_text())["markets"])
-        return {cid: bool(outcome) for cid, outcome, *_ in settler(set(tickers))}
+        settler = _make_weather_settler(cls._fake_determination_db(venue))
+        return {cid: bool(outcome) for cid, outcome, *_ in settler(set(venue))}
 
-    def test_the_real_settler_disagrees_with_the_real_venue_and_the_check_fails(self, monkeypatch):
-        venue = {
-            ticker: entry["market"]["result"]
-            for ticker, entry in json.loads(_FIXTURE.read_text())["markets"].items()
-        }
-        ours = self._our_outcomes(monkeypatch)
+    def test_the_real_settler_now_reproduces_the_venue_on_the_ladder_that_broke_it(
+        self, monkeypatch
+    ):
+        # The inverted fixture. On the pre-fix settler this fails 3/4; the three it
+        # missed are named in this class's docstring.
+        venue = self._venue_results()
+        ours = self._our_outcomes(monkeypatch, venue)
         assert set(ours) == set(venue), "the settler resolved a different contract set"
+        assert ours == {cid: (result == "yes") for cid, result in venue.items()}
 
-        rows = [_row(cid, ours[cid], prediction_id=f"p-{cid}") for cid in sorted(ours)]
+    def test_exactly_one_rung_of_the_event_settles_yes(self, monkeypatch):
+        # The partition invariant, on real venue data. Pre-fix this event settled two
+        # YES; the venue reports exactly one YES on 344 of 345 events measured.
+        venue = self._venue_results()
+        ours = self._our_outcomes(monkeypatch, venue)
+        assert sum(1 for won in ours.values() if won) == 1
+
+    def test_a_settled_row_that_inherited_the_verdict_is_excluded_not_counted_agreed(self):
+        # The anti-tautology guard. A row settled ON the venue's determination agrees
+        # with it by construction, so counting it as an agreement would let this check
+        # certify itself green over a population where it cannot fail.
+        venue = self._venue_results()
+        rows = [
+            _row(
+                cid,
+                venue[cid] == "yes",
+                prediction_id=f"p-{cid}",
+                settle_reason="venue_determination",
+            )
+            for cid in sorted(venue)
+        ]
+        dets = [_det(cid, venue[cid]) for cid in sorted(venue)]
+        mod, report = _evaluate(rows, dets)
+
+        assert report.inherited_rows == len(venue)
+        assert report.agreements == 0
+        assert report.compared == 0
+        assert report.missing_rows == 0, "an inherited row is not missing evidence"
+        assert report.verdict == mod.INSUFFICIENT
+        # And it must not be laundered into a pass: "nothing to compare" is the claim.
+        assert any("nothing to compare" in r for r in report.reasons)
+
+    def test_the_check_can_still_fail_on_a_row_that_derived_its_own_outcome(self):
+        # The half of `TestItCanActuallyFail` that must survive the settler change:
+        # with a DERIVED row (settle_reason='forecast') that contradicts the venue,
+        # the check still goes red. Without this, the class name stops being true.
+        venue = self._venue_results()
+        rows = [_row(cid, venue[cid] != "yes", prediction_id=f"p-{cid}") for cid in sorted(venue)]
         dets = [_det(cid, venue[cid]) for cid in sorted(venue)]
         _, report = _evaluate(rows, dets)
 
         assert report.verdict == "FAIL"
-        assert report.mismatches == 3
-        assert report.agreements == 1
-        mismatched = {e["contract_id"] for e in report.mismatch_examples}
-        assert mismatched == {
-            "KXHIGHCHI-26SEP16-T71",  # we read `T` as ">= 71"; the venue settles "< 71"
-            "KXHIGHCHI-26SEP16-B75.5",  # we read `B75.5` as a bound; the venue's is [75, 76]
-            "KXHIGHCHI-26SEP16-B77.5",
-        }
+        assert report.mismatches == len(venue)
+        assert report.agreements == 0
 
     def test_the_same_check_passes_when_our_outcomes_match_the_venue(self):
         # The counterfactual: if our settler agreed with the venue on these very
@@ -727,3 +793,49 @@ class TestTheSettleGateCannotDisableItselfInSilence:
         assert report.usable_determinations_seen == 2
         text = _mod()._render(report, window_hours=720)
         assert "3 (all rows, 2 usable)" in text
+
+
+class TestInheritedStillHasToShowItsEvidence:
+    """An INHERITED row is excused the COMPARISON, not the evidence.
+
+    The tautology argument — "no property of the capture can make 'the venue agrees
+    with the venue' informative" — justifies skipping the outcome comparison. It does
+    not justify skipping the question of whether a capture exists. A row claiming venue
+    provenance with nothing usable behind it is an unverifiable claim, and it is the
+    one shape in which a settler bug that stamped the wrong `settle_reason`, or a
+    hand-written correction, would be invisible to this check.
+    """
+
+    def test_an_inherited_row_with_no_usable_capture_fails(self):
+        mod = _mod()
+        rows = [_row("A", True, settle_reason="venue_determination")]
+        # A capture exists but is misattached — the venue answered about a DIFFERENT
+        # market, which ADR-031 §1.0 says is not evidence about this one.
+        dets = [_det("A", "yes", attachment="unverifiable")]
+        _, report = _evaluate(rows, dets)
+
+        assert report.state_counts.get(mod.INHERITED_UNVERIFIABLE) == 1
+        assert report.inherited_rows == 0, "it did not inherit anything checkable"
+        assert report.verdict == "FAIL"
+
+    def test_an_inherited_row_with_no_capture_at_all_fails(self):
+        mod = _mod()
+        rows = [_row("A", True, settle_reason="venue_determination")]
+        _, report = _evaluate(rows, [])
+
+        assert report.state_counts.get(mod.INHERITED_UNVERIFIABLE) == 1
+        assert report.verdict == "FAIL"
+
+    def test_an_inherited_row_backed_by_a_usable_capture_is_excluded_not_failed(self):
+        # The control that must stay green: real provenance, so INHERITED is correct
+        # and the row leaves the comparison rather than failing it.
+        mod = _mod()
+        rows = [_row("A", True, settle_reason="venue_determination")]
+        dets = [_det("A", "yes")]
+        _, report = _evaluate(rows, dets)
+
+        assert report.state_counts.get(mod.INHERITED) == 1
+        assert report.state_counts.get(mod.INHERITED_UNVERIFIABLE) is None
+        assert report.inherited_rows == 1
+        assert report.compared == 0
+        assert report.verdict == mod.INSUFFICIENT

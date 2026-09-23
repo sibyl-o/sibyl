@@ -144,6 +144,16 @@ becomes visible — this table keeps the first, stale scalar.
 
 ## Verdict agreement is not event agreement — the residual, stated plainly
 
+**Read this section as applying to the DERIVED population only.** The weather settler
+no longer derives a weather outcome — it takes the venue's verdict from this table
+(`cli/factory.py::_make_weather_settler`) — so for those rows there is no parser to be
+wrong and nothing for the agreement check to compare. Such rows are classified
+`INHERITED` and excluded. What follows still governs every row that DID derive its own
+outcome, and it is also the record of what the second bullet below actually cost: it
+was not a hypothetical. Our settler read `B75.5` as "below 75.5" against a venue whose
+`B75.5` is the interval [75, 76], and on 2026-09-22 that reading disagreed with Kalshi
+on 360 of 7,369 settled contracts and produced more than one YES on 260 of 335 events.
+
 An external review round asked the question this package is named for: *what would
 make this column agree with a wrong parser?* The answer is not "nothing", and the
 honest version is worth having in front of anyone reading a green run.
