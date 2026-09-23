@@ -47,8 +47,9 @@ That record's marker must be the **final non-blank line** of the comment.
    Second tell: the comment narrated the lesson while the code below violated
    it. Now recorded as an enumerable procedure, not a description.
 4. **`git add -A` after a build put 594 dune artifacts on main** (#2211, removed
-   by #2311). `git status --short | wc -l` showed 321 staged paths for a
-   two-file edit, on screen, every time.
+   by #2311). In #2212's worktree `git status --short | wc -l` showed 321
+   status lines for a two-file edit (its 319 artifacts + the 2 files — the
+   attribution is from that arithmetic), on screen, every time.
 5. **CI "CANCELLED" = a 35-minute timeout**, not concurrency cancellation, and
    pushing many branches at once causes it (gmk's 16 cores are shared with the
    live fleet). This was ALREADY in WORKLOG for 2026-09-07/13 and was
@@ -84,8 +85,11 @@ Dependency order:
 
 ## AUDIT RESULTS (2026-09-22, gmk 11:51–12:05Z) — THESE SUPERSEDE THE ABOVE
 
-- Economics coverage **18.11% (799/4,413), not 83%** (the 83% was 799/938 — a
-  denominator swap). Crypto's 0 of 1.87M is **BY DESIGN** (RPS scores the
+- Economics coverage **18.11% (799/4,413), not 83%**. The earlier 83% reproduces
+  from NO count on record: 799 of the 938 SETTLED rows is 85.2%, and the first
+  version of this correction called it "799/938" — a second arithmetic error in
+  a paragraph about a denominator error. Re-measured on gmk 2026-09-23
+  23:23:56Z: 4,413 rows, 938 settled, 799 valued, every valued row settled. Crypto's 0 of 1.87M is **BY DESIGN** (RPS scores the
   partition). MLB ledger dead since **08-08**, crypto since **08-29**
   (`sibyl-paper-crypto.service` disabled). Equities: `predicted_prob = NaN` on
   all 8,175 rows, **zero paper fills ever**, `trades` 0 rows.
@@ -115,7 +119,10 @@ Dependency order:
   extend R1 to crypto; THEN RSI.
 - Unverified by the audit: whether every ledger reader side-converts
   `predicted_prob`; dx-paper fill count; whether the agreement script has ever
-  run; R4 branch coverage; the NFL 80.7% mechanism.
+  run; R4 branch coverage; the mechanism behind `side=no` settling TRUE
+  80.7–100% (SESSION_LOG records it for MLB cohorts; an earlier line here
+  said NFL, and neither domain's mechanism beyond July's decided-game rows is
+  verified).
 
 (Original dispatch note:) A read-only audit agent was dispatched 2026-09-22 to ground each link with
 measured evidence: realized_value coverage per domain, whether `predicted_prob`
@@ -127,5 +134,6 @@ supersede the snapshot numbers above.**
 
 Layers 1 (stats), 2 (CLAUDE.md), 7 (KEY_CLASSES), 8 (READMEs), 9 (project.yml)
 and 10 (file org / `.claude` tooling drift) were NOT run. Only the memory-write
-layers — Serena, MEMORY.md, SESSION_LOG, WORKLOG — were completed. Treat any
+layers — Serena, MEMORY.md (the auto-memory index, which lives outside this
+repo and so is not in this PR's diff), SESSION_LOG, WORKLOG — were completed. Treat any
 stat line in CLAUDE.md/README as unverified since 2026-09-12.
