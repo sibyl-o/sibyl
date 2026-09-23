@@ -392,26 +392,97 @@ class TestMergeMethodDefault:
             env=env,
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        return argv_log.read_text().split()
+        # One argv element per line (the stub writes `printf "%s\n" "$@"`).
+        # `.split()` would re-split an element that carries a space, which is
+        # exactly the corruption test_an_arg_with_a_space_stays_one_arg pins.
+        return argv_log.read_text().splitlines()
+
+    # Every assertion below is on the EXACT argv. Membership (`"--squash" in
+    # argv`) let four mutations survive round 1: a doubled `--squash --squash`,
+    # an appended instead of prepended default, and two methods at once all
+    # contain "--squash". gh does not care where --squash sits; the exact list
+    # is simply the cheapest assertion that also catches drops and duplicates.
+    _PR = ["pr", "merge", "4242"]
+    _SHA = "0" * 40
 
     def test_a_head_pin_does_not_eat_the_squash_default(self, tmp_path):
         # The exact shape the action predicate demands, and the one that broke.
-        argv = self._merge_argv(tmp_path, ["--", "--match-head-commit", "0" * 40])
-        assert "--squash" in argv, (
+        argv = self._merge_argv(tmp_path, ["--", "--match-head-commit", self._SHA])
+        assert argv == [*self._PR, "--squash", "--match-head-commit", self._SHA], (
             "pinning a merge to its reviewed head must not silently drop the "
             f"merge method — gh received {argv!r}"
         )
-        assert "--match-head-commit" in argv and "0" * 40 in argv
 
     def test_no_gh_args_still_squashes(self, tmp_path):
         # The case that always worked; kept so a fix that inverts the condition
         # cannot pass on the new case alone.
-        assert "--squash" in self._merge_argv(tmp_path, [])
+        assert self._merge_argv(tmp_path, []) == [*self._PR, "--squash"]
 
-    @pytest.mark.parametrize("method", ["--merge", "--rebase"])
+    @pytest.mark.parametrize(
+        "method",
+        # Every spelling gh parses as a method. Each is its own case because
+        # each is its own literal in the scan; round 1 parametrised only
+        # --merge/--rebase, and deleting -s|-m|-r or --squash survived.
+        ["--merge", "--rebase", "--squash", "-m", "-r", "-s", "--merge=true", "-dm"],
+    )
     def test_an_explicit_method_is_not_overridden(self, tmp_path, method):
         # The other direction: naming a method must SUPPRESS the default, or the
-        # fix would hand gh two conflicting merge methods.
+        # fix would hand gh two merge methods (or `--squash --squash`).
         argv = self._merge_argv(tmp_path, ["--", method])
-        assert method in argv
-        assert "--squash" not in argv, f"named {method}, got {argv!r}"
+        assert argv == [*self._PR, method], f"named {method}, got {argv!r}"
+
+    def test_a_method_after_the_head_pin_is_still_seen(self, tmp_path):
+        # A scan that stopped at the first token (or ate one token too many
+        # after the pin's value) would prepend --squash beside --merge.
+        extra = ["--match-head-commit", self._SHA, "--merge"]
+        assert self._merge_argv(tmp_path, ["--", *extra]) == [*self._PR, *extra]
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            # A value that LOOKS like a method, once per value-taking flag gh
+            # lists — each is its own literal in the scan, so dropping any one
+            # fails its own case.
+            ["-t", "-m"],
+            ["--subject", "-m"],
+            ["-b", "-s"],
+            ["--body", "--squash"],
+            ["-F", "-r"],
+            ["--body-file", "--rebase"],
+            ["-A", "-m"],
+            ["--author-email", "--merge"],
+            ["-R", "-s"],
+            ["--repo", "-r"],
+            ["--match-head-commit", "-m"],
+            # An attached short value: in `-tm`, "m" is the subject text.
+            ["-tm"],
+            # A long bool flag must not be read as a cluster of short letters:
+            # `--admin` spelled out contains an "m".
+            ["--admin"],
+        ],
+        ids=lambda e: " ".join(e),
+    )
+    def test_a_method_shaped_value_does_not_suppress_the_default(self, tmp_path, extra):
+        # `-t -m`: -m is the SUBJECT TEXT to gh, so gh sees no method — the
+        # help-and-exit-0 failure this class exists for, reached through a value.
+        argv = self._merge_argv(tmp_path, ["--", *extra])
+        assert argv == [*self._PR, "--squash", *extra], argv
+
+    @pytest.mark.parametrize(
+        "extra", [["-t", "-m", "-r"], ["-tm", "-r"], ["--delete-branch", "-m"]]
+    )
+    def test_the_scan_resumes_after_a_value_or_a_bool(self, tmp_path, extra):
+        # The controls for the case above: a separate value consumes EXACTLY one
+        # token (-r after it is a real method), an ATTACHED value (`-tm`)
+        # consumes none, and a bool flag consumes none (-m after
+        # --delete-branch is a real method, though the spelled-out name contains
+        # a "t"). Without these, a scan that detected nothing at all would pass
+        # every method-shaped-value case.
+        assert self._merge_argv(tmp_path, ["--", *extra]) == [*self._PR, *extra]
+
+    def test_an_arg_with_a_space_stays_one_arg(self, tmp_path):
+        # Two legs said the `${a[@]+"${a[@]}"}` rebuild word-splits and globs.
+        # Measured on bash 3.2.57 and 5.3: it does neither. This pins it.
+        extra = ["--match-head-commit", self._SHA, "--subject", "My PR title", "--body", "*"]
+        argv = self._merge_argv(tmp_path, ["--", *extra])
+        assert argv == [*self._PR, "--squash", *extra], argv

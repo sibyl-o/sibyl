@@ -20,8 +20,10 @@
 #   <pr>          PR number. Default: the PR for the current branch.
 #   --force       Merge even if blocking checks are red/pending (logs a reason).
 #   -- <args>     Everything after `--` is passed through to `gh pr merge`.
-#                 --squash is added unless you NAME a merge method, so pinning a
-#                 merge (`-- --match-head-commit <sha>`) keeps the default.
+#                 --squash is added unless gh would PARSE a merge method from
+#                 those args (-s/-m/-r, their long forms, bundled like -dm), so
+#                 pinning a merge (`-- --match-head-commit <sha>`) keeps the
+#                 default, and so does `-- -t -m` (there -m is subject text).
 #
 # Known-flaky checks are treated as ADVISORY (warn, don't block). Extend the
 # default advisory list (substring match on check name) with:
@@ -56,30 +58,50 @@ if [[ "$GATE_ONLY" -eq 0 ]]; then
   command -v gh >/dev/null 2>&1 || { echo "safe-merge: 'gh' CLI not found" >&2; exit 127; }
 fi
 
-# Default merge method: --squash, unless the caller NAMED one.
+# Default merge method: --squash, unless gh would parse a method from the args.
 #
-# This read `if PASSTHROUGH is empty`, which held only while nobody passed gh
-# args — and the one caller who must is the one this repo's own guard creates.
-# The action predicate REFUSES a merge carrying no `--match-head-commit <sha>`,
-# so pinning a merge to its reviewed head is mandatory; passing that pin made
-# PASSTHROUGH non-empty, the default vanished, and `gh pr merge` received no
-# merge method. It then prints its help AND EXITS 0, so the failure reads as
-# "the merge ran and said nothing" rather than as an error.
+# This used to read `if PASSTHROUGH is empty`, which held only while nobody
+# passed gh args — and the one caller who must is the one this repo's own guard
+# creates: the action predicate REFUSES a merge carrying no
+# `--match-head-commit <sha>`. The pin made PASSTHROUGH non-empty, the default
+# vanished, and `gh pr merge` got no merge method. It then prints its help AND
+# EXITS 0, so the failure reads as "the merge ran and said nothing". A default
+# that applies only when a REQUIRED argument is absent is not a default.
 #
-# The guard's own suggested command was the broken one. Copying it verbatim is
-# what surfaced this on 2026-09-23, after three attempts that each looked like a
-# flag-syntax mistake on my side. A default that applies only when a REQUIRED
-# argument is absent is not a default.
+# The scan reads the args the way gh's flag parser (pflag) will, not by token
+# equality: in `-t -m`, `-m` is the SUBJECT TEXT, gh sees no method, and a token
+# match would suppress the default and land back on help-and-exit-0. So a flag
+# that takes a value consumes the next token, and a short cluster (`-dm`) is
+# read letter by letter, stopping at a value-taking letter (`-tm`: "m" is the
+# subject). Value-taking flags are those `gh help pr merge` lists with an
+# argument (gh 2.101): -A -b -F -t --match-head-commit, and inherited -R.
 _merge_method_given=0
+_skip_value=0
 for _arg in ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}; do
+  if [[ "$_skip_value" -eq 1 ]]; then _skip_value=0; continue; fi
   case "$_arg" in
-    --squash|--merge|--rebase|-s|-m|-r) _merge_method_given=1 ;;
+    --squash|--merge|--rebase|--squash=*|--merge=*|--rebase=*) _merge_method_given=1 ;;
+    --subject|--body|--body-file|--author-email|--match-head-commit|--repo) _skip_value=1 ;;
+    --*) ;;
+    -?*)
+      _cluster="${_arg#-}"
+      while [[ -n "$_cluster" ]]; do
+        _c="${_cluster:0:1}"
+        _cluster="${_cluster:1}"
+        case "$_c" in
+          s|m|r) _merge_method_given=1 ;;
+          t|b|F|A|R)
+            if [[ -z "$_cluster" ]]; then _skip_value=1; fi
+            break ;;
+        esac
+      done
+      ;;
   esac
 done
 if [[ "$_merge_method_given" -eq 0 ]]; then
   PASSTHROUGH=(--squash ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"})
 fi
-unset _merge_method_given _arg
+unset _merge_method_given _skip_value _arg _cluster _c
 
 # Advisory allowlist: known-flaky checks that warn but never block.
 # 'integration' is the postgres-service-container readiness flake (issue #751).
