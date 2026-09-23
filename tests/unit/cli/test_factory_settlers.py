@@ -910,6 +910,40 @@ class TestWeatherSettler:
             "it never settles, never dead-letters, and never appears in the accounting"
         )
 
+    def test_an_unreadable_verdict_also_stops_pending_once_the_window_closes(self, monkeypatch):
+        """The mirror of the contradiction test, and the half the suite was missing.
+
+        Two reviewers independently named the same surviving mutation: make this
+        branch's `pending.add` unconditional again. It survived, because the only
+        past-window pin covered `contradictory` while the unreadable pins all sat
+        inside the window. The fix was symmetric in the code and asymmetric in the
+        tests, so one of the two states could have quietly regressed to the round-2
+        livelock — pending forever, exempt from the dead-letter budget, invisible.
+        """
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        iso = "2026-08-14"
+        obs = ObservationData(
+            city="DEN",
+            target_date=iso,
+            observed_high_f=72.0,
+            observed_low_f=35.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+        settle = factory_mod._make_weather_settler(
+            self._db({cid: ["void"]}),
+            now_fn=lambda: datetime(2026, 8, 16, 1, 0, tzinfo=UTC),  # 25h — past the bound
+        )
+        batch = settle({cid})
+        assert list(batch) == []
+        assert batch.pending == set(), (
+            "an unreadable verdict is absorbing too — past the window it must fall out "
+            "of pending so the dead-letter accounting can see it"
+        )
+
     def test_a_verdict_is_read_case_insensitively(self, monkeypatch):
         """The venue writes lowercase today; the reader must not depend on that.
 

@@ -367,3 +367,36 @@ class TestVenueVerdictsClassification:
         assert out.lookup_failed is False, "one bad row is not a lookup failure"
         assert out.decided == {"GOOD": False}, "the healthy rows must still be classified"
         assert any("could not read a determination row" in r.getMessage() for r in caplog.records)
+
+    def test_a_row_whose_ticker_reads_but_body_does_not_is_withheld_by_name(self, caplog):
+        """The handler must FILE the ticker, not merely survive it.
+
+        Three reviewers named mutations here that all survived: flipping `if ticker:`
+        to `if not ticker:`, and deleting the `illegible.add` outright. Both leave the
+        ticker in no set at all, which reads downstream as "the venue has not ruled" —
+        the same disposition, so nothing behavioural caught it, and the wrong diagnosis
+        for an operator. The existing hostile-row test could not catch it either,
+        because its row fails at the ticker itself and is correctly unattributable.
+        """
+        import logging
+
+        from sibyl.reality.determination_store import venue_verdicts
+
+        class _BodyRaises(dict):
+            def get(self, k, *a):
+                if k == "ticker":
+                    return "NAMED"
+                raise TypeError("verdicts unreadable")
+
+        with caplog.at_level(logging.WARNING, logger="sibyl.reality.determination_store"):
+            out = venue_verdicts(
+                ["NAMED", "FINE"],
+                domain="weather",
+                db=self._db([_BodyRaises(), {"ticker": "FINE", "verdicts": ["yes"]}]),
+            )
+        assert out.unreadable == frozenset({"NAMED"}), (
+            "a row we could identify but not read must be withheld BY NAME"
+        )
+        assert out.decided == {"FINE": True}
+        assert out.lookup_failed is False
+        assert out.contradictory == frozenset()
