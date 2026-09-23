@@ -28,7 +28,34 @@ type params =
 
 (* ── Gauss-Laguerre quadrature (32 nodes) ────────
    Nodes and weights for integrating f(u)*exp(-u) over [0, inf).
-   Source: Abramowitz & Stegun Table 25.9 / standard numerical tables. *)
+
+   Source: derived at 60 digits and rounded to double. NOT Abramowitz & Stegun,
+   which this comment claimed until 2026-09-23: A&S Table 25.9 stops at n=15 and
+   never carried a 32-node rule, so the citation cannot have been true of ANY
+   table that has sat here. Five external reviewers flagged it independently.
+   That matters more than tidiness — this comment is the audit trail for numbers
+   that price real positions, and the next person to "verify against the book"
+   finds nothing, or corrects a correct table to match a book that lacks it.
+
+   The nodes and weights are ONE object and must be replaced together. Pairing
+   these nodes with the previous weights (bit-identical to numpy's
+   double-precision Golub-Welsch rule) puts 55 of 64 moments outside their bands —
+   worse than either table used whole. Measured, not argued.
+
+   Two identities pin this table by hand, independently of the moment sweep:
+     sum of weights = 1           (the m=0 moment)  — holds to the last bit
+     sum of nodes   = n^2 = 1024  (zeros of L_32)   — holds to the last bit
+   The table replaced on 2026-09-23 missed the second by 2.53e-5.
+
+   That predecessor was NOT a transcription with typos, as this change first
+   claimed. Every corrupted entry keeps a correct PREFIX and has a wholly
+   replaced TAIL (node 21 read 40.145|37356696429 where the rule is
+   40.145|71977153944), the damage spans a continuum from 1e-13 to 8.6e-6 rather
+   than discrete digit slips, and all 32 weights were meanwhile bit-clean numpy
+   values. That is an under-converged root-solve, or a splice, paired afterwards
+   with someone else's weights — a distinction worth keeping, because a generator
+   that emits correct-prefix garbage may still exist and may have written other
+   tables. *)
 
 let gl_nodes = [|
   0.04448936583326702;
