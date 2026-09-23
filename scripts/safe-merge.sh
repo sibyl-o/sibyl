@@ -20,7 +20,8 @@
 #   <pr>          PR number. Default: the PR for the current branch.
 #   --force       Merge even if blocking checks are red/pending (logs a reason).
 #   -- <args>     Everything after `--` is passed through to `gh pr merge`.
-#                 Default merge method is --squash if you pass none.
+#                 --squash is added unless you NAME a merge method, so pinning a
+#                 merge (`-- --match-head-commit <sha>`) keeps the default.
 #
 # Known-flaky checks are treated as ADVISORY (warn, don't block). Extend the
 # default advisory list (substring match on check name) with:
@@ -55,8 +56,30 @@ if [[ "$GATE_ONLY" -eq 0 ]]; then
   command -v gh >/dev/null 2>&1 || { echo "safe-merge: 'gh' CLI not found" >&2; exit 127; }
 fi
 
-# Default merge method when the caller passes no gh args.
-if [[ ${#PASSTHROUGH[@]} -eq 0 ]]; then PASSTHROUGH=(--squash); fi
+# Default merge method: --squash, unless the caller NAMED one.
+#
+# This read `if PASSTHROUGH is empty`, which held only while nobody passed gh
+# args — and the one caller who must is the one this repo's own guard creates.
+# The action predicate REFUSES a merge carrying no `--match-head-commit <sha>`,
+# so pinning a merge to its reviewed head is mandatory; passing that pin made
+# PASSTHROUGH non-empty, the default vanished, and `gh pr merge` received no
+# merge method. It then prints its help AND EXITS 0, so the failure reads as
+# "the merge ran and said nothing" rather than as an error.
+#
+# The guard's own suggested command was the broken one. Copying it verbatim is
+# what surfaced this on 2026-09-23, after three attempts that each looked like a
+# flag-syntax mistake on my side. A default that applies only when a REQUIRED
+# argument is absent is not a default.
+_merge_method_given=0
+for _arg in ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}; do
+  case "$_arg" in
+    --squash|--merge|--rebase|-s|-m|-r) _merge_method_given=1 ;;
+  esac
+done
+if [[ "$_merge_method_given" -eq 0 ]]; then
+  PASSTHROUGH=(--squash ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"})
+fi
+unset _merge_method_given _arg
 
 # Advisory allowlist: known-flaky checks that warn but never block.
 # 'integration' is the postgres-service-container readiness flake (issue #751).

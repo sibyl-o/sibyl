@@ -34,6 +34,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SCRIPT = _REPO_ROOT / "scripts" / "safe-merge.sh"
 
@@ -338,3 +340,78 @@ class TestFalsePassPaths:
         )
         assert rc == 1, out
         assert "fail" in out
+
+
+class TestMergeMethodDefault:
+    """`--squash` must survive the caller passing OTHER gh args.
+
+    The default used to apply only when `PASSTHROUGH` was empty. The one caller
+    who cannot leave it empty is the one this repo's own guard creates: the
+    action predicate REFUSES a merge that carries no `--match-head-commit <sha>`,
+    so pinning a merge to its reviewed head is mandatory. Passing the pin made
+    PASSTHROUGH non-empty, the default vanished, `gh pr merge` got no merge
+    method — and printed its help AND EXITED 0, so the failure read as "the merge
+    ran and said nothing". Three attempts on PR #2313 looked like flag-syntax
+    mistakes before the script was read.
+
+    These drive the SHIPPED script with a `gh` stub on PATH and assert on the
+    argv it actually receives. Asserting on the script's own echo line would pass
+    while the exec'd command stayed wrong.
+    """
+
+    @staticmethod
+    def _gh_stub(tmp_path):
+        """A `gh` that serves a green rollup and records the merge argv."""
+        argv_log = tmp_path / "merge_argv.txt"
+        stub = tmp_path / "gh"
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ "$1" == "pr" && "$2" == "view" ]]; then\n'
+            '  echo \'[{"__typename":"CheckRun","name":"ci","status":"COMPLETED",'
+            '"conclusion":"SUCCESS","startedAt":"2026-01-01T00:00:00Z",'
+            '"completedAt":"2026-01-01T00:01:00Z","workflowName":"CI"}]\'\n'
+            "  exit 0\n"
+            "fi\n"
+            'if [[ "$1" == "pr" && "$2" == "merge" ]]; then\n'
+            f'  printf "%s\\n" "$@" > {argv_log}\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 9\n"
+        )
+        stub.chmod(0o755)
+        return stub, argv_log
+
+    def _merge_argv(self, tmp_path, extra: list[str]) -> list[str]:
+        _stub, argv_log = self._gh_stub(tmp_path)
+        env = dict(os.environ)
+        env["PATH"] = f"{tmp_path}{os.pathsep}{env['PATH']}"
+        proc = subprocess.run(
+            ["bash", str(_SCRIPT), "4242", *extra],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return argv_log.read_text().split()
+
+    def test_a_head_pin_does_not_eat_the_squash_default(self, tmp_path):
+        # The exact shape the action predicate demands, and the one that broke.
+        argv = self._merge_argv(tmp_path, ["--", "--match-head-commit", "0" * 40])
+        assert "--squash" in argv, (
+            "pinning a merge to its reviewed head must not silently drop the "
+            f"merge method — gh received {argv!r}"
+        )
+        assert "--match-head-commit" in argv and "0" * 40 in argv
+
+    def test_no_gh_args_still_squashes(self, tmp_path):
+        # The case that always worked; kept so a fix that inverts the condition
+        # cannot pass on the new case alone.
+        assert "--squash" in self._merge_argv(tmp_path, [])
+
+    @pytest.mark.parametrize("method", ["--merge", "--rebase"])
+    def test_an_explicit_method_is_not_overridden(self, tmp_path, method):
+        # The other direction: naming a method must SUPPRESS the default, or the
+        # fix would hand gh two conflicting merge methods.
+        argv = self._merge_argv(tmp_path, ["--", method])
+        assert method in argv
+        assert "--squash" not in argv, f"named {method}, got {argv!r}"
