@@ -293,3 +293,77 @@ class TestTheBackfillQueryCannotStarve:
         from sibyl.reality import determination_store as mod
 
         assert "LIMIT %s" in mod._UNCAPTURED_SETTLED
+
+
+class TestVenueVerdictsClassification:
+    """The three states are disjoint, and one bad row is not a dead database."""
+
+    @staticmethod
+    def _db(rows):
+        class _Db:
+            def fetch_all_dicts(self, query, params=None):
+                return rows
+
+        return _Db()
+
+    def test_a_ticker_lands_in_exactly_one_state(self):
+        """The `continue` after each arm is what makes the docstring's "at most one"
+        true, and nothing else does.
+
+        An external reviewer named deleting the `continue` after `conflicted.add` as a
+        mutation that survives the suite, and it did: a `{yes, no}` ticker would fall
+        through and ALSO be written to `decided`, with a bool decided by set-iteration
+        order. The settler checks `contradictory` first, so the settlement is unchanged
+        and no behavioural test can see it — but `VenueVerdicts` would be handing every
+        other future consumer a ticker that is simultaneously contradictory and decided
+        `yes` or `no` depending on a hash seed.
+        """
+        from sibyl.reality.determination_store import venue_verdicts
+
+        out = venue_verdicts(
+            ["CLASH", "GARBLED", "CLEAN"],
+            domain="weather",
+            db=self._db(
+                [
+                    {"ticker": "CLASH", "verdicts": ["yes", "no"]},
+                    {"ticker": "GARBLED", "verdicts": ["void"]},
+                    {"ticker": "CLEAN", "verdicts": ["yes"]},
+                ]
+            ),
+        )
+        assert out.contradictory == frozenset({"CLASH"})
+        assert out.unreadable == frozenset({"GARBLED"})
+        assert out.decided == {"CLEAN": True}
+        # The property the mutation broke, asserted directly rather than inferred.
+        assert set(out.decided) & out.contradictory == set()
+        assert set(out.decided) & out.unreadable == set()
+        assert out.contradictory & out.unreadable == set()
+        assert out.lookup_failed is False
+
+    def test_one_unreadable_row_does_not_report_the_whole_lookup_as_failed(self, caplog):
+        """A poison row withholds itself; it must not impersonate a dead database.
+
+        `lookup_failed` makes the settler pend its entire batch and skip the give-up
+        window. Row data is persistent, so a row that raises would raise on every sweep
+        and stall the whole weather book until a restart AND a code change — a
+        deterministic bug wearing the costume of a transient outage.
+        """
+        import logging
+
+        from sibyl.reality.determination_store import venue_verdicts
+
+        class _Hostile:
+            """Raises on the attribute access the loop makes."""
+
+            def get(self, *_a, **_k):
+                raise TypeError("row is not the shape you think")
+
+        with caplog.at_level(logging.WARNING, logger="sibyl.reality.determination_store"):
+            out = venue_verdicts(
+                ["GOOD", "BAD"],
+                domain="weather",
+                db=self._db([{"ticker": "GOOD", "verdicts": ["no"]}, _Hostile()]),
+            )
+        assert out.lookup_failed is False, "one bad row is not a lookup failure"
+        assert out.decided == {"GOOD": False}, "the healthy rows must still be classified"
+        assert any("could not read a determination row" in r.getMessage() for r in caplog.records)

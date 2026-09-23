@@ -402,25 +402,51 @@ def venue_verdicts(
         # back a shape this does not expect would have unwound through the settler and
         # taken the whole sweep with it.
         for row in rows:
-            ticker = str(row.get("ticker") or "")
-            if not ticker:
-                continue
-            # Lower-cased HERE as well as in SQL. The two are not redundant: the SQL
-            # `lower()` decides which rows come back, this one decides how they read,
-            # and leaving it to SQL alone makes the Python silently case-sensitive if
-            # the query is ever edited.
-            verdicts = {str(v).strip().lower() for v in (row.get("verdicts") or [])}
-            if len(verdicts) > 1:
-                conflicted.add(ticker)
-                continue
-            # An empty aggregate cannot happen — `GROUP BY` only emits a row when at
-            # least one passed the WHERE, and the WHERE excludes NULL and ''. Treated
-            # as illegible rather than ignored, so that if it ever DOES happen the
-            # ticker withholds instead of quietly disappearing.
-            if not verdicts or not verdicts <= {"yes", "no"}:
-                illegible.add(ticker)
-                continue
-            decided[ticker] = verdicts.pop() == "yes"
+            # PER ROW, so that one unreadable row cannot impersonate a dead database.
+            # The outer handler below reports `lookup_failed`, which makes the settler
+            # pend its entire batch and skip the give-up window — correct for a query
+            # or cursor failure, and catastrophic for a single bad row, because row
+            # data is persistent: the same row raises on every sweep and the whole
+            # weather book stalls until someone restarts the process AND changes code.
+            # Four reviewers raised this independently; two others judged the loop body
+            # total and the risk acceptable. Both are right about different things, so
+            # the split keeps the outer handler for iteration failures (a lazy cursor
+            # dying mid-loop IS a lookup failure) and confines a row to itself.
+            ticker = ""
+            try:
+                ticker = str(row.get("ticker") or "")
+                if not ticker:
+                    continue
+                # `strip()` is the call doing real work here, not `lower()`: `DISTINCT`
+                # is byte-exact, so `'yes'` and `' yes '` aggregate as TWO elements and
+                # would read as a contradiction without it. SQL's `lower()` normalises
+                # before `DISTINCT` and decides nothing about which rows come back —
+                # the WHERE clause does no case comparison at all. Python's `lower()`
+                # is therefore redundant against today's query and kept as insurance
+                # against a future one; an earlier comment here had this backwards and
+                # would have led a reader to delete `strip()` as the redundant one.
+                verdicts = {str(v).strip().lower() for v in (row.get("verdicts") or [])}
+                if len(verdicts) > 1:
+                    conflicted.add(ticker)
+                    continue
+                # An empty aggregate cannot happen — `GROUP BY` only emits a row when at
+                # least one passed the WHERE, and the WHERE excludes NULL and ''. Treated
+                # as illegible rather than ignored, so that if it ever DOES happen the
+                # ticker withholds instead of quietly disappearing.
+                if not verdicts or not verdicts <= {"yes", "no"}:
+                    illegible.add(ticker)
+                    continue
+                decided[ticker] = verdicts.pop() == "yes"
+            except Exception:  # noqa: BLE001 — one bad row is not a dead database
+                logger.warning(
+                    "venue_verdicts: could not read a determination row (domain=%s, "
+                    "ticker=%r) — withholding that ticker and continuing",
+                    domain,
+                    ticker,
+                    exc_info=True,
+                )
+                if ticker:
+                    illegible.add(ticker)
     except Exception:  # noqa: BLE001 — a verdict lookup must never break a settle
         logger.warning("venue_verdicts: lookup failed (domain=%s)", domain, exc_info=True)
         return VenueVerdicts(decided={}, contradictory=frozenset(), lookup_failed=True)

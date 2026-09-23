@@ -6169,34 +6169,47 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                 # the same call the grouping gate above already makes for this shape.
                 still_worth_waiting = False
             for cid, meta in entries:
+                # The next two states share a disposition, and the reason is worth
+                # stating once: BOTH ARE ABSORBING. `venue_determination` is append-only
+                # and the query aggregates DISTINCT over every usable row, so a ticker's
+                # verdict set can only GROW. Once `{yes, no}` exists no later capture
+                # can reduce it to a singleton, and one unreadable row poisons a ticker
+                # the same way — a readable sibling arriving later makes the set
+                # DISAGREE rather than settle. `_UNCAPTURED_SETTLED` would not fetch
+                # that sibling anyway: it only offers tickers holding no usable capture.
+                #
+                # An earlier revision pended both indefinitely, on a comment claiming "a
+                # later capture can break the tie". That is impossible by construction,
+                # and an external reviewer proved it from the two facts above. Waiting
+                # forever is not caution — it is a livelock the dead-letter accounting
+                # cannot see, which is the one failure shape worse than giving up. So
+                # both now use the SAME window as an absent verdict: an operator gets
+                # the warning while the window is open, and after it the contract stops
+                # claiming it will ever resolve.
                 if cid in verdicts.contradictory:
-                    # Two usable captures disagree. Kalshi does restate settlements, so
-                    # this can be legitimate — but a capture defect is indistinguishable
-                    # from here, and taking the newer one would silently resolve
-                    # contradictory evidence. PENDING rather than unresolvable: a later
-                    # capture can break the tie, and dead-lettering would drop the
-                    # contract out of `attempted` and stop this warning firing at all.
+                    # Deliberately NOT worded "captures disagree". A ticker holding one
+                    # readable verdict beside one unreadable value lands here too, and
+                    # "disagree" would send an operator looking for two verdicts when
+                    # one of the two is garbage.
                     logger.warning(
-                        "weather settle: venue captures disagree for %s — refusing to "
-                        "choose between them",
+                        "weather settle: the usable venue captures for %s are not a "
+                        "unanimous readable yes/no — refusing to choose between them",
                         cid,
                     )
-                    pending.add(cid)
+                    if still_worth_waiting:
+                        pending.add(cid)
                     continue
                 if cid in verdicts.unreadable:
-                    # The venue answered with something that is not yes/no. Not a
-                    # disagreement and not a silence, so it gets its own line: an
-                    # operator seeing "captures disagree" would go looking for two
-                    # captures, and seeing "no verdict" would wait for one that has
-                    # already arrived. Pending, because a later capture can supersede
-                    # it — the table is append-only, so the unreadable row stays but a
-                    # readable sibling would make the set disagree rather than settle.
+                    # Its own message, which is the whole reason this state exists
+                    # separately: an operator told "no verdict" waits for one that has
+                    # already arrived.
                     logger.warning(
-                        "weather settle: venue verdict for %s is neither 'yes' nor 'no' "
-                        "— refusing to score it",
+                        "weather settle: the venue's verdict for %s is neither 'yes' "
+                        "nor 'no' — refusing to score it",
                         cid,
                     )
-                    pending.add(cid)
+                    if still_worth_waiting:
+                        pending.add(cid)
                     continue
                 outcome = verdicts.decided.get(cid)
                 if outcome is None:

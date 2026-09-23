@@ -875,6 +875,41 @@ class TestWeatherSettler:
         assert list(batch) == [], "a lone 'yes' beside an unreadable capture is not unanimous"
         assert batch.pending == {cid}
 
+    def test_an_absorbing_refusal_stops_pending_once_the_window_closes(self, monkeypatch):
+        """A contradiction cannot heal, so it must not pend forever.
+
+        `venue_determination` is append-only and the query aggregates DISTINCT over every
+        usable row, so a verdict set can only GROW — once `{yes, no}` exists no later
+        capture reduces it to a singleton. An earlier revision pended these indefinitely
+        on the claim that "a later capture can break the tie", which is impossible by
+        construction. Forever-pending is a livelock the dead-letter accounting cannot
+        see, which is worse than giving up. Same contract and same contradictory
+        captures as the test below; only the clock differs.
+        """
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        iso = "2026-08-14"
+        obs = ObservationData(
+            city="DEN",
+            target_date=iso,
+            observed_high_f=72.0,
+            observed_low_f=35.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+        settle = factory_mod._make_weather_settler(
+            self._db({cid: ["yes", "no"]}),
+            now_fn=lambda: datetime(2026, 8, 16, 1, 0, tzinfo=UTC),  # 25h — past the bound
+        )
+        batch = settle({cid})
+        assert list(batch) == []
+        assert batch.pending == set(), (
+            "an absorbing refusal must fall out of pending once the window closes, or "
+            "it never settles, never dead-letters, and never appears in the accounting"
+        )
+
     def test_a_verdict_is_read_case_insensitively(self, monkeypatch):
         """The venue writes lowercase today; the reader must not depend on that.
 
@@ -926,8 +961,8 @@ class TestWeatherSettler:
 
         from sibyl.domains.weather.data.nws_fetcher import ObservationData
 
-        kalshi_date, iso = self._past_date_str(8)
-        cid = f"KXLOWDEN-{kalshi_date}-B38.5"
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        iso = "2026-08-14"
         obs = ObservationData(
             city="DEN",
             target_date=iso,
@@ -939,11 +974,15 @@ class TestWeatherSettler:
         self._patch_fetch(monkeypatch, {("DEN", iso): obs})
 
         with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
-            batch = factory_mod._make_weather_settler(self._db({cid: ["yes", "no"]}))({cid})
+            batch = factory_mod._make_weather_settler(
+                self._db({cid: ["yes", "no"]}),
+                # INSIDE the window — the sibling test above covers the far side.
+                now_fn=lambda: datetime(2026, 8, 15, 12, 0, tzinfo=UTC),
+            )({cid})
         assert list(batch) == []
         assert batch.pending == {cid}
         warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-        assert any("captures disagree" in m and cid in m for m in warnings), (
+        assert any("not a unanimous readable yes/no" in m and cid in m for m in warnings), (
             f"the refusal was silent; it must name the contract. warnings={warnings}"
         )
 
