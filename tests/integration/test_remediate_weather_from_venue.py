@@ -632,12 +632,24 @@ def test_venue_verdicts_reads_finality_from_postgres(db: Any, seeded: Any) -> No
     seeded.determination(restated, venue_result="no", venue_status="finalized", fetched_at=t2)
     _, final = seeded.ledger("FINAL", outcome=None)
     seeded.determination(final, venue_result="YES", venue_status="Finalized", fetched_at=t1)
+    _, shouted = seeded.ledger("SHOUTEDDET", outcome=None)
+    seeded.determination(shouted, venue_result="yes", venue_status="Determined", fetched_at=t1)
+    # The cap is for a market the venue has DETERMINED. A NULL or unexpected status is
+    # not that, and must be withheld, never settled after 24h (#2326 round 1: OpenAI,
+    # DeepSeek — `IS DISTINCT FROM 'finalized'` admitted both).
+    _, nullstatus = seeded.ledger("NULLSTATUS", outcome=None)
+    seeded.determination(nullstatus, venue_result="yes", venue_status=None, fetched_at=t1)
+    _, openstatus = seeded.ledger("OPENSTATUS", outcome=None)
+    seeded.determination(openstatus, venue_result="no", venue_status="open", fetched_at=t1)
 
-    v = venue_verdicts([determined, restated, final], domain=DOMAIN, db=db)
+    v = venue_verdicts(
+        [determined, restated, final, shouted, nullstatus, openstatus], domain=DOMAIN, db=db
+    )
     assert v.lookup_failed is False
-    assert v.decided == {determined: False, restated: False, final: True}
+    assert v.decided == {determined: False, restated: False, final: True, shouted: True}
     assert v.contradictory == frozenset(), "a determined->finalized change is a restatement"
-    assert v.unfinalized == {determined: t1}, "first capture time, not the latest"
+    assert v.unfinalized == {determined: t1, shouted: t1}, "first capture time, not the latest"
+    assert v.unreadable == frozenset({nullstatus, openstatus})
 
     assert settleable(v, final, now=t1) == (True, SETTLE_REASON_FINAL)
     assert settleable(v, restated, now=t2) == (False, SETTLE_REASON_FINAL)
@@ -646,6 +658,28 @@ def test_venue_verdicts_reads_finality_from_postgres(db: Any, seeded: Any) -> No
         False,
         SETTLE_REASON_UNFINALIZED,
     )
+
+
+def test_the_backfill_asks_about_never_answered_markets_before_re_asks(
+    db: Any, seeded: Any
+) -> None:
+    """#2326 round 1 (OpenAI): with determined-only markets now re-asked until they
+    finalize, 200 of them that never do would hold the whole LIMIT. A market with no
+    answer at all comes first — even when it settled EARLIER than the re-ask."""
+    from datetime import timedelta
+
+    from sibyl.reality.determination_store import uncaptured_settled_tickers
+
+    _, never = seeded.ledger("NEVERANSWERED", outcome=True)
+    _, reask = seeded.ledger("REASKDETERMINED", outcome=True)
+    seeded.determination(reask, venue_result="no", venue_status="determined")
+    db.execute(
+        "UPDATE alpha_event_ledger SET settled_at = %s WHERE contract_id = %s",
+        (SETTLED_AT + timedelta(days=2), reask),
+    )
+    since = SETTLED_AT - timedelta(days=1)
+    assert uncaptured_settled_tickers(DOMAIN, since=since, limit=1, db=db) == [never]
+    assert set(uncaptured_settled_tickers(DOMAIN, since=since, limit=10, db=db)) >= {never, reask}
 
 
 def test_a_second_apply_changes_nothing_more(seeded: Any) -> None:

@@ -13,6 +13,7 @@ economics, and the NHL pattern is mirrored by MLB below).
 from __future__ import annotations
 
 import itertools
+import logging
 import string
 from datetime import UTC, datetime, timedelta
 
@@ -1041,7 +1042,7 @@ class TestWeatherSettler:
         ids=["1h", "one-second-short", "at-the-cap", "past-the-cap"],
     )
     def test_a_determined_verdict_waits_for_finality_up_to_the_cap(
-        self, monkeypatch, waited, settles
+        self, monkeypatch, caplog, waited, settles
     ):
         """#2325, operator decision 2026-09-24: settle on the venue's FINALIZED word;
         a verdict it has only DETERMINED waits up to 24h from its first capture, then
@@ -1059,13 +1060,21 @@ class TestWeatherSettler:
             self._db({cid: ["no"]}, determined_since={cid: now - waited}),
             now_fn=lambda: now,
         )
-        batch = settle({cid})
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            batch = settle({cid})
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
         if settles:
             assert list(batch) == [(cid, False, None, "venue_determined_unfinalized")]
             assert batch.pending == set()
+            # Visible when used (operator, 2026-09-24): the fallback always says so.
+            assert any(
+                cid in w and "settle_reason=venue_determined_unfinalized" in w for w in warnings
+            ), warnings
         else:
             assert list(batch) == []
             assert batch.pending == {cid}, "a verdict awaiting finality must stay PENDING"
+            # ...and is not reported as given up on: its verdict has come.
+            assert not any("no longer waiting" in w for w in warnings), warnings
 
     def test_a_finalized_verdict_after_a_different_determined_one_settles_final(self, monkeypatch):
         """The venue restated between determination and finalization: the finalized

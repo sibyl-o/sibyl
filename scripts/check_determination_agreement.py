@@ -252,6 +252,10 @@ class AgreementReport:
     #: (``INHERITED_MISMATCH``). They have a usable determination, so they are not
     #: missing evidence; they are a copy defect, and counted as one.
     inherited_mismatches: int = 0
+    #: Faithful copies (``INHERITED``) settled on the 24h FALLBACK — a verdict the venue
+    #: had determined but not finalized (``venue_determined_unfinalized``, #2326). Not a
+    #: failure; counted so every run shows how often the fallback was used.
+    inherited_unfinalized: int = 0
     state_counts: dict[str, int] = field(default_factory=dict)
     mismatch_examples: list[dict[str, Any]] = field(default_factory=list)
     #: One worked example per failing state — the operator's first question about
@@ -387,9 +391,23 @@ def _classify(
     # them for the settler: once the venue has finalized a market, an earlier
     # `determined` capture that differs is the venue's own restatement, not a
     # contradiction. Only finalized captures that disagree with EACH OTHER are.
-    final = [d for d in usable if str(d.get("venue_status") or "").lower() == "finalized"]
+    def _with_status(status: str) -> list[dict[str, Any]]:
+        return [d for d in usable if str(d.get("venue_status") or "").lower() == status]
+
+    final, determined = _with_status("finalized"), _with_status("determined")
     if final:
         usable = final
+    elif determined:
+        usable = determined
+    else:
+        # The settler withholds a verdict whose captures are neither finalized nor
+        # determined (a NULL or unexpected status); read it the same way here.
+        statuses = sorted({str(d.get("venue_status")) for d in usable})
+        return (
+            UNREADABLE,
+            None,
+            f"no usable capture is finalized or determined (venue_status {statuses})",
+        )
 
     verdicts = sorted({str(d.get("venue_result")) for d in usable})
     if len(verdicts) > 1:
@@ -507,6 +525,12 @@ def evaluate_agreement(
     report.compared = report.agreements + report.mismatches
     report.inherited_rows = report.state_counts.get(INHERITED, 0)
     report.inherited_mismatches = report.state_counts.get(INHERITED_MISMATCH, 0)
+    report.inherited_unfinalized = sum(
+        1
+        for row, v in zip(ledger_rows, verdicts, strict=True)
+        if v.state == INHERITED
+        and str(row.get("settle_reason") or "") == "venue_determined_unfinalized"
+    )
     report.present_rows = report.compared
     # Inherited rows are not missing evidence — they are rows this check has no
     # question about. Leaving them in the subtrahend would turn the settler migration
@@ -770,6 +794,8 @@ def _render(report: AgreementReport, *, window_hours: float) -> str:
         f"    missing determination   : {report.missing_rows}",
         f"    inherited from venue    : {report.inherited_rows} (settled ON the venue's "
         "verdict and still holding it — excluded, not compared)",
+        f"      of which 24h fallback : {report.inherited_unfinalized} (settled on a "
+        "DETERMINED verdict the venue had not finalized within 24h)",
         f"    inherited, disagrees    : {report.inherited_mismatches} (claims the venue's "
         "verdict, holds the opposite — a copy defect)",
         f"    distinct contracts      : {report.distinct_contracts} "

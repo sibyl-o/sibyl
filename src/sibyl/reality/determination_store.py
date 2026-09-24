@@ -84,8 +84,8 @@ _USABLE_SQL = """
 # capture" test below. ``scripts/remediate_weather_from_venue.py`` corrects only against
 # ``finalized``, so 61 rows behind those 18 stayed wrong for good (#2325). Expects the row
 # aliased ``d``. Used by the backfill here; mirrored (and pinned equal by a test) in the
-# remediation script. Whether a SETTLER should wait for it is a separate, open policy
-# question — ``venue_verdicts`` does not apply it.
+# remediation script. Settlers apply it too, through :func:`settleable` below (operator
+# decision 2026-09-24: finalized first, a ``determined`` verdict after a 24h cap).
 _FINALIZED_SQL = "lower(d.venue_status) = 'finalized'"
 
 # There is deliberately NO `_BINARY_VERDICT_SQL` beside the usability predicate. The
@@ -117,7 +117,7 @@ _VERDICTS_FOR_TICKERS = f"""
 SELECT d.requested_ticker AS ticker,
        array_agg(DISTINCT lower(d.venue_result)) AS verdicts,
        array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_FINALIZED_SQL}) AS final_verdicts,
-       min(d.fetched_at) FILTER (WHERE lower(d.venue_status) IS DISTINCT FROM 'finalized')
+       min(d.fetched_at) FILTER (WHERE lower(d.venue_status) = 'determined')
            AS first_unfinalized_at
   FROM venue_determination d
  WHERE d.domain = %s
@@ -181,7 +181,20 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
           AND {_FINALIZED_SQL}
    )
  GROUP BY l.contract_id
- ORDER BY newest_settled_at DESC
+ ORDER BY
+       -- Markets never answered at all BEFORE re-asks of ones that have a verdict but
+       -- not a finalized one: otherwise 200 determined-only markets that never
+       -- finalize would hold the whole LIMIT for 45 days (#2326 round 1, OpenAI).
+       EXISTS (
+         SELECT 1
+           FROM venue_determination d2
+          WHERE d2.requested_ticker = l.contract_id
+            AND d2.fetch_error IS NULL
+            AND d2.attachment = 'confirmed'
+            AND d2.venue_result IS NOT NULL
+            AND d2.venue_result <> ''
+       ),
+       newest_settled_at DESC
  LIMIT %s
 """
 
@@ -368,8 +381,11 @@ class VenueVerdicts:
     contradictory: frozenset[str]
     unreadable: frozenset[str] = frozenset()
     lookup_failed: bool = False
-    #: Decided tickers whose verdict rests ONLY on captures the venue had not yet
-    #: finalized (``determined``), mapped to when the first of them was fetched. A
+    #: Decided tickers whose verdict rests ONLY on captures the venue reported as
+    #: ``determined`` (not yet finalized), mapped to when the first of them was fetched.
+    #: A verdict whose captures are neither ``finalized`` nor ``determined`` — a NULL or
+    #: unexpected status — is withheld as unreadable instead: the cap is for a market
+    #: the venue has DETERMINED, never for one whose state we cannot read. A
     #: ticker with any finalized capture is judged on its finalized captures alone and
     #: never appears here. See :func:`settleable` for what a settler may do with these.
     unfinalized: dict[str, datetime] = field(default_factory=dict)
@@ -486,9 +502,11 @@ def venue_verdicts(
                 if not is_final:
                     first_seen = row.get("first_unfinalized_at")
                     if not isinstance(first_seen, datetime):
-                        # Decided on non-final captures with no readable capture time:
-                        # the cap below cannot be measured, so the verdict is withheld
-                        # rather than treated as either final or already overdue.
+                        # Decided on captures that are neither finalized nor
+                        # `determined` (a NULL or unexpected status), or on determined
+                        # captures with no readable capture time. Either way the cap
+                        # cannot apply, so the verdict is withheld rather than treated
+                        # as final or as already overdue.
                         del decided[ticker]
                         illegible.add(ticker)
                         continue

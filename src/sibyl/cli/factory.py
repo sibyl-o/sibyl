@@ -5975,7 +5975,12 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
     from sibyl.domains.weather.city_codes import normalize_city
     from sibyl.domains.weather.data.nws_fetcher import CITY_STATIONS, NWSFetcher
     from sibyl.domains.weather.parser import WeatherContractParser
-    from sibyl.reality.determination_store import settleable, venue_verdicts
+    from sibyl.reality.determination_store import (
+        SETTLE_REASON_UNFINALIZED,
+        UNFINALIZED_MAX_WAIT,
+        settleable,
+        venue_verdicts,
+    )
 
     parser = WeatherContractParser()
 
@@ -6206,7 +6211,9 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                 # and one unreadable finalized value poisons a ticker the same way. Among
                 # `determined`-only captures that is no longer true (#2325): a finalized
                 # capture supersedes them, and the backfill now keeps asking until the
-                # venue finalizes. The window below still bounds the wait either way.
+                # venue finalizes. Contradictory and unreadable verdicts are still
+                # bounded by the window below; a decided-but-unfinalized one is bounded
+                # by `settleable`'s 24h cap instead (the branch after these two).
                 #
                 # An earlier revision pended both indefinitely, on a comment claiming "a
                 # later capture can break the tie". That is impossible by construction,
@@ -6268,6 +6275,21 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                         )
                     continue
                 outcome, settle_reason = decision
+                if settle_reason == SETTLE_REASON_UNFINALIZED:
+                    # The fallback, and never silent (operator, 2026-09-24): this
+                    # settles on a verdict the venue has DETERMINED but not finalized,
+                    # because it has not finalized within the cap.
+                    logger.warning(
+                        "weather settle: %s settled on the venue's DETERMINED verdict "
+                        "(%s) — not finalized %s after its first capture at %s; "
+                        "settle_reason=%s. scripts/remediate_weather_from_venue.py "
+                        "corrects it if the venue finalizes differently.",
+                        cid,
+                        "yes" if outcome else "no",
+                        UNFINALIZED_MAX_WAIT,
+                        verdicts.unfinalized[cid].isoformat(),
+                        settle_reason,
+                    )
                 # ADR-021 #52-weather (D1): carry the TRUE observed scalar so the CRPS
                 # scoreboard scores against reality rather than a ladder-density
                 # boundary. `None` when NWS has nothing for this (city, date): the

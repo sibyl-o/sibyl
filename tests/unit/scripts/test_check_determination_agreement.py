@@ -1055,3 +1055,34 @@ class TestFinalityIsTheVerdict:
         ]
         _, report = _evaluate(rows, dets)
         assert report.state_counts == {mod.UNSTABLE: 1}
+
+
+class TestTheCheckReadsStatusLikeTheSettler:
+    """#2326 round 2: finalized first, else determined, else neither — withheld by the
+    settler, UNREADABLE here; and the 24h fallback is counted in every report."""
+
+    def test_a_determined_only_capture_is_read_as_the_verdict(self):
+        mod = _mod()
+        _, report = _evaluate([_row("A", True)], [_det("A", "yes", venue_status="determined")])
+        assert report.state_counts == {mod.AGREE: 1}
+
+    @pytest.mark.parametrize("status", [None, "open", "settled"])
+    def test_a_capture_neither_finalized_nor_determined_is_unreadable(self, status):
+        mod = _mod()
+        _, report = _evaluate([_row("A", True)], [_det("A", "yes", venue_status=status)])
+        assert report.state_counts == {mod.UNREADABLE: 1}
+        assert "finalized or determined" in report.failure_details[mod.UNREADABLE]
+
+    def test_the_report_counts_rows_settled_on_the_fallback(self):
+        # Asymmetric on purpose: with one row of each reason, a counter keyed on the
+        # WRONG reason also reads 1 (the round-2 sweep's survivor).
+        rows = [
+            _row("A", True, prediction_id="a", settle_reason="venue_determined_unfinalized"),
+            _row("B", False, prediction_id="b", settle_reason="venue_determination"),
+            _row("C", True, prediction_id="c", settle_reason="venue_determination"),
+        ]
+        dets = [_det("A", "yes", venue_status="determined"), _det("B", "no"), _det("C", "yes")]
+        mod, report = _evaluate(rows, dets)
+        assert report.inherited_rows == 3
+        assert report.inherited_unfinalized == 1
+        assert "of which 24h fallback : 1" in mod._render(report, window_hours=24.0)

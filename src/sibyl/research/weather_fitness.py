@@ -121,7 +121,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from sibyl.domains.weather.city_codes import normalize_city
 from sibyl.domains.weather.station_tz import city_timezone
-from sibyl.reality.determination_store import settleable, venue_verdicts
+from sibyl.reality.determination_store import (
+    SETTLE_REASON_UNFINALIZED,
+    settleable,
+    venue_verdicts,
+)
 
 if TYPE_CHECKING:
     from sibyl.research.tournament import RoundResult
@@ -213,6 +217,9 @@ class FitnessPopulation:
     unpriced_legs: int = 0
     #: Passes whose priced legs sum above 1 — the rest cell is then clamped to 0.
     incoherent_passes: int = 0
+    #: Legs of scored events whose label came through the 24h FALLBACK — a verdict the
+    #: venue had determined but not finalized (#2326). Reported in every round's notes.
+    unfinalized_labels: int = 0
 
     @property
     def n_events(self) -> int:
@@ -360,14 +367,17 @@ def load_weather_fitness_rows(
         # only DETERMINED after 24h. Scoring a verdict the settler is still waiting on
         # would label with something the ledger has not accepted.
         settled = {t: settleable(verdicts, t, now=window_end) for t in legs}
-        if any(v is None for v in settled.values()):
+        labels = {t: v[0] for t, v in settled.items() if v is not None}
+        if len(labels) != len(legs):
             pop.excluded["event_undecided"] += len(rows)
             continue
-        labels = {t: v[0] for t, v in settled.items() if v is not None}
         n_yes = sum(1 for t in legs if labels[t])
         if n_yes != 1:
             pop.excluded["event_not_exactly_one_yes"] += len(rows)
             continue
+        pop.unfinalized_labels += sum(
+            1 for v in settled.values() if v is not None and v[1] == SETTLE_REASON_UNFINALIZED
+        )
         unpriced = legs - {str(r["contract_id"]) for r in rows}
         mids: list[float | None] = []
         for r in rows:
@@ -507,6 +517,7 @@ def score_round_for_weather_venue(
         f"n_events={pop.n_events} brier={brier:.4f} "
         f"incomplete_pass_events={pop.incomplete_pass_events} "
         f"unpriced_legs={pop.unpriced_legs} incoherent_passes={pop.incoherent_passes} "
+        f"unfinalized_labels={pop.unfinalized_labels} "
         f"{market} base_rate_brier={base_rate_brier:.4f} pred_std={pred_std:.4f} {excluded}"
     ).rstrip()
     logger.info("weather venue round: challenger=%s as_of=%s %s", challenger_name, as_of, notes)

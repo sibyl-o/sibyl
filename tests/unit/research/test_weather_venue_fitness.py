@@ -202,6 +202,7 @@ def test_a_leg_the_pass_did_not_price_is_scored_at_the_mass_the_pass_left_for_it
     assert r.n_observations == 3
     assert r.ic == pytest.approx(1 - (0.01 + 0.04 + 0.09) / 3)
     assert "incomplete_pass_events=1 unpriced_legs=1 incoherent_passes=0" in r.notes
+    assert "unfinalized_labels=0" in r.notes, "every label here is finalized"
 
 
 @pytest.mark.parametrize(
@@ -667,6 +668,8 @@ def test_a_determined_only_leg_is_a_label_only_once_a_settler_could_take_it(wait
     r = _score(db)
     if scored:
         assert r.n_observations == 2
+        # Visible when used: the round says one of its labels came through the fallback.
+        assert "unfinalized_labels=1" in r.notes, r.notes
     else:
         assert r.ic is None
         assert "event_undecided=2" in r.notes

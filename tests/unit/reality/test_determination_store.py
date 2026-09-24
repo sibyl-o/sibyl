@@ -278,7 +278,11 @@ class TestTheBackfillQueryCannotStarve:
         from sibyl.reality import determination_store as mod
 
         sql = " ".join(mod._UNCAPTURED_SETTLED.upper().split())
-        assert "ORDER BY NEWEST_SETTLED_AT DESC" in sql
+        # Never-answered markets first (#2326), then newest settlements first — the
+        # behaviour is pinned against Postgres in
+        # test_the_backfill_asks_about_never_answered_markets_before_re_asks.
+        order_by = sql[sql.index("ORDER BY") :]
+        assert order_by.index("EXISTS (") < order_by.index("NEWEST_SETTLED_AT DESC")
         assert "ORDER BY L.CONTRACT_ID" not in sql
 
     def test_an_empty_verdict_does_not_count_as_coverage(self):
