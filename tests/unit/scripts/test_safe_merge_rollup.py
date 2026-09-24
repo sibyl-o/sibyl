@@ -381,7 +381,7 @@ class TestMergeMethodDefault:
         stub.chmod(0o755)
         return stub, argv_log
 
-    def _merge_argv(self, tmp_path, extra: list[str]) -> list[str]:
+    def _run(self, tmp_path, extra: list[str]):
         _stub, argv_log = self._gh_stub(tmp_path)
         env = dict(os.environ)
         env["PATH"] = f"{tmp_path}{os.pathsep}{env['PATH']}"
@@ -391,6 +391,10 @@ class TestMergeMethodDefault:
             text=True,
             env=env,
         )
+        return proc, argv_log
+
+    def _merge_argv(self, tmp_path, extra: list[str]) -> list[str]:
+        proc, argv_log = self._run(tmp_path, extra)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         # One argv element per line (the stub writes `printf "%s\n" "$@"`).
         # `.split()` would re-split an element that carries a space, which is
@@ -423,7 +427,29 @@ class TestMergeMethodDefault:
         # Every spelling gh parses as a method. Each is its own case because
         # each is its own literal in the scan; round 1 parametrised only
         # --merge/--rebase, and deleting -s|-m|-r or --squash survived.
-        ["--merge", "--rebase", "--squash", "-m", "-r", "-s", "--merge=true", "-dm"],
+        # Round 2 added the `=`-attached TRUE spellings: only `--merge=true` was
+        # tested, so dropping `--rebase=*` or `--squash=*`, or narrowing `=*` to
+        # `=true` (which would miss `=1`/`=T`), survived.
+        [
+            "--merge",
+            "--rebase",
+            "--squash",
+            "-m",
+            "-r",
+            "-s",
+            "--merge=true",
+            "--rebase=true",
+            "--squash=true",
+            "--merge=1",
+            "--rebase=T",
+            # one per remaining spelling in `_truthy` (strconv.ParseBool's set)
+            "--merge=t",
+            "--squash=TRUE",
+            "--rebase=True",
+            "-m=true",
+            "-dm",
+            "-dr=1",
+        ],
     )
     def test_an_explicit_method_is_not_overridden(self, tmp_path, method):
         # The other direction: naming a method must SUPPRESS the default, or the
@@ -479,6 +505,59 @@ class TestMergeMethodDefault:
         # a "t"). Without these, a scan that detected nothing at all would pass
         # every method-shaped-value case.
         assert self._merge_argv(tmp_path, ["--", *extra]) == [*self._PR, *extra]
+
+    # ── round 2 (2026-09-24): a method flag is a BOOL, and `--` ends parsing ──
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            ["--merge=false"],
+            ["--rebase=0"],
+            ["-m=false"],
+            ["-r=F"],
+            ["--merge=nonsense"],  # not a pflag true: gh will refuse it loudly
+            ["--merge", "--merge=false"],  # the LAST occurrence wins
+            # ...across spellings of ONE flag: -m and --merge are the same bool.
+            # Without these, mapping `m` or `r` to the wrong method survived.
+            ["-m", "--merge=false"],
+            ["-r", "--rebase=0"],
+            ["--", "--merge"],  # after a second `--`, --merge is a positional
+            ["--subject=-m"],  # an `=`-attached value is the whole value
+        ],
+        ids=lambda e: " ".join(e),
+    )
+    def test_a_method_that_gh_reads_as_off_keeps_the_default(self, tmp_path, extra):
+        # Each of these names a method TOKEN that gh's parser does not turn on;
+        # before round 2 every one suppressed --squash and gh got no method.
+        assert self._merge_argv(tmp_path, ["--", *extra]) == [*self._PR, "--squash", *extra]
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            ["--merge=false", "--merge"],  # last wins, the other way round
+            ["--merge", "--", "stray"],  # a method BEFORE the second `--` counts
+            ["--subject=-m", "-r"],  # an attached value consumes no next token
+            ["-t=-m", "-r"],
+            ["--squash=false", "--merge"],  # squash off is fine when merge is on
+            # One method OFF must not switch a DIFFERENT method off: each method
+            # has its own state. Without these, writing merge's (or rebase's)
+            # value into the other's slot survived the sweep.
+            ["--merge", "--rebase=false"],
+            ["--rebase", "--merge=false"],
+        ],
+        ids=lambda e: " ".join(e),
+    )
+    def test_a_method_gh_reads_as_on_is_not_overridden(self, tmp_path, extra):
+        assert self._merge_argv(tmp_path, ["--", *extra]) == [*self._PR, *extra]
+
+    @pytest.mark.parametrize("extra", [["--squash=false"], ["-s=0"], ["--squash", "-s=f"]])
+    def test_squash_switched_off_with_no_other_method_is_refused(self, tmp_path, extra):
+        # Prepending --squash cannot help: the caller's later `=false` wins. The
+        # only honest outcome is a loud refusal before gh is called at all.
+        proc, argv_log = self._run(tmp_path, ["--", *extra])
+        assert proc.returncode == 2, proc.stdout + proc.stderr
+        assert "no other merge method is on" in proc.stderr
+        assert not argv_log.exists(), "gh pr merge must not run"
 
     def test_an_arg_with_a_space_stays_one_arg(self, tmp_path):
         # Two legs said the `${a[@]+"${a[@]}"}` rebuild word-splits and globs.
