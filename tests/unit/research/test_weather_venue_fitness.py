@@ -1,0 +1,749 @@
+"""Weather tournament fitness scored on the venue's verdict, not our settler's.
+
+The logic is driven here through a fake database. What the fake cannot see — the
+SQL's own filters (record-only, quarantine, backtest, window, epoch) and the event-leg
+prefix query — is pinned against real Postgres in
+``tests/integration/test_remediate_weather_from_venue.py`` (the weather-fitness section),
+because a double that ignores the query text cannot fail a dropped predicate.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from sibyl.reality import determination_store as ds
+from sibyl.research import weather_fitness as wf
+
+AS_OF = "2026-09-24T00:00:00+00:00"
+# 08:00 EDT on 2026-09-22 — before New York's 10:00 local cutoff (14:00Z).
+MORNING = datetime(2026, 9, 22, 12, 0, tzinfo=UTC)
+EVENT_NY = "WX:DAILY_HIGH:2026-09-22:NY"
+
+
+def _row(cid, p, *, event=EVENT_NY, at=MORNING, side="yes", bid=None, ask=None):
+    return {
+        "contract_id": cid,
+        "event_ticker": event,
+        "predicted_at": at,
+        "predicted_prob": p,
+        "side": side,
+        "quote_bid_cents": bid,
+        "quote_ask_cents": ask,
+    }
+
+
+@dataclass
+class _FakeDB:
+    """Answers the three statements the scorer issues, keyed by statement IDENTITY.
+
+    ``captures`` maps ticker -> list of usable venue_result strings (a ticker with two
+    different strings is contradictory, exactly as ``_VERDICTS_FOR_TICKERS`` would
+    aggregate it). ``also_captured`` are tickers with a capture row but no usable
+    verdict. Filters the SQL applies are NOT reimplemented here — see module docstring.
+    """
+
+    cohort: list[dict[str, Any]]
+    captures: dict[str, list[str]] = field(default_factory=dict)
+    also_captured: set[str] = field(default_factory=set)
+    fail_verdicts: bool = False
+    calls: list[str] = field(default_factory=list)
+    cohort_params: tuple[Any, ...] | None = None
+
+    def fetch_all_dicts(self, query, params=None):
+        if query is wf._COHORT_SQL:
+            self.calls.append("cohort")
+            self.cohort_params = params
+            return self.cohort
+        if query is wf._EVENT_LEGS_SQL:
+            self.calls.append("legs")
+            (patterns,) = params
+            prefixes = [p[: -len("-%")] for p in patterns]
+            known = set(self.captures) | self.also_captured
+            return [
+                {"ticker": t}
+                for t in sorted(known)
+                if any(t.startswith(f"{pre}-") for pre in prefixes)
+            ]
+        if query is ds._VERDICTS_FOR_TICKERS:
+            self.calls.append("verdicts")
+            if self.fail_verdicts:
+                raise RuntimeError("connection reset")
+            _domain, keys = params
+            return [
+                {"ticker": t, "verdicts": sorted({v.lower() for v in self.captures[t]})}
+                for t in keys
+                if t in self.captures
+            ]
+        raise AssertionError(f"unexpected statement: {query[:60]!r}")
+
+
+def _score(db, **kw):
+    return wf.score_round_for_weather_venue(
+        challenger_name="weather_v2_baseline", as_of=AS_OF, db=db, **kw
+    )
+
+
+def _ladder(
+    yes_leg: str, legs=("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5", "KXHIGHNY-26SEP22-T70")
+) -> dict[str, list[str]]:
+    return {t: ["yes" if t == yes_leg else "no"] for t in legs}
+
+
+# ── the label is the venue's ─────────────────────────────────────────────────────
+
+
+def test_the_registry_scores_weather_on_the_venue_not_the_jsonl(tmp_path, monkeypatch):
+    """CONTROL — fails on the jsonl scorer. The jsonl (our settler) says B69.5 YES; the
+    venue says B67.5. With p=0.9 on B69.5 the jsonl reading scores it a hit (0.01),
+    the venue reading a miss (0.81)."""
+    from sibyl.research import tournament_registry as tr
+
+    outcomes = tmp_path / "validator_outcomes.jsonl"
+    outcomes.write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "domain": "weather",
+                    "contract_id": cid,
+                    "yes_prob": p,
+                    "actual_outcome_yes": cid.endswith("B69.5"),
+                    "settled_at": "2026-09-23T12:00:00+00:00",
+                }
+            )
+            for cid, p in (("KXHIGHNY-26SEP22-B69.5", 0.9), ("KXHIGHNY-26SEP22-B67.5", 0.1))
+        )
+        + "\n"
+    )
+    two = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B69.5", 0.9), _row("KXHIGHNY-26SEP22-B67.5", 0.1)],
+        captures=_ladder("KXHIGHNY-26SEP22-B67.5", legs=two),
+    )
+    import sibyl.db as sibyl_db
+
+    monkeypatch.setattr(sibyl_db.SibylDatabase, "from_env", classmethod(lambda cls: db))
+    tr.reset_registry()
+    result = tr.get_scorer("weather")(
+        {"challenger_name": "weather_v2_baseline", "outcomes_path": str(outcomes)}, AS_OF
+    )
+    assert result.ic == pytest.approx(1 - (0.81 + 0.81) / 2)
+    assert "label=venue_determination" in result.notes
+
+
+def test_a_clean_single_yes_event_scores_the_hand_computed_brier():
+    """CONTROL that must pass on any correct implementation: the arithmetic itself."""
+    db = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.2),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.7),
+            _row("KXHIGHNY-26SEP22-T70", 0.1),
+        ],
+        captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
+    )
+    r = _score(db)
+    brier = (0.2**2 + 0.3**2 + 0.1**2) / 3
+    assert r.ic == pytest.approx(1 - brier)
+    assert r.n_observations == 3
+    assert "n_events=1" in r.notes
+
+
+# ── R2b: exactly one YES per event ───────────────────────────────────────────────
+
+
+def test_an_event_with_two_venue_yes_is_excluded_and_counted():
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.5), _row("KXHIGHNY-26SEP22-B69.5", 0.5)],
+        captures={
+            "KXHIGHNY-26SEP22-B67.5": ["yes"],
+            "KXHIGHNY-26SEP22-B69.5": ["yes"],
+            "KXHIGHNY-26SEP22-T70": ["no"],
+        },
+    )
+    r = _score(db)
+    assert r.ic is None
+    assert "event_not_exactly_one_yes=2" in r.notes
+
+
+def test_an_event_with_no_venue_yes_is_excluded():
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.5), _row("KXHIGHNY-26SEP22-B69.5", 0.5)],
+        captures={"KXHIGHNY-26SEP22-B67.5": ["no"], "KXHIGHNY-26SEP22-B69.5": ["no"]},
+    )
+    assert "event_not_exactly_one_yes=2" in _score(db).notes
+
+
+def test_a_leg_the_pass_did_not_price_is_scored_at_the_mass_the_pass_left_for_it():
+    """The pass priced B67.5/B69.5 at 0.1/0.2; the venue's YES was T70, which it did not
+    price (in production: no fresh two-sided quote). A partition's unpriced mass is
+    1 - 0.3 = 0.7, scored as one YES cell: (0.7 - 1)^2. Round 2 scored AROUND the gap
+    — 1 - (0.01 + 0.04)/2 = 0.975 — and the unpriced YES leg escaped its penalty
+    (round 2 panel: Gemini, OpenAI, DeepSeek)."""
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.1), _row("KXHIGHNY-26SEP22-B69.5", 0.2)],
+        captures=_ladder("KXHIGHNY-26SEP22-T70"),
+    )
+    r = _score(db)
+    assert r.n_observations == 3
+    assert r.ic == pytest.approx(1 - (0.01 + 0.04 + 0.09) / 3)
+    assert "incomplete_pass_events=1 unpriced_legs=1 incoherent_passes=0" in r.notes
+
+
+@pytest.mark.parametrize(
+    ("priced", "expected_brier"),
+    [
+        # Honest: T70 priced at 0.7.
+        ({"B67.5": 0.1, "B69.5": 0.2, "T70": 0.7}, (0.01 + 0.04 + 0.09) / 3),
+        # T70 declined, the rest left as it was: 0.7 is still the cell's mass.
+        ({"B67.5": 0.1, "B69.5": 0.2}, (0.01 + 0.04 + 0.09) / 3),
+        # T70 declined AND the priced legs renormalised to 1: the cell is 0.
+        ({"B67.5": 1 / 3, "B69.5": 2 / 3}, ((1 / 3) ** 2 + (2 / 3) ** 2 + 1.0) / 3),
+    ],
+    ids=["priced-honestly", "declined-mass-left", "declined-renormalised"],
+)
+def test_declining_the_yes_leg_cannot_improve_the_score(priced, expected_brier):
+    """The property the rest-of-ladder cell exists for: a pricer that stops pricing the
+    leg it is unsure of scores no better than pricing it. The honest pass and the
+    declined-but-unrenormalised pass score the SAME; renormalising scores worse."""
+    db = _FakeDB(
+        cohort=[_row(f"KXHIGHNY-26SEP22-{leg}", p) for leg, p in priced.items()],
+        captures=_ladder("KXHIGHNY-26SEP22-T70"),
+    )
+    r = _score(db)
+    assert r.ic == pytest.approx(1 - expected_brier)
+    assert r.n_observations == 3
+
+
+@pytest.mark.parametrize(
+    ("declined", "yes_leg"),
+    [("B67.5", "T70"), ("T70", "T70")],
+    ids=["declines-a-NO-leg", "declines-the-YES-leg"],
+)
+def test_an_omitted_leg_scores_exactly_as_the_forecast_the_pass_implies(declined, yes_leg):
+    """The invariant, not "declining never raises a realized score". Declining a leg and
+    renormalising the rest is scored EXACTLY as pricing that leg at 0 outright — a NO
+    leg declined that way can raise the realized score, but no more than the explicit
+    forecast of 0 would (round 3 panel: OpenAI, DeepSeek)."""
+    full = {"B67.5": 0.1, "B69.5": 0.2, "T70": 0.7}
+    kept = {leg: p for leg, p in full.items() if leg != declined}
+    total = sum(kept.values())
+    renormalised = {leg: p / total for leg, p in kept.items()}
+    explicit = {**renormalised, declined: 0.0}
+
+    def ic(priced):
+        db = _FakeDB(
+            cohort=[_row(f"KXHIGHNY-26SEP22-{leg}", p) for leg, p in priced.items()],
+            captures=_ladder(f"KXHIGHNY-26SEP22-{yes_leg}"),
+        )
+        return _score(db).ic
+
+    assert ic(renormalised) == pytest.approx(ic(explicit))
+
+
+def test_a_pass_summing_to_exactly_one_is_not_over_committed():
+    """1.0 is the boundary, not a violation: the rest cell is 0 and nothing is counted."""
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.5), _row("KXHIGHNY-26SEP22-B69.5", 0.5)],
+        captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
+    )
+    r = _score(db)
+    assert r.n_observations == 3
+    assert "incoherent_passes=0" in r.notes
+
+
+def test_a_leg_priced_only_after_the_cutoff_is_still_a_leg_of_its_event():
+    """priced_legs records every leg the cohort EVER priced for the event. A leg priced
+    only in a post-cutoff pass, with no capture yet, keeps the event undecided —
+    conservative, and documented, so pinned (round 3 panel: GLM)."""
+    late = datetime(2026, 9, 22, 18, 0, tzinfo=UTC)
+    legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    db = _FakeDB(
+        cohort=[
+            _row(legs[0], 0.2),
+            _row(legs[1], 0.8),
+            _row("KXHIGHNY-26SEP22-T70", 0.0, at=late),
+        ],
+        captures=_ladder(legs[1], legs=legs),
+    )
+    r = _score(db)
+    assert r.ic is None
+    assert "event_undecided=2" in r.notes
+    assert "after_forecast_cutoff=1" in r.notes
+
+
+def test_two_unpriced_legs_are_one_cell_labelled_by_the_yes_among_them():
+    """A 4-leg ladder priced on two legs: the merged cell carries 1 - 0.5 and is YES
+    because T70 (unpriced) is the event's YES. Proper for the coarsened ladder; the
+    residual (errors BETWEEN T70 and T71 are not charged) is stated in the module."""
+    legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    ladder = (*legs, "KXHIGHNY-26SEP22-T70", "KXHIGHNY-26SEP22-T71")
+    db = _FakeDB(
+        cohort=[_row(legs[0], 0.2), _row(legs[1], 0.3)],
+        captures=_ladder("KXHIGHNY-26SEP22-T70", legs=ladder),
+    )
+    r = _score(db)
+    assert r.n_observations == 3
+    assert r.ic == pytest.approx(1 - (0.04 + 0.09 + 0.25) / 3)
+    assert "incomplete_pass_events=1 unpriced_legs=2" in r.notes
+
+
+def test_an_over_committed_pass_leaves_the_cell_at_zero_and_is_counted():
+    """Priced legs summing above 1 leave no mass for the rest: clamped at 0, never a
+    negative probability, and reported. Not seen on production (max 1.0000)."""
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.6), _row("KXHIGHNY-26SEP22-B69.5", 0.7)],
+        captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
+    )
+    r = _score(db)
+    assert r.n_observations == 3
+    assert r.ic == pytest.approx(1 - (0.36 + 0.09 + 0.0) / 3)
+    assert "incoherent_passes=1" in r.notes
+
+
+def test_the_market_rest_cell_is_one_minus_the_quoted_mids():
+    """The market is scored on the same rows, so it gets a rest cell too: 1 - (0.1 +
+    0.2) = 0.7 when every priced leg is quoted, and none when any is not."""
+    db = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.1, bid=9, ask=11),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.2, bid=19, ask=21),
+        ],
+        captures=_ladder("KXHIGHNY-26SEP22-T70"),
+    )
+    r = _score(db)
+    market = (0.1**2 + 0.2**2 + (0.7 - 1) ** 2) / 3
+    assert f"market_brier={market:.4f} n_quoted=3" in r.notes
+
+    db2 = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.1, bid=9, ask=11),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.2),
+        ],
+        captures=_ladder("KXHIGHNY-26SEP22-T70"),
+    )
+    assert "n_quoted=1" in _score(db2).notes
+
+    # Overround: quoted mids can sum above 1 (0.55 + 0.55). The market's rest cell is
+    # then 0, not -0.1 — a published reference figure must not hold a negative
+    # probability (the clamp survived the sweep without this case).
+    db3 = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.1, bid=50, ask=60),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.2, bid=50, ask=60),
+        ],
+        captures=_ladder("KXHIGHNY-26SEP22-T70"),
+    )
+    overround = (0.55**2 + 0.55**2 + (0.0 - 1) ** 2) / 3
+    assert f"market_brier={overround:.4f} n_quoted=3" in _score(db3).notes
+
+
+def test_the_incomplete_pass_counts_are_per_event_and_per_leg():
+    """One event missing TWO legs beside one complete event: 1 incomplete event, 2
+    unpriced legs — so neither count can be a per-event or per-row tally of the
+    other."""
+    ny = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    ny_ladder = (*ny, "KXHIGHNY-26SEP22-T70", "KXHIGHNY-26SEP22-T71")
+    ev_chi = "WX:DAILY_HIGH:2026-09-22:CHI"
+    chi = ("KXHIGHCHI-26SEP22-B70.5", "KXHIGHCHI-26SEP22-T71")
+    db = _FakeDB(
+        cohort=[
+            _row(ny[0], 0.2),
+            _row(ny[1], 0.7),
+            _row(chi[0], 0.6, event=ev_chi),
+            _row(chi[1], 0.4, event=ev_chi),
+        ],
+        captures={**_ladder(ny[1], legs=ny_ladder), **_ladder(chi[0], legs=chi)},
+    )
+    r = _score(db)
+    assert "n_events=2 " in r.notes, r.notes
+    assert "incomplete_pass_events=1 unpriced_legs=2" in r.notes
+    assert r.n_observations == 5, "two NY legs + one NY rest cell + two CHI legs"
+
+
+def test_control_the_same_event_priced_in_full_is_scored():
+    db = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.1),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.2),
+            _row("KXHIGHNY-26SEP22-T70", 0.6),
+        ],
+        captures=_ladder("KXHIGHNY-26SEP22-T70"),
+    )
+    r = _score(db)
+    assert r.n_observations == 3
+    assert r.ic == pytest.approx(1 - (0.01 + 0.04 + 0.16) / 3)
+    assert "incomplete_pass_events=0 unpriced_legs=0" in r.notes
+
+
+# ── undecided / contradictory / unreadable are never defaulted to NO ─────────────
+
+
+def test_an_undecided_leg_excludes_its_event_never_reads_as_no():
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.9), _row("KXHIGHNY-26SEP22-B69.5", 0.1)],
+        captures={"KXHIGHNY-26SEP22-B69.5": ["yes"]},  # B67.5 not yet ruled
+    )
+    r = _score(db)
+    assert r.ic is None
+    assert "event_undecided=2" in r.notes
+
+
+def test_a_contradictory_leg_excludes_its_event():
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.9), _row("KXHIGHNY-26SEP22-B69.5", 0.1)],
+        captures={
+            "KXHIGHNY-26SEP22-B67.5": ["yes", "no"],
+            "KXHIGHNY-26SEP22-B69.5": ["no"],
+            "KXHIGHNY-26SEP22-T70": ["no"],
+        },
+    )
+    assert "event_contradictory=2" in _score(db).notes
+
+
+def test_an_unreadable_leg_excludes_its_event():
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.9), _row("KXHIGHNY-26SEP22-B69.5", 0.1)],
+        captures={
+            "KXHIGHNY-26SEP22-B67.5": ["void"],
+            "KXHIGHNY-26SEP22-B69.5": ["yes"],
+        },
+    )
+    assert "event_unreadable=2" in _score(db).notes
+
+
+def test_a_failed_verdict_lookup_is_unscoreable_not_empty():
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.9), _row("KXHIGHNY-26SEP22-B69.5", 0.1)],
+        captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
+        fail_verdicts=True,
+    )
+    r = _score(db)
+    assert r.ic is None
+    assert "lookup FAILED" in r.notes
+
+
+# ── the probability convention fails closed ─────────────────────────────────────
+
+
+def test_a_side_no_row_fails_the_round_closed():
+    db = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.9),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.1, side="no"),
+        ],
+        captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
+    )
+    r = _score(db)
+    assert r.ic is None
+    assert r.notes.startswith("FAIL-CLOSED probability convention")
+    assert db.calls == ["cohort"], "nothing after the convention check may run"
+
+
+@pytest.mark.parametrize("p", [-0.01, 1.01, float("nan"), None, True])
+def test_a_probability_outside_the_unit_interval_is_excluded(p):
+    db = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.2),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.7),
+            _row("KXHIGHNY-26SEP22-T70", p),
+        ],
+        captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
+    )
+    r = _score(db)
+    assert "bad_probability=1" in r.notes
+    # An invalid price is no price: T70 joins the rest cell at 1 - 0.9, a NO cell
+    # here (B69.5 is the YES), rather than silently leaving the event.
+    assert r.n_observations == 3
+    assert r.ic == pytest.approx(1 - (0.04 + 0.09 + 0.01) / 3)
+    assert "incomplete_pass_events=1 unpriced_legs=1" in r.notes
+
+
+def test_an_invalid_price_on_an_uncaptured_leg_still_counts_as_a_leg():
+    """T70 is priced NaN AND the venue has no capture for it yet, so neither the
+    capture fetch nor the scored pass mentions it. Without carrying every PRICED leg
+    into the ladder the event would be scored on B67.5/B69.5 alone."""
+    db = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.2),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.7),
+            _row("KXHIGHNY-26SEP22-T70", float("nan")),
+        ],
+        captures=_ladder(
+            "KXHIGHNY-26SEP22-B69.5", legs=("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+        ),
+    )
+    r = _score(db)
+    assert r.ic is None
+    assert "event_undecided=2" in r.notes
+
+
+# ── no look-ahead ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("at", "kept"),
+    [
+        # New York is EDT (UTC-4) on 2026-09-22, so the 10:00 local cutoff is 14:00Z.
+        (datetime(2026, 9, 22, 13, 59, 59, tzinfo=UTC), True),
+        (datetime(2026, 9, 22, 14, 0, 0, tzinfo=UTC), False),
+    ],
+)
+def test_the_forecast_cutoff_is_ten_local_both_sides(at, kept):
+    """Two-sided: a cutoff moved LATER admits the 14:00Z pass, moved EARLIER drops the
+    13:59:59Z one. Also proves the compact ``NY`` resolves to a timezone at all
+    (``city_timezone`` is keyed ``NYC``; without ``normalize_city`` every NY row would
+    land in ``no_station_timezone``)."""
+    legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    db = _FakeDB(
+        cohort=[_row(legs[0], 0.2, at=at), _row(legs[1], 0.7, at=at)],
+        captures=_ladder(legs[1], legs=legs),
+    )
+    r = _score(db)
+    if kept:
+        assert r.n_observations == 2, r.notes
+    else:
+        assert r.ic is None
+        assert "after_forecast_cutoff=2" in r.notes
+
+
+def test_a_city_with_no_station_timezone_is_excluded_not_guessed():
+    db = _FakeDB(cohort=[_row("KXHIGHZZZ-26SEP22-B1.5", 0.5, event="WX:DAILY_HIGH:2026-09-22:ZZZ")])
+    assert "no_station_timezone=1" in _score(db).notes
+
+
+def test_an_unparseable_event_key_is_excluded():
+    db = _FakeDB(cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.5, event="KXHIGHNY-26SEP22")])
+    assert "unparseable_event=1" in _score(db).notes
+
+
+# ── one pass per event ──────────────────────────────────────────────────────────
+
+
+def test_only_the_latest_pre_cutoff_pass_of_an_event_is_scored():
+    early, late = MORNING - timedelta(hours=6), MORNING
+    legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    db = _FakeDB(
+        cohort=[
+            _row(legs[0], 0.9, at=early),
+            _row(legs[1], 0.9, at=early),
+            _row(legs[0], 0.2, at=late),
+            _row(legs[1], 0.7, at=late),
+        ],
+        captures=_ladder(legs[1], legs=legs),
+    )
+    r = _score(db)
+    assert r.n_observations == 2
+    # The LATE pass (0.2, 0.7) scores (0.04 + 0.09)/2; the early one (0.9, 0.9) would
+    # score (0.81 + 0.01)/2.
+    assert r.ic == pytest.approx(1 - (0.04 + 0.09) / 2), "did not score the LATE pass"
+    assert "superseded_pass=2" in r.notes
+
+
+def test_a_duplicate_leg_in_one_pass_is_scored_once():
+    legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    db = _FakeDB(
+        cohort=[_row(legs[0], 0.2), _row(legs[0], 0.2), _row(legs[1], 0.7)],
+        captures=_ladder(legs[1], legs=legs),
+    )
+    r = _score(db)
+    assert r.n_observations == 2
+    assert "duplicate_leg=1" in r.notes
+
+
+def test_an_event_key_spanning_two_venue_events_is_excluded():
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.2), _row("KXHIGHNY-26SEP23-B69.5", 0.7)],
+        captures=_ladder("KXHIGHNY-26SEP22-B67.5"),
+    )
+    assert "event_spans_venue_events=2" in _score(db).notes
+
+
+# ── the notes carry the references that say whether beating the incumbent means anything ─
+
+
+def test_notes_report_market_and_base_rate_brier():
+    # The predictions deliberately do NOT average to the label rate (0.6/3 = 0.2 vs
+    # 1/3): the first version used 0.2/0.7/0.1, whose mean IS 1/3, and a base rate
+    # computed from the predictions instead of the labels survived the sweep.
+    db = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.2, bid=9, ask=11),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.3, bid=88, ask=92),
+            _row("KXHIGHNY-26SEP22-T70", 0.1),  # no quote: excluded from the market figure only
+        ],
+        captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
+    )
+    r = _score(db)
+    market = (0.10**2 + 0.10**2) / 2
+    base = 1 / 3
+    base_rate = ((base - 0) ** 2 * 2 + (base - 1) ** 2) / 3
+    assert f"market_brier={market:.4f} n_quoted=2" in r.notes
+    assert f"base_rate_brier={base_rate:.4f}" in r.notes
+    assert r.n_observations == 3, "a missing quote must not drop the row from the model's score"
+
+
+def test_a_single_scoreable_row_is_insufficient_not_a_score():
+    """One leg is not a round: Brier over n=1 is a single squared error and pred_std is
+    zero by construction. The threshold is 2, pinned from below here and from above by
+    every two-row test in this file."""
+    one = "KXHIGHNY-26SEP22-B67.5"
+    db = _FakeDB(cohort=[_row(one, 0.2)], captures=_ladder(one, legs=(one,)))
+    r = _score(db)
+    assert r.ic is None
+    assert "n=1 (insufficient)" in r.notes
+
+
+# ── the new epoch does not inherit the discredited rounds ─────────────────────────
+
+
+def test_legacy_jsonl_rounds_do_not_set_the_weather_bar(tmp_path, monkeypatch):
+    """CONTROL — fails on the old state path. The legacy file holds rounds scored on our
+    settler's labels; the weather tournament must not read them as its baseline."""
+    from sibyl.research.tournament import WeatherTournament
+
+    monkeypatch.chdir(tmp_path)
+    legacy = tmp_path / "data" / "research" / "tournament_state_weather.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(
+        json.dumps(
+            {
+                "challengers": {
+                    "weather_v2_baseline": {
+                        "name": "weather_v2_baseline",
+                        "parent_model_id": "weather_v2",
+                    }
+                },
+                "rounds": [
+                    {
+                        "challenger_name": "weather_v2_baseline",
+                        "round_at": "2026-09-21T00:00:00+00:00",
+                        "ic": 0.70,
+                        "n_observations": 100,
+                        "n_tickers": 100,
+                    }
+                ],
+            }
+        )
+    )
+    t = WeatherTournament()
+    assert t.state_path.name == "tournament_state_weather_venue_v1.json"
+    assert t._measured_baseline_ic() is None
+
+
+# ── round-1 survivors (2026-09-24): each of these edits passed the whole suite ────
+
+
+def test_an_undecided_leg_the_cohort_never_priced_excludes_its_event():
+    """A captured T71 the venue has not ruled on. The old check asked only whether the
+    COHORT's rows were decided, so a partition with an unruled leg could still read as
+    exactly-one-YES. Every leg of the ladder must be decided."""
+    legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5", "KXHIGHNY-26SEP22-T70")
+    db = _FakeDB(
+        cohort=[_row(legs[0], 0.1), _row(legs[1], 0.8), _row(legs[2], 0.1)],
+        captures=_ladder(legs[1], legs=legs),
+        also_captured={"KXHIGHNY-26SEP22-T71"},
+    )
+    r = _score(db)
+    assert r.ic is None
+    assert "event_undecided=3" in r.notes
+
+
+def test_the_cutoff_is_each_stations_own_ten_oclock():
+    """Denver is MDT (UTC-6) on 2026-09-22: its cutoff is 16:00Z, New York's 14:00Z.
+    A 15:59:59Z pass is a forecast in Denver and a leak in New York, so computing
+    every city's cutoff in one zone cannot pass this."""
+    ev = "WX:DAILY_HIGH:2026-09-22:DEN"
+    legs = ("KXHIGHDEN-26SEP22-B81.5", "KXHIGHDEN-26SEP22-B83.5")
+    kept = datetime(2026, 9, 22, 15, 59, 59, tzinfo=UTC)
+    dropped = datetime(2026, 9, 22, 16, 0, 0, tzinfo=UTC)
+    for at, expect_kept in ((kept, True), (dropped, False)):
+        db = _FakeDB(
+            cohort=[_row(legs[0], 0.2, event=ev, at=at), _row(legs[1], 0.7, event=ev, at=at)],
+            captures=_ladder(legs[1], legs=legs),
+        )
+        r = _score(db)
+        if expect_kept:
+            assert r.n_observations == 2, r.notes
+        else:
+            assert "after_forecast_cutoff=2" in r.notes
+
+
+def test_a_daily_low_key_is_refused_not_scored_under_a_high_cutoff():
+    """A low falls near dawn, so a 10:00 cutoff would admit it already observed."""
+    db = _FakeDB(cohort=[_row("KXLOWNY-26SEP22-B55.5", 0.5, event="WX:DAILY_LOW:2026-09-22:NY")])
+    assert "unparseable_event=1" in _score(db).notes
+
+
+def test_the_window_is_the_one_asked_for():
+    db = _FakeDB(cohort=[])
+    r = _score(db, window_days=7)
+    as_of = datetime.fromisoformat(AS_OF)
+    assert db.cohort_params[1] == as_of - timedelta(days=7)
+    assert db.cohort_params[2] == as_of
+    assert f"window=[{(as_of - timedelta(days=7)).isoformat()}," in r.notes
+
+
+@pytest.mark.parametrize(
+    ("bid", "ask"),
+    [(60, 40), (-1, 10), (90, 101)],
+    ids=["crossed", "negative-bid", "ask-over-100"],
+)
+def test_an_impossible_quote_is_left_out_of_the_market_figure(bid, ask):
+    """The market Brier is a published reference; an impossible quote must not become a
+    probability in it. The model's own score is unaffected."""
+    legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    db = _FakeDB(
+        cohort=[_row(legs[0], 0.2, bid=9, ask=11), _row(legs[1], 0.7, bid=bid, ask=ask)],
+        captures=_ladder(legs[1], legs=legs),
+    )
+    r = _score(db)
+    assert r.n_observations == 2
+    assert f"market_brier={0.10**2:.4f} n_quoted=1" in r.notes
+
+
+@pytest.mark.parametrize(
+    ("spec", "scored"),
+    [
+        ({"challenger_name": "weather_v2_baseline"}, True),
+        # An explicit role wins over the name, in both directions.
+        ({"challenger_name": "weather_incumbent", "role": "baseline"}, True),
+        ({"challenger_name": "weather_x_baseline", "role": "challenger"}, False),
+        ({"challenger_name": "weather_challenger_a"}, False),
+    ],
+    ids=["baseline-by-suffix", "baseline-by-role", "role-overrides-suffix", "challenger"],
+)
+def test_only_the_baseline_is_scored(monkeypatch, spec, scored):
+    """The scorer can only read the incumbent's predictions, so a challenger gets no
+    number rather than the incumbent's number under its own name. That number is not
+    inert: at ic 0.8027 on production (2026-09-24 20:23Z) the incumbent sits above the
+    0.80 fallback bar, and a challenger carrying it would have "led" before the
+    baseline logged a round (round 2 panel on #2321: OpenAI, DeepSeek)."""
+    from sibyl.research import tournament_registry as tr
+
+    legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    db = _FakeDB(
+        cohort=[_row(legs[0], 0.2), _row(legs[1], 0.7)],
+        captures=_ladder(legs[1], legs=legs),
+    )
+    import sibyl.db as sibyl_db
+
+    monkeypatch.setattr(sibyl_db.SibylDatabase, "from_env", classmethod(lambda cls: db))
+    tr.reset_registry()
+    r = tr.get_scorer("weather")(spec, AS_OF)
+    assert r.challenger_name == spec["challenger_name"]
+    if scored:
+        assert r.ic == pytest.approx(1 - (0.04 + 0.09) / 2)
+        assert "scored=weather_baseline" in r.notes
+    else:
+        assert r.ic is None
+        assert r.n_observations == 0
+        assert r.n_tickers == 0
+        assert r.notes == (
+            "not scored: a weather challenger has no executable form yet (RSI PR-4); "
+            "the only predictions available are the incumbent's"
+        )
+        assert db.calls == [], "an unscored challenger must not read the ledger"

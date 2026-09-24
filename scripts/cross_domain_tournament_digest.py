@@ -28,7 +28,6 @@ import json
 import logging
 import sys
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("cross_domain_tournament_digest")
@@ -42,18 +41,19 @@ MAX_HYPOTHESES = 3
 # Window for "recent cross-domain lessons" feed.
 LESSONS_WINDOW_DAYS = 7
 
-# Per-domain leaderboard files (per ``tournament.default_state_path``).
-# Equities keeps the legacy bare path; the other 6 use the
-# tournament_state_<domain>.json convention.
-_DOMAIN_LEADERBOARD_PATHS: dict[str, Path] = {
-    "equities": Path("data/research/tournament_state.json"),
-    "crypto": Path("data/research/tournament_state_crypto.json"),
-    "nfl": Path("data/research/tournament_state_nfl.json"),
-    "mlb": Path("data/research/tournament_state_mlb.json"),
-    "nhl": Path("data/research/tournament_state_nhl.json"),
-    "weather": Path("data/research/tournament_state_weather.json"),
-    "economics": Path("data/research/tournament_state_economics.json"),
-}
+# The domains whose leaderboards feed the digest. Their state files come from
+# ``tournament.default_state_path`` at read time rather than a second hardcoded
+# copy: a copy went stale the moment weather moved to its venue-anchored epoch
+# file (2026-09-24), and would have kept showing the discredited legacy rounds.
+_DIGEST_DOMAINS: tuple[str, ...] = (
+    "equities",
+    "crypto",
+    "nfl",
+    "mlb",
+    "nhl",
+    "weather",
+    "economics",
+)
 
 
 def _gather_domain_leaderboards() -> dict[str, dict[str, Any]]:
@@ -63,8 +63,11 @@ def _gather_domain_leaderboards() -> dict[str, dict[str, Any]]:
     parsed JSON state or ``{"present": False, "reason": "<...>"}`` so
     the LLM can see which domains are starved vs flowing.
     """
+    from sibyl.research.tournament import default_state_path
+
     out: dict[str, dict[str, Any]] = {}
-    for domain, path in _DOMAIN_LEADERBOARD_PATHS.items():
+    for domain in _DIGEST_DOMAINS:
+        path = default_state_path(domain)
         if not path.is_file():
             out[domain] = {"present": False, "reason": f"no state file at {path}"}
             continue

@@ -1,0 +1,518 @@
+"""Venue-anchored fitness for the weather research tournament.
+
+WHY THIS EXISTS. The weather tournament scored ``1 - Brier`` against
+``data/validator_outcomes.jsonl``, whose ``actual_outcome_yes`` is whatever our own
+settler decided. That settler read the ticker letter as a direction and was wrong
+346 of 750 times over 2026-09-20..23 (gmk, measured 2026-09-23 23:58Z); across the
+file, 797 of 1,752 weather rows carrying ``yes_prob`` disagree with Kalshi's own
+verdict (measured 2026-09-24 00:06Z). The file is append-only, so #2313 fixing the
+settler going forward did not repair it. A tournament scored on those labels ranks
+challengers by agreement with a coin-flip-quality label, and an RSI loop pointed at
+it would optimise toward the settler's bug. This module scores against the venue.
+
+WHAT IS SCORED, and why each filter is there:
+
+* **The record-only cohort** (``strategy='weather_baseline'``, ``record_only``).
+  Directional rows are selected by edge and are the model grading its own picks;
+  this cohort is not. It is not selection-FREE either, and an earlier version of
+  this docstring said it recorded "every leg of every ladder at each pass", which
+  is false: a pass records a leg only if the model has a probability for it AND
+  the market has a fresh two-sided quote (``baseline_observations`` funnel). See
+  "Incomplete passes" below.
+* **P(YES) only.** The cohort writes ``side='yes'`` with ``predicted_prob`` = P(YES)
+  (measured 2026-09-24 00:12Z: 2,565 rows, every one ``side='yes'``). A row with
+  any other side means the convention changed under us, and the round FAILS CLOSED
+  (:class:`ProbabilityConventionError`) rather than scoring a side-relative number
+  as P(YES) — the corruption ADR-021 #24 documents for crypto.
+* **The venue's verdict is the label** — :func:`venue_verdicts` ``.decided`` only.
+  Contradictory, unreadable and undecided legs are excluded and counted, never
+  defaulted to NO. ``lookup_failed`` makes the whole round unscoreable.
+* **R2b, exactly one YES per event.** A daily-high ladder is a mutually exclusive
+  partition. An event is scored only if EVERY leg of the event — every captured leg
+  and every leg the cohort priced — is decided by the venue, none is contradictory or
+  unreadable, and exactly one is YES. Anything else is a broken partition or an
+  incomplete one, and scoring it would mix a capture defect into the fitness.
+* **Incomplete passes: the unpriced legs are ONE cell at the mass the pass left.**
+  A pass often lacks some legs of its ladder — 14 of 16 events in the 30 days to
+  2026-09-24 19:11Z, usually the tails. The funnel at four scored pre-cutoff passes:
+  09-21 13:16Z (scanned 30, stale 5, no_probability 0), 09-22 13:16Z (30, stale 6,
+  0), 09-23 13:01Z (30, stale 2 + no_quote 1, 0) and the 09-20 16:29Z restart pass
+  (60, no_quote 13, no_probability 10) — mostly the MARKET's gaps (no fresh two-sided
+  touch), occasionally the model's. Excluding incomplete events (round 2 tried it)
+  left 2 of 16. Scoring around the gap (round 2 shipped it) let an unpriced YES leg
+  escape its penalty (round 2 panel: Gemini, OpenAI, DeepSeek). The ladder is a
+  partition and the pricer's ladder is never over-committed — across 138 passes
+  since the epoch none sums above 1.0000; complete passes have median 1.0000,
+  incomplete ones 0.8245 (2026-09-24 20:15Z) — so the pass's own probability for the
+  legs it did not record is ``1 - sum(priced)``. They are scored as one row at that
+  mass, YES exactly when the event's YES is among them (:func:`_rest_of_ladder`).
+  The invariant: with one unpriced leg — the common case — an omitted leg is scored
+  EXACTLY as the forecast the pass implies for it, so omitting a leg is never scored
+  better than pricing it at that probability outright. That is not "declining never
+  raises a realized score": declining a leg and renormalising the rest scores as a
+  forecast of 0 on that leg, which a realization can favour exactly as it would
+  favour pricing 0 explicitly (round 3 panel: OpenAI, DeepSeek). Under a proper score
+  that sharper forecast has no expected edge unless it is right. Declining the YES
+  leg that way pays the full penalty. Residual, stated: with two or more unpriced
+  legs the merged cell forgives errors BETWEEN them and weighs them as one row —
+  which only a pricer that omits can use; no rule is both proper and omission-proof
+  once the pricer can omit. Each round reports ``incomplete_pass_events`` (= cells),
+  ``unpriced_legs`` (their difference is the legs merged away) and
+  ``incoherent_passes``.
+  A challenger cannot choose rows — every challenger is scored on the same cohort
+  rows (see "not challenger-specific"); under RSI PR-4 a challenger transforms those
+  rows, and a transform that returns an invalid probability must fail its round,
+  not drop a leg into this cell.
+* **No look-ahead — as far as a 10:00 cutoff goes.** The cohort records passes up
+  to ~19Z on the target day, when the market has effectively seen the high (one
+  sampled row: model 5.6% on a leg quoted 89-93c that settled YES). Rows predicted at
+  or after :data:`FORECAST_CUTOFF_LOCAL` in the station's own timezone on the target
+  date are excluded. 10:00 is not before every daily high — a frontal passage can
+  put the day's high overnight — so this is a same-day 10:00 NOWCAST regime, not a
+  day-ahead forecast: absolute skill is flattered on those days, identically for the
+  incumbent, every challenger and the market quote of the same pass. The cohort is
+  DAILY_HIGH only (measured) and a DAILY_LOW key is refused (``unparseable_event``):
+  a low falls near dawn, so this cutoff would leak it outright.
+* **One pass per event** — the latest pre-cutoff pass. Every leg of a pass shares
+  its ``predicted_at``; scoring each pass would weight events by how often the
+  daemon happened to poll them.
+* **The current incumbent only** — rows predicted at or after
+  :data:`WEATHER_FITNESS_EPOCH_UTC`, the moment gmk began serving #2289's pricer.
+  Rows before it came from a different pricing function under the same model id.
+  The epoch guards the past only: a later pricer change under the same model id
+  re-enters the cohort, and needs a new epoch.
+
+WHAT THIS IS NOT, yet:
+
+* **Not challenger-specific — so challengers are not scored.** The only predictions
+  this module reads are the incumbent cohort's; no challenger has an executable form
+  to produce others (RSI PR-4). The weather scorer adapter
+  (``tournament_registry._weather_venue_scorer``) therefore returns ``ic=None`` for
+  every roster entry that is not the baseline, rather than the incumbent's number
+  under a challenger's name — which is not inert: at ``ic`` 0.8027 (production,
+  2026-09-24 20:23Z) the incumbent sits above WeatherTournament's 0.80 fallback bar.
+  The notes of a scored round say ``scored=weather_baseline``.
+* **Not finality-gated.** :func:`venue_verdicts` takes a usable verdict whatever the
+  market's status; 18 weather tickers' only usable capture is ``determined``, never
+  ``finalized`` (gmk, 2026-09-24 19:02Z), because nothing re-captures a market that
+  already has a result. The status policy belongs in ``determination_store`` for
+  every consumer at once (#2325), not in a fourth copy here.
+* **Per leg, not per event.** ``1 - Brier`` averages over legs, so an event weighs
+  in proportion to its ladder. For a mutually exclusive ladder the sum of its legs'
+  binary Brier IS the event's multiclass Brier, so this is the multiclass score
+  weighted by ladder size (measured 3-6 legs, nearly all 5 or 6). Event-level
+  units are RSI PR-3.
+
+The round notes carry the market's Brier (YES mid from the recorded quote) and an
+in-sample base-rate Brier beside the model's, because beating the incumbent is not
+evidence of edge: measured on the pre-#2289 cohort the incumbent scored Brier
+0.2549 against the market's 0.1162.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import math
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, time, timedelta
+from typing import TYPE_CHECKING, Any, Protocol
+
+from sibyl.domains.weather.city_codes import normalize_city
+from sibyl.domains.weather.station_tz import city_timezone
+from sibyl.reality.determination_store import venue_verdicts
+
+if TYPE_CHECKING:
+    from sibyl.research.tournament import RoundResult
+
+logger = logging.getLogger(__name__)
+
+#: When gmk began serving #2289's pricer (``207ccb271``, an ancestor of the
+#: ``e09bbe229`` deploy). Measured 2026-09-24 00:12Z:
+#: ``journalctl --user -u sibyl-paper-weather`` -> "Sep 20 12:28:15 gmk systemd[1837]:
+#: Started sibyl-paper-weather.service", the only start between #2289's merge
+#: (2026-09-20T08:04:17-04:00) and 2026-09-21. The ensemble unit started 21s earlier;
+#: the later of the two is the one that bounds both.
+WEATHER_FITNESS_EPOCH_UTC = datetime(2026, 9, 20, 16, 28, 15, tzinfo=UTC)
+
+#: Latest station-local time on the target date at which a daily-high prediction is
+#: still a forecast rather than a partial observation.
+FORECAST_CUTOFF_LOCAL = time(10, 0)
+
+#: The unselected record-only cohort this fitness function scores.
+COHORT_STRATEGY = "weather_baseline"
+
+# `settled_at IS NOT NULL` is REDUNDANT with the window bounds (NULL compares neither
+# >= nor <), so deleting it survives the integration test by construction; it is kept
+# so that widening the window to an open bound cannot quietly admit unsettled rows.
+_COHORT_SQL = """
+    SELECT contract_id, event_ticker, predicted_at, predicted_prob, side,
+           quote_bid_cents, quote_ask_cents
+      FROM alpha_event_ledger
+     WHERE domain = 'weather'
+       AND strategy = %s
+       AND record_only
+       AND NOT COALESCE(quarantined, FALSE)
+       AND NOT is_backtest
+       AND settled_at IS NOT NULL
+       AND settled_at >= %s
+       AND settled_at < %s
+       AND predicted_at >= %s
+"""
+
+# Every captured leg of the events being scored, not just the legs in the cohort.
+# R2b is a property of the venue's WHOLE ladder: a YES on a leg the cohort never
+# recorded still makes the event's partition what it is.
+#
+# The LIKE is a FETCH bound, not the join: every returned ticker is regrouped by its
+# exact venue event (`_kalshi_event`), so a lookalike `…-26SEP221-…` fetched under a
+# `…-26SEP22` prefix still lands under its own key. The `-` in `_like_prefix` only
+# keeps such rows out of the fetch (deleting it survives the integration test).
+_EVENT_LEGS_SQL = """
+    SELECT DISTINCT requested_ticker AS ticker
+      FROM venue_determination
+     WHERE domain = 'weather'
+       AND requested_ticker LIKE ANY(%s)
+"""
+
+
+class ProbabilityConventionError(RuntimeError):
+    """A cohort row is not P(YES); the round must not be scored at all."""
+
+
+class _DbLike(Protocol):
+    # Structurally identical to determination_store's handle protocol, which
+    # `venue_verdicts` requires; this module itself only reads.
+    def execute(self, query: str, params: tuple[Any, ...] | None = ...) -> None: ...
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = ...
+    ) -> list[dict[str, Any]]: ...
+
+
+@dataclass(frozen=True)
+class FitnessRow:
+    """One scored leg: the model's P(YES), the market's YES mid, the venue's verdict."""
+
+    contract_id: str
+    event_key: str
+    predicted_at: datetime
+    p_yes: float
+    mid_yes: float | None
+    label: bool
+
+
+@dataclass
+class FitnessPopulation:
+    rows: list[FitnessRow] = field(default_factory=list)
+    excluded: Counter[str] = field(default_factory=Counter)
+    lookup_failed: bool = False
+    #: Scored events whose pass lacked some legs of the ladder, and how many legs.
+    incomplete_pass_events: int = 0
+    unpriced_legs: int = 0
+    #: Passes whose priced legs sum above 1 — the rest cell is then clamped to 0.
+    incoherent_passes: int = 0
+
+    @property
+    def n_events(self) -> int:
+        return len({r.event_key for r in self.rows})
+
+
+def _parse_event_key(event_key: str) -> tuple[date, str] | None:
+    """``WX:DAILY_HIGH:2026-09-22:NY`` -> (2026-09-22, "NY"); None if not that shape."""
+    parts = event_key.split(":")
+    if len(parts) != 4 or parts[0] != "WX" or parts[1] != "DAILY_HIGH":
+        return None
+    try:
+        return date.fromisoformat(parts[2]), parts[3]
+    except ValueError:
+        return None
+
+
+def forecast_cutoff_utc(target: date, city: str) -> datetime | None:
+    """The UTC instant after which a prediction for ``city``'s ``target`` high leaks."""
+    tz = city_timezone(normalize_city(city) or "")
+    if tz is None:
+        return None
+    return datetime.combine(target, FORECAST_CUTOFF_LOCAL, tzinfo=tz).astimezone(UTC)
+
+
+def _yes_mid(bid: Any, ask: Any) -> float | None:
+    if bid is None or ask is None:
+        return None
+    b, a = int(bid), int(ask)
+    if not 0 <= b <= a <= 100:
+        return None
+    return (b + a) / 200.0
+
+
+def _kalshi_event(contract_id: str) -> str:
+    """``KXHIGHNY-26SEP22-B69.5`` -> ``KXHIGHNY-26SEP22`` (the venue's event)."""
+    return contract_id.rsplit("-", 1)[0]
+
+
+def _like_prefix(event: str) -> str:
+    escaped = event.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"{escaped}-%"
+
+
+def load_weather_fitness_rows(
+    db: _DbLike,
+    *,
+    window_start: datetime,
+    window_end: datetime,
+) -> FitnessPopulation:
+    """The scored population for ``[window_start, window_end)`` by ``settled_at``.
+
+    Raises :class:`ProbabilityConventionError` if any cohort row is not P(YES).
+    """
+    pop = FitnessPopulation()
+    raw = db.fetch_all_dicts(
+        _COHORT_SQL, (COHORT_STRATEGY, window_start, window_end, WEATHER_FITNESS_EPOCH_UTC)
+    )
+
+    # Pass 1 — per-row validity and the look-ahead cutoff.
+    candidates: dict[str, list[dict[str, Any]]] = {}
+    # Every leg the cohort priced for an event, VALID OR NOT. A leg dropped below for
+    # a bad probability must still count as a leg of its event in pass 3: if the venue
+    # has not captured it either, nothing else would mention it, and the event would
+    # pass as fully settled — and fully priced — without it.
+    priced_legs: dict[str, set[str]] = {}
+    for r in raw:
+        side = r.get("side")
+        if side != "yes":
+            raise ProbabilityConventionError(
+                f"{r.get('contract_id')!r} carries side={side!r}; the "
+                f"{COHORT_STRATEGY} cohort is scored as P(YES) and nothing else"
+            )
+        priced_legs.setdefault(str(r.get("event_ticker") or ""), set()).add(
+            str(r.get("contract_id"))
+        )
+        p = r.get("predicted_prob")
+        if isinstance(p, bool) or not isinstance(p, int | float) or not 0.0 <= float(p) <= 1.0:
+            pop.excluded["bad_probability"] += 1
+            continue
+        parsed = _parse_event_key(str(r.get("event_ticker") or ""))
+        if parsed is None:
+            pop.excluded["unparseable_event"] += 1
+            continue
+        cutoff = forecast_cutoff_utc(*parsed)
+        if cutoff is None:
+            pop.excluded["no_station_timezone"] += 1
+            continue
+        if r["predicted_at"] >= cutoff:
+            pop.excluded["after_forecast_cutoff"] += 1
+            continue
+        candidates.setdefault(str(r["event_ticker"]), []).append(r)
+
+    # Pass 2 — one pass per event: the latest pre-cutoff pass, one row per leg.
+    passes: dict[str, list[dict[str, Any]]] = {}
+    for event_key, rows in candidates.items():
+        latest = max(row["predicted_at"] for row in rows)
+        by_leg: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if row["predicted_at"] != latest:
+                pop.excluded["superseded_pass"] += 1
+            elif str(row["contract_id"]) in by_leg:
+                pop.excluded["duplicate_leg"] += 1
+            else:
+                by_leg[str(row["contract_id"])] = row
+        venue_events = {_kalshi_event(cid) for cid in by_leg}
+        if len(venue_events) != 1:
+            pop.excluded["event_spans_venue_events"] += len(by_leg)
+            continue
+        passes[event_key] = list(by_leg.values())
+
+    if not passes:
+        return pop
+
+    # Pass 3 — the venue's verdict over every captured leg of each event.
+    venue_event = {k: _kalshi_event(str(rows[0]["contract_id"])) for k, rows in passes.items()}
+    legs_rows = db.fetch_all_dicts(
+        _EVENT_LEGS_SQL, ([_like_prefix(e) for e in sorted(set(venue_event.values()))],)
+    )
+    legs_by_event: dict[str, set[str]] = {}
+    for lr in legs_rows:
+        t = str(lr.get("ticker") or "")
+        if t:
+            legs_by_event.setdefault(_kalshi_event(t), set()).add(t)
+    # Only CAPTURED legs are looked up. A priced leg with no capture cannot be decided,
+    # and it is still a leg of its event below (via `priced_legs`), so its event fails
+    # closed as undecided. Looking priced legs up as well would change nothing while
+    # the fetch is right, and would let an event score if the fetch ever missed a leg.
+    all_legs = set().union(*legs_by_event.values()) if legs_by_event else set()
+    verdicts = venue_verdicts(sorted(all_legs), domain="weather", db=db)
+    if verdicts.lookup_failed:
+        pop.lookup_failed = True
+        return pop
+
+    for event_key, rows in passes.items():
+        legs = legs_by_event.get(venue_event[event_key], set()) | priced_legs[event_key]
+        if legs & verdicts.contradictory:
+            pop.excluded["event_contradictory"] += len(rows)
+            continue
+        if legs & verdicts.unreadable:
+            pop.excluded["event_unreadable"] += len(rows)
+            continue
+        if any(t not in verdicts.decided for t in legs):
+            pop.excluded["event_undecided"] += len(rows)
+            continue
+        n_yes = sum(1 for t in legs if verdicts.decided[t] is True)
+        if n_yes != 1:
+            pop.excluded["event_not_exactly_one_yes"] += len(rows)
+            continue
+        unpriced = legs - {str(r["contract_id"]) for r in rows}
+        mids: list[float | None] = []
+        for r in rows:
+            cid = str(r["contract_id"])
+            mid = _yes_mid(r.get("quote_bid_cents"), r.get("quote_ask_cents"))
+            mids.append(mid)
+            pop.rows.append(
+                FitnessRow(
+                    contract_id=cid,
+                    event_key=event_key,
+                    predicted_at=r["predicted_at"],
+                    p_yes=float(r["predicted_prob"]),
+                    mid_yes=mid,
+                    label=verdicts.decided[cid],
+                )
+            )
+        if unpriced:
+            pop.incomplete_pass_events += 1
+            pop.unpriced_legs += len(unpriced)
+            pop.rows.append(_rest_of_ladder(event_key, rows, mids, unpriced, verdicts, pop))
+    return pop
+
+
+def _rest_of_ladder(
+    event_key: str,
+    rows: list[dict[str, Any]],
+    mids: list[float | None],
+    unpriced: set[str],
+    verdicts: Any,
+    pop: FitnessPopulation,
+) -> FitnessRow:
+    """The legs a pass did not price, scored as ONE cell at the mass the pass left for them.
+
+    A daily-high ladder is a partition, so the pass's own probability for the legs it
+    did not record is ``1 - sum(priced)`` — never negative on production (no pass since
+    the epoch sums above 1.0000; measured 2026-09-24 20:15Z). The cell is YES exactly
+    when the event's one YES leg is among them. With one unpriced leg this scores the
+    omission exactly as the forecast the pass implies for it: never better than
+    pricing that probability outright (a pass that renormalises its priced legs to 1
+    implies 0, and is scored as 0 — the full penalty when that leg was the YES). With
+    two or more the cell is proper for the COARSENED ladder but forgives errors
+    between the merged legs — the residual an omitting PRICER could use, and why both
+    ``incomplete_pass_events`` and ``unpriced_legs`` are reported (their difference is
+    the legs merged away). No rule is both proper and omission-proof once a pricer can
+    omit; see the module docstring.
+    """
+    priced_mass = sum(float(r["predicted_prob"]) for r in rows)
+    if priced_mass > 1.0:
+        pop.incoherent_passes += 1
+    market_rest = (
+        min(1.0, max(0.0, 1.0 - sum(m for m in mids if m is not None)))
+        if all(m is not None for m in mids)
+        else None
+    )
+    return FitnessRow(
+        contract_id="+".join(sorted(unpriced)),
+        event_key=event_key,
+        predicted_at=rows[0]["predicted_at"],
+        p_yes=max(0.0, 1.0 - priced_mass),
+        mid_yes=market_rest,
+        label=any(verdicts.decided[t] is True for t in unpriced),
+    )
+
+
+def _brier(pairs: list[tuple[float, bool]]) -> float:
+    return sum((p - (1.0 if y else 0.0)) ** 2 for p, y in pairs) / len(pairs)
+
+
+def score_round_for_weather_venue(
+    *,
+    challenger_name: str,
+    as_of: str,
+    window_days: int = 30,
+    cohort_label: str = "",
+    db: _DbLike | None = None,
+) -> RoundResult:
+    """One tournament round for the weather incumbent, scored on the venue's verdict.
+
+    ``ic = 1 - Brier`` over the population :func:`load_weather_fitness_rows` returns,
+    so it is comparable in direction with every other binary domain's rounds. Returns
+    ``ic=None`` — never a guessed number — when the round cannot be scored.
+    """
+    from sibyl.research.tournament import RoundResult
+
+    def _unscored(note: str) -> RoundResult:
+        return RoundResult(
+            challenger_name=challenger_name,
+            round_at=as_of,
+            ic=None,
+            n_observations=0,
+            n_tickers=0,
+            cohort_label=cohort_label,
+            notes=note,
+        )
+
+    try:
+        as_of_ts = datetime.fromisoformat(as_of)
+    except ValueError:
+        return _unscored(f"invalid as_of: {as_of}")
+    if as_of_ts.tzinfo is None:
+        as_of_ts = as_of_ts.replace(tzinfo=UTC)
+    window_start = as_of_ts - timedelta(days=window_days)
+
+    if db is None:
+        from sibyl.db import SibylDatabase
+
+        db = SibylDatabase.from_env()
+    try:
+        pop = load_weather_fitness_rows(db, window_start=window_start, window_end=as_of_ts)
+    except ProbabilityConventionError as exc:
+        logger.error("weather venue fitness FAILED CLOSED: %s", exc)
+        return _unscored(f"FAIL-CLOSED probability convention: {exc}")
+
+    excluded = " ".join(f"{k}={v}" for k, v in sorted(pop.excluded.items()))
+    window = f"window=[{window_start.isoformat()},{as_of_ts.isoformat()})"
+    if pop.lookup_failed:
+        return _unscored(f"{window} venue verdict lookup FAILED — unscoreable, not empty")
+    n = len(pop.rows)
+    if n < 2:
+        return _unscored(f"{window} n={n} (insufficient) {excluded}".rstrip())
+
+    probs = [r.p_yes for r in pop.rows]
+    brier = _brier([(r.p_yes, r.label) for r in pop.rows])
+    base_rate = sum(1 for r in pop.rows if r.label) / n
+    base_rate_brier = _brier([(base_rate, r.label) for r in pop.rows])
+    quoted = [(r.mid_yes, r.label) for r in pop.rows if r.mid_yes is not None]
+    market = f"market_brier={_brier(quoted):.4f} n_quoted={len(quoted)}" if quoted else "n_quoted=0"
+
+    mean_p = sum(probs) / n
+    pred_std = math.sqrt(sum((q - mean_p) ** 2 for q in probs) / n)
+    pred_distinct_frac = len({round(q, 3) for q in probs}) / n
+    contracts = sorted({r.contract_id for r in pop.rows})
+    universe_hash = hashlib.sha256("\n".join(contracts).encode()).hexdigest()[:16]
+
+    notes = (
+        f"label=venue_determination scored={COHORT_STRATEGY} {window} "
+        f"n_events={pop.n_events} brier={brier:.4f} "
+        f"incomplete_pass_events={pop.incomplete_pass_events} "
+        f"unpriced_legs={pop.unpriced_legs} incoherent_passes={pop.incoherent_passes} "
+        f"{market} base_rate_brier={base_rate_brier:.4f} pred_std={pred_std:.4f} {excluded}"
+    ).rstrip()
+    logger.info("weather venue round: challenger=%s as_of=%s %s", challenger_name, as_of, notes)
+    return RoundResult(
+        challenger_name=challenger_name,
+        round_at=as_of,
+        ic=1.0 - brier,
+        n_observations=n,
+        n_tickers=len(contracts),
+        cohort_label=cohort_label,
+        notes=notes,
+        pred_std=pred_std,
+        pred_distinct_frac=pred_distinct_frac,
+        universe_hash=universe_hash,
+    )

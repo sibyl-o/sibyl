@@ -290,6 +290,50 @@ def _make_binary_scorer(domain: str) -> ScorerAdapter:
     return _adapter
 
 
+def _weather_venue_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
+    """Weather adapter: Brier-skill against the VENUE's verdict, not our settler's.
+
+    ``outcomes_path`` is deliberately ignored: ``validator_outcomes.jsonl`` carries our
+    own settler's labels, 797 of 1,752 of whose weather rows disagree with Kalshi
+    (2026-09-24). See :mod:`sibyl.research.weather_fitness`.
+
+    ONLY THE BASELINE IS SCORED. The only predictions this scorer can read are the
+    incumbent's record-only cohort; a challenger has no executable form that could
+    produce others until RSI PR-4. Scoring a challenger would hand it the incumbent's
+    own number under its name — and that number is not inert: with the round-3
+    rest-of-ladder cell the incumbent measured ``ic`` 0.8027 on production (2026-09-24
+    20:23Z), above WeatherTournament's 0.80 fallback bar, so every challenger would
+    have "led" the fallback by 0.0027 before the baseline logged a round. A
+    non-baseline entry therefore returns ``ic=None`` and says why; the baseline is
+    identified by the tournament's own predicate (``role``, else the ``_baseline``
+    suffix), not a second copy of it.
+    """
+    from sibyl.research.tournament import RoundResult, Tournament
+    from sibyl.research.weather_fitness import score_round_for_weather_venue
+
+    name = str(payload.get("challenger_name") or "")
+    cohort_label = str(payload.get("cohort_label") or "")
+    if not Tournament._is_baseline(name, payload):
+        return RoundResult(
+            challenger_name=name,
+            round_at=as_of,
+            ic=None,
+            n_observations=0,
+            n_tickers=0,
+            cohort_label=cohort_label,
+            notes=(
+                "not scored: a weather challenger has no executable form yet (RSI PR-4); "
+                "the only predictions available are the incumbent's"
+            ),
+        )
+    return score_round_for_weather_venue(
+        challenger_name=name,
+        as_of=as_of,
+        window_days=int(payload.get("window_days") or 30),
+        cohort_label=cohort_label,
+    )
+
+
 def _make_pnl_scorer(domain: str) -> ScorerAdapter:
     """Factory for continuous-PnL domains (futures/commodity).
 
@@ -322,7 +366,7 @@ _DEFAULT_SCORERS: dict[str, ScorerAdapter] = {
     "nfl": _make_binary_scorer("nfl"),
     "mlb": _make_binary_scorer("mlb"),
     "nhl": _make_binary_scorer("nhl"),
-    "weather": _make_binary_scorer("weather"),
+    "weather": _weather_venue_scorer,
     "economics": _make_binary_scorer("economics"),
     "futures": _make_pnl_scorer("futures"),
     "commodity": _make_pnl_scorer("commodity"),

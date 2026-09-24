@@ -859,3 +859,162 @@ def test_proven_gone_needs_its_flag(seeded: Any) -> None:
     _run("--apply")
     row = seeded.row(prediction_id)
     assert row["quarantined"] is False, f"quarantined without the flag: {row}"
+
+
+# ── the weather tournament's fitness function reads these same two tables ─────────
+#
+# `sibyl.research.weather_fitness` scores the weather incumbent against the venue's
+# verdict. Its unit tests drive the logic through a fake database, which cannot see a
+# dropped predicate; these run its two statements (`_COHORT_SQL`, `_EVENT_LEGS_SQL`)
+# and the real `venue_verdicts` query against Postgres. It only READS, but it seeds
+# through the same vetted, disposable database as the script above.
+#
+# One real event is scored. Every other seeded event is a CANARY for one filter: fully
+# captured, exactly one YES, and inside every other filter — so if its filter were
+# dropped it would be scored and `n_events` would move. The lookalike ticker pins that
+# `…-26SEP221-B1.5` never joins the `…-26SEP22` ladder — held by the exact-event regroup,
+# not the LIKE's `-` (which only bounds the fetch; see `_EVENT_LEGS_SQL`).
+#
+# Measured sweep (2026-09-24): dropping domain, strategy, record_only, quarantined,
+# backtest, either window bound or the epoch each fails this test. Two deletions
+# survive BY CONSTRUCTION and say so at the source: `settled_at IS NOT NULL` (implied
+# by the window bounds) and the LIKE's `-` (the regroup does the joining).
+
+FITNESS_AS_OF = "2026-09-24T00:30:00+00:00"
+
+
+@pytest.fixture
+def fitness_seed(db: Any, seeded: Any) -> Any:
+    prefix = f"{SEED_PREFIX}{uuid.uuid4().hex[:8].upper()}"
+    model_id = f"__itest_wxfit_{uuid.uuid4().hex[:10]}"
+    db.execute(
+        "INSERT INTO model_registry (model_id, domain, version, path, status) "
+        "VALUES (%s, %s, 1, '/dev/null', 'candidate')",
+        (model_id, DOMAIN),
+    )
+
+    class FitnessSeed:
+        def leg(
+            self,
+            tag: str,
+            leg: str,
+            *,
+            city: str,
+            target: str,
+            p: float,
+            verdict: str | None,
+            in_cohort: bool = True,
+            predicted_at: datetime | None = None,
+            settled_at: datetime | None = datetime(2026, 9, 23, 12, 0, tzinfo=UTC),
+            record_only: bool = True,
+            strategy: str = "weather_baseline",
+            quarantined: bool = False,
+            is_backtest: bool = False,
+            domain: str = DOMAIN,
+        ) -> str:
+            contract_id = f"{prefix}{tag}-{leg}"
+            if in_cohort:
+                db.execute(
+                    """
+                    INSERT INTO alpha_event_ledger
+                        (prediction_id, model_id, model_version, domain, contract_id,
+                         predicted_prob, predicted_at, settled_at, outcome, quarantined,
+                         is_backtest, strategy, record_only, side, event_ticker)
+                    VALUES (%s, %s, 1, %s, %s, %s, %s, %s, NULL, %s, %s, %s, %s, 'yes', %s)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        model_id,
+                        domain,
+                        contract_id,
+                        p,
+                        predicted_at or datetime.fromisoformat(f"{target}T12:00:00+00:00"),
+                        settled_at,
+                        quarantined,
+                        is_backtest,
+                        strategy,
+                        record_only,
+                        f"WX:DAILY_HIGH:{target}:{city}",
+                    ),
+                )
+            if verdict is not None:
+                seeded.determination(contract_id, venue_result=verdict)
+            return contract_id
+
+        def event(self, tag: str, *, city: str, target: str = "2026-09-22", **kw: Any) -> None:
+            """A two-leg canary ladder: one YES, one NO, both captured."""
+            self.leg(tag, "B1.5", city=city, target=target, p=0.9, verdict="no", **kw)
+            self.leg(tag, "T2", city=city, target=target, p=0.9, verdict="yes", **kw)
+
+    try:
+        yield FitnessSeed()
+    finally:
+        db.execute("DELETE FROM alpha_event_ledger WHERE contract_id LIKE %s", (f"{prefix}%",))
+        db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
+
+
+def test_the_fitness_statements_score_only_the_live_settled_record_only_cohort(
+    db: Any, fitness_seed: Any
+) -> None:
+    from sibyl.research.weather_fitness import score_round_for_weather_venue
+
+    s = fitness_seed
+    # The one event that must be scored: every leg priced, one YES.
+    s.leg("GOOD-26SEP22", "B67.5", city="NY", target="2026-09-22", p=0.2, verdict="no")
+    s.leg("GOOD-26SEP22", "B69.5", city="NY", target="2026-09-22", p=0.3, verdict="no")
+    s.leg("GOOD-26SEP22", "T70", city="NY", target="2026-09-22", p=0.6, verdict="yes")
+    # Its YES leg (T70) is captured but was never PRICED, so it is found only through
+    # `_EVENT_LEGS_SQL`. Without that fetch this event reads zero-YES and is dropped;
+    # with it, T70 is scored as the rest of the ladder at 1 - 0.2 = 0.8, a YES cell.
+    s.leg("SKIPPED-26SEP22", "B67.5", city="DFW", target="2026-09-22", p=0.1, verdict="no")
+    s.leg("SKIPPED-26SEP22", "B69.5", city="DFW", target="2026-09-22", p=0.1, verdict="no")
+    s.leg(
+        "SKIPPED-26SEP22",
+        "T70",
+        city="DFW",
+        target="2026-09-22",
+        p=0.0,
+        verdict="yes",
+        in_cohort=False,
+    )
+    # A lookalike venue event sharing GOOD's prefix up to the date. If it ever joined
+    # GOOD's ladder, GOOD would carry two YES and be excluded (n_events would drop to 0).
+    s.leg(
+        "GOOD-26SEP221",
+        "B1.5",
+        city="CHI",
+        target="2026-09-21",
+        p=0.5,
+        verdict="yes",
+        in_cohort=False,
+    )
+
+    s.event("NOTRECORDONLY-26SEP22", city="CHI", record_only=False)
+    s.event("DIRECTIONAL-26SEP22", city="MIA", strategy="directional")
+    s.event("QUARANTINED-26SEP22", city="DEN", quarantined=True)
+    s.event("BACKTEST-26SEP22", city="LAX", is_backtest=True)
+    s.event("UNSETTLED-26SEP22", city="PHX", settled_at=None)
+    s.event("BEFOREWINDOW-26SEP22", city="SEA", settled_at=datetime(2026, 8, 20, tzinfo=UTC))
+    s.event("AFTERWINDOW-26SEP22", city="MSP", settled_at=datetime(2026, 9, 24, 1, tzinfo=UTC))
+    s.event("OTHERDOMAIN-26SEP22", city="BOS", domain="crypto")
+    # Predicted before the #2289 epoch (16:28:15Z) but before ATL's 10:00 EDT cutoff (14Z).
+    s.event(
+        "PREEPOCH-26SEP20",
+        city="ATL",
+        target="2026-09-20",
+        predicted_at=datetime(2026, 9, 20, 12, 0, tzinfo=UTC),
+        settled_at=datetime(2026, 9, 21, 12, 0, tzinfo=UTC),
+    )
+
+    r = score_round_for_weather_venue(
+        challenger_name="weather_v2_baseline", as_of=FITNESS_AS_OF, window_days=30, db=db
+    )
+    # Exactly two events: every canary below that leaked through a dropped filter
+    # would make it three.
+    assert "n_events=2 " in r.notes, r.notes
+    assert r.n_observations == 6, r.notes
+    assert r.ic == pytest.approx(1 - (0.2**2 + 0.3**2 + 0.4**2 + 0.1**2 + 0.1**2 + 0.2**2) / 6), (
+        r.notes
+    )
+    assert "incomplete_pass_events=1 unpriced_legs=1" in r.notes, r.notes
+    assert "event_not_exactly_one_yes" not in r.notes, r.notes

@@ -142,7 +142,10 @@ class TestGetScorer:
 
     @pytest.mark.parametrize(
         "domain",
-        ["crypto", "nfl", "mlb", "nhl", "weather", "economics"],
+        # Not weather: since 2026-09-24 it scores against the venue's verdict and never
+        # reads validator_outcomes.jsonl (tests/unit/research/test_weather_venue_fitness.py
+        # ::test_the_registry_scores_weather_on_the_venue_not_the_jsonl pins that).
+        ["crypto", "nfl", "mlb", "nhl", "economics"],
     )
     def test_binary_scorer_filters_by_domain(self, domain, tmp_path):
         """Each binary-domain scorer adapter must filter
