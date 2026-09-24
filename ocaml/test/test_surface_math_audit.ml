@@ -446,11 +446,17 @@ let test_a_carried_tenor_is_validated_where_it_is_used () =
     (Some 0.25) (Live.effective_iv_at ~spot:100.0 ~rate:0.05 ~tte:0.1 c);
   (* Round-3 named survivors (2026-09-24). The guard is "> 0", not "above some
      floor": a tenor of 1e-9 is tiny but valid, so moving the bound up
-     ([tte <= 0.001]) must fail here. And the SPOT half of the same guard was
-     never exercised — every case held spot at 100.0 — so deleting
-     [is_finite spot] or [spot <= 0.0] survived. *)
+     ([tte <= 0.001]) must fail here. 1e-9 alone did not pin "> 0" itself — a
+     floor of 1e-10 still accepted it (round 2 on #2324, OpenAI; run, it
+     survived) — so the smallest positive float is checked too: no positive
+     floor admits it. And the SPOT half of the same guard was never exercised —
+     every case held spot at 100.0 — so deleting [is_finite spot] or
+     [spot <= 0.0] survived. *)
   Alcotest.(check (option (float 0.0))) "a tiny positive tenor is still a tenor"
     (Some 0.25) (Live.effective_iv_at ~spot:100.0 ~rate:0.05 ~tte:1e-9 c);
+  Alcotest.(check (option (float 0.0))) "the smallest positive tenor is still a tenor"
+    (Some 0.25)
+    (Live.effective_iv_at ~spot:100.0 ~rate:0.05 ~tte:Float.min_positive_subnormal_value c);
   List.iter [ Float.nan; Float.infinity; 0.0; -1.0 ] ~f:(fun spot ->
     Alcotest.(check bool)
       (Printf.sprintf "spot = %g is refused even with a published IV" spot)
@@ -483,20 +489,34 @@ let test_usable_contracts_carry_the_tenor_they_read () =
         Float.(abs (tte - (10.0 /. 365.0)) < 1e-15 || abs (tte - (9.0 /. 365.0)) < 1e-15)
   | other -> Alcotest.failf "expected exactly one usable contract, got %d" (List.length other)
 
+(* [f] evaluated inside one UTC date. The library reads the clock itself, so a
+   call straddling midnight answers about a different day than the test asked
+   about; skipping the assertion then would let the mutant it targets live for
+   that run (round 2 on #2324, OpenAI, DeepSeek). Retry instead — midnight can
+   fall inside at most one attempt. *)
+let within_one_utc_date f =
+  let rec attempt n =
+    let d = today () in
+    let r = f d in
+    if Date.equal d (today ())
+    then r
+    else if n > 0
+    then attempt (n - 1)
+    else Alcotest.fail "the UTC date changed during three consecutive attempts"
+  in
+  attempt 2
+
 let test_an_expiry_today_has_no_tenor () =
   (* [days <= 0], not [days < 0]: a contract expiring today has no time left to
      price. Through [usable_contracts] a [Some 0.0] would be refused again by
      [effective_iv_at]'s own [tte <= 0.0], which masks this boundary, so it is
      checked where it is decided (round 1 on #2324, GLM and Mistral). *)
-  let d = today () in
-  let got = Live.tte_years_of_expiry (Date.to_string d) in
-  if Date.equal d (today ())
-  then Alcotest.(check (option (float 0.0))) "expiring today: no tenor" None got;
+  Alcotest.(check (option (float 0.0))) "expiring today: no tenor" None
+    (within_one_utc_date (fun d -> Live.tte_years_of_expiry (Date.to_string d)));
   Alcotest.(check (option (float 1e-15))) "control: tomorrow is one day"
     (Some (1.0 /. 365.0))
-    (let t = today () in
-     let r = Live.tte_years_of_expiry (Date.to_string (Date.add_days t 1)) in
-     if Date.equal t (today ()) then r else Some (1.0 /. 365.0))
+    (within_one_utc_date (fun d ->
+       Live.tte_years_of_expiry (Date.to_string (Date.add_days d 1))))
 
 let () =
   Alcotest.run "surface math audit"

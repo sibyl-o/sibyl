@@ -11,9 +11,10 @@ Postgres type-checks a statement while it analyses it, before a row is touched, 
 neither statement has to do anything to fail that way. The SELECT runs wrapped as
 `SELECT * FROM (...) LIMIT 0` — the inner WHERE is still analysed and the column
 names still come back, and no row is read. The UPDATE runs under `EXPLAIN` without
-`ANALYZE`, which plans it and does not execute it. Nothing is seeded, nothing is
-read or written, and `SibylDatabase.get_connection` rolls back on exit regardless
-(its `finally`), so pointing this at a live database costs a plan, not a row.
+`ANALYZE`, which plans it and does not execute it. Nothing is seeded and no ledger
+row is read or written (the fixture's only other statement reads the catalog, via
+`to_regclass`), and `SibylDatabase.get_connection` rolls back on exit regardless (its
+`finally`), so pointing this at a live database costs a plan, not a row.
 
 Each test takes its own connection: they used to share one module-scoped
 transaction, so a SELECT that failed to plan aborted it and the UPDATE test then
