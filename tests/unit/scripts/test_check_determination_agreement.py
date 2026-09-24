@@ -873,7 +873,12 @@ class TestInheritedIsJudgedOnItsCopy:
         # It HAS a usable determination; calling it missing names the wrong defect.
         assert report.missing_rows == 0
         assert any(mod.INHERITED_MISMATCH in r for r in report.reasons)
-        assert "A:" in report.failure_details[mod.INHERITED_MISMATCH]
+        detail = report.failure_details[mod.INHERITED_MISMATCH]
+        # The operator's first question is "held what, against what" — the detail must
+        # say both, not only that a copy is wrong (round 2 on #2317: a constant detail
+        # string survived the suite).
+        assert detail.startswith("A:")
+        assert f"holds {ours}" in detail and f"settled {venue!r}" in detail, detail
 
     @pytest.mark.parametrize(
         ("ours", "venue"),
@@ -917,13 +922,44 @@ class TestInheritedIsJudgedOnItsCopy:
         assert report.state_counts == {mod.UNREADABLE: 1}
         assert report.verdict == mod.FAIL
 
-    def test_an_inherited_row_with_a_null_outcome_fails(self):
+    @pytest.mark.parametrize("venue", ["yes", "no"])
+    def test_an_inherited_row_with_a_null_outcome_fails(self, venue):
+        # Both arms: against a venue NO, bool(None) is False and would "agree" if the
+        # NULL check ever moved below the copy comparison.
         mod = _mod()
         rows = [_row("A", None, settle_reason="venue_determination")]
-        _, report = _evaluate(rows, [_det("A", "yes")])
+        _, report = _evaluate(rows, [_det("A", venue)])
 
         assert report.state_counts == {mod.OURS_MISSING: 1}
         assert report.verdict == mod.FAIL
+
+    def test_a_quarantined_inherited_row_is_judged_on_its_copy_too(self):
+        # Quarantined rows are compared, never filtered (TestQuarantinedRows...); a
+        # flag must not become an exemption from the copy check (round 2 on #2317,
+        # OpenAI: "and not quarantined" on the comparison survived the suite).
+        mod = _mod()
+        rows = [_row("A", False, settle_reason="venue_determination", quarantined=True)]
+        _, report = _evaluate(rows, [_det("A", "yes")])
+
+        assert report.state_counts == {mod.INHERITED_MISMATCH: 1}
+        assert report.quarantined_rows == 1
+        assert report.verdict == mod.FAIL
+
+    @pytest.mark.parametrize("settle_reason", ["forecast", "venue_determination"])
+    def test_two_captures_that_agree_are_one_verdict_not_a_contradiction(self, settle_reason):
+        # A market captured twice with the same answer is ordinary (a re-fetch, #2325's
+        # recapture). Only DIFFERENT answers are a contradiction (round 2 on #2317:
+        # keeping duplicates survived the suite, and would fail every re-fetched row).
+        mod = _mod()
+        rows = [_row("A", True, settle_reason=settle_reason)]
+        dets = [
+            _det("A", "yes", fetched_at=FRESH),
+            _det("A", "yes", fetched_at=FRESH - timedelta(hours=3)),
+        ]
+        _, report = _evaluate(rows, dets)
+
+        expected = mod.AGREE if settle_reason == "forecast" else mod.INHERITED
+        assert report.state_counts == {expected: 1}
 
     def test_one_bad_copy_fails_a_population_that_otherwise_passes(self):
         # The case that matters in production: thousands of faithful copies and
