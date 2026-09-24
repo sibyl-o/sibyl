@@ -32,21 +32,31 @@ WHAT IS SCORED, and why each filter is there:
   and every leg the cohort priced — is decided by the venue, none is contradictory or
   unreadable, and exactly one is YES. Anything else is a broken partition or an
   incomplete one, and scoring it would mix a capture defect into the fitness.
-* **Incomplete passes are scored, and COUNTED.** A pass often lacks some legs of
-  its ladder — 14 of 16 events in the 30 days to 2026-09-24 19:11Z, usually the
-  tails. Measured on the funnel at four scored pre-cutoff passes: 09-21 13:16Z
-  (scanned 30, stale 5, no_probability 0), 09-22 13:16Z (30, stale 6, 0), 09-23
-  13:01Z (30, stale 2 + no_quote 1, 0) and the 09-20 16:29Z restart pass (60,
-  no_quote 13, no_probability 10). So the gaps are mostly the MARKET's (no fresh
-  two-sided touch, which clusters on the extremes), occasionally the model's.
-  Excluding every incomplete event (round 2 tried it) left 2 of 16 events: a
-  fitness function that cannot see. Instead each round reports
-  ``incomplete_pass_events`` and ``unpriced_legs``. Why this is not the omission
-  loophole round 1 (OpenAI) named: a challenger cannot choose rows — every
-  challenger is scored on the SAME cohort rows (see "not challenger-specific"
-  below; under RSI PR-4 a challenger transforms those rows, it does not pick
-  them). The loophole is live only for a change to the PRICER that declines legs
-  before the cutoff, and a rise in these two counts is how it would show.
+* **Incomplete passes: the unpriced legs are ONE cell at the mass the pass left.**
+  A pass often lacks some legs of its ladder — 14 of 16 events in the 30 days to
+  2026-09-24 19:11Z, usually the tails. The funnel at four scored pre-cutoff passes:
+  09-21 13:16Z (scanned 30, stale 5, no_probability 0), 09-22 13:16Z (30, stale 6,
+  0), 09-23 13:01Z (30, stale 2 + no_quote 1, 0) and the 09-20 16:29Z restart pass
+  (60, no_quote 13, no_probability 10) — mostly the MARKET's gaps (no fresh two-sided
+  touch), occasionally the model's. Excluding incomplete events (round 2 tried it)
+  left 2 of 16. Scoring around the gap (round 2 shipped it) let an unpriced YES leg
+  escape its penalty (round 2 panel: Gemini, OpenAI, DeepSeek). The ladder is a
+  partition and the pricer's ladder is never over-committed — across 138 passes
+  since the epoch none sums above 1.0000; complete passes have median 1.0000,
+  incomplete ones 0.8245 (2026-09-24 20:15Z) — so the pass's own probability for the
+  legs it did not record is ``1 - sum(priced)``. They are scored as one row at that
+  mass, YES exactly when the event's YES is among them (:func:`_rest_of_ladder`).
+  Declining the YES leg is then charged: renormalising the priced legs to 1 leaves
+  the cell at 0 and pays the full penalty; not renormalising scores exactly as
+  pricing the leg would (one unpriced leg — the common case — is exact). Residual,
+  stated: with two or more unpriced legs the merged cell forgives errors BETWEEN
+  them, which only a pricer that omits can use; no rule is both proper and
+  omission-proof once the pricer can omit. Each round reports
+  ``incomplete_pass_events`` (= cells), ``unpriced_legs`` and ``incoherent_passes``.
+  A challenger cannot choose rows — every challenger is scored on the same cohort
+  rows (see "not challenger-specific"); under RSI PR-4 a challenger transforms those
+  rows, and a transform that returns an invalid probability must fail its round,
+  not drop a leg into this cell.
 * **No look-ahead — as far as a 10:00 cutoff goes.** The cohort records passes up
   to ~19Z on the target day, when the market has effectively seen the high (one
   sampled row: model 5.6% on a leg quoted 89-93c that settled YES). Rows predicted at
@@ -68,12 +78,14 @@ WHAT IS SCORED, and why each filter is there:
 
 WHAT THIS IS NOT, yet:
 
-* **Not challenger-specific.** Every challenger is scored on the incumbent cohort's
-  own probabilities, because no challenger has an executable form to produce others
-  (RSI PR-4). Two challengers in one round get the same ``ic``; the notes say
-  ``scored=weather_baseline`` so no round can be read as a challenger's own number.
-  Fail-safe for promotion — nothing can beat a bar on the incumbent's figures — and
-  useless for ranking until PR-4.
+* **Not challenger-specific — so challengers are not scored.** The only predictions
+  this module reads are the incumbent cohort's; no challenger has an executable form
+  to produce others (RSI PR-4). The weather scorer adapter
+  (``tournament_registry._weather_venue_scorer``) therefore returns ``ic=None`` for
+  every roster entry that is not the baseline, rather than the incumbent's number
+  under a challenger's name — which is not inert: at ``ic`` 0.8027 (production,
+  2026-09-24 20:23Z) the incumbent sits above WeatherTournament's 0.80 fallback bar.
+  The notes of a scored round say ``scored=weather_baseline``.
 * **Not finality-gated.** :func:`venue_verdicts` takes a usable verdict whatever the
   market's status; 18 weather tickers' only usable capture is ``determined``, never
   ``finalized`` (gmk, 2026-09-24 19:02Z), because nothing re-captures a market that
@@ -193,6 +205,8 @@ class FitnessPopulation:
     #: Scored events whose pass lacked some legs of the ladder, and how many legs.
     incomplete_pass_events: int = 0
     unpriced_legs: int = 0
+    #: Passes whose priced legs sum above 1 — the rest cell is then clamped to 0.
+    incoherent_passes: int = 0
 
     @property
     def n_events(self) -> int:
@@ -343,22 +357,66 @@ def load_weather_fitness_rows(
             pop.excluded["event_not_exactly_one_yes"] += len(rows)
             continue
         unpriced = legs - {str(r["contract_id"]) for r in rows}
-        if unpriced:
-            pop.incomplete_pass_events += 1
-            pop.unpriced_legs += len(unpriced)
+        mids: list[float | None] = []
         for r in rows:
             cid = str(r["contract_id"])
+            mid = _yes_mid(r.get("quote_bid_cents"), r.get("quote_ask_cents"))
+            mids.append(mid)
             pop.rows.append(
                 FitnessRow(
                     contract_id=cid,
                     event_key=event_key,
                     predicted_at=r["predicted_at"],
                     p_yes=float(r["predicted_prob"]),
-                    mid_yes=_yes_mid(r.get("quote_bid_cents"), r.get("quote_ask_cents")),
+                    mid_yes=mid,
                     label=verdicts.decided[cid],
                 )
             )
+        if unpriced:
+            pop.incomplete_pass_events += 1
+            pop.unpriced_legs += len(unpriced)
+            pop.rows.append(_rest_of_ladder(event_key, rows, mids, unpriced, verdicts, pop))
     return pop
+
+
+def _rest_of_ladder(
+    event_key: str,
+    rows: list[dict[str, Any]],
+    mids: list[float | None],
+    unpriced: set[str],
+    verdicts: Any,
+    pop: FitnessPopulation,
+) -> FitnessRow:
+    """The legs a pass did not price, scored as ONE cell at the mass the pass left for them.
+
+    A daily-high ladder is a partition, so the pass's own probability for the legs it
+    did not record is ``1 - sum(priced)`` — never negative on production (no pass since
+    the epoch sums above 1.0000; measured 2026-09-24 20:15Z). The cell is YES exactly
+    when the event's one YES leg is among them. So declining the YES leg is charged:
+    a pass that renormalises its priced legs to 1 leaves the cell 0 and pays the full
+    penalty, and one that does not scores exactly as if it had priced the leg (the
+    single-leg case, which is most of them, is exact). With two or more unpriced legs
+    the cell is proper for the COARSENED ladder but forgives errors between the merged
+    legs — the residual an omitting PRICER could use, and the reason
+    ``unpriced_legs - incomplete_pass_events`` is reported. No rule is both proper and
+    omission-proof once a pricer can omit; see the module docstring.
+    """
+    priced_mass = sum(float(r["predicted_prob"]) for r in rows)
+    if priced_mass > 1.0:
+        pop.incoherent_passes += 1
+    market_rest = (
+        min(1.0, max(0.0, 1.0 - sum(m for m in mids if m is not None)))
+        if all(m is not None for m in mids)
+        else None
+    )
+    return FitnessRow(
+        contract_id="+".join(sorted(unpriced)),
+        event_key=event_key,
+        predicted_at=rows[0]["predicted_at"],
+        p_yes=max(0.0, 1.0 - priced_mass),
+        mid_yes=market_rest,
+        label=any(verdicts.decided[t] is True for t in unpriced),
+    )
 
 
 def _brier(pairs: list[tuple[float, bool]]) -> float:
@@ -435,7 +493,7 @@ def score_round_for_weather_venue(
         f"label=venue_determination scored={COHORT_STRATEGY} {window} "
         f"n_events={pop.n_events} brier={brier:.4f} "
         f"incomplete_pass_events={pop.incomplete_pass_events} "
-        f"unpriced_legs={pop.unpriced_legs} "
+        f"unpriced_legs={pop.unpriced_legs} incoherent_passes={pop.incoherent_passes} "
         f"{market} base_rate_brier={base_rate_brier:.4f} pred_std={pred_std:.4f} {excluded}"
     ).rstrip()
     logger.info("weather venue round: challenger=%s as_of=%s %s", challenger_name, as_of, notes)

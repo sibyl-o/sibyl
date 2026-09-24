@@ -177,21 +177,111 @@ def test_an_event_with_no_venue_yes_is_excluded():
     assert "event_not_exactly_one_yes=2" in _score(db).notes
 
 
-def test_a_leg_the_pass_did_not_price_is_scored_around_and_counted():
-    """The pass priced B67.5/B69.5; the venue's YES was T70, which it did not price
-    (in production: no fresh two-sided quote). The captured T70 still counts for the
-    partition — without it the event reads zero-YES and is dropped — and the round
-    REPORTS that it scored an incomplete pass. Excluding such events left 2 of 16 in
-    production (2026-09-24), so the exposure is counted rather than removed; see the
-    module docstring for why a challenger cannot exploit it."""
+def test_a_leg_the_pass_did_not_price_is_scored_at_the_mass_the_pass_left_for_it():
+    """The pass priced B67.5/B69.5 at 0.1/0.2; the venue's YES was T70, which it did not
+    price (in production: no fresh two-sided quote). A partition's unpriced mass is
+    1 - 0.3 = 0.7, scored as one YES cell: (0.7 - 1)^2. Round 2 scored AROUND the gap
+    — 1 - (0.01 + 0.04)/2 = 0.975 — and the unpriced YES leg escaped its penalty
+    (round 2 panel: Gemini, OpenAI, DeepSeek)."""
     db = _FakeDB(
         cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.1), _row("KXHIGHNY-26SEP22-B69.5", 0.2)],
         captures=_ladder("KXHIGHNY-26SEP22-T70"),
     )
     r = _score(db)
-    assert r.n_observations == 2
-    assert r.ic == pytest.approx(1 - (0.01 + 0.04) / 2)
-    assert "incomplete_pass_events=1 unpriced_legs=1" in r.notes
+    assert r.n_observations == 3
+    assert r.ic == pytest.approx(1 - (0.01 + 0.04 + 0.09) / 3)
+    assert "incomplete_pass_events=1 unpriced_legs=1 incoherent_passes=0" in r.notes
+
+
+@pytest.mark.parametrize(
+    ("priced", "expected_brier"),
+    [
+        # Honest: T70 priced at 0.7.
+        ({"B67.5": 0.1, "B69.5": 0.2, "T70": 0.7}, (0.01 + 0.04 + 0.09) / 3),
+        # T70 declined, the rest left as it was: 0.7 is still the cell's mass.
+        ({"B67.5": 0.1, "B69.5": 0.2}, (0.01 + 0.04 + 0.09) / 3),
+        # T70 declined AND the priced legs renormalised to 1: the cell is 0.
+        ({"B67.5": 1 / 3, "B69.5": 2 / 3}, ((1 / 3) ** 2 + (2 / 3) ** 2 + 1.0) / 3),
+    ],
+    ids=["priced-honestly", "declined-mass-left", "declined-renormalised"],
+)
+def test_declining_the_yes_leg_cannot_improve_the_score(priced, expected_brier):
+    """The property the rest-of-ladder cell exists for: a pricer that stops pricing the
+    leg it is unsure of scores no better than pricing it. The honest pass and the
+    declined-but-unrenormalised pass score the SAME; renormalising scores worse."""
+    db = _FakeDB(
+        cohort=[_row(f"KXHIGHNY-26SEP22-{leg}", p) for leg, p in priced.items()],
+        captures=_ladder("KXHIGHNY-26SEP22-T70"),
+    )
+    r = _score(db)
+    assert r.ic == pytest.approx(1 - expected_brier)
+    assert r.n_observations == 3
+
+
+def test_two_unpriced_legs_are_one_cell_labelled_by_the_yes_among_them():
+    """A 4-leg ladder priced on two legs: the merged cell carries 1 - 0.5 and is YES
+    because T70 (unpriced) is the event's YES. Proper for the coarsened ladder; the
+    residual (errors BETWEEN T70 and T71 are not charged) is stated in the module."""
+    legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    ladder = (*legs, "KXHIGHNY-26SEP22-T70", "KXHIGHNY-26SEP22-T71")
+    db = _FakeDB(
+        cohort=[_row(legs[0], 0.2), _row(legs[1], 0.3)],
+        captures=_ladder("KXHIGHNY-26SEP22-T70", legs=ladder),
+    )
+    r = _score(db)
+    assert r.n_observations == 3
+    assert r.ic == pytest.approx(1 - (0.04 + 0.09 + 0.25) / 3)
+    assert "incomplete_pass_events=1 unpriced_legs=2" in r.notes
+
+
+def test_an_over_committed_pass_leaves_the_cell_at_zero_and_is_counted():
+    """Priced legs summing above 1 leave no mass for the rest: clamped at 0, never a
+    negative probability, and reported. Not seen on production (max 1.0000)."""
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.6), _row("KXHIGHNY-26SEP22-B69.5", 0.7)],
+        captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
+    )
+    r = _score(db)
+    assert r.n_observations == 3
+    assert r.ic == pytest.approx(1 - (0.36 + 0.09 + 0.0) / 3)
+    assert "incoherent_passes=1" in r.notes
+
+
+def test_the_market_rest_cell_is_one_minus_the_quoted_mids():
+    """The market is scored on the same rows, so it gets a rest cell too: 1 - (0.1 +
+    0.2) = 0.7 when every priced leg is quoted, and none when any is not."""
+    db = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.1, bid=9, ask=11),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.2, bid=19, ask=21),
+        ],
+        captures=_ladder("KXHIGHNY-26SEP22-T70"),
+    )
+    r = _score(db)
+    market = (0.1**2 + 0.2**2 + (0.7 - 1) ** 2) / 3
+    assert f"market_brier={market:.4f} n_quoted=3" in r.notes
+
+    db2 = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.1, bid=9, ask=11),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.2),
+        ],
+        captures=_ladder("KXHIGHNY-26SEP22-T70"),
+    )
+    assert "n_quoted=1" in _score(db2).notes
+
+    # Overround: quoted mids can sum above 1 (0.55 + 0.55). The market's rest cell is
+    # then 0, not -0.1 — a published reference figure must not hold a negative
+    # probability (the clamp survived the sweep without this case).
+    db3 = _FakeDB(
+        cohort=[
+            _row("KXHIGHNY-26SEP22-B67.5", 0.1, bid=50, ask=60),
+            _row("KXHIGHNY-26SEP22-B69.5", 0.2, bid=50, ask=60),
+        ],
+        captures=_ladder("KXHIGHNY-26SEP22-T70"),
+    )
+    overround = (0.55**2 + 0.55**2 + (0.0 - 1) ** 2) / 3
+    assert f"market_brier={overround:.4f} n_quoted=3" in _score(db3).notes
 
 
 def test_the_incomplete_pass_counts_are_per_event_and_per_leg():
@@ -214,6 +304,7 @@ def test_the_incomplete_pass_counts_are_per_event_and_per_leg():
     r = _score(db)
     assert "n_events=2 " in r.notes, r.notes
     assert "incomplete_pass_events=1 unpriced_legs=2" in r.notes
+    assert r.n_observations == 5, "two NY legs + one NY rest cell + two CHI legs"
 
 
 def test_control_the_same_event_priced_in_full_is_scored():
@@ -306,9 +397,11 @@ def test_a_probability_outside_the_unit_interval_is_excluded(p):
         captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
     )
     r = _score(db)
-    assert r.n_observations == 2
     assert "bad_probability=1" in r.notes
-    # An invalid price is no price: the leg is counted as unpriced, not silently gone.
+    # An invalid price is no price: T70 joins the rest cell at 1 - 0.9, a NO cell
+    # here (B69.5 is the YES), rather than silently leaving the event.
+    assert r.n_observations == 3
+    assert r.ic == pytest.approx(1 - (0.04 + 0.09 + 0.01) / 3)
     assert "incomplete_pass_events=1 unpriced_legs=1" in r.notes
 
 
@@ -555,10 +648,23 @@ def test_an_impossible_quote_is_left_out_of_the_market_figure(bid, ask):
     assert f"market_brier={0.10**2:.4f} n_quoted=1" in r.notes
 
 
-def test_the_registry_names_the_challenger_and_says_whose_predictions_were_scored(monkeypatch):
-    """Two challengers, one round: the same ic, each under its own name, and the notes
-    state that the incumbent cohort was scored — so neither number can be read as the
-    challenger's own until challengers are executable (RSI PR-4)."""
+@pytest.mark.parametrize(
+    ("spec", "scored"),
+    [
+        ({"challenger_name": "weather_v2_baseline"}, True),
+        # An explicit role wins over the name, in both directions.
+        ({"challenger_name": "weather_incumbent", "role": "baseline"}, True),
+        ({"challenger_name": "weather_x_baseline", "role": "challenger"}, False),
+        ({"challenger_name": "weather_challenger_a"}, False),
+    ],
+    ids=["baseline-by-suffix", "baseline-by-role", "role-overrides-suffix", "challenger"],
+)
+def test_only_the_baseline_is_scored(monkeypatch, spec, scored):
+    """The scorer can only read the incumbent's predictions, so a challenger gets no
+    number rather than the incumbent's number under its own name. That number is not
+    inert: at ic 0.8027 on production (2026-09-24 20:23Z) the incumbent sits above the
+    0.80 fallback bar, and a challenger carrying it would have "led" before the
+    baseline logged a round (round 2 panel on #2321: OpenAI, DeepSeek)."""
     from sibyl.research import tournament_registry as tr
 
     legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
@@ -570,12 +676,13 @@ def test_the_registry_names_the_challenger_and_says_whose_predictions_were_score
 
     monkeypatch.setattr(sibyl_db.SibylDatabase, "from_env", classmethod(lambda cls: db))
     tr.reset_registry()
-    scorer = tr.get_scorer("weather")
-    a = scorer({"challenger_name": "weather_challenger_a"}, AS_OF)
-    b = scorer({"challenger_name": "weather_challenger_b"}, AS_OF)
-    assert (a.challenger_name, b.challenger_name) == (
-        "weather_challenger_a",
-        "weather_challenger_b",
-    )
-    assert a.ic == b.ic
-    assert "scored=weather_baseline" in a.notes
+    r = tr.get_scorer("weather")(spec, AS_OF)
+    assert r.challenger_name == spec["challenger_name"]
+    if scored:
+        assert r.ic == pytest.approx(1 - (0.04 + 0.09) / 2)
+        assert "scored=weather_baseline" in r.notes
+    else:
+        assert r.ic is None
+        assert r.n_observations == 0
+        assert r.notes.startswith("not scored: a weather challenger has no executable form")
+        assert db.calls == [], "an unscored challenger must not read the ledger"

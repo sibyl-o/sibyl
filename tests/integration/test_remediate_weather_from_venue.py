@@ -965,7 +965,7 @@ def test_the_fitness_statements_score_only_the_live_settled_record_only_cohort(
     s.leg("GOOD-26SEP22", "T70", city="NY", target="2026-09-22", p=0.6, verdict="yes")
     # Its YES leg (T70) is captured but was never PRICED, so it is found only through
     # `_EVENT_LEGS_SQL`. Without that fetch this event reads zero-YES and is dropped;
-    # with it, the event scores on its two priced legs and is COUNTED as incomplete.
+    # with it, T70 is scored as the rest of the ladder at 1 - 0.2 = 0.8, a YES cell.
     s.leg("SKIPPED-26SEP22", "B67.5", city="DFW", target="2026-09-22", p=0.1, verdict="no")
     s.leg("SKIPPED-26SEP22", "B69.5", city="DFW", target="2026-09-22", p=0.1, verdict="no")
     s.leg(
@@ -1012,7 +1012,9 @@ def test_the_fitness_statements_score_only_the_live_settled_record_only_cohort(
     # Exactly two events: every canary below that leaked through a dropped filter
     # would make it three.
     assert "n_events=2 " in r.notes, r.notes
-    assert r.n_observations == 5, r.notes
-    assert r.ic == pytest.approx(1 - (0.2**2 + 0.3**2 + 0.4**2 + 0.1**2 + 0.1**2) / 5), r.notes
+    assert r.n_observations == 6, r.notes
+    assert r.ic == pytest.approx(1 - (0.2**2 + 0.3**2 + 0.4**2 + 0.1**2 + 0.1**2 + 0.2**2) / 6), (
+        r.notes
+    )
     assert "incomplete_pass_events=1 unpriced_legs=1" in r.notes, r.notes
     assert "event_not_exactly_one_yes" not in r.notes, r.notes
