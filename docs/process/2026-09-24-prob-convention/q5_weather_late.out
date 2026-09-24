@@ -1,0 +1,19 @@
+SET
+SET
+SET
+          measured_at          
+-------------------------------
+ 2026-09-24 23:04:54.253309+00
+(1 row)
+
+     strategy     | record_only | nonquar | after_target_day_ended_everywhere | on_or_after_target_day_start_et | after_10am_pacific_on_target 
+------------------+-------------+---------+-----------------------------------+---------------------------------+------------------------------
+ directional      | f           |    5156 |                                 0 |                            2126 |                         1025
+ weather_baseline | t           |    2738 |                                 0 |                            1296 |                          268
+(2 rows)
+
+ unparsed 
+----------
+        0
+(1 row)
+

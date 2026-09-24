@@ -1,0 +1,18 @@
+SET
+SET
+SET
+          measured_at          
+-------------------------------
+ 2026-09-24 23:04:33.280783+00
+(1 row)
+
+  domain   |     strategy     | record_only | nonquar | nonquar_settled | nonquar_pred_ge_settle | quar_pred_ge_settle | max_lateness 
+-----------+------------------+-------------+---------+-----------------+------------------------+---------------------+--------------
+ economics | directional      | f           |    1191 |             938 |                      0 |                   0 | 
+ equities  | equities_slate   | t           |    6661 |               0 |                      0 |                   0 | 
+ mlb       | directional      | f           |     554 |             554 |                      0 |                   0 | 
+ nfl       | directional      | f           |    6732 |             448 |                      0 |                   0 | 
+ weather   | directional      | f           |    5156 |            5066 |                      0 |                   0 | 
+ weather   | weather_baseline | t           |    2738 |            2421 |                      0 |                   0 | 
+(6 rows)
+

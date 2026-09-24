@@ -184,3 +184,4 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 | `consensus_selector.py` | `ConsensusFeatureSelector`: 10-model rank-based voting (threshold=0.7, top-50%), more stable than Boruta |
 | `vol_regime.py` | `VolPercentileRegime`: deterministic P33/P67 rolling vol regime classification (HMM fallback) |
 | `refit_trigger.py` | Also contains `ExecutionQualityRefitTrigger`: wraps `ExecutionQualityTrigger` for edge capture ratio monitoring |
+| `prob_convention.py` | `ProbConvention` (`p_yes`/`unknown`/`not_p_yes`/`not_probability`) + `declare`/`attestation_of`: WHICH EVENT an `alpha_event_ledger.predicted_prob` is a probability of (migration 071). A label is a producer declaration, never inferred; undeclared rows land `unknown` |

@@ -1,0 +1,18 @@
+SET
+SET
+SET
+          measured_at          
+-------------------------------
+ 2026-09-24 23:06:42.482222+00
+(1 row)
+
+ side |   st    | letter | floor_null | cap_null | count |          example          
+------+---------+--------+------------+----------+-------+---------------------------
+ no   | between | B      | f          | f        |  7734 | KXBTC-26JUL0300-B61150
+ no   | less    | B      | t          | f        |     7 | KXBTC-26JUL0320-B62550
+ yes  | between | B      | f          | f        |   542 | KXBTC-26JUL0715-B63750
+ yes  | greater | T      | f          | t        |   132 | KXBTC-26JUL1420-T72299.99
+ yes  | less    | B      | t          | f        |   132 | KXBTC-26JUL0313-B61650
+ yes  | less    | T      | t          | f        |  2086 | KXBTC-26JUL0221-T49200
+(6 rows)
+

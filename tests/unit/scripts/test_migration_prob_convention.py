@@ -72,6 +72,26 @@ def _autocommit_blocks(tree: ast.AST) -> list[ast.With]:
     return out
 
 
+def _execute_sql(call: ast.Call) -> str:
+    """The SQL text of an ``op.execute(...)`` call (plain or f-string literal parts)."""
+    parts: list[str] = []
+    for arg in call.args:
+        for n in ast.walk(arg):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str):
+                parts.append(n.value)
+    return "".join(parts)
+
+
+def _execute_calls(tree: ast.AST) -> list[ast.Call]:
+    return [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "execute"
+    ]
+
+
 def test_validate_runs_only_inside_an_autocommit_block():
     """Inside alembic's transaction, VALIDATE would run while the ADD's ACCESS EXCLUSIVE
     is still held, so the scan of a 1.1 GB table would block every writer. Outside it,
@@ -80,7 +100,15 @@ def test_validate_runs_only_inside_an_autocommit_block():
     blocks = _autocommit_blocks(tree)
     assert blocks, "no autocommit_block: VALIDATE would hold the ADD's lock"
     inside = {id(n) for b in blocks for n in ast.walk(b)}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if "VALIDATE CONSTRAINT" in node.value:
-                assert id(node) in inside, "VALIDATE outside the autocommit block"
+    validates = [c for c in _execute_calls(tree) if "VALIDATE CONSTRAINT" in _execute_sql(c)]
+    assert len(validates) == 2, "both constraints must be validated"
+    for call in validates:
+        assert id(call) in inside, "VALIDATE outside the autocommit block"
+
+
+def test_the_add_is_not_inside_the_autocommit_block():
+    """The mirror image: the ADD must stay in the transaction, bounded by lock_timeout."""
+    tree = ast.parse(_src())
+    inside = {id(n) for b in _autocommit_blocks(tree) for n in ast.walk(b)}
+    adds = [c for c in _execute_calls(tree) if "ADD COLUMN" in _execute_sql(c)]
+    assert adds and all(id(c) not in inside for c in adds)

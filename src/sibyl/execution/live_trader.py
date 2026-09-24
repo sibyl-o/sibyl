@@ -291,6 +291,10 @@ def nfl_db_team_code(ticker_code: str) -> str:
 # rather than silently re-admitting the bug.
 _GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
 
+#: prob_convention basis for the weather observation cohort (migration 071); see the
+#: `build_observation_signals` call in `_record_weather_baseline_observations`.
+_WX_BASELINE_PROB_BASIS = "writer:weather_baseline/cell_memo"
+
 # ADR-023 P1b: unknown-price placeholder for a crypto full-ladder record-only row.
 # The end-of-cycle single-writer pass has no per-bracket market data in scope (the
 # non-traded far-OTM legs were never fetched as individual contracts), so it books
@@ -6653,6 +6657,12 @@ class LiveTrader:
                 quote_for=_quote_for,
                 now=predicted_at,
                 snapshot_key=snapshot_key,
+                # prob_convention (migration 071): THIS caller attests. `_probability_for`
+                # reads the model's `_cell_memo`, which `WeatherPredictionModel` writes
+                # only after computing a PLACED cell's mass, the event the contract
+                # settles on. The observations never pass through `predict_full`'s output,
+                # so the model's own attestation cannot reach them.
+                prob_convention_basis=_WX_BASELINE_PROB_BASIS,
             )
             signals.extend(built)
             for name, count in part.items():

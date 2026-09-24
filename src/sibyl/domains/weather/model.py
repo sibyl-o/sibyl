@@ -28,6 +28,7 @@ from typing import Any, TypeGuard
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
 from sibyl.domains.weather.data.bias_correction import BiasCorrector
+from sibyl.learning.prob_convention import YES_PROB_ATTESTED_BY_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -847,7 +848,7 @@ class WeatherPredictionModel(PredictionModel):
         except Exception:  # noqa: BLE001 — never raise on the predict hot path
             logger.debug("weather: cell memo write failed for %s", contract_id, exc_info=True)
 
-        return self._assemble_prediction(
+        result = self._assemble_prediction(
             probability=probability,
             sigma=sigma,
             city=city,
@@ -861,6 +862,13 @@ class WeatherPredictionModel(PredictionModel):
             xgb_prob=xgb_prob,
             bayesian_prob=bayesian_prob,
         )
+        # prob_convention (migration 071): THIS return, and only this one, is traced to be
+        # P(YES) of the contract asked about. The value is the mass of the cell the venue's
+        # partition places the contract in, the event it settles on (MEASUREMENT_TABLE.md,
+        # weather rows after 207ccb271). The threshold path above is NOT attested: its own
+        # docstring says the caller asserts the event and the model cannot check it.
+        result[YES_PROB_ATTESTED_BY_KEY] = "weather.partition_cell_mass"
+        return result
 
     def _assemble_prediction(
         self,

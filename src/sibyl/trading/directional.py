@@ -45,6 +45,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sibyl.execution.trade_executor import CostModel
+from sibyl.learning.prob_convention import ProbConvention, attestation_of, declare
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.regime_tactics import RegimeExecutionTactics, RegimeTacticsConfig
 from sibyl.trading.signal import Signal
@@ -1390,6 +1391,15 @@ class DirectionalStrategy(TradingStrategy):
         # alpha_event_ledger records this so scored forecasts are calibrated probabilities
         # (a partition sums to ~1; binary Brier reflects real prediction variance).
         signal_metadata["forecast_prob"] = float(forecast_prob)
+        # prob_convention (migration 071): forecast_prob is always P(YES) of SOMETHING, but
+        # only the model knows whether that something is this contract's event (economics
+        # CPI and MLB away tickers stamp a forecast_prob of a different event;
+        # MEASUREMENT_TABLE.md, #2315). So the declaration is the model's attestation or
+        # nothing, in which case the ledger records 'unknown'. Exits never reach here, so
+        # they carry no forecast_prob and stay undeclared (PR-1 changes labels only).
+        attested_by = attestation_of(prediction.full_output)
+        if attested_by is not None:
+            declare(signal_metadata, ProbConvention.P_YES, f"writer:directional/{attested_by}")
         signal = Signal(
             contract_id=contract_id,
             side=side,

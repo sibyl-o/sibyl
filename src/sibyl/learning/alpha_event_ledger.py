@@ -60,6 +60,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from sibyl.learning.prob_convention import (
+    PROB_CONVENTION_BASIS_KEY,
+    PROB_CONVENTION_KEY,
+    ProbConvention,
+)
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sibyl.learning.settlement_bus import SettlementEvent
     from sibyl.trading.signal import Signal
@@ -91,6 +97,68 @@ def _note_side_relative_no_fallback(model_id: str, contract_id: str) -> None:
         model_id,
         SIDE_RELATIVE_NO_FALLBACKS,
     )
+
+
+# Migration 071 tripwire: counts DECLARATIONS the writer refused. A refusal is a producer
+# bug: a label outside the vocabulary, a non-default label with no basis, or 'p_yes'
+# without the forecast_prob it describes. The row still lands, as 'unknown', because
+# the DB's CHECK would otherwise reject the INSERT and lose it. An UNDECLARED row is the
+# normal fail-closed case and is not counted. WARNING once per (model_id, reason) per
+# process, then debug.
+PROB_CONVENTION_REFUSALS = 0
+_prob_convention_warned: set[tuple[str, str]] = set()
+
+
+def _refuse_prob_convention(model_id: str, contract_id: str, reason: str, declared: Any) -> None:
+    global PROB_CONVENTION_REFUSALS
+    PROB_CONVENTION_REFUSALS += 1
+    key = (model_id, reason)
+    log = logger.debug if key in _prob_convention_warned else logger.warning
+    _prob_convention_warned.add(key)
+    log(
+        "AlphaEventLedger: refusing prob_convention declaration %r on %s (model %s): %s. "
+        "Recording 'unknown' (refusal_count=%d)",
+        declared,
+        contract_id,
+        model_id,
+        reason,
+        PROB_CONVENTION_REFUSALS,
+    )
+
+
+def _resolve_prob_convention(
+    meta: dict[str, Any], *, model_id: str, contract_id: str
+) -> tuple[str, str | None]:
+    """``(prob_convention, prob_convention_basis)`` for one row, from the declaration.
+
+    A label is only ever the producer's DECLARATION. The presence of ``forecast_prob``
+    is not one: economics and MLB stamp a ``forecast_prob`` that is P(YES) of a
+    different event (MEASUREMENT_TABLE.md; #2315). Anything short of a well-formed
+    declaration records ``'unknown'``, the value a scoring consumer refuses.
+    """
+    unknown = (ProbConvention.UNKNOWN.value, None)
+    declared = meta.get(PROB_CONVENTION_KEY)
+    if declared is None:
+        return unknown
+    try:
+        convention = ProbConvention(declared) if isinstance(declared, str) else None
+    except ValueError:
+        convention = None
+    if convention is None:
+        _refuse_prob_convention(model_id, contract_id, "not in the vocabulary", declared)
+        return unknown
+    if convention is ProbConvention.UNKNOWN:
+        return unknown
+    basis = meta.get(PROB_CONVENTION_BASIS_KEY)
+    if not isinstance(basis, str) or not basis.strip():
+        _refuse_prob_convention(model_id, contract_id, "no basis", declared)
+        return unknown
+    if convention is ProbConvention.P_YES and "forecast_prob" not in meta:
+        # predicted_prob fell back to model_prob, the TRADED-side confidence; a p_yes
+        # label would describe a value that was not recorded.
+        _refuse_prob_convention(model_id, contract_id, "p_yes without forecast_prob", declared)
+        return unknown
+    return convention.value, basis
 
 
 # ── Venue cost rule (Kalshi) ───────────────────────────────────────────────
@@ -430,6 +498,11 @@ class AlphaEventLedger:
         "cap_strike",
         "is_backtest",
         "record_only",
+        # Migration 071: WHICH EVENT predicted_prob is a probability of, and why the row
+        # says so. Resolved from the producer's declaration by
+        # `_resolve_prob_convention`; never inferred from forecast_prob.
+        "prob_convention",
+        "prob_convention_basis",
     )
 
     def __init__(self, db: _DbLike | None = None) -> None:
@@ -765,6 +838,12 @@ class AlphaEventLedger:
         ``None`` = the quote was not observed; there is no fallback and no
         derivation, because a fabricated quote is what this whole path exists to
         stop being.
+
+        ``prob_convention`` / ``prob_convention_basis`` (migration 071) record WHICH
+        EVENT ``predicted_prob`` is a probability of. They come only from the
+        producer's declaration on ``signal.metadata`` (see
+        :mod:`sibyl.learning.prob_convention`) and default to ``'unknown'``, the value
+        a scoring consumer refuses. The label never changes the recorded value.
         """
         try:
             return self._record_prediction(
@@ -858,6 +937,11 @@ class AlphaEventLedger:
             predicted_prob = float(signal.model_prob)
             if str(side or "").lower() == "no":
                 _note_side_relative_no_fallback(str(model_id), contract_id)
+        # Migration 071: the LABEL for the value just chosen. It is resolved from the
+        # producer's declaration and never changes `predicted_prob`.
+        prob_convention, prob_convention_basis = _resolve_prob_convention(
+            meta, model_id=str(model_id), contract_id=contract_id
+        )
 
         values = (
             prediction_id,
@@ -888,6 +972,8 @@ class AlphaEventLedger:
             cap_strike,
             bool(is_backtest),
             bool(record_only),
+            prob_convention,
+            prob_convention_basis,
         )
 
         db = self._db
