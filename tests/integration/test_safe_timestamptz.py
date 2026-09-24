@@ -27,10 +27,23 @@ Skips when the migration has not been applied to the test database.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from sibyl.dispatch.queue import _ACKED_AT_SQL, _SKIP_SAMPLE_LIMIT, _skip_reason_sql, skip_reason
+
+
+def _recent_ack() -> str:
+    """An acknowledgement one day old, relative to NOW.
+
+    These tests ran against a fixed `2026-09-10` stamp and a 14-day staleness
+    window, so they began failing on 2026-09-24 — on every PR at once, as three
+    red integration tests no PR had touched. A "fresh" ack must be fresh when the
+    test runs, not when it was written.
+    """
+    return (datetime.now(UTC) - timedelta(days=1)).isoformat()
+
 
 # The regression cases from the PR #2173 panel (R5). The first two pass a
 # ``^\d{4}-\d{2}-\d{2}`` prefix regex and still raise on the cast.
@@ -88,12 +101,13 @@ def test_the_whole_claim_predicate_survives_a_poisoned_row(cursor) -> None:
         """
         SELECT COUNT(*) FROM (
             SELECT COALESCE(safe_timestamptz(v), '2000-01-01Z'::timestamptz) AS acked
-            FROM unnest(ARRAY['2026-09-10T13:00:00+00:00',
+            FROM unnest(ARRAY[%s,
                               '2024-02-30T00:00:00+00:00',
                               'garbage']) AS v
         ) s
         WHERE s.acked >= now() - (14 * interval '1 day')
-        """
+        """,
+        (_recent_ack(),),
     )
     (n,) = cursor.fetchone()
     assert n == 1  # only the real stamp is inside the window; nothing raised
@@ -111,11 +125,12 @@ def seeded(cursor):
     ``created_at`` is set explicitly and increasing, because the ordering of
     the id sample (the OLDEST five) is part of the contract under test.
     """
+    fresh = _recent_ack()
     rows = [
         # (payload, created_at, acked_at)
-        ({"class": "docs", "acked_at": "2026-09-10T00:00:00+00:00"}, "2026-01-01"),  # claimable
-        ({"class": "ops", "acked_at": "2026-09-10T00:00:00+00:00"}, "2026-01-02"),  # wrong class
-        ({"acked_at": "2026-09-10T00:00:00+00:00"}, "2026-01-03"),  # unclassified
+        ({"class": "docs", "acked_at": fresh}, "2026-01-01"),  # claimable
+        ({"class": "ops", "acked_at": fresh}, "2026-01-02"),  # wrong class
+        ({"acked_at": fresh}, "2026-01-03"),  # unclassified
         ({"class": "docs", "acked_at": "2020-01-01T00:00:00+00:00"}, "2026-01-04"),  # stale
         ({"class": "docs", "acked_at": "not a timestamp at all"}, "2026-01-05"),  # unparseable
     ]
