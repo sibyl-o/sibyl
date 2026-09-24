@@ -5847,17 +5847,27 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
         mutually exclusive partition and we were not producing one.
 
     CORRECTION (2026-09-23). This paragraph first said "360 of 7,369 — about 5% on
-    each letter, which is why this survived for months". That was a SURVIVORSHIP
-    figure. ``scripts/remediate_weather_from_venue.py`` rewrites ONLY the rows that
-    disagree (a row that already agrees is counted ``already_agrees`` and left), so
-    its 3,598 rewritten rows were 3,598 of this path's disagreements — agreeing
-    afterwards by construction — and the pre-09-20 rows it left behind (87 of 3,220
-    disagreeing today) are the ones that had already agreed. Blending those two
-    populations produced "about 5%". The remediation script's own docstring had the
-    honest number: the old reading agreed with the venue 48.0% of the time. It
-    survived because nothing compared a settled outcome with the venue's until
-    determination capture began on 2026-09-17 — no reality contact, not a subtle
-    error (ADR-031).
+    each letter, which is why this survived for months". That was a BLEND of three
+    populations, and it reconciles exactly (gmk, 2026-09-23 23:57Z):
+
+      * 3,598 rows ``scripts/remediate_weather_from_venue.py`` had rewritten from
+        the venue — 0 disagree, by construction. The script leaves a row whose
+        outcome already agrees (``already_agrees``) and rewrites every row whose
+        outcome is missing or disagrees, so what it leaves behind is selected for
+        agreement.
+      * 3,220 older rows it left in place — 87 disagree, from verdicts captured
+        after it ran.
+      * 551 rows this path settled on 2026-09-20..22, after the remediation ran —
+        273 disagree (95, 104 and 74 by settle day).
+
+    3,598 + 3,220 + 551 = 7,369 and 0 + 87 + 273 = 360. The disagreements came
+    almost entirely from the newest rows, and the remediated population diluted
+    them to "about 5%". The remediation script's own docstring put the old
+    reading's agreement at 48.0% over its population at the time; the 46.1%
+    disagreement above is the 09-20..23 population, so the two are consistent,
+    not a contradiction. It survived because nothing compared a settled outcome
+    with the venue's until determination capture began on 2026-09-17 — no
+    reality contact, not a subtle error (ADR-031).
 
     Reading the geometry correctly would not have been enough, and that is the
     reason this takes the verdict rather than fixing the arithmetic.
