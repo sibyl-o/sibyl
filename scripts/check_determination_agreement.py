@@ -140,14 +140,16 @@ UNREADABLE = "unreadable_verdict"
 UNSTABLE = "captures_contradict"
 OURS_MISSING = "our_outcome_is_null"
 
-#: The row TOOK its outcome from the venue, so comparing the two would compare the
-#: venue against itself. Neither an agreement nor a failure: excluded from the
-#: comparison entirely.
+#: The row TOOK its outcome from the venue and still holds the verdict its capture
+#: shows. Counting it as an agreement would count the venue agreeing with itself, so
+#: it is neither an agreement nor a failure: excluded from the comparison. (A row that
+#: took its outcome from the venue and does NOT hold that verdict is
+#: ``INHERITED_MISMATCH``, below — the copy is checked even though the venue is not.)
 #:
 #: This exists because the weather settler now settles on ``venue_determination``
 #: rather than deriving an outcome (``cli/factory.py::_make_weather_settler``). That is
 #: the right thing for the ledger and fatal for this check, which measures whether an
-#: INDEPENDENT derivation matches the venue. An inherited row agrees by construction,
+#: INDEPENDENT derivation matches the venue. A faithful copy agrees by construction,
 #: so counting it would let this instrument certify itself green on a population where
 #: it cannot fail — the same "green by erasing its own evidence" shape the module
 #: docstring refuses for quarantined rows, arriving from the opposite direction.
@@ -160,14 +162,29 @@ OURS_MISSING = "our_outcome_is_null"
 INHERITED = "inherited_from_venue"
 
 #: The row SAYS it inherited the venue's verdict and no usable capture backs that up.
-#: A FAILING state, unlike ``INHERITED``: the tautology argument excuses skipping the
-#: outcome COMPARISON, because no property of the capture can make "the venue agrees
-#: with the venue" informative. It does not excuse skipping the question of whether the
-#: capture exists at all. "We took this from the venue" with nothing to point at is an
-#: unverifiable provenance claim, and those are exactly what ADR-031 §1.0 exists to
-#: refuse — it is also the only shape in which a settler bug that stamped the wrong
-#: `settle_reason`, or a hand-written correction, would be invisible to this check.
+#: A FAILING state, unlike ``INHERITED``: "we took this from the venue" with nothing
+#: to point at is an unverifiable provenance claim, and those are exactly what
+#: ADR-031 §1.0 exists to refuse — it is also the shape in which a settler bug that
+#: stamped the wrong `settle_reason`, or a hand-written correction, would otherwise be
+#: invisible to this check.
 INHERITED_UNVERIFIABLE = "inherited_but_unverifiable"
+
+#: The row SAYS it inherited the venue's verdict, a usable capture exists, and the
+#: row's outcome is the OPPOSITE of it. A copy defect, and a FAILING state.
+#:
+#: This state did not exist before 2026-09-24, and its absence was a defect in the
+#: reasoning above ``INHERITED``: "comparing an inherited row would compare the venue
+#: against itself" holds only if the copy was faithful. The comparison tells us
+#: nothing about the VENUE — it tells us everything about the COPY. A settler that
+#: inverted the verdict, a correction script run against the wrong capture, or any
+#: later writer that changed `outcome` without resetting `settle_reason` all produce
+#: a row stamped `venue_determination` that disagrees with the venue, and before this
+#: state all of them classified ``INHERITED`` and left the check (ADR-026 R2a, panel
+#: round 1 on #2317). An inherited row now passes through every test a derived row
+#: does — contradicting captures, an unreadable verdict, a NULL outcome — and differs
+#: only in what agreement means: it leaves the comparison as ``INHERITED`` rather
+#: than counting as an independent ``AGREE``.
+INHERITED_MISMATCH = "inherited_but_disagrees"
 
 _FAILING_STATES = frozenset(
     {
@@ -180,6 +197,7 @@ _FAILING_STATES = frozenset(
         UNSTABLE,
         OURS_MISSING,
         INHERITED_UNVERIFIABLE,
+        INHERITED_MISMATCH,
     }
 )
 
@@ -222,6 +240,10 @@ class AgreementReport:
     #: rows" and "we compared 40 of 4,000 because the other 3,960 inherited" are very
     #: different claims about how much this run establishes.
     inherited_rows: int = 0
+    #: Rows that claim venue provenance and hold the OPPOSITE of the venue's verdict
+    #: (``INHERITED_MISMATCH``). They have a usable determination, so they are not
+    #: missing evidence; they are a copy defect, and counted as one.
+    inherited_mismatches: int = 0
     state_counts: dict[str, int] = field(default_factory=dict)
     mismatch_examples: list[dict[str, Any]] = field(default_factory=list)
     #: One worked example per failing state — the operator's first question about
@@ -314,25 +336,20 @@ def _classify(
     empty case is a FAILING state, never a skip: that single choice is what stops
     this check degrading into the inner join ADR-031 predicts.
 
-    The one row this refuses to judge is one that took its outcome FROM the venue —
-    see ``INHERITED``. It still has to SHOW the capture it inherited from: the
-    tautology argument excuses the comparison, not the evidence, so a row claiming
-    venue provenance with nothing usable behind it fails as
-    ``INHERITED_UNVERIFIABLE`` rather than being waved through.
+    A row that took its outcome FROM the venue is judged on its COPY, not as an
+    independent derivation. It must SHOW the capture it inherited from (else
+    ``INHERITED_UNVERIFIABLE``), pass every test a derived row passes — one
+    uncontradicted, readable verdict and a non-NULL outcome — and hold that verdict
+    (else ``INHERITED_MISMATCH``). Only then does it leave the comparison as
+    ``INHERITED``, rather than counting as an ``AGREE`` the venue gave itself.
     """
-    if str(row.get("settle_reason") or "") == "venue_determination":
-        if not any(_usable(d) for d in determinations):
-            return (
-                INHERITED_UNVERIFIABLE,
-                None,
-                "the row says it took its outcome from the venue, but no usable "
-                "determination exists to have taken it from",
-            )
+    inherited = str(row.get("settle_reason") or "") == "venue_determination"
+    if inherited and not any(_usable(d) for d in determinations):
         return (
-            INHERITED,
+            INHERITED_UNVERIFIABLE,
             None,
-            "settled from the venue's own determination; there is no independent "
-            "derivation here to compare against it",
+            "the row says it took its outcome from the venue, but no usable "
+            "determination exists to have taken it from",
         )
     if not determinations:
         return MISSING_NO_CAPTURE, None, "no capture attempt exists for this contract"
@@ -371,6 +388,20 @@ def _classify(
         return OURS_MISSING, verdict, "settled_at is set but outcome is NULL"
 
     venue_bool = verdict == VENUE_YES
+    if inherited:
+        if bool(ours) != venue_bool:
+            return (
+                INHERITED_MISMATCH,
+                verdict,
+                f"the row says it copied the venue's verdict, but holds {bool(ours)} "
+                f"where the venue settled {verdict!r}",
+            )
+        return (
+            INHERITED,
+            None,
+            "settled from the venue's own determination and still holds it; there is "
+            "no independent derivation here to compare against it",
+        )
     if bool(ours) != venue_bool:
         return MISMATCH, verdict, f"we scored {bool(ours)}; the venue settled {verdict!r}"
     return AGREE, verdict, None
@@ -459,11 +490,20 @@ def evaluate_agreement(
     report.mismatches = report.state_counts.get(MISMATCH, 0)
     report.compared = report.agreements + report.mismatches
     report.inherited_rows = report.state_counts.get(INHERITED, 0)
+    report.inherited_mismatches = report.state_counts.get(INHERITED_MISMATCH, 0)
     report.present_rows = report.compared
     # Inherited rows are not missing evidence — they are rows this check has no
     # question about. Leaving them in the subtrahend would turn the settler migration
-    # into a rising coverage failure and fail the check for doing the right thing.
-    report.missing_rows = report.expected_rows - report.present_rows - report.inherited_rows
+    # into a rising coverage failure and fail the check for doing the right thing. An
+    # inherited row that disagrees with its capture is not missing evidence either:
+    # it fails as INHERITED_MISMATCH, and reporting it as "no usable determination"
+    # would name the wrong defect.
+    report.missing_rows = (
+        report.expected_rows
+        - report.present_rows
+        - report.inherited_rows
+        - report.inherited_mismatches
+    )
     report.mismatch_examples = [
         {
             "contract_id": v.contract_id,
@@ -713,7 +753,9 @@ def _render(report: AgreementReport, *, window_hours: float) -> str:
         f"    present (compared)      : {report.present_rows}",
         f"    missing determination   : {report.missing_rows}",
         f"    inherited from venue    : {report.inherited_rows} (settled ON the venue's "
-        "verdict — excluded, not compared)",
+        "verdict and still holding it — excluded, not compared)",
+        f"    inherited, disagrees    : {report.inherited_mismatches} (claims the venue's "
+        "verdict, holds the opposite — a copy defect)",
         f"    distinct contracts      : {report.distinct_contracts} "
         f"({report.distinct_contracts_with_determination} with a determination)",
         f"    quarantined rows seen   : {report.quarantined_rows} (compared, never filtered)",

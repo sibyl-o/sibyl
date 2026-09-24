@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
 _SCRIPT = REPO / "scripts" / "check_determination_agreement.py"
 _FIXTURE = REPO / "tests" / "unit" / "reality" / "fixtures" / "kxhighchi_26sep16.json"
@@ -839,3 +841,111 @@ class TestInheritedStillHasToShowItsEvidence:
         assert report.inherited_rows == 1
         assert report.compared == 0
         assert report.verdict == mod.INSUFFICIENT
+
+
+class TestInheritedIsJudgedOnItsCopy:
+    """A row that SAYS it copied the venue's verdict must HOLD that verdict.
+
+    Before 2026-09-24 an inherited row with any usable capture left the check as
+    INHERITED without its outcome ever being read, so a copy defect — an inverted
+    settler, a correction run against the wrong capture, a later writer that changed
+    `outcome` and left `settle_reason` alone — was invisible (ADR-026 R2a; panel
+    round 1 on #2317). Run against main's script on 2026-09-24, every must-fail case
+    below failed its first assertion because the row classified INHERITED. Both
+    directions are pinned, because a check that only compared one arm would pass a
+    settler stuck on the other.
+    """
+
+    @pytest.mark.parametrize(
+        ("ours", "venue"),
+        [(True, "no"), (False, "yes")],
+        ids=["holds-YES-venue-said-NO", "holds-NO-venue-said-YES"],
+    )
+    def test_an_inherited_row_holding_the_opposite_verdict_fails(self, ours, venue):
+        mod = _mod()
+        rows = [_row("A", ours, settle_reason="venue_determination")]
+        _, report = _evaluate(rows, [_det("A", venue)])
+
+        assert report.state_counts == {mod.INHERITED_MISMATCH: 1}
+        assert report.verdict == mod.FAIL
+        assert report.inherited_mismatches == 1
+        assert report.inherited_rows == 0, "a copy defect is not an excluded inherited row"
+        # It HAS a usable determination; calling it missing names the wrong defect.
+        assert report.missing_rows == 0
+        assert any(mod.INHERITED_MISMATCH in r for r in report.reasons)
+        assert "A:" in report.failure_details[mod.INHERITED_MISMATCH]
+
+    @pytest.mark.parametrize(
+        ("ours", "venue"),
+        [(True, "yes"), (False, "no")],
+        ids=["holds-YES-venue-said-YES", "holds-NO-venue-said-NO"],
+    )
+    def test_control_an_inherited_row_holding_its_verdict_stays_excluded(self, ours, venue):
+        # Must stay green on BOTH arms: without the NO arm, a fix that compared
+        # only `ours is True` would pass this class.
+        mod = _mod()
+        rows = [_row("A", ours, settle_reason="venue_determination")]
+        _, report = _evaluate(rows, [_det("A", venue)])
+
+        assert report.state_counts == {mod.INHERITED: 1}
+        assert report.inherited_rows == 1
+        assert report.inherited_mismatches == 0
+        assert report.missing_rows == 0
+        assert report.verdict == mod.INSUFFICIENT
+
+    def test_an_inherited_row_whose_captures_contradict_fails(self):
+        # "No capture that contradicts it" (R2a). Which verdict did it copy? The
+        # table alone cannot say, so it refuses rather than picking one.
+        mod = _mod()
+        rows = [_row("A", True, settle_reason="venue_determination")]
+        dets = [
+            _det("A", "yes", fetched_at=FRESH),
+            _det("A", "no", fetched_at=FRESH - timedelta(hours=2)),
+        ]
+        _, report = _evaluate(rows, dets)
+
+        assert report.state_counts == {mod.UNSTABLE: 1}
+        assert report.verdict == mod.FAIL
+
+    def test_an_inherited_row_whose_only_verdict_is_unreadable_fails(self):
+        # A usable capture whose result is neither yes nor no cannot have been copied
+        # into a boolean faithfully.
+        mod = _mod()
+        rows = [_row("A", False, settle_reason="venue_determination")]
+        _, report = _evaluate(rows, [_det("A", "void")])
+
+        assert report.state_counts == {mod.UNREADABLE: 1}
+        assert report.verdict == mod.FAIL
+
+    def test_an_inherited_row_with_a_null_outcome_fails(self):
+        mod = _mod()
+        rows = [_row("A", None, settle_reason="venue_determination")]
+        _, report = _evaluate(rows, [_det("A", "yes")])
+
+        assert report.state_counts == {mod.OURS_MISSING: 1}
+        assert report.verdict == mod.FAIL
+
+    def test_one_bad_copy_fails_a_population_that_otherwise_passes(self):
+        # The case that matters in production: thousands of faithful copies and
+        # agreeing derived rows must not dilute one inverted copy into a pass.
+        mod = _mod()
+        rows = [
+            _row("D1", True, prediction_id="d1"),
+            _row("D2", False, prediction_id="d2"),
+            _row("I1", True, prediction_id="i1", settle_reason="venue_determination"),
+            _row("I2", False, prediction_id="i2", settle_reason="venue_determination"),
+            _row("BAD", False, prediction_id="bad", settle_reason="venue_determination"),
+        ]
+        dets = [
+            _det("D1", "yes"),
+            _det("D2", "no"),
+            _det("I1", "yes"),
+            _det("I2", "no"),
+            _det("BAD", "yes"),
+        ]
+        _, report = _evaluate(rows, dets)
+
+        assert report.state_counts == {mod.AGREE: 2, mod.INHERITED: 2, mod.INHERITED_MISMATCH: 1}
+        assert report.verdict == mod.FAIL
+        assert report.compared == 2, "inherited rows, faithful or not, are never compared"
+        assert report.missing_rows == 0
