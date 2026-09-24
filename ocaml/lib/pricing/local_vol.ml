@@ -3,7 +3,8 @@
     Derives the local volatility surface σ_L(K,T) from the implied
     volatility surface using Dupire's formula:
 
-      σ_L²(K,T) = (∂w/∂T) / (1 - k/(2w) · ∂w/∂k + 1/4·(-1/4 - 1/w + k²/w²)·(∂w/∂k)² + 1/2·∂²w/∂k²)
+      σ_L²(K,T) = (∂w/∂T) / ((1 - k/(2w) · ∂w/∂k)²
+                    - 1/4·(1/4 + 1/w)·(∂w/∂k)² + 1/2·∂²w/∂k²)
 
     where w = σ²·T (total variance), k = ln(K/S) (log-moneyness).
 
@@ -17,10 +18,10 @@ open! Core
 
 (** Local volatility at a given (log_moneyness, tte) from SVI params. *)
 let local_vol (params : Vol_surface.params) ~log_moneyness:k ~tte:t =
-  if Float.(t <= 0.001) then None
+  if not (Float.is_finite t && Float.is_finite k) || Float.(t <= 0.001) then None
   else
     let w = Vol_surface.total_variance params k in
-    if Float.(w <= 0.0) then None
+    if not (Float.is_finite w) || Float.(w <= 0.0) then None
     else begin
       (* Partial derivatives of total variance w.r.t. log-moneyness *)
       let dk = 0.001 in
@@ -34,16 +35,20 @@ let local_vol (params : Vol_surface.params) ~log_moneyness:k ~tte:t =
          A proper multi-tenor model (eSSVI) would give exact dw/dT. *)
       let dw_dt = w /. t in
 
-      (* Dupire denominator *)
+      (* Dupire denominator: the density factor g(k) of Gatheral/Jacquier
+         (2014), equation (2.1), is the WHOLE sum term1² + term2 + term3.
+         term1² already contains k²w'²/(4w²), so term2 must not add it
+         again (the pre-2026-09-15 form did, double-counting it). *)
       let term1 = 1.0 -. (k *. dw_dk /. (2.0 *. w)) in
-      let term2 = (dw_dk *. dw_dk /. 4.0) *. (-0.25 -. (1.0 /. w) +. (k *. k /. (w *. w))) in
+      let term2 = -. (dw_dk *. dw_dk /. 4.0) *. (0.25 +. (1.0 /. w)) in
       let term3 = d2w_dk2 /. 2.0 in
       let denom = (term1 *. term1) +. term2 +. term3 in
 
-      if Float.(denom <= 0.0) then None  (* arbitrage — butterfly violation *)
+      if not (Float.is_finite denom) || Float.(denom <= 0.0)
+      then None  (* invalid density or butterfly violation *)
       else begin
         let local_var = dw_dt /. denom in
-        if Float.(local_var <= 0.0) then None
+        if not (Float.is_finite local_var) || Float.(local_var <= 0.0) then None
         else Some (Float.sqrt local_var)
       end
     end
