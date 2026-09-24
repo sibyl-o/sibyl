@@ -174,14 +174,17 @@ let fit_candidate (points : vol_point list) ~(spot : float)
     cannot be made to produce on demand — specifically NaN, which is the one
     input where this function's structure matters.
 
-    The POSITIVE form is the point, and it is what changed. The previous
-    negative form — [if b <= 0.0 || abs rho >= 1.0 || sigma <= 0.0 || ... then
-    None] — is false on NaN in every disjunct, so a NaN-parameter Nelder-Mead
-    result sailed through all three shape constraints AND the threshold, and
-    [not (Float.is_finite relative_rmse)] was the only thing between a diverged
-    optimizer and an accepted surface. Deleting that one disjunct made the gate
-    fail OPEN; measured, it left every test then in [test_surface_math_audit]
-    (thirteen) green.
+    The POSITIVE form is the point, and it is what changed. A negative form —
+    [if b <= 0.0 || abs rho >= 1.0 || sigma <= 0.0 || ... then None] — is false
+    on NaN in every disjunct, so a NaN-parameter Nelder-Mead result sails
+    through all three shape constraints AND the threshold. On main before this
+    PR that is exactly what happened: its gate had NO finiteness disjunct, so
+    NaN parameters and a NaN score were both ACCEPTED (tools/svi_gate_replay.ml
+    replicates that gate as it was). An intermediate revision of THIS PR added
+    [not (Float.is_finite relative_rmse)] to the negative form, and that one
+    disjunct was then the only thing between a diverged optimizer and an
+    accepted surface: deleting it made the gate fail OPEN and left every test
+    then in [test_surface_math_audit] (thirteen) green.
 
     Written as a conjunction of the conditions that must HOLD, the same values
     fail closed by construction: NaN and +inf both fail [<= max_relative_rmse],

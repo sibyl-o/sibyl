@@ -65,15 +65,23 @@ let tte_years_of_expiry (expiry : string) : float option =
     - Inverted IV lies outside the (0, 3] sanity band
 
     Cost: the inversion is ~50-100 iterations of BS pricing per
-    contract; for a 1000-strike SPY chain that's ~3-5ms total. *)
-let effective_iv
+    contract; for a 1000-strike SPY chain that's ~3-5ms total.
+
+    [effective_iv_at] takes the tenor as an argument so a caller that has
+    already read the clock inverts at THAT tenor; [effective_iv] reads it once
+    and delegates. Before 2026-09-24 this function read [tte_years_of_expiry]
+    twice itself (once to refuse an expired contract, once for the inversion),
+    and [usable_contracts] read it a third time, so a call straddling UTC
+    midnight could invert at one tenor and fit at another. *)
+let effective_iv_at
     ~(spot : float)
     ~(rate : float)
+    ~(tte : float)
     (c : Sibyl_ipc.Message.options_chain_contract)
   : float option
   =
   if not (Float.is_finite spot) || Float.(spot <= 0.0)
-     || Option.is_none (tte_years_of_expiry c.expiry)
+     || not (Float.is_finite tte) || Float.(tte <= 0.0)
   then None
   else if Float.(c.iv > 0.0 && c.iv <= 3.0)
   then Some c.iv
@@ -84,27 +92,34 @@ let effective_iv
     if Float.(mid <= 0.0)
     then None
     else (
-      match tte_years_of_expiry c.expiry with
-      | None -> None
-      | Some tte ->
-        let option_type =
-          match String.lowercase c.contract_type with
-          | "call" -> Sibyl_contract.Instrument.Call
-          | "put" -> Sibyl_contract.Instrument.Put
-          | _ -> Sibyl_contract.Instrument.Call  (* defensive default *)
-        in
-        (match
-           Sibyl_pricing.Black_scholes.implied_vol
-             ~spot
-             ~strike:c.strike
-             ~tte
-             ~rate
-             ~option_type
-             ~market_price:mid
-             ()
-         with
-         | Some iv when Float.(iv > 0.0 && iv <= 3.0) -> Some iv
-         | _ -> None)))
+      let option_type =
+        match String.lowercase c.contract_type with
+        | "call" -> Sibyl_contract.Instrument.Call
+        | "put" -> Sibyl_contract.Instrument.Put
+        | _ -> Sibyl_contract.Instrument.Call  (* defensive default *)
+      in
+      match
+        Sibyl_pricing.Black_scholes.implied_vol
+          ~spot
+          ~strike:c.strike
+          ~tte
+          ~rate
+          ~option_type
+          ~market_price:mid
+          ()
+      with
+      | Some iv when Float.(iv > 0.0 && iv <= 3.0) -> Some iv
+      | _ -> None))
+
+let effective_iv
+    ~(spot : float)
+    ~(rate : float)
+    (c : Sibyl_ipc.Message.options_chain_contract)
+  : float option
+  =
+  match tte_years_of_expiry c.expiry with
+  | None -> None
+  | Some tte -> effective_iv_at ~spot ~rate ~tte c
 
 (** The contracts a surface is fitted to and scored against: quoted (bid > 0),
     with an effective IV (published when sane, BS-inverted from mid
@@ -116,9 +131,12 @@ let effective_iv
     when it returned [None] — "unreachable, because [effective_iv] already
     refuses an unparseable expiry". It was reachable: a calibration straddling
     UTC midnight re-reads a contract on its expiry day as expired, and that
-    contract was then fitted and scored at an invented 30 days. One read, no
-    fallback. Shared with [tools/svi_gate_replay.ml], so the replay cannot
-    drift from the construction it replays. *)
+    contract was then fitted and scored at an invented 30 days. One read — the
+    inversion takes the same tenor via [effective_iv_at] — and no fallback.
+    Shared with [tools/svi_gate_replay.ml], so the replay cannot drift from the
+    construction it replays. Stated, not tested: nothing in the suite can make
+    the clock move mid-call, so re-introducing a second read would survive it;
+    the structure (the tenor is a value, not a call) is the guard. *)
 let usable_contracts
     ~(spot : float)
     ~(rate : float)
@@ -131,7 +149,7 @@ let usable_contracts
     else (
       match tte_years_of_expiry c.expiry with
       | None -> None
-      | Some tte -> Option.map (effective_iv ~spot ~rate c) ~f:(fun iv -> c, iv, tte)))
+      | Some tte -> Option.map (effective_iv_at ~spot ~rate ~tte c) ~f:(fun iv -> c, iv, tte)))
 
 let vol_point_of ~(spot : float) (c, iv, tte) : Sibyl_pricing.Vol_surface.vol_point =
   { strike = c.Sibyl_ipc.Message.strike

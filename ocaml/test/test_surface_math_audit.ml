@@ -62,6 +62,11 @@ let test_underflowed_variance_is_not_an_observation () =
     (Svi.is_valid_point (row 1e-200));
   Alcotest.(check bool) "control: w = 1e-200 is tiny but positive" true
     (Svi.is_valid_point (row 1e-100));
+  (* The other side of the same conjunct (round-2 panel, GLM): iv = 1e200 is
+     finite and positive, but w = 1e400 overflows to +inf, which passes
+     [w > 0.0]. Only [is_finite w] refuses it, and nothing tested it. *)
+  Alcotest.(check bool) "w overflowed to +inf: not an observation" false
+    (Svi.is_valid_point (row 1e200));
   let chain = List.init 6 ~f:(fun i -> { (row 1e-200) with strike = 90.0 +. Float.of_int (4 * i) }) in
   Alcotest.(check bool) "an all-underflow chain has no candidate to score" true
     (Option.is_none (Svi.fit_candidate chain ~spot:100.0))
@@ -425,6 +430,21 @@ let test_published_iv_does_not_resurrect_expired_contract () =
     Alcotest.(check bool) "published IV still needs positive known maturity" true
       (Option.is_none (Live.effective_iv ~spot:100.0 ~rate:0.05 c)))
 
+let test_a_carried_tenor_is_validated_where_it_is_used () =
+  (* [effective_iv_at] takes the tenor instead of reading the clock, so the
+     refusal that used to come from [tte_years_of_expiry] must now be its own.
+     A sane published IV is the case that would otherwise return [Some] with
+     no maturity check at all. The positive tenor is the control. *)
+  let expiry = Date.to_string (Date.add_days (today ()) 30) in
+  let c = contract ~occ_symbol:"CARRIED" ~strike:100.0 ~expiry ~iv:0.25 in
+  List.iter [ 0.0; -0.1; Float.nan; Float.infinity ] ~f:(fun tte ->
+    Alcotest.(check bool)
+      (Printf.sprintf "tte = %g is refused even with a published IV" tte)
+      true
+      (Option.is_none (Live.effective_iv_at ~spot:100.0 ~rate:0.05 ~tte c)));
+  Alcotest.(check (option (float 0.0))) "control: a positive tenor returns the published IV"
+    (Some 0.25) (Live.effective_iv_at ~spot:100.0 ~rate:0.05 ~tte:0.1 c)
+
 let () =
   Alcotest.run "surface math audit"
     [ "regressions",
@@ -448,4 +468,6 @@ let () =
       ; Alcotest.test_case "unquoted contract neither fitted nor scored" `Quick
           test_an_unquoted_contract_is_neither_fitted_nor_scored
       ; Alcotest.test_case "expired published IV" `Quick test_published_iv_does_not_resurrect_expired_contract
+      ; Alcotest.test_case "carried tenor validated where used" `Quick
+          test_a_carried_tenor_is_validated_where_it_is_used
       ] ]
