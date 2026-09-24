@@ -218,6 +218,63 @@ def test_declining_the_yes_leg_cannot_improve_the_score(priced, expected_brier):
     assert r.n_observations == 3
 
 
+@pytest.mark.parametrize(
+    ("declined", "yes_leg"),
+    [("B67.5", "T70"), ("T70", "T70")],
+    ids=["declines-a-NO-leg", "declines-the-YES-leg"],
+)
+def test_an_omitted_leg_scores_exactly_as_the_forecast_the_pass_implies(declined, yes_leg):
+    """The invariant, not "declining never raises a realized score". Declining a leg and
+    renormalising the rest is scored EXACTLY as pricing that leg at 0 outright — a NO
+    leg declined that way can raise the realized score, but no more than the explicit
+    forecast of 0 would (round 3 panel: OpenAI, DeepSeek)."""
+    full = {"B67.5": 0.1, "B69.5": 0.2, "T70": 0.7}
+    kept = {leg: p for leg, p in full.items() if leg != declined}
+    total = sum(kept.values())
+    renormalised = {leg: p / total for leg, p in kept.items()}
+    explicit = {**renormalised, declined: 0.0}
+
+    def ic(priced):
+        db = _FakeDB(
+            cohort=[_row(f"KXHIGHNY-26SEP22-{leg}", p) for leg, p in priced.items()],
+            captures=_ladder(f"KXHIGHNY-26SEP22-{yes_leg}"),
+        )
+        return _score(db).ic
+
+    assert ic(renormalised) == pytest.approx(ic(explicit))
+
+
+def test_a_pass_summing_to_exactly_one_is_not_over_committed():
+    """1.0 is the boundary, not a violation: the rest cell is 0 and nothing is counted."""
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.5), _row("KXHIGHNY-26SEP22-B69.5", 0.5)],
+        captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
+    )
+    r = _score(db)
+    assert r.n_observations == 3
+    assert "incoherent_passes=0" in r.notes
+
+
+def test_a_leg_priced_only_after_the_cutoff_is_still_a_leg_of_its_event():
+    """priced_legs records every leg the cohort EVER priced for the event. A leg priced
+    only in a post-cutoff pass, with no capture yet, keeps the event undecided —
+    conservative, and documented, so pinned (round 3 panel: GLM)."""
+    late = datetime(2026, 9, 22, 18, 0, tzinfo=UTC)
+    legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    db = _FakeDB(
+        cohort=[
+            _row(legs[0], 0.2),
+            _row(legs[1], 0.8),
+            _row("KXHIGHNY-26SEP22-T70", 0.0, at=late),
+        ],
+        captures=_ladder(legs[1], legs=legs),
+    )
+    r = _score(db)
+    assert r.ic is None
+    assert "event_undecided=2" in r.notes
+    assert "after_forecast_cutoff=1" in r.notes
+
+
 def test_two_unpriced_legs_are_one_cell_labelled_by_the_yes_among_them():
     """A 4-leg ladder priced on two legs: the merged cell carries 1 - 0.5 and is YES
     because T70 (unpriced) is the event's YES. Proper for the coarsened ladder; the
@@ -684,5 +741,9 @@ def test_only_the_baseline_is_scored(monkeypatch, spec, scored):
     else:
         assert r.ic is None
         assert r.n_observations == 0
-        assert r.notes.startswith("not scored: a weather challenger has no executable form")
+        assert r.n_tickers == 0
+        assert r.notes == (
+            "not scored: a weather challenger has no executable form yet (RSI PR-4); "
+            "the only predictions available are the incumbent's"
+        )
         assert db.calls == [], "an unscored challenger must not read the ledger"

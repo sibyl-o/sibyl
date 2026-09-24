@@ -46,13 +46,19 @@ WHAT IS SCORED, and why each filter is there:
   incomplete ones 0.8245 (2026-09-24 20:15Z) — so the pass's own probability for the
   legs it did not record is ``1 - sum(priced)``. They are scored as one row at that
   mass, YES exactly when the event's YES is among them (:func:`_rest_of_ladder`).
-  Declining the YES leg is then charged: renormalising the priced legs to 1 leaves
-  the cell at 0 and pays the full penalty; not renormalising scores exactly as
-  pricing the leg would (one unpriced leg — the common case — is exact). Residual,
-  stated: with two or more unpriced legs the merged cell forgives errors BETWEEN
-  them, which only a pricer that omits can use; no rule is both proper and
-  omission-proof once the pricer can omit. Each round reports
-  ``incomplete_pass_events`` (= cells), ``unpriced_legs`` and ``incoherent_passes``.
+  The invariant: with one unpriced leg — the common case — an omitted leg is scored
+  EXACTLY as the forecast the pass implies for it, so omitting a leg is never scored
+  better than pricing it at that probability outright. That is not "declining never
+  raises a realized score": declining a leg and renormalising the rest scores as a
+  forecast of 0 on that leg, which a realization can favour exactly as it would
+  favour pricing 0 explicitly (round 3 panel: OpenAI, DeepSeek). Under a proper score
+  that sharper forecast has no expected edge unless it is right. Declining the YES
+  leg that way pays the full penalty. Residual, stated: with two or more unpriced
+  legs the merged cell forgives errors BETWEEN them and weighs them as one row —
+  which only a pricer that omits can use; no rule is both proper and omission-proof
+  once the pricer can omit. Each round reports ``incomplete_pass_events`` (= cells),
+  ``unpriced_legs`` (their difference is the legs merged away) and
+  ``incoherent_passes``.
   A challenger cannot choose rows — every challenger is scored on the same cohort
   rows (see "not challenger-specific"); under RSI PR-4 a challenger transforms those
   rows, and a transform that returns an invalid probability must fail its round,
@@ -392,14 +398,15 @@ def _rest_of_ladder(
     A daily-high ladder is a partition, so the pass's own probability for the legs it
     did not record is ``1 - sum(priced)`` — never negative on production (no pass since
     the epoch sums above 1.0000; measured 2026-09-24 20:15Z). The cell is YES exactly
-    when the event's one YES leg is among them. So declining the YES leg is charged:
-    a pass that renormalises its priced legs to 1 leaves the cell 0 and pays the full
-    penalty, and one that does not scores exactly as if it had priced the leg (the
-    single-leg case, which is most of them, is exact). With two or more unpriced legs
-    the cell is proper for the COARSENED ladder but forgives errors between the merged
-    legs — the residual an omitting PRICER could use, and the reason
-    ``unpriced_legs - incomplete_pass_events`` is reported. No rule is both proper and
-    omission-proof once a pricer can omit; see the module docstring.
+    when the event's one YES leg is among them. With one unpriced leg this scores the
+    omission exactly as the forecast the pass implies for it: never better than
+    pricing that probability outright (a pass that renormalises its priced legs to 1
+    implies 0, and is scored as 0 — the full penalty when that leg was the YES). With
+    two or more the cell is proper for the COARSENED ladder but forgives errors
+    between the merged legs — the residual an omitting PRICER could use, and why both
+    ``incomplete_pass_events`` and ``unpriced_legs`` are reported (their difference is
+    the legs merged away). No rule is both proper and omission-proof once a pricer can
+    omit; see the module docstring.
     """
     priced_mass = sum(float(r["predicted_prob"]) for r in rows)
     if priced_mass > 1.0:
