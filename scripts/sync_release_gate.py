@@ -15,6 +15,22 @@ Design spec: docs/superpowers/specs/2026-08-01-gh-projects-dev-dashboard-design.
 beats PASS; an empty criteria list (a rung with no scorecard implemented yet,
 per spec §6) aggregates to PENDING.
 
+Since #2318 the board status is also capped by the scorecard itself:
+
+* its VERDICT line is a ceiling (READY → PASS, INCOMPLETE → SKIP, NOT READY →
+  FAIL), and a missing VERDICT line (truncated or crashed output) caps at SKIP;
+* a row-like line inside the criteria table that does not parse caps at SKIP
+  and is named on the board, so a label or status nobody anticipated fails
+  loud instead of vanishing;
+* only the rows the scorecard itself counts are aggregated: a per-domain
+  ADR-026 R row (`R1/weather`) is an input to its `ANCHOR` row, and a `VOID`
+  M-row is listed but is neither a pass nor a fail (the VERDICT ceiling carries
+  what it means for the rung).
+
+All three are enforced by appending synthetic counted rows (`UNPARSED`,
+`VERDICT`), so one aggregation rule covers everything and the board detail
+shows why it is capped.
+
 Exit codes:
   0 — synced (or --dry-run completed)
   1 — gh command failed
@@ -38,11 +54,25 @@ import _gh_project_lib as gh_lib  # noqa: E402
 # Criterion labels are NOT all `M<n>`. The v1.1 scorecard's M7 check
 # (verify_release_criteria.sh::check_m7) delegates to check_c8/check_c10/
 # check_c11, which `record` their rows under their ORIGINAL C-labels — so real
-# `--v11` output is `M1 M2 M3 M4 M5 M6 C8 C10 C11 M8 M9` (11 rows, no literal
-# `M7` row). An `M\d+`-only regex silently dropped C8/C10/C11, which could
-# report a dashboard PASS while the script itself exited NOT READY on a C-row
-# FAIL. Accept any uppercase-letter-prefixed criterion label.
-_ROW_RE = re.compile(r"^([A-Z]+\d+)\s+(PASS|FAIL|WARN|SKIP)\s+(.*)$")
+# `--v11` output has `C8 C10 C11` rows and no literal `M7` row. An `M\d+`-only
+# regex silently dropped C8/C10/C11, which could report a dashboard PASS while
+# the script itself exited NOT READY on a C-row FAIL. Since #2318 the table
+# also carries per-domain rows (`R1/weather`, `R2d/weather`, `M5/mlb` — the
+# scorecard lower-cases a domain to [a-z0-9_]), an `ANCHOR` row, and the
+# statuses VOID and NOT INSTRUMENTED. A line the regex still misses is not
+# dropped silently any more: see scan_scorecard.
+_ROW_RE = re.compile(
+    r"^([A-Z][A-Za-z0-9]*(?:/[a-z0-9_]+)?)\s+(PASS|FAIL|WARN|SKIP|VOID|NOT INSTRUMENTED)\s+(.*)$"
+)
+
+# The table sits between two rule lines; inside it, besides rows, the script
+# prints only blank lines and `▸ ` section headers.
+_RULE_RE = re.compile(r"^─{10,}$")
+_SECTION_PREFIX = "▸ "
+_VERDICT_RE = re.compile(r"^VERDICT:\s+(NOT READY|INCOMPLETE|READY)\b")
+
+# The most the board may say for each scorecard verdict.
+_VERDICT_CEILING = {"READY": "PASS", "INCOMPLETE": "SKIP", "NOT READY": "FAIL"}
 
 _STATUS_PRIORITY = ["FAIL", "WARN", "SKIP", "PASS"]
 
@@ -53,16 +83,46 @@ class CriterionResult:
     status: str
     detail: str
 
+    @property
+    def counted(self) -> bool:
+        """Mirrors verify_release_criteria.sh::print_scorecard's tally.
+
+        A per-domain R row (a ``/`` in the gate) is an input to the ANCHOR row,
+        and a VOID row is an M-tally entry: neither is aggregated on its own.
+        """
+        return "/" not in self.gate and self.status != "VOID"
+
+
+@dataclass
+class Scorecard:
+    rows: list[CriterionResult]
+    verdict: str | None  # READY / INCOMPLETE / NOT READY, or None if absent
+    verdict_line: str | None
+    unparsed: list[str]  # row-like table lines that did not parse
+
+
+def _table_bounds(lines: list[str]) -> tuple[int, int] | None:
+    rules = [i for i, line in enumerate(lines) if _RULE_RE.match(line.strip())]
+    if len(rules) < 2:
+        return None
+    return rules[0] + 1, rules[1]
+
 
 def parse_criteria_output(text: str) -> list[CriterionResult]:
     """Parse scripts/verify_release_criteria.sh's fixed-width table rows.
 
-    Row format (scripts/verify_release_criteria.sh:726):
-    ``printf '%-4s %-5s %s\\n' "$gate" "$status" "$detail"``. Lines that don't
-    match (blank lines, the trailing VERDICT line) are silently skipped.
+    Row format (verify_release_criteria.sh::print_scorecard): ``gate status
+    detail``, columns padded to the widest gate and status. Rows are read from
+    between the two rule lines when both are present, otherwise from the whole
+    text; lines that don't match (blank lines, section headers, the VERDICT
+    line) are skipped here — scan_scorecard reports the ones that should have.
     """
+    lines = text.splitlines()
+    bounds = _table_bounds(lines)
+    if bounds is not None:
+        lines = lines[bounds[0] : bounds[1]]
     results = []
-    for line in text.splitlines():
+    for line in lines:
         match = _ROW_RE.match(line)
         if match:
             gate, status, detail = match.groups()
@@ -70,19 +130,70 @@ def parse_criteria_output(text: str) -> list[CriterionResult]:
     return results
 
 
+def scan_scorecard(text: str) -> Scorecard:
+    """Rows, plus the two things a row list alone hides: the scorecard's own
+    VERDICT, and any line inside the table that looks like a row but did not
+    parse (an unanticipated label or status must fail loud, not vanish)."""
+    lines = text.splitlines()
+    unparsed = []
+    bounds = _table_bounds(lines)
+    if bounds is not None:
+        for line in lines[bounds[0] : bounds[1]]:
+            if not line.strip() or line.startswith(_SECTION_PREFIX) or _ROW_RE.match(line):
+                continue
+            unparsed.append(line.strip())
+    verdict = verdict_line = None
+    for line in lines:
+        match = _VERDICT_RE.match(line)
+        if match:
+            verdict, verdict_line = match.group(1), line.strip()
+    return Scorecard(parse_criteria_output(text), verdict, verdict_line, unparsed)
+
+
+def board_rows(card: Scorecard) -> list[CriterionResult]:
+    """The rows the board shows and aggregates: the scorecard's rows, then a
+    SKIP row per unparsed line, then the VERDICT ceiling as a counted row."""
+    extra = [
+        CriterionResult(
+            "UNPARSED",
+            "SKIP",
+            f"row-like table line did not parse (unknown label or status?): {line}",
+        )
+        for line in card.unparsed
+    ]
+    if card.verdict is None:
+        extra.append(
+            CriterionResult(
+                "VERDICT",
+                "SKIP",
+                "no VERDICT line — the scorecard was truncated or crashed, so the board "
+                "can be no greener than SKIP",
+            )
+        )
+    else:
+        extra.append(
+            CriterionResult("VERDICT", _VERDICT_CEILING[card.verdict], card.verdict_line or "")
+        )
+    return card.rows + extra
+
+
 def aggregate_gate_status(results: list[CriterionResult]) -> str:
     """Roll per-criterion statuses into one rung-level status.
 
-    FAIL > WARN > SKIP > PASS; empty input means no scorecard exists yet
-    for this rung (spec §6) — that's PENDING, not PASS.
+    FAIL > WARN > SKIP > PASS over the counted rows; a NOT INSTRUMENTED status
+    on a counted row reads as FAIL. Empty input means no scorecard exists yet
+    for this rung (spec §6) — that's PENDING, not PASS. Rows but none counted
+    is SKIP: nothing verified is never a vacuous PASS.
     """
     if not results:
         return "PENDING"
-    statuses = {r.status for r in results}
+    statuses = {
+        "FAIL" if r.status == "NOT INSTRUMENTED" else r.status for r in results if r.counted
+    }
     for candidate in _STATUS_PRIORITY:
         if candidate in statuses:
             return candidate
-    return "PENDING"
+    return "SKIP"
 
 
 class RungNotFoundError(RuntimeError):
@@ -114,6 +225,9 @@ def _fit_text_field(results: list[CriterionResult], detail_lines: str) -> str:
        one `PASS: M3, C8, ...` line. A passing criterion's detail text is the
        least decision-relevant content on the board, and the collapsed line
        still names every gate that passed, so nothing disappears silently.
+       Counted rows come first (the VERDICT ceiling row ahead of them all),
+       then the uncounted ones — per-domain R rows and VOID M-rows — so a
+       truncation in step 3 eats those before any row the board aggregates.
     3. Still over cap → hard byte-truncate with an explicit marker.
 
     The issue COMMENT always carries the full untruncated table, so no
@@ -122,10 +236,19 @@ def _fit_text_field(results: list[CriterionResult], detail_lines: str) -> str:
     if len(detail_lines.encode()) <= _TEXT_FIELD_MAX_BYTES:
         return detail_lines
 
-    kept = [f"{r.gate}  {r.status}  {r.detail}" for r in results if r.status != "PASS"]
-    passed = [r.gate for r in results if r.status == "PASS"]
+    def line(r: CriterionResult) -> str:
+        return f"{r.gate}  {r.status}  {r.detail}"
+
+    counted = sorted((r for r in results if r.counted), key=lambda r: r.gate != "VERDICT")
+    kept = [line(r) for r in counted if r.status != "PASS"]
+    passed = [r.gate for r in counted if r.status == "PASS"]
     if passed:
         kept.append(f"PASS: {', '.join(passed)}")
+    uncounted = [r for r in results if not r.counted]
+    kept += [line(r) for r in uncounted if r.status != "PASS"]
+    uncounted_passed = [r.gate for r in uncounted if r.status == "PASS"]
+    if uncounted_passed:
+        kept.append(f"PASS (uncounted): {', '.join(uncounted_passed)}")
     collapsed = "\n".join(kept)
     if len(collapsed.encode()) <= _TEXT_FIELD_MAX_BYTES:
         return collapsed
@@ -252,8 +375,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     text = sys.stdin.read()
-    results = parse_criteria_output(text)
-    if not results:
+    card = scan_scorecard(text)
+    if card.rows:
+        results = board_rows(card)
+    else:
         # Reaching main() at all means this rung HAS a scorecard (only v1.1
         # is ever invoked today) — so zero parsed rows means the sync itself
         # failed, not "no scorecard yet" (that's aggregate_gate_status([])'s
@@ -261,6 +386,9 @@ def main(argv: list[str] | None = None) -> int:
         # Spec §4 failure mode: never let a broken sync look like a stale
         # PASS/FAIL — report SKIP with a diagnostic instead.
         results = [CriterionResult("SYNC", "SKIP", _EMPTY_PARSE_DETAIL)]
+        results += [r for r in board_rows(card) if r.gate == "UNPARSED"]
+    for line in card.unparsed:
+        print(f"WARNING: row-like table line did not parse: {line}", file=sys.stderr)
 
     try:
         status = sync_gate_status(

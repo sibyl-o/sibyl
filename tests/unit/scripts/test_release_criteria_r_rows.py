@@ -1,0 +1,908 @@
+"""ADR-026 R1–R4 rows on the v1.1 scorecard (#2318).
+
+The 2026-09-17 amendment demoted M1–M9 to consequences: v1.1 needs R1–R4 on at
+least one domain, every other domain is reported NOT INSTRUMENTED, and an
+M-criterion bound to an unanchored domain is VOID — not a failure, not a pass.
+The 2026-09-24 adjudication of the READY rule (ADR-026 Decision: "ships when,
+and only when, all nine M-criteria below pass", never struck) makes a VOID
+M-row hold the verdict at NOT READY.
+
+These tests drive the SHIPPED shell. End-to-end cases run the whole scorecard
+with fake `ssh`/`gh`/`uv` on PATH, fed VERBATIM production captures. The
+classification matrix sources the script (its `main` is guarded) and calls the
+real functions, because three branches — ANCHOR PASS, READY, and a VOID
+verdict on an anchored domain — are unreachable end-to-end while R3/R4 have no
+instrument anywhere.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_REPO = Path(__file__).resolve().parents[3]
+_SCRIPT = _REPO / "scripts" / "verify_release_criteria.sh"
+_R2_SQL = "docs/adr/026-r2-weather.sql"
+_DOMAINS = ["weather", "nfl", "crypto", "economics", "mlb", "nhl", "equities", "futures", "options"]
+
+# CAPTURED VERBATIM from production on 2026-09-24T22:25:32Z, read-only: the
+# R1 probe's output (gmk's scripts/check_determination_agreement.py, PGOPTIONS
+# default_transaction_read_only=on) and docs/adr/026-r2-weather.sql's CSV
+# (psql in sibyl-db-1 after SET default_transaction_read_only = on).
+PROD_R1 = """\
+{"expected_rows": 4096, "state_counts": {"inherited_from_venue": 2018, "agree": 2017, "mismatch": 61}, "capture_age_hours": 7.4400218038888895, "capture_age_unmeasurable": false, "domain": "weather"}
+{"expected_rows": 448, "state_counts": {"missing:no_capture": 448}, "capture_age_hours": null, "capture_age_unmeasurable": false, "domain": "nfl"}
+{"expected_rows": 85832, "state_counts": {"missing:no_capture": 85832}, "capture_age_hours": null, "capture_age_unmeasurable": false, "domain": "crypto"}
+{"expected_rows": 118, "state_counts": {"missing:no_capture": 118}, "capture_age_hours": null, "capture_age_unmeasurable": false, "domain": "economics"}
+{"expected_rows": 0, "state_counts": {}, "capture_age_hours": null, "capture_age_unmeasurable": false, "domain": "mlb"}
+{"expected_rows": 0, "state_counts": {}, "capture_age_hours": null, "capture_age_unmeasurable": false, "domain": "nhl"}
+{"expected_rows": 0, "state_counts": {}, "capture_age_hours": null, "capture_age_unmeasurable": false, "domain": "equities"}
+{"expected_rows": 0, "state_counts": {}, "capture_age_hours": null, "capture_age_unmeasurable": false, "domain": "futures"}
+{"expected_rows": 0, "state_counts": {}, "capture_age_hours": null, "capture_age_unmeasurable": false, "domain": "options"}
+"""
+
+PROD_R2 = """\
+look_utc,window_start_utc
+2026-09-24 22:25:35.248696,2026-08-25 22:25:35.248696
+c,fully_settled_events,settle_dates
+floor,155,22
+c,inherited_rows,of_which_quarantined,unverifiable,contradicted,unreadable,null_outcome,copy_mismatch
+R2a,2018,0,0,0,0,0,0
+c,population,our_yes,venue_yes,events,with_quarantined_rung
+R2b,all inherited,1,1,16,0
+R2b,some derived,1,1,133,0
+R2b,some derived,2,1,4,0
+R2b,some derived,3,1,2,0
+c,derived_rows,no_usable_capture,contradicted,unreadable,null_outcome,compared,mismatched
+R2c,2078,0,0,0,0,2078,61
+c,events_with_venue_scalar,equal_at_whole_units,no_realized_value,ambiguous
+R2d,5,1,0,0
+"""
+
+_PROD_R2B = [
+    ("all inherited", 1, 1, 16, 0),
+    ("some derived", 1, 1, 133, 0),
+    ("some derived", 2, 1, 4, 0),
+    ("some derived", 3, 1, 2, 0),
+]
+_CLEAN_R2B = [("all inherited", 1, 1, 16, 0), ("some derived", 1, 1, 139, 0)]
+
+
+def _r2_csv(
+    *,
+    events: int = 155,
+    dates: int = 22,
+    r2a: dict | None = None,
+    r2b: list | None = None,
+    r2c: dict | None = None,
+    r2d: tuple = (5, 1, 0, 0),
+) -> str:
+    """The committed SQL's CSV shape, with chosen numbers. Defaults are the
+    production capture's; test_the_csv_builder_models_the_production_capture
+    holds the two together, so the builder cannot drift from the source."""
+    a = {
+        "inherited_rows": 2018,
+        "of_which_quarantined": 0,
+        "unverifiable": 0,
+        "contradicted": 0,
+        "unreadable": 0,
+        "null_outcome": 0,
+        "copy_mismatch": 0,
+    } | (r2a or {})
+    c = {
+        "derived_rows": 2078,
+        "no_usable_capture": 0,
+        "contradicted": 0,
+        "unreadable": 0,
+        "null_outcome": 0,
+        "compared": 2078,
+        "mismatched": 61,
+    } | (r2c or {})
+    lines = [
+        "look_utc,window_start_utc",
+        "2026-09-24 22:25:35.248696,2026-08-25 22:25:35.248696",
+        "c,fully_settled_events,settle_dates",
+        f"floor,{events},{dates}",
+        "c," + ",".join(a),
+        "R2a," + ",".join(str(v) for v in a.values()),
+        "c,population,our_yes,venue_yes,events,with_quarantined_rung",
+        *[f"R2b,{p},{o},{v},{n},{q}" for p, o, v, n, q in (_PROD_R2B if r2b is None else r2b)],
+        "c," + ",".join(c),
+        "R2c," + ",".join(str(v) for v in c.values()),
+        "c,events_with_venue_scalar,equal_at_whole_units,no_realized_value,ambiguous",
+        "R2d," + ",".join(str(v) for v in r2d),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _clean_r2(**overrides) -> str:
+    """An R2 that passes: the production population with the stranded rows fixed."""
+    r2c = {"mismatched": 0} | overrides.pop("r2c", {})
+    return _r2_csv(**({"r2b": _CLEAN_R2B, "r2c": r2c} | overrides))
+
+
+# CAPTURED VERBATIM: GET /api/portal/measurement-health on gmk, 2026-09-24T22:38:32Z.
+PROD_MH = (
+    _REPO / "tests/unit/scripts/fixtures/measurement_health_live_2026-09-24.json"
+).read_text()
+
+
+def _stub_bin(
+    tmp_path: Path,
+    *,
+    r1: str = PROD_R1,
+    r2: str = PROD_R2,
+    r2_rc: int = 0,
+    r2_err: str = "",
+    mh: str = PROD_MH,
+) -> Path:
+    """Fake ssh (answers the R1 probe, the R2 query and measurement-health,
+    records argv + stdin), and fake gh/uv that fail fast so the run is hermetic."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "r1.out").write_text(r1)
+    (tmp_path / "r2.out").write_text(r2)
+    (tmp_path / "r2.err").write_text(r2_err)
+    (tmp_path / "mh.out").write_text(mh)
+    t = str(tmp_path)
+    ssh = bindir / "ssh"
+    ssh.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> "{t}/ssh_calls.log"\n'
+        'case "$*" in\n'
+        f'  *sibyl-db-1*) cat > "{t}/r2.stdin"; cat "{t}/r2.out"; cat "{t}/r2.err" >&2; exit {r2_rc} ;;\n'
+        f'  *r1-coverage*) cat > "{t}/r1.stdin"; cat "{t}/r1.out"; exit 0 ;;\n'
+        f'  *measurement-health*) cat "{t}/mh.out"; exit 0 ;;\n'
+        "esac\n"
+        "exit 0\n"
+    )
+    for name in ("gh", "uv"):
+        (bindir / name).write_text("#!/usr/bin/env bash\nexit 1\n")
+    for f in bindir.iterdir():
+        f.chmod(0o755)
+    return bindir
+
+
+def _env(bindir: Path) -> dict:
+    env = dict(os.environ)
+    env["PATH"] = f"{bindir}:{env['PATH']}"
+    return env
+
+
+_ROW = re.compile(r"^(\S+)\s+(NOT INSTRUMENTED|PASS|FAIL|WARN|SKIP|VOID)\s+(.*)$")
+
+
+def _rows(stdout: str) -> dict[str, tuple[str, str]]:
+    rules = [i for i, line in enumerate(stdout.splitlines()) if line.startswith("────")]
+    assert len(rules) >= 2, stdout
+    table = stdout.splitlines()[rules[0] + 1 : rules[1]]
+    rows = {}
+    for line in table:
+        if line.startswith("▸ ") or not line.strip():
+            continue
+        m = _ROW.match(line)
+        assert m, f"unparseable table line: {line!r}"
+        rows[m.group(1)] = (m.group(2), m.group(3))
+    return rows
+
+
+def _full(tmp_path: Path, *args: str, **stub) -> tuple[subprocess.CompletedProcess, dict]:
+    proc = subprocess.run(
+        ["bash", str(_SCRIPT), "--v11", "--remote", "fakehost", *args],
+        capture_output=True,
+        text=True,
+        env=_env(_stub_bin(tmp_path, **stub)),
+        cwd=str(_REPO),
+        timeout=180,
+    )
+    return proc, _rows(proc.stdout)
+
+
+def _sourced(tmp_path: Path, snippet: str, **stub) -> str:
+    """Source the scorecard (main does not run) and execute `snippet`."""
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$0" --v11 --remote fakehost\n' + snippet, str(_SCRIPT)],
+        capture_output=True,
+        text=True,
+        env=_env(_stub_bin(tmp_path, **stub)),
+        cwd=str(_REPO),
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout
+
+
+def _r(tmp_path: Path, crit: str, domain: str, snippet: str, **stub) -> tuple[str, str]:
+    out = _sourced(
+        tmp_path,
+        snippet + f'\nprintf "%s\\t%s\\n" "$(r_get {crit} {domain})" "$(r_detail {crit} {domain})"',
+        **stub,
+    )
+    status, detail = out.rstrip("\n").split("\t", 1)
+    return status, detail
+
+
+# --------------------------------------------------------------------------
+# End to end, on the production capture
+# --------------------------------------------------------------------------
+
+
+def test_the_csv_builder_models_the_production_capture() -> None:
+    assert _r2_csv() == PROD_R2
+
+
+def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
+    """Weather: R1 PASS, R2 FAIL on R2b + R2c (the #2325 stranded rows), R2d
+    voids CRPS, R3/R4 NOT INSTRUMENTED. Nothing anchors, so ANCHOR FAILs."""
+    proc, rows = _full(tmp_path)
+    assert rows["R1/weather"][0] == "PASS", rows["R1/weather"]
+    assert "4096/4096" in rows["R1/weather"][1]
+    status, detail = rows["R2/weather"]
+    assert status == "FAIL"
+    assert "R2b FAIL: 6/155" in detail and "6 with >1 YES" in detail
+    assert "R2c FAIL: 61 mismatched of 2078" in detail
+    assert "R2a pass" in detail and "155 fully settled events on 22 settle dates" in detail
+    assert "look 2026-09-24 22:25:35Z" in detail
+    assert rows["R2d/weather"][0] == "VOID" and "4 of 5" in rows["R2d/weather"][1]
+    for d in _DOMAINS:
+        assert rows[f"R3/{d}"][0] == "NOT INSTRUMENTED"
+        assert rows[f"R4/{d}"][0] == "NOT INSTRUMENTED"
+        if d != "weather":
+            assert rows[f"R1/{d}"][0] == "NOT INSTRUMENTED", d
+            assert rows[f"R2/{d}"][0] == "NOT INSTRUMENTED", d
+    assert rows["ANCHOR"][0] == "FAIL"
+    assert "weather: R2 FAIL, R3 NOT INSTRUMENTED, R4 NOT INSTRUMENTED" in rows["ANCHOR"][1]
+    assert proc.returncode == 1
+    assert "VERDICT: NOT READY" in proc.stdout
+
+
+def test_domain_bound_m_rows_read_void_and_keep_their_measurement(tmp_path: Path) -> None:
+    proc, rows = _full(tmp_path)
+    for m, dom in (("M1", "options"), ("M2", "options"), ("M4", "mlb")):
+        status, detail = rows[m]
+        assert status == "VOID", (m, rows[m])
+        assert f"bound to {dom}, which is not anchored" in detail
+        assert "Diagnostic only, not a verdict: " in detail
+    # M5 is evaluated over the anchored domains only: with none, VOID.
+    assert rows["M5"][0] == "VOID" and "no anchored domain" in rows["M5"][1]
+    assert "Diagnostic only, not a verdict: FAIL — all-domain headline status=fail" in rows["M5"][1]
+    # ...and every domain the report names is LISTED, never gating.
+    assert rows["M5/mlb"] == (
+        "VOID",
+        "measured fail — not gating: mlb is not anchored (R1–R4 NOT INSTRUMENTED)",
+    )
+    assert rows["M5/weather"][0] == "VOID" and rows["M5/weather"][1].startswith("measured warn")
+    # M3 is four code greps, domain-unbound: it gates normally, PASS today.
+    assert rows["M3"][0] == "PASS", rows["M3"]
+    # Release hygiene binds no domain: never VOID.
+    for m in ("M3", "M6", "C8", "C10", "C11", "M8", "M9"):
+        assert rows[m][0] != "VOID", (m, rows[m])
+    verdict = next(line for line in proc.stdout.splitlines() if line.startswith("VERDICT:"))
+    for m in (
+        "M1 VOID: options not anchored",
+        "M2 VOID: options not anchored",
+        "M4 VOID: mlb not anchored",
+        "M5 VOID: no anchored domain",
+    ):
+        assert m in verdict
+    assert "4 M-criteria VOID" in verdict
+    assert "REMEDY: " in proc.stdout and "ADR-026 amendment" in proc.stdout
+    # The M tally counts M-rows, not the per-domain M5/<d> rows.
+    assert re.search(r"^M: \d+ PASS · \d+ WARN · \d+ FAIL · \d+ SKIP · 4 VOID", proc.stdout, re.M)
+
+
+def test_m5_asks_for_a_long_enough_timeout(tmp_path: Path) -> None:
+    """The endpoint takes ~4–5 s; the old 5 s limit made M5 a coin-flip SKIP."""
+    _full(tmp_path)
+    call = next(
+        c
+        for c in (tmp_path / "ssh_calls.log").read_text().splitlines()
+        if "measurement-health" in c
+    )
+    assert "curl -fsS -m 60 " in call
+
+
+def test_r2_runs_the_committed_sql_byte_for_byte_and_read_only(tmp_path: Path) -> None:
+    _full(tmp_path)
+    committed = subprocess.run(
+        ["git", "show", f"HEAD:{_R2_SQL}"], capture_output=True, cwd=str(_REPO), check=True
+    ).stdout
+    assert (tmp_path / "r2.stdin").read_bytes() == committed
+    call = next(
+        c for c in (tmp_path / "ssh_calls.log").read_text().splitlines() if "sibyl-db-1" in c
+    )
+    assert "SET default_transaction_read_only = on" in call
+    assert "ON_ERROR_STOP=1" in call and "--csv" in call
+
+
+def test_r1_probe_is_read_only_and_asks_for_every_domain(tmp_path: Path) -> None:
+    _full(tmp_path)
+    probe = (tmp_path / "r1.stdin").read_text()
+    assert "PGOPTIONS='-c default_transaction_read_only=on'" in probe
+    assert "check_determination_agreement.py" in probe
+    call = next(
+        c for c in (tmp_path / "ssh_calls.log").read_text().splitlines() if "r1-coverage" in c
+    )
+    assert call.split()[-len(_DOMAINS) :] == _DOMAINS
+    assert " 720 " in call
+
+
+def test_no_remote_skips_r1_r2_but_r3_r4_still_hold_anchor_red(tmp_path: Path) -> None:
+    """Offline, R1/R2 cannot be verified — but R3/R4 have no instrument anywhere,
+    so no domain could anchor: ANCHOR is a verified FAIL, not a SKIP."""
+    proc, rows = _full(tmp_path, "--no-remote")
+    assert rows["R1/weather"][0] == "SKIP"
+    assert rows["R2/weather"][0] == "SKIP"
+    assert rows["ANCHOR"][0] == "FAIL"
+    # With no anchored domain M5 is VOID offline too, like M1/M2/M4.
+    assert rows["M5"][0] == "VOID" and "skipped (--no-remote)" in rows["M5"][1]
+    for m in ("M1", "M2", "M4"):
+        assert rows[m][0] == "VOID", (m, rows[m])
+    assert proc.returncode == 1
+    assert not (tmp_path / "ssh_calls.log").exists()
+
+
+def test_no_remote_with_an_anchored_domain_m5_is_skip(tmp_path: Path) -> None:
+    out = _sourced(
+        tmp_path,
+        "USE_REMOTE=0; ANCHORED=(weather); check_m5\n"
+        'printf "%s\\t%s\\n" "${STATUSES[0]}" "${DETAILS[0]}"',
+    )
+    assert out.startswith("SKIP\tmeasurement-health check skipped (--no-remote)"), out
+
+
+def test_the_v10_scorecard_is_untouched(tmp_path: Path) -> None:
+    proc = subprocess.run(
+        ["bash", str(_SCRIPT), "--no-remote"],
+        capture_output=True,
+        text=True,
+        env=_env(_stub_bin(tmp_path)),
+        cwd=str(_REPO),
+        timeout=180,
+    )
+    lines = proc.stdout.splitlines()
+    rules = [i for i, line in enumerate(lines) if line.startswith("────")]
+    table = lines[rules[0] + 1 : rules[1]]
+    assert [line.split()[0] for line in table] == [f"C{i}" for i in range(1, 13)]
+    # The original fixed widths: a 4-wide gate and a 5-wide status column.
+    assert all(re.match(r"^C\d+ {1,3}(PASS|FAIL|WARN|SKIP) {1,2}\S", line) for line in table), table
+    assert all(len(line.split()[0].ljust(4)) == 4 and line[4] == " " for line in table)
+    assert not any(line.startswith(("R:", "M:", "REMEDY")) for line in lines)
+
+
+# --------------------------------------------------------------------------
+# R2 classification (weather), through the real check_r2 + fake ssh
+# --------------------------------------------------------------------------
+
+
+def _r2(tmp_path: Path, csv: str, **stub) -> tuple[str, str]:
+    return _r(tmp_path, "R2", "weather", "check_r2", r2=csv, **stub)
+
+
+def _r2d(tmp_path: Path, csv: str) -> tuple[str, str]:
+    return _r(tmp_path, "R2d", "weather", "check_r2", r2=csv)
+
+
+def test_r2_passes_on_a_clean_population(tmp_path: Path) -> None:
+    status, detail = _r2(tmp_path, _clean_r2())
+    assert status == "PASS", detail
+
+
+@pytest.mark.parametrize(
+    ("events", "dates", "status"),
+    [(60, 7, "PASS"), (59, 7, "FAIL"), (60, 6, "FAIL"), (0, 0, "FAIL")],
+)
+def test_r2_floor_is_60_events_on_7_dates_and_insufficient_is_never_pass(
+    tmp_path: Path, events: int, dates: int, status: str
+) -> None:
+    csv = _clean_r2(events=events, dates=dates, r2b=[("all inherited", 1, 1, events, 0)])
+    got, detail = _r2(tmp_path, csv)
+    assert got == status, detail
+    if status == "FAIL":
+        assert "INSUFFICIENT" in detail and "never PASS" in detail
+
+
+@pytest.mark.parametrize(
+    "column", ["unverifiable", "contradicted", "unreadable", "null_outcome", "copy_mismatch"]
+)
+def test_every_r2a_failure_column_fails_r2(tmp_path: Path, column: str) -> None:
+    status, detail = _r2(tmp_path, _clean_r2(r2a={column: 1}))
+    assert status == "FAIL" and f"R2a FAIL: 1 {column}" in detail
+
+
+def test_r2a_quarantine_count_is_informational(tmp_path: Path) -> None:
+    status, detail = _r2(tmp_path, _clean_r2(r2a={"of_which_quarantined": 40}))
+    assert status == "PASS", detail
+
+
+@pytest.mark.parametrize(
+    "column", ["mismatched", "no_usable_capture", "contradicted", "unreadable", "null_outcome"]
+)
+def test_every_r2c_failure_column_fails_r2(tmp_path: Path, column: str) -> None:
+    """Zero tolerance, and "could not compare" fails — it does not leave the
+    population."""
+    status, detail = _r2(tmp_path, _clean_r2(r2c={column: 1}))
+    assert status == "FAIL" and f"R2c FAIL: 1 {column}" in detail
+
+
+def test_r2c_is_not_applicable_without_derived_rows(tmp_path: Path) -> None:
+    csv = _clean_r2(r2c={"derived_rows": 0, "compared": 0}, r2b=[("all inherited", 1, 1, 155, 0)])
+    status, detail = _r2(tmp_path, csv)
+    assert status == "PASS" and "R2c not applicable (0 derived rows)" in detail
+
+
+@pytest.mark.parametrize(
+    ("our_yes", "venue_yes", "status"),
+    [
+        (1, 1, "PASS"),
+        (2, 1, "FAIL"),  # two YES on a partition
+        (2, 0, "FAIL"),  # "at most one" needs no venue evidence
+        (0, 1, "FAIL"),  # the venue shows a YES, we settled none
+        (0, 0, "PASS"),  # the venue settles no YES on the rungs we hold
+        (1, 0, "PASS"),  # at most one, and no venue YES to match (verbatim rule)
+    ],
+)
+def test_r2b_partition_rule(tmp_path: Path, our_yes: int, venue_yes: int, status: str) -> None:
+    csv = _clean_r2(
+        r2b=[("all inherited", 1, 1, 154, 0), ("some derived", our_yes, venue_yes, 1, 0)]
+    )
+    got, detail = _r2(tmp_path, csv)
+    assert got == status, detail
+    if status == "FAIL":
+        assert "R2b FAIL: 1/155" in detail
+
+
+def test_r2b_counts_failing_events_not_failing_groups(tmp_path: Path) -> None:
+    csv = _clean_r2(r2b=[("all inherited", 1, 1, 100, 0), ("some derived", 2, 1, 55, 0)])
+    status, detail = _r2(tmp_path, csv)
+    assert status == "FAIL" and "R2b FAIL: 55/155" in detail
+
+
+def test_r2_reads_columns_by_name_not_position(tmp_path: Path) -> None:
+    """A reordered result set must mean the same thing (#2326 will edit this SQL)."""
+    csv = _clean_r2(r2a={"copy_mismatch": 3}).replace(
+        "c,inherited_rows,of_which_quarantined,unverifiable,contradicted,unreadable,null_outcome,copy_mismatch\n"
+        "R2a,2018,0,0,0,0,0,3\n",
+        "c,copy_mismatch,inherited_rows,of_which_quarantined,unverifiable,contradicted,unreadable,null_outcome\n"
+        "R2a,3,2018,0,0,0,0,0\n",
+    )
+    assert "c,copy_mismatch" in csv  # the swap happened
+    # Read by position, column 2 would be inherited_rows=3 and the last column
+    # copy_mismatch=0 — a PASS. By name it is 3 copy mismatches of 2018.
+    status, detail = _r2(tmp_path, csv)
+    assert status == "FAIL", detail
+    assert "R2a FAIL: 3 copy_mismatch of 2018 inherited rows" in detail
+
+
+@pytest.mark.parametrize(
+    "mangle",
+    [
+        lambda s: s.replace(",copy_mismatch", ",copy_mismatch_renamed"),  # a column vanished
+        lambda s: s.replace("c,events_with_venue_scalar", "c,events_renamed"),  # a section vanished
+        lambda s: s + "c,derived_rows,x\nR2c,1,0\n",  # a section twice
+        lambda s: s.replace("R2a,2018", "R2a,lots"),  # a non-number
+        lambda s: s.replace("R2b,some derived,1,1,139,0", "R2b,some derived,1,x,139,0"),
+    ],
+)
+def test_an_unparseable_r2_result_fails_rather_than_skips(tmp_path: Path, mangle) -> None:
+    status, detail = _r2(tmp_path, mangle(_clean_r2()))
+    assert status == "FAIL" and "unparseable" in detail
+    assert _r2d(tmp_path, mangle(_clean_r2()))[0] == "VOID"
+
+
+def test_r2_ssh_unreachable_is_skip(tmp_path: Path) -> None:
+    status, _ = _r2(tmp_path, "", r2_rc=255)
+    assert status == "SKIP"
+
+
+def test_r2_psql_error_is_fail_with_its_text(tmp_path: Path) -> None:
+    status, detail = _r2(
+        tmp_path, "", r2_rc=3, r2_err='psql:<stdin>:31: ERROR:  column "x" does not exist\n'
+    )
+    assert status == "FAIL" and "rc=3" in detail and "does not exist" in detail
+
+
+@pytest.mark.parametrize(
+    ("r2d", "status", "text"),
+    [
+        ((5, 1, 0, 0), "VOID", "R2d FAIL: 4 of 5"),
+        ((60, 60, 0, 0), "PASS", "R2d pass: 60/60"),
+        ((59, 59, 0, 0), "VOID", "R2d UNMEASURED"),
+        ((60, 59, 0, 0), "VOID", "R2d FAIL: 1 of 60"),  # one disagreement fails
+        ((61, 60, 0, 1), "VOID", "R2d UNMEASURED"),  # ambiguous: reported, not judged
+        ((61, 59, 1, 0), "VOID", "R2d FAIL: at least 1 of 61"),
+        ((0, 0, 0, 0), "VOID", "R2d UNMEASURED"),
+    ],
+)
+def test_r2d_voids_scalar_metrics(tmp_path: Path, r2d: tuple, status: str, text: str) -> None:
+    got, detail = _r2d(tmp_path, _clean_r2(r2d=r2d))
+    assert got == status and text in detail, detail
+    if status == "PASS":
+        assert "MANUAL:" in detail
+
+
+def test_r2d_gates_scalar_metrics_not_r2(tmp_path: Path) -> None:
+    csv = _clean_r2(r2d=(5, 1, 0, 0))
+    assert _r2d(tmp_path, csv)[0] == "VOID"
+    assert _r2(tmp_path, csv)[0] == "PASS"
+
+
+def test_r2_is_not_instrumented_outside_weather(tmp_path: Path) -> None:
+    for d in _DOMAINS[1:]:
+        assert _r(tmp_path, "R2", d, "check_r2")[0] == "NOT INSTRUMENTED"
+
+
+# --------------------------------------------------------------------------
+# R1 classification, through the real r1_classify / check_r1
+# --------------------------------------------------------------------------
+
+
+def _r1_line(**kw) -> str:
+    rep = {
+        "expected_rows": 10,
+        "state_counts": {"agree": 10},
+        "capture_age_hours": 1.0,
+        "capture_age_unmeasurable": False,
+        "domain": "weather",
+    } | kw
+    return json.dumps(rep)
+
+
+def _r1(tmp_path: Path, line: str) -> tuple[str, str]:
+    return _r(tmp_path, "R1", "weather", f"r1_classify weather {json.dumps(line)}")
+
+
+def test_r1_passes_at_full_coverage_and_fresh_capture(tmp_path: Path) -> None:
+    status, detail = _r1(tmp_path, _r1_line())
+    assert status == "PASS" and "10/10" in detail and "threshold 100%" in detail
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "missing:no_capture",
+        "missing:fetch_error",
+        "missing:unverifiable_attachment",
+        "missing:venue_reported_no_verdict",
+        "inherited_but_unverifiable",
+    ],
+)
+def test_one_uncovered_row_is_below_coverage(tmp_path: Path, state: str) -> None:
+    status, detail = _r1(tmp_path, _r1_line(state_counts={"agree": 9, state: 1}))
+    assert status == "NOT INSTRUMENTED" and "9/10" in detail
+
+
+@pytest.mark.parametrize(
+    "state", ["unreadable_verdict", "captures_contradict", "our_outcome_is_null"]
+)
+def test_a_present_but_bad_determination_is_r2s_problem_not_r1s(tmp_path: Path, state: str) -> None:
+    """Must SURVIVE: these rows HAVE a determination. Counting them against R1
+    would label an R2 defect as a coverage failure."""
+    status, _ = _r1(tmp_path, _r1_line(state_counts={"agree": 9, state: 1}))
+    assert status == "PASS"
+
+
+def test_no_settled_rows_is_not_instrumented(tmp_path: Path) -> None:
+    status, _ = _r1(tmp_path, _r1_line(expected_rows=0, state_counts={}))
+    assert status == "NOT INSTRUMENTED"
+
+
+@pytest.mark.parametrize(("age", "status"), [(48.0, "PASS"), (48.1, "FAIL"), (0.0, "PASS")])
+def test_capture_age_limit_is_48h_inclusive(tmp_path: Path, age: float, status: str) -> None:
+    got, detail = _r1(tmp_path, _r1_line(capture_age_hours=age))
+    assert got == status, detail
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [{"capture_age_unmeasurable": True}, {"capture_age_hours": None}],
+)
+def test_unmeasurable_capture_age_fails(tmp_path: Path, kw: dict) -> None:
+    status, detail = _r1(tmp_path, _r1_line(**kw))
+    assert status == "FAIL" and "unmeasurable" in detail
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "",
+        json.dumps({"domain": "weather", "error": "no JSON report (Expecting value)"}),
+        json.dumps({"domain": "weather", "expected_rows": "4096", "state_counts": {}}),
+        json.dumps({"domain": "weather", "expected_rows": 4, "state_counts": []}),
+    ],
+)
+def test_a_missing_or_malformed_report_fails(tmp_path: Path, line: str) -> None:
+    assert _r1(tmp_path, line)[0] == "FAIL"
+
+
+def test_check_r1_fails_a_domain_the_probe_did_not_answer_for(tmp_path: Path) -> None:
+    partial = "".join(line + "\n" for line in PROD_R1.splitlines() if '"nfl"' not in line)
+    assert _r(tmp_path, "R1", "nfl", "check_r1", r1=partial)[0] == "FAIL"
+    assert _r(tmp_path, "R1", "weather", "check_r1", r1=partial)[0] == "PASS"
+
+
+def test_check_r1_with_no_probe_output_is_skip(tmp_path: Path) -> None:
+    assert _r(tmp_path, "R1", "weather", "check_r1", r1="")[0] == "SKIP"
+
+
+def test_check_r1_survives_a_garbage_line(tmp_path: Path) -> None:
+    noisy = "Warning: something on stdout\n" + PROD_R1
+    assert _r(tmp_path, "R1", "weather", "check_r1", r1=noisy)[0] == "PASS"
+
+
+# --------------------------------------------------------------------------
+# ANCHOR and the verdict, through the real main() with stubbed inputs
+# --------------------------------------------------------------------------
+
+# M1–M4 and M6–M9 are stubbed (their own logic is covered elsewhere). M5 is NOT:
+# its anchored-domain evaluation is the thing under test, so the real check_m5
+# reads a synthetic measurement-health report through the fake ssh.
+_STUB_M = "\n".join(
+    [f"check_m{i}() {{ record M{i} ${{M{i}:-PASS}} stub; }}" for i in (1, 2, 3, 4, 6, 8, 9)]
+    + [
+        "check_m7() { record C8 ${C8:-PASS} stub; record C10 ${C10:-PASS} stub;"
+        " record C11 ${C11:-PASS} stub; }"
+    ]
+)
+
+
+def _mh(statuses: dict[str, str] | None = None, *, default: str = "pass", **extra) -> str:
+    """A measurement-health report: one series entry per domain (default: all
+    nine domains `pass`), overridable per domain; `extra` merges top-level keys."""
+    per = {d: default for d in _DOMAINS} | (statuses or {})
+    rep = {
+        "status": "pass",
+        "series": [{"domain": d, "status": s} for d, s in per.items() if s is not None],
+        "coverage": [],
+        "bracket_coherence": [],
+        "unscored_ledger_domains": [],
+        "producer_liveness": [{"producer": "iron_condor", "status": "warn"}],
+        "degraded": False,
+        "errors": [],
+    } | extra
+    return json.dumps(rep)
+
+
+def _main(
+    tmp_path: Path,
+    statuses: dict[tuple[str, str], str],
+    m: dict | None = None,
+    default: str = "NOT INSTRUMENTED",
+    mh: str | None = None,
+) -> tuple[int, dict, str]:
+    """Run the real main() with R statuses injected and M1–M4/M6–M9 stubbed."""
+    puts = [
+        f'r_put {c} {d} "{statuses.get((c, d), default)}" "stub {c} {d}"'
+        for d in _DOMAINS
+        for c in ("R1", "R2", "R3", "R4")
+    ]
+    env_m = " ".join(f"{k}={v}" for k, v in (m or {}).items())
+    snippet = "\n".join(
+        [
+            "check_r1() { :; }; check_r2() { :; }; check_r3_r4() { :; }",
+            _STUB_M,
+            *puts,
+            f'{env_m + " " if env_m else ""}main; echo "rc=$?"',
+        ]
+    )
+    out = _sourced(tmp_path, snippet, mh=_mh() if mh is None else mh)
+    rc = int(re.search(r"^rc=(\d+)$", out, re.M).group(1))
+    return rc, _rows(out), out
+
+
+def _anchored(*domains: str) -> dict[tuple[str, str], str]:
+    return {(c, d): "PASS" for d in domains for c in ("R1", "R2", "R3", "R4")}
+
+
+def _verdict(out: str) -> str:
+    return next(line for line in out.splitlines() if line.startswith("VERDICT:"))
+
+
+def test_anchor_passes_on_one_domain_with_r1_to_r4_pass(tmp_path: Path) -> None:
+    _, rows, _ = _main(tmp_path, _anchored("weather"))
+    assert rows["ANCHOR"][0] == "PASS" and "anchored (R1–R4 PASS): weather" in rows["ANCHOR"][1]
+
+
+@pytest.mark.parametrize("crit", ["R1", "R2", "R3", "R4"])
+def test_any_one_r_criterion_short_blocks_the_anchor(tmp_path: Path, crit: str) -> None:
+    statuses = _anchored("weather") | {(crit, "weather"): "FAIL"}
+    _, rows, _ = _main(tmp_path, statuses)
+    assert rows["ANCHOR"][0] == "FAIL"
+    assert f"weather: {crit} FAIL" in rows["ANCHOR"][1]
+
+
+def test_an_unverifiable_r_criterion_makes_anchor_skip_not_fail(tmp_path: Path) -> None:
+    statuses = _anchored("weather") | {("R2", "weather"): "SKIP"}
+    _, rows, _ = _main(tmp_path, statuses)
+    assert rows["ANCHOR"][0] == "SKIP"
+
+
+def test_a_domain_bound_m_on_an_unanchored_domain_holds_not_ready(tmp_path: Path) -> None:
+    """Weather anchored, every M measures PASS — still NOT READY: M1/M2 are
+    bound to options and M4 to mlb. M3 (unbound) and M5 (on weather) pass."""
+    rc, rows, out = _main(tmp_path, _anchored("weather"))
+    assert rc == 1
+    for m in ("M1", "M2", "M4"):
+        assert rows[m][0] == "VOID", (m, rows[m])
+    assert rows["M3"] == ("PASS", "stub")
+    assert rows["M5"][0] == "PASS" and "anchored domains: weather=pass" in rows["M5"][1]
+    assert _verdict(out).startswith(
+        "VERDICT: NOT READY — 0 gate(s) FAIL, 0 unverifiable, 3 M-criteria VOID "
+        "(M1 VOID: options not anchored; M2 VOID: options not anchored; M4 VOID: mlb not anchored)"
+    )
+    assert "READY — all verifiable" not in out
+
+
+def test_void_outranks_incomplete(tmp_path: Path) -> None:
+    """A VOID criterion is unmet, not unverifiable: NOT READY even with SKIPs."""
+    rc, _, out = _main(tmp_path, _anchored("weather"), m={"M6": "SKIP"})
+    assert rc == 1 and "VERDICT: NOT READY" in out
+
+
+def test_ready_on_the_domains_the_m_rows_are_bound_to(tmp_path: Path) -> None:
+    """Anchoring options (M1/M2) and mlb (M4) is enough: M5 is evaluated over
+    the anchored domains, not all of them (ADR-026 §Scope)."""
+    rc, rows, out = _main(tmp_path, _anchored("options", "mlb"))
+    for m in ("M1", "M2", "M3", "M4"):
+        assert rows[m] == ("PASS", "stub"), (m, rows[m])
+    assert rows["M5"][0] == "PASS"
+    assert rc == 0 and "VERDICT: READY" in out
+
+
+def test_ready_with_every_domain_anchored(tmp_path: Path) -> None:
+    rc, rows, out = _main(tmp_path, _anchored(*_DOMAINS))
+    assert rc == 0 and "VERDICT: READY" in out
+    assert all(s != "VOID" for s, _ in rows.values())
+
+
+def test_an_m_fail_on_an_anchored_domain_counts(tmp_path: Path) -> None:
+    rc, rows, out = _main(tmp_path, _anchored(*_DOMAINS), m={"M4": "FAIL"})
+    assert rows["M4"][0] == "FAIL" and rc == 1
+    assert "VERDICT: NOT READY — 1 gate(s) FAIL" in out
+
+
+@pytest.mark.parametrize("m", ["M1", "M2", "M3", "M4", "M6", "C8", "C10", "C11", "M8", "M9"])
+def test_a_skip_never_counts_as_a_pass(tmp_path: Path, m: str) -> None:
+    """Everything else green, one M/C row unverifiable: not READY, nonzero exit,
+    and the row is counted as unverifiable (INCOMPLETE — the scorecard's
+    existing verdict for "no FAILs, but SKIPs"; the board ceiling is SKIP)."""
+    rc, rows, out = _main(tmp_path, _anchored(*_DOMAINS), m={m: "SKIP"})
+    assert rows[m][0] == "SKIP"
+    assert rc == 2
+    assert _verdict(out) == "VERDICT: INCOMPLETE — no FAILs, but 1 gate(s) unverifiable"
+    assert "VERDICT: READY" not in out
+
+
+@pytest.mark.parametrize(
+    "mh",
+    [
+        _mh(degraded=True, errors=["series read failed"]),
+        _mh({"weather": None}),  # an anchored domain the report does not cover
+    ],
+)
+def test_an_m5_skip_never_counts_as_a_pass(tmp_path: Path, mh: str) -> None:
+    rc, rows, out = _main(tmp_path, _anchored(*_DOMAINS), mh=mh)
+    assert rows["M5"][0] == "SKIP"
+    assert rc == 2
+    assert _verdict(out) == "VERDICT: INCOMPLETE — no FAILs, but 1 gate(s) unverifiable"
+
+
+def test_a_red_r_row_on_an_unanchored_domain_is_not_counted(tmp_path: Path) -> None:
+    """v1.1 ships on ONE anchored domain: nfl's R1 FAIL is ANCHOR's input, not a
+    gate of its own."""
+    statuses = _anchored("weather") | {("R1", "nfl"): "FAIL"}
+    _, rows, out = _main(tmp_path, statuses)
+    assert rows["R1/nfl"][0] == "FAIL"
+    assert "VERDICT: NOT READY — 0 gate(s) FAIL" in out
+
+
+def test_unbound_m_rows_never_go_void(tmp_path: Path) -> None:
+    """M3 is four code greps; M6–M9 are release hygiene. None reads a domain's
+    data, so with NO domain anchored they still gate normally."""
+    _, rows, _ = _main(tmp_path, {})
+    for m in ("M3", "M6", "C8", "C10", "C11", "M8", "M9"):
+        assert rows[m] == ("PASS", "stub"), (m, rows[m])
+    assert rows["ANCHOR"][0] == "FAIL"
+
+
+# --------------------------------------------------------------------------
+# M5 on the anchored domains (tau's clarification of the READY ruling)
+# --------------------------------------------------------------------------
+
+
+def _m5(tmp_path: Path, anchored: tuple[str, ...], mh: str) -> tuple[dict, str]:
+    rc, rows, out = _main(tmp_path, _anchored(*anchored), mh=mh)
+    return rows, out
+
+
+def test_m5_passes_on_an_anchored_domain_while_an_unanchored_one_fails(tmp_path: Path) -> None:
+    rows, out = _m5(tmp_path, ("weather",), _mh({"mlb": "fail"}))
+    assert rows["M5"][0] == "PASS", rows["M5"]
+    assert rows["M5/mlb"][0] == "VOID" and rows["M5/mlb"][1].startswith(
+        "measured fail — not gating"
+    )
+    assert "0 gate(s) FAIL" in _verdict(out)
+
+
+def test_m5_fails_when_the_anchored_domain_fails(tmp_path: Path) -> None:
+    rows, out = _m5(tmp_path, ("weather",), _mh({"weather": "fail"}))
+    assert rows["M5"][0] == "FAIL" and "weather=fail" in rows["M5"][1]
+    assert rows["M5/weather"] == ("FAIL", "measured fail — aggregated into M5")
+    assert "1 gate(s) FAIL" in _verdict(out)
+
+
+def test_m5_is_the_worst_over_every_anchored_domain(tmp_path: Path) -> None:
+    rows, _ = _m5(tmp_path, ("weather", "mlb"), _mh({"mlb": "fail"}))
+    assert rows["M5"][0] == "FAIL"
+    assert "weather=pass" in rows["M5"][1] and "mlb=fail" in rows["M5"][1]
+
+
+@pytest.mark.parametrize(("status", "row"), [("warn", "WARN"), ("info", "PASS"), ("pass", "PASS")])
+def test_m5_maps_the_report_statuses(tmp_path: Path, status: str, row: str) -> None:
+    rows, _ = _m5(tmp_path, ("weather",), _mh({"weather": status}))
+    assert rows["M5"][0] == row
+
+
+def test_m5_folds_every_section_of_the_report(tmp_path: Path) -> None:
+    """series pass, but coverage warns → WARN; a bracket-coherence fail → FAIL."""
+    mh = _mh(coverage=[{"domain": "weather", "status": "warn"}])
+    assert _m5(tmp_path, ("weather",), mh)[0]["M5"][0] == "WARN"
+    mh = _mh(bracket_coherence=[{"domain": "weather", "status": "fail"}])
+    assert _m5(tmp_path, ("weather",), mh)[0]["M5"][0] == "FAIL"
+
+
+def test_m5_an_unscored_anchored_domain_is_info(tmp_path: Path) -> None:
+    mh = _mh({"weather": None}, unscored_ledger_domains=[{"domain": "weather", "settled_rows": 3}])
+    rows, _ = _m5(tmp_path, ("weather",), mh)
+    assert rows["M5"][0] == "PASS" and "weather=info" in rows["M5"][1]
+    # The anchored domain's own listed row maps info the same way.
+    assert rows["M5/weather"] == ("PASS", "measured info — aggregated into M5")
+
+
+def test_m5_producer_liveness_does_not_gate(tmp_path: Path) -> None:
+    mh = _mh(producer_liveness=[{"producer": "iron_condor", "status": "fail"}])
+    assert _m5(tmp_path, ("weather",), mh)[0]["M5"][0] == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("mh", "text"),
+    [
+        (_mh(degraded=True, errors=["series read failed"]), "degraded"),
+        (_mh({"weather": None}), "no measurement-health entry for anchored domain(s): weather"),
+        (_mh({"weather": "bogus"}), "unrecognised measurement-health status"),
+        ("", "unreachable/unparseable"),
+        ("{not json", "unreachable/unparseable"),
+    ],
+)
+def test_m5_cannot_attest_an_anchored_domain(tmp_path: Path, mh: str, text: str) -> None:
+    rows, _ = _m5(tmp_path, ("weather",), mh)
+    assert rows["M5"][0] == "SKIP" and text in rows["M5"][1], rows["M5"]
+
+
+def test_m5_an_unknown_status_sticks_even_after_a_known_one(tmp_path: Path) -> None:
+    mh = _mh({"weather": "bogus"}, coverage=[{"domain": "weather", "status": "pass"}])
+    assert _m5(tmp_path, ("weather",), mh)[0]["M5"][0] == "SKIP"
+
+
+def test_m5_is_void_with_no_anchored_domain(tmp_path: Path) -> None:
+    rc, rows, out = _main(tmp_path, {}, mh=_mh({"mlb": "fail"}))
+    assert rows["M5"][0] == "VOID" and "no anchored domain" in rows["M5"][1]
+    assert "M5 VOID: no anchored domain" in _verdict(out)
+
+
+def test_m5_reads_a_report_wrapper(tmp_path: Path) -> None:
+    mh = json.dumps({"report": json.loads(_mh({"weather": "warn"}))})
+    assert _m5(tmp_path, ("weather",), mh)[0]["M5"][0] == "WARN"
+
+
+def test_m5_on_the_production_report(tmp_path: Path) -> None:
+    """Weather anchored on the 22:38Z report: series warn + coverage pass → WARN;
+    mlb and economics fail there, and must not gate."""
+    rows, out = _m5(tmp_path, ("weather",), PROD_MH)
+    assert rows["M5"][0] == "WARN" and "weather=warn" in rows["M5"][1]
+    assert rows["M5/mlb"][0] == "VOID" and rows["M5/economics"][0] == "VOID"

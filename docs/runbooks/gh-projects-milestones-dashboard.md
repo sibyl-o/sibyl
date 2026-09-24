@@ -37,9 +37,14 @@ Two things, built together (PR #1622) but serving different questions:
   `docs/adr/026-v1.1-readiness.md` or `scripts/verify_release_criteria.sh`
   (a criteria-definition change reflects same-day, not next cron).
 - **What it does:** runs `scripts/verify_release_criteria.sh --v11 --remote gmk`,
-  parses the PASS/FAIL/WARN/SKIP rows, aggregates to one status (FAIL beats
+  parses the table rows, aggregates the COUNTED ones to one status (FAIL beats
   WARN beats SKIP beats PASS), and writes `Gate Status`/`Criteria Detail`/
-  `Last Synced` onto the `Release Gate: v1.1` Project item — `Last Synced`
+  `Last Synced` onto the `Release Gate: v1.1` Project item. Since #2318 three
+  things cap it: the scorecard's own `VERDICT:` line is a ceiling (READY → PASS,
+  INCOMPLETE → SKIP, NOT READY → FAIL; no VERDICT line → SKIP); any table line
+  that looks like a row but does not parse caps it at SKIP and is named as an
+  `UNPARSED` row; and per-domain rows (`R1/weather`, `M5/mlb`) and `VOID` rows
+  are listed but not aggregated (they are ANCHOR's inputs / the M tally's). `Last Synced`
   moves on EVERY run, so a stale date is itself the "the sync job is broken"
   signal. A history comment is posted on the tracking issue only when the
   aggregate status or detail actually changed (flood control).
