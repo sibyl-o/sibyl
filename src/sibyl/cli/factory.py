@@ -5854,11 +5854,16 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
 
       * 3,598 rows ``scripts/remediate_weather_from_venue.py`` had rewritten from
         the venue — 0 disagree, by construction. The script leaves a row whose
-        outcome already agrees (``already_agrees``) and rewrites every row whose
-        outcome is missing or disagrees, so what it leaves behind is selected for
-        agreement.
-      * 3,220 older rows it left in place — 87 disagree, from verdicts captured
-        after it ran.
+        outcome already agrees (``already_agrees``) and rewrites a row whose
+        outcome is missing or disagrees — but only against a capture the venue had
+        FINALIZED, with no contradicting capture. What it leaves behind is selected
+        for agreement, except where the only capture was taken while the venue
+        still reported ``determined``.
+      * 3,220 older rows it left in place — 87 disagree. 26 of the 87 were still
+        there on 2026-09-24 19:02Z: all four tickers' only usable capture was
+        ``determined``, fetched on 2026-09-19 (before the 2026-09-24 ~00:01Z
+        run), and nothing re-captures a market once it has a result (#2325). The
+        rest no longer disagreed at 19:02Z.
       * 551 rows settled on 2026-09-20..22, after the remediation ran — 273
         disagree (95, 104 and 74 by settle day).
 
