@@ -5837,9 +5837,11 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
     event's ladder, and ``B76.5`` is the INTERVAL [76, 77], not "below 76.5". Scored
     against the venue's own verdicts:
 
-      * Rows this path settled 2026-09-20..23 disagreed with Kalshi **346 of 750
+      * Weather rows settled 2026-09-20..23 disagreed with Kalshi **346 of 750
         (46.1%)** — ``B`` 234/543, ``T`` 112/207 — and 292 of the 346 are "we said
-        YES, the venue said NO" (gmk, measured 2026-09-23 23:58Z). Reading ``B76.5``
+        YES, the venue said NO" (gmk, measured 2026-09-23 23:58Z). 661 of the 750
+        carry ``settle_reason='forecast'`` (306 disagree, 46.3%); the other 89 carry
+        no reason, so which writer settled them is not recorded. Reading ``B76.5``
         as "below 76.5" is not wrong inside a half-degree window; it calls YES on
         every cell ABOVE the observation, so it over-calls the partition every day.
       * 260 of 335 events settled MORE THAN ONE YES, against a venue that reports
@@ -5857,15 +5859,17 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
         agreement.
       * 3,220 older rows it left in place — 87 disagree, from verdicts captured
         after it ran.
-      * 551 rows this path settled on 2026-09-20..22, after the remediation ran —
-        273 disagree (95, 104 and 74 by settle day).
+      * 551 rows settled on 2026-09-20..22, after the remediation ran — 273
+        disagree (95, 104 and 74 by settle day).
 
-    3,598 + 3,220 + 551 = 7,369 and 0 + 87 + 273 = 360. The disagreements came
-    almost entirely from the newest rows, and the remediated population diluted
-    them to "about 5%". The remediation script's own docstring put the old
-    reading's agreement at 48.0% over its population at the time; the 46.1%
-    disagreement above is the 09-20..23 population, so the two are consistent,
-    not a contradiction. It survived because nothing compared a settled outcome
+    3,598 + 3,220 + 551 = 7,369 and 0 + 87 + 273 = 360. Three quarters of the
+    disagreements (273 of 360) came from the newest rows, which disagreed at
+    49.5% (273/551) against 2.7% (87/3,220) for the older survivors, and the
+    remediated population diluted the blend to "about 5%". The remediation
+    script's own docstring put the old reading's AGREEMENT at 48.0% over its
+    population at the time (52.0% disagreement); the 46.1% above is a different
+    population (09-20..23), so the two figures describe different rows and
+    neither contradicts the other. It survived because nothing compared a settled outcome
     with the venue's until determination capture began on 2026-09-17 — no
     reality contact, not a subtle error (ADR-031).
 
