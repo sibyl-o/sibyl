@@ -1,0 +1,14 @@
+; Same macOS link-flag shim as test/dune (async_ssl + mirage-crypto both
+; pull -lcrypto/-lssl; ld 17+ warns, Linux ld rejects the flag).
+(rule
+ (target link-flags.sexp)
+ (action
+  (with-stdout-to %{target}
+   (bash "if [ \"$(uname)\" = Darwin ]; then echo '(-cclib \"-Wl,-no_warn_duplicate_libraries\")'; else echo '()'; fi"))))
+
+(executable
+ (name svi_gate_replay)
+ (libraries core yojson ppx_yojson_conv_lib sibyl_pricing sibyl_trading sibyl_ipc)
+ (link_flags (:standard (:include link-flags.sexp)))
+ (preprocess
+  (pps ppx_jane ppx_yojson_conv)))

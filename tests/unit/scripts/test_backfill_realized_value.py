@@ -21,6 +21,7 @@ only checked ``margin > 0`` would reproduce the blind spot it is meant to close.
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,19 @@ def _load():
 
 
 mod = _load()
+
+
+# The script's own statement, normalised the way _StatefulDB.execute normalises
+# it. DERIVED from the script rather than transcribed, so the accept-case below
+# cannot drift away from what actually runs.
+def _normalize(sql: str) -> str:
+    """The double's view of a statement. ONE definition: the contract tests match
+    against this too, so a case written with natural spacing or a newline cannot
+    false-red against a double that would have accepted the real thing."""
+    return " ".join(sql.split()).lower()
+
+
+_SCRIPT_SQL_NORMALIZED = _normalize(mod._UPDATE_SQL)
 
 
 # ── the six real NFL tickers in the ledger, with their real box scores ──────────
@@ -527,3 +541,553 @@ def test_an_apply_failure_exits_one_with_a_record_not_a_traceback(monkeypatch, t
 
     assert rc == 1
     assert out.exists(), "a run that failed mid-apply is the one whose record matters most"
+
+
+# ── the RECURRING contract: what a timer needs that a hand-run never exercised ──
+#
+# This script was written to be run once by hand, and was. Measured on gmk 2026-09-20
+# (psql, alpha_event_ledger grouped by settled_at::date in ET): 208 of 244 settled
+# non-backtest NFL rows carried a realized_value, and the 36 that settled after the
+# 2026-09-17 hand-run carried none. `deploy/systemd-user/sibyl-nfl-realized-value.*`
+# makes the run daily, which puts weight on two properties nothing above touches,
+# because nothing above ever runs the script TWICE over one ledger:
+#
+#   * a fully caught-up run must exit 0. `starved` is
+#     `settled and not (resolved or already_present)`; drop the `or already_present`
+#     term and a steady-state morning — every row already valued, nothing new to
+#     derive — becomes exit 1, and the unit pages every day forever.
+#   * a disagreement must be WRITTEN before it is reported, so exit 2 clears on the
+#     next run instead of latching. `updates.append` sits ABOVE the agree/disagree
+#     branch; move it into the agreeing arm and every disagreeing row stays NULL, is
+#     re-derived tomorrow and re-pages — at which point `OnFailure=` on the unit is a
+#     daily alarm rather than a finding.
+#
+# Both are claims about the SECOND run, so both tests call main() twice against one
+# ledger that retains what the first run wrote.
+
+_RV_COLUMN = 5  # (prediction_id, model_id, model_version, contract_id, outcome, rv, quar)
+
+
+# The statement's whole shape, anchored. This is the gate: anything that is not
+# this shape is a change to what the daily backfill writes.
+#
+# Tolerated on purpose, because round 2 added that tolerance to stop false reds
+# on semantically identical SQL: whitespace anywhere `\s` appears, a table
+# alias, qualified column references in the WHERE, the two predicates in either
+# order, and a trailing semicolon.
+#
+# NOT tolerated on the SET target, and that asymmetry is load-bearing rather
+# than an oversight: Postgres rejects a qualified target column outright
+# (`UPDATE t AS l SET l.a = 1` -> `column "l" of relation "t" does not exist`,
+# measured against the local server). Admitting a shape the database itself
+# refuses is dead permissiveness, which is where the next hole lives.
+#
+# The qualifiers in the WHERE are admitted INDEPENDENTLY — `l.prediction_id`
+# beside `m.realized_value` matches. Tying them to the declared alias needs a
+# backreference and buys nothing: a qualifier naming no alias in scope is a
+# Postgres error, not a silent semantic change.
+_COL = r"(?:\w+\.)?"
+_BY_ID = rf"{_COL}prediction_id\s*=\s*%s"
+_UNSET = rf"{_COL}realized_value\s+is\s+null"
+_UPDATE_CONTRACT = re.compile(
+    r"update\s+alpha_event_ledger"
+    # The optional table alias. `(?!set\b)` stops the alias swallowing the SET
+    # keyword; dropping it admits only `... set set realized_value ...`, which
+    # Postgres will not parse. Cheap insurance, deliberately without a reject
+    # case: cases for unparseable SQL dilute the list.
+    r"(?:\s+(?:as\s+)?(?!set\b)\w+)?"
+    r"\s+set\s+realized_value\s*=\s*%s"
+    rf"\s+where\s+(?:{_BY_ID}\s+and\s+{_UNSET}|{_UNSET}\s+and\s+{_BY_ID})"
+    r"\s*;?"
+)
+
+# The contract's own accept/reject set, pinned. Without this, `_UPDATE_CONTRACT`
+# is a single regex whose rot is SILENT: loosen it, drop an alternation branch,
+# fat-finger a `?`, and all 55 tests stay green while the statement it is
+# supposed to gate is free again. That is the same shape as the defect this
+# whole file exists for — a measurement that lived only in prose — so the eleven
+# spellings that were measured by hand are now cases.
+_CONTRACT_ACCEPTS = [
+    ("the statement as written", _SCRIPT_SQL_NORMALIZED),
+    (
+        "predicates reordered",
+        "update alpha_event_ledger set realized_value = %s "
+        "where realized_value is null and prediction_id = %s",
+    ),
+    (
+        "no whitespace around =",
+        "update alpha_event_ledger set realized_value=%s "
+        "where prediction_id=%s and realized_value is null",
+    ),
+    (
+        "table alias with qualified where-columns",
+        "update alpha_event_ledger as l set realized_value = %s "
+        "where l.prediction_id = %s and l.realized_value is null",
+    ),
+    (
+        "implicit alias, no AS",
+        "update alpha_event_ledger l set realized_value = %s "
+        "where l.prediction_id = %s and l.realized_value is null",
+    ),
+    ("trailing semicolon", _SCRIPT_SQL_NORMALIZED + ";"),
+]
+
+# Rejections in two classes, because they fail for different reasons and a
+# future reader needs to know which kind they are looking at.
+_CONTRACT_REJECTS_WRONG_WRITE = [
+    (
+        "NOT before the guard, which inverts it and still contains its substring",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and not realized_value is null",
+    ),
+    (
+        "IS NOT NULL, the same inversion spelled differently",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value is not null",
+    ),
+    (
+        "NOT on the id predicate, which writes every other row",
+        "update alpha_event_ledger set realized_value = %s "
+        "where not prediction_id = %s and realized_value is null",
+    ),
+    (
+        "OR instead of AND, the round-1 defect",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s or realized_value is null",
+    ),
+    (
+        "an extra conjunct, which silently narrows the backfill",
+        "update alpha_event_ledger set realized_value = %s where prediction_id = %s "
+        "and realized_value is null and prediction_id > 0",
+    ),
+    (
+        "an extra SET target, a second write nobody asked for",
+        "update alpha_event_ledger set realized_value = %s, quarantined = true "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "a different relation in the suffix family",
+        "update alpha_event_ledger_backup set realized_value = %s "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    # ELISION, which the rest of this list does not cover. Substitution,
+    # negation and extension are all here; deleting a predicate outright was
+    # not, and that is the original regression this whole file exists for. Two
+    # legs found it by loosening the WHERE alternation with one extra branch:
+    # every other case below stays green while the guard-deleted statement
+    # becomes legal again.
+    (
+        "the idempotency guard deleted — the regression this file exists for",
+        "update alpha_event_ledger set realized_value = %s where prediction_id = %s",
+    ),
+    (
+        "the id predicate deleted — every unset row in the ledger takes this value",
+        "update alpha_event_ledger set realized_value = %s where realized_value is null",
+    ),
+    (
+        "no WHERE at all — every row in the ledger takes this value",
+        "update alpha_event_ledger set realized_value = %s",
+    ),
+    (
+        "a literal id instead of a bind parameter, which writes to a fixed row",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = 42 and realized_value is null",
+    ),
+    (
+        "a literal value instead of a bind parameter",
+        "update alpha_event_ledger set realized_value = 0 "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "a different SET column, which leaves realized_value NULL forever",
+        "update alpha_event_ledger set margin = %s "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "a different WHERE column on the id predicate",
+        "update alpha_event_ledger set realized_value = %s "
+        "where contract_id = %s and realized_value is null",
+    ),
+    (
+        "a different column in the guard",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and margin is null",
+    ),
+    (
+        "COALESCE on the written value",
+        "update alpha_event_ledger set realized_value = coalesce(realized_value, %s) "
+        "where prediction_id = %s and realized_value is null",
+    ),
+]
+
+# Legal, semantically identical, and refused ON PURPOSE. Pinned as rejections so
+# the redness is a recorded decision rather than an accident of the regex: each
+# is a token-level edit to the relation or the predicate, which is exactly the
+# class that should cost a human a glance. Widening the contract to admit one is
+# fine — move its case up to _CONTRACT_ACCEPTS in the same commit.
+_CONTRACT_REJECTS_ON_PURPOSE = [
+    (
+        "schema qualification (same relation under a fixed search_path)",
+        "update public.alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "UPDATE ONLY (changes the write set once the table has children)",
+        "update only alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "ISNULL, a valid non-standard Postgres spelling of IS NULL",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value isnull",
+    ),
+    (
+        "a qualified SET target, which Postgres itself rejects",
+        "update alpha_event_ledger as l set l.realized_value = %s "
+        "where l.prediction_id = %s and l.realized_value is null",
+    ),
+    (
+        "a leading CTE",
+        "with t as (select 1) update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value is null",
+    ),
+    (
+        "a trailing SQL comment (normalisation strips neither -- nor /* */)",
+        "update alpha_event_ledger set realized_value = %s "
+        "where prediction_id = %s and realized_value is null -- only unset rows",
+    ),
+    (
+        "a cast on a bind parameter",
+        "update alpha_event_ledger set realized_value = %s::numeric "
+        "where prediction_id = %s and realized_value is null",
+    ),
+]
+
+
+@pytest.mark.parametrize("why,sql", _CONTRACT_ACCEPTS, ids=[c[0] for c in _CONTRACT_ACCEPTS])
+def test_the_update_contract_accepts_the_spellings_that_mean_the_same_thing(why, sql):
+    assert _UPDATE_CONTRACT.fullmatch(_normalize(sql)), (
+        f"the contract rejects {why}, which writes exactly what the script writes. "
+        f"A false red here trains a reader to wave the real regression through. SQL: {sql!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    "why,sql",
+    _CONTRACT_REJECTS_WRONG_WRITE + _CONTRACT_REJECTS_ON_PURPOSE,
+    ids=[c[0] for c in _CONTRACT_REJECTS_WRONG_WRITE + _CONTRACT_REJECTS_ON_PURPOSE],
+)
+def test_the_update_contract_rejects_everything_else(why, sql):
+    assert not _UPDATE_CONTRACT.fullmatch(_normalize(sql)), (
+        f"the contract now admits {why}. If that was deliberate, move this case into "
+        f"_CONTRACT_ACCEPTS and say why in the same commit; if it was not, the "
+        f"contract has been loosened. SQL: {sql!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    "why,sql",
+    [
+        ("a statement merely CONTAINING the UPDATE", f"begin; {mod._UPDATE_SQL}"),
+        ("something appended after it", f"{mod._UPDATE_SQL} and 1 = 1"),
+        ("EXPLAIN in front of it", f"explain {mod._UPDATE_SQL}"),
+    ],
+    ids=["prefixed", "suffixed", "explained"],
+)
+def test_the_double_refuses_sql_that_merely_contains_the_update(why, sql):
+    """The DOUBLE's anchoring, which the contract test above does not cover.
+
+    The cases above exercise the regex object; this one exercises the call
+    site. Measured: weakening `_StatefulDB.execute`'s `fullmatch` to `search`
+    left all 66 tests green, because nothing drove the double with a statement
+    that merely CONTAINS the contract. A double that accepts a prefixed or
+    suffixed statement stands in for SQL that does more than the one write its
+    idempotency argument rests on.
+    """
+    db = _StatefulDB([(1, "m", 1, "c", "yes", None, False)])
+    with pytest.raises(AssertionError, match="no longer has the shape"):
+        db.execute(sql, (1.0, 1))
+
+
+class _StatefulDB:
+    """A ledger that REMEMBERS what was written, so a second run sees the first.
+
+    ``_RecordingDB`` captures the UPDATE parameters and discards them, which is enough
+    to test one run's gate ordering and says nothing about the next one. This applies
+    the update under the real ``AND realized_value IS NULL`` guard and reports the
+    rowcount that guard produces, so "run it again tomorrow" becomes a question the
+    tests can actually ask.
+    """
+
+    def __init__(self, rows):
+        self._rows = [list(r) for r in rows]  # mutable: a write is visible to the next fetch
+        self.executed: list = []
+        self._rowcount = 0
+
+    def fetch_all(self, _sql, _params=None):
+        return [tuple(r) for r in self._rows]
+
+    def transaction(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _cm():
+            yield self
+
+        return _cm()
+
+    def cursor(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _cm():
+            yield self
+
+        return _cm()
+
+    def execute(self, sql, params):
+        # Read the SQL rather than discarding it. This double REIMPLEMENTS the
+        # `AND realized_value IS NULL` guard in Python (see the loop below), so
+        # without this assertion it simulates the guard's intent while the real
+        # statement could say anything — measured: deleting that clause from the
+        # script left all 44 tests green, because the double kept refusing the
+        # overwrite on its own. That is also why an effect-level test against
+        # THIS double cannot replace the check; only a real database can, and
+        # that is a separate integration test.
+        #
+        # One anchored assertion, not a list of fragments. Fragment presence was
+        # the previous design and it cannot pin polarity or clause attachment:
+        # `AND NOT realized_value IS NULL` inverts the guard and CONTAINS the
+        # substring a fragment looks for, so it passed every one of them. The
+        # accept/reject set of `_UPDATE_CONTRACT` is pinned by
+        # `test_the_update_contract_accepts_only_the_statements_it_should`,
+        # which is what keeps this from rotting silently.
+        normalized = _normalize(sql)
+        assert _UPDATE_CONTRACT.fullmatch(normalized), (
+            "the UPDATE no longer has the shape this double stands in for. Either it "
+            "changed what gets written, which needs a human, or it is an equivalent "
+            "spelling the contract does not yet allow, which is a deliberate widening "
+            "with a case moved in the same commit. _CONTRACT_REJECTS_ON_PURPOSE lists "
+            "the legal spellings refused on purpose; naming them here too would be a "
+            "second copy that can drift. Neither is a reason to delete this line. "
+            f"SQL: {sql!r}"
+        )
+        value, pred_id = params
+        self.executed.append(params)
+        self._rowcount = 0
+        for row in self._rows:
+            if row[0] == pred_id and row[_RV_COLUMN] is None:
+                row[_RV_COLUMN] = value
+                self._rowcount = 1
+        return None
+
+    @property
+    def rowcount(self):
+        return self._rowcount
+
+    def values(self):
+        return {row[0]: row[_RV_COLUMN] for row in self._rows}
+
+
+def _main_against(monkeypatch, db, script, argv):
+    """Drive the REAL _process_domain and main() against `db`, with ESPN scripted."""
+    import sibyl.db as sibyl_db
+
+    monkeypatch.setattr(sibyl_db.SibylDatabase, "from_env", classmethod(lambda cls: db))
+    monkeypatch.setattr(mod, "_EspnScoreboard", lambda: _FakeSched(list(script)))
+    return mod.main(argv)
+
+
+def test_a_caught_up_run_writes_nothing_and_exits_zero(monkeypatch):
+    """The steady state a daily timer spends almost every day in.
+
+    The ESPN script is deliberately EMPTY: an already-valued row must short-circuit
+    before any lookup, so a mutation that looks one up pops from an empty list and the
+    run turns BROKEN rather than quietly costing a fetch per row per day.
+    """
+    db = _StatefulDB([_nfl_row("p1", True, rv=6.0), _nfl_row("p2", False, rv=-20.0)])
+
+    rc = _main_against(monkeypatch, db, [], ["--domain", "nfl", "--apply"])
+
+    assert rc == 0, "a ledger with nothing left to fill is measured and clean, not BROKEN"
+    assert db.executed == [], "no row is left to write, so no UPDATE may be issued"
+    assert db.values() == {"p1": 6.0, "p2": -20.0}, "a re-run must not disturb existing values"
+
+
+def test_a_disagreement_is_written_so_the_next_run_is_clean(monkeypatch):
+    """Exit 2 is a finding, not a latch — but only because the unit passes --apply.
+
+    CIN beat TB 33-27, so the CIN contract's margin is +6 and it settled YES; the row
+    records NO. Run one must report that (exit 2) AND store the +6. Run two must then
+    classify the row `already_present` and exit 0, which is what makes
+    ``OnFailure=sibyl-alert@%N.service`` on the unit a page per finding rather than a
+    page per day.
+    """
+    db = _StatefulDB([_nfl_row("p1", False)])
+    espn = [("ok", _espn_game(27, 33))]
+
+    first = _main_against(monkeypatch, db, espn, ["--domain", "nfl", "--apply"])
+
+    assert first == 2, "our outcome contradicts the box score; that is the finding"
+    assert db.executed == [(6.0, "p1")], "the margin is +6 exactly, and it must be stored"
+    assert db.values() == {"p1": 6.0}
+
+    second = _main_against(monkeypatch, db, espn, ["--domain", "nfl", "--apply"])
+
+    assert second == 0, "the same disagreement must not be re-reported tomorrow"
+    assert db.executed == [(6.0, "p1")], "run two had nothing to write; the list is unchanged"
+
+
+# ── the statements themselves, executed ──────────────────────────────────────────
+#
+# Every double above returns canned rows WHATEVER SQL it is handed, so `_SETTLED_SQL`
+# was read by nothing. Round-7 panel, each run against the suite: deleting
+# `AND NOT is_backtest`, deleting `AND settled_at IS NOT NULL`, swapping `outcome` and
+# `realized_value` in the SELECT list, and adding `AND realized_value IS NULL` all
+# left it green. The first two let the daily --apply run write margins into backtest
+# or unsettled rows at exit 0; the third makes every row read `already_present`; the
+# fourth makes every caught-up morning resolve nothing and page.
+#
+# A regex contract like `_UPDATE_CONTRACT` answers "is this the statement?" and took
+# seven rounds to stop being wrong about spellings. This answers "what does the
+# statement DO?" by running it: sqlite executes both statements as written, with the
+# placeholder translated (`%s` -> `?`) and nothing else. The predicates used are plain
+# SQL meaning the same in both engines; a statement that grows PG-only syntax raises
+# here instead of passing, which is the safe direction.
+
+
+class _SqliteLedger:
+    """A ledger the script's own SELECT and UPDATE run against."""
+
+    def __init__(self, rows):
+        import sqlite3
+
+        self._conn = sqlite3.connect(":memory:")
+        self._conn.execute(
+            "CREATE TABLE alpha_event_ledger (prediction_id TEXT PRIMARY KEY, model_id TEXT,"
+            " model_version INTEGER, contract_id TEXT, outcome BOOLEAN, realized_value REAL,"
+            " quarantined BOOLEAN, domain TEXT, settled_at TEXT, is_backtest BOOLEAN)"
+        )
+        self._conn.executemany(
+            "INSERT INTO alpha_event_ledger VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows
+        )
+        self._cur = None
+
+    def fetch_all(self, sql, params=None):
+        return self._conn.execute(sql.replace("%s", "?"), params or ()).fetchall()
+
+    def transaction(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _cm():
+            yield self
+
+        return _cm()
+
+    def cursor(self):
+        return self.transaction()
+
+    def execute(self, sql, params):
+        self._cur = self._conn.execute(sql.replace("%s", "?"), params)
+
+    @property
+    def rowcount(self):
+        return self._cur.rowcount
+
+    def values(self):
+        return dict(
+            self._conn.execute("SELECT prediction_id, realized_value FROM alpha_event_ledger")
+        )
+
+
+_CID = "KXNFLGAME-26SEP13TBCIN-CIN"
+_SETTLED_AT = "2026-09-14T04:00:00+00:00"
+
+
+def _ledger_row(pred_id, *, rv=None, domain="nfl", settled_at=_SETTLED_AT, backtest=False):
+    outcome = None if settled_at is None else True
+    return (pred_id, "m", 1, _CID, outcome, rv, False, domain, settled_at, backtest)
+
+
+def test_the_statements_select_the_live_settled_rows_and_write_only_the_unset_one(
+    monkeypatch, tmp_path
+):
+    # ONE scripted ESPN lookup: a decoy that reaches the lookup pops an empty script
+    # and turns the run BROKEN, so each decoy fails loudly, not only by its value.
+    # CIN (home) beats TB 20-10: the CIN contract's margin is +10 and it settled YES.
+    db = _SqliteLedger(
+        [
+            _ledger_row("live"),
+            _ledger_row("valued", rv=3.0),
+            _ledger_row("backtest", backtest=True),
+            _ledger_row("unsettled", settled_at=None),
+            _ledger_row("other_domain", domain="mlb"),
+        ]
+    )
+    record = tmp_path / "run.json"
+
+    rc = _main_against(
+        monkeypatch,
+        db,
+        [("ok", _espn_game(10, 20))],
+        ["--domain", "nfl", "--apply", "--json", str(record)],
+    )
+
+    assert rc == 0
+    assert db.values() == {
+        "live": 10.0,
+        "valued": 3.0,
+        "backtest": None,
+        "unsettled": None,
+        "other_domain": None,
+    }
+    import json as _json
+
+    (result,) = _json.loads(record.read_text())
+    # `settled == 2` is what sees a SELECT that also filters on realized_value.
+    assert {k: result["counts"].get(k) for k in ("settled", "already_present", "agree")} == {
+        "settled": 2,
+        "already_present": 1,
+        "agree": 1,
+    }, result["counts"]
+
+
+def test_a_caught_up_ledger_still_selects_its_rows_and_exits_zero(monkeypatch):
+    # The steady state the daily timer lives in, against the REAL select: every row
+    # already valued. A select that skipped valued rows would find none and page.
+    db = _SqliteLedger([_ledger_row("p1", rv=6.0), _ledger_row("p2", rv=-20.0)])
+
+    rc = _main_against(monkeypatch, db, [], ["--domain", "nfl", "--apply"])
+
+    assert rc == 0, "a caught-up ledger is measured and clean, not BROKEN"
+    assert db.values() == {"p1": 6.0, "p2": -20.0}
+
+
+def test_a_populated_espn_day_maps_home_and_away_from_the_payload(monkeypatch):
+    """No test parsed a game out of a real-shaped payload: the fetch tests cover a
+    malformed body and an empty day, and every run test replaces the scoreboard with
+    `_FakeSched`. So `homeAway == "home"` -> `"away"`, or `if True:`, survived (round
+    7) — inverted margins written at exit 0. The fields are the ones `games_on`
+    reads, scores as strings as ESPN sends them; home listed first as ESPN lists it.
+    """
+    import json as _json
+    import urllib.request as _ur
+
+    def competitor(home_away, abbr, score):
+        return {"homeAway": home_away, "team": {"abbreviation": abbr}, "score": score}
+
+    event = {
+        "status": {"type": {"completed": True}},
+        "competitions": [
+            {"competitors": [competitor("home", "CIN", "20"), competitor("away", "TB", "10")]}
+        ],
+    }
+    body = _json.dumps({"events": [event]}).encode()
+    monkeypatch.setattr(_ur, "urlopen", lambda *a, **k: _FakeResp(body))
+    sb = mod._EspnScoreboard(pause=0.0)
+
+    assert sb.games_on("2026-09-13") == [
+        {"completed": True, "home": "CIN", "home_score": 20, "away": "TB", "away_score": 10}
+    ]
+    assert sb.find("2026-09-13", "TB", "CIN")[0] == "ok"

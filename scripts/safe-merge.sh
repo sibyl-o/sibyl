@@ -20,7 +20,11 @@
 #   <pr>          PR number. Default: the PR for the current branch.
 #   --force       Merge even if blocking checks are red/pending (logs a reason).
 #   -- <args>     Everything after `--` is passed through to `gh pr merge`.
-#                 Default merge method is --squash if you pass none.
+#                 --squash is added unless gh would PARSE a merge method from
+#                 those args (-s/-m/-r, their long forms, bundled like -dm), so
+#                 pinning a merge (`-- --match-head-commit <sha>`) keeps the
+#                 default, and so does `-- -t -m` (there -m is subject text),
+#                 `--merge=false`, or a method after a second `--`.
 #
 # Known-flaky checks are treated as ADVISORY (warn, don't block). Extend the
 # default advisory list (substring match on check name) with:
@@ -55,8 +59,90 @@ if [[ "$GATE_ONLY" -eq 0 ]]; then
   command -v gh >/dev/null 2>&1 || { echo "safe-merge: 'gh' CLI not found" >&2; exit 127; }
 fi
 
-# Default merge method when the caller passes no gh args.
-if [[ ${#PASSTHROUGH[@]} -eq 0 ]]; then PASSTHROUGH=(--squash); fi
+# Default merge method: --squash, unless gh would parse a method from the args.
+#
+# This used to read `if PASSTHROUGH is empty`, which held only while nobody
+# passed gh args — and the one caller who must is the one this repo's own guard
+# creates: the action predicate REFUSES a merge carrying no
+# `--match-head-commit <sha>`. The pin made PASSTHROUGH non-empty, the default
+# vanished, and `gh pr merge` got no merge method. It then prints its help AND
+# EXITS 0, so the failure reads as "the merge ran and said nothing". A default
+# that applies only when a REQUIRED argument is absent is not a default.
+#
+# The scan reads the args the way gh's flag parser (pflag) will, not by token
+# equality: in `-t -m`, `-m` is the SUBJECT TEXT, gh sees no method, and a token
+# match would suppress the default and land back on help-and-exit-0. So a flag
+# that takes a value consumes the next token, and a short cluster (`-dm`) is
+# read letter by letter, stopping at a value-taking letter (`-tm`: "m" is the
+# subject). Value-taking flags are those `gh help pr merge` lists with an
+# argument (gh 2.101): -A -b -F -t --match-head-commit, and inherited -R.
+#
+# Two more pflag rules (panel round 2, 2026-09-24). A method flag is a BOOL:
+# `--merge=false` / `-m=0` set it OFF, and the last occurrence wins, so each
+# method's final value is tracked rather than "was it mentioned". And `--` ends
+# flag parsing: `-- -- --merge` hands gh a POSITIONAL "--merge", no method.
+# `--squash=false` with no other method on is refused outright — prepending
+# `--squash` cannot help, because the caller's later `=false` overrides it.
+_truthy() {  # strconv.ParseBool's true set, which is what pflag bools accept
+  case "$1" in 1 | t | T | TRUE | true | True) return 0 ;; *) return 1 ;; esac
+}
+_m_squash="" _m_merge="" _m_rebase=""
+_method_set() {  # $1 = s|m|r|squash|merge|rebase, $2 = the flag's value text
+  local v=0
+  if _truthy "$2"; then v=1; fi
+  case "$1" in
+    s | squash) _m_squash=$v ;;
+    m | merge) _m_merge=$v ;;
+    r | rebase) _m_rebase=$v ;;
+  esac
+}
+_skip_value=0
+for _arg in ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}; do
+  if [[ "$_skip_value" -eq 1 ]]; then _skip_value=0; continue; fi
+  case "$_arg" in
+    --) break ;;
+    --squash | --merge | --rebase) _method_set "${_arg#--}" true ;;
+    --squash=* | --merge=* | --rebase=*)
+      _n="${_arg#--}"
+      _method_set "${_n%%=*}" "${_arg#*=}"
+      ;;
+    --subject | --body | --body-file | --author-email | --match-head-commit | --repo) _skip_value=1 ;;
+    --*) ;;
+    -?*)
+      _cluster="${_arg#-}"
+      while [[ -n "$_cluster" ]]; do
+        _c="${_cluster:0:1}"
+        _cluster="${_cluster:1}"
+        case "$_c" in
+          t | b | F | A | R)
+            if [[ -z "$_cluster" ]]; then _skip_value=1; fi
+            break
+            ;;
+        esac
+        # A bool shorthand followed by `=` takes the rest as its value and ends
+        # the cluster (`-m=false`, `-dm=0`).
+        _val=true
+        if [[ "${_cluster:0:1}" == "=" ]]; then
+          _val="${_cluster:1}"
+          _cluster=""
+        fi
+        case "$_c" in
+          s | m | r) _method_set "$_c" "$_val" ;;
+        esac
+      done
+      ;;
+  esac
+done
+if [[ "$_m_squash" == 1 || "$_m_merge" == 1 || "$_m_rebase" == 1 ]]; then
+  :  # gh will parse a method from the caller's own args
+elif [[ "$_m_squash" == 0 ]]; then
+  echo "safe-merge: --squash is switched off and no other merge method is on — name one (--merge or --rebase)" >&2
+  exit 2
+else
+  PASSTHROUGH=(--squash ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"})
+fi
+unset _m_squash _m_merge _m_rebase _skip_value _arg _n _cluster _c _val
+unset -f _truthy _method_set
 
 # Advisory allowlist: known-flaky checks that warn but never block.
 # 'integration' is the postgres-service-container readiness flake (issue #751).
