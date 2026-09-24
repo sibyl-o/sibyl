@@ -179,11 +179,22 @@ def _validate_domain_token(domain: str) -> str:
     return domain
 
 
+#: Weather's state file from the venue-anchored scoring epoch on. The legacy
+#: ``tournament_state_weather.json`` holds 16 rounds scored against our own settler's
+#: labels (IC 0.650-0.756, 2026-08-03..09-21) and is kept as history, NOT read:
+#: ``_measured_baseline_ic`` averages every round in the state, so leaving them in
+#: place would set the new bar from the discredited label source.
+WEATHER_VENUE_STATE_PATH = Path("data/research/tournament_state_weather_venue_v1.json")
+
+
 def default_state_path(domain: str) -> Path:
-    """Per-domain default state file. Equities keeps its legacy path."""
+    """Per-domain default state file. Equities keeps its legacy path; weather
+    starts a fresh epoch (see :data:`WEATHER_VENUE_STATE_PATH`)."""
     _validate_domain_token(domain)
     if domain == "equities":
         return DEFAULT_STATE_PATH
+    if domain == "weather":
+        return WEATHER_VENUE_STATE_PATH
     return Path(f"data/research/tournament_state_{domain}.json")
 
 
@@ -2648,14 +2659,18 @@ class NHLTournament(Tournament):
 
 
 class WeatherTournament(Tournament):
-    """Weather-specific tournament — Brier-skill on settled weather contracts.
+    """Weather-specific tournament — Brier-skill against the VENUE's verdict.
 
-    Baseline 0.80 is the highest of any binary domain because
-    weather_v2 (bias-corrected GFS) calibrates well — short-horizon
-    temperature/precip forecasts beat coin flips by a wide margin.
-    Tighter promotion delta (0.003) because we expect challengers to
-    propose marginal calibration improvements rather than structural
-    leaps.
+    Scored by :func:`sibyl.research.weather_fitness.score_round_for_weather_venue`,
+    not the jsonl scorer the other binary domains use: the jsonl's weather labels are
+    our own settler's, and 797 of 1,752 of them disagree with Kalshi (2026-09-24).
+
+    The static ``baseline_ic=0.80`` is only the fallback bar before the baseline
+    challenger has scored. The old claim that weather_v2 "calibrates well" did not
+    survive measurement: on the pre-#2289 record-only cohort it scored Brier 0.2549
+    against 0.1162 for the market's own quote (2026-09-24). Beating this incumbent
+    is therefore NOT evidence of edge over the venue; round notes carry the market's
+    Brier beside the model's for exactly that reason.
     """
 
     def __init__(

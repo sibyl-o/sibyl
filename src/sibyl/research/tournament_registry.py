@@ -290,6 +290,23 @@ def _make_binary_scorer(domain: str) -> ScorerAdapter:
     return _adapter
 
 
+def _weather_venue_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
+    """Weather adapter: Brier-skill against the VENUE's verdict, not our settler's.
+
+    ``outcomes_path`` is deliberately ignored: ``validator_outcomes.jsonl`` carries our
+    own settler's labels, 797 of 1,752 of whose weather rows disagree with Kalshi
+    (2026-09-24). See :mod:`sibyl.research.weather_fitness`.
+    """
+    from sibyl.research.weather_fitness import score_round_for_weather_venue
+
+    return score_round_for_weather_venue(
+        challenger_name=str(payload.get("challenger_name") or ""),
+        as_of=as_of,
+        window_days=int(payload.get("window_days") or 30),
+        cohort_label=str(payload.get("cohort_label") or ""),
+    )
+
+
 def _make_pnl_scorer(domain: str) -> ScorerAdapter:
     """Factory for continuous-PnL domains (futures/commodity).
 
@@ -322,7 +339,7 @@ _DEFAULT_SCORERS: dict[str, ScorerAdapter] = {
     "nfl": _make_binary_scorer("nfl"),
     "mlb": _make_binary_scorer("mlb"),
     "nhl": _make_binary_scorer("nhl"),
-    "weather": _make_binary_scorer("weather"),
+    "weather": _weather_venue_scorer,
     "economics": _make_binary_scorer("economics"),
     "futures": _make_pnl_scorer("futures"),
     "commodity": _make_pnl_scorer("commodity"),
