@@ -3,8 +3,11 @@
 -- Run read-only against the production database:
 --   psql -v ON_ERROR_STOP=1 -c "SET default_transaction_read_only = on" -f docs/adr/026-r2-weather.sql
 --
--- Every statement reads the same :look (captured once below), so all five results
--- describe one population. An event is the venue's event (the ticker without its
+-- Every statement reads the same :look (captured once below) and sees only ledger
+-- settlements AND venue captures from before it, so all five results describe one
+-- population as of the look. (Rows are not locked: a correction that rewrites an
+-- `outcome` between two statements can still differ between them; run it once, at
+-- the look, and read the five together.) An event is the venue's event (the ticker without its
 -- last '-' segment); its held rungs are every non-backtest ledger ticker of that
 -- event, QUARANTINED ROWS INCLUDED (compared, never filtered); it is fully settled
 -- when every held rung has settled, and belongs to the window of its last
@@ -33,6 +36,7 @@ WITH u AS (
   FROM venue_determination
   WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'
     AND venue_result IS NOT NULL AND venue_result <> ''
+    AND fetched_at < :'look'::timestamptz
   GROUP BY requested_ticker)
 SELECT 'R2a' AS c, count(*) AS inherited_rows, count(*) FILTER (WHERE l.quarantined) AS of_which_quarantined,
   count(*) FILTER (WHERE u.v IS NULL) AS unverifiable,
@@ -51,6 +55,7 @@ WITH u AS (
   FROM venue_determination
   WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'
     AND venue_result IS NOT NULL AND venue_result <> ''
+    AND fetched_at < :'look'::timestamptz
   GROUP BY requested_ticker),
 w AS (
   SELECT l.*, regexp_replace(l.contract_id, '-[^-]+$', '') AS event
@@ -77,6 +82,7 @@ WITH u AS (
   FROM venue_determination
   WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'
     AND venue_result IS NOT NULL AND venue_result <> ''
+    AND fetched_at < :'look'::timestamptz
   GROUP BY requested_ticker)
 SELECT 'R2c' AS c, count(*) AS derived_rows,
   count(*) FILTER (WHERE u.v IS NULL) AS no_usable_capture,
@@ -110,6 +116,7 @@ v AS (
   FROM venue_determination
   WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'
     AND venue_expiration_value IS NOT NULL AND venue_expiration_value <> ''
+    AND fetched_at < :'look'::timestamptz
   GROUP BY 1)
 SELECT 'R2d' AS c, count(*) AS events_with_venue_scalar,
   count(*) FILTER (WHERE cardinality(v.vals) = 1 AND cardinality(o.vals) = 1
