@@ -12,10 +12,13 @@ it would optimise toward the settler's bug. This module scores against the venue
 
 WHAT IS SCORED, and why each filter is there:
 
-* **The unselected record-only cohort** (``strategy='weather_baseline'``,
-  ``record_only``). It records every leg of every ladder at each pass, so the
-  population is not chosen by the model it measures. Directional rows are selected
-  by edge and are the model grading its own picks.
+* **The record-only cohort** (``strategy='weather_baseline'``, ``record_only``).
+  Directional rows are selected by edge and are the model grading its own picks;
+  this cohort is not. It is not selection-FREE either, and an earlier version of
+  this docstring said it recorded "every leg of every ladder at each pass", which
+  is false: a pass records a leg only if the model has a probability for it AND
+  the market has a fresh two-sided quote (``baseline_observations`` funnel). See
+  "Incomplete passes" below.
 * **P(YES) only.** The cohort writes ``side='yes'`` with ``predicted_prob`` = P(YES)
   (measured 2026-09-24 00:12Z: 2,565 rows, every one ``side='yes'``). A row with
   any other side means the convention changed under us, and the round FAILS CLOSED
@@ -25,23 +28,62 @@ WHAT IS SCORED, and why each filter is there:
   Contradictory, unreadable and undecided legs are excluded and counted, never
   defaulted to NO. ``lookup_failed`` makes the whole round unscoreable.
 * **R2b, exactly one YES per event.** A daily-high ladder is a mutually exclusive
-  partition. An event is scored only if the venue's decided verdicts over EVERY
-  captured leg of the event contain exactly one YES, every leg we scored is decided,
-  and no leg is contradictory or unreadable. Anything else is a broken partition or
-  an incomplete one, and scoring it would mix a capture defect into the fitness.
-* **No look-ahead.** A daily high is not known before the afternoon, but the cohort
-  records passes up to ~19Z on the target day, when the market has effectively seen
-  the high (one sampled row: model 5.6% on a leg quoted 89-93c that settled YES).
-  Rows predicted at or after :data:`FORECAST_CUTOFF_LOCAL` in the station's own
-  timezone on the target date are excluded. The cohort is DAILY_HIGH only
-  (measured), so the cutoff is not asked to protect a daily LOW, which would need an
-  earlier one.
+  partition. An event is scored only if EVERY leg of the event — every captured leg
+  and every leg the cohort priced — is decided by the venue, none is contradictory or
+  unreadable, and exactly one is YES. Anything else is a broken partition or an
+  incomplete one, and scoring it would mix a capture defect into the fitness.
+* **Incomplete passes are scored, and COUNTED.** A pass often lacks some legs of
+  its ladder — 14 of 16 events in the 30 days to 2026-09-24 19:11Z, usually the
+  tails. Measured on the funnel at four scored pre-cutoff passes: 09-21 13:16Z
+  (scanned 30, stale 5, no_probability 0), 09-22 13:16Z (30, stale 6, 0), 09-23
+  13:01Z (30, stale 2 + no_quote 1, 0) and the 09-20 16:29Z restart pass (60,
+  no_quote 13, no_probability 10). So the gaps are mostly the MARKET's (no fresh
+  two-sided touch, which clusters on the extremes), occasionally the model's.
+  Excluding every incomplete event (round 2 tried it) left 2 of 16 events: a
+  fitness function that cannot see. Instead each round reports
+  ``incomplete_pass_events`` and ``unpriced_legs``. Why this is not the omission
+  loophole round 1 (OpenAI) named: a challenger cannot choose rows — every
+  challenger is scored on the SAME cohort rows (see "not challenger-specific"
+  below; under RSI PR-4 a challenger transforms those rows, it does not pick
+  them). The loophole is live only for a change to the PRICER that declines legs
+  before the cutoff, and a rise in these two counts is how it would show.
+* **No look-ahead — as far as a 10:00 cutoff goes.** The cohort records passes up
+  to ~19Z on the target day, when the market has effectively seen the high (one
+  sampled row: model 5.6% on a leg quoted 89-93c that settled YES). Rows predicted at
+  or after :data:`FORECAST_CUTOFF_LOCAL` in the station's own timezone on the target
+  date are excluded. 10:00 is not before every daily high — a frontal passage can
+  put the day's high overnight — so this is a same-day 10:00 NOWCAST regime, not a
+  day-ahead forecast: absolute skill is flattered on those days, identically for the
+  incumbent, every challenger and the market quote of the same pass. The cohort is
+  DAILY_HIGH only (measured) and a DAILY_LOW key is refused (``unparseable_event``):
+  a low falls near dawn, so this cutoff would leak it outright.
 * **One pass per event** — the latest pre-cutoff pass. Every leg of a pass shares
   its ``predicted_at``; scoring each pass would weight events by how often the
   daemon happened to poll them.
 * **The current incumbent only** — rows predicted at or after
   :data:`WEATHER_FITNESS_EPOCH_UTC`, the moment gmk began serving #2289's pricer.
   Rows before it came from a different pricing function under the same model id.
+  The epoch guards the past only: a later pricer change under the same model id
+  re-enters the cohort, and needs a new epoch.
+
+WHAT THIS IS NOT, yet:
+
+* **Not challenger-specific.** Every challenger is scored on the incumbent cohort's
+  own probabilities, because no challenger has an executable form to produce others
+  (RSI PR-4). Two challengers in one round get the same ``ic``; the notes say
+  ``scored=weather_baseline`` so no round can be read as a challenger's own number.
+  Fail-safe for promotion — nothing can beat a bar on the incumbent's figures — and
+  useless for ranking until PR-4.
+* **Not finality-gated.** :func:`venue_verdicts` takes a usable verdict whatever the
+  market's status; 18 weather tickers' only usable capture is ``determined``, never
+  ``finalized`` (gmk, 2026-09-24 19:02Z), because nothing re-captures a market that
+  already has a result. The status policy belongs in ``determination_store`` for
+  every consumer at once (#2325), not in a fourth copy here.
+* **Per leg, not per event.** ``1 - Brier`` averages over legs, so an event weighs
+  in proportion to its ladder. For a mutually exclusive ladder the sum of its legs'
+  binary Brier IS the event's multiclass Brier, so this is the multiclass score
+  weighted by ladder size (measured 3-6 legs, nearly all 5 or 6). Event-level
+  units are RSI PR-3.
 
 The round notes carry the market's Brier (YES mid from the recorded quote) and an
 in-sample base-rate Brier beside the model's, because beating the incumbent is not
@@ -148,6 +190,9 @@ class FitnessPopulation:
     rows: list[FitnessRow] = field(default_factory=list)
     excluded: Counter[str] = field(default_factory=Counter)
     lookup_failed: bool = False
+    #: Scored events whose pass lacked some legs of the ladder, and how many legs.
+    incomplete_pass_events: int = 0
+    unpriced_legs: int = 0
 
     @property
     def n_events(self) -> int:
@@ -209,6 +254,11 @@ def load_weather_fitness_rows(
 
     # Pass 1 — per-row validity and the look-ahead cutoff.
     candidates: dict[str, list[dict[str, Any]]] = {}
+    # Every leg the cohort priced for an event, VALID OR NOT. A leg dropped below for
+    # a bad probability must still count as a leg of its event in pass 3: if the venue
+    # has not captured it either, nothing else would mention it, and the event would
+    # pass as fully settled — and fully priced — without it.
+    priced_legs: dict[str, set[str]] = {}
     for r in raw:
         side = r.get("side")
         if side != "yes":
@@ -216,6 +266,9 @@ def load_weather_fitness_rows(
                 f"{r.get('contract_id')!r} carries side={side!r}; the "
                 f"{COHORT_STRATEGY} cohort is scored as P(YES) and nothing else"
             )
+        priced_legs.setdefault(str(r.get("event_ticker") or ""), set()).add(
+            str(r.get("contract_id"))
+        )
         p = r.get("predicted_prob")
         if isinstance(p, bool) or not isinstance(p, int | float) or not 0.0 <= float(p) <= 1.0:
             pop.excluded["bad_probability"] += 1
@@ -264,30 +317,35 @@ def load_weather_fitness_rows(
         t = str(lr.get("ticker") or "")
         if t:
             legs_by_event.setdefault(_kalshi_event(t), set()).add(t)
+    # Only CAPTURED legs are looked up. A priced leg with no capture cannot be decided,
+    # and it is still a leg of its event below (via `priced_legs`), so its event fails
+    # closed as undecided. Looking priced legs up as well would change nothing while
+    # the fetch is right, and would let an event score if the fetch ever missed a leg.
     all_legs = set().union(*legs_by_event.values()) if legs_by_event else set()
-    all_legs |= {str(r["contract_id"]) for rows in passes.values() for r in rows}
     verdicts = venue_verdicts(sorted(all_legs), domain="weather", db=db)
     if verdicts.lookup_failed:
         pop.lookup_failed = True
         return pop
 
     for event_key, rows in passes.items():
-        legs = legs_by_event.get(venue_event[event_key], set()) | {
-            str(r["contract_id"]) for r in rows
-        }
+        legs = legs_by_event.get(venue_event[event_key], set()) | priced_legs[event_key]
         if legs & verdicts.contradictory:
             pop.excluded["event_contradictory"] += len(rows)
             continue
         if legs & verdicts.unreadable:
             pop.excluded["event_unreadable"] += len(rows)
             continue
-        if any(str(r["contract_id"]) not in verdicts.decided for r in rows):
+        if any(t not in verdicts.decided for t in legs):
             pop.excluded["event_undecided"] += len(rows)
             continue
-        n_yes = sum(1 for t in legs if verdicts.decided.get(t) is True)
+        n_yes = sum(1 for t in legs if verdicts.decided[t] is True)
         if n_yes != 1:
             pop.excluded["event_not_exactly_one_yes"] += len(rows)
             continue
+        unpriced = legs - {str(r["contract_id"]) for r in rows}
+        if unpriced:
+            pop.incomplete_pass_events += 1
+            pop.unpriced_legs += len(unpriced)
         for r in rows:
             cid = str(r["contract_id"])
             pop.rows.append(
@@ -374,7 +432,10 @@ def score_round_for_weather_venue(
     universe_hash = hashlib.sha256("\n".join(contracts).encode()).hexdigest()[:16]
 
     notes = (
-        f"label=venue_determination {window} n_events={pop.n_events} brier={brier:.4f} "
+        f"label=venue_determination scored={COHORT_STRATEGY} {window} "
+        f"n_events={pop.n_events} brier={brier:.4f} "
+        f"incomplete_pass_events={pop.incomplete_pass_events} "
+        f"unpriced_legs={pop.unpriced_legs} "
         f"{market} base_rate_brier={base_rate_brier:.4f} pred_std={pred_std:.4f} {excluded}"
     ).rstrip()
     logger.info("weather venue round: challenger=%s as_of=%s %s", challenger_name, as_of, notes)

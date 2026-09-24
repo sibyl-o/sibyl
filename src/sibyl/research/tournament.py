@@ -2666,7 +2666,12 @@ class WeatherTournament(Tournament):
     our own settler's, and 797 of 1,752 of them disagree with Kalshi (2026-09-24).
 
     The static ``baseline_ic=0.80`` is only the fallback bar before the baseline
-    challenger has scored. The old claim that weather_v2 "calibrates well" did not
+    challenger has scored, and it is a number from the RETIRED label regime (the
+    jsonl), not a venue-scored one: the venue-scored incumbent measured Brier 0.2272,
+    ``ic`` 0.773 (gmk, 2026-09-24 00:22Z, 11 events). Until the baseline logs a venue
+    round the bar is stricter than the incumbent itself — fail-safe, and a stalled
+    loop rather than a false promotion. One pre-registered, paired bar replaces it
+    (RSI PR-2). The old claim that weather_v2 "calibrates well" did not
     survive measurement: on the pre-#2289 record-only cohort it scored Brier 0.2549
     against 0.1162 for the market's own quote (2026-09-24). Beating this incumbent
     is therefore NOT evidence of edge over the venue; round notes carry the market's

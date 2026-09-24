@@ -959,12 +959,23 @@ def test_the_fitness_statements_score_only_the_live_settled_record_only_cohort(
     from sibyl.research.weather_fitness import score_round_for_weather_venue
 
     s = fitness_seed
-    # The one event that must be scored. Its YES leg (T70) is captured but NOT in the
-    # cohort, so it is found only through `_EVENT_LEGS_SQL`.
+    # The one event that must be scored: every leg priced, one YES.
     s.leg("GOOD-26SEP22", "B67.5", city="NY", target="2026-09-22", p=0.2, verdict="no")
     s.leg("GOOD-26SEP22", "B69.5", city="NY", target="2026-09-22", p=0.3, verdict="no")
+    s.leg("GOOD-26SEP22", "T70", city="NY", target="2026-09-22", p=0.6, verdict="yes")
+    # Its YES leg (T70) is captured but was never PRICED, so it is found only through
+    # `_EVENT_LEGS_SQL`. Without that fetch this event reads zero-YES and is dropped;
+    # with it, the event scores on its two priced legs and is COUNTED as incomplete.
+    s.leg("SKIPPED-26SEP22", "B67.5", city="DFW", target="2026-09-22", p=0.1, verdict="no")
+    s.leg("SKIPPED-26SEP22", "B69.5", city="DFW", target="2026-09-22", p=0.1, verdict="no")
     s.leg(
-        "GOOD-26SEP22", "T70", city="NY", target="2026-09-22", p=0.0, verdict="yes", in_cohort=False
+        "SKIPPED-26SEP22",
+        "T70",
+        city="DFW",
+        target="2026-09-22",
+        p=0.0,
+        verdict="yes",
+        in_cohort=False,
     )
     # A lookalike venue event sharing GOOD's prefix up to the date. If it ever joined
     # GOOD's ladder, GOOD would carry two YES and be excluded (n_events would drop to 0).
@@ -998,6 +1009,10 @@ def test_the_fitness_statements_score_only_the_live_settled_record_only_cohort(
     r = score_round_for_weather_venue(
         challenger_name="weather_v2_baseline", as_of=FITNESS_AS_OF, window_days=30, db=db
     )
-    assert "n_events=1 " in r.notes, r.notes
-    assert r.n_observations == 2, r.notes
-    assert r.ic == pytest.approx(1 - (0.2**2 + 0.3**2) / 2), r.notes
+    # Exactly two events: every canary below that leaked through a dropped filter
+    # would make it three.
+    assert "n_events=2 " in r.notes, r.notes
+    assert r.n_observations == 5, r.notes
+    assert r.ic == pytest.approx(1 - (0.2**2 + 0.3**2 + 0.4**2 + 0.1**2 + 0.1**2) / 5), r.notes
+    assert "incomplete_pass_events=1 unpriced_legs=1" in r.notes, r.notes
+    assert "event_not_exactly_one_yes" not in r.notes, r.notes
