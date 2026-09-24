@@ -7,10 +7,18 @@ accepts them. sqlite stores BOOLEAN as 0/1, so `AND NOT is_backtest` rewritten a
 boolean = integer` — a named survivor of the 2026-09-24 panel round on #2305. The
 daily timer would then page every morning (loud, not silent), but nothing in CI saw it.
 
-Postgres type-checks a statement when it plans it, so executing each once is enough
-to catch that class: the SELECT for a domain, the UPDATE for a prediction_id that
-cannot exist. No rows are seeded, none can match, and the connection rolls back on
-exit (`get_db().get_connection()`), so this is safe against any database it reaches.
+Postgres type-checks a statement while it analyses it, before a row is touched, so
+neither statement has to do anything to fail that way. The SELECT runs wrapped as
+`SELECT * FROM (...) LIMIT 0` — the inner WHERE is still analysed and the column
+names still come back, and no row is read. The UPDATE runs under `EXPLAIN` without
+`ANALYZE`, which plans it and does not execute it. Nothing is seeded, nothing is
+read or written, and `SibylDatabase.get_connection` rolls back on exit regardless
+(its `finally`), so pointing this at a live database costs a plan, not a row.
+
+Each test takes its own connection: they used to share one module-scoped
+transaction, so a SELECT that failed to plan aborted it and the UPDATE test then
+"failed" on `InFailedSqlTransaction` — a second kill for a mutation its statement
+does not contain (round 1 on #2324, five legs).
 """
 
 from __future__ import annotations
@@ -22,7 +30,7 @@ import pytest
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "backfill_realized_value.py"
 
-# A UUID nothing will ever carry (the column is `prediction_id UUID PRIMARY KEY`).
+# Only ever EXPLAINed, never executed; any well-formed UUID would do.
 _NO_SUCH_PREDICTION = "00000000-0000-0000-0000-000000000000"
 
 
@@ -37,7 +45,7 @@ def _load():
 mod = _load()
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def cursor():
     try:
         from sibyl.db import get_db
@@ -56,7 +64,7 @@ def cursor():
 
 
 def test_postgres_accepts_the_settled_select(cursor) -> None:
-    cursor.execute(mod._SETTLED_SQL, ("nfl",))
+    cursor.execute(f"SELECT * FROM ({mod._SETTLED_SQL}) AS settled LIMIT 0", ("nfl",))
     # Seven columns, in the order `_process_domain` unpacks them. A reordered or
     # widened SELECT would still plan, so the shape is asserted too.
     assert [d.name for d in cursor.description] == [
@@ -68,9 +76,10 @@ def test_postgres_accepts_the_settled_select(cursor) -> None:
         "realized_value",
         "quarantined",
     ]
-    cursor.fetchall()
+    assert cursor.fetchall() == []
 
 
 def test_postgres_accepts_the_idempotent_update(cursor) -> None:
-    cursor.execute(mod._UPDATE_SQL, (0.0, _NO_SUCH_PREDICTION))
-    assert cursor.rowcount == 0, "an id that cannot exist matched a row"
+    cursor.execute("EXPLAIN " + mod._UPDATE_SQL, (0.0, _NO_SUCH_PREDICTION))
+    plan = [row[0] for row in cursor.fetchall()]
+    assert plan and plan[0].startswith("Update on alpha_event_ledger"), plan

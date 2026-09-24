@@ -523,14 +523,20 @@ class TestMergeMethodDefault:
             ["-r", "--rebase=0"],
             ["--", "--merge"],  # after a second `--`, --merge is a positional
             ["--subject=-m"],  # an `=`-attached value is the whole value
-            # Round 3 (2026-09-24) named survivors: only `false`, `0`, `F`, `f`
-            # were tested as off, so adding `FALSE` to the true set survived, and
-            # nothing outside ParseBool's sets was tested beyond `nonsense`, so
-            # adding `y` to the true set survived. gh rejects `y` loudly; the
-            # point is only that the wrapper must not read it as a method.
+            # Round 3 (2026-09-24) named survivors. ParseBool's false set is
+            # 0 f F false FALSE False, and only `false`, `0`, `F`, `f` were tested,
+            # so adding `FALSE` to the true set survived.
             ["--merge=FALSE"],
             ["--rebase=False"],
+            # NOT false to gh: outside both ParseBool sets, so gh exits with
+            # `invalid argument`. The wrapper cannot reject them itself without a
+            # third state; what it must not do is read one as a method. Adding any
+            # of these to `_truthy` must fail here, not only `y` (round 1 on #2324).
             ["--merge=y"],
+            ["--merge=yes"],
+            ["--rebase=Y"],
+            ["--merge=on"],
+            ["--rebase=2"],
         ],
         ids=lambda e: " ".join(e),
     )
@@ -552,14 +558,18 @@ class TestMergeMethodDefault:
             # value into the other's slot survived the sweep.
             ["--merge", "--rebase=false"],
             ["--rebase", "--merge=false"],
-            # Round 3 named survivors. `_val=true` is reset PER LETTER: hoisting
-            # it out of the loop made `-s=0 -m` hand the stale "0" to -m, and no
-            # case put an `=`-valued short before a bare one. And squash going
-            # off then on again was untested, so a "sticky off" squash slot
-            # survived.
+            # Round 3 named survivors. `_val=true` is set before each letter is
+            # read. Hoisted above the ARGUMENT loop it is set once, so `-s=0 -m`
+            # hands the stale "0" to the next argument's -m; no case put an
+            # `=`-valued short flag before a bare one in a LATER argument. (Hoisted
+            # only above the per-letter loop it is an equivalent mutant: an `=`
+            # value always ends its cluster, so no later letter can see it.)
             ["-s=0", "-m"],
             ["-m=0", "-s"],
+            # A method slot that could be switched off but not back on survived for
+            # squash; merge had `--merge=false --merge` above, rebase had nothing.
             ["--squash=false", "--squash"],
+            ["--rebase=false", "--rebase"],
         ],
         ids=lambda e: " ".join(e),
     )

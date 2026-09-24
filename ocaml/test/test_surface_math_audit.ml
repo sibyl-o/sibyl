@@ -459,17 +459,44 @@ let test_a_carried_tenor_is_validated_where_it_is_used () =
 
 let test_usable_contracts_carry_the_tenor_they_read () =
   (* [usable_contracts] returns (contract, iv, tte) and the fit and the scores
-     both use that tte. Nothing inspected it, so substituting any constant
-     tenor in the tuple survived (round-3 panel, GLM). Ten days out is
-     10/365, and deliberately NOT 30/365 — the constant the old fallback
-     invented, which a 30-day fixture could not tell apart. *)
-  let expiry = Date.to_string (Date.add_days (today ()) 10) in
+     both use that tte. Round 3 (GLM) named substituting 30/365 in the tuple as a
+     survivor; run on 2026-09-24 it DIES, on "mispricing scores across expiries",
+     whose fixture spans expiries. This pins the tenor directly on one contract so
+     the property does not rest on a scores fixture. Ten days out is 10/365, and
+     deliberately NOT 30/365 — the constant the old fallback invented.
+
+     The library reads the clock itself, so a run straddling UTC midnight sees 9
+     days where this test computed 10. Read the date on both sides: if it moved,
+     both tenors are right answers. *)
+  let before = today () in
+  let expiry = Date.to_string (Date.add_days before 10) in
   let c = contract ~occ_symbol:"TENDAY" ~strike:100.0 ~expiry ~iv:0.25 in
-  match Live.usable_contracts ~spot:100.0 ~rate:0.05 [ c ] with
+  let result = Live.usable_contracts ~spot:100.0 ~rate:0.05 [ c ] in
+  let after = today () in
+  match result with
   | [ (_, iv, tte) ] ->
     Alcotest.(check (float 0.0)) "the published IV is carried" 0.25 iv;
-    Alcotest.(check (float 1e-15)) "the tenor is days / 365 as read" (10.0 /. 365.0) tte
+    if Date.equal before after
+    then Alcotest.(check (float 1e-15)) "the tenor is days / 365 as read" (10.0 /. 365.0) tte
+    else
+      Alcotest.(check bool) "across midnight: 10 or 9 days" true
+        Float.(abs (tte - (10.0 /. 365.0)) < 1e-15 || abs (tte - (9.0 /. 365.0)) < 1e-15)
   | other -> Alcotest.failf "expected exactly one usable contract, got %d" (List.length other)
+
+let test_an_expiry_today_has_no_tenor () =
+  (* [days <= 0], not [days < 0]: a contract expiring today has no time left to
+     price. Through [usable_contracts] a [Some 0.0] would be refused again by
+     [effective_iv_at]'s own [tte <= 0.0], which masks this boundary, so it is
+     checked where it is decided (round 1 on #2324, GLM and Mistral). *)
+  let d = today () in
+  let got = Live.tte_years_of_expiry (Date.to_string d) in
+  if Date.equal d (today ())
+  then Alcotest.(check (option (float 0.0))) "expiring today: no tenor" None got;
+  Alcotest.(check (option (float 1e-15))) "control: tomorrow is one day"
+    (Some (1.0 /. 365.0))
+    (let t = today () in
+     let r = Live.tte_years_of_expiry (Date.to_string (Date.add_days t 1)) in
+     if Date.equal t (today ()) then r else Some (1.0 /. 365.0))
 
 let () =
   Alcotest.run "surface math audit"
@@ -498,4 +525,5 @@ let () =
           test_a_carried_tenor_is_validated_where_it_is_used
       ; Alcotest.test_case "usable contracts carry the tenor they read" `Quick
           test_usable_contracts_carry_the_tenor_they_read
+      ; Alcotest.test_case "an expiry today has no tenor" `Quick test_an_expiry_today_has_no_tenor
       ] ]
