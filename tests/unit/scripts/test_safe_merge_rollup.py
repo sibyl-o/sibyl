@@ -523,6 +523,14 @@ class TestMergeMethodDefault:
             ["-r", "--rebase=0"],
             ["--", "--merge"],  # after a second `--`, --merge is a positional
             ["--subject=-m"],  # an `=`-attached value is the whole value
+            # Round 3 (2026-09-24) named survivors: only `false`, `0`, `F`, `f`
+            # were tested as off, so adding `FALSE` to the true set survived, and
+            # nothing outside ParseBool's sets was tested beyond `nonsense`, so
+            # adding `y` to the true set survived. gh rejects `y` loudly; the
+            # point is only that the wrapper must not read it as a method.
+            ["--merge=FALSE"],
+            ["--rebase=False"],
+            ["--merge=y"],
         ],
         ids=lambda e: " ".join(e),
     )
@@ -544,6 +552,14 @@ class TestMergeMethodDefault:
             # value into the other's slot survived the sweep.
             ["--merge", "--rebase=false"],
             ["--rebase", "--merge=false"],
+            # Round 3 named survivors. `_val=true` is reset PER LETTER: hoisting
+            # it out of the loop made `-s=0 -m` hand the stale "0" to -m, and no
+            # case put an `=`-valued short before a bare one. And squash going
+            # off then on again was untested, so a "sticky off" squash slot
+            # survived.
+            ["-s=0", "-m"],
+            ["-m=0", "-s"],
+            ["--squash=false", "--squash"],
         ],
         ids=lambda e: " ".join(e),
     )

@@ -443,7 +443,33 @@ let test_a_carried_tenor_is_validated_where_it_is_used () =
       true
       (Option.is_none (Live.effective_iv_at ~spot:100.0 ~rate:0.05 ~tte c)));
   Alcotest.(check (option (float 0.0))) "control: a positive tenor returns the published IV"
-    (Some 0.25) (Live.effective_iv_at ~spot:100.0 ~rate:0.05 ~tte:0.1 c)
+    (Some 0.25) (Live.effective_iv_at ~spot:100.0 ~rate:0.05 ~tte:0.1 c);
+  (* Round-3 named survivors (2026-09-24). The guard is "> 0", not "above some
+     floor": a tenor of 1e-9 is tiny but valid, so moving the bound up
+     ([tte <= 0.001]) must fail here. And the SPOT half of the same guard was
+     never exercised — every case held spot at 100.0 — so deleting
+     [is_finite spot] or [spot <= 0.0] survived. *)
+  Alcotest.(check (option (float 0.0))) "a tiny positive tenor is still a tenor"
+    (Some 0.25) (Live.effective_iv_at ~spot:100.0 ~rate:0.05 ~tte:1e-9 c);
+  List.iter [ Float.nan; Float.infinity; 0.0; -1.0 ] ~f:(fun spot ->
+    Alcotest.(check bool)
+      (Printf.sprintf "spot = %g is refused even with a published IV" spot)
+      true
+      (Option.is_none (Live.effective_iv_at ~spot ~rate:0.05 ~tte:0.1 c)))
+
+let test_usable_contracts_carry_the_tenor_they_read () =
+  (* [usable_contracts] returns (contract, iv, tte) and the fit and the scores
+     both use that tte. Nothing inspected it, so substituting any constant
+     tenor in the tuple survived (round-3 panel, GLM). Ten days out is
+     10/365, and deliberately NOT 30/365 — the constant the old fallback
+     invented, which a 30-day fixture could not tell apart. *)
+  let expiry = Date.to_string (Date.add_days (today ()) 10) in
+  let c = contract ~occ_symbol:"TENDAY" ~strike:100.0 ~expiry ~iv:0.25 in
+  match Live.usable_contracts ~spot:100.0 ~rate:0.05 [ c ] with
+  | [ (_, iv, tte) ] ->
+    Alcotest.(check (float 0.0)) "the published IV is carried" 0.25 iv;
+    Alcotest.(check (float 1e-15)) "the tenor is days / 365 as read" (10.0 /. 365.0) tte
+  | other -> Alcotest.failf "expected exactly one usable contract, got %d" (List.length other)
 
 let () =
   Alcotest.run "surface math audit"
@@ -470,4 +496,6 @@ let () =
       ; Alcotest.test_case "expired published IV" `Quick test_published_iv_does_not_resurrect_expired_contract
       ; Alcotest.test_case "carried tenor validated where used" `Quick
           test_a_carried_tenor_is_validated_where_it_is_used
+      ; Alcotest.test_case "usable contracts carry the tenor they read" `Quick
+          test_usable_contracts_carry_the_tenor_they_read
       ] ]
