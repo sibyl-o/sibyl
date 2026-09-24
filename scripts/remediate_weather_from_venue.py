@@ -109,6 +109,13 @@ _USABLE = """
     AND d.venue_result <> ''
 """
 
+# The venue's verdict is final. A copy of `determination_store._FINALIZED_SQL`, pinned
+# equal by a test: this script builds its SQL at import, before `sibyl` is importable.
+# `main()`'s correction gate already refuses anything not finalized; the backfill below
+# must therefore keep asking about a contract until it IS finalized, or the gate strands
+# it (#2325: 61 rows behind 18 `determined`-only captures).
+_FINALIZED = "lower(d.venue_status) = 'finalized'"
+
 # A usable capture whose result is a verdict we can score. Case-folded: PostgreSQL `IN`
 # is case-sensitive, so a venue that ever answered `'YES'` would be invisible.
 _BINARY_VERDICT = "lower(d.venue_result) IN ('yes','no')"
@@ -193,7 +200,7 @@ _LEDGER_VS_VENUE_SQL = f"""
     ORDER BY l.contract_id
 """
 
-# Settled contracts with no usable determination — the set to ASK about.
+# Settled contracts with no usable FINALIZED determination — the set to ASK about.
 _UNCAPTURED_SQL = f"""
     SELECT DISTINCT l.contract_id
     FROM alpha_event_ledger l
@@ -203,6 +210,7 @@ _UNCAPTURED_SQL = f"""
       AND NOT EXISTS (
         SELECT 1 FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id AND d.domain = %s AND {_USABLE}
+          AND {_FINALIZED}
       )
       AND NOT EXISTS (
         SELECT 1 FROM venue_determination d
@@ -406,7 +414,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.capture_missing:
         if not args.apply:
             n = len(db.fetch_all(_UNCAPTURED_SQL, (DOMAIN, DOMAIN, DOMAIN)))
-            print(f"--capture-missing: {n} contract(s) have no usable determination.")
+            print(f"--capture-missing: {n} contract(s) have no usable finalized determination.")
             print("  DRY RUN — re-run with --apply to ask the venue.\n")
         else:
             capture = _capture_missing(db)

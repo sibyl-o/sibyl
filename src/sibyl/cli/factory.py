@@ -5975,7 +5975,12 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
     from sibyl.domains.weather.city_codes import normalize_city
     from sibyl.domains.weather.data.nws_fetcher import CITY_STATIONS, NWSFetcher
     from sibyl.domains.weather.parser import WeatherContractParser
-    from sibyl.reality.determination_store import venue_verdicts
+    from sibyl.reality.determination_store import (
+        SETTLE_REASON_UNFINALIZED,
+        UNFINALIZED_MAX_WAIT,
+        settleable,
+        venue_verdicts,
+    )
 
     parser = WeatherContractParser()
 
@@ -6199,13 +6204,16 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                 still_worth_waiting = False
             for cid, meta in entries:
                 # The next two states share a disposition, and the reason is worth
-                # stating once: BOTH ARE ABSORBING. `venue_determination` is append-only
-                # and the query aggregates DISTINCT over every usable row, so a ticker's
-                # verdict set can only GROW. Once `{yes, no}` exists no later capture
-                # can reduce it to a singleton, and one unreadable row poisons a ticker
-                # the same way — a readable sibling arriving later makes the set
-                # DISAGREE rather than settle. `_UNCAPTURED_SETTLED` would not fetch
-                # that sibling anyway: it only offers tickers holding no usable capture.
+                # stating once: BOTH ARE ABSORBING ONCE FINAL. `venue_determination` is
+                # append-only and the query aggregates DISTINCT over every usable row, so
+                # a ticker's FINALIZED verdict set can only GROW: once `{yes, no}` exists
+                # among finalized captures no later capture can reduce it to a singleton,
+                # and one unreadable finalized value poisons a ticker the same way. Among
+                # `determined`-only captures that is no longer true (#2325): a finalized
+                # capture supersedes them, and the backfill now keeps asking until the
+                # venue finalizes. Contradictory and unreadable verdicts are still
+                # bounded by the window below; a decided-but-unfinalized one is bounded
+                # by `settleable`'s 24h cap instead (the branch after these two).
                 #
                 # An earlier revision pended both indefinitely, on a comment claiming "a
                 # later capture can break the tie". That is impossible by construction,
@@ -6240,8 +6248,17 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                     if still_worth_waiting:
                         pending.add(cid)
                     continue
-                outcome = verdicts.decided.get(cid)
-                if outcome is None:
+                decision = settleable(verdicts, cid, now=swept_at)
+                if decision is None and cid in verdicts.unfinalized:
+                    # The venue has DETERMINED this market but not yet finalized it
+                    # (#2325, operator decision 2026-09-24: safety first). Waiting is
+                    # bounded — `settleable` settles it `UNFINALIZED_MAX_WAIT` after the
+                    # first such capture, under its own settle reason — so PENDING is
+                    # honest here even past `verdict_wait`, which bounds a wait for a
+                    # verdict that may never come. This one has come; it is not final.
+                    pending.add(cid)
+                    continue
+                if decision is None:
                     # The venue has not ruled yet — median 6.37h out. "Not yet" is
                     # exactly what PENDING means, and it is what makes waiting for the
                     # venue free instead of a dead-letter — but only inside the window
@@ -6257,6 +6274,22 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                             verdict_wait,
                         )
                     continue
+                outcome, settle_reason = decision
+                if settle_reason == SETTLE_REASON_UNFINALIZED:
+                    # The fallback, and never silent (operator, 2026-09-24): this
+                    # settles on a verdict the venue has DETERMINED but not finalized,
+                    # because it has not finalized within the cap.
+                    logger.warning(
+                        "weather settle: %s settled on the venue's DETERMINED verdict "
+                        "(%s) — not finalized %s after its first capture at %s; "
+                        "settle_reason=%s. scripts/remediate_weather_from_venue.py "
+                        "corrects it if the venue finalizes differently.",
+                        cid,
+                        "yes" if outcome else "no",
+                        UNFINALIZED_MAX_WAIT,
+                        verdicts.unfinalized[cid].isoformat(),
+                        settle_reason,
+                    )
                 # ADR-021 #52-weather (D1): carry the TRUE observed scalar so the CRPS
                 # scoreboard scores against reality rather than a ladder-density
                 # boundary. `None` when NWS has nothing for this (city, date): the
@@ -6264,7 +6297,7 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                 # with a NULL scalar is strictly better than withholding both — and an
                 # honest NULL beats a fabricated number either way.
                 observed = _observed_value(meta.contract_type, obs) if obs is not None else None
-                settlements.append((cid, outcome, observed, "venue_determination"))
+                settlements.append((cid, outcome, observed, settle_reason))
 
         return SettlementBatch(settlements, pending=pending)
 

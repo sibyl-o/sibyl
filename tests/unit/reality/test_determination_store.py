@@ -9,8 +9,10 @@ database with a BEFORE UPDATE OR DELETE trigger; these tests hold the Python hal
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 from sibyl.reality.determination_store import (
     DeterminationStore,
@@ -170,6 +172,25 @@ class TestTerminality:
         summary = DeterminationStore(_FakeDb()).record_many([_det("A")], domain="weather")
         assert summary.terminal_tickers == {"A"}
 
+    @pytest.mark.parametrize("status", ["determined", None, "closed", " finalized"])
+    def test_a_usable_capture_the_venue_has_not_finalized_is_not_terminal(self, status):
+        """#2326 round 2: `determined` carries a result, so `is_usable` alone retired it
+        in-process, and the backfill's "ask until finalized" then waited for a restart
+        while the 24h fallback settled on the one answer we had stopped re-reading.
+        `' finalized'` is not `'finalized'` to the SQL either (`lower()`, no trim)."""
+        summary = DeterminationStore(_FakeDb()).record_many(
+            [_det("A", venue_status=status)], domain="weather"
+        )
+        assert summary.n_usable == 1, "usable — the verdict is evidence, just not final"
+        assert summary.terminal_tickers == set()
+
+    def test_finality_is_read_case_insensitively_like_the_sql(self):
+        summary = DeterminationStore(_FakeDb()).record_many(
+            [_det("A", venue_status="Finalized"), _det("B", venue_status="FINALIZED")],
+            domain="weather",
+        )
+        assert summary.terminal_tickers == {"A", "B"}
+
     def test_an_unsettled_market_is_never_terminal(self):
         # "The venue has not settled this yet" must be re-asked, or the contract
         # is permanently uncaptured the moment it does settle.
@@ -272,11 +293,16 @@ class TestTheBackfillQueryCannotStarve:
     never reach the rows it exists to heal.
     """
 
-    def test_the_newest_settlements_are_offered_first(self):
+    def test_the_least_recently_asked_are_offered_first(self):
         from sibyl.reality import determination_store as mod
 
         sql = " ".join(mod._UNCAPTURED_SETTLED.upper().split())
-        assert "ORDER BY NEWEST_SETTLED_AT DESC" in sql
+        # Least recently asked first, never-asked before all (#2326 round 2), then newest
+        # settlements first — the behaviour is pinned against Postgres in
+        # test_the_backfill_is_a_queue_least_recently_asked_first.
+        order_by = sql[sql.index("ORDER BY") :]
+        assert order_by.index("MAX(D.FETCHED_AT)") < order_by.index("ASC NULLS FIRST")
+        assert order_by.index("ASC NULLS FIRST") < order_by.index("NEWEST_SETTLED_AT DESC")
         assert "ORDER BY L.CONTRACT_ID" not in sql
 
     def test_an_empty_verdict_does_not_count_as_coverage(self):
@@ -293,6 +319,29 @@ class TestTheBackfillQueryCannotStarve:
         from sibyl.reality import determination_store as mod
 
         assert "LIMIT %s" in mod._UNCAPTURED_SETTLED
+
+
+class TestTheBackfillAsksUntilTheVenueFinalizes:
+    """#2325. Behaviour is pinned against Postgres in
+    ``tests/integration/test_remediate_weather_from_venue.py``; these pin the two copies
+    of the finality rule to each other, so the trader's backfill and the operator's
+    ``--capture-missing`` cannot drift into different ideas of "final"."""
+
+    def test_the_remediation_script_uses_the_same_finality_rule(self):
+        import importlib.util
+        from pathlib import Path
+
+        from sibyl.reality import determination_store as mod
+
+        path = Path(__file__).resolve().parents[3] / "scripts" / "remediate_weather_from_venue.py"
+        spec = importlib.util.spec_from_file_location("remediate_wx_finality", path)
+        assert spec and spec.loader
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+
+        assert script._FINALIZED == mod._FINALIZED_SQL
+        assert mod._FINALIZED_SQL in mod._UNCAPTURED_SETTLED
+        assert script._FINALIZED in script._UNCAPTURED_SQL
 
 
 class TestVenueVerdictsClassification:
@@ -325,9 +374,10 @@ class TestVenueVerdictsClassification:
             domain="weather",
             db=self._db(
                 [
-                    {"ticker": "CLASH", "verdicts": ["yes", "no"]},
-                    {"ticker": "GARBLED", "verdicts": ["void"]},
-                    {"ticker": "CLEAN", "verdicts": ["yes"]},
+                    # Finalized captures, as ~99% of production rows are (#2325).
+                    {"ticker": "CLASH", "final_verdicts": ["yes", "no"]},
+                    {"ticker": "GARBLED", "final_verdicts": ["void"]},
+                    {"ticker": "CLEAN", "final_verdicts": ["yes"]},
                 ]
             ),
         )
@@ -362,7 +412,7 @@ class TestVenueVerdictsClassification:
             out = venue_verdicts(
                 ["GOOD", "BAD"],
                 domain="weather",
-                db=self._db([{"ticker": "GOOD", "verdicts": ["no"]}, _Hostile()]),
+                db=self._db([{"ticker": "GOOD", "final_verdicts": ["no"]}, _Hostile()]),
             )
         assert out.lookup_failed is False, "one bad row is not a lookup failure"
         assert out.decided == {"GOOD": False}, "the healthy rows must still be classified"
@@ -392,7 +442,12 @@ class TestVenueVerdictsClassification:
             out = venue_verdicts(
                 ["NAMED", "FINE"],
                 domain="weather",
-                db=self._db([_BodyRaises(), {"ticker": "FINE", "verdicts": ["yes"]}]),
+                db=self._db(
+                    [
+                        _BodyRaises(),
+                        {"ticker": "FINE", "final_verdicts": ["yes"]},
+                    ]
+                ),
             )
         assert out.unreadable == frozenset({"NAMED"}), (
             "a row we could identify but not read must be withheld BY NAME"
@@ -400,3 +455,144 @@ class TestVenueVerdictsClassification:
         assert out.decided == {"FINE": True}
         assert out.lookup_failed is False
         assert out.contradictory == frozenset()
+
+
+class TestFinalityDecidesTheVerdict:
+    """#2325: the venue's FINALIZED captures are its verdict; `determined` alone is a
+    verdict that has not finished, reported with when it was first seen."""
+
+    T0 = datetime(2026, 9, 19, 12, 7, 20, tzinfo=UTC)
+
+    @staticmethod
+    def _verdicts(rows):
+        from sibyl.reality.determination_store import venue_verdicts
+
+        class _Db:
+            def fetch_all_dicts(self, query, params=None):
+                return rows
+
+        return venue_verdicts([r["ticker"] for r in rows], domain="weather", db=_Db())
+
+    def test_a_determined_only_verdict_is_decided_and_marked_unfinalized(self):
+        out = self._verdicts(
+            [
+                {
+                    "ticker": "D",
+                    "final_verdicts": None,
+                    "determined_verdicts": ["no"],
+                    "first_unfinalized_at": self.T0,
+                }
+            ]
+        )
+        assert out.decided == {"D": False}
+        assert out.unfinalized == {"D": self.T0}
+
+    def test_a_finalized_capture_supersedes_a_different_determined_one(self):
+        # The venue restated between the two states: that is not a contradiction.
+        out = self._verdicts(
+            [
+                {
+                    "ticker": "R",
+                    "final_verdicts": ["no"],
+                    "determined_verdicts": ["yes"],
+                    "first_unfinalized_at": self.T0,
+                }
+            ]
+        )
+        assert out.decided == {"R": False}
+        assert out.contradictory == frozenset()
+        assert out.unfinalized == {}, "a finalized verdict is final, whatever preceded it"
+
+    def test_finalized_captures_that_disagree_are_still_a_contradiction(self):
+        out = self._verdicts([{"ticker": "F", "final_verdicts": ["yes", "no"]}])
+        assert out.contradictory == frozenset({"F"})
+        assert out.decided == {}
+
+    def test_determined_captures_that_disagree_are_a_contradiction(self):
+        out = self._verdicts(
+            [
+                {
+                    "ticker": "DD",
+                    "final_verdicts": None,
+                    "determined_verdicts": ["yes", "no"],
+                    "first_unfinalized_at": self.T0,
+                }
+            ]
+        )
+        assert out.contradictory == frozenset({"DD"})
+        assert out.unfinalized == {}
+
+    def test_a_determined_verdict_with_no_capture_time_is_withheld(self):
+        # The cap cannot be measured without it; neither final nor overdue.
+        out = self._verdicts(
+            [{"ticker": "N", "final_verdicts": None, "determined_verdicts": ["yes"]}]
+        )
+        assert out.decided == {}
+        assert out.unreadable == frozenset({"N"})
+
+    def test_usable_captures_at_neither_settled_status_are_withheld(self):
+        """#2326 round 2: a row reaches Python whenever ANY usable capture exists, and a
+        capture at `active`/`closed`/NULL carries a result the venue has not settled on.
+        With no finalized and no determined verdict there is nothing to read; the
+        agreement check reports the same captures as unreadable."""
+        out = self._verdicts(
+            [
+                {
+                    "ticker": "OPEN",
+                    "final_verdicts": None,
+                    "determined_verdicts": None,
+                    "first_unfinalized_at": None,
+                }
+            ]
+        )
+        assert out.decided == {}
+        assert out.unreadable == frozenset({"OPEN"})
+        assert out.contradictory == frozenset()
+
+
+class TestSettleable:
+    """The ONE place the finality policy lives: final now; determined-only after 24h."""
+
+    T0 = datetime(2026, 9, 19, 12, 0, tzinfo=UTC)
+
+    @staticmethod
+    def _v(decided, unfinalized=None):
+        from sibyl.reality.determination_store import VenueVerdicts
+
+        return VenueVerdicts(
+            decided=decided, contradictory=frozenset(), unfinalized=unfinalized or {}
+        )
+
+    def test_a_finalized_verdict_settles_at_once(self):
+        from sibyl.reality import determination_store as ds
+
+        v = self._v({"A": True})
+        assert ds.settleable(v, "A", now=self.T0) == (True, ds.SETTLE_REASON_FINAL)
+        assert ds.SETTLE_REASON_FINAL == "venue_determination"
+
+    @pytest.mark.parametrize(
+        ("waited", "expected"),
+        [
+            (timedelta(hours=24) - timedelta(seconds=1), None),
+            (timedelta(hours=24), (False, "venue_determined_unfinalized")),
+            (timedelta(hours=30), (False, "venue_determined_unfinalized")),
+        ],
+        ids=["one-second-short-waits", "at-the-cap-settles", "past-the-cap-settles"],
+    )
+    def test_a_determined_verdict_waits_up_to_the_cap_then_settles_visibly(self, waited, expected):
+        from sibyl.reality import determination_store as ds
+
+        v = self._v({"D": False}, {"D": self.T0})
+        assert ds.settleable(v, "D", now=self.T0 + waited) == expected
+
+    def test_no_verdict_is_not_settleable(self):
+        from sibyl.reality import determination_store as ds
+
+        assert ds.settleable(self._v({}), "X", now=self.T0) is None
+
+    def test_both_settle_reasons_count_as_inherited(self):
+        from sibyl.reality import determination_store as ds
+
+        assert ds.INHERITED_SETTLE_REASONS == frozenset(
+            {"venue_determination", "venue_determined_unfinalized"}
+        )

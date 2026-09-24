@@ -13,6 +13,7 @@ economics, and the NHL pattern is mirrored by MLB below).
 from __future__ import annotations
 
 import itertools
+import logging
 import string
 from datetime import UTC, datetime, timedelta
 
@@ -598,20 +599,30 @@ class TestWeatherSettler:
         return d.strftime("%y%b%d").upper(), d.isoformat()
 
     @staticmethod
-    def _db(verdicts: dict[str, list[str]]):
+    def _db(verdicts: dict[str, list[str]], *, determined_since: dict[str, datetime] | None = None):
         """A db handle answering the settler's venue-verdict lookup.
 
         Values are the DISTINCT usable verdicts for that ticker, matching the real
         query's shape — so a two-element list is genuinely contradictory evidence and
         exercises the settler's refusal rather than being pre-resolved here. A ticker
         absent from the mapping is one the venue has not ruled on yet.
+
+        Captures are FINALIZED unless the ticker is in ``determined_since``, which maps
+        it to the time its first (only-``determined``) capture was fetched — the query
+        splits the verdicts by status and returns that time beside them (#2325, #2326).
         """
+        pending_final = determined_since or {}
 
         class _Db:
             def fetch_all_dicts(self, query, params=None):
                 requested = set((params or (None, []))[1] or [])
                 return [
-                    {"ticker": t, "verdicts": list(v)}
+                    {
+                        "ticker": t,
+                        "final_verdicts": None if t in pending_final else list(v),
+                        "determined_verdicts": list(v) if t in pending_final else None,
+                        "first_unfinalized_at": pending_final.get(t),
+                    }
                     for t, v in verdicts.items()
                     if t in requested
                 ]
@@ -1019,6 +1030,78 @@ class TestWeatherSettler:
         assert any("not a unanimous readable yes/no" in m and cid in m for m in warnings), (
             f"the refusal was silent; it must name the contract. warnings={warnings}"
         )
+
+    @pytest.mark.parametrize(
+        ("waited", "settles"),
+        [
+            (timedelta(hours=1), False),
+            (timedelta(hours=24) - timedelta(seconds=1), False),
+            (timedelta(hours=24), True),
+            (timedelta(hours=40), True),
+        ],
+        ids=["1h", "one-second-short", "at-the-cap", "past-the-cap"],
+    )
+    def test_a_determined_verdict_waits_for_finality_up_to_the_cap(
+        self, monkeypatch, caplog, waited, settles
+    ):
+        """#2325, operator decision 2026-09-24: settle on the venue's FINALIZED word;
+        a verdict it has only DETERMINED waits up to 24h from its first capture, then
+        settles under its own reason so it is never silent.
+
+        The target day is 7 days back — far past the 24h-after-day-end window that
+        bounds a wait for a verdict that may never come. That window must NOT
+        dead-letter this one: its verdict has come, it is only not final, and the cap
+        bounds the wait."""
+        kalshi_date, iso = self._past_date_str(7)
+        cid = f"KXHIGHDEN-{kalshi_date}-B60.5"
+        self._patch_fetch(monkeypatch, {("DEN", iso): None})
+        now = datetime.now(UTC)
+        first_seen = now - waited
+        settle = factory_mod._make_weather_settler(
+            self._db({cid: ["no"]}, determined_since={cid: first_seen}),
+            now_fn=lambda: now,
+        )
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            batch = settle({cid})
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        if settles:
+            assert list(batch) == [(cid, False, None, "venue_determined_unfinalized")]
+            assert batch.pending == set()
+            # Visible when used (operator, 2026-09-24): the fallback always says so, and
+            # names WHEN the verdict was first seen — the fact an operator checks the
+            # 24h against (#2326 round 2: OpenAI, GLM — that half was unpinned).
+            assert any(
+                cid in w
+                and "settle_reason=venue_determined_unfinalized" in w
+                and first_seen.isoformat() in w
+                for w in warnings
+            ), warnings
+        else:
+            assert list(batch) == []
+            assert batch.pending == {cid}, "a verdict awaiting finality must stay PENDING"
+            # ...and is not reported as given up on: its verdict has come.
+            assert not any("no longer waiting" in w for w in warnings), warnings
+
+    def test_a_finalized_verdict_after_a_different_determined_one_settles_final(self, monkeypatch):
+        """The venue restated between determination and finalization: the finalized
+        word is the verdict, settled at once under the ordinary reason."""
+        kalshi_date, iso = self._past_date_str(7)
+        cid = f"KXHIGHDEN-{kalshi_date}-B60.5"
+        self._patch_fetch(monkeypatch, {("DEN", iso): None})
+
+        class _Db:
+            def fetch_all_dicts(self, query, params=None):
+                return [
+                    {
+                        "ticker": cid,
+                        "final_verdicts": ["no"],
+                        "determined_verdicts": ["yes"],
+                        "first_unfinalized_at": datetime.now(UTC) - timedelta(hours=3),
+                    }
+                ]
+
+        settle = factory_mod._make_weather_settler(_Db())
+        assert settle({cid}) == [(cid, False, None, "venue_determination")]
 
     def test_a_verdict_settles_even_when_nws_has_no_observation(self, monkeypatch):
         """The outcome no longer depends on NWS, so a missing observation cannot

@@ -560,8 +560,9 @@ _DETERMINATION_CAPTURE_FLAG = "SIBYL_VENUE_DETERMINATION_CAPTURE"
 # every OPEN forecast row, most of which are contracts the venue has not settled
 # yet, so an uncapped capture would re-ask the venue about hundreds of in-flight
 # markets every minute. A capture is TERMINAL once the venue reports a non-empty
-# `result`; everything else is retried after the cooldown, so a market that settles
-# later is still captured. Never marking a not-yet-settled market as done is the
+# `result` AND a `finalized` status; everything else — `determined` included (#2326)
+# — is retried after the cooldown, so a market that settles or finalizes later is
+# still captured. Never marking a not-yet-settled market as done is the
 # difference between an instrument and a fail-open one.
 _DETERMINATION_MAX_PER_SWEEP = 25
 _DETERMINATION_RECAPTURE_S = 3600.0
@@ -5111,8 +5112,10 @@ class LiveTrader:
           it has no settled ledger row — and for the same reason it is not in the
           check's denominator either. See `src/sibyl/reality/README.md` for that
           limit, which is not closed here.
-        * a ticker the venue has already answered with a non-empty ``result`` is
-          TERMINAL and never re-asked; a settled market's verdict is fixed.
+        * a ticker the venue has already answered with a non-empty ``result`` AND a
+          ``finalized`` status is TERMINAL and never re-asked; a finalized verdict is
+          fixed. A ``determined`` answer is NOT terminal — it is re-asked like any
+          other until the venue finalizes it (#2326; see ``CaptureSummary``).
         * everything else is re-asked at most once per ``_DETERMINATION_RECAPTURE_S``.
           Crucially, "the venue has not settled this yet" is NOT terminal — marking
           it so would leave the contract permanently uncaptured the moment it did

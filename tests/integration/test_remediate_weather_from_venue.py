@@ -562,7 +562,176 @@ def test_capture_missing_does_not_re_ask_about_a_404(seeded: Any, capsys: Any) -
 
     _run("--capture-missing")  # no --apply: reports, never fetches
     out = capsys.readouterr().out
-    assert "--capture-missing: 1 contract(s) have no usable determination." in out, out
+    assert "--capture-missing: 1 contract(s) have no usable finalized determination." in out, out
+
+
+def test_a_determined_only_capture_is_asked_again_until_the_venue_finalizes(
+    db: Any, seeded: Any, capsys: Any
+) -> None:
+    """#2325. A capture taken while Kalshi said `determined` has a result, so it used to
+    count as coverage: the market was never asked again, never reached `finalized` here,
+    and `main()`'s finalized-only correction gate stranded its rows (61 on gmk,
+    2026-09-24). Both backfill paths must keep asking until the venue finalizes — the
+    trader's `uncaptured_settled_tickers` and this script's `--capture-missing` — and
+    must stop once it has.
+
+    The controls matter as much as the case: a `finalized` capture, alone or after a
+    `determined` one, is coverage, or every contract would be re-fetched forever."""
+    from datetime import timedelta
+
+    from sibyl.reality.determination_store import uncaptured_settled_tickers
+
+    _, determined_only = seeded.ledger("DETERMINEDONLY", outcome=True)
+    seeded.determination(determined_only, venue_result="no", venue_status="determined")
+    _, finalized = seeded.ledger("FINALIZED", outcome=False)
+    seeded.determination(finalized, venue_result="no", venue_status="finalized")
+    _, both = seeded.ledger("DETERMINEDTHENFINAL", outcome=False)
+    seeded.determination(both, venue_result="no", venue_status="determined")
+    seeded.determination(
+        both,
+        venue_result="no",
+        venue_status="finalized",
+        fetched_at=SETTLED_AT + timedelta(hours=6),
+    )
+    # Case-folded, like the correction gate's `.lower()`.
+    _, shouted = seeded.ledger("SHOUTEDFINAL", outcome=False)
+    seeded.determination(shouted, venue_result="no", venue_status="FINALIZED")
+
+    asked = uncaptured_settled_tickers(
+        DOMAIN, since=SETTLED_AT - timedelta(days=1), limit=100_000, db=db
+    )
+    assert determined_only in asked
+    for covered in (finalized, both, shouted):
+        assert covered not in asked, covered
+
+    _run("--capture-missing")  # no --apply: reports, never fetches
+    out = capsys.readouterr().out
+    assert "--capture-missing: 1 contract(s) have no usable finalized determination." in out, out
+
+
+def test_venue_verdicts_reads_finality_from_postgres(db: Any, seeded: Any) -> None:
+    """#2325, against the real query: finalized captures are the verdict; a verdict
+    resting only on `determined` captures is decided AND reported unfinalized with its
+    first capture time — which is what `settleable` measures the 24h cap from."""
+    from datetime import timedelta
+
+    from sibyl.reality.determination_store import (
+        SETTLE_REASON_FINAL,
+        SETTLE_REASON_UNFINALIZED,
+        settleable,
+        venue_verdicts,
+    )
+
+    t1 = SETTLED_AT
+    t2 = SETTLED_AT + timedelta(hours=6)
+    _, determined = seeded.ledger("DETONLY", outcome=None)
+    seeded.determination(determined, venue_result="no", venue_status="determined", fetched_at=t2)
+    seeded.determination(determined, venue_result="no", venue_status="determined", fetched_at=t1)
+    _, restated = seeded.ledger("RESTATED", outcome=None)
+    seeded.determination(restated, venue_result="yes", venue_status="determined", fetched_at=t1)
+    seeded.determination(restated, venue_result="no", venue_status="finalized", fetched_at=t2)
+    _, final = seeded.ledger("FINAL", outcome=None)
+    seeded.determination(final, venue_result="YES", venue_status="Finalized", fetched_at=t1)
+    _, shouted = seeded.ledger("SHOUTEDDET", outcome=None)
+    seeded.determination(shouted, venue_result="yes", venue_status="Determined", fetched_at=t1)
+    # The cap is for a market the venue has DETERMINED. A NULL or unexpected status is
+    # not that, and must be withheld, never settled after 24h (#2326 round 1: OpenAI,
+    # DeepSeek — `IS DISTINCT FROM 'finalized'` admitted both).
+    _, nullstatus = seeded.ledger("NULLSTATUS", outcome=None)
+    seeded.determination(nullstatus, venue_result="yes", venue_status=None, fetched_at=t1)
+    _, openstatus = seeded.ledger("OPENSTATUS", outcome=None)
+    seeded.determination(openstatus, venue_result="no", venue_status="open", fetched_at=t1)
+    # A determined verdict beside a usable capture at ANOTHER status (#2326 round 2:
+    # OpenAI, DeepSeek, Kimi). That capture is not the venue's settled word, so it
+    # neither contradicts the verdict nor dates it — and the agreement check reads it the
+    # same way (test_check_determination_agreement: TestTheCheckReadsStatusLikeTheSettler).
+    _, mixed = seeded.ledger("MIXEDSTATUS", outcome=None)
+    seeded.determination(mixed, venue_result="no", venue_status="open", fetched_at=t1)
+    seeded.determination(mixed, venue_result="yes", venue_status="determined", fetched_at=t2)
+
+    v = venue_verdicts(
+        [determined, restated, final, shouted, nullstatus, openstatus, mixed], domain=DOMAIN, db=db
+    )
+    assert v.lookup_failed is False
+    assert v.decided == {
+        determined: False,
+        restated: False,
+        final: True,
+        shouted: True,
+        mixed: True,
+    }
+    assert v.contradictory == frozenset(), "a determined->finalized change is a restatement"
+    assert v.unfinalized == {determined: t1, shouted: t1, mixed: t2}, (
+        "first DETERMINED capture time — not the latest, and not another status's"
+    )
+    assert v.unreadable == frozenset({nullstatus, openstatus})
+
+    assert settleable(v, final, now=t1) == (True, SETTLE_REASON_FINAL)
+    assert settleable(v, restated, now=t2) == (False, SETTLE_REASON_FINAL)
+    assert settleable(v, determined, now=t1 + timedelta(hours=23)) is None
+    assert settleable(v, determined, now=t1 + timedelta(hours=24)) == (
+        False,
+        SETTLE_REASON_UNFINALIZED,
+    )
+
+
+def test_the_backfill_is_a_queue_least_recently_asked_first(db: Any, seeded: Any) -> None:
+    """#2326 rounds 1-2. Every attempt writes a row and none of these satisfies the
+    backfill's NOT EXISTS, so any FIXED order lets one kind wall off another behind the
+    LIMIT: "never answered first" (round 1) put every rotated-out 404 ahead of every
+    re-ask of a `determined` market (round 2, GLM). Ordered on the newest attempt, a
+    ticker just asked goes to the back whatever it was answered; never-asked goes first;
+    ties go to the newest settlement.
+
+    The settlement times are chosen to DISAGREE with the queue: ordered by settlement
+    alone, the 404 and the twice-asked market come first; keyed on the OLDEST attempt
+    instead of the newest, the twice-asked market jumps the queue. Both orders were
+    killed only by a SQL-text pin until this fixture made them reorder real rows."""
+    from datetime import timedelta
+
+    from sibyl.reality.determination_store import uncaptured_settled_tickers
+
+    day = timedelta(days=1)
+    _, never_old = seeded.ledger("NEVEROLD", outcome=True)
+    _, never_new = seeded.ledger("NEVERNEW", outcome=True)
+    _, reask = seeded.ledger("REASKDETERMINED", outcome=True)
+    _, gone = seeded.ledger("ROTATEDOUT", outcome=True)
+    _, twice = seeded.ledger("ASKEDTWICE", outcome=True)
+    # The re-ask was asked LONG ago; the 404 recently; the twice-asked market long ago
+    # AND most recently of all.
+    seeded.determination(reask, venue_result="no", venue_status="determined", fetched_at=SETTLED_AT)
+    seeded.determination(
+        gone,
+        venue_result=None,
+        venue_status=None,
+        http_status=404,
+        fetch_error="HTTP 404",
+        fetched_at=SETTLED_AT + 3 * day,
+    )
+    seeded.determination(
+        twice, venue_result="yes", venue_status="determined", fetched_at=SETTLED_AT
+    )
+    seeded.determination(
+        twice, venue_result="yes", venue_status="determined", fetched_at=SETTLED_AT + 4 * day
+    )
+    for contract_id, settled in ((never_new, 1), (gone, 2), (twice, 2)):
+        db.execute(
+            "UPDATE alpha_event_ledger SET settled_at = %s WHERE contract_id = %s",
+            (SETTLED_AT + settled * day, contract_id),
+        )
+    since = SETTLED_AT - day
+    assert uncaptured_settled_tickers(DOMAIN, since=since, limit=10, db=db) == [
+        never_new,
+        never_old,
+        reask,
+        gone,
+        twice,
+    ]
+    assert uncaptured_settled_tickers(DOMAIN, since=since, limit=3, db=db) == [
+        never_new,
+        never_old,
+        reask,
+    ], "the 404 asked recently waits behind the re-ask asked long ago"
 
 
 def test_a_second_apply_changes_nothing_more(seeded: Any) -> None:

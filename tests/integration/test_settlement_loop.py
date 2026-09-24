@@ -434,7 +434,15 @@ class TestPerDomainSettlerEmitsEvent:
         class _VerdictDb:
             def fetch_all_dicts(self, query, params=None):
                 requested = set((params or (None, []))[1] or [])
-                return [{"ticker": t, "verdicts": ["yes"]} for t in requested]
+                # A finalized capture, shaped as the real query returns it (#2325).
+                return [
+                    {
+                        "ticker": t,
+                        "final_verdicts": ["yes"],
+                        "first_unfinalized_at": None,
+                    }
+                    for t in requested
+                ]
 
         settle = fmod._make_weather_settler(_VerdictDb())
         bus = SettlementBus()

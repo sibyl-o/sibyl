@@ -77,13 +77,14 @@ def _det(
     venue_ticker=None,
     fetched_at=FRESH,
     determination_id=None,
+    venue_status="finalized",
 ):
     return {
         "determination_id": determination_id or f"{contract_id}:{venue_result}:{fetched_at}",
         "requested_ticker": contract_id,
         "venue_ticker": contract_id if venue_ticker is None else venue_ticker,
         "venue_result": venue_result,
-        "venue_status": "finalized",
+        "venue_status": venue_status,
         "attachment": attachment,
         "fetched_at": fetched_at,
         "http_status": 200,
@@ -156,10 +157,27 @@ class TestItCanActuallyFail:
         than being bypassed by a pre-digested ``{ticker: bool}`` mapping.
         """
 
+        # Finality comes from the fixture's own venue status (all four markets are
+        # `finalized`), as the real query splits verdicts by status (#2325, #2326) —
+        # not from an assumption made here.
+        status = {
+            t: str(e["market"].get("status") or "").lower()
+            for t, e in json.loads(_FIXTURE.read_text())["markets"].items()
+        }
+
         class _Db:
             def fetch_all_dicts(self, query, params=None):
                 requested = set((params or (None, []))[1] or [])
-                return [{"ticker": t, "verdicts": [r]} for t, r in venue.items() if t in requested]
+                return [
+                    {
+                        "ticker": t,
+                        "final_verdicts": [r] if status.get(t) == "finalized" else None,
+                        "determined_verdicts": [r] if status.get(t) == "determined" else None,
+                        "first_unfinalized_at": None,
+                    }
+                    for t, r in venue.items()
+                    if t in requested
+                ]
 
         return _Db()
 
@@ -992,3 +1010,122 @@ class TestInheritedIsJudgedOnItsCopy:
         assert report.verdict == mod.FAIL
         assert report.compared == 2, "inherited rows, faithful or not, are never compared"
         assert report.missing_rows == 0
+
+
+class TestFinalityIsTheVerdict:
+    """#2325: the check reads a verdict exactly as the settler now does."""
+
+    def test_the_mirrored_inherited_reasons_match_the_store(self):
+        # A mirror, because this reader may import nothing from `sibyl.reality`.
+        from sibyl.reality.determination_store import INHERITED_SETTLE_REASONS
+
+        assert _mod().INHERITED_SETTLE_REASONS == INHERITED_SETTLE_REASONS
+
+    @pytest.mark.parametrize(
+        ("ours", "state"),
+        [(False, "inherited_from_venue"), (True, "inherited_but_disagrees")],
+        ids=["holds-it", "holds-the-opposite"],
+    )
+    def test_a_row_settled_on_an_unfinalized_verdict_is_judged_as_inherited(self, ours, state):
+        # Copied from the venue before it finalized — still a copy, still judged on it.
+        rows = [_row("A", ours, settle_reason="venue_determined_unfinalized")]
+        _, report = _evaluate(rows, [_det("A", "no", venue_status="determined")])
+        assert report.state_counts == {state: 1}
+
+    @pytest.mark.parametrize("settle_reason", ["forecast", "venue_determination"])
+    def test_a_finalized_capture_supersedes_a_different_determined_one(self, settle_reason):
+        # The venue restated between the two states. That is not a contradiction.
+        mod = _mod()
+        rows = [_row("A", False, settle_reason=settle_reason)]
+        dets = [
+            _det("A", "yes", venue_status="determined", fetched_at=FRESH - timedelta(hours=5)),
+            _det("A", "no", venue_status="finalized", fetched_at=FRESH),
+        ]
+        _, report = _evaluate(rows, dets)
+        expected = mod.AGREE if settle_reason == "forecast" else mod.INHERITED
+        assert report.state_counts == {expected: 1}
+
+    @pytest.mark.parametrize("status", ["finalized", "determined"])
+    def test_captures_of_the_same_finality_that_disagree_are_still_a_contradiction(self, status):
+        mod = _mod()
+        rows = [_row("A", True)]
+        dets = [
+            _det("A", "yes", venue_status=status, fetched_at=FRESH),
+            _det("A", "no", venue_status=status, fetched_at=FRESH - timedelta(hours=2)),
+        ]
+        _, report = _evaluate(rows, dets)
+        assert report.state_counts == {mod.UNSTABLE: 1}
+
+
+class TestTheCheckReadsStatusLikeTheSettler:
+    """#2326 round 2: finalized first, else determined, else neither — withheld by the
+    settler, UNREADABLE here; and the 24h fallback is counted in every report."""
+
+    def test_a_determined_only_capture_is_read_as_the_verdict(self):
+        mod = _mod()
+        _, report = _evaluate([_row("A", True)], [_det("A", "yes", venue_status="determined")])
+        assert report.state_counts == {mod.AGREE: 1}
+
+    @pytest.mark.parametrize("status", [None, "open", "settled"])
+    def test_a_capture_neither_finalized_nor_determined_is_unreadable(self, status):
+        mod = _mod()
+        _, report = _evaluate([_row("A", True)], [_det("A", "yes", venue_status=status)])
+        assert report.state_counts == {mod.UNREADABLE: 1}
+        assert "finalized or determined" in report.failure_details[mod.UNREADABLE]
+
+    def test_the_report_counts_rows_settled_on_the_fallback(self):
+        # Asymmetric on purpose: with one row of each reason, a counter keyed on the
+        # WRONG reason also reads 1 (the round-2 sweep's survivor).
+        rows = [
+            _row("A", True, prediction_id="a", settle_reason="venue_determined_unfinalized"),
+            _row("B", False, prediction_id="b", settle_reason="venue_determination"),
+            _row("C", True, prediction_id="c", settle_reason="venue_determination"),
+        ]
+        dets = [_det("A", "yes", venue_status="determined"), _det("B", "no"), _det("C", "yes")]
+        mod, report = _evaluate(rows, dets)
+        assert report.inherited_rows == 3
+        assert report.inherited_unfinalized == 1
+        assert "24h-fallback settles    : 1" in mod._render(report, window_hours=24.0)
+
+    def test_a_fallback_copy_the_venue_later_finalized_the_other_way_is_still_counted(self):
+        """#2326 round 2 (OpenAI): the count was of faithful copies only, so the one use
+        of the fallback that went WRONG — determined `yes`, settled YES after 24h, then
+        finalized `no` — left the fallback count and showed only as a copy defect."""
+        rows = [
+            _row("A", True, prediction_id="a", settle_reason="venue_determined_unfinalized"),
+            _row("B", False, prediction_id="b", settle_reason="venue_determined_unfinalized"),
+            _row("C", True, prediction_id="c", settle_reason="venue_determination"),
+        ]
+        dets = [
+            _det("A", "yes", venue_status="determined", fetched_at=FRESH - timedelta(hours=30)),
+            _det("A", "no", venue_status="finalized", fetched_at=FRESH),
+            _det("B", "no", venue_status="determined"),
+            _det("C", "yes"),
+        ]
+        mod, report = _evaluate(rows, dets)
+        assert report.state_counts == {mod.INHERITED_MISMATCH: 1, mod.INHERITED: 2}
+        assert report.inherited_unfinalized == 2
+        assert "24h-fallback settles    : 2" in mod._render(report, window_hours=24.0)
+
+    def test_a_determined_verdict_beside_a_capture_at_another_status_is_the_verdict(self):
+        """#2326 round 2 (OpenAI, DeepSeek, Kimi): the settler once aggregated EVERY usable
+        capture and read determined `yes` + open `no` as a contradiction, while this
+        check read only the determined one. Both now read the determined one; the settler
+        half is pinned against Postgres (test_venue_verdicts_reads_finality_from_postgres)."""
+        mod = _mod()
+        dets = [
+            _det("A", "no", venue_status="open", fetched_at=FRESH - timedelta(hours=3)),
+            _det("A", "yes", venue_status="determined", fetched_at=FRESH),
+        ]
+        _, report = _evaluate([_row("A", True)], dets)
+        assert report.state_counts == {mod.AGREE: 1}
+
+    def test_the_unreadable_statuses_are_listed_in_a_stable_order(self):
+        # An operator diffs two runs' reasons; a set's iteration order is not stable.
+        mod = _mod()
+        dets = [
+            _det("A", "yes", venue_status=s, fetched_at=FRESH - timedelta(minutes=i))
+            for i, s in enumerate(["open", "settled", "active", "closed"])
+        ]
+        _, report = _evaluate([_row("A", True)], dets)
+        assert "['active', 'closed', 'open', 'settled']" in report.failure_details[mod.UNREADABLE]

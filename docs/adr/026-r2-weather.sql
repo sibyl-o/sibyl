@@ -11,7 +11,10 @@
 -- last '-' segment); its held rungs are every non-backtest ledger ticker of that
 -- event, QUARANTINED ROWS INCLUDED (compared, never filtered); it is fully settled
 -- when every held rung has settled, and belongs to the window of its last
--- settlement. "Usable" mirrors determination_store._USABLE_SQL.
+-- settlement. "Usable" mirrors determination_store._USABLE_SQL. "Inherited" is either
+-- settle reason a settler writes for a verdict copied from the venue:
+-- 'venue_determination' (finalized) or 'venue_determined_unfinalized' (the 24h
+-- fallback, #2326) — determination_store.INHERITED_SETTLE_REASONS.
 
 \pset footer off
 SELECT now() AS look, now() - interval '30 days' AS window_start \gset
@@ -46,7 +49,8 @@ SELECT 'R2a' AS c, count(*) AS inherited_rows, count(*) FILTER (WHERE l.quaranti
   count(*) FILTER (WHERE cardinality(u.v) = 1 AND u.v[1] IN ('yes','no') AND l.outcome IS NOT NULL
                    AND l.outcome <> (u.v[1] = 'yes')) AS copy_mismatch
 FROM alpha_event_ledger l LEFT JOIN u ON u.requested_ticker = l.contract_id
-WHERE l.domain = 'weather' AND NOT l.is_backtest AND l.settle_reason = 'venue_determination'
+WHERE l.domain = 'weather' AND NOT l.is_backtest
+  AND l.settle_reason IN ('venue_determination', 'venue_determined_unfinalized')
   AND l.settled_at >= :'window_start'::timestamptz AND l.settled_at < :'look'::timestamptz;
 
 -- R2b: YES rungs per fully settled event, ours vs the venue's on the same rungs
@@ -67,7 +71,7 @@ ev AS (
     count(DISTINCT contract_id) FILTER (WHERE outcome) AS our_yes,
     count(DISTINCT contract_id) FILTER (WHERE EXISTS (
       SELECT 1 FROM u WHERE u.requested_ticker = w.contract_id AND u.v = ARRAY['yes'])) AS venue_yes,
-    bool_and(settle_reason = 'venue_determination') AS all_inherited,
+    bool_and(settle_reason IN ('venue_determination', 'venue_determined_unfinalized')) AS all_inherited,
     bool_or(quarantined) AS any_quarantined
   FROM w GROUP BY event)
 SELECT 'R2b' AS c, CASE WHEN all_inherited THEN 'all inherited' ELSE 'some derived' END AS population,
@@ -93,7 +97,9 @@ SELECT 'R2c' AS c, count(*) AS derived_rows,
   count(*) FILTER (WHERE cardinality(u.v) = 1 AND u.v[1] IN ('yes','no') AND l.outcome IS NOT NULL
                    AND l.outcome <> (u.v[1] = 'yes')) AS mismatched
 FROM alpha_event_ledger l LEFT JOIN u ON u.requested_ticker = l.contract_id
-WHERE l.domain = 'weather' AND NOT l.is_backtest AND l.settle_reason IS DISTINCT FROM 'venue_determination'
+WHERE l.domain = 'weather' AND NOT l.is_backtest
+  AND (l.settle_reason IS NULL
+       OR l.settle_reason NOT IN ('venue_determination', 'venue_determined_unfinalized'))
   AND l.settled_at >= :'window_start'::timestamptz AND l.settled_at < :'look'::timestamptz;
 
 -- R2d: events in the window with BOTH scalars — the venue's and ours. NOT restricted to

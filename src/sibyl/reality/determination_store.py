@@ -37,7 +37,7 @@ import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from sibyl.reality.kalshi_determination import VenueDetermination
@@ -76,6 +76,18 @@ _USABLE_SQL = """
     AND d.venue_result <> ''
 """
 
+# FINALITY — the market status at which the venue's verdict is final. Kalshi reports a
+# settled market as ``determined`` before ``finalized``; a verdict read in between can in
+# principle still move. Measured 2026-09-24 19:02Z over usable weather captures: 1,902
+# ``finalized``, 18 ``determined`` — and those 18 were never asked again, because a
+# ``determined`` capture carries a result and so satisfied the backfill's "has a usable
+# capture" test below. ``scripts/remediate_weather_from_venue.py`` corrects only against
+# ``finalized``, so 61 rows behind those 18 stayed wrong for good (#2325). Expects the row
+# aliased ``d``. Used by the backfill here; mirrored (and pinned equal by a test) in the
+# remediation script. Settlers apply it too, through :func:`settleable` below (operator
+# decision 2026-09-24: finalized first, a ``determined`` verdict after a 24h cap).
+_FINALIZED_SQL = "lower(d.venue_status) = 'finalized'"
+
 # There is deliberately NO `_BINARY_VERDICT_SQL` beside the usability predicate. The
 # readable-verdict test lives in `venue_verdicts`' Python, once, for the reason given on
 # `_VERDICTS_FOR_TICKERS` below: applied in SQL it runs before aggregation and deletes
@@ -101,9 +113,21 @@ _USABLE_SQL = """
 # unreadable value exists in 5,713 captures (the venue writes only '', 'yes', 'no'), so
 # this was latent rather than firing — but it was one WHERE clause away from settling a
 # contract on half its evidence.
+_DETERMINED_SQL = "lower(d.venue_status) = 'determined'"
+
+# The verdict is read from FINALIZED captures where any exist, else from DETERMINED ones,
+# else not at all — a usable capture at any other status (``active``, ``closed``, NULL)
+# carries a result the venue has not settled on, and is withheld (#2326 round 2: the
+# settler aggregated EVERY usable capture here while the agreement check read only the
+# determined ones, so a determined ``yes`` beside an open ``no`` was a contradiction to
+# one reader and a verdict to the other). ``fetched_at`` is ``NOT NULL`` (migration 069),
+# so ``first_unfinalized_at`` is present whenever ``determined_verdicts`` is.
 _VERDICTS_FOR_TICKERS = f"""
 SELECT d.requested_ticker AS ticker,
-       array_agg(DISTINCT lower(d.venue_result)) AS verdicts
+       array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_FINALIZED_SQL}) AS final_verdicts,
+       array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_DETERMINED_SQL})
+           AS determined_verdicts,
+       min(d.fetched_at) FILTER (WHERE {_DETERMINED_SQL}) AS first_unfinalized_at
   FROM venue_determination d
  WHERE d.domain = %s
    AND d.requested_ticker = ANY(%s)
@@ -144,13 +168,19 @@ SELECT d.requested_ticker AS ticker,
 # for every market that legitimately settled with an empty ``expiration_value``,
 # forever, because a re-capture cannot make the venue produce a field it does not
 # publish. Eligibility stays keyed on the VERDICT, which is what this table claims.
-# NEWEST FIRST, deliberately. A contract the venue has rotated out answers 404
-# forever, and a 404 writes a `fetch_error` row, which does NOT satisfy the
-# `NOT EXISTS` below — so an unhealable ticker stays in this result set until it
-# ages past the window. Ordering by `contract_id` would let a permanently dead
-# alphabetical prefix occupy the whole LIMIT and wall off every newly settled row
-# behind it: the healer would never reach the rows it was built to heal. Ordering
-# by settlement time DESC puts the contracts the venue can still answer first.
+# LEAST RECENTLY ASKED FIRST, then newest settlement. Every attempt writes a row — a
+# 404 writes a `fetch_error` row, a `determined` answer a usable one — and neither
+# satisfies the `NOT EXISTS` below, so both kinds stay in this result set until the
+# venue finalizes or the row ages past the window. Any FIXED order lets one kind wall
+# off the other behind the LIMIT: by `contract_id`, a dead alphabetical prefix;
+# "never answered first" (#2326 round 1), 200+ rotated-out 404s ahead of every
+# re-ask, and re-asks are the only path that corrects a 24h-fallback verdict (#2326
+# round 2, GLM). Ordering on the newest attempt is a queue: a ticker just asked goes to
+# the back, whatever it was answered. Measured 2026-09-24 22:28Z: the 45-day weather set
+# was 18 `determined`-only tickers, 0 never asked, 0 error-only — the order decides
+# nothing today and is here for the day it does. The subquery joins on
+# `requested_ticker` alone, like the `NOT EXISTS`: the ticker is the venue's global
+# identifier and `domain` is our label (see `DeterminationStore.record`).
 _UNCAPTURED_SETTLED = f"""
 SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
   FROM alpha_event_ledger l
@@ -163,9 +193,14 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
          FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id
           AND {_USABLE_SQL}
+          AND {_FINALIZED_SQL}
    )
  GROUP BY l.contract_id
- ORDER BY newest_settled_at DESC
+ ORDER BY
+       (SELECT max(d.fetched_at)
+          FROM venue_determination d
+         WHERE d.requested_ticker = l.contract_id) ASC NULLS FIRST,
+       newest_settled_at DESC
  LIMIT %s
 """
 
@@ -189,11 +224,14 @@ class CaptureSummary:
     n_usable: int = 0  # clean fetch + confirmed attachment + non-empty result
     n_unverifiable: int = 0  # venue echoed a different (or no) ticker
     n_fetch_error: int = 0  # the venue could not be reached or answered unusably
-    #: Tickers the venue answered with a non-empty `result` AND a confirmed
-    #: attachment — i.e. captures that can never change and need never be
+    #: Tickers the venue answered with a non-empty `result`, a confirmed attachment
+    #: AND a ``finalized`` status — captures that can never change and need never be
     #: re-asked. A ticker the venue has NOT settled yet is deliberately absent:
     #: treating "no verdict yet" as terminal would leave the contract
-    #: permanently uncaptured the moment it did settle.
+    #: permanently uncaptured the moment it did settle. So is a ``determined`` one
+    #: (#2326 round 2): its result can still move, and retiring it in-process meant
+    #: the backfill's "ask until finalized" happened only after a restart, while the
+    #: 24h fallback settled on the one answer we had stopped re-reading.
     terminal_tickers: set[str] = field(default_factory=set)
 
 
@@ -282,7 +320,13 @@ class DeterminationStore:
             # INSERT failed must be re-fetched, not retired: retiring it would
             # leave the contract with no stored determination forever, which is
             # the silent-attrition failure ADR-031 predicts.
-            if recorded and determination.is_usable:
+            # And only once the venue has FINALIZED it: the Python mirror of
+            # `_FINALIZED_SQL` (``lower()``, no trim — the SQL does not trim either).
+            if (
+                recorded
+                and determination.is_usable
+                and (determination.venue_status or "").lower() == "finalized"
+            ):
                 summary.terminal_tickers.add(determination.requested_ticker)
         return summary
 
@@ -294,7 +338,10 @@ def uncaptured_settled_tickers(
     limit: int,
     db: _DbLike | None = None,
 ) -> list[str]:
-    """Settled ledger contracts with no usable determination — the BACKFILL set.
+    """Settled ledger contracts with no usable FINALIZED determination — the BACKFILL set.
+
+    A ``determined`` capture has a result but is not final, so its contract is asked
+    about again until the venue finalizes it (#2325); see ``_FINALIZED_SQL``.
 
     Returns venue identifiers to ASK about, never answers. See ``_UNCAPTURED_SETTLED``
     for why capture cannot be driven from open rows alone. Fail-soft: any error (no
@@ -321,10 +368,16 @@ class VenueVerdicts:
     Four outcomes per ticker, kept apart on purpose, because collapsing any two of
     them is how a scoring population fills with verdicts nobody checked:
 
-    * in ``decided`` — exactly one usable capture, readable as ``yes`` or ``no``;
-    * in ``contradictory`` — usable captures that disagree. Never resolved by
-      recency: Kalshi does restate settlements, but a capture defect is
-      indistinguishable from a restatement here, so the caller is told, not guessed at;
+    * in ``decided`` — usable captures that agree on one readable ``yes``/``no``.
+      Where any capture is ``finalized``, only the finalized captures count (#2325);
+      a verdict resting only on ``determined`` captures is ALSO listed in
+      ``unfinalized``;
+    * in ``contradictory`` — the counted captures disagree. Never resolved by
+      recency, and resolved by finality only in the one direction the venue itself
+      defines: a ``determined`` capture that differs from a later ``finalized`` one is
+      the venue's restatement. Finalized captures that disagree with each other are a
+      contradiction, because a capture defect is indistinguishable from a restatement
+      there, so the caller is told, not guessed at;
     * in ``unreadable`` — usable captures the venue gave a value we cannot score
       (anything that is not ``yes``/``no``). Separate from ``contradictory`` because
       one unreadable answer is not a disagreement, and separate from absence because
@@ -343,6 +396,14 @@ class VenueVerdicts:
     contradictory: frozenset[str]
     unreadable: frozenset[str] = frozenset()
     lookup_failed: bool = False
+    #: Decided tickers whose verdict rests ONLY on captures the venue reported as
+    #: ``determined`` (not yet finalized), mapped to when the first of them was fetched.
+    #: A verdict whose captures are neither ``finalized`` nor ``determined`` — a NULL or
+    #: unexpected status — is withheld as unreadable instead: the cap is for a market
+    #: the venue has DETERMINED, never for one whose state we cannot read. A
+    #: ticker with any finalized capture is judged on its finalized captures alone and
+    #: never appears here. See :func:`settleable` for what a settler may do with these.
+    unfinalized: dict[str, datetime] = field(default_factory=dict)
 
 
 def venue_verdicts(
@@ -362,8 +423,11 @@ def venue_verdicts(
       answer about a differently-spelled market is a genuine record of the WRONG market,
       and copying it into a ledger stamped as the venue's word is the failure ADR-031
       §1.0 names. Joining on ``requested_ticker`` alone would admit exactly that.
-    * **Contradictions are reported, not resolved.** Two usable captures that disagree
-      land in ``contradictory``; nothing here picks the newer one.
+    * **Contradictions are reported, not resolved — except by finality.** Captures that
+      disagree land in ``contradictory``; nothing here picks the newer one. The one
+      resolution is the venue's own: once it has FINALIZED a market, its finalized
+      captures are the verdict and an earlier ``determined`` capture is superseded
+      (#2325).
     * **Unreadable is not absent and not a disagreement.** A usable capture the venue
       filled with something other than ``yes``/``no`` lands in ``unreadable``. The test
       is applied HERE and not in the WHERE clause, because in SQL it would run before
@@ -391,6 +455,7 @@ def venue_verdicts(
     decided: dict[str, bool] = {}
     conflicted: set[str] = set()
     illegible: set[str] = set()
+    unfinalized: dict[str, datetime] = {}
     try:
         handle = db if db is not None else DeterminationStore()._db
         if handle is None:
@@ -425,18 +490,44 @@ def venue_verdicts(
                 # is therefore redundant against today's query and kept as insurance
                 # against a future one; an earlier comment here had this backwards and
                 # would have led a reader to delete `strip()` as the redundant one.
-                verdicts = {str(v).strip().lower() for v in (row.get("verdicts") or [])}
+                # FINALIZED CAPTURES ARE AUTHORITATIVE (#2325). Where the venue has
+                # finalized a market, only those captures are its verdict: an earlier
+                # `determined` capture that differs is a restatement the venue has
+                # since made, not a contradiction to refuse. Where it has not, the
+                # verdict rests on `determined` captures and is reported as such in
+                # `unfinalized` — decided, but not yet final.
+                final = {str(v).strip().lower() for v in (row.get("final_verdicts") or [])}
+                # Read BEFORE the `pop()` below, which empties whichever set `verdicts`
+                # names — `final` itself when the verdict is final. The first run of the
+                # finality tests caught `if not final:` read after the pop: every
+                # finalized verdict then looked unfinalized.
+                is_final = bool(final)
+                verdicts = final or {
+                    str(v).strip().lower() for v in (row.get("determined_verdicts") or [])
+                }
                 if len(verdicts) > 1:
                     conflicted.add(ticker)
                     continue
-                # An empty aggregate cannot happen — `GROUP BY` only emits a row when at
-                # least one passed the WHERE, and the WHERE excludes NULL and ''. Treated
-                # as illegible rather than ignored, so that if it ever DOES happen the
-                # ticker withholds instead of quietly disappearing.
+                # Empty when every usable capture is at some OTHER status (NULL,
+                # `active`, `closed`): the venue answered, but not with a settled
+                # verdict. Withheld as illegible, never ignored — the agreement check
+                # reads the same captures as unreadable.
                 if not verdicts or not verdicts <= {"yes", "no"}:
                     illegible.add(ticker)
                     continue
                 decided[ticker] = verdicts.pop() == "yes"
+                if not is_final:
+                    first_seen = row.get("first_unfinalized_at")
+                    if not isinstance(first_seen, datetime):
+                        # Determined captures with no readable capture time — not
+                        # reachable through the query (`fetched_at` is NOT NULL), so a
+                        # guard against a driver or schema change. The cap cannot
+                        # apply without it, so the verdict is withheld rather than
+                        # treated as final or as already overdue.
+                        del decided[ticker]
+                        illegible.add(ticker)
+                        continue
+                    unfinalized[ticker] = first_seen
             except Exception:  # noqa: BLE001 — one bad row is not a dead database
                 logger.warning(
                     "venue_verdicts: could not read a determination row (domain=%s, "
@@ -455,4 +546,43 @@ def venue_verdicts(
         decided=decided,
         contradictory=frozenset(conflicted),
         unreadable=frozenset(illegible),
+        unfinalized=unfinalized,
     )
+
+
+#: How long a verdict the venue has DETERMINED but not yet FINALIZED waits for finality
+#: before a settler takes it anyway. Operator decision 2026-09-24 (#2325): safety first,
+#: with a cap. Measured the same day, 1,902 of 1,920 usable weather captures were already
+#: finalized at the first capture that carried a result — waiting costs nothing for
+#: ~99% of markets — and how often a result changes between the two states was
+#: unmeasured (no market had ever been captured in both). The cap exists so a market
+#: that never shows `finalized` cannot hold a position open forever.
+UNFINALIZED_MAX_WAIT = timedelta(hours=24)
+
+#: The settle reasons a settler writes for a verdict copied from the venue. Both mean
+#: "inherited"; the second says the copy was taken before the venue finalized it.
+SETTLE_REASON_FINAL = "venue_determination"
+SETTLE_REASON_UNFINALIZED = "venue_determined_unfinalized"
+INHERITED_SETTLE_REASONS = frozenset({SETTLE_REASON_FINAL, SETTLE_REASON_UNFINALIZED})
+
+
+def settleable(verdicts: VenueVerdicts, ticker: str, *, now: datetime) -> tuple[bool, str] | None:
+    """``(outcome, settle_reason)`` if a settler may act on ``ticker``'s verdict at
+    ``now``, else ``None`` — the ONE place the finality policy lives (#2325).
+
+    A finalized verdict settles at once as ``venue_determination``. A verdict resting
+    only on ``determined`` captures waits until ``UNFINALIZED_MAX_WAIT`` after its
+    first capture, then settles as ``venue_determined_unfinalized`` — visible, never
+    silent, and corrected by ``scripts/remediate_weather_from_venue.py`` if the venue
+    finalizes differently. No verdict at all is ``None``, as it always was; the wait
+    for THAT is the caller's.
+    """
+    outcome = verdicts.decided.get(ticker)
+    if outcome is None:
+        return None
+    first_seen = verdicts.unfinalized.get(ticker)
+    if first_seen is None:
+        return outcome, SETTLE_REASON_FINAL
+    if now - first_seen >= UNFINALIZED_MAX_WAIT:
+        return outcome, SETTLE_REASON_UNFINALIZED
+    return None
