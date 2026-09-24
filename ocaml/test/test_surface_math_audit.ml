@@ -461,7 +461,13 @@ let test_a_carried_tenor_is_validated_where_it_is_used () =
     Alcotest.(check bool)
       (Printf.sprintf "spot = %g is refused even with a published IV" spot)
       true
-      (Option.is_none (Live.effective_iv_at ~spot ~rate:0.05 ~tte:0.1 c)))
+      (Option.is_none (Live.effective_iv_at ~spot ~rate:0.05 ~tte:0.1 c)));
+  (* The spot half's own "> 0" boundary, pinned the way the tenor's is: every
+     accepted spot above was 100.0, so [spot <= 1.0] survived (round 3 on
+     #2324, GLM and Kimi; run, it survived). *)
+  Alcotest.(check (option (float 0.0))) "the smallest positive spot is still a spot"
+    (Some 0.25)
+    (Live.effective_iv_at ~spot:Float.min_positive_subnormal_value ~rate:0.05 ~tte:0.1 c)
 
 let test_usable_contracts_carry_the_tenor_they_read () =
   (* [usable_contracts] returns (contract, iv, tte) and the fit and the scores
