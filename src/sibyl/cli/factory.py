@@ -5835,19 +5835,48 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
     above the threshold" and everything else meant "below". The letter never encoded
     that. ``T77`` is ``strike_type=greater`` while ``T70`` is ``less`` in the SAME
     event's ladder, and ``B76.5`` is the INTERVAL [76, 77], not "below 76.5". Scored
-    against the venue's own verdicts on 2026-09-22:
+    against the venue's own verdicts:
 
-      * 360 of 7,369 settled contracts disagreed with Kalshi (257 on ``B``, 103 on
-        ``T``) — about 5% on each letter, which is why this survived for months. A
-        straight inversion disagrees half the time and is caught immediately;
-        reading an interval as a bound only diverges inside a half-degree window,
-        so it is silent on most days and wrong on the days that decide contracts.
+      * Weather rows settled 2026-09-20..23 disagreed with Kalshi **346 of 750
+        (46.1%)** — ``B`` 234/543, ``T`` 112/207 — and 292 of the 346 are "we said
+        YES, the venue said NO" (gmk, measured 2026-09-23 23:58Z). 661 of the 750
+        carry ``settle_reason='forecast'`` (306 disagree, 46.3%); the other 89 carry
+        no reason, so which writer settled them is not recorded. Reading ``B76.5``
+        as "below 76.5" is not wrong inside a half-degree window; it calls YES on
+        every cell ABOVE the observation, so it over-calls the partition every day.
       * 260 of 335 events settled MORE THAN ONE YES, against a venue that reports
-        exactly one YES on 344 of 345 events. A weather event is a mutually
-        exclusive partition and we were not producing one.
-      * Rows already corrected from the venue by
-        ``scripts/remediate_weather_from_venue.py`` agree with it 3,598 of 3,598.
-        Rows settled by this path disagreed 315 of 2,988.
+        exactly one YES on 344 of 345 events (2026-09-22). A weather event is a
+        mutually exclusive partition and we were not producing one.
+
+    CORRECTION (2026-09-23). This paragraph first said "360 of 7,369 — about 5% on
+    each letter, which is why this survived for months". That was a BLEND of three
+    populations, and it reconciles exactly (gmk, 2026-09-23 23:57Z):
+
+      * 3,598 rows ``scripts/remediate_weather_from_venue.py`` had rewritten from
+        the venue — 0 disagree, by construction. The script leaves a row whose
+        outcome already agrees (``already_agrees``) and rewrites a row whose
+        outcome is missing or disagrees — but only against a capture the venue had
+        FINALIZED, with no contradicting capture. What it leaves behind is selected
+        for agreement, except where the only capture was taken while the venue
+        still reported ``determined``.
+      * 3,220 older rows it left in place — 87 disagree. 26 of the 87 were still
+        there on 2026-09-24 19:02Z: all four tickers' only usable capture was
+        ``determined``, fetched on 2026-09-19 (before the 2026-09-24 ~00:01Z
+        run), and nothing re-captures a market once it has a result (#2325). The
+        rest no longer disagreed at 19:02Z.
+      * 551 rows settled on 2026-09-20..22, after the remediation ran — 273
+        disagree (95, 104 and 74 by settle day).
+
+    3,598 + 3,220 + 551 = 7,369 and 0 + 87 + 273 = 360. Three quarters of the
+    disagreements (273 of 360) came from the newest rows, which disagreed at
+    49.5% (273/551) against 2.7% (87/3,220) for the older survivors, and the
+    remediated population diluted the blend to "about 5%". The remediation
+    script's own docstring put the old reading's AGREEMENT at 48.0% over its
+    population at the time (52.0% disagreement); the 46.1% above is a different
+    population (09-20..23), so the two figures describe different rows and
+    neither contradicts the other. It survived because nothing compared a settled outcome
+    with the venue's until determination capture began on 2026-09-17 — no
+    reality contact, not a subtle error (ADR-031).
 
     Reading the geometry correctly would not have been enough, and that is the
     reason this takes the verdict rather than fixing the arithmetic.
