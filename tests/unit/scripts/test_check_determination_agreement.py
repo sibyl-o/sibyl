@@ -933,13 +933,20 @@ class TestInheritedIsJudgedOnItsCopy:
         assert report.state_counts == {mod.OURS_MISSING: 1}
         assert report.verdict == mod.FAIL
 
-    def test_a_quarantined_inherited_row_is_judged_on_its_copy_too(self):
+    @pytest.mark.parametrize(
+        ("ours", "venue"),
+        [(False, "yes"), (True, "no")],
+        ids=["holds-NO-venue-said-YES", "holds-YES-venue-said-NO"],
+    )
+    def test_a_quarantined_inherited_row_is_judged_on_its_copy_too(self, ours, venue):
         # Quarantined rows are compared, never filtered (TestQuarantinedRows...); a
         # flag must not become an exemption from the copy check (round 2 on #2317,
-        # OpenAI: "and not quarantined" on the comparison survived the suite).
+        # OpenAI: "and not quarantined" on the comparison survived the suite). Both
+        # directions: round 3 showed an exemption for quarantined rows holding YES
+        # alone survived a one-arm test.
         mod = _mod()
-        rows = [_row("A", False, settle_reason="venue_determination", quarantined=True)]
-        _, report = _evaluate(rows, [_det("A", "yes")])
+        rows = [_row("A", ours, settle_reason="venue_determination", quarantined=True)]
+        _, report = _evaluate(rows, [_det("A", venue)])
 
         assert report.state_counts == {mod.INHERITED_MISMATCH: 1}
         assert report.quarantined_rows == 1
