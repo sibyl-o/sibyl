@@ -335,6 +335,39 @@ class TestMoneylineContractType:
         assert result["prob_upper"] == pytest.approx(0.40, abs=1e-9)
 
 
+class TestMoneylineAttestsWhichEventItPrices:
+    """prob_convention (PR-1): the model declares ``yes_prob_attested_by`` ONLY for the
+    moneyline branch, whose value is traced as P(ticker team wins) = P(YES) via ``is_home``
+    (``_contract_probability``). Spread, total, 'win' and futures are untraced, so they
+    stay undeclared and their ledger rows land 'unknown'."""
+
+    @pytest.mark.parametrize("is_home", [True, False])
+    def test_a_moneyline_contract_attests(self, scoring_model, is_home):
+        meta = _make_metadata("moneyline", home_team="BAL", away_team="KC", is_home=is_home)
+        result = scoring_model.predict_full("KXNFLGAME-26SEP08KCBAL-BAL", meta, week=1)
+        assert result["confidence"] > 0.0
+        assert result.get("yes_prob_attested_by") == "nfl.moneyline_ticker_team", result
+
+    def test_an_unknown_side_refuses_and_does_not_attest(self, scoring_model):
+        meta = _make_metadata("moneyline", home_team="BAL", away_team="KC")
+        result = scoring_model.predict_full("KXNFLGAME-26SEP08KCBAL-BAL", meta, week=1)
+        assert "yes_prob_attested_by" not in result, result
+
+    @pytest.mark.parametrize(
+        ("contract_type", "extra"),
+        [
+            ("spread", {"line": 3.5}),
+            ("total", {"line": 45.5}),
+            ("win", {}),
+        ],
+    )
+    def test_untraced_contract_types_do_not_attest(self, scoring_model, contract_type, extra):
+        meta = _make_metadata(contract_type, home_team="BAL", away_team="KC", **extra)
+        result = scoring_model.predict_full("KXNFL-26-TEST", meta, week=1)
+        assert result["confidence"] > 0.0, "the untraced type must still price, or this is vacuous"
+        assert "yes_prob_attested_by" not in result, result
+
+
 class TestFuturesContractsRefuse:
     """NFL season futures have no trained model — the game classifier's
     P(home wins) is not P(team wins the Super Bowl).

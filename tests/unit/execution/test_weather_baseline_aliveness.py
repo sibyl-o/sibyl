@@ -385,3 +385,35 @@ def test_a_book_without_a_ledger_identity_records_nothing_loudly(tmp_path, monke
     assert any(f"0/{len(CONTRACTS)}" in msg and "retry" in msg for msg in baseline_warnings), (
         baseline_warnings
     )
+
+
+def test_observation_rows_land_labelled_p_yes_with_their_basis(composed):
+    """prob_convention (PR-1), end to end through the REAL composition root.
+
+    The observation cohort does NOT pass through `predict_full`'s output: the recorder
+    builds its Signals from the model's `_cell_memo`. So the model's attestation can never
+    reach it, and it carries its own declaration from the one caller that knows the lookup
+    is the placed-cell mass. This drives that caller, not the builder, to the INSERT.
+    """
+    trader, db, _hits = composed
+    _run_cycles(trader, 1)
+    observations = _observations(db)
+    assert observations, "vacuous: no observation rows were written"
+    for r in observations:
+        assert r["prob_convention"] == "p_yes", r
+        assert r["prob_convention_basis"] == "writer:weather_baseline/cell_memo", r
+
+
+def test_no_row_the_live_composition_writes_claims_p_yes_without_provenance(composed):
+    """Whatever the cycle wrote (observations and any decision rows), a non-default label
+    always names its basis, and a decision row's basis is the model's own attestation."""
+    trader, db, _hits = composed
+    _run_cycles(trader, 1)
+    rows = _rows(db)
+    assert rows, "vacuous: the cycle wrote nothing"
+    for r in rows:
+        assert r["prob_convention"] in {"p_yes", "unknown"}, r
+        if r["prob_convention"] != "unknown":
+            assert r["prob_convention_basis"], r
+        if r["strategy"] == "directional" and r["prob_convention"] == "p_yes":
+            assert r["prob_convention_basis"] == "writer:directional/weather.partition_cell_mass"

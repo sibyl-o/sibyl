@@ -340,3 +340,51 @@ def test_threshold_geometry_refuses_a_probability_outside_zero_one(monkeypatch, 
         f"{EVENT}-T70", _meta(f"{EVENT}-T70", "threshold"), forecast_high_f=FORECAST_F
     )
     assert out.get("skip_reason") == "probability_out_of_range", out
+
+
+# --- The model ATTESTS which event its probability is of (prob_convention, PR-1) ------
+#
+# The alpha_event_ledger labels a row 'p_yes' only when the producing model declares its
+# `probability` is P(YES) of THIS contract. For weather that is exactly the partition
+# cell-mass path: the value is the mass of the venue-placed cell, which is the event the
+# contract settles on. Every other path leaves the attestation absent, so its rows land
+# 'unknown' and a scoring consumer refuses them.
+
+
+def test_a_placed_partition_cell_attests_p_yes(model):
+    meta = WeatherContractParser().parse(f"{EVENT}-B76.5")
+    out = model.predict_full(f"{EVENT}-B76.5", meta, forecast_high_f=FORECAST_F)
+    assert out.get("skip_reason") is None, out
+    assert out.get("yes_prob_attested_by") == "weather.partition_cell_mass", out
+
+
+@pytest.mark.parametrize("ticker", [f"{EVENT}-T70", f"{EVENT}-T77", f"{EVENT}-B72.5"])
+def test_every_leg_of_the_partition_attests(model, ticker):
+    out = model.predict_full(ticker, WeatherContractParser().parse(ticker), forecast_high_f=80.0)
+    assert out.get("yes_prob_attested_by") == "weather.partition_cell_mass", (ticker, out)
+
+
+def test_an_unplaceable_cell_does_not_attest():
+    from sibyl.domains.weather import ladder_cache
+
+    ladder_cache.clear()
+    meta = WeatherContractParser().parse(f"{EVENT}-B76.5")
+    out = WeatherPredictionModel().predict_full(f"{EVENT}-B76.5", meta, forecast_high_f=FORECAST_F)
+    assert out.get("skip_reason") == "cell_unplaceable"
+    assert "yes_prob_attested_by" not in out, out
+
+
+def test_threshold_geometry_does_not_attest(model):
+    """The threshold path's own docstring: "The caller asserts the venue settles on that
+    event; the model cannot check it." A model cannot attest what it cannot check."""
+    kw = {"forecast_high_f": FORECAST_F}
+    out = model.predict_full(f"{EVENT}-T70", _meta(f"{EVENT}-T70", "threshold"), **kw)
+    assert out.get("skip_reason") is None, out
+    assert "yes_prob_attested_by" not in out, out
+
+
+def test_an_unknown_geometry_does_not_attest(model):
+    out = model.predict_full(
+        f"{EVENT}-T70", _meta(f"{EVENT}-T70", "exceedance"), forecast_high_f=FORECAST_F
+    )
+    assert "yes_prob_attested_by" not in out, out

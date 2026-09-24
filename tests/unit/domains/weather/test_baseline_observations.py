@@ -287,3 +287,35 @@ def test_a_duplicate_contract_id_yields_one_observation():
     sigs, funnel = _build(contract_ids=["KXHIGHNY-26AUG27-B80.5"] * 3)
     assert len(sigs) == 1
     assert funnel["scanned"] == 1
+
+
+# --- prob_convention (PR-1): the CALLER attests, the builder only carries it ----------
+#
+# This builder is a pure function over injected lookups: it cannot know whether
+# `probability_for` returns a placed cell's mass (P(YES) of the contract) or anything else.
+# So it declares NOTHING by default. The trader, which owns the lookup (the model's
+# `_cell_memo`), passes the basis.
+
+
+def test_the_builder_declares_nothing_by_default():
+    signals, _ = _build()
+    assert signals, "vacuous: no observations were built"
+    for s in signals:
+        assert "prob_convention" not in s.metadata, s.metadata
+        assert "prob_convention_basis" not in s.metadata, s.metadata
+
+
+def test_a_caller_supplied_basis_declares_p_yes_on_every_observation():
+    signals, _ = build_observation_signals(
+        contract_ids=list(LADDER),
+        probability_for=LADDER.get,
+        quote_for=QUOTES.get,
+        now=NOW,
+        snapshot_key=SNAPSHOT_KEY,
+        prob_convention_basis="writer:weather_baseline/cell_memo",
+    )
+    assert signals, "vacuous: no observations were built"
+    for s in signals:
+        assert s.metadata["prob_convention"] == "p_yes"
+        assert s.metadata["prob_convention_basis"] == "writer:weather_baseline/cell_memo"
+        assert s.metadata["forecast_prob"] == pytest.approx(LADDER[s.contract_id])
