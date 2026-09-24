@@ -681,16 +681,24 @@ def test_the_backfill_is_a_queue_least_recently_asked_first(db: Any, seeded: Any
     LIMIT: "never answered first" (round 1) put every rotated-out 404 ahead of every
     re-ask of a `determined` market (round 2, GLM). Ordered on the newest attempt, a
     ticker just asked goes to the back whatever it was answered; never-asked goes first;
-    ties go to the newest settlement."""
+    ties go to the newest settlement.
+
+    The settlement times are chosen to DISAGREE with the queue: ordered by settlement
+    alone, the 404 and the twice-asked market come first; keyed on the OLDEST attempt
+    instead of the newest, the twice-asked market jumps the queue. Both orders were
+    killed only by a SQL-text pin until this fixture made them reorder real rows."""
     from datetime import timedelta
 
     from sibyl.reality.determination_store import uncaptured_settled_tickers
 
+    day = timedelta(days=1)
     _, never_old = seeded.ledger("NEVEROLD", outcome=True)
     _, never_new = seeded.ledger("NEVERNEW", outcome=True)
     _, reask = seeded.ledger("REASKDETERMINED", outcome=True)
     _, gone = seeded.ledger("ROTATEDOUT", outcome=True)
-    # The re-ask was asked LONG ago; the 404 was asked just now.
+    _, twice = seeded.ledger("ASKEDTWICE", outcome=True)
+    # The re-ask was asked LONG ago; the 404 recently; the twice-asked market long ago
+    # AND most recently of all.
     seeded.determination(reask, venue_result="no", venue_status="determined", fetched_at=SETTLED_AT)
     seeded.determination(
         gone,
@@ -698,24 +706,32 @@ def test_the_backfill_is_a_queue_least_recently_asked_first(db: Any, seeded: Any
         venue_status=None,
         http_status=404,
         fetch_error="HTTP 404",
-        fetched_at=SETTLED_AT + timedelta(days=3),
+        fetched_at=SETTLED_AT + 3 * day,
     )
-    db.execute(
-        "UPDATE alpha_event_ledger SET settled_at = %s WHERE contract_id = %s",
-        (SETTLED_AT + timedelta(days=1), never_new),
+    seeded.determination(
+        twice, venue_result="yes", venue_status="determined", fetched_at=SETTLED_AT
     )
-    since = SETTLED_AT - timedelta(days=1)
+    seeded.determination(
+        twice, venue_result="yes", venue_status="determined", fetched_at=SETTLED_AT + 4 * day
+    )
+    for contract_id, settled in ((never_new, 1), (gone, 2), (twice, 2)):
+        db.execute(
+            "UPDATE alpha_event_ledger SET settled_at = %s WHERE contract_id = %s",
+            (SETTLED_AT + settled * day, contract_id),
+        )
+    since = SETTLED_AT - day
     assert uncaptured_settled_tickers(DOMAIN, since=since, limit=10, db=db) == [
         never_new,
         never_old,
         reask,
         gone,
+        twice,
     ]
     assert uncaptured_settled_tickers(DOMAIN, since=since, limit=3, db=db) == [
         never_new,
         never_old,
         reask,
-    ], "the 404 asked just now waits behind the re-ask asked long ago"
+    ], "the 404 asked recently waits behind the re-ask asked long ago"
 
 
 def test_a_second_apply_changes_nothing_more(seeded: Any) -> None:
