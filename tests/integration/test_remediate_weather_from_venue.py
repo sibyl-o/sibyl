@@ -641,14 +641,29 @@ def test_venue_verdicts_reads_finality_from_postgres(db: Any, seeded: Any) -> No
     seeded.determination(nullstatus, venue_result="yes", venue_status=None, fetched_at=t1)
     _, openstatus = seeded.ledger("OPENSTATUS", outcome=None)
     seeded.determination(openstatus, venue_result="no", venue_status="open", fetched_at=t1)
+    # A determined verdict beside a usable capture at ANOTHER status (#2326 round 2:
+    # OpenAI, DeepSeek, Kimi). That capture is not the venue's settled word, so it
+    # neither contradicts the verdict nor dates it — and the agreement check reads it the
+    # same way (test_check_determination_agreement: TestTheCheckReadsStatusLikeTheSettler).
+    _, mixed = seeded.ledger("MIXEDSTATUS", outcome=None)
+    seeded.determination(mixed, venue_result="no", venue_status="open", fetched_at=t1)
+    seeded.determination(mixed, venue_result="yes", venue_status="determined", fetched_at=t2)
 
     v = venue_verdicts(
-        [determined, restated, final, shouted, nullstatus, openstatus], domain=DOMAIN, db=db
+        [determined, restated, final, shouted, nullstatus, openstatus, mixed], domain=DOMAIN, db=db
     )
     assert v.lookup_failed is False
-    assert v.decided == {determined: False, restated: False, final: True, shouted: True}
+    assert v.decided == {
+        determined: False,
+        restated: False,
+        final: True,
+        shouted: True,
+        mixed: True,
+    }
     assert v.contradictory == frozenset(), "a determined->finalized change is a restatement"
-    assert v.unfinalized == {determined: t1, shouted: t1}, "first capture time, not the latest"
+    assert v.unfinalized == {determined: t1, shouted: t1, mixed: t2}, (
+        "first DETERMINED capture time — not the latest, and not another status's"
+    )
     assert v.unreadable == frozenset({nullstatus, openstatus})
 
     assert settleable(v, final, now=t1) == (True, SETTLE_REASON_FINAL)
@@ -660,26 +675,47 @@ def test_venue_verdicts_reads_finality_from_postgres(db: Any, seeded: Any) -> No
     )
 
 
-def test_the_backfill_asks_about_never_answered_markets_before_re_asks(
-    db: Any, seeded: Any
-) -> None:
-    """#2326 round 1 (OpenAI): with determined-only markets now re-asked until they
-    finalize, 200 of them that never do would hold the whole LIMIT. A market with no
-    answer at all comes first — even when it settled EARLIER than the re-ask."""
+def test_the_backfill_is_a_queue_least_recently_asked_first(db: Any, seeded: Any) -> None:
+    """#2326 rounds 1-2. Every attempt writes a row and none of these satisfies the
+    backfill's NOT EXISTS, so any FIXED order lets one kind wall off another behind the
+    LIMIT: "never answered first" (round 1) put every rotated-out 404 ahead of every
+    re-ask of a `determined` market (round 2, GLM). Ordered on the newest attempt, a
+    ticker just asked goes to the back whatever it was answered; never-asked goes first;
+    ties go to the newest settlement."""
     from datetime import timedelta
 
     from sibyl.reality.determination_store import uncaptured_settled_tickers
 
-    _, never = seeded.ledger("NEVERANSWERED", outcome=True)
+    _, never_old = seeded.ledger("NEVEROLD", outcome=True)
+    _, never_new = seeded.ledger("NEVERNEW", outcome=True)
     _, reask = seeded.ledger("REASKDETERMINED", outcome=True)
-    seeded.determination(reask, venue_result="no", venue_status="determined")
+    _, gone = seeded.ledger("ROTATEDOUT", outcome=True)
+    # The re-ask was asked LONG ago; the 404 was asked just now.
+    seeded.determination(reask, venue_result="no", venue_status="determined", fetched_at=SETTLED_AT)
+    seeded.determination(
+        gone,
+        venue_result=None,
+        venue_status=None,
+        http_status=404,
+        fetch_error="HTTP 404",
+        fetched_at=SETTLED_AT + timedelta(days=3),
+    )
     db.execute(
         "UPDATE alpha_event_ledger SET settled_at = %s WHERE contract_id = %s",
-        (SETTLED_AT + timedelta(days=2), reask),
+        (SETTLED_AT + timedelta(days=1), never_new),
     )
     since = SETTLED_AT - timedelta(days=1)
-    assert uncaptured_settled_tickers(DOMAIN, since=since, limit=1, db=db) == [never]
-    assert set(uncaptured_settled_tickers(DOMAIN, since=since, limit=10, db=db)) >= {never, reask}
+    assert uncaptured_settled_tickers(DOMAIN, since=since, limit=10, db=db) == [
+        never_new,
+        never_old,
+        reask,
+        gone,
+    ]
+    assert uncaptured_settled_tickers(DOMAIN, since=since, limit=3, db=db) == [
+        never_new,
+        never_old,
+        reask,
+    ], "the 404 asked just now waits behind the re-ask asked long ago"
 
 
 def test_a_second_apply_changes_nothing_more(seeded: Any) -> None:

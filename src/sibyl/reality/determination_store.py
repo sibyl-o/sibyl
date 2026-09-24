@@ -113,12 +113,21 @@ _FINALIZED_SQL = "lower(d.venue_status) = 'finalized'"
 # unreadable value exists in 5,713 captures (the venue writes only '', 'yes', 'no'), so
 # this was latent rather than firing — but it was one WHERE clause away from settling a
 # contract on half its evidence.
+_DETERMINED_SQL = "lower(d.venue_status) = 'determined'"
+
+# The verdict is read from FINALIZED captures where any exist, else from DETERMINED ones,
+# else not at all — a usable capture at any other status (``active``, ``closed``, NULL)
+# carries a result the venue has not settled on, and is withheld (#2326 round 2: the
+# settler aggregated EVERY usable capture here while the agreement check read only the
+# determined ones, so a determined ``yes`` beside an open ``no`` was a contradiction to
+# one reader and a verdict to the other). ``fetched_at`` is ``NOT NULL`` (migration 069),
+# so ``first_unfinalized_at`` is present whenever ``determined_verdicts`` is.
 _VERDICTS_FOR_TICKERS = f"""
 SELECT d.requested_ticker AS ticker,
-       array_agg(DISTINCT lower(d.venue_result)) AS verdicts,
        array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_FINALIZED_SQL}) AS final_verdicts,
-       min(d.fetched_at) FILTER (WHERE lower(d.venue_status) = 'determined')
-           AS first_unfinalized_at
+       array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_DETERMINED_SQL})
+           AS determined_verdicts,
+       min(d.fetched_at) FILTER (WHERE {_DETERMINED_SQL}) AS first_unfinalized_at
   FROM venue_determination d
  WHERE d.domain = %s
    AND d.requested_ticker = ANY(%s)
@@ -159,13 +168,19 @@ SELECT d.requested_ticker AS ticker,
 # for every market that legitimately settled with an empty ``expiration_value``,
 # forever, because a re-capture cannot make the venue produce a field it does not
 # publish. Eligibility stays keyed on the VERDICT, which is what this table claims.
-# NEWEST FIRST, deliberately. A contract the venue has rotated out answers 404
-# forever, and a 404 writes a `fetch_error` row, which does NOT satisfy the
-# `NOT EXISTS` below — so an unhealable ticker stays in this result set until it
-# ages past the window. Ordering by `contract_id` would let a permanently dead
-# alphabetical prefix occupy the whole LIMIT and wall off every newly settled row
-# behind it: the healer would never reach the rows it was built to heal. Ordering
-# by settlement time DESC puts the contracts the venue can still answer first.
+# LEAST RECENTLY ASKED FIRST, then newest settlement. Every attempt writes a row — a
+# 404 writes a `fetch_error` row, a `determined` answer a usable one — and neither
+# satisfies the `NOT EXISTS` below, so both kinds stay in this result set until the
+# venue finalizes or the row ages past the window. Any FIXED order lets one kind wall
+# off the other behind the LIMIT: by `contract_id`, a dead alphabetical prefix;
+# "never answered first" (#2326 round 1), 200+ rotated-out 404s ahead of every
+# re-ask, and re-asks are the only path that corrects a 24h-fallback verdict (#2326
+# round 2, GLM). Ordering on the newest attempt is a queue: a ticker just asked goes to
+# the back, whatever it was answered. Measured 2026-09-24 22:28Z: the 45-day weather set
+# was 18 `determined`-only tickers, 0 never asked, 0 error-only — the order decides
+# nothing today and is here for the day it does. The subquery joins on
+# `requested_ticker` alone, like the `NOT EXISTS`: the ticker is the venue's global
+# identifier and `domain` is our label (see `DeterminationStore.record`).
 _UNCAPTURED_SETTLED = f"""
 SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
   FROM alpha_event_ledger l
@@ -182,18 +197,9 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
    )
  GROUP BY l.contract_id
  ORDER BY
-       -- Markets never answered at all BEFORE re-asks of ones that have a verdict but
-       -- not a finalized one: otherwise 200 determined-only markets that never
-       -- finalize would hold the whole LIMIT for 45 days (#2326 round 1, OpenAI).
-       EXISTS (
-         SELECT 1
-           FROM venue_determination d2
-          WHERE d2.requested_ticker = l.contract_id
-            AND d2.fetch_error IS NULL
-            AND d2.attachment = 'confirmed'
-            AND d2.venue_result IS NOT NULL
-            AND d2.venue_result <> ''
-       ),
+       (SELECT max(d.fetched_at)
+          FROM venue_determination d
+         WHERE d.requested_ticker = l.contract_id) ASC NULLS FIRST,
        newest_settled_at DESC
  LIMIT %s
 """
@@ -218,11 +224,14 @@ class CaptureSummary:
     n_usable: int = 0  # clean fetch + confirmed attachment + non-empty result
     n_unverifiable: int = 0  # venue echoed a different (or no) ticker
     n_fetch_error: int = 0  # the venue could not be reached or answered unusably
-    #: Tickers the venue answered with a non-empty `result` AND a confirmed
-    #: attachment — i.e. captures that can never change and need never be
+    #: Tickers the venue answered with a non-empty `result`, a confirmed attachment
+    #: AND a ``finalized`` status — captures that can never change and need never be
     #: re-asked. A ticker the venue has NOT settled yet is deliberately absent:
     #: treating "no verdict yet" as terminal would leave the contract
-    #: permanently uncaptured the moment it did settle.
+    #: permanently uncaptured the moment it did settle. So is a ``determined`` one
+    #: (#2326 round 2): its result can still move, and retiring it in-process meant
+    #: the backfill's "ask until finalized" happened only after a restart, while the
+    #: 24h fallback settled on the one answer we had stopped re-reading.
     terminal_tickers: set[str] = field(default_factory=set)
 
 
@@ -311,7 +320,13 @@ class DeterminationStore:
             # INSERT failed must be re-fetched, not retired: retiring it would
             # leave the contract with no stored determination forever, which is
             # the silent-attrition failure ADR-031 predicts.
-            if recorded and determination.is_usable:
+            # And only once the venue has FINALIZED it: the Python mirror of
+            # `_FINALIZED_SQL` (``lower()``, no trim — the SQL does not trim either).
+            if (
+                recorded
+                and determination.is_usable
+                and (determination.venue_status or "").lower() == "finalized"
+            ):
                 summary.terminal_tickers.add(determination.requested_ticker)
         return summary
 
@@ -487,14 +502,16 @@ def venue_verdicts(
                 # finality tests caught `if not final:` read after the pop: every
                 # finalized verdict then looked unfinalized.
                 is_final = bool(final)
-                verdicts = final or {str(v).strip().lower() for v in (row.get("verdicts") or [])}
+                verdicts = final or {
+                    str(v).strip().lower() for v in (row.get("determined_verdicts") or [])
+                }
                 if len(verdicts) > 1:
                     conflicted.add(ticker)
                     continue
-                # An empty aggregate cannot happen — `GROUP BY` only emits a row when at
-                # least one passed the WHERE, and the WHERE excludes NULL and ''. Treated
-                # as illegible rather than ignored, so that if it ever DOES happen the
-                # ticker withholds instead of quietly disappearing.
+                # Empty when every usable capture is at some OTHER status (NULL,
+                # `active`, `closed`): the venue answered, but not with a settled
+                # verdict. Withheld as illegible, never ignored — the agreement check
+                # reads the same captures as unreadable.
                 if not verdicts or not verdicts <= {"yes", "no"}:
                     illegible.add(ticker)
                     continue
@@ -502,11 +519,11 @@ def venue_verdicts(
                 if not is_final:
                     first_seen = row.get("first_unfinalized_at")
                     if not isinstance(first_seen, datetime):
-                        # Decided on captures that are neither finalized nor
-                        # `determined` (a NULL or unexpected status), or on determined
-                        # captures with no readable capture time. Either way the cap
-                        # cannot apply, so the verdict is withheld rather than treated
-                        # as final or as already overdue.
+                        # Determined captures with no readable capture time — not
+                        # reachable through the query (`fetched_at` is NOT NULL), so a
+                        # guard against a driver or schema change. The cap cannot
+                        # apply without it, so the verdict is withheld rather than
+                        # treated as final or as already overdue.
                         del decided[ticker]
                         illegible.add(ticker)
                         continue

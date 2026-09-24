@@ -438,7 +438,6 @@ class TestPerDomainSettlerEmitsEvent:
                 return [
                     {
                         "ticker": t,
-                        "verdicts": ["yes"],
                         "final_verdicts": ["yes"],
                         "first_unfinalized_at": None,
                     }

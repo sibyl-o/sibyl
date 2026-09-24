@@ -158,8 +158,8 @@ class TestItCanActuallyFail:
         """
 
         # Finality comes from the fixture's own venue status (all four markets are
-        # `finalized`), as the real query returns the finalized subset beside the
-        # full set (#2325) — not from an assumption made here.
+        # `finalized`), as the real query splits verdicts by status (#2325, #2326) —
+        # not from an assumption made here.
         status = {
             t: str(e["market"].get("status") or "").lower()
             for t, e in json.loads(_FIXTURE.read_text())["markets"].items()
@@ -171,8 +171,8 @@ class TestItCanActuallyFail:
                 return [
                     {
                         "ticker": t,
-                        "verdicts": [r],
                         "final_verdicts": [r] if status.get(t) == "finalized" else None,
+                        "determined_verdicts": [r] if status.get(t) == "determined" else None,
                         "first_unfinalized_at": None,
                     }
                     for t, r in venue.items()
@@ -1085,4 +1085,47 @@ class TestTheCheckReadsStatusLikeTheSettler:
         mod, report = _evaluate(rows, dets)
         assert report.inherited_rows == 3
         assert report.inherited_unfinalized == 1
-        assert "of which 24h fallback : 1" in mod._render(report, window_hours=24.0)
+        assert "24h-fallback settles    : 1" in mod._render(report, window_hours=24.0)
+
+    def test_a_fallback_copy_the_venue_later_finalized_the_other_way_is_still_counted(self):
+        """#2326 round 2 (OpenAI): the count was of faithful copies only, so the one use
+        of the fallback that went WRONG — determined `yes`, settled YES after 24h, then
+        finalized `no` — left the fallback count and showed only as a copy defect."""
+        rows = [
+            _row("A", True, prediction_id="a", settle_reason="venue_determined_unfinalized"),
+            _row("B", False, prediction_id="b", settle_reason="venue_determined_unfinalized"),
+            _row("C", True, prediction_id="c", settle_reason="venue_determination"),
+        ]
+        dets = [
+            _det("A", "yes", venue_status="determined", fetched_at=FRESH - timedelta(hours=30)),
+            _det("A", "no", venue_status="finalized", fetched_at=FRESH),
+            _det("B", "no", venue_status="determined"),
+            _det("C", "yes"),
+        ]
+        mod, report = _evaluate(rows, dets)
+        assert report.state_counts == {mod.INHERITED_MISMATCH: 1, mod.INHERITED: 2}
+        assert report.inherited_unfinalized == 2
+        assert "24h-fallback settles    : 2" in mod._render(report, window_hours=24.0)
+
+    def test_a_determined_verdict_beside_a_capture_at_another_status_is_the_verdict(self):
+        """#2326 round 2 (OpenAI, DeepSeek, Kimi): the settler once aggregated EVERY usable
+        capture and read determined `yes` + open `no` as a contradiction, while this
+        check read only the determined one. Both now read the determined one; the settler
+        half is pinned against Postgres (test_venue_verdicts_reads_finality_from_postgres)."""
+        mod = _mod()
+        dets = [
+            _det("A", "no", venue_status="open", fetched_at=FRESH - timedelta(hours=3)),
+            _det("A", "yes", venue_status="determined", fetched_at=FRESH),
+        ]
+        _, report = _evaluate([_row("A", True)], dets)
+        assert report.state_counts == {mod.AGREE: 1}
+
+    def test_the_unreadable_statuses_are_listed_in_a_stable_order(self):
+        # An operator diffs two runs' reasons; a set's iteration order is not stable.
+        mod = _mod()
+        dets = [
+            _det("A", "yes", venue_status=s, fetched_at=FRESH - timedelta(minutes=i))
+            for i, s in enumerate(["open", "settled", "active", "closed"])
+        ]
+        _, report = _evaluate([_row("A", True)], dets)
+        assert "['active', 'closed', 'open', 'settled']" in report.failure_details[mod.UNREADABLE]

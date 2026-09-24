@@ -76,15 +76,17 @@ class _FakeDB:
                 raise RuntimeError("connection reset")
             _domain, keys = params
             # Finalized captures unless the ticker is in `determined_since` (#2325):
-            # the query returns the finalized subset and the first unfinalized capture
-            # time beside the full set.
+            # the query splits the verdicts by status and returns the first
+            # determined capture time beside them (#2326).
             return [
                 {
                     "ticker": t,
-                    "verdicts": sorted({v.lower() for v in self.captures[t]}),
                     "final_verdicts": None
                     if t in self.determined_since
                     else sorted({v.lower() for v in self.captures[t]}),
+                    "determined_verdicts": sorted({v.lower() for v in self.captures[t]})
+                    if t in self.determined_since
+                    else None,
                     "first_unfinalized_at": self.determined_since.get(t),
                 }
                 for t in keys

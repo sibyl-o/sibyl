@@ -609,7 +609,7 @@ class TestWeatherSettler:
 
         Captures are FINALIZED unless the ticker is in ``determined_since``, which maps
         it to the time its first (only-``determined``) capture was fetched — the query
-        returns the finalized subset and that time beside the full set (#2325).
+        splits the verdicts by status and returns that time beside them (#2325, #2326).
         """
         pending_final = determined_since or {}
 
@@ -619,8 +619,8 @@ class TestWeatherSettler:
                 return [
                     {
                         "ticker": t,
-                        "verdicts": list(v),
                         "final_verdicts": None if t in pending_final else list(v),
+                        "determined_verdicts": list(v) if t in pending_final else None,
                         "first_unfinalized_at": pending_final.get(t),
                     }
                     for t, v in verdicts.items()
@@ -1056,8 +1056,9 @@ class TestWeatherSettler:
         cid = f"KXHIGHDEN-{kalshi_date}-B60.5"
         self._patch_fetch(monkeypatch, {("DEN", iso): None})
         now = datetime.now(UTC)
+        first_seen = now - waited
         settle = factory_mod._make_weather_settler(
-            self._db({cid: ["no"]}, determined_since={cid: now - waited}),
+            self._db({cid: ["no"]}, determined_since={cid: first_seen}),
             now_fn=lambda: now,
         )
         with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
@@ -1066,9 +1067,14 @@ class TestWeatherSettler:
         if settles:
             assert list(batch) == [(cid, False, None, "venue_determined_unfinalized")]
             assert batch.pending == set()
-            # Visible when used (operator, 2026-09-24): the fallback always says so.
+            # Visible when used (operator, 2026-09-24): the fallback always says so, and
+            # names WHEN the verdict was first seen — the fact an operator checks the
+            # 24h against (#2326 round 2: OpenAI, GLM — that half was unpinned).
             assert any(
-                cid in w and "settle_reason=venue_determined_unfinalized" in w for w in warnings
+                cid in w
+                and "settle_reason=venue_determined_unfinalized" in w
+                and first_seen.isoformat() in w
+                for w in warnings
             ), warnings
         else:
             assert list(batch) == []
@@ -1088,8 +1094,8 @@ class TestWeatherSettler:
                 return [
                     {
                         "ticker": cid,
-                        "verdicts": ["yes", "no"],
                         "final_verdicts": ["no"],
+                        "determined_verdicts": ["yes"],
                         "first_unfinalized_at": datetime.now(UTC) - timedelta(hours=3),
                     }
                 ]

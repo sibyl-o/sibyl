@@ -172,6 +172,25 @@ class TestTerminality:
         summary = DeterminationStore(_FakeDb()).record_many([_det("A")], domain="weather")
         assert summary.terminal_tickers == {"A"}
 
+    @pytest.mark.parametrize("status", ["determined", None, "closed", " finalized"])
+    def test_a_usable_capture_the_venue_has_not_finalized_is_not_terminal(self, status):
+        """#2326 round 2: `determined` carries a result, so `is_usable` alone retired it
+        in-process, and the backfill's "ask until finalized" then waited for a restart
+        while the 24h fallback settled on the one answer we had stopped re-reading.
+        `' finalized'` is not `'finalized'` to the SQL either (`lower()`, no trim)."""
+        summary = DeterminationStore(_FakeDb()).record_many(
+            [_det("A", venue_status=status)], domain="weather"
+        )
+        assert summary.n_usable == 1, "usable — the verdict is evidence, just not final"
+        assert summary.terminal_tickers == set()
+
+    def test_finality_is_read_case_insensitively_like_the_sql(self):
+        summary = DeterminationStore(_FakeDb()).record_many(
+            [_det("A", venue_status="Finalized"), _det("B", venue_status="FINALIZED")],
+            domain="weather",
+        )
+        assert summary.terminal_tickers == {"A", "B"}
+
     def test_an_unsettled_market_is_never_terminal(self):
         # "The venue has not settled this yet" must be re-asked, or the contract
         # is permanently uncaptured the moment it does settle.
@@ -274,15 +293,16 @@ class TestTheBackfillQueryCannotStarve:
     never reach the rows it exists to heal.
     """
 
-    def test_the_newest_settlements_are_offered_first(self):
+    def test_the_least_recently_asked_are_offered_first(self):
         from sibyl.reality import determination_store as mod
 
         sql = " ".join(mod._UNCAPTURED_SETTLED.upper().split())
-        # Never-answered markets first (#2326), then newest settlements first — the
-        # behaviour is pinned against Postgres in
-        # test_the_backfill_asks_about_never_answered_markets_before_re_asks.
+        # Least recently asked first, never-asked before all (#2326 round 2), then newest
+        # settlements first — the behaviour is pinned against Postgres in
+        # test_the_backfill_is_a_queue_least_recently_asked_first.
         order_by = sql[sql.index("ORDER BY") :]
-        assert order_by.index("EXISTS (") < order_by.index("NEWEST_SETTLED_AT DESC")
+        assert order_by.index("MAX(D.FETCHED_AT)") < order_by.index("ASC NULLS FIRST")
+        assert order_by.index("ASC NULLS FIRST") < order_by.index("NEWEST_SETTLED_AT DESC")
         assert "ORDER BY L.CONTRACT_ID" not in sql
 
     def test_an_empty_verdict_does_not_count_as_coverage(self):
@@ -354,11 +374,10 @@ class TestVenueVerdictsClassification:
             domain="weather",
             db=self._db(
                 [
-                    # Finalized captures, as ~99% of production rows are (#2325): the
-                    # query returns the finalized subset beside the full set.
-                    {"ticker": "CLASH", "verdicts": ["yes", "no"], "final_verdicts": ["yes", "no"]},
-                    {"ticker": "GARBLED", "verdicts": ["void"], "final_verdicts": ["void"]},
-                    {"ticker": "CLEAN", "verdicts": ["yes"], "final_verdicts": ["yes"]},
+                    # Finalized captures, as ~99% of production rows are (#2325).
+                    {"ticker": "CLASH", "final_verdicts": ["yes", "no"]},
+                    {"ticker": "GARBLED", "final_verdicts": ["void"]},
+                    {"ticker": "CLEAN", "final_verdicts": ["yes"]},
                 ]
             ),
         )
@@ -393,9 +412,7 @@ class TestVenueVerdictsClassification:
             out = venue_verdicts(
                 ["GOOD", "BAD"],
                 domain="weather",
-                db=self._db(
-                    [{"ticker": "GOOD", "verdicts": ["no"], "final_verdicts": ["no"]}, _Hostile()]
-                ),
+                db=self._db([{"ticker": "GOOD", "final_verdicts": ["no"]}, _Hostile()]),
             )
         assert out.lookup_failed is False, "one bad row is not a lookup failure"
         assert out.decided == {"GOOD": False}, "the healthy rows must still be classified"
@@ -428,7 +445,7 @@ class TestVenueVerdictsClassification:
                 db=self._db(
                     [
                         _BodyRaises(),
-                        {"ticker": "FINE", "verdicts": ["yes"], "final_verdicts": ["yes"]},
+                        {"ticker": "FINE", "final_verdicts": ["yes"]},
                     ]
                 ),
             )
@@ -461,8 +478,8 @@ class TestFinalityDecidesTheVerdict:
             [
                 {
                     "ticker": "D",
-                    "verdicts": ["no"],
                     "final_verdicts": None,
+                    "determined_verdicts": ["no"],
                     "first_unfinalized_at": self.T0,
                 }
             ]
@@ -476,8 +493,8 @@ class TestFinalityDecidesTheVerdict:
             [
                 {
                     "ticker": "R",
-                    "verdicts": ["yes", "no"],
                     "final_verdicts": ["no"],
+                    "determined_verdicts": ["yes"],
                     "first_unfinalized_at": self.T0,
                 }
             ]
@@ -487,9 +504,7 @@ class TestFinalityDecidesTheVerdict:
         assert out.unfinalized == {}, "a finalized verdict is final, whatever preceded it"
 
     def test_finalized_captures_that_disagree_are_still_a_contradiction(self):
-        out = self._verdicts(
-            [{"ticker": "F", "verdicts": ["yes", "no"], "final_verdicts": ["yes", "no"]}]
-        )
+        out = self._verdicts([{"ticker": "F", "final_verdicts": ["yes", "no"]}])
         assert out.contradictory == frozenset({"F"})
         assert out.decided == {}
 
@@ -498,8 +513,8 @@ class TestFinalityDecidesTheVerdict:
             [
                 {
                     "ticker": "DD",
-                    "verdicts": ["yes", "no"],
                     "final_verdicts": None,
+                    "determined_verdicts": ["yes", "no"],
                     "first_unfinalized_at": self.T0,
                 }
             ]
@@ -509,9 +524,30 @@ class TestFinalityDecidesTheVerdict:
 
     def test_a_determined_verdict_with_no_capture_time_is_withheld(self):
         # The cap cannot be measured without it; neither final nor overdue.
-        out = self._verdicts([{"ticker": "N", "verdicts": ["yes"], "final_verdicts": None}])
+        out = self._verdicts(
+            [{"ticker": "N", "final_verdicts": None, "determined_verdicts": ["yes"]}]
+        )
         assert out.decided == {}
         assert out.unreadable == frozenset({"N"})
+
+    def test_usable_captures_at_neither_settled_status_are_withheld(self):
+        """#2326 round 2: a row reaches Python whenever ANY usable capture exists, and a
+        capture at `active`/`closed`/NULL carries a result the venue has not settled on.
+        With no finalized and no determined verdict there is nothing to read; the
+        agreement check reports the same captures as unreadable."""
+        out = self._verdicts(
+            [
+                {
+                    "ticker": "OPEN",
+                    "final_verdicts": None,
+                    "determined_verdicts": None,
+                    "first_unfinalized_at": None,
+                }
+            ]
+        )
+        assert out.decided == {}
+        assert out.unreadable == frozenset({"OPEN"})
+        assert out.contradictory == frozenset()
 
 
 class TestSettleable:

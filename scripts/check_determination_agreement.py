@@ -252,9 +252,12 @@ class AgreementReport:
     #: (``INHERITED_MISMATCH``). They have a usable determination, so they are not
     #: missing evidence; they are a copy defect, and counted as one.
     inherited_mismatches: int = 0
-    #: Faithful copies (``INHERITED``) settled on the 24h FALLBACK — a verdict the venue
-    #: had determined but not finalized (``venue_determined_unfinalized``, #2326). Not a
-    #: failure; counted so every run shows how often the fallback was used.
+    #: Rows settled on the 24h FALLBACK — a verdict the venue had determined but not
+    #: finalized (``venue_determined_unfinalized``, #2326) — in ANY state. Not a failure
+    #: in itself; counted so every run shows how often the fallback was used. Counted by
+    #: settle reason, not by state (#2326 round 2): a fallback copy the venue later
+    #: finalized the other way is an ``INHERITED_MISMATCH`` AND a use of the fallback,
+    #: and counting only the faithful copies hid exactly the uses that went wrong.
     inherited_unfinalized: int = 0
     state_counts: dict[str, int] = field(default_factory=dict)
     mismatch_examples: list[dict[str, Any]] = field(default_factory=list)
@@ -527,9 +530,8 @@ def evaluate_agreement(
     report.inherited_mismatches = report.state_counts.get(INHERITED_MISMATCH, 0)
     report.inherited_unfinalized = sum(
         1
-        for row, v in zip(ledger_rows, verdicts, strict=True)
-        if v.state == INHERITED
-        and str(row.get("settle_reason") or "") == "venue_determined_unfinalized"
+        for row in ledger_rows
+        if str(row.get("settle_reason") or "") == "venue_determined_unfinalized"
     )
     report.present_rows = report.compared
     # Inherited rows are not missing evidence — they are rows this check has no
@@ -794,10 +796,10 @@ def _render(report: AgreementReport, *, window_hours: float) -> str:
         f"    missing determination   : {report.missing_rows}",
         f"    inherited from venue    : {report.inherited_rows} (settled ON the venue's "
         "verdict and still holding it — excluded, not compared)",
-        f"      of which 24h fallback : {report.inherited_unfinalized} (settled on a "
-        "DETERMINED verdict the venue had not finalized within 24h)",
         f"    inherited, disagrees    : {report.inherited_mismatches} (claims the venue's "
         "verdict, holds the opposite — a copy defect)",
+        f"    24h-fallback settles    : {report.inherited_unfinalized} (settled on a "
+        "DETERMINED verdict the venue had not finalized within 24h — in any state above)",
         f"    distinct contracts      : {report.distinct_contracts} "
         f"({report.distinct_contracts_with_determination} with a determination)",
         f"    quarantined rows seen   : {report.quarantined_rows} (compared, never filtered)",

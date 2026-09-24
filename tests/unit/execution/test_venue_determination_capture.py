@@ -215,6 +215,51 @@ class TestSelection:
         assert batches == [(WX1,), (WX1,)]
         assert trader._determination_terminal == set()
 
+    def test_a_determined_answer_is_re_asked_until_the_venue_finalizes(self, monkeypatch):
+        """#2326 round 2. The REAL store decides terminality here — every other test in
+        this class stands a recorder in for it, which is how `is_usable` alone retiring
+        a `determined` answer went unseen: the backfill asked "until finalized", this
+        process had already stopped asking, and the 24h fallback then settled on the one
+        answer nobody re-read. Only the network and the database are stood in for."""
+        import datetime as _dt
+
+        import sibyl.execution.live_trader as lt
+        import sibyl.reality.determination_store as store_mod
+        import sibyl.reality.kalshi_determination as fetch_mod
+
+        statuses = iter(["determined", "determined", "finalized"])
+        batches: list = []
+
+        def _fetch(tickers, **_kw):
+            batches.append(tuple(sorted(tickers)))
+            status = next(statuses)
+            for t in tickers:
+                yield fetch_mod.VenueDetermination(
+                    requested_ticker=t,
+                    venue_ticker=t,
+                    venue_result="no",
+                    venue_status=status,
+                    fetched_at=_dt.datetime.now(_dt.UTC),
+                    source_url="u",
+                )
+
+        class _Db:
+            def execute(self, query, params=None):
+                return None
+
+        class _RealStoreFakeDb(store_mod.DeterminationStore):
+            def __init__(self, db=None):
+                super().__init__(_Db())
+
+        monkeypatch.setattr(fetch_mod, "fetch_determinations", _fetch)
+        monkeypatch.setattr(store_mod, "DeterminationStore", _RealStoreFakeDb)
+        monkeypatch.setattr(lt, "_DETERMINATION_RECAPTURE_S", 0.0)
+        trader = _weather_trader([_row(WX1)], [])
+        for _ in range(4):
+            trader._settle_signal_forecasts()
+        assert batches == [(WX1,)] * 3, "re-asked while determined, retired once finalized"
+        assert trader._determination_terminal == {WX1}
+
     def test_the_cooldown_suppresses_an_immediate_refetch(self, monkeypatch):
         import sibyl.reality.determination_store as store_mod
 
