@@ -301,9 +301,19 @@ class CryptoContractParser(ContractParser):
         AUTHORITATIVE ``strike_type``/``floor_strike``/``cap_strike`` from a
         scanned market object onto the string-parsed asset/expiry:
 
-            greater -> price_above   (settles YES iff S >= floor_strike)  [tail]
-            less    -> price_below   (settles YES iff S <= cap_strike)    [tail]
+            greater -> price_above   (settles YES iff S >  floor_strike)  [tail]
+            less    -> price_below   (settles YES iff S <  cap_strike)    [tail]
             between -> price_between (settles YES iff floor <= S <= cap)   [band]
+
+        The tails are STRICT and the band is INCLUSIVE, and the tail shares
+        its bound with the neighbouring band (``KXBTC-26SEP2115-T70700`` has
+        ``cap_strike`` 70700 and ``KXBTC-26SEP2115-B70750`` has
+        ``floor_strike`` 70700), so the shared point pays the band: the venue
+        reads the tail as "is below 70700" / "$70,699.99 or below", the band
+        as "between 70700-70799.99", the top tail ``T89299.99`` as "is above
+        89299.99" / "$89,300 or above", and the strike_type vocabulary carries
+        separate ``less_or_equal`` / ``greater_or_equal`` members (verified
+        2026-09-21; see `execution/price_feed.py` for the settled record).
 
         Direction vocabulary stays ``above``/``below`` for tails, so the existing
         2-state matcher/settler keep working; ``between`` is a distinct value that

@@ -43,21 +43,204 @@ def _normal_cdf(x: float) -> float:
     return 0.5 * math.erfc(-x / math.sqrt(2.0))
 
 
+def _bs_survival(spot: float, strike: float, tte_years: float, vol: float, r: float) -> float:
+    """Unclamped Black-Scholes P(S_T > strike). Callers validate the inputs."""
+    d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte_years) / (vol * math.sqrt(tte_years))
+    return _normal_cdf(d2)
+
+
+def _is_price(value: float) -> bool:
+    """Is ``value`` a usable price level — finite and strictly positive?
+
+    ``value <= 0`` alone is not that test: ``nan <= 0`` is False, so a NaN
+    (a bar with no close) walks through a ``<= 0`` guard into ``math.log``.
+    """
+    return math.isfinite(value) and value > 0
+
+
+# The three helpers below return PROBABILITIES, never prices — or ``None``
+# when the inputs describe no event they can price (a spot, strike or bound
+# that is not a price; a horizon that is not a number). Never 0.5: a coin-flip
+# for a failed fetch is the degenerate answer that passes every partition
+# check — spot 0 used to send BOTH tails to 50c while every band refused, a
+# book summing to exactly 1.00 (#2309's shape in `event_ladder`).
+# They carry no floor and no ceiling. The venue's tick (1..99c) is a
+# constraint on what can be POSTED, and it is applied exactly once, in
+# `_post_cents`, where the price is posted. The two operations used to be
+# conflated here as a [0.02, 0.98]
+# clamp on the probability, and on a single binary contract that reads as a
+# harmless "a market never quotes certainty" — but the crypto event is a
+# PARTITION (one `less` tail, many `between` bands, one `greater` tail;
+# exactly one settles YES), and a floor under every rung's probability
+# manufactures mass. Measured over this feed's real path on a BTC hourly
+# ladder (spot 100,000, 40 bands of width 250 spanning +/-5,000, vol 0.65,
+# one hour out): true partition mass 1.0000, posted sum with the 2c floor
+# 1.5700 — 24 of the 42 rungs have true mass below 0.001 and each was floored
+# to 2c. A per-term clamp (clamping the two survivals before subtracting) is
+# the other wrong answer: it preserves the sum but shaves the outermost band
+# by 2c and credits it to the adjacent tail. The tick clamp is the only one
+# whose distortion is bounded — at most one tick per rung — and it is the
+# venue's own representation limit, not a statement about probability.
+# Pinned by TestLadderPartition (sum over the real path) and by the per-rung
+# tick assertions beside it.
+#
+# Each helper also carries a ``tte_years <= 0`` branch stating the VENUE'S
+# settlement rule for an exact settlement value (strict tails, inclusive bands,
+# the point a tail shares with its neighbour pays the BAND — evidenced by
+# settled ``KXXRP-26SEP2008-B1.3899500`` [1.38, 1.3999] paying YES at exactly
+# 1.3800). Two things about those branches, because reviewers have read them
+# both ways:
+#   1. They are UNREACHABLE in production. `PaperPriceFeed._update_one` returns
+#      on `tte_days <= 0.0` before dispatching, and nothing outside this module
+#      imports these helpers (checked against origin/main, 2026-09-21). They
+#      are reached only by their unit tests.
+#   2. They are NOT a settlement source, and must not become one. This feed's
+#      spot is a Binance bar, not the venue's `expiration_value`; settlement is
+#      the settler's job from Kalshi's `result`. A future caller wanting to
+#      settle must read the venue, not call these.
+# They are kept anyway because they are this module's only machine-checked
+# statement of the venue's geometry, and that rule is what #2300 and the
+# weather `T`-direction defect were both about. It IS pinned, not narrated:
+# `test_zero_tte_atm_is_not_above`, `test_zero_tte_is_strictly_below` (asserting
+# `_bs_below_prob(70700, 70700, 0.0) == 0.0`, the shared point NOT paying the
+# tail) and the band's inclusive-bound cases at 1.38/1.3999. Flipping any of
+# those three inequalities turns those tests red — measured 2026-09-21, after a
+# reviewer proposed deleting the branches as untested dead code.
+
+
 def _bs_prob(
     spot: float,
     strike: float,
     tte_years: float,
     vol: float,
     r: float = _DEFAULT_RISK_FREE,
-) -> float:
-    """Black-Scholes probability that price > strike at expiry."""
-    if strike <= 0 or spot <= 0:
-        return 0.5
+) -> float | None:
+    """Black-Scholes P(S_T > strike): the event a Kalshi ``greater`` tail settles.
+
+    The venue's ``greater`` is STRICT — ``KXBTC-26SEP2115-T89299.99``
+    (``floor_strike`` 89299.99) reads "is above 89299.99" / "$89,300 or
+    above", and the strike_type vocabulary carries a separate
+    ``greater_or_equal`` — so for an exact settlement value the tail pays iff
+    ``spot > strike``; the point ``spot == strike`` belongs to the ``between``
+    band whose cap it is. A bare probability: no floor, no ceiling (see
+    `_post_cents`).
+
+    ``None`` when the inputs describe no price (see the note above): never
+    0.5. The ``tte_years <= 0`` branch is the venue's settlement rule stated
+    for an EXACT settlement value; `PaperPriceFeed` never reaches it — it
+    declines to price at close_time, because its spot is a Binance bar, not
+    the venue's ``expiration_value``.
+    """
+    if not (_is_price(spot) and _is_price(strike) and math.isfinite(tte_years)):
+        return None
     if tte_years <= 0:
-        # Expired: return intrinsic value
-        return 0.98 if spot > strike else 0.02
-    d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte_years) / (vol * math.sqrt(tte_years))
-    return max(0.02, min(0.98, _normal_cdf(d2)))
+        # Settled: the venue's rule for an exact value. Strictly above.
+        return 1.0 if spot > strike else 0.0
+    return _bs_survival(spot, strike, tte_years, vol, r)
+
+
+def _bs_below_prob(
+    spot: float,
+    strike: float,
+    tte_years: float,
+    vol: float,
+    r: float = _DEFAULT_RISK_FREE,
+) -> float | None:
+    """Black-Scholes P(S_T < strike): the event a Kalshi ``less`` tail settles.
+
+    The venue's ``less`` is STRICT — ``KXBTC-26SEP2115-T70700`` (``cap_strike``
+    70700) reads "is below 70700" / "$70,699.99 or below", and the vocabulary
+    carries a separate ``less_or_equal``. While time remains, P(S < K) and
+    1 - P(S > K) are the same number (the model is continuous). For an exact
+    settlement value they differ at the one point ``spot == strike``:
+    ``1 - _bs_prob`` paid there, and so did the ``between`` band whose floor
+    is that same number (the tail and the first band SHARE their bound at
+    the venue: ``T70700`` cap 70700, ``B70750`` floor 70700), so a feed that
+    priced at expiry paid both rungs on one outcome. The band owns the point.
+
+    ``None`` when the inputs describe no price — never 0.5 — and the
+    ``tte_years <= 0`` branch is the venue's rule for an exact value, which
+    `PaperPriceFeed` never asks for (see `_bs_prob`).
+    """
+    if not (_is_price(spot) and _is_price(strike) and math.isfinite(tte_years)):
+        return None
+    if tte_years <= 0:
+        # Settled: the venue's rule for an exact value. Strictly below.
+        return 1.0 if spot < strike else 0.0
+    return 1.0 - _bs_survival(spot, strike, tte_years, vol, r)
+
+
+def _bs_band_prob(
+    spot: float,
+    floor: float,
+    cap: float,
+    tte_years: float,
+    vol: float,
+    r: float = _DEFAULT_RISK_FREE,
+) -> float | None:
+    """Black-Scholes probability that floor <= price <= cap at expiry.
+
+    A Kalshi ``between`` bracket settles YES iff the settlement value lands
+    INSIDE its band, so its price is the band's mass,
+    ``P(S > floor) - P(S > cap)`` — not the survival value at the ticker
+    label. The label is the band's midpoint, and P(S > midpoint) of a narrow
+    band straddling spot is ~0.5 while the band's mass is ~0.02 (#2300: 49c
+    posted against a true 2c on ``KXBTC-26AUG2909-B69750``).
+
+    Both bounds are INCLUSIVE, per the venue: ``floor_strike`` is documented
+    as "Minimum expiration value that leads to a YES settlement" and
+    ``cap_strike`` as the maximum; ``KXBTC-26SEP2115-B70750`` reads "between
+    70700-70799.99" / "$70,700 to 70,799.99"; and on the settled record
+    ``KXXRP-26SEP2008-B1.3899500`` [1.38, 1.3999] paid YES on an
+    ``expiration_value`` of exactly 1.3800 (1 of that event's 75 rungs; its
+    lower neighbour [1.36, 1.3799] and both tails paid NO), while
+    ``KXXRP-26SEP1819-B1.3899500`` paid YES at exactly 1.3999. The tails are
+    strict (`_bs_prob`, `_bs_below_prob`), so a bound shared with a tail pays
+    exactly one rung.
+
+    No clamp on the mass — see the note above `_bs_prob`. The mass is a
+    probability in [0, 1] by construction (two survivals of one distribution,
+    monotone in the strike).
+
+    ``None`` when the arguments do not describe a band — a spot, bound or
+    horizon that is not a price / a number, or ``floor >= cap`` — so the
+    caller posts nothing rather than a number for an event it cannot
+    describe. The ``tte_years <= 0`` branch is the venue's rule for an exact
+    settlement value, which `PaperPriceFeed` never asks for (see `_bs_prob`).
+    """
+    if (
+        not (_is_price(spot) and _is_price(floor) and _is_price(cap) and math.isfinite(tte_years))
+        or floor >= cap
+    ):
+        return None
+    if tte_years <= 0:
+        # Settled: the venue's rule for an exact value. Inclusive at both bounds.
+        return 1.0 if floor <= spot <= cap else 0.0
+    return _bs_survival(spot, floor, tte_years, vol, r) - _bs_survival(spot, cap, tte_years, vol, r)
+
+
+def _post_cents(prob: float) -> int:
+    """The venue's tick for a probability: 1..99 whole cents.
+
+    This is the ONLY clamp on the crypto path, and it is a posting constraint:
+    Kalshi quotes 1c to 99c, so a probability that rounds to 0 posts 1c and
+    one that rounds to 100 posts 99c. It says nothing about the probability
+    itself, and its distortion is bounded — at most one tick per rung — which
+    is what lets a partition's posted values still sum to ~1 (the probability
+    clamp this replaced did not: see `_bs_prob`).
+    """
+    return max(1, min(99, round(prob * 100)))
+
+
+def _as_bound(value: object) -> float | None:
+    """A venue bound (``floor_strike`` / ``cap_strike``) as a float, else None."""
+    if value is None:
+        return None
+    try:
+        bound = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return bound if math.isfinite(bound) else None
 
 
 class PaperPriceFeed:
@@ -76,6 +259,13 @@ class PaperPriceFeed:
         # (IV + options-summaries) refresh tasks — without a strong reference
         # asyncio may GC a running task mid-flight.
         self._iv_tasks: set[asyncio.Task[None]] = set()
+        # contract_types this feed has already complained it cannot price — one
+        # log line per type per FEED INSTANCE, not one per rung per cycle. Per
+        # instance, deliberately: an instance is one paper book, and a second
+        # book hitting the same parser regression is a separate fact worth its
+        # own line. (Making this a class attribute would silence the second
+        # book; `test_a_second_feed_warns_about_the_same_type` pins that.)
+        self._warned_types: set[str] = set()
 
     async def refresh_assets(self, assets: list[str] | None = None) -> None:
         """Refresh spot data for specified assets regardless of contract list.
@@ -186,16 +376,26 @@ class PaperPriceFeed:
             return
 
         asset = metadata.extra.get("asset", "BTC")
-        strike = metadata.extra.get("strike", 0)
-        if strike <= 0:
-            return
 
         # Get latest spot from price service
         prices = self._price_service.get_prices(asset, lookback_bars=1)
         if prices.empty:
+            logger.debug(
+                "Price feed refuses %s: no %s bars to read a spot from", contract_id, asset
+            )
             return
 
         spot = float(prices["close"].iloc[-1])
+        # The one spot guard on this path, BEFORE dispatch: a zero or failed
+        # close is not a price, and NaN is the one a `<= 0` test cannot see.
+        # Refused by inspection, not by crash — a NaN used to reach
+        # `round(nan * 100)` and raise into the per-contract except in
+        # `update()`, a traceback at debug per rung per cycle.
+        if not _is_price(spot):
+            logger.debug(
+                "Price feed refuses %s: %s spot %r is not a price", contract_id, asset, spot
+            )
+            return
 
         # Time to expiry, from the one crypto expiry contract
         # (domains/crypto/expiry.py). This used to rebuild the expiry as
@@ -205,23 +405,192 @@ class PaperPriceFeed:
         # an edge measured against a price the real market never showed.
         tte_days = time_to_expiry_days(metadata.extra, datetime.now(UTC))
         if tte_days is None:
+            logger.debug("Price feed refuses %s: settlement instant unknowable", contract_id)
+            return
+        # At or past close_time (`time_to_expiry_days` clamps at 0.0) the feed
+        # posts NOTHING. The venue has stopped trading, and an intrinsic
+        # computed from OUR spot is not a settlement: the spot is a Binance
+        # bar, the venue settles on its own index (`expiration_value`, #2296),
+        # and settlement is the settler's job from Kalshi's `result`
+        # (`settlement_poller`; `_settle_crypto_brackets` records a unanimous
+        # panel rejection of spot-at-expiry as a settlement source). What is
+        # peculiar to close_time is the SOURCE, not the arithmetic: marks
+        # manufactured after the venue stopped trading, from a bar that is not
+        # the settlement value — and the off-grid seam, where a spot of
+        # 70799.995 (between two bands' bounds; the venue prints on a 0.01
+        # grid, our spot does not) satisfies NO band and the intrinsic paid no
+        # rung at all. The last price posted before close_time stands as the
+        # mark until the settler resolves the position.
+        #
+        # What this refusal does NOT fix, stated because an earlier draft of
+        # this comment claimed it did: the 42-rung book summing to 140c against
+        # a partition that pays 100. That over-round is `_post_cents`'s 1c
+        # floor across many near-zero rungs, and it is present at EVERY horizon
+        # where the mass has concentrated on one rung — one second before close
+        # the same ladder posts the same 99 + 41x1 = 140c, which
+        # `test_one_second_before_close_the_ladder_still_posts` pins on
+        # purpose. The ETH book an hour out sums to 136c for the same reason.
+        # Refusing at tte <= 0 removes a wrong settlement source; it does not
+        # touch that arithmetic.
+        #
+        # And closing the over-round is NOT a change to the clamp: 0c is not a
+        # legal venue quote, so the floor cannot simply be relaxed, and the 99
+        # ceiling leaves a 1c under-round of its own even if it were.
+        #
+        # Precisely, because a looser version of this sentence was false: a
+        # [1, 99] per-rung clamp CAN yield a 42-rung book summing to 100
+        # (59 + 41x1 is one). What it cannot do is (i) repair THIS book, or
+        # (ii) GUARANTEE 100 for an arbitrary book — 42 equal rungs of 1/42 are
+        # 2.38c each, round to 2c, and post 84.
+        #
+        # On (i), stated correctly this time: at close every rung is already AT
+        # the boundary its true value is clamped to. The 41 losers are at 0 and
+        # clamp UP to the 1c floor; the winner is at 1.0, `round(1.0 * 100)` is
+        # 100, and `min(99, ...)` clamps it DOWN to the 99c ceiling. So the 40c
+        # excess is the clamp's own distortion at both ends, and no per-rung
+        # edit inside [1, 99] can reach it. (An earlier version of this line
+        # called 99 "its own rounded value", which is wrong — it is the
+        # ceiling.)
+        #
+        # So the fix is book-level, and NEITHER book-level form is complete:
+        #   - Proportional rescaling misses in BOTH directions on its own
+        #     counterexample: rescale the POSTED cents by 100/84 and each 2c
+        #     becomes 2.381c, rounds back to 2c, and the book posts 84 again;
+        #     rescale the PROBABILITIES and each 2.381c becomes 2.834c, rounds
+        #     to 3c, and the book posts 126.
+        #   - The general statement, since two narrower ones here were wrong
+        #     first: ANY rule that prices identical rungs identically posts a
+        #     multiple of the rung count, and 100 is not a multiple of 42. So
+        #     every rule that does reach 100 must treat equal rungs unequally —
+        #     largest-remainder breaks the tie by lot, cumulative rounding
+        #     (q_i = round(S_i*100) - round(S_(i-1)*100), which telescopes to
+        #     exactly 100) breaks it by position, posting sixteen 3c rungs and
+        #     twenty-six 2c ones. Both are arbitrary with respect to the
+        #     prices; neither is a rounding fix, they are allocation policies.
+        #   - Skipping a rung whose probability rounds below the tick carries
+        #     its own cost: this feed would quote a hole in a partition where
+        #     every rung is a real market, and the skipped sub-tick mass leaves
+        #     the book silently.
+        #   - And with more than 100 rungs the 1c floor makes a 100c sum
+        #     arithmetically impossible, whatever either form does.
+        # Neither is expressible in `_post_cents`, which is the only claim this
+        # comment needs to make.
+        if tte_days <= 0.0:
+            logger.debug(
+                "Price feed posts nothing for %s: at or past close_time — settlement is "
+                "the settler's job, not an intrinsic from our spot",
+                contract_id,
+            )
             return
         tte = tte_days / 365.25
 
-        vol = _DEFAULT_VOL.get(asset, 0.65)
-        prob = _bs_prob(spot, strike, tte, vol)
+        # The default is BTC's entry BY REFERENCE, not a copy of its literal, so
+        # the table and the default cannot drift apart: `_DEFAULT_VOL["BTC"]`
+        # moving to 0.66 now goes red (3 tests).
+        #
+        # Writing a literal back is caught, but not by any posted-cents
+        # assertion: a digital's vol sensitivity here is ~0.33c per 0.01 of vol,
+        # UNDER the tick's half-cent resolution, so `.get(asset, 0.66)` survives
+        # every exact-cents test in the file, and `.get(asset, 0.65)` changes no
+        # output at all.
+        #
+        # `test_the_default_arm_reads_the_table_not_a_copy_of_its_value` catches
+        # both, by patching `_DEFAULT_VOL["BTC"]` to a sentinel and asserting
+        # the vol handed to the pricer follows it. An earlier version of this
+        # comment claimed the same-value literal was an equivalent mutant no
+        # behavioural test could see. That was wrong, and two reviewers said so:
+        # the table is an INPUT the test controls, so the correct code follows
+        # the patch and every decoupled variant stays behind. The same
+        # assertion kills the value-preserving family — `max(vol, 0.65)`,
+        # `round(vol, 2)` — that an unperturbed comparison also cannot see.
+        vol = _DEFAULT_VOL.get(asset, _DEFAULT_VOL["BTC"])
 
-        # Adjust probability based on contract direction.
-        # "price_above" (default): prob = P(S > K) — already computed by _bs_prob.
-        # "price_below": prob = P(S < K) = 1 - P(S > K).
-        # Other types (e.g. "price_between") are not handled — they would
-        # require two-boundary CDF computation.
+        # Price the event the venue settles. contract_type is the venue's own
+        # strike_type as mapped by CryptoContractParser.parse_from_market, the
+        # only path that may assign one (#2283):
+        #   price_above   (greater)  P(S > strike)          strict tail
+        #   price_below   (less)     P(S < strike)          strict tail
+        #   price_between (between)  P(floor <= S <= cap)   inclusive band,
+        #                            from the bounds the parser carries in
+        #                            extra["floor"/"cap"]. extra["strike"] is
+        #                            the ticker LABEL — the band's midpoint —
+        #                            and is not a bound.
+        # The tails are their own helpers, not `1 - P(S > K)` for `less`: the
+        # two agree while time remains and disagree at expiry at the one
+        # point the tail shares with its neighbouring band, where the venue
+        # pays the band (see `_bs_below_prob`).
+        # Any other type (UNVERIFIED_GEOMETRY, "generic", one added later)
+        # names no settlement event this feed can price, so it posts NOTHING
+        # and WARNS, once per type: in production `parse()` resolves through
+        # the scanned-market cache and emits only the three types above or
+        # None, so a fourth reaching here is a parser regression, and a
+        # regression that darkens every crypto price must not be silent.
+        # Every refusal from the spot read down leaves a log line; a book
+        # that goes empty with zero signal is the failure mode, not a safe
+        # default. (The kalshi_live precedence skip and non-crypto routing
+        # above are not refusals and stay quiet on purpose.)
+        # Until #2300 everything that was not price_below fell through to
+        # P(S > strike): a between straddling spot posted ~49c against a true
+        # ~2c, on 98.8% of the crypto ledger.
         contract_type = metadata.contract_type
-        if contract_type == "price_below":
-            prob = 1.0 - prob
+        prob: float | None
+        if contract_type == "price_between":
+            floor = _as_bound(metadata.extra.get("floor"))
+            cap = _as_bound(metadata.extra.get("cap"))
+            if floor is None or cap is None:
+                logger.debug("Price feed refuses %s: between bracket missing a bound", contract_id)
+                return
+            prob = _bs_band_prob(spot, floor, cap, tte, vol)
+            if prob is None:
+                logger.debug(
+                    "Price feed refuses %s: floor %s / cap %s is not a band",
+                    contract_id,
+                    floor,
+                    cap,
+                )
+                return
+        elif contract_type in ("price_above", "price_below"):
+            # Through `_as_bound`, as the band's bounds are: a raw
+            # ``extra["strike"]`` compared with ``<= 0`` raised TypeError on a
+            # string or None and let NaN through into ``math.log``.
+            strike = _as_bound(metadata.extra.get("strike"))
+            if strike is None:
+                logger.debug(
+                    "Price feed refuses %s: tail strike %r is not a number",
+                    contract_id,
+                    metadata.extra.get("strike"),
+                )
+                return
+            tail = _bs_below_prob if contract_type == "price_below" else _bs_prob
+            prob = tail(spot, strike, tte, vol)
+            if prob is None:
+                logger.debug(
+                    "Price feed refuses %s: tail strike %s is not a price", contract_id, strike
+                )
+                return
+        else:
+            if contract_type not in self._warned_types:
+                self._warned_types.add(contract_type)
+                # ERROR, not WARNING: in production `parse()` emits only the
+                # three types above or None, so a fourth arriving here is a
+                # defect signal, not a runtime condition — and its symptom is
+                # that crypto pricing goes dark, where the empty book is the
+                # only other evidence. The dedupe bounds this at one line per
+                # type per FEED (see `__init__`), so a 42-rung ladder is one
+                # line, not 42 — but N paper books hitting the same parser
+                # regression are N lines, deliberately.
+                logger.error(
+                    "Price feed posts nothing for %s: contract_type %r names no settlement "
+                    "event this feed prices (price_above / price_below / price_between) — "
+                    "a parser regression lands here; reported once per type per feed",
+                    contract_id,
+                    contract_type,
+                )
+            return
 
-        price_cents = max(1, min(99, round(prob * 100)))
-        self._client.set_price(contract_id, price_cents)
+        # The one and only clamp on this path — the venue's tick, applied to
+        # the POSTED price, never to the probability.
+        self._client.set_price(contract_id, _post_cents(prob))
 
 
 # ---------------------------------------------------------------------------
