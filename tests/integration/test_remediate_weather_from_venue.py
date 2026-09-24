@@ -562,7 +562,51 @@ def test_capture_missing_does_not_re_ask_about_a_404(seeded: Any, capsys: Any) -
 
     _run("--capture-missing")  # no --apply: reports, never fetches
     out = capsys.readouterr().out
-    assert "--capture-missing: 1 contract(s) have no usable determination." in out, out
+    assert "--capture-missing: 1 contract(s) have no usable finalized determination." in out, out
+
+
+def test_a_determined_only_capture_is_asked_again_until_the_venue_finalizes(
+    db: Any, seeded: Any, capsys: Any
+) -> None:
+    """#2325. A capture taken while Kalshi said `determined` has a result, so it used to
+    count as coverage: the market was never asked again, never reached `finalized` here,
+    and `main()`'s finalized-only correction gate stranded its rows (61 on gmk,
+    2026-09-24). Both backfill paths must keep asking until the venue finalizes — the
+    trader's `uncaptured_settled_tickers` and this script's `--capture-missing` — and
+    must stop once it has.
+
+    The controls matter as much as the case: a `finalized` capture, alone or after a
+    `determined` one, is coverage, or every contract would be re-fetched forever."""
+    from datetime import timedelta
+
+    from sibyl.reality.determination_store import uncaptured_settled_tickers
+
+    _, determined_only = seeded.ledger("DETERMINEDONLY", outcome=True)
+    seeded.determination(determined_only, venue_result="no", venue_status="determined")
+    _, finalized = seeded.ledger("FINALIZED", outcome=False)
+    seeded.determination(finalized, venue_result="no", venue_status="finalized")
+    _, both = seeded.ledger("DETERMINEDTHENFINAL", outcome=False)
+    seeded.determination(both, venue_result="no", venue_status="determined")
+    seeded.determination(
+        both,
+        venue_result="no",
+        venue_status="finalized",
+        fetched_at=SETTLED_AT + timedelta(hours=6),
+    )
+    # Case-folded, like the correction gate's `.lower()`.
+    _, shouted = seeded.ledger("SHOUTEDFINAL", outcome=False)
+    seeded.determination(shouted, venue_result="no", venue_status="FINALIZED")
+
+    asked = uncaptured_settled_tickers(
+        DOMAIN, since=SETTLED_AT - timedelta(days=1), limit=100_000, db=db
+    )
+    assert determined_only in asked
+    for covered in (finalized, both, shouted):
+        assert covered not in asked, covered
+
+    _run("--capture-missing")  # no --apply: reports, never fetches
+    out = capsys.readouterr().out
+    assert "--capture-missing: 1 contract(s) have no usable finalized determination." in out, out
 
 
 def test_a_second_apply_changes_nothing_more(seeded: Any) -> None:

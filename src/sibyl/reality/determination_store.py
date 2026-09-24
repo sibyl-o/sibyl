@@ -76,6 +76,18 @@ _USABLE_SQL = """
     AND d.venue_result <> ''
 """
 
+# FINALITY — the market status at which the venue's verdict is final. Kalshi reports a
+# settled market as ``determined`` before ``finalized``; a verdict read in between can in
+# principle still move. Measured 2026-09-24 19:02Z over usable weather captures: 1,902
+# ``finalized``, 18 ``determined`` — and those 18 were never asked again, because a
+# ``determined`` capture carries a result and so satisfied the backfill's "has a usable
+# capture" test below. ``scripts/remediate_weather_from_venue.py`` corrects only against
+# ``finalized``, so 61 rows behind those 18 stayed wrong for good (#2325). Expects the row
+# aliased ``d``. Used by the backfill here; mirrored (and pinned equal by a test) in the
+# remediation script. Whether a SETTLER should wait for it is a separate, open policy
+# question — ``venue_verdicts`` does not apply it.
+_FINALIZED_SQL = "lower(d.venue_status) = 'finalized'"
+
 # There is deliberately NO `_BINARY_VERDICT_SQL` beside the usability predicate. The
 # readable-verdict test lives in `venue_verdicts`' Python, once, for the reason given on
 # `_VERDICTS_FOR_TICKERS` below: applied in SQL it runs before aggregation and deletes
@@ -163,6 +175,7 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
          FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id
           AND {_USABLE_SQL}
+          AND {_FINALIZED_SQL}
    )
  GROUP BY l.contract_id
  ORDER BY newest_settled_at DESC
@@ -294,7 +307,10 @@ def uncaptured_settled_tickers(
     limit: int,
     db: _DbLike | None = None,
 ) -> list[str]:
-    """Settled ledger contracts with no usable determination — the BACKFILL set.
+    """Settled ledger contracts with no usable FINALIZED determination — the BACKFILL set.
+
+    A ``determined`` capture has a result but is not final, so its contract is asked
+    about again until the venue finalizes it (#2325); see ``_FINALIZED_SQL``.
 
     Returns venue identifiers to ASK about, never answers. See ``_UNCAPTURED_SETTLED``
     for why capture cannot be driven from open rows alone. Fail-soft: any error (no

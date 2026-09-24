@@ -295,6 +295,29 @@ class TestTheBackfillQueryCannotStarve:
         assert "LIMIT %s" in mod._UNCAPTURED_SETTLED
 
 
+class TestTheBackfillAsksUntilTheVenueFinalizes:
+    """#2325. Behaviour is pinned against Postgres in
+    ``tests/integration/test_remediate_weather_from_venue.py``; these pin the two copies
+    of the finality rule to each other, so the trader's backfill and the operator's
+    ``--capture-missing`` cannot drift into different ideas of "final"."""
+
+    def test_the_remediation_script_uses_the_same_finality_rule(self):
+        import importlib.util
+        from pathlib import Path
+
+        from sibyl.reality import determination_store as mod
+
+        path = Path(__file__).resolve().parents[3] / "scripts" / "remediate_weather_from_venue.py"
+        spec = importlib.util.spec_from_file_location("remediate_wx_finality", path)
+        assert spec and spec.loader
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+
+        assert script._FINALIZED == mod._FINALIZED_SQL
+        assert mod._FINALIZED_SQL in mod._UNCAPTURED_SETTLED
+        assert script._FINALIZED in script._UNCAPTURED_SQL
+
+
 class TestVenueVerdictsClassification:
     """The three states are disjoint, and one bad row is not a dead database."""
 
