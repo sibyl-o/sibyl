@@ -57,11 +57,14 @@ import math
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from sibyl.domains.weather.city_codes import normalize_city
 from sibyl.domains.weather.station_tz import city_timezone
 from sibyl.reality.determination_store import venue_verdicts
+
+if TYPE_CHECKING:
+    from sibyl.research.tournament import RoundResult
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +122,10 @@ class ProbabilityConventionError(RuntimeError):
 
 
 class _DbLike(Protocol):
+    # Structurally identical to determination_store's handle protocol, which
+    # `venue_verdicts` requires; this module itself only reads.
+    def execute(self, query: str, params: tuple[Any, ...] | None = ...) -> None: ...
+
     def fetch_all_dicts(
         self, query: str, params: tuple[Any, ...] | None = ...
     ) -> list[dict[str, Any]]: ...
@@ -307,7 +314,7 @@ def score_round_for_weather_venue(
     window_days: int = 30,
     cohort_label: str = "",
     db: _DbLike | None = None,
-) -> Any:
+) -> RoundResult:
     """One tournament round for the weather incumbent, scored on the venue's verdict.
 
     ``ic = 1 - Brier`` over the population :func:`load_weather_fitness_rows` returns,
