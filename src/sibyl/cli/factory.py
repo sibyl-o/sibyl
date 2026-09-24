@@ -5835,19 +5835,29 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
     above the threshold" and everything else meant "below". The letter never encoded
     that. ``T77`` is ``strike_type=greater`` while ``T70`` is ``less`` in the SAME
     event's ladder, and ``B76.5`` is the INTERVAL [76, 77], not "below 76.5". Scored
-    against the venue's own verdicts on 2026-09-22:
+    against the venue's own verdicts:
 
-      * 360 of 7,369 settled contracts disagreed with Kalshi (257 on ``B``, 103 on
-        ``T``) — about 5% on each letter, which is why this survived for months. A
-        straight inversion disagrees half the time and is caught immediately;
-        reading an interval as a bound only diverges inside a half-degree window,
-        so it is silent on most days and wrong on the days that decide contracts.
+      * Rows this path settled 2026-09-20..23 disagreed with Kalshi **346 of 750
+        (46.1%)** — ``B`` 234/543, ``T`` 112/207 — and 292 of the 346 are "we said
+        YES, the venue said NO" (gmk, measured 2026-09-23 23:58Z). Reading ``B76.5``
+        as "below 76.5" is not wrong inside a half-degree window; it calls YES on
+        every cell ABOVE the observation, so it over-calls the partition every day.
       * 260 of 335 events settled MORE THAN ONE YES, against a venue that reports
-        exactly one YES on 344 of 345 events. A weather event is a mutually
-        exclusive partition and we were not producing one.
-      * Rows already corrected from the venue by
-        ``scripts/remediate_weather_from_venue.py`` agree with it 3,598 of 3,598.
-        Rows settled by this path disagreed 315 of 2,988.
+        exactly one YES on 344 of 345 events (2026-09-22). A weather event is a
+        mutually exclusive partition and we were not producing one.
+
+    CORRECTION (2026-09-23). This paragraph first said "360 of 7,369 — about 5% on
+    each letter, which is why this survived for months". That was a SURVIVORSHIP
+    figure. ``scripts/remediate_weather_from_venue.py`` rewrites ONLY the rows that
+    disagree (a row that already agrees is counted ``already_agrees`` and left), so
+    its 3,598 rewritten rows were 3,598 of this path's disagreements — agreeing
+    afterwards by construction — and the pre-09-20 rows it left behind (87 of 3,220
+    disagreeing today) are the ones that had already agreed. Blending those two
+    populations produced "about 5%". The remediation script's own docstring had the
+    honest number: the old reading agreed with the venue 48.0% of the time. It
+    survived because nothing compared a settled outcome with the venue's until
+    determination capture began on 2026-09-17 — no reality contact, not a subtle
+    error (ADR-031).
 
     Reading the geometry correctly would not have been enough, and that is the
     reason this takes the verdict rather than fixing the arithmetic.
