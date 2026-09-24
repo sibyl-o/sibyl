@@ -77,13 +77,14 @@ def _det(
     venue_ticker=None,
     fetched_at=FRESH,
     determination_id=None,
+    venue_status="finalized",
 ):
     return {
         "determination_id": determination_id or f"{contract_id}:{venue_result}:{fetched_at}",
         "requested_ticker": contract_id,
         "venue_ticker": contract_id if venue_ticker is None else venue_ticker,
         "venue_result": venue_result,
-        "venue_status": "finalized",
+        "venue_status": venue_status,
         "attachment": attachment,
         "fetched_at": fetched_at,
         "http_status": 200,
@@ -156,10 +157,27 @@ class TestItCanActuallyFail:
         than being bypassed by a pre-digested ``{ticker: bool}`` mapping.
         """
 
+        # Finality comes from the fixture's own venue status (all four markets are
+        # `finalized`), as the real query returns the finalized subset beside the
+        # full set (#2325) — not from an assumption made here.
+        status = {
+            t: str(e["market"].get("status") or "").lower()
+            for t, e in json.loads(_FIXTURE.read_text())["markets"].items()
+        }
+
         class _Db:
             def fetch_all_dicts(self, query, params=None):
                 requested = set((params or (None, []))[1] or [])
-                return [{"ticker": t, "verdicts": [r]} for t, r in venue.items() if t in requested]
+                return [
+                    {
+                        "ticker": t,
+                        "verdicts": [r],
+                        "final_verdicts": [r] if status.get(t) == "finalized" else None,
+                        "first_unfinalized_at": None,
+                    }
+                    for t, r in venue.items()
+                    if t in requested
+                ]
 
         return _Db()
 
@@ -992,3 +1010,48 @@ class TestInheritedIsJudgedOnItsCopy:
         assert report.verdict == mod.FAIL
         assert report.compared == 2, "inherited rows, faithful or not, are never compared"
         assert report.missing_rows == 0
+
+
+class TestFinalityIsTheVerdict:
+    """#2325: the check reads a verdict exactly as the settler now does."""
+
+    def test_the_mirrored_inherited_reasons_match_the_store(self):
+        # A mirror, because this reader may import nothing from `sibyl.reality`.
+        from sibyl.reality.determination_store import INHERITED_SETTLE_REASONS
+
+        assert _mod().INHERITED_SETTLE_REASONS == INHERITED_SETTLE_REASONS
+
+    @pytest.mark.parametrize(
+        ("ours", "state"),
+        [(False, "inherited_from_venue"), (True, "inherited_but_disagrees")],
+        ids=["holds-it", "holds-the-opposite"],
+    )
+    def test_a_row_settled_on_an_unfinalized_verdict_is_judged_as_inherited(self, ours, state):
+        # Copied from the venue before it finalized — still a copy, still judged on it.
+        rows = [_row("A", ours, settle_reason="venue_determined_unfinalized")]
+        _, report = _evaluate(rows, [_det("A", "no", venue_status="determined")])
+        assert report.state_counts == {state: 1}
+
+    @pytest.mark.parametrize("settle_reason", ["forecast", "venue_determination"])
+    def test_a_finalized_capture_supersedes_a_different_determined_one(self, settle_reason):
+        # The venue restated between the two states. That is not a contradiction.
+        mod = _mod()
+        rows = [_row("A", False, settle_reason=settle_reason)]
+        dets = [
+            _det("A", "yes", venue_status="determined", fetched_at=FRESH - timedelta(hours=5)),
+            _det("A", "no", venue_status="finalized", fetched_at=FRESH),
+        ]
+        _, report = _evaluate(rows, dets)
+        expected = mod.AGREE if settle_reason == "forecast" else mod.INHERITED
+        assert report.state_counts == {expected: 1}
+
+    @pytest.mark.parametrize("status", ["finalized", "determined"])
+    def test_captures_of_the_same_finality_that_disagree_are_still_a_contradiction(self, status):
+        mod = _mod()
+        rows = [_row("A", True)]
+        dets = [
+            _det("A", "yes", venue_status=status, fetched_at=FRESH),
+            _det("A", "no", venue_status=status, fetched_at=FRESH - timedelta(hours=2)),
+        ]
+        _, report = _evaluate(rows, dets)
+        assert report.state_counts == {mod.UNSTABLE: 1}

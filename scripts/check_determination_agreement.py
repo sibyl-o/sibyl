@@ -111,6 +111,14 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+# The settle reasons that mean "copied from the venue". A MIRROR of
+# `determination_store.INHERITED_SETTLE_REASONS`, pinned equal by a test: this reader
+# may import nothing from `sibyl.reality` (the path whose work it checks — ADR-031
+# independence, `test_the_reader_imports_nothing_that_decides_a_settlement`). #2325
+# added the second reason; a copied row stamped with it is still not an independent
+# derivation.
+INHERITED_SETTLE_REASONS = frozenset({"venue_determination", "venue_determined_unfinalized"})
+
 EXIT_PASS = 0
 EXIT_SCRIPT_ERROR = 1
 EXIT_FAIL = 2
@@ -343,7 +351,7 @@ def _classify(
     (else ``INHERITED_MISMATCH``). Only then does it leave the comparison as
     ``INHERITED``, rather than counting as an ``AGREE`` the venue gave itself.
     """
-    inherited = str(row.get("settle_reason") or "") == "venue_determination"
+    inherited = str(row.get("settle_reason") or "") in INHERITED_SETTLE_REASONS
     if inherited and not any(_usable(d) for d in determinations):
         return (
             INHERITED_UNVERIFIABLE,
@@ -374,6 +382,14 @@ def _classify(
             None,
             "we recorded this as settled; every capture shows the venue had not",
         )
+
+    # FINALIZED CAPTURES ARE AUTHORITATIVE (#2325), exactly as `venue_verdicts` reads
+    # them for the settler: once the venue has finalized a market, an earlier
+    # `determined` capture that differs is the venue's own restatement, not a
+    # contradiction. Only finalized captures that disagree with EACH OTHER are.
+    final = [d for d in usable if str(d.get("venue_status") or "").lower() == "finalized"]
+    if final:
+        usable = final
 
     verdicts = sorted({str(d.get("venue_result")) for d in usable})
     if len(verdicts) > 1:

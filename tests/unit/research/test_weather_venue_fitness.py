@@ -51,6 +51,7 @@ class _FakeDB:
     captures: dict[str, list[str]] = field(default_factory=dict)
     also_captured: set[str] = field(default_factory=set)
     fail_verdicts: bool = False
+    determined_since: dict[str, datetime] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
     cohort_params: tuple[Any, ...] | None = None
 
@@ -74,8 +75,18 @@ class _FakeDB:
             if self.fail_verdicts:
                 raise RuntimeError("connection reset")
             _domain, keys = params
+            # Finalized captures unless the ticker is in `determined_since` (#2325):
+            # the query returns the finalized subset and the first unfinalized capture
+            # time beside the full set.
             return [
-                {"ticker": t, "verdicts": sorted({v.lower() for v in self.captures[t]})}
+                {
+                    "ticker": t,
+                    "verdicts": sorted({v.lower() for v in self.captures[t]}),
+                    "final_verdicts": None
+                    if t in self.determined_since
+                    else sorted({v.lower() for v in self.captures[t]}),
+                    "first_unfinalized_at": self.determined_since.get(t),
+                }
                 for t in keys
                 if t in self.captures
             ]
@@ -635,6 +646,30 @@ def test_legacy_jsonl_rounds_do_not_set_the_weather_bar(tmp_path, monkeypatch):
 
 
 # ── round-1 survivors (2026-09-24): each of these edits passed the whole suite ────
+
+
+@pytest.mark.parametrize(
+    ("waited", "scored"),
+    [(timedelta(hours=23), False), (timedelta(hours=24), True)],
+    ids=["within-the-cap-not-a-label", "at-the-cap-a-label"],
+)
+def test_a_determined_only_leg_is_a_label_only_once_a_settler_could_take_it(waited, scored):
+    """The ONE finality policy (#2325), as of the window end: a leg whose verdict the
+    venue has only DETERMINED is not a label until 24h after its first capture —
+    scoring it sooner would label with a verdict the settler is still waiting on."""
+    legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
+    as_of = datetime.fromisoformat(AS_OF)
+    db = _FakeDB(
+        cohort=[_row(legs[0], 0.2), _row(legs[1], 0.7)],
+        captures=_ladder(legs[1], legs=legs),
+        determined_since={legs[0]: as_of - waited},
+    )
+    r = _score(db)
+    if scored:
+        assert r.n_observations == 2
+    else:
+        assert r.ic is None
+        assert "event_undecided=2" in r.notes
 
 
 def test_an_undecided_leg_the_cohort_never_priced_excludes_its_event():

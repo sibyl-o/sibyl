@@ -121,7 +121,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from sibyl.domains.weather.city_codes import normalize_city
 from sibyl.domains.weather.station_tz import city_timezone
-from sibyl.reality.determination_store import venue_verdicts
+from sibyl.reality.determination_store import settleable, venue_verdicts
 
 if TYPE_CHECKING:
     from sibyl.research.tournament import RoundResult
@@ -355,10 +355,16 @@ def load_weather_fitness_rows(
         if legs & verdicts.unreadable:
             pop.excluded["event_unreadable"] += len(rows)
             continue
-        if any(t not in verdicts.decided for t in legs):
+        # A leg is a label only if a settler could act on its verdict as of the window
+        # end — the ONE finality policy (#2325): final at once, a verdict the venue has
+        # only DETERMINED after 24h. Scoring a verdict the settler is still waiting on
+        # would label with something the ledger has not accepted.
+        settled = {t: settleable(verdicts, t, now=window_end) for t in legs}
+        if any(v is None for v in settled.values()):
             pop.excluded["event_undecided"] += len(rows)
             continue
-        n_yes = sum(1 for t in legs if verdicts.decided[t] is True)
+        labels = {t: v[0] for t, v in settled.items() if v is not None}
+        n_yes = sum(1 for t in legs if labels[t])
         if n_yes != 1:
             pop.excluded["event_not_exactly_one_yes"] += len(rows)
             continue
@@ -375,13 +381,13 @@ def load_weather_fitness_rows(
                     predicted_at=r["predicted_at"],
                     p_yes=float(r["predicted_prob"]),
                     mid_yes=mid,
-                    label=verdicts.decided[cid],
+                    label=labels[cid],
                 )
             )
         if unpriced:
             pop.incomplete_pass_events += 1
             pop.unpriced_legs += len(unpriced)
-            pop.rows.append(_rest_of_ladder(event_key, rows, mids, unpriced, verdicts, pop))
+            pop.rows.append(_rest_of_ladder(event_key, rows, mids, unpriced, labels, pop))
     return pop
 
 
@@ -390,7 +396,7 @@ def _rest_of_ladder(
     rows: list[dict[str, Any]],
     mids: list[float | None],
     unpriced: set[str],
-    verdicts: Any,
+    labels: dict[str, bool],
     pop: FitnessPopulation,
 ) -> FitnessRow:
     """The legs a pass did not price, scored as ONE cell at the mass the pass left for them.
@@ -422,7 +428,7 @@ def _rest_of_ladder(
         predicted_at=rows[0]["predicted_at"],
         p_yes=max(0.0, 1.0 - priced_mass),
         mid_yes=market_rest,
-        label=any(verdicts.decided[t] is True for t in unpriced),
+        label=any(labels[t] for t in unpriced),
     )
 
 

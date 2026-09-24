@@ -609,6 +609,45 @@ def test_a_determined_only_capture_is_asked_again_until_the_venue_finalizes(
     assert "--capture-missing: 1 contract(s) have no usable finalized determination." in out, out
 
 
+def test_venue_verdicts_reads_finality_from_postgres(db: Any, seeded: Any) -> None:
+    """#2325, against the real query: finalized captures are the verdict; a verdict
+    resting only on `determined` captures is decided AND reported unfinalized with its
+    first capture time — which is what `settleable` measures the 24h cap from."""
+    from datetime import timedelta
+
+    from sibyl.reality.determination_store import (
+        SETTLE_REASON_FINAL,
+        SETTLE_REASON_UNFINALIZED,
+        settleable,
+        venue_verdicts,
+    )
+
+    t1 = SETTLED_AT
+    t2 = SETTLED_AT + timedelta(hours=6)
+    _, determined = seeded.ledger("DETONLY", outcome=None)
+    seeded.determination(determined, venue_result="no", venue_status="determined", fetched_at=t2)
+    seeded.determination(determined, venue_result="no", venue_status="determined", fetched_at=t1)
+    _, restated = seeded.ledger("RESTATED", outcome=None)
+    seeded.determination(restated, venue_result="yes", venue_status="determined", fetched_at=t1)
+    seeded.determination(restated, venue_result="no", venue_status="finalized", fetched_at=t2)
+    _, final = seeded.ledger("FINAL", outcome=None)
+    seeded.determination(final, venue_result="YES", venue_status="Finalized", fetched_at=t1)
+
+    v = venue_verdicts([determined, restated, final], domain=DOMAIN, db=db)
+    assert v.lookup_failed is False
+    assert v.decided == {determined: False, restated: False, final: True}
+    assert v.contradictory == frozenset(), "a determined->finalized change is a restatement"
+    assert v.unfinalized == {determined: t1}, "first capture time, not the latest"
+
+    assert settleable(v, final, now=t1) == (True, SETTLE_REASON_FINAL)
+    assert settleable(v, restated, now=t2) == (False, SETTLE_REASON_FINAL)
+    assert settleable(v, determined, now=t1 + timedelta(hours=23)) is None
+    assert settleable(v, determined, now=t1 + timedelta(hours=24)) == (
+        False,
+        SETTLE_REASON_UNFINALIZED,
+    )
+
+
 def test_a_second_apply_changes_nothing_more(seeded: Any) -> None:
     """Idempotence. A remediation that keeps rewriting rows cannot be re-run safely."""
     prediction_id, contract_id = seeded.ledger("IDEMPOTENT", outcome=False)
