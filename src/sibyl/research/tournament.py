@@ -232,8 +232,9 @@ class PromotionBar:
 #: from the retired jsonl label regime, and with no scored baseline round there is
 #: no bar at all (``NO_BASELINE_BAR``, archived INSUFFICIENT).
 #:
-#: Superseded by :data:`WEATHER_PROMOTION_BAR_V2` and kept unchanged: verdicts already
-#: archived carry this bar's digest, and this is the registration it resolves to.
+#: Superseded by :data:`WEATHER_PROMOTION_BAR_V2` and kept unchanged: a verdict archived
+#: while v1 was in force carries this bar's digest, and this is the registration it
+#: resolves to.
 WEATHER_PROMOTION_BAR_V1 = PromotionBar(
     version="weather-venue-bar-v1",
     ic_delta=0.02,
@@ -2799,8 +2800,16 @@ def _latch_override_message(name: str) -> str:
 #: sets a threshold, or skips the class hook — accidental or not. They do NOT, and cannot
 #: in Python, stop a class that deliberately replaces WeatherTournament.__init__ AND skips
 #: the class hook, or that replaces the BASE orchestration (auto_promote_eligible,
-#: _record_verdicts); nor post-creation reassignment. Those are deliberate tampering; the
-#: controls for them are review and the override-inventory test, not this module.
+#: _record_verdicts); nor post-creation reassignment; nor a descriptor or metaclass that
+#: shows these checks WeatherTournament's own hook while instances dispatch to another
+#: (panel #2331 r6). Those are deliberate tampering; the controls for them are review and
+#: the override-inventory test, not this module. The three drift checks call
+#: ``WeatherTournament._refuse_off_bar`` non-virtually, so an instance attribute shadowing
+#: it does not switch them off; that is hardening beyond the model, pinned by tests.
+#:
+#: Registering ANOTHER bar is not tampering: it is the forward path (RSI PR-3b registers
+#: its own). The class thresholds follow that bar, its digest is archived with every
+#: verdict, and the latch (``is_auto_promotable``, first below) holds under any bar.
 _PROTECTED_HOOKS = (
     "is_auto_promotable",
     "_refuse_off_bar",

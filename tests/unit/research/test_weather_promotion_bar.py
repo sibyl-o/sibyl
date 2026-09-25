@@ -454,6 +454,45 @@ def test_a_hook_skipping_mixin_cannot_replace_the_drift_refusal(tmp_path):
         _Evil(state_path=tmp_path / "s.json")
 
 
+# Hardening BEYOND the stated threat model (panel #2331 r6, Kimi; the verify stage
+# confirmed each as a real survivor): the three drift checks call
+# WeatherTournament._refuse_off_bar non-virtually, so an INSTANCE attribute shadowing it
+# does not switch them off. Reverting any one site to `self._refuse_off_bar()` passed
+# the whole suite, because a class-level override is refused before any site runs.
+
+
+def _no_refusal(**passed: float | int | None) -> None:
+    return None
+
+
+def test_an_instance_shadow_cannot_skip_the_drift_refusal_at_construction(tmp_path):
+    class _Shadow(WeatherTournament):
+        def __init__(self, **kwargs: Any) -> None:
+            self._refuse_off_bar = _no_refusal
+            self.AUTO_PROMOTE_STREAK_REQUIRED = 2
+            super().__init__(**kwargs)
+
+    with pytest.raises(ValueError, match="refusing off-bar thresholds"):
+        _Shadow(state_path=tmp_path / "s.json")
+
+
+def test_an_instance_shadow_cannot_skip_the_drift_refusal_at_the_strict_gate(tmp_path):
+    t = _tour(tmp_path, [B] * 4, CLEAR_WIN)
+    e = _chal(t.compute_leaderboard())
+    t._refuse_off_bar = _no_refusal
+    t.AUTO_PROMOTE_DSR_FLOOR = 0.5
+    with pytest.raises(ValueError, match="refusing off-bar thresholds"):
+        t.is_auto_promotable(e)
+
+
+def test_an_instance_shadow_cannot_skip_the_drift_refusal_on_the_soft_path(tmp_path):
+    t = _tour(tmp_path, [B] * 4, CLEAR_WIN)
+    t._refuse_off_bar = _no_refusal
+    t.AUTO_PROMOTE_DSR_FLOOR = 0.5
+    with pytest.raises(ValueError, match="refusing off-bar thresholds"):
+        t._is_promotion_eligible(mean_ic=B + 0.05, consecutive=4, deflated_sharpe=0.9)
+
+
 def test_class_keywords_still_reach_the_base_hook():
     """The hook forwards class keywords, so an unexpected one fails loudly (object's
     __init_subclass__ rejects it) instead of being swallowed."""
