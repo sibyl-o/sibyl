@@ -659,10 +659,29 @@ class TournamentState:
 # ---------------------------------------------------------------------
 
 
+#: RSI PR-4's fields. They are persisted only when SET, so every other domain's state
+#: file, and a weather baseline's entry, stays byte-identical to what it was before
+#: them. Loaders take a record with or without them (dataclass defaults are None).
+_OMIT_WHEN_NONE_SPEC = ("predictor", "predictor_digest", "registered_at")
+_OMIT_WHEN_NONE_ROUND = ("predictor_digest", "paired")
+
+
+def spec_record(spec: ChallengerSpec) -> dict[str, Any]:
+    """``asdict(spec)`` without RSI PR-4's fields where they are None."""
+    return {k: v for k, v in asdict(spec).items() if not (k in _OMIT_WHEN_NONE_SPEC and v is None)}
+
+
+def round_record(result: RoundResult) -> dict[str, Any]:
+    """``asdict(result)`` without RSI PR-4's fields where they are None."""
+    return {
+        k: v for k, v in asdict(result).items() if not (k in _OMIT_WHEN_NONE_ROUND and v is None)
+    }
+
+
 def _challenger_spec_from_dict(stored: dict[str, Any]) -> ChallengerSpec:
     """Rebuild a :class:`ChallengerSpec` from its persisted dict.
 
-    ``register_challenger`` stores ``asdict(spec) | {"active": True}``, so drop
+    ``register_challenger`` stores ``spec_record(spec) | {"active": True}``, so drop
     any key that isn't a spec field (e.g. ``active``) before reconstructing.
     """
     names = {f.name for f in fields(ChallengerSpec)}
@@ -809,7 +828,7 @@ class Tournament:
         )
         if spec.name not in self.state.challengers:
             self.state.cumulative_trials += 1
-        self.state.challengers[spec.name] = asdict(spec) | {"active": True}
+        self.state.challengers[spec.name] = spec_record(spec) | {"active": True}
         self.state.save(self.state_path)
         logger.info("registered challenger %s (active=%d)", spec.name, active + 1)
 
@@ -982,7 +1001,7 @@ class Tournament:
             raise KeyError(
                 f"unknown challenger {result.challenger_name!r}; call register_challenger() first"
             )
-        self.state.rounds.append(asdict(result))
+        self.state.rounds.append(round_record(result))
         self.state.save(self.state_path)
         logger.info(
             "recorded round for %s: ic=%s n_obs=%d",

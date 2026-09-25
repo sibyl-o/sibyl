@@ -19,6 +19,7 @@ import dataclasses
 import importlib.util
 import json
 import math
+import re
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -898,3 +899,162 @@ def test_the_weekly_round_scores_the_baseline_and_the_challenger_from_the_same_r
     assert not math.isclose(ch.ic, base.ic), "θ=(.5, .5) is a different forecast"
     board = {e.challenger_name: e for e in t.compute_leaderboard()}
     assert board[spec.name].n_rounds == 1
+
+
+# ── state files: the new fields only where set (tau's ruling 2026-09-25) ──────────
+
+GOLDENS = Path(__file__).parent / "fixtures" / "pr4_state_goldens"
+
+
+def _masked(path: Path) -> str:
+    """The state file's text with its wall-clock ``last_updated`` masked."""
+    return re.sub(r'"last_updated": "[^"]*"', '"last_updated": "<masked>"', path.read_text())
+
+
+def test_must_survive_other_domains_state_files_are_byte_identical(tmp_path):
+    """MUST SURVIVE. An equities state file and a weather BASELINE's state file,
+    written through register_challenger and record_round, are byte-for-byte what they
+    were at b748d5a68 (goldens captured there, identical at 66cd71a2c). RSI PR-4's
+    fields are persisted only when set, so no other domain's file grows null keys."""
+    e = EquityTournament(state_path=tmp_path / "e.json")
+    e.register_challenger(
+        ChallengerSpec(
+            name="v7-golden",
+            parent_model_id="equities_v7",
+            created_at="2026-09-01T00:00:00+00:00",
+            hyperparams={"num_leaves": 31},
+            tags=["t"],
+        )
+    )
+    e.record_round(
+        RoundResult(
+            "v7-golden",
+            "2026-09-08T00:00:00+00:00",
+            0.05,
+            120,
+            60,
+            cohort_label="c",
+            notes="n",
+            pred_std=0.1,
+            pred_distinct_frac=0.9,
+            label_horizon_days=5,
+            universe_hash="abcd",
+        )
+    )
+    w = WeatherTournament(state_path=tmp_path / "w.json")
+    w.register_challenger(
+        ChallengerSpec(
+            name=BASE, parent_model_id="weather_v2", created_at="2026-09-01T00:00:00+00:00"
+        )
+    )
+    w.record_round(
+        RoundResult(
+            BASE,
+            "2026-09-08T00:00:00+00:00",
+            0.8,
+            11,
+            63,
+            notes="n",
+            pred_std=0.2,
+            pred_distinct_frac=0.5,
+            universe_hash="ef01",
+        )
+    )
+    assert _masked(tmp_path / "e.json") == (GOLDENS / "equities_state_b748d5a68.json").read_text()
+    assert (
+        _masked(tmp_path / "w.json")
+        == (GOLDENS / "weather_baseline_state_b748d5a68.json").read_text()
+    )
+
+
+def test_a_challengers_record_carries_its_fields_and_a_baselines_does_not(tmp_path, monkeypatch):
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    _round_script().score_active_challengers(
+        domain="weather",
+        tournament=t,
+        scorer=_scorer(monkeypatch, _db_of(EV_A, EV_B)),
+        as_of=AS_OF,
+        dry_run=False,
+    )
+    state = json.loads((tmp_path / "state.json").read_text())
+    new_spec_keys = {"predictor", "predictor_digest", "registered_at"}
+    assert new_spec_keys <= set(state["challengers"][spec.name])
+    assert not new_spec_keys & set(state["challengers"][BASE])
+    rounds = {r["challenger_name"]: r for r in state["rounds"]}
+    assert {"predictor_digest", "paired"} <= set(rounds[spec.name])
+    assert not {"predictor_digest", "paired"} & set(rounds[BASE])
+
+
+def test_loaders_take_records_with_or_without_the_new_fields(tmp_path, monkeypatch):
+    """Tolerant both ways: a record an intermediate writer left with explicit nulls,
+    and one from before PR-4 with no such keys, both load and read back."""
+    _, t, _ = _setup(tmp_path, monkeypatch)
+    with_nulls = dataclasses.asdict(
+        RoundResult(BASE, (REG + timedelta(days=1)).isoformat(), 0.7, 50, 50)
+    )
+    without = dict(with_nulls, round_at=(REG + timedelta(days=8)).isoformat())
+    del without["predictor_digest"], without["paired"]
+    t.state.rounds += [with_nulls, without]
+    t.state.save(tmp_path / "state.json")
+    reloaded = WeatherTournament(state_path=tmp_path / "state.json")
+    assert [r.ic for r in reloaded.rounds_for(BASE)] == [0.7, 0.7]
+    assert [s.name for s in reloaded.list_challengers()] == [BASE]
+
+
+class _PromoteSpy:
+    def __init__(self) -> None:
+        self.promoted: list[tuple[str, str]] = []
+
+    def get(self, model_id: str) -> Any:
+        return None
+
+    def promote(self, model_id: str, to_status: str) -> None:
+        self.promoted.append((model_id, to_status))
+
+
+def test_a_legacy_entry_in_a_real_state_file_is_unscored_and_never_promotes(
+    tmp_path, monkeypatch, archive
+):
+    """tau 2026-09-25: "legacy" must not become a bypass. A predictor-less challenger
+    in a state file written BEFORE PR-4 (no PR-4 keys at all) is loaded, driven through
+    the real weekly round path four times, and gated: every round is unscored, the
+    decision is NO_MEAN_IC archived INSUFFICIENT, and nothing is promoted."""
+    legacy = dataclasses.asdict(ChallengerSpec(name="wx_old", parent_model_id="weather_v2"))
+    for key in ("predictor", "predictor_digest", "registered_at"):
+        legacy.pop(key, None)
+    base = {
+        k: v
+        for k, v in dataclasses.asdict(
+            ChallengerSpec(name=BASE, parent_model_id="weather_v2")
+        ).items()
+        if k not in ("predictor", "predictor_digest", "registered_at")
+    }
+    (tmp_path / "old.json").write_text(
+        json.dumps(
+            {
+                "challengers": {BASE: base | {"active": True}, "wx_old": legacy | {"active": True}},
+                "rounds": [],
+                "last_updated": "2026-09-20T00:00:00+00:00",
+                "schema_version": 1,
+                "cumulative_trials": 2,
+            }
+        )
+    )
+    t = WeatherTournament(state_path=tmp_path / "old.json")
+    t._current_regime = lambda: None  # type: ignore[method-assign]
+    scorer = _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    for i in range(4):
+        as_of = (datetime.fromisoformat(AS_OF) + timedelta(days=7 * i)).isoformat()
+        _round_script().score_active_challengers(
+            domain="weather", tournament=t, scorer=scorer, as_of=as_of, dry_run=False
+        )
+    old_rounds = t.rounds_for("wx_old")
+    assert len(old_rounds) == 4 and all(r.ic is None for r in old_rounds)
+    assert all(r.ic is not None for r in t.rounds_for(BASE))
+    spy = _PromoteSpy()
+    decisions = t.auto_promote_eligible(t.compute_leaderboard(), spy, _verdict_db=object())
+    d = next(x for x in decisions if x.challenger_name == "wx_old")
+    assert d.promoted is False and d.reason.code == ReasonCode.NO_MEAN_IC
+    assert next(r for r in archive if r["subject_id"] == "wx_old")["outcome"] == "INSUFFICIENT"
+    assert spy.promoted == []
