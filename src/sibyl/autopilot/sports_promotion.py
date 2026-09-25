@@ -317,6 +317,15 @@ def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int
     Other sports: DISTINCT settled event count — rows written after the
     live_trader game-start guard (+ _RECORD_ONCE_DOMAINS) are already pre-game
     and once-per-contract, so the distinct-event count is the game count.
+    Both paths exclude quarantined rows (migration 052; #2333). For mlb only, this
+    count equals the number of games the forward gate
+    (``scripts/check_mlb_live_secondary.py``) would score for this same incumbent
+    identity: the same WHERE and the same reducer. No such equality is claimed
+    for other sports. An incumbent whose every row is quarantined therefore
+    counts 0: like the all-lookahead case below, it has no valid window to
+    protect. So a retroactive mass quarantine zeroes an incumbent's window and
+    lets it be displaced; that is acceptable, because the gate could not score
+    those rows either.
 
     Zero-vs-mismatch: a stale registry version would query a phantom
     ``(model_id, model_version)`` identity, count 0, and silently zero-exempt
@@ -343,6 +352,7 @@ def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int
                 "FROM alpha_event_ledger "
                 "WHERE domain = %s AND model_id = %s AND model_version = %s "
                 "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "
+                "AND NOT COALESCE(quarantined, FALSE) "  # migration 052 (#2333)
                 "ORDER BY predicted_at ASC, contract_id ASC",
                 (domain, model_id, version),
             )
@@ -368,6 +378,7 @@ def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int
             "SELECT COUNT(DISTINCT event_ticker) AS n FROM alpha_event_ledger "
             "WHERE domain = %s AND model_id = %s AND model_version = %s "
             "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "
+            "AND NOT COALESCE(quarantined, FALSE) "  # migration 052 (#2333)
             "AND event_ticker IS NOT NULL",
             (domain, model_id, version),
         )
@@ -400,7 +411,14 @@ def _has_settled_rows_other_versions(db, domain: str, model_id: str, version: in
     (registry/ledger version drift) and must fail closed rather than
     zero-exempt. Excluding the pinned version (rather than probing
     version-agnostically) keeps the honest cases exempt: a single-version
-    model whose rows all reduce away as lookahead probes False here."""
+    model whose rows all reduce away as lookahead probes False here.
+
+    DELIBERATELY NOT quarantine-filtered, unlike the counts (#2333). This probe
+    asks an IDENTITY question (does the model_id have ledger history that the
+    pinned version cannot see?), not a scoring one. A quarantined row answers
+    it as well as a clean one. Filtering it would re-open the phantom-identity
+    bypass for a stale pinned version whose real rows are all quarantined:
+    probe False, count 0, zero-exempt."""
     row = db.fetch_one_dict(
         "SELECT 1 AS one FROM alpha_event_ledger "
         "WHERE domain = %s AND model_id = %s AND model_version != %s "

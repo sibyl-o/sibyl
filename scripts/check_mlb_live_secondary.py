@@ -12,6 +12,8 @@ Two ledger hazards are filtered (see sibyl.autopilot.live_secondary):
   2. non-forecasts — rows "predicted" at/after game start (incl. a 2026-07-12
      backfill burst that re-scored already-SETTLED June/July markets) are
      dropped, since scoring a known outcome is lookahead.
+Before either runs, the fetch excludes rows the ledger has quarantined
+(migration 052: lookahead, wrong-day settlement; #2333).
 The game start is parsed from the Kalshi ticker (ET). Both windows are anchored
 on that game start, not settled_at (scrambled by backfill) or predicted_at
 (a re-scan-cadence artifact). Dropped-row counts are reported.
@@ -164,6 +166,7 @@ def _fetch_settled_rows(db, domain, model_id, version):
         "FROM alpha_event_ledger "
         "WHERE domain = %s AND model_id = %s AND model_version = %s "
         "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "
+        "AND NOT COALESCE(quarantined, FALSE) "  # migration 052: unfit for measurement
         # deterministic order → reduce_pregame_events' tie-break on equal
         # predicted_at within a game is reproducible run-to-run
         "ORDER BY predicted_at ASC, contract_id ASC",
@@ -188,6 +191,7 @@ def _fetch_settled_rows_with_market(db, domain, model_id, version):
         "FROM alpha_event_ledger "
         "WHERE domain = %s AND model_id = %s AND model_version = %s "
         "AND NOT is_backtest AND outcome IS NOT NULL AND settled_at IS NOT NULL "
+        "AND NOT COALESCE(quarantined, FALSE) "  # migration 052: unfit for measurement
         "ORDER BY predicted_at ASC, contract_id ASC",
         (domain, model_id, version),
     )
