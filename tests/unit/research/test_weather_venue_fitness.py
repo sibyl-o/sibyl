@@ -10,8 +10,10 @@ because a double that ignores the query text cannot fail a dropped predicate.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -107,6 +109,69 @@ def _ladder(
     return {t: ["yes" if t == yes_leg else "no"] for t in legs}
 
 
+def _with_twin(db: _FakeDB) -> _FakeDB:
+    """``db`` plus an identical copy of every 2026-09-22 row and capture on 2026-09-21.
+
+    A round is scored only on two or more EVENTS (RSI PR-3a), so a test about one
+    event's arithmetic scores it beside its twin. Two identical events score what one
+    does — every hand-computed value stays the single event's — while
+    ``n_observations`` is 2 and every count in the notes doubles."""
+    assert all("-26SEP22-" in r["contract_id"] for r in db.cohort), "the twin shifts 09-22 only"
+
+    def prev(ticker: str) -> str:
+        return ticker.replace("-26SEP22-", "-26SEP21-")
+
+    twin_rows = [
+        {
+            **r,
+            "contract_id": prev(r["contract_id"]),
+            "event_ticker": r["event_ticker"].replace(":2026-09-22:", ":2026-09-21:"),
+            "predicted_at": r["predicted_at"] - timedelta(days=1),
+        }
+        for r in db.cohort
+    ]
+    return _FakeDB(
+        cohort=db.cohort + twin_rows,
+        captures={**db.captures, **{prev(t): v for t, v in db.captures.items()}},
+        also_captured=db.also_captured | {prev(t) for t in db.also_captured},
+        fail_verdicts=db.fail_verdicts,
+        determined_since={
+            **db.determined_since,
+            **{prev(t): at for t, at in db.determined_since.items()},
+        },
+    )
+
+
+def _event(
+    day: int, prices: dict[str, float], yes: str, *, mids: dict[str, int] | None = None
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """One New York daily-high event on 2026-09-``day``: every leg in ``prices`` priced by
+    one pre-cutoff pass and captured by the venue, ``yes`` its one YES leg. ``mids``
+    quotes a leg at bid = mid - 1, ask = mid + 1 (cents)."""
+    mids = mids or {}
+    event, at = f"WX:DAILY_HIGH:2026-09-{day}:NY", MORNING + timedelta(days=day - 22)
+    cohort = [
+        _row(
+            f"KXHIGHNY-26SEP{day}-{leg}",
+            p,
+            event=event,
+            at=at,
+            bid=mids[leg] - 1 if leg in mids else None,
+            ask=mids[leg] + 1 if leg in mids else None,
+        )
+        for leg, p in prices.items()
+    ]
+    return cohort, {f"KXHIGHNY-26SEP{day}-{leg}": ["yes" if leg == yes else "no"] for leg in prices}
+
+
+def _db_of(*events: tuple[list[dict[str, Any]], dict[str, list[str]]]) -> _FakeDB:
+    db = _FakeDB(cohort=[])
+    for cohort, captures in events:
+        db.cohort += cohort
+        db.captures.update(captures)
+    return db
+
+
 # ── the label is the venue's ─────────────────────────────────────────────────────
 
 
@@ -133,9 +198,11 @@ def test_the_registry_scores_weather_on_the_venue_not_the_jsonl(tmp_path, monkey
         + "\n"
     )
     two = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
-    db = _FakeDB(
-        cohort=[_row("KXHIGHNY-26SEP22-B69.5", 0.9), _row("KXHIGHNY-26SEP22-B67.5", 0.1)],
-        captures=_ladder("KXHIGHNY-26SEP22-B67.5", legs=two),
+    db = _with_twin(
+        _FakeDB(
+            cohort=[_row("KXHIGHNY-26SEP22-B69.5", 0.9), _row("KXHIGHNY-26SEP22-B67.5", 0.1)],
+            captures=_ladder("KXHIGHNY-26SEP22-B67.5", legs=two),
+        )
     )
     import sibyl.db as sibyl_db
 
@@ -158,11 +225,11 @@ def test_a_clean_single_yes_event_scores_the_hand_computed_brier():
         ],
         captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
     )
-    r = _score(db)
+    r = _score(_with_twin(db))
     brier = (0.2**2 + 0.3**2 + 0.1**2) / 3
     assert r.ic == pytest.approx(1 - brier)
-    assert r.n_observations == 3
-    assert "n_events=1" in r.notes
+    assert r.n_observations == 2
+    assert "n_events=2 n_legs=6 " in r.notes
 
 
 # ── R2b: exactly one YES per event ───────────────────────────────────────────────
@@ -200,10 +267,10 @@ def test_a_leg_the_pass_did_not_price_is_scored_at_the_mass_the_pass_left_for_it
         cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.1), _row("KXHIGHNY-26SEP22-B69.5", 0.2)],
         captures=_ladder("KXHIGHNY-26SEP22-T70"),
     )
-    r = _score(db)
-    assert r.n_observations == 3
+    r = _score(_with_twin(db))
+    assert r.n_observations == 2
     assert r.ic == pytest.approx(1 - (0.01 + 0.04 + 0.09) / 3)
-    assert "incomplete_pass_events=1 unpriced_legs=1 incoherent_passes=0" in r.notes
+    assert "incomplete_pass_events=2 unpriced_legs=2 incoherent_passes=0" in r.notes
     assert "unfinalized_labels=0" in r.notes, "every label here is finalized"
 
 
@@ -227,9 +294,9 @@ def test_declining_the_yes_leg_cannot_improve_the_score(priced, expected_brier):
         cohort=[_row(f"KXHIGHNY-26SEP22-{leg}", p) for leg, p in priced.items()],
         captures=_ladder("KXHIGHNY-26SEP22-T70"),
     )
-    r = _score(db)
+    r = _score(_with_twin(db))
     assert r.ic == pytest.approx(1 - expected_brier)
-    assert r.n_observations == 3
+    assert r.n_observations == 2
 
 
 @pytest.mark.parametrize(
@@ -253,19 +320,23 @@ def test_an_omitted_leg_scores_exactly_as_the_forecast_the_pass_implies(declined
             cohort=[_row(f"KXHIGHNY-26SEP22-{leg}", p) for leg, p in priced.items()],
             captures=_ladder(f"KXHIGHNY-26SEP22-{yes_leg}"),
         )
-        return _score(db).ic
+        scored = _score(_with_twin(db)).ic
+        assert scored is not None, "an unscored round would make the equality vacuous"
+        return scored
 
     assert ic(renormalised) == pytest.approx(ic(explicit))
 
 
 def test_a_pass_summing_to_exactly_one_is_not_over_committed():
-    """1.0 is the boundary, not a violation: the rest cell is 0 and nothing is counted."""
+    """1.0 is the boundary, not a violation: the rest cell is 0 (still a cell of each
+    event) and no incoherent pass is counted."""
     db = _FakeDB(
         cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.5), _row("KXHIGHNY-26SEP22-B69.5", 0.5)],
         captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
     )
-    r = _score(db)
-    assert r.n_observations == 3
+    r = _score(_with_twin(db))
+    assert r.n_observations == 2
+    assert "n_legs=6 " in r.notes, "the rest cell is still a cell of each event"
     assert "incoherent_passes=0" in r.notes
 
 
@@ -299,10 +370,10 @@ def test_two_unpriced_legs_are_one_cell_labelled_by_the_yes_among_them():
         cohort=[_row(legs[0], 0.2), _row(legs[1], 0.3)],
         captures=_ladder("KXHIGHNY-26SEP22-T70", legs=ladder),
     )
-    r = _score(db)
-    assert r.n_observations == 3
+    r = _score(_with_twin(db))
+    assert r.n_observations == 2
     assert r.ic == pytest.approx(1 - (0.04 + 0.09 + 0.25) / 3)
-    assert "incomplete_pass_events=1 unpriced_legs=2" in r.notes
+    assert "incomplete_pass_events=2 unpriced_legs=4" in r.notes
 
 
 def test_an_over_committed_pass_leaves_the_cell_at_zero_and_is_counted():
@@ -312,15 +383,16 @@ def test_an_over_committed_pass_leaves_the_cell_at_zero_and_is_counted():
         cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.6), _row("KXHIGHNY-26SEP22-B69.5", 0.7)],
         captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
     )
-    r = _score(db)
-    assert r.n_observations == 3
+    r = _score(_with_twin(db))
+    assert r.n_observations == 2
     assert r.ic == pytest.approx(1 - (0.36 + 0.09 + 0.0) / 3)
-    assert "incoherent_passes=1" in r.notes
+    assert "incoherent_passes=2" in r.notes
 
 
 def test_the_market_rest_cell_is_one_minus_the_quoted_mids():
     """The market is scored on the same rows, so it gets a rest cell too: 1 - (0.1 +
-    0.2) = 0.7 when every priced leg is quoted, and none when any is not."""
+    0.2) = 0.7 when every priced leg is quoted, and none when any is not — which, on
+    the event rule, leaves the whole event out of the market figure."""
     db = _FakeDB(
         cohort=[
             _row("KXHIGHNY-26SEP22-B67.5", 0.1, bid=9, ask=11),
@@ -328,9 +400,9 @@ def test_the_market_rest_cell_is_one_minus_the_quoted_mids():
         ],
         captures=_ladder("KXHIGHNY-26SEP22-T70"),
     )
-    r = _score(db)
+    r = _score(_with_twin(db))
     market = (0.1**2 + 0.2**2 + (0.7 - 1) ** 2) / 3
-    assert f"market_brier={market:.4f} n_quoted=3" in r.notes
+    assert f"market_brier={market:.4f} n_quoted_events=2" in r.notes
 
     db2 = _FakeDB(
         cohort=[
@@ -339,11 +411,14 @@ def test_the_market_rest_cell_is_one_minus_the_quoted_mids():
         ],
         captures=_ladder("KXHIGHNY-26SEP22-T70"),
     )
-    assert "n_quoted=1" in _score(db2).notes
+    r2 = _score(_with_twin(db2))
+    assert "n_quoted_events=0" in r2.notes
+    assert "market_brier" not in r2.notes
 
-    # Overround: quoted mids can sum above 1 (0.55 + 0.55). The market's rest cell is
-    # then 0, not -0.1 — a published reference figure must not hold a negative
-    # probability (the clamp survived the sweep without this case).
+    # Overround: quoted mids can sum above 1 (0.55 + 0.55). The market's rest cell must
+    # not be -0.1 — and it must not be 0 either: that was a clamp, a price no quote
+    # carried (measured on 9 of 9 production rest cells, 2026-09-25). No residual means
+    # no market price, so both (twin) events leave the market line entirely.
     db3 = _FakeDB(
         cohort=[
             _row("KXHIGHNY-26SEP22-B67.5", 0.1, bid=50, ask=60),
@@ -351,8 +426,10 @@ def test_the_market_rest_cell_is_one_minus_the_quoted_mids():
         ],
         captures=_ladder("KXHIGHNY-26SEP22-T70"),
     )
-    overround = (0.55**2 + 0.55**2 + (0.0 - 1) ** 2) / 3
-    assert f"market_brier={overround:.4f} n_quoted=3" in _score(db3).notes
+    r3 = _score(_with_twin(db3))
+    assert "n_quoted_events=0" in r3.notes
+    assert "market_brier" not in r3.notes
+    assert r3.ic == pytest.approx(r.ic), "the market's rest cell never moves the model's score"
 
 
 def test_the_incomplete_pass_counts_are_per_event_and_per_leg():
@@ -373,9 +450,10 @@ def test_the_incomplete_pass_counts_are_per_event_and_per_leg():
         captures={**_ladder(ny[1], legs=ny_ladder), **_ladder(chi[0], legs=chi)},
     )
     r = _score(db)
-    assert "n_events=2 " in r.notes, r.notes
+    assert "n_events=2 n_legs=5 " in r.notes, r.notes
     assert "incomplete_pass_events=1 unpriced_legs=2" in r.notes
-    assert r.n_observations == 5, "two NY legs + one NY rest cell + two CHI legs"
+    assert r.n_observations == 2, "one observation per event"
+    assert r.n_tickers == 5, "two NY legs + one NY rest cell + two CHI legs"
 
 
 def test_control_the_same_event_priced_in_full_is_scored():
@@ -387,8 +465,8 @@ def test_control_the_same_event_priced_in_full_is_scored():
         ],
         captures=_ladder("KXHIGHNY-26SEP22-T70"),
     )
-    r = _score(db)
-    assert r.n_observations == 3
+    r = _score(_with_twin(db))
+    assert r.n_observations == 2
     assert r.ic == pytest.approx(1 - (0.01 + 0.04 + 0.16) / 3)
     assert "incomplete_pass_events=0 unpriced_legs=0" in r.notes
 
@@ -467,13 +545,13 @@ def test_a_probability_outside_the_unit_interval_is_excluded(p):
         ],
         captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
     )
-    r = _score(db)
-    assert "bad_probability=1" in r.notes
+    r = _score(_with_twin(db))
+    assert "bad_probability=2" in r.notes
     # An invalid price is no price: T70 joins the rest cell at 1 - 0.9, a NO cell
     # here (B69.5 is the YES), rather than silently leaving the event.
-    assert r.n_observations == 3
+    assert r.n_observations == 2
     assert r.ic == pytest.approx(1 - (0.04 + 0.09 + 0.01) / 3)
-    assert "incomplete_pass_events=1 unpriced_legs=1" in r.notes
+    assert "incomplete_pass_events=2 unpriced_legs=2" in r.notes
 
 
 def test_an_invalid_price_on_an_uncaptured_leg_still_counts_as_a_leg():
@@ -516,12 +594,12 @@ def test_the_forecast_cutoff_is_ten_local_both_sides(at, kept):
         cohort=[_row(legs[0], 0.2, at=at), _row(legs[1], 0.7, at=at)],
         captures=_ladder(legs[1], legs=legs),
     )
-    r = _score(db)
+    r = _score(_with_twin(db))
     if kept:
         assert r.n_observations == 2, r.notes
     else:
         assert r.ic is None
-        assert "after_forecast_cutoff=2" in r.notes
+        assert "after_forecast_cutoff=4" in r.notes
 
 
 def test_a_city_with_no_station_timezone_is_excluded_not_guessed():
@@ -549,12 +627,12 @@ def test_only_the_latest_pre_cutoff_pass_of_an_event_is_scored():
         ],
         captures=_ladder(legs[1], legs=legs),
     )
-    r = _score(db)
+    r = _score(_with_twin(db))
     assert r.n_observations == 2
     # The LATE pass (0.2, 0.7) scores (0.04 + 0.09)/2; the early one (0.9, 0.9) would
     # score (0.81 + 0.01)/2.
     assert r.ic == pytest.approx(1 - (0.04 + 0.09) / 2), "did not score the LATE pass"
-    assert "superseded_pass=2" in r.notes
+    assert "superseded_pass=4" in r.notes
 
 
 def test_a_duplicate_leg_in_one_pass_is_scored_once():
@@ -563,9 +641,10 @@ def test_a_duplicate_leg_in_one_pass_is_scored_once():
         cohort=[_row(legs[0], 0.2), _row(legs[0], 0.2), _row(legs[1], 0.7)],
         captures=_ladder(legs[1], legs=legs),
     )
-    r = _score(db)
+    r = _score(_with_twin(db))
     assert r.n_observations == 2
-    assert "duplicate_leg=1" in r.notes
+    assert "n_legs=4 " in r.notes, "two legs per event, the duplicate dropped"
+    assert "duplicate_leg=2" in r.notes
 
 
 def test_an_event_key_spanning_two_venue_events_is_excluded():
@@ -583,32 +662,32 @@ def test_notes_report_market_and_base_rate_brier():
     # The predictions deliberately do NOT average to the label rate (0.6/3 = 0.2 vs
     # 1/3): the first version used 0.2/0.7/0.1, whose mean IS 1/3, and a base rate
     # computed from the predictions instead of the labels survived the sweep.
-    db = _FakeDB(
-        cohort=[
-            _row("KXHIGHNY-26SEP22-B67.5", 0.2, bid=9, ask=11),
-            _row("KXHIGHNY-26SEP22-B69.5", 0.3, bid=88, ask=92),
-            _row("KXHIGHNY-26SEP22-T70", 0.1),  # no quote: excluded from the market figure only
-        ],
-        captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
+    # The market is scored per EVENT: the 09-22 event leaves T70 unquoted, so it is
+    # out of the market figure (09-21 alone) — and still in the model's score.
+    prices = {"B67.5": 0.2, "B69.5": 0.3, "T70": 0.1}
+    db = _db_of(
+        _event(22, prices, "B69.5", mids={"B67.5": 10, "B69.5": 90}),
+        _event(21, prices, "B69.5", mids={"B67.5": 10, "B69.5": 90, "T70": 10}),
     )
     r = _score(db)
-    market = (0.10**2 + 0.10**2) / 2
+    market = (0.10**2 + 0.10**2 + 0.10**2) / 3
     base = 1 / 3
     base_rate = ((base - 0) ** 2 * 2 + (base - 1) ** 2) / 3
-    assert f"market_brier={market:.4f} n_quoted=2" in r.notes
+    assert f"market_brier={market:.4f} n_quoted_events=1" in r.notes
     assert f"base_rate_brier={base_rate:.4f}" in r.notes
-    assert r.n_observations == 3, "a missing quote must not drop the row from the model's score"
+    assert r.n_observations == 2, "a missing quote must not drop an event from the model's score"
+    assert r.ic == pytest.approx(1 - (0.04 + 0.49 + 0.01) / 3)
 
 
 def test_a_single_scoreable_row_is_insufficient_not_a_score():
     """One leg is not a round: Brier over n=1 is a single squared error and pred_std is
-    zero by construction. The threshold is 2, pinned from below here and from above by
-    every two-row test in this file."""
+    zero by construction. The threshold is two EVENTS, pinned from below here and by
+    the one six-leg event below, and from above by every two-event test in this file."""
     one = "KXHIGHNY-26SEP22-B67.5"
     db = _FakeDB(cohort=[_row(one, 0.2)], captures=_ladder(one, legs=(one,)))
     r = _score(db)
     assert r.ic is None
-    assert "n=1 (insufficient)" in r.notes
+    assert "n_events=1 n_legs=1 (insufficient)" in r.notes
 
 
 # ── the new epoch does not inherit the discredited rounds ─────────────────────────
@@ -644,8 +723,80 @@ def test_legacy_jsonl_rounds_do_not_set_the_weather_bar(tmp_path, monkeypatch):
         )
     )
     t = WeatherTournament()
-    assert t.state_path.name == "tournament_state_weather_venue_v1.json"
+    assert t.state_path.name == "tournament_state_weather_venue_v2.json"
     assert t._measured_baseline_ic() is None
+
+
+def test_cell_mean_rounds_in_the_v1_file_do_not_set_the_v2_bar(tmp_path, monkeypatch):
+    """NEW STATE EPOCH (RSI PR-3a) — fails on the v1 path. Any round in the v1 file was
+    scored on the cell-mean rule; ``_measured_baseline_ic`` and ``aggregate_rounds``
+    average every round in the state, so reading it would average two scoring rules
+    into one bar. Resolved through the registry, as the weekly round and the seed
+    script resolve it."""
+    from sibyl.research import tournament_registry as tr
+
+    monkeypatch.chdir(tmp_path)
+    v1 = tmp_path / "data" / "research" / "tournament_state_weather_venue_v1.json"
+    v1.parent.mkdir(parents=True)
+    v1.write_text(
+        json.dumps(
+            {
+                "challengers": {
+                    "weather_v2_baseline": {
+                        "name": "weather_v2_baseline",
+                        "parent_model_id": "weather_v2",
+                    }
+                },
+                "rounds": [
+                    {
+                        "challenger_name": "weather_v2_baseline",
+                        "round_at": "2026-09-21T00:00:00+00:00",
+                        "ic": 0.8027,
+                        "n_observations": 63,
+                        "n_tickers": 63,
+                    }
+                ],
+            }
+        )
+    )
+    tr.reset_registry()
+    try:
+        t = tr.get_tournament("weather")
+        assert t.state_path == Path("data/research/tournament_state_weather_venue_v2.json")
+        assert t._measured_baseline_ic() is None
+        assert t.state.challengers == {}, "the baseline is re-seeded into v2, not inherited"
+    finally:
+        tr.reset_registry()
+
+
+def test_state_path_goldens_only_weather_moves(tmp_path, monkeypatch):
+    """Goldens for every domain's state file, from ``default_state_path`` AND from the
+    registry's instances: weather moves to the v2 epoch, and no other domain moves."""
+    from sibyl.research import tournament_registry as tr
+    from sibyl.research.tournament import default_state_path
+
+    golden = {
+        "equities": "data/research/tournament_state.json",
+        "crypto": "data/research/tournament_state_crypto.json",
+        "nfl": "data/research/tournament_state_nfl.json",
+        "mlb": "data/research/tournament_state_mlb.json",
+        "nhl": "data/research/tournament_state_nhl.json",
+        "weather": "data/research/tournament_state_weather_venue_v2.json",
+        "economics": "data/research/tournament_state_economics.json",
+        "futures": "data/research/tournament_state_futures.json",
+        "commodity": "data/research/tournament_state_commodity.json",
+        "options": "data/research/tournament_state_options.json",
+        "options_python": "data/research/tournament_state_options_python.json",
+    }
+    assert set(golden) >= tr.SUPPORTED_DOMAINS
+    assert {d: str(default_state_path(d)) for d in golden} == golden
+    monkeypatch.chdir(tmp_path)
+    tr.reset_registry()
+    try:
+        resolved = {d: str(tr.get_tournament(d).state_path) for d in sorted(tr.SUPPORTED_DOMAINS)}
+    finally:
+        tr.reset_registry()
+    assert resolved == {d: golden[d] for d in tr.SUPPORTED_DOMAINS}
 
 
 # ── round-1 survivors (2026-09-24): each of these edits passed the whole suite ────
@@ -667,14 +818,15 @@ def test_a_determined_only_leg_is_a_label_only_once_a_settler_could_take_it(wait
         captures=_ladder(legs[1], legs=legs),
         determined_since={legs[0]: as_of - waited},
     )
-    r = _score(db)
+    r = _score(_with_twin(db))
     if scored:
         assert r.n_observations == 2
-        # Visible when used: the round says one of its labels came through the fallback.
-        assert "unfinalized_labels=1" in r.notes, r.notes
+        # Visible when used: the round says how many labels came through the fallback
+        # (one per event here).
+        assert "unfinalized_labels=2" in r.notes, r.notes
     else:
         assert r.ic is None
-        assert "event_undecided=2" in r.notes
+        assert "event_undecided=4" in r.notes
 
 
 def test_an_undecided_leg_the_cohort_never_priced_excludes_its_event():
@@ -705,11 +857,11 @@ def test_the_cutoff_is_each_stations_own_ten_oclock():
             cohort=[_row(legs[0], 0.2, event=ev, at=at), _row(legs[1], 0.7, event=ev, at=at)],
             captures=_ladder(legs[1], legs=legs),
         )
-        r = _score(db)
+        r = _score(_with_twin(db))
         if expect_kept:
             assert r.n_observations == 2, r.notes
         else:
-            assert "after_forecast_cutoff=2" in r.notes
+            assert "after_forecast_cutoff=4" in r.notes
 
 
 def test_a_daily_low_key_is_refused_not_scored_under_a_high_cutoff():
@@ -734,15 +886,21 @@ def test_the_window_is_the_one_asked_for():
 )
 def test_an_impossible_quote_is_left_out_of_the_market_figure(bid, ask):
     """The market Brier is a published reference; an impossible quote must not become a
-    probability in it. The model's own score is unaffected."""
+    probability in it. The model's own score is unaffected. On the event rule the
+    09-22 event, one of whose legs has no usable quote, leaves the market figure
+    whole; the fully quoted 09-21 event is the figure: (0.1^2 + 0.3^2) / 2."""
     legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
-    db = _FakeDB(
-        cohort=[_row(legs[0], 0.2, bid=9, ask=11), _row(legs[1], 0.7, bid=bid, ask=ask)],
-        captures=_ladder(legs[1], legs=legs),
+    db = _db_of(
+        (
+            [_row(legs[0], 0.2, bid=9, ask=11), _row(legs[1], 0.7, bid=bid, ask=ask)],
+            _ladder(legs[1], legs=legs),
+        ),
+        _event(21, {"B67.5": 0.2, "B69.5": 0.7}, "B69.5", mids={"B67.5": 10, "B69.5": 70}),
     )
     r = _score(db)
     assert r.n_observations == 2
-    assert f"market_brier={0.10**2:.4f} n_quoted=1" in r.notes
+    assert r.ic == pytest.approx(1 - (0.04 + 0.09) / 2)
+    assert f"market_brier={(0.10**2 + 0.30**2) / 2:.4f} n_quoted_events=1" in r.notes
 
 
 @pytest.mark.parametrize(
@@ -766,9 +924,11 @@ def test_only_the_baseline_is_scored(monkeypatch, spec, scored):
     from sibyl.research import tournament_registry as tr
 
     legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
-    db = _FakeDB(
-        cohort=[_row(legs[0], 0.2), _row(legs[1], 0.7)],
-        captures=_ladder(legs[1], legs=legs),
+    db = _with_twin(
+        _FakeDB(
+            cohort=[_row(legs[0], 0.2), _row(legs[1], 0.7)],
+            captures=_ladder(legs[1], legs=legs),
+        )
     )
     import sibyl.db as sibyl_db
 
@@ -788,3 +948,192 @@ def test_only_the_baseline_is_scored(monkeypatch, spec, scored):
             "the only predictions available are the incumbent's"
         )
         assert db.calls == [], "an unscored challenger must not read the ledger"
+
+
+# ── RSI PR-3a: each event counts once (weather-venue-bar-v2) ─────────────────────
+#
+# Each test in this section fails on 1c9bdcadc (the cell-mean rule, n_observations =
+# cells) and passes on the event rule.
+
+SIX = ("T62", "B62.5", "B64.5", "B66.5", "B68.5", "T69")
+
+
+def _six_leg_event(day: int) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """Six legs priced 1/6 each, B64.5 the venue's YES."""
+    return _event(day, dict.fromkeys(SIX, 1 / 6), "B64.5")
+
+
+def test_control_two_events_of_six_legs_are_two_observations():
+    """The RSI plan's CONTROL. A daily-high ladder is a partition — one outcome per
+    event — so its six legs are one observation: two events are 2, not the 12 the
+    cell-mean rule reported."""
+    r = _score(_db_of(_six_leg_event(22), _six_leg_event(21)))
+    assert r.n_observations == 2
+    assert r.n_tickers == 12, "n_tickers still counts cells"
+    assert "n_events=2 n_legs=12 " in r.notes
+    # Five NO cells at (1/6)^2 and the YES cell at (5/6)^2, the same in both events.
+    assert r.ic == pytest.approx(1 - (5 * (1 / 6) ** 2 + (5 / 6) ** 2) / 6)
+    # Prediction dispersion stays over cells: one distinct price across 12 cells.
+    assert r.pred_std == pytest.approx(0.0)
+    assert r.pred_distinct_frac == pytest.approx(1 / 12)
+
+
+def test_one_event_of_six_legs_is_unscored():
+    """``n < 2`` counts EVENTS. Six legs of one event are one observation; the cell-mean
+    rule scored this round with n=6."""
+    r = _score(_db_of(_six_leg_event(22)))
+    assert r.ic is None
+    assert r.n_observations == 0
+    assert "n_events=1 n_legs=6 (insufficient)" in r.notes
+
+
+def _uniform_error_event(
+    day: int, legs: tuple[str, ...], err: float
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """Every cell errs by ``err``: the YES leg (the first) priced ``1 - err``, each NO leg
+    ``err``. Uniform per-cell error forces the prices to sum above 1; with every leg
+    priced there is no rest cell, and nothing else in the scorer reads the sum."""
+    return _event(day, {leg: 1 - err if leg == legs[0] else err for leg in legs}, legs[0])
+
+
+def test_a_six_cell_and_a_five_cell_event_weigh_the_same():
+    """Equal weight. Every cell of the 6-cell event errs by 0.2 (squared 0.04), every cell
+    of the 5-cell event by 0.1 (0.01): each event contributes its mean cell Brier at
+    weight 1/2, so B = (0.04 + 0.01) / 2 = 0.025. The cell mean weighted the 6-cell event
+    6/11: (6*0.04 + 5*0.01) / 11 = 0.026364. Swapping the two errors moves the cell mean
+    to (6*0.01 + 5*0.04) / 11 = 0.023636 and must not move B. (A fully priced 5-leg
+    ladder is five cells, as is a 6-leg ladder with two legs in its rest cell.)"""
+    five = SIX[:5]
+    a = _score(_db_of(_uniform_error_event(22, SIX, 0.2), _uniform_error_event(21, five, 0.1)))
+    b = _score(_db_of(_uniform_error_event(22, SIX, 0.1), _uniform_error_event(21, five, 0.2)))
+    assert a.ic == pytest.approx(1 - 0.025)
+    assert b.ic == pytest.approx(1 - 0.025)
+    assert "n_events=2 n_legs=11 " in a.notes
+
+
+def test_the_event_rule_is_pinned_for_model_market_and_base_rate():
+    """Scale pin on a production-shaped fixture where the cell mean and the event rule
+    differ. 09-22: a six-leg ladder priced in full, YES B64.5. 09-21: the same ladder
+    priced on B64.5 and B66.5 only, so its other four legs are one rest cell (3 cells),
+    YES B66.5.
+
+    Model   09-22: .05 .15 [.40] .25 .10 .05 -> .0025+.0225+.36+.0625+.01+.0025 = .46 / 6
+            09-21: .30 [.50] rest .20        -> .09+.25+.04 = .38 / 3
+            B = (.46/6 + .38/3) / 2 = .1016667         (cell mean .84/9 = .0933333)
+    Market  09-22: .05 .10 [.60] .15 .05 .05 -> .0025+.01+.16+.0225+.0025+.0025 = .20 / 6
+            09-21: .20 [.60] rest .20        -> .04+.16+.04 = .24 / 3
+            B = (.20/6 + .24/3) / 2 = .0566667 -> 0.0567  (cell mean .44/9 -> 0.0489)
+    Base    the event-weighted YES rate (1/6 + 1/3) / 2 = .25:
+            09-22: (5 * .0625 + .5625) / 6 = .1458333; 09-21: (2 * .0625 + .5625) / 3 = .2291667
+            B = .1875 -> 0.1875  (the cell YES rate 2/9: 0.1728 on the cell mean, 0.1883 on B)
+    """
+    full = {"T62": 0.05, "B62.5": 0.15, "B64.5": 0.40, "B66.5": 0.25, "B68.5": 0.10, "T69": 0.05}
+    full_mids = {"T62": 5, "B62.5": 10, "B64.5": 60, "B66.5": 15, "B68.5": 5, "T69": 5}
+    part_cohort, _ = _event(
+        21, {"B64.5": 0.30, "B66.5": 0.50}, "B66.5", mids={"B64.5": 20, "B66.5": 60}
+    )
+    ladder_21 = _ladder(
+        "KXHIGHNY-26SEP21-B66.5", legs=tuple(f"KXHIGHNY-26SEP21-{leg}" for leg in SIX)
+    )
+    r = _score(_db_of(_event(22, full, "B64.5", mids=full_mids), (part_cohort, ladder_21)))
+    assert r.ic == pytest.approx(1 - (0.46 / 6 + 0.38 / 3) / 2)
+    assert " brier=0.1017 " in r.notes
+    assert " market_brier=0.0567 n_quoted_events=2 " in r.notes
+    assert " base_rate_brier=0.1875 " in r.notes
+    assert r.n_observations == 2
+    assert "n_events=2 n_legs=9 " in r.notes
+    assert "incomplete_pass_events=1 unpriced_legs=4" in r.notes
+    # pred_std is dispersion OVER CELLS, the 9 values priced (the rest cell is 1 - .80).
+    # The independent sweep's W23 changed its denominator to n_events and survived: every
+    # other fixture has zero dispersion, where any denominator gives 0.
+    cells = [0.05, 0.15, 0.40, 0.25, 0.10, 0.05, 0.30, 0.50, 0.20]
+    mean = sum(cells) / len(cells)
+    assert r.pred_std == pytest.approx(math.sqrt(sum((q - mean) ** 2 for q in cells) / 9))
+
+
+def test_a_rest_cell_the_market_leaves_no_mass_for_is_not_a_quote():
+    """Touch mids over-round, so an incomplete event's priced mids often sum to >= 1
+    (measured 2026-09-25 01:56Z: 9 of 9 rest cells, 1.000-1.065). The old clamp scored
+    the market's rest cell at exactly 0 — a price no quote carried (sibyl-0c, RSI PR-4
+    design). With no residual mass the market has no price for the rest cell, so the
+    event is not fully quoted and leaves the market line; the complete event's
+    market Brier is (.0025+.01+.16+.0225+.0025+.0025)/6 = .0333. The same event quoted to
+    leave a residual (.20, above) stays in — that case is the control."""
+    full = {"T62": 0.05, "B62.5": 0.15, "B64.5": 0.40, "B66.5": 0.25, "B68.5": 0.10, "T69": 0.05}
+    full_mids = {"T62": 5, "B62.5": 10, "B64.5": 60, "B66.5": 15, "B68.5": 5, "T69": 5}
+    over_rounded, _ = _event(
+        21, {"B64.5": 0.30, "B66.5": 0.50}, "B66.5", mids={"B64.5": 45, "B66.5": 58}
+    )
+    ladder_21 = _ladder(
+        "KXHIGHNY-26SEP21-B66.5", legs=tuple(f"KXHIGHNY-26SEP21-{leg}" for leg in SIX)
+    )
+    r = _score(_db_of(_event(22, full, "B64.5", mids=full_mids), (over_rounded, ladder_21)))
+    assert " market_brier=0.0333 n_quoted_events=1 " in r.notes
+    assert r.n_observations == 2, "the model is still scored on both events"
+
+
+@pytest.mark.parametrize(
+    ("quotes", "in_market"),
+    [
+        # 0.45 + 0.55 is exactly 1, in float too: no residual, so no market price.
+        ({"B64.5": (45, 45), "B66.5": (55, 55)}, False),
+        # 0.01 + 0.29 + 0.70 is exactly 1 in cents but 0.9999999999999999 as a float sum.
+        # The 1.1e-16 "residual" is noise, not a price (panel PR-3a r1, OpenAI).
+        ({"B62.5": (1, 1), "B64.5": (29, 29), "B66.5": (70, 70)}, False),
+        # CONTROL, the other side of the boundary: the smallest residual a quote can
+        # leave is half a cent (0.45 + (54 + 55) / 200 = 0.995), and it IS a price.
+        ({"B64.5": (45, 45), "B66.5": (54, 55)}, True),
+    ],
+    ids=["exactly-one", "exactly-one-float-noise", "half-cent-residual"],
+)
+def test_the_market_residual_is_taken_on_the_half_cent_grid(quotes, in_market):
+    """The market's rest cell is priced only when the quoted mids leave mass, measured on
+    the half-cent grid every mid lies on (``(bid + ask) / 200``), not in float."""
+    full = {"T62": 0.05, "B62.5": 0.15, "B64.5": 0.40, "B66.5": 0.25, "B68.5": 0.10, "T69": 0.05}
+    full_mids = {"T62": 5, "B62.5": 10, "B64.5": 60, "B66.5": 15, "B68.5": 5, "T69": 5}
+    at, event = MORNING - timedelta(days=1), "WX:DAILY_HIGH:2026-09-21:NY"
+    incomplete = [
+        _row(f"KXHIGHNY-26SEP21-{leg}", 0.2, event=event, at=at, bid=b, ask=a)
+        for leg, (b, a) in quotes.items()
+    ]
+    ladder_21 = _ladder(
+        "KXHIGHNY-26SEP21-B66.5", legs=tuple(f"KXHIGHNY-26SEP21-{leg}" for leg in SIX)
+    )
+    r = _score(_db_of(_event(22, full, "B64.5", mids=full_mids), (incomplete, ladder_21)))
+    assert r.n_observations == 2
+    if not in_market:
+        assert " market_brier=0.0333 n_quoted_events=1 " in r.notes
+        return
+    # The complete 09-22 event's 0.2/6, beside the 09-21 event's three cells: B64.5 at
+    # 0.45 (NO), B66.5 at 0.545 (YES) and the rest cell at 0.005 (NO).
+    event_21 = (0.45**2 + (0.545 - 1) ** 2 + 0.005**2) / 3
+    assert f" market_brier={(0.2 / 6 + event_21) / 2:.4f} n_quoted_events=2 " in r.notes
+
+
+@pytest.mark.parametrize(
+    ("quotes", "rest"),
+    [
+        ([(45, 45), (54, 55)], 0.005),  # the smallest residual a quote can leave
+        ([(19, 21), (29, 31)], 0.5),
+        ([(45, 45), (55, 55)], None),  # exactly 1
+        ([(1, 1), (29, 29), (70, 70)], None),  # exactly 1; 0.9999999999999999 as a float sum
+        ([(50, 60), (50, 60)], None),  # over-rounded
+        ([(45, 45), None], None),  # one priced leg unquoted: no market price at all
+    ],
+    ids=["half-cent", "half", "exactly-one", "float-noise", "overround", "unquoted-leg"],
+)
+def test_the_market_rest_price_is_the_exact_half_cent_residual(quotes, rest):
+    """The rest cell's market PRICE itself, not a Brier rounded to 4 decimals: a price
+    one tenth of a cent off (0.004 for 0.005) moves the round's market_brier by ~1.5e-6
+    and survived the notes-level test (panel #2334 r2, OpenAI; verify: a real survivor)."""
+    mids = [None if q is None else wf._yes_mid(*q) for q in quotes]
+    rows = [{"predicted_prob": 0.2, "predicted_at": MORNING} for _ in quotes]
+    cell = wf._rest_of_ladder(
+        "WX:DAILY_HIGH:2026-09-22:NY",
+        rows,
+        mids,
+        {"KXHIGHNY-26SEP22-T70"},
+        {"KXHIGHNY-26SEP22-T70": False},
+        wf.FitnessPopulation(),
+    )
+    assert cell.mid_yes == rest

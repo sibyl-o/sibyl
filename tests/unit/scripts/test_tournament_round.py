@@ -786,6 +786,74 @@ class TestAllActiveIntegration:
         assert len(reloaded.rounds_for("crypto_tft_v17")) == 1
 
 
+def _load_module(name: str, path: Path):
+    s = importlib.util.spec_from_file_location(name, path)
+    assert s is not None and s.loader is not None
+    m = importlib.util.module_from_spec(s)
+    sys.modules[name] = m  # a dataclass resolves its annotations through sys.modules
+    s.loader.exec_module(m)
+    return m
+
+
+class TestWeatherAllActiveRound:
+    """RSI PR-3a through the path the weekly timer runs (``--domain weather --all-active
+    --window-days 7``), with the fake database of tests/unit/research/
+    test_weather_venue_fitness.py behind the REAL registry scorer: the deploy re-seed
+    lands in the v2 state file, the round is scored on events, and it persists there."""
+
+    def test_weather_round_scores_events_into_the_v2_state(self, capsys, monkeypatch, tmp_path):
+        import sibyl.db as sibyl_db
+        from sibyl.research.tournament import WeatherTournament
+        from sibyl.research.tournament_registry import reset_registry
+
+        wx = _load_module(
+            "_weather_venue_fitness_harness",
+            REPO_ROOT / "tests" / "unit" / "research" / "test_weather_venue_fitness.py",
+        )
+        seed = _load_module(
+            "_seed_tournament_challengers", REPO_ROOT / "scripts" / "seed_tournament_challengers.py"
+        )
+        # Two six-leg events, every cell priced 1/6: 12 cells, 2 observations.
+        db = wx._db_of(wx._six_leg_event(22), wx._six_leg_event(21))
+        monkeypatch.setattr(sibyl_db.SibylDatabase, "from_env", classmethod(lambda cls: db))
+        # The ticket drain reaches for ResearchQueue(); see TestMainOutputFormatting.
+        fake_queue = _fake_queue()
+        fake_queue.claim_next.return_value = None
+        monkeypatch.setattr("sibyl.research.queue.ResearchQueue", lambda *a, **k: fake_queue)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "tournament_round.py",
+                "--domain",
+                "weather",
+                "--all-active",
+                "--window-days",
+                "7",
+                "--as-of",
+                wx.AS_OF,
+            ],
+        )
+        reset_registry()
+        try:
+            seeded = seed.seed_domain("weather")
+            rc = mod.main()
+        finally:
+            reset_registry()
+        v2 = "data/research/tournament_state_weather_venue_v2.json"
+        assert seeded == f"seeded:weather=weather_v2_baseline@{v2}"
+        assert rc == 0
+        # 1 - (5 * (1/6)^2 + (5/6)^2) / 6 = 1 - 5/36 = 0.8611 for each event.
+        ok = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("[tour-round] OK")]
+        assert ok == ["[tour-round] OK challenger=weather_v2_baseline ic=+0.8611 n=2"]
+        assert (tmp_path / v2).exists()
+        assert not (tmp_path / "data/research/tournament_state_weather_venue_v1.json").exists()
+        rounds = WeatherTournament().rounds_for("weather_v2_baseline")
+        assert [(r.n_observations, r.n_tickers) for r in rounds] == [(2, 12)]
+        assert "n_events=2 n_legs=12 " in rounds[0].notes
+
+
 class TestCompletePendingTickets:
     """The all-active ticket-drain: close TOURNAMENT_RUN tickets the
     materializer enqueued, without re-scoring (the round already scored them)."""

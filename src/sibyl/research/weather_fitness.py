@@ -81,6 +81,20 @@ WHAT IS SCORED, and why each filter is there:
   Rows before it came from a different pricing function under the same model id.
   The epoch guards the past only: a later pricer change under the same model id
   re-enters the cohort, and needs a new epoch.
+* **Each event counts once (RSI PR-3a, ``weather-venue-bar-v2``).** A daily-high
+  ladder is a partition with one outcome per event, so its legs are not independent
+  observations. A CELL is a priced leg or the event's rest-of-ladder cell, and
+  ``ic = 1 - B`` where ``B`` is the mean over events of the mean over that event's
+  cells of ``(p - y)^2``. ``n_observations`` is the number of events; ``n_tickers``
+  and the notes' ``n_legs`` count cells. For one event with K cells the event term
+  is its multiclass Brier (the sum of its cells' binary Brier) divided by K, so it
+  stays on the per-leg [0, 1] scale the bar's ``ic_delta`` was registered on. Until
+  PR-3a the round averaged over cells, which weighted an event by its cell count (a
+  6-cell event 6/5 of a 5-cell one) and reported every cell as an observation: 63
+  for 11 events on production (gmk, read-only, 2026-09-24 23:15:31Z; 5-6 cells per
+  event, mean 5.73). The market's Brier uses the same rule over the events whose
+  every cell has a quoted mid, and the base rate is scored the same way; see
+  :func:`score_round_for_weather_venue`.
 
 WHAT THIS IS NOT, yet:
 
@@ -91,25 +105,22 @@ WHAT THIS IS NOT, yet:
   every roster entry that is not the baseline, rather than the incumbent's number
   under a challenger's name, which would be a measurement of a model that never ran.
   (WeatherTournament has had no static fallback bar since weather-venue-bar-v1; the
-  retired 0.80 one sat below the incumbent's ``ic`` 0.8027 — production, 2026-09-24
-  20:23Z — but within the 0.003 lead margin of the time, so nothing "led" it.) The
-  unscored challenger is archived INSUFFICIENT, not FAIL. The notes of a scored
+  retired 0.80 one sat below the incumbent's cell-mean ``ic`` 0.8027 — production,
+  2026-09-24 20:23Z — but within the 0.003 lead margin of the time, so nothing "led"
+  it.) The unscored challenger is archived INSUFFICIENT, not FAIL. The notes of a scored
   round say ``scored=weather_baseline``.
 * **Not finality-gated.** :func:`venue_verdicts` takes a usable verdict whatever the
   market's status; 18 weather tickers' only usable capture is ``determined``, never
   ``finalized`` (gmk, 2026-09-24 19:02Z), because nothing re-captures a market that
   already has a result. The status policy belongs in ``determination_store`` for
   every consumer at once (#2325), not in a fourth copy here.
-* **Per leg, not per event.** ``1 - Brier`` averages over legs, so an event weighs
-  in proportion to its ladder. For a mutually exclusive ladder the sum of its legs'
-  binary Brier IS the event's multiclass Brier, so this is the multiclass score
-  weighted by ladder size (measured 3-6 legs, nearly all 5 or 6). Event-level
-  units are RSI PR-3.
 
 The round notes carry the market's Brier (YES mid from the recorded quote) and an
 in-sample base-rate Brier beside the model's, because beating the incumbent is not
 evidence of edge: measured on the pre-#2289 cohort the incumbent scored Brier
-0.2549 against the market's 0.1162.
+0.2549 against the market's 0.1162. On the event rule the post-epoch cohort scored
+0.2015 against the market's 0.1178 over 11 events (gmk, read-only, 2026-09-24
+23:15:31Z).
 """
 
 from __future__ import annotations
@@ -200,7 +211,8 @@ class _DbLike(Protocol):
 
 @dataclass(frozen=True)
 class FitnessRow:
-    """One scored leg: the model's P(YES), the market's YES mid, the venue's verdict."""
+    """One scored cell — a priced leg, or an event's rest-of-ladder cell — with the
+    model's P(YES), the market's YES mid and the venue's verdict."""
 
     contract_id: str
     event_key: str
@@ -430,11 +442,24 @@ def _rest_of_ladder(
     priced_mass = sum(float(r["predicted_prob"]) for r in rows)
     if priced_mass > 1.0:
         pop.incoherent_passes += 1
-    market_rest = (
-        min(1.0, max(0.0, 1.0 - sum(m for m in mids if m is not None)))
-        if all(m is not None for m in mids)
-        else None
-    )
+    # The market's price for the rest cell is the mass its priced mids leave — when they
+    # leave any. Mids are touch midpoints and over-round across a ladder, so on an
+    # incomplete event they often already sum to >= 1: measured 2026-09-25 01:56Z, 9 of 9
+    # rest cells, priced mids 1.000-1.065 (sibyl-0c, RSI PR-4 design; gmk, read-only;
+    # handoff measurements/pr4_partition_out_20260925T0156Z.txt). The old
+    # clamp to 0 then scored the market's rest cell at exactly 0 — a number no quote
+    # carried. No residual means no market price: the event is not fully quoted, and the
+    # market line leaves it out rather than inventing one.
+    #
+    # The residual is taken on the half-cent grid, not in float: every mid is
+    # (bid + ask) / 200 of integer-cent quotes (_yes_mid), so rounding the sum to that
+    # grid recovers it exactly, while a float sum does not (0.01 + 0.29 + 0.70 ==
+    # 0.9999999999999999) and would leave a 1e-16 "residual", the clamp artifact again
+    # (panel PR-3a r1, OpenAI). Mids lie in [0, 1], so the residual never exceeds 1.
+    market_rest: float | None = None
+    if all(m is not None for m in mids):
+        half_cents = round(200 * sum(m for m in mids if m is not None))
+        market_rest = (200 - half_cents) / 200 if half_cents < 200 else None
     return FitnessRow(
         contract_id="+".join(sorted(unpriced)),
         event_key=event_key,
@@ -449,6 +474,22 @@ def _brier(pairs: list[tuple[float, bool]]) -> float:
     return sum((p - (1.0 if y else 0.0)) ** 2 for p, y in pairs) / len(pairs)
 
 
+def _event_brier(events: list[list[tuple[float, bool]]]) -> float:
+    """The mean over events of each event's mean cell Brier: every event weighs the same
+    whatever its number of cells."""
+    return sum(_brier(cells) for cells in events) / len(events)
+
+
+def _quoted_cells(cells: list[FitnessRow]) -> list[tuple[float, bool]] | None:
+    """One event's (market mid, label) pairs, or None unless EVERY cell has a mid."""
+    pairs: list[tuple[float, bool]] = []
+    for r in cells:
+        if r.mid_yes is None:
+            return None
+        pairs.append((r.mid_yes, r.label))
+    return pairs
+
+
 def score_round_for_weather_venue(
     *,
     challenger_name: str,
@@ -459,9 +500,15 @@ def score_round_for_weather_venue(
 ) -> RoundResult:
     """One tournament round for the weather incumbent, scored on the venue's verdict.
 
-    ``ic = 1 - Brier`` over the population :func:`load_weather_fitness_rows` returns,
-    so it is comparable in direction with every other binary domain's rounds. Returns
-    ``ic=None`` — never a guessed number — when the round cannot be scored.
+    ``ic = 1 - B`` over the population :func:`load_weather_fitness_rows` returns, where
+    ``B`` is the mean over EVENTS of the mean over that event's cells of ``(p - y)^2``;
+    ``1 - B`` keeps the direction of every other binary domain's ``1 - Brier``.
+    ``n_observations`` is the number of events, and a round with fewer than two
+    events is unscored. The notes report the market's Brier on the same rule over the
+    events whose every cell has a quoted mid (``n_quoted_events``), and the Brier of
+    the in-sample base rate on the same rule. Prediction dispersion (``pred_std``,
+    ``pred_distinct_frac``) is over cells. Returns ``ic=None`` — never a guessed
+    number — when the round cannot be scored.
     """
     from sibyl.research.tournament import RoundResult
 
@@ -498,26 +545,41 @@ def score_round_for_weather_venue(
     window = f"window=[{window_start.isoformat()},{as_of_ts.isoformat()})"
     if pop.lookup_failed:
         return _unscored(f"{window} venue verdict lookup FAILED — unscoreable, not empty")
-    n = len(pop.rows)
-    if n < 2:
-        return _unscored(f"{window} n={n} (insufficient) {excluded}".rstrip())
+    n_events = pop.n_events
+    n_legs = len(pop.rows)
+    if n_events < 2:
+        return _unscored(
+            f"{window} n_events={n_events} n_legs={n_legs} (insufficient) {excluded}".rstrip()
+        )
+
+    by_event: dict[str, list[FitnessRow]] = {}
+    for r in pop.rows:
+        by_event.setdefault(r.event_key, []).append(r)
+    events = list(by_event.values())
+    brier = _event_brier([[(r.p_yes, r.label) for r in ev] for ev in events])
+    # The event-weighted YES rate: the constant c at which the derivative of this rule,
+    # (2/E) * sum over events of (c - that event's YES fraction), is zero — so it is
+    # the constant forecast this rule scores best, as the cell YES rate was under the
+    # cell mean.
+    base_rate = sum(sum(1 for r in ev if r.label) / len(ev) for ev in events) / len(events)
+    base_rate_brier = _event_brier([[(base_rate, r.label) for r in ev] for ev in events])
+    quoted = [q for q in (_quoted_cells(ev) for ev in events) if q is not None]
+    market = (
+        f"market_brier={_event_brier(quoted):.4f} n_quoted_events={len(quoted)}"
+        if quoted
+        else "n_quoted_events=0"
+    )
 
     probs = [r.p_yes for r in pop.rows]
-    brier = _brier([(r.p_yes, r.label) for r in pop.rows])
-    base_rate = sum(1 for r in pop.rows if r.label) / n
-    base_rate_brier = _brier([(base_rate, r.label) for r in pop.rows])
-    quoted = [(r.mid_yes, r.label) for r in pop.rows if r.mid_yes is not None]
-    market = f"market_brier={_brier(quoted):.4f} n_quoted={len(quoted)}" if quoted else "n_quoted=0"
-
-    mean_p = sum(probs) / n
-    pred_std = math.sqrt(sum((q - mean_p) ** 2 for q in probs) / n)
-    pred_distinct_frac = len({round(q, 3) for q in probs}) / n
+    mean_p = sum(probs) / n_legs
+    pred_std = math.sqrt(sum((q - mean_p) ** 2 for q in probs) / n_legs)
+    pred_distinct_frac = len({round(q, 3) for q in probs}) / n_legs
     contracts = sorted({r.contract_id for r in pop.rows})
     universe_hash = hashlib.sha256("\n".join(contracts).encode()).hexdigest()[:16]
 
     notes = (
         f"label=venue_determination scored={COHORT_STRATEGY} {window} "
-        f"n_events={pop.n_events} brier={brier:.4f} "
+        f"n_events={n_events} n_legs={n_legs} brier={brier:.4f} "
         f"incomplete_pass_events={pop.incomplete_pass_events} "
         f"unpriced_legs={pop.unpriced_legs} incoherent_passes={pop.incoherent_passes} "
         f"unfinalized_labels={pop.unfinalized_labels} "
@@ -528,7 +590,7 @@ def score_round_for_weather_venue(
         challenger_name=challenger_name,
         round_at=as_of,
         ic=1.0 - brier,
-        n_observations=n,
+        n_observations=n_events,
         n_tickers=len(contracts),
         cohort_label=cohort_label,
         notes=notes,

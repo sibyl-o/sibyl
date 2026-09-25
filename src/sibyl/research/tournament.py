@@ -179,12 +179,16 @@ def _validate_domain_token(domain: str) -> str:
     return domain
 
 
-#: Weather's state file from the venue-anchored scoring epoch on. The legacy
+#: Weather's state file for the event-weighted scoring epoch (RSI PR-3a,
+#: ``weather-venue-bar-v2``). Two earlier files are kept as history, NOT read:
 #: ``tournament_state_weather.json`` holds 16 rounds scored against our own settler's
-#: labels (IC 0.650-0.756, 2026-08-03..09-21) and is kept as history, NOT read:
-#: ``_measured_baseline_ic`` averages every round in the state, so leaving them in
-#: place would set the new bar from the discredited label source.
-WEATHER_VENUE_STATE_PATH = Path("data/research/tournament_state_weather_venue_v1.json")
+#: labels (IC 0.650-0.756, 2026-08-03..09-21), and any round in
+#: ``tournament_state_weather_venue_v1.json`` was scored on the cell-mean rule.
+#: ``_measured_baseline_ic`` and ``aggregate_rounds`` average every round of a
+#: challenger in the state, so reading either would set the bar from a discredited
+#: label source or average two scoring rules into one mean. The baseline is re-seeded
+#: into this file at deploy (``seed_tournament_challengers.py --domain weather``).
+WEATHER_VENUE_STATE_PATH = Path("data/research/tournament_state_weather_venue_v2.json")
 
 
 @dataclass(frozen=True)
@@ -227,7 +231,11 @@ class PromotionBar:
 #: (ic > bar+0.02 implies ic > bar+0.003). No static fallback: the old 0.80 came
 #: from the retired jsonl label regime, and with no scored baseline round there is
 #: no bar at all (``NO_BASELINE_BAR``, archived INSUFFICIENT).
-WEATHER_PROMOTION_BAR = PromotionBar(
+#:
+#: Superseded by :data:`WEATHER_PROMOTION_BAR_V2` and kept unchanged: a verdict archived
+#: while v1 was in force carries this bar's digest, and this constant is the registration
+#: that digest identifies (``WEATHER_PROMOTION_BAR_V1.digest()`` recomputes it).
+WEATHER_PROMOTION_BAR_V1 = PromotionBar(
     version="weather-venue-bar-v1",
     ic_delta=0.02,
     streak_required=4,
@@ -244,6 +252,37 @@ WEATHER_PROMOTION_BAR = PromotionBar(
     ),
     paired_gate="absent: shadow promotion refused until RSI PR-3b",
 )
+
+#: weather-venue-bar-v2 (RSI PR-3a). v1 with the scoring basis changed and every
+#: threshold unchanged: ``ic`` is 1 - the event-weighted mean cell Brier and a round's
+#: ``n_observations`` counts events, not cells
+#: (:func:`sibyl.research.weather_fitness.score_round_for_weather_venue`). The event
+#: term keeps the per-leg [0, 1] scale, so ``ic_delta`` 0.02 is still a difference in
+#: mean cell Brier; on production the incumbent's Brier moved from 0.1973 (cell mean)
+#: to 0.2015 (event rule) — gmk, read-only, 2026-09-24 23:15:31Z. Its rounds live in
+#: their own state file (:data:`WEATHER_VENUE_STATE_PATH`), so no mean mixes the two
+#: rules.
+WEATHER_PROMOTION_BAR_V2 = PromotionBar(
+    version="weather-venue-bar-v2",
+    ic_delta=0.02,
+    streak_required=4,
+    dsr_floor=0.6,
+    min_pred_std=0.05,
+    fallback_baseline_ic=None,
+    basis=(
+        "ic = 1 - event-weighted mean cell Brier vs venue verdict; n_observations = events; "
+        "bar = mean ic of the single venue-scored baseline"
+    ),
+    edge_claim="beats_incumbent_only: not evidence of edge over the venue",
+    anchor=(
+        "not M4-countable: ADR-026 'The four preconditions (R1-R4)' voids it until weather "
+        "R2 PASS; R2 is measured by docs/adr/026-r2-weather.sql (scorecard row: #2318)"
+    ),
+    paired_gate="absent: shadow promotion refused until RSI PR-3b",
+)
+
+#: The weather bar in force.
+WEATHER_PROMOTION_BAR = WEATHER_PROMOTION_BAR_V2
 
 
 def default_state_path(domain: str) -> Path:
@@ -424,7 +463,9 @@ class RoundResult:
     # detect it. None for rounds where the metric wasn't computed
     # (insufficient data, legacy rows). See ``is_auto_promotable``.
     pred_std: float | None = None
-    pred_distinct_frac: float | None = None  # |distinct preds| / n_observations
+    # |distinct preds| / n_observations — except weather, whose n_observations counts
+    # events: there it is over the scored cells (weather_fitness).
+    pred_distinct_frac: float | None = None
     # Forward-label horizon (trading days) for this round, so the leaderboard
     # can de-inflate the DSR for cross-round label overlap. None for
     # rounds/domains that don't set it (-> leaderboard falls back to the raw
@@ -2759,8 +2800,16 @@ def _latch_override_message(name: str) -> str:
 #: sets a threshold, or skips the class hook — accidental or not. They do NOT, and cannot
 #: in Python, stop a class that deliberately replaces WeatherTournament.__init__ AND skips
 #: the class hook, or that replaces the BASE orchestration (auto_promote_eligible,
-#: _record_verdicts); nor post-creation reassignment. Those are deliberate tampering; the
-#: controls for them are review and the override-inventory test, not this module.
+#: _record_verdicts); nor post-creation reassignment; nor a descriptor or metaclass that
+#: shows these checks WeatherTournament's own hook while instances dispatch to another
+#: (panel #2331 r6). Those are deliberate tampering; the controls for them are review and
+#: the override-inventory test, not this module. The three drift checks call
+#: ``WeatherTournament._refuse_off_bar`` non-virtually, so an instance attribute shadowing
+#: it does not switch them off; that is hardening beyond the model, pinned by tests.
+#:
+#: Registering ANOTHER bar is not tampering: it is the forward path (RSI PR-3b registers
+#: its own). The class thresholds follow that bar, its digest is archived with every
+#: verdict, and the latch (``is_auto_promotable``, first below) holds under any bar.
 _PROTECTED_HOOKS = (
     "is_auto_promotable",
     "_refuse_off_bar",
@@ -2792,16 +2841,19 @@ class WeatherTournament(Tournament):
     our own settler's, and 797 of 1,752 of them disagree with Kalshi (2026-09-24).
 
     ONE PRE-REGISTERED BAR (RSI PR-2). Every gate reads :data:`WEATHER_PROMOTION_BAR`
-    (``weather-venue-bar-v1``): the lead streak, the soft human-review flag and the
-    strict auto-promotion gate share one ``ic_delta`` (0.02), and the soft flag's DSR
-    floor is the strict one (0.6, not the base class's 0.5). The constructor takes no
-    thresholds, and a per-call or instance value that differs from the bar is refused
-    with ``ValueError``: a different threshold is a new bar version, not an argument.
+    (``weather-venue-bar-v2`` since RSI PR-3a scored events rather than cells; v1 had
+    the same thresholds on the cell-mean rule): the lead streak, the soft human-review
+    flag and the strict auto-promotion gate share one ``ic_delta`` (0.02), and the soft
+    flag's DSR floor is the strict one (0.6, not the base class's 0.5). The constructor
+    takes no thresholds, and a per-call or instance value that differs from the bar is
+    refused with ``ValueError``: a different threshold is a new bar version, not an
+    argument.
 
     NO STATIC FALLBACK. The old ``baseline_ic=0.80`` came from the RETIRED label
     regime (the jsonl), not a venue-scored one, and the venue-scored incumbent itself
     measured ``ic`` 0.8027 once unpriced legs are scored as the rest of the ladder
-    (Brier 0.1973; gmk, read-only, 2026-09-24 20:23Z). Until the baseline challenger
+    (Brier 0.1973 on the cell mean; gmk, read-only, 2026-09-24 20:23Z) and 0.7985 on
+    the event rule (Brier 0.2015; 2026-09-24 23:15:31Z). Until the baseline challenger
     has scored a round there is no bar, and the decision is ``NO_BASELINE_BAR``.
 
     NOTHING PROMOTES YET. The strict gate compares an all-time mean over unpaired
