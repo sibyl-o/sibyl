@@ -545,3 +545,57 @@ def _seal_ambient_pg_writers(request, monkeypatch):
     # see `seal`'s docstring for the %d-formatting crash a None caused.
     for method in ("request", "request_alert", "record_auto_executed", "record_promotion_approval"):
         seal(ChatActions, method, unavailable=True)
+
+
+# ---------------------------------------------------------------------------
+# #2328 — no test may write the real autopilot audit trail
+# ---------------------------------------------------------------------------
+# ``retrain_loop._DEFAULT_AUDIT_PATH`` is RELATIVE ("data/audit_trail.jsonl"), and
+# ``AutopilotConfig.audit_path`` defaults to it, so any canary_check / run_once call
+# that omits audit_path appends to the audit trail of whatever checkout it runs in.
+# That put 15 fake crypto_v2 promotions into gmk's real trail (#2328). Every audit
+# write goes through ``_append_audit``; this wraps it for EVERY test:
+#   * a write aimed at the relative default lands in the test's tmp_path instead;
+#   * any other write that resolves inside this checkout FAILS the test loudly.
+# The broader cwd sandbox for the other relative runtime paths is the follow-up
+# issue (tests: a global cwd sandbox + a data/ logs/ tripwire).
+_CHECKOUT_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+# The in-process wrap below cannot see a SUBPROCESS — and a test does spawn the
+# real CLI (`uv run sibyl autopilot canary`, test_equities_v8c_canary_decision.py),
+# which wrote the checkout's trail anyway. So the redirect also lives in the
+# ENVIRONMENT: retrain_loop reads SIBYL_AUTOPILOT_AUDIT_PATH ahead of both its
+# relative default and configs/autopilot.toml, and every process this test run
+# starts inherits it. Set per process (each xdist worker gets its own dir).
+_AUDIT_TMP_DIR = tempfile.mkdtemp(prefix="sibyl-test-audit-")
+os.environ["SIBYL_AUTOPILOT_AUDIT_PATH"] = os.path.join(_AUDIT_TMP_DIR, "audit_trail.jsonl")
+atexit.register(shutil.rmtree, _AUDIT_TMP_DIR, True)
+
+
+@pytest.fixture(autouse=True)
+def _autopilot_audit_trail_stays_in_tmp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    try:
+        import sibyl.autopilot.retrain_loop as retrain_loop
+    except Exception:  # noqa: BLE001 — a test env without the autopilot deps
+        return
+    real = retrain_loop._append_audit
+    default = pathlib.Path(retrain_loop._DEFAULT_AUDIT_PATH)
+    redirect: list[pathlib.Path] = []  # made lazily: most tests never write a trail
+
+    def guarded(path, event):  # noqa: ANN001, ANN202
+        target = pathlib.Path(path)
+        if target == default or target.resolve() == (pathlib.Path.cwd() / default).resolve():
+            if not redirect:
+                redirect.append(tmp_path_factory.mktemp("audit_trail") / "audit_trail.jsonl")
+            target = redirect[0]
+        resolved = target.resolve()
+        if resolved == _CHECKOUT_ROOT or _CHECKOUT_ROOT in resolved.parents:
+            raise AssertionError(
+                f"#2328: a test tried to write the checkout's autopilot audit trail "
+                f"({resolved}); pass a tmp audit_path"
+            )
+        return real(target, event)
+
+    monkeypatch.setattr(retrain_loop, "_append_audit", guarded)

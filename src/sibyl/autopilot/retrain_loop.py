@@ -219,6 +219,16 @@ _VALID_DOMAINS: tuple[str, ...] = (
 )
 _VALID_CANARY_METRICS: tuple[str, ...] = ("ic", "sharpe", "hit_rate")
 _DEFAULT_AUDIT_PATH = "data/audit_trail.jsonl"
+# Overrides BOTH the default above and configs/autopilot.toml's `audit_path`. It
+# exists so a test process — and every subprocess it spawns, e.g. a real
+# `uv run sibyl autopilot canary` — cannot append to a checkout's real trail:
+# tests/conftest.py points it at a session tmp dir (#2328). Unset in production.
+_AUDIT_PATH_ENV = "SIBYL_AUTOPILOT_AUDIT_PATH"
+
+
+def _default_audit_path() -> str:
+    return os.environ.get(_AUDIT_PATH_ENV) or _DEFAULT_AUDIT_PATH
+
 
 # ADR-021 P0c (DSR fail-closed). Per-gate FLOOR for the number of trials the
 # equities winner is selected from.
@@ -429,7 +439,7 @@ class AutopilotConfig:
     # ``None`` = inherit run_once()'s ``timeout_seconds`` kwarg. See _DomainConfig.
     train_timeout_seconds: int | None = None
     dry_run: bool = False
-    audit_path: str = _DEFAULT_AUDIT_PATH
+    audit_path: str = field(default_factory=_default_audit_path)
     # ── ADR-021 PR-C: Layer-1 live-gate defaults (per-domain overridable) ────
     live_gate_mode: str = "advisory"
     live_min_n: int = 12
@@ -478,7 +488,9 @@ class AutopilotConfig:
             where="[defaults]",
         )
         cfg.dry_run = bool(defaults.get("dry_run", cfg.dry_run))
-        cfg.audit_path = str(defaults.get("audit_path", cfg.audit_path))
+        cfg.audit_path = os.environ.get(_AUDIT_PATH_ENV) or str(
+            defaults.get("audit_path", cfg.audit_path)
+        )
         cfg.live_gate_mode = str(defaults.get("live_gate_mode", cfg.live_gate_mode))
         cfg.live_min_n = int(defaults.get("live_min_n", cfg.live_min_n))
         cfg.live_superiority_n = int(defaults.get("live_superiority_n", cfg.live_superiority_n))
