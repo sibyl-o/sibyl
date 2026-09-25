@@ -49,7 +49,10 @@ Two CHECKs:
 
 - `ael_prob_convention_valid`: the vocabulary.
 - `ael_prob_convention_basis_required`: `prob_convention = 'unknown' OR
-  prob_convention_basis IS NOT NULL`. No non-default label exists without provenance.
+  (prob_convention_basis IS NOT NULL AND prob_convention_basis ~ '[^[:space:]]')`. No
+  non-default label exists without a non-blank reason. `IS NOT NULL` alone admitted `''`
+  and whitespace (#2330 round 1). The regex is used rather than `btrim(...) <> ''`
+  because `btrim(text)` trims only SPACES: a tab basis passed it (measured on a dev DB).
 
 LOCKING (gmk, verified 2026-09-24 23:09:25Z by tau)
 ---------------------------------------------------
@@ -73,10 +76,28 @@ How this migration takes its locks:
      INSERT/UPDATE/SELECT.
    - Every pre-existing row carries the DEFAULT ('unknown', NULL), which satisfies both
      CHECKs, so the scan cannot fail on existing data.
+   - The block runs with its OWN session `lock_timeout` (3s), reset in a `finally`.
+     `SET LOCAL` in step 1 dies with the transaction the block commits, so without it
+     VALIDATE's wait would be unbounded behind any conflicting SHARE UPDATE EXCLUSIVE
+     holder (a manual VACUUM, another DDL). On timeout the migration fails with step 1
+     committed and the revision unstamped, and the re-run below completes it.
 
 Idempotent: if VALIDATE fails, step 1 is already committed and the revision is not
 stamped. A re-run then skips what exists (`IF NOT EXISTS`, and the `pg_constraint`
-lookup).
+lookup). The guard is by constraint NAME, so a database that ran an earlier draft of 071
+keeps that draft's CHECK definition until it is downgraded and re-upgraded (dev DBs only;
+gmk never ran a draft).
+
+DEPLOY ORDER AND THE ROW-LOSS WINDOW (both directions)
+------------------------------------------------------
+- UPGRADE: any ledger writer that imports post-071 code BEFORE 071 is applied loses its
+  INSERTs. The column does not exist yet, so the INSERT fails with `UndefinedColumn` and
+  the fail-soft ledger returns None with a WARNING: the row is lost, the process
+  survives. Run `scripts/deploy-local.sh` (it migrates before it restarts) right after
+  the pull.
+- DOWNGRADE: the same hazard in reverse. Post-071 code still running after
+  `downgrade 070` names dropped columns in every INSERT and loses every row. Stop or
+  revert the writers first.
 """
 
 from __future__ import annotations
@@ -116,7 +137,13 @@ def upgrade() -> None:
                 WHERE conrelid = 'alpha_event_ledger'::regclass AND conname = '{_BASIS}'
             ) THEN
                 ALTER TABLE alpha_event_ledger ADD CONSTRAINT {_BASIS}
-                    CHECK (prob_convention = 'unknown' OR prob_convention_basis IS NOT NULL)
+                    CHECK (
+                        prob_convention = 'unknown'
+                        OR (
+                            prob_convention_basis IS NOT NULL
+                            AND prob_convention_basis ~ '[^[:space:]]'
+                        )
+                    )
                     NOT VALID;
             END IF;
         END
@@ -125,8 +152,12 @@ def upgrade() -> None:
     )
     # Outside the migration transaction: see the module docstring, LOCKING step 2.
     with op.get_context().autocommit_block():
-        op.execute(f"ALTER TABLE alpha_event_ledger VALIDATE CONSTRAINT {_VALID}")
-        op.execute(f"ALTER TABLE alpha_event_ledger VALIDATE CONSTRAINT {_BASIS}")
+        op.execute("SET lock_timeout = '3s'")
+        try:
+            op.execute(f"ALTER TABLE alpha_event_ledger VALIDATE CONSTRAINT {_VALID}")
+            op.execute(f"ALTER TABLE alpha_event_ledger VALIDATE CONSTRAINT {_BASIS}")
+        finally:
+            op.execute("RESET lock_timeout")
 
 
 def downgrade() -> None:

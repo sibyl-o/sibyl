@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from sibyl.learning.prob_convention import (
+    KNOWN_BASES,
     PROB_CONVENTION_BASIS_KEY,
     PROB_CONVENTION_KEY,
     ProbConvention,
@@ -150,8 +151,13 @@ def _resolve_prob_convention(
     if convention is ProbConvention.UNKNOWN:
         return unknown
     basis = meta.get(PROB_CONVENTION_BASIS_KEY)
-    if not isinstance(basis, str) or not basis.strip():
-        _refuse_prob_convention(model_id, contract_id, "no basis", declared)
+    if not isinstance(basis, str) or KNOWN_BASES.get(basis) is not convention:
+        # The registry, not the producer, decides what may vouch for a label: an
+        # unregistered basis (an untraced attestation name, a typo, a blank) or a basis
+        # registered for a DIFFERENT label is refused (#2330 round 1).
+        _refuse_prob_convention(
+            model_id, contract_id, f"basis {basis!r} is not registered for this label", declared
+        )
         return unknown
     if convention is ProbConvention.P_YES and "forecast_prob" not in meta:
         # predicted_prob fell back to model_prob, the TRADED-side confidence; a p_yes

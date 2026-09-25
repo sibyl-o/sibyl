@@ -98,7 +98,12 @@ def _row(sig: Signal) -> dict[str, Any]:
     return db.rows[0]
 
 
-def _declared(convention: str, basis: Any = "writer:test", **extra: Any) -> dict[str, Any]:
+#: Registered bases (the writer refuses any other): see ``prob_convention.KNOWN_BASES``.
+P_YES_BASIS = "writer:directional/weather.partition_cell_mass"
+NOT_PROB_BASIS = "writer:equities_slate/rank_only_nan"
+
+
+def _declared(convention: str, basis: Any = P_YES_BASIS, **extra: Any) -> dict[str, Any]:
     return {"prob_convention": convention, "prob_convention_basis": basis, **extra}
 
 
@@ -126,10 +131,10 @@ def test_an_empty_signal_is_unknown():
 
 
 def test_a_declared_p_yes_lands_with_its_basis():
-    meta = _declared("p_yes", "writer:directional/x", forecast_prob=0.30)
+    meta = _declared("p_yes", P_YES_BASIS, forecast_prob=0.30)
     row = _row(_signal(metadata=meta))
     assert row.get("prob_convention") == "p_yes", row
-    assert row.get("prob_convention_basis") == "writer:directional/x", row
+    assert row.get("prob_convention_basis") == P_YES_BASIS, row
     assert row["predicted_prob"] == pytest.approx(0.30)
 
 
@@ -180,11 +185,11 @@ def test_undeclared_is_not_a_refusal(monkeypatch):
     assert _refusals() == 0
 
 
-@pytest.mark.parametrize("convention", ["not_probability", "not_p_yes"])
-def test_the_other_proven_labels_need_no_forecast_prob(convention):
-    row = _row(_signal(side=Side.YES, model_prob=float("nan"), metadata=_declared(convention)))
-    assert row.get("prob_convention") == convention, row
-    assert row.get("prob_convention_basis") == "writer:test", row
+def test_not_probability_needs_no_forecast_prob():
+    meta = _declared("not_probability", NOT_PROB_BASIS)
+    row = _row(_signal(side=Side.YES, model_prob=float("nan"), metadata=meta))
+    assert row.get("prob_convention") == "not_probability", row
+    assert row.get("prob_convention_basis") == NOT_PROB_BASIS, row
 
 
 @pytest.mark.parametrize(
@@ -315,7 +320,7 @@ async def test_an_exit_declares_nothing_in_pr1():
 # ── Through the REAL trader writer to the INSERT ──────────────────────────────────────
 
 
-def _trader(db: _Db, *, model_id: str) -> Any:
+def _trader(db: _Db, *, model_id: str, ledger_domain: str = "") -> Any:
     from sibyl.execution.live_trader import LiveTrader
 
     lt = LiveTrader.__new__(LiveTrader)
@@ -323,7 +328,9 @@ def _trader(db: _Db, *, model_id: str) -> Any:
         tournament_model_id=model_id,
         production_model_id="",
         tournament_variant="",
-        ledger_domain="",
+        # A single-domain book's process domain: how an EXIT signal (domain '') is
+        # attributed (`_process_ledger_domain`).
+        ledger_domain=ledger_domain,
     )
     lt._alpha_model_cache = {model_id: (2, f"models/{model_id}")}
     lt._cycle_signals = [{"regime": 1}]
@@ -384,3 +391,197 @@ def test_the_equities_slate_declares_not_probability():
         assert math.isnan(row["predicted_prob"])  # unchanged: the rank-only sentinel
         assert row.get("prob_convention") == "not_probability", row
         assert row.get("prob_convention_basis") == "writer:equities_slate/rank_only_nan", row
+
+
+# ── Round 2 (#2330 panel): the registry of known bases ────────────────────────────────
+#
+# A non-blank attestation name used to become p_yes whatever it was. The column's purpose
+# is fail-closed, so the writer now accepts a non-default label only with a REGISTERED
+# basis, and only the ONE label that basis may carry.
+
+
+async def test_an_unregistered_attestation_is_refused_at_the_writer(monkeypatch):
+    monkeypatch.setattr(ael, "PROB_CONVENTION_REFUSALS", 0, raising=False)
+    sig = await _one_signal(_registry(_out(0.30, attested_by="weather.made_up_path")))
+    db = _Db()
+    assert _trader(db, model_id="weather_v2")._record_alpha_prediction(sig) is not None
+    (row,) = db.rows
+    assert row.get("prob_convention") == "unknown", row
+    assert row.get("prob_convention_basis") is None, row
+    assert _refusals() == 1
+
+
+async def test_a_padded_known_attestation_lands_with_the_stripped_basis():
+    sig = await _one_signal(_registry(_out(0.30, attested_by=f"  {WEATHER_ATTESTATION}\t")))
+    db = _Db()
+    assert _trader(db, model_id="weather_v2")._record_alpha_prediction(sig) is not None
+    (row,) = db.rows
+    assert row.get("prob_convention") == "p_yes", row
+    assert row.get("prob_convention_basis") == f"writer:directional/{WEATHER_ATTESTATION}", row
+
+
+@pytest.mark.parametrize(
+    ("convention", "basis"),
+    [
+        ("not_probability", P_YES_BASIS),  # a p_yes basis cannot vouch for another label
+        ("p_yes", NOT_PROB_BASIS),  # and the rank-only basis cannot vouch for p_yes
+        ("not_p_yes", P_YES_BASIS),  # no WRITER basis exists for not_p_yes (backfill only)
+        ("p_yes", "writer:directional/nfl.spread"),  # well-formed, unregistered
+        ("p_yes", f" {P_YES_BASIS}"),  # the registry is exact: no padding at the writer
+    ],
+)
+def test_a_basis_carries_only_its_own_registered_label(monkeypatch, convention, basis):
+    monkeypatch.setattr(ael, "PROB_CONVENTION_REFUSALS", 0, raising=False)
+    row = _row(_signal(metadata=_declared(convention, basis, forecast_prob=0.3)))
+    assert row.get("prob_convention") == "unknown", row
+    assert row.get("prob_convention_basis") is None, row
+    assert _refusals() == 1
+
+
+def test_every_registered_basis_names_a_real_label():
+    from sibyl.learning.prob_convention import KNOWN_BASES, ProbConvention
+
+    assert KNOWN_BASES, "an empty registry would refuse every declaration"
+    for basis, convention in KNOWN_BASES.items():
+        assert isinstance(convention, ProbConvention) and convention is not ProbConvention.UNKNOWN
+        assert basis == basis.strip() and basis.startswith("writer:"), basis
+
+
+# ── Round 2: "labels only" is EXACT, not approximate ──────────────────────────────────
+
+_LABEL_KEYS = ("prob_convention", "prob_convention_basis")
+
+
+def _bits(v: Any) -> Any:
+    """Floats compared by their IEEE-754 bytes (NaN included); everything else by value."""
+    import struct
+
+    return ("f64", struct.pack(">d", v)) if isinstance(v, float) else v
+
+
+def _unlabelled(sig: Signal) -> Signal:
+    import copy
+
+    twin = copy.deepcopy(sig)
+    for k in _LABEL_KEYS:
+        twin.metadata.pop(k, None)
+    return twin
+
+
+def _assert_rows_differ_only_in_the_label(a: dict[str, Any], b: dict[str, Any]) -> None:
+    assert a.keys() == b.keys()
+    for k in a:
+        if k in _LABEL_KEYS:
+            continue
+        assert _bits(a[k]) == _bits(b[k]), (k, a[k], b[k])
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        _declared("p_yes", forecast_prob=0.3),
+        _declared("p_yes", forecast_prob=0.0),
+        _declared("p_yes", forecast_prob=1.0),
+        _declared("p_yes"),  # refused: no forecast_prob
+        _declared("not_probability", NOT_PROB_BASIS),
+        _declared("bogus", forecast_prob=0.3),
+    ],
+)
+def test_the_label_is_the_only_difference_in_the_row(meta):
+    """Record the same signal with and without its declaration: every column except the
+    two label columns must be bit-identical. A value change keyed on the label (the
+    surviving `predicted_prob += 1e-12 when p_yes`) cannot pass this."""
+    sig = _signal(metadata=meta)
+    _assert_rows_differ_only_in_the_label(_row(sig), _row(_unlabelled(sig)))
+
+
+async def test_the_directional_entry_and_exit_values_are_bit_identical_to_the_rule():
+    """The recorded value is today's rule, to the bit: forecast_prob on an entry (pre-flip),
+    model_prob (raw P(YES)) on an exit."""
+    import struct
+
+    entry = await _one_signal(_registry(_out(0.3)))
+    held = Position(contract_id=WX, side=Side.YES, quantity=10, avg_entry_cents=50)
+    exit_ = await _one_signal(_registry(_out(0.45)), positions=[held])
+    assert exit_.metadata.get("exit") is True and not exit_.domain  # resolved by the book
+    for sig, expected in ((entry, entry.metadata["forecast_prob"]), (exit_, exit_.model_prob)):
+        db = _Db()
+        trader = _trader(db, model_id="weather_v2", ledger_domain="weather")
+        assert trader._record_alpha_prediction(sig) is not None
+        (row,) = db.rows
+        assert struct.pack(">d", row["predicted_prob"]) == struct.pack(">d", expected), sig.metadata
+
+
+async def test_an_attested_signal_is_the_unattested_signal_plus_the_label():
+    """At the producer: the attestation adds the two label keys and changes nothing else on
+    the Signal (value, side, price, edge, size, every other metadata key)."""
+    a = await _one_signal(_registry(_out(0.30)))
+    u = await _one_signal(_registry(_out(0.30, attested_by=None)))
+    for field in ("side", "quantity", "price_cents", "edge_cents", "strategy", "domain"):
+        assert getattr(a, field) == getattr(u, field), field
+    assert _bits(a.model_prob) == _bits(u.model_prob)
+    stripped = {k: v for k, v in a.metadata.items() if k not in _LABEL_KEYS}
+    assert stripped.keys() == u.metadata.keys()
+    for k in stripped:
+        assert _bits(stripped[k]) == _bits(u.metadata[k]), k
+
+
+async def test_the_validator_snapshot_ignores_the_label():
+    from sibyl.trading.validator_outcome_ledger import _signal_snapshot
+
+    sig = await _one_signal(_registry(_out(0.30)))
+    assert "prob_convention" in sig.metadata
+    a, b = _signal_snapshot(sig), _signal_snapshot(_unlabelled(sig))
+    assert a.keys() == b.keys()
+    for k in a:
+        assert _bits(a[k]) == _bits(b[k]), k
+
+
+def test_the_equities_nan_is_the_rank_only_sentinel_to_the_bit():
+    import struct
+
+    from sibyl.execution.equities_slate_ledger import (
+        RANK_ONLY_PREDICTED_PROB,
+        EquitiesSlateLedger,
+        SlateName,
+    )
+
+    db = _Db()
+    EquitiesSlateLedger(ledger=AlphaEventLedger(db=db)).record_slate(
+        [SlateName(ticker="AAPL", rank=1, score=2.5)],
+        model_id="equities_v7",
+        model_version=7,
+        as_of=datetime(2026, 8, 5, 14, 0, tzinfo=UTC),
+        horizon_bucket="90d",
+    )
+    (row,) = db.rows
+    assert struct.pack(">d", row["predicted_prob"]) == struct.pack(">d", RANK_ONLY_PREDICTED_PROB)
+
+
+# ── Round 2: P(YES) = 0.0 is a probability, not a missing one ─────────────────────────
+
+
+def test_a_p_yes_of_zero_is_labelled_p_yes():
+    """`"forecast_prob" in meta`, never truthiness: a confident 'will not happen' is the
+    most informative forecast there is (the survivor `not meta.get("forecast_prob")`)."""
+    import struct
+
+    row = _row(_signal(metadata=_declared("p_yes", forecast_prob=0.0)))
+    assert row.get("prob_convention") == "p_yes", row
+    assert struct.pack(">d", row["predicted_prob"]) == struct.pack(">d", 0.0)
+
+
+@pytest.mark.parametrize(
+    "attestation",
+    # The names the domain models emit, pinned at the model by
+    # tests/unit/domains/{weather/test_model_cell_probability,nfl/test_model}.py. This is
+    # the other half of the chain: the ledger ACCEPTS exactly those names' bases.
+    ["weather.partition_cell_mass", "nfl.moneyline_ticker_team"],
+)
+def test_each_traced_attestation_is_accepted_by_the_writer(attestation):
+    from sibyl.learning.prob_convention import directional_basis
+
+    basis = directional_basis(attestation)
+    row = _row(_signal(metadata=_declared("p_yes", basis, forecast_prob=0.4)))
+    assert row.get("prob_convention") == "p_yes", row
+    assert row.get("prob_convention_basis") == basis, row

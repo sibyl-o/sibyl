@@ -68,6 +68,7 @@ from sibyl.learning.alpha_event_ledger import (
 from sibyl.learning.alpha_event_ledger import (
     OPEN_FORECAST_DEFAULT_LIMIT as _OPEN_FORECAST_DEFAULT_LIMIT,
 )
+from sibyl.learning.prob_convention import WEATHER_BASELINE_BASIS
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 from sibyl.markets.base import MarketClient, MarketData, MarketError, Order, OrderBook
 from sibyl.monitoring.alert_manager import AlertManager
@@ -290,10 +291,6 @@ def nfl_db_team_code(ticker_code: str) -> str:
 # concept). Fail-CLOSED within the set: an unresolvable start time skips + counts,
 # rather than silently re-admitting the bug.
 _GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
-
-#: prob_convention basis for the weather observation cohort (migration 071); see the
-#: `build_observation_signals` call in `_record_weather_baseline_observations`.
-_WX_BASELINE_PROB_BASIS = "writer:weather_baseline/cell_memo"
 
 # ADR-023 P1b: unknown-price placeholder for a crypto full-ladder record-only row.
 # The end-of-cycle single-writer pass has no per-bracket market data in scope (the
@@ -6662,7 +6659,7 @@ class LiveTrader:
                 # only after computing a PLACED cell's mass, the event the contract
                 # settles on. The observations never pass through `predict_full`'s output,
                 # so the model's own attestation cannot reach them.
-                prob_convention_basis=_WX_BASELINE_PROB_BASIS,
+                prob_convention_basis=WEATHER_BASELINE_BASIS,
             )
             signals.extend(built)
             for name, count in part.items():

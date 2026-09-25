@@ -119,7 +119,7 @@ from zoneinfo import ZoneInfo
 import structlog
 
 from sibyl.learning.alpha_event_ledger import MARKET_PRICE_UNKNOWN_KEY, mint_signal_provenance
-from sibyl.learning.prob_convention import ProbConvention, declare
+from sibyl.learning.prob_convention import EQUITIES_RANK_ONLY_BASIS, ProbConvention, declare
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sibyl.markets.base import Side
@@ -414,11 +414,7 @@ class EquitiesSlateLedger:
                 # prob_convention (migration 071): predicted_prob is the rank-only NaN
                 # sentinel, a probability of nothing. Declared, so no scorer can read it
                 # as a binary forecast.
-                declare(
-                    metadata,
-                    ProbConvention.NOT_PROBABILITY,
-                    "writer:equities_slate/rank_only_nan",
-                )
+                declare(metadata, ProbConvention.NOT_PROBABILITY, EQUITIES_RANK_ONLY_BASIS)
                 if name.score is not None and math.isfinite(float(name.score)):
                     metadata["model_score"] = float(name.score)
 

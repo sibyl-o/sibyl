@@ -45,7 +45,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sibyl.execution.trade_executor import CostModel
-from sibyl.learning.prob_convention import ProbConvention, attestation_of, declare
+from sibyl.learning.prob_convention import (
+    ProbConvention,
+    attestation_of,
+    declare,
+    directional_basis,
+)
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.regime_tactics import RegimeExecutionTactics, RegimeTacticsConfig
 from sibyl.trading.signal import Signal
@@ -1399,7 +1404,7 @@ class DirectionalStrategy(TradingStrategy):
         # they carry no forecast_prob and stay undeclared (PR-1 changes labels only).
         attested_by = attestation_of(prediction.full_output)
         if attested_by is not None:
-            declare(signal_metadata, ProbConvention.P_YES, f"writer:directional/{attested_by}")
+            declare(signal_metadata, ProbConvention.P_YES, directional_basis(attested_by))
         signal = Signal(
             contract_id=contract_id,
             side=side,

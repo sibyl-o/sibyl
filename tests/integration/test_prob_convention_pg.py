@@ -101,6 +101,15 @@ def test_the_check_refuses_a_non_default_label_without_provenance(db, model_id, 
         _insert(db, model_id, prob_convention=value)
 
 
+@pytest.mark.parametrize("value", ["p_yes", "not_probability"])
+@pytest.mark.parametrize("basis", ["", "   ", "\t", " \n\r\t "])
+def test_the_check_refuses_a_blank_basis(db, model_id, value, basis):
+    """#2330 round 1: `basis IS NOT NULL` alone admitted '' and whitespace, a non-default
+    label with an empty reason."""
+    with pytest.raises(Exception, match="ael_prob_convention_basis_required"):
+        _insert(db, model_id, prob_convention=value, prob_convention_basis=basis)
+
+
 def test_unknown_with_or_without_a_basis_is_accepted(db, model_id):
     assert _label(db, _insert(db, model_id, prob_convention="unknown")) == ("unknown", None)
     pid = _insert(db, model_id, prob_convention="unknown", prob_convention_basis="writer:x")

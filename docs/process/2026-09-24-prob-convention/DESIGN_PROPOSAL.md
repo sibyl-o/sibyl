@@ -25,8 +25,12 @@ Two columns and two CHECKs:
 - `prob_convention TEXT NOT NULL DEFAULT 'unknown'`
 - `prob_convention_basis TEXT`
 - `ael_prob_convention_valid`: `prob_convention IN ('p_yes','unknown','not_p_yes','not_probability')`
-- `ael_prob_convention_basis_required`: `prob_convention = 'unknown' OR prob_convention_basis IS NOT NULL`.
-  No non-default label exists without provenance (tau's ruling (b)).
+- `ael_prob_convention_basis_required`: `prob_convention = 'unknown' OR (prob_convention_basis IS NOT NULL AND
+  prob_convention_basis ~ '[^[:space:]]')`. No non-default label exists without a non-blank reason (tau's ruling
+  (b), tightened in #2330 round 1).
+  - `IS NOT NULL` alone admitted `''` and whitespace.
+  - The regex is used rather than `btrim(...) <> ''` because `btrim(text)` trims only SPACES: a tab basis passed it
+    (measured on a dev DB).
 
 Why a column:
 
@@ -66,6 +70,17 @@ Measured on the dev copy `sibyl_gmk` (1,903,964 rows, 833 MB, Mac M4), inside `B
 | ADD COLUMN × 2 | 5.3 ms (table size unchanged: 833 MB, so no rewrite) |
 | ADD CONSTRAINT NOT VALID × 2 | 5.8 ms + 1.1 ms |
 | VALIDATE × 2 | 2.53 s + 0.97 s |
+
+Re-measured with the round-2 CHECK (the whitespace-class regex) on the same copy (`time_validate_r2.out`):
+
+| step | time |
+|---|---|
+| ADD COLUMN × 2 | 4.5 ms |
+| ADD CONSTRAINT NOT VALID × 2 | 1.3 ms + 0.5 ms |
+| VALIDATE × 2 | 2.37 s + 0.78 s |
+
+VALIDATE now runs under its own session `lock_timeout = '3s'`, reset in a `finally`, because `SET LOCAL` died with the
+committed transaction (#2330 round 1).
 
 On `sibyl_gmk_test` the migration ran end to end:
 
@@ -127,9 +142,9 @@ drops `predicted_at >= 10:00-local` (`weather_fitness.py:307-311`).
 | declaration | recorded label | counted as a refusal? |
 |---|---|---|
 | none | `('unknown', None)` | no: the normal fail-closed case |
-| `'unknown'` | `('unknown', None)` | no |
+| `'unknown'`, **even with a basis** | `('unknown', None)`: the basis is dropped | no |
 | a value outside the vocabulary (including a non-`str`, `'P_YES'`, `'p_side'`) | `unknown` | yes |
-| a non-default value without a non-blank `str` basis | `unknown` | yes. The DB CHECK would otherwise refuse the INSERT and lose the row. |
+| a non-default value whose basis is not in `KNOWN_BASES`, or is registered for a DIFFERENT label (#2330 round 1) | `unknown` | yes. This covers blank or non-`str` bases, untraced attestation names, and a basis vouching for another label. The DB CHECK would otherwise refuse a blank basis and lose the row. |
 | `'p_yes'` without `forecast_prob` | `unknown` | yes. The ledger would have recorded `model_prob`, the traded-side confidence, which the label would misdescribe. |
 | a well-formed declaration | the declaration and its basis | no |
 
@@ -141,9 +156,18 @@ drops `predicted_at >= 10:00-local` (`weather_fitness.py:307-311`).
 ## 4. Producers: declare `p_yes` only where the table proves it at HEAD
 
 The declaration is `sibyl.learning.prob_convention.declare(metadata, convention, basis)`. A domain model attests by
-setting `yes_prob_attested_by` in its `predict_full()` output to the NAME of the traced path, and that name becomes
-the basis. Only a non-blank `str` counts: `True` and `1` are refused, because an attestation that cannot say which
-path it came from cannot become a basis.
+setting `yes_prob_attested_by` in its `predict_full()` output to the NAME of the traced path; the stripped name
+becomes the basis `writer:directional/<name>`. Only a non-blank `str` counts: `True` and `1` are refused, because an
+attestation that cannot say which path it came from cannot become a basis.
+
+**The registry** (`KNOWN_ATTESTATIONS`, `KNOWN_BASES` in `prob_convention.py`, #2330 round 1) is what makes a name a
+label.
+- Only `weather.partition_cell_mass` and `nfl.moneyline_ticker_team` are known attestations.
+- `KNOWN_BASES` maps each of the four writer bases to the ONE label it may carry.
+- An unknown name, or a basis vouching for another label, is refused at the writer: `unknown`, plus
+  `PROB_CONVENTION_REFUSALS` and a WARNING. It is refused loudly there, never dropped silently at the producer.
+- The producers import their basis strings from the registry, so a producer and the registry cannot drift.
+- No writer basis carries `not_p_yes`; that label is historic-backfill only.
 
 | producer | declaration |
 |---|---|
@@ -192,9 +216,16 @@ mis-conversion.
 
 - `restart_stale_daemons.sh:93` refuses to auto-restart when `migrations/` changed, and `deploy-local.sh` runs
   `alembic upgrade heads` before restarting.
-- **New code on the old schema loses rows.** The INSERT names a column that does not exist, and the ledger fails
-  soft, returning `None` with a WARNING. This is demonstrated on the dev DB: the pre-existing real-PG ledger tests
-  fail with `UndefinedColumn: prob_convention` against `sibyl_gmk` at 069.
+- **The loss window, exactly.** Any ledger writer that imports post-071 code BEFORE 071 is applied loses its
+  INSERTs: `UndefinedColumn`, then fail-soft `None` and a WARNING. The row is lost, the process is not. The writers:
+  - the weather, nfl, economics, mlb, nhl and crypto trader daemons, if they restart in the window (`Restart=always`,
+    or an operator restart);
+  - `sibyl-festina-run` if its Tuesday timer fires in the window.
+
+  Demonstrated on the dev DB: the pre-existing real-PG ledger tests fail with `UndefinedColumn: prob_convention`
+  against `sibyl_gmk` at 069. **Procedure: run `deploy-local.sh` immediately after the pull.**
+- **Downgrade has the same hazard in reverse.** Post-071 code still running after `downgrade 070` names dropped
+  columns in every INSERT and loses every row. Stop or revert the writers first.
 - The residual window is a TIMER-driven writer, or a daemon that restarts on its own, between the pull and
   `deploy-local.sh`. The weekly equities slate (`sibyl-festina-run`, Tuesdays) is the one TIMER-driven ledger INSERT
   writer. The other timer units that launch `sibyl run` (`sibyl-paper-equities-*`, `sibyl-paper-futures`) are
