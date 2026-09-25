@@ -462,6 +462,46 @@ def _insufficient(
     )
 
 
+def _no_live_gate_reason(domain: str) -> str:
+    return (
+        f"INSUFFICIENT: domain {domain!r} has no live gate — no live-settled paired "
+        f"comparison exists to confirm a promotion (live-gated domains: "
+        f"{', '.join(sorted(LIVE_GATE_DOMAINS))})"
+    )
+
+
+def deferred_domain_confirmation(
+    *,
+    domain: str,
+    challenger_id: str,
+    challenger_version: int,
+    config: LiveGateConfig | None = None,
+) -> LiveConfirmation:
+    """The Layer-1 verdict for a domain outside :data:`LIVE_GATE_DOMAINS`.
+
+    ``DEFERRED_DOMAIN`` — insufficient, never a pass. Built without a database:
+    a domain with no live gate has nothing to read, so the verdict cannot fail
+    to compute and cannot degrade to ``None``. Callers that previously skipped
+    the live gate for such a domain (returning ``None``, which
+    :func:`live_gate_outcome` treats as a no-op) use this instead, so that under
+    ``mandatory`` the absence of a live gate HOLDS rather than letting the
+    canary promote alone (operator decision 2026-09-24, option A).
+    """
+    d = (domain or "").lower()
+    return _insufficient(
+        domain=d,
+        challenger_id=challenger_id,
+        challenger_version=challenger_version,
+        incumbent_id=None,
+        incumbent_version=None,
+        metric_kind=metric_kind_for_domain(d),
+        config=config or LiveGateConfig(),
+        verdict=DEFERRED_DOMAIN,
+        reason=_no_live_gate_reason(d),
+        pre_registered=False,
+    )
+
+
 def decide_live_confirmation(
     pc: PairedComparison,
     config: LiveGateConfig,
@@ -779,10 +819,7 @@ def live_confirmation(
             metric_kind=prereg.metric_kind,
             config=gate_cfg,
             verdict=DEFERRED_DOMAIN,
-            reason=(
-                f"INSUFFICIENT: paired live comparison for domain {d!r} is deferred "
-                "(implemented domains: equities, crypto)"
-            ),
+            reason=_no_live_gate_reason(d),
             pre_registered=True,
         )
 
@@ -1110,8 +1147,11 @@ def live_gate_outcome(
     * ``mandatory`` — a hard AND: a Layer-0 promotion is BLOCKED unless Layer 1 passed.
       It can only ever turn a True into a False (it can never cause a promotion).
 
-    ``lc is None`` (no live gate available — e.g. JSON registry, deferred domain
-    before pre-reg) leaves ``base_promote`` untouched with no annotation.
+    ``lc is None`` leaves ``base_promote`` untouched with no annotation. It means
+    the verdict could not be computed (e.g. a JSON registry, a DB error) — a
+    domain with NO live gate is not ``None`` but :func:`deferred_domain_confirmation`
+    (not passed). A caller running ``mandatory`` must therefore fail closed on
+    ``None`` itself (``retrain_loop.canary_check`` does).
     """
     if lc is None:
         return base_promote, ""
@@ -1139,6 +1179,7 @@ __all__ = [
     "LiveGateConfig",
     "PreRegistration",
     "decide_live_confirmation",
+    "deferred_domain_confirmation",
     "live_confirmation",
     "live_gate_outcome",
     "metric_kind_for_domain",

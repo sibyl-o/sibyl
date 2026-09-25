@@ -1,0 +1,450 @@
+"""Under ``live_gate_mode = "mandatory"``, no live verdict means no promote — for
+EVERY domain (operator decision 2026-09-24, option A).
+
+The hole this closes: a domain configured ``mandatory`` but outside
+``LIVE_GATE_DOMAINS`` (weather: it inherits ``[defaults] live_gate_mode =
+"mandatory"``) promoted shadow → production on the canary metric alone.
+``_compute_live_confirmation`` returned ``None`` for it, ``live_gate_outcome``
+treats ``None`` as a no-op, and the mandatory fail-closed guard covered only
+``LIVE_GATE_DOMAINS``. Two siblings of the same class — an empty production
+slot filled with no comparison and no live verdict — sat in ``canary_check``
+and ``run_once``.
+
+These drive ``canary_check`` (what ``sibyl-autopilot-canary.timer`` runs, via
+``sibyl autopilot canary --all``) and ``run_once`` (``sibyl autopilot retrain
+--all``), not the helpers alone. Each non-control test fails on the pre-fix code.
+"""
+
+from __future__ import annotations
+
+import logging
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from sibyl.autopilot.live_confirmation import (
+    DEFERRED_DOMAIN,
+    LIVE_GATE_DOMAINS,
+    PASS_NON_INFERIORITY,
+    LiveConfirmation,
+)
+from sibyl.autopilot.retrain_loop import (
+    AutopilotConfig,
+    _compute_live_confirmation,
+    canary_check,
+    run_once,
+)
+from sibyl.models.registry import ModelEntry, ModelRegistry
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def registry(tmp_path: Path) -> ModelRegistry:
+    return ModelRegistry(path=tmp_path / "registry.json", backend="json")
+
+
+@pytest.fixture(autouse=True)
+def _admit_offline_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """run_once runs the crypto offline gate before any promotion; these tests
+    exercise the promotion decision, so admit (as test_retrain_loop.py does)."""
+    from sibyl.domains.crypto.offline_gate import OfflineGateVerdict
+
+    monkeypatch.setattr(
+        "sibyl.autopilot.retrain_loop.evaluate_crypto_offline_gate",
+        lambda model_dir: OfflineGateVerdict(True, "test:admit", 4, 0.05, 0.03),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _audit_writes_stay_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[Path]:
+    """No test here may write the REAL audit trail (#2328: the relative default
+    ``data/audit_trail.jsonl`` put test decisions into production's trail).
+    Every canary_check / run_once call passes ``_cfg(tmp_path, ...)``; this makes
+    that a checked invariant rather than a convention — any audit write that
+    lands outside ``tmp_path`` fails the test that made it."""
+    import sibyl.autopilot.retrain_loop as rl
+
+    real = rl._append_audit
+    written: list[Path] = []
+
+    def guarded(path, event):  # noqa: ANN001, ANN202
+        p = Path(path).resolve()
+        assert tmp_path.resolve() in p.parents, f"audit write outside tmp_path: {p}"
+        written.append(p)
+        return real(path, event)
+
+    monkeypatch.setattr(rl, "_append_audit", guarded)
+    return written
+
+
+def test_the_audit_guard_fires_on_a_write_outside_tmp() -> None:
+    """The guard is live, not decorative: a default-config write trips it."""
+    import sibyl.autopilot.retrain_loop as rl
+
+    with pytest.raises(AssertionError, match="audit write outside tmp_path"):
+        rl._append_audit(rl._DEFAULT_AUDIT_PATH, {"event": "must_not_land"})
+
+
+def _entry(
+    model_id: str, domain: str, version: int, root: Path, *, status: str, age_weeks: float = 0.0
+) -> ModelEntry:
+    ts = (datetime.now(UTC) - timedelta(weeks=age_weeks)).isoformat()
+    path = root / model_id
+    path.mkdir(parents=True, exist_ok=True)
+    return ModelEntry(
+        model_id=model_id,
+        domain=domain,
+        version=version,
+        path=str(path),
+        status=status,
+        trained_at=ts,
+        registered_at=ts,
+        n_features=10,
+        metrics={},
+    )
+
+
+class _Spy:
+    """Records every registry.promote call while still performing it."""
+
+    def __init__(self, registry: ModelRegistry) -> None:
+        self.calls: list[tuple[str, str]] = []
+        real = registry.promote
+
+        def promote(model_id: str, to_status: str = "production", *a, **kw):  # noqa: ANN002, ANN003
+            self.calls.append((model_id, to_status))
+            return real(model_id, to_status, *a, **kw)
+
+        registry.promote = promote  # type: ignore[method-assign]
+
+    def to(self, status: str) -> list[str]:
+        return [m for m, s in self.calls if s == status]
+
+
+def _cfg(tmp_path: Path, mode: str) -> AutopilotConfig:
+    return AutopilotConfig(
+        min_shadow_weeks=3,
+        canary_metric="ic",
+        audit_path=str(tmp_path / "audit.jsonl"),
+        live_gate_mode=mode,
+    )
+
+
+def _beats(shadow_id: str):  # noqa: ANN202
+    """Canary metric lookup where the shadow beats production (Layer 0 passes)."""
+    return lambda domain, model_id, metric: 0.12 if model_id == shadow_id else 0.10
+
+
+class _RecordingLiveFn:
+    """A live_confirmation_fn that would PASS — and records whether it ran."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, **kw) -> LiveConfirmation:  # noqa: ANN003
+        self.calls += 1
+        return LiveConfirmation(
+            domain=kw["domain"],
+            challenger_id=kw["challenger_id"],
+            challenger_version=kw["challenger_version"],
+            incumbent_id=None,
+            incumbent_version=None,
+            metric_kind="rank_ic",
+            verdict=PASS_NON_INFERIORITY,
+            stage="non_inferiority",
+            passed=True,
+            pre_registered=True,
+            n_matched=20,
+            n_dropped_universe_mismatch=0,
+            mismatch_frac=0.0,
+            mean_delta=0.01,
+            delta_ci_low=0.001,
+            delta_ci_high=0.02,
+            low_sample=False,
+            min_n=12,
+            superiority_n=26,
+            reason="stub pass",
+        )
+
+
+def _weather_with_prod_and(registry: ModelRegistry, root: Path, *, tier: str) -> None:
+    registry.register(_entry("weather_v2", "weather", 2, root, status="production"))
+    registry.register(_entry("weather_v3", "weather", 3, root, status=tier, age_weeks=5))
+
+
+# ---------------------------------------------------------------------------
+# (1) the hole: a non-gated domain under mandatory
+# ---------------------------------------------------------------------------
+
+
+def test_weather_is_not_live_gated() -> None:
+    """The premise every test below rests on."""
+    assert "weather" not in LIVE_GATE_DOMAINS
+
+
+def test_weather_mandatory_canary_winner_holds_without_a_live_gate(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    _weather_with_prod_and(registry, tmp_path, tier="shadow_production")
+    spy = _Spy(registry)
+    live_fn = _RecordingLiveFn()
+
+    result = canary_check(
+        "weather",
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        metric_lookup=_beats("weather_v3"),
+        live_confirmation_fn=live_fn,
+    )
+
+    assert result["decision"] == "hold", result
+    assert spy.to("production") == [] and spy.to("paper_active") == []
+    assert registry.get_production("weather").model_id == "weather_v2"
+    # The HOLD says WHY: the domain has no live gate — not "no pre-registration".
+    assert "LIVE-GATE BLOCK (mandatory)" in result["reason"]
+    assert "no live gate" in result["reason"]
+    assert result["live_confirmation"]["verdict"] == DEFERRED_DOMAIN
+    assert result["live_confirmation"]["passed"] is False
+    assert result["live_gate_mode"] == "mandatory"
+    # A non-gated domain's verdict is the deferral itself; the injected live
+    # function (a would-PASS stub) is never consulted for it.
+    assert live_fn.calls == 0
+
+
+def test_control_weather_advisory_still_promotes_on_the_canary(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """CONTROL (passes before and after): advisory never blocks."""
+    _weather_with_prod_and(registry, tmp_path, tier="shadow_production")
+    spy = _Spy(registry)
+
+    result = canary_check(
+        "weather",
+        _cfg(tmp_path, "advisory"),
+        registry,
+        metric_lookup=_beats("weather_v3"),
+    )
+
+    assert result["decision"] == "promoted", result
+    assert spy.to("production") == ["weather_v3"]
+    assert registry.get_production("weather").model_id == "weather_v3"
+
+
+def test_control_weather_mandatory_canary_loser_still_holds(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """CONTROL: a shadow that loses the canary holds in either version."""
+    _weather_with_prod_and(registry, tmp_path, tier="shadow_production")
+    result = canary_check(
+        "weather",
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        metric_lookup=lambda d, m, c: 0.05 if m == "weather_v3" else 0.10,
+    )
+    assert result["decision"] == "hold"
+    assert registry.get_production("weather").model_id == "weather_v2"
+
+
+@pytest.mark.parametrize("mode", ["mandatory", "advisory"])
+def test_the_non_gated_verdict_is_a_deferral_never_none(
+    registry: ModelRegistry, tmp_path: Path, mode: str
+) -> None:
+    """``None`` now means only "a gated domain's verdict could not be computed"."""
+    entry = _entry("weather_v3", "weather", 3, tmp_path, status="shadow_production")
+    cfg = _cfg(tmp_path, mode)
+    for domain in ("weather", "WEATHER"):
+        lc = _compute_live_confirmation(
+            registry, None, domain, entry, cfg.for_domain("weather"), _RecordingLiveFn()
+        )
+        assert lc is not None
+        assert lc.verdict == DEFERRED_DOMAIN and lc.passed is False
+        assert lc.domain == "weather"
+        assert "no live gate" in lc.reason
+
+
+# ---------------------------------------------------------------------------
+# (3) keep pinned: a GATED domain whose verdict cannot be computed
+# ---------------------------------------------------------------------------
+
+
+def test_equities_mandatory_with_no_computable_verdict_holds(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    registry.register(_entry("eq_v7", "equities", 7, tmp_path, status="production"))
+    registry.register(
+        _entry("eq_v8", "equities", 8, tmp_path, status="shadow_production", age_weeks=5)
+    )
+    result = canary_check(
+        "equities",
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        metric_lookup=_beats("eq_v8"),
+        live_confirmation_fn=lambda **kw: None,
+    )
+    assert result["decision"] == "hold"
+    assert "could not be computed" in result["reason"]
+    assert registry.get_production("equities").model_id == "eq_v7"
+
+
+# ---------------------------------------------------------------------------
+# (4) the paper_active / precomputed_lc path cannot advance a non-gated domain
+# ---------------------------------------------------------------------------
+
+
+def test_weather_paper_active_does_not_graduate_under_mandatory(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """A paper_active weather model (placed by hand — nothing automatic puts it
+    there) must not graduate on the canary alone; and DEFERRED is insufficient_*,
+    so it is not demoted either (a data gap is not degradation evidence)."""
+    _weather_with_prod_and(registry, tmp_path, tier="paper_active")
+    spy = _Spy(registry)
+
+    result = canary_check(
+        "weather",
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        metric_lookup=_beats("weather_v3"),
+    )
+
+    assert result["decision"] == "hold", result
+    assert result["source_tier"] == "paper_active"
+    assert spy.calls == []
+    assert registry.get("weather_v3").status == "paper_active"
+    assert registry.get_production("weather").model_id == "weather_v2"
+
+
+def test_weather_shadow_never_takes_edge_a_even_on_a_would_pass_stub(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """Edge A (shadow → paper_active) needs a PASSING verdict; a non-gated domain
+    has none, whatever an injected function would have said."""
+    _weather_with_prod_and(registry, tmp_path, tier="shadow_production")
+    spy = _Spy(registry)
+    result = canary_check(
+        "weather",
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        metric_lookup=_beats("weather_v3"),
+        live_confirmation_fn=_RecordingLiveFn(),
+    )
+    assert result["decision"] == "hold"
+    assert spy.to("paper_active") == [] and spy.to("production") == []
+
+
+# ---------------------------------------------------------------------------
+# H2 — canary_check: an EMPTY production slot under mandatory
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("domain", ["weather", "equities"])
+def test_mandatory_empty_production_slot_holds_in_the_canary(
+    registry: ModelRegistry, tmp_path: Path, domain: str
+) -> None:
+    """Gated or not: an empty slot is filled by an operator, not by the canary
+    with no comparison and no live verdict."""
+    registry.register(
+        _entry(f"{domain}_v3", domain, 3, tmp_path, status="shadow_production", age_weeks=5)
+    )
+    spy = _Spy(registry)
+
+    result = canary_check(
+        domain, _cfg(tmp_path, "mandatory"), registry, metric_lookup=lambda d, m, c: 0.12
+    )
+
+    assert result["decision"] == "hold", result
+    assert spy.calls == []
+    assert registry.get_production(domain) is None
+    assert "no production model" in result["reason"]
+    assert f"sibyl model promote {domain}_v3" in result["reason"]
+
+
+def test_control_advisory_empty_production_slot_is_still_filled_by_the_canary(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """CONTROL (passes before and after): advisory keeps the bootstrap fill."""
+    registry.register(_entry("mlb_v3", "mlb", 3, tmp_path, status="shadow_production", age_weeks=5))
+    result = canary_check(
+        "mlb", _cfg(tmp_path, "advisory"), registry, metric_lookup=lambda d, m, c: 0.12
+    )
+    assert result["decision"] == "promoted"
+    assert registry.get_production("mlb").model_id == "mlb_v3"
+
+
+def test_advisory_bootstrap_fill_in_the_canary_is_logged_as_a_warning(
+    registry: ModelRegistry, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    registry.register(_entry("mlb_v3", "mlb", 3, tmp_path, status="shadow_production", age_weeks=5))
+    with caplog.at_level(logging.WARNING, logger="sibyl.autopilot.retrain_loop"):
+        canary_check(
+            "mlb", _cfg(tmp_path, "advisory"), registry, metric_lookup=lambda d, m, c: 0.12
+        )
+    warned = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("no comparison and no live verdict" in r.getMessage() for r in warned), warned
+
+
+# ---------------------------------------------------------------------------
+# H3 — run_once: an EMPTY production slot under mandatory
+# ---------------------------------------------------------------------------
+
+
+def _trainer(registry: ModelRegistry, root: Path, model_id: str, domain: str):  # noqa: ANN202
+    def run(cmd, **kwargs):  # noqa: ANN001, ANN003
+        registry.register(_entry(model_id, domain, 99, root, status="experimental"))
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=f"{model_id} trained")
+
+    return run
+
+
+@pytest.mark.parametrize("domain", ["weather", "equities"])
+def test_mandatory_empty_production_slot_holds_in_run_once(
+    registry: ModelRegistry, tmp_path: Path, domain: str
+) -> None:
+    spy = _Spy(registry)
+    outcome = run_once(
+        domain,
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        train_runner=_trainer(registry, tmp_path, f"{domain}_v99", domain),
+        backtest_runner=lambda *_: {"ic": 0.1, "sharpe": 1.0, "hit_rate": 0.55},
+    )
+    assert outcome.decision == "no_production_held", outcome
+    assert spy.calls == []
+    assert registry.get_production(domain) is None
+    assert f"sibyl model promote {domain}_v99" in outcome.reason
+
+
+def test_control_advisory_run_once_still_fills_an_empty_production_slot(
+    registry: ModelRegistry, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """CONTROL: advisory keeps today's direct registration (and now warns)."""
+    with caplog.at_level(logging.WARNING, logger="sibyl.autopilot.retrain_loop"):
+        outcome = run_once(
+            "crypto",
+            _cfg(tmp_path, "advisory"),
+            registry,
+            train_runner=_trainer(registry, tmp_path, "crypto_v99", "crypto"),
+            backtest_runner=lambda *_: {"ic": 0.1, "sharpe": 1.0, "hit_rate": 0.55},
+        )
+    assert outcome.decision == "no_production"
+    assert registry.get_production("crypto").model_id == "crypto_v99"
+
+
+def test_advisory_run_once_bootstrap_fill_is_logged_as_a_warning(
+    registry: ModelRegistry, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="sibyl.autopilot.retrain_loop"):
+        run_once(
+            "crypto",
+            _cfg(tmp_path, "advisory"),
+            registry,
+            train_runner=_trainer(registry, tmp_path, "crypto_v99", "crypto"),
+            backtest_runner=lambda *_: {"ic": 0.1, "sharpe": 1.0, "hit_rate": 0.55},
+        )
+    warned = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("no comparison and no live verdict" in r.getMessage() for r in warned), warned

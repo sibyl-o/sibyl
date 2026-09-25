@@ -100,9 +100,15 @@ audit_path = "data/audit_trail.jsonl"
 # never cause a promotion — so binding pre-calibration is fail-safe: a deserving
 # challenger waits for an operator instead of auto-promoting on a backtest
 # rubber-stamp. Deliberate posture: re-promote nothing to live until a live-settled
-# paired comparison passes at statistical power. Affects only LIVE_GATE_DOMAINS
-# (={equities, crypto} — crypto overrides to "advisory" below while its Brier-unit
-# thresholds soak); for every other domain live_confirmation is None → exact no-op.
+# paired comparison passes at statistical power. Under "mandatory" that holds for
+# EVERY domain: a domain outside LIVE_GATE_DOMAINS (= equities, crypto, mlb, nfl, nhl,
+# economics — live_confirmation.py) has no live gate, so its verdict is
+# insufficient_deferred_domain and a canary winner HOLDS; an empty production slot
+# is left for the operator (`sibyl model promote <id>`), never auto-filled
+# (operator decision 2026-09-24). Until then a non-gated domain here — weather,
+# which inherits this default — promoted on the canary metric alone. crypto,
+# economics, nfl, mlb and nhl override to "advisory" below: annotate only, and
+# their empty slots are still auto-filled (with a WARNING).
 live_gate_mode = "mandatory"
 # Graduated rule (frozen into each trial's pre-registration at shadow promotion):
 #   below live_min_n matched live rebalances -> INSUFFICIENT (never a pass);

@@ -563,7 +563,9 @@ class RetrainOutcome:
     production_model_id: str | None
     prod_metrics: dict[str, Any] = field(default_factory=dict)
     cand_metrics: dict[str, Any] = field(default_factory=dict)
-    decision: str = ""  # "promoted_to_shadow" | "rejected" | "no_production" | "train_failed"
+    # "promoted_to_shadow" | "rejected" | "no_production" | "no_production_held"
+    # (mandatory: empty slot left for the operator) | "train_failed"
+    decision: str = ""
     reason: str = ""
     timestamp: str = ""
     dry_run: bool = False
@@ -1381,17 +1383,37 @@ def _compute_live_confirmation(
     domain_cfg: _DomainConfig,
     live_confirmation_fn: Any | None,
 ) -> Any:
-    """Compute the Layer-1 live confirmation for a shadow model, or None.
+    """Compute the Layer-1 live confirmation for a shadow model.
 
     ``live_confirmation_fn`` is injectable for tests (defaults to the real
-    :func:`sibyl.autopilot.live_confirmation.live_confirmation`). Returns a
-    ``LiveConfirmation`` or None (no DB / non-live-gated domain / any error —
-    fail-soft so the canary loop never crashes on the live gate).
-    """
-    from sibyl.autopilot.live_confirmation import LIVE_GATE_DOMAINS
+    :func:`sibyl.autopilot.live_confirmation.live_confirmation`).
 
-    if domain not in LIVE_GATE_DOMAINS:
-        return None
+    A domain outside ``LIVE_GATE_DOMAINS`` gets its verdict directly — the
+    ``DEFERRED_DOMAIN`` confirmation (not passed; the reason says the domain has
+    no live gate) — without calling ``live_confirmation_fn``: there is nothing to
+    read, so it can neither fail nor come back ``None``. (Calling the real
+    function would answer ``NO_PRE_REGISTRATION`` instead, because a non-gated
+    trial is never pre-registered — the right verdict for the wrong reason.)
+    Before 2026-09-24 this returned ``None`` here, which ``live_gate_outcome``
+    treats as a no-op, so a ``mandatory`` domain with no live gate promoted on
+    the canary metric alone.
+
+    ``None`` therefore means only: a LIVE-GATED domain whose verdict could not be
+    computed (no DB / any error — fail-soft so the canary loop never crashes on
+    the live gate; ``canary_check`` fails closed on it under ``mandatory``).
+    """
+    from sibyl.autopilot.live_confirmation import (
+        LIVE_GATE_DOMAINS,
+        deferred_domain_confirmation,
+    )
+
+    if (domain or "").lower() not in LIVE_GATE_DOMAINS:
+        return deferred_domain_confirmation(
+            domain=domain,
+            challenger_id=shadow_entry.model_id,
+            challenger_version=int(shadow_entry.version),
+            config=_live_gate_config(domain_cfg),
+        )
     if live_confirmation_fn is None:
         resolved = _resolve_registry_db(registry, db)
         if resolved is None:
@@ -1655,7 +1677,36 @@ def run_once(
         return outcome
 
     # ── Step 3: short-circuit if no production ────────────────────
+    # Under mandatory an empty slot is NOT filled here: there is no comparison
+    # and no live verdict, and "no live verdict → no promote" holds for every
+    # domain (operator decision 2026-09-24, option A). The operator bootstraps.
+    if prod_entry is None and domain_cfg.live_gate_mode == "mandatory":
+        outcome.decision = "no_production_held"
+        outcome.reason = (
+            f"No existing production model for {domain} and live_gate_mode is "
+            f"mandatory: {cand_id} is NOT registered as production (no comparison, "
+            f"no live verdict) — operator bootstrap: `sibyl model promote {cand_id}`"
+        )
+        outcome.cand_metrics = _read_metrics_json(Path(cand_entry.path) / "metrics.json")
+        _append_audit(
+            audit,
+            {
+                "event": "autopilot_retrain",
+                "ts": outcome.timestamp,
+                **outcome.to_dict(),
+            },
+        )
+        _log_mlflow(outcome, cand_entry, None)
+        return outcome
+
     if prod_entry is None:
+        logger.warning(
+            "autopilot retrain: %s has no production model — registering %s as "
+            "production on no comparison and no live verdict (live_gate_mode=%s)",
+            domain,
+            cand_id,
+            domain_cfg.live_gate_mode,
+        )
         outcome.decision = "no_production"
         outcome.reason = (
             f"No existing production model for {domain}; registering "
@@ -1922,8 +1973,15 @@ def canary_check(
        PASSES advances to ``paper_active`` (Edge A) and stops there this run —
        a confirmed candidate dwells at least one canary period in paper_active
        before it can graduate. Verdict-driven: domains whose paired confirm is
-       deferred (``insufficient_deferred_domain``) never fire Edge A and keep
-       the EXACT legacy flow — no domain's existing path gets stricter.
+       deferred (``insufficient_deferred_domain`` — every domain outside
+       ``LIVE_GATE_DOMAINS``) never fire Edge A. Under ``advisory`` they keep
+       the legacy canary decision (the deferral is annotated, non-binding);
+       under ``mandatory`` they HOLD — no live verdict, no promote, for every
+       domain (operator decision 2026-09-24, option A).
+
+    An EMPTY production slot is filled by the canary only under ``advisory``
+    (with a WARNING: no comparison, no live verdict). Under ``mandatory`` the
+    canary holds and names the operator bootstrap, ``sibyl model promote``.
 
     The human ``/promote_from_shadow`` sign-off is unchanged — this gate informs it.
 
@@ -2038,12 +2096,42 @@ def canary_check(
         _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
         return result
 
-    # Production must exist for a comparison; if missing, just promote.
+    # Production must exist for a comparison. With none, there is no canary to
+    # win and no incumbent for a live paired comparison: under mandatory that is
+    # "no live verdict → no promote" (the slot is an operator's to fill); under
+    # advisory the legacy bootstrap fill stays, but loudly.
     canary = domain_cfg.canary_metric
     shadow_metric = metric_lookup(domain, source.model_id, canary)
     prod_metric = metric_lookup(domain, prod.model_id, canary) if prod else None
 
+    if prod is None and domain_cfg.live_gate_mode == "mandatory":
+        result = {
+            "decision": "hold",
+            "domain": domain,
+            "shadow_id": source.model_id,
+            "source_tier": source_tier,
+            "production_id": None,
+            "shadow_age_weeks": round(age_weeks, 3),
+            "live_gate_mode": domain_cfg.live_gate_mode,
+            "reason": (
+                f"{source_tier} {source.model_id} aged {age_weeks:.1f}wk, but {domain} "
+                f"has no production model and live_gate_mode is mandatory: an empty "
+                f"slot is not filled with no comparison and no live verdict — "
+                f"operator bootstrap: `sibyl model promote {source.model_id}`"
+            ),
+        }
+        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+        return result
+
     if prod is None:
+        logger.warning(
+            "autopilot canary: %s has no production model — filling the slot with %s %s "
+            "on no comparison and no live verdict (live_gate_mode=%s)",
+            domain,
+            source_tier,
+            source.model_id,
+            domain_cfg.live_gate_mode,
+        )
         if not config.dry_run:
             registry.promote(source.model_id, "production")
         result = {
@@ -2145,21 +2233,18 @@ def canary_check(
             registry, db, domain, source, domain_cfg, live_confirmation_fn
         )
     )
-    from sibyl.autopilot.live_confirmation import LIVE_GATE_DOMAINS, live_gate_outcome
+    from sibyl.autopilot.live_confirmation import live_gate_outcome
 
     promote, annotation = live_gate_outcome(canary_beats, live_conf, domain_cfg.live_gate_mode)
     # Fail-CLOSED under mandatory. ``_compute_live_confirmation`` returns None on a
     # fail-soft error (DB blip / exception in the live-gate computation), and
-    # ``live_gate_outcome`` treats lc=None as a NO-OP — correct for advisory and for
-    # non-live-gated domains, but under *mandatory* a live-gate domain whose
-    # confirmation could not be computed must HOLD, never fall through to a backtest
-    # promote. Otherwise any transient error silently defeats the bound gate.
-    if (
-        promote
-        and domain_cfg.live_gate_mode == "mandatory"
-        and (domain or "").lower() in LIVE_GATE_DOMAINS
-        and live_conf is None
-    ):
+    # ``live_gate_outcome`` treats lc=None as a NO-OP — correct for advisory, but
+    # under *mandatory* a promotion with no live verdict must HOLD, never fall
+    # through to a backtest promote. For EVERY domain: this guard used to cover
+    # only LIVE_GATE_DOMAINS, which let a mandatory domain with no live gate
+    # promote on the canary alone (a non-gated domain now carries a DEFERRED
+    # verdict instead of None, so this guard is its second line, not its first).
+    if promote and domain_cfg.live_gate_mode == "mandatory" and live_conf is None:
         promote = False
         annotation = (
             "LIVE-GATE BLOCK (mandatory): live confirmation could not be computed "
