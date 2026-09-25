@@ -188,6 +188,28 @@ def test_apply_refuses_a_sha_that_would_stamp_an_unrevertable_basis(sha):
         bpc.apply(None, sha=sha)
 
 
+_HEX = "0123456789abcdef" * 3
+
+
+@pytest.mark.parametrize(("n", "ok"), [(6, False), (7, True), (40, True), (41, False)])
+def test_the_sha_length_is_pinned_from_both_edges_on_both_sides(monkeypatch, n, ok):
+    """7..40 lowercase hex: each edge pinned from BOTH sides (6 and 41 refused, 7 and 40
+    accepted), on BOTH the writer (apply) and the reverter (check_revertable). They must
+    agree, or a stamp could be written that --revert-basis refuses."""
+    sha = (_HEX * 2)[:n]
+    basis = f"backfill:{_W}@{sha}"
+    monkeypatch.setattr(bpc, "PROOF_HORIZON", None)
+    if ok:
+        bpc.check_revertable(basis)
+        with pytest.raises(SystemExit, match="PROOF_HORIZON is unset"):  # past the sha check
+            bpc.apply(None, sha=sha)
+    else:
+        with pytest.raises(ValueError, match="refusing to revert"):
+            bpc.check_revertable(basis)
+        with pytest.raises(ValueError, match="sha"):
+            bpc.apply(None, sha=sha)
+
+
 def test_apply_accepts_a_revertable_sha(monkeypatch):
     """The accepted side: a checkout sha passes the sha check and reaches the horizon
     refusal (the horizon is unset here), not the sha refusal."""

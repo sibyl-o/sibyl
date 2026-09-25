@@ -660,3 +660,69 @@ def test_one_statement_takes_exactly_batch_rows(db, seeded):
         bpc._revert_batch(db, "weather", *_EPOCH_DAY, basis=basis, batch=1) for _ in range(4)
     ]
     assert reverted == [(1, 1), (1, 1), (1, 1), (0, 0)]
+
+
+# ── a live writer's lock is never waited on indefinitely ──────────────────────────────
+
+
+@pytest.mark.parametrize("statement", ["apply", "revert"])
+def test_a_held_lock_fails_the_statement_fast_and_writes_nothing(db, seeded, statement):
+    """W takes a picked row's lock and does NOT commit. One backfill statement must give
+    up with PostgreSQL's lock-timeout error (SQLSTATE 55P03) inside its `SET LOCAL
+    lock_timeout = '3s'`, and roll back WHOLE: the free row it had already updated in the
+    same statement is untouched too. Without the lock_timeout it would wait on a live
+    writer until statement_timeout (120s); the thread's 15s join catches that, and W's
+    rollback in `finally` releases it."""
+    import threading
+    import time
+
+    import psycopg2.errors
+
+    locked = _weather_row(db, seeded, minutes=1)
+    free = _weather_row(db, seeded, minutes=2)
+    basis = f"backfill:weather_cell_geometry_207ccb271_running@{SHA}"
+    if statement == "revert":
+        db.execute(
+            "UPDATE alpha_event_ledger SET prob_convention = 'p_yes', prob_convention_basis = %s "
+            "WHERE prediction_id = ANY(%s::uuid[])",
+            (basis, [locked, free]),
+        )
+    before = {pid: _state(db, pid) for pid in (locked, free)}
+
+    def run():
+        if statement == "apply":
+            return bpc._apply_batch(
+                db, "weather", *_EPOCH_DAY, horizon=bpc.PROOF_HORIZON, batch=2, sha=SHA
+            )
+        return bpc._revert_batch(db, "weather", *_EPOCH_DAY, basis=basis, batch=2)
+
+    w = _raw_connection()
+    out: dict[str, Any] = {}
+    try:
+        with w.cursor() as cur:  # the live writer: holds the row, never commits
+            cur.execute(
+                "UPDATE alpha_event_ledger SET predicted_prob = predicted_prob "
+                "WHERE prediction_id = %s",
+                (locked,),
+            )
+
+        def target() -> None:
+            t0 = time.monotonic()
+            try:
+                out["result"] = run()
+            except BaseException as exc:  # noqa: BLE001 — asserted below
+                out["error"] = exc
+            out["elapsed"] = time.monotonic() - t0
+
+        t = threading.Thread(target=target)
+        t.start()
+        t.join(timeout=15)
+        waited_forever = t.is_alive()
+    finally:
+        w.rollback()
+        w.close()
+    t.join(timeout=30)
+    assert not waited_forever, "the backfill waited >15s on a live writer's lock"
+    assert isinstance(out.get("error"), psycopg2.errors.LockNotAvailable), out
+    assert out["elapsed"] < 10, out["elapsed"]
+    assert {pid: _state(db, pid) for pid in (locked, free)} == before  # nothing written
