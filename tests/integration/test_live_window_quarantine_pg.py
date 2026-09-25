@@ -76,18 +76,26 @@ _INSERT = (
 )
 
 
-def _mlb_game(day: date) -> tuple[str, str, datetime]:
-    """(event_ticker, contract_id, predicted_at) for a 14:10 ET game on ``day``.
+def _mlb_game(day: date) -> tuple[str, datetime]:
+    """(event_ticker, predicted_at) for a 14:10 ET LAA@MIN game on ``day``.
 
     14:10 EDT is 18:10 UTC, so a 12:00 UTC prediction is pre-game and the reducer
     keeps it."""
     ticker = f"KXMLBGAME-{day:%y}{_MONTHS[day.month - 1]}{day:%d}1410LAAMIN"
-    return ticker, f"{ticker}-LAA", datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
+    return ticker, datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
 
 
-def _nhl_game(day: date) -> tuple[str, str, datetime]:
+def _nhl_game(day: date) -> tuple[str, datetime]:
     ticker = f"KXNHLGAME-{day:%y}{_MONTHS[day.month - 1]}{day:%d}BOSTOR"
-    return ticker, f"{ticker}-BOS", datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
+    return ticker, datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
+
+
+#: One contract per game unless a test asks for both sides.
+_DEFAULT_TEAM = {"mlb": ("LAA",), "nhl": ("BOS",)}
+#: ``reason`` default: the flag and the reason paired, as every quarantine script writes
+#: them. A test passes an explicit reason to DECOUPLE them (the DB has no CHECK pairing
+#: the two, and the flag is the source of truth).
+_PAIRED = object()
 
 
 class _Seeder:
@@ -120,20 +128,24 @@ class _Seeder:
         quarantined: bool,
         domain: str = "mlb",
         in_play: bool = False,
+        reason: object = _PAIRED,
+        teams: tuple[str, ...] | None = None,
     ) -> None:
         make = _mlb_game if domain == "mlb" else _nhl_game
+        why = (REASON if quarantined else None) if reason is _PAIRED else reason
         for i in range(n):
-            ticker, contract, predicted_at = make(first_day + timedelta(days=i))
+            ticker, predicted_at = make(first_day + timedelta(days=i))
             if in_play:
                 predicted_at += timedelta(hours=8)  # 20:00 UTC, after the 18:10 UTC start
-            self.db.execute(
-                _INSERT,
-                (
-                    str(uuid.uuid4()), model_id, version, domain, contract, ticker, p,
-                    predicted_at, yes_cents, predicted_at + timedelta(days=1), outcome,
-                    quarantined, REASON if quarantined else None,
-                ),
-            )  # fmt: skip
+            for team in teams or _DEFAULT_TEAM[domain]:
+                self.db.execute(
+                    _INSERT,
+                    (
+                        str(uuid.uuid4()), model_id, version, domain, f"{ticker}-{team}", ticker,
+                        p, predicted_at, yes_cents, predicted_at + timedelta(days=1), outcome,
+                        quarantined, why,
+                    ),
+                )  # fmt: skip
 
     def cleanup(self) -> None:
         if self.models:
@@ -175,16 +187,24 @@ def seed(db):
 CAND_VERSION = 3
 
 
-def _seed_m4(seed: _Seeder, *, quarantine_flattering: bool) -> tuple[str, str]:
+def _seed_m4(
+    seed: _Seeder, *, quarantine_flattering: bool, decoupled: bool = False
+) -> tuple[str, str]:
     """A candidate whose first 19 games flatter it, then 19 honest games, and an
-    incumbent with two good games before either (the default baseline's window)."""
+    incumbent with two good games before either (the default baseline's window).
+
+    ``decoupled``: the flattering rows are flagged WITHOUT a reason, and the honest
+    rows carry a reason WITHOUT the flag. The flag must decide both."""
     cand = seed.model("cand", domain="mlb", version=CAND_VERSION)
     inc = seed.model("inc", domain="mlb", version=CAND_VERSION)
     seed.games(
         cand, CAND_VERSION, date(2026, 7, 1), N_EACH, **FLATTERING,
-        quarantined=quarantine_flattering,
+        quarantined=quarantine_flattering, **({"reason": None} if decoupled else {}),
     )  # fmt: skip
-    seed.games(cand, CAND_VERSION, date(2026, 7, 1 + N_EACH), N_EACH, **HONEST, quarantined=False)
+    seed.games(
+        cand, CAND_VERSION, date(2026, 7, 1 + N_EACH), N_EACH, **HONEST, quarantined=False,
+        **({"reason": REASON} if decoupled else {}),
+    )  # fmt: skip
     seed.games(inc, CAND_VERSION, date(2026, 6, 20), 2, **FLATTERING, quarantined=False)
     return cand, inc
 
@@ -233,6 +253,24 @@ def test_a_quarantined_row_cannot_move_the_verdict(
     got_rc, got_verdict, out = _run_m4(monkeypatch, capsys, cand, _baseline_args(baseline, inc))
     assert (got_verdict, got_rc) == (verdict, rc), out
     # The fetch itself excludes them: 19 rows reach the reducer, not 38.
+    assert _candidate_counts(out) == (N_EACH, N_EACH)
+
+
+@pytest.mark.parametrize(
+    ("baseline", "verdict", "rc"),
+    [("market", "FAIL", 2), ("forward", "FAIL", 2), ("incumbent", "REGRESSION", 2)],
+)
+def test_the_flag_not_the_reason_takes_a_row_out_of_m4(
+    seed, monkeypatch, capsys, baseline, verdict, rc
+):
+    """The flag is the source of truth (migration 052), and nothing in the schema
+    pairs it with ``quarantine_reason``. A flagged row with no reason is excluded,
+    and an unflagged row carrying a stale reason is scored. A filter keyed on the
+    reason instead of the flag scores the flattering rows and drops the honest
+    ones."""
+    cand, inc = _seed_m4(seed, quarantine_flattering=True, decoupled=True)
+    got_rc, got_verdict, out = _run_m4(monkeypatch, capsys, cand, _baseline_args(baseline, inc))
+    assert (got_verdict, got_rc) == (verdict, rc), out
     assert _candidate_counts(out) == (N_EACH, N_EACH)
 
 
@@ -313,6 +351,41 @@ def test_the_precondition_counts_only_clean_games(tmp_path, registry, seed, doma
 
 
 @pytest.mark.parametrize("domain", ["mlb", "nhl"])
+def test_the_flag_not_the_reason_decides_the_count(tmp_path, registry, seed, domain):
+    """1 clean game + 1 unflagged game with a stale reason (counted) + 3 flagged games
+    with no reason (excluded) = 2 clean games, which holds. A reason-keyed filter
+    reads 4 and promotes; a filter on both reads 1."""
+    inc = seed.model("prod", domain=domain, version=INC_VERSION)
+    seed.games(inc, INC_VERSION, date(2026, 7, 1), 1, **HONEST, quarantined=False, domain=domain)
+    seed.games(
+        inc, INC_VERSION, date(2026, 7, 2), 1, **HONEST, quarantined=False, reason=REASON,
+        domain=domain,
+    )  # fmt: skip
+    seed.games(
+        inc, INC_VERSION, date(2026, 7, 3), 3, **HONEST, quarantined=True, reason=None,
+        domain=domain,
+    )  # fmt: skip
+    d = _gate(tmp_path, registry, domain, inc)
+    assert d.promote is False, d.reason
+    assert f"has only 2 clean settled live games (< {THRESHOLD})" in d.reason
+
+
+@pytest.mark.parametrize(("domain", "teams"), [("mlb", ("LAA", "MIN")), ("nhl", ("BOS", "TOR"))])
+def test_both_contracts_of_one_game_are_one_game(seed, domain, teams):
+    """A binary game lists TWO contracts under one event_ticker. The count is of
+    GAMES: nhl by COUNT(DISTINCT event_ticker), mlb by the reducer's per-event
+    dedup (the mlb leg is a control for the same property on the other path)."""
+    from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
+
+    inc = seed.model("prod", domain=domain, version=INC_VERSION)
+    seed.games(
+        inc, INC_VERSION, date(2026, 7, 1), 1, **HONEST, quarantined=False, domain=domain,
+        teams=teams,
+    )  # fmt: skip
+    assert _count_incumbent_live_games(domain, inc, INC_VERSION) == 1
+
+
+@pytest.mark.parametrize("domain", ["mlb", "nhl"])
 def test_control_clean_games_alone_satisfy_the_precondition(tmp_path, registry, seed, domain):
     """CONTROL (passes before and after the fix): with enough clean games the
     precondition does not bind, so the hold above comes from the count."""
@@ -341,21 +414,24 @@ def test_an_incumbent_whose_every_row_is_quarantined_has_no_window_to_protect(
 
 @pytest.mark.parametrize(
     ("other_version_rows", "promote"),
-    [("quarantined", False), ("none", True)],
+    [("quarantined", False), ("clean", False), ("none", True)],
 )
-def test_the_identity_probe_still_sees_quarantined_rows(
+def test_the_identity_probe_sees_other_version_rows_whatever_their_flag(
     tmp_path, registry, seed, other_version_rows, promote
 ):
-    """DECISION PIN (passes before and after the fix): the zero-vs-mismatch probe
-    keeps counting quarantined rows. Rows under ANOTHER version prove that the
-    model_id has a ledger history the pinned version does not see. That is
-    evidence of registry/ledger version drift whether or not those rows are fit
-    to score. Filtering the probe would let a stale pinned version whose real
-    rows are all quarantined zero-exempt instead of failing closed. The ``none``
-    leg shows the hold comes from those rows."""
+    """DECISION PIN (passes before and after the fix): the zero-vs-mismatch probe is
+    NOT quarantine-filtered, from either side. Rows under ANOTHER version prove that
+    the model_id has a ledger history the pinned version does not see. That is
+    evidence of registry/ledger version drift whether or not those rows are fit to
+    score. Filtering OUT quarantined rows would let a stale pinned version whose
+    real rows are all quarantined zero-exempt (the ``quarantined`` leg); keeping
+    ONLY them would do it for clean rows (the ``clean`` leg). The ``none`` leg shows
+    the hold comes from those rows."""
     inc = seed.model("prod", domain="mlb", version=INC_VERSION)
-    if other_version_rows == "quarantined":
-        seed.games(inc, 0, date(2026, 7, 1), 2, **HONEST, quarantined=True)
+    if other_version_rows != "none":
+        seed.games(
+            inc, 0, date(2026, 7, 1), 2, **HONEST, quarantined=other_version_rows == "quarantined"
+        )
     d = _gate(tmp_path, registry, "mlb", inc)
     assert d.promote is promote, d.reason
     if not promote:
@@ -377,3 +453,24 @@ def test_the_precondition_counts_what_the_gate_scores(seed, db):
         db, "mlb", (inc, INC_VERSION), -0.0096, 0.01, 0.25
     )
     assert _count_incumbent_live_games("mlb", inc, INC_VERSION) == gate_games == 4
+
+
+@pytest.mark.parametrize(
+    ("versions", "expected"),
+    [((1, 4), None), ((1,), None), ((4,), None), ((), 0)],
+    ids=["other-1-and-4", "other-1-only", "other-4-only", "pinned-only-all-lookahead"],
+)
+def test_the_identity_probe_scope_is_every_other_version(seed, versions, expected):
+    """Pinned version 3. Clean settled rows under ANY other version (below it, above
+    it, or both) make the pinned identity's 0 unverifiable: None, fail-closed. The
+    last leg is the genuine zero: the pinned version's own rows all reduce away as
+    lookahead and no other version exists, so the probe must not see the pinned
+    version itself (the mlb_honest2 case)."""
+    from sibyl.autopilot.sports_promotion import _count_incumbent_live_games
+
+    pinned = 3
+    inc = seed.model("prod", domain="mlb", version=pinned)
+    seed.games(inc, pinned, date(2026, 7, 1), 2, **HONEST, quarantined=False, in_play=True)
+    for v in versions:
+        seed.games(inc, v, date(2026, 7, 10 + v), 1, **HONEST, quarantined=False)
+    assert _count_incumbent_live_games("mlb", inc, pinned) == expected

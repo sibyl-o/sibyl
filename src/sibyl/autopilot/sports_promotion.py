@@ -317,11 +317,15 @@ def _count_incumbent_live_games(domain: str, model_id: str, version: int) -> int
     Other sports: DISTINCT settled event count — rows written after the
     live_trader game-start guard (+ _RECORD_ONCE_DOMAINS) are already pre-game
     and once-per-contract, so the distinct-event count is the game count.
-    Both paths exclude quarantined rows (migration 052; #2333), so for mlb this
-    count is the game count the forward gate
-    (``scripts/check_mlb_live_secondary.py``) will score. An incumbent whose
-    every row is quarantined therefore counts 0: like the all-lookahead case
-    below, it has no valid window to protect.
+    Both paths exclude quarantined rows (migration 052; #2333). For mlb only, this
+    count equals the number of games the forward gate
+    (``scripts/check_mlb_live_secondary.py``) would score for this same incumbent
+    identity: the same WHERE and the same reducer. No such equality is claimed
+    for other sports. An incumbent whose every row is quarantined therefore
+    counts 0: like the all-lookahead case below, it has no valid window to
+    protect. So a retroactive mass quarantine zeroes an incumbent's window and
+    lets it be displaced; that is acceptable, because the gate could not score
+    those rows either.
 
     Zero-vs-mismatch: a stale registry version would query a phantom
     ``(model_id, model_version)`` identity, count 0, and silently zero-exempt
