@@ -14,10 +14,16 @@ promotion passing the ADR-025 §4 forward gate. INSUFFICIENT_N / ACCUMULATING =
 pending, not met." With no model in production, M4 is further from met than pending,
 which already records FAIL.
 
+The script's stderr must reach ``check_m4`` without ever reaching the VERDICT parser.
+A plain ``2>&1`` (round 1) let a stderr ``VERDICT: PASS`` line pass M4, and put a
+stderr ``VERDICT: <anything>`` line's text into the recorded reason. The remote side
+now prints the script's stdout, then its stderr with every line tagged ``STDERR: ``,
+so VERDICT is read from stdout only.
+
 The harness is faithful to the stderr routing. The fake ``ssh`` EXECUTES the remote
 string in bash, so the remote side's own redirections apply as over real ssh. A fake
 ``.venv/bin/python`` under a temp ``REMOTE_REPO`` writes to stdout and stderr like the
-real script. Each non-control test fails on a5a500a03.
+real script.
 """
 
 from __future__ import annotations
@@ -33,6 +39,11 @@ _REPO = Path(__file__).resolve().parents[3]
 _SCRIPT = _REPO / "scripts" / "verify_release_criteria.sh"
 NO_PROD = "no production model in registry for domain=mlb"
 SECRET = "hunter2-must-never-print"
+MARKET_ARGV = (
+    "scripts/check_mlb_live_secondary.py --baseline market --n-target 100 "
+    "--tolerance 0.01 --brier-ceiling 0.25"
+)
+FORWARD_ARGV = "scripts/check_mlb_live_secondary.py --baseline forward"
 
 
 def _fake(
@@ -85,11 +96,15 @@ def _fake(
 
 
 def _m4(
-    tmp_path: Path, *, baseline: str = "market", report: bool = False, **fake
+    tmp_path: Path, *, baseline: str | None = "market", report: bool = False, **fake
 ) -> tuple[str, str, str]:
-    """(status, detail, everything the process printed) for check_m4 alone."""
+    """(status, detail, everything ELSE the process printed) for check_m4 alone.
+
+    ``baseline=None`` leaves M4_BASELINE unset, so the script's own default applies."""
     env, repo = _fake(tmp_path, **fake)
-    env["M4_BASELINE"] = baseline
+    env.pop("M4_BASELINE", None)
+    if baseline is not None:
+        env["M4_BASELINE"] = baseline
     snippet = (
         f'REMOTE_REPO="{repo}"\ncheck_m4\n'
         'for i in "${!GATES[@]}"; do [ "${GATES[$i]}" = M4 ] && '
@@ -104,10 +119,12 @@ def _m4(
         cwd=str(_REPO),
         timeout=60,
     )
-    rows = [ln.split("\t", 2) for ln in proc.stdout.splitlines() if ln.startswith("ROW\t")]
+    lines = proc.stdout.splitlines(keepends=True)
+    rows = [ln.rstrip("\n").split("\t", 2) for ln in lines if ln.startswith("ROW\t")]
     assert len(rows) == 1, (proc.stdout, proc.stderr)
     _, status, detail = rows[0]
-    return status, detail, proc.stdout + proc.stderr
+    rest = "".join(ln for ln in lines if not ln.startswith("ROW\t"))
+    return status, detail, rest + proc.stderr
 
 
 # ── the known state ────────────────────────────────────────────────────────────
@@ -118,9 +135,9 @@ def test_no_production_model_is_fail_not_an_infrastructure_skip(tmp_path, baseli
     status, detail, _ = _m4(tmp_path, baseline=baseline, stderr=NO_PROD + "\n", rc=1)
     assert status == "FAIL"
     assert detail == (
-        f"no MLB model in production (check_mlb_live_secondary: '{NO_PROD}'): M4 needs "
-        "the NEXT gate-passing promotion to PASS its live check (ADR-025 §4 forward "
-        "gate; M4_BASELINE=forward)"
+        f"no MLB model in production (baseline={baseline}; check_mlb_live_secondary: "
+        f"'{NO_PROD}') — M4 needs the NEXT gate-passing promotion to PASS its live "
+        "check; once one exists, run with M4_BASELINE=forward (ADR-025 §4 forward gate)"
     )
 
 
@@ -152,14 +169,50 @@ def test_the_matched_message_is_the_scripts_own(monkeypatch):
     assert constant == NO_PROD
 
 
-def test_2_and_1_is_only_on_the_python_link(tmp_path):
-    """The env-sourcing link keeps its own 2>/dev/null. Stderr is merged for the
-    script's command ONLY."""
-    _m4(tmp_path, stderr=NO_PROD + "\n", rc=1)
+def test_the_message_among_other_stderr_lines_is_still_fail(tmp_path):
+    """A warning or traceback line before or after it does not hide the exact line."""
+    err = (
+        "UserWarning: pandas only supports SQLAlchemy connectable\n"
+        f"{NO_PROD}\n"
+        "Traceback (most recent call last):\n"
+    )
+    status, _, _ = _m4(tmp_path, stderr=err, rc=1)
+    assert status == "FAIL"
+
+
+# ── the command sent ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("baseline", "argv", "shown"),
+    [
+        (None, MARKET_ARGV, "market"),
+        ("market", MARKET_ARGV, "market"),
+        ("forward", FORWARD_ARGV, "forward"),
+    ],
+    ids=["unset-is-market", "market", "forward"],
+)
+def test_the_exact_command_per_baseline(tmp_path, baseline, argv, shown):
+    """The env-sourcing link keeps its own 2>/dev/null. The script's stderr goes to a
+    remote temp file, printed after its stdout and tagged. The argv is the runbook §1
+    invocation (market) or the ADR-025 §4 forward gate."""
+    status, detail, _ = _m4(tmp_path, baseline=baseline, stdout="  VERDICT: PASS\n")
+    assert status == "PASS"
+    assert detail.startswith(f"live-secondary VERDICT: PASS (baseline={shown})")
+    repo = tmp_path / "repo"
     (sent,) = (tmp_path / "ssh_cmd.log").read_text().splitlines()
-    assert ". /etc/sibyl/env 2>/dev/null; set +a;" in sent
-    assert sent.endswith("--brier-ceiling 0.25 2>&1")
-    assert sent.count("2>&1") == 1
+    assert sent == (
+        f"set -a; . /etc/sibyl/env 2>/dev/null; set +a; e=$(mktemp) || exit 1; "
+        f'(cd {repo} && .venv/bin/python {argv}) 2>"$e"; '
+        'sed \'s/^/STDERR: /\' "$e"; rm -f "$e"'
+    )
+    assert (tmp_path / "py_argv.log").read_text() == argv + "\n"
+
+
+def test_an_unknown_baseline_sends_nothing(tmp_path):
+    status, detail, _ = _m4(tmp_path, baseline="Market")
+    assert (status, detail) == ("SKIP", "unknown M4_BASELINE='Market' (market|forward)")
+    assert not (tmp_path / "ssh_cmd.log").exists()
 
 
 # ── what must stay SKIP ────────────────────────────────────────────────────────
@@ -181,18 +234,72 @@ def test_a_db_traceback_stays_skip(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "line",
+    ("line", "channel"),
     [
-        "no production model in registry for domain=nhl",
-        "no production model in registry for domain=mlb (retrying)",
-        "WARNING: no production model in registry for domain=mlb",
+        ("no production model in registry for domain=nhl", "stderr"),
+        ("no production model in registry for domain=mlb (retrying)", "stderr"),
+        ("WARNING: no production model in registry for domain=mlb", "stderr"),
+        ("NO PRODUCTION MODEL IN REGISTRY FOR DOMAIN=MLB", "stderr"),
+        (NO_PROD, "stdout"),
     ],
-    ids=["other-domain", "trailing-text", "leading-text"],
+    ids=["other-domain", "trailing-text", "leading-text", "uppercase", "on-stdout"],
 )
-def test_a_near_miss_message_stays_skip(tmp_path, line):
-    """Only the exact full line is the known state. Anything else is an unknown one."""
-    status, detail, _ = _m4(tmp_path, stderr=line + "\n", rc=1)
+def test_a_near_miss_message_stays_skip(tmp_path, line, channel):
+    """Only the exact full line, on the script's STDERR, is the known state. Anything
+    else is an unknown one."""
+    status, detail, _ = _m4(tmp_path, **{channel: line + "\n"}, rc=1)
     assert status == "SKIP" and "(ssh/env/DB?)" in detail
+
+
+# ── VERDICT comes from stdout only ──────────────────────────────────────────────
+
+
+def test_a_stderr_verdict_line_is_no_verdict(tmp_path):
+    status, detail, _ = _m4(tmp_path, stderr="VERDICT: PASS\n", rc=1)
+    assert status == "SKIP" and "(ssh/env/DB?)" in detail
+
+
+def test_a_late_stderr_verdict_cannot_override_stdouts(tmp_path):
+    """Stderr prints after stdout, so under a plain 2>&1 the stderr line was the LAST
+    VERDICT line and won."""
+    status, detail, _ = _m4(tmp_path, stdout="  VERDICT: FAIL\n", stderr="VERDICT: PASS\n")
+    assert status == "FAIL"
+    assert detail.startswith("live-secondary VERDICT: FAIL (baseline=market)")
+
+
+@pytest.mark.parametrize("channel", ["stdout", "stderr"])
+def test_an_unrecognized_verdict_is_never_shown(tmp_path, channel):
+    """The unrecognized text can be anything, including a secret. The reason records
+    its length only."""
+    verdict = f"token={SECRET}"
+    status, detail, printed = _m4(tmp_path, report=True, **{channel: f"VERDICT: {verdict}\n"})
+    assert status == "SKIP"
+    assert SECRET not in detail and SECRET not in printed
+    if channel == "stdout":
+        assert detail == (
+            f"unrecognized live-secondary verdict ({len(verdict)} chars, not shown) — "
+            "cannot map to a gate state"
+        )
+
+
+# ── check_m4 prints nothing of its own ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "fake",
+    [
+        {"stderr": NO_PROD + "\n", "rc": 1},
+        {"stdout": "  VERDICT: PASS\n", "stderr": "some warning\n"},
+        {"stderr": "NO PRODUCTION MODEL IN REGISTRY FOR DOMAIN=MLB\n", "rc": 1},
+        {"ssh_down": True},
+    ],
+    ids=["no-production", "verdict", "near-miss", "ssh-down"],
+)
+def test_check_m4_prints_nothing(tmp_path, fake):
+    """The remote output is only PARSED: nothing of it, and nothing of ssh's own
+    stderr, reaches the terminal. The row is the only output."""
+    _, _, printed = _m4(tmp_path, **fake)
+    assert printed == ""
 
 
 # ── the verdicts are unchanged (controls: pass on a5a500a03) ────────────────────
@@ -231,4 +338,4 @@ def test_no_secret_reaches_a_reason_or_the_report(tmp_path, py_err, expect):
     status, detail, printed = _m4(tmp_path, report=True, env_file=BROKEN_ENV, stderr=py_err, rc=1)
     assert status == expect
     assert SECRET not in detail
-    assert SECRET not in printed, "the merged stderr is parsed, never echoed"
+    assert SECRET not in printed, "the script's stderr is parsed, never echoed"
