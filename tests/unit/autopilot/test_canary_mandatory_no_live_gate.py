@@ -36,6 +36,7 @@ from sibyl.autopilot.live_confirmation import (
     live_gate_outcome,
 )
 from sibyl.autopilot.retrain_loop import (
+    _VALID_DOMAINS,
     AutopilotConfig,
     _compute_live_confirmation,
     canary_check,
@@ -607,13 +608,16 @@ def test_the_h3_hold_is_recorded_and_leaves_the_candidate_registered(
 # ---------------------------------------------------------------------------
 
 
-def _not_passed(domain: str) -> LiveConfirmation:
-    """A gated domain's verdict that did not pass and is not a FAIL (a FAIL returns
-    earlier, as Edge A), so it reaches live_gate_outcome's mandatory block."""
+def _not_passed(domain: str, challenger: str = "eq_v8", version: int = 8) -> LiveConfirmation:
+    """A gated domain's verdict that did not pass: INSUFFICIENT, a data gap. For a SHADOW
+    source it reaches live_gate_outcome's mandatory block, and so would a FAIL. The
+    only early return on a failing verdict is the paper_active DEMOTION, which needs a
+    paper_active model and an explicit fail_* verdict. (Edge A, shadow → paper_active,
+    needs a PASSING verdict.)"""
     return LiveConfirmation(
         domain=domain,
-        challenger_id="eq_v8",
-        challenger_version=8,
+        challenger_id=challenger,
+        challenger_version=version,
         incumbent_id="eq_v7",
         incumbent_version=7,
         metric_kind="rank_ic",
@@ -666,5 +670,83 @@ def test_a_gated_canary_hold_says_the_verdicts_reason(
         live_confirmation_fn=lambda **kw: lc,
     )
     assert result["decision"] == "hold", result
-    assert result["reason"].endswith(f"; LIVE-GATE BLOCK (mandatory): {lc.reason}")
+    # WHOLE, not a suffix (#2329 canary-pins r1, DeepSeek): the Layer-0 half is the
+    # operator's evidence that the shadow won the canary, and it has to be right too.
+    assert result["reason"] == (
+        "shadow_production eq_v8 beats production on ic (0.1200 > 0.1000) after 5.0wk soak; "
+        f"LIVE-GATE BLOCK (mandatory): {lc.reason}"
+    )
     assert result["live_confirmation"]["domain"] == "equities"
+
+
+@pytest.mark.parametrize(
+    "lc",
+    [
+        deferred_domain_confirmation(domain="weather", challenger_id="w3", challenger_version=3),
+        _not_passed("equities"),
+    ],
+    ids=["deferred-weather", "gated-equities"],
+)
+def test_the_mandatory_moot_annotation_carries_the_verdicts_reason(lc: LiveConfirmation) -> None:
+    """The BLOCK annotation's sibling (canary-pins r1: Gemini, GLM, Kimi each found a
+    survivor here). A shadow that lost the canary is not promoted whatever the live
+    gate says, and the annotation must still carry the verdict's own reason."""
+    assert live_gate_outcome(False, lc, "mandatory") == (
+        False,
+        f"live-gate moot (Layer 0 rejected): {lc.reason}",
+    )
+
+
+def test_the_pass_and_advisory_annotations_carry_the_verdicts_reason() -> None:
+    """The last two annotation branches, whole (canary-pins r1: Grok, Kimi named them
+    as unpinned beside the moot branch)."""
+    lc = _not_passed("equities")
+    passed = replace(
+        lc, passed=True, verdict=PASS_NON_INFERIORITY, reason="non-inferior on 30 units"
+    )
+    assert live_gate_outcome(True, passed, "mandatory") == (
+        True,
+        "live-gate PASS (mandatory): non-inferior on 30 units",
+    )
+    assert live_gate_outcome(True, lc, "advisory") == (
+        True,
+        f"live-gate (advisory, non-binding): {lc.reason}",
+    )
+
+
+def test_a_canary_loser_hold_says_the_whole_reason(registry: ModelRegistry, tmp_path: Path) -> None:
+    _weather_with_prod_and(registry, tmp_path, tier="shadow_production")
+    result = canary_check(
+        "weather",
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        metric_lookup=lambda d, m, c: 0.05 if m == "weather_v3" else 0.10,
+    )
+    assert result["decision"] == "hold", result
+    assert result["reason"] == (
+        "shadow_production weather_v3 does not beat production on ic (0.0500 <= 0.1000); "
+        f"live-gate moot (Layer 0 rejected): {result['live_confirmation']['reason']}"
+    )
+
+
+@pytest.mark.parametrize("domain", list(_VALID_DOMAINS))
+def test_the_live_confirmation_names_every_domain_the_canary_checks(
+    registry: ModelRegistry, tmp_path: Path, domain: str
+) -> None:
+    """Over EVERY domain canary_check handles (canary-pins r1, OpenAI): a result that
+    reported "weather" or "equities" whatever the domain passed the two-domain pin.
+    The gated domains' stub echoes the domain it is handed, so this also pins that the
+    canary asks the live gate about the right domain."""
+    registry.register(_entry(f"{domain}_v2", domain, 2, tmp_path, status="production"))
+    registry.register(
+        _entry(f"{domain}_v3", domain, 3, tmp_path, status="shadow_production", age_weeks=5)
+    )
+    result = canary_check(
+        domain,
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        metric_lookup=_beats(f"{domain}_v3"),
+        live_confirmation_fn=lambda **kw: _not_passed(kw["domain"], f"{domain}_v3", 3),
+    )
+    assert result["decision"] == "hold", result
+    assert result["live_confirmation"]["domain"] == domain
