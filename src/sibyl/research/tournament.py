@@ -2731,6 +2731,25 @@ class NHLTournament(Tournament):
         )
 
 
+#: The class thresholds WeatherTournament derives from its PROMOTION_BAR; a subclass may
+#: not set them itself (see ``WeatherTournament.__init_subclass__``).
+_BAR_DERIVED_THRESHOLDS = frozenset(
+    {
+        "AUTO_PROMOTE_IC_DELTA_REQUIRED",
+        "AUTO_PROMOTE_STREAK_REQUIRED",
+        "AUTO_PROMOTE_DSR_FLOOR",
+        "AUTO_PROMOTE_MIN_PRED_STD",
+    }
+)
+
+
+def _latch_override_message(name: str) -> str:
+    return (
+        f"{name} may not override is_auto_promotable: the weather latch "
+        "(PAIRED_GATE_ABSENT) holds until RSI PR-3b's paired gate exists"
+    )
+
+
 class WeatherTournament(Tournament):
     """Weather-specific tournament — Brier-skill against the VENUE's verdict.
 
@@ -2795,15 +2814,15 @@ class WeatherTournament(Tournament):
         # gate. The override inventory test only sees subclasses its imports load, so
         # this refuses one wherever it is defined — until RSI PR-3b's paired gate
         # replaces the latch. Checked on the RESOLVED method, so a mixin ahead of
-        # WeatherTournament in the MRO is refused too (panel #2331 r2); and a subclass
-        # may not define its own __init_subclass__, which could skip this hook for its
-        # descendants. NOT covered, and not claimed: assigning the attribute after
-        # the class exists (`Sub.is_auto_promotable = ...`) — deliberate monkeypatching.
+        # WeatherTournament in the MRO is refused too (panel #2331 r2). A subclass may
+        # not define __init_subclass__ at all — even a cooperative one — since one that
+        # skips super() switches this hook off for its descendants. A MIXIN ahead of us
+        # with such a hook stops this hook from running at all; `__init__` repeats the
+        # latch check at construction, which no class-creation path can skip. NOT
+        # covered, and not claimed: reassigning the method on a class after instances
+        # exist — deliberate monkeypatching.
         if cls.is_auto_promotable is not WeatherTournament.is_auto_promotable:
-            raise TypeError(
-                f"{cls.__name__} may not override is_auto_promotable: the weather latch "
-                "(PAIRED_GATE_ABSENT) holds until RSI PR-3b's paired gate exists"
-            )
+            raise TypeError(_latch_override_message(cls.__name__))
         if "__init_subclass__" in cls.__dict__:
             raise TypeError(
                 f"{cls.__name__} may not define __init_subclass__: it could switch off the "
@@ -2812,7 +2831,15 @@ class WeatherTournament(Tournament):
         # The class thresholds FOLLOW the class's registered bar. They were bound once,
         # to the module bar, when WeatherTournament was defined — so a class registering
         # a bar with other thresholds (RSI PR-3b's streak 3, for one) was refused as
-        # "drifted" against itself, and its weekly round would raise.
+        # "drifted" against itself, and its weekly round would raise. They are DERIVED,
+        # so a subclass setting one itself is refused rather than silently overwritten
+        # (panel #2331 r3): a different threshold is a different registered bar.
+        own = sorted(name for name in _BAR_DERIVED_THRESHOLDS if name in cls.__dict__)
+        if own:
+            raise TypeError(
+                f"{cls.__name__} may not set {', '.join(own)}: the thresholds are derived "
+                "from PROMOTION_BAR — register a bar instead"
+            )
         bar = cls.PROMOTION_BAR
         cls.AUTO_PROMOTE_IC_DELTA_REQUIRED = bar.ic_delta
         cls.AUTO_PROMOTE_STREAK_REQUIRED = bar.streak_required
@@ -2829,6 +2856,10 @@ class WeatherTournament(Tournament):
         # No threshold kwargs: a caller that could pass one could run weather on an
         # unregistered bar. Both constructions in the tree when this landed
         # (`WeatherTournament()` and the registry factory) passed none.
+        # The latch check again, at construction: a mixin whose own __init_subclass__
+        # skips super() can keep the class-creation check from running (panel #2331 r3).
+        if type(self).is_auto_promotable is not WeatherTournament.is_auto_promotable:
+            raise TypeError(_latch_override_message(type(self).__name__))
         bar = self.PROMOTION_BAR
         super().__init__(
             domain="weather",

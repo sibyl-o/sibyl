@@ -333,6 +333,50 @@ def test_a_subclass_cannot_override_the_latch():
         pass
 
     assert issubclass(_Harmless, WeatherTournament)
+    assert isinstance(_Harmless(), WeatherTournament)
+
+
+def test_a_mixin_that_skips_the_hook_is_refused_at_construction(tmp_path):
+    """Panel #2331 r3 (DeepSeek): a mixin AHEAD of WeatherTournament whose own
+    __init_subclass__ skips super() keeps WeatherTournament's class hook from running,
+    so the class is created — but constructing it is refused."""
+
+    class _HookMixin:
+        def __init_subclass__(cls, **kwargs):
+            pass  # no super(): WeatherTournament.__init_subclass__ never runs
+
+        def is_auto_promotable(self, entry, **kwargs):
+            return Tournament.is_auto_promotable(self, entry, **kwargs)
+
+    class _HookMixed(_HookMixin, WeatherTournament):
+        pass
+
+    with pytest.raises(TypeError) as built:
+        _HookMixed(state_path=tmp_path / "s.json")
+    assert str(built.value) == _override("_HookMixed")
+
+
+def test_a_subclass_may_not_set_a_derived_threshold():
+    """Panel #2331 r3 (Gemini): the class thresholds are derived from PROMOTION_BAR, so
+    a subclass setting one is refused — not silently overwritten."""
+    with pytest.raises(TypeError) as own:
+
+        class _OwnStreak(WeatherTournament):
+            AUTO_PROMOTE_STREAK_REQUIRED = 2
+
+    assert str(own.value) == (
+        "_OwnStreak may not set AUTO_PROMOTE_STREAK_REQUIRED: the thresholds are derived "
+        "from PROMOTION_BAR — register a bar instead"
+    )
+
+
+def test_class_keywords_still_reach_the_base_hook():
+    """The hook forwards class keywords, so an unexpected one fails loudly (object's
+    __init_subclass__ rejects it) instead of being swallowed."""
+    with pytest.raises(TypeError):
+
+        class _Keyworded(WeatherTournament, flavour="x"):
+            pass
 
 
 def test_a_class_registering_another_bar_runs_on_it_without_being_refused(tmp_path):
