@@ -691,6 +691,11 @@ def score_round_for_weather_challenger(
     problem = wp.family_row_problem(family, challenger_name, digest)
     if problem is not None:
         return _unscored(f"UNREGISTERED (not scored): {problem}")
+    if family[challenger_name].status == "deprecated":
+        # Retired by pruning (RSI PR-5). Pruning retires the row BEFORE it deactivates
+        # the entry, so an entry can be active with its row retired if the state save
+        # failed in between. A retired θ is never evidence again.
+        return _unscored(f"RETIRED (not scored): {challenger_name!r} was retired by pruning")
 
     loaded = _round_population(as_of, window_days, db)
     if isinstance(loaded, str):

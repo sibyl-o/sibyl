@@ -1,0 +1,254 @@
+{
+ "crypto": {
+  "board": [
+   {
+    "challenger_name": "chal_a",
+    "consecutive_lead_rounds": 5,
+    "deflated_sharpe": 0.9972936340829743,
+    "eligible_for_shadow_soak": true,
+    "ic_ir": 66.30558625961136,
+    "last_ic": 0.76,
+    "mean_ic": 0.756,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.01140175425099139
+   },
+   {
+    "challenger_name": "crypto_v16b_baseline",
+    "consecutive_lead_rounds": 0,
+    "deflated_sharpe": 0.9972641095494958,
+    "eligible_for_shadow_soak": false,
+    "ic_ir": 61.7448845592148,
+    "last_ic": 0.72,
+    "mean_ic": 0.704,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.01140175425099139
+   },
+   {
+    "challenger_name": "chal_b",
+    "consecutive_lead_rounds": 0,
+    "deflated_sharpe": 0.9972591420256697,
+    "eligible_for_shadow_soak": false,
+    "ic_ir": 61.043238143769386,
+    "last_ic": 0.7,
+    "mean_ic": 0.696,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.011401754250991351
+   }
+  ],
+  "decisions": [
+   [
+    "chal_a",
+    "chal_a",
+    true,
+    "auto:strict_gates"
+   ],
+   [
+    "crypto_v16b_baseline",
+    null,
+    false,
+    "bar_reference_not_a_candidate"
+   ],
+   [
+    "chal_b",
+    null,
+    false,
+    "mean_ic 0.6960 below baseline+delta (0.7040+0.0200)"
+   ]
+  ]
+ },
+ "equities": {
+  "board": [
+   {
+    "challenger_name": "chal_a",
+    "consecutive_lead_rounds": 5,
+    "deflated_sharpe": 0.9972936340829743,
+    "eligible_for_shadow_soak": true,
+    "ic_ir": 66.30558625961136,
+    "last_ic": 0.76,
+    "mean_ic": 0.756,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.01140175425099139
+   },
+   {
+    "challenger_name": "equities_v7_baseline",
+    "consecutive_lead_rounds": 0,
+    "deflated_sharpe": 0.9972641095494958,
+    "eligible_for_shadow_soak": false,
+    "ic_ir": 61.7448845592148,
+    "last_ic": 0.72,
+    "mean_ic": 0.704,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.01140175425099139
+   },
+   {
+    "challenger_name": "chal_b",
+    "consecutive_lead_rounds": 0,
+    "deflated_sharpe": 0.9972591420256697,
+    "eligible_for_shadow_soak": false,
+    "ic_ir": 61.043238143769386,
+    "last_ic": 0.7,
+    "mean_ic": 0.696,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.011401754250991351
+   }
+  ],
+  "decisions": [
+   [
+    "chal_a",
+    "chal_a",
+    true,
+    "auto:strict_gates"
+   ],
+   [
+    "equities_v7_baseline",
+    null,
+    false,
+    "bar_reference_not_a_candidate"
+   ],
+   [
+    "chal_b",
+    null,
+    false,
+    "mean_ic 0.6960 below baseline+delta (0.7040+0.0200)"
+   ]
+  ]
+ },
+ "nfl": {
+  "board": [
+   {
+    "challenger_name": "chal_a",
+    "consecutive_lead_rounds": 5,
+    "deflated_sharpe": 0.9972936340829743,
+    "eligible_for_shadow_soak": true,
+    "ic_ir": 66.30558625961136,
+    "last_ic": 0.76,
+    "mean_ic": 0.756,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.01140175425099139
+   },
+   {
+    "challenger_name": "nfl_lf4_baseline",
+    "consecutive_lead_rounds": 0,
+    "deflated_sharpe": 0.9972641095494958,
+    "eligible_for_shadow_soak": false,
+    "ic_ir": 61.7448845592148,
+    "last_ic": 0.72,
+    "mean_ic": 0.704,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.01140175425099139
+   },
+   {
+    "challenger_name": "chal_b",
+    "consecutive_lead_rounds": 0,
+    "deflated_sharpe": 0.9972591420256697,
+    "eligible_for_shadow_soak": false,
+    "ic_ir": 61.043238143769386,
+    "last_ic": 0.7,
+    "mean_ic": 0.696,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.011401754250991351
+   }
+  ],
+  "decisions": [
+   [
+    "chal_a",
+    "chal_a",
+    true,
+    "auto:strict_gates"
+   ],
+   [
+    "nfl_lf4_baseline",
+    null,
+    false,
+    "bar_reference_not_a_candidate"
+   ],
+   [
+    "chal_b",
+    null,
+    false,
+    "mean_ic 0.6960 below baseline+delta (0.7040+0.0200)"
+   ]
+  ]
+ },
+ "weather_no_predictor": {
+  "board": [
+   {
+    "challenger_name": "chal_a",
+    "consecutive_lead_rounds": 5,
+    "deflated_sharpe": 0.9972936340829743,
+    "eligible_for_shadow_soak": true,
+    "ic_ir": 66.30558625961136,
+    "last_ic": 0.76,
+    "mean_ic": 0.756,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.01140175425099139
+   },
+   {
+    "challenger_name": "weather_v2_baseline",
+    "consecutive_lead_rounds": 0,
+    "deflated_sharpe": 0.9972641095494958,
+    "eligible_for_shadow_soak": false,
+    "ic_ir": 61.7448845592148,
+    "last_ic": 0.72,
+    "mean_ic": 0.704,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.01140175425099139
+   },
+   {
+    "challenger_name": "chal_b",
+    "consecutive_lead_rounds": 0,
+    "deflated_sharpe": 0.9972591420256697,
+    "eligible_for_shadow_soak": false,
+    "ic_ir": 61.043238143769386,
+    "last_ic": 0.7,
+    "mean_ic": 0.696,
+    "n_rounds": 5,
+    "pred_std": 0.2,
+    "source_ticket_id": null,
+    "std_ic": 0.011401754250991351
+   }
+  ],
+  "decisions": [
+   [
+    "chal_a",
+    null,
+    false,
+    "strict gates pass; weather shadow promotion requires the paired gate (RSI PR-3b)"
+   ],
+   [
+    "weather_v2_baseline",
+    null,
+    false,
+    "bar_reference_not_a_candidate"
+   ],
+   [
+    "chal_b",
+    null,
+    false,
+    "mean_ic 0.6960 below baseline+delta (0.7040+0.0200)"
+   ]
+  ]
+ }
+}

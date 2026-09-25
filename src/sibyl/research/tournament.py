@@ -2885,6 +2885,19 @@ _PROTECTED_HOOKS = (
 )
 
 
+def weather_max_active() -> int:
+    """The weather roster's default capacity: the baseline plus the whole challenger
+    family, DERIVED from ``weather_predictor.FAMILY_BUDGET`` (RSI PR-5 r1 DOC), so a new
+    family budget moves it too. The factory builds ``WeatherTournament()`` with no
+    arguments, and the baseline counts as active, so the base default of 10 would hold
+    only 9 of the family. Imported lazily: this module is on the trading path
+    (``trading/sleeves/scoring.py``), and the family module pulls in the weather
+    fitness stack."""
+    from sibyl.research.weather_predictor import FAMILY_BUDGET
+
+    return FAMILY_BUDGET + 1
+
+
 def _refuse_hook_overrides(cls: type) -> None:
     """Raise ``TypeError`` if ``cls`` resolves a protected hook to anything but
     WeatherTournament's own (MRO-resolved, so a mixin ahead of it counts)."""
@@ -3008,11 +3021,14 @@ class WeatherTournament(Tournament):
         self,
         *,
         state_path: Path | str | None = None,
-        max_active: int = MAX_ACTIVE_CHALLENGERS,
+        max_active: int | None = None,
     ) -> None:
         # No threshold kwargs: a caller that could pass one could run weather on an
         # unregistered bar. Both constructions in the tree when this landed
-        # (`WeatherTournament()` and the registry factory) passed none.
+        # (`WeatherTournament()` and the registry factory) passed none. max_active is
+        # not a threshold: the default holds the baseline plus the whole family
+        # (RSI PR-5), and after PR-5 the weather deflation reads the family count, not
+        # the roster size.
         # Every guard again, at construction: a mixin whose own __init_subclass__ skips
         # super() can keep the class-creation check from running (panel #2331 r3, r5).
         _refuse_hook_overrides(type(self))
@@ -3023,12 +3039,90 @@ class WeatherTournament(Tournament):
             baseline_ic=bar.fallback_baseline_ic,
             promotion_ic_delta=bar.ic_delta,
             promotion_streak_required=bar.streak_required,
-            max_active=max_active,
+            max_active=weather_max_active() if max_active is None else max_active,
         )
         # And every threshold in force, at construction: a class whose thresholds did
         # not come from its bar — a hook-skipping mixin that also sets AUTO_PROMOTE_*,
         # say (panel #2331 r4) — is refused here, not first at the gate.
         WeatherTournament._refuse_off_bar(self)
+        #: The registry the weather deflation reads the family's DURABLE trial count
+        #: from (RSI PR-5). The round script attaches it; None means "unread".
+        self.trials_registry: Any = None
+
+    # ---- RSI PR-5: the deflation counts every θ the family ever tried ---
+
+    def _effective_n_trials(self, concurrent: int) -> int:
+        """The base count, raised to the number of θ the weather family has EVER
+        registered (weather only).
+
+        Both deflation sites read this: the DSR in ``compute_leaderboard`` and the
+        posterior Šidák in ``auto_promote_eligible``. The family count comes from the
+        REGISTRY (``weather_predictor.family_trial_count``), not from a state file:
+        a state epoch resets its roster, and ``state.cumulative_trials`` counts the
+        baseline and was 0 in gmk's live weather state (2026-09-25 15:43Z). Through the
+        one door the count is at most the family budget (12). It is deliberately
+        uncapped (a row written around the door still counts), and ``DSR_TRIALS_CAP``
+        bounds what reaches the deflation, so #58's unbounded ratchet cannot recur.
+
+        A roster with no predictor challenger keeps the base count exactly. That
+        covers every legacy weather state and every roster before RSI PR-5. With one
+        on the roster but no readable count, this returns ``DSR_TRIALS_CAP``: maximal
+        deflation, displayable, never promotable.
+        """
+        base = super()._effective_n_trials(concurrent)
+        if not any(spec.get("predictor") is not None for spec in self.state.challengers.values()):
+            return base
+        family = None
+        if self.trials_registry is not None:
+            from sibyl.research import weather_predictor as wp
+
+            try:
+                family = wp.family_trial_count(self.trials_registry)
+            except Exception:  # noqa: BLE001 — an unreadable count fails CLOSED below
+                logger.exception("tournament[weather]: the family trial count is unreadable")
+        if family is None:
+            logger.error(
+                "tournament[weather]: predictor challengers on the roster and no family "
+                "trial count; deflating as for %d trials (never promotable)",
+                DSR_TRIALS_CAP,
+            )
+            return DSR_TRIALS_CAP
+        # A READABLE K of 0 with a predictor on the roster is unreachable: the door
+        # admits a predictor only with its family row, and the scorer refuses one
+        # without it (RSI PR-4 r2/r3). If it happened, max() keeps the base count.
+        return max(base, min(family, DSR_TRIALS_CAP))
+
+    def deactivate_challenger(
+        self,
+        name: str,
+        *,
+        reason: str = "pruned",
+        registry: Any = None,
+        _db: Any = None,
+    ) -> None:
+        """RETIRE a predictor challenger's registry row (``deprecated``, never deleted)
+        FIRST, then deactivate as the base does.
+
+        The row stays tagged, so the family count keeps counting it: pruning stops a
+        hypothesis early and cannot inflate the false-positive rate
+        (``AUTO_DEACTIVATE_MIN_ROUNDS`` stays 4, tau 2026-09-25). A retired θ never
+        re-enters any state epoch (``weather_predictor.RetiredTheta``).
+
+        Retire, THEN deactivate (RSI PR-5 r1). If the row cannot be retired (no
+        registry, or ``deprecate`` raises), nothing changes: the entry stays active,
+        the error propagates, and the next prune retries. Deactivating first made the
+        error one-shot, because the next prune skipped the already-inactive entry, its
+        row was never retired, and a fresh epoch re-admitted the loser.
+        """
+        if (self.state.challengers.get(name) or {}).get("predictor") is not None:
+            reg = registry if registry is not None else self.trials_registry
+            if reg is None:
+                raise RuntimeError(
+                    f"{name} cannot be retired: no registry to deprecate its row in. "
+                    "Nothing changed; it stays active and the next prune retries."
+                )
+            reg.deprecate(name)
+        super().deactivate_challenger(name, reason=reason, registry=registry, _db=_db)
 
     # ---- RSI PR-4: executable, forward-only challengers ---------------
 
