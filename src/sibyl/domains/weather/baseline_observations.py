@@ -44,6 +44,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any, NamedTuple
 
+from sibyl.learning.prob_convention import ProbConvention, declare
 from sibyl.markets.base import Side
 from sibyl.trading.signal import Signal
 
@@ -122,6 +123,7 @@ def build_observation_signals(
     now: datetime,
     snapshot_key: str,
     max_quote_age_s: float = _MAX_QUOTE_AGE_S,
+    prob_convention_basis: str | None = None,
 ) -> tuple[list[Signal], dict[str, int]]:
     """One observation ``Signal`` per scanned contract, plus an eligibility funnel.
 
@@ -147,6 +149,12 @@ def build_observation_signals(
     of unrelated ones. The snapshot identity is the CALLER's (it freezes one per
     event + forecast); this derives the id from the key it is handed and nothing
     else, so re-passing a frozen key re-derives the same ids.
+
+    ``prob_convention_basis`` (migration 071) is the CALLER's attestation that
+    ``probability_for`` returns P(YES) of each contract, the placed cell's mass.
+    This builder cannot know where its injected lookup gets its numbers, so it
+    declares nothing unless handed a basis. Undeclared observations land
+    ``'unknown'`` in the ledger, which a scoring consumer refuses.
     """
     funnel = dict.fromkeys(_FUNNEL_KEYS, 0)
     out: list[Signal] = []
@@ -222,6 +230,8 @@ def build_observation_signals(
             "spread_cents": int(ask) - int(bid),
             "observation": True,
         }
+        if prob_convention_basis is not None:
+            declare(metadata, ProbConvention.P_YES, prob_convention_basis)
         out.append(
             Signal(
                 contract_id=cid,

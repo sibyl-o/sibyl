@@ -68,6 +68,7 @@ from sibyl.learning.alpha_event_ledger import (
 from sibyl.learning.alpha_event_ledger import (
     OPEN_FORECAST_DEFAULT_LIMIT as _OPEN_FORECAST_DEFAULT_LIMIT,
 )
+from sibyl.learning.prob_convention import WEATHER_BASELINE_BASIS
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 from sibyl.markets.base import MarketClient, MarketData, MarketError, Order, OrderBook
 from sibyl.monitoring.alert_manager import AlertManager
@@ -6653,6 +6654,12 @@ class LiveTrader:
                 quote_for=_quote_for,
                 now=predicted_at,
                 snapshot_key=snapshot_key,
+                # prob_convention (migration 071): THIS caller attests. `_probability_for`
+                # reads the model's `_cell_memo`, which `WeatherPredictionModel` writes
+                # only after computing a PLACED cell's mass, the event the contract
+                # settles on. The observations never pass through `predict_full`'s output,
+                # so the model's own attestation cannot reach them.
+                prob_convention_basis=WEATHER_BASELINE_BASIS,
             )
             signals.extend(built)
             for name, count in part.items():

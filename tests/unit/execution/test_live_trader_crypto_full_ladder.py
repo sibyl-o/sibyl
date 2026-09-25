@@ -641,3 +641,19 @@ def test_the_failure_counters_survive_an_object_built_without_init():
     lt = LiveTrader.__new__(LiveTrader)
     assert lt._shadow_ladder_failures == 0
     assert lt._shadow_fail_logged_at == 0
+
+
+def test_full_ladder_rows_stay_undeclared_in_pr1():
+    """prob_convention (PR-1): the ladder IS P(YES) per venue ticker, but a partition at
+    tte<=0 (post-expiry, or the pre-42255b508 evening parse) is the flat 0.5 sentinel, and
+    `latest_partition` does not expose tte for the writer to tell them apart. So nothing is
+    declared: every row lands 'unknown' until the model hands the writer that fact."""
+    db = _FakeLedgerDb()
+    lt = _ladder_trader(
+        db, model=_FakeCryptoModel({_EVENT: dict(_BRACKETS)}), shadow=_FakeShadow(), events={_EVENT}
+    )
+    lt._record_crypto_full_ladders()
+    assert db.rows, "vacuous: no ladder rows were written"
+    for r in db.rows:
+        assert r.get("prob_convention") == "unknown", r
+        assert r.get("prob_convention_basis") is None, r

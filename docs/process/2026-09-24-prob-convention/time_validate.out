@@ -1,0 +1,29 @@
+Timing is on.
+BEGIN
+Time: 8.016 ms
+SET
+Time: 0.124 ms
+ALTER TABLE
+Time: 5.299 ms
+ALTER TABLE
+Time: 5.780 ms
+ALTER TABLE
+Time: 1.134 ms
+ALTER TABLE
+Time: 2534.837 ms (00:02.535)
+ALTER TABLE
+Time: 971.630 ms
+  rows   | size_after_add 
+---------+----------------
+ 1903964 | 833 MB
+(1 row)
+
+Time: 91.797 ms
+ROLLBACK
+Time: 0.224 ms
+ cols_after_rollback 
+---------------------
+                   0
+(1 row)
+
+Time: 14.219 ms

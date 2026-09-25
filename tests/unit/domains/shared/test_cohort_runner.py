@@ -246,6 +246,31 @@ class TestAlphaLedgerMirror:
         assert signal.metadata["model_version"] == 3
         assert signal.metadata.get("prediction_id")  # provenance minted
 
+    def test_mirror_rows_land_unknown_because_nothing_is_attested(self) -> None:
+        """prob_convention (PR-1): the cohort mirror records the RAW P(home wins) under
+        side='yes' with no forecast_prob and no declaration. On an away ticker that is
+        P(this contract NO) (#2315's home frame), so it must never be labelled p_yes.
+        Driven through the REAL ledger writer to the INSERT."""
+        import re as _re
+
+        from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+        class _Db:
+            def __init__(self) -> None:
+                self.rows: list[dict[str, Any]] = []
+
+            def execute(self, query: str, params: Any = None) -> None:
+                if query.lstrip().startswith("INSERT INTO alpha_event_ledger"):
+                    m = _re.search(r"alpha_event_ledger\s*\((.*?)\)\s*VALUES", query, _re.S)
+                    cols = [c.strip() for c in m.group(1).split(",")]
+                    self.rows.append(dict(zip(cols, params, strict=True)))
+
+        db = _Db()
+        self._record(self._runner(AlphaEventLedger(db=db), {"mlb_chal": 3}))
+        assert len(db.rows) == 1, "vacuous: the mirror wrote nothing"
+        assert db.rows[0].get("prob_convention") == "unknown", db.rows[0]
+        assert db.rows[0].get("prob_convention_basis") is None, db.rows[0]
+
     def test_mirror_skips_honestly_without_a_registry_version(self, monkeypatch) -> None:
         """No version → no fabricated identity; the row is skipped, never guessed."""
 

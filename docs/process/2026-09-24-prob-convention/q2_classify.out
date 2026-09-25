@@ -1,0 +1,68 @@
+SET
+         measured_at          
+------------------------------
+ 2026-09-24 22:44:39.98395+00
+(1 row)
+
+   convention    |                      rule                      |  domain   |      strategy      |  side  | record_only |   n    
+-----------------+------------------------------------------------+-----------+--------------------+--------+-------------+--------
+ unknown         | crypto_evening_fix_unproven_running            | crypto    | crypto_full_ladder | no     | t           | 120385
+ unknown         | crypto_evening_fix_unproven_running            | crypto    | crypto_full_ladder | yes    | t           |     89
+ not_p_yes       | crypto_evening_tte0_bug_window                 | crypto    | crypto_full_ladder | no     | t           |    518
+ not_p_yes       | crypto_evening_tte0_bug_window                 | crypto    | crypto_full_ladder | yes    | t           |      8
+ p_yes           | crypto_ladder_venue_geometry_pre_expiry        | crypto    | crypto_full_ladder | no     | t           | 920530
+ p_yes           | crypto_ladder_venue_geometry_pre_expiry        | crypto    | crypto_full_ladder | yes    | t           |   4346
+ not_p_yes       | crypto_predicted_at_or_after_expiry            | crypto    | crypto_full_ladder | no     | t           |  50316
+ not_p_yes       | crypto_predicted_at_or_after_expiry            | crypto    | crypto_full_ladder | yes    | t           |    432
+ p_yes           | crypto_directional_between                     | crypto    | directional        | no     | f           |   7512
+ p_yes           | crypto_directional_between                     | crypto    | directional        | yes    | f           |    542
+ p_yes           | crypto_directional_tail_venue_proven_by_letter | crypto    | directional        | yes    | f           |   1618
+ not_p_yes       | crypto_evening_tte0_bug_window                 | crypto    | directional        | no     | f           |    121
+ not_p_yes       | crypto_evening_tte0_bug_window                 | crypto    | directional        | yes    | f           |    372
+ not_p_yes       | crypto_predicted_at_or_after_expiry            | crypto    | directional        | no     | f           |    108
+ not_p_yes       | crypto_predicted_at_or_after_expiry            | crypto    | directional        | yes    | f           |    360
+ unknown         | crypto_evening_fix_unproven_running            | crypto    | shadow_forecaster  | no     | t           |  67525
+ unknown         | crypto_evening_fix_unproven_running            | crypto    | shadow_forecaster  | yes    | t           |     47
+ not_p_yes       | crypto_evening_tte0_bug_window                 | crypto    | shadow_forecaster  | no     | f           |    806
+ not_p_yes       | crypto_evening_tte0_bug_window                 | crypto    | shadow_forecaster  | no     | t           |    518
+ not_p_yes       | crypto_evening_tte0_bug_window                 | crypto    | shadow_forecaster  | yes    | f           |     94
+ not_p_yes       | crypto_evening_tte0_bug_window                 | crypto    | shadow_forecaster  | yes    | t           |      8
+ p_yes           | crypto_ladder_venue_geometry_pre_expiry        | crypto    | shadow_forecaster  | no     | t           | 648038
+ p_yes           | crypto_ladder_venue_geometry_pre_expiry        | crypto    | shadow_forecaster  | yes    | t           |   4131
+ not_p_yes       | crypto_predicted_at_or_after_expiry            | crypto    | shadow_forecaster  | no     | f           |    240
+ not_p_yes       | crypto_predicted_at_or_after_expiry            | crypto    | shadow_forecaster  | no     | t           |  29159
+ not_p_yes       | crypto_predicted_at_or_after_expiry            | crypto    | shadow_forecaster  | yes    | f           |     32
+ not_p_yes       | crypto_predicted_at_or_after_expiry            | crypto    | shadow_forecaster  | yes    | t           |    241
+ unknown         | crypto_shadow_observe_scan_cache               | crypto    | shadow_forecaster  | no     | f           |   4067
+ unknown         | crypto_shadow_observe_scan_cache               | crypto    | shadow_forecaster  | yes    | f           |    166
+ unknown         | crypto_ensemble_row_mixture                    | crypto    | signal_ensemble    | no     | f           |   9216
+ unknown         | crypto_ensemble_row_mixture                    | crypto    | signal_ensemble    | yes    | f           |   4006
+ not_p_yes       | econ_cpi_yoy_vs_mom                            | economics | directional        | no     | f           |     50
+ not_p_yes       | econ_cpi_yoy_vs_mom                            | economics | directional        | yes    | f           |     23
+ not_p_yes       | econ_fed_h25_parsed_as_hold                    | economics | directional        | no     | f           |     18
+ not_p_yes       | econ_fed_h25_parsed_as_hold                    | economics | directional        | yes    | f           |      3
+ not_p_yes       | econ_gdp_q1_priced_as_next_print               | economics | directional        | no     | f           |    138
+ not_p_yes       | econ_gdp_q1_priced_as_next_print               | economics | directional        | yes    | f           |      1
+ unknown         | econ_rule_based_plus_unrecorded_tracker        | economics | directional        | no     | f           |    953
+ unknown         | econ_rule_based_plus_unrecorded_tracker        | economics | directional        | yes    | f           |      5
+ not_p_yes       | econ_strikeless_event_id                       | economics | directional        | no     | f           |   3226
+ not_probability | eq_rank_only_nan                               | equities  | equities_slate     | <null> | t           |   8477
+ not_p_yes       | mlb_away_slot_home_frame                       | mlb       | directional        | no     | f           |    185
+ not_p_yes       | mlb_away_slot_home_frame                       | mlb       | directional        | yes    | f           |    109
+ unknown         | mlb_away_slot_pre_f92_mix                      | mlb       | directional        | no     | f           |     28
+ p_yes           | mlb_home_slot                                  | mlb       | directional        | no     | f           |    582
+ p_yes           | mlb_home_slot                                  | mlb       | directional        | yes    | f           |     51
+ unknown         | mlb_home_slot_pre_f92_mix                      | mlb       | directional        | no     | f           |    328
+ p_yes           | nfl_lf4_ticker_team                            | nfl       | directional        | no     | f           |    356
+ p_yes           | nfl_lf4_ticker_team                            | nfl       | directional        | yes    | f           |    111
+ not_p_yes       | nfl_v4_season_future_as_single_game            | nfl       | directional        | no     | f           |   6265
+ p_yes           | weather_cell_geometry_207ccb271_running        | weather   | directional        | no     | f           |     80
+ p_yes           | weather_cell_geometry_207ccb271_running        | weather   | directional        | yes    | f           |     85
+ not_p_yes       | weather_survival_not_cell                      | weather   | directional        | no     | f           |    992
+ not_p_yes       | weather_survival_not_cell                      | weather   | directional        | yes    | f           |   4921
+ p_yes           | weather_cell_geometry_207ccb271_running        | weather   | weather_baseline   | yes    | t           |    724
+ not_p_yes       | weather_survival_not_cell                      | weather   | weather_baseline   | yes    | t           |   2014
+(56 rows)
+
+
+[exited with code 0]

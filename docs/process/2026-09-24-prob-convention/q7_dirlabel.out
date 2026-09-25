@@ -1,0 +1,23 @@
+SET
+SET
+SET
+          measured_at          
+-------------------------------
+ 2026-09-24 23:07:06.148621+00
+(1 row)
+
+ side | strike_type | letter |     bucket      | count 
+------+-------------+--------+-----------------+-------
+ no   | between     | B      | evening_era3    |    99
+ no   | between     | B      | post_close      |   101
+ no   | between     | B      | pre_close_other |  7534
+ no   | less        | B      | post_close      |     7
+ yes  | between     | B      | pre_close_other |   542
+ yes  | greater     | T      | evening_era3    |    24
+ yes  | greater     | T      | post_close      |   108
+ yes  | less        | B      | post_close      |   132
+ yes  | less        | T      | evening_era3    |    24
+ yes  | less        | T      | post_close      |   120
+ yes  | less        | T      | pre_close_other |  1942
+(11 rows)
+

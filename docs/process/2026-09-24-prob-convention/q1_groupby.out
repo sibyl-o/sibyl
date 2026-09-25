@@ -1,0 +1,31 @@
+SET
+          measured_at          
+-------------------------------
+ 2026-09-24 21:54:49.150043+00
+(1 row)
+
+  domain   |      strategy      |  side  | record_only | is_backtest |    n    | settled | quar | first_pred | last_pred  | n_models |                  models                  
+-----------+--------------------+--------+-------------+-------------+---------+---------+------+------------+------------+----------+------------------------------------------
+ crypto    | crypto_full_ladder | no     | t           | f           | 1091749 | 1091749 |    0 | 2026-07-15 | 2026-08-29 |        1 | crypto_v16b
+ crypto    | crypto_full_ladder | yes    | t           | f           |    4875 |    4875 |    0 | 2026-07-15 | 2026-08-29 |        1 | crypto_v16b
+ crypto    | directional        | no     | f           | f           |    7741 |    7741 |    0 | 2026-07-03 | 2026-07-15 |        1 | crypto_v16b
+ crypto    | directional        | yes    | f           | f           |    2892 |    2892 |    0 | 2026-07-03 | 2026-07-15 |        1 | crypto_v16b
+ crypto    | shadow_forecaster  | no     | f           | f           |    5113 |    5113 |    0 | 2026-07-04 | 2026-07-15 |        1 | crypto_20260704_1900
+ crypto    | shadow_forecaster  | no     | t           | f           |  745240 |  745240 |    0 | 2026-07-15 | 2026-08-29 |        1 | crypto_20260704_1900
+ crypto    | shadow_forecaster  | yes    | f           | f           |     292 |     292 |    0 | 2026-07-04 | 2026-07-15 |        1 | crypto_20260704_1900
+ crypto    | shadow_forecaster  | yes    | t           | f           |    4427 |    4427 |    0 | 2026-07-15 | 2026-08-29 |        1 | crypto_20260704_1900
+ crypto    | signal_ensemble    | no     | f           | f           |    9216 |    9163 |   53 | 2026-06-29 | 2026-07-15 |        1 | crypto_v16b
+ crypto    | signal_ensemble    | yes    | f           | f           |    4006 |    3805 |  201 | 2026-06-29 | 2026-07-14 |        1 | crypto_v16b
+ economics | directional        | no     | f           | f           |    4385 |     906 | 3226 | 2026-06-29 | 2026-09-24 |        1 | economics_bayesian_v3
+ economics | directional        | yes    | f           | f           |      32 |      32 |    0 | 2026-06-29 | 2026-09-03 |        1 | economics_bayesian_v3
+ equities  | equities_slate     | <null> | t           | f           |    2419 |       0 | 1816 | 2026-08-04 | 2026-09-22 |        1 | equities_v7
+ equities  | equities_slate     | <null> | t           | t           |    6058 |       0 |    0 | 2026-04-19 | 2026-07-28 |        1 | equities_v7
+ mlb       | directional        | no     | f           | f           |    1123 |    1123 |  709 | 2026-06-29 | 2026-08-08 |        3 | mlb_20260712,mlb_honest2_20260711,mlb_v1
+ mlb       | directional        | yes    | f           | f           |     160 |     160 |   20 | 2026-06-29 | 2026-08-08 |        2 | mlb_20260712,mlb_v1
+ nfl       | directional        | no     | f           | f           |    6621 |     342 |    0 | 2026-07-07 | 2026-09-24 |        2 | nfl_lf4_20260711,nfl_v4
+ nfl       | directional        | yes    | f           | f           |     111 |     106 |    0 | 2026-08-29 | 2026-09-24 |        1 | nfl_lf4_20260711
+ weather   | directional        | no     | f           | f           |    1071 |    1035 |  150 | 2026-06-29 | 2026-09-24 |        1 | weather_v2
+ weather   | directional        | yes    | f           | f           |    5005 |    4953 |  772 | 2026-06-29 | 2026-09-24 |        1 | weather_v2
+ weather   | weather_baseline   | yes    | t           | f           |    2738 |    2421 |    0 | 2026-09-07 | 2026-09-24 |        1 | weather_v2
+(21 rows)
+

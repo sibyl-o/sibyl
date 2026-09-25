@@ -35,6 +35,7 @@ from sibyl.domains.nfl.teams import team_for_db
 from sibyl.domains.shared.starvation_guard import STARVED_NAN_RATIO as _STARVED_NAN_RATIO
 from sibyl.domains.shared.starvation_guard import is_starved as _feat_is_starved
 from sibyl.learning.calibration import BayesianCalibrationTracker
+from sibyl.learning.prob_convention import YES_PROB_ATTESTED_BY_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -512,6 +513,13 @@ class NFLPredictionModel(PredictionModel):
             if ensemble_std is not None:
                 result["ensemble_std"] = round(ensemble_std, 6)
                 result["ensemble_uncertainty"] = round(ensemble_std, 6)
+            # prob_convention (migration 071): only the moneyline branch is traced to be
+            # P(YES) of the ticker asked about. `_contract_probability` maps P(home wins)
+            # through `is_home`, and the guard above refuses an unknown side
+            # (MEASUREMENT_TABLE.md, nfl_lf4 KXNFLGAME rows). Spread, total and 'win' are
+            # untraced, so they are not attested and their ledger rows land 'unknown'.
+            if metadata.contract_type == "moneyline":
+                result[YES_PROB_ATTESTED_BY_KEY] = "nfl.moneyline_ticker_team"
             return result
 
         except Exception:
