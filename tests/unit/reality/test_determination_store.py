@@ -227,10 +227,10 @@ class TestTheBackfillQuery:
     """Which SETTLED contracts still need asking about.
 
     Added after a panel round: capture eligibility drawn from OPEN rows alone
-    leaks three populations — contracts settled before the venue finalised,
-    contracts held as positions (the sweep skips them), and contracts the settler
-    dead-lettered. This query is the second leg of the eligibility set. It returns
-    QUESTIONS, never answers.
+    leaks contracts settled before the venue finalised. This query is the second
+    leg of the eligibility set, for them. It does not reach contracts held as
+    positions (the sweep offers those to the capture directly, #2345) or contracts
+    the settler dead-lettered (they never settle). It returns QUESTIONS, never answers.
     """
 
     def test_it_returns_the_contract_ids_the_db_yields(self):

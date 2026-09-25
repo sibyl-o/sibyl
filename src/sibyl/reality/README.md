@@ -202,8 +202,11 @@ fills/positions record), not the market endpoint.
   the settler dead-lettered after three consecutive misses never gets a settled ledger
   row — so it is never compared, and `uncaptured_settled_tickers` (which keys on
   settled rows) never offers it to the venue either. Contracts held as POSITIONS are
-  a different case and ARE covered: they settle through `_settle_expired` onto the
-  main channel, which reaches the ledger, so a settled row exists for the backfill. The check reports `venue_settled_ledger_open` — venue-settled
+  a different case and ARE covered, but not by the backfill: since #2313 a held weather
+  position settles only on a captured verdict, so until one is captured it has no
+  settled row to find. The sweep offers the held contracts that have open rows in its
+  domain to the capture directly (#2345). A held contract with NO row in that domain's
+  ledger at all is asked by neither leg. The check reports `venue_settled_ledger_open` — venue-settled
   markets with no settled row — but that count is **informational, not a verdict
   state**, because in-flight settlements land there legitimately and a blanket fail
   would make the gate permanently red. Promoting it (with an expected-skip allowlist
