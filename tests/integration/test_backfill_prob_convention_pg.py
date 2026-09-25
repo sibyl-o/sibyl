@@ -28,6 +28,7 @@ connection (the rechecks).
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -81,26 +82,30 @@ def _unavailable(reason: str) -> None:
     pytest.skip(reason)
 
 
-@pytest.fixture
-def db(monkeypatch):
+@contextlib.contextmanager
+def _isolated_db(monkeypatch):
+    """The whole lifecycle under ONE outer try/finally. Each cleanup step (the pool, the
+    schema, the base connection) is attempted in its OWN try, so one failing step never
+    skips the next: on CI's shared database a skipped DROP SCHEMA would leak a schema. Every
+    cleanup failure is re-raised afterwards, so a leak is loud, never silent."""
     from sibyl.db import SibylDatabase
 
+    base = inst = schema = None
     try:
-        base = SibylDatabase.from_env()
-        base.fetch_one("SELECT 1")
-    except Exception as exc:  # noqa: BLE001 — the skip path needs a broad catch
-        _unavailable(f"devdb unavailable: {exc}")
-    has = base.fetch_one(
-        "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' "
-        "AND table_name = 'alpha_event_ledger' AND column_name = 'prob_convention'"
-    )[0]
-    if not has:
-        base.close()
-        _unavailable("migration 071 is not applied on this database")
-    schema = f"pconv_itest_{uuid.uuid4().hex[:12]}"
-    base.execute(f"CREATE SCHEMA {schema}")
-    inst = None
-    try:
+        try:
+            base = SibylDatabase.from_env()
+            base.fetch_one("SELECT 1")
+        except Exception as exc:  # noqa: BLE001 — the skip path needs a broad catch
+            _unavailable(f"devdb unavailable: {exc}")
+        has = base.fetch_one(
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' "
+            "AND table_name = 'alpha_event_ledger' AND column_name = 'prob_convention'"
+        )[0]
+        if not has:
+            _unavailable("migration 071 is not applied on this database")
+        name = f"pconv_itest_{uuid.uuid4().hex[:12]}"
+        base.execute(f"CREATE SCHEMA {name}")
+        schema = name
         for table in _ISOLATED_TABLES:
             base.execute(f"CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)")
         monkeypatch.setenv("PGOPTIONS", f"-c search_path={schema},public")
@@ -109,10 +114,30 @@ def db(monkeypatch):
         assert inst.fetch_one("SELECT current_schema()")[0] == schema
         yield inst
     finally:
+        errors: list[BaseException] = []
         if inst is not None:
-            inst.close()
-        base.execute(f"DROP SCHEMA {schema} CASCADE")
-        base.close()
+            try:
+                inst.close()
+            except Exception as exc:  # noqa: BLE001 — collected, re-raised below
+                errors.append(exc)
+        if schema is not None:
+            try:
+                base.execute(f"DROP SCHEMA {schema} CASCADE")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+        if base is not None:
+            try:
+                base.close()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+        if errors:
+            raise RuntimeError(f"isolated-db teardown failed: {errors!r}") from errors[0]
+
+
+@pytest.fixture
+def db(monkeypatch):
+    with _isolated_db(monkeypatch) as inst:
+        yield inst
 
 
 def _rows() -> list[dict[str, Any]]:
@@ -708,9 +733,10 @@ def test_a_held_lock_fails_the_statement_fast_and_writes_nothing(db, seeded, sta
     """W takes a picked row's lock and does NOT commit. One backfill statement (the locked
     row plus a free one, batch=2) must give up with PostgreSQL's lock-timeout error
     (SQLSTATE 55P03) inside its `SET LOCAL lock_timeout`, and roll back WHOLE: neither row
-    stays changed. Without the lock_timeout it would wait on a live writer until
-    statement_timeout (120s); the thread's 15s join catches that, and W's rollback in
-    `finally` releases it."""
+    stays changed. Without the lock_timeout the statement would block until W releases the row
+    (at most statement_timeout, 120s). Nothing kills it: the test's 15s ``join`` only DETECTS
+    that it is still waiting (``waited_forever``), and W's rollback in ``finally`` is what
+    releases it, after which the test fails."""
     import threading
     import time
 
@@ -803,6 +829,8 @@ def test_every_tool_transaction_is_time_bounded_and_only_locally(db, read_only):
             return st, cur.fetchone()[0]
 
     before = show()
+    # precondition: with a non-zero default a deleted SET LOCAL would still read non-zero here
+    assert before == ("0", "0"), f"this database sets its own default timeouts: {before}"
     with db.transaction() as conn, conn.cursor() as cur:
         bpc._begin(cur, read_only=read_only)
         cur.execute("SHOW statement_timeout")
@@ -811,6 +839,67 @@ def test_every_tool_transaction_is_time_bounded_and_only_locally(db, read_only):
         inside_lt = cur.fetchone()[0]
     assert "0" not in (inside_st, inside_lt), (inside_st, inside_lt)
     assert show() == before
+
+
+def _schema_exists(name: str) -> bool:
+    import psycopg2
+
+    from sibyl.db import SibylDatabaseConfig
+
+    conn = psycopg2.connect(
+        SibylDatabaseConfig.from_env().to_url(), options="-c search_path=public"
+    )
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = %s)", (name,))
+            return cur.fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_the_schema_is_dropped_even_when_closing_the_pool_fails(monkeypatch):
+    """TEARDOWN is exception-safe: when the isolated pool's close() raises, the schema is
+    still dropped and the base connection still closed, and the failure is RE-RAISED, not
+    swallowed. On CI's shared database a skipped DROP would leak a schema per test."""
+    from sibyl.db import SibylDatabase
+
+    real_close = SibylDatabase.close
+    closed: list[object] = []
+
+    def close_failing_first(self) -> None:
+        closed.append(self)
+        if len(closed) == 1:  # the isolated pool is closed first
+            raise RuntimeError("pool close failed")
+        real_close(self)
+
+    monkeypatch.setattr(SibylDatabase, "close", close_failing_first)
+    schema = None
+    with pytest.raises(RuntimeError, match="pool close failed"):
+        with _isolated_db(monkeypatch) as inst:
+            schema = inst.fetch_one("SELECT current_schema()")[0]
+            assert _schema_exists(schema)
+    assert schema is not None and not _schema_exists(schema)
+    assert len(closed) == 2  # the base connection was closed too
+
+
+def test_a_failing_availability_probe_still_closes_the_base_connection(monkeypatch):
+    """The probe path: `SELECT 1` raises, the fixture skips (locally), and the base
+    connection it opened is still closed. No schema was created, so none is dropped."""
+    from sibyl.db import SibylDatabase
+
+    monkeypatch.delenv("CI", raising=False)
+    closed: list[object] = []
+    monkeypatch.setattr(SibylDatabase, "close", lambda self: closed.append(self))
+
+    def probe_fails(self, query, params=None):
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(SibylDatabase, "fetch_one", probe_fails)
+    with pytest.raises(BaseException) as raised:
+        with _isolated_db(monkeypatch):
+            pytest.fail("the body must not run")
+    assert type(raised.value) is pytest.skip.Exception, type(raised.value)
+    assert len(closed) == 1
 
 
 # ── the isolation itself ──────────────────────────────────────────────────────────────
