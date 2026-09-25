@@ -1,0 +1,15 @@
+{
+  "_meta": {
+    "what": "The analysed-period end of each rule whose proof stops at the last row the measurement analysed. q3 ran over the whole ledger as of 2026-09-24 23:00Z and carries no period end; a row after one of these ends was written after the period the code-history proof covers, so the backfill holds it 'unknown'. Each end is a NARROWING of q3 (predicted_at < end). The unit drift lock checks that each rule's own bounds are q3's plus exactly this entry; the integration boundary rows are expected to be q3's label before the end and 'unknown' at it.",
+    "weather_survival_not_cell": "not a period end: the rule is bounded by the weather epoch parameter (the p_yes rule's lower bound), which q3 expresses by first-match order instead"
+  },
+  "ends": {
+    "crypto_ladder_venue_geometry": {"lt": "2026-08-30T00:00:00Z", "evidence": "last analysed crypto row 2026-08-29T12:40Z"},
+    "crypto_directional_between": {"lt": "2026-07-16T00:00:00Z", "evidence": "last crypto directional row 2026-07-15T21:05Z"},
+    "crypto_directional_tail_venue_proven_by_letter": {"lt": "2026-07-16T00:00:00Z", "evidence": "last crypto directional row 2026-07-15T21:05Z"},
+    "mlb_away_slot_home_frame": {"lt": "2026-08-09T00:00:00Z", "evidence": "last mlb row 2026-08-08T12:23Z; mlb config-pinned off since"},
+    "mlb_home_slot": {"lt": "2026-08-09T00:00:00Z", "evidence": "last mlb row 2026-08-08T12:23Z; mlb config-pinned off since"},
+    "nfl_v4_season_future_as_single_game": {"lt": "2026-07-09T00:00:00Z", "evidence": "last nfl_v4 row 2026-07-08T18:56Z"},
+    "weather_survival_not_cell": {"lt": "2026-09-20T16:28:15Z", "evidence": "the weather epoch (WEATHER_EPOCH == WEATHER_FITNESS_EPOCH_UTC)"}
+  }
+}
