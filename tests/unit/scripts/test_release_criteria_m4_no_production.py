@@ -56,6 +56,7 @@ def _fake(
     env_file: str = "",
     sleep: float = 0,
     mktemp_dir: Path | None = None,
+    remote_shell: str = "bash",
 ) -> tuple[dict, Path]:
     """A PATH with a fake ssh, and a fake repo whose python prints ``stdout``/``stderr``,
     sleeps ``sleep`` seconds, and exits ``rc``. ``env_file`` stands in for
@@ -64,7 +65,8 @@ def _fake(
     shell, so the pid is the remote side's own. ``mktemp_dir`` puts a fake ``mktemp``
     on the remote PATH that creates its file there and logs it to ``mktemp.log``
     (macOS's /usr/bin/mktemp ignores TMPDIR, so the real one cannot be pointed at a
-    test directory)."""
+    test directory). ``remote_shell`` runs the remote command, as the remote user's
+    login shell would."""
     repo = tmp_path / "repo"
     (repo / ".venv" / "bin").mkdir(parents=True)
     (tmp_path / "py.out").write_text(stdout)
@@ -93,7 +95,7 @@ def _fake(
         + f'printf "%s\\n" "$cmd" >> "{tmp_path}/ssh_cmd.log"\n'
         + f'cmd="${{cmd//\\/etc\\/sibyl\\/env/{tmp_path}/fake.env}}"\n'
         + f'echo $$ > "{tmp_path}/ssh.pid"\n'
-        + 'exec bash -c "$cmd"\n'
+        + f'exec {remote_shell} -c "$cmd"\n'
     )
     fakes = [py, ssh]
     if mktemp_dir is not None:
@@ -261,16 +263,27 @@ def test_the_stderr_file_is_removed_after_the_run(tmp_path, fake):
     assert list(remote_tmp.iterdir()) == []
 
 
-def test_the_stderr_file_is_removed_when_the_remote_shell_is_terminated(tmp_path):
+@pytest.mark.parametrize("shell", ["zsh", "dash", "bash"])
+def test_the_stderr_file_is_removed_when_the_remote_shell_is_terminated(tmp_path, shell):
     """A hung-up ssh signals the remote shell, and the plain rm at the end never runs.
     SIGTERM the remote shell while the script is mid-run, after it wrote its stderr:
-    the trap still removes the file."""
+    the trap still removes the file.
+
+    Under each shell ssh may run the command with. gmk's remote user logs in to zsh
+    (``getent passwd``, 2026-09-25T17:55:04Z). Measured (sibyl-0c, 17:55Z): with an
+    EXIT-only trap, zsh and dash both LEAVE the file on SIGTERM and bash removes it, so
+    the TERM in the trap is what cleans up on gmk."""
+    import shutil
     import signal
     import time
 
+    if shutil.which(shell) is None:
+        pytest.skip(f"{shell} is not installed here")
     remote_tmp = tmp_path / "remote_tmp"
     remote_tmp.mkdir()
-    argv, env = _m4_call(tmp_path, mktemp_dir=remote_tmp, stderr=DSN_TRACEBACK, rc=1, sleep=2)
+    argv, env = _m4_call(
+        tmp_path, mktemp_dir=remote_tmp, remote_shell=shell, stderr=DSN_TRACEBACK, rc=1, sleep=2
+    )
     proc = subprocess.Popen(argv, env=env, cwd=str(_REPO), stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE)  # fmt: skip
     deadline = time.monotonic() + 20
