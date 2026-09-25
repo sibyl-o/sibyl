@@ -9,15 +9,23 @@ The backend is selected by the ``backend`` parameter (default from
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+def _advisory_key(name: str) -> int:
+    """A stable signed 64-bit key for ``pg_advisory_xact_lock``: the same name gives
+    the same lock in every process, on every Python (``hash()`` is salted per process)."""
+    return int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big", signed=True)
 
 
 @dataclass
@@ -182,6 +190,55 @@ class ModelRegistry:
         else:
             self._entries[entry.model_id] = entry
             self._save_json()
+
+    def register_counted(
+        self,
+        entry: ModelEntry,
+        *,
+        lock_key: str,
+        admit: Callable[[list[ModelEntry]], None],
+    ) -> None:
+        """Register a NEW ``entry`` only if ``admit`` accepts the registry as it stands.
+        The read, the check and the write are ONE step against every other caller with
+        the same ``lock_key``. INSERT-only: an existing row with ``entry``'s id is
+        never updated, and the call raises ``ValueError`` instead.
+
+        ``admit`` gets every row and raises to refuse, and then nothing is written. A
+        budget ("at most N rows carry tag T") read and then written in two steps lets
+        two writers both see room for one more (RSI PR-4 r1).
+
+        PG: one transaction takes ``pg_advisory_xact_lock`` on the key, reads, calls
+        ``admit`` and inserts with ``ON CONFLICT (model_id) DO NOTHING``. A second
+        writer on the same key waits at the lock until the first commits, and then its
+        read sees the first's row. The lock serialises only callers that take it: a
+        row some other writer commits under the same id between the read and the
+        insert makes the insert a no-op, which is refused, never an overwrite (RSI
+        PR-4 r2).
+
+        JSON: no lock. The guarantee is the DEPLOYMENT, not the backend: the file is
+        written by one systemd weekly unit, which systemd never runs twice at once.
+        The backend keeps every row in memory and rewrites the whole file on each
+        write, so two processes sharing one file would lose each other's rows
+        whatever this method does.
+        """
+        if entry.status not in VALID_STATUSES:
+            msg = f"Invalid status '{entry.status}'. Valid: {VALID_STATUSES}"
+            raise ValueError(msg)
+        taken = f"registry row {entry.model_id!r} already exists; register_counted never updates"
+        if self._backend != "pg":
+            admit(self.list_all())
+            if entry.model_id in self._entries:
+                raise ValueError(taken)
+            self.register(entry)
+            return
+        with self._get_db().transaction() as conn, conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (_advisory_key(lock_key),))
+            cur.execute("SELECT * FROM model_registry ORDER BY domain, version")
+            cols = [d[0] for d in cur.description]
+            admit([_row_to_entry(dict(zip(cols, row, strict=True))) for row in cur.fetchall()])
+            cur.execute(self._INSERT_NEW_SQL, self._upsert_params(entry))
+            if cur.rowcount != 1:
+                raise ValueError(taken)
 
     def get(self, model_id: str) -> ModelEntry | None:
         """Get a model entry by ID."""
@@ -496,38 +553,44 @@ class ModelRegistry:
             live_validated_at = EXCLUDED.live_validated_at,
             live_validation_note = EXCLUDED.live_validation_note
     """
+    #: The same INSERT with no update half: a conflicting id inserts nothing, and
+    #: ``rowcount`` 0 tells the caller (``register_counted``).
+    _INSERT_NEW_SQL = (
+        _UPSERT_SQL.split("ON CONFLICT (model_id) DO UPDATE SET")[0]
+        + "ON CONFLICT (model_id) DO NOTHING"
+    )
 
     def _pg_upsert(self, entry: ModelEntry) -> None:
-        db = self._get_db()
-        db.execute(
-            self._UPSERT_SQL,
-            (
-                entry.model_id,
-                entry.domain,
-                entry.version,
-                entry.path,
-                entry.status,
-                entry.trained_at or None,
-                entry.registered_at or None,
-                entry.n_features,
-                json.dumps(entry.features),
-                entry.n_features_original,
-                json.dumps(entry.assets),
-                entry.val_year,
-                entry.n_train,
-                entry.n_val,
-                json.dumps(entry.metrics),
-                json.dumps(entry.platt) if entry.platt else None,
-                json.dumps(entry.feature_importance) if entry.feature_importance else None,
-                json.dumps(entry.hyperparams) if entry.hyperparams else None,
-                entry.model_size_bytes,
-                entry.description,
-                entry.parent_version,
-                json.dumps(entry.tags),
-                entry.live_validated,
-                entry.live_validated_at,
-                entry.live_validation_note,
-            ),
+        self._get_db().execute(self._UPSERT_SQL, self._upsert_params(entry))
+
+    @staticmethod
+    def _upsert_params(entry: ModelEntry) -> tuple[Any, ...]:
+        return (
+            entry.model_id,
+            entry.domain,
+            entry.version,
+            entry.path,
+            entry.status,
+            entry.trained_at or None,
+            entry.registered_at or None,
+            entry.n_features,
+            json.dumps(entry.features),
+            entry.n_features_original,
+            json.dumps(entry.assets),
+            entry.val_year,
+            entry.n_train,
+            entry.n_val,
+            json.dumps(entry.metrics),
+            json.dumps(entry.platt) if entry.platt else None,
+            json.dumps(entry.feature_importance) if entry.feature_importance else None,
+            json.dumps(entry.hyperparams) if entry.hyperparams else None,
+            entry.model_size_bytes,
+            entry.description,
+            entry.parent_version,
+            json.dumps(entry.tags),
+            entry.live_validated,
+            entry.live_validated_at,
+            entry.live_validation_note,
         )
 
     def _pg_get(self, model_id: str) -> ModelEntry | None:

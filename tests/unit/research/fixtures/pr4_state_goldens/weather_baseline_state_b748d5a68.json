@@ -1,0 +1,36 @@
+{
+  "challengers": {
+    "weather_v2_baseline": {
+      "name": "weather_v2_baseline",
+      "parent_model_id": "weather_v2",
+      "feature_subset": null,
+      "feature_additions": [],
+      "formula_features": [],
+      "hyperparams": {},
+      "source_ticket_id": null,
+      "created_at": "2026-09-01T00:00:00+00:00",
+      "notes": "",
+      "tags": [],
+      "model_id_filter": null,
+      "active": true
+    }
+  },
+  "rounds": [
+    {
+      "challenger_name": "weather_v2_baseline",
+      "round_at": "2026-09-08T00:00:00+00:00",
+      "ic": 0.8,
+      "n_observations": 11,
+      "n_tickers": 63,
+      "cohort_label": "",
+      "notes": "n",
+      "pred_std": 0.2,
+      "pred_distinct_frac": 0.5,
+      "label_horizon_days": null,
+      "universe_hash": "ef01"
+    }
+  ],
+  "last_updated": "<masked>",
+  "schema_version": 1,
+  "cumulative_trials": 1
+}

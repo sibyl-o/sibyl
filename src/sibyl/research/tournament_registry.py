@@ -297,44 +297,57 @@ def _weather_venue_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
     own settler's labels, 797 of 1,752 of whose weather rows disagree with Kalshi
     (2026-09-24). See :mod:`sibyl.research.weather_fitness`.
 
-    ONLY THE BASELINE IS SCORED. The only predictions this scorer can read are the
-    incumbent's record-only cohort; a challenger has no executable form that could
-    produce others until RSI PR-4. Scoring a challenger would hand it the incumbent's
-    own number under its name: a measurement of a model that never ran, which the
-    gates would then judge. Against a scored baseline it could only tie, and a tie is
-    ``mean_ic_below_bar`` — a FAIL archived for a model that never ran. A non-baseline
-    entry therefore returns ``ic=None`` and says why; the baseline is identified by
-    the tournament's own predicate (``role``, else the ``_baseline`` suffix), not a
-    second copy of it.
+    THREE KINDS OF ENTRY. The baseline is identified by the tournament's own predicate
+    (``role``, else the ``_baseline`` suffix), not a second copy of it. It is scored on
+    the incumbent's record-only cohort.
 
-    (An earlier revision said every challenger would have "led" the retired 0.80
-    fallback by 0.0027 at the incumbent's ``ic`` 0.8027, production 2026-09-24
-    20:23Z. It would not have: a lead needs ``ic > bar + promotion_ic_delta``, 0.803
-    then; and weather has no static fallback since weather-venue-bar-v1.)
+    A challenger with a registered predictor (RSI PR-4) is scored as that transform
+    of the same cohort (:func:`~sibyl.research.weather_fitness.
+    score_round_for_weather_challenger`). The predictor, its digest and its
+    registration time come from the payload, which the round script builds from the
+    REGISTERED spec: ``score_active_challengers`` uses ``spec_record(spec)``, and the ticket
+    path lifts these three from the spec unconditionally.
+
+    Any other entry, a roster written before PR-4, returns ``ic=None`` and reads
+    nothing. Scoring it would hand it the incumbent's own number under its name: a
+    measurement of a model that never ran, which the gates would then judge as a tie,
+    a ``mean_ic_below_bar`` FAIL.
     """
     from sibyl.research.tournament import RoundResult, Tournament
-    from sibyl.research.weather_fitness import score_round_for_weather_venue
+    from sibyl.research.weather_fitness import (
+        score_round_for_weather_challenger,
+        score_round_for_weather_venue,
+    )
 
     name = str(payload.get("challenger_name") or "")
     cohort_label = str(payload.get("cohort_label") or "")
-    if not Tournament._is_baseline(name, payload):
-        return RoundResult(
-            challenger_name=name,
-            round_at=as_of,
-            ic=None,
-            n_observations=0,
-            n_tickers=0,
-            cohort_label=cohort_label,
-            notes=(
-                "not scored: a weather challenger has no executable form yet (RSI PR-4); "
-                "the only predictions available are the incumbent's"
-            ),
+    window_days = int(payload.get("window_days") or 30)
+    if Tournament._is_baseline(name, payload):
+        return score_round_for_weather_venue(
+            challenger_name=name, as_of=as_of, window_days=window_days, cohort_label=cohort_label
         )
-    return score_round_for_weather_venue(
+    if payload.get("predictor") is not None:
+        return score_round_for_weather_challenger(
+            challenger_name=name,
+            predictor=payload["predictor"],
+            predictor_digest=payload.get("predictor_digest"),
+            registered_at=payload.get("registered_at"),
+            as_of=as_of,
+            window_days=window_days,
+            cohort_label=cohort_label,
+        )
+    return RoundResult(
         challenger_name=name,
-        as_of=as_of,
-        window_days=int(payload.get("window_days") or 30),
+        round_at=as_of,
+        ic=None,
+        n_observations=0,
+        n_tickers=0,
         cohort_label=cohort_label,
+        notes=(
+            "not scored: this weather challenger has no predictor, so it cannot run; the "
+            "only predictions available are the incumbent's (register an executable "
+            "challenger with weather_predictor.register_weather_challenger)"
+        ),
     )
 
 

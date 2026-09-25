@@ -1,0 +1,40 @@
+{
+  "challengers": {
+    "v7-golden": {
+      "name": "v7-golden",
+      "parent_model_id": "equities_v7",
+      "feature_subset": null,
+      "feature_additions": [],
+      "formula_features": [],
+      "hyperparams": {
+        "num_leaves": 31
+      },
+      "source_ticket_id": null,
+      "created_at": "2026-09-01T00:00:00+00:00",
+      "notes": "",
+      "tags": [
+        "t"
+      ],
+      "model_id_filter": null,
+      "active": true
+    }
+  },
+  "rounds": [
+    {
+      "challenger_name": "v7-golden",
+      "round_at": "2026-09-08T00:00:00+00:00",
+      "ic": 0.05,
+      "n_observations": 120,
+      "n_tickers": 60,
+      "cohort_label": "c",
+      "notes": "n",
+      "pred_std": 0.1,
+      "pred_distinct_frac": 0.9,
+      "label_horizon_days": 5,
+      "universe_hash": "abcd"
+    }
+  ],
+  "last_updated": "<masked>",
+  "schema_version": 1,
+  "cumulative_trials": 1
+}

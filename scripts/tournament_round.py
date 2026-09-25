@@ -66,7 +66,7 @@ import json
 import logging
 import os
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -181,6 +181,14 @@ def process_ticket(
         spec_formulas = spec.get("formula_features")
         if spec_formulas:
             payload = {**payload, "formula_features": spec_formulas}
+    # RSI PR-4 (weather): the REGISTERED predictor is the only one a round may score.
+    # Unlike the lifts above, the spec wins over the ticket. A ticket's own predictor,
+    # digest or registration time would score a θ nobody registered, under a
+    # registered challenger's name. Left untouched when neither side has one, so every
+    # other domain's payload is exactly what it was.
+    for key in ("predictor", "predictor_digest", "registered_at"):
+        if spec.get(key) is not None or payload.get(key) is not None:
+            payload = {**payload, key: spec.get(key)}
 
     if dry_run:
         print(
@@ -387,9 +395,12 @@ def score_active_challengers(
         return outcomes
     for spec in active:
         name = spec.name
-        # Spec → payload. asdict() carries model_id_filter/parent_model_id/etc;
-        # challenger_name + domain are the keys every adapter reads.
-        payload: dict[str, Any] = {**asdict(spec), "challenger_name": name, "domain": domain}
+        # Spec → payload. The spec's record carries model_id_filter/parent_model_id/
+        # etc (RSI PR-4's fields only when set, so every other domain's payload is
+        # what it was); challenger_name + domain are the keys every adapter reads.
+        from sibyl.research.tournament import spec_record
+
+        payload: dict[str, Any] = {**spec_record(spec), "challenger_name": name, "domain": domain}
         if window_days is not None:
             payload["window_days"] = window_days
 
@@ -573,9 +584,7 @@ def maybe_auto_promote(tournament: Any, *, dry_run: bool) -> dict[str, Any]:
     backtest_gate = getattr(tournament, "domain", "") in ("equities", "crypto") and (
         os.environ.get("SIBYL_TOURNAMENT_BACKTEST_GATE", "1") != "0"
     )
-    decisions = tournament.auto_promote_eligible(
-        leaderboard, registry, backtest_gate=backtest_gate
-    )
+    decisions = tournament.auto_promote_eligible(leaderboard, registry, backtest_gate=backtest_gate)
     n_promoted = sum(1 for d in decisions if d.promoted)
     return {
         "n_entries": len(leaderboard),

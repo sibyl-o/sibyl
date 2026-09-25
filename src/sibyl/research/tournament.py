@@ -27,7 +27,7 @@ import os
 import re
 import statistics
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -37,6 +37,7 @@ import numpy as np
 
 if TYPE_CHECKING:  # import-time cost stays out of the trading path
     from sibyl.autopilot.equities_gate import BarResolution
+    from sibyl.models.registry import ModelRegistry
 
 from sibyl.trading.festina._stats import rank_correlation
 
@@ -436,6 +437,15 @@ class ChallengerSpec:
     # None preserves the legacy "all-outcomes" behavior used by baseline
     # specs from ``seed_tournament_challengers.py``.
     model_id_filter: str | None = None
+    # RSI PR-4, weather only: the executable challenger. ``predictor`` is the family
+    # and its θ, and ``predictor_digest`` their identity (weather_predictor). The
+    # tournament, never the caller, stamps ``registered_at``
+    # (WeatherTournament.register_challenger), so a round can tell which events were
+    # forward of θ. All three stay None for every other domain and for the weather
+    # baseline.
+    predictor: dict[str, Any] | None = None
+    predictor_digest: str | None = None
+    registered_at: str | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -478,6 +488,15 @@ class RoundResult:
     # (scoreboard_pairs.paired_comparison) requires: identical units or drop. None
     # when no cohort was scored (ic is None).
     universe_hash: str | None = None
+    # RSI PR-4, weather only. On a predictor challenger's SCORED round, the registered
+    # θ's digest, so a replay can show that one θ scored every counted round.
+    # ``paired`` holds the challenger and the baseline scored on the SAME events of
+    # one population load:
+    # {"baseline_brier", "events": [[event_key, b_base, b_ch, n_cells]]}.
+    # These are the pairs RSI PR-3b's gate bootstraps. Both are None on every other
+    # round, the baseline's included.
+    predictor_digest: str | None = None
+    paired: dict[str, Any] | None = None
 
 
 @dataclass
@@ -641,10 +660,29 @@ class TournamentState:
 # ---------------------------------------------------------------------
 
 
+#: RSI PR-4's fields. They are persisted only when SET, so every other domain's state
+#: file, and a weather baseline's entry, stays byte-identical to what it was before
+#: them. Loaders take a record with or without them (dataclass defaults are None).
+_OMIT_WHEN_NONE_SPEC = ("predictor", "predictor_digest", "registered_at")
+_OMIT_WHEN_NONE_ROUND = ("predictor_digest", "paired")
+
+
+def spec_record(spec: ChallengerSpec) -> dict[str, Any]:
+    """``asdict(spec)`` without RSI PR-4's fields where they are None."""
+    return {k: v for k, v in asdict(spec).items() if not (k in _OMIT_WHEN_NONE_SPEC and v is None)}
+
+
+def round_record(result: RoundResult) -> dict[str, Any]:
+    """``asdict(result)`` without RSI PR-4's fields where they are None."""
+    return {
+        k: v for k, v in asdict(result).items() if not (k in _OMIT_WHEN_NONE_ROUND and v is None)
+    }
+
+
 def _challenger_spec_from_dict(stored: dict[str, Any]) -> ChallengerSpec:
     """Rebuild a :class:`ChallengerSpec` from its persisted dict.
 
-    ``register_challenger`` stores ``asdict(spec) | {"active": True}``, so drop
+    ``register_challenger`` stores ``spec_record(spec) | {"active": True}``, so drop
     any key that isn't a spec field (e.g. ``active``) before reconstructing.
     """
     names = {f.name for f in fields(ChallengerSpec)}
@@ -791,7 +829,7 @@ class Tournament:
         )
         if spec.name not in self.state.challengers:
             self.state.cumulative_trials += 1
-        self.state.challengers[spec.name] = asdict(spec) | {"active": True}
+        self.state.challengers[spec.name] = spec_record(spec) | {"active": True}
         self.state.save(self.state_path)
         logger.info("registered challenger %s (active=%d)", spec.name, active + 1)
 
@@ -964,7 +1002,7 @@ class Tournament:
             raise KeyError(
                 f"unknown challenger {result.challenger_name!r}; call register_challenger() first"
             )
-        self.state.rounds.append(asdict(result))
+        self.state.rounds.append(round_record(result))
         self.state.save(self.state_path)
         logger.info(
             "recorded round for %s: ic=%s n_obs=%d",
@@ -974,11 +1012,23 @@ class Tournament:
         )
 
     def rounds_for(self, challenger_name: str) -> list[RoundResult]:
-        return [
+        rounds = [
             RoundResult(**{k: r[k] for k in r if k in RoundResult.__dataclass_fields__})
             for r in self.state.rounds
             if r["challenger_name"] == challenger_name
         ]
+        return [r for r in rounds if self._round_counts(r)]
+
+    def _round_counts(self, result: RoundResult) -> bool:
+        """Whether a recorded round is evidence about its challenger at all.
+
+        Every round counts here. ``WeatherTournament`` excludes a predictor
+        challenger's rounds from before its registration and scored rounds under
+        another θ's digest (RSI PR-4). This method, not ``record_round``, is what the
+        mean and the streak consult, so a round written into the state file by hand
+        is judged the same way.
+        """
+        return True
 
     # ---- multiple-testing count (#58, supersedes the #35 ratchet) -----
 
@@ -1174,8 +1224,12 @@ class Tournament:
         for at in sorted_ats:
             cohort = rounds_by_at[at]
             this_r = cohort.get(challenger_name)
-            if this_r is None or this_r.ic is None:
+            # A round that is not evidence (_round_counts) ENDS the streak like a
+            # missing one; it is never skipped over, so it cannot join two leads.
+            if this_r is None or this_r.ic is None or not self._round_counts(this_r):
                 break
+            # Competitors are NOT filtered by _round_counts: one that should not count
+            # can only make this lead harder to earn, never easier.
             best_other = max(
                 (r.ic for n, r in cohort.items() if n != challenger_name and r.ic is not None),
                 default=None,
@@ -2784,6 +2838,17 @@ _BAR_DERIVED_THRESHOLDS = frozenset(
 )
 
 
+def _parse_utc(value: Any) -> datetime | None:
+    """An ISO-8601 instant in UTC (naive means UTC), or None if unparseable."""
+    if not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
+
+
 def _latch_override_message(name: str) -> str:
     return (
         f"{name} may not override is_auto_promotable: the weather latch "
@@ -2859,10 +2924,17 @@ class WeatherTournament(Tournament):
     NOTHING PROMOTES YET. The strict gate compares an all-time mean over unpaired
     weekly rounds, with no floor on the events behind it, against the baseline's. A
     challenger that clears all of it is still refused, ``PAIRED_GATE_ABSENT``, until
-    the paired event-level gate of RSI PR-3b replaces this latch. No weather
-    challenger is scored today (``tournament_registry._weather_venue_scorer`` returns
-    ``ic=None`` until RSI PR-4 makes one executable), so the latch costs nothing now,
-    and it keeps PR-4 from being the change that ships an unpaired winner.
+    the paired event-level gate of RSI PR-3b replaces this latch. Since RSI PR-4 a
+    challenger with a registered predictor IS scored, so this latch is now what keeps
+    PR-4 from shipping an unpaired winner.
+
+    EXECUTABLE CHALLENGERS ONLY (RSI PR-4). :meth:`register_challenger` refuses a
+    non-baseline spec without a predictor, and it stamps ``registered_at`` itself. A
+    predictor challenger's round counts only if it falls after that registration, and
+    a scored one only if it carries the registered θ's digest (:meth:`_round_counts`,
+    :meth:`record_round`). Register with
+    :func:`sibyl.research.weather_predictor.register_weather_challenger`, which also
+    writes the registry row and counts the family's 12-θ budget.
 
     ``NO_MEAN_IC``, ``NO_BASELINE_BAR`` and ``PAIRED_GATE_ABSENT`` are archived
     INSUFFICIENT, never FAIL: no judgement was rendered, and the archive's reader
@@ -2957,6 +3029,81 @@ class WeatherTournament(Tournament):
         # not come from its bar — a hook-skipping mixin that also sets AUTO_PROMOTE_*,
         # say (panel #2331 r4) — is refused here, not first at the gate.
         WeatherTournament._refuse_off_bar(self)
+
+    # ---- RSI PR-4: executable, forward-only challengers ---------------
+
+    def register_challenger(
+        self, spec: ChallengerSpec, *, registry: ModelRegistry | None = None
+    ) -> None:
+        """Register the baseline as given, and any other entry only if it can run and
+        is counted.
+
+        A non-baseline spec needs a valid predictor whose digest and derived name it
+        carries, and ``registry`` must hold its family's row for that digest (RSI PR-4
+        r1). Without the row, a θ would sit on the roster outside the 12-θ budget and
+        the trial count. :func:`sibyl.research.weather_predictor.
+        register_weather_challenger` writes the row first and is the one caller. The
+        tournament stamps ``registered_at``, and a spec that arrives with one is
+        refused: a caller that could choose the time could backdate θ over events it
+        has already seen. See :func:`sibyl.research.weather_predictor.check_registrable`.
+        """
+        if self._is_baseline(spec.name, asdict(spec)):
+            if (spec.predictor, spec.predictor_digest, spec.registered_at) != (None, None, None):
+                raise ValueError(
+                    f"{spec.name!r} is the baseline, the incumbent itself: it takes no predictor"
+                )
+            super().register_challenger(spec)
+            return
+        from sibyl.research import weather_predictor as wp
+
+        predictor, digest = wp.check_registrable(spec)
+        wp.require_family_row(registry, spec.name, digest)
+        super().register_challenger(
+            replace(
+                spec,
+                predictor=predictor,
+                predictor_digest=digest,
+                registered_at=wp._utcnow().isoformat(),
+            )
+        )
+
+    def record_round(self, result: RoundResult) -> None:
+        """Refuse a predictor challenger's round that would not count (see
+        :meth:`_round_counts`), rather than store evidence the gates must then ignore."""
+        why = self._not_evidence(result)
+        if why is not None:
+            raise ValueError(why)
+        super().record_round(result)
+
+    def _round_counts(self, result: RoundResult) -> bool:
+        return self._not_evidence(result) is None
+
+    def _not_evidence(self, result: RoundResult) -> str | None:
+        """Why a predictor challenger's round is not evidence about its θ, or None.
+
+        FORWARD ONLY: the round must fall strictly after the registration. The scorer
+        also drops events predicted before it, which a window reaching back past the
+        registration would otherwise contain. ONE θ PER NAME: a scored round must
+        carry the registered digest. An unscored round (``ic is None``, e.g. a
+        FAIL-CLOSED one) has no digest to carry. It counts as a round, so it still
+        ENDS a lead streak: a failed week is never skipped over.
+        """
+        spec = self.state.challengers.get(result.challenger_name)
+        if spec is None or spec.get("predictor") is None:
+            return None
+        registered = _parse_utc(spec.get("registered_at"))
+        at = _parse_utc(result.round_at)
+        if registered is None or at is None or at <= registered:
+            return (
+                f"forward-only: {result.challenger_name}'s round at {result.round_at!r} is not "
+                f"after its registration at {spec.get('registered_at')!r}"
+            )
+        if result.ic is not None and result.predictor_digest != spec.get("predictor_digest"):
+            return (
+                f"a scored round of {result.challenger_name} carries predictor digest "
+                f"{result.predictor_digest!r}, not the registered {spec.get('predictor_digest')!r}"
+            )
+        return None
 
     def _refuse_off_bar(self, **passed: float | int | None) -> None:
         """Raise ``ValueError`` if any threshold in force differs from the bar.

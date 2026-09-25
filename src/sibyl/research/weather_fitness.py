@@ -59,10 +59,9 @@ WHAT IS SCORED, and why each filter is there:
   once the pricer can omit. Each round reports ``incomplete_pass_events`` (= cells),
   ``unpriced_legs`` (their difference is the legs merged away) and
   ``incoherent_passes``.
-  A challenger cannot choose rows — every challenger is scored on the same cohort
-  rows (see "not challenger-specific"); under RSI PR-4 a challenger transforms those
-  rows, and a transform that returns an invalid probability must fail its round,
-  not drop a leg into this cell.
+  A challenger cannot choose rows. Every challenger is scored on the same cohort
+  rows ("Challengers", below): it transforms them, and a transform that returns an
+  invalid probability fails its round rather than drop a leg into this cell.
 * **No look-ahead — as far as a 10:00 cutoff goes.** The cohort records passes up
   to ~19Z on the target day, when the market has effectively seen the high (one
   sampled row: model 5.6% on a leg quoted 89-93c that settled YES). Rows predicted at
@@ -96,19 +95,24 @@ WHAT IS SCORED, and why each filter is there:
   every cell has a quoted mid, and the base rate is scored the same way; see
   :func:`score_round_for_weather_venue`.
 
+CHALLENGERS (RSI PR-4). The only predictions this module reads are the incumbent
+cohort's. A challenger is a registered TRANSFORM of them
+(:mod:`sibyl.research.weather_predictor`), scored by
+:func:`score_round_for_weather_challenger` on the population
+:func:`load_weather_fitness_rows` gives the baseline. It gets the baseline's cells,
+minus two filters that depend only on the cohort's own records, never on θ:
+
+- events whose pass was predicted before the challenger's registration (forward
+  only);
+- events with a PRICED cell that has no quote. The rest cell never counts here: no
+  quote carries it, and the family does not read its mid.
+
+A roster entry with no predictor (a state file written before PR-4) still returns
+``ic=None`` and reads nothing. The incumbent's number under a challenger's name would
+be a measurement of a model that never ran.
+
 WHAT THIS IS NOT, yet:
 
-* **Not challenger-specific — so challengers are not scored.** The only predictions
-  this module reads are the incumbent cohort's; no challenger has an executable form
-  to produce others (RSI PR-4). The weather scorer adapter
-  (``tournament_registry._weather_venue_scorer``) therefore returns ``ic=None`` for
-  every roster entry that is not the baseline, rather than the incumbent's number
-  under a challenger's name, which would be a measurement of a model that never ran.
-  (WeatherTournament has had no static fallback bar since weather-venue-bar-v1; the
-  retired 0.80 one sat below the incumbent's cell-mean ``ic`` 0.8027 — production,
-  2026-09-24 20:23Z — but within the 0.003 lead margin of the time, so nothing "led"
-  it.) The unscored challenger is archived INSUFFICIENT, not FAIL. The notes of a scored
-  round say ``scored=weather_baseline``.
 * **Not finality-gated.** :func:`venue_verdicts` takes a usable verdict whatever the
   market's status; 18 weather tickers' only usable capture is ``determined``, never
   ``finalized`` (gmk, 2026-09-24 19:02Z), because nothing re-captures a market that
@@ -220,6 +224,9 @@ class FitnessRow:
     p_yes: float
     mid_yes: float | None
     label: bool
+    #: True only for the rest-of-ladder cell. Its ``contract_id`` cannot say so: a
+    #: rest cell holding ONE unpriced leg carries that leg's plain ticker.
+    is_rest: bool = False
 
 
 @dataclass
@@ -467,6 +474,7 @@ def _rest_of_ladder(
         p_yes=max(0.0, 1.0 - priced_mass),
         mid_yes=market_rest,
         label=any(labels[t] for t in unpriced),
+        is_rest=True,
     )
 
 
@@ -488,6 +496,37 @@ def _quoted_cells(cells: list[FitnessRow]) -> list[tuple[float, bool]] | None:
             return None
         pairs.append((r.mid_yes, r.label))
     return pairs
+
+
+def _round_population(
+    as_of: str, window_days: int, db: _DbLike | None
+) -> tuple[FitnessPopulation, str, str] | str:
+    """``(population, window, exclusions)`` for a round at ``as_of``, or the note of a
+    round that cannot be scored. The baseline and every challenger load through here,
+    so they see one definition of the population."""
+    try:
+        as_of_ts = datetime.fromisoformat(as_of)
+    except ValueError:
+        return f"invalid as_of: {as_of}"
+    if as_of_ts.tzinfo is None:
+        as_of_ts = as_of_ts.replace(tzinfo=UTC)
+    window_start = as_of_ts - timedelta(days=window_days)
+
+    if db is None:
+        from sibyl.db import SibylDatabase
+
+        db = SibylDatabase.from_env()
+    try:
+        pop = load_weather_fitness_rows(db, window_start=window_start, window_end=as_of_ts)
+    except ProbabilityConventionError as exc:
+        logger.error("weather venue fitness FAILED CLOSED: %s", exc)
+        return f"FAIL-CLOSED probability convention: {exc}"
+
+    excluded = " ".join(f"{k}={v}" for k, v in sorted(pop.excluded.items()))
+    window = f"window=[{window_start.isoformat()},{as_of_ts.isoformat()})"
+    if pop.lookup_failed:
+        return f"{window} venue verdict lookup FAILED — unscoreable, not empty"
+    return pop, window, excluded
 
 
 def score_round_for_weather_venue(
@@ -523,28 +562,10 @@ def score_round_for_weather_venue(
             notes=note,
         )
 
-    try:
-        as_of_ts = datetime.fromisoformat(as_of)
-    except ValueError:
-        return _unscored(f"invalid as_of: {as_of}")
-    if as_of_ts.tzinfo is None:
-        as_of_ts = as_of_ts.replace(tzinfo=UTC)
-    window_start = as_of_ts - timedelta(days=window_days)
-
-    if db is None:
-        from sibyl.db import SibylDatabase
-
-        db = SibylDatabase.from_env()
-    try:
-        pop = load_weather_fitness_rows(db, window_start=window_start, window_end=as_of_ts)
-    except ProbabilityConventionError as exc:
-        logger.error("weather venue fitness FAILED CLOSED: %s", exc)
-        return _unscored(f"FAIL-CLOSED probability convention: {exc}")
-
-    excluded = " ".join(f"{k}={v}" for k, v in sorted(pop.excluded.items()))
-    window = f"window=[{window_start.isoformat()},{as_of_ts.isoformat()})"
-    if pop.lookup_failed:
-        return _unscored(f"{window} venue verdict lookup FAILED — unscoreable, not empty")
+    loaded = _round_population(as_of, window_days, db)
+    if isinstance(loaded, str):
+        return _unscored(loaded)
+    pop, window, excluded = loaded
     n_events = pop.n_events
     n_legs = len(pop.rows)
     if n_events < 2:
@@ -597,4 +618,160 @@ def score_round_for_weather_venue(
         pred_std=pred_std,
         pred_distinct_frac=pred_distinct_frac,
         universe_hash=universe_hash,
+    )
+
+
+def score_round_for_weather_challenger(
+    *,
+    challenger_name: str,
+    predictor: Any,
+    predictor_digest: str | None,
+    registered_at: str | None,
+    as_of: str,
+    window_days: int = 30,
+    cohort_label: str = "",
+    db: _DbLike | None = None,
+) -> RoundResult:
+    """One round for a registered executable challenger (RSI PR-4).
+
+    The same population the baseline is scored on, the same event rule, and the
+    baseline's own Brier on exactly the events the challenger scored (``paired``).
+    Refused, ``ic=None``, before any row is read, if the running code no longer
+    reproduces the registered digest: a round must never score a model other than the
+    registered one under its name. Two filters depend only on the cohort's records
+    and apply to every challenger alike. Events predicted before ``registered_at`` are
+    dropped, because they are not forward of θ. So are events with a PRICED cell that
+    has no quote, because the family needs a mid there and the incumbent's price is
+    never substituted for one. Each is counted in the notes.
+
+    UNREGISTERED entries are not scored (RSI PR-4 r2). An entry with no family registry
+    row for its digest (a hand-edited or pre-door state file) never went through
+    :func:`~sibyl.research.weather_predictor.register_weather_challenger`, so it is
+    outside the budget and the trial count. It is refused before any ledger row is
+    read, as an unscored round: no judgement, never a FAIL. So is an entry whose row
+    cannot be read.
+    """
+    from sibyl.research import weather_predictor as wp
+    from sibyl.research.tournament import RoundResult, _parse_utc
+
+    def _unscored(note: str) -> RoundResult:
+        return RoundResult(
+            challenger_name=challenger_name,
+            round_at=as_of,
+            ic=None,
+            n_observations=0,
+            n_tickers=0,
+            cohort_label=cohort_label,
+            notes=note,
+        )
+
+    try:
+        digest = wp.predictor_digest(predictor)
+    except wp.PredictorOutputError as exc:
+        return _unscored(f"FAIL-CLOSED predictor output: {exc}")
+    except ValueError as exc:
+        return _unscored(f"FAIL-CLOSED predictor spec: {exc}")
+    if digest != predictor_digest:
+        return _unscored(
+            f"FAIL-CLOSED predictor digest mismatch: registered {predictor_digest!r}, the "
+            f"running code computes {digest!r} (θ or the family implementation changed)"
+        )
+    registered = _parse_utc(registered_at)
+    if registered is None:
+        return _unscored(f"FAIL-CLOSED no registration time: registered_at={registered_at!r}")
+    # ONE read (RSI PR-4 r3). Any failure to build or read the registry, a driver
+    # error such as psycopg2's OperationalError (not an OSError) included, is
+    # "unreadable": no evidence, and never the round's crash. Only a readable
+    # registry without the row is "unregistered". KeyboardInterrupt and SystemExit
+    # are not Exceptions and propagate.
+    try:
+        family = wp._family_rows(wp.scoring_registry())
+    except Exception as exc:  # noqa: BLE001 — an unreadable registry is no evidence either
+        return _unscored(f"FAIL-CLOSED registry unreadable: {type(exc).__name__}: {exc}")
+    problem = wp.family_row_problem(family, challenger_name, digest)
+    if problem is not None:
+        return _unscored(f"UNREGISTERED (not scored): {problem}")
+
+    loaded = _round_population(as_of, window_days, db)
+    if isinstance(loaded, str):
+        return _unscored(loaded)
+    pop, window, excluded = loaded
+
+    by_event: dict[str, list[FitnessRow]] = {}
+    for r in pop.rows:
+        by_event.setdefault(r.event_key, []).append(r)
+    pre_registration = unquoted = 0
+    events: list[tuple[str, list[FitnessRow]]] = []
+    for key, rows in by_event.items():
+        # Every cell of an event is one pass and shares its predicted_at.
+        if rows[0].predicted_at < registered:
+            pre_registration += 1
+        elif any(r.mid_yes is None for r in rows if not r.is_rest):
+            unquoted += 1
+        else:
+            events.append((key, rows))
+
+    head = (
+        f"label=venue_determination scored={challenger_name} predictor={digest[:16]} "
+        f"family={wp.FAMILY_TAG} {window} registered_at={registered_at}"
+    )
+    counts = f"n_events_pre_registration={pre_registration} events_unquoted={unquoted}"
+    if len(events) < 2:
+        return _unscored(
+            f"{head} n_events={len(events)} (insufficient) {counts} {excluded}".rstrip()
+        )
+
+    paired: list[list[Any]] = []
+    probs: list[float] = []
+    contracts: list[str] = []
+    rest_cells = clipped = 0
+    for key, rows in events:
+        cells = [wp.Cell(r.p_yes, r.mid_yes, r.is_rest) for r in rows]
+        try:
+            p = wp.predict_event(predictor, cells)
+        except wp.PredictorOutputError as exc:
+            return _unscored(f"FAIL-CLOSED predictor output: {exc}")
+        # [event, baseline Brier, challenger Brier, cells]. R2b leaves exactly one YES
+        # cell per event, so the cell count is all a climatology floor needs to score
+        # a constant forecast on these same events (RSI PR-3b).
+        paired.append(
+            [
+                key,
+                _brier([(r.p_yes, r.label) for r in rows]),
+                _brier([(q, r.label) for q, r in zip(p, rows, strict=True)]),
+                len(rows),
+            ]
+        )
+        probs.extend(p)
+        contracts.extend(r.contract_id for r in rows)
+        rest_cells += sum(1 for c in cells if c.is_rest)
+        clipped += wp.clipped_inputs(cells)
+
+    n_events = len(events)
+    brier = sum(e[2] for e in paired) / n_events
+    baseline_brier = sum(e[1] for e in paired) / n_events
+    n_legs = len(probs)
+    mean_p = sum(probs) / n_legs
+    pred_std = math.sqrt(sum((q - mean_p) ** 2 for q in probs) / n_legs)
+    universe = sorted(set(contracts))
+    notes = (
+        f"{head} n_events={n_events} n_legs={n_legs} brier={brier:.4f} "
+        f"paired_baseline_brier={baseline_brier:.4f} {counts} "
+        f"rest_cells_at_incumbent={rest_cells} clipped_inputs={clipped} "
+        f"unfinalized_labels={pop.unfinalized_labels} pred_std={pred_std:.4f} {excluded}"
+    ).rstrip()
+    logger.info("weather challenger round: %s as_of=%s %s", challenger_name, as_of, notes)
+    return RoundResult(
+        challenger_name=challenger_name,
+        round_at=as_of,
+        ic=1.0 - brier,
+        n_observations=n_events,
+        n_tickers=len(universe),
+        cohort_label=cohort_label,
+        notes=notes,
+        pred_std=pred_std,
+        pred_distinct_frac=len({round(q, 3) for q in probs}) / n_legs,
+        universe_hash=hashlib.sha256("\n".join(universe).encode()).hexdigest()[:16],
+        predictor_digest=digest,
+        paired={"baseline_brier": baseline_brier, "events": paired},
     )
