@@ -229,6 +229,9 @@ def test_weather_mandatory_canary_winner_holds_without_a_live_gate(
     assert result["live_confirmation"]["verdict"] == DEFERRED_DOMAIN
     assert result["live_confirmation"]["passed"] is False
     assert result["live_gate_mode"] == "mandatory"
+    # The verdict names the challenger the canary actually evaluated (#2329 r2).
+    assert result["live_confirmation"]["challenger_id"] == "weather_v3"
+    assert result["live_confirmation"]["challenger_version"] == 3
     # A non-gated domain's verdict is the deferral itself; the injected live
     # function (a would-PASS stub) is never consulted for it.
     assert live_fn.calls == 0
@@ -282,6 +285,7 @@ def test_the_non_gated_verdict_is_a_deferral_never_none(
         assert lc is not None
         assert lc.verdict == DEFERRED_DOMAIN and lc.passed is False
         assert lc.domain == "weather"
+        assert (lc.challenger_id, lc.challenger_version) == ("weather_v3", 3)
         assert "no live gate" in lc.reason
 
 
@@ -551,7 +555,12 @@ def test_the_h2_hold_is_recorded_in_the_audit_trail(
     )
     rec = _last_audit(tmp_path)
     assert rec["event"] == "autopilot_canary" and rec["decision"] == "hold"
-    assert "sibyl model promote weather_v3" in rec["reason"]
+    # The COMPLETE reason: a substring pin let a corrupted command (`… --bogus`) pass.
+    assert rec["reason"] == (
+        "shadow_production weather_v3 aged 5.0wk, but weather has no production model "
+        "and live_gate_mode is mandatory: an empty slot is not filled with no comparison "
+        "and no live verdict — operator bootstrap: `sibyl model promote weather_v3`"
+    )
 
 
 def test_the_h3_hold_is_recorded_and_leaves_the_candidate_registered(
@@ -569,4 +578,12 @@ def test_the_h3_hold_is_recorded_and_leaves_the_candidate_registered(
     assert registry.get("weather_v99") is not None
     rec = _last_audit(tmp_path)
     assert rec["event"] == "autopilot_retrain" and rec["decision"] == "no_production_held"
-    assert "sibyl model promote weather_v99" in rec["reason"]
+    assert (
+        rec["reason"]
+        == outcome.reason
+        == (
+            "No existing production model for weather and live_gate_mode is mandatory: "
+            "weather_v99 is NOT registered as production (no comparison, no live verdict) — "
+            "operator bootstrap: `sibyl model promote weather_v99`"
+        )
+    )
