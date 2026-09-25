@@ -685,10 +685,10 @@ def score_round_for_weather_challenger(
     # registry without the row is "unregistered". KeyboardInterrupt and SystemExit
     # are not Exceptions and propagate.
     try:
-        rows = wp._family_rows(wp.scoring_registry())
+        family = wp._family_rows(wp.scoring_registry())
     except Exception as exc:  # noqa: BLE001 — an unreadable registry is no evidence either
         return _unscored(f"FAIL-CLOSED registry unreadable: {type(exc).__name__}: {exc}")
-    problem = wp.family_row_problem(rows, challenger_name, digest)
+    problem = wp.family_row_problem(family, challenger_name, digest)
     if problem is not None:
         return _unscored(f"UNREGISTERED (not scored): {problem}")
 
