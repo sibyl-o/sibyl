@@ -525,9 +525,14 @@ def test_the_weekly_main_registers_then_scores_the_family(tmp_path, monkeypatch,
 
 
 def test_a_list_that_is_not_the_budget_registers_nothing(tmp_path, monkeypatch):
+    """Both literals edited CONSISTENTLY: an 11-point list with its own correct sha.
+    The sha check passes then, so only the length check stands between that list
+    and a family registered short of its pre-registered budget."""
     wp, t, reg = _family(tmp_path, monkeypatch)
-    monkeypatch.setattr(wp, "FAMILY_THETAS_V1", wp.FAMILY_THETAS_V1[:11])
-    with pytest.raises(wp.FamilyCommitmentError):
+    short = wp.FAMILY_THETAS_V1[:11]
+    monkeypatch.setattr(wp, "FAMILY_THETAS_V1", short)
+    monkeypatch.setattr(wp, "FAMILY_THETAS_V1_SHA", wp.theta_list_sha(short))
+    with pytest.raises(wp.FamilyCommitmentError, match="budget"):
         wp.register_family(t, reg, models_root=tmp_path / "models")
     assert wp.family_trial_count(reg) == 0
 
@@ -605,3 +610,17 @@ def test_a_refused_family_fails_the_run_visibly(tmp_path, monkeypatch, archive, 
     out = capsys.readouterr()
     assert "weather family REFUSED" in out.err
     assert '"weather_family": {"error"' in out.out
+
+
+def test_retired_thetas_still_deflate_after_the_roster_shrinks(tmp_path, monkeypatch, archive):
+    """The case the durable count exists for. Five of the twelve are retired, so the
+    ACTIVE roster (the base count) is 7, and the family has still tried 12. Both
+    deflation sites must see 12."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    wp.register_family(t, reg, models_root=tmp_path / "models")
+    t.trials_registry = reg
+    for name in sorted(_names(wp, wp.FAMILY_THETAS_V1))[:5]:
+        t.deactivate_challenger(name, registry=reg)
+    assert t._promotable_active_count() == 7
+    assert t._effective_n_trials(7) == 12
+    assert wp.family_trial_count(reg) == 12
