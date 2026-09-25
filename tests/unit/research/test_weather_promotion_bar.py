@@ -275,29 +275,98 @@ def test_clear_winner_is_latched_insufficient(tmp_path, archive):
     assert d.promoted is False
     assert d.reason.code.value == "paired_gate_absent"
     assert _row(archive)["outcome"] == "INSUFFICIENT"
+    # The text as ARCHIVED (the row's reason_code column receives the reason string).
+    assert _row(archive)["reason_code"] == _LATCH_TEXT
 
     ok, reason = t.is_auto_promotable(e)
     assert not ok and reason.code.value == "paired_gate_absent"
-    # The archived text, pinned (panel #2331 r1: unpinned, so it could say anything).
-    assert str(reason) == (
-        "strict gates pass; weather shadow promotion requires the paired gate (RSI PR-3b)"
+    assert str(reason) == _LATCH_TEXT
+
+
+_LATCH_TEXT = "strict gates pass; weather shadow promotion requires the paired gate (RSI PR-3b)"
+
+
+def _override(name: str) -> str:
+    return (
+        f"{name} may not override is_auto_promotable: the weather latch "
+        "(PAIRED_GATE_ABSENT) holds until RSI PR-3b's paired gate exists"
     )
 
 
 def test_a_subclass_cannot_override_the_latch():
     """Panel #2331 r1 (OpenAI): a subclass returning the base verdict would promote on
     the unpaired gate, and the override inventory only sees subclasses its imports
-    load. The class refuses one wherever it is defined."""
-    with pytest.raises(TypeError, match="may not override is_auto_promotable"):
+    load. The class refuses one wherever it is defined — directly, through a mixin
+    ahead of it in the MRO, or by switching the hook off for its own descendants
+    (panel #2331 r2: Grok, GLM, Kimi)."""
+    with pytest.raises(TypeError) as direct:
 
         class _Unlatched(WeatherTournament):
             def is_auto_promotable(self, entry, **kwargs):
                 return Tournament.is_auto_promotable(self, entry, **kwargs)
 
+    assert str(direct.value) == _override("_Unlatched")
+
+    class _Mixin:
+        def is_auto_promotable(self, entry, **kwargs):
+            return Tournament.is_auto_promotable(self, entry, **kwargs)
+
+    with pytest.raises(TypeError) as mixed:
+
+        class _Mixed(_Mixin, WeatherTournament):
+            pass
+
+    assert str(mixed.value) == _override("_Mixed")
+
+    with pytest.raises(TypeError) as hook:
+
+        class _SkipsTheHook(WeatherTournament):
+            def __init_subclass__(cls, **kwargs):
+                pass
+
+    assert str(hook.value) == (
+        "_SkipsTheHook may not define __init_subclass__: it could switch off the "
+        "weather latch guard for its own subclasses"
+    )
+
     class _Harmless(WeatherTournament):  # control: other subclasses are still allowed
         pass
 
     assert issubclass(_Harmless, WeatherTournament)
+
+
+def test_a_class_registering_another_bar_runs_on_it_without_being_refused(tmp_path):
+    """Drift is judged against the class's OWN registered bar, not the module constant
+    (panel #2331 r2, Kimi: `_refuse_off_bar` reading WEATHER_PROMOTION_BAR survived — no
+    test ran a class with another bar through the gates). Control: drift on that class
+    is still refused."""
+    # Every threshold differs from v1, so each class threshold must follow the bar —
+    # RSI PR-3b's registered streak is 3 where v1's is 4.
+    other = dataclasses.replace(
+        BAR,
+        version="weather-venue-bar-test",
+        ic_delta=0.03,
+        streak_required=3,
+        dsr_floor=0.55,
+        min_pred_std=0.04,
+    )
+
+    class _OtherBar(WeatherTournament):
+        PROMOTION_BAR = other
+
+    assert (
+        _OtherBar.AUTO_PROMOTE_IC_DELTA_REQUIRED,
+        _OtherBar.AUTO_PROMOTE_STREAK_REQUIRED,
+        _OtherBar.AUTO_PROMOTE_DSR_FLOOR,
+        _OtherBar.AUTO_PROMOTE_MIN_PRED_STD,
+    ) == (0.03, 3, 0.55, 0.04)
+    t = _tour(tmp_path, [B] * 4, CLEAR_WIN, cls=_OtherBar)
+    board = t.compute_leaderboard()
+    ok, reason = t.is_auto_promotable(_chal(board))
+    assert not ok and reason.code.value == "paired_gate_absent"
+    t.AUTO_PROMOTE_DSR_FLOOR = 0.5
+    with pytest.raises(ValueError, match="weather-venue-bar-test is pre-registered"):
+        t.compute_leaderboard()
 
 
 def test_the_constructor_reads_the_registered_bar_not_its_values():

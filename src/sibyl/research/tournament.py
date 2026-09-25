@@ -2790,16 +2790,35 @@ class WeatherTournament(Tournament):
     )
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        # The latch lives in `is_auto_promotable`; a subclass redefining it could
-        # return the base verdict and promote on the unpaired gate. The override
-        # inventory test only sees subclasses its imports load, so this refuses one
-        # wherever it is defined — until RSI PR-3b's paired gate replaces the latch.
-        super().__init_subclass__(**kwargs)
-        if "is_auto_promotable" in cls.__dict__:
+        # The latch lives in `is_auto_promotable`; a subclass that resolves it to
+        # anything else could return the base verdict and promote on the unpaired
+        # gate. The override inventory test only sees subclasses its imports load, so
+        # this refuses one wherever it is defined — until RSI PR-3b's paired gate
+        # replaces the latch. Checked on the RESOLVED method, so a mixin ahead of
+        # WeatherTournament in the MRO is refused too (panel #2331 r2); and a subclass
+        # may not define its own __init_subclass__, which could skip this hook for its
+        # descendants. NOT covered, and not claimed: assigning the attribute after
+        # the class exists (`Sub.is_auto_promotable = ...`) — deliberate monkeypatching.
+        if cls.is_auto_promotable is not WeatherTournament.is_auto_promotable:
             raise TypeError(
                 f"{cls.__name__} may not override is_auto_promotable: the weather latch "
                 "(PAIRED_GATE_ABSENT) holds until RSI PR-3b's paired gate exists"
             )
+        if "__init_subclass__" in cls.__dict__:
+            raise TypeError(
+                f"{cls.__name__} may not define __init_subclass__: it could switch off the "
+                "weather latch guard for its own subclasses"
+            )
+        # The class thresholds FOLLOW the class's registered bar. They were bound once,
+        # to the module bar, when WeatherTournament was defined — so a class registering
+        # a bar with other thresholds (RSI PR-3b's streak 3, for one) was refused as
+        # "drifted" against itself, and its weekly round would raise.
+        bar = cls.PROMOTION_BAR
+        cls.AUTO_PROMOTE_IC_DELTA_REQUIRED = bar.ic_delta
+        cls.AUTO_PROMOTE_STREAK_REQUIRED = bar.streak_required
+        cls.AUTO_PROMOTE_DSR_FLOOR = bar.dsr_floor
+        cls.AUTO_PROMOTE_MIN_PRED_STD = bar.min_pred_std
+        super().__init_subclass__(**kwargs)
 
     def __init__(
         self,
