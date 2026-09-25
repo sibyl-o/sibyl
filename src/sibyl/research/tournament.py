@@ -2869,6 +2869,10 @@ class WeatherTournament(Tournament):
             promotion_streak_required=bar.streak_required,
             max_active=max_active,
         )
+        # And every threshold in force, at construction: a class whose thresholds did
+        # not come from its bar — a hook-skipping mixin that also sets AUTO_PROMOTE_*,
+        # say (panel #2331 r4) — is refused here, not first at the gate.
+        self._refuse_off_bar()
 
     def _refuse_off_bar(self, **passed: float | int | None) -> None:
         """Raise ``ValueError`` if any threshold in force differs from the bar.

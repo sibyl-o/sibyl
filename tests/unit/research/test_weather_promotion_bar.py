@@ -293,7 +293,7 @@ def _override(name: str) -> str:
     )
 
 
-def test_a_subclass_cannot_override_the_latch():
+def test_a_subclass_cannot_override_the_latch(tmp_path):
     """Panel #2331 r1 (OpenAI): a subclass returning the base verdict would promote on
     the unpaired gate, and the override inventory only sees subclasses its imports
     load. The class refuses one wherever it is defined — directly, through a mixin
@@ -333,7 +333,7 @@ def test_a_subclass_cannot_override_the_latch():
         pass
 
     assert issubclass(_Harmless, WeatherTournament)
-    assert isinstance(_Harmless(), WeatherTournament)
+    assert isinstance(_Harmless(state_path=tmp_path / "h.json"), WeatherTournament)
 
 
 def test_a_mixin_that_skips_the_hook_is_refused_at_construction(tmp_path):
@@ -356,18 +356,56 @@ def test_a_mixin_that_skips_the_hook_is_refused_at_construction(tmp_path):
     assert str(built.value) == _override("_HookMixed")
 
 
-def test_a_subclass_may_not_set_a_derived_threshold():
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AUTO_PROMOTE_IC_DELTA_REQUIRED",
+        "AUTO_PROMOTE_STREAK_REQUIRED",
+        "AUTO_PROMOTE_DSR_FLOOR",
+        "AUTO_PROMOTE_MIN_PRED_STD",
+    ],
+)
+def test_a_subclass_may_not_set_a_derived_threshold(name):
     """Panel #2331 r3 (Gemini): the class thresholds are derived from PROMOTION_BAR, so
-    a subclass setting one is refused — not silently overwritten."""
+    a subclass setting ANY of the four is refused — not silently overwritten (r4: only
+    the streak was exercised, so dropping a name from the set survived)."""
     with pytest.raises(TypeError) as own:
-
-        class _OwnStreak(WeatherTournament):
-            AUTO_PROMOTE_STREAK_REQUIRED = 2
-
+        type("_Own", (WeatherTournament,), {name: 0.123})
     assert str(own.value) == (
-        "_OwnStreak may not set AUTO_PROMOTE_STREAK_REQUIRED: the thresholds are derived "
+        f"_Own may not set {name}: the thresholds are derived "
         "from PROMOTION_BAR — register a bar instead"
     )
+
+
+def test_several_derived_thresholds_are_named_in_a_stable_order():
+    """All four set at once: the message lists them SORTED — a frozenset's own iteration
+    order varies with the per-process hash seed, so with two names an unsorted message
+    matched the sorted one about half the time."""
+    names = [
+        "AUTO_PROMOTE_STREAK_REQUIRED",
+        "AUTO_PROMOTE_MIN_PRED_STD",
+        "AUTO_PROMOTE_IC_DELTA_REQUIRED",
+        "AUTO_PROMOTE_DSR_FLOOR",
+    ]
+    with pytest.raises(TypeError) as own:
+        type("_Own4", (WeatherTournament,), dict.fromkeys(names, 0.5))
+    assert str(own.value).startswith(f"_Own4 may not set {', '.join(sorted(names))}:")
+
+
+def test_a_hook_skipping_mixin_cannot_carry_a_threshold_past_construction(tmp_path):
+    """Panel #2331 r4 (OpenAI's repro): a mixin whose __init_subclass__ skips super()
+    keeps the class hook from refusing (or rebinding) a threshold the class sets. The
+    construction-time off-bar check refuses it."""
+
+    class _Skip:
+        def __init_subclass__(cls, **kwargs):
+            pass
+
+    class _Bad(_Skip, WeatherTournament):
+        AUTO_PROMOTE_STREAK_REQUIRED = 2
+
+    with pytest.raises(ValueError, match="refusing off-bar thresholds"):
+        _Bad(state_path=tmp_path / "s.json")
 
 
 def test_class_keywords_still_reach_the_base_hook():
