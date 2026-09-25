@@ -191,6 +191,19 @@ No rule reads `predicted_prob`. **tau's must-have:** PR-2 labels the 724 `weathe
 `backfill:weather_cell_geometry_207ccb271_running@<sha>`. tau switches `weather_fitness` to key on the column only
 after PR-2 lands.
 
+### §5 as built (PR-2)
+
+The tool is `scripts/backfill_prob_convention.py`.
+
+- **The rules** are q3's CASE rows, in q3's first-match order. A unit test drift-locks them to
+  `q3_classify.sql` both ways: names, labels, and every time literal. Each rule is bounded by the period its
+  code-history proof covers.
+- **Open-ended rules end at `PROOF_HORIZON`**, which is set at deploy time to migration 071's deploy
+  restart. Until then it is `None` and `--apply` refuses, so no run can guess it. The dry-run reports
+  against `PROVEN_THROUGH`, the code-history proof as of writing.
+- **The test oracle is the measurement, not the tool.** The fixture rows are real gmk identity rows whose
+  expected label comes from q3's CASE embedded verbatim (`q8_backfill_fixture_sample.sql`).
+
 ## 6. Consumers: PR-3, after PR-2
 
 The ledger-direct scoring consumers in pconv's lane:
