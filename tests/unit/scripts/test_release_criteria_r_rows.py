@@ -21,6 +21,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -463,6 +464,29 @@ def test_r2b_counts_failing_events_not_failing_groups(tmp_path: Path) -> None:
     assert status == "FAIL" and "R2b FAIL: 55/155" in detail
 
 
+@pytest.mark.parametrize(
+    "r2b",
+    [
+        [("all inherited", 1, 1, 100, 0)],  # R2b saw fewer events than the floor
+        [],  # header, no data: "R2b pass (0 events)" beside a 155-event floor
+        [("all inherited", 1, 1, 200, 0)],  # more
+    ],
+)
+def test_r2b_must_judge_exactly_the_floor_population(tmp_path: Path, r2b: list) -> None:
+    """#2327 r1: R2b's partition verdict counts only if it judged the same fully
+    settled events the floor counted — a mismatch (a correction between the
+    statements, or an empty R2b) is not a pass."""
+    status, detail = _r2(tmp_path, _clean_r2(r2b=r2b))
+    assert status == "FAIL", detail
+    assert "R2b and floor populations disagree — re-run" in detail
+
+
+def test_r2b_equal_to_the_floor_still_passes(tmp_path: Path) -> None:
+    """Must SURVIVE: the equality rule does not tighten a consistent run."""
+    status, detail = _r2(tmp_path, _clean_r2(r2b=[("all inherited", 1, 1, 155, 0)]))
+    assert status == "PASS", detail
+
+
 def test_r2_reads_columns_by_name_not_position(tmp_path: Path) -> None:
     """A reordered result set must mean the same thing (#2326 will edit this SQL)."""
     csv = _clean_r2(r2a={"copy_mismatch": 3}).replace(
@@ -614,10 +638,83 @@ def test_unmeasurable_capture_age_fails(tmp_path: Path, kw: dict) -> None:
         json.dumps({"domain": "weather", "error": "no JSON report (Expecting value)"}),
         json.dumps({"domain": "weather", "expected_rows": "4096", "state_counts": {}}),
         json.dumps({"domain": "weather", "expected_rows": 4, "state_counts": []}),
+        # counts that reconcile only by being non-integer or negative
+        json.dumps(
+            {
+                "domain": "weather",
+                "expected_rows": 10,
+                "capture_age_hours": 1.0,
+                "state_counts": {"agree": 9.5, "mismatch": 0.5},
+            }
+        ),
+        json.dumps(
+            {
+                "domain": "weather",
+                "expected_rows": 10,
+                "capture_age_hours": 1.0,
+                "state_counts": {"agree": 12, "mismatch": -2},
+            }
+        ),
     ],
 )
 def test_a_missing_or_malformed_report_fails(tmp_path: Path, line: str) -> None:
     assert _r1(tmp_path, line)[0] == "FAIL"
+
+
+def test_a_renamed_uncovered_state_cannot_pass(tmp_path: Path) -> None:
+    """#2327 r1: the uncovered states are read by name with `// 0` (the check's
+    Counter omits zero states), so a state the check RENAMED would count 0 and
+    R1 would pass. Any key outside the known vocabulary is an unknown shape."""
+    line = _r1_line(state_counts={"agree": 9, "missing:no_capture_v2": 1})
+    status, detail = _r1(tmp_path, line)
+    assert status == "FAIL" and "unknown shape" in detail and "missing:no_capture_v2" in detail
+
+
+@pytest.mark.parametrize("counts", [{"agree": 8}, {"agree": 11}, {"agree": 9, "mismatch": 2}])
+def test_state_counts_must_reconcile_to_the_settled_rows(tmp_path: Path, counts: dict) -> None:
+    """#2327 r1: every settled row lands in exactly one state, so the counts sum
+    to expected_rows; anything else means the report is not what R1 assumes."""
+    status, detail = _r1(tmp_path, _r1_line(expected_rows=10, state_counts=counts))
+    assert status == "FAIL" and "do not reconcile" in detail
+
+
+def test_every_known_state_is_accepted(tmp_path: Path) -> None:
+    """Must SURVIVE: all twelve states, reconciled, and none uncovered → PASS."""
+    counts = {
+        "agree": 1,
+        "mismatch": 1,
+        "unreadable_verdict": 1,
+        "captures_contradict": 1,
+        "our_outcome_is_null": 1,
+        "inherited_from_venue": 1,
+        "inherited_but_disagrees": 1,
+    }
+    status, detail = _r1(tmp_path, _r1_line(expected_rows=7, state_counts=counts))
+    assert status == "PASS", detail
+
+
+@pytest.mark.parametrize("age", [-0.1, -30.0])
+def test_a_negative_capture_age_is_unmeasurable_not_fresh(tmp_path: Path, age: float) -> None:
+    status, detail = _r1(tmp_path, _r1_line(capture_age_hours=age))
+    assert status == "FAIL" and "unmeasurable" in detail
+
+
+def test_the_state_vocabulary_mirrors_the_check(tmp_path: Path) -> None:
+    """The scorecard's mirror of the check's row states must equal the check's
+    own: every failing state plus the two passing ones (agree, inherited)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "check_determination_agreement", _REPO / "scripts" / "check_determination_agreement.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # its dataclasses resolve their module by name
+    spec.loader.exec_module(mod)
+    theirs = set(mod._FAILING_STATES) | {mod.AGREE, mod.INHERITED}
+    ours = set(json.loads(_sourced(tmp_path, 'printf "%s" "$R1_KNOWN_STATES"')))
+    assert ours == theirs
+    uncovered = set(json.loads(_sourced(tmp_path, 'printf "%s" "$R1_UNCOVERED_STATES"')))
+    assert uncovered <= ours
 
 
 def test_check_r1_fails_a_domain_the_probe_did_not_answer_for(tmp_path: Path) -> None:
@@ -758,6 +855,20 @@ def test_ready_with_every_domain_anchored(tmp_path: Path) -> None:
     rc, rows, out = _main(tmp_path, _anchored(*_DOMAINS))
     assert rc == 0 and "VERDICT: READY" in out
     assert all(s != "VOID" for s, _ in rows.values())
+
+
+def test_ready_with_the_adr_sanctioned_m5_warn(tmp_path: Path) -> None:
+    """ADR-026 M5: "warn → WARN row, non-blocking" — READY, exit 0."""
+    rc, rows, out = _main(tmp_path, _anchored(*_DOMAINS), mh=_mh({"weather": "warn"}))
+    assert rows["M5"][0] == "WARN"
+    assert rc == 0 and _verdict(out) == "VERDICT: READY — all verifiable gates green"
+
+
+def test_ready_with_the_adr_sanctioned_m6_dev_warn(tmp_path: Path) -> None:
+    """ADR-026 M6: "a -dev version WARNs pre-cut" — READY, exit 0."""
+    rc, rows, out = _main(tmp_path, _anchored(*_DOMAINS), m={"M6": "WARN"})
+    assert rows["M6"][0] == "WARN"
+    assert rc == 0 and _verdict(out) == "VERDICT: READY — all verifiable gates green"
 
 
 def test_an_m_fail_on_an_anchored_domain_counts(tmp_path: Path) -> None:

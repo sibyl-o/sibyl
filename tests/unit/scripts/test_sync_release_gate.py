@@ -544,12 +544,14 @@ def _old_board(text: str) -> str:
     return "PENDING"
 
 
-def _board(text: str) -> str:
+def _results(text: str, rung: str = "v1.1") -> list:
+    """The rows main() syncs for `text` — the SAME function main() calls."""
+    return sync_release_gate.board_results(sync_release_gate.scan_scorecard(text), rung)
+
+
+def _board(text: str, rung: str = "v1.1") -> str:
     """What main() puts in Gate Status for `text` (no gh calls)."""
-    card = sync_release_gate.scan_scorecard(text)
-    if not card.rows:
-        return "SKIP"
-    return sync_release_gate.aggregate_gate_status(sync_release_gate.board_rows(card))
+    return sync_release_gate.aggregate_gate_status(_results(text, rung))
 
 
 def _card_text(rows: list[tuple[str, str, str]], verdict: str | None, extra: list[str] = ()) -> str:
@@ -589,7 +591,14 @@ def _old_card_text(rows: list[tuple[str, str, str]], verdict: str) -> str:
     )
 
 
-_GREEN = [("M6", "PASS", "ok"), ("C8", "PASS", "ok"), ("M8", "PASS", "ok"), ("M9", "PASS", "ok")]
+# A complete, all-green v1.1 card: every row the scorecard always prints.
+_REQUIRED_V11 = ("ANCHOR", "M1", "M2", "M3", "M4", "M5", "M6", "C8", "C10", "C11", "M8", "M9")
+_GREEN = [(g, "PASS", "ok") for g in _REQUIRED_V11]
+
+
+def _green(**over: tuple[str, str]) -> list[tuple[str, str, str]]:
+    """_GREEN with some rows replaced: _green(M1=("VOID", "x"))."""
+    return [(g, *over[g]) if g in over else (g, s, d) for g, s, d in _GREEN]
 
 
 def test_the_new_live_capture_parses_every_table_line():
@@ -656,8 +665,17 @@ _OLD_OUTPUTS = [
 
 
 @pytest.mark.parametrize("text", _OLD_OUTPUTS)
-def test_golden_old_outputs_aggregate_exactly_as_before(text):
-    assert _board(text) == _old_board(text)
+def test_golden_old_outputs_aggregate_as_before_unless_they_would_green(text):
+    """Old-format outputs board exactly as before — except that one the old
+    parser would have boarded PASS now caps at SKIP: a pre-#2318 scorecard has
+    no ANCHOR row, so it never checked R1–R4 (#2327 r1: a missing required row
+    is a SKIP row naming it)."""
+    old = _old_board(text)
+    if old != "PASS":
+        assert _board(text) == old
+    else:
+        assert _board(text) == "SKIP"
+        assert any(r.gate == "MISSING" and "ANCHOR" in r.detail for r in _results(text))
     # ...and the rows themselves parse identically.
     old_rows = [m.groups()[:2] for line in text.splitlines() if (m := _OLD_ROW_RE.match(line))]
     new_rows = [(r.gate, r.status) for r in sync_release_gate.parse_criteria_output(text)]
@@ -678,8 +696,7 @@ def test_an_unanticipated_row_caps_the_board_at_skip_and_is_named(line):
     assert _board(_card_text(_GREEN, ready)) == "PASS"  # two-sided: green without it
     text = _card_text(_GREEN, ready, extra=[line])
     assert _board(text) == "SKIP"
-    rows = sync_release_gate.board_rows(sync_release_gate.scan_scorecard(text))
-    assert any(r.gate == "UNPARSED" and line.strip() in r.detail for r in rows)
+    assert any(r.gate == "UNPARSED" and line.strip() in r.detail for r in _results(text))
 
 
 def test_section_headers_and_blank_lines_are_not_unparsed():
@@ -696,7 +713,7 @@ def test_a_row_quoting_a_verdict_is_not_the_verdict():
     """Row details quote verdicts (M4: "live-secondary VERDICT: PASS …"). Only a
     line that STARTS with VERDICT: is the scorecard's; a truncated output whose
     last surviving row quotes "VERDICT: READY" must still cap at SKIP."""
-    rows = [*_GREEN, ("M4", "PASS", "diagnostic: VERDICT: READY — quoted from a sub-check")]
+    rows = _green(M4=("PASS", "diagnostic: VERDICT: READY — quoted from a sub-check"))
     assert _board(_card_text(rows, None)) == "SKIP"
     assert sync_release_gate.scan_scorecard(_card_text(rows, None)).verdict is None
 
@@ -717,10 +734,10 @@ def test_the_verdict_line_is_a_ceiling(verdict, board):
 
 def test_per_domain_r_rows_and_void_rows_are_not_aggregated():
     ready = "VERDICT: READY — all verifiable gates green"
-    rows = [("R1/nfl", "FAIL", "x"), ("M1", "VOID", "x"), ("ANCHOR", "PASS", "x"), *_GREEN]
+    rows = [("R1/nfl", "FAIL", "x"), *_green(M1=("VOID", "x"))]
     assert _board(_card_text(rows, ready)) == "PASS"
     # Two-sided: the same FAIL on a counted row does count.
-    rows = [("R1", "FAIL", "x"), ("ANCHOR", "PASS", "x"), *_GREEN]
+    rows = [("R1", "FAIL", "x"), *_GREEN]
     assert _board(_card_text(rows, ready)) == "FAIL"
 
 
@@ -735,7 +752,7 @@ def test_rows_but_none_counted_is_skip_not_pending():
 
 
 def test_the_clip_keeps_counted_rows_ahead_of_per_domain_rows():
-    rows = sync_release_gate.board_rows(sync_release_gate.scan_scorecard(NEW_LIVE_OUTPUT))
+    rows = _results(NEW_LIVE_OUTPUT)
     detail = "\n".join(f"{r.gate}  {r.status}  {r.detail}" for r in rows)
     assert len(detail.encode()) > sync_release_gate._TEXT_FIELD_MAX_BYTES
     fitted = sync_release_gate._fit_text_field(rows, detail)
@@ -795,3 +812,82 @@ def test_every_label_shape_the_scorecard_prints_parses(gate):
     )
     card = sync_release_gate.scan_scorecard(text)
     assert card.unparsed == [] and card.rows[0].gate == gate
+
+
+# ---------------------------------------------------------------------------
+# #2327 round 1: the zero-row branch, ambiguous verdicts, incomplete scorecards
+# ---------------------------------------------------------------------------
+
+
+def test_the_zero_row_branch_keeps_the_verdict_ceiling(monkeypatch):
+    """Every table line unparseable + VERDICT: NOT READY must board FAIL, not
+    SKIP: the scorecard said NOT READY, and nothing parsed can contradict it."""
+    _patch_lookups(monkeypatch)
+    setter_calls = _patch_setters(monkeypatch)
+    monkeypatch.setattr(sync_release_gate.gh_lib, "run_gh", lambda args, **k: "")
+    text = _card_text(
+        [],
+        "VERDICT: NOT READY — 1 gate(s) FAIL, 0 unverifiable",
+        extra=["M1           MAYBE            x", "ANCHOR       HMM              y"],
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO(text))
+    assert sync_release_gate.main(["--rung", "v1.1"]) == 0
+    assert setter_calls["single_select"][0][3] == "OPT_FAIL"
+    field = setter_calls["text"][0][3]
+    assert "no parseable criteria rows" in field and "UNPARSED" in field
+    assert "VERDICT  FAIL" in field
+    # Every required row is "missing" when nothing parsed; SYNC already says why.
+    assert "MISSING" not in field
+
+
+def test_the_zero_row_branch_without_a_verdict_stays_skip():
+    """Must SURVIVE: nothing parsed and no verdict is still SKIP, never PASS."""
+    assert _board("garbage\n") == "SKIP"
+
+
+@pytest.mark.parametrize(
+    "verdicts",
+    [
+        [
+            "VERDICT: READY — all verifiable gates green",
+            "VERDICT: READY — all verifiable gates green",
+        ],
+        [
+            "VERDICT: NOT READY — 1 gate(s) FAIL, 0 unverifiable",
+            "VERDICT: READY — all verifiable gates green",
+        ],
+        [
+            "VERDICT: READY — all verifiable gates green",
+            "VERDICT: NOT READY — 1 gate(s) FAIL, 0 unverifiable",
+        ],
+    ],
+)
+def test_more_than_one_verdict_line_is_ambiguous(verdicts):
+    """#2327 r1: the last (or first) VERDICT line must not silently win."""
+    text = _card_text(_GREEN, verdicts[0]) + verdicts[1] + "\n"
+    assert _board(text) == "SKIP"
+    assert any(r.gate == "VERDICT" and "ambiguous verdict" in r.detail for r in _results(text))
+    assert sync_release_gate.scan_scorecard(text).verdict is None  # neither line wins
+
+
+def test_a_single_verdict_line_is_not_ambiguous():
+    """Must SURVIVE: the normal card still boards PASS."""
+    assert _board(_card_text(_GREEN, "VERDICT: READY — all verifiable gates green")) == "PASS"
+
+
+@pytest.mark.parametrize("missing", _REQUIRED_V11)
+def test_a_v11_card_missing_a_required_row_caps_at_skip(missing):
+    """#2327 r1: a scorecard that omits ANCHOR or an M-row (M7 prints as
+    C8/C10/C11) did not report that criterion — it cannot board green."""
+    rows = [r for r in _GREEN if r[0] != missing]
+    text = _card_text(rows, "VERDICT: READY — all verifiable gates green")
+    assert _board(text) == "SKIP"
+    named = [r for r in _results(text) if r.gate == "MISSING"]
+    assert len(named) == 1 and missing in named[0].detail
+
+
+def test_required_rows_are_per_rung():
+    """Two-sided: the v1.1 set is not imposed on a rung that has none."""
+    rows = [r for r in _GREEN if r[0] != "ANCHOR"]
+    text = _card_text(rows, "VERDICT: READY — all verifiable gates green")
+    assert _board(text, rung="v2.0") == "PASS"

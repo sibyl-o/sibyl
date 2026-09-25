@@ -22,6 +22,9 @@ Since #2318 the board status is also capped by the scorecard itself:
 * a row-like line inside the criteria table that does not parse caps at SKIP
   and is named on the board, so a label or status nobody anticipated fails
   loud instead of vanishing;
+* more than one VERDICT line is ambiguous and caps at SKIP (no line wins), and
+  a card missing a row its rung always prints (v1.1: ANCHOR, M1–M6,
+  C8/C10/C11, M8, M9) caps at SKIP with a MISSING row naming it;
 * only the rows the scorecard itself counts are aggregated: a per-domain
   ADR-026 R row (`R1/weather`) is an input to its `ANCHOR` row, and a `VOID`
   M-row is listed but is neither a pass nor a fail (the VERDICT ceiling carries
@@ -45,7 +48,7 @@ import argparse
 import datetime
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -74,6 +77,12 @@ _VERDICT_RE = re.compile(r"^VERDICT:\s+(NOT READY|INCOMPLETE|READY)\b")
 # The most the board may say for each scorecard verdict.
 _VERDICT_CEILING = {"READY": "PASS", "INCOMPLETE": "SKIP", "NOT READY": "FAIL"}
 
+# Rows a rung's scorecard ALWAYS prints (v1.1: M7 prints as C8/C10/C11). A card
+# missing one did not report that criterion, so it cannot board green.
+_REQUIRED_ROWS: dict[str, tuple[str, ...]] = {
+    "v1.1": ("ANCHOR", "M1", "M2", "M3", "M4", "M5", "M6", "C8", "C10", "C11", "M8", "M9"),
+}
+
 _STATUS_PRIORITY = ["FAIL", "WARN", "SKIP", "PASS"]
 
 
@@ -96,9 +105,10 @@ class CriterionResult:
 @dataclass
 class Scorecard:
     rows: list[CriterionResult]
-    verdict: str | None  # READY / INCOMPLETE / NOT READY, or None if absent
+    verdict: str | None  # READY / INCOMPLETE / NOT READY; None if absent or ambiguous
     verdict_line: str | None
     unparsed: list[str]  # row-like table lines that did not parse
+    verdict_lines: list[str] = field(default_factory=list)  # every VERDICT line seen
 
 
 def _table_bounds(lines: list[str]) -> tuple[int, int] | None:
@@ -142,17 +152,23 @@ def scan_scorecard(text: str) -> Scorecard:
             if not line.strip() or line.startswith(_SECTION_PREFIX) or _ROW_RE.match(line):
                 continue
             unparsed.append(line.strip())
-    verdict = verdict_line = None
-    for line in lines:
-        match = _VERDICT_RE.match(line)
-        if match:
-            verdict, verdict_line = match.group(1), line.strip()
-    return Scorecard(parse_criteria_output(text), verdict, verdict_line, unparsed)
+    found = [(m.group(1), line.strip()) for line in lines if (m := _VERDICT_RE.match(line))]
+    # Exactly one VERDICT line is a verdict. More than one is ambiguous — neither
+    # the first nor the last may silently win (board_rows caps it at SKIP).
+    verdict, verdict_line = found[0] if len(found) == 1 else (None, None)
+    return Scorecard(
+        parse_criteria_output(text),
+        verdict,
+        verdict_line,
+        unparsed,
+        verdict_lines=[line for _, line in found],
+    )
 
 
-def board_rows(card: Scorecard) -> list[CriterionResult]:
+def board_rows(card: Scorecard, required: tuple[str, ...] = ()) -> list[CriterionResult]:
     """The rows the board shows and aggregates: the scorecard's rows, then a
-    SKIP row per unparsed line, then the VERDICT ceiling as a counted row."""
+    SKIP row per unparsed line and per missing ``required`` row, then the
+    VERDICT ceiling as a counted row."""
     extra = [
         CriterionResult(
             "UNPARSED",
@@ -161,7 +177,28 @@ def board_rows(card: Scorecard) -> list[CriterionResult]:
         )
         for line in card.unparsed
     ]
-    if card.verdict is None:
+    if card.rows:
+        present = {r.gate for r in card.rows}
+        extra += [
+            CriterionResult(
+                "MISSING",
+                "SKIP",
+                f"expected row {gate} is absent — the scorecard did not report that "
+                "criterion, so the board can be no greener than SKIP",
+            )
+            for gate in required
+            if gate not in present
+        ]
+    if len(card.verdict_lines) > 1:
+        extra.append(
+            CriterionResult(
+                "VERDICT",
+                "SKIP",
+                f"ambiguous verdict: {len(card.verdict_lines)} VERDICT lines "
+                f"({' | '.join(card.verdict_lines)}) — none of them may win",
+            )
+        )
+    elif card.verdict is None:
         extra.append(
             CriterionResult(
                 "VERDICT",
@@ -175,6 +212,25 @@ def board_rows(card: Scorecard) -> list[CriterionResult]:
             CriterionResult("VERDICT", _VERDICT_CEILING[card.verdict], card.verdict_line or "")
         )
     return card.rows + extra
+
+
+def board_results(card: Scorecard, rung: str) -> list[CriterionResult]:
+    """Everything main() syncs for ``card`` — the one path tests drive too.
+
+    With zero parsed rows the sync itself failed (reaching main() at all means
+    this rung HAS a scorecard), so a SYNC SKIP row leads; the UNPARSED rows and
+    the VERDICT ceiling stay (#2327 r1: all-unparseable rows under
+    ``VERDICT: NOT READY`` must still board FAIL). Missing-row checks are
+    skipped then — every required row is missing, and SYNC already says why.
+    """
+    results = board_rows(card, _REQUIRED_ROWS.get(rung, ()))
+    if not card.rows:
+        # Spec §4 failure mode: never let a broken sync look like a stale
+        # PASS/FAIL — report SKIP with a diagnostic instead. (Zero rows is NOT
+        # aggregate_gate_status([])'s PENDING, which means "no scorecard yet"
+        # and is used only by setup_gh_dashboard.py's initial seed.)
+        results = [CriterionResult("SYNC", "SKIP", _EMPTY_PARSE_DETAIL), *results]
+    return results
 
 
 def aggregate_gate_status(results: list[CriterionResult]) -> str:
@@ -376,17 +432,7 @@ def main(argv: list[str] | None = None) -> int:
 
     text = sys.stdin.read()
     card = scan_scorecard(text)
-    if card.rows:
-        results = board_rows(card)
-    else:
-        # Reaching main() at all means this rung HAS a scorecard (only v1.1
-        # is ever invoked today) — so zero parsed rows means the sync itself
-        # failed, not "no scorecard yet" (that's aggregate_gate_status([])'s
-        # PENDING meaning, used only by setup_gh_dashboard.py's initial seed).
-        # Spec §4 failure mode: never let a broken sync look like a stale
-        # PASS/FAIL — report SKIP with a diagnostic instead.
-        results = [CriterionResult("SYNC", "SKIP", _EMPTY_PARSE_DETAIL)]
-        results += [r for r in board_rows(card) if r.gate == "UNPARSED"]
+    results = board_results(card, args.rung)
     for line in card.unparsed:
         print(f"WARNING: row-like table line did not parse: {line}", file=sys.stderr)
 

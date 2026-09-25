@@ -43,7 +43,9 @@
 # Statuses:
 #   PASS — criterion verified green (a documented waiver counts: C8)
 #   FAIL — criterion verified red; the cut is blocked
-#   WARN — non-blocking caveat (e.g. C1's -dev version before the cut)
+#   WARN — non-blocking caveat (e.g. C1's -dev version before the cut). In
+#          --v11, WARN is non-blocking exactly where the ADR-026 row says so: M5
+#          (a measurement-health `warn`) and M6 (a -dev version pre-cut).
 #   SKIP — could not verify (remote unreachable / tooling missing / evidence
 #          file moved). A SKIP is NEVER treated as a PASS — every unverifiable
 #          state resolves to SKIP, never to a vacuous green.
@@ -892,6 +894,13 @@ r_detail() { local v="RDETAIL_${1}_${2}"; printf '%s' "${!v:-}"; }
 # newest usable capture is stale or of unmeasurable age FAILs: the instrument
 # exists, but the capture path cannot be shown alive.
 R1_UNCOVERED_STATES='["missing:no_capture","missing:fetch_error","missing:unverifiable_attachment","missing:venue_reported_no_verdict","inherited_but_unverifiable"]'
+# Every row state the agreement check can emit — its _FAILING_STATES plus the two
+# passing ones (agree, inherited_from_venue); a test pins this equal to the
+# check's own constants. The uncovered names above are read with `// 0` (the
+# check's Counter omits zero states), so a state it RENAMED would silently count
+# as covered: a key outside this vocabulary is an unknown shape and FAILs, and
+# the counts must sum to expected_rows (#2327 round 1).
+R1_KNOWN_STATES='["agree","mismatch","missing:no_capture","missing:fetch_error","missing:unverifiable_attachment","missing:venue_reported_no_verdict","unreadable_verdict","captures_contradict","our_outcome_is_null","inherited_from_venue","inherited_but_unverifiable","inherited_but_disagrees"]'
 R1_WINDOW_HOURS=720            # R2's window: the 30 days before the look
 R1_MAX_CAPTURE_AGE_HOURS=48    # the agreement script's own freshness limit
 R1_THRESHOLD_NOTE="threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24"
@@ -929,7 +938,7 @@ PROBE
 
 # Classify one domain's probe line (compact JSON, or empty) into R1.
 r1_classify() {
-    local d="$1" line="$2" err fields expected uncovered age stale covered
+    local d="$1" line="$2" err fields expected uncovered age stale total unknown covered
     if [ -z "$line" ]; then
         r_put R1 "$d" FAIL "determination-coverage probe returned no result for $d (it answered for other domains)"
         return
@@ -939,19 +948,35 @@ r1_classify() {
         r_put R1 "$d" FAIL "check_determination_agreement.py wrote no report for $d: $err"
         return
     fi
+    # The unknown-key list goes LAST: tab is IFS whitespace, so an empty field
+    # anywhere but the end would shift every field after it.
     fields=$(printf '%s' "$line" | jq -r --argjson s "$R1_UNCOVERED_STATES" \
-        --argjson lim "$R1_MAX_CAPTURE_AGE_HOURS" '
-        if (.expected_rows | type) != "number" or (.state_counts | type) != "object" then "bad"
+        --argjson known "$R1_KNOWN_STATES" --argjson lim "$R1_MAX_CAPTURE_AGE_HOURS" '
+        if (.expected_rows | type) != "number" or (.state_counts | type) != "object"
+           or ([.state_counts[] | select(type != "number" or . < 0 or . != floor)] | length) > 0
+        then "bad"
         else [ .expected_rows,
                ([ $s[] as $k | (.state_counts[$k] // 0) ] | add),
                (if .capture_age_unmeasurable == true or (.capture_age_hours | type) != "number"
-                then "unmeasurable" else (.capture_age_hours * 10 | round / 10 | tostring) end),
+                then "unmeasurable"
+                elif .capture_age_hours < 0 then "negative"
+                else (.capture_age_hours * 10 | round / 10 | tostring) end),
                (if (.capture_age_hours | type) == "number" and .capture_age_hours > $lim
-                then "stale" else "fresh" end)
+                then "stale" else "fresh" end),
+               ([.state_counts[]] | add // 0),
+               ([.state_counts | keys[] | select(. as $k | $known | index($k) | not)] | join(","))
              ] | @tsv end' 2>/dev/null)
-    IFS=$'\t' read -r expected uncovered age stale <<<"$fields"
-    if ! [[ "$expected" =~ ^[0-9]+$ && "$uncovered" =~ ^[0-9]+$ ]]; then
+    IFS=$'\t' read -r expected uncovered age stale total unknown <<<"$fields"
+    if ! [[ "$expected" =~ ^[0-9]+$ && "$uncovered" =~ ^[0-9]+$ && "$total" =~ ^[0-9]+$ ]]; then
         r_put R1 "$d" FAIL "unparseable determination-coverage report for $d — a reachable instrument answering in an unknown shape is a broken gate input"
+        return
+    fi
+    if [ -n "$unknown" ]; then
+        r_put R1 "$d" FAIL "unknown shape: state_counts key(s) outside the agreement check's state vocabulary: $unknown — a renamed state would otherwise count as covered"
+        return
+    fi
+    if [ "$total" -ne "$expected" ]; then
+        r_put R1 "$d" FAIL "state_counts do not reconcile: they sum to $total, but $expected settled rows were checked — the report is not the shape R1 assumes"
         return
     fi
     covered=$((expected - uncovered))
@@ -961,6 +986,8 @@ r1_classify() {
         r_put R1 "$d" "NOT INSTRUMENTED" "below coverage: $covered/$expected settled rows (${R1_WINDOW_HOURS}h window) carry a usable venue determination ($R1_THRESHOLD_NOTE)"
     elif [ "$age" = unmeasurable ]; then
         r_put R1 "$d" FAIL "coverage $expected/$expected, but the newest usable capture's age is unmeasurable — the capture path cannot be shown alive"
+    elif [ "$age" = negative ]; then
+        r_put R1 "$d" FAIL "coverage $expected/$expected, but the newest usable capture is dated in the future (negative age: clock skew) — its age is unmeasurable, not fresh"
     elif [ "$stale" = stale ]; then
         r_put R1 "$d" FAIL "coverage $expected/$expected, but the newest usable capture is ${age}h old (limit ${R1_MAX_CAPTURE_AGE_HOURS}h) — the capture path may be dead"
     else
@@ -1096,8 +1123,12 @@ r2_classify() {
         notes="$notes${notes:+; }R2a pass ($(r2v R2a_inherited_rows) inherited rows, 0 unverifiable/contradicted/unreadable/null/copy-mismatch)"
     fi
     # R2b — at most one YES per fully settled event, exactly one wherever the
-    # venue's captures show one.
-    if [ "$(r2v R2b_fail_events)" -gt 0 ]; then
+    # venue's captures show one. It must have judged exactly the events the
+    # floor counted: a mismatch (a correction ran between the statements, or an
+    # empty R2b result) is not a pass (#2327 round 1).
+    if [ "$(r2v R2b_events)" -ne "$(r2v floor_fully_settled_events)" ]; then
+        fails="$fails${fails:+; }R2b and floor populations disagree — re-run (R2b judged $(r2v R2b_events) fully settled events, the floor counted $(r2v floor_fully_settled_events))"
+    elif [ "$(r2v R2b_fail_events)" -gt 0 ]; then
         fails="$fails${fails:+; }R2b FAIL: $(r2v R2b_fail_events)/$(r2v R2b_events) fully settled events break the partition ($(r2v R2b_over_events) with >1 YES, $(r2v R2b_no_yes_events) with no YES where the venue shows one)"
     else
         notes="$notes${notes:+; }R2b pass ($(r2v R2b_events) events)"
@@ -1126,8 +1157,6 @@ r2_classify() {
         status=FAIL
     fi
     [ -n "$fails" ] && status=FAIL
-    [ "$(r2v R2b_events)" = "$ev" ] \
-        || notes="$notes${notes:+; }NOTE: R2b saw $(r2v R2b_events) events, the floor $ev (a correction ran between statements?)"
     r_put R2 weather "$status" "${fails}${fails:+; }${notes}; look ${look}Z, $src"
 
     # R2d — our realized scalar vs the venue's, whole °F, one disagreement
