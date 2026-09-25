@@ -1022,3 +1022,105 @@ def test_a_dry_run_says_the_family_registration_is_skipped(tmp_path, monkeypatch
         capsys.readouterr().out
     )
     assert not (tmp_path / "models").exists()
+
+
+# ── PR-5 round 3 ──────────────────────────────────────────────────────────────────
+
+
+def _snapshot(tmp_path: Path) -> tuple[str, str, bool]:
+    state = (tmp_path / "state.json").read_text() if (tmp_path / "state.json").exists() else ""
+    registry = (tmp_path / "registry.json").read_text()
+    return state, registry, (tmp_path / "models").exists()
+
+
+@pytest.mark.parametrize("stored", [None, "0" * 64], ids=["no-stored-sha", "another-lists-sha"])
+def test_a_row_counted_under_another_commitment_is_never_resumed(tmp_path, monkeypatch, stored):
+    """Round 2 (OpenAI). The door checked the CALLER's sha, never the ROW's: an on-grid
+    row counted under no list, or another list, would re-enter a fresh roster. Both the
+    direct resume and the generator refuse it, and nothing changes: state, registry and
+    models dir are byte-identical."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    predictor = wp.canonical_predictor(0.5, 0.5)
+    digest = wp.predictor_digest(predictor)
+    row = wp.model_entry_for(
+        wp.challenger_name(digest), predictor, digest,
+        registered_at=REG.isoformat(), models_root=tmp_path / "models",
+        theta_list_sha=stored,
+    )  # fmt: skip
+    reg.register(row)
+    before = _snapshot(tmp_path)
+    with pytest.raises(ValueError, match="refusing to resume it"):
+        _reg_theta(wp, t, reg, tmp_path, 0.5, 0.5, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
+    assert _snapshot(tmp_path) == before
+    with pytest.raises(wp.FamilyCommitmentError, match="counted under another list's sha"):
+        wp.register_family(t, reg, models_root=tmp_path / "models")
+    assert _snapshot(tmp_path) == before
+
+
+def test_a_registry_that_cannot_be_built_fails_the_run_visibly_and_still_scores(
+    tmp_path, monkeypatch, archive, capsys
+):
+    """Round 2 (OpenAI, Kimi): the registry was built ABOVE the try, so a constructor
+    that raised still escaped main() before the baseline's week was scored."""
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    monkeypatch.setattr(_wp(), "_utcnow", lambda: REG)
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    tr._FACTORIES["weather"]().register_challenger(
+        ChallengerSpec(name=BASE, parent_model_id="weather_v2")
+    )
+
+    def cannot_build(self: Any, *a: Any, **kw: Any) -> None:
+        raise RuntimeError("registry backend misconfigured")
+
+    monkeypatch.setattr(ModelRegistry, "__init__", cannot_build)
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    rc = _main(
+        monkeypatch,
+        "--domain", "weather", "--all-active", "--window-days", "7",
+        "--register-weather-family", "--models-root", str(tmp_path / "models"),
+        "--as-of", AS_OF,
+    )  # fmt: skip
+    assert rc == 1
+    assert "weather family REFUSED: registry backend misconfigured" in capsys.readouterr().err
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert len(tr.get_tournament("weather").rounds_for(BASE)) == 1
+
+
+def test_an_offset_timestamp_is_converted_not_relabelled(tmp_path, monkeypatch):
+    """Round 2 (OpenAI; a real survivor). 01:00+02:00 is 23:00Z the day BEFORE a
+    registration at 00:00Z, so the round is not yet forward. Relabelling the offset
+    as UTC made it 01:00Z, after the registration, and scored it."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    spec = _reg_theta(wp, t, reg, tmp_path, 0.5, 0.5, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
+    t.state.challengers[spec.name]["registered_at"] = "2026-09-01T00:00:00+00:00"
+    outcomes = _round_script().score_active_challengers(
+        domain="weather",
+        tournament=t,
+        scorer=_scorer(monkeypatch, _db_of(EV_A, EV_B)),
+        as_of="2026-09-01T01:00:00+02:00",
+        dry_run=False,
+    )
+    by_name = {o.challenger_name: o for o in outcomes}
+    assert (by_name[spec.name].skipped, by_name[spec.name].skip_reason) == (True, "not yet forward")
+
+
+def test_a_retired_row_with_an_active_entry_is_not_scored(tmp_path, monkeypatch):
+    """Pruning retires the row BEFORE it deactivates the entry, so a failed state save
+    in between leaves the entry active with its row retired. A retired θ is never
+    evidence again: its week is recorded unscored, and no ledger row is read. (PR-4 r4's
+    one-read guard validated without the retired check the door applies.)"""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    spec = _reg_theta(wp, t, reg, tmp_path, 0.5, 0.5, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
+    reg.deprecate(spec.name)
+    assert t.state.challengers[spec.name]["active"] is True
+    db = _db_of(EV_A, EV_B)
+    payload = {**dataclasses.asdict(spec), "challenger_name": spec.name, "domain": "weather"}
+    r = _scorer(monkeypatch, db)(payload, AS_OF)
+    assert r.ic is None and db.calls == []
+    assert r.notes == f"RETIRED (not scored): {spec.name!r} was retired by pruning"

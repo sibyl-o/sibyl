@@ -552,6 +552,15 @@ def register_weather_challenger(
                 f"{name!r} was retired by pruning: it stays counted and never re-enters a "
                 "tournament (re-testing a loser in a fresh state is optional stopping)"
             )
+        stored = (existing.metrics or {}).get("theta_list_sha")
+        if stored != FAMILY_THETAS_V1_SHA:
+            # The caller's sha is checked above; the ROW's is what was committed when it
+            # was counted (RSI PR-5 r2). A row counted under no list, or another one, is
+            # not a member of this family's commitment.
+            raise ValueError(
+                f"registry row {name!r} was counted under theta_list_sha={stored!r}, not "
+                f"the committed {FAMILY_THETAS_V1_SHA[:16]}; refusing to resume it"
+            )
         _ensure_params(existing, predictor, digest)
     else:
         written_at = _utcnow().isoformat()
@@ -715,11 +724,13 @@ def register_family(
         e.model_id
         for e in _family_rows(registry).values()
         if (e.metrics or {}).get("config_hash") not in committed
+        or (e.metrics or {}).get("theta_list_sha") != FAMILY_THETAS_V1_SHA
     )
     if foreign:
         raise FamilyCommitmentError(
-            f"{FAMILY_TAG} rows outside the committed list: {foreign}. They hold budget "
-            "slots the committed family needs. Nothing registered."
+            f"{FAMILY_TAG} rows outside the committed list, or counted under another "
+            f"list's sha: {foreign}. They hold budget slots the committed family needs. "
+            "Nothing registered."
         )
     on_roster: set[str] = set()
     for a, b in FAMILY_THETAS_V1:

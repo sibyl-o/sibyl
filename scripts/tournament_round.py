@@ -343,7 +343,9 @@ def _utc(value: Any) -> datetime | None:
         ts = datetime.fromisoformat(value)
     except ValueError:
         return None
-    return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+    # An offset is CONVERTED, never relabelled: 01:00+02:00 is 23:00Z the day before.
+    # Only a naive value is taken as UTC.
+    return ts.astimezone(UTC) if ts.tzinfo else ts.replace(tzinfo=UTC)
 
 
 def _not_forward_reason(spec: Any, as_of: str) -> str | None:
@@ -773,22 +775,27 @@ def main() -> int:
     if args.register_weather_family and not args.dry_run:
         from pathlib import Path
 
-        from sibyl.models.registry import ModelRegistry
-        from sibyl.research import weather_predictor as wp
-
-        family_registry = ModelRegistry()
-        tournament.trials_registry = family_registry
+        # The WHOLE step is inside the try: the import, the registry's construction
+        # and its attachment too (RSI PR-5 r2: a registry that failed to build escaped
+        # above it and skipped the baseline). The deflation's registry is attached
+        # before registering, so the round's gates read the same one.
         try:
+            from sibyl.models.registry import ModelRegistry
+            from sibyl.research import weather_predictor as wp
+
+            family_registry = ModelRegistry()
+            tournament.trials_registry = family_registry
             added = wp.register_family(
                 tournament, family_registry, models_root=Path(args.models_root)
             )
             family = {"added": len(added), "trials": wp.family_trial_count(family_registry)}
             print(f"[tour-round] weather family: registered {len(added)} ({family['trials']} ever)")
         except Exception as exc:  # noqa: BLE001 — the baseline's week must still be scored
-            # Every refusal (a broken commitment, an off-book roster entry, a spent
-            # budget, a retired θ) AND every failure (a registry outage, an OSError on
-            # params.json; RSI PR-5 r1) fails the run visibly, and the week's scoring
-            # of the existing roster still happens.
+            # Every refusal (a broken commitment, an off-book roster entry, a stray
+            # family row, a spent budget, a retired θ) AND every failure (a registry
+            # that cannot be built or read, an OSError on params.json) fails the run
+            # visibly with rc 1, and the week's scoring of the existing roster still
+            # happens.
             family = {"error": f"{type(exc).__name__}: {exc}"}
             print(f"[tour-round] weather family REFUSED: {exc}", file=sys.stderr)
 

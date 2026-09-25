@@ -69,12 +69,21 @@ def _entry(wp: Any, models: Path, a: float, b: float) -> Any:
     )
 
 
-def test_two_writers_cannot_both_take_the_last_slot(pgdb: Any, tmp_path: Path) -> None:
+def test_two_writers_cannot_both_take_the_last_slot(
+    pgdb: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     db, written = pgdb
     from sibyl.models.registry import ModelRegistry
     from sibyl.research import weather_predictor as wp
     from sibyl.research.tournament import ChallengerSpec, WeatherTournament
 
+    # RSI PR-5 admits only the committed list at the door, BEFORE the lock: B's θ must
+    # be in it, or B is refused without ever reaching the lock and this test no longer
+    # tests the lock (0c, PR-5 r2 integration). So commit the θ it uses, under that
+    # list's own sha, and have B register under it.
+    thetas = (*((i / 10, 0.9) for i in range(11)), (1.2, 0.9), (1.5, 1.5))
+    monkeypatch.setattr(wp, "FAMILY_THETAS_V1", thetas)
+    monkeypatch.setattr(wp, "FAMILY_THETAS_V1_SHA", wp.theta_list_sha(thetas))
     reg = ModelRegistry(backend="pg", db=db)
     models = tmp_path / "models"
     b_name = _entry(wp, models, 1.5, 1.5).model_id
@@ -92,7 +101,9 @@ def test_two_writers_cannot_both_take_the_last_slot(pgdb: Any, tmp_path: Path) -
 
     def writer_b() -> None:
         try:
-            wp.register_weather_challenger(t, reg, a=1.5, b=1.5, models_root=models)
+            wp.register_weather_challenger(
+                t, reg, a=1.5, b=1.5, models_root=models, theta_list_sha=wp.FAMILY_THETAS_V1_SHA
+            )
             outcome.append("registered")
         except BaseException as exc:  # noqa: BLE001 — reported to the main thread
             outcome.append(exc)
@@ -112,7 +123,9 @@ def test_two_writers_cannot_both_take_the_last_slot(pgdb: Any, tmp_path: Path) -
     b.join(timeout=30)
     assert not b.is_alive()
     (result,) = outcome
-    assert isinstance(result, wp.BudgetExhausted), result
+    # BudgetExhausted, and not the door's commitment ValueError: B reached the lock,
+    # waited there, and was refused on the count it read after A committed.
+    assert type(result) is wp.BudgetExhausted, result
     assert wp.family_trial_count(reg) == 12
     assert list(t.state.challengers) == ["weather_v2_baseline"]
 
