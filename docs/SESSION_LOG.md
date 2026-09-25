@@ -4332,6 +4332,28 @@ New artifacts (all on unmerged branches): `src/sibyl/domains/equities/draw_serie
 
 **Process lesson, recorded because it cost the most.** Seven Opus agents ran ~2 hours for ~3M tokens and merged nothing, while two already-built-and-recorded PRs were merged by hand in six API calls. Build-and-review is ~99% of the cost of a change; merging is ~1%. Finish before you start, cap concurrency, and never put two open-ended investigations in one wave.
 
+## Session 2026-09-18/19 — the ticker letter never encoded a direction: weather becomes a partition, and four consumers are still reading the old meaning (PRs #2281 #2288 merged; #2289 #2291 open)
+
+**The defect, one layer below where everyone was looking.** For months the weather scorer and model answered a different question than Kalshi settles. The ticker letter was read as a direction — `T` = at-or-above, `B` = below. It is not a direction. Fetched from the venue 2026-09-18 with one unauthenticated curl (`docs/VENUE_FACTS.md`, new): the LOWEST strike in an event has `strike_type=less`, the HIGHEST has `greater`, and `B{x}.5` is the INTERVAL `[x, x+1]`. A weather event is therefore a PARTITION of integer temperatures — disjoint, exhaustive, exactly one cell settles YES — the same object as a crypto scalar bracket. `strike_type`/`floor_strike`/`cap_strike` are returned per market and are authoritative; production discovery discards them and re-infers geometry from ticker numerics, which is why any of this inference exists.
+
+The consequence was not a rounding error. For a CORRECT and confident 95°F forecast the old reading produced the exceedance curve `[0.0, 1.0, 1.0, 1.0, 1.0, 1.0]` — **rising** with the threshold. CRPS was being integrated over something that is not a distribution, so the headline **CRPS 2.3389°F is void**. Measured against the venue's own determinations, the letter reading agreed 48.0% of the time and the corrected geometry 85.3%, with the residual almost entirely boundary-localized — our forecasts are NWS/GFS at a city centroid while settlement is The Weather Company at a named station (CLIMDW Chicago Midway, CLIDEN, CLILAX, CLIMIA).
+
+**The lesson that generalises, and it is not "read the docs".** A mass-sum invariant proves normalization, NOT event identity: two incompatible representations both sum to 1 while pricing different outcomes. Every defect found this session passed a sum-to-1 check. So when a value changes MEANING, the diff is not the change — the change is every place that meaning is read. Four consumers were still on the old meaning after the model was fixed: the five weather strategies guarded `if prediction is None` while `_no_prediction` returns a DICT carrying a 0.5 placeholder, so a refusal became a tradeable 50% opinion (reproduced — CycleSniper and HRRROverride both emitted signals on a refused contract); `daily_low` differenced an INCREASING CDF as if it were a survival curve, inverting both tails and refusing every interval; the baseline observation recorder looked up contract strikes in a grid of half-integer cuts and got `None` for every contract, silently, on the path holding 1,775 of 7,640 weather ledger rows; and the backtester scored refusals as 0.5 forecasts. `hrrr_override` was a fifth: it computed `P(high > strike)` for every leg and had **never read the leg's direction** (`grep -c direction` on main is 0) — on a 95°F forecast it returned ~1.0 for the bottom tail, every interval and the top tail alike. That predates this arc by seven months (`36ee9176d`), and was wrong for the ~70% of contracts that are `B` legs.
+
+**An invented fixture defended this bug in four separate files.** The CRPS fixture invented `thresholds=(75,79,83)`, a pure-T ladder; `TestCoherentLadderSeam` registered `[30.0, 32.0, 34.0]`; the baseline aliveness fixture used `(80.5, 84.5, 86.5)` — three intervals, no tails, floors four apart where the venue's pitch is two; and a helper made the tested threshold the TOP tail for BOTH metrics, so the `daily_low` tests asserted `P(low < 20)` against a contract that had become `Y >= 21`. Measured across the ledger, 360 events at 5 stations, 100% carry intervals and ZERO are pure-T. An invented fixture does not merely miss the bug — it makes the wrong behaviour load-bearing, so the correct fix looks like a regression.
+
+**Panel review, restructured because payload size governs how many legs answer.** A 76KB payload timed out 5 of 7 legs. Splitting the same review into three subsystem rounds of 20–35KB each returned **21 of 21**. Verdict REQUEST CHANGES, with four blocking items each then verified by direct probe: `_safe_clamp` on the HRRR blend turns `[0,0,0,0,0,1]` into `[.01×5, .99]` = **1.04** (the same clamp removed from the model's cell path and left standing one file over); `clamp=False` removed ALL bounds, not just `[0.01,0.99]`, so `S_lo=1.2, S_hi=1.1` passes every guard and publishes a plausible `0.1`; `is_tradeable` is typed `TypeIs` where `False` does not imply `None`, because a refusal IS a dict; and the fifth consumer is unaudited, with the legs naming four different candidates — `directional.py` (which holds ALL 5,865 live weather ledger rows), `EnsembleTailHarvester`, `pair_trader`'s internals, and risk/exposure netting, where cells are anti-correlated exactly where survival legs were nested, so a hedge offset inverts rather than approximates.
+
+**The assumption no invariant in this codebase can test.** The half-integer cuts are a modelling choice. `S(69.5) − S(71.5)` is the mass of `{70,71}` only if TWC quantizes by nearest-integer rounding; truncation, or rounding after a C→F conversion, moves every cut by up to a degree — and every cell still sums to exactly 1. All seven legs said so and converged on the same test: freeze the forecast, rebuild the partition at offsets δ ∈ {0, 0.5, 1.0}, score log-loss on the winning cell over settled events, fitting per-station bias FIRST so DEN's station delta does not elect the wrong δ.
+
+**Merged.** **#2281** filled `alpha_event_ledger.realized_value` for MLB and NFL (1,483 rows, 0% → 99.4%/100%); the outcome column had existed since migration 046 and was simply never populated for three domains. **#2288** raised soupsieve to ≥2.9.0 **and** anyio to ≥4.14.2 — four CVEs across two packages had `config-validate` red on every open PR, and because pip-audit is a blocking step that reports everything it finds, fixing one floor and not the other left the gate red and made the first fix read as inert. Its real blocker was an Intel-Mac entry left in `tool.uv.environments` making every re-resolve unsatisfiable.
+
+**Still open.** #2289 (head `b4e8b3008`) and #2291 (head `978ef39c2`), neither mergeable via CLI: the action predicate requires a `PANEL-VERDICT` naming the CURRENT head, and it is deliberately not bypassed — it exists because #2112 merged against a recorded do-not-merge verdict. A CI note that would otherwise cost an hour: `test (non-domains)` is red on #2289 with `test_check_determination_agreement.py::test_main_returns_zero_when_both_arms_agree`, and that failure reproduces identically on a clean `origin/main` worktree — main is red on it, it is not this PR's.
+
+New artifacts: `docs/VENUE_FACTS.md`; `src/sibyl/domains/weather/parser.py::{cell_cut_points,event_cut_points,parse_from_market,resolve_from_geometry}`; `model.py::{is_tradeable,_cell_memo}`; `hrrr_override.py::_hrrr_cell_probability`; `scripts/backfill_realized_value.py`; `scripts/remediate_weather_from_venue.py`; tests `test_model_cell_probability.py`, `test_daily_low_cells.py`, `test_cut_points_table.py`, `test_refusal_does_not_trade.py`, `test_recorder_sees_cells.py`, `test_hrrr_override_cell.py`, `test_weather_crps_venue_geometry.py`; panel raws at `.claude/handoff/2026-09-18/panel_r{1,2,3}_*_RAW.md` and the fresh-session brief at `.claude/handoff/2026-09-19/HANDOFF.md`.
+
+*Landed late: this entry was written by the 2026-09-19 /sync into the primary checkout, which cannot commit, and reached `main` with the 2026-09-25 /sync. Since then: #2289 merged 2026-09-20 (`207ccb271`) and #2291 merged 2026-09-20 (`69bb9dcc0`); #2281 merged 2026-09-20 (`d44c45610`), so the heading's "merged" for it anticipated that (an open-PR snapshot at 2026-09-19T18:42Z still lists it open). Corrections at landing, verified against #2289's commit: the body names FIVE consumers still on the old meaning (the four listed plus `hrrr_override`), not the heading's four; and "the fifth consumer is unaudited" in the panel paragraph means a further, unaudited one, not `hrrr_override`.*
+
 ## Session 2026-09-21/22 — the doc-only convergence arc: seven rounds, and the guards that needed guards (PRs #2209 #2310 #2308 #2211 #2307 #2210 #2311 merged; #2212 #2303 #2305 #2306 open)
 
 **What the arc bought, stripped of process.** #2305: `AND NOT realized_value IS NULL` inverts the idempotency guard AND contains the substring the fragment check looks for — a daily backfill that would overwrite hand-corrected values, silently, at exit 0. #2306: crypto `between` brackets priced as P(S > midpoint), 49c quoted where 2c was true, on 98.8% of rows. #2307: fail-open zeros from the tail-risk estimator reaching `CVaRGate.check()`, because `max(0.0, nan)` is `0.0` in CPython. #2212: the SVI deploy gate failing OPEN on NaN, since every comparison in the negative form is false. #2210/#2211: contract units in accounting (a 100-share option booking 100c instead of 10,000c) and the option pricing limits. #2303: the Gauss-Laguerre table's property tests — a wrong-n hole, then four rounds of the guards themselves being unguarded.
@@ -4365,3 +4387,61 @@ New artifacts (all on unmerged branches): `src/sibyl/domains/equities/draw_serie
 **ADR-026 was AMENDED 2026-09-17 and the v1.1 framing above is the superseded one.** M1–M9 are demoted from criteria to consequences; v1.1 now requires **R1–R4 on at least one anchored domain**, with every other domain reported `NOT INSTRUMENTED`, and "an M-verdict rendered over an unanchored domain is void". Measured: R1 weather-only (live since 09-17, 1,233/1,233 captured, 1,105 usable); **R2 FAIL**; R3 has no mechanism and is structurally unmeasurable while every book is paper; R4 unverified. **A9 has never started** — #2093 AND #2087 both merged 2026-09-02, four launch attempts produced four refusals, and `data/research/rsi_a9_c4/verdict.json` has not changed in 16 days. The bus carries **zero anomaly, tournament or shadow events ever**; `research_verdicts` holds 154 rows and **0 PASS**.
 
 **REVISED VECTOR.** The ordering above (measurement before RSI) survives, but its first step was wrong — there is a cheaper and more urgent step zero. (1) **Fix the weather settler** to read cell geometry and wrap it in the exactly-one-YES guard crypto already has (`live_trader.py:5549-5560`), with a control test that fails on current code; this is the only anchored domain and it unblocks the real v1.1 gate. (2) **Record `prob_basis` and `price_basis` per row**, fail closed on the ambiguous path, and add a **post-decision mint guard** refusing `record_prediction` when `predicted_at` is after event start. (3) **Bind the tournament to the agreement verdict** so an `ic=0.7372` cannot be written while R2 is red. (4) **Extend R1 capture to crypto** — 453k settled contracts give R2 the disagreement volume weather cannot — and either re-enable the book or record it as closed. (5) **Then** RSI, with the fitness function permitted to read only `prob_basis='yes'` rows from R2-passing domains.
+
+## Session 2026-09-23/25 — the measurement half gets a venue, the weather RSI gets a gate to aim at, and a PM with two devs merges 12 PRs in a day (PRs #2313 #2303 #2306 #2305 #2323 #2314 #2212 #2320 #2324 #2321 #2317 #2326 #2327 #2330 #2331 #2329 #2334 #2337 #2335 #2339 #2340 #2342 #2343 #2344 merged)
+
+**Step zero of the vector shipped first.** The 09-22 audit named the weather settler as the cheapest, most urgent fix, and it went in on 09-23:
+- #2313 settles weather on the VENUE's determination instead of re-reading its ticker. It was deployed to gmk 09-23 23:56Z.
+- #2320 corrected the record: the old settler was wrong about 46% of the time, not "about 5%".
+- #2321 moved the weather tournament's fitness onto the venue's verdict.
+- #2317 made an inherited row hold exactly the verdict it inherited, and redefined ADR-026 R2 on measurement: R2a evidence, R2b partition, R2c derived agreement, R2d observation. R2d gates scalar metrics only, never R2.
+- #2326 re-asks every settled ticker until the venue FINALIZES (a 24-hour cap).
+- #2327 made the v1.1 scorecard score R1-R4 before M1-M9.
+
+The math PRs from the convergence arc also landed: #2303 (the Gauss-Laguerre nodes), #2212 (the SVI surface), #2306 (crypto `between` bands) and #2305 (the NFL book on a timer).
+
+**The event-identity column.** #2330 (migration 071) makes every `alpha_event_ledger` row declare which event `predicted_prob` is a probability of. The label is a producer DECLARATION, never inferred from the value. #2340 backfills it on provable history only. Its `--apply` refuses until pconv PR-2b sets a PROOF_HORIZON derived from a read-only capture on gmk. The deploy order is migrate FIRST, from a `git archive` export: three cohort daemons import the ledger module lazily, and new code on schema 070 loses INSERTs.
+
+**The weather RSI chain, PR-2 through PR-5, merged in one day:**
+- #2331: one pre-registered bar, latched so that no weather challenger can auto-promote.
+- #2334: scoring by EVENT, not by leg, on a new state epoch.
+- #2343: an executable challenger σ(a·logit p_inc + b·logit mid) with exactly one registration door. The family budget is enforced under a PG advisory lock, with a single registry read in the scoring guard.
+- #2344: a hash-committed 12-θ family, the grid the operator adopted from a 7-leg consult. The door checks the commitment, pruning retires before it deactivates, and a retired θ is never scored.
+- Each took 4 panel rounds. Every proposed survivor was RUN in a private detached worktree, because "this mutation survives" is a hypothesis.
+
+**Three measurements changed the PR-3b design before any code:**
+- The base DSR gate is VACUOUS on IC = 1−Brier. The identity θ, with zero gain, scores 0.953, because 1−Brier ≈ 0.85 with little spread across rounds.
+- The base `mean_ic ≥ bar + 0.02` gate is UNPAIRED. The bar is the baseline's mean over ALL its rounds, so an easier week reads as edge: the identity "passes" by +0.101 in a what-if.
+- Same-date events are NOT correlated (ICC ≤ 0); the dependence is by CITY. So the operator's event bootstrap is the conservative unit.
+
+G2's paired, K-corrected lower bound is therefore the ONLY real guard. A 7-leg design panel (5 PROCEED / 2 REDESIGN; neither blocker stood) produced 10 folds. A neutral consult settled G4 (TARGET dates) and the registration timing.
+
+**The gap both panels missed.** `prune_underperformers` runs every weekly round with no family protection. It retires a family θ PERMANENTLY on exactly the two criteria PR-3b had just ruled out for promotion: "lead over every other challenger" (with 12 correlated θ at most one can hold it) and the unpaired bar. Because weather's `max_active` equals the family plus the baseline, pruning frees nothing. The operator, on a 7/7 consult: EXEMPT the family from auto-prune, and HOLD registration until that exemption is deployed. v2 rounds never carry into v3, so registering early buys no evidence.
+
+**The settlement stall was a circular dependency.** The fitness population sat at 11 events. My hypothesis (determined-only stranding, which #2326 fixes) was REFUTED by a bucketed read-only query: all 28 stranded contracts are HELD paper positions.
+- The sweep skips held contracts.
+- The capture asks only the sweep's set plus settled rows.
+- Since #2313, a held position waits for a verdict nothing requests.
+
+Filed #2345. The fix is parked on a branch with an end-to-end red test through a real PnLTracker. The same diagnosis found #2346: the ensemble book never sweeps, because its checkpoint stem resolves to `weather_ensemble`.
+
+**Process.** tau (PM) dispatched to two dev sessions and never authored critical-path code. Lessons from running that way:
+- **Parallel workflow agents collided on shared scratchpad filenames.** Now every agent gets a private per-item directory.
+- **CI went red on #2343 from gates the Mac's broken `just pre-push` hides.** The skipped gates are mypy on the whole tree and `gen_module_map --check`; they are now run by hand before every push.
+- **A rebase with ZERO conflicts was broken.** #2343 renamed a local next to a line PR-5 added, which would have raised `UnboundLocalError` on every registered challenger. Only running the suite on the rebased tree caught it; the one-line interdiff proved the fix.
+- **zsh bites twice.** `$S:path` applies a `:s` modifier (git printed a plausible diff instead of a file), and an unquoted `=====` is equals-expansion.
+
+**Close-out.**
+- Worktrees 182 → 33; none dirty were touched.
+- Local branches 274 → 95.
+- 5 merged/closed remote branches deleted.
+- The 34 Codex/audit draft PRs closed (branches kept).
+- #2347 filed: `end-claude-session.sh` re-creates a squash-merged branch on origin.
+
+New artifacts:
+- `src/sibyl/research/weather_predictor.py`;
+- the weather tournament's v2 state epoch;
+- `migrations/versions/071_ael_prob_convention.py`;
+- `scripts/backfill_prob_convention.py`;
+- `deploy/systemd-user/sibyl-tournament-round@weather.service.d/rsi-weather-family.conf`, the family-registration drop-in. It is HELD: the operator removes it after this deploy.
+- Design, adjudications and runbook: `.claude/handoff/2026-09-24/` and `.claude/handoff/2026-09-25/`.

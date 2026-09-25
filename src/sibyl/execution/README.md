@@ -186,7 +186,7 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `trade_executor.py` | `TradeExecutor`: order submission, retry, batch, cost model, maker positioning, stale sweep |
 | `dual_executor.py` | `DualExchangeExecutor`: routes signals to Kalshi/Polymarket by metadata |
 | `arb_orchestrator.py` | `ArbOrchestrator`: cross-exchange scan-execute-monitor loop |
-| `price_feed.py` | `PaperPriceFeed`: BS-derived contract prices from real spot data (skips `kalshi_live`-quoted contracts) |
+| `price_feed.py` | `PaperPriceFeed`: BS-derived contract prices from real spot data (skips `kalshi_live`-quoted contracts). It dispatches on the venue's `strike_type` as carried in `contract_type` (#2297): `price_above` P(S > strike), `price_below` P(S < strike) (strict), and `price_between` P(floor ≤ S ≤ cap) from `extra["floor"/"cap"]` (#2306; the ticker's `B` label is the band's midpoint, not a bound). A missing, non-numeric or inverted bound is refused. Any other type (`UNVERIFIED_GEOMETRY`, `generic`) posts NOTHING. Also `WeatherPaperPriceFeed`, `CompositePaperPriceFeed`, `CompositePriceFeed`, `KalshiPriceFeed`, `FuturesPriceFeed`. |
 | `quote_feed.py` | `KalshiQuoteFeed`: throttled (≥120s) read-only public-endpoint sweep of REAL crypto yes_bid/yes_ask into the paper book (backoff + circuit breaker); `apply_scanned_quotes`: harvest quotes from the bracket-scan cache at bootstrap/refresh |
 | `microprice.py` | `compute_microprice()`: Stoikov volume-weighted fair value |
 | `reconciliation.py` | `Reconciler`: daily local-vs-exchange state verification |

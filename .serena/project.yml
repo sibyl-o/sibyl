@@ -76,7 +76,7 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   parquet), Economics (rule-based + Bayesian, FRED), MLB (XGBoost, 151 features, PostgreSQL),
   NHL (XGBoost, PostgreSQL), Weather (bias-corrected GFS+XGBoost, Open-Meteo+NWS+GFS
   Ensemble), Equities (LightGBM LambdaRank, Polygon/FMP/SEC EDGAR/UW) + futures plugin
-  (ADR-003, CME contract parser). OCaml sibyl-dx derivatives engine (~249 .ml lib+test
+  (ADR-003, CME contract parser). OCaml sibyl-dx derivatives engine (~255 .ml lib+test
   files, pricing/Greeks/vol arb/market making) kept as Greeks library for equity options
   overlays + an ADR-023 roster of 10 paper options arms (sibyl-strat@), 8 of them
   deployed. Arms stopped+disabled 2026-08-01 (engines dead since ~07-17, kills latched
@@ -109,11 +109,13 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   → research_queue + Playwright scrapers + 8-endpoint portal under /api/portal/chatops/*
   + Bloomberg- density chatops.html (4-pane, /ws/live live updates) + migration 010
   PG LISTEN/NOTIFY for cross-process state-change fan-out. Also: 7 SQL schemas, 6
-  Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout, ~1332 Python source
-  files (~33.7K Python unit collected + 839 integration tests), ~459K src LOC, 65
-  alembic migrations, 498 deploy units (as of 2026-09-06). NEW 2026-08-30: nfl_props
+  Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout, ~1348 Python source
+  files (~37.4K Python unit collected + 1025 integration tests), ~478K src LOC, 69
+  alembic migrations, 500 deploy units (as of 2026-09-25). NEW 2026-08-30: nfl_props
   record-only Kalshi prop-ladder observer (NOT a trading domain; migrations 064/065;
-  prereg LOCKED, first look ~Sep 22). R-strategy flywheel suite (r_strategies/, 41
+  prereg LOCKED; looks are gated on settled-game n=19/50/100, not the calendar — n=19
+  was expected ~Sep 22, no look recorded in SESSION_LOG as of 2026-09-25). R-strategy
+  flywheel suite (r_strategies/, 41
   .R files — 37 discoverable wave-2-P1 sleeves [35 scoring + 2 null] + shared _common.R
   + 3 retired) feeds the `rstrat` PSR/DSR tournament weekly (sibyl-r-strategies.timer)
   — research/ paper-only, no capital routed (#1411/#1419/#1420/#1423/#1424/#1448/#1466).
@@ -126,7 +128,8 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   path — the frozen protocol contains the string 'terminat' zero times, its section
   8 is fix-forward plus a section-9-moved LOOK DATE, and its section 5 enumerates
   exactly three branches (VALIDATED / FALSIFIED / CONTINUATION). The 2026-08-19 look
-  still runs and reads CONTINUATION sub-branch C-d (non-evaluable sleeves that were
+  (TODOS RSI-2, still an open P0 box on 2026-09-25) reads CONTINUATION sub-branch C-d
+  (non-evaluable sleeves that were
   not kill-path falsified explicitly block FALSIFIED). The successor campaign is authorized
   instead by a section-9 amendment, forward-only, and does NOT wait on that look.
   See docs/audits/2026-08-16-aug19-look-packet.md and TODOS RSI-2. Verdict Shepherd
@@ -134,16 +137,22 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   sibyl-verdict-shepherd.timer 15-min on gmk): RSI verdicts -> bare-mode drafted adjudication
   draft-PRs -> Telegram page -> operator merges -> adjudications.log; A7-only live
   scope (A8 has no ledger row); first operator adjudication recorded 2026-09-01 (A7
-  adopt/option-1 -> successor amendment A9). Self-improving flywheel + cross-side
+  adopt/option-1 -> successor amendment A9; A7 since TERMINAL; A9 = #2093 only — #2087
+  superseded via #2103 — then A9 Amendment 1 #2114, SESSION_LOG 2026-09-03/05).
+  Self-improving flywheel + cross-side
   lessons store live as of 2026-04-26: PG-backed lessons table (migration 011), AnomalyToTicketSubscriber,
   tournament auto-promote on strict gates, weekly_lessons_synthesis (Sun 12:00 UTC)
-  closes the loop end-to-end. Online-learning flywheel completed 2026-05-09 for paper-mode
-  prediction markets: NHL/economics/KXFEDDECISION settlers wired in factory.py, daily
+  closes the RESEARCH loop end-to-end — per ADR-021 (2026-06-28) this is a
+  research-generation + challenger-evaluation system that earns $0 by construction
+  (actuation + measurement halves incomplete), not a value-producing flywheel.
+  The 2026-05-09 'flywheel completion' session wired the paper-mode settlement path
+  for prediction markets (plumbing, not a completed learning loop; per ADR-021 the
+  actuation + measurement halves remain incomplete): NHL/economics/KXFEDDECISION settlers wired in factory.py, daily
   kill-switch auto-recovery (00:05 UTC), SettlementEvent.domain fallback via DomainRegistry,
   FRED MACRO_SERIES expanded with 11 release indicators, ETF OHLCV ingest wired (16
   ETFs daily 06:30 UTC), MLB ingest timer wired (07:30 UTC). Entry: src/sibyl/cli/,
   Factory: src/sibyl/cli/factory.py. Festina CLI: src/sibyl/cli/festina_cli.py with
-  9 subcommands. Festina core: src/sibyl/trading/festina/. Chat-ops core: src/sibyl/chat_ops/.
+  13 subcommands. Festina core: src/sibyl/trading/festina/. Chat-ops core: src/sibyl/chat_ops/.
   Migrations 004-007 Festina; 008 research_queue; 009 chat_actions; 010 chat_actions_notify
   trigger; 011 lessons table."
 

@@ -42,18 +42,42 @@ mid-June" or "when did the equities rebaseline happen".
 
 ## 2026-09-21 → 2026-09-27
 
-**areas:** math/stats, risk, exchanges, ci, infra, docs
+**areas:** math/stats, risk, exchanges, ci, infra, docs, research (weather RSI), reality (venue settlement), ledger (prob_convention)
 
 **shipped:**
 - **The doc-only convergence arc, 7 PRs merged:** #2209, #2310, #2308 (earlier in the arc), then #2211 option pricing limits + the no-arbitrage envelope's slack pinned by value rather than shared by reference, #2307 the POT tail-risk estimator refusing impossible fits instead of returning a fail-open `0.0` into `CVaRGate.check()` (`max(0.0, nan)` is `0.0` in CPython), #2210 contract units preserved through accounting and hedging (a 100-share option had booked 100c instead of 10,000c), #2311 untracking dune's root `_build` tree.
 - **#2311 removed 594 tracked dune artifacts from `main`** and closed the ignore gap that admitted them: `.gitignore`'s `build/` does not match `_build/`, and `ocaml/.gitignore` covers only `ocaml/_build/`. Verified with a probe file plus `git check-ignore -v`, not asserted.
 - Open at session end (09-22), adjudicated through round 6–7 with CI running: #2212 (SVI deploy gate failing open on NaN), #2303 (Gauss-Laguerre wrong-n hole plus four rounds of guard-hardening). Adjudicated through round 6: #2305 (the backfill's idempotency contract), #2306 (crypto `between` brackets priced as P(S > midpoint) — 49c quoted where 2c was true, on 98.8% of rows).
+- **09-23/24, step zero of the vector (the settler reads the venue):**
+  - #2313: weather settles on the venue's determination. Deployed 09-23 23:56Z.
+  - #2320: the old settler was wrong about 46% of the time.
+  - #2321: tournament fitness on the venue's verdict.
+  - #2317: an inherited row holds its verdict, and R2 was redefined on measurement.
+  - #2326: re-ask until the venue finalizes.
+  - The four PRs open at the 09-22 close merged: #2303, #2212, #2306, #2305. Also merged: #2314 (safe-merge `--squash`), #2323, #2324, and #2312 (the 09-22 /sync).
+- **09-25, 12 PRs merged:**
+  - #2327: the v1.1 scorecard scores R1-R4 first.
+  - #2330: migration 071, where every ledger row declares which event `predicted_prob` is a probability of.
+  - #2340: backfill tooling. `--apply` refuses until PR-2b's proof horizon.
+  - #2329: under mandatory canary, no live verdict means no promote.
+  - #2337: a quarantined row is not a live game (closes #2333).
+  - #2335: the autopilot audit trail stays out of the checkout under test (closes #2328).
+  - #2339 and #2342.
+  - **The weather RSI chain PR-2 → PR-5:** #2331 (a pre-registered, latched bar), #2334 (scoring by event), #2343 (an executable challenger behind one registration door and an advisory-locked budget), and #2344 (the hash-committed 12-θ family).
 
 **decisions:**
 - **Doc-only convergence rule (operator, carried from the prior session):** re-round each PR; merge when a round yields no finding that changes executable behaviour. It terminated — but rounds 1–3 found subject-matter defects while rounds 4–7 found test-structure defects, and a 60-second local mutation sweep out-yielded a six-leg panel 3:0 at round 4. **Standing change for the next arc: sweep first, panel second.**
 - Two disputed facts settled against the database rather than by counting panel votes: `UPDATE t AS l SET l.a = 1` is illegal Postgres (`ERROR: column "l" of relation "t" does not exist`), and `ISNULL` is a valid non-standard spelling (`SELECT 1 WHERE NULL ISNULL` returns a row). Both are now cases in #2305's contract test.
 - **AUDIT 09-22 (read-only, gmk 11:51–12:05Z) CORRECTED the snapshot this week opened with.** Economics `realized_value` is **18.11% (799/4,413), not 83%** — and 83% reproduces from no count on record (799 of 938 settled is 85.2%; this line first said the 83% "was 799/938"). Re-measured 2026-09-23 23:23:56Z: 4,413 rows, 938 settled, 799 valued. Crypto's 0 of 1.87M is **by design** (`realized_value=None, # RPS scores the partition, not a scalar`). MLB ledger writes died 08-08, crypto's 08-29 with the unit `disabled`. Equities carries `predicted_prob = NaN` on all 8,175 rows and has **never produced a paper fill**. **ADR-026 was amended 09-17**: M1–M9 demoted to consequences, v1.1 now requires **R1–R4 on ≥1 anchored domain**; measured R2 is **FAIL** on weather (46 disagreements, 20 multi-YES events in 4 days), R3 has no mechanism, A9 has never started (16-day-stale verdict), and the bus carries **zero anomaly/tournament/shadow events ever** with `research_verdicts` 0 PASS.
 - **Vector recorded for the next arc** (see SESSION_LOG 2026-09-21/22): close the MEASUREMENT half before pointing RSI at anything, because an RSI loop with an untrustworthy fitness function optimises confidently toward the wrong thing. **Revised by the audit — step zero is cheaper and more urgent:** fix `cli/factory.py::_resolve_outcome` to read weather cell geometry and wrap it in crypto's exactly-one-YES guard (**#2289 fixed the PRICER and never touched the SETTLER**, and `reality/README.md:156-158` already describes the bug — the lesson written above code that violates it, in production). Then: (1) make one prediction scoreable end-to-end — `predicted_prob` means P(YES) in some domains and P(bet side) in others, unrecorded per row; (2) give the score a reality-contact assertion per ADR-031; (3) then amend A9/#2093's composition criterion against that fitness function; (4) actuation in parallel, not first.
+- **09-25, operator decisions on the weather RSI** (each after a 7-leg panel; recorded in `.claude/handoff/2026-09-24/rsi_pr3b_operator_decisions.md`):
+  - the θ grid (the panel consensus);
+  - G4 counts TARGET dates;
+  - the event bootstrap stands (same-date events are uncorrelated, and the dependence is by city);
+  - family registration is HELD until a prune exemption is deployed;
+  - the family is EXEMPT from auto-prune.
+- **Base-gate measurements behind those decisions:** the DSR is vacuous on 1−Brier (the identity θ scores 0.953), and `mean_ic ≥ bar + 0.02` is unpaired, so the PR-3b paired LB is the only real guard.
+- **Operating model from 09-25:** tau acts as PM with two dev sessions (sibyl-0c, sibyl-e2). The PM never authors critical-path PRs. Verification runs in private detached worktrees, pushes are serialised, and each dev holds at most 2 items in progress.
 
 **incidents:**
 - **594 dune build artifacts reached `main` via `git add -A`** from an OCaml worktree where `dune build` had just run (#2211). #2212 carried 319 of its own, #2303 carried 102. The damage was visible an hour before it was understood: #2212 went DIRTY the instant #2211 landed and the ENTIRE conflict was these files — first diagnosed as a source conflict between two OCaml PRs. Untracking them made the same merge resolve with zero conflicts. **Lesson: never `git add -A` in a worktree where a build has run; in #2212's worktree `git status --short | wc -l` showed 321 status lines for a two-file edit (its 319 artifacts + the 2 files), on screen, every time.**
@@ -63,7 +87,42 @@ mid-June" or "when did the equities rebaseline happen".
 - **`Float.compare nan 0.1 >= 0` is FALSE in OCaml.** Asserting the opposite in a panel prompt hid a hole for a full round: #2303's ratio-form pin overflowed to `inf/inf` = nan past bound ~539 and went silent at `bound = 100000.0`. One reviewer refused the parenthetical and asked for verification.
 - **The merge gate refused a correct verdict for a correct reason:** `PANEL-VERDICT:` must be the record's FINAL non-blank line. The block said "0 markers across 1 record", which was precise, and was misread as an allowlist problem before the contract in `scripts/_claude_action_predicates.py` was read.
 
-**state:** `main` at `7c8043c3f`, clean of tracked `_build` artifacts with the root ignore rule in place. #2212 and #2303 unblocked (artifacts untracked, main merged in) with CI running; #2305 and #2306 open and adjudicated through round 6. Equities v7 remains frozen production; no domain live-routed.
+- **09-25: weather HELD paper positions never settle (#2345).**
+  - Since #2313, settlement waits on a venue verdict, but the capture never asks about contracts that the sweep skips because they are held. It is a circular dependency.
+  - 28 contracts are stranded, including 170 weather_baseline rows, and the RSI evidence floor cannot fill.
+  - My #2326 hypothesis was refuted by a bucketed read-only query.
+  - Also found: #2346 (the ensemble book never sweeps).
+- **09-25: a rebase with ZERO conflicts was broken.** #2343 renamed a local next to a line PR-5 added, which would have raised UnboundLocalError on every registered challenger. Caught by running the suite on the rebased tree.
+- **09-25: #2343 went CI-red on mypy and the module map**, both hidden by the Mac's always-red `just pre-push`.
+- **09-25: two panels missed that pruning uses the criteria they had ruled unfit for promotion.**
+
+**state (09-25 close-out):**
+- `main` at `516b700c5`; gmk is still at 86742bab7 with the migration-first deploy runbook pending.
+- Parked on pushed branches (no PR yet): #2345 (`claude/held-capture-2026-09-25`) and #2338 (`claude/nfl-cohort-loop-2026-09-25`).
+- Next: the #2345 panel, then the family prune-exemption PR, then PR-3b (DESIGN rev 3).
+- Cleanup: worktrees 182 → 33, local branches 274 → 95, 34 draft PRs closed. #2347 filed (`end-claude-session.sh` re-creates squash-merged branches).
+- Equities v7 frozen production; no domain live-routed.
+
+## 2026-09-14 → 2026-09-20
+
+**areas:** models, math/stats, exchanges, monitoring, ci, security, docs
+
+**shipped:**
+- **#2281 — the outcome column existed all along.** `alpha_event_ledger.realized_value` has been in the schema since migration 046 and was simply never populated for three domains: weather 100%, economics 83% [CORRECTED 09-22: 18.11% (799/4,413); the 83% reproduces from no count on record, see the 2026-09-21 week's AUDIT line], but **mlb 0 / nfl 0 / crypto 0 of 1.87M**. Backfilled MLB (statsapi) and NFL (ESPN — no User-Agent header; it 403s with one), 1,483 rows, 0% → 99.4%/100%. The 20 MLB disagreements reproduce the existing audit EXACTLY and were already quarantined. Crypto's backfill was DROPPED, not forgotten: its geometry is sound (`T` maps to both `greater` and `less`), but Kalshi settles on CF Benchmarks BRTI 60-second average, not our `_DEFAULT_ORACLE = "CoinMarketCap"` (#2282), and the wrong letter heuristic is armed in prod (#2283).
+- **#2288 — two packages, four CVEs, one red gate.** soupsieve ≥ 2.9.0 AND anyio ≥ 4.14.2. `config-validate` runs pip-audit as a BLOCKING step that reports everything it finds, so raising one floor and not the other left the gate red on every open PR and made the first fix read as inert. The real blocker was an Intel-Mac entry left in `tool.uv.environments`, which made every re-resolve unsatisfiable. Merged by the operator through the web UI (the CLI path is gated on a panel verdict this PR deliberately never had).
+
+**decisions:**
+- **Measuring costs nothing and needs no sign-off; only ACTING with capital does.** Operator ruling, verbatim in intent: a prediction recorded without its outcome is unacceptable, and shadow→live is a separate question from whether the loop is closed at all. The `realized_value` backfill needed no ADR.
+- **A panel payload's SIZE governs how many legs answer.** A 76KB review timed out 5 of 7 legs; the same review split into three 20–35KB subsystem rounds returned 21 of 21. Standing: keep any single payload under ~35KB, and scope a panel to the smallest surface that contains the question — the headline bug of this arc was in the smallest payload and 6 of 7 legs flagged it.
+- **The action predicate was not bypassed.** #2288 and #2289 both hit the `PANEL-VERDICT`-names-the-current-head gate. It exists because #2112 merged against a recorded do-not-merge verdict, so the CLI path stayed blocked and the operator merged through the web UI instead.
+
+**incidents:**
+- **The ticker letter never encoded a direction, and a mass-sum invariant cannot see it.** Weather events are PARTITIONS of integer temperatures (`T` = the `less` tail at the bottom and the `greater` tail at the top; `B{x}.5` = the interval `[x, x+1]`), captured from the venue with one unauthenticated curl into `docs/VENUE_FACTS.md`. The old reading gave a CORRECT 95°F forecast the exceedance curve `[0.0, 1.0, 1.0, 1.0, 1.0, 1.0]` — rising — so **CRPS 2.3389°F is void**. Venue agreement 48.0% → 85.3% on geometry alone; the residual is NWS-centroid-vs-TWC-station and is boundary-localized. The durable lesson: **a mass-sum invariant proves normalization, not event identity** — two incompatible representations both sum to 1 while pricing different outcomes, and every defect in this arc passed a sum-to-1 check.
+- **A representation change is a contract change.** Fixing the model's subtraction left four consumers reading the old meaning: five strategies guarding `if prediction is None` against a DICT carrying a 0.5 placeholder (a refusal became a tradeable 50% opinion — reproduced), `daily_low` differencing an increasing CDF as a survival curve (both tails inverted), the baseline recorder looking up contract strikes in a grid of half-integer cuts and going silently dark, and the backtester scoring refusals as 0.5. `hrrr_override` was a fifth and predates the arc by seven months (`36ee9176d`): it computed `P(high > strike)` for every leg and had never read the leg's direction at all.
+- **An invented fixture defended the same bug in four separate files** — `(75,79,83)`, `[30,32,34]`, `(80.5,84.5,86.5)`, and a helper that made the tested threshold the top tail for BOTH metrics. Measured: 360 events, 5 stations, 100% carry intervals, ZERO pure-T ladders. An invented fixture does not merely miss a bug; it makes the wrong behaviour load-bearing so the correct fix looks like a regression.
+- **A measurement in prose is a screenshot; a test is a tripwire.** A commit message published `95F -> [0,0,0,0,0,1]` that was TRUE when measured and false when written, because a later commit routed the path through a clamp. The same shape let a 1.04 overround past self-verification — the helper was measured, never the number the strategy emits. Six external legs caught it.
+
+**state:** #2288 and #2281 merged; repo-wide `config-validate` red cleared. #2289 (weather cell geometry, head `b4e8b3008`) and #2291 (weather scoring population, head `978ef39c2`) open and unmergeable pending a panel verdict at their current heads, with four verified blocking items on #2289. `origin/main` is itself red on `test_check_determination_agreement.py::test_main_returns_zero_when_both_arms_agree` — verified on a clean worktree, unrelated to either PR. No domain live-routed; weather remains paper.
 
 ## 2026-09-07 → 2026-09-13
 

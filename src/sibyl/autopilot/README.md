@@ -122,7 +122,7 @@ retrain).
 | `min_shadow_weeks` | same | Minimum soak before `canary_check` will graduate a shadow → production. |
 | `canary_metric` | same | Which of `{ic, sharpe, hit_rate}` the canary graduation compares on. |
 | `backtest_window_days` | same | Walk-forward lookback per domain. |
-| `audit_path` | same | Append-only decision log (default `data/audit_trail.jsonl`). |
+| `audit_path` | same | Append-only decision log (default `data/audit_trail.jsonl`). `SIBYL_AUTOPILOT_AUDIT_PATH`, when set, overrides both the default and this TOML key, and the override is logged at WARNING. `tests/conftest.py` sets it per test process so no test, or subprocess of one, appends to the checkout's trail (#2328/#2335: 15 fake crypto_v2 promotions reached gmk's real trail). It is unset in production (gmk measured 2026-09-25, per the comment at `_AUDIT_PATH_ENV` in `retrain_loop.py`), where the paths are unchanged. An explicit `audit_path=` keyword argument to `run_once()` / `canary_check()` is not overridden. Precedence: that argument > `SIBYL_AUTOPILOT_AUDIT_PATH` > TOML `audit_path` > default. |
 | `SIBYL_OLLAMA_MODEL` | `feature_autopilot.py` / `sibyl-feature-autopilot.service` | LLM model for the daily feature autopilot (gmk pins `qwen2.5:7b`). |
 | `SIBYL_OLLAMA_READ_TIMEOUT` | `sibyl-feature-autopilot.service` | Read timeout (gmk CPU-only inference can take minutes). |
 | `SIBYL_LLM_BACKEND=ollama` | `sibyl-autopilot-retro.service` | Forces the weekly retrospective onto the local LLM. |

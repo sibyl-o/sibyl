@@ -4,8 +4,10 @@
 The 2026-05-15 pipeline audit's T2 finding documented stat drift between the
 docs and the actual repo state; that drift recurred (2026-06-30: 407 vs 423
 units, 1080 vs 1123 py files, 37 vs 46 migrations — hand-fixed twice in one
-session). This script makes the numbers *generated*, and `--check` makes the
-drift a CI/pre-push failure instead of a /sync reminder nobody runs.
+session). This script makes the numbers *generated*; `--check` (`just stats`)
+reports the drift, but it is NOT wired into CI or `just pre-push` (checked
+2026-09-25) — only an advisory Claude Stop hook (`|| true`) and
+scripts/hygiene-sweep.sh run it, so /sync Layer 1 must run it.
 
 Usage::
 

@@ -29,10 +29,10 @@ echo "=== Python tests ===" && find tests -name '*.py' | wc -l
 echo "=== Test count ==="   && uv run pytest --co -q 2>/dev/null | tail -1
 echo "=== OCaml ==="        && find ocaml/lib ocaml/test -name '*.ml' 2>/dev/null | wc -l
 echo "=== R scripts ==="    && find . -name '*.R' -not -path './.venv/*' -not -path './renv/*' | wc -l
-echo "=== SQL ==="          && find . -name '*.sql' -not -path './.venv/*' | wc -l
+echo "=== SQL ==="          && find . -name '*.sql' -not -path './.venv/*' -not -path './docs/*' | wc -l
 echo "=== Stan ==="         && find . -name '*.stan' | wc -l
 echo "=== Src LOC ==="      && find src -name '*.py' -exec cat {} + | wc -l
-echo "=== Research items ===" && python3 -c "import json; d=json.load(open('research/index.json')); print(sum(len(json.load(open(f'research/categories/{v}'))) for v in d.values()))"
+echo "=== Research items ===" && python3 -c "import json; d=json.load(open('research/index.json')); print(sum(len(json.load(open(f'research/categories/{v}'))) for v in d['categories'].values()))"
 echo "=== Deploy units ===" && find deploy -name '*.service' -o -name '*.timer' | wc -l
 ```
 
@@ -213,7 +213,7 @@ git status --short | grep '??' | head -20
 ### Domain convention compliance
 ```bash
 for d in src/sibyl/domains/*/; do
-  domain=$(basename "$d"); case "$domain" in shared|_shared|__pycache__) continue;; esac
+  domain=$(basename "$d"); case "$domain" in shared|_shared|__pycache__|nfl_props) continue;; esac  # nfl_props: record-only observer, deliberately not a plugin (see its README)
   for f in plugin.py model.py parser.py __init__.py; do
     [ ! -f "$d$f" ] && echo "MISSING: $d$f"
   done
@@ -222,8 +222,8 @@ done
 
 ### Gitignore gaps
 ```bash
-for p in "*.pyc" "__pycache__" ".env" ".DS_Store"; do
-  grep -q "$p" .gitignore && echo "OK: $p" || echo "MISSING: $p"
+for p in "x.pyc" "x/__pycache__/y" ".env" ".DS_Store"; do
+  git check-ignore -q "$p" && echo "OK: $p" || echo "MISSING: $p"
 done
 ```
 
@@ -234,8 +234,11 @@ renamed over time. Flag drift:
 # Scripts referenced by commands/agents that no longer exist
 grep -rhoE 'scripts/[A-Za-z0-9_./-]+\.(sh|py)' .claude/commands .claude/agents | sort -u \
   | while read -r s; do [ -f "$s" ] || echo "STALE REF: $s"; done
-# Path-scoped rules whose globs no longer match any real dir
-grep -rhoE '"(src/sibyl/[^"*]+|deploy|tests)[^"]*"' .claude/rules | tr -d '"' | sort -u
+# Path-scoped rules whose globs match no tracked file (silent = all live)
+for r in .claude/rules/*.md; do
+  awk 'NR==1 && /^---$/{fm=1; next} fm && /^---$/{exit} fm && /^ *- /{gsub(/^ *- *"?|"? *$/,""); print}' "$r" \
+    | while read -r g; do [ -n "$(git ls-files -- ":(glob)${g}" | head -1)" ] || echo "DEAD GLOB: ${r}: ${g}"; done
+done
 ```
 Report (do NOT auto-fix file moves — propose them). Auto-fixing stale *script refs* in
 `.claude/` docs is fine.

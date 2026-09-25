@@ -14,7 +14,7 @@ This package is where that record lands.
 | module | what it does |
 |---|---|
 | `kalshi_determination.py` | The DECODE PATH. Reads Kalshi's public market endpoint and transcribes `ticker`, `result`, `status` and `expiration_value` verbatim into a `VenueDetermination`. Imports nothing from `sibyl` — stdlib and `httpx` only. |
-| `determination_store.py` | The WRITER. INSERTs a `VenueDetermination` into `venue_determination` (migration 069; `venue_expiration_value` added by 070) and nothing else. No upsert, no update, no ledger. |
+| `determination_store.py` | The WRITER and the verdict READER. It INSERTs a `VenueDetermination` into `venue_determination` (migration 069; `venue_expiration_value` added by 070). It never upserts, updates or writes the ledger. `uncaptured_settled_tickers` re-offers a contract until a clean **finalized** capture exists (#2325/#2326). `venue_verdicts` → `VenueVerdicts` reads verdicts back: where any capture is `finalized`, only finalized captures count. `settleable(verdicts, ticker, now=)` is the one place the finality policy lives (the weather settler in `cli/factory.py` and `research/weather_fitness.py` both call it): a finalized verdict settles at once as `venue_determination`, and a `determined`-only one settles after `UNFINALIZED_MAX_WAIT` = 24h as `venue_determined_unfinalized`. |
 
 Read alongside them: `scripts/check_determination_agreement.py` (the reader, ADR-031
 §1.1), `migrations/versions/069_venue_determination.py` (the table, its append-only
@@ -109,14 +109,15 @@ Two consequences of the old gap, restated against what is actually true now:
 No ROW can be backfilled through this table — the append-only trigger refuses UPDATE.
 The stronger claim, that such a *contract* can never acquire a scalar, is false: a pre-070
 capture whose `venue_result` was empty, or that carried a `fetch_error`, or whose
-attachment was `unverifiable`, does not satisfy `_UNCAPTURED_SETTLED`'s `NOT EXISTS`
-(which requires `fetch_error IS NULL AND attachment = 'confirmed' AND venue_result <> ''`).
+attachment was `unverifiable`, or whose status was not yet `finalized` (#2326), does not
+satisfy `_UNCAPTURED_SETTLED`'s `NOT EXISTS` (which requires `fetch_error IS NULL AND
+attachment = 'confirmed' AND venue_result <> ''` and, since #2326, `lower(venue_status) = 'finalized'`).
 Such a contract **remains eligible** for a fresh capture, and a new INSERT — not blocked by
 the trigger — **can** carry a scalar. It is not guaranteed to: a recapture of a market that
 is still unsettled stores NULL again.
 
 So the row keeps its NULL forever; the contract may or may not acquire one. Permanently
-without a scalar: any contract already holding a clean, confirmed, non-empty verdict —
+without a scalar: any contract already holding a clean, confirmed, non-empty, finalized verdict —
 **including one whose scalar arrived non-string and was refused**, since that capture is
 clean by every clause above. Full reasoning in migration 070's docstring; this is the
 short form.
@@ -138,9 +139,11 @@ decode path refused to coerce. The table cannot tell you which — that lives on
 because nothing in SQL consumes it. Do not read NULL as "the venue published no scalar".
 
 One more blind spot, inherited from 069 and made load-bearing by this column: the venue
-RESTATING a settlement is invisible here. `_UNCAPTURED_SETTLED` never re-offers a contract
-holding a clean verdict, so if Kalshi corrects a mis-transcription — exactly when the error
-becomes visible — this table keeps the first, stale scalar.
+RESTATING a settlement after it FINALIZES is invisible here. Since #2326 `_UNCAPTURED_SETTLED`
+re-asks a contract whose only clean verdict is `determined`, until a `finalized` capture lands.
+A change between `determined` and `finalized` is therefore captured, and `venue_verdicts`
+lets the finalized capture win. After that the contract is never re-offered, so if Kalshi
+corrects a mis-transcription post-finalization, this table keeps the first finalized, stale scalar.
 
 ## Verdict agreement is not event agreement — the residual, stated plainly
 
