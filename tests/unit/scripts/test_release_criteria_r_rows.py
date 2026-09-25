@@ -1018,3 +1018,99 @@ def test_m5_on_the_production_report(tmp_path: Path) -> None:
     rows, out = _m5(tmp_path, ("weather",), PROD_MH)
     assert rows["M5"][0] == "WARN" and "weather=warn" in rows["M5"][1]
     assert rows["M5/mlb"][0] == "VOID" and rows["M5/economics"][0] == "VOID"
+
+
+# --------------------------------------------------------------------------
+# R2 PARITY (RSI PR-3b): the Python classifier the paired gate's G6 reads
+# (sibyl.research.weather_r2) and the real check_r2 agree on every status
+# --------------------------------------------------------------------------
+
+
+def _without_section(csv: str, label: str) -> str:
+    """The CSV with one result set (its header and rows) removed."""
+    out, skip = [], False
+    for line in csv.splitlines():
+        if line.startswith("c,"):
+            skip = line.split(",")[1] == label
+        if not skip:
+            out.append(line)
+    return "\n".join(out) + "\n"
+
+
+_R2B_CASES = [(0, 0), (0, 1), (1, 1), (2, 1), (1, 0), (2, 0), (3, 2)]
+_PARITY = [
+    ("clean", _clean_r2()),
+    ("production capture", PROD_R2),
+    ("floor 60/7", _clean_r2(events=60, dates=7, r2b=[("all inherited", 1, 1, 60, 0)])),
+    ("floor 59/7", _clean_r2(events=59, dates=7, r2b=[("all inherited", 1, 1, 59, 0)])),
+    ("floor 60/6", _clean_r2(events=60, dates=6, r2b=[("all inherited", 1, 1, 60, 0)])),
+    ("floor 0/0", _clean_r2(events=0, dates=0, r2b=[("all inherited", 1, 1, 0, 0)])),
+    *[
+        (f"R2a {c}", _clean_r2(r2a={c: 1}))
+        for c in ("unverifiable", "contradicted", "unreadable", "null_outcome", "copy_mismatch")
+    ],
+    ("R2a quarantine is informational", _clean_r2(r2a={"of_which_quarantined": 40})),
+    *[
+        (f"R2c {c}", _clean_r2(r2c={c: 1}))
+        for c in ("mismatched", "no_usable_capture", "contradicted", "unreadable", "null_outcome")
+    ],
+    (
+        "R2c not applicable",
+        _clean_r2(r2c={"derived_rows": 0, "compared": 0}, r2b=[("all inherited", 1, 1, 155, 0)]),
+    ),
+    *[
+        (
+            f"R2b our={o} venue={v}",
+            _clean_r2(r2b=[("all inherited", 1, 1, 100, 0), ("some derived", o, v, 55, 0)]),
+        )
+        for o, v in _R2B_CASES
+    ],
+    ("R2b and floor disagree", _clean_r2(r2b=[("all inherited", 1, 1, 10, 0)])),
+    ("unparseable: no R2c", _without_section(_clean_r2(), "derived_rows")),
+    ("unparseable: no floor", _without_section(_clean_r2(), "fully_settled_events")),
+    ("unparseable: a second floor", _clean_r2() + "c,fully_settled_events,settle_dates\nfloor,1,1\n"),
+    (
+        "unparseable: R2b without venue_yes",
+        _clean_r2().replace("c,population,our_yes,venue_yes,events", "c,population,our_yes,venue,events"),
+    ),
+    ("unparseable: a non-numeric count", _clean_r2().replace("R2a,2018,", "R2a,x2018,")),
+    ("empty", ""),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("name", "csv"), _PARITY, ids=[n for n, _ in _PARITY])
+def test_the_python_r2_classifier_agrees_with_check_r2(tmp_path: Path, name: str, csv: str) -> None:
+    """PARITY (DESIGN §4): the same CSV through the real bash ``check_r2`` and through
+    ``weather_r2.parse_r2_csv`` + ``classify_r2`` gives the same ``R2/weather`` status:
+    pass, each sub-FAIL, the floor at 59/60 events and 6/7 dates, the R2b/floor mismatch,
+    and every unparseable shape (FAIL on both; the gate treats that as UNMEASURED)."""
+    from sibyl.research.weather_r2 import classify_r2, parse_r2_csv
+
+    bash_status, detail = _r2(tmp_path, csv)
+    py_status, py_detail, parsed = classify_r2(parse_r2_csv(csv))
+    assert py_status == bash_status, (name, detail, py_detail)
+    assert parsed is (not name.startswith(("unparseable", "empty")))
+
+
+def test_the_parity_cases_cover_both_statuses() -> None:
+    from sibyl.research.weather_r2 import classify_r2, parse_r2_csv
+
+    statuses = {classify_r2(parse_r2_csv(csv))[0] for _, csv in _PARITY}
+    assert statuses == {"PASS", "FAIL"}
+
+
+def test_the_r2_command_has_one_definition(tmp_path: Path) -> None:
+    """The scorecard and the weekly round run ONE command (never a second hardcoded
+    copy): the scorecard's R2_PSQL is the shared file's line, and neither source
+    carries the command text itself."""
+    shared = (_REPO / "scripts" / "r2_weather_psql.cmd").read_text().rstrip("\n")
+    assert shared.startswith("docker exec -i sibyl-db-1 psql ")
+    assert "SET default_transaction_read_only = on" in shared
+    assert _sourced(tmp_path, 'printf "%s" "$R2_PSQL"') == shared
+    for src in (_SCRIPT, _REPO / "src" / "sibyl" / "research" / "weather_r2.py"):
+        assert "psql -U sibyl -d sibyl" not in src.read_text(), src
+
+
+def test_a_missing_r2_command_fails_r2(tmp_path: Path) -> None:
+    status, detail = _r(tmp_path, "R2", "weather", 'R2_PSQL=""; check_r2')
+    assert status == "FAIL" and "r2_weather_psql.cmd is missing or empty" in detail

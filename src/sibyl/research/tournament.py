@@ -3184,6 +3184,9 @@ class WeatherTournament(Tournament):
         #: The scorecard's ``R2/weather`` status for this run (RSI PR-3b, G6), measured
         #: and attached by the round script. None means not measured: no promotion.
         self.r2_verdict: str | None = None
+        #: That measurement's provenance for the archived verdict (D6): the SQL blob,
+        #: the look time and the classifier version (``weather_r2.R2Measurement.meta``).
+        self.r2_meta: dict[str, Any] | None = None
         #: One :meth:`auto_promote_eligible` run's gate results and selection (D3).
         self._gate_run: _GateRun | None = None
 
@@ -3624,7 +3627,14 @@ class WeatherTournament(Tournament):
         verdict = run.verdicts.get(decision.challenger_name)
         if verdict is None:
             return {}
-        return {"paired_gate": {**verdict.snapshot, "code": verdict.code, "selected": run.selected}}
+        return {
+            "paired_gate": {
+                **verdict.snapshot,
+                "code": verdict.code,
+                "selected": run.selected,
+                "r2": self.r2_meta,
+            }
+        }
 
     def _is_promotion_eligible(
         self,

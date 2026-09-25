@@ -949,6 +949,22 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001 — pruning must never break scoring
             logger.warning("prune_underperformers failed: %s", exc)
 
+    # RSI PR-3b (G6): the scorecard's R2/weather, measured once per round at promotion
+    # time, through the scorecard's own SQL and command. Unmeasured (None) refuses.
+    if args.domain == "weather" and not args.dry_run and not args.skip_promote:
+        from pathlib import Path  # main binds Path locally (the family step imports it)
+
+        from sibyl.research.weather_r2 import measure_r2
+
+        try:
+            r2 = measure_r2(Path(__file__).resolve().parents[1])
+            tournament.r2_verdict, tournament.r2_meta = r2.status, r2.meta()
+            print(f"[tour-round] weather R2: {r2.status or 'UNMEASURED'} ({r2.detail[:160]})")
+        except Exception as exc:  # noqa: BLE001 — unmeasured is the fail-closed direction
+            tournament.r2_verdict = None
+            tournament.r2_meta = {"status": None, "detail": f"{type(exc).__name__}: {exc}"}
+            print(f"[tour-round] weather R2: UNMEASURED ({type(exc).__name__}: {exc})")
+
     promote_summary: dict[str, Any] = {"n_entries": 0, "n_promoted": 0}
     if not args.skip_promote:
         promote_summary = maybe_auto_promote(tournament, dry_run=args.dry_run)

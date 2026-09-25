@@ -1060,7 +1060,12 @@ check_r1() {
 # domain's scalar metrics, not R2: it gets its own row (R2d/weather) and is
 # never an input to ANCHOR.
 R2_SQL="docs/adr/026-r2-weather.sql"
-R2_PSQL="docker exec -i sibyl-db-1 psql -U sibyl -d sibyl -X -q --csv -v ON_ERROR_STOP=1 -c 'SET default_transaction_read_only = on' -f -"
+# ONE definition of the R2 psql command (RSI PR-3b): the weekly weather round runs the
+# same committed SQL through this same command on gmk (sibyl.research.weather_r2), so
+# the scorecard's R2/weather and the promotion gate's G6 read one instrument, never a
+# second copy. The file is one line; command substitution drops its newline. A missing
+# file leaves R2_PSQL empty, which check_r2 refuses.
+R2_PSQL="$(cat scripts/r2_weather_psql.cmd 2>/dev/null || true)"
 R2_MIN_EVENTS=60
 R2_MIN_DATES=7
 R2D_MIN_EVENTS=60
@@ -1209,6 +1214,11 @@ check_r2() {
     if [ "$USE_REMOTE" = 0 ]; then
         r_put R2 weather SKIP "R2 query skipped (--no-remote)"
         r_put R2d weather SKIP "R2d query skipped (--no-remote)"
+        return
+    fi
+    if [ -z "$R2_PSQL" ]; then
+        r_put R2 weather FAIL "scripts/r2_weather_psql.cmd is missing or empty — no R2 command to run"
+        r_put R2d weather VOID "scalar metrics (CRPS) VOID: R2d unmeasurable — no R2 command"
         return
     fi
     if ! blob=$(git rev-parse --short "HEAD:$R2_SQL" 2>/dev/null); then

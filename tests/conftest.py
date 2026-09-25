@@ -572,6 +572,18 @@ os.environ["SIBYL_AUTOPILOT_AUDIT_PATH"] = os.path.join(_AUDIT_TMP_DIR, "audit_t
 atexit.register(shutil.rmtree, _AUDIT_TMP_DIR, True)
 
 
+# ---------------------------------------------------------------------------
+# RSI PR-3b — no test may run the live R2 measurement
+# ---------------------------------------------------------------------------
+# The weekly weather round measures R2 by piping the committed SQL into
+# `docker exec -i sibyl-db-1 psql` (scripts/r2_weather_psql.cmd). CI runs on gmk,
+# where that container IS production, so a test driving the round's main() would
+# query it. Set in the ENVIRONMENT, not patched in-process, so a process a test spawns
+# inherits it too (#2328's lesson). A test of the measurement itself deletes it and
+# injects its own runner.
+os.environ["SIBYL_R2_MEASUREMENT"] = "off"
+
+
 @pytest.fixture(autouse=True)
 def _autopilot_audit_trail_stays_in_tmp(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
