@@ -42,11 +42,20 @@ tournament refuses a θ that has no row, so every θ that reaches a roster is co
 RSI PR-3b's multiple-testing correction must read :func:`family_trial_count`, the
 same count.
 
+THE FAMILY'S 12 θ (RSI PR-5). :func:`register_family` registers exactly
+:data:`FAMILY_THETAS_V1`, and nothing else. That list is hash-committed as
+:data:`FAMILY_THETAS_V1_SHA`: sha256 over its 12 SORTED predictor digests, and each
+digest carries the behavioural probe. So the commitment also binds the code: if the
+family's outputs move, the list no longer describes what would run, and the generator
+registers nothing. The list is fixed before any score of its θ can exist, because
+scoring is forward-only. Nothing is ever replenished: the generator takes no θ from
+anywhere else, the budget equals the list, and a pruned θ is RETIRED (its row
+deprecated) and still counted. It never re-enters any state epoch, since re-testing
+a loser in a fresh state is optional stopping.
+
 NOT HERE (and why):
 - RSI PR-3b owns the paired gate and the unlatch. A challenger registered here can be
   scored, but ``WeatherTournament``'s latch still refuses every promotion.
-- RSI PR-5 owns the generator that samples θ, and wiring this count into the
-  deflation.
 - PR-7 owns serving the transform. Registry statuses change nothing served: the
   weather plugin loads its pinned ``model_dir`` (``cli/factory.py``).
 """
@@ -88,6 +97,32 @@ C_FIXED = 0.0
 FAMILY_BUDGET = 12
 NAME_PREFIX = "weather_blend_"
 
+#: The 12 θ of family version 1, as (a, b), on a grid of a mixing weight w and a
+#: sharpness s: a = (1 - w)·s, b = w·s, w ∈ {0, 1/3, 2/3, 1}, s ∈ {0.75, 1, 1.25}.
+#: It contains (1, 0), the incumbent itself (a built-in control that should never
+#: lead), and (0, 1), the market. It is symmetric in w. PROVISIONAL: the grid awaits
+#: the operator's sign-off (tau, 2026-09-25). This literal and
+#: :data:`FAMILY_THETAS_V1_SHA` are the only places it lives, so a different sign-off
+#: changes these two literals and nothing else.
+FAMILY_THETAS_V1: tuple[tuple[float, float], ...] = (
+    (0.75, 0.0),
+    (0.5, 0.25),
+    (0.25, 0.5),
+    (0.0, 0.75),
+    (1.0, 0.0),
+    (2 / 3, 1 / 3),
+    (1 / 3, 2 / 3),
+    (0.0, 1.0),
+    (1.25, 0.0),
+    (1.25 * 2 / 3, 1.25 / 3),
+    (1.25 / 3, 1.25 * 2 / 3),
+    (0.0, 1.25),
+)
+#: sha256 over the SORTED predictor digests of :data:`FAMILY_THETAS_V1`
+#: (:func:`theta_list_sha`). A literal, so that a changed list, a changed family, or a
+#: new incumbent epoch shows up as a mismatch rather than a new commitment.
+FAMILY_THETAS_V1_SHA = "e53516b2de59558cd113dd397921bc9bdb75707b1a096d9112e8195857de1466"
+
 _PREDICTOR_KEYS = frozenset(
     {
         "family",
@@ -119,6 +154,15 @@ class EventShapeError(PredictorOutputError):
 
 class BudgetExhausted(ValueError):
     """The family version has already registered its pre-registered number of θ."""
+
+
+class RetiredTheta(ValueError):
+    """The θ was pruned. It stays counted, and it never re-enters any state epoch."""
+
+
+class FamilyCommitmentError(RuntimeError):
+    """The committed θ list no longer matches its sha: the list, the family's code or
+    the incumbent epoch changed. Nothing is registered."""
 
 
 @dataclass(frozen=True)
@@ -407,10 +451,19 @@ def _ensure_params(row: ModelEntry, predictor: dict[str, Any], digest: str) -> N
 
 
 def model_entry_for(
-    name: str, predictor: dict[str, Any], digest: str, *, registered_at: str, models_root: Path
+    name: str,
+    predictor: dict[str, Any],
+    digest: str,
+    *,
+    registered_at: str,
+    models_root: Path,
+    theta_list_sha: str | None = None,
 ) -> ModelEntry:
     from sibyl.models.registry import ModelEntry
 
+    metrics: dict[str, Any] = {"config_hash": digest}
+    if theta_list_sha is not None:
+        metrics["theta_list_sha"] = theta_list_sha
     return ModelEntry(
         model_id=name,
         domain="weather",
@@ -422,7 +475,7 @@ def model_entry_for(
         n_features=2,
         features=["incumbent_p_yes", "yes_mid"],
         hyperparams=predictor,
-        metrics={"config_hash": digest},
+        metrics=metrics,
         description=(
             f"{FAMILY_TAG}: a transform of {PARENT_MODEL_ID}'s recorded P(YES) and the YES "
             "mid; θ in hyperparams, identity in metrics.config_hash. Nothing was trained."
@@ -439,6 +492,7 @@ def register_weather_challenger(
     a: float,
     b: float,
     models_root: Path,
+    theta_list_sha: str | None = None,
 ) -> ChallengerSpec:
     """Register θ = (a, b): the registry row and ``params.json`` first, then the
     tournament's roster entry. Returns the spec as the tournament stored it. This is
@@ -447,12 +501,14 @@ def register_weather_challenger(
 
     A θ this family already counted (its row exists with the same digest) spends no
     budget and its row is not rewritten, so re-registering it into a new state epoch
-    cannot demote a row that has moved on (to shadow_production, say). Its missing
-    params.json is restored. Any other θ is refused once :data:`FAMILY_BUDGET`
-    distinct θ exist, and the count and the new row are one step
+    cannot demote a row that has moved on (to shadow_production, say). A RETIRED θ
+    (row deprecated by pruning) is refused with :class:`RetiredTheta`, in every epoch.
+    Otherwise its missing params.json is restored. Any other θ is refused once
+    :data:`FAMILY_BUDGET` distinct θ exist, and the count and the new row are one step
     (:meth:`ModelRegistry.register_counted`), so two writers cannot both spend the
     last slot. ``models_root`` has no default, because a relative default writes into
-    whatever checkout the caller runs in (#2328).
+    whatever checkout the caller runs in (#2328). ``theta_list_sha`` is recorded on a
+    NEW row when the generator registers from the committed list.
     """
     from sibyl.research.tournament import ChallengerSpec
 
@@ -467,11 +523,21 @@ def register_weather_challenger(
             raise ValueError(
                 f"registry row {name!r} carries another θ's digest; refusing to reuse it"
             )
+        if existing.status == "deprecated":
+            raise RetiredTheta(
+                f"{name!r} was retired by pruning: it stays counted and never re-enters a "
+                "tournament (re-testing a loser in a fresh state is optional stopping)"
+            )
         _ensure_params(existing, predictor, digest)
     else:
         written_at = _utcnow().isoformat()
         entry = model_entry_for(
-            name, predictor, digest, registered_at=written_at, models_root=models_root
+            name,
+            predictor,
+            digest,
+            registered_at=written_at,
+            models_root=models_root,
+            theta_list_sha=theta_list_sha,
         )
 
         def admit(rows: list[ModelEntry]) -> None:
@@ -544,3 +610,49 @@ def family_row_problem(rows: dict[str, ModelEntry], name: str, digest: str) -> s
             "register_weather_challenger"
         )
     return None
+
+
+def theta_list_sha(thetas: Sequence[tuple[float, float]]) -> str:
+    """sha256 over the SORTED predictor digests of ``thetas``: a commitment to the SET
+    of θ, as the running code would score them. Order is not part of it."""
+    digests = sorted(predictor_digest(canonical_predictor(a, b)) for a, b in thetas)
+    return hashlib.sha256("\n".join(digests).encode()).hexdigest()
+
+
+def register_family(
+    tournament: WeatherTournament, registry: ModelRegistry, *, models_root: Path
+) -> list[str]:
+    """Register the committed family (:data:`FAMILY_THETAS_V1`) into ``tournament``.
+    Returns the names added to THIS roster, which is empty on a re-run.
+
+    The generator (RSI PR-5). It takes no θ from anywhere but the committed list, and
+    it registers NOTHING (:class:`FamilyCommitmentError`) unless the list still
+    hashes to :data:`FAMILY_THETAS_V1_SHA` under the running code. Idempotent:
+    - a θ already on the roster is skipped;
+    - a θ counted in an earlier state epoch re-enters without spending budget;
+    - a retired θ never re-enters.
+    """
+    if len(FAMILY_THETAS_V1) != FAMILY_BUDGET:
+        raise FamilyCommitmentError(
+            f"{FAMILY_TAG} lists {len(FAMILY_THETAS_V1)} θ; its budget is {FAMILY_BUDGET}"
+        )
+    sha = theta_list_sha(FAMILY_THETAS_V1)
+    if sha != FAMILY_THETAS_V1_SHA:
+        raise FamilyCommitmentError(
+            f"{FAMILY_TAG}'s committed θ list hashes to {sha}, not the committed "
+            f"{FAMILY_THETAS_V1_SHA}: the list, the family's code or the incumbent epoch "
+            "changed, so the list no longer describes what would run. Nothing registered."
+        )
+    added: list[str] = []
+    for a, b in FAMILY_THETAS_V1:
+        name = challenger_name(predictor_digest(canonical_predictor(a, b)))
+        if name in tournament.state.challengers:
+            continue
+        try:
+            register_weather_challenger(
+                tournament, registry, a=a, b=b, models_root=models_root, theta_list_sha=sha
+            )
+        except RetiredTheta:
+            continue
+        added.append(name)
+    return added

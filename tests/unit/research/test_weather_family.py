@@ -1,0 +1,521 @@
+"""RSI PR-5: the weather challenger family is registered from a committed list.
+
+The generator registers exactly the 12 θ of ``weather_predictor.FAMILY_THETAS_V1``,
+which is hash-committed before any score of them can exist (scoring is forward-only,
+RSI PR-4). It is idempotent, it survives a new state epoch, and it never registers a
+θ from anywhere else. The weather deflation (DSR n_trials, posterior Šidák) reads the
+DURABLE family count from the registry, for weather only. Every other domain's board
+and decisions are byte-identical to RSI PR-4's head, 1b72cfcf8.
+
+The grid itself awaits the operator's sign-off (tau, 2026-09-25). The list and its sha
+literal are the only place it lives, and these tests check the list's RULES (12 points,
+the box, c = 0, identity and market-only present, sha matches), so they hold for
+either candidate grid.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import re
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+import sibyl.research.tournament as T
+import sibyl.research.verdicts as V
+from sibyl.models.registry import ModelRegistry
+from sibyl.research.tournament import (
+    DSR_TRIALS_CAP,
+    ChallengerSpec,
+    CryptoTournament,
+    EquityTournament,
+    NFLTournament,
+    RoundResult,
+    WeatherTournament,
+)
+
+from .test_weather_challenger import AS_OF, BASE, EV_A, EV_B, REG, _round_script, _scorer
+from .test_weather_venue_fitness import _db_of
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+TEMPLATE = REPO_ROOT / "deploy" / "systemd-user" / "sibyl-tournament-round@.service"
+DROP_IN = (
+    REPO_ROOT
+    / "deploy"
+    / "systemd-user"
+    / "sibyl-tournament-round@weather.service.d"
+    / "rsi-weather-family.conf"
+)
+FAMILY_FLAGS = " --register-weather-family --models-root /home/sibyl/sibyl/models"
+#: The other grid tau is putting to the operator (market-tilted). The list rules must
+#: hold for it too, so a sign-off either way changes two literals and no test.
+TILTED = tuple(
+    (round((1 - w) * s, 12), round(w * s, 12)) for w in (0, 0.5, 0.75, 1) for s in (0.75, 1.0, 1.25)
+)
+
+
+def _wp() -> Any:
+    from sibyl.research import weather_predictor
+
+    return weather_predictor
+
+
+def _family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, state: str = "state.json", registry=None
+):
+    """The factory's WeatherTournament (default max_active), with a baseline."""
+    wp = _wp()
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG)
+    t = WeatherTournament(state_path=tmp_path / state)
+    t._current_regime = lambda: None  # type: ignore[method-assign]
+    t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
+    reg = registry or ModelRegistry(path=tmp_path / "registry.json", backend="json")
+    return wp, t, reg
+
+
+def _names(wp: Any, thetas: Any) -> set[str]:
+    return {
+        wp.challenger_name(wp.predictor_digest(wp.canonical_predictor(a, b))) for a, b in thetas
+    }
+
+
+@pytest.fixture(autouse=True)
+def _posterior_gate_dark(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SIBYL_TOURNAMENT_POSTERIOR_GATE", raising=False)
+
+
+@pytest.fixture
+def archive(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw))
+    return rows
+
+
+# ── 4: the committed list ─────────────────────────────────────────────────────────
+
+
+def _check_list_rules(wp: Any, thetas: Any) -> None:
+    assert len(thetas) == wp.FAMILY_BUDGET == 12
+    assert len(set(thetas)) == 12, "12 distinct points"
+    for a, b in thetas:
+        wp.canonical_predictor(a, b)  # the box and c = 0 are enforced here
+    assert (1.0, 0.0) in thetas, "the incumbent itself: a built-in control"
+    assert (0.0, 1.0) in thetas, "the market"
+
+
+@pytest.mark.parametrize("which", ["committed", "tilted"])
+def test_the_list_rules_hold_for_either_candidate_grid(which):
+    wp = _wp()
+    _check_list_rules(wp, wp.FAMILY_THETAS_V1 if which == "committed" else TILTED)
+
+
+def test_the_commitment_is_the_literal():
+    wp = _wp()
+    assert wp.theta_list_sha(wp.FAMILY_THETAS_V1) == wp.FAMILY_THETAS_V1_SHA
+
+
+def test_the_commitment_moves_with_any_point():
+    wp = _wp()
+    moved = (*wp.FAMILY_THETAS_V1[:-1], (0.4, 0.4))
+    assert wp.theta_list_sha(moved) != wp.FAMILY_THETAS_V1_SHA
+    assert wp.theta_list_sha(tuple(reversed(wp.FAMILY_THETAS_V1))) == wp.FAMILY_THETAS_V1_SHA, (
+        "the commitment is to the SET: order is not part of it"
+    )
+
+
+def test_a_changed_family_registers_nothing(tmp_path, monkeypatch):
+    """Code that moves the family's outputs moves every digest, so the committed list
+    no longer describes what would run. The generator registers nothing at all."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    real = wp.predict_event
+    monkeypatch.setattr(wp, "predict_event", lambda p, cells: list(reversed(real(p, cells))))
+    with pytest.raises(wp.FamilyCommitmentError):
+        wp.register_family(t, reg, models_root=tmp_path / "models")
+    assert wp.family_trial_count(reg) == 0
+    assert list(t.state.challengers) == [BASE]
+    assert not (tmp_path / "models").exists()
+
+
+def test_the_budget_is_the_list():
+    wp = _wp()
+    assert wp.FAMILY_BUDGET == len(wp.FAMILY_THETAS_V1)
+
+
+# ── 1, 2, 3, 5: the generator ─────────────────────────────────────────────────────
+
+
+def test_register_family_registers_exactly_the_committed_twelve(tmp_path, monkeypatch):
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    names = wp.register_family(t, reg, models_root=tmp_path / "models")
+    want = _names(wp, wp.FAMILY_THETAS_V1)
+    assert set(names) == want
+    assert set(t.state.challengers) == want | {BASE}
+    assert wp.family_trial_count(reg) == 12
+    for name in want:
+        assert reg.get(name).metrics["theta_list_sha"] == wp.FAMILY_THETAS_V1_SHA
+
+
+def test_the_factory_tournament_holds_the_baseline_and_all_twelve(tmp_path):
+    """The factory builds WeatherTournament() with its default max_active. The baseline
+    counts as active, so a default of 10 could never hold the family."""
+    from sibyl.research import tournament_registry as tr
+
+    assert tr._FACTORIES["weather"] is WeatherTournament
+    assert WeatherTournament(state_path=tmp_path / "s.json").max_active == _wp().FAMILY_BUDGET + 1
+
+
+def test_a_rerun_registers_nothing_and_writes_nothing(tmp_path, monkeypatch):
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    wp.register_family(t, reg, models_root=tmp_path / "models")
+    registry_bytes = (tmp_path / "registry.json").read_bytes()
+    state_masked = re.sub(r'"last_updated": "[^"]*"', "", (tmp_path / "state.json").read_text())
+    assert wp.register_family(t, reg, models_root=tmp_path / "models") == []
+    assert (tmp_path / "registry.json").read_bytes() == registry_bytes
+    assert (
+        re.sub(r'"last_updated": "[^"]*"', "", (tmp_path / "state.json").read_text())
+        == state_masked
+    )
+    assert wp.family_trial_count(reg) == 12
+
+
+def test_a_fresh_epoch_gets_the_twelve_back_and_nothing_more(tmp_path, monkeypatch):
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    wp.register_family(t, reg, models_root=tmp_path / "models")
+    registry_bytes = (tmp_path / "registry.json").read_bytes()
+    _, fresh, _ = _family(tmp_path, monkeypatch, state="state_v3.json", registry=reg)
+    assert set(wp.register_family(fresh, reg, models_root=tmp_path / "models")) == _names(
+        wp, wp.FAMILY_THETAS_V1
+    )
+    assert (tmp_path / "registry.json").read_bytes() == registry_bytes, "no row rewritten"
+    assert wp.family_trial_count(reg) == 12
+    with pytest.raises(wp.BudgetExhausted):
+        wp.register_weather_challenger(fresh, reg, a=0.25, b=0.25, models_root=tmp_path / "models")
+
+
+def test_the_generator_takes_theta_only_from_the_list():
+    """No adaptive replenishment: the generator has no θ parameter at all."""
+    import inspect
+
+    params = set(inspect.signature(_wp().register_family).parameters)
+    assert params == {"tournament", "registry", "models_root"}
+
+
+# ── 6: the first run ──────────────────────────────────────────────────────────────
+
+
+def test_the_first_run_skips_the_new_thetas_as_not_yet_forward(tmp_path, monkeypatch):
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    wp.register_family(t, reg, models_root=tmp_path / "models")
+    before = (REG - timedelta(hours=1)).isoformat()
+    outcomes = _round_script().score_active_challengers(
+        domain="weather",
+        tournament=t,
+        scorer=_scorer(monkeypatch, _db_of(EV_A, EV_B)),
+        as_of=before,
+        dry_run=False,
+    )
+    skipped = {o.challenger_name: o.skip_reason for o in outcomes if o.skipped}
+    assert set(skipped) == _names(wp, wp.FAMILY_THETAS_V1)
+    assert set(skipped.values()) == {"not yet forward"}
+    assert all(t.rounds_for(n) == [] for n in skipped)
+    assert len(t.rounds_for(BASE)) == 1
+
+
+# ── 7: the deflation reads the durable count, weather only ─────────────────────────
+
+
+def test_weather_deflation_reads_the_durable_count_at_both_call_sites(
+    tmp_path, monkeypatch, archive
+):
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    wp.register_family(t, reg, models_root=tmp_path / "models")
+    t.trials_registry = reg
+    seen: list[int] = []
+    real = t._effective_n_trials
+
+    def spy(concurrent: int) -> int:
+        n = real(concurrent)
+        seen.append(n)
+        return n
+
+    monkeypatch.setattr(t, "_effective_n_trials", spy)
+    board = t.compute_leaderboard()
+    dsr_calls = list(seen)
+    seen.clear()
+    t.auto_promote_eligible(
+        board, SimpleNamespace(get=lambda m: None, promote=lambda *a: None), _verdict_db=object()
+    )
+    assert dsr_calls == [12] * len(board), "the DSR: once per board entry"
+    assert seen == [12], "the posterior Šidák: once per decision pass"
+    assert real(20) == 20, "never BELOW the concurrent count"
+
+
+def test_an_unreadable_count_with_a_predictor_on_the_roster_fails_closed(tmp_path, monkeypatch):
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    wp.register_family(t, reg, models_root=tmp_path / "models")
+    t.trials_registry = None
+    assert t._effective_n_trials(1) == DSR_TRIALS_CAP
+
+    class _Broken:
+        def list_all(self, **kw):
+            raise RuntimeError("pg down")
+
+    t.trials_registry = _Broken()
+    assert t._effective_n_trials(1) == DSR_TRIALS_CAP
+
+
+def test_must_survive_a_roster_without_predictors_keeps_the_base_count(tmp_path, monkeypatch):
+    _, t, reg = _family(tmp_path, monkeypatch)
+    t.trials_registry = None
+    assert t._effective_n_trials(3) == 3
+    t.trials_registry = reg
+    assert t._effective_n_trials(3) == 3
+
+
+# ── 8: MUST SURVIVE, every other domain byte-identical to 1b72cfcf8 ────────────────
+
+BOARD_GOLDEN = Path(__file__).parent / "fixtures" / "pr5_goldens" / "boards_1b72cfcf8.json"
+T0 = datetime(2026, 8, 3, 12, tzinfo=UTC)
+BASE_ICS = [0.70, 0.71, 0.69, 0.70, 0.72]
+CHAL_ICS = {"chal_a": [0.74, 0.76, 0.75, 0.77, 0.76], "chal_b": [0.68, 0.70, 0.71, 0.69, 0.70]}
+
+
+class _Spy:
+    def get(self, model_id):
+        return SimpleNamespace(status="candidate", version=1)
+
+    def promote(self, model_id, to_status):
+        pass
+
+
+def _board_golden(cls: Any, base_name: str, state_path: Path) -> dict[str, Any]:
+    """Verbatim the builder that captured BOARD_GOLDEN at 1b72cfcf8."""
+    t = cls(state_path=state_path)
+    t._current_regime = lambda: None
+    t.register_challenger(
+        ChallengerSpec(name=base_name, parent_model_id="p", created_at="2026-08-01T00:00:00+00:00")
+    )
+    for name in CHAL_ICS:
+        t.state.challengers[name] = dataclasses.asdict(
+            ChallengerSpec(name=name, parent_model_id="p", created_at="2026-08-01T00:00:00+00:00")
+        ) | {"active": True}
+    for i, b in enumerate(BASE_ICS):
+        at = (T0 + timedelta(days=7 * i)).isoformat()
+        t.record_round(RoundResult(base_name, at, b, 50, 50, pred_std=0.2))
+        for name, ics in CHAL_ICS.items():
+            t.record_round(RoundResult(name, at, ics[i], 50, 50, pred_std=0.2))
+    board = t.compute_leaderboard()
+    decisions = t.auto_promote_eligible(board, _Spy(), _verdict_db=object(), backtest_gate=False)
+    return {
+        "board": [
+            {k: v for k, v in dataclasses.asdict(e).items() if k != "last_updated"} for e in board
+        ],
+        "decisions": [
+            [d.challenger_name, d.model_id, d.promoted, str(d.reason)] for d in decisions
+        ],
+    }
+
+
+def test_must_survive_other_domains_boards_and_decisions_are_byte_identical(tmp_path, monkeypatch):
+    """MUST SURVIVE. The DSR, the leaderboard and the promotion decisions of equities,
+    crypto, nfl and a weather roster with NO predictor are exactly what they were at
+    1b72cfcf8. The weather deflation override may not touch any of them."""
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: None)
+    got = {
+        "equities": _board_golden(EquityTournament, "equities_v7_baseline", tmp_path / "e.json"),
+        "crypto": _board_golden(CryptoTournament, "crypto_v16b_baseline", tmp_path / "c.json"),
+        "nfl": _board_golden(NFLTournament, "nfl_lf4_baseline", tmp_path / "n.json"),
+        "weather_no_predictor": _board_golden(
+            WeatherTournament, "weather_v2_baseline", tmp_path / "w.json"
+        ),
+    }
+    assert json.dumps(got, indent=1, sort_keys=True) + "\n" == BOARD_GOLDEN.read_text()
+
+
+# ── 10: pruning retires, never deletes, and K does not move ───────────────────────
+
+
+def test_pruning_retires_the_row_keeps_it_counted_and_it_never_comes_back(
+    tmp_path, monkeypatch, archive
+):
+    """AUTO_DEACTIVATE_MIN_ROUNDS stays 4 (tau 2026-09-25): a retired θ stays in K, so
+    pruning stops a hypothesis early and cannot inflate the false-positive rate."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    spec = wp.register_weather_challenger(t, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+    k = wp.family_trial_count(reg)
+    for i in range(4):
+        at = (REG + timedelta(days=1 + 7 * i)).isoformat()
+        t.record_round(RoundResult(BASE, at, 0.80, 50, 50))
+        t.record_round(
+            RoundResult(spec.name, at, 0.70, 50, 50, predictor_digest=spec.predictor_digest)
+        )
+    assert t.prune_underperformers(registry=reg) == [spec.name]
+    assert t.state.challengers[spec.name]["active"] is False, "the state entry stays"
+    assert reg.get(spec.name).status == "deprecated", "the row stays, retired"
+    assert wp.family_trial_count(reg) == k, "K counts the retired θ"
+    with pytest.raises(ValueError):
+        wp.register_weather_challenger(t, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+    _, fresh, _ = _family(tmp_path, monkeypatch, state="state_v3.json", registry=reg)
+    with pytest.raises(wp.RetiredTheta):
+        wp.register_weather_challenger(fresh, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+
+
+def test_a_retired_list_member_is_skipped_by_the_generator(tmp_path, monkeypatch):
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    wp.register_family(t, reg, models_root=tmp_path / "models")
+    retired = sorted(_names(wp, wp.FAMILY_THETAS_V1))[0]
+    reg.deprecate(retired)
+    _, fresh, _ = _family(tmp_path, monkeypatch, state="state_v3.json", registry=reg)
+    back = wp.register_family(fresh, reg, models_root=tmp_path / "models")
+    assert retired not in back and retired not in fresh.state.challengers
+    assert len(back) == 11
+    assert wp.family_trial_count(reg) == 12
+
+
+def test_the_prune_threshold_is_four():
+    assert WeatherTournament.AUTO_DEACTIVATE_MIN_ROUNDS == 4
+
+
+# ── 11: the drop-in ───────────────────────────────────────────────────────────────
+
+
+def _exec_starts(path: Path) -> list[str]:
+    return [
+        ln.split("=", 1)[1] for ln in path.read_text().splitlines() if ln.startswith("ExecStart=")
+    ]
+
+
+def test_the_weather_drop_in_is_the_template_plus_the_family_flags():
+    """tau 2026-09-25: other than the added flags, the drop-in's ExecStart is
+    byte-identical to the template's, so a template change cannot silently diverge
+    from the weather instance. The reset line comes first, and models_root is absolute."""
+    (template,) = _exec_starts(TEMPLATE)
+    reset, cmd = _exec_starts(DROP_IN)
+    assert reset == "", "ExecStart= must reset the template's command first"
+    assert cmd == template.replace("%i", "weather") + FAMILY_FLAGS
+    root = cmd.split("--models-root ", 1)[1].split()[0]
+    assert Path(root).is_absolute()
+    assert re.search(r"^\[Service\]$", DROP_IN.read_text(), re.M)
+
+
+def test_only_the_weather_instance_registers_the_family():
+    hits = [
+        p
+        for p in (REPO_ROOT / "deploy").rglob("*")
+        if p.is_file() and "--register-weather-family" in p.read_text(errors="ignore")
+    ]
+    assert hits == [DROP_IN]
+
+
+# ── 1 and 12: the CLI and the real weekly path ────────────────────────────────────
+
+
+def _main(monkeypatch: pytest.MonkeyPatch, *argv: str) -> int:
+    mod = _round_script()
+    monkeypatch.setattr(sys, "argv", ["tournament_round.py", *argv])
+    return mod.main()
+
+
+@pytest.mark.parametrize(
+    ("argv", "why"),
+    [
+        (
+            ("--domain", "weather", "--all-active", "--register-weather-family"),
+            "requires --models-root",
+        ),
+        (
+            (
+                "--domain",
+                "weather",
+                "--all-active",
+                "--register-weather-family",
+                "--models-root",
+                "models",
+            ),
+            "must be an absolute path",
+        ),
+        (
+            (
+                "--domain",
+                "crypto",
+                "--all-active",
+                "--register-weather-family",
+                "--models-root",
+                "/abs",
+            ),
+            "only for --domain weather",
+        ),
+    ],
+)
+def test_the_flag_needs_an_absolute_models_root(tmp_path, monkeypatch, capsys, argv, why):
+    """Each refusal names its reason. (An unknown flag also exits 2, so the exit code
+    alone would pass on code that has no flag at all.)"""
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        _main(monkeypatch, *argv)
+    assert exc.value.code == 2
+    assert why in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == [], "nothing written under the cwd"
+
+
+def test_the_weekly_main_registers_then_scores_the_family(tmp_path, monkeypatch, archive):
+    """The real weekly path, twice. Week 1 registers the 12 (as_of precedes their
+    registration, so each is skipped as not yet forward) and scores the baseline.
+    Week 2 scores all 13; every challenger round carries its digest and its pairs,
+    and the leaderboard's DSR is deflated for the 12 θ."""
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    monkeypatch.setattr(_wp(), "_utcnow", lambda: REG)
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    n_trials: list[int] = []
+    real_dsr = T.deflated_sharpe_ratio
+    monkeypatch.setattr(
+        T,
+        "deflated_sharpe_ratio",
+        lambda **kw: (n_trials.append(kw["n_trials"]), real_dsr(**kw))[1],
+    )
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    tr._FACTORIES["weather"]().register_challenger(
+        ChallengerSpec(name=BASE, parent_model_id="weather_v2")
+    )
+    common = (
+        "--domain",
+        "weather",
+        "--all-active",
+        "--window-days",
+        "7",
+        "--register-weather-family",
+    )
+    root = str(tmp_path / "models")
+
+    week1 = (REG - timedelta(hours=5)).isoformat()
+    assert _main(monkeypatch, *common, "--models-root", root, "--as-of", week1) == 0
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    t = tr.get_tournament("weather")
+    wp = _wp()
+    names = _names(wp, wp.FAMILY_THETAS_V1)
+    assert set(t.state.challengers) == names | {BASE}
+    assert all(t.rounds_for(n) == [] for n in names)
+    assert len(t.rounds_for(BASE)) == 1
+
+    n_trials.clear()
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert _main(monkeypatch, *common, "--models-root", root, "--as-of", AS_OF) == 0
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    t = tr.get_tournament("weather")
+    for n in names:
+        (r,) = t.rounds_for(n)
+        assert r.ic is not None and r.predictor_digest and r.paired
+    assert n_trials and set(n_trials) == {12}
+    registry = ModelRegistry(backend="json")
+    assert wp.family_trial_count(registry) == 12

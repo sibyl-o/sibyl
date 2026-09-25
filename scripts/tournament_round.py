@@ -336,6 +336,21 @@ def run(
     return outcomes
 
 
+def _not_yet_forward(registered_at: Any, as_of: str) -> bool:
+    """True when a round at ``as_of`` does not fall after ``registered_at``. An
+    unparseable value is left for ``record_round`` to judge."""
+    if not isinstance(registered_at, str):
+        return False
+    try:
+        reg = datetime.fromisoformat(registered_at)
+        at = datetime.fromisoformat(as_of)
+    except ValueError:
+        return False
+    reg = reg if reg.tzinfo else reg.replace(tzinfo=UTC)
+    at = at if at.tzinfo else at.replace(tzinfo=UTC)
+    return at <= reg
+
+
 def score_active_challengers(
     *,
     domain: str,
@@ -395,6 +410,22 @@ def score_active_challengers(
         return outcomes
     for spec in active:
         name = spec.name
+        # RSI PR-5: a challenger registered in THIS run (after as_of was taken) has no
+        # forward events in the round, and record_round would refuse its round. Say so
+        # instead of failing a record.
+        if _not_yet_forward(getattr(spec, "registered_at", None), as_of):
+            outcomes.append(
+                RoundOutcome(
+                    ticket_id=None,
+                    challenger_name=name,
+                    domain=domain,
+                    ic=None,
+                    n_observations=0,
+                    skipped=True,
+                    skip_reason="not yet forward",
+                )
+            )
+            continue
         # Spec → payload. The spec's record carries model_id_filter/parent_model_id/
         # etc (RSI PR-4's fields only when set, so every other domain's payload is
         # what it was); challenger_name + domain are the keys every adapter reads.
@@ -556,6 +587,20 @@ def complete_pending_tickets(
 
 def maybe_auto_promote(tournament: Any, *, dry_run: bool) -> dict[str, Any]:
     """Compute the leaderboard and run auto_promote_eligible. Returns a summary."""
+    # RSI PR-5, weather only: the leaderboard's DSR reads the family's durable trial
+    # count from the registry, so attach one BEFORE the leaderboard is computed. If
+    # none can be built, the weather deflation fails closed (never promotable). Every
+    # other domain is exactly as before.
+    if (
+        getattr(tournament, "domain", "") == "weather"
+        and getattr(tournament, "trials_registry", 0) is None
+    ):
+        try:
+            from sibyl.models.registry import ModelRegistry
+
+            tournament.trials_registry = ModelRegistry()
+        except Exception as exc:  # noqa: BLE001 — the deflation fails closed without it
+            logger.warning("weather: no registry for the family trial count: %s", exc)
     leaderboard = tournament.compute_leaderboard()
     if not leaderboard:
         return {"n_entries": 0, "n_promoted": 0}
@@ -643,7 +688,34 @@ def main() -> int:
             ".timer runs so the promotion gates accumulate observations."
         ),
     )
+    parser.add_argument(
+        "--register-weather-family",
+        action="store_true",
+        help=(
+            "Weather only (RSI PR-5): before scoring, register the committed "
+            "challenger family (weather_predictor.FAMILY_THETAS_V1). Idempotent; "
+            "registers nothing if the committed list no longer matches its sha."
+        ),
+    )
+    parser.add_argument(
+        "--models-root",
+        default=None,
+        help=(
+            "With --register-weather-family: the ABSOLUTE directory under which each "
+            "challenger's params.json is written. No default, because a relative one "
+            "writes into whatever checkout runs this (#2328)."
+        ),
+    )
     args = parser.parse_args()
+    if args.register_weather_family:
+        if args.domain != "weather":
+            parser.error("--register-weather-family is only for --domain weather")
+        if not args.models_root:
+            parser.error("--register-weather-family requires --models-root")
+        if not os.path.isabs(args.models_root):
+            parser.error("--models-root must be an absolute path")
+    elif args.models_root:
+        parser.error("--models-root is only used with --register-weather-family")
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -672,6 +744,28 @@ def main() -> int:
         return 1
 
     as_of = args.as_of or _now_iso()
+
+    # RSI PR-5: register the committed weather family BEFORE scoring. A θ registered
+    # now falls after as_of, so this round skips it as not yet forward. The same
+    # registry instance then feeds the weather deflation its durable trial count.
+    family: dict[str, Any] = {}
+    if args.register_weather_family and not args.dry_run:
+        from pathlib import Path
+
+        from sibyl.models.registry import ModelRegistry
+        from sibyl.research import weather_predictor as wp
+
+        family_registry = ModelRegistry()
+        tournament.trials_registry = family_registry
+        try:
+            added = wp.register_family(
+                tournament, family_registry, models_root=Path(args.models_root)
+            )
+            family = {"added": len(added), "trials": wp.family_trial_count(family_registry)}
+            print(f"[tour-round] weather family: registered {len(added)} ({family['trials']} ever)")
+        except wp.FamilyCommitmentError as exc:
+            family = {"error": str(exc)}
+            print(f"[tour-round] weather family REFUSED: {exc}", file=sys.stderr)
 
     ticket_drain: dict[str, int] = {}
     if args.all_active:
@@ -787,10 +881,13 @@ def main() -> int:
                 "promote": promote_summary,
                 "ticket_drain": ticket_drain,
                 "dry_run": args.dry_run,
+                **({"weather_family": family} if family else {}),
             }
         )
     )
-    return 0
+    # A refused family registration fails the run visibly (the unit goes red), after
+    # the rest of the round has done its work.
+    return 1 if "error" in family else 0
 
 
 if __name__ == "__main__":
