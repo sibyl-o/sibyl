@@ -70,8 +70,10 @@ an AND of two layers: `promote = Layer0 ∧ live_confirmation(...)`.
   `model_performance_series`, `universe_hash`-matched), and applies a graduated rule:
   INSUFFICIENT (`n_matched < min_n=12`) → NON_INFERIORITY (early) → SUPERIORITY (mature).
   `LIVE_GATE_DOMAINS = {equities, crypto} | BINARY_LEDGER_DOMAINS` (= mlb, nfl, nhl,
-  economics); every other domain gets `deferred_domain_confirmation` — DEFERRED_DOMAIN,
-  never passed, never `None`. `live_gate_outcome` combines with Layer 0 as `advisory`
+  economics); for every other domain `_compute_live_confirmation` returns
+  `deferred_domain_confirmation(...)` — an INSUFFICIENT verdict (`DEFERRED_DOMAIN`,
+  `passed=False`) built without a database, so it cannot come back `None` the way a
+  gated domain's uncomputable verdict can. `live_gate_outcome` combines with Layer 0 as `advisory`
   (annotate) or `mandatory` (a hard AND — can only turn a promotion True→False, never
   cause one). Under `mandatory` a domain with no live gate therefore HOLDS a canary
   winner, and an empty production slot is left for the operator (`sibyl model promote`)

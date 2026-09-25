@@ -1340,9 +1340,12 @@ def _pre_register_shadow_trial(
 
     Freezes the incumbent (= current production) + metric + thresholds so the later
     live confirmation cannot cherry-pick its baseline or window (anti hypothesis-
-    shopping). Fail-soft: only equities is live-gated this PR, and any DB error is
-    swallowed (a missing pre-registration just makes the gate INSUFFICIENT, never a
-    wrong promotion).
+    shopping). Only a domain in ``LIVE_GATE_DOMAINS`` (equities, crypto, and the
+    binary-ledger domains mlb/nfl/nhl/economics) is pre-registered; any other domain
+    has no live gate to register for, and its verdict is the deferral itself
+    (``_compute_live_confirmation``). Fail-soft: any DB error is swallowed (a
+    missing pre-registration just makes the gate INSUFFICIENT, never a wrong
+    promotion).
     """
     from sibyl.autopilot.live_confirmation import LIVE_GATE_DOMAINS, pre_register_trial
 
@@ -1388,10 +1391,11 @@ def _compute_live_confirmation(
     ``live_confirmation_fn`` is injectable for tests (defaults to the real
     :func:`sibyl.autopilot.live_confirmation.live_confirmation`).
 
-    A domain outside ``LIVE_GATE_DOMAINS`` gets its verdict directly — the
-    ``DEFERRED_DOMAIN`` confirmation (not passed; the reason says the domain has
-    no live gate) — without calling ``live_confirmation_fn``: there is nothing to
-    read, so it can neither fail nor come back ``None``. (Calling the real
+    A domain outside ``LIVE_GATE_DOMAINS`` gets its verdict directly — an
+    INSUFFICIENT ``LiveConfirmation`` whose verdict is ``DEFERRED_DOMAIN``
+    (``passed=False``; the reason says the domain has no live gate), built by
+    ``deferred_domain_confirmation`` — without calling ``live_confirmation_fn``:
+    there is nothing to read, so it can neither fail nor come back ``None``. (Calling the real
     function would answer ``NO_PRE_REGISTRATION`` instead, because a non-gated
     trial is never pre-registered — the right verdict for the wrong reason.)
     Before 2026-09-24 this returned ``None`` here, which ``live_gate_outcome``

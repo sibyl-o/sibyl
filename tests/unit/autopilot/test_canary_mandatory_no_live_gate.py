@@ -17,8 +17,10 @@ These drive ``canary_check`` (what ``sibyl-autopilot-canary.timer`` runs, via
 
 from __future__ import annotations
 
+import json
 import logging
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -29,6 +31,7 @@ from sibyl.autopilot.live_confirmation import (
     LIVE_GATE_DOMAINS,
     PASS_NON_INFERIORITY,
     LiveConfirmation,
+    deferred_domain_confirmation,
 )
 from sibyl.autopilot.retrain_loop import (
     AutopilotConfig,
@@ -133,6 +136,21 @@ def _cfg(tmp_path: Path, mode: str) -> AutopilotConfig:
         audit_path=str(tmp_path / "audit.jsonl"),
         live_gate_mode=mode,
     )
+
+
+def _split_cfg(tmp_path: Path, *, default: str, domain: str, mode: str) -> AutopilotConfig:
+    """A config whose DEFAULT mode and one DOMAIN's override disagree — the
+    shape of gmk's real configs/autopilot.toml ([defaults] mandatory; crypto,
+    economics, mlb, nfl, nhl overridden to advisory)."""
+    cfg = _cfg(tmp_path, default)
+    cfg.domains[domain] = replace(cfg.for_domain(domain), live_gate_mode=mode)
+    return cfg
+
+
+def _last_audit(tmp_path: Path) -> dict:
+    """The newest record in the test's audit trail — the firing oracle."""
+    lines = (tmp_path / "audit.jsonl").read_text().splitlines()
+    return json.loads(lines[-1])
 
 
 def _beats(shadow_id: str):  # noqa: ANN202
@@ -448,3 +466,107 @@ def test_advisory_run_once_bootstrap_fill_is_logged_as_a_warning(
         )
     warned = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert any("no comparison and no live verdict" in r.getMessage() for r in warned), warned
+
+
+# ---------------------------------------------------------------------------
+# #2329 round 1 — pins for the new guards
+# ---------------------------------------------------------------------------
+
+
+def test_the_deferral_reason_is_pinned_in_full() -> None:
+    lc = deferred_domain_confirmation(domain="Weather", challenger_id="w3", challenger_version=3)
+    assert lc.reason == (
+        "INSUFFICIENT: domain 'weather' has no live gate — no live-settled paired "
+        "comparison exists to confirm a promotion (live-gated domains: crypto, "
+        "economics, equities, mlb, nfl, nhl)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("default", "domain", "mode", "decision"),
+    [
+        ("mandatory", "mlb", "advisory", "promoted"),  # gmk's shape: mlb's advisory slot fills
+        ("advisory", "weather", "mandatory", "hold"),  # the reverse
+    ],
+)
+def test_h2_reads_the_domain_mode_not_the_default(
+    registry: ModelRegistry, tmp_path: Path, default: str, domain: str, mode: str, decision: str
+) -> None:
+    registry.register(
+        _entry(f"{domain}_v3", domain, 3, tmp_path, status="shadow_production", age_weeks=5)
+    )
+    result = canary_check(
+        domain,
+        _split_cfg(tmp_path, default=default, domain=domain, mode=mode),
+        registry,
+        metric_lookup=lambda d, m, c: 0.12,
+    )
+    assert result["decision"] == decision, result
+    assert (registry.get_production(domain) is None) == (decision == "hold")
+
+
+@pytest.mark.parametrize(
+    ("default", "domain", "mode", "decision"),
+    [
+        ("mandatory", "crypto", "advisory", "no_production"),
+        ("advisory", "weather", "mandatory", "no_production_held"),
+    ],
+)
+def test_h3_reads_the_domain_mode_not_the_default(
+    registry: ModelRegistry, tmp_path: Path, default: str, domain: str, mode: str, decision: str
+) -> None:
+    outcome = run_once(
+        domain,
+        _split_cfg(tmp_path, default=default, domain=domain, mode=mode),
+        registry,
+        train_runner=_trainer(registry, tmp_path, f"{domain}_v99", domain),
+        backtest_runner=lambda *_: {"ic": 0.1, "sharpe": 1.0, "hit_rate": 0.55},
+    )
+    assert outcome.decision == decision, outcome
+
+
+def test_mandatory_empty_slot_holds_a_paper_active_source_too(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """The empty-slot hold is about the SLOT, whatever tier the source is in."""
+    registry.register(
+        _entry("weather_v3", "weather", 3, tmp_path, status="paper_active", age_weeks=5)
+    )
+    spy = _Spy(registry)
+    result = canary_check(
+        "weather", _cfg(tmp_path, "mandatory"), registry, metric_lookup=lambda d, m, c: 0.12
+    )
+    assert result["decision"] == "hold" and result["source_tier"] == "paper_active"
+    assert spy.calls == [] and registry.get_production("weather") is None
+
+
+def test_the_h2_hold_is_recorded_in_the_audit_trail(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    registry.register(
+        _entry("weather_v3", "weather", 3, tmp_path, status="shadow_production", age_weeks=5)
+    )
+    canary_check(
+        "weather", _cfg(tmp_path, "mandatory"), registry, metric_lookup=lambda d, m, c: 0.12
+    )
+    rec = _last_audit(tmp_path)
+    assert rec["event"] == "autopilot_canary" and rec["decision"] == "hold"
+    assert "sibyl model promote weather_v3" in rec["reason"]
+
+
+def test_the_h3_hold_is_recorded_and_leaves_the_candidate_registered(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    outcome = run_once(
+        "weather",
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        train_runner=_trainer(registry, tmp_path, "weather_v99", "weather"),
+        backtest_runner=lambda *_: {"ic": 0.1, "sharpe": 1.0, "hit_rate": 0.55},
+    )
+    assert outcome.decision == "no_production_held"
+    # The bootstrap command names this id — it must exist to be promoted.
+    assert registry.get("weather_v99") is not None
+    rec = _last_audit(tmp_path)
+    assert rec["event"] == "autopilot_retrain" and rec["decision"] == "no_production_held"
+    assert "sibyl model promote weather_v99" in rec["reason"]
