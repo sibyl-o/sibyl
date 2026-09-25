@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sibyl.domains.shared.cohort_runner import home_frame_orient
+
 if TYPE_CHECKING:
     from sibyl.domains.nhl.cohort_shadow import NHLCohortShadowRunner
 
@@ -113,6 +115,9 @@ class NHLCohortShadowDaemon:
             try:
                 contract_id = str(c["contract_id"])
                 game = c.get("game") or {}
+                is_home = c["is_home"]
+                if not isinstance(is_home, bool):
+                    raise TypeError(f"is_home must be a bool, got {is_home!r}")
                 if not isinstance(game, dict):
                     raise TypeError(f"contract {contract_id} has non-dict game payload")
             except (KeyError, TypeError, ValueError):
@@ -137,6 +142,8 @@ class NHLCohortShadowDaemon:
                 features=features_by_model,
                 base_signal=base,
                 strategy="nhl_cohort_shadow",
+                # the game model outputs P(home wins); record P(YES of THIS contract)
+                orient=home_frame_orient(is_home),
             )
             self.stats.contracts_processed += 1
             n_processed += 1

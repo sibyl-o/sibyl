@@ -171,6 +171,10 @@ class MLBCohortShadowDaemon:
                 features=features_by_model,
                 base_signal=base,
                 strategy="mlb_cohort_shadow",
+                # NO orient, deliberately: MLBModel records P(home wins) on BOTH contracts
+                # (#2315, open), and the paired gate keeps the min contract_id per event,
+                # which is often the AWAY ticker. Flipping only the cohort would compare a
+                # correct challenger with a wrong-event incumbent. #2315 flips both together.
             )
             self.stats.contracts_processed += 1
             n_processed += 1

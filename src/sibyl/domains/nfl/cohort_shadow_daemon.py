@@ -41,6 +41,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sibyl.domains.shared.cohort_runner import home_frame_orient
+
 if TYPE_CHECKING:
     from sibyl.domains.nfl.cohort_shadow import NFLCohortShadowRunner
 
@@ -171,6 +173,9 @@ class NFLCohortShadowDaemon:
                 away = str(c["away_team"])
                 season = int(c["season"])
                 week = int(c["week"])
+                is_home = c["is_home"]
+                if not isinstance(is_home, bool):
+                    raise TypeError(f"is_home must be a bool, got {is_home!r}")
             except (KeyError, TypeError, ValueError):
                 logger.debug("nfl cohort daemon: malformed contract row %r", c, exc_info=True)
                 continue
@@ -205,6 +210,8 @@ class NFLCohortShadowDaemon:
                 features=features_by_model,
                 base_signal=base,
                 strategy="nfl_cohort_shadow",
+                # the game model outputs P(home wins); record P(YES of THIS contract)
+                orient=home_frame_orient(is_home),
             )
             self.stats.contracts_processed += 1
             n_processed += 1

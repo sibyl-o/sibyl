@@ -26,6 +26,7 @@ class _FakeRunner:
         features: dict[str, dict[str, float]],
         base_signal: dict[str, Any],
         strategy: str = "nhl_cohort_shadow",
+        orient: Any = None,  # #2338: the daemon now orients P(home) to each contract
     ) -> list[Any]:
         self.calls.append(
             {"contract_id": contract_id, "features": features, "base_signal": dict(base_signal)}
@@ -37,6 +38,7 @@ def _sample_contracts() -> list[dict[str, Any]]:
     return [
         {
             "contract_id": "KXNHLGAME-2026-TOR-BOS-TOR",
+            "is_home": True,
             "game": {
                 "home_team": "TOR",
                 "away_team": "BOS",
@@ -49,6 +51,7 @@ def _sample_contracts() -> list[dict[str, Any]]:
         },
         {
             "contract_id": "KXNHLGAME-2026-EDM-FLA-EDM",
+            "is_home": True,
             "game": {
                 "home_team": "EDM",
                 "away_team": "FLA",
@@ -131,7 +134,7 @@ class TestCycle:
 
     def test_malformed_row_skipped(self) -> None:
         bad = [
-            {"contract_id": "OK", "game": {"home_team": "TOR"}},
+            {"contract_id": "OK", "game": {"home_team": "TOR"}, "is_home": True},
             {"game": {"home_team": "VGK"}},  # missing contract_id
             {"contract_id": "BAD", "game": "not-a-dict"},
         ]

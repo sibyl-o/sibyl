@@ -28,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
         NHLCohortShadowDaemon,
         NHLCohortShadowDaemonConfig,
     )
+    from sibyl.domains.shared.cohort_live_io import run_daemon
     from sibyl.domains.shared.cohort_runner import load_cohort_until_ready
 
     def _attempt() -> tuple[NHLCohortShadowDaemonConfig, list] | None:
@@ -52,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     runner = NHLCohortShadowRunner(predictors=predictors, decisions_path=config.decisions_path)
-    scan_contracts, extract_features = _build_live_io()
+    scan_contracts, extract_features, close_live_io = _build_live_io()
     daemon = NHLCohortShadowDaemon(
         runner=runner,
         scan_contracts=scan_contracts,
@@ -65,12 +66,14 @@ def main(argv: list[str] | None = None) -> int:
         len(runner.model_ids),
         config.cycle_seconds,
     )
-    daemon.run_forever(max_cycles=args.max_cycles)
+    # Close the Kalshi client, then its loop, on the normal exit AND on SIGTERM (#2338).
+    run_daemon(daemon, max_cycles=args.max_cycles, close=close_live_io)
     return 0
 
 
 def _build_live_io():  # type: ignore[no-untyped-def]
     import logging
+    from collections import Counter
 
     log = logging.getLogger("nhl_cohort_shadow.io")
 
@@ -78,13 +81,20 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         from sibyl.db import get_db
         from sibyl.domains.nhl.features.extractor import NHLFeatureExtractor
         from sibyl.domains.nhl.market_scanner import NHLMarketScanner
+        from sibyl.domains.shared.cohort_live_io import PersistentLoop
         from sibyl.exchanges.kalshi.auth import KalshiAuth
         from sibyl.exchanges.kalshi.client import KalshiClient
 
+        # Everything that can fail is built BEFORE anything that must be closed: the idle
+        # branch below closes nothing, so a raise after the loop existed leaked it.
+        extractor = NHLFeatureExtractor(db=get_db())
         auth = KalshiAuth.from_env()
         client = KalshiClient(auth=auth)
         scanner = NHLMarketScanner(client=client)
-        extractor = NHLFeatureExtractor(db=get_db())
+        # ONE loop for the daemon's lifetime, built LAST: the client's pooled connections are
+        # bound to the loop that opened them (asyncio.run per cycle broke every later cycle,
+        # #2338). A raise before this point leaves at most a client that never connected.
+        live = PersistentLoop(client)
     except Exception as exc:  # noqa: BLE001
         log.warning(
             "live IO unavailable (%s) — nhl cohort daemon will idle. "
@@ -99,33 +109,45 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         def _idle_extract(game: dict) -> dict[str, float]:
             return {}
 
-        return _idle_scan, _idle_extract
-
-    import asyncio
+        return _idle_scan, _idle_extract, lambda: None
 
     def _scan():  # type: ignore[no-untyped-def]
         try:
-            summary = asyncio.run(scanner.scan(status="open"))
+            summary = live.run(scanner.scan(status="open"))
         except Exception:  # noqa: BLE001
             log.exception("nhl scan failed")
             return []
+        # Read each game from the parser's ``extra`` exactly as NHLModel does (#2338):
+        # ContractMetadata has no top-level home_team/away_team/game_date/season, so the old
+        # getattr() read "" for every game and dropped them all.
         rows: list[dict] = []
+        skipped: Counter[str] = Counter()
         for m in summary.markets:
             parsed = getattr(m, "parsed", None)
-            if parsed is None:
+            if parsed is None or parsed.contract_type != "moneyline":
+                skipped["not_a_game"] += 1  # futures and season-long markets
+                continue
+            extra = parsed.extra
+            is_home = extra.get("is_home")
+            if not isinstance(is_home, bool):
+                # stricter than NHLModel, which defaults a missing is_home to True: the
+                # cohort would otherwise record P(home) as an unknown slot's P(YES)
+                skipped["no_is_home"] += 1
                 continue
             game = {
-                "home_team": getattr(parsed, "home_team", "") or "",
-                "away_team": getattr(parsed, "away_team", "") or "",
-                "game_date": getattr(parsed, "game_date", "") or "",
-                "season": int(getattr(parsed, "season", 0) or 0),
+                "home_team": extra.get("home_team") or "",
+                "away_team": extra.get("away_team") or "",
+                "game_date": extra.get("game_date") or "",
+                "season": int(extra.get("season") or 0),
             }
             if not game["home_team"] or not game["away_team"] or game["season"] == 0:
+                skipped["no_matchup"] += 1
                 continue
             rows.append(
                 {
                     "contract_id": getattr(m, "ticker", ""),
                     "game": game,
+                    "is_home": is_home,
                     "price_cents": int(
                         (int(getattr(m, "yes_bid", 0)) + int(getattr(m, "yes_ask", 0))) // 2
                     ),
@@ -133,6 +155,12 @@ def _build_live_io():  # type: ignore[no-untyped-def]
                     "edge_cents": 0,
                 }
             )
+        log.info(
+            "nhl cohort scan: %d markets -> %d game rows; skipped %s",
+            len(summary.markets),
+            len(rows),
+            dict(skipped),
+        )
         return rows
 
     def _extract(game: dict) -> dict[str, float]:
@@ -143,7 +171,7 @@ def _build_live_io():  # type: ignore[no-untyped-def]
             return {}
         return {k: float(v) for k, v in result.items() if v is not None}
 
-    return _scan, _extract
+    return _scan, _extract, live.close
 
 
 if __name__ == "__main__":
