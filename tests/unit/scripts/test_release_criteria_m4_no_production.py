@@ -54,10 +54,17 @@ def _fake(
     rc: int = 0,
     ssh_down: bool = False,
     env_file: str = "",
+    sleep: float = 0,
+    mktemp_dir: Path | None = None,
 ) -> tuple[dict, Path]:
-    """A PATH with a fake ssh, and a fake repo whose python prints ``stdout``/``stderr``
-    and exits ``rc``. ``env_file`` stands in for /etc/sibyl/env (the fake ssh
-    substitutes its path, as the remote side would source it)."""
+    """A PATH with a fake ssh, and a fake repo whose python prints ``stdout``/``stderr``,
+    sleeps ``sleep`` seconds, and exits ``rc``. ``env_file`` stands in for
+    /etc/sibyl/env (the fake ssh substitutes its path, as the remote side would source
+    it). The fake ssh writes the remote shell's pid to ``ssh.pid``: it EXECs that
+    shell, so the pid is the remote side's own. ``mktemp_dir`` puts a fake ``mktemp``
+    on the remote PATH that creates its file there and logs it to ``mktemp.log``
+    (macOS's /usr/bin/mktemp ignores TMPDIR, so the real one cannot be pointed at a
+    test directory)."""
     repo = tmp_path / "repo"
     (repo / ".venv" / "bin").mkdir(parents=True)
     (tmp_path / "py.out").write_text(stdout)
@@ -68,8 +75,7 @@ def _fake(
         "#!/usr/bin/env bash\n"
         f'printf "%s\\n" "$*" >> "{tmp_path}/py_argv.log"\n'
         f'cat "{tmp_path}/py.out"\n'
-        f'cat "{tmp_path}/py.err" >&2\n'
-        f"exit {rc}\n"
+        f'cat "{tmp_path}/py.err" >&2\n' + (f"sleep {sleep}\n" if sleep else "") + f"exit {rc}\n"
     )
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -86,21 +92,36 @@ def _fake(
         + 'cmd="$*"\n'
         + f'printf "%s\\n" "$cmd" >> "{tmp_path}/ssh_cmd.log"\n'
         + f'cmd="${{cmd//\\/etc\\/sibyl\\/env/{tmp_path}/fake.env}}"\n'
+        + f'echo $$ > "{tmp_path}/ssh.pid"\n'
         + 'exec bash -c "$cmd"\n'
     )
-    for f in (py, ssh):
+    fakes = [py, ssh]
+    if mktemp_dir is not None:
+        mk = bindir / "mktemp"
+        mk.write_text(
+            "#!/usr/bin/env bash\n"
+            f'f="{mktemp_dir}/tmp.$$"\n'
+            ': > "$f"\n'
+            f'echo "$f" >> "{tmp_path}/mktemp.log"\n'
+            'echo "$f"\n'
+        )
+        fakes.append(mk)
+    for f in fakes:
         f.chmod(0o755)
     env = dict(os.environ)
     env["PATH"] = f"{bindir}:{env['PATH']}"
     return env, repo
 
 
-def _m4(
-    tmp_path: Path, *, baseline: str | None = "market", report: bool = False, **fake
-) -> tuple[str, str, str]:
-    """(status, detail, everything ELSE the process printed) for check_m4 alone.
-
-    ``baseline=None`` leaves M4_BASELINE unset, so the script's own default applies."""
+def _m4_call(
+    tmp_path: Path,
+    *,
+    baseline: str | None = "market",
+    report: bool = False,
+    **fake,
+) -> tuple[list[str], dict]:
+    """The argv and env that run check_m4 alone and print its row. ``baseline=None``
+    leaves M4_BASELINE unset, so the script's own default applies."""
     env, repo = _fake(tmp_path, **fake)
     env.pop("M4_BASELINE", None)
     if baseline is not None:
@@ -111,14 +132,13 @@ def _m4(
         'printf "ROW\\t%s\\t%s\\n" "${STATUSES[$i]}" "${DETAILS[$i]}"; done\n'
         + ("print_scorecard || true\n" if report else "")
     )
-    proc = subprocess.run(
-        ["bash", "-c", 'source "$0" --v11 --remote fakehost\n' + snippet, str(_SCRIPT)],
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=str(_REPO),
-        timeout=60,
-    )
+    return ["bash", "-c", 'source "$0" --v11 --remote fakehost\n' + snippet, str(_SCRIPT)], env
+
+
+def _m4(tmp_path: Path, **kw) -> tuple[str, str, str]:
+    """(status, detail, everything ELSE the process printed) for check_m4 alone."""
+    argv, env = _m4_call(tmp_path, **kw)
+    proc = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=str(_REPO), timeout=60)
     lines = proc.stdout.splitlines(keepends=True)
     rows = [ln.rstrip("\n").split("\t", 2) for ln in lines if ln.startswith("ROW\t")]
     assert len(rows) == 1, (proc.stdout, proc.stderr)
@@ -203,6 +223,7 @@ def test_the_exact_command_per_baseline(tmp_path, baseline, argv, shown):
     (sent,) = (tmp_path / "ssh_cmd.log").read_text().splitlines()
     assert sent == (
         f"set -a; . /etc/sibyl/env 2>/dev/null; set +a; e=$(mktemp) || exit 1; "
+        "trap 'rm -f \"$e\"' EXIT HUP INT TERM; "
         f'(cd {repo} && .venv/bin/python {argv}) 2>"$e"; '
         'sed \'s/^/STDERR: /\' "$e"; rm -f "$e"'
     )
@@ -213,6 +234,67 @@ def test_an_unknown_baseline_sends_nothing(tmp_path):
     status, detail, _ = _m4(tmp_path, baseline="Market")
     assert (status, detail) == ("SKIP", "unknown M4_BASELINE='Market' (market|forward)")
     assert not (tmp_path / "ssh_cmd.log").exists()
+
+
+# ── the remote stderr file never outlives the run ───────────────────────────────
+
+DSN_TRACEBACK = (
+    "Traceback (most recent call last):\n"
+    f"psycopg2.OperationalError: connection to postgresql://sibyl:{SECRET}@db failed\n"
+)
+
+
+@pytest.mark.parametrize(
+    "fake",
+    [{"stdout": "  VERDICT: PASS\n"}, {"stderr": DSN_TRACEBACK, "rc": 1}],
+    ids=["normal-run", "non-zero-exit"],
+)
+def test_the_stderr_file_is_removed_after_the_run(tmp_path, fake):
+    """The file holds the script's stderr, and a DB traceback can print its DSN. The
+    remote side's temp directory is empty afterwards (controls: the plain rm alone
+    passes these)."""
+    remote_tmp = tmp_path / "remote_tmp"
+    remote_tmp.mkdir()
+    _m4(tmp_path, mktemp_dir=remote_tmp, **fake)
+    (made,) = (tmp_path / "mktemp.log").read_text().splitlines()
+    assert Path(made).parent == remote_tmp, "the remote side made its file here"
+    assert list(remote_tmp.iterdir()) == []
+
+
+def test_the_stderr_file_is_removed_when_the_remote_shell_is_terminated(tmp_path):
+    """A hung-up ssh signals the remote shell, and the plain rm at the end never runs.
+    SIGTERM the remote shell while the script is mid-run, after it wrote its stderr:
+    the trap still removes the file."""
+    import signal
+    import time
+
+    remote_tmp = tmp_path / "remote_tmp"
+    remote_tmp.mkdir()
+    argv, env = _m4_call(tmp_path, mktemp_dir=remote_tmp, stderr=DSN_TRACEBACK, rc=1, sleep=2)
+    proc = subprocess.Popen(argv, env=env, cwd=str(_REPO), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)  # fmt: skip
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        files = list(remote_tmp.iterdir())
+        if (tmp_path / "ssh.pid").exists() and files and files[0].read_text() == DSN_TRACEBACK:
+            break
+        time.sleep(0.05)
+    else:
+        proc.kill()
+        pytest.fail("the remote side never wrote its stderr file")
+    os.kill(int((tmp_path / "ssh.pid").read_text()), signal.SIGTERM)
+    proc.communicate(timeout=30)
+    assert list(remote_tmp.iterdir()) == []
+
+
+# ── several VERDICT lines: the last one on stdout is the verdict ────────────────
+
+
+@pytest.mark.parametrize(("first", "last"), [("FAIL", "PASS"), ("PASS", "FAIL")])
+def test_the_last_stdout_verdict_wins(tmp_path, first, last):
+    status, detail, _ = _m4(tmp_path, stdout=f"  VERDICT: {first}\n  VERDICT: {last}\n")
+    assert status == last
+    assert detail.startswith(f"live-secondary VERDICT: {last} (baseline=market)")
 
 
 # ── what must stay SKIP ────────────────────────────────────────────────────────
