@@ -642,9 +642,13 @@ def require_family_row(
 
 
 def family_row_problem(rows: dict[str, ModelEntry], name: str, digest: str) -> str | None:
-    """Why the family's already-fetched ``rows`` hold no row for ``name`` with
-    ``digest``, or None. It reads nothing, so a caller that must tell an unreadable
-    registry from a missing row fetches once and checks here (RSI PR-4 r3)."""
+    """Why the family's ``rows`` hold no row for ``name`` with ``digest``, or None.
+
+    The rows are PRE-FETCHED by the caller, and this does no I/O, so a caller that
+    must tell an unreadable registry from a missing row fetches once and checks here
+    (RSI PR-4 r3). It does not judge retirement: the door's retired check is in
+    :func:`require_family_row`, and the scorer's in its RETIRED branch
+    (``weather_fitness.score_round_for_weather_challenger``)."""
     row = rows.get(name)
     if row is None or (row.metrics or {}).get("config_hash") != digest:
         return (

@@ -1576,6 +1576,11 @@ def _psycopg2_outage() -> Exception:
     return psycopg2.OperationalError("server closed the connection unexpectedly")
 
 
+class _Unforeseen(Exception):
+    """An exception no one anticipated. A catch narrowed to ANY named list of types
+    (or a carve-out re-raising one) lets it escape; only `except Exception` holds."""
+
+
 @pytest.mark.parametrize("where", ["build", "read"])
 @pytest.mark.parametrize(
     "exc",
@@ -1584,8 +1589,15 @@ def _psycopg2_outage() -> Exception:
         lambda: RuntimeError("registry down"),
         lambda: ValueError("Expecting value: line 1 column 1 (char 0)"),
         _psycopg2_outage,
+        lambda: _Unforeseen("nobody expected this"),
     ],
-    ids=["OSError", "RuntimeError", "read-time-ValueError", "psycopg2-OperationalError"],
+    ids=[
+        "OSError",
+        "RuntimeError",
+        "read-time-ValueError",
+        "psycopg2-OperationalError",
+        "unforeseen",
+    ],
 )
 def test_an_unreadable_registry_scores_nothing(tmp_path, monkeypatch, where, exc):
     """Unreadable is not unregistered, and it is no evidence either: FAIL-CLOSED, and no

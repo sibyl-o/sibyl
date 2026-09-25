@@ -1124,3 +1124,28 @@ def test_a_retired_row_with_an_active_entry_is_not_scored(tmp_path, monkeypatch)
     r = _scorer(monkeypatch, db)(payload, AS_OF)
     assert r.ic is None and db.calls == []
     assert r.notes == f"RETIRED (not scored): {spec.name!r} was retired by pruning"
+
+
+def test_an_interrupt_during_the_family_step_stops_the_run(tmp_path, monkeypatch):
+    """The family step catches Exception so a refusal cannot sink the baseline's week.
+    It must not catch BaseException: an operator's Ctrl-C stops the run (RSI PR-5 r3)."""
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    wp = _wp()
+
+    def interrupt(*a: Any, **kw: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(wp, "register_family", interrupt)
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    with pytest.raises(KeyboardInterrupt):
+        _main(
+            monkeypatch,
+            "--domain", "weather", "--all-active", "--window-days", "7",
+            "--register-weather-family", "--models-root", str(tmp_path / "models"),
+            "--as-of", AS_OF,
+        )  # fmt: skip
