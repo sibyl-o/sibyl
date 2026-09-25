@@ -714,6 +714,17 @@ def test_the_pass_and_advisory_annotations_carry_the_verdicts_reason() -> None:
     )
 
 
+def test_the_advisory_annotation_for_a_canary_loser_is_whole() -> None:
+    """The advisory arm with base_promote=False (canary-pins r2: Gemini, Grok, Kimi).
+    Only its True half was pinned, so "advisory and Layer 0 rejected" could return
+    anything. Advisory never changes base_promote, and the annotation is the same."""
+    lc = _not_passed("equities")
+    assert live_gate_outcome(False, lc, "advisory") == (
+        False,
+        f"live-gate (advisory, non-binding): {lc.reason}",
+    )
+
+
 def test_a_canary_loser_hold_says_the_whole_reason(registry: ModelRegistry, tmp_path: Path) -> None:
     _weather_with_prod_and(registry, tmp_path, tier="shadow_production")
     result = canary_check(
@@ -729,7 +740,18 @@ def test_a_canary_loser_hold_says_the_whole_reason(registry: ModelRegistry, tmp_
     )
 
 
-@pytest.mark.parametrize("domain", list(_VALID_DOMAINS))
+#: An independent literal, not list(_VALID_DOMAINS) (canary-pins r2, OpenAI): a
+#: parametrization over the production tuple loses a dropped domain's case silently.
+_CANARY_DOMAINS = ("nfl", "crypto", "economics", "mlb", "nhl", "weather", "equities")
+
+
+def test_the_literal_domain_list_is_the_canarys() -> None:
+    """Dropping or adding a domain fails HERE, so the per-domain pin below can't
+    shrink with it. Order is not the contract."""
+    assert sorted(_CANARY_DOMAINS) == sorted(_VALID_DOMAINS)
+
+
+@pytest.mark.parametrize("domain", _CANARY_DOMAINS)
 def test_the_live_confirmation_names_every_domain_the_canary_checks(
     registry: ModelRegistry, tmp_path: Path, domain: str
 ) -> None:
