@@ -490,7 +490,8 @@ class RoundResult:
     # RSI PR-4, weather only. On a predictor challenger's SCORED round, the registered
     # θ's digest, so a replay can show that one θ scored every counted round.
     # ``paired`` holds the challenger and the baseline scored on the SAME events of
-    # one population load: {"baseline_brier", "events": [[event_key, b_base, b_ch]]}.
+    # one population load:
+    # {"baseline_brier", "events": [[event_key, b_base, b_ch, n_cells]]}.
     # These are the pairs RSI PR-3b's gate bootstraps. Both are None on every other
     # round, the baseline's included.
     predictor_digest: str | None = None
@@ -1207,12 +1208,10 @@ class Tournament:
             # missing one; it is never skipped over, so it cannot join two leads.
             if this_r is None or this_r.ic is None or not self._round_counts(this_r):
                 break
+            # Competitors are NOT filtered by _round_counts: one that should not count
+            # can only make this lead harder to earn, never easier.
             best_other = max(
-                (
-                    r.ic
-                    for n, r in cohort.items()
-                    if n != challenger_name and r.ic is not None and self._round_counts(r)
-                ),
+                (r.ic for n, r in cohort.items() if n != challenger_name and r.ic is not None),
                 default=None,
             )
             # Lead iff IC > baseline + delta AND > all other challengers.

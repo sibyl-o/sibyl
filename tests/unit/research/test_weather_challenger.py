@@ -166,6 +166,19 @@ def test_must_survive_the_baseline_and_other_domains_register_without_a_predicto
     assert "v7-x" in e.state.challengers
 
 
+def test_the_baseline_takes_no_predictor(tmp_path):
+    """The baseline IS the incumbent. A predictor on it would score a transform under
+    the bar's own name."""
+    wp = _wp()
+    t = WeatherTournament(state_path=tmp_path / "s.json")
+    spec = ChallengerSpec(
+        name=BASE, parent_model_id="weather_v2", predictor=wp.canonical_predictor(0.5, 0.5)
+    )
+    with pytest.raises(ValueError, match="baseline"):
+        t.register_challenger(spec)
+    assert t.state.challengers == {}
+
+
 def test_must_survive_a_legacy_roster_entry_is_unscored_and_reads_nothing(monkeypatch):
     """MUST SURVIVE. A state file written before PR-4 can hold a predictor-less
     challenger. It stays unscored, says why, and never touches the ledger."""
@@ -200,6 +213,11 @@ def test_a_registered_challenger_is_scored_on_the_baseline_rows(tmp_path, monkey
     # Every event forward and fully quoted: the paired set IS the baseline's cells.
     assert ch.universe_hash == base.universe_hash
     assert ch.paired["baseline_brier"] == pytest.approx(1.0 - base.ic, abs=1e-12)
+    # Each pair names its cells, the rest cell included, for the climatology floor.
+    assert {e[0]: e[3] for e in ch.paired["events"]} == {
+        "WX:DAILY_HIGH:2026-09-22:NY": 3,
+        "WX:DAILY_HIGH:2026-09-21:NY": 3,
+    }
 
 
 def test_identity_theta_reproduces_the_incumbent(tmp_path, monkeypatch):
@@ -211,7 +229,7 @@ def test_identity_theta_reproduces_the_incumbent(tmp_path, monkeypatch):
     base = score(_payload(t, BASE), AS_OF)
     ch = score(_payload(t, spec.name), AS_OF)
     assert ch.ic == pytest.approx(base.ic, abs=1e-12)
-    for _key, b_base, b_ch in ch.paired["events"]:
+    for _key, b_base, b_ch, _cells in ch.paired["events"]:
         assert b_ch == pytest.approx(b_base, abs=1e-12)
 
 
@@ -323,6 +341,25 @@ def test_an_invalid_output_fails_the_round_closed(tmp_path, monkeypatch):
     assert ch.notes.startswith("FAIL-CLOSED")
 
 
+def test_a_fail_closed_round_is_recorded_not_dropped(tmp_path, monkeypatch):
+    """A failed week stays on the record through the real round path. It carries no
+    digest (it scored nothing), and ``record_round`` must still take it, so that it ENDS
+    any lead streak instead of vanishing from one."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    monkeypatch.setattr(wp, "_sigmoid", lambda z: float("nan"))
+    _round_script().score_active_challengers(
+        domain="weather",
+        tournament=t,
+        scorer=_scorer(monkeypatch, _db_of(EV_A, EV_B)),
+        as_of=AS_OF,
+        dry_run=False,
+    )
+    (r,) = t.rounds_for(spec.name)
+    assert r.ic is None and r.predictor_digest is None
+    assert r.notes.startswith("FAIL-CLOSED")
+
+
 # ── 10-11: θ provenance ───────────────────────────────────────────────────────────
 
 
@@ -383,6 +420,24 @@ def test_a_changed_family_implementation_is_refused_at_scoring(tmp_path, monkeyp
     monkeypatch.setattr(
         wp, "predict_event", lambda predictor, cells: list(reversed(real(predictor, cells)))
     )
+    ch = _scorer(monkeypatch, _db_of(EV_A, EV_B))(_payload(t, spec.name), AS_OF)
+    assert ch.ic is None
+    assert ch.notes.startswith("FAIL-CLOSED predictor digest mismatch")
+
+
+def test_a_change_only_at_the_registered_theta_is_refused(tmp_path, monkeypatch):
+    """The probe runs the challenger's OWN θ as well as a fixed grid. A change that
+    moves the family only at the registered θ, and nowhere on the grid, is still caught."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _register(wp, t, reg, tmp_path, 0.37, 1.21)
+    real = wp.predict_event
+
+    def moved_only_here(predictor: dict[str, Any], cells: Any) -> list[float]:
+        out = real(predictor, cells)
+        theta = predictor["theta"]
+        return list(reversed(out)) if (theta["a"], theta["b"]) == (0.37, 1.21) else out
+
+    monkeypatch.setattr(wp, "predict_event", moved_only_here)
     ch = _scorer(monkeypatch, _db_of(EV_A, EV_B))(_payload(t, spec.name), AS_OF)
     assert ch.ic is None
     assert ch.notes.startswith("FAIL-CLOSED predictor digest mismatch")
@@ -611,6 +666,16 @@ def test_a_window_straddling_registration_scores_only_forward_events(tmp_path, m
     assert dataclasses.asdict(base) == dataclasses.asdict(
         _scorer(monkeypatch, _db_of(EV_A, EV_B, ev23))({"challenger_name": BASE}, AS_OF)
     )
+
+
+def test_an_event_predicted_at_the_registration_instant_is_forward(tmp_path, monkeypatch):
+    """The boundary, from the accept side: forward means predicted AT or after the
+    registration. The 09-21 pass is predicted at exactly 2026-09-21 12:00Z."""
+    wp, t, reg = _setup(tmp_path, monkeypatch, at=datetime(2026, 9, 21, 12, 0, tzinfo=UTC))
+    spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    ch = _scorer(monkeypatch, _db_of(EV_A, EV_B))(_payload(t, spec.name), AS_OF)
+    assert ch.n_observations == 2
+    assert " n_events_pre_registration=0 " in ch.notes
 
 
 # ── 16: the registry row and the artifact ─────────────────────────────────────────

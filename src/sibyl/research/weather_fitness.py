@@ -712,11 +712,15 @@ def score_round_for_weather_challenger(
             p = wp.predict_event(predictor, cells)
         except wp.PredictorOutputError as exc:
             return _unscored(f"FAIL-CLOSED predictor output: {exc}")
+        # [event, baseline Brier, challenger Brier, cells]. R2b leaves exactly one YES
+        # cell per event, so the cell count is all a climatology floor needs to score
+        # a constant forecast on these same events (RSI PR-3b).
         paired.append(
             [
                 key,
                 _brier([(r.p_yes, r.label) for r in rows]),
                 _brier([(q, r.label) for q, r in zip(p, rows, strict=True)]),
+                len(rows),
             ]
         )
         probs.extend(p)
