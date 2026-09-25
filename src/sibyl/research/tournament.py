@@ -37,6 +37,7 @@ import numpy as np
 
 if TYPE_CHECKING:  # import-time cost stays out of the trading path
     from sibyl.autopilot.equities_gate import BarResolution
+    from sibyl.models.registry import ModelRegistry
 
 from sibyl.trading.festina._stats import rank_correlation
 
@@ -3031,14 +3032,20 @@ class WeatherTournament(Tournament):
 
     # ---- RSI PR-4: executable, forward-only challengers ---------------
 
-    def register_challenger(self, spec: ChallengerSpec) -> None:
-        """Register the baseline as given, and any other entry only if it can run.
+    def register_challenger(
+        self, spec: ChallengerSpec, *, registry: ModelRegistry | None = None
+    ) -> None:
+        """Register the baseline as given, and any other entry only if it can run and
+        is counted.
 
         A non-baseline spec needs a valid predictor whose digest and derived name it
-        carries. The tournament stamps ``registered_at``, and a spec that arrives
-        with one is refused: a caller that could choose the time could backdate θ
-        over events it has already seen. See
-        :func:`sibyl.research.weather_predictor.check_registrable`.
+        carries, and ``registry`` must hold its family's row for that digest (RSI PR-4
+        r1). Without the row, a θ would sit on the roster outside the 12-θ budget and
+        the trial count. :func:`sibyl.research.weather_predictor.
+        register_weather_challenger` writes the row first and is the one caller. The
+        tournament stamps ``registered_at``, and a spec that arrives with one is
+        refused: a caller that could choose the time could backdate θ over events it
+        has already seen. See :func:`sibyl.research.weather_predictor.check_registrable`.
         """
         if self._is_baseline(spec.name, asdict(spec)):
             if (spec.predictor, spec.predictor_digest, spec.registered_at) != (None, None, None):
@@ -3050,6 +3057,7 @@ class WeatherTournament(Tournament):
         from sibyl.research import weather_predictor as wp
 
         predictor, digest = wp.check_registrable(spec)
+        wp.require_family_row(registry, spec.name, digest)
         super().register_challenger(
             replace(
                 spec,

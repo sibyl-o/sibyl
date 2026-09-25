@@ -33,12 +33,14 @@ one.
 
 THE BUDGET. A family version may register 12 θ, pre-registered and counted
 cumulatively, never reset (operator decision 2026-09-25). The count is the number of
-REGISTRY rows tagged with the family version. It is not the tournament state file: a
-new state epoch starts its roster at zero (RSI PR-3a moved weather to
-``_venue_v2.json``), and ``TournamentState.cumulative_trials`` is per file and counts
-the baseline too. :func:`register_weather_challenger` writes the registry row BEFORE
-the state entry, so every θ that reaches a roster is counted. RSI PR-3b's
-multiple-testing correction must read :func:`family_trial_count`, the same count.
+distinct digests among the REGISTRY rows tagged with the family version. It is not the
+tournament state file: a new state epoch starts its roster at zero (RSI PR-3a moved
+weather to ``_venue_v2.json``), and ``TournamentState.cumulative_trials`` is per file
+and counts the baseline too. :func:`register_weather_challenger` writes the registry
+row BEFORE the state entry, with the count and the row as one step, and the
+tournament refuses a θ that has no row, so every θ that reaches a roster is counted.
+RSI PR-3b's multiple-testing correction must read :func:`family_trial_count`, the
+same count.
 
 NOT HERE (and why):
 - RSI PR-3b owns the paired gate and the unlatch. A challenger registered here can be
@@ -55,7 +57,7 @@ import hashlib
 import json
 import math
 import os
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -105,6 +107,14 @@ class PredictorError(ValueError):
 
 class PredictorOutputError(RuntimeError):
     """The family produced something that is not a probability distribution."""
+
+
+class EventShapeError(PredictorOutputError):
+    """The event is not one the family can map to a distribution: more than one rest
+    cell, no priced cell, or a priced cell without a quote. A PredictorOutputError, so
+    a round records it FAIL-CLOSED. A plain ValueError escaped the scorer instead, and
+    the round script then SKIPPED the challenger's week rather than record it, so the
+    failed week could not end a lead streak (RSI PR-4 r1)."""
 
 
 class BudgetExhausted(ValueError):
@@ -224,7 +234,8 @@ def predict_event(predictor: dict[str, Any], cells: Sequence[Cell]) -> list[floa
     priced cell must carry a mid: the caller leaves an unquoted event out, and never
     substitutes the incumbent's price for a missing quote. Raises
     :class:`PredictorOutputError` rather than return anything that is not a
-    distribution over the cells.
+    distribution over the cells, and :class:`EventShapeError` (one) for an event it
+    cannot transform.
     """
     p = validate_predictor(predictor)
     a, b, c = p["theta"]["a"], p["theta"]["b"], p["theta"]["c"]
@@ -232,12 +243,14 @@ def predict_event(predictor: dict[str, Any], cells: Sequence[Cell]) -> list[floa
     rest = [x for x in cells if x.is_rest]
     priced = [x for x in cells if not x.is_rest]
     if len(rest) > 1:
-        raise ValueError(f"an event has at most one rest cell, got {len(rest)}")
+        raise EventShapeError(f"an event has at most one rest cell, got {len(rest)}")
     if not priced:
-        raise ValueError("an event with no priced cell has nothing to transform")
+        raise EventShapeError("an event with no priced cell has nothing to transform")
     for x in priced:
         if x.mid_yes is None:
-            raise ValueError("a priced cell without a quote: the caller must leave its event out")
+            raise EventShapeError(
+                "a priced cell without a quote: the caller must leave its event out"
+            )
     r = rest[0].p_inc if rest else 0.0
     shares = [
         _sigmoid(a * _logit(x.p_inc, eps) + b * _logit(x.mid_yes, eps) + c)  # type: ignore[arg-type]
@@ -329,20 +342,68 @@ def check_registrable(spec: ChallengerSpec) -> tuple[dict[str, Any], str]:
     return canon, digest
 
 
+def _in_family(rows: Iterable[ModelEntry]) -> dict[str, ModelEntry]:
+    return {e.model_id: e for e in rows if e.domain == "weather" and FAMILY_TAG in (e.tags or [])}
+
+
 def _family_rows(registry: ModelRegistry) -> dict[str, ModelEntry]:
-    return {
-        e.model_id: e for e in registry.list_all(domain="weather") if FAMILY_TAG in (e.tags or [])
-    }
+    return _in_family(registry.list_all(domain="weather"))
+
+
+def _trials(rows: Iterable[ModelEntry]) -> int:
+    """DISTINCT θ among the family's rows, by digest. A row without a digest counts on
+    its own: an unidentifiable trial is still a trial. Never capped at the budget,
+    because the deflation must see every θ that exists, however it got there."""
+    return len(
+        {
+            (e.metrics or {}).get("config_hash") or f"row:{e.model_id}"
+            for e in _in_family(rows).values()
+        }
+    )
 
 
 def family_trial_count(registry: ModelRegistry) -> int:
-    """θ this family version has registered, EVER: the registry rows tagged with it.
+    """θ this family version has registered, EVER: the distinct digests among the
+    registry rows tagged with it (:func:`_trials`).
 
     Durable across tournament state epochs by construction, because no state file is
     read. The registry has no delete path in code. The multiple-testing correction
     (RSI PR-3b) reads this same number.
     """
-    return len(_family_rows(registry))
+    return _trials(registry.list_all(domain="weather"))
+
+
+def _params_record(name: str, predictor: dict[str, Any], digest: str, written_at: str) -> str:
+    return (
+        json.dumps(
+            {
+                "name": name,
+                "predictor": predictor,
+                "predictor_digest": digest,
+                "written_at": written_at,
+                # Provenance, deliberately OUTSIDE the digest.
+                "code_sha": os.environ.get("SIBYL_BUILD_SHA"),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
+
+
+def _ensure_params(row: ModelEntry, predictor: dict[str, Any], digest: str) -> None:
+    """The resume half of a registration. A crash between the registry row and the
+    artifact left the row without its params.json (RSI PR-4 r1). Written as the first
+    registration would have written it, at the row's own path and time. One already
+    there is left alone, unless it names another θ."""
+    path = Path(row.path) / "params.json"
+    if path.exists():
+        found = json.loads(path.read_text()).get("predictor_digest")
+        if found != digest:
+            raise ValueError(f"{path} names digest {found!r}, not the registered {digest!r}")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_params_record(row.model_id, predictor, digest, row.registered_at))
 
 
 def model_entry_for(
@@ -380,14 +441,18 @@ def register_weather_challenger(
     models_root: Path,
 ) -> ChallengerSpec:
     """Register θ = (a, b): the registry row and ``params.json`` first, then the
-    tournament's roster entry. Returns the spec as the tournament stored it.
+    tournament's roster entry. Returns the spec as the tournament stored it. This is
+    the ONLY way a θ reaches a roster: :meth:`WeatherTournament.register_challenger`
+    refuses a predictor without this family's registry row for its digest.
 
     A θ this family already counted (its row exists with the same digest) spends no
     budget and its row is not rewritten, so re-registering it into a new state epoch
-    cannot demote a row that has moved on (to shadow_production, say). Any other θ is
-    refused once :data:`FAMILY_BUDGET` rows exist. ``models_root`` has no default,
-    because a relative default writes into whatever checkout the caller runs in
-    (#2328).
+    cannot demote a row that has moved on (to shadow_production, say). Its missing
+    params.json is restored. Any other θ is refused once :data:`FAMILY_BUDGET`
+    distinct θ exist, and the count and the new row are one step
+    (:meth:`ModelRegistry.register_counted`), so two writers cannot both spend the
+    last slot. ``models_root`` has no default, because a relative default writes into
+    whatever checkout the caller runs in (#2328).
     """
     from sibyl.research.tournament import ChallengerSpec
 
@@ -396,45 +461,37 @@ def register_weather_challenger(
     name = challenger_name(digest)
     if name in tournament.state.challengers:
         raise ValueError(f"challenger {name!r} already registered")
-    rows = _family_rows(registry)
-    existing = rows.get(name)
+    existing = _family_rows(registry).get(name)
     if existing is not None:
         if (existing.metrics or {}).get("config_hash") != digest:
             raise ValueError(
                 f"registry row {name!r} carries another θ's digest; refusing to reuse it"
             )
+        _ensure_params(existing, predictor, digest)
     else:
-        if name in {e.model_id for e in registry.list_all()}:
-            raise ValueError(
-                f"registry row {name!r} exists outside {FAMILY_TAG}; refusing to reuse it"
-            )
-        if len(rows) >= FAMILY_BUDGET:
-            raise BudgetExhausted(
-                f"{FAMILY_TAG} has registered {len(rows)} of its {FAMILY_BUDGET} θ; the "
-                "budget is cumulative and never reset (operator decision 2026-09-25)"
-            )
         written_at = _utcnow().isoformat()
         entry = model_entry_for(
             name, predictor, digest, registered_at=written_at, models_root=models_root
         )
-        registry.register(entry)
+
+        def admit(rows: list[ModelEntry]) -> None:
+            # Re-read under the lock: what was true before it is not evidence.
+            if name in {e.model_id for e in rows}:
+                raise ValueError(
+                    f"registry row {name!r} already exists (outside {FAMILY_TAG}, or written "
+                    "since this call began); refusing to overwrite it"
+                )
+            n = _trials(rows)
+            if n >= FAMILY_BUDGET:
+                raise BudgetExhausted(
+                    f"{FAMILY_TAG} has registered {n} of its {FAMILY_BUDGET} θ; the "
+                    "budget is cumulative and never reset (operator decision 2026-09-25)"
+                )
+
+        registry.register_counted(entry, lock_key=FAMILY_TAG, admit=admit)
         artifact = models_root / name
         artifact.mkdir(parents=True, exist_ok=True)
-        (artifact / "params.json").write_text(
-            json.dumps(
-                {
-                    "name": name,
-                    "predictor": predictor,
-                    "predictor_digest": digest,
-                    "written_at": written_at,
-                    # Provenance, deliberately OUTSIDE the digest.
-                    "code_sha": os.environ.get("SIBYL_BUILD_SHA"),
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n"
-        )
+        (artifact / "params.json").write_text(_params_record(name, predictor, digest, written_at))
     tournament.register_challenger(
         ChallengerSpec(
             name=name,
@@ -443,6 +500,28 @@ def register_weather_challenger(
             predictor_digest=digest,
             tags=[CHALLENGER_TAG, FAMILY_TAG],
             notes=f"{FAMILY_TAG} θ=(a={predictor['theta']['a']}, b={predictor['theta']['b']})",
-        )
+        ),
+        registry=registry,
     )
     return next(s for s in tournament.list_challengers(active_only=False) if s.name == name)
+
+
+def require_family_row(registry: ModelRegistry | None, name: str, digest: str) -> None:
+    """``ValueError`` unless ``registry`` holds this family's row for ``name`` with
+    ``digest``. The door :meth:`WeatherTournament.register_challenger` keeps: a θ that
+    reaches a roster without a row escapes the budget and the trial count, and could
+    later be resumed with a registration time from before anyone counted it (RSI PR-4
+    r1)."""
+    if registry is None:
+        raise ValueError(
+            f"{name!r}: a weather challenger is registered through "
+            "weather_predictor.register_weather_challenger, which writes its registry row "
+            "first; register_challenger was given no registry to check"
+        )
+    row = _family_rows(registry).get(name)
+    if row is None or (row.metrics or {}).get("config_hash") != digest:
+        raise ValueError(
+            f"{name!r} has no {FAMILY_TAG} registry row for digest {digest[:16]}: it would "
+            "escape the family's budget and trial count; register it with "
+            "register_weather_challenger"
+        )

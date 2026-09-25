@@ -456,6 +456,24 @@ def _spec(wp: Any, a: float, b: float, **over: Any) -> ChallengerSpec:
     return ChallengerSpec(**(kw | over))
 
 
+def _row(
+    wp: Any, reg: ModelRegistry, tmp_path: Path, a: float, b: float, **over: Any
+) -> ModelEntry:
+    """The family's registry row for θ = (a, b), written directly (no roster entry)."""
+    predictor = wp.canonical_predictor(a, b)
+    digest = wp.predictor_digest(predictor)
+    entry = wp.model_entry_for(
+        wp.challenger_name(digest),
+        predictor,
+        digest,
+        registered_at=REG.isoformat(),
+        models_root=tmp_path / "models",
+    )
+    entry = dataclasses.replace(entry, **over)
+    reg.register(entry)
+    return entry
+
+
 @pytest.mark.parametrize(
     ("over", "match"),
     [
@@ -466,10 +484,13 @@ def _spec(wp: Any, a: float, b: float, **over: Any) -> ChallengerSpec:
     ],
 )
 def test_registration_refuses_what_the_caller_may_not_decide(tmp_path, over, match):
+    """With the θ's registry row in place, so each refusal is check_registrable's own."""
     wp = _wp()
     t = WeatherTournament(state_path=tmp_path / "s.json")
+    reg = ModelRegistry(path=tmp_path / "registry.json", backend="json")
+    _row(wp, reg, tmp_path, 0.5, 0.5)
     with pytest.raises(ValueError, match=match):
-        t.register_challenger(_spec(wp, 0.5, 0.5, **over))
+        t.register_challenger(_spec(wp, 0.5, 0.5, **over), registry=reg)
     assert t.state.challengers == {}
 
 
@@ -477,8 +498,10 @@ def test_registration_stamps_the_time_itself(tmp_path, monkeypatch):
     wp = _wp()
     monkeypatch.setattr(wp, "_utcnow", lambda: REG)
     t = WeatherTournament(state_path=tmp_path / "s.json")
+    reg = ModelRegistry(path=tmp_path / "registry.json", backend="json")
+    _row(wp, reg, tmp_path, 0.5, 0.5)
     spec = _spec(wp, 0.5, 0.5)
-    t.register_challenger(spec)
+    t.register_challenger(spec, registry=reg)
     assert t.state.challengers[spec.name]["registered_at"] == REG.isoformat()
 
 
@@ -1058,3 +1081,369 @@ def test_a_legacy_entry_in_a_real_state_file_is_unscored_and_never_promotes(
     assert d.promoted is False and d.reason.code == ReasonCode.NO_MEAN_IC
     assert next(r for r in archive if r["subject_id"] == "wx_old")["outcome"] == "INSUFFICIENT"
     assert spy.promoted == []
+
+
+# ── PR-4 round 2: one door, one count ────────────────────────────────────────────
+
+
+def test_a_direct_registration_without_a_registry_row_is_refused(tmp_path, monkeypatch):
+    """Round 1 (Gemini, Grok, DeepSeek; confirmed at 45348360f): a valid θ called straight
+    into register_challenger reached the roster with no registry row, so it escaped the
+    12-θ budget and the trial count. Refused with no registry, and with one lacking the
+    row; nothing written to either."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _spec(wp, 0.5, 0.5)
+    with pytest.raises(ValueError, match="no registry to check"):
+        t.register_challenger(spec)
+    with pytest.raises(ValueError, match="no weather_logit_blend_v1 registry row"):
+        t.register_challenger(spec, registry=reg)
+    assert list(t.state.challengers) == [BASE]
+    assert reg.list_all() == [] and wp.family_trial_count(reg) == 0
+
+
+@pytest.mark.parametrize(
+    "over",
+    [{"metrics": {"config_hash": "0" * 64}}, {"tags": ["weather_challenger"]}],
+    ids=["another-digest", "outside-the-family"],
+)
+def test_a_row_that_is_not_this_thetas_does_not_open_the_door(tmp_path, monkeypatch, over):
+    """The row must be the FAMILY's, under the θ's own digest: a same-named row for
+    another θ, or one the family does not count, is not a registration."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    _row(wp, reg, tmp_path, 0.5, 0.5, **over)
+    with pytest.raises(ValueError, match="no weather_logit_blend_v1 registry row"):
+        t.register_challenger(_spec(wp, 0.5, 0.5), registry=reg)
+    assert list(t.state.challengers) == [BASE]
+
+
+def test_a_state_entry_without_a_registry_row_is_never_adopted(tmp_path, monkeypatch):
+    """A θ on the roster with no row (a state file written before the door, or edited)
+    is not taken into the family by a later registration of the same θ: that would
+    keep its OLD registration time, from before anyone counted it. Refused, and no row
+    is written for it."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _spec(wp, 0.5, 0.5)
+    off_book = dataclasses.asdict(spec) | {
+        "registered_at": "2026-09-01T00:00:00+00:00",
+        "active": True,
+    }
+    state = json.loads((tmp_path / "state.json").read_text())
+    state["challengers"][spec.name] = off_book
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    t2 = WeatherTournament(state_path=tmp_path / "state.json")
+    with pytest.raises(ValueError, match="already registered"):
+        _register(wp, t2, reg, tmp_path, 0.5, 0.5)
+    assert reg.list_all() == []
+    assert t2.state.challengers[spec.name]["registered_at"] == "2026-09-01T00:00:00+00:00"
+
+
+@pytest.mark.parametrize("domain", ["weather", "equities"])
+def test_a_foreign_row_under_the_thetas_name_is_never_overwritten(tmp_path, monkeypatch, domain):
+    """A row the family does not own, under the name θ derives, is refused, not
+    upserted over: the check runs under the lock, on every row in every domain."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    name = wp.challenger_name(wp.predictor_digest(wp.canonical_predictor(0.5, 0.5)))
+    foreign = _row(wp, reg, tmp_path, 0.5, 0.5, domain=domain, tags=[], description="foreign")
+    assert foreign.model_id == name
+    with pytest.raises(ValueError, match="already exists"):
+        _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    assert reg.get(name) == foreign
+    assert list(t.state.challengers) == [BASE] and wp.family_trial_count(reg) == 0
+
+
+def test_the_trial_count_is_distinct_digests_and_never_capped(tmp_path):
+    """Round 1 (OpenAI): capping the count at the budget survived. 13 θ written
+    straight into the registry are 13 trials, and the deflation must see all of them.
+    A second row under the same digest is the same θ, and a row with no digest still
+    counts."""
+    wp = _wp()
+    reg = ModelRegistry(path=tmp_path / "registry.json", backend="json")
+    for i in range(13):
+        _row(wp, reg, tmp_path, i / 10, 0.25)
+    assert wp.family_trial_count(reg) == 13
+    dup = _row(wp, reg, tmp_path, 0.0, 0.25, model_id="weather_blend_dup")
+    assert (
+        dup.metrics["config_hash"]
+        == reg.get(wp.challenger_name(dup.metrics["config_hash"])).metrics["config_hash"]
+    )
+    assert wp.family_trial_count(reg) == 13
+    _row(wp, reg, tmp_path, 0.0, 0.25, model_id="weather_blend_nohash", metrics={})
+    assert wp.family_trial_count(reg) == 14
+
+
+def test_the_budget_is_spent_by_distinct_theta_not_by_rows(tmp_path, monkeypatch):
+    """11 distinct θ and a twelfth row repeating one of them leave ONE slot, not zero;
+    once 12 distinct θ exist, the next is refused."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    for i in range(11):
+        _row(wp, reg, tmp_path, i / 10, 0.75)
+    _row(wp, reg, tmp_path, 0.0, 0.75, model_id="weather_blend_dup")
+    _register(wp, t, reg, tmp_path, 1.5, 1.5)
+    assert wp.family_trial_count(reg) == 12
+    with pytest.raises(wp.BudgetExhausted):
+        _register(wp, t, reg, tmp_path, 1.4, 1.5)
+    assert wp.family_trial_count(reg) == 12
+
+
+class _TxnDB:
+    """A PG stand-in recording each statement and the transaction it ran in."""
+
+    def __init__(self) -> None:
+        self.log: list[tuple[int, str, Any]] = []
+        self.committed: list[int] = []
+        self._txn = 0
+
+    def transaction(self) -> Any:
+        import contextlib
+
+        @contextlib.contextmanager
+        def cm() -> Any:
+            self._txn += 1
+            n = self._txn
+            yield _TxnConn(self, n)
+            self.committed.append(n)
+
+        return cm()
+
+
+class _TxnConn:
+    def __init__(self, db: _TxnDB, n: int) -> None:
+        self.db, self.n = db, n
+
+    def cursor(self) -> Any:
+        return _TxnCursor(self.db, self.n)
+
+
+class _TxnCursor:
+    description = [("model_id",)]
+
+    def __init__(self, db: _TxnDB, n: int) -> None:
+        self.db, self.n = db, n
+
+    def __enter__(self) -> _TxnCursor:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        return None
+
+    def execute(self, sql: str, params: Any = None) -> None:
+        self.db.log.append((self.n, " ".join(sql.split()), params))
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return []
+
+
+def test_the_count_and_the_insert_hold_one_advisory_lock(tmp_path):
+    """Round 1 (OpenAI, DeepSeek, GLM, Kimi): the budget was checked then acted on.
+    On PG the lock, the read, the check and the upsert run in ONE transaction, on the
+    family's own key; a refusal writes nothing. (Two real writers against PG:
+    tests/integration/test_weather_family_budget_pg.py.)"""
+    from sibyl.models.registry import _advisory_key
+
+    wp = _wp()
+    db = _TxnDB()
+    reg = ModelRegistry(backend="pg", db=db)
+    entry = _row(wp, ModelRegistry(path=tmp_path / "r.json", backend="json"), tmp_path, 0.5, 0.5)
+    seen: list[list[ModelEntry]] = []
+    reg.register_counted(entry, lock_key=wp.FAMILY_TAG, admit=seen.append)
+    assert [(n, sql.split(" (")[0]) for n, sql, _ in db.log] == [
+        (1, "SELECT pg_advisory_xact_lock(%s)"),
+        (1, "SELECT * FROM model_registry ORDER BY domain, version"),
+        (1, "INSERT INTO model_registry"),
+    ]
+    assert db.log[0][2] == (_advisory_key("weather_logit_blend_v1"),)
+    assert db.log[2][2][0] == entry.model_id and seen == [[]] and db.committed == [1]
+
+    def refuse(rows: list[ModelEntry]) -> None:
+        raise wp.BudgetExhausted("full")
+
+    with pytest.raises(wp.BudgetExhausted):
+        reg.register_counted(entry, lock_key=wp.FAMILY_TAG, admit=refuse)
+    assert [sql[:6] for n, sql, _ in db.log if n == 2] == ["SELECT", "SELECT"]
+    assert db.committed == [1]
+
+
+def test_register_weather_challenger_counts_under_the_family_lock(tmp_path, monkeypatch):
+    """The one door takes the family's lock and re-counts under it."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    calls: list[str] = []
+    real = reg.register_counted
+
+    def spy(entry: ModelEntry, *, lock_key: str, admit: Any) -> None:
+        calls.append(lock_key)
+        real(entry, lock_key=lock_key, admit=admit)
+
+    monkeypatch.setattr(reg, "register_counted", spy)
+    _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    assert calls == ["weather_logit_blend_v1"]
+
+
+def _reshape(monkeypatch: pytest.MonkeyPatch, event_day: str, shape: str) -> None:
+    """Hand every scorer one event the family cannot transform, through the loader:
+    ``lone-rest`` keeps only its first cell and makes it the rest cell (no priced
+    cell); ``two-rest`` makes its first two cells rest cells."""
+    real = wf.load_weather_fitness_rows
+
+    def load(db: Any, **kw: Any) -> Any:
+        pop = real(db, **kw)
+        hit = [i for i, r in enumerate(pop.rows) if event_day in r.contract_id]
+        assert len(hit) == 3, "the three-leg event is in the population"
+        for i in hit[:2]:
+            pop.rows[i] = dataclasses.replace(pop.rows[i], is_rest=True)
+        if shape == "lone-rest":
+            pop.rows = [r for i, r in enumerate(pop.rows) if i not in hit[1:]]
+        return pop
+
+    monkeypatch.setattr(wf, "load_weather_fitness_rows", load)
+
+
+@pytest.mark.parametrize("shape", ["lone-rest", "two-rest"])
+def test_an_event_the_family_cannot_shape_fails_the_round_closed(tmp_path, monkeypatch, shape):
+    """Round 1 (GLM, Kimi). predict_event's plain ValueError escaped the scorer, and
+    the round script SKIPPED the challenger (scorer_failed), so its week was not
+    recorded and could not end a lead streak. Through the real weekly path: the
+    challenger's week is recorded FAIL-CLOSED, and the baseline's is recorded too."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    _reshape(monkeypatch, "26SEP22", shape)
+    outcomes = _round_script().score_active_challengers(
+        domain="weather",
+        tournament=t,
+        scorer=_scorer(monkeypatch, _db_of(EV_A, EV_B)),
+        as_of=AS_OF,
+        dry_run=False,
+    )
+    assert [o.skipped for o in outcomes] == [False, False], [o.skip_reason for o in outcomes]
+    (ch,) = t.rounds_for(spec.name)
+    assert ch.ic is None and ch.notes.startswith("FAIL-CLOSED predictor output: ")
+    (base,) = t.rounds_for(BASE)
+    assert base.ic is not None
+
+
+def test_a_forged_ticket_cannot_arm_a_legacy_entry(tmp_path, monkeypatch):
+    """Round 1 (DeepSeek, GLM). The lift must also CLEAR a ticket's predictor when the
+    registered spec has none: a predictor-less legacy entry plus a ticket carrying a
+    predictor, its digest and a registration time must not score as that θ."""
+    wp = _wp()
+    legacy = dataclasses.asdict(ChallengerSpec(name="wx_old", parent_model_id="weather_v2"))
+    for key in ("predictor", "predictor_digest", "registered_at"):
+        legacy.pop(key, None)
+    (tmp_path / "old.json").write_text(
+        json.dumps(
+            {
+                "challengers": {"wx_old": legacy | {"active": True}},
+                "rounds": [],
+                "last_updated": "2026-09-20T00:00:00+00:00",
+                "schema_version": 1,
+                "cumulative_trials": 1,
+            }
+        )
+    )
+    t = WeatherTournament(state_path=tmp_path / "old.json")
+    forged = wp.canonical_predictor(1.5, 1.5)
+    ticket = MagicMock()
+    ticket.ticket_id = 8
+    ticket.payload = {
+        "domain": "weather",
+        "challenger_name": "wx_old",
+        "predictor": forged,
+        "predictor_digest": wp.predictor_digest(forged),
+        "registered_at": "2026-01-01T00:00:00+00:00",
+    }
+    out = _round_script().process_ticket(
+        ticket,
+        target_domain="weather",
+        tournament=t,
+        scorer=_scorer(monkeypatch, _db_of(EV_A, EV_B)),
+        queue=MagicMock(),
+        as_of=AS_OF,
+        dry_run=False,
+    )
+    assert out.skipped is False, out.skip_reason
+    (r,) = t.rounds_for("wx_old")
+    assert r.ic is None and r.predictor_digest is None
+    assert "no predictor" in r.notes
+
+
+@pytest.mark.parametrize("axis", ["a", "b"])
+def test_negative_zero_is_zero(tmp_path, monkeypatch, axis):
+    """Round 1 (Kimi). -0.0 and 0.0 are one θ: one digest, one name, and the second
+    spelling is refused as already registered rather than spending a second slot."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    pos = {"a": 0.5, "b": 0.5} | {axis: 0.0}
+    neg = {"a": 0.5, "b": 0.5} | {axis: -0.0}
+    d = wp.predictor_digest(wp.canonical_predictor(**pos))
+    assert wp.predictor_digest(wp.canonical_predictor(**neg)) == d
+    _register(wp, t, reg, tmp_path, **pos)
+    with pytest.raises(ValueError, match="already registered"):
+        _register(wp, t, reg, tmp_path, **neg)
+    assert wp.family_trial_count(reg) == 1
+
+
+def test_the_family_constants_are_pinned_whole():
+    """Round 1 (Mistral): EPS "died" only because the perturbation test used the
+    mutant's own value. Everything the digest and the budget read, whole, as the bar
+    is pinned whole."""
+    wp = _wp()
+    Cell = wp.Cell
+    assert {
+        "FAMILY": wp.FAMILY,
+        "FAMILY_VERSION": wp.FAMILY_VERSION,
+        "FAMILY_TAG": wp.FAMILY_TAG,
+        "CHALLENGER_TAG": wp.CHALLENGER_TAG,
+        "PARENT_MODEL_ID": wp.PARENT_MODEL_ID,
+        "EPS": wp.EPS,
+        "REST_RULE": wp.REST_RULE,
+        "THETA_BOUNDS": wp.THETA_BOUNDS,
+        "C_FIXED": wp.C_FIXED,
+        "FAMILY_BUDGET": wp.FAMILY_BUDGET,
+        "NAME_PREFIX": wp.NAME_PREFIX,
+        "incumbent_epoch": wf.WEATHER_FITNESS_EPOCH_UTC,
+    } == {
+        "FAMILY": "weather_logit_blend",
+        "FAMILY_VERSION": 1,
+        "FAMILY_TAG": "weather_logit_blend_v1",
+        "CHALLENGER_TAG": "weather_challenger",
+        "PARENT_MODEL_ID": "weather_v2",
+        "EPS": 0.0001,
+        "REST_RULE": "incumbent_fixed",
+        "THETA_BOUNDS": {"a": (0.0, 1.5), "b": (0.0, 1.5)},
+        "C_FIXED": 0.0,
+        "FAMILY_BUDGET": 12,
+        "NAME_PREFIX": "weather_blend_",
+        "incumbent_epoch": datetime(2026, 9, 20, 16, 28, 15, tzinfo=UTC),
+    }
+    assert wp._PROBE_EVENTS == (
+        (Cell(0.10, 0.12, False), Cell(0.55, 0.60, False), Cell(0.35, 0.30, False)),
+        (Cell(0.05, 0.02, False), Cell(0.70, 0.81, False), Cell(0.25, None, True)),
+        (Cell(0.00005, 0.0, False), Cell(0.99995, 1.0, False)),
+    )
+    assert wp._PROBE_GRID == ((1.0, 0.0), (0.0, 1.0), (0.5, 0.5), (1.5, 1.5), (0.0, 0.0))
+
+
+def test_a_resumed_registration_restores_a_missing_params_json(tmp_path, monkeypatch):
+    """Round 1 (Kimi, LOW). A crash between the registry row and params.json left the
+    row without its artifact, and nothing ever wrote it. The next registration of the
+    θ (a new state epoch) writes it exactly as the first would have."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    params = tmp_path / "models" / spec.name / "params.json"
+    first = params.read_text()
+    params.unlink()
+    # A day later, so a rewrite stamped "now" instead of the row's own time is caught.
+    _, t2, _ = _setup(
+        tmp_path, monkeypatch, at=REG + timedelta(days=1), state="epoch2.json", registry=reg
+    )
+    _register(wp, t2, reg, tmp_path, 0.5, 0.5)
+    assert params.read_text() == first
+
+
+def test_a_resume_refuses_an_artifact_naming_another_theta(tmp_path, monkeypatch):
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    params = tmp_path / "models" / spec.name / "params.json"
+    params.write_text(json.dumps({"predictor_digest": "0" * 64}))
+    _, t2, _ = _setup(tmp_path, monkeypatch, state="epoch2.json", registry=reg)
+    with pytest.raises(ValueError, match="names digest"):
+        _register(wp, t2, reg, tmp_path, 0.5, 0.5)
+    assert spec.name not in t2.state.challengers

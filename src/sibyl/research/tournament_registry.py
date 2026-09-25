@@ -305,7 +305,7 @@ def _weather_venue_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
     of the same cohort (:func:`~sibyl.research.weather_fitness.
     score_round_for_weather_challenger`). The predictor, its digest and its
     registration time come from the payload, which the round script builds from the
-    REGISTERED spec: ``score_active_challengers`` uses ``asdict(spec)``, and the ticket
+    REGISTERED spec: ``score_active_challengers`` uses ``spec_record(spec)``, and the ticket
     path lifts these three from the spec unconditionally.
 
     Any other entry, a roster written before PR-4, returns ``ic=None`` and reads
