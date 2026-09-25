@@ -679,15 +679,18 @@ def score_round_for_weather_challenger(
     registered = _parse_utc(registered_at)
     if registered is None:
         return _unscored(f"FAIL-CLOSED no registration time: registered_at={registered_at!r}")
+    # ONE read (RSI PR-4 r3). Any failure to build or read the registry, a driver
+    # error such as psycopg2's OperationalError (not an OSError) included, is
+    # "unreadable": no evidence, and never the round's crash. Only a readable
+    # registry without the row is "unregistered". KeyboardInterrupt and SystemExit
+    # are not Exceptions and propagate.
     try:
-        registry = wp.scoring_registry()
-        registry.list_all(domain="weather")  # unreadable is not the same as unregistered
+        rows = wp._family_rows(wp.scoring_registry())
     except Exception as exc:  # noqa: BLE001 — an unreadable registry is no evidence either
         return _unscored(f"FAIL-CLOSED registry unreadable: {type(exc).__name__}: {exc}")
-    try:
-        wp.require_family_row(registry, challenger_name, digest)
-    except ValueError as exc:
-        return _unscored(f"UNREGISTERED (not scored): {exc}")
+    problem = wp.family_row_problem(rows, challenger_name, digest)
+    if problem is not None:
+        return _unscored(f"UNREGISTERED (not scored): {problem}")
 
     loaded = _round_population(as_of, window_days, db)
     if isinstance(loaded, str):

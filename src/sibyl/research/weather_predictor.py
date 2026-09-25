@@ -527,10 +527,20 @@ def require_family_row(registry: ModelRegistry | None, name: str, digest: str) -
             "weather_predictor.register_weather_challenger, which writes its registry row "
             "first; register_challenger was given no registry to check"
         )
-    row = _family_rows(registry).get(name)
+    problem = family_row_problem(_family_rows(registry), name, digest)
+    if problem is not None:
+        raise ValueError(problem)
+
+
+def family_row_problem(rows: dict[str, ModelEntry], name: str, digest: str) -> str | None:
+    """Why the family's already-fetched ``rows`` hold no row for ``name`` with
+    ``digest``, or None. It reads nothing, so a caller that must tell an unreadable
+    registry from a missing row fetches once and checks here (RSI PR-4 r3)."""
+    row = rows.get(name)
     if row is None or (row.metrics or {}).get("config_hash") != digest:
-        raise ValueError(
+        return (
             f"{name!r} has no {FAMILY_TAG} registry row for digest {digest[:16]}: it would "
             "escape the family's budget and trial count; register it with "
             "register_weather_challenger"
         )
+    return None

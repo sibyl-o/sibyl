@@ -130,6 +130,7 @@ def test_a_row_taken_after_the_check_is_refused_not_overwritten(pgdb: Any, tmp_p
     reg = ModelRegistry(backend="pg", db=db)
     entry = _entry(wp, tmp_path / "models", 0.5, 0.5)
     written.append(entry.model_id)
+    assert reg.get(entry.model_id) is None, "the id is free before the check"
     foreign = dataclasses.replace(entry, tags=[], description="foreign")
 
     def admit_then_someone_writes(rows: list[Any]) -> None:

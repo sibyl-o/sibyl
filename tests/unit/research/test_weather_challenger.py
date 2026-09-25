@@ -1548,20 +1548,116 @@ def test_an_unregistered_roster_entry_is_not_scored(tmp_path, monkeypatch, has_r
     assert base.ic is not None
 
 
-def test_an_unreadable_registry_scores_nothing(tmp_path, monkeypatch):
+def _psycopg2_outage() -> Exception:
+    import psycopg2
+
+    return psycopg2.OperationalError("server closed the connection unexpectedly")
+
+
+@pytest.mark.parametrize("where", ["build", "read"])
+@pytest.mark.parametrize(
+    "exc",
+    [
+        lambda: OSError("registry down"),
+        lambda: RuntimeError("registry down"),
+        lambda: ValueError("Expecting value: line 1 column 1 (char 0)"),
+        _psycopg2_outage,
+    ],
+    ids=["OSError", "RuntimeError", "read-time-ValueError", "psycopg2-OperationalError"],
+)
+def test_an_unreadable_registry_scores_nothing(tmp_path, monkeypatch, where, exc):
     """Unreadable is not unregistered, and it is no evidence either: FAIL-CLOSED, and no
-    ledger row is read."""
+    ledger row is read. Whether the registry fails to BUILD or builds and fails to
+    READ (RSI PR-4 r3: the second read escaped the catch), and whatever it raises: a
+    PG outage is psycopg2's OperationalError, which is not an OSError, and a corrupt
+    JSON registry raises a ValueError that must not read as "unregistered". Through
+    the weekly path the week is recorded unscored and the baseline is scored."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    err = exc()
+
+    def fail(*a: Any, **kw: Any) -> Any:
+        raise err
+
+    if where == "build":
+        monkeypatch.setattr(wp, "scoring_registry", fail)
+    else:
+        monkeypatch.setattr(reg, "list_all", fail)
+    db = _db_of(EV_A, EV_B)
+    scorer = _scorer(monkeypatch, db)
+    r = scorer(_payload(t, spec.name), AS_OF)
+    assert r.ic is None and db.calls == []
+    assert r.notes == f"FAIL-CLOSED registry unreadable: {type(err).__name__}: {err}"
+    outcomes = _round_script().score_active_challengers(
+        domain="weather", tournament=t, scorer=scorer, as_of=AS_OF, dry_run=False
+    )
+    assert [o.skipped for o in outcomes] == [False, False]
+    (ch,) = t.rounds_for(spec.name)
+    assert ch.ic is None and ch.notes == r.notes
+    (base,) = t.rounds_for(BASE)
+    assert base.ic is not None
+
+
+@pytest.mark.parametrize(
+    "second",
+    [lambda: OSError("registry went away"), lambda: ValueError("corrupt on re-read")],
+    ids=["then-OSError", "then-ValueError"],
+)
+def test_the_registry_is_read_once(tmp_path, monkeypatch, second):
+    """RSI PR-4 r3 read the registry TWICE: a probe inside the catch, then the row
+    check's own read outside it. A backend that answers the first read and fails the
+    second crashed the challenger's week (an OSError escaped) or mislabelled it
+    UNREGISTERED (a ValueError). One read now decides it: this registered challenger
+    is scored, and the backend was asked once."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    real = reg.list_all
+    calls: list[int] = []
+
+    def answers_once(*a: Any, **kw: Any) -> Any:
+        calls.append(1)
+        if len(calls) > 1:
+            raise second()
+        return real(*a, **kw)
+
+    monkeypatch.setattr(reg, "list_all", answers_once)
+    r = _scorer(monkeypatch, _db_of(EV_A, EV_B))(_payload(t, spec.name), AS_OF)
+    assert r.ic is not None, r.notes
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("where", ["build", "read"])
+def test_an_interrupt_is_never_swallowed_as_unreadable(tmp_path, monkeypatch, where):
+    """The catch is Exception, not BaseException: an operator's Ctrl-C stops the round."""
     wp, t, reg = _setup(tmp_path, monkeypatch)
     spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
 
-    def down() -> ModelRegistry:
-        raise OSError("registry down")
+    def interrupt(*a: Any, **kw: Any) -> Any:
+        raise KeyboardInterrupt
 
-    monkeypatch.setattr(wp, "scoring_registry", down)
-    db = _db_of(EV_A, EV_B)
-    r = _scorer(monkeypatch, db)(_payload(t, spec.name), AS_OF)
-    assert r.ic is None and db.calls == []
-    assert r.notes == "FAIL-CLOSED registry unreadable: OSError: registry down"
+    if where == "build":
+        monkeypatch.setattr(wp, "scoring_registry", interrupt)
+    else:
+        monkeypatch.setattr(reg, "list_all", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        _scorer(monkeypatch, _db_of(EV_A, EV_B))(_payload(t, spec.name), AS_OF)
+
+
+def test_the_scoring_registry_follows_the_process_environment(tmp_path, monkeypatch):
+    """The hook itself, unpatched (RSI PR-4 r3: every other test replaces it). JSON: the
+    registry in the weekly unit's cwd. PG: the backend is PG, built lazily, and no
+    connection is made here."""
+    wp = _wp()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    on_disk = ModelRegistry(path=tmp_path / "models" / "registry.json", backend="json")
+    row = _row(wp, on_disk, tmp_path, 0.5, 0.5)
+    got = wp.scoring_registry()
+    assert got._backend == "json"
+    assert [e.model_id for e in got.list_all()] == [row.model_id]
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "pg")
+    pg = wp.scoring_registry()
+    assert pg._backend == "pg" and pg._db is None
 
 
 @pytest.mark.parametrize(
