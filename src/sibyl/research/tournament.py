@@ -2750,6 +2750,40 @@ def _latch_override_message(name: str) -> str:
     )
 
 
+#: The weather hooks that ARE the registered bar's guards. A subclass may not resolve any
+#: of them to anything but WeatherTournament's own, checked at class creation AND at
+#: construction (panel #2331 r5: a mixin could replace `_refuse_off_bar` itself).
+#:
+#: THREAT MODEL, stated once so the next reviewer can judge the boundary rather than find
+#: its next layer: these checks defend against a subclass or mixin that overrides a hook,
+#: sets a threshold, or skips the class hook — accidental or not. They do NOT, and cannot
+#: in Python, stop a class that deliberately replaces WeatherTournament.__init__ AND skips
+#: the class hook, or that replaces the BASE orchestration (auto_promote_eligible,
+#: _record_verdicts); nor post-creation reassignment. Those are deliberate tampering; the
+#: controls for them are review and the override-inventory test, not this module.
+_PROTECTED_HOOKS = (
+    "is_auto_promotable",
+    "_refuse_off_bar",
+    "_is_promotion_eligible",
+    "_outcome_for",
+    "_verdict_bar",
+    "_verdict_key",
+)
+
+
+def _refuse_hook_overrides(cls: type) -> None:
+    """Raise ``TypeError`` if ``cls`` resolves a protected hook to anything but
+    WeatherTournament's own (MRO-resolved, so a mixin ahead of it counts)."""
+    for hook in _PROTECTED_HOOKS:
+        if getattr(cls, hook) is not getattr(WeatherTournament, hook):
+            if hook == "is_auto_promotable":
+                raise TypeError(_latch_override_message(cls.__name__))
+            raise TypeError(
+                f"{cls.__name__} may not override {hook}: it is one of the weather "
+                "promotion bar's guards, final until RSI PR-3b"
+            )
+
+
 class WeatherTournament(Tournament):
     """Weather-specific tournament — Brier-skill against the VENUE's verdict.
 
@@ -2821,8 +2855,7 @@ class WeatherTournament(Tournament):
         # latch check at construction, which no class-creation path can skip. NOT
         # covered, and not claimed: reassigning the method on a class after instances
         # exist — deliberate monkeypatching.
-        if cls.is_auto_promotable is not WeatherTournament.is_auto_promotable:
-            raise TypeError(_latch_override_message(cls.__name__))
+        _refuse_hook_overrides(cls)  # every guard, not only the latch (see _PROTECTED_HOOKS)
         if "__init_subclass__" in cls.__dict__:
             raise TypeError(
                 f"{cls.__name__} may not define __init_subclass__: it could switch off the "
@@ -2856,10 +2889,9 @@ class WeatherTournament(Tournament):
         # No threshold kwargs: a caller that could pass one could run weather on an
         # unregistered bar. Both constructions in the tree when this landed
         # (`WeatherTournament()` and the registry factory) passed none.
-        # The latch check again, at construction: a mixin whose own __init_subclass__
-        # skips super() can keep the class-creation check from running (panel #2331 r3).
-        if type(self).is_auto_promotable is not WeatherTournament.is_auto_promotable:
-            raise TypeError(_latch_override_message(type(self).__name__))
+        # Every guard again, at construction: a mixin whose own __init_subclass__ skips
+        # super() can keep the class-creation check from running (panel #2331 r3, r5).
+        _refuse_hook_overrides(type(self))
         bar = self.PROMOTION_BAR
         super().__init__(
             domain="weather",
@@ -2872,7 +2904,7 @@ class WeatherTournament(Tournament):
         # And every threshold in force, at construction: a class whose thresholds did
         # not come from its bar — a hook-skipping mixin that also sets AUTO_PROMOTE_*,
         # say (panel #2331 r4) — is refused here, not first at the gate.
-        self._refuse_off_bar()
+        WeatherTournament._refuse_off_bar(self)
 
     def _refuse_off_bar(self, **passed: float | int | None) -> None:
         """Raise ``ValueError`` if any threshold in force differs from the bar.
@@ -2927,7 +2959,8 @@ class WeatherTournament(Tournament):
         itself rather than on its reason code, so a future base-class pass path
         cannot slip past under a different label.
         """
-        self._refuse_off_bar(
+        WeatherTournament._refuse_off_bar(
+            self,
             dsr_floor=dsr_floor,
             streak_required=streak_required,
             ic_delta_required=ic_delta_required,
@@ -2953,7 +2986,7 @@ class WeatherTournament(Tournament):
         # gate about the DSR floor (the base soft flag reads 0.5) — and that a
         # drifted instance is refused here too, not only at the strict gate: the
         # leaderboard reads the same thresholds.
-        self._refuse_off_bar()
+        WeatherTournament._refuse_off_bar(self)
         return (
             super()._is_promotion_eligible(
                 mean_ic=mean_ic, consecutive=consecutive, deflated_sharpe=deflated_sharpe

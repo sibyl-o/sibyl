@@ -408,6 +408,45 @@ def test_a_hook_skipping_mixin_cannot_carry_a_threshold_past_construction(tmp_pa
         _Bad(state_path=tmp_path / "s.json")
 
 
+@pytest.mark.parametrize(
+    "hook",
+    ["_refuse_off_bar", "_is_promotion_eligible", "_outcome_for", "_verdict_bar", "_verdict_key"],
+)
+def test_no_protected_hook_may_be_overridden(hook):
+    """Panel #2331 r5: every hook that IS one of the bar's guards is final, not only the
+    latch — a subclass replacing `_refuse_off_bar` would switch off the drift refusal."""
+    replacement = (
+        staticmethod(lambda *a, **k: None)
+        if hook == "_outcome_for"
+        else (lambda self, *a, **k: None)
+    )
+    with pytest.raises(TypeError) as over:
+        type("_Over", (WeatherTournament,), {hook: replacement})
+    assert str(over.value) == (
+        f"_Over may not override {hook}: it is one of the weather promotion bar's guards, "
+        "final until RSI PR-3b"
+    )
+
+
+def test_a_hook_skipping_mixin_cannot_replace_the_drift_refusal(tmp_path):
+    """Panel #2331 r5 (OpenAI, GLM, Kimi repro): a mixin whose __init_subclass__ skips
+    super() AND that replaces `_refuse_off_bar` would carry a threshold past every check
+    that dispatches virtually. Construction resolves every protected hook and refuses."""
+
+    class _Skip:
+        def __init_subclass__(cls, **kwargs):
+            pass
+
+        def _refuse_off_bar(self, **passed):
+            return None
+
+    class _Evil(_Skip, WeatherTournament):
+        AUTO_PROMOTE_STREAK_REQUIRED = 2
+
+    with pytest.raises(TypeError, match="may not override _refuse_off_bar"):
+        _Evil(state_path=tmp_path / "s.json")
+
+
 def test_class_keywords_still_reach_the_base_hook():
     """The hook forwards class keywords, so an unexpected one fails loudly (object's
     __init_subclass__ rejects it) instead of being swallowed."""
