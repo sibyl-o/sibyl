@@ -145,8 +145,9 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   closes the RESEARCH loop end-to-end — per ADR-021 (2026-06-28) this is a
   research-generation + challenger-evaluation system that earns $0 by construction
   (actuation + measurement halves incomplete), not a value-producing flywheel.
-  Online-learning flywheel completed 2026-05-09 for paper-mode
-  prediction markets: NHL/economics/KXFEDDECISION settlers wired in factory.py, daily
+  The 2026-05-09 'flywheel completion' session wired the paper-mode settlement path
+  for prediction markets (plumbing, not a completed learning loop; per ADR-021 the
+  actuation + measurement halves remain incomplete): NHL/economics/KXFEDDECISION settlers wired in factory.py, daily
   kill-switch auto-recovery (00:05 UTC), SettlementEvent.domain fallback via DomainRegistry,
   FRED MACRO_SERIES expanded with 11 release indicators, ETF OHLCV ingest wired (16
   ETFs daily 06:30 UTC), MLB ingest timer wired (07:30 UTC). Entry: src/sibyl/cli/,

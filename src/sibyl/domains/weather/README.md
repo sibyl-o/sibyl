@@ -49,7 +49,7 @@ GFS has systematic per-city, per-season biases that raw market prices do not ful
 | `KXRAIN-{YY}{MON}{DD}-{CITY}-R{INCHES}` | precipitation | `KXRAIN-26JAN15-CHI-R1` |
 | `KXWIND-{YY}{MON}{DD}-{CITY}-W{MPH}` | wind_speed | `KXWIND-26JAN15-CHI-W25` |
 
-**The `T`/`B` letter is a rung LABEL, not a direction (#2289).** From Kalshi's `rules_primary`, 2026-09-18: `KXHIGHCHI-26SEP18-T77` is `greater` 77, `…-T70` is `less` 70, and `…-B76.5` is the INTERVAL [76, 77]. The ticker reading agreed with the venue 47.9% of the time, and the venue geometry 85.3%. Geometry therefore comes only from `parse_from_market(market)` (`strike_type`/`floor_strike`/`cap_strike`). `parse()` is kept for city/date/type, and its direction is a heuristic. Every parse carries `extra["geometry_source"]` = `"venue"` or `"ticker_heuristic"`. `resolve_from_geometry` applies the venue's comparisons verbatim (`greater`/`less` strict, `between` inclusive) and returns None when undecidable, never False.
+**The `T`/`B` letter is a rung LABEL, not a direction (#2289).** From Kalshi's `rules_primary`, 2026-09-18: `KXHIGHCHI-26SEP18-T77` is `greater` 77, `…-T70` is `less` 70, and `…-B76.5` is the INTERVAL [76, 77]. Measured 2026-09-18 on 1,219 settled contracts carrying both the venue's determination and our observed high: the ticker-letter reading agreed with the venue's verdict about 48% of the time (`parser.py` says 47.9%, `docs/VENUE_FACTS.md` 48.0%), the venue geometry 85.3% (99.3% more than 2°F from a flip point). No checked-in query reproduces these figures. Geometry therefore comes only from `parse_from_market(market)` (`strike_type`/`floor_strike`/`cap_strike`). `parse()` is kept for city/date/type, and its direction is a heuristic. Every parse carries `extra["geometry_source"]` = `"venue"` or `"ticker_heuristic"`. `resolve_from_geometry` applies the venue's comparisons verbatim (`greater`/`less` strict, `between` inclusive) and returns None when undecidable, never False.
 
 ## Supported Cities (15)
 
@@ -125,7 +125,7 @@ Base: 0.4 * signal_strength + 0.3 * precision + 0.3 * observation_factor
 
 PAVA (Pool Adjacent Violators Algorithm) keeps the SURVIVAL ladder S(t) = P(high > t) monotone. It pools once per (event, snapshot) over the event's CUT points, read from `ladder_cache`. A temperature contract's probability is its **cell mass** in the venue's integer partition, not S(t) (#2289):
 - `less 70` → P = 1 − S(69.5); `[70, 71]` → S(69.5) − S(71.5); `greater 77` → S(77.5) (`parser.cell_cut_points` / `event_cut_points`)
-- The cells telescope to 1 for any monotone S. Before the fix, the six cells of one event summed to a median of 3.459 on the production ledger.
+- The cells telescope to 1 for any monotone S. Before the fix, the per-event cell sums on the production ledger had a median of 3.459 (min 1.602, max 4.600) across the 315 settled `weather_v2` events, and none was within 0.02 of 1. Measured 2026-09-18 (see the comment in `monitoring/weather_crps.py`); no checked-in query reproduces it.
 - Without the event's ladder the contract's cell cannot be placed, and `predict_full` refuses with `cell_unplaceable` rather than emitting S(t).
 
 ## Staleness Detection

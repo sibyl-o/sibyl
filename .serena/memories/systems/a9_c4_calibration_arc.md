@@ -1,6 +1,6 @@
-# A9/C4 calibration arc — registration to four refused launches (2026-09-02 → 09-07)
+# A9/C4 calibration arc — registration to three refused launches (2026-09-02 → 09-07)
 
-**Status: the study has NEVER STARTED.** Four launch attempts, four refusals, every one by the instrument's own §6 preconditions and every one correct. Attempt numbers below are the manifest's (`gmk:data/research/rsi_a9_c4/manifest.json`).
+**Status: the study has NEVER STARTED.** Four manifest attempts: three refusals (attempts 1, 3, 4), every one by the instrument's own §6 preconditions and every one correct, plus the W=1 identity-baseline recording (attempt 2, exit 4 as designed, not a refusal). Attempt numbers below are the manifest's (`gmk:data/research/rsi_a9_c4/manifest.json`).
 
 **Operative registration:** `docs/preregistration/2026-09-02-a9-composition-tolerance-calibration.md` (#2093, τ = §3.1 one-sided 90% bound on family-wise d_max). A PARALLEL operator signing of the same amendment slot (#2087, τ = nearest-rank p95, from a second session 4min31s later — neither could see the other) was adjudicated 09-05: "#2093 stands, supersede #2087" → PR #2103 (SUPERSEDED header + forward-only note; both signatures preserved as real operator acts).
 

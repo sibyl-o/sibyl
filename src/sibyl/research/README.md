@@ -46,6 +46,8 @@ file-backed RAG index over Sibyl's decision history.
 - The auto-promotion thresholds live IN `tournament.py`: the `Tournament.AUTO_PROMOTE_*`
   class constants (IC delta 0.02, streak 4, DSR floor 0.6), read by `is_auto_promotable`
   / `auto_promote_eligible`. `WeatherTournament` takes the same three from its
-  pre-registered `PromotionBar` and latches every promotion. The strict gates promote
-  into `shadow_production` without operator approval; shadow → live still needs the
-  human `/promote_from_shadow` sign-off.
+  pre-registered `PromotionBar` and refuses every strict-gate pass with
+  `PAIRED_GATE_ABSENT` until RSI PR-3b's paired gate lands. In every other domain,
+  `auto_promote_eligible` promotes a challenger that clears the strict gates into
+  `shadow_production` without operator approval. Shadow → live still needs the human
+  `/promote_from_shadow` sign-off.
