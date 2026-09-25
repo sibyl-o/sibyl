@@ -145,8 +145,10 @@ def record_shadow_ic_series(
     test seams (defaults: the real tournament scorer / equities persist).
     """
     if domain != "equities":
-        # The live gate is equities-only (live_confirmation.LIVE_GATE_DOMAINS); other
-        # domains have no cross-sectional rank-IC series to accrue here.
+        # This logger feeds the EQUITIES live gate only: the rank-IC series it accrues
+        # is cross-sectional. The other live-gated domains (crypto and the binary-
+        # ledger domains, live_confirmation.LIVE_GATE_DOMAINS) are paired from their
+        # own ledgers, not from here.
         return ShadowICLogSummary(None, None, reason="non_equities_domain")
 
     if _score_fn is None:

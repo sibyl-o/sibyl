@@ -22,11 +22,13 @@ def _consult_live_verdict(
     """Best-effort Layer-1 live verdict for the domain's shadow challenger.
 
     Restricted to domains the live gate actually MEASURES
-    (:data:`~sibyl.autopilot.live_confirmation.LIVE_GATE_DOMAINS` — equities today;
-    expands as PR-B's per-domain matchers ship). For deferred domains there is no
-    live verdict to override, so we return ``None`` and the existing soak-gate +
-    ``--force`` governs unchanged. Fail-soft: any error (no DB, JSON backend) →
-    ``None`` (no override enforced, behaviour byte-identical to pre-PR-D).
+    (:data:`~sibyl.autopilot.live_confirmation.LIVE_GATE_DOMAINS` — equities, crypto
+    and the binary-ledger domains mlb/nfl/nhl/economics). For any other domain there
+    is no live verdict to override, so we return ``None`` and the existing soak-gate +
+    ``--force`` governs unchanged: this is the OPERATOR sign-off path, so a human is
+    the gate there (the automatic canary, by contrast, HOLDS such a domain under
+    ``mandatory``). Fail-soft: any error (no DB, JSON backend) → ``None`` (no
+    override enforced, behaviour byte-identical to pre-PR-D).
     """
     from sibyl.autopilot.live_confirmation import LIVE_GATE_DOMAINS
 
