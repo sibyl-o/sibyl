@@ -904,6 +904,28 @@ def test_an_impossible_quote_is_left_out_of_the_market_figure(bid, ask):
 
 
 @pytest.mark.parametrize(
+    ("bid", "ask", "mid"),
+    [(45, 55, 0.5), (0, 0, 0.0), (100, 100, 1.0), (19, 21, 0.2), (37, 38, 0.375)],
+    ids=["even", "floor", "ceiling", "tenth", "half-cent"],
+)
+def test_the_yes_mid_is_exact(bid, ask, mid):
+    """EXACT, with no tolerance: `(bid + ask) / 200` on the half-cent grid.
+    `(b + a) / 200.0 + 1e-6` passed every test before this one (#2334 r3, DeepSeek),
+    and PR-3a's rest-cell residual is taken on that grid, so the mid must BE the grid
+    value. Compared with ==, never approx."""
+    assert wf._yes_mid(bid, ask) == mid
+
+
+@pytest.mark.parametrize(
+    ("bid", "ask"),
+    [(55, 45), (-1, 10), (10, 101), (None, 50), (50, None)],
+    ids=["crossed", "negative", "over-100", "no-bid", "no-ask"],
+)
+def test_an_invalid_quote_has_no_mid(bid, ask):
+    assert wf._yes_mid(bid, ask) is None
+
+
+@pytest.mark.parametrize(
     ("spec", "scored"),
     [
         ({"challenger_name": "weather_v2_baseline"}, True),
