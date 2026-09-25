@@ -361,7 +361,7 @@ class TestNonEquityDomainsAreUnaffected:
 
     @pytest.mark.parametrize(
         "cls,expected",
-        [(CryptoTournament, 0.75), (NFLTournament, 0.636), (WeatherTournament, 0.80)],
+        [(CryptoTournament, 0.75), (NFLTournament, 0.636)],
     )
     def test_binary_domain_bars_are_unchanged(self, cls, expected: float) -> None:
         t = cls()
@@ -371,3 +371,11 @@ class TestNonEquityDomainsAreUnaffected:
             "their 1-Brier constants sit far above live skill; pruning against "
             "them would over-deactivate"
         )
+
+    def test_weather_has_no_static_fallback_bar(self, tmp_path: Path) -> None:
+        """weather-venue-bar-v1 dropped the 0.80 fallback: it was minted under the
+        retired jsonl labels. Before the baseline scores there is NO bar, not a guess."""
+        t = WeatherTournament(state_path=tmp_path / "weather_state.json")
+        assert t.baseline_ic is None
+        assert t._baseline_reference_ic() is None
+        assert t.STATIC_BASELINE_RELIABLE is False

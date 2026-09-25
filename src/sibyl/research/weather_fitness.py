@@ -89,9 +89,12 @@ WHAT THIS IS NOT, yet:
   to produce others (RSI PR-4). The weather scorer adapter
   (``tournament_registry._weather_venue_scorer``) therefore returns ``ic=None`` for
   every roster entry that is not the baseline, rather than the incumbent's number
-  under a challenger's name — which is not inert: at ``ic`` 0.8027 (production,
-  2026-09-24 20:23Z) the incumbent sits above WeatherTournament's 0.80 fallback bar.
-  The notes of a scored round say ``scored=weather_baseline``.
+  under a challenger's name, which would be a measurement of a model that never ran.
+  (WeatherTournament has had no static fallback bar since weather-venue-bar-v1; the
+  retired 0.80 one sat below the incumbent's ``ic`` 0.8027 — production, 2026-09-24
+  20:23Z — but within the 0.003 lead margin of the time, so nothing "led" it.) The
+  unscored challenger is archived INSUFFICIENT, not FAIL. The notes of a scored
+  round say ``scored=weather_baseline``.
 * **Not finality-gated.** :func:`venue_verdicts` takes a usable verdict whatever the
   market's status; 18 weather tickers' only usable capture is ``determined``, never
   ``finalized`` (gmk, 2026-09-24 19:02Z), because nothing re-captures a market that

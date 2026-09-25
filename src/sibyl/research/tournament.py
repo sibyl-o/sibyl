@@ -187,6 +187,65 @@ def _validate_domain_token(domain: str) -> str:
 WEATHER_VENUE_STATE_PATH = Path("data/research/tournament_state_weather_venue_v1.json")
 
 
+@dataclass(frozen=True)
+class PromotionBar:
+    """One pre-registered promotion bar (RSI PR-2): every threshold a domain's gates
+    read, as ONE committed, versioned value.
+
+    Forward-only. A changed field is a NEW version, never an edit in place: verdicts
+    already archived under a version were judged against exactly these fields, and
+    ``digest()`` — archived on every verdict and folded into its idempotency key — is
+    what lets a reader tell two versions apart after the fact. The text fields are
+    part of the identity on purpose: what the bar claims (``edge_claim``), what it
+    may anchor (``anchor``) and what it still lacks (``paired_gate``) are as much the
+    registration as the numbers.
+    """
+
+    version: str
+    ic_delta: float
+    streak_required: int
+    dsr_floor: float
+    min_pred_std: float
+    fallback_baseline_ic: float | None
+    basis: str
+    edge_claim: str
+    anchor: str
+    paired_gate: str
+
+    def digest(self) -> str:
+        """First 16 hex of sha256 over the sorted-key JSON of EVERY field."""
+        payload = json.dumps(asdict(self), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+#: weather-venue-bar-v1. ONE delta feeds the lead streak, the soft human-review flag
+#: and the strict auto-promotion gate. Until this bar the streak and the soft flag
+#: read the class's 0.003 while the strict gate read the base 0.02, so a challenger
+#: could hold a four-round "lead" and the soft flag while the strict gate rejected
+#: it at ``mean_ic_below_bar``. 0.02 is the value the strict gate already applied,
+#: so the strict gate does not move and the streak and soft flag can only tighten
+#: (ic > bar+0.02 implies ic > bar+0.003). No static fallback: the old 0.80 came
+#: from the retired jsonl label regime, and with no scored baseline round there is
+#: no bar at all (``NO_BASELINE_BAR``, archived INSUFFICIENT).
+WEATHER_PROMOTION_BAR = PromotionBar(
+    version="weather-venue-bar-v1",
+    ic_delta=0.02,
+    streak_required=4,
+    dsr_floor=0.6,
+    min_pred_std=0.05,
+    fallback_baseline_ic=None,
+    basis=(
+        "ic = 1 - leg Brier vs venue verdict; bar = mean ic of the single venue-scored baseline"
+    ),
+    edge_claim="beats_incumbent_only: not evidence of edge over the venue",
+    anchor=(
+        "not M4-countable: ADR-026 'The four preconditions (R1-R4)' voids it until weather "
+        "R2 PASS; R2 is measured by docs/adr/026-r2-weather.sql (scorecard row: #2318)"
+    ),
+    paired_gate="absent: shadow promotion refused until RSI PR-3b",
+)
+
+
 def default_state_path(domain: str) -> Path:
     """Per-domain default state file. Equities keeps its legacy path; weather
     starts a fresh epoch (see :data:`WEATHER_VENUE_STATE_PATH`)."""
@@ -246,6 +305,10 @@ class ReasonCode(StrEnum):
     INCUMBENT_SELF_PROMOTION = "incumbent_self_promotion"
     ALREADY_SHADOW = "already_shadow"
     STRICT_GATES_PASS = "strict_gates_pass"
+    #: Every strict gate passed, and promotion is REFUSED anyway because the gate
+    #: that makes a pass meaningful does not exist yet (weather: the paired,
+    #: event-level gate of RSI PR-3b). Archived INSUFFICIENT, never PASS or FAIL.
+    PAIRED_GATE_ABSENT = "paired_gate_absent"
     BACKTEST_GATE_HOLD = "backtest_gate_hold"
     BACKTEST_GATE_PASS = "backtest_gate_pass"
     BACKTEST_GATE_ERROR = "backtest_gate_error"
@@ -765,11 +828,11 @@ class Tournament:
         # baseline challenger; absent that, fall back to the static baseline_ic
         # ONLY where it is a real IC threshold (equities v7 = 0.139,
         # STATIC_BASELINE_RELIABLE=True). The binary-domain subclasses store an
-        # aspirational ``1−Brier`` constant (crypto 0.75 / weather 0.80 /
-        # economics 0.65) that sits far above live skill (~0.51), so pruning
-        # against it would wrongly deactivate near-baseline challengers — and
-        # prune is wired into the generic weekly round runner for ALL domains
-        # (re-audit 2026-06-10). No measured baseline + unreliable static bar →
+        # aspirational ``1−Brier`` constant (crypto 0.75 / economics 0.65; weather
+        # has none since weather-venue-bar-v1) that sits far above live skill
+        # (~0.51), so pruning against it would wrongly deactivate near-baseline
+        # challengers — and prune is wired into the generic weekly round runner
+        # for ALL domains (re-audit 2026-06-10). No measured baseline + unreliable static bar →
         # no auto-prune; the max_active cap + manual prune still bound the board.
         if self._measured_baseline_ic() is None and not self.STATIC_BASELINE_RELIABLE:
             logger.info(
@@ -1699,12 +1762,7 @@ class Tournament:
                             "streak": getattr(entry, "streak", None),
                             "n_rounds": getattr(entry, "n_rounds", None),
                         },
-                        bar={
-                            "dsr_floor": self.AUTO_PROMOTE_DSR_FLOOR,
-                            "streak_required": self.AUTO_PROMOTE_STREAK_REQUIRED,
-                            "ic_delta_required": self.AUTO_PROMOTE_IC_DELTA_REQUIRED,
-                            "baseline_ic": self._baseline_reference_ic(),
-                        },
+                        bar=self._verdict_bar(),
                         n_observations=getattr(entry, "n_observations", None),
                         regime=regime,
                         idempotency_key=key,
@@ -1860,6 +1918,21 @@ class Tournament:
             if text == prefix or text.startswith(prefix + ":"):
                 return prefix
         return cls._NUMERIC_RUN.sub("#", text)
+
+    def _verdict_bar(self) -> dict[str, Any]:
+        """The ``bar`` JSON archived with each verdict.
+
+        Extracted verbatim from ``_record_verdicts`` so a domain with a registered
+        bar (:class:`WeatherTournament`) can name its version beside these four
+        keys. Every other domain archives exactly this dict; an override may only
+        ADD keys, never change these.
+        """
+        return {
+            "dsr_floor": self.AUTO_PROMOTE_DSR_FLOOR,
+            "streak_required": self.AUTO_PROMOTE_STREAK_REQUIRED,
+            "ic_delta_required": self.AUTO_PROMOTE_IC_DELTA_REQUIRED,
+            "baseline_ic": self._baseline_reference_ic(),
+        }
 
     def _verdict_key(
         self, decision: AutoPromoteDecision, entry: Any, spec: dict[str, Any], stage: str
@@ -2665,39 +2738,205 @@ class WeatherTournament(Tournament):
     not the jsonl scorer the other binary domains use: the jsonl's weather labels are
     our own settler's, and 797 of 1,752 of them disagree with Kalshi (2026-09-24).
 
-    The static ``baseline_ic=0.80`` is only the fallback bar before the baseline
-    challenger has scored, and it is a number from the RETIRED label regime (the
-    jsonl), not a venue-scored one. It is not a safe margin either: the venue-scored
-    incumbent measured ``ic`` 0.773 under round 2's rule (Brier 0.2272; gmk, read-only,
-    2026-09-24 19:16Z, 11 events) and 0.8027 once unpriced legs are scored as the rest
-    of the ladder (Brier 0.1973, 20:23Z) — ABOVE the fallback. What
-    keeps a challenger from "leading" it on the incumbent's own predictions is that the
-    weather scorer does not score challengers at all until they are executable (RSI
-    PR-4; ``tournament_registry._weather_venue_scorer``). One pre-registered, paired
-    bar replaces this fallback (RSI PR-2). The old claim that weather_v2 "calibrates well" did not
-    survive measurement: on the pre-#2289 record-only cohort it scored Brier 0.2549
-    against 0.1162 for the market's own quote (2026-09-24). Beating this incumbent
-    is therefore NOT evidence of edge over the venue; round notes carry the market's
+    ONE PRE-REGISTERED BAR (RSI PR-2). Every gate reads :data:`WEATHER_PROMOTION_BAR`
+    (``weather-venue-bar-v1``): the lead streak, the soft human-review flag and the
+    strict auto-promotion gate share one ``ic_delta`` (0.02), and the soft flag's DSR
+    floor is the strict one (0.6, not the base class's 0.5). The constructor takes no
+    thresholds, and a per-call or instance value that differs from the bar is refused
+    with ``ValueError``: a different threshold is a new bar version, not an argument.
+
+    NO STATIC FALLBACK. The old ``baseline_ic=0.80`` came from the RETIRED label
+    regime (the jsonl), not a venue-scored one, and the venue-scored incumbent itself
+    measured ``ic`` 0.8027 once unpriced legs are scored as the rest of the ladder
+    (Brier 0.1973; gmk, read-only, 2026-09-24 20:23Z). Until the baseline challenger
+    has scored a round there is no bar, and the decision is ``NO_BASELINE_BAR``.
+
+    NOTHING PROMOTES YET. The strict gate compares an all-time mean over unpaired
+    weekly rounds, with no floor on the events behind it, against the baseline's. A
+    challenger that clears all of it is still refused, ``PAIRED_GATE_ABSENT``, until
+    the paired event-level gate of RSI PR-3b replaces this latch. No weather
+    challenger is scored today (``tournament_registry._weather_venue_scorer`` returns
+    ``ic=None`` until RSI PR-4 makes one executable), so the latch costs nothing now,
+    and it keeps PR-4 from being the change that ships an unpaired winner.
+
+    ``NO_MEAN_IC``, ``NO_BASELINE_BAR`` and ``PAIRED_GATE_ABSENT`` are archived
+    INSUFFICIENT, never FAIL: no judgement was rendered, and the archive's reader
+    serves FAIL rows to the synthesizer as "already tried and failed". Every
+    verdict's ``bar`` names the bar version and digest beside the thresholds in force,
+    every idempotency key carries the digest, and an unscored challenger writes ONE
+    ``no_mean_ic`` row per bar version rather than one per round.
+
+    The old claim that weather_v2 "calibrates well" did not survive measurement: on
+    the pre-#2289 record-only cohort it scored Brier 0.2549 against 0.1162 for the
+    market's own quote (2026-09-24). Beating this incumbent is therefore NOT evidence
+    of edge over the venue (the bar's ``edge_claim``); round notes carry the market's
     Brier beside the model's for exactly that reason.
     """
+
+    PROMOTION_BAR: PromotionBar = WEATHER_PROMOTION_BAR
+    # Taken FROM the bar, not inherited: a later edit to the base class's
+    # constants must not move a registered weather threshold.
+    AUTO_PROMOTE_IC_DELTA_REQUIRED = WEATHER_PROMOTION_BAR.ic_delta
+    AUTO_PROMOTE_STREAK_REQUIRED = WEATHER_PROMOTION_BAR.streak_required
+    AUTO_PROMOTE_DSR_FLOOR = WEATHER_PROMOTION_BAR.dsr_floor
+    AUTO_PROMOTE_MIN_PRED_STD = WEATHER_PROMOTION_BAR.min_pred_std
+
+    #: Decisions that render no judgement on the challenger: never scored, no bar
+    #: to compare against, or every gate passed without the one that makes a pass
+    #: meaningful. INSUFFICIENT, never FAIL. A real loss (``MEAN_IC_BELOW_BAR``,
+    #: a short streak, a low DSR) is NOT here and stays FAIL.
+    _INSUFFICIENT_CODES = frozenset(
+        {ReasonCode.NO_MEAN_IC, ReasonCode.NO_BASELINE_BAR, ReasonCode.PAIRED_GATE_ABSENT}
+    )
 
     def __init__(
         self,
         *,
         state_path: Path | str | None = None,
-        baseline_ic: float = 0.80,
-        promotion_ic_delta: float = 0.003,
-        promotion_streak_required: int = 4,
         max_active: int = MAX_ACTIVE_CHALLENGERS,
     ) -> None:
+        # No threshold kwargs: a caller that could pass one could run weather on an
+        # unregistered bar. Both constructions in the tree when this landed
+        # (`WeatherTournament()` and the registry factory) passed none.
+        bar = self.PROMOTION_BAR
         super().__init__(
             domain="weather",
             state_path=state_path,
-            baseline_ic=baseline_ic,
-            promotion_ic_delta=promotion_ic_delta,
-            promotion_streak_required=promotion_streak_required,
+            baseline_ic=bar.fallback_baseline_ic,
+            promotion_ic_delta=bar.ic_delta,
+            promotion_streak_required=bar.streak_required,
             max_active=max_active,
         )
+
+    def _refuse_off_bar(self, **passed: float | int | None) -> None:
+        """Raise ``ValueError`` if any threshold in force differs from the bar.
+
+        Checks the per-call overrides (``None`` means "the default", which IS the
+        bar) and the instance's own values, because the base gates read
+        ``self.promotion_ic_delta`` and ``self.AUTO_PROMOTE_*`` and an instance
+        assignment would otherwise move a registered threshold silently.
+        """
+        bar = self.PROMOTION_BAR
+        registered: dict[str, float | int | None] = {
+            "dsr_floor": bar.dsr_floor,
+            "streak_required": bar.streak_required,
+            "ic_delta_required": bar.ic_delta,
+            "min_pred_std": bar.min_pred_std,
+        }
+        drift: dict[str, Any] = {
+            k: v for k, v in passed.items() if v is not None and v != registered[k]
+        }
+        for attr, want in (
+            ("promotion_ic_delta", bar.ic_delta),
+            ("promotion_streak_required", bar.streak_required),
+            ("baseline_ic", bar.fallback_baseline_ic),
+            ("AUTO_PROMOTE_IC_DELTA_REQUIRED", bar.ic_delta),
+            ("AUTO_PROMOTE_STREAK_REQUIRED", bar.streak_required),
+            ("AUTO_PROMOTE_DSR_FLOOR", bar.dsr_floor),
+            ("AUTO_PROMOTE_MIN_PRED_STD", bar.min_pred_std),
+        ):
+            if getattr(self, attr) != want:
+                drift[attr] = getattr(self, attr)
+        if drift:
+            raise ValueError(
+                f"weather promotion bar {bar.version} is pre-registered; refusing "
+                f"off-bar thresholds {drift}. Amend the bar (a new version), not the call."
+            )
+
+    def is_auto_promotable(
+        self,
+        entry: LeaderboardEntry,
+        *,
+        dsr_floor: float | None = None,
+        streak_required: int | None = None,
+        ic_delta_required: float | None = None,
+        min_pred_std: float | None = None,
+        n_active: int | None = None,
+    ) -> tuple[bool, str]:
+        """The base strict gates on the registered bar, then THE LATCH.
+
+        A pass is refused with ``PAIRED_GATE_ABSENT``: the gates above compare an
+        all-time mean over unpaired rounds with no event-count floor, and RSI PR-3b's
+        paired event-level gate is what replaces this refusal. Keyed on the pass
+        itself rather than on its reason code, so a future base-class pass path
+        cannot slip past under a different label.
+        """
+        self._refuse_off_bar(
+            dsr_floor=dsr_floor,
+            streak_required=streak_required,
+            ic_delta_required=ic_delta_required,
+            min_pred_std=min_pred_std,
+        )
+        ok, reason = super().is_auto_promotable(entry, n_active=n_active)
+        if ok:
+            return False, Reason(
+                ReasonCode.PAIRED_GATE_ABSENT,
+                "strict gates pass; weather shadow promotion requires the paired gate (RSI PR-3b)",
+            )
+        return ok, reason
+
+    def _is_promotion_eligible(
+        self,
+        *,
+        mean_ic: float | None,
+        consecutive: int,
+        deflated_sharpe: float,
+    ) -> bool:
+        # The soft flag keeps its "consider for human review" meaning; it is only
+        # displayed. What changes is that it can no longer disagree with the strict
+        # gate about the DSR floor (the base soft flag reads 0.5).
+        return (
+            super()._is_promotion_eligible(
+                mean_ic=mean_ic, consecutive=consecutive, deflated_sharpe=deflated_sharpe
+            )
+            and deflated_sharpe >= self.PROMOTION_BAR.dsr_floor
+        )
+
+    @staticmethod
+    def _outcome_for(decision: AutoPromoteDecision) -> str:
+        if getattr(decision.reason, "code", None) in WeatherTournament._INSUFFICIENT_CODES:
+            return "INSUFFICIENT"
+        return Tournament._outcome_for(decision)
+
+    def _verdict_bar(self) -> dict[str, Any]:
+        """The base four keys plus the bar's identity and the thresholds IN FORCE.
+
+        ``streak_ic_delta`` / ``min_pred_std`` / ``fallback_baseline_ic`` read the
+        instance, not the bar, so the row records what was actually applied; the
+        gate refuses a mismatch, and the digest says which registration it was.
+        """
+        bar = self.PROMOTION_BAR
+        return super()._verdict_bar() | {
+            "bar_version": bar.version,
+            "bar_digest": bar.digest(),
+            "streak_ic_delta": self.promotion_ic_delta,
+            "min_pred_std": self.AUTO_PROMOTE_MIN_PRED_STD,
+            "fallback_baseline_ic": self.baseline_ic,
+            "edge_claim": bar.edge_claim,
+            "anchor": bar.anchor,
+            "paired_gate": bar.paired_gate,
+        }
+
+    def _verdict_key(
+        self, decision: AutoPromoteDecision, entry: Any, spec: dict[str, Any], stage: str
+    ) -> str:
+        """The base key, bound to the bar version.
+
+        ``no_mean_ic`` is keyed ONCE per (stage, domain, challenger, bar version),
+        not per round count: an unscored challenger otherwise appends an identical
+        row every week. That is safe because the condition is monotone — rounds are
+        append-only and ``aggregate_rounds`` needs two scored rounds, so once a
+        challenger has a mean it keeps one: ``no_mean_ic`` can only precede its first
+        mean, never follow it. Every other key gets a
+        ``|bar:<digest>`` suffix so a later version's verdict is never swallowed by
+        ``ON CONFLICT (idempotency_key) DO NOTHING``.
+        """
+        digest = self.PROMOTION_BAR.digest()
+        if getattr(decision.reason, "code", None) == ReasonCode.NO_MEAN_IC:
+            return "|".join(
+                [stage, self.domain, decision.challenger_name, ReasonCode.NO_MEAN_IC.value, digest]
+            )
+        return super()._verdict_key(decision, entry, spec, stage) + "|bar:" + digest
 
 
 class EconomicsTournament(Tournament):

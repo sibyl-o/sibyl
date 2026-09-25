@@ -32,6 +32,10 @@ from sibyl.research.tournament import (
 # literal, so the fossil was not merely un-checked, it was HELD IN PLACE by a
 # passing assertion. Provenance is asserted in
 # tests/unit/research/test_tournament_bar_provenance.py instead.
+#
+# NO_FALLBACK marks a domain with no static bar at all: weather-venue-bar-v1 dropped
+# weather's 0.80, which came from the retired jsonl label regime.
+NO_FALLBACK = object()
 DOMAIN_CASES = [
     (EquityTournament, "equities", None, "tournament_state.json"),
     (CryptoTournament, "crypto", 0.75, "tournament_state_crypto.json"),
@@ -40,7 +44,7 @@ DOMAIN_CASES = [
     (NHLTournament, "nhl", 0.55, "tournament_state_nhl.json"),
     # Venue-anchored epoch file since 2026-09-24; the legacy tournament_state_weather.json
     # was scored on our own settler's labels (see tournament.WEATHER_VENUE_STATE_PATH).
-    (WeatherTournament, "weather", 0.80, "tournament_state_weather_venue_v1.json"),
+    (WeatherTournament, "weather", NO_FALLBACK, "tournament_state_weather_venue_v1.json"),
     (EconomicsTournament, "economics", 0.65, "tournament_state_economics.json"),
 ]
 
@@ -53,6 +57,10 @@ class TestSubclassDefaults:
 
     def test_default_baseline_ic(self, cls, domain, baseline, suffix):
         t = cls()
+        if baseline is NO_FALLBACK:
+            assert t.baseline_ic is None
+            assert t.STATIC_BASELINE_RELIABLE is False
+            return
         if baseline is None:
             # Resolved from model metadata, not declared here. Pinning a number
             # for this domain is what made the retired bar invisible; assert the
@@ -90,9 +98,12 @@ class TestPromotionDeltas:
             t = cls()
             assert t.promotion_ic_delta < 0.01, f"{cls.__name__} delta too wide"
 
-    def test_weather_tightest_delta(self):
-        # Weather expects calibration tweaks rather than structural leaps
-        assert WeatherTournament().promotion_ic_delta == pytest.approx(0.003)
+    def test_weather_delta_is_the_preregistered_bar(self):
+        # weather-venue-bar-v1: ONE delta for the streak, the soft flag and the strict
+        # gate. The old 0.003 fed only the first two, so they could disagree with the
+        # strict gate's 0.02 about the same challenger.
+        t = WeatherTournament()
+        assert t.promotion_ic_delta == WeatherTournament.AUTO_PROMOTE_IC_DELTA_REQUIRED == 0.02
 
 
 class TestStatePathOverride:
