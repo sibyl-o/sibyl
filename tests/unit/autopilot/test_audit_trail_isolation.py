@@ -23,6 +23,7 @@ import os
 import subprocess
 import sys
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -52,8 +53,19 @@ def _outside_checkout(path: str | Path) -> bool:
 
 
 @pytest.fixture
-def real_trail() -> Path:
-    return Path.cwd() / retrain_loop._DEFAULT_AUDIT_PATH
+def real_trail(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """The checkout's real trail, with cwd AT the checkout, so a relative spelling
+    names that file from any launch directory (round 2: OpenAI, GLM).
+
+    On a regression a test creates it, and a leftover trail would poison every later
+    run, so teardown removes it: this exact path, and only if it did not exist before
+    the test (round 2, OpenAI)."""
+    monkeypatch.chdir(_CHECKOUT)
+    path = _CHECKOUT / retrain_loop._DEFAULT_AUDIT_PATH
+    existed = path.exists()
+    yield path
+    if not existed and path.exists():
+        path.unlink()
 
 
 def test_the_session_redirect_is_armed() -> None:
@@ -125,7 +137,9 @@ def test_the_toml_audit_path_is_overridden_too() -> None:
     assert cfg.audit_path == os.environ[_ENV]
 
 
-def test_a_real_cli_child_writes_the_redirect_not_the_checkout(tmp_path: Path) -> None:
+def test_a_real_cli_child_writes_the_redirect_not_the_checkout(
+    tmp_path: Path, real_trail: Path
+) -> None:
     """The class the in-process wrap cannot see: a REAL `sibyl autopilot canary`
     child, the entry test_equities_v8c_canary_decision spawns. It is not `python -c`
     and not pytest (round 1, OpenAI): an override gated on "running under a test"
@@ -133,7 +147,6 @@ def test_a_real_cli_child_writes_the_redirect_not_the_checkout(tmp_path: Path) -
     loads configs/autopilot.toml, whose audit_path is the checkout's, so it also
     proves the override beats the TOML in a real process."""
     target = tmp_path / f"cli-{uuid.uuid4().hex}.jsonl"
-    real_trail = _CHECKOUT / retrain_loop._DEFAULT_AUDIT_PATH
     before = _state(real_trail)
     proc = subprocess.run(
         [
@@ -157,6 +170,42 @@ def test_a_real_cli_child_writes_the_redirect_not_the_checkout(tmp_path: Path) -
     ]
     assert _state(real_trail) == before
     assert not real_trail.exists(), "the checkout's data/audit_trail.jsonl was created"
+
+
+_RESOLVE_BOTH = (
+    "from sibyl.autopilot.retrain_loop import AutopilotConfig\n"
+    "print(AutopilotConfig().audit_path)\n"
+    "print(AutopilotConfig.load('configs/autopilot.toml').audit_path)\n"
+)
+
+
+def _plain_child(env: dict[str, str]) -> list[str]:
+    proc = subprocess.run(
+        [sys.executable, "-c", _RESOLVE_BOTH],
+        cwd=_CHECKOUT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.splitlines()
+
+
+def test_a_plain_python_child_sees_the_redirect_too(tmp_path: Path) -> None:
+    """The other half of the subprocess class (round 2, OpenAI M2). The real-CLI child
+    above cannot tell the override from one gated on "running as the sibyl script,
+    or under pytest". A plain `python -c` child is neither, and it must resolve the
+    redirect, for the default and for the TOML alike."""
+    target = str(tmp_path / f"plain-{uuid.uuid4().hex}.jsonl")
+    assert _plain_child({**os.environ, _ENV: target}) == [target, target]
+
+
+def test_control_a_plain_child_without_the_env_resolves_the_checkout_paths() -> None:
+    """The probe above is not vacuous: without the override, the same child resolves
+    production's paths."""
+    env = {k: v for k, v in os.environ.items() if k != _ENV}
+    assert _plain_child(env) == ["data/audit_trail.jsonl", "data/audit_trail.jsonl"]
 
 
 def test_an_explicit_relative_default_is_redirected_in_process(
@@ -185,12 +234,9 @@ def test_other_spellings_of_the_checkout_trail_are_redirected_too(
     real_trail: Path,
 ) -> None:
     """The resolve() half of the guard (round 1, Grok). The checkout's trail named
-    absolutely, or as ./data/…, is the same file and must land in tmp as well."""
-    path = (
-        str(Path.cwd() / retrain_loop._DEFAULT_AUDIT_PATH)
-        if spelling == "absolute"
-        else "./" + retrain_loop._DEFAULT_AUDIT_PATH
-    )
+    absolutely, or as ./data/… from the checkout (real_trail sets cwd there), is the
+    same file and must land in tmp as well."""
+    path = str(real_trail) if spelling == "absolute" else "./" + retrain_loop._DEFAULT_AUDIT_PATH
     before = _state(real_trail)
     base = tmp_path_factory.getbasetemp()
     dirs_before = {d.resolve() for d in base.glob("audit_trail*")}
