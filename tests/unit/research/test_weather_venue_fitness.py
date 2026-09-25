@@ -937,9 +937,11 @@ def test_an_invalid_quote_has_no_mid(bid, ask):
     ids=["baseline-by-suffix", "baseline-by-role", "role-overrides-suffix", "challenger"],
 )
 def test_only_the_baseline_is_scored(monkeypatch, spec, scored):
-    """The scorer can only read the incumbent's predictions, so a challenger gets no
-    number rather than the incumbent's number under its own name: that would be a
-    measurement of a model that never ran. (Round 2 of the #2321 panel said a
+    """The scorer reads only the incumbent's predictions. So a challenger with no
+    predictor gets no number, rather than the incumbent's number under its own name:
+    that would be a measurement of a model that never ran. (A challenger WITH a
+    registered predictor is scored as its transform of these rows; see
+    test_weather_challenger.py.) (Round 2 of the #2321 panel said a
     challenger carrying the incumbent's ic 0.8027 would have "led" the 0.80 fallback;
     it would not have — a lead needs ic > bar + 0.003 = 0.803 — and weather has no
     static fallback since weather-venue-bar-v1; see test_weather_promotion_bar.py.)"""
@@ -966,8 +968,9 @@ def test_only_the_baseline_is_scored(monkeypatch, spec, scored):
         assert r.n_observations == 0
         assert r.n_tickers == 0
         assert r.notes == (
-            "not scored: a weather challenger has no executable form yet (RSI PR-4); "
-            "the only predictions available are the incumbent's"
+            "not scored: this weather challenger has no predictor, so it cannot run; the "
+            "only predictions available are the incumbent's (register an executable "
+            "challenger with weather_predictor.register_weather_challenger)"
         )
         assert db.calls == [], "an unscored challenger must not read the ledger"
 

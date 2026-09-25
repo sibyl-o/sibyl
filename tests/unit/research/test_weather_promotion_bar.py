@@ -96,6 +96,21 @@ def archive(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return rows
 
 
+def _legacy_challenger(t: Any, *, name: str = "wx_chal", parent: str) -> None:
+    """``name`` as a roster entry with no predictor, the way a pre-PR-4 state file holds it.
+
+    Since RSI PR-4, ``WeatherTournament.register_challenger`` refuses a challenger that
+    cannot run. These gate tests record rounds directly and never score, so they seed
+    the entry the way such a file would. The gates must still judge that entry, and
+    ``test_unscored_challenger_from_the_real_scorer_is_insufficient`` shows the scorer
+    leaves it unscored. Any other class registers it as before."""
+    spec = ChallengerSpec(name=name, parent_model_id=parent)
+    if isinstance(t, WeatherTournament):
+        t.state.challengers[name] = dataclasses.asdict(spec) | {"active": True}
+    else:
+        t.register_challenger(spec)
+
+
 def _tour(
     tmp_path: Any,
     base_ics: list[float | None],
@@ -108,7 +123,7 @@ def _tour(
     t = cls(state_path=tmp_path / f"{cls.__name__}.json")
     t._current_regime = lambda: None
     t.register_challenger(ChallengerSpec(name=base, parent_model_id="p"))
-    t.register_challenger(ChallengerSpec(name="wx_chal", parent_model_id="p"))
+    _legacy_challenger(t, parent="p")
     for i, (b, c) in enumerate(zip(base_ics, chal_ics, strict=True)):
         at = (T0 + timedelta(days=7 * i)).isoformat()
         t.record_round(RoundResult(base, at, b, 50 if b is not None else 0, 50))
@@ -205,15 +220,16 @@ def test_mean_gate_bound_accept_side(tmp_path):
 
 def test_unscored_challenger_from_the_real_scorer_is_insufficient(tmp_path, archive):
     """MUST-FAIL-ON-OLD. Drives the production weather scorer, which returns
-    ``ic=None`` for every non-baseline entry until RSI PR-4. On the old code that
-    challenger was archived FAIL/no_mean_ic — served to the synthesizer as
+    ``ic=None`` for a roster entry with no predictor: every non-baseline entry before
+    RSI PR-4, and still such an entry in a state file written then. On the old code
+    that challenger was archived FAIL/no_mean_ic — served to the synthesizer as
     "already tried and failed" for a model that never ran."""
     from sibyl.research.tournament_registry import _weather_venue_scorer
 
     t = WeatherTournament(state_path=tmp_path / "s.json")
     t._current_regime = lambda: None
     t.register_challenger(ChallengerSpec(name="weather_v2_baseline", parent_model_id="weather_v2"))
-    t.register_challenger(ChallengerSpec(name="wx_chal", parent_model_id="weather_v2"))
+    _legacy_challenger(t, parent="weather_v2")
     for i in range(4):
         at = (T0 + timedelta(days=7 * i)).isoformat()
         t.record_round(RoundResult("weather_v2_baseline", at, B, 50, 50))
