@@ -10,6 +10,7 @@ existing callers (daemon, seed script, tests).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from sibyl.domains.shared.cohort_runner import (
@@ -66,10 +67,12 @@ class NFLCohortShadowRunner(TabularCohortShadowRunner):
         features: dict[str, dict[str, float]],
         base_signal: dict,
         strategy: str = "nfl_cohort_shadow",
+        orient: Callable[[float], float] | None = None,
     ) -> list[CohortRecordResult]:
         return super().record_contract(
             contract_id=contract_id,
             features=features,
             base_signal=base_signal,
             strategy=strategy,
+            orient=orient,
         )

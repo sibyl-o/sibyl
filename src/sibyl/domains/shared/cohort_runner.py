@@ -112,6 +112,23 @@ agnostic and only looks at ``signal.metadata['model_id']``, not at the
 """
 
 
+def home_frame_orient(is_home: bool) -> Callable[[float], float]:
+    """P(YES of THIS contract) from a game model's P(home wins) (#2338).
+
+    A binary game lists TWO contracts, one per team; a sports win-probability model
+    outputs ONE number for the game, P(home wins). The home team's contract settles YES
+    with that probability, the away team's with its complement. This is the flip the
+    live models apply: ``NFLModel`` (nfl/model.py, ``home_win_prob if is_home else 1.0 -
+    home_win_prob``) and ``NHLModel._contract_probability`` (moneyline). MLB deliberately
+    does NOT use it until #2315 flips ``MLBModel`` and the MLB cohort together.
+    """
+    if not isinstance(is_home, bool):
+        raise TypeError(f"is_home must be a bool, got {is_home!r}")
+    if is_home:
+        return lambda p: p
+    return lambda p: 1.0 - p
+
+
 @dataclass(frozen=True)
 class CohortRecordResult:
     """One row's worth of result from :meth:`TabularCohortShadowRunner.record_contract`.
@@ -256,8 +273,15 @@ class TabularCohortShadowRunner:
         features: dict[str, dict[str, float]],
         base_signal: dict[str, Any],
         strategy: str,
+        orient: Callable[[float], float] | None = None,
     ) -> list[CohortRecordResult]:
         """Run each predictor on its feature dict and write one ledger row per.
+
+        ``orient`` maps each predictor's raw output to P(YES of THIS contract) before
+        anything is recorded. The sports win-probability models output P(home wins) for
+        the GAME, while a binary game lists TWO contracts; ``home_frame_orient(is_home)``
+        is the flip their live models apply. ``None`` records the raw output unchanged
+        (crypto, where the output already is the contract's probability).
 
         Parameters
         ----------
@@ -331,10 +355,14 @@ class TabularCohortShadowRunner:
                     )
                     continue
 
+                probability = float(prediction.probability)
+                if orient is not None:
+                    probability = orient(probability)
                 signal = self._build_synthetic_signal(
                     contract_id=contract_id,
                     base=base_signal,
                     prediction=prediction,
+                    probability=probability,
                     strategy=strategy,
                 )
                 ok = self._write_decision(signal)
@@ -349,7 +377,7 @@ class TabularCohortShadowRunner:
                     CohortRecordResult(
                         model_id=model_id,
                         architecture=arch,
-                        probability=prediction.probability,
+                        probability=probability,
                         recorded=ok,
                         reason="" if ok else "ledger_write_failed",
                     )
@@ -433,6 +461,7 @@ class TabularCohortShadowRunner:
         contract_id: str,
         base: dict[str, Any],
         prediction: Any,
+        probability: float,
         strategy: str,
     ) -> Signal:
         """Construct a Signal whose metadata carries ``model_id``.
@@ -453,8 +482,8 @@ class TabularCohortShadowRunner:
             quantity=int(base.get("quantity") or 0),
             price_cents=int(base.get("price_cents") or 0),
             edge_cents=int(base.get("edge_cents") or 0),
-            model_prob=float(prediction.probability),
-            confidence=float(base.get("confidence") or prediction.probability),
+            model_prob=probability,
+            confidence=float(base.get("confidence") or probability),
             strategy=strategy,
             domain=self.domain,
             meta_prob=float(base.get("meta_prob") or 1.0),

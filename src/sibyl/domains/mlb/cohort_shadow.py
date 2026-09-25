@@ -13,6 +13,7 @@ script.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from sibyl.domains.shared.cohort_runner import (
@@ -67,10 +68,14 @@ class MLBCohortShadowRunner(TabularCohortShadowRunner):
         features: dict[str, dict[str, float]],
         base_signal: dict,
         strategy: str = "mlb_cohort_shadow",
+        orient: Callable[[float], float] | None = None,
     ) -> list[CohortRecordResult]:
+        # Forwarded for the base signature. The MLB DAEMON deliberately passes none until
+        # #2315 flips MLBModel and this cohort together (see mlb/cohort_shadow_daemon.py).
         return super().record_contract(
             contract_id=contract_id,
             features=features,
             base_signal=base_signal,
             strategy=strategy,
+            orient=orient,
         )

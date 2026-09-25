@@ -7,6 +7,7 @@ Cross-domain utilities used by multiple domain plugins. 12 shared modules: event
 ```
 shared/
 ├── calendar.py             ◀── crypto, economics (event proximity features, FOMC/CPI/JOBS/GDP)
+├── cohort_live_io.py       ◀── the nfl/mlb/nhl cohort shadow daemons (one event loop per daemon; #2338)
 ├── event_engine.py         ◀── LiveTrader, DirectionalStrategy (event triggers + surprise detection)
 ├── glicko2.py              ◀── any sport domain (dynamic ratings with uncertainty)
 ├── cpcv.py                 ◀── crypto trainer (backtest overfit detection)
@@ -19,6 +20,16 @@ shared/
 ├── cross_domain_signals.py ◀── economics, equities (bidirectional regime/consensus/sector signals)
 └── fmp_macro_fetcher.py    ◀── economics, equities (sector perf, treasury rates, risk premium)
 ```
+
+## Cohort live IO (cohort_live_io.py)
+
+The sports cohort shadow daemons (`scripts/run_{nfl,mlb,nhl}_cohort_shadow.py`) are SYNC loops
+that scan Kalshi with an ASYNC client. `PersistentLoop` keeps ONE event loop for the daemon's
+lifetime, owning that client. A new loop per scan (`asyncio.run`) left the client's pooled
+connections bound to a closed loop and failed every cycle with `RuntimeError: Event loop is
+closed` (#2338). `run_daemon` makes shutdown close the client, then the loop, on the normal exit
+and on `SIGTERM`. The per-contract orientation the same daemons apply (P(home) → P(YES of THIS
+contract)) is `cohort_runner.home_frame_orient`.
 
 ## FOMC/CPI/JOBS/GDP Calendar (calendar.py)
 

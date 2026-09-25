@@ -57,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         NFLCohortShadowDaemon,
         NFLCohortShadowDaemonConfig,
     )
+    from sibyl.domains.shared.cohort_live_io import run_daemon
     from sibyl.domains.shared.cohort_runner import load_cohort_until_ready
 
     def _attempt() -> tuple[NFLCohortShadowDaemonConfig, list] | None:
@@ -87,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     # Wire the live scanner + extractor. Constructor signatures vary
     # by deploy — keeping them out of the daemon module means a Kalshi
     # client / DB-session change here doesn't ripple into unit tests.
-    scan_contracts, extract_features = _build_live_io()
+    scan_contracts, extract_features, close_live_io = _build_live_io()
 
     daemon = NFLCohortShadowDaemon(
         runner=runner,
@@ -102,7 +103,8 @@ def main(argv: list[str] | None = None) -> int:
         len(runner.model_ids),
         config.cycle_seconds,
     )
-    daemon.run_forever(max_cycles=args.max_cycles)
+    # Close the Kalshi client, then its loop, on the normal exit AND on SIGTERM (#2338).
+    run_daemon(daemon, max_cycles=args.max_cycles, close=close_live_io)
     return 0
 
 
@@ -119,8 +121,8 @@ def _build_live_io():  # type: ignore[no-untyped-def]
     empty. The systemd unit's Restart=always then re-enters cycle()
     every cycle_seconds without restart-storming.
     """
-    import asyncio
     import logging
+    from collections import Counter
 
     log = logging.getLogger("nfl_cohort_shadow.io")
 
@@ -128,6 +130,9 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         from sibyl.db import get_db
         from sibyl.domains.nfl.features.extractor import NFLFeatureExtractor
         from sibyl.domains.nfl.market_scanner import NFLMarketScanner
+        from sibyl.domains.nfl.season_week import Unresolved, resolve_season_week
+        from sibyl.domains.nfl.teams import team_for_db
+        from sibyl.domains.shared.cohort_live_io import PersistentLoop
         from sibyl.exchanges.kalshi.auth import KalshiAuth
         from sibyl.exchanges.kalshi.client import KalshiClient
 
@@ -136,8 +141,12 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         # about config knobs — defaults suffice for the read-only scan).
         auth = KalshiAuth.from_env()
         client = KalshiClient(auth=auth)
+        # ONE loop for the daemon's lifetime: the client's pooled connections are bound to
+        # the loop that opened them (asyncio.run per cycle broke every later cycle, #2338).
+        live = PersistentLoop(client)
         scanner = NFLMarketScanner(client=client)
-        extractor = NFLFeatureExtractor(db=get_db())
+        db = get_db()
+        extractor = NFLFeatureExtractor(db=db)
     except Exception as exc:  # noqa: BLE001
         log.warning(
             "live IO unavailable (%s) — daemon will idle (empty contract list per cycle). "
@@ -152,46 +161,54 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         def _idle_extract(h: str, a: str, s: int, w: int) -> dict[str, float]:
             return {}
 
-        return _idle_scan, _idle_extract
+        return _idle_scan, _idle_extract, lambda: None
 
     def _scan():  # type: ignore[no-untyped-def]
-        # NFLMarketScanner.scan() is async — wrap with asyncio.run for
-        # the sync daemon loop. The scanner returns a ScanSummary with
-        # .markets (list[ScanResult]); each has a .parsed
-        # ContractMetadata sidecar with home_team / away_team / season /
-        # week when the NFL parser recognized the ticker.
+        # NFLMarketScanner.scan() is async — run it on the daemon's ONE
+        # persistent loop (see PersistentLoop). The scanner returns a ScanSummary with
+        # .markets (list[ScanResult]); each has a .parsed ContractMetadata whose game
+        # fields live in ``.extra`` (home_team, away_team, season, game_date, is_home).
+        # It carries NO week: that comes from the schedule.
         try:
-            summary = asyncio.run(scanner.scan(status="open"))
+            summary = live.run(scanner.scan(status="open"))
         except Exception:  # noqa: BLE001 — daemon.cycle() also catches, but log here for visibility
             log.exception("scan failed")
             return []
 
+        # Read each game from the parser's ``extra`` exactly as NFLModel does (#2338):
+        # ContractMetadata has no top-level home_team/away_team/season/week, so the old
+        # getattr() read "" for every game and dropped them all. The week comes from the
+        # schedule (resolve_season_week), never from a second derivation, and an unplaceable
+        # game is SKIPPED and COUNTED, never guessed.
         rows: list[dict] = []
+        skipped: Counter[str] = Counter()
         for m in summary.markets:
             parsed = getattr(m, "parsed", None)
-            if parsed is None:
-                continue  # parser couldn't recognize this ticker at all
-            home = getattr(parsed, "home_team", "") or ""
-            away = getattr(parsed, "away_team", "") or ""
-            season = int(getattr(parsed, "season", 0) or 0)
-            week = int(getattr(parsed, "week", 0) or 0)
-            # Skip futures + season-long markets (MVP, Super Bowl, AFC/NFC
-            # winner, division champion, prepack parlays). The NFL parser
-            # currently populates ContractMetadata with empty strings +
-            # zeros for those tickers rather than returning None, so
-            # filter here on the four game-level fields rather than
-            # relying on parser-level None — observed on gmk 2026-05-18:
-            # 231 KXNFLMVP-* rows landed in validator_decisions.jsonl
-            # before this filter, all with home="" and season=0.
-            if not home or not away or season == 0 or week == 0:
+            if parsed is None or parsed.contract_type != "moneyline":
+                skipped["not_a_game"] += 1  # futures, season-long markets, parlays
+                continue
+            extra = parsed.extra
+            is_home = extra.get("is_home")
+            if not isinstance(is_home, bool):
+                skipped["no_is_home"] += 1
+                continue
+            address = resolve_season_week(
+                db,
+                home_team=team_for_db(extra.get("home_team") or ""),
+                away_team=team_for_db(extra.get("away_team") or ""),
+                game_date=extra.get("game_date"),
+            )
+            if isinstance(address, Unresolved):
+                skipped[f"unresolved:{address.value}"] += 1
                 continue
             rows.append(
                 {
                     "contract_id": getattr(m, "ticker", ""),
-                    "home_team": home,
-                    "away_team": away,
-                    "season": season,
-                    "week": week,
+                    "home_team": address.home_team,
+                    "away_team": address.away_team,
+                    "season": address.season,
+                    "week": address.week,
+                    "is_home": is_home,
                     # Mid of yes_bid/yes_ask as the price; YES side default.
                     "price_cents": int(
                         (int(getattr(m, "yes_bid", 0)) + int(getattr(m, "yes_ask", 0))) // 2
@@ -200,13 +217,19 @@ def _build_live_io():  # type: ignore[no-untyped-def]
                     "edge_cents": 0,
                 }
             )
+        log.info(
+            "nfl cohort scan: %d markets -> %d game rows; skipped %s",
+            len(summary.markets),
+            len(rows),
+            dict(skipped),
+        )
         return rows
 
     def _extract(home: str, away: str, season: int, week: int) -> dict[str, float]:
         result = extractor.extract(home, away, season, week)
         return dict(result)  # ensure plain dict[str, float]
 
-    return _scan, _extract
+    return _scan, _extract, live.close
 
 
 if __name__ == "__main__":
