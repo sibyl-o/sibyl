@@ -328,7 +328,8 @@ def test_an_omitted_leg_scores_exactly_as_the_forecast_the_pass_implies(declined
 
 
 def test_a_pass_summing_to_exactly_one_is_not_over_committed():
-    """1.0 is the boundary, not a violation: the rest cell is 0 and nothing is counted."""
+    """1.0 is the boundary, not a violation: the rest cell is 0 (still a cell of each
+    event) and no incoherent pass is counted."""
     db = _FakeDB(
         cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.5), _row("KXHIGHNY-26SEP22-B69.5", 0.5)],
         captures=_ladder("KXHIGHNY-26SEP22-B69.5"),
@@ -428,6 +429,7 @@ def test_the_market_rest_cell_is_one_minus_the_quoted_mids():
     r3 = _score(_with_twin(db3))
     assert "n_quoted_events=0" in r3.notes
     assert "market_brier" not in r3.notes
+    assert r3.ic == pytest.approx(r.ic), "the market's rest cell never moves the model's score"
 
 
 def test_the_incomplete_pass_counts_are_per_event_and_per_leg():
@@ -1068,3 +1070,41 @@ def test_a_rest_cell_the_market_leaves_no_mass_for_is_not_a_quote():
     r = _score(_db_of(_event(22, full, "B64.5", mids=full_mids), (over_rounded, ladder_21)))
     assert " market_brier=0.0333 n_quoted_events=1 " in r.notes
     assert r.n_observations == 2, "the model is still scored on both events"
+
+
+@pytest.mark.parametrize(
+    ("quotes", "in_market"),
+    [
+        # 0.45 + 0.55 is exactly 1, in float too: no residual, so no market price.
+        ({"B64.5": (45, 45), "B66.5": (55, 55)}, False),
+        # 0.01 + 0.29 + 0.70 is exactly 1 in cents but 0.9999999999999999 as a float sum.
+        # The 1.1e-16 "residual" is noise, not a price (panel PR-3a r1, OpenAI).
+        ({"B62.5": (1, 1), "B64.5": (29, 29), "B66.5": (70, 70)}, False),
+        # CONTROL, the other side of the boundary: the smallest residual a quote can
+        # leave is half a cent (0.45 + (54 + 55) / 200 = 0.995), and it IS a price.
+        ({"B64.5": (45, 45), "B66.5": (54, 55)}, True),
+    ],
+    ids=["exactly-one", "exactly-one-float-noise", "half-cent-residual"],
+)
+def test_the_market_residual_is_taken_on_the_half_cent_grid(quotes, in_market):
+    """The market's rest cell is priced only when the quoted mids leave mass, measured on
+    the half-cent grid every mid lies on (``(bid + ask) / 200``), not in float."""
+    full = {"T62": 0.05, "B62.5": 0.15, "B64.5": 0.40, "B66.5": 0.25, "B68.5": 0.10, "T69": 0.05}
+    full_mids = {"T62": 5, "B62.5": 10, "B64.5": 60, "B66.5": 15, "B68.5": 5, "T69": 5}
+    at, event = MORNING - timedelta(days=1), "WX:DAILY_HIGH:2026-09-21:NY"
+    incomplete = [
+        _row(f"KXHIGHNY-26SEP21-{leg}", 0.2, event=event, at=at, bid=b, ask=a)
+        for leg, (b, a) in quotes.items()
+    ]
+    ladder_21 = _ladder(
+        "KXHIGHNY-26SEP21-B66.5", legs=tuple(f"KXHIGHNY-26SEP21-{leg}" for leg in SIX)
+    )
+    r = _score(_db_of(_event(22, full, "B64.5", mids=full_mids), (incomplete, ladder_21)))
+    assert r.n_observations == 2
+    if not in_market:
+        assert " market_brier=0.0333 n_quoted_events=1 " in r.notes
+        return
+    # The complete 09-22 event's 0.2/6, beside the 09-21 event's three cells: B64.5 at
+    # 0.45 (NO), B66.5 at 0.545 (YES) and the rest cell at 0.005 (NO).
+    event_21 = (0.45**2 + (0.545 - 1) ** 2 + 0.005**2) / 3
+    assert f" market_brier={(0.2 / 6 + event_21) / 2:.4f} n_quoted_events=2 " in r.notes

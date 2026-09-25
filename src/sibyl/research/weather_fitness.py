@@ -445,14 +445,21 @@ def _rest_of_ladder(
     # The market's price for the rest cell is the mass its priced mids leave — when they
     # leave any. Mids are touch midpoints and over-round across a ladder, so on an
     # incomplete event they often already sum to >= 1: measured 2026-09-25 01:56Z, 9 of 9
-    # rest cells, priced mids 1.000-1.065 (measurements/pr4_partition_out_…). The old
+    # rest cells, priced mids 1.000-1.065 (sibyl-0c, RSI PR-4 design; gmk, read-only;
+    # handoff measurements/pr4_partition_out_20260925T0156Z.txt). The old
     # clamp to 0 then scored the market's rest cell at exactly 0 — a number no quote
     # carried. No residual means no market price: the event is not fully quoted, and the
     # market line leaves it out rather than inventing one.
+    #
+    # The residual is taken on the half-cent grid, not in float: every mid is
+    # (bid + ask) / 200 of integer-cent quotes (_yes_mid), so rounding the sum to that
+    # grid recovers it exactly, while a float sum does not (0.01 + 0.29 + 0.70 ==
+    # 0.9999999999999999) and would leave a 1e-16 "residual", the clamp artifact again
+    # (panel PR-3a r1, OpenAI). Mids lie in [0, 1], so the residual never exceeds 1.
     market_rest: float | None = None
     if all(m is not None for m in mids):
-        residual = 1.0 - sum(m for m in mids if m is not None)
-        market_rest = min(1.0, residual) if residual > 0.0 else None
+        half_cents = round(200 * sum(m for m in mids if m is not None))
+        market_rest = (200 - half_cents) / 200 if half_cents < 200 else None
     return FitnessRow(
         contract_id="+".join(sorted(unpriced)),
         event_key=event_key,
@@ -554,7 +561,7 @@ def score_round_for_weather_venue(
     # (2/E) * sum over events of (c - that event's YES fraction), is zero — so it is
     # the constant forecast this rule scores best, as the cell YES rate was under the
     # cell mean.
-    base_rate = sum(sum(1 for r in ev if r.label) / len(ev) for ev in events) / n_events
+    base_rate = sum(sum(1 for r in ev if r.label) / len(ev) for ev in events) / len(events)
     base_rate_brier = _event_brier([[(base_rate, r.label) for r in ev] for ev in events])
     quoted = [q for q in (_quoted_cells(ev) for ev in events) if q is not None]
     market = (

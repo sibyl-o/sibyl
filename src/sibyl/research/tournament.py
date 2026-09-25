@@ -233,8 +233,8 @@ class PromotionBar:
 #: no bar at all (``NO_BASELINE_BAR``, archived INSUFFICIENT).
 #:
 #: Superseded by :data:`WEATHER_PROMOTION_BAR_V2` and kept unchanged: a verdict archived
-#: while v1 was in force carries this bar's digest, and this is the registration it
-#: resolves to.
+#: while v1 was in force carries this bar's digest, and this constant is the registration
+#: that digest identifies (``WEATHER_PROMOTION_BAR_V1.digest()`` recomputes it).
 WEATHER_PROMOTION_BAR_V1 = PromotionBar(
     version="weather-venue-bar-v1",
     ic_delta=0.02,
