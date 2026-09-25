@@ -12,9 +12,14 @@ gate's own bound, a real loss staying FAIL). The module imports cleanly on the o
 code on purpose — new names are read with ``getattr`` — so the controls can run there.
 
 RSI PR-3a registered weather-venue-bar-v2 (events, not cells, as the scoring unit) and
-made it the bar in force, so ``BAR`` below is v2. v1 is kept unchanged as the
-registration its archived digest resolves to, and is pinned whole on its own. The
-tests in the "weather-venue-bar-v2" section fail on 1c9bdcadc (PR-2's head).
+made it the bar in force; v1 is kept unchanged as the registration its archived digest
+resolves to, and is pinned whole on its own. The tests in the "weather-venue-bar-v2"
+section fail on 1c9bdcadc (PR-2's head).
+
+RSI PR-3b registered weather-venue-bar-v3, the paired gate, and made it the bar in force,
+so ``BAR`` below is v3. Every PR-3b behaviour is keyed on the bar naming a paired gate,
+so under v2 every decision is exactly what it was before: the LATCH's tests run on
+``_V2Bar``, and each has a v3 counterpart beside it.
 """
 
 from __future__ import annotations
@@ -54,13 +59,28 @@ from sibyl.research.tournament import (
 BAR = getattr(T, "WEATHER_PROMOTION_BAR", None)
 BAR_V1 = getattr(T, "WEATHER_PROMOTION_BAR_V1", None)
 BAR_V2 = getattr(T, "WEATHER_PROMOTION_BAR_V2", None)
+BAR_V3 = getattr(T, "WEATHER_PROMOTION_BAR_V3", None)
 T0 = datetime(2026, 9, 1, 12, tzinfo=UTC)
 B = 0.70
 #: The map's probe A: inside the old 0.003 streak margin, outside the 0.02 strict one.
 PROBE_A = [0.708, 0.712, 0.709, 0.711]
 CLEAR_WIN = [0.75, 0.76, 0.74, 0.75]
 REAL_LOSS = [0.60, 0.61, 0.62, 0.60]
-_NO_JUDGEMENT = {"no_mean_ic", "no_baseline_bar", "paired_gate_absent"}
+_NO_JUDGEMENT = {
+    "no_mean_ic",
+    "no_baseline_bar",
+    "paired_gate_absent",
+    # RSI PR-3b (D4): evidence the paired gate could not judge, and NOT_SELECTED.
+    "paired_missing",
+    "round_too_small",
+    "family_count_unreadable",
+    "evidence_floor_unmet",
+    "event_records_disagree",
+    "r2_not_pass",
+    "r2_unmeasured",
+    "not_selected",
+    "dsr_uncomputable",
+}
 
 
 def _expected_digest(bar: Any) -> str:
@@ -81,6 +101,13 @@ class _RegistrySpy:
 
     def promote(self, model_id: str, to_status: str) -> None:
         self.promoted.append((model_id, to_status))
+
+
+class _V2Bar(WeatherTournament):
+    """RSI PR-3a's bar, which names no paired gate: under it every weather decision is what
+    it was before PR-3b, the latch included."""
+
+    PROMOTION_BAR = BAR_V2
 
 
 @pytest.fixture(autouse=True)
@@ -269,8 +296,8 @@ def test_a_real_loss_is_still_fail(tmp_path, archive, chal_ics):
 
 @pytest.mark.parametrize("code", list(ReasonCode), ids=lambda c: c.value)
 def test_only_no_judgement_codes_are_insufficient(tmp_path, code):
-    """Exactly three codes file as INSUFFICIENT for weather; every other code keeps
-    the base mapping (FAIL here, since none of these decisions promoted)."""
+    """Exactly the no-judgement codes file as INSUFFICIENT for weather; every other code
+    keeps the base mapping (FAIL here, since none of these decisions promoted)."""
     decision = AutoPromoteDecision("wx_chal", None, False, Reason(code))
     want = "INSUFFICIENT" if code.value in _NO_JUDGEMENT else Tournament._outcome_for(decision)
     assert WeatherTournament._outcome_for(decision) == want
@@ -285,8 +312,8 @@ def test_clear_winner_is_latched_insufficient(tmp_path, archive):
     """MUST-FAIL-ON-OLD. A challenger that clears every strict gate is refused
     PAIRED_GATE_ABSENT and archived INSUFFICIENT. On the old code it reached
     ``registry.promote(..., to_status="shadow_production")`` on four unpaired weekly
-    rounds with no minimum sample."""
-    t = _tour(tmp_path, [B] * 4, CLEAR_WIN)
+    rounds with no minimum sample. (Under v2, the bar that names no paired gate.)"""
+    t = _tour(tmp_path, [B] * 4, CLEAR_WIN, cls=_V2Bar)
     e = _chal(t.compute_leaderboard())
     ok, reason = Tournament.is_auto_promotable(t, e)
     assert ok and reason.code == ReasonCode.STRICT_GATES_PASS, "the probe must clear the gates"
@@ -309,10 +336,23 @@ def test_clear_winner_is_latched_insufficient(tmp_path, archive):
 _LATCH_TEXT = "strict gates pass; weather shadow promotion requires the paired gate (RSI PR-3b)"
 
 
+def test_under_v3_a_clear_winner_without_paired_evidence_is_insufficient(tmp_path, archive):
+    """The v3 counterpart. The same clear winner (a legacy entry, no predictor) passes the
+    base gates and reaches the paired gate, which has no evidence to judge:
+    PAIRED_MISSING, archived INSUFFICIENT, and nothing is promoted."""
+    t = _tour(tmp_path, [B] * 4, CLEAR_WIN)
+    reg = _RegistrySpy()
+    decs = t.auto_promote_eligible(t.compute_leaderboard(), reg, _verdict_db=object())
+    assert reg.promoted == []
+    d = next(d for d in decs if d.challenger_name == "wx_chal")
+    assert d.promoted is False and d.reason.code == ReasonCode.PAIRED_MISSING
+    assert _row(archive)["outcome"] == "INSUFFICIENT"
+
+
 def _override(name: str) -> str:
     return (
-        f"{name} may not override is_auto_promotable: the weather latch "
-        "(PAIRED_GATE_ABSENT) holds until RSI PR-3b's paired gate exists"
+        f"{name} may not override is_auto_promotable: it is the weather paired gate "
+        "(RSI PR-3b), and the PAIRED_GATE_ABSENT latch under a bar without one"
     )
 
 
@@ -446,8 +486,7 @@ def test_no_protected_hook_may_be_overridden(hook):
     with pytest.raises(TypeError) as over:
         type("_Over", (WeatherTournament,), {hook: replacement})
     assert str(over.value) == (
-        f"_Over may not override {hook}: it is one of the weather promotion bar's guards, "
-        "final until RSI PR-3b"
+        f"_Over may not override {hook}: it is one of the weather promotion bar's guards, and final"
     )
 
 
@@ -546,7 +585,9 @@ def test_a_class_registering_another_bar_runs_on_it_without_being_refused(tmp_pa
     t = _tour(tmp_path, [B] * 4, CLEAR_WIN, cls=_OtherBar)
     board = t.compute_leaderboard()
     ok, reason = t.is_auto_promotable(_chal(board))
-    assert not ok and reason.code.value == "paired_gate_absent"
+    # `other` is v3 with other thresholds, so it names v3's paired gate, which has no
+    # paired evidence for this legacy entry.
+    assert not ok and reason.code.value == "paired_missing"
     t.AUTO_PROMOTE_DSR_FLOOR = 0.5
     with pytest.raises(ValueError, match="weather-venue-bar-test is pre-registered"):
         t.compute_leaderboard()
@@ -582,13 +623,28 @@ def test_drift_is_refused_on_the_display_path_too(tmp_path):
 
 
 def test_the_latch_only_refuses_what_passed(tmp_path):
-    """Every rejection keeps its own code: the latch rewrites a PASS, nothing else."""
-    t = _tour(tmp_path, [B] * 4, CLEAR_WIN)
+    """Every rejection keeps its own code: the latch rewrites a PASS, nothing else.
+    (Under v2.)"""
+    t = _tour(tmp_path, [B] * 4, CLEAR_WIN, cls=_V2Bar)
     for entry in (_entry(B + 0.01), _entry(B + 0.05, streak=3), _entry(B + 0.05, dsr=0.5)):
         _, base_reason = Tournament.is_auto_promotable(t, entry)
         _, weather_reason = t.is_auto_promotable(entry)
         assert base_reason.code != ReasonCode.STRICT_GATES_PASS
         assert weather_reason.code == base_reason.code
+
+
+def test_under_v3_every_base_rejection_but_the_lead_streak_keeps_its_code(tmp_path):
+    """The v3 counterpart (D2). The base mean and DSR rejections keep their codes; the base
+    LEAD streak is not asked, so a zero lead streak reaches the paired gate instead."""
+    t = _tour(tmp_path, [B] * 4, CLEAR_WIN)
+    for entry in (_entry(B + 0.01), _entry(B + 0.05, dsr=0.5)):
+        _, base_reason = Tournament.is_auto_promotable(t, entry)
+        _, weather_reason = t.is_auto_promotable(entry)
+        assert weather_reason.code == base_reason.code != ReasonCode.STRICT_GATES_PASS
+    _, base_reason = Tournament.is_auto_promotable(t, _entry(B + 0.05, streak=0))
+    _, weather_reason = t.is_auto_promotable(_entry(B + 0.05, streak=0))
+    assert base_reason.code == ReasonCode.STREAK_BELOW_REQUIRED
+    assert weather_reason.code == ReasonCode.PAIRED_MISSING
 
 
 # ── the archive: which bar, and one row per version ──────────────────────────────
@@ -674,9 +730,9 @@ def test_the_archived_bar_names_its_version(tmp_path, archive):
         assert bar.pop("baseline_ic") == pytest.approx(B)
         assert bar == {
             "dsr_floor": 0.6,
-            "streak_required": 4,
+            "streak_required": 3,
             "ic_delta_required": 0.02,
-            "bar_version": "weather-venue-bar-v2",
+            "bar_version": "weather-venue-bar-v3",
             "bar_digest": _expected_digest(BAR),
             "streak_ic_delta": 0.02,
             "min_pred_std": 0.05,
@@ -707,13 +763,13 @@ def test_archived_thresholds_are_the_values_in_force(tmp_path):
 def test_one_value_feeds_every_gate():
     """Literals, not a second reference to the bar: a moved field must fail here."""
     t = WeatherTournament()
-    assert BAR.version == "weather-venue-bar-v2"
+    assert BAR.version == "weather-venue-bar-v3"
     assert BAR.ic_delta == 0.02
     assert t.promotion_ic_delta == 0.02
     assert WeatherTournament.AUTO_PROMOTE_IC_DELTA_REQUIRED == 0.02
-    assert BAR.streak_required == 4
-    assert t.promotion_streak_required == 4
-    assert WeatherTournament.AUTO_PROMOTE_STREAK_REQUIRED == 4
+    assert BAR.streak_required == 3
+    assert t.promotion_streak_required == 3
+    assert WeatherTournament.AUTO_PROMOTE_STREAK_REQUIRED == 3
     assert BAR.dsr_floor == 0.6
     assert WeatherTournament.AUTO_PROMOTE_DSR_FLOOR == 0.6
     assert BAR.min_pred_std == 0.05
@@ -757,13 +813,21 @@ def test_bar_is_versioned_and_digest_covers_every_field():
 
 
 def test_the_bar_says_what_it_is_not():
-    """The labels travel with every verdict; they must say the three things a reader
-    would otherwise assume: not edge over the venue, not M4-countable while weather
-    R2 fails (ADR-026), and no paired gate yet."""
-    assert BAR.edge_claim.startswith("beats_incumbent_only")
-    assert "not M4-countable" in BAR.anchor and "ADR-026" in BAR.anchor
-    assert "#2318" in BAR.anchor
-    assert BAR.paired_gate.startswith("absent") and "PR-3b" in BAR.paired_gate
+    """The labels travel with every verdict; they must say what a reader would otherwise
+    assume: not edge over the venue, not M4-countable while weather R2 fails (ADR-026),
+    which paired gate judges (v2: none yet), and what the base gates do NOT guard
+    (FOLD 10)."""
+    from sibyl.research.weather_paired_gate import PAIRED_GATE_V1
+
+    for bar in (BAR, BAR_V2):
+        assert bar.edge_claim.startswith("beats_incumbent_only")
+        assert "not M4-countable" in bar.anchor and "ADR-026" in bar.anchor
+        assert "#2318" in bar.anchor
+    assert BAR_V2.paired_gate.startswith("absent") and "PR-3b" in BAR_V2.paired_gate
+    assert BAR.paired_gate.startswith(f"paired-gate-v1:{PAIRED_GATE_V1.digest()}: ")
+    assert "ONLY edge and multiplicity guard" in BAR.paired_gate
+    assert "dsr_floor NON-DISCRIMINATING" in BAR.basis and "0.9534" in BAR.basis
+    assert "mean_ic gate unpaired, binds on matched rounds only" in BAR.basis
 
 
 def test_the_registered_bar_is_pinned_whole():
@@ -826,31 +890,113 @@ def test_bar_v2_is_pinned_whole():
     }
 
 
-def test_bar_v2_is_v1_with_the_event_basis_and_is_in_force():
+def test_bar_v2_is_v1_with_the_event_basis():
     """Only the version and the basis moved; every threshold and label is v1's. v1's
-    digest is still the one its archived verdicts carry, v2's is new, and v2 is the bar
-    every weather gate reads."""
+    digest is still the one its archived verdicts carry, and v2's is its own."""
     names = [f.name for f in dataclasses.fields(BAR_V2)]
     assert {n for n in names if getattr(BAR_V1, n) != getattr(BAR_V2, n)} == {"version", "basis"}
     assert BAR_V1.digest() == V1_DIGEST
     assert BAR_V2.digest() == V2_DIGEST != V1_DIGEST
-    assert T.WEATHER_PROMOTION_BAR is BAR_V2
-    assert WeatherTournament.PROMOTION_BAR is BAR_V2
-    assert WeatherTournament().PROMOTION_BAR is BAR_V2
 
 
-def test_archived_verdicts_carry_the_v2_digest(tmp_path, archive):
+@pytest.mark.parametrize(
+    ("cls", "version", "digest"),
+    [(_V2Bar, "weather-venue-bar-v2", V2_DIGEST), (WeatherTournament, "weather-venue-bar-v3", "22f232007e5317c7")],
+    ids=["v2", "v3"],
+)  # fmt: skip
+def test_archived_verdicts_carry_their_bars_digest(tmp_path, archive, cls, version, digest):
     """Real path, ``auto_promote_eligible`` -> ``record_verdict``: the challenger's and the
-    baseline's rows name v2 and end their idempotency key with v2's digest, so a v2
-    verdict is a new row beside any v1 verdict for the same subject."""
-    t = _tour(tmp_path, [B] * 4, REAL_LOSS)
+    baseline's rows name the bar that judged them and end their idempotency key with its
+    digest, so each version's verdict is a new row beside the others'."""
+    t = _tour(tmp_path, [B] * 4, REAL_LOSS, cls=cls)
     t.auto_promote_eligible(t.compute_leaderboard(), _RegistrySpy(), _verdict_db=object())
     for name in ("wx_chal", "weather_v2_baseline"):
         row = _row(archive, name)
-        assert row["bar"]["bar_version"] == "weather-venue-bar-v2"
-        assert row["bar"]["bar_digest"] == V2_DIGEST
-        assert row["idempotency_key"].endswith(f"|bar:{V2_DIGEST}")
+        assert row["bar"]["bar_version"] == version
+        assert row["bar"]["bar_digest"] == digest
+        assert row["idempotency_key"].endswith(f"|bar:{digest}")
         assert V1_DIGEST not in row["idempotency_key"]
+
+
+# ── weather-venue-bar-v3 (RSI PR-3b) ──────────────────────────────────────────────
+
+V3_DIGEST = "22f232007e5317c7"
+
+
+def test_bar_v3_is_v2_with_the_paired_gate_and_is_in_force():
+    """v3 moves the version, the streak (3 PAIRED rounds), the basis (what the base gates
+    do not guard) and the paired gate; every other threshold and label is v2's. v1's and
+    v2's digests do not move, v3's is new, and v3 is the bar every weather gate reads."""
+    names = [f.name for f in dataclasses.fields(BAR_V3)]
+    assert {n for n in names if getattr(BAR_V2, n) != getattr(BAR_V3, n)} == {
+        "version", "streak_required", "basis", "paired_gate",
+    }  # fmt: skip
+    assert BAR_V3.digest() == V3_DIGEST not in (V1_DIGEST, V2_DIGEST)
+    assert T.WEATHER_PROMOTION_BAR is BAR_V3
+    assert WeatherTournament.PROMOTION_BAR is BAR_V3
+    assert WeatherTournament().PROMOTION_BAR is BAR_V3
+
+
+def test_bar_v3_names_its_paired_gate_and_v2_names_none():
+    from sibyl.research.weather_paired_gate import PAIRED_GATE_V1
+
+    assert T.paired_gate_spec(BAR_V3) is PAIRED_GATE_V1
+    assert T.paired_gate_spec(BAR_V2) is None and T.paired_gate_spec(BAR_V1) is None
+    unknown = dataclasses.replace(BAR_V3, paired_gate="paired-gate-v1:0000000000000000: x")
+    assert T.paired_gate_spec(unknown) is None, "a digest no spec has is no paired gate"
+    renamed = dataclasses.replace(
+        BAR_V3, paired_gate=f"paired-gate-v9:{PAIRED_GATE_V1.digest()}: x"
+    )
+    assert T.paired_gate_spec(renamed) is None, "the version must match too"
+
+
+@pytest.mark.parametrize(
+    "name", [f.name for f in dataclasses.fields(__import__("sibyl.research.weather_paired_gate", fromlist=["x"]).PairedGateSpec)]
+)  # fmt: skip
+def test_bar_v3s_digest_moves_with_every_paired_gate_field(name):
+    """v3's identity covers the whole spec, through the digest in ``paired_gate``."""
+    from sibyl.research.weather_paired_gate import PAIRED_GATE_V1
+
+    old = getattr(PAIRED_GATE_V1, name)
+    new = (
+        (old + 1) if isinstance(old, int) else (old + 0.01) if isinstance(old, float) else old + "x"
+    )
+    assert new != old
+    spec = dataclasses.replace(PAIRED_GATE_V1, **{name: new})
+    moved = dataclasses.replace(
+        BAR_V3, paired_gate=BAR_V3.paired_gate.replace(PAIRED_GATE_V1.digest(), spec.digest())
+    )
+    assert moved.digest() != BAR_V3.digest()
+
+
+def test_bar_v3_is_pinned_whole():
+    from sibyl.research.weather_paired_gate import PAIRED_GATE_V1
+
+    assert dataclasses.asdict(BAR_V3) == {
+        "version": "weather-venue-bar-v3",
+        "ic_delta": 0.02,
+        "streak_required": 3,
+        "dsr_floor": 0.6,
+        "min_pred_std": 0.05,
+        "fallback_baseline_ic": None,
+        "basis": (
+            "ic = 1 - event-weighted mean cell Brier vs venue verdict; n_observations = events; "
+            "bar = mean ic of the single venue-scored baseline; dsr_floor NON-DISCRIMINATING on "
+            "the 1-Brier basis (measured 2026-09-25T20:31:08Z: the identity passes at 0.9534); "
+            "mean_ic gate unpaired, binds on matched rounds only"
+        ),
+        "edge_claim": "beats_incumbent_only: not evidence of edge over the venue",
+        "anchor": (
+            "not M4-countable: ADR-026 'The four preconditions (R1-R4)' voids it until "
+            "weather R2 PASS; R2 is measured by docs/adr/026-r2-weather.sql (scorecard row: "
+            "#2318)"
+        ),
+        "paired_gate": (
+            "paired-gate-v1:c5367a56ff486b02: the paired, K-corrected lower bound (G2) is the "
+            "ONLY edge and multiplicity guard; shadow promotion only"
+        ),
+    }
+    assert PAIRED_GATE_V1.digest() == "c5367a56ff486b02"
 
 
 def test_the_baseline_row_is_archived_insufficient_not_fail(tmp_path, archive):
@@ -868,8 +1014,8 @@ def test_the_baseline_row_is_archived_insufficient_not_fail(tmp_path, archive):
 def test_the_latch_refuses_a_pass_under_any_reason_code(tmp_path, monkeypatch):
     """The latch is keyed on the PASS itself, not on today's only pass code, so a future
     base-class pass path cannot slip past under a different label (sweep LA5 was
-    equivalent today only because the base has one `return True`)."""
-    t = _tour(tmp_path, [B] * 4, CLEAR_WIN)
+    equivalent today only because the base has one `return True`). (Under v2.)"""
+    t = _tour(tmp_path, [B] * 4, CLEAR_WIN, cls=_V2Bar)
     e = _chal(t.compute_leaderboard())
     other_pass = next(c for c in ReasonCode if c is not ReasonCode.STRICT_GATES_PASS)
     monkeypatch.setattr(
@@ -897,7 +1043,7 @@ def test_the_archived_digest_is_the_bar_that_judged(tmp_path, archive):
 
 @pytest.mark.parametrize(
     "kwargs",
-    [{"dsr_floor": 0.5}, {"streak_required": 3}, {"ic_delta_required": 0.003}],
+    [{"dsr_floor": 0.5}, {"streak_required": 4}, {"ic_delta_required": 0.003}],
     ids=["dsr_floor", "streak_required", "ic_delta_required"],
 )
 def test_off_bar_per_call_override_is_refused(tmp_path, archive, kwargs):
@@ -921,21 +1067,21 @@ def test_on_bar_per_call_values_are_accepted(tmp_path):
     t = _tour(tmp_path, [B] * 4, CLEAR_WIN)
     e = _chal(t.compute_leaderboard())
     _, reason = t.is_auto_promotable(
-        e, dsr_floor=0.6, streak_required=4, ic_delta_required=0.02, min_pred_std=0.05
+        e, dsr_floor=0.6, streak_required=3, ic_delta_required=0.02, min_pred_std=0.05
     )
-    assert reason.code.value == "paired_gate_absent"
+    assert reason.code.value == "paired_missing"
     _, reason = t.is_auto_promotable(e)
-    assert reason.code.value == "paired_gate_absent"
+    assert reason.code.value == "paired_missing"
 
 
 @pytest.mark.parametrize(
     ("attr", "value"),
     [
         ("promotion_ic_delta", 0.003),
-        ("promotion_streak_required", 3),
+        ("promotion_streak_required", 4),
         ("baseline_ic", 0.80),
         ("AUTO_PROMOTE_IC_DELTA_REQUIRED", 0.003),
-        ("AUTO_PROMOTE_STREAK_REQUIRED", 3),
+        ("AUTO_PROMOTE_STREAK_REQUIRED", 4),
         ("AUTO_PROMOTE_DSR_FLOOR", 0.5),
         ("AUTO_PROMOTE_MIN_PRED_STD", 0.01),
     ],
@@ -965,7 +1111,7 @@ def test_a_base_class_constant_change_cannot_move_weather(monkeypatch):
     monkeypatch.setattr(Tournament, "AUTO_PROMOTE_DSR_FLOOR", 0.9)
     monkeypatch.setattr(Tournament, "AUTO_PROMOTE_MIN_PRED_STD", 0.2)
     assert WeatherTournament.AUTO_PROMOTE_IC_DELTA_REQUIRED == 0.02
-    assert WeatherTournament.AUTO_PROMOTE_STREAK_REQUIRED == 4
+    assert WeatherTournament.AUTO_PROMOTE_STREAK_REQUIRED == 3
     assert WeatherTournament.AUTO_PROMOTE_DSR_FLOOR == 0.6
     assert WeatherTournament.AUTO_PROMOTE_MIN_PRED_STD == 0.05
 
@@ -1161,6 +1307,29 @@ _PRE_PR_REASON_CODES = {
 
 
 def test_reasoncode_existing_values_frozen():
-    """CONTROL. PR-2 adds a code; it moves none."""
+    """CONTROL. PR-2 and PR-3b add codes; they move none."""
     assert {n: ReasonCode[n].value for n in _PRE_PR_REASON_CODES} == _PRE_PR_REASON_CODES
-    assert {c.name for c in ReasonCode} - set(_PRE_PR_REASON_CODES) <= {"PAIRED_GATE_ABSENT"}
+    assert {c.name for c in ReasonCode} - set(_PRE_PR_REASON_CODES) <= {
+        "PAIRED_GATE_ABSENT", *_PR3B_REASON_CODES,
+    }  # fmt: skip
+
+
+#: RSI PR-3b's codes: the paired gate module's code strings, and NOT_SELECTED (D3).
+_PR3B_REASON_CODES = {
+    "PAIRED_MISSING", "ROUND_TOO_SMALL", "PAIRED_LB_BELOW_DELTA", "FAMILY_COUNT_UNREADABLE",
+    "EVIDENCE_FLOOR_UNMET", "EVENT_RECORDS_DISAGREE", "CLIMATOLOGY_FLOOR", "R2_NOT_PASS",
+    "R2_UNMEASURED", "NOT_SELECTED", "PAIRED_GATE_PASS",
+}  # fmt: skip
+
+
+def test_every_paired_gate_code_is_a_reason_code():
+    """The pure module returns strings; the tournament maps each to its ReasonCode, and
+    so to the archive. A code with no member would raise at the gate."""
+    from sibyl.research import weather_paired_gate as G
+
+    codes = {
+        v for k, v in vars(G).items() if k.isupper() and isinstance(v, str) and k != "ZERO_SE_TOL"
+    }
+    assert codes <= {c.value for c in ReasonCode}
+    assert {c.lower() for c in _PR3B_REASON_CODES} - {"not_selected"} <= codes
+    assert {ReasonCode(c) for c in G.INSUFFICIENT_CODES} <= WeatherTournament._INSUFFICIENT_CODES

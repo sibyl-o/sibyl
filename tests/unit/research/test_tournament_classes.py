@@ -42,10 +42,10 @@ DOMAIN_CASES = [
     (NFLTournament, "nfl", 0.636, "tournament_state_nfl.json"),  # ADR-024 honest LF-v4 bar
     (MLBTournament, "mlb", 0.55, "tournament_state_mlb.json"),
     (NHLTournament, "nhl", 0.55, "tournament_state_nhl.json"),
-    # Event-weighted epoch file since RSI PR-3a; the legacy tournament_state_weather.json
-    # was scored on our own settler's labels, and ..._venue_v1.json on the cell-mean rule
-    # (see tournament.WEATHER_VENUE_STATE_PATH).
-    (WeatherTournament, "weather", NO_FALLBACK, "tournament_state_weather_venue_v2.json"),
+    # The paired-gate epoch file since RSI PR-3b; the legacy tournament_state_weather.json
+    # was scored on our own settler's labels, ..._venue_v1.json on the cell-mean rule, and
+    # ..._venue_v2.json judged under v2 (see tournament.WEATHER_VENUE_STATE_PATH).
+    (WeatherTournament, "weather", NO_FALLBACK, "tournament_state_weather_venue_v3.json"),
     (EconomicsTournament, "economics", 0.65, "tournament_state_economics.json"),
 ]
 

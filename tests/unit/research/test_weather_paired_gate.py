@@ -519,3 +519,207 @@ def test_the_snapshot_moves_with_its_inputs():
     assert [s["event_set_sha256"] for s in c.snapshot["streak"]] != [
         s["event_set_sha256"] for s in a.snapshot["streak"]
     ]
+
+
+# ── the tournament wiring (bar v3) ─────────────────────────────────────────────────
+
+
+def _v3_tour(tmp_path, monkeypatch, gains_by_theta, *, r2: str | None = "PASS",
+             rounds: int = 3, drift: float = 0.001) -> tuple[Any, ...]:  # fmt: skip
+    """A WeatherTournament with the baseline and one registered θ per entry of
+    ``gains_by_theta`` ((a, b) -> 25 per-event gains), scored weekly after registration.
+    Every round carries each θ's paired record and ONE family matrix over all of them;
+    ``trials_registry`` and ``r2_verdict`` are attached as the round script attaches
+    them. Each round's gains move by ``drift``, so the round ICs differ (an ic_ir)."""
+    from sibyl.research.tournament import RoundResult
+
+    from .test_weather_challenger import BASE, REG, _register, _setup
+
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    specs = {theta: _register(wp, t, reg, tmp_path, *theta) for theta in gains_by_theta}
+    t.trials_registry = reg
+    t.r2_verdict = r2
+    for i in range(rounds):
+        at = (REG + timedelta(days=1 + 7 * i)).isoformat()
+        keys = [_key(25 * i + j) for j in range(25)]
+        t.record_round(RoundResult(BASE, at, 0.5, 25, 125, pred_std=0.2))
+        b_ch: dict[str, list[float]] = {}
+        for theta, gains in gains_by_theta.items():
+            spec = specs[theta]
+            row = [0.5 - g - drift * i for g in gains]
+            paired = {
+                "baseline_brier": 0.5,
+                "events": [[k, 0.5, b, 5] for k, b in zip(keys, row, strict=True)],
+            }
+            t.record_round(RoundResult(spec.name, at, 1 - sum(row) / 25, 25, 125, pred_std=0.2,
+                                       predictor_digest=spec.predictor_digest, paired=paired))  # fmt: skip
+            b_ch[spec.predictor_digest] = row
+        t.state.family_matrices[at] = {"events": [[k, 0.5, 5] for k in keys], "b_ch": b_ch}
+    t.state.save(t.state_path)
+    return wp, t, reg, specs
+
+
+def _decide(t: Any, reg: Any) -> dict[str, Any]:
+    return {
+        d.challenger_name: d
+        for d in t.auto_promote_eligible(t.compute_leaderboard(), reg, _verdict_db=object())
+    }
+
+
+def _good25(shift: float = 0.0) -> list[float]:
+    return [0.40 + shift + 0.002 * j for j in range(25)]
+
+
+def test_a_v3_pass_promotes_to_shadow_and_never_to_production(tmp_path, monkeypatch):
+    """G1-G6 through the real tournament path, then G7: shadow only."""
+    from sibyl.research.tournament import ReasonCode
+
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    d = _decide(t, reg)[spec.name]
+    assert d.promoted is True and d.reason.code == ReasonCode.PAIRED_GATE_PASS, d.reason
+    assert reg.get(spec.name).status == "shadow_production"
+    assert reg.get_production("weather") is None
+
+
+def test_one_promotion_per_run_the_higher_bound_wins(tmp_path, monkeypatch):
+    """D3: two passers, exactly one promote(), to the higher corrected lower bound; the
+    other is NOT_SELECTED, archived INSUFFICIENT."""
+    from sibyl.research.tournament import ReasonCode, WeatherTournament
+
+    gains = {(0.5, 0.5): _good25(), (0.25, 0.25): _good25(shift=0.03)}
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains)
+    decisions = _decide(t, reg)
+    hi, lo = specs[(0.25, 0.25)], specs[(0.5, 0.5)]
+    assert decisions[hi.name].promoted is True
+    assert decisions[lo.name].promoted is False
+    assert decisions[lo.name].reason.code == ReasonCode.NOT_SELECTED
+    assert WeatherTournament._outcome_for(decisions[lo.name]) == "INSUFFICIENT"
+    assert reg.get(lo.name).status == "experimental"
+
+
+def test_equal_bounds_go_to_the_lower_digest_every_time(tmp_path, monkeypatch):
+    gains = {(0.5, 0.5): _good25(), (0.25, 0.25): _good25()}
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains)
+    first = min(specs.values(), key=lambda s: s.predictor_digest)
+    for _ in range(2):
+        promoted = [n for n, d in _decide(t, reg).items() if d.promoted]
+        assert promoted in ([first.name], [])  # the second pass finds it already shadow
+    assert reg.get(first.name).status == "shadow_production"
+    other = next(s for s in specs.values() if s is not first)
+    assert reg.get(other.name).status == "experimental"
+
+
+def test_r2_not_measured_is_insufficient_through_the_tournament(tmp_path, monkeypatch):
+    from sibyl.research.tournament import ReasonCode, WeatherTournament
+
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()}, r2=None)
+    (spec,) = specs.values()
+    d = _decide(t, reg)[spec.name]
+    assert not d.promoted and d.reason.code == ReasonCode.R2_UNMEASURED
+    assert WeatherTournament._outcome_for(d) == "INSUFFICIENT"
+
+
+def test_no_registry_means_no_k_and_no_promotion(tmp_path, monkeypatch):
+    from sibyl.research.tournament import ReasonCode
+
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    t.trials_registry = None
+    (spec,) = specs.values()
+    assert _decide(t, reg)[spec.name].reason.code == ReasonCode.FAMILY_COUNT_UNREADABLE
+
+
+def test_k_from_the_registry_counts_retired_theta_and_sets_the_divisor(tmp_path, monkeypatch):
+    """§3: K is the registry's family count, retired rows included. A matrix that misses a
+    retired θ's row falls back to Bonferroni over that K, named in the snapshot."""
+    from sibyl.research.tournament import ReasonCode
+
+    gains = {(0.5, 0.5): _good25(), (0.25, 0.25): _good25(), (0.0, 1.0): _good25()}
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains)
+    retired = specs[(0.0, 1.0)]
+    t.deactivate_challenger(retired.name, registry=reg)
+    for m in t.state.family_matrices.values():
+        del m["b_ch"][retired.predictor_digest]
+    assert wp.family_trial_count(reg) == 3
+    _decide(t, reg)
+    verdict = t._paired_verdict(specs[(0.5, 0.5)].name, T_SPEC())
+    assert verdict.snapshot["k"] == 3
+    assert {s["method"] for s in verdict.snapshot["streak"]} == {"bonferroni"}
+    assert verdict.code == ReasonCode.PAIRED_GATE_PASS.value  # the gains clear even α/3
+
+
+def T_SPEC() -> G.PairedGateSpec:
+    from sibyl.research.tournament import WEATHER_PROMOTION_BAR, paired_gate_spec
+
+    spec = paired_gate_spec(WEATHER_PROMOTION_BAR)
+    assert spec is not None
+    return spec
+
+
+def test_a_degenerate_round_set_is_uncomputable_under_v3_and_a_fail_under_v2(tmp_path, monkeypatch):
+    """D1: identical round ICs leave no ic_ir; the base DSR is then computed from a
+    substituted 0.0 and served as a FAIL. Under v3 it is DSR_UNCOMPUTABLE, INSUFFICIENT.
+    Under v2 (no paired gate) the decision is what it was."""
+    from sibyl.research.tournament import (
+        WEATHER_PROMOTION_BAR_V2,
+        ReasonCode,
+        Tournament,
+        WeatherTournament,
+    )
+
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()}, drift=0.0)
+    (spec,) = specs.values()
+    entry = next(e for e in t.compute_leaderboard() if e.challenger_name == spec.name)
+    assert entry.ic_ir is None
+    _, base = Tournament.is_auto_promotable(t, entry, streak_required=0)
+    assert base.code == ReasonCode.DSR_BELOW_FLOOR
+    ok, reason = t.is_auto_promotable(entry)
+    assert not ok and reason.code == ReasonCode.DSR_UNCOMPUTABLE
+    assert WeatherTournament._outcome_for(_decide(t, reg)[spec.name]) == "INSUFFICIENT"
+    t.PROMOTION_BAR = WEATHER_PROMOTION_BAR_V2
+    t.AUTO_PROMOTE_STREAK_REQUIRED = t.promotion_streak_required = 4
+    _, v2 = t.is_auto_promotable(entry)
+    assert v2.code != ReasonCode.DSR_UNCOMPUTABLE
+
+
+def test_the_archived_verdict_carries_the_paired_snapshot(tmp_path, monkeypatch):
+    """D6, on the real archive path: K, each streak round's event-set hash and method,
+    the R2 verdict, and the run's selection. A changed input moves it."""
+    import sibyl.research.verdicts as V
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw))
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    _decide(t, reg)
+    snap = next(r for r in rows if r["subject_id"] == spec.name)["reason_detail"]["paired_gate"]
+    assert snap["k"] == 1 and snap["r2_verdict"] == "PASS" and snap["selected"] == spec.name
+    assert snap["code"] == "paired_gate_pass" and len(snap["streak"]) == 3
+    assert all(len(s["event_set_sha256"]) == 16 for s in snap["streak"])
+    base_row = next(r for r in rows if r["subject_id"] != spec.name)
+    assert "paired_gate" not in base_row["reason_detail"], "the baseline never reached it"
+    rows.clear()
+    t.r2_verdict = "FAIL"
+    reg.get(spec.name).status = "experimental"
+    _decide(t, reg)
+    moved = next(r for r in rows if r["subject_id"] == spec.name)["reason_detail"]["paired_gate"]
+    assert moved["r2_verdict"] == "FAIL" != snap["r2_verdict"] and moved["code"] == "r2_not_pass"
+
+
+def test_family_matrices_are_saved_only_when_set(tmp_path):
+    """Other domains' state files stay byte-identical: the key is omitted while empty,
+    and a set matrix survives a save and a load."""
+    import json
+
+    from sibyl.research.tournament import TournamentState
+
+    s = TournamentState()
+    s.save(tmp_path / "a.json")
+    assert "family_matrices" not in json.loads((tmp_path / "a.json").read_text())
+    s.family_matrices["2026-10-01T00:00:00+00:00"] = {
+        "events": [["k", 0.5, 5]],
+        "b_ch": {"d": [0.4]},
+    }
+    s.save(tmp_path / "b.json")
+    back = TournamentState.load(tmp_path / "b.json")
+    assert back.family_matrices == s.family_matrices
