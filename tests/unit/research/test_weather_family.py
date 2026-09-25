@@ -671,3 +671,109 @@ def test_retired_thetas_still_deflate_after_the_roster_shrinks(tmp_path, monkeyp
     assert t._promotable_active_count() == 7
     assert t._effective_n_trials(7) == 12
     assert wp.family_trial_count(reg) == 12
+
+
+# ── RSI PR-4 r2's door, applied to the generator ─────────────────────────────────
+
+
+def _off_book(t: WeatherTournament, wp: Any, a: float, b: float, **over: Any) -> str:
+    """Put θ on ``t``'s roster the way a pre-door state file could: no registry row."""
+    predictor = wp.canonical_predictor(a, b)
+    digest = wp.predictor_digest(predictor)
+    name = wp.challenger_name(digest)
+    spec = ChallengerSpec(
+        name=name, parent_model_id="weather_v2", predictor=predictor, predictor_digest=digest
+    )
+    t.state.challengers[name] = (
+        dataclasses.asdict(spec) | {"registered_at": "2026-09-01T00:00:00+00:00", "active": True}
+    ) | over
+    t.state.save(t.state_path)
+    return name
+
+
+def test_the_generator_never_adopts_an_off_book_roster_entry(tmp_path, monkeypatch):
+    """A committed θ already on the roster WITHOUT its registry row was skipped as
+    "already registered", which adopted it with its OLD registration time. Now
+    register_family refuses, and checks every such entry before writing anything:
+    the off-book θ here is the LAST of the list, and no row is written for the others."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    _off_book(t, wp, *wp.FAMILY_THETAS_V1[-1])
+    with pytest.raises(ValueError, match="no weather_logit_blend_v1 registry row"):
+        wp.register_family(t, reg, models_root=tmp_path / "models")
+    assert reg.list_all() == [] and not (tmp_path / "models").exists()
+    assert len(t.state.challengers) == 2
+
+
+def test_the_generator_never_adopts_an_entry_under_another_digest(tmp_path, monkeypatch):
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    wp.register_family(t, reg, models_root=tmp_path / "models")
+    registry_bytes = (tmp_path / "registry.json").read_bytes()
+    name = sorted(_names(wp, wp.FAMILY_THETAS_V1))[0]
+    t.state.challengers[name]["predictor_digest"] = "0" * 64
+    with pytest.raises(ValueError, match="on the roster under digest"):
+        wp.register_family(t, reg, models_root=tmp_path / "models")
+    assert (tmp_path / "registry.json").read_bytes() == registry_bytes
+
+
+def test_control_a_rerun_after_pruning_adopts_the_retired_entry_already_there(
+    tmp_path, monkeypatch
+):
+    """MUST SURVIVE. A pruned θ stays on its roster, inactive, with its row retired. A
+    re-run of the generator on that roster is not a re-entry, and passes."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    wp.register_family(t, reg, models_root=tmp_path / "models")
+    retired = sorted(_names(wp, wp.FAMILY_THETAS_V1))[0]
+    t.deactivate_challenger(retired, registry=reg)
+    assert reg.get(retired).status == "deprecated"
+    assert wp.register_family(t, reg, models_root=tmp_path / "models") == []
+
+
+def test_the_door_refuses_a_retired_theta(tmp_path, monkeypatch):
+    """The generator skips a retired θ, and register_weather_challenger refuses it.
+    The door itself refuses it too, so a direct call cannot bring it back."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    spec = wp.register_weather_challenger(t, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+    reg.deprecate(spec.name)
+    _, fresh, _ = _family(tmp_path, monkeypatch, state="state_v3.json", registry=reg)
+    bare = ChallengerSpec(
+        name=spec.name,
+        parent_model_id="weather_v2",
+        predictor=spec.predictor,
+        predictor_digest=spec.predictor_digest,
+    )
+    with pytest.raises(wp.RetiredTheta):
+        fresh.register_challenger(bare, registry=reg)
+    assert spec.name not in fresh.state.challengers
+
+
+def test_an_off_book_roster_fails_the_weekly_run_visibly_and_still_scores(
+    tmp_path, monkeypatch, archive, capsys
+):
+    """A refusal other than a broken commitment (an off-book entry, a spent budget) was
+    uncaught, so it aborted main() before the week's scoring. It is reported like any
+    other refusal (rc 1), and the roster is still scored."""
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    wp = _wp()
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG)
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    t = tr._FACTORIES["weather"]()
+    t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
+    _off_book(t, wp, *wp.FAMILY_THETAS_V1[0])
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    rc = _main(
+        monkeypatch,
+        "--domain", "weather", "--all-active", "--window-days", "7",
+        "--register-weather-family", "--models-root", str(tmp_path / "models"),
+        "--as-of", AS_OF,
+    )  # fmt: skip
+    assert rc == 1
+    out = capsys.readouterr()
+    assert "weather family REFUSED: " in out.err and "registry row" in out.err
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert len(tr.get_tournament("weather").rounds_for(BASE)) == 1

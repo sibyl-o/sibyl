@@ -763,8 +763,11 @@ def main() -> int:
             )
             family = {"added": len(added), "trials": wp.family_trial_count(family_registry)}
             print(f"[tour-round] weather family: registered {len(added)} ({family['trials']} ever)")
-        except wp.FamilyCommitmentError as exc:
-            family = {"error": str(exc)}
+        except (wp.FamilyCommitmentError, ValueError) as exc:
+            # Every refusal (a broken commitment, an off-book roster entry, a spent
+            # budget, a retired θ) fails the run visibly, and the week's scoring of
+            # the existing roster still happens.
+            family = {"error": f"{type(exc).__name__}: {exc}"}
             print(f"[tour-round] weather family REFUSED: {exc}", file=sys.stderr)
 
     ticket_drain: dict[str, int] = {}
