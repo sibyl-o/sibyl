@@ -54,6 +54,11 @@ Two CHECKs:
   and whitespace (#2330 round 1). The regex is used rather than `btrim(...) <> ''`
   because `btrim(text)` trims only SPACES: a tab basis passed it (measured on a dev DB).
 
+The CHECKs enforce SHAPE only. Raw SQL can still write `('p_yes', 'writer:garbage')`.
+WHICH bases may vouch for WHICH label (the registry, `prob_convention.KNOWN_BASES`) is
+enforced at the ledger writer, not by the database. An explicit `'unknown'` is recorded
+as `('unknown', NULL)` by the writer even when a basis is declared.
+
 LOCKING (gmk, verified 2026-09-24 23:09:25Z by tau)
 ---------------------------------------------------
 Facts:

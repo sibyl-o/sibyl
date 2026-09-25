@@ -136,6 +136,12 @@ def _resolve_prob_convention(
     is not one: economics and MLB stamp a ``forecast_prob`` that is P(YES) of a
     different event (MEASUREMENT_TABLE.md; #2315). Anything short of a well-formed
     declaration records ``'unknown'``, the value a scoring consumer refuses.
+
+    An explicit ``'unknown'`` declaration records ``('unknown', None)`` even when a basis
+    is declared: a basis explains a non-default label, and ``'unknown'`` needs none. The
+    checks run in a fixed order, and a refusal's reason names the FIRST failure:
+    vocabulary, then the registry (``KNOWN_BASES``: is this basis registered for THIS
+    label), then ``p_yes`` requires the ``forecast_prob`` it describes.
     """
     unknown = (ProbConvention.UNKNOWN.value, None)
     declared = meta.get(PROB_CONVENTION_KEY)

@@ -585,3 +585,48 @@ def test_each_traced_attestation_is_accepted_by_the_writer(attestation):
     row = _row(_signal(metadata=_declared("p_yes", basis, forecast_prob=0.4)))
     assert row.get("prob_convention") == "p_yes", row
     assert row.get("prob_convention_basis") == basis, row
+
+
+# ── Round 3 (#2330 round-2 panel): the registry's EXACT membership, and why a row was refused ──
+
+
+def test_the_registry_membership_is_exactly_the_traced_set():
+    """INDEPENDENT literals, not built through `directional_basis()`. Adding an untraced name
+    (the surviving `KNOWN_ATTESTATIONS | {"weather.untraced_path"}`) would make it a scoreable
+    p_yes basis: the round-1 hazard coming back through the registry itself. Growing the
+    registry must be a deliberate edit to this test, reviewed against the measurement."""
+    from sibyl.learning.prob_convention import KNOWN_ATTESTATIONS, KNOWN_BASES
+
+    assert set(KNOWN_ATTESTATIONS) == {"weather.partition_cell_mass", "nfl.moneyline_ticker_team"}
+    assert {basis: label.value for basis, label in KNOWN_BASES.items()} == {
+        "writer:directional/weather.partition_cell_mass": "p_yes",
+        "writer:directional/nfl.moneyline_ticker_team": "p_yes",
+        "writer:weather_baseline/cell_memo": "p_yes",
+        "writer:equities_slate/rank_only_nan": "not_probability",
+    }
+
+
+def _refusal_messages(caplog, monkeypatch, meta: dict[str, Any]) -> list[str]:
+    import logging
+
+    # The WARNING fires once per (model, reason) per process, then debug; capture both.
+    monkeypatch.setattr(ael, "_prob_convention_warned", set())
+    with caplog.at_level(logging.DEBUG, logger="sibyl.learning.alpha_event_ledger"):
+        row = _row(_signal(metadata=meta))
+    assert row.get("prob_convention") == "unknown", row
+    return [r.getMessage() for r in caplog.records if "refusing prob_convention" in r.getMessage()]
+
+
+def test_a_declaration_failing_both_checks_is_refused_for_its_basis(caplog, monkeypatch):
+    """Unregistered basis AND no forecast_prob. Provenance is checked before value
+    compatibility, so the reason names the basis. The surviving mutation that hoists the
+    forecast_prob check above the registry changes this reason."""
+    msgs = _refusal_messages(caplog, monkeypatch, _declared("p_yes", "writer:directional/untraced"))
+    assert len(msgs) == 1, msgs
+    assert "basis 'writer:directional/untraced' is not registered for this label" in msgs[0], msgs
+
+
+def test_a_registered_p_yes_without_forecast_prob_is_refused_for_forecast_prob(caplog, monkeypatch):
+    msgs = _refusal_messages(caplog, monkeypatch, _declared("p_yes", P_YES_BASIS))
+    assert len(msgs) == 1, msgs
+    assert "p_yes without forecast_prob" in msgs[0], msgs
