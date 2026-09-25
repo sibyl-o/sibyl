@@ -651,6 +651,18 @@ check_m3() {
 # gate-passing promotion under the ADR-025 §4 forward gate.
 # The promotion-provenance half (auto-promoted by the sports_promotion gate,
 # not hand-forced) is operator judgment -> printed as a MANUAL marker.
+#
+# NO MODEL IN PRODUCTION is a known state, not an infrastructure fault. Without
+# --candidate the script resolves the registry's production model, and with none it
+# exits 1 printing exactly this line, on STDERR
+# (check_mlb_live_secondary._resolve_candidate). ADR-026 counts even INSUFFICIENT_N /
+# ACCUMULATING as "pending, not met" (FAIL), and a revoked candidate (ADR-025 §4.3:
+# "production falls back to the market-follower baseline") leaves M4 further from met.
+# run_remote discards stderr, so the script's command alone gets 2>&1. The
+# env-sourcing link keeps its own 2>/dev/null, so a broken env file cannot print its
+# lines into $out. $out is only PARSED (a VERDICT line, this exact line), never echoed
+# into a reason.
+M4_NO_PRODUCTION="no production model in registry for domain=mlb"
 M4_BASELINE="${M4_BASELINE:-market}"
 check_m4() {
     if [ "$USE_REMOTE" = 0 ]; then
@@ -664,7 +676,7 @@ check_m4() {
         forward) cmd="cd $REMOTE_REPO && .venv/bin/python scripts/check_mlb_live_secondary.py --baseline forward" ;;
         *) record M4 SKIP "unknown M4_BASELINE='$M4_BASELINE' (market|forward)"; return ;;
     esac
-    out=$(remote_with_env "$cmd")
+    out=$(remote_with_env "$cmd 2>&1")
     verdict=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*VERDICT: //p' | tail -1)
     case "$verdict" in
         PASS)
@@ -674,7 +686,11 @@ check_m4() {
         INSUFFICIENT_N|ACCUMULATING)
             record M4 FAIL "pending: VERDICT: $verdict (baseline=$M4_BASELINE) — live window still accruing (runbook §1: expected late Jul–Aug)" ;;
         "")
-            record M4 SKIP "$REMOTE_HOST check_mlb_live_secondary produced no VERDICT line (ssh/env/DB?)" ;;
+            if printf '%s\n' "$out" | grep -qxF "$M4_NO_PRODUCTION"; then
+                record M4 FAIL "no MLB model in production (check_mlb_live_secondary: '$M4_NO_PRODUCTION'): M4 needs the NEXT gate-passing promotion to PASS its live check (ADR-025 §4 forward gate; M4_BASELINE=forward)"
+            else
+                record M4 SKIP "$REMOTE_HOST check_mlb_live_secondary produced no VERDICT line (ssh/env/DB?)"
+            fi ;;
         *)
             record M4 SKIP "unrecognized live-secondary verdict '$verdict' — cannot map to a gate state" ;;
     esac
