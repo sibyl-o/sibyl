@@ -365,9 +365,9 @@ class TestBackfill:
         monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", _uncaptured)
 
     def test_a_settled_contract_with_no_verdict_is_re_asked(self, monkeypatch):
-        # The permanent hole: our settler resolves on an NWS observation that can
-        # land BEFORE the venue finalises, so the row settles carrying only a
-        # `result=""` capture and leaves the open set forever.
+        # The permanent hole: a row that settles BEFORE the venue finalises (before
+        # #2313 on an NWS observation, carrying only a `result=""` capture; since #2326
+        # on a `determined` verdict past the 24h cap) leaves the open set forever.
         events: list = []
         batches: list = []
         _patch_capture(monkeypatch, events, captured_batches=batches)
@@ -619,6 +619,44 @@ class TestHeldPositionsAreAsked:
         trader._forecast_dead_letter["weather"] = {UNHELD}
         trader._settle_signal_forecasts()
         assert batches == []
+
+    def test_a_held_contract_is_asked_even_when_it_is_dead_lettered(self, monkeypatch):
+        # A contract dead-lettered while unheld and bought later is BOTH held and in the
+        # dead-letter set. The dead-letter excludes it from the forecast settler only; its
+        # position still waits on a verdict, so it is still asked. Filtering held ids by
+        # the dead-letter would strand it exactly as #2345 did (r1, M3).
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        trader = _weather_trader([_row(HELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD}
+        trader._forecast_dead_letter["weather"] = {HELD}
+        trader._settle_signal_forecasts()
+        assert batches == [(HELD,)]
+
+    def test_a_held_dead_lettered_contract_and_an_unheld_one_are_both_asked(self, monkeypatch):
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        trader = _weather_trader([_row(HELD), _row(UNHELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD}
+        trader._forecast_dead_letter["weather"] = {HELD}
+        trader._settle_signal_forecasts()
+        assert batches == [tuple(sorted((HELD, UNHELD)))]
+        assert [e for e in events if e[0] == "settler"] == [("settler", (UNHELD,))]
+
+    def test_a_contract_both_held_open_and_backfill_eligible_is_asked_once(self, monkeypatch):
+        # Reachable: a held contract whose position row settled while its other rows are
+        # still open is in the OPEN tier and in the settled-rows backfill. One fetch slot
+        # and one stored row, never two (r1, M4).
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        TestBackfill._patch_backfill(monkeypatch, [HELD])
+        trader = _weather_trader([_row(HELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD}
+        trader._settle_signal_forecasts()
+        assert batches == [(HELD,)]
 
     def test_a_held_contract_is_never_handed_to_the_forecast_settler(self, monkeypatch):
         # A held position settles through `_settle_expired`, with its real P&L.

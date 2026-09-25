@@ -141,11 +141,11 @@ SELECT d.requested_ticker AS ticker,
 # reaches a stored column; the venue's own bytes still do.
 #
 # It exists because capture eligibility otherwise comes only from OPEN ledger rows,
-# and a contract leaves that set the moment our settler resolves it. Our weather
-# settler resolves on an NWS observation, which can be published BEFORE the venue
-# finalises; the last capture then shows ``result=''``, the row settles, and nothing
-# ever re-asks — a permanent, unhealable ``missing:venue_reported_no_verdict`` for
-# every such contract.
+# and a contract leaves that set the moment its row settles, which can be BEFORE the
+# venue finalises. Since #2326 a row settles on a ``determined`` verdict past the 24h
+# cap. Before #2313 the weather settler resolved on an NWS observation, and the last
+# capture could show ``result=''`` (``missing:venue_reported_no_verdict``). Either way,
+# without this query nothing would ever re-ask: a permanent, unhealable gap.
 #
 # It does NOT reach contracts HELD as POSITIONS, the ones with real money on them.
 # Since #2313 a held weather position settles only on a captured verdict, so until one
