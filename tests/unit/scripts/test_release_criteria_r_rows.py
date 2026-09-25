@@ -679,7 +679,8 @@ def test_state_counts_must_reconcile_to_the_settled_rows(tmp_path: Path, counts:
 
 
 def test_every_known_state_is_accepted(tmp_path: Path) -> None:
-    """Must SURVIVE: all twelve states, reconciled, and none uncovered → PASS."""
+    """Must SURVIVE: the seven states that HAVE a determination (the five uncovered
+    ones are exercised above), reconciled and with none uncovered → PASS."""
     counts = {
         "agree": 1,
         "mismatch": 1,

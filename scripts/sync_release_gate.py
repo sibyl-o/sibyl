@@ -152,16 +152,19 @@ def scan_scorecard(text: str) -> Scorecard:
             if not line.strip() or line.startswith(_SECTION_PREFIX) or _ROW_RE.match(line):
                 continue
             unparsed.append(line.strip())
-    found = [(m.group(1), line.strip()) for line in lines if (m := _VERDICT_RE.match(line))]
-    # Exactly one VERDICT line is a verdict. More than one is ambiguous — neither
-    # the first nor the last may silently win (board_rows caps it at SKIP).
-    verdict, verdict_line = found[0] if len(found) == 1 else (None, None)
+    # Every line that CLAIMS to be the verdict counts, recognised or not (#2327 r2:
+    # a malformed sibling must not let a valid line win). Exactly one such line,
+    # and it must parse, is a verdict; anything else is none (board_rows caps it
+    # at SKIP, naming why).
+    verdict_lines = [line.strip() for line in lines if line.startswith("VERDICT:")]
+    match = _VERDICT_RE.match(verdict_lines[0]) if len(verdict_lines) == 1 else None
+    verdict, verdict_line = (match.group(1), verdict_lines[0]) if match else (None, None)
     return Scorecard(
         parse_criteria_output(text),
         verdict,
         verdict_line,
         unparsed,
-        verdict_lines=[line for _, line in found],
+        verdict_lines=verdict_lines,
     )
 
 
@@ -196,6 +199,15 @@ def board_rows(card: Scorecard, required: tuple[str, ...] = ()) -> list[Criterio
                 "SKIP",
                 f"ambiguous verdict: {len(card.verdict_lines)} VERDICT lines "
                 f"({' | '.join(card.verdict_lines)}) — none of them may win",
+            )
+        )
+    elif card.verdict_lines and card.verdict is None:
+        extra.append(
+            CriterionResult(
+                "VERDICT",
+                "SKIP",
+                f"unrecognised VERDICT line ({card.verdict_lines[0]}) — not READY, "
+                "INCOMPLETE or NOT READY, so the board can be no greener than SKIP",
             )
         )
     elif card.verdict is None:

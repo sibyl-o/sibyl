@@ -891,3 +891,45 @@ def test_required_rows_are_per_rung():
     rows = [r for r in _GREEN if r[0] != "ANCHOR"]
     text = _card_text(rows, "VERDICT: READY — all verifiable gates green")
     assert _board(text, rung="v2.0") == "PASS"
+
+
+# ---------------------------------------------------------------------------
+# #2327 round 2: VERDICT LINES, not regex matches; zero-row + three-line pins
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["VERDICT: READY — all verifiable gates green", "VERDICT: CORRUPT"],  # valid + malformed
+        ["VERDICT: CORRUPT", "VERDICT: READY — all verifiable gates green"],  # malformed + valid
+    ],
+)
+def test_a_malformed_second_verdict_line_is_still_ambiguous(lines):
+    """#2327 r2: the rule is "more than one VERDICT line", not "more than one
+    line the regex recognises" — a malformed sibling must not let the valid one win."""
+    text = _card_text(_GREEN, lines[0]) + lines[1] + "\n"
+    assert _board(text) == "SKIP"
+    assert any(r.gate == "VERDICT" and "ambiguous verdict" in r.detail for r in _results(text))
+    assert sync_release_gate.scan_scorecard(text).verdict is None
+
+
+def test_three_verdict_lines_are_ambiguous_too():
+    ready = "VERDICT: READY — all verifiable gates green"
+    text = _card_text(_GREEN, ready) + ready + "\n" + ready + "\n"
+    assert _board(text) == "SKIP"
+    assert any(
+        r.gate == "VERDICT" and "ambiguous verdict: 3 VERDICT lines" in r.detail
+        for r in _results(text)
+    )
+
+
+def test_a_single_malformed_verdict_line_is_unrecognised_not_ready():
+    text = _card_text(_GREEN, "VERDICT: CORRUPT")
+    assert _board(text) == "SKIP"
+    assert any(r.gate == "VERDICT" and "unrecognised" in r.detail for r in _results(text))
+
+
+def test_zero_rows_under_a_ready_verdict_is_still_skip():
+    """#2327 r2 pin: nothing parsed cannot board PASS, whatever the verdict says."""
+    assert _board("VERDICT: READY — all verifiable gates green\n") == "SKIP"
