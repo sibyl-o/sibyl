@@ -300,13 +300,17 @@ def _weather_venue_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
     ONLY THE BASELINE IS SCORED. The only predictions this scorer can read are the
     incumbent's record-only cohort; a challenger has no executable form that could
     produce others until RSI PR-4. Scoring a challenger would hand it the incumbent's
-    own number under its name — and that number is not inert: with the round-3
-    rest-of-ladder cell the incumbent measured ``ic`` 0.8027 on production (2026-09-24
-    20:23Z), above WeatherTournament's 0.80 fallback bar, so every challenger would
-    have "led" the fallback by 0.0027 before the baseline logged a round. A
-    non-baseline entry therefore returns ``ic=None`` and says why; the baseline is
-    identified by the tournament's own predicate (``role``, else the ``_baseline``
-    suffix), not a second copy of it.
+    own number under its name: a measurement of a model that never ran, which the
+    gates would then judge. Against a scored baseline it could only tie, and a tie is
+    ``mean_ic_below_bar`` — a FAIL archived for a model that never ran. A non-baseline
+    entry therefore returns ``ic=None`` and says why; the baseline is identified by
+    the tournament's own predicate (``role``, else the ``_baseline`` suffix), not a
+    second copy of it.
+
+    (An earlier revision said every challenger would have "led" the retired 0.80
+    fallback by 0.0027 at the incumbent's ``ic`` 0.8027, production 2026-09-24
+    20:23Z. It would not have: a lead needs ``ic > bar + promotion_ic_delta``, 0.803
+    then; and weather has no static fallback since weather-venue-bar-v1.)
     """
     from sibyl.research.tournament import RoundResult, Tournament
     from sibyl.research.weather_fitness import score_round_for_weather_venue

@@ -758,10 +758,11 @@ def test_an_impossible_quote_is_left_out_of_the_market_figure(bid, ask):
 )
 def test_only_the_baseline_is_scored(monkeypatch, spec, scored):
     """The scorer can only read the incumbent's predictions, so a challenger gets no
-    number rather than the incumbent's number under its own name. That number is not
-    inert: at ic 0.8027 on production (2026-09-24 20:23Z) the incumbent sits above the
-    0.80 fallback bar, and a challenger carrying it would have "led" before the
-    baseline logged a round (round 2 panel on #2321: OpenAI, DeepSeek)."""
+    number rather than the incumbent's number under its own name: that would be a
+    measurement of a model that never ran. (Round 2 of the #2321 panel said a
+    challenger carrying the incumbent's ic 0.8027 would have "led" the 0.80 fallback;
+    it would not have — a lead needs ic > bar + 0.003 = 0.803 — and weather has no
+    static fallback since weather-venue-bar-v1; see test_weather_promotion_bar.py.)"""
     from sibyl.research import tournament_registry as tr
 
     legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
