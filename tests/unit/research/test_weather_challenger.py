@@ -1577,8 +1577,9 @@ def _psycopg2_outage() -> Exception:
 
 
 class _Unforeseen(Exception):
-    """An exception no one anticipated. A catch narrowed to ANY named list of types
-    (or a carve-out re-raising one) lets it escape; only `except Exception` holds."""
+    """An exception no one anticipated. A catch narrowed to any named list of types
+    lets it escape (a carve-out re-raising some OTHER specific type still survives; no
+    finite test closes that)."""
 
 
 @pytest.mark.parametrize("where", ["build", "read"])
