@@ -253,7 +253,8 @@ generative loop closes (flywheel-finish); what remains is the *evidence* only Au
 can supply. You cannot promote a DL expert (v1.3+) on a `$0`-by-construction
 measurement — this rung is the foundation everything above it stands on.
 Mechanical form of this exit: **ADR-026** (`docs/adr/026-v1.1-readiness.md`) —
-nine M-criteria, runnable as `just release-check-v11`.
+R1–R4 on at least one anchored domain (the 2026-09-17 amendment) plus the nine
+M-criteria, runnable as `just release-check-v11`.
 
 ### v1.2 — Make the §5 gate honest · blast: substrate (keystone, right-sized) — ✅ SHIPPED 2026-06-17
 - ✅ **Diversity measure** — `evaluate_adr005_preconditions` now requires the

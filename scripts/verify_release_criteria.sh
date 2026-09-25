@@ -5,13 +5,24 @@
 # `git fetch` to refresh the remote-tracking ref so it can't green-stamp a
 # stale main); no working-tree writes, no temp files.
 #
-# --v11 switches to the ADR-026 v1.1 readiness scorecard (9 M-criteria,
-# docs/adr/026-v1.1-readiness.md). M7 re-runs the ADR-006 invariant class
-# (C8/C10/C11) unchanged — those rows print under their C-labels. Expected to
-# be RED mid-v1.1: M1 cannot pass before the first pre-registered look
-# (2026-08-19) by construction, and M4 waits on its n>=100 live window.
-# Operator-judgment halves that cannot be mechanized print a "MANUAL:" marker
-# in the row detail (e.g. M4's promotion-provenance attestation).
+# --v11 switches to the ADR-026 v1.1 readiness scorecard
+# (docs/adr/026-v1.1-readiness.md). Since the 2026-09-17 amendment (R2 redefined
+# 2026-09-23, #2317) that is, in order:
+#   1. R1–R4, the reality-contact preconditions, one row per criterion per
+#      domain (`R1/weather`, … plus `R2d/weather`). These are INPUTS to the
+#      ANCHOR row and are not tallied themselves: v1.1 ships on ONE anchored
+#      domain, so a red R-row on a domain nobody anchors on must not block.
+#   2. ANCHOR — PASS when at least one domain has R1–R4 all PASS.
+#   3. The nine M-criteria, demoted to CONSEQUENCES. "No M-criterion may be
+#      evaluated for a domain until that domain's R-criteria pass": an M-row
+#      bound to an unanchored domain reads VOID, never FAIL, and keeps its
+#      measurement only as a labelled diagnostic. M7 re-runs the ADR-006
+#      invariant class (C8/C10/C11) unchanged — those rows print under their
+#      C-labels.
+# Expected RED today: no domain is anchored (R3 and R4 have no instrument
+# anywhere). Operator-judgment halves that cannot be mechanized print a
+# "MANUAL:" marker in the row detail (e.g. M4's promotion-provenance
+# attestation).
 #
 # Usage:
 #   scripts/verify_release_criteria.sh [--v11] [--remote HOST | --no-remote] [--full] [--at-cut]
@@ -21,7 +32,7 @@
 # Flags:
 #   --v11          run the ADR-026 v1.1 M-criteria instead of the v1.0 C-criteria
 #   --remote HOST  host for the production-side checks (default: gmk)
-#   --no-remote    skip the gmk-dependent halves (C4 streak, C12; v11: M1/M2/M4/M5) → SKIP rows
+#   --no-remote    skip the gmk-dependent halves (C4 streak, C12; v11: R1/R2, M1/M2/M4/M5) → SKIP rows
 #   --full         C11 runs the local integration suite instead of the CI proxy
 #   --at-cut       C1/M6 strict (version must equal the tag); default WARNs on -dev
 #
@@ -32,13 +43,30 @@
 # Statuses:
 #   PASS — criterion verified green (a documented waiver counts: C8)
 #   FAIL — criterion verified red; the cut is blocked
-#   WARN — non-blocking caveat (e.g. C1's -dev version before the cut)
+#   WARN — non-blocking caveat (e.g. C1's -dev version before the cut). In
+#          --v11, WARN is non-blocking exactly where the ADR-026 row says so: M5
+#          (a measurement-health `warn`) and M6 (a -dev version pre-cut).
 #   SKIP — could not verify (remote unreachable / tooling missing / evidence
 #          file moved). A SKIP is NEVER treated as a PASS — every unverifiable
 #          state resolves to SKIP, never to a vacuous green.
+#   NOT INSTRUMENTED — (R-rows, --v11) nothing measures this criterion for
+#          this domain, or R1 coverage is below its threshold. Never a PASS.
+#   VOID — (--v11) an M-row bound to an unanchored domain: listed and counted
+#          in the M tally, never a FAIL — and never a PASS, so any VOID M-row
+#          holds the verdict at NOT READY. v1.1 "ships when, and only when, all
+#          nine M-criteria below pass" (ADR-026 Decision) and the amendment
+#          demotes them without withdrawing them. On `R2d/<domain>` VOID means
+#          that domain's scalar metrics (CRPS) are void; it does not gate R2.
 #
-# Exit codes: 0 = no FAIL and no SKIP · 1 = at least one FAIL · 2 = no FAILs
-# but SKIPs prevented a full verdict.
+# Exit codes: 0 = READY · 1 = NOT READY: at least one counted FAIL, or (--v11)
+# a VOID M-row · 2 = INCOMPLETE: no FAIL and no VOID, but SKIPs prevented a
+# full verdict. Counted rows are ANCHOR, the C-rows and every M-row that is not
+# VOID.
+#
+# gmk reads (--v11): R1 runs gmk's scripts/check_determination_agreement.py
+# per domain with PGOPTIONS default_transaction_read_only=on. R2 pipes THIS
+# checkout's committed docs/adr/026-r2-weather.sql (HEAD's blob, byte for byte)
+# into psql inside sibyl-db-1 after SET default_transaction_read_only = on.
 #
 # Deliberate deviations from the ADR-006 table (kept in sync with the amended
 # table cells in the ADR):
@@ -120,9 +148,10 @@ remote_with_env() {
 # two-layer auth): the Bearer middleware (SIBYL_DASHBOARD_TOKEN) and
 # require_role's X-API-Key — ANALYST (read-only) suffices for every gate this
 # script reads. Both secrets come from the sourced env, so neither crosses the
-# wire or lands in argv here.
+# wire or lands in argv here. $2 overrides the 5 s curl limit (M5's endpoint
+# needs longer).
 remote_portal_get() {
-    remote_with_env "curl -fsS -m 5 \
+    remote_with_env "curl -fsS -m ${2:-5} \
 -H \"Authorization: Bearer \$SIBYL_DASHBOARD_TOKEN\" \
 -H \"X-API-Key: \$SIBYL_DASHBOARD_ANALYST_KEY\" \"localhost:8271$1\""
 }
@@ -651,24 +680,111 @@ check_m4() {
     esac
 }
 
-# --- M5: measurement-health invariants not failing -----------------------------
+# --- M5: measurement-health invariants not failing, on the anchored domains ------
 # ADR-021 observe-only invariants (cardinality/re-emission/accounting/freshness/
-# stale_open) over model_performance_series vs the ledger. warn is a
-# non-blocking WARN row; only a hard 'fail' blocks.
+# stale_open) over model_performance_series vs the ledger. Evaluated over the
+# ANCHORED domains only: "No M-criterion may be evaluated for a domain until
+# that domain's R-criteria pass", and v1.1 needs R1–R4 on at least ONE domain,
+# not all of them (ADR-026 amendment §Scope). Binding M5 to the report's
+# all-domain headline would make READY need every domain anchored — the
+# reading §Scope rejects (tau's clarification of the READY ruling, 2026-09-24).
+#
+# Per domain: the worst of its series[], coverage[] and bracket_coherence[]
+# statuses and `info` for an unscored_ledger_domains[] entry — the fold the
+# report's own .status makes (measurement_health.py), restricted to one domain.
+# producer_liveness carries no domain and does not gate. No anchored domain →
+# VOID. A degraded report (one of its reads failed), an anchored domain with no
+# entry, or a status outside pass/info/warn/fail → SKIP: the report cannot
+# attest that domain. warn is a non-blocking WARN; only fail FAILs. Every domain
+# the report names also gets an uncounted M5/<domain> row, so an unanchored
+# domain's failure is listed, never dropped and never gating.
+#
+# The endpoint takes ~4–5 s to build (measured 2026-09-24T22:37Z). The portal
+# helper's 5 s curl limit made M5 a coin-flip SKIP, so it gets 60 s.
+M5_TIMEOUT=60
+
+m5_rank() {
+    case "$1" in pass) echo 0 ;; info) echo 1 ;; warn) echo 2 ;; fail) echo 3 ;; *) echo -1 ;; esac
+}
+m5_status() {
+    case "$1" in pass|info) echo PASS ;; warn) echo WARN ;; fail) echo FAIL ;; *) echo SKIP ;; esac
+}
+
 check_m5() {
-    if [ "$USE_REMOTE" = 0 ]; then
+    local raw="" lines kind d s top="" degraded="" domains=() v cur a worst=-1 wname="" r
+    local parts="" missing="" unknown="" found
+    # With no anchored domain M5 is VOID whether or not gmk is reachable (as
+    # M1/M2/M4 are under --no-remote): the fetch below only feeds its diagnostic.
+    [ "$USE_REMOTE" = 1 ] && raw=$(remote_portal_get /api/portal/measurement-health "$M5_TIMEOUT")
+    lines=$(printf '%s' "$raw" | jq -r '
+        (.report // .) as $r
+        | if ($r | type) != "object" or ($r.status | type) != "string" then empty else
+            "top\t\($r.status)\t\($r.degraded == true)",
+            ( [($r.series // [])[], ($r.coverage // [])[], ($r.bracket_coherence // [])[]][]
+              | "entry\t\(.domain // "?")\t\(.status // "?")" ),
+            ( ($r.unscored_ledger_domains // [])[] | "entry\t\(.domain // "?")\tinfo" )
+          end' 2>/dev/null)
+    while IFS=$'\t' read -r kind d s; do
+        case "$kind" in
+            top) top="$d"; degraded="$s" ;;
+            entry)
+                d=$(printf '%s' "$d" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_' '_')
+                v="M5W_$d"; cur="${!v:-}"
+                found=0; for a in ${domains[@]+"${domains[@]}"}; do [ "$a" = "$d" ] && found=1; done
+                [ "$found" = 1 ] || domains+=("$d")
+                if [ "$(m5_rank "$s")" -lt 0 ]; then
+                    printf -v "$v" '%s' "?$s"          # an unknown status sticks
+                elif [ -z "$cur" ] || { [ "${cur#\?}" = "$cur" ] && [ "$(m5_rank "$s")" -gt "$(m5_rank "$cur")" ]; }; then
+                    printf -v "$v" '%s' "$s"
+                fi
+                ;;
+        esac
+    done <<<"$lines"
+    if [ "${#ANCHORED[@]}" -eq 0 ]; then
+        if [ "$USE_REMOTE" = 0 ]; then
+            r="SKIP — measurement-health check skipped (--no-remote)"
+        elif [ -n "$top" ]; then
+            r="$(m5_status "$top") — all-domain headline status=$top"
+        else
+            r="SKIP — $REMOTE_HOST measurement-health unreachable/unparseable"
+        fi
+        record M5 VOID "no anchored domain — M5 is evaluated over the anchored domains only (ADR-026 §Scope). Diagnostic only, not a verdict: $r"
+        M_VOIDS+=("M5 VOID: no anchored domain")
+    elif [ "$USE_REMOTE" = 0 ]; then
         record M5 SKIP "measurement-health check skipped (--no-remote)"
-        return
+    elif [ -z "$top" ]; then
+        record M5 SKIP "$REMOTE_HOST measurement-health unreachable/unparseable"
+    else
+        for a in "${ANCHORED[@]}"; do
+            v="M5W_$a"; s="${!v:-}"
+            if [ -z "$s" ]; then missing="$missing${missing:+, }$a"; continue; fi
+            if [ "${s#\?}" != "$s" ]; then unknown="$unknown${unknown:+, }$a=${s#\?}"; continue; fi
+            parts="$parts${parts:+, }$a=$s"
+            [ "$(m5_rank "$s")" -gt "$worst" ] && { worst=$(m5_rank "$s"); wname="$s"; }
+        done
+        if [ "$degraded" = true ]; then
+            record M5 SKIP "measurement-health report is degraded (a read failed) — it cannot attest the anchored domains (${ANCHORED[*]})"
+        elif [ -n "$missing" ]; then
+            record M5 SKIP "no measurement-health entry for anchored domain(s): $missing — nothing attests them"
+        elif [ -n "$unknown" ]; then
+            record M5 SKIP "unrecognised measurement-health status on anchored domain(s): $unknown"
+        else
+            case "$wname" in
+                fail) record M5 FAIL "anchored domains: $parts — a verdict on a series failing its own accounting is not honest" ;;
+                warn) record M5 WARN "anchored domains: $parts (non-blocking; inspect /api/portal/measurement-health)" ;;
+                *)    record M5 PASS "anchored domains: $parts (no failing invariant)" ;;
+            esac
+        fi
     fi
-    local status
-    status=$(remote_portal_get /api/portal/measurement-health \
-        | jq -r '.status // .report.status // empty' 2>/dev/null)
-    case "$status" in
-        pass|info) record M5 PASS "measurement-health status=$status (no failing invariant)" ;;
-        warn)      record M5 WARN "measurement-health status=warn (non-blocking; inspect /api/portal/measurement-health)" ;;
-        fail)      record M5 FAIL "measurement-health status=fail — a verdict on a series failing its own accounting is not honest" ;;
-        *)         record M5 SKIP "$REMOTE_HOST measurement-health unreachable/unparseable" ;;
-    esac
+    for d in ${domains[@]+"${domains[@]}"}; do
+        v="M5W_$d"; s="${!v:-}"; s="${s#\?}"
+        if domain_anchored "$d"; then
+            record "M5/$d" "$(m5_status "$s")" "measured $s — aggregated into M5"
+        else
+            v="RBLOCK_$d"
+            record "M5/$d" VOID "measured $s — not gating: $d is not anchored (${!v:-no R-criteria for it})"
+        fi
+    done
 }
 
 # --- M6: CHANGELOG + version/tag discipline for 1.1.0 --------------------------
@@ -739,39 +855,565 @@ check_m9() {
     fi
 }
 
-if [ "$V11" = 1 ]; then
-    check_m1; check_m2; check_m3; check_m4; check_m5; check_m6
-    check_m7; check_m8; check_m9
-    TITLE="ADR-026 v1.1 readiness scorecard"
-else
-    check_c1; check_c2; check_c3; check_c4; check_c5; check_c6
-    check_c7; check_c8; check_c9; check_c10; check_c11; check_c12
-    TITLE="ADR-006 v1.0 GA readiness scorecard"
-fi
+# ==== ADR-026 R-criteria: reality-contact preconditions =======================
+# Amendment 2026-09-17 (R2 redefined 2026-09-23, #2317). v1.1 needs R1–R4 on AT
+# LEAST ONE domain, "with every other domain explicitly reported NOT
+# INSTRUMENTED rather than silently counted". The per-domain rows below are
+# inputs to ANCHOR; print_scorecard does not tally them (see the header).
+#
+# Weather first (the ADR's recommended first domain), then cli/__init__.py's
+# VALID_DOMAINS, then `options`: the Family-A sleeves M1–M3 measure
+# (scripts/generate_decision_look.py scores rows with domain == "options"). It is
+# not a ledger domain, but it is the domain those M-rows are bound to, so its R
+# status has to be on the card.
+R_DOMAINS=(weather nfl crypto economics mlb nhl equities futures options)
+
+# Per-(criterion, domain) status + detail, kept in plain variables (no
+# associative arrays) and recorded in domain order by emit_r_rows.
+r_put() { printf -v "RSTAT_${1}_${2}" '%s' "$3"; printf -v "RDETAIL_${1}_${2}" '%s' "$4"; }
+r_get() { local v="RSTAT_${1}_${2}"; printf '%s' "${!v:-}"; }
+r_detail() { local v="RDETAIL_${1}_${2}"; printf '%s' "${!v:-}"; }
+
+# --- R1: independent determination of record (coverage + staleness) -----------
+# The ADR names a `sibyl doctor` probe; none exists (no doctor probe reads
+# venue_determination, checked 2026-09-24). The instrument that measures
+# coverage is ADR-031's scripts/check_determination_agreement.py, run here on
+# gmk, read-only, for every domain. R1 reads ONLY the report's row count,
+# state_counts and capture age — never its verdict, which also judges agreement
+# (R2's business).
+#
+# Uncovered = settled rows with NO usable determination: the four missing:*
+# states plus inherited_but_unverifiable. unreadable_verdict,
+# captures_contradict and our_outcome_is_null HAVE a determination; they are
+# R2's to judge, never R1's. The five names are identical in gmk's deployed copy
+# (ae456b1ca) and on main.
+#
+# Threshold: 100% of the settled rows in the window (operator decision
+# 2026-09-24; the ADR states none). Below it — or with no settled rows at all —
+# the domain is NOT INSTRUMENTED (ADR-026 R1). A fully covered domain whose
+# newest usable capture is stale or of unmeasurable age FAILs: the instrument
+# exists, but the capture path cannot be shown alive.
+R1_UNCOVERED_STATES='["missing:no_capture","missing:fetch_error","missing:unverifiable_attachment","missing:venue_reported_no_verdict","inherited_but_unverifiable"]'
+# Every row state the agreement check can emit — its _FAILING_STATES plus the two
+# passing ones (agree, inherited_from_venue); a test pins this equal to the
+# check's own constants. The uncovered names above are read with `// 0` (the
+# check's Counter omits zero states), so a state it RENAMED would silently count
+# as covered: a key outside this vocabulary is an unknown shape and FAILs, and
+# the counts must sum to expected_rows (#2327 round 1).
+R1_KNOWN_STATES='["agree","mismatch","missing:no_capture","missing:fetch_error","missing:unverifiable_attachment","missing:venue_reported_no_verdict","unreadable_verdict","captures_contradict","our_outcome_is_null","inherited_from_venue","inherited_but_unverifiable","inherited_but_disagrees"]'
+R1_WINDOW_HOURS=720            # R2's window: the 30 days before the look
+R1_MAX_CAPTURE_AGE_HOURS=48    # the agreement script's own freshness limit
+R1_THRESHOLD_NOTE="threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24"
+
+# The probe runs remotely as `bash -s`, one compact JSON line per domain. The
+# report goes out through fd 3 so the script's human-readable rendering (fd 1)
+# can be discarded without a temp file; stdin is /dev/null so the child can
+# never read the rest of this script off bash's stdin. The first positional
+# argument is a label only (a test stub keys on it).
+r1_probe_script() {
+    cat <<'PROBE'
+shift
+repo=$1 hours=$2
+shift 2
+set -a; . /etc/sibyl/env 2>/dev/null; set +a
+cd "$repo" || exit 0
+for d in "$@"; do
+    PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python \
+        scripts/check_determination_agreement.py --domain "$d" --since-hours "$hours" \
+        --json /dev/fd/3 3>&1 </dev/null >/dev/null 2>&1 \
+    | .venv/bin/python -c '
+import json, sys
+domain = sys.argv[1]
+try:
+    report = json.load(sys.stdin)
+except ValueError as exc:
+    print(json.dumps({"domain": domain, "error": "no JSON report (%s)" % exc}))
+    raise SystemExit(0)
+keep = ("expected_rows", "state_counts", "capture_age_hours", "capture_age_unmeasurable")
+print(json.dumps(dict({k: report.get(k) for k in keep}, domain=domain)))
+' "$d"
+done
+PROBE
+}
+
+# Classify one domain's probe line (compact JSON, or empty) into R1.
+r1_classify() {
+    local d="$1" line="$2" err fields expected uncovered age stale total unknown covered
+    if [ -z "$line" ]; then
+        r_put R1 "$d" FAIL "determination-coverage probe returned no result for $d (it answered for other domains)"
+        return
+    fi
+    err=$(printf '%s' "$line" | jq -r '.error // empty' 2>/dev/null)
+    if [ -n "$err" ]; then
+        r_put R1 "$d" FAIL "check_determination_agreement.py wrote no report for $d: $err"
+        return
+    fi
+    # The unknown-key list goes LAST: tab is IFS whitespace, so an empty field
+    # anywhere but the end would shift every field after it.
+    fields=$(printf '%s' "$line" | jq -r --argjson s "$R1_UNCOVERED_STATES" \
+        --argjson known "$R1_KNOWN_STATES" --argjson lim "$R1_MAX_CAPTURE_AGE_HOURS" '
+        if (.expected_rows | type) != "number" or (.state_counts | type) != "object"
+           or ([.state_counts[] | select(type != "number" or . < 0 or . != floor)] | length) > 0
+        then "bad"
+        else [ .expected_rows,
+               ([ $s[] as $k | (.state_counts[$k] // 0) ] | add),
+               (if .capture_age_unmeasurable == true or (.capture_age_hours | type) != "number"
+                then "unmeasurable"
+                elif .capture_age_hours < 0 then "negative"
+                else (.capture_age_hours * 10 | round / 10 | tostring) end),
+               (if (.capture_age_hours | type) == "number" and .capture_age_hours > $lim
+                then "stale" else "fresh" end),
+               ([.state_counts[]] | add // 0),
+               ([.state_counts | keys[] | select(. as $k | $known | index($k) | not)] | join(","))
+             ] | @tsv end' 2>/dev/null)
+    IFS=$'\t' read -r expected uncovered age stale total unknown <<<"$fields"
+    if ! [[ "$expected" =~ ^[0-9]+$ && "$uncovered" =~ ^[0-9]+$ && "$total" =~ ^[0-9]+$ ]]; then
+        r_put R1 "$d" FAIL "unparseable determination-coverage report for $d — a reachable instrument answering in an unknown shape is a broken gate input"
+        return
+    fi
+    if [ -n "$unknown" ]; then
+        r_put R1 "$d" FAIL "unknown shape: state_counts key(s) outside the agreement check's state vocabulary: $unknown — a renamed state would otherwise count as covered"
+        return
+    fi
+    if [ "$total" -ne "$expected" ]; then
+        r_put R1 "$d" FAIL "state_counts do not reconcile: they sum to $total, but $expected settled rows were checked — the report is not the shape R1 assumes"
+        return
+    fi
+    covered=$((expected - uncovered))
+    if [ "$expected" -eq 0 ]; then
+        r_put R1 "$d" "NOT INSTRUMENTED" "0 settled non-backtest rows in the ${R1_WINDOW_HOURS}h window — no determination coverage to measure ($R1_THRESHOLD_NOTE)"
+    elif [ "$uncovered" -gt 0 ]; then
+        r_put R1 "$d" "NOT INSTRUMENTED" "below coverage: $covered/$expected settled rows (${R1_WINDOW_HOURS}h window) carry a usable venue determination ($R1_THRESHOLD_NOTE)"
+    elif [ "$age" = unmeasurable ]; then
+        r_put R1 "$d" FAIL "coverage $expected/$expected, but the newest usable capture's age is unmeasurable — the capture path cannot be shown alive"
+    elif [ "$age" = negative ]; then
+        r_put R1 "$d" FAIL "coverage $expected/$expected, but the newest usable capture is dated in the future (negative age: clock skew) — its age is unmeasurable, not fresh"
+    elif [ "$stale" = stale ]; then
+        r_put R1 "$d" FAIL "coverage $expected/$expected, but the newest usable capture is ${age}h old (limit ${R1_MAX_CAPTURE_AGE_HOURS}h) — the capture path may be dead"
+    else
+        r_put R1 "$d" PASS "$expected/$expected settled rows (${R1_WINDOW_HOURS}h window, quarantined included) carry a usable venue determination ($R1_THRESHOLD_NOTE); newest usable capture ${age}h old (≤${R1_MAX_CAPTURE_AGE_HOURS}h)"
+    fi
+}
+
+check_r1() {
+    local d out line
+    if [ "$USE_REMOTE" = 0 ]; then
+        for d in "${R_DOMAINS[@]}"; do
+            r_put R1 "$d" SKIP "determination-coverage probe skipped (--no-remote)"
+        done
+        return
+    fi
+    out=$(r1_probe_script \
+        | run_remote "bash -s -- r1-coverage $REMOTE_REPO $R1_WINDOW_HOURS ${R_DOMAINS[*]}")
+    if [ -z "$out" ]; then
+        for d in "${R_DOMAINS[@]}"; do
+            r_put R1 "$d" SKIP "$REMOTE_HOST determination-coverage probe produced no output (ssh/env/venv?)"
+        done
+        return
+    fi
+    for d in "${R_DOMAINS[@]}"; do
+        line=$(printf '%s\n' "$out" \
+            | jq -c -R --arg d "$d" 'fromjson? | select(type == "object" and .domain == $d)' 2>/dev/null \
+            | tail -1)
+        r1_classify "$d" "$line"
+    done
+}
+
+# --- R2: settled-outcome provenance (weather) ---------------------------------
+# Runs docs/adr/026-r2-weather.sql EXACTLY as committed: HEAD's blob is piped
+# to psql byte for byte. The client flags added to the file's own run line
+# change only the output format: -X (no psqlrc), -q (no command tags), --csv.
+# Every result set is then read by COLUMN NAME, never by position or by
+# settle_reason literal, so a new inherited settle reason (#2326) cannot
+# silently change what is counted.
+#
+# Pass rules, verbatim from the amendment: R2 passes only if R2a and R2b pass
+# over at least 60 fully settled events spread across at least 7 settle dates,
+# and R2c passes or is not applicable. A smaller population is INSUFFICIENT —
+# never PASS; it prints FAIL, as M4 prints INSUFFICIENT_N. R2d gates the
+# domain's scalar metrics, not R2: it gets its own row (R2d/weather) and is
+# never an input to ANCHOR.
+R2_SQL="docs/adr/026-r2-weather.sql"
+R2_PSQL="docker exec -i sibyl-db-1 psql -U sibyl -d sibyl -X -q --csv -v ON_ERROR_STOP=1 -c 'SET default_transaction_read_only = on' -f -"
+R2_MIN_EVENTS=60
+R2_MIN_DATES=7
+R2D_MIN_EVENTS=60
+
+# CSV → key=value lines. A result set is identified by its column names
+# (fully_settled_events → floor, inherited_rows → R2a, our_yes → R2b,
+# derived_rows → R2c, events_with_venue_scalar → R2d); a data row must carry
+# its section's label in column `c`. R2b is folded here into event totals.
+r2_parse_csv() {
+    awk -F, '
+        { sub(/\r$/, "") }
+        $0 == "look_utc,window_start_utc" { if ((getline line) > 0) { split(line, a, ","); print "look=" a[1] } ; next }
+        $1 == "c" {
+            sec = ""; split("", idx); ncol = NF
+            for (i = 1; i <= NF; i++) { idx[$i] = i; name[i] = $i }
+            if ("fully_settled_events" in idx) sec = "floor"
+            else if ("inherited_rows" in idx) sec = "R2a"
+            else if ("our_yes" in idx) sec = "R2b"
+            else if ("derived_rows" in idx) sec = "R2c"
+            else if ("events_with_venue_scalar" in idx) sec = "R2d"
+            if (sec != "") {
+                hdr[sec]++
+                if (sec == "R2b" && !(("our_yes" in idx) && ("venue_yes" in idx) && ("events" in idx))) r2b_bad = 1
+            }
+            next
+        }
+        sec != "" && $1 == sec {
+            rows[sec]++
+            if (sec == "R2b") {
+                our = $(idx["our_yes"]); ven = $(idx["venue_yes"]); n = $(idx["events"])
+                if (our !~ /^[0-9]+$/ || ven !~ /^[0-9]+$/ || n !~ /^[0-9]+$/) { r2b_bad = 1; next }
+                our += 0; ven += 0; n += 0
+                ev += n
+                if (our > 1) over += n
+                if (ven >= 1 && our == 0) none += n
+                if (our > 1 || (ven >= 1 && our != 1)) bad += n
+            } else {
+                for (i = 2; i <= ncol; i++) print sec "_" name[i] "=" $i
+            }
+            next
+        }
+        END {
+            for (s in hdr) print "hdr_" s "=" hdr[s]
+            for (s in rows) print "rows_" s "=" rows[s]
+            print "R2b_events=" ev + 0
+            print "R2b_fail_events=" bad + 0
+            print "R2b_over_events=" over + 0
+            print "R2b_no_yes_events=" none + 0
+            print "R2b_bad=" r2b_bad + 0
+        }'
+}
+
+r2v() { local v="R2V_$1"; printf '%s' "${!v:-}"; }
+
+# Judge the parsed R2 variables (R2V_*) into R2/weather and R2d/weather.
+r2_classify() {
+    local src="$1" k missing="" fails="" notes="" part
+    local ev dates look status
+    for k in hdr_floor hdr_R2a hdr_R2b hdr_R2c hdr_R2d rows_floor rows_R2a rows_R2c rows_R2d \
+             floor_fully_settled_events floor_settle_dates \
+             R2a_inherited_rows R2a_unverifiable R2a_contradicted R2a_unreadable R2a_null_outcome R2a_copy_mismatch \
+             R2b_events R2b_fail_events R2b_over_events R2b_no_yes_events \
+             R2c_derived_rows R2c_no_usable_capture R2c_contradicted R2c_unreadable R2c_null_outcome R2c_mismatched \
+             R2d_events_with_venue_scalar R2d_equal_at_whole_units R2d_no_realized_value R2d_ambiguous; do
+        [[ "$(r2v "$k")" =~ ^[0-9]+$ ]] || missing="$missing $k"
+    done
+    for k in hdr_floor hdr_R2a hdr_R2b hdr_R2c hdr_R2d rows_floor rows_R2a rows_R2c rows_R2d; do
+        [ "$(r2v "$k")" = 1 ] || missing="$missing $k(≠1)"
+    done
+    [ "$(r2v R2b_bad)" = 0 ] || missing="$missing R2b-columns"
+    if [ -n "$missing" ]; then
+        r_put R2 weather FAIL "R2 output unparseable ($src) — missing/ambiguous:$missing. A reachable instrument answering in an unknown shape is a broken gate input"
+        r_put R2d weather VOID "scalar metrics (CRPS) VOID: R2d unmeasurable — the R2 output did not parse"
+        return
+    fi
+    look=$(r2v look); look="${look%%.*}"
+
+    # R2a — every inherited row backed by a usable capture and equal to it.
+    part=""
+    for k in unverifiable contradicted unreadable null_outcome copy_mismatch; do
+        [ "$(r2v "R2a_$k")" -gt 0 ] && part="$part${part:+, }$(r2v "R2a_$k") $k"
+    done
+    if [ -n "$part" ]; then
+        fails="$fails${fails:+; }R2a FAIL: $part of $(r2v R2a_inherited_rows) inherited rows"
+    else
+        notes="$notes${notes:+; }R2a pass ($(r2v R2a_inherited_rows) inherited rows, 0 unverifiable/contradicted/unreadable/null/copy-mismatch)"
+    fi
+    # R2b — at most one YES per fully settled event, exactly one wherever the
+    # venue's captures show one. It must have judged exactly the events the
+    # floor counted: a mismatch (a correction ran between the statements, or an
+    # empty R2b result) is not a pass (#2327 round 1).
+    if [ "$(r2v R2b_events)" -ne "$(r2v floor_fully_settled_events)" ]; then
+        fails="$fails${fails:+; }R2b and floor populations disagree — re-run (R2b judged $(r2v R2b_events) fully settled events, the floor counted $(r2v floor_fully_settled_events))"
+    elif [ "$(r2v R2b_fail_events)" -gt 0 ]; then
+        fails="$fails${fails:+; }R2b FAIL: $(r2v R2b_fail_events)/$(r2v R2b_events) fully settled events break the partition ($(r2v R2b_over_events) with >1 YES, $(r2v R2b_no_yes_events) with no YES where the venue shows one)"
+    else
+        notes="$notes${notes:+; }R2b pass ($(r2v R2b_events) events)"
+    fi
+    # R2c — derived rows: zero tolerance; "could not compare" fails, it does not
+    # leave the population. Not applicable to a population with no derived rows.
+    if [ "$(r2v R2c_derived_rows)" -eq 0 ]; then
+        notes="$notes${notes:+; }R2c not applicable (0 derived rows)"
+    else
+        part=""
+        for k in mismatched no_usable_capture contradicted unreadable null_outcome; do
+            [ "$(r2v "R2c_$k")" -gt 0 ] && part="$part${part:+, }$(r2v "R2c_$k") $k"
+        done
+        if [ -n "$part" ]; then
+            fails="$fails${fails:+; }R2c FAIL: $part of $(r2v R2c_derived_rows) derived rows"
+        else
+            notes="$notes${notes:+; }R2c pass ($(r2v R2c_derived_rows) derived rows)"
+        fi
+    fi
+    ev=$(r2v floor_fully_settled_events); dates=$(r2v floor_settle_dates)
+    if [ "$ev" -ge "$R2_MIN_EVENTS" ] && [ "$dates" -ge "$R2_MIN_DATES" ]; then
+        notes="$notes${notes:+; }floor $ev fully settled events on $dates settle dates (≥$R2_MIN_EVENTS on ≥$R2_MIN_DATES)"
+        status=PASS
+    else
+        fails="$fails${fails:+; }INSUFFICIENT: $ev fully settled events on $dates settle dates (need ≥$R2_MIN_EVENTS on ≥$R2_MIN_DATES) — INSUFFICIENT is never PASS"
+        status=FAIL
+    fi
+    [ -n "$fails" ] && status=FAIL
+    r_put R2 weather "$status" "${fails}${fails:+; }${notes}; look ${look}Z, $src"
+
+    # R2d — our realized scalar vs the venue's, whole °F, one disagreement
+    # fails, ≥60 events and none disagreeing to pass; fewer is UNMEASURED.
+    local e eq nr amb dis
+    e=$(r2v R2d_events_with_venue_scalar); eq=$(r2v R2d_equal_at_whole_units)
+    nr=$(r2v R2d_no_realized_value); amb=$(r2v R2d_ambiguous)
+    dis=$((e - eq - nr - amb))   # a floor: an event can be both unrealized and ambiguous
+    if [ "$dis" -gt 0 ]; then
+        r_put R2d weather VOID "scalar metrics (CRPS) VOID — R2d FAIL: $( [ "$nr" -gt 0 ] || [ "$amb" -gt 0 ] && printf 'at least ')$dis of $e events' realized scalar ≠ the venue's at whole °F ($eq equal, $nr without ours, $amb ambiguous). Gates scalar metrics, not R2"
+    elif [ "$e" -ge "$R2D_MIN_EVENTS" ] && [ "$eq" -eq "$e" ]; then
+        r_put R2d weather PASS "R2d pass: $eq/$e events equal the venue's scalar at whole °F — scalar metrics not voided by R2d. MANUAL: each scalar metric must name the scalar its code reads (ADR-026 R2d clause 2)"
+    else
+        r_put R2d weather VOID "scalar metrics (CRPS) VOID — R2d UNMEASURED: $eq of $e events equal and comparable, none disagreeing (pass needs ≥$R2D_MIN_EVENTS; $nr without ours, $amb ambiguous). Gates scalar metrics, not R2"
+    fi
+}
+
+check_r2() {
+    local d blob out rc err k v
+    for d in "${R_DOMAINS[@]}"; do
+        [ "$d" = weather ] && continue
+        r_put R2 "$d" "NOT INSTRUMENTED" "no committed R2 measurement for $d ($R2_SQL is weather-only; R2a–R2d each need one)"
+    done
+    if [ "$USE_REMOTE" = 0 ]; then
+        r_put R2 weather SKIP "R2 query skipped (--no-remote)"
+        r_put R2d weather SKIP "R2d query skipped (--no-remote)"
+        return
+    fi
+    if ! blob=$(git rev-parse --short "HEAD:$R2_SQL" 2>/dev/null); then
+        r_put R2 weather FAIL "$R2_SQL is not in HEAD — the committed R2 measurement is missing"
+        r_put R2d weather VOID "scalar metrics (CRPS) VOID: R2d unmeasurable — $R2_SQL is not in HEAD"
+        return
+    fi
+    out=$(git show "HEAD:$R2_SQL" \
+        | ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "$R2_PSQL" 2>&1)
+    rc=$?
+    if [ "$rc" -eq 255 ]; then
+        r_put R2 weather SKIP "$REMOTE_HOST unreachable for the R2 query (ssh rc=255)"
+        r_put R2d weather SKIP "$REMOTE_HOST unreachable for the R2d query (ssh rc=255)"
+        return
+    fi
+    if [ "$rc" -ne 0 ]; then
+        err=$(printf '%s\n' "$out" | grep -m1 -E 'ERROR|FATAL|psql:|Error' | cut -c1-160)
+        r_put R2 weather FAIL "R2 query failed on $REMOTE_HOST (rc=$rc): ${err:-no error text}"
+        r_put R2d weather VOID "scalar metrics (CRPS) VOID: R2d unmeasurable — the R2 query failed"
+        return
+    fi
+    while IFS='=' read -r k v; do
+        [[ "$k" =~ ^[A-Za-z0-9_]+$ ]] && printf -v "R2V_$k" '%s' "$v"
+    done < <(printf '%s\n' "$out" | r2_parse_csv)
+    r2_classify "$R2_SQL@$blob"
+}
+
+# --- R3 / R4: no instrument exists for any domain (checked 2026-09-24) ---------
+# R3 (account reconciliation against the venue's own statement): ADR-031 form
+# 1.2 is unbuilt. sibyl-positions-reconcile is NOT one: every reconciler copies
+# the broker's numbers into both its local and broker columns, so its drift is
+# zero by construction, and it never compares fills, cash or realized P&L.
+# R4 (settlement-rule branch fixtures through the scorer): no enumerated branch
+# list and no fixtures (docs/superpowers/plans/2026-09-17-reality-contact-gates.md
+# §1.5 unchecked). When either instrument lands, wire it here — until then the
+# rows cannot read PASS by construction, which is the safe direction.
+check_r3_r4() {
+    local d
+    for d in "${R_DOMAINS[@]}"; do
+        r_put R3 "$d" "NOT INSTRUMENTED" "no reconciliation of positions/fills/cash/realized P&L against the venue's own statement exists (ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)"
+        r_put R4 "$d" "NOT INSTRUMENTED" "no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)"
+    done
+}
+
+emit_r_rows() {
+    local d c
+    for d in "${R_DOMAINS[@]}"; do
+        for c in R1 R2 R2d R3 R4; do
+            [ -n "$(r_get "$c" "$d")" ] && record "$c/$d" "$(r_get "$c" "$d")" "$(r_detail "$c" "$d")"
+        done
+    done
+}
+
+# --- ANCHOR: at least one domain with R1–R4 all PASS ----------------------------
+ANCHORED=()
+evaluate_anchor() {
+    local d c s blockers all_pass only_skip same first i found
+    local could=() groups=() members=() summary=""
+    ANCHORED=()
+    for d in "${R_DOMAINS[@]}"; do
+        blockers=""; all_pass=1; only_skip=1; same=1; first=""
+        for c in R1 R2 R3 R4; do
+            s=$(r_get "$c" "$d"); s="${s:-UNSET}"
+            [ -z "$first" ] && first="$s"
+            [ "$s" = "$first" ] || same=0
+            [ "$s" = PASS ] && continue
+            all_pass=0
+            [ "$s" = SKIP ] || only_skip=0
+            blockers="$blockers${blockers:+, }$c $s"
+        done
+        if [ "$all_pass" = 1 ]; then
+            ANCHORED+=("$d")
+            printf -v "RBLOCK_$d" '%s' ""
+            continue
+        fi
+        [ "$same" = 1 ] && blockers="R1–R4 $first"
+        printf -v "RBLOCK_$d" '%s' "$blockers"
+        [ "$only_skip" = 1 ] && could+=("$d")
+        found=""
+        for i in "${!groups[@]}"; do
+            [ "${groups[$i]}" = "$blockers" ] && { members[i]="${members[i]}, $d"; found=1; break; }
+        done
+        [ -z "$found" ] && { groups+=("$blockers"); members+=("$d"); }
+    done
+    for i in "${!groups[@]}"; do
+        summary="$summary${summary:+; }${members[i]}: ${groups[i]}"
+    done
+    if [ "${#ANCHORED[@]}" -gt 0 ]; then
+        record ANCHOR PASS "anchored (R1–R4 PASS): ${ANCHORED[*]}${summary:+ — not anchored: $summary}"
+    elif [ "${#could[@]}" -gt 0 ]; then
+        record ANCHOR SKIP "no domain verified anchored; unverifiable (only SKIPs block): ${could[*]} — $summary"
+    else
+        record ANCHOR FAIL "no domain has R1–R4 PASS — $summary (v1.1 needs ≥1 anchored domain; ADR-026 amendment 2026-09-17)"
+    fi
+}
+
+domain_anchored() {
+    local a
+    for a in ${ANCHORED[@]+"${ANCHORED[@]}"}; do [ "$a" = "$1" ] && return 0; done
+    return 1
+}
+
+# --- M-rows as consequences ------------------------------------------------------
+# The domain each M-criterion's measurement is about. "No M-criterion may be
+# evaluated for a domain until that domain's R-criteria pass" (ADR-026
+# amendment 2026-09-17) — a criterion is bound when it reads a domain's data.
+#   M1/M2 → options: the Family-A decision look (M1) and its sleeve-return
+#     series (M2) — generate_decision_look.py scores `domain == "options"` rows
+#     only.
+#   M4 → mlb: mlb_20260712's live-secondary check (check_mlb_live_secondary.py
+#     defaults to --domain mlb and M4 never overrides it).
+#   M5 → the anchored domains, evaluated inside check_m5 (see there).
+#   M3, M6, M7 (C8/C10/C11), M8, M9 → none: M3 is four code greps and the rest
+#     are release hygiene. None reads a domain's data, so they never go VOID
+#     and gate as before (tau's adjudication 2026-09-24).
+m_bound_domain() {
+    case "$1" in
+        M1|M2) printf 'options' ;;
+        M4) printf 'mlb' ;;
+    esac
+}
+
+m_unanchored_reason() {
+    local v="RBLOCK_$1"
+    printf 'bound to %s, which is not anchored (%s)' "$1" "${!v:-R-criteria not evaluated}"
+}
+
+M_VOIDS=()
+run_m() {
+    local id="$1" fn="$2" dom start i why
+    dom=$(m_bound_domain "$id")
+    start=${#GATES[@]}
+    "$fn"
+    [ -z "$dom" ] && return
+    domain_anchored "$dom" && return
+    why=$(m_unanchored_reason "$dom")
+    for ((i = start; i < ${#GATES[@]}; i++)); do
+        DETAILS[i]="$why — not counted (ADR-026: void, not fail). Diagnostic only, not a verdict: ${STATUSES[i]} — ${DETAILS[i]}"
+        STATUSES[i]=VOID
+    done
+    M_VOIDS+=("$id VOID: $dom not anchored")
+}
+
+section() { GATES+=(""); STATUSES+=(""); DETAILS+=("$1"); }
 
 # --- scorecard ---------------------------------------------------------------
-echo
-echo "$TITLE — $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-echo "──────────────────────────────────────────────────────────────────────"
-fails=0
-skips=0
-i=0
-while [ "$i" -lt "${#GATES[@]}" ]; do
-    printf '%-4s %-5s %s\n' "${GATES[$i]}" "${STATUSES[$i]}" "${DETAILS[$i]}"
-    case "${STATUSES[$i]}" in
-        FAIL) fails=$((fails + 1)) ;;
-        SKIP) skips=$((skips + 1)) ;;
-    esac
-    i=$((i + 1))
-done
-echo "──────────────────────────────────────────────────────────────────────"
-if [ "$fails" -gt 0 ]; then
-    echo "VERDICT: NOT READY — $fails gate(s) FAIL, $skips unverifiable"
-    exit 1
-elif [ "$skips" -gt 0 ]; then
-    echo "VERDICT: INCOMPLETE — no FAILs, but $skips gate(s) unverifiable"
-    exit 2
-else
-    echo "VERDICT: READY — all verifiable gates green"
-    exit 0
+# Prints the table and the verdict; returns the exit code. A section line has
+# an empty gate. In --v11, per-domain R rows (a "/" in the gate) are ANCHOR's
+# inputs and VOID rows are M-tally entries: neither is counted as FAIL/SKIP.
+M_SECTION_START=-1
+print_scorecard() {
+    local i g s fails=0 skips=0 gw=4 sw=5 rule
+    local mp=0 mw=0 mf=0 ms=0 mv=0
+    rule="──────────────────────────────────────────────────────────────────────"
+    for ((i = 0; i < ${#GATES[@]}; i++)); do
+        [ -z "${GATES[i]}" ] && continue
+        [ "${#GATES[i]}" -gt "$gw" ] && gw=${#GATES[i]}
+        [ "${#STATUSES[i]}" -gt "$sw" ] && sw=${#STATUSES[i]}
+    done
+    echo
+    echo "$TITLE — $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "$rule"
+    for ((i = 0; i < ${#GATES[@]}; i++)); do
+        g="${GATES[i]}"; s="${STATUSES[i]}"
+        if [ -z "$g" ]; then
+            printf '▸ %s\n' "${DETAILS[i]}"
+            continue
+        fi
+        printf "%-${gw}s %-${sw}s %s\n" "$g" "$s" "${DETAILS[i]}"
+        case "$g" in */*) continue ;; esac
+        if [ "$M_SECTION_START" -ge 0 ] && [ "$i" -ge "$M_SECTION_START" ]; then
+            case "$s" in
+                PASS) mp=$((mp + 1)) ;; WARN) mw=$((mw + 1)) ;; FAIL) mf=$((mf + 1)) ;;
+                SKIP) ms=$((ms + 1)) ;; VOID) mv=$((mv + 1)) ;;
+            esac
+        fi
+        case "$s" in
+            FAIL) fails=$((fails + 1)) ;;
+            SKIP) skips=$((skips + 1)) ;;
+        esac
+    done
+    echo "$rule"
+    if [ "$V11" = 1 ]; then
+        echo "R: anchored domains: ${ANCHORED[*]:-none} — v1.1 needs R1–R4 PASS on ≥1 domain (ADR-026 amendment 2026-09-17)"
+        echo "M: $mp PASS · $mw WARN · $mf FAIL · $ms SKIP · $mv VOID (VOID = bound to an unanchored domain: listed, never a FAIL, never a PASS)"
+    fi
+    if [ "$fails" -gt 0 ] || [ "${#M_VOIDS[@]}" -gt 0 ]; then
+        local why="$fails gate(s) FAIL, $skips unverifiable"
+        if [ "${#M_VOIDS[@]}" -gt 0 ]; then
+            local joined="" v
+            for v in "${M_VOIDS[@]}"; do joined="$joined${joined:+; }$v"; done
+            why="$why, ${#M_VOIDS[@]} M-criteria VOID ($joined) — v1.1 needs all nine M-criteria to pass"
+        fi
+        echo "VERDICT: NOT READY — $why"
+        if [ "${#M_VOIDS[@]}" -gt 0 ]; then
+            echo "REMEDY: M1/M2 are bound to options and M4 to mlb (M1 and M4 are the ROADMAP exit legs); counting them on an anchored domain instead requires an ADR-026 amendment (operator decision)"
+        fi
+        return 1
+    elif [ "$skips" -gt 0 ]; then
+        echo "VERDICT: INCOMPLETE — no FAILs, but $skips gate(s) unverifiable"
+        return 2
+    else
+        echo "VERDICT: READY — all verifiable gates green"
+        return 0
+    fi
+}
+
+main() {
+    if [ "$V11" = 1 ]; then
+        section "R — reality-contact preconditions per domain (ADR-026 amendment 2026-09-17; inputs to ANCHOR, not counted themselves)"
+        check_r1; check_r2; check_r3_r4
+        emit_r_rows
+        evaluate_anchor
+        section "M — consequences: an M-row bound to an unanchored domain reads VOID (never FAIL, never PASS)"
+        M_SECTION_START=${#GATES[@]}
+        run_m M1 check_m1; run_m M2 check_m2; run_m M3 check_m3
+        run_m M4 check_m4; run_m M5 check_m5; run_m M6 check_m6
+        run_m M7 check_m7; run_m M8 check_m8; run_m M9 check_m9
+        TITLE="ADR-026 v1.1 readiness scorecard"
+    else
+        check_c1; check_c2; check_c3; check_c4; check_c5; check_c6
+        check_c7; check_c8; check_c9; check_c10; check_c11; check_c12
+        TITLE="ADR-006 v1.0 GA readiness scorecard"
+    fi
+    print_scorecard
+}
+
+# Sourcing the file (tests) defines everything above without running a check.
+# `return` succeeds only in a sourced file; comparing BASH_SOURCE with $0 is not
+# enough, because `bash -c '. script' script` makes the two equal.
+if ! (return 0 2>/dev/null); then
+    main
+    exit $?
 fi

@@ -22,6 +22,7 @@ re-implementation of the awk/grep would pass while the shell stayed broken.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -51,7 +52,17 @@ def _fake_remote(tmp_path: Path, listing: str) -> Path:
     return bindir
 
 
+_MEASURED = re.compile(r"Diagnostic only, not a verdict: ((?:PASS|FAIL|WARN|SKIP) — .*)$")
+
+
 def _m2_row(tmp_path: Path, listing: str) -> str:
+    """M2's own measurement, from its row.
+
+    Since #2318, M2 is bound to the `options` domain, which has no R1–R4
+    instrument, so its row reads VOID and carries the measurement only as a
+    labelled diagnostic. Assert that, then return just the measured part, so
+    the checks below cannot be satisfied by the VOID row's own wording.
+    """
     env = dict(os.environ)
     env["PATH"] = f"{_fake_remote(tmp_path, listing)}:{env['PATH']}"
     proc = subprocess.run(
@@ -64,7 +75,10 @@ def _m2_row(tmp_path: Path, listing: str) -> str:
     out = proc.stdout + proc.stderr
     for line in out.splitlines():
         if line.strip().startswith("M2"):
-            return line
+            assert line.split()[1] == "VOID", line
+            measured = _MEASURED.search(line)
+            assert measured, line
+            return measured.group(1)
     raise AssertionError(f"no M2 row in scorecard output:\n{out}")
 
 
@@ -84,7 +98,7 @@ def test_the_successor_control_is_not_counted_as_a_member(tmp_path: Path) -> Non
         ]
     )
     row = _m2_row(tmp_path, listing)
-    assert "FAIL" in row, f"a control satisfied M2's own member clause: {row}"
+    assert row.startswith("FAIL — "), f"a control satisfied M2's own member clause: {row}"
     assert "0/1" in row, row
 
 
@@ -99,7 +113,7 @@ def test_benchmark_is_also_excluded_from_the_member_count(tmp_path: Path) -> Non
         ]
     )
     row = _m2_row(tmp_path, listing)
-    assert "FAIL" in row, row
+    assert row.startswith("FAIL — "), row
     assert "0/1" in row, row
 
 
@@ -115,7 +129,7 @@ def test_a_real_member_at_the_floor_passes(tmp_path: Path) -> None:
         ]
     )
     row = _m2_row(tmp_path, listing)
-    assert "PASS" in row, row
+    assert row.startswith("PASS — "), row
 
 
 def test_the_row_names_the_campaign_it_measured(tmp_path: Path) -> None:

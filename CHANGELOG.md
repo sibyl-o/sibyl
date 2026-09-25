@@ -19,6 +19,22 @@ single source of truth going forward.
 
 ### Changed
 
+- **`just release-check-v11` now scores ADR-026's R1–R4 reality-contact
+  preconditions (#2318).** One row per criterion per domain, an `ANCHOR` row
+  (v1.1 needs R1–R4 PASS on at least one domain), then M1–M9 as consequences:
+  an M-criterion bound to an unanchored domain reads `VOID` — never a FAIL, and
+  never a PASS, so it holds the verdict at NOT READY. R2 runs
+  `docs/adr/026-r2-weather.sql` exactly as committed, read-only on production;
+  R1 reads determination coverage from `check_determination_agreement.py`; R3
+  and R4 have no instrument anywhere and read `NOT INSTRUMENTED`. M5 is now
+  evaluated over the anchored domains only (and no longer times out at 5 s).
+  Measured 2026-09-24: NOT READY — no domain anchors (weather: R2 FAIL on the
+  #2325 stranded rows, R3/R4 NOT INSTRUMENTED). `sync_release_gate.py` changed
+  with it: the scorecard's VERDICT line is now a ceiling on the Release Ladder
+  board, and a table line it cannot parse caps the board at SKIP instead of
+  vanishing — before this, the new rows would have been dropped and the board
+  could read green under a NOT READY scorecard.
+
 - **`Heston.fourier_price` now returns `None` for some deep-ITM calls that
   previously returned a number.** The no-arbitrage envelope refuses any price
   outside the static bounds, and the 32-node Gauss-Laguerre quadrature is

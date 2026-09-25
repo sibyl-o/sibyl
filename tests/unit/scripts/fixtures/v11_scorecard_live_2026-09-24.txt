@@ -1,0 +1,66 @@
+
+ADR-026 v1.1 readiness scorecard — 2026-09-24T23:33:58Z
+──────────────────────────────────────────────────────────────────────
+▸ R — reality-contact preconditions per domain (ADR-026 amendment 2026-09-17; inputs to ANCHOR, not counted themselves)
+R1/weather   PASS             4096/4096 settled rows (720h window, quarantined included) carry a usable venue determination (threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24); newest usable capture 8.6h old (≤48h)
+R2/weather   FAIL             R2b FAIL: 6/155 fully settled events break the partition (6 with >1 YES, 0 with no YES where the venue shows one); R2c FAIL: 61 mismatched of 2078 derived rows; R2a pass (2018 inherited rows, 0 unverifiable/contradicted/unreadable/null/copy-mismatch); floor 155 fully settled events on 22 settle dates (≥60 on ≥7); look 2026-09-24 23:33:40Z, docs/adr/026-r2-weather.sql@b992e92dd
+R2d/weather  VOID             scalar metrics (CRPS) VOID — R2d FAIL: 4 of 5 events' realized scalar ≠ the venue's at whole °F (1 equal, 0 without ours, 0 ambiguous). Gates scalar metrics, not R2
+R3/weather   NOT INSTRUMENTED no reconciliation of positions/fills/cash/realized P&L against the venue's own statement exists (ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)
+R4/weather   NOT INSTRUMENTED no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)
+R1/nfl       NOT INSTRUMENTED below coverage: 0/448 settled rows (720h window) carry a usable venue determination (threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24)
+R2/nfl       NOT INSTRUMENTED no committed R2 measurement for nfl (docs/adr/026-r2-weather.sql is weather-only; R2a–R2d each need one)
+R3/nfl       NOT INSTRUMENTED no reconciliation of positions/fills/cash/realized P&L against the venue's own statement exists (ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)
+R4/nfl       NOT INSTRUMENTED no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)
+R1/crypto    NOT INSTRUMENTED below coverage: 0/84856 settled rows (720h window) carry a usable venue determination (threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24)
+R2/crypto    NOT INSTRUMENTED no committed R2 measurement for crypto (docs/adr/026-r2-weather.sql is weather-only; R2a–R2d each need one)
+R3/crypto    NOT INSTRUMENTED no reconciliation of positions/fills/cash/realized P&L against the venue's own statement exists (ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)
+R4/crypto    NOT INSTRUMENTED no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)
+R1/economics NOT INSTRUMENTED below coverage: 0/118 settled rows (720h window) carry a usable venue determination (threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24)
+R2/economics NOT INSTRUMENTED no committed R2 measurement for economics (docs/adr/026-r2-weather.sql is weather-only; R2a–R2d each need one)
+R3/economics NOT INSTRUMENTED no reconciliation of positions/fills/cash/realized P&L against the venue's own statement exists (ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)
+R4/economics NOT INSTRUMENTED no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)
+R1/mlb       NOT INSTRUMENTED 0 settled non-backtest rows in the 720h window — no determination coverage to measure (threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24)
+R2/mlb       NOT INSTRUMENTED no committed R2 measurement for mlb (docs/adr/026-r2-weather.sql is weather-only; R2a–R2d each need one)
+R3/mlb       NOT INSTRUMENTED no reconciliation of positions/fills/cash/realized P&L against the venue's own statement exists (ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)
+R4/mlb       NOT INSTRUMENTED no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)
+R1/nhl       NOT INSTRUMENTED 0 settled non-backtest rows in the 720h window — no determination coverage to measure (threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24)
+R2/nhl       NOT INSTRUMENTED no committed R2 measurement for nhl (docs/adr/026-r2-weather.sql is weather-only; R2a–R2d each need one)
+R3/nhl       NOT INSTRUMENTED no reconciliation of positions/fills/cash/realized P&L against the venue's own statement exists (ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)
+R4/nhl       NOT INSTRUMENTED no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)
+R1/equities  NOT INSTRUMENTED 0 settled non-backtest rows in the 720h window — no determination coverage to measure (threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24)
+R2/equities  NOT INSTRUMENTED no committed R2 measurement for equities (docs/adr/026-r2-weather.sql is weather-only; R2a–R2d each need one)
+R3/equities  NOT INSTRUMENTED no reconciliation of positions/fills/cash/realized P&L against the venue's own statement exists (ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)
+R4/equities  NOT INSTRUMENTED no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)
+R1/futures   NOT INSTRUMENTED 0 settled non-backtest rows in the 720h window — no determination coverage to measure (threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24)
+R2/futures   NOT INSTRUMENTED no committed R2 measurement for futures (docs/adr/026-r2-weather.sql is weather-only; R2a–R2d each need one)
+R3/futures   NOT INSTRUMENTED no reconciliation of positions/fills/cash/realized P&L against the venue's own statement exists (ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)
+R4/futures   NOT INSTRUMENTED no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)
+R1/options   NOT INSTRUMENTED 0 settled non-backtest rows in the 720h window — no determination coverage to measure (threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24)
+R2/options   NOT INSTRUMENTED no committed R2 measurement for options (docs/adr/026-r2-weather.sql is weather-only; R2a–R2d each need one)
+R3/options   NOT INSTRUMENTED no reconciliation of positions/fills/cash/realized P&L against the venue's own statement exists (ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)
+R4/options   NOT INSTRUMENTED no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)
+ANCHOR       FAIL             no domain has R1–R4 PASS — weather: R2 FAIL, R3 NOT INSTRUMENTED, R4 NOT INSTRUMENTED; nfl, crypto, economics, mlb, nhl, equities, futures, options: R1–R4 NOT INSTRUMENTED (v1.1 needs ≥1 anchored domain; ADR-026 amendment 2026-09-17)
+▸ M — consequences: an M-row bound to an unanchored domain reads VOID (never FAIL, never PASS)
+M1           VOID             bound to options, which is not anchored (R1–R4 NOT INSTRUMENTED) — not counted (ADR-026: void, not fail). Diagnostic only, not a verdict: FAIL — no decision-look artifact on gmk (/home/sibyl/sibyl/data/research/decision_look_*.json) — first pre-registered look 2026-08-19
+M2           VOID             bound to options, which is not anchored (R1–R4 NOT INSTRUMENTED) — not counted (ADR-026: void, not fail). Diagnostic only, not a verdict: FAIL — accruing on wave-3 (control_1n, FROZEN): control=6/30 rows; members at floor: 1/13
+M3           PASS             cumulative n_trials wired: migration 051 + current_n_trials -> global_deflated_sharpe -> generate_decision_look
+M4           VOID             bound to mlb, which is not anchored (R1–R4 NOT INSTRUMENTED) — not counted (ADR-026: void, not fail). Diagnostic only, not a verdict: SKIP — gmk check_mlb_live_secondary produced no VERDICT line (ssh/env/DB?)
+M5           VOID             no anchored domain — M5 is evaluated over the anchored domains only (ADR-026 §Scope). Diagnostic only, not a verdict: FAIL — all-domain headline status=fail
+M5/futures   VOID             measured info — not gating: futures is not anchored (R1–R4 NOT INSTRUMENTED)
+M5/crypto    VOID             measured warn — not gating: crypto is not anchored (R1–R4 NOT INSTRUMENTED)
+M5/economics VOID             measured fail — not gating: economics is not anchored (R1–R4 NOT INSTRUMENTED)
+M5/equities  VOID             measured info — not gating: equities is not anchored (R1–R4 NOT INSTRUMENTED)
+M5/mlb       VOID             measured fail — not gating: mlb is not anchored (R1–R4 NOT INSTRUMENTED)
+M5/nfl       VOID             measured warn — not gating: nfl is not anchored (R1–R4 NOT INSTRUMENTED)
+M5/weather   VOID             measured warn — not gating: weather is not anchored (R2 FAIL, R3 NOT INSTRUMENTED, R4 NOT INSTRUMENTED)
+M6           WARN             [Unreleased] non-empty (157 content lines); ≤1 [1.1.0] heading (release.sh-safe); pyproject 1.0.1-dev (satisfied at cut by release.sh, RELEASE.md §6)
+C8           PASS             branch protection enforced on main
+C10          PASS             no drift between declared OpenAPI spec and live FastAPI app
+C11          FAIL             a gating workflow is red for main tip 3d2fbb70
+M8           PASS             branch protection enabled on main (waiver struck)
+M9           PASS             ADR-026 status: Accepted
+──────────────────────────────────────────────────────────────────────
+R: anchored domains: none — v1.1 needs R1–R4 PASS on ≥1 domain (ADR-026 amendment 2026-09-17)
+M: 5 PASS · 1 WARN · 1 FAIL · 0 SKIP · 4 VOID (VOID = bound to an unanchored domain: listed, never a FAIL, never a PASS)
+VERDICT: NOT READY — 2 gate(s) FAIL, 0 unverifiable, 4 M-criteria VOID (M1 VOID: options not anchored; M2 VOID: options not anchored; M4 VOID: mlb not anchored; M5 VOID: no anchored domain) — v1.1 needs all nine M-criteria to pass
+REMEDY: M1/M2 are bound to options and M4 to mlb (M1 and M4 are the ROADMAP exit legs); counting them on an anchored domain instead requires an ADR-026 amendment (operator decision)

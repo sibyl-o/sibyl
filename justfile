@@ -284,9 +284,11 @@ safe-merge *ARGS:
 release-check *ARGS:
     ./scripts/verify_release_criteria.sh {{ARGS}}
 
-# ADR-026 v1.1 readiness scorecard (9 M-criteria). Same flags as release-check;
-# expected RED mid-v1.1 (M1 calendar-gated on the 2026-08-19 look). Examples:
-#   just release-check-v11             # full run (ssh's to gmk for M1/M2/M4/M5)
+# ADR-026 v1.1 readiness scorecard: R1–R4 per domain + ANCHOR, then the nine
+# M-criteria as consequences (VOID on an unanchored domain). Same flags as
+# release-check; expected RED until a domain anchors (R3/R4 have no instrument
+# yet). Examples:
+#   just release-check-v11             # full run (ssh's to gmk read-only for R1/R2, M1/M2/M4/M5)
 #   just release-check-v11 --no-remote # local-only; gmk-side gates → SKIP
 release-check-v11 *ARGS:
     ./scripts/verify_release_criteria.sh --v11 {{ARGS}}
