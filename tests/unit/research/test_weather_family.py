@@ -7,10 +7,9 @@ RSI PR-4). It is idempotent, it survives a new state epoch, and it never registe
 DURABLE family count from the registry, for weather only. Every other domain's board
 and decisions are byte-identical to RSI PR-4's head, 1b72cfcf8.
 
-The grid itself awaits the operator's sign-off (tau, 2026-09-25). The list and its sha
-literal are the only place it lives, and these tests check the list's RULES (12 points,
-the box, c = 0, identity and market-only present, sha matches), so they hold for
-either candidate grid.
+The grid is the operator's decision (2026-09-25): the consensus of a 7-leg panel,
+``adjudication_rsi_grid_consult.md``. It is defined once, as exact (w, s) fractions,
+and the derivation to (a, b) is pinned here.
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ import json
 import re
 import sys
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -53,11 +53,6 @@ DROP_IN = (
     / "rsi-weather-family.conf"
 )
 FAMILY_FLAGS = " --register-weather-family --models-root /home/sibyl/sibyl/models"
-#: The other grid tau is putting to the operator (market-tilted). The list rules must
-#: hold for it too, so a sign-off either way changes two literals and no test.
-TILTED = tuple(
-    (round((1 - w) * s, 12), round(w * s, 12)) for w in (0, 0.5, 0.75, 1) for s in (0.75, 1.0, 1.25)
-)
 
 
 def _wp() -> Any:
@@ -109,10 +104,62 @@ def _check_list_rules(wp: Any, thetas: Any) -> None:
     assert (0.0, 1.0) in thetas, "the market"
 
 
-@pytest.mark.parametrize("which", ["committed", "tilted"])
-def test_the_list_rules_hold_for_either_candidate_grid(which):
+def test_the_list_rules_hold():
     wp = _wp()
-    _check_list_rules(wp, wp.FAMILY_THETAS_V1 if which == "committed" else TILTED)
+    _check_list_rules(wp, wp.FAMILY_THETAS_V1)
+
+
+def test_the_grid_is_the_operators_decision():
+    """The operator's grid, 2026-09-25 (adjudication_rsi_grid_consult.md): an s = 1
+    spine at seven weights, plus five s probes."""
+    wp = _wp()
+    spine = [
+        Fraction(0),
+        Fraction(1, 3),
+        Fraction(1, 2),
+        Fraction(2, 3),
+        Fraction(3, 4),
+        Fraction(5, 6),
+        Fraction(1),
+    ]
+    probes = [
+        (Fraction(1, 2), Fraction(5, 4)),
+        (Fraction(3, 4), Fraction(3, 4)),
+        (Fraction(3, 4), Fraction(5, 4)),
+        (Fraction(1), Fraction(3, 4)),
+        (Fraction(1), Fraction(5, 4)),
+    ]
+    assert list(wp.FAMILY_GRID_V1) == [(w, Fraction(1)) for w in spine] + probes
+
+
+def test_theta_is_derived_from_the_grid_exactly_once():
+    """(a, b) = ((1 − w)·s, w·s) in exact arithmetic, converted to float ONCE, so every θ
+    has one representation. Float arithmetic would drift: (1 − 5/6)·1.0 is
+    0.16666666666666663, not 1/6's 0.16666666666666666. A drifted θ is a different
+    digest, and so a different challenger name."""
+    wp = _wp()
+    assert wp.FAMILY_THETAS_V1 == tuple(
+        (float((1 - w) * s), float(w * s)) for w, s in wp.FAMILY_GRID_V1
+    )
+    assert wp.theta_from_grid(Fraction(5, 6), Fraction(1)) == (
+        float(Fraction(1, 6)),
+        float(Fraction(5, 6)),
+    )
+    assert (1 - 5 / 6) * 1.0 != float(Fraction(1, 6)), "the drift this derivation avoids"
+    assert set(wp.FAMILY_THETAS_V1) == {
+        (1.0, 0.0),
+        (float(Fraction(2, 3)), float(Fraction(1, 3))),
+        (0.5, 0.5),
+        (float(Fraction(1, 3)), float(Fraction(2, 3))),
+        (0.25, 0.75),
+        (float(Fraction(1, 6)), float(Fraction(5, 6))),
+        (0.0, 1.0),
+        (0.625, 0.625),
+        (0.1875, 0.5625),
+        (0.3125, 0.9375),
+        (0.0, 0.75),
+        (0.0, 1.25),
+    }
 
 
 def test_the_commitment_is_the_literal():

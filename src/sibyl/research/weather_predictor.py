@@ -69,6 +69,7 @@ import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -97,31 +98,47 @@ C_FIXED = 0.0
 FAMILY_BUDGET = 12
 NAME_PREFIX = "weather_blend_"
 
-#: The 12 θ of family version 1, as (a, b), on a grid of a mixing weight w and a
-#: sharpness s: a = (1 - w)·s, b = w·s, w ∈ {0, 1/3, 2/3, 1}, s ∈ {0.75, 1, 1.25}.
-#: It contains (1, 0), the incumbent itself (a built-in control that should never
-#: lead), and (0, 1), the market. It is symmetric in w. PROVISIONAL: the grid awaits
-#: the operator's sign-off (tau, 2026-09-25). This literal and
-#: :data:`FAMILY_THETAS_V1_SHA` are the only places it lives, so a different sign-off
-#: changes these two literals and nothing else.
-FAMILY_THETAS_V1: tuple[tuple[float, float], ...] = (
-    (0.75, 0.0),
-    (0.5, 0.25),
-    (0.25, 0.5),
-    (0.0, 0.75),
-    (1.0, 0.0),
-    (2 / 3, 1 / 3),
-    (1 / 3, 2 / 3),
-    (0.0, 1.0),
-    (1.25, 0.0),
-    (1.25 * 2 / 3, 1.25 / 3),
-    (1.25 / 3, 1.25 * 2 / 3),
-    (0.0, 1.25),
+#: The family's 12 points as (w, s): a mixing weight toward the market and a
+#: sharpness. This is the operator's decision, 2026-09-25: the consensus of a 7-leg
+#: panel (``.claude/handoff/2026-09-24/adjudication_rsi_grid_consult.md``).
+#: - An s = 1 spine at w ∈ {0, 1/3, 1/2, 2/3, 3/4, 5/6, 1}. It contains (1, 0), the
+#:   incumbent itself (a built-in control that should never lead), and (0, 1), the
+#:   market.
+#: - Five s probes: (1/2, 5/4), (3/4, 3/4), (3/4, 5/4), (1, 3/4), (1, 5/4).
+#: An in-sample look at 11 events informed where the points were PLACED, and nothing
+#: else. It is never confirmatory: the forward test's error rate does not depend on how
+#: the 12 were chosen before any forward data exists. Exact fractions, so every θ has
+#: exactly one representation and the digest carries no float drift. This grid and
+#: :data:`FAMILY_THETAS_V1_SHA` are the only places the family lives.
+FAMILY_GRID_V1: tuple[tuple[Fraction, Fraction], ...] = (
+    (Fraction(0), Fraction(1)),
+    (Fraction(1, 3), Fraction(1)),
+    (Fraction(1, 2), Fraction(1)),
+    (Fraction(2, 3), Fraction(1)),
+    (Fraction(3, 4), Fraction(1)),
+    (Fraction(5, 6), Fraction(1)),
+    (Fraction(1), Fraction(1)),
+    (Fraction(1, 2), Fraction(5, 4)),
+    (Fraction(3, 4), Fraction(3, 4)),
+    (Fraction(3, 4), Fraction(5, 4)),
+    (Fraction(1), Fraction(3, 4)),
+    (Fraction(1), Fraction(5, 4)),
+)
+
+
+def theta_from_grid(w: Fraction, s: Fraction) -> tuple[float, float]:
+    """(a, b) = ((1 − w)·s, w·s), computed exactly and converted to float once."""
+    return float((1 - w) * s), float(w * s)
+
+
+#: The 12 θ of family version 1, as (a, b), derived from :data:`FAMILY_GRID_V1`.
+FAMILY_THETAS_V1: tuple[tuple[float, float], ...] = tuple(
+    theta_from_grid(w, s) for w, s in FAMILY_GRID_V1
 )
 #: sha256 over the SORTED predictor digests of :data:`FAMILY_THETAS_V1`
 #: (:func:`theta_list_sha`). A literal, so that a changed list, a changed family, or a
 #: new incumbent epoch shows up as a mismatch rather than a new commitment.
-FAMILY_THETAS_V1_SHA = "e53516b2de59558cd113dd397921bc9bdb75707b1a096d9112e8195857de1466"
+FAMILY_THETAS_V1_SHA = "6c03f4b4f6f5d2a9101dcdb7c23d98fa3181c8c00577529bd1db073e3abaa3fa"
 
 _PREDICTOR_KEYS = frozenset(
     {
