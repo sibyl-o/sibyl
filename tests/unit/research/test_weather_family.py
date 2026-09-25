@@ -519,3 +519,89 @@ def test_the_weekly_main_registers_then_scores_the_family(tmp_path, monkeypatch,
     assert n_trials and set(n_trials) == {12}
     registry = ModelRegistry(backend="json")
     assert wp.family_trial_count(registry) == 12
+
+
+# ── gaps closed while planning the sweep ──────────────────────────────────────────
+
+
+def test_a_list_that_is_not_the_budget_registers_nothing(tmp_path, monkeypatch):
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    monkeypatch.setattr(wp, "FAMILY_THETAS_V1", wp.FAMILY_THETAS_V1[:11])
+    with pytest.raises(wp.FamilyCommitmentError):
+        wp.register_family(t, reg, models_root=tmp_path / "models")
+    assert wp.family_trial_count(reg) == 0
+
+
+def test_deactivating_a_challenger_with_no_registry_to_retire_it_is_an_error(
+    tmp_path, monkeypatch, archive
+):
+    """Retiring the row is what keeps a pruned θ out of every later epoch, so a
+    deactivation that cannot retire it says so rather than leave that gap silently."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    spec = wp.register_weather_challenger(t, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+    t.trials_registry = None
+    with pytest.raises(RuntimeError, match="could not be retired"):
+        t.deactivate_challenger(spec.name, registry=None)
+    assert t.state.challengers[spec.name]["active"] is False
+    assert reg.get(spec.name).status == "experimental"
+
+
+def test_the_promote_step_attaches_a_registry_for_weather(tmp_path, monkeypatch, archive):
+    """maybe_auto_promote builds the registry BEFORE the leaderboard for weather, so
+    the DSR is deflated for the family even when no generator step ran this round."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    reg = ModelRegistry(path=tmp_path / "models" / "registry.json", backend="json")
+    wp, t, _ = _family(tmp_path, monkeypatch, registry=reg)
+    wp.register_family(t, reg, models_root=tmp_path / "models")
+    t.trials_registry = None
+    n_trials: list[int] = []
+    real_dsr = T.deflated_sharpe_ratio
+    monkeypatch.setattr(
+        T,
+        "deflated_sharpe_ratio",
+        lambda **kw: (n_trials.append(kw["n_trials"]), real_dsr(**kw))[1],
+    )
+    _round_script().maybe_auto_promote(t, dry_run=False)
+    assert n_trials and set(n_trials) == {12}
+
+
+def test_a_round_at_the_registration_instant_is_not_yet_forward(tmp_path, monkeypatch):
+    """The boundary, from the refuse side: record_round refuses round_at == registered_at,
+    so the round script must skip it too."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    spec = wp.register_weather_challenger(t, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+    outcomes = _round_script().score_active_challengers(
+        domain="weather",
+        tournament=t,
+        scorer=_scorer(monkeypatch, _db_of(EV_A, EV_B)),
+        as_of=REG.isoformat(),
+        dry_run=False,
+    )
+    (o,) = [x for x in outcomes if x.challenger_name == spec.name]
+    assert o.skipped and o.skip_reason == "not yet forward"
+
+
+def test_a_refused_family_fails_the_run_visibly(tmp_path, monkeypatch, archive, capsys):
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    wp = _wp()
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG)
+    real = wp.predict_event
+    monkeypatch.setattr(wp, "predict_event", lambda p, cells: list(reversed(real(p, cells))))
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    rc = _main(
+        monkeypatch,
+        "--domain", "weather", "--all-active", "--window-days", "7",
+        "--register-weather-family", "--models-root", str(tmp_path / "models"),
+        "--as-of", AS_OF,
+    )  # fmt: skip
+    assert rc == 1
+    out = capsys.readouterr()
+    assert "weather family REFUSED" in out.err
+    assert '"weather_family": {"error"' in out.out
