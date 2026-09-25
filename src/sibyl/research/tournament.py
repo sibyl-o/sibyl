@@ -2875,6 +2875,10 @@ def _latch_override_message(name: str) -> str:
 #: Registering ANOTHER bar is not tampering: it is the forward path (RSI PR-3b registers
 #: its own). The class thresholds follow that bar, its digest is archived with every
 #: verdict, and the latch (``is_auto_promotable``, first below) holds under any bar.
+#:
+#: ``prune_underperformers`` is not a bar guard, but it is final for the same reason
+#: (DESIGN D7): a subclass that replaced it could prune a family θ, and a pruned θ is
+#: retired for good.
 _PROTECTED_HOOKS = (
     "is_auto_promotable",
     "_refuse_off_bar",
@@ -2882,6 +2886,7 @@ _PROTECTED_HOOKS = (
     "_outcome_for",
     "_verdict_bar",
     "_verdict_key",
+    "prune_underperformers",
 )
 
 
@@ -2905,6 +2910,12 @@ def _refuse_hook_overrides(cls: type) -> None:
         if getattr(cls, hook) is not getattr(WeatherTournament, hook):
             if hook == "is_auto_promotable":
                 raise TypeError(_latch_override_message(cls.__name__))
+            if hook == "prune_underperformers":
+                raise TypeError(
+                    f"{cls.__name__} may not override prune_underperformers: the weather "
+                    "challenger family is exempt from auto-prune (DESIGN D7), and a pruned "
+                    "θ is retired for good"
+                )
             raise TypeError(
                 f"{cls.__name__} may not override {hook}: it is one of the weather "
                 "promotion bar's guards, final until RSI PR-3b"
@@ -2948,6 +2959,11 @@ class WeatherTournament(Tournament):
     :meth:`record_round`). Register with
     :func:`sibyl.research.weather_predictor.register_weather_challenger`, which also
     writes the registry row and counts the family's 12-θ budget.
+
+    THE FAMILY IS NEVER AUTO-PRUNED (operator decision 2026-09-25, RSI PR-3b design
+    D7). :meth:`prune_underperformers` exempts every θ the family trial count counts,
+    and still prunes any other entry that meets the base criteria. A family θ is
+    retired only by a direct call to :meth:`deactivate_challenger`.
 
     ``NO_MEAN_IC``, ``NO_BASELINE_BAR`` and ``PAIRED_GATE_ABSENT`` are archived
     INSUFFICIENT, never FAIL: no judgement was rendered, and the archive's reader
@@ -3103,15 +3119,16 @@ class WeatherTournament(Tournament):
         """RETIRE a predictor challenger's registry row (``deprecated``, never deleted)
         FIRST, then deactivate as the base does.
 
-        The row stays tagged, so the family count keeps counting it: pruning stops a
-        hypothesis early and cannot inflate the false-positive rate
-        (``AUTO_DEACTIVATE_MIN_ROUNDS`` stays 4, tau 2026-09-25). A retired θ never
-        re-enters any state epoch (``weather_predictor.RetiredTheta``).
+        The row stays tagged, so the family count keeps counting it: stopping a
+        hypothesis early cannot inflate the false-positive rate. A retired θ never
+        re-enters any state epoch (``weather_predictor.RetiredTheta``). Since DESIGN D7
+        the prune never reaches a family θ (:meth:`prune_underperformers`), so this
+        retires one only when it is called directly.
 
         Retire, THEN deactivate (RSI PR-5 r1). If the row cannot be retired (no
         registry, or ``deprecate`` raises), nothing changes: the entry stays active,
-        the error propagates, and the next prune retries. Deactivating first made the
-        error one-shot, because the next prune skipped the already-inactive entry, its
+        the error propagates, and a later call retries. Deactivating first made the
+        error one-shot, because the prune then skipped the already-inactive entry, its
         row was never retired, and a fresh epoch re-admitted the loser.
         """
         if (self.state.challengers.get(name) or {}).get("predictor") is not None:
@@ -3119,10 +3136,73 @@ class WeatherTournament(Tournament):
             if reg is None:
                 raise RuntimeError(
                     f"{name} cannot be retired: no registry to deprecate its row in. "
-                    "Nothing changed; it stays active and the next prune retries."
+                    "Nothing changed; it stays active."
                 )
             reg.deprecate(name)
         super().deactivate_challenger(name, reason=reason, registry=registry, _db=_db)
+
+    # ---- DESIGN D7: the challenger family is never auto-pruned ----------
+
+    def prune_underperformers(
+        self,
+        *,
+        min_rounds: int | None = None,
+        protect_names: Iterable[str] = (),
+        registry: Any = None,
+    ) -> list[str]:
+        """The base prune, with every θ of the challenger family EXEMPT (operator
+        decision 2026-09-25, RSI PR-3b design D7).
+
+        A θ is in the family exactly when ``weather_predictor.family_trial_count`` counts
+        it: its weather registry row is tagged ``FAMILY_TAG``. So the exempt θ are the
+        ones the multiple-testing count holds. The name does not decide it, since any
+        entry can take a family θ's name. Nor does the state's ``predictor`` field, since
+        a state epoch is not the family's record. The family is read from ``registry``,
+        else ``trials_registry``, the resolution :meth:`deactivate_challenger` uses.
+
+        Why exempt. The base rule's two tests are the ones the paired gate rules out for
+        promotion:
+
+        - its lead streak is the lead over EVERY challenger, which at most one of twelve
+          correlated θ holds in a round;
+        - its mean is compared unpaired with the baseline's mean over all its rounds, so
+          a θ that beat the incumbent on the events it was scored on can fall below it.
+
+        Pruning a θ RETIRES it for good, and it frees nothing: :func:`weather_max_active`
+        holds the baseline and the whole family.
+
+        Everything else is the base rule, unchanged: the bar, the leaderboard-#1
+        protection, ``protect_names``, ``min_rounds``, and the registry the deactivation
+        archive is given. An entry outside the family that meets every criterion is still
+        pruned. With no registry, or one that cannot be read, NOTHING is pruned: which
+        entries are exempt is then unknown, and a missed prune costs nothing here while a
+        wrong one is permanent.
+        """
+        reg = registry if registry is not None else self.trials_registry
+        if reg is None:
+            logger.error(
+                "prune REFUSED for weather: no registry to read the challenger family "
+                "from, so which entries are exempt is unknown. Nothing was deactivated."
+            )
+            return []
+        from sibyl.research import weather_predictor as wp
+
+        try:
+            family = wp._family_rows(reg)
+        except Exception:  # noqa: BLE001 — an unreadable family fails CLOSED: prune nothing
+            logger.exception(
+                "prune REFUSED for weather: the challenger family is unreadable. Nothing "
+                "was deactivated."
+            )
+            return []
+        exempt = sorted(name for name in self.state.challengers if name in family)
+        if exempt:
+            logger.info("prune: %d challenger-family θ exempt (D7): %s", len(exempt), exempt)
+        return super().prune_underperformers(
+            min_rounds=min_rounds,
+            protect_names={*protect_names, *exempt},
+            registry=registry,
+        )
 
     # ---- RSI PR-4: executable, forward-only challengers ---------------
 

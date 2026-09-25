@@ -49,8 +49,8 @@ digest carries the behavioural probe. So the commitment also binds the code: if 
 family's outputs move, the list no longer describes what would run, and the generator
 registers nothing. The list is fixed before any score of its θ can exist, because
 scoring is forward-only. Nothing is ever replenished: the generator takes no θ from
-anywhere else, the budget equals the list, and a pruned θ is RETIRED (its row
-deprecated) and still counted. It never re-enters any state epoch, since re-testing
+anywhere else, the budget equals the list, and a retired θ (its row deprecated)
+is still counted. It never re-enters any state epoch, since re-testing
 a loser in a fresh state is optional stopping.
 
 NOT HERE (and why):
@@ -174,7 +174,7 @@ class BudgetExhausted(ValueError):
 
 
 class RetiredTheta(ValueError):
-    """The θ was pruned. It stays counted, and it never re-enters any state epoch."""
+    """The θ was retired. It stays counted, and it never re-enters any state epoch."""
 
 
 class FamilyCommitmentError(RuntimeError):
@@ -519,7 +519,7 @@ def register_weather_challenger(
     A θ this family already counted (its row exists with the same digest) spends no
     budget and its row is not rewritten, so re-registering it into a new state epoch
     cannot demote a row that has moved on (to shadow_production, say). A RETIRED θ
-    (row deprecated by pruning) is refused with :class:`RetiredTheta`, in every epoch.
+    (row deprecated by its deactivation) is refused with :class:`RetiredTheta`, in every epoch.
     Otherwise its missing params.json is restored. Any other θ is refused once
     :data:`FAMILY_BUDGET` distinct θ exist, and the count and the new row are one step
     (:meth:`ModelRegistry.register_counted`), so two writers cannot both spend the
@@ -549,7 +549,7 @@ def register_weather_challenger(
             )
         if existing.status == "deprecated":
             raise RetiredTheta(
-                f"{name!r} was retired by pruning: it stays counted and never re-enters a "
+                f"{name!r} was retired: it stays counted and never re-enters a "
                 "tournament (re-testing a loser in a fresh state is optional stopping)"
             )
         stored = (existing.metrics or {}).get("theta_list_sha")
@@ -621,8 +621,8 @@ def require_family_row(
     ``digest``. The door :meth:`WeatherTournament.register_challenger` keeps: a θ that
     reaches a roster without a row escapes the budget and the trial count, and could
     later be resumed with a registration time from before anyone counted it (RSI PR-4
-    r1). A RETIRED row (deprecated by pruning) is :class:`RetiredTheta` at the door
-    too, so no call reaches a roster with a θ that pruning retired (RSI PR-5).
+    r1). A RETIRED row (deprecated by its deactivation) is :class:`RetiredTheta` at the
+    door too, so no call reaches a roster with a retired θ (RSI PR-5).
     ``allow_retired`` is for a roster entry that is already there."""
     if registry is None:
         raise ValueError(
@@ -636,7 +636,7 @@ def require_family_row(
         raise ValueError(problem)
     if rows[name].status == "deprecated" and not allow_retired:
         raise RetiredTheta(
-            f"{name!r} was retired by pruning: it stays counted and never re-enters a "
+            f"{name!r} was retired: it stays counted and never re-enters a "
             "tournament (re-testing a loser in a fresh state is optional stopping)"
         )
 

@@ -390,14 +390,15 @@ def test_must_survive_other_domains_boards_and_decisions_are_byte_identical(tmp_
     assert json.dumps(got, indent=1, sort_keys=True) + "\n" == BOARD_GOLDEN.read_text()
 
 
-# ── 10: pruning retires, never deletes, and K does not move ───────────────────────
+# ── 10: retiring keeps the row, and K does not move ───────────────────────────────
 
 
-def test_pruning_retires_the_row_keeps_it_counted_and_it_never_comes_back(
+def test_retiring_a_theta_keeps_its_row_counted_and_it_never_comes_back(
     tmp_path, monkeypatch, archive
 ):
-    """AUTO_DEACTIVATE_MIN_ROUNDS stays 4 (tau 2026-09-25): a retired θ stays in K, so
-    pruning stops a hypothesis early and cannot inflate the false-positive rate."""
+    """A retired θ stays in K, so stopping a hypothesis early cannot inflate the
+    false-positive rate. Since DESIGN D7 the prune never reaches a family θ (the D7
+    section below), so a retirement is a deactivation called directly."""
     wp, t, reg = _family(tmp_path, monkeypatch)
     spec = wp.register_weather_challenger(
         t,
@@ -408,13 +409,7 @@ def test_pruning_retires_the_row_keeps_it_counted_and_it_never_comes_back(
         theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
     )
     k = wp.family_trial_count(reg)
-    for i in range(4):
-        at = (REG + timedelta(days=1 + 7 * i)).isoformat()
-        t.record_round(RoundResult(BASE, at, 0.80, 50, 50))
-        t.record_round(
-            RoundResult(spec.name, at, 0.70, 50, 50, predictor_digest=spec.predictor_digest)
-        )
-    assert t.prune_underperformers(registry=reg) == [spec.name]
+    t.deactivate_challenger(spec.name, registry=reg)
     assert t.state.challengers[spec.name]["active"] is False, "the state entry stays"
     assert reg.get(spec.name).status == "deprecated", "the row stays, retired"
     assert wp.family_trial_count(reg) == k, "K counts the retired θ"
@@ -884,24 +879,15 @@ def test_a_family_row_outside_the_list_makes_the_generator_write_nothing(tmp_pat
     assert list(t.state.challengers) == [BASE] and not (tmp_path / "models").exists()
 
 
-def _losing(t: Any, spec: Any) -> None:
-    for i in range(4):
-        at = (REG + timedelta(days=1 + 7 * i)).isoformat()
-        t.record_round(RoundResult(BASE, at, 0.80, 50, 50))
-        t.record_round(
-            RoundResult(spec.name, at, 0.70, 50, 50, predictor_digest=spec.predictor_digest)
-        )
-
-
-def test_a_failed_retirement_changes_nothing_and_the_next_prune_retires(
+def test_a_failed_retirement_changes_nothing_and_the_next_deactivation_retires(
     tmp_path, monkeypatch, archive
 ):
     """Round 1 (OpenAI, GLM). Retire FIRST: when deprecate raises, the entry stays
-    active and its row unretired, so the NEXT prune retries and retires. Deactivating
-    first made the failure one-shot."""
+    active and its row unretired, so the NEXT deactivation retries and retires.
+    Deactivating first made the failure one-shot. (Driven directly since DESIGN D7:
+    the prune no longer reaches a family θ.)"""
     wp, t, reg = _family(tmp_path, monkeypatch)
     spec = _reg_theta(wp, t, reg, tmp_path, 0.5, 0.5, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
-    _losing(t, spec)
     real = reg.deprecate
 
     def down(name: str) -> None:
@@ -909,11 +895,11 @@ def test_a_failed_retirement_changes_nothing_and_the_next_prune_retires(
 
     monkeypatch.setattr(reg, "deprecate", down)
     with pytest.raises(OSError, match="registry write failed"):
-        t.prune_underperformers(registry=reg)
+        t.deactivate_challenger(spec.name, registry=reg)
     assert t.state.challengers[spec.name]["active"] is True
     assert reg.get(spec.name).status == "experimental"
     monkeypatch.setattr(reg, "deprecate", real)
-    assert t.prune_underperformers(registry=reg) == [spec.name]
+    t.deactivate_challenger(spec.name, registry=reg)
     assert t.state.challengers[spec.name]["active"] is False
     assert reg.get(spec.name).status == "deprecated"
 
@@ -1123,7 +1109,7 @@ def test_a_retired_row_with_an_active_entry_is_not_scored(tmp_path, monkeypatch)
     payload = {**dataclasses.asdict(spec), "challenger_name": spec.name, "domain": "weather"}
     r = _scorer(monkeypatch, db)(payload, AS_OF)
     assert r.ic is None and db.calls == []
-    assert r.notes == f"RETIRED (not scored): {spec.name!r} was retired by pruning"
+    assert r.notes == f"RETIRED (not scored): {spec.name!r} was retired"
 
 
 def test_an_interrupt_during_the_family_step_stops_the_run(tmp_path, monkeypatch):
@@ -1149,3 +1135,250 @@ def test_an_interrupt_during_the_family_step_stops_the_run(tmp_path, monkeypatch
             "--register-weather-family", "--models-root", str(tmp_path / "models"),
             "--as-of", AS_OF,
         )  # fmt: skip
+
+
+# ── DESIGN D7: the family is never auto-pruned ────────────────────────────────────
+#
+# The operator's decision (2026-09-25, 7/7): WeatherTournament never auto-prunes a θ of
+# the challenger family. The base rule's lead streak is the lead over EVERY challenger,
+# and its mean is compared unpaired against the baseline's all-round mean: the two tests
+# the paired gate rules out for promotion. A pruned θ is retired for good, and pruning
+# frees nothing, since weather_max_active() holds the baseline and all 12.
+
+#: A pre-PR-4 roster entry (no predictor, no family row), named as a family θ would be.
+#: It meets every base prune criterion too, so a run that prunes it shows the prune RAN,
+#: and a family identified by name would wrongly exempt it.
+DECOY = "weather_blend_000000000000"
+
+
+def _legacy(t: Any, name: str) -> None:
+    """A roster entry without a predictor, as a state file from before RSI PR-4 holds one."""
+    t.state.challengers[name] = dataclasses.asdict(
+        ChallengerSpec(name=name, parent_model_id="weather_v2")
+    ) | {"active": True}
+    t.state.save(t.state_path)
+
+
+def _four_losing_weeks(t: Any, entries: dict[str, str | None]) -> None:
+    """Four weekly rounds after REG: the baseline scores 0.80 and each entry 0.70, under
+    its digest (None for a legacy entry)."""
+    for i in range(4):
+        at = (REG + timedelta(days=1 + 7 * i)).isoformat()
+        t.record_round(RoundResult(BASE, at, 0.80, 50, 50))
+        for name, digest in entries.items():
+            t.record_round(RoundResult(name, at, 0.70, 50, 50, predictor_digest=digest))
+
+
+def _meets_every_prune_criterion(t: Any, name: str) -> None:
+    """The base rule's criteria, read off the board the prune itself reads: at least
+    AUTO_DEACTIVATE_MIN_ROUNDS scored rounds, a lead streak of 0, a mean below the bar,
+    and not leaderboard #1."""
+    board = t.compute_leaderboard()
+    (entry,) = [e for e in board if e.challenger_name == name]
+    assert entry.n_rounds >= t.AUTO_DEACTIVATE_MIN_ROUNDS
+    assert entry.consecutive_lead_rounds == 0
+    assert entry.mean_ic is not None and entry.mean_ic < t._baseline_reference_ic()
+    assert board[0].challenger_name != name
+
+
+def _exempt_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, ...]:
+    """A family θ and the decoy, both meeting every base prune criterion."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    spec = _reg_theta(wp, t, reg, tmp_path, 0.5, 0.5, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
+    _legacy(t, DECOY)
+    _four_losing_weeks(t, {spec.name: spec.predictor_digest, DECOY: None})
+    for name in (spec.name, DECOY):
+        _meets_every_prune_criterion(t, name)
+    return wp, t, reg, spec
+
+
+def test_the_weekly_main_never_prunes_a_family_theta(tmp_path, monkeypatch, capsys, archive):
+    """RED on 516b700c5. The real weekly path, with the template's argv: the prune is
+    tournament_round.py's ``prune_underperformers(registry=...)`` call. A family θ that
+    meets EVERY base criterion stays active and its row unretired. The same run prunes
+    the decoy, which meets them too, so the prune ran. The week has nothing settled (as
+    on gmk, 2026-09-25), so the prune judges the four weeks already on the board."""
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    wp = _wp()
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG)
+    _scorer(monkeypatch, _db_of())
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    t = tr._FACTORIES["weather"]()
+    t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
+    reg = ModelRegistry(backend="json")
+    spec = _reg_theta(wp, t, reg, tmp_path, 0.5, 0.5, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
+    _legacy(t, DECOY)
+    _four_losing_weeks(t, {spec.name: spec.predictor_digest, DECOY: None})
+    for name in (spec.name, DECOY):
+        _meets_every_prune_criterion(t, name)
+
+    as_of = (REG + timedelta(days=29)).isoformat()
+    rc = _main(
+        monkeypatch, "--domain", "weather", "--all-active", "--window-days", "7", "--as-of", as_of
+    )
+    assert rc == 0
+    pruned = [ln for ln in capsys.readouterr().out.splitlines() if "PRUNED" in ln]
+    assert pruned == [f"[tour-round] PRUNED underperformer challenger={DECOY}"]
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    after = tr.get_tournament("weather")
+    assert after.state.challengers[DECOY]["active"] is False
+    assert after.state.challengers[spec.name]["active"] is True
+    assert ModelRegistry(backend="json").get(spec.name).status == "experimental"
+    assert after.state.challengers[BASE]["active"] is True
+
+
+def test_a_family_theta_is_exempt_and_the_decoy_is_pruned(tmp_path, monkeypatch, archive):
+    wp, t, reg, spec = _exempt_setup(tmp_path, monkeypatch)
+    baseline_before = dict(t.state.challengers[BASE])
+    assert t.prune_underperformers(registry=reg) == [DECOY]
+    assert t.state.challengers[spec.name]["active"] is True
+    assert reg.get(spec.name).status == "experimental"
+    assert t.state.challengers[BASE] == baseline_before, "the baseline is untouched"
+
+
+def test_the_exemption_is_the_family_row_not_the_name_nor_the_predictor(
+    tmp_path, monkeypatch, archive
+):
+    """A θ is exempt exactly when ``family_trial_count`` counts its row: a weather row
+    tagged FAMILY_TAG. Here a legacy entry (no predictor) WITH such a row is exempt; one
+    whose row is not the family's, and the decoy (a family θ's name, no row), are
+    pruned."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    predictor = wp.canonical_predictor(0.25, 0.25)
+    digest = wp.predictor_digest(predictor)
+    tagged = wp.model_entry_for(
+        "wx_tagged", predictor, digest, registered_at=REG.isoformat(),
+        models_root=tmp_path / "models",
+    )  # fmt: skip
+    reg.register(tagged)
+    reg.register(dataclasses.replace(tagged, model_id="wx_untagged", tags=[wp.CHALLENGER_TAG]))
+    for name in ("wx_tagged", "wx_untagged", DECOY):
+        _legacy(t, name)
+    _four_losing_weeks(t, {"wx_tagged": None, "wx_untagged": None, DECOY: None})
+    k = wp.family_trial_count(reg)
+    assert set(t.prune_underperformers(registry=reg)) == {"wx_untagged", DECOY}
+    assert t.state.challengers["wx_tagged"]["active"] is True
+    assert wp.family_trial_count(reg) == k == 1, "the exempt entry is the one K counts"
+
+
+def test_the_family_is_read_from_trials_registry_when_none_is_passed(
+    tmp_path, monkeypatch, archive
+):
+    wp, t, reg, spec = _exempt_setup(tmp_path, monkeypatch)
+    t.trials_registry = reg
+    assert t.prune_underperformers() == [DECOY]
+    assert t.state.challengers[spec.name]["active"] is True
+
+
+def test_with_no_registry_to_read_the_family_nothing_is_pruned(
+    tmp_path, monkeypatch, archive, caplog
+):
+    """Which entries are exempt is unknown, so NOTHING is pruned, the decoy included: a
+    missed prune costs nothing here, and a wrong one is permanent."""
+    wp, t, reg, spec = _exempt_setup(tmp_path, monkeypatch)
+    t.trials_registry = None
+    assert t.prune_underperformers() == []
+    assert t.state.challengers[spec.name]["active"] is True
+    assert t.state.challengers[DECOY]["active"] is True
+    assert "prune REFUSED for weather: no registry" in caplog.text
+
+
+class _Unforeseen(Exception):
+    """Neither an OSError nor any type a narrowed catch would name."""
+
+
+@pytest.mark.parametrize("exc", [OSError("pg down"), _Unforeseen("?")])
+def test_an_unreadable_family_prunes_nothing(tmp_path, monkeypatch, archive, caplog, exc):
+    wp, t, reg, spec = _exempt_setup(tmp_path, monkeypatch)
+
+    def down(*a: Any, **kw: Any) -> Any:
+        raise exc
+
+    monkeypatch.setattr(reg, "list_all", down)
+    assert t.prune_underperformers(registry=reg) == []
+    assert t.state.challengers[spec.name]["active"] is True
+    assert t.state.challengers[DECOY]["active"] is True
+    assert "prune REFUSED for weather: the challenger family is unreadable" in caplog.text
+
+
+def test_an_interrupt_reading_the_family_propagates(tmp_path, monkeypatch, archive):
+    wp, t, reg, spec = _exempt_setup(tmp_path, monkeypatch)
+
+    def interrupt(*a: Any, **kw: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(reg, "list_all", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        t.prune_underperformers(registry=reg)
+
+
+def test_the_callers_protect_names_and_min_rounds_still_apply(tmp_path, monkeypatch, archive):
+    wp, t, reg, spec = _exempt_setup(tmp_path, monkeypatch)
+    assert t.prune_underperformers(registry=reg, protect_names=[DECOY]) == []
+    assert t.prune_underperformers(registry=reg, min_rounds=5) == []
+    assert t.state.challengers[DECOY]["active"] is True
+    assert t.prune_underperformers(registry=reg) == [DECOY]
+
+
+def test_control_the_leaderboard_top_is_still_protected(tmp_path, monkeypatch, archive):
+    """MUST SURVIVE (passes on 516b700c5). With the baseline off the board (its rounds
+    still set the bar), the top entry is kept though below the bar, and the next is
+    pruned."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    _legacy(t, "wx_top")
+    _legacy(t, DECOY)
+    for i in range(4):
+        at = (REG + timedelta(days=1 + 7 * i)).isoformat()
+        t.record_round(RoundResult(BASE, at, 0.80, 50, 50))
+        t.record_round(RoundResult("wx_top", at, 0.75, 50, 50))
+        t.record_round(RoundResult(DECOY, at, 0.70, 50, 50))
+    t.state.challengers[BASE]["active"] = False
+    assert t._baseline_reference_ic() == pytest.approx(0.80)
+    assert t.compute_leaderboard()[0].challenger_name == "wx_top"
+    assert t.prune_underperformers(registry=reg) == [DECOY]
+    assert t.state.challengers["wx_top"]["active"] is True
+
+
+def test_control_no_other_domain_resolves_the_weather_prune():
+    """MUST SURVIVE. Every other tournament keeps the base rule, byte for byte: each
+    resolves ``prune_underperformers`` to the base class's own function."""
+    stack, seen = list(T.Tournament.__subclasses__()), set()
+    while stack:
+        cls = stack.pop()
+        if cls.__module__.startswith("sibyl."):
+            seen.add(cls)
+        stack.extend(cls.__subclasses__())
+    others = {c for c in seen if not issubclass(c, WeatherTournament)}
+    assert {c.__name__ for c in others} >= {
+        "EquityTournament", "EconomicsTournament", "CryptoTournament", "NFLTournament",
+    }  # fmt: skip
+    assert all(c.prune_underperformers is T.Tournament.prune_underperformers for c in others)
+
+
+def test_a_subclass_may_not_override_the_prune(tmp_path):
+    """The exemption is WeatherTournament's own method, and final: a subclass that could
+    replace it could prune a family θ, which retires it for good."""
+    with pytest.raises(TypeError) as over:
+        type("_Over", (WeatherTournament,), {"prune_underperformers": lambda self, **k: []})
+    assert str(over.value) == (
+        "_Over may not override prune_underperformers: the weather challenger family is "
+        "exempt from auto-prune (DESIGN D7), and a pruned θ is retired for good"
+    )
+
+    class _Skip:
+        def __init_subclass__(cls, **kwargs: Any) -> None:
+            pass
+
+        def prune_underperformers(self, **kw: Any) -> list[str]:
+            return []
+
+    class _Evil(_Skip, WeatherTournament):
+        pass
+
+    with pytest.raises(TypeError, match="may not override prune_underperformers"):
+        _Evil(state_path=tmp_path / "s.json")
