@@ -1,4 +1,17 @@
-"""Real Postgres for the prob_convention backfill (pconv PR-2), on an ISOLATED database at 071.
+"""Real Postgres for the prob_convention backfill (pconv PR-2), each test in its OWN SCHEMA.
+
+ISOLATION. The tool reads and writes the WHOLE ledger, and CI runs the integration suite on
+two xdist workers against ONE shared database. So every test gets a fresh schema holding
+empty ``LIKE ... INCLUDING ALL`` copies of ``alpha_event_ledger`` and ``model_registry``
+(CHECKs, defaults, indexes and the unique constraint are copied; FKs are not, and none is
+needed). ``PGOPTIONS`` points every connection opened afterwards at it: the tool's pool,
+``main()``'s own, and the raw psycopg2 connections below. Nothing here, in the tool or in q3
+names a schema, so every reference resolves to the copy. The only non-internal trigger on
+either table is ``trg_model_registry_updated_at`` (BEFORE UPDATE, ``updated_at`` upkeep);
+the tool never touches ``model_registry`` and the tests only INSERT into it, so it is not
+replicated. ``test_the_suite_is_isolated_from_the_shared_ledger`` proves the isolation.
+The suite RUNS or FAILS: it skips only when no database with 071 is reachable, and in CI
+even that fails.
 
 THE ORACLE IS THE MEASUREMENT, NOT THIS TOOL. ``tests/fixtures/prob_convention/
 backfill_sample_rows.json`` holds real gmk rows (identity columns only). Each row's
@@ -17,6 +30,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import struct
 import sys
@@ -56,25 +70,49 @@ def _horizon(monkeypatch):
     monkeypatch.setattr(bpc, "PROOF_HORIZON", bpc.PROVEN_THROUGH)
 
 
-@pytest.fixture
-def db():
-    try:
-        from sibyl.db import SibylDatabase
+_ISOLATED_TABLES = ("alpha_event_ledger", "model_registry")
 
-        inst = SibylDatabase.from_env()
-        inst.fetch_one("SELECT 1")
+
+def _unavailable(reason: str) -> None:
+    """No database, or one without 071: skip locally, FAIL in CI. A green CI must have RUN
+    this suite, never skipped it."""
+    if os.environ.get("CI") == "true":
+        pytest.fail(f"{reason}: the real-PG backfill suite must run in CI, not skip")
+    pytest.skip(reason)
+
+
+@pytest.fixture
+def db(monkeypatch):
+    from sibyl.db import SibylDatabase
+
+    try:
+        base = SibylDatabase.from_env()
+        base.fetch_one("SELECT 1")
     except Exception as exc:  # noqa: BLE001 — the skip path needs a broad catch
-        pytest.skip(f"devdb unavailable: {exc}")
-    has = inst.fetch_one(
-        "SELECT count(*) FROM information_schema.columns "
-        "WHERE table_name = 'alpha_event_ledger' AND column_name = 'prob_convention'"
+        _unavailable(f"devdb unavailable: {exc}")
+    has = base.fetch_one(
+        "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' "
+        "AND table_name = 'alpha_event_ledger' AND column_name = 'prob_convention'"
     )[0]
     if not has:
-        pytest.skip("migration 071 not applied on this dev DB (use the isolated one)")
-    others = inst.fetch_one("SELECT count(*) FROM alpha_event_ledger")[0]
-    if others:
-        pytest.skip(f"not an isolated DB: {others} ledger row(s) already present")
-    return inst
+        base.close()
+        _unavailable("migration 071 is not applied on this database")
+    schema = f"pconv_itest_{uuid.uuid4().hex[:12]}"
+    base.execute(f"CREATE SCHEMA {schema}")
+    inst = None
+    try:
+        for table in _ISOLATED_TABLES:
+            base.execute(f"CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)")
+        monkeypatch.setenv("PGOPTIONS", f"-c search_path={schema},public")
+        inst = SibylDatabase.from_env()
+        # a tripwire: the isolation is live on the tool's own pool before any test runs
+        assert inst.fetch_one("SELECT current_schema()")[0] == schema
+        yield inst
+    finally:
+        if inst is not None:
+            inst.close()
+        base.execute(f"DROP SCHEMA {schema} CASCADE")
+        base.close()
 
 
 def _rows() -> list[dict[str, Any]]:
@@ -667,12 +705,12 @@ def test_one_statement_takes_exactly_batch_rows(db, seeded):
 
 @pytest.mark.parametrize("statement", ["apply", "revert"])
 def test_a_held_lock_fails_the_statement_fast_and_writes_nothing(db, seeded, statement):
-    """W takes a picked row's lock and does NOT commit. One backfill statement must give
-    up with PostgreSQL's lock-timeout error (SQLSTATE 55P03) inside its `SET LOCAL
-    lock_timeout = '3s'`, and roll back WHOLE: the free row it had already updated in the
-    same statement is untouched too. Without the lock_timeout it would wait on a live
-    writer until statement_timeout (120s); the thread's 15s join catches that, and W's
-    rollback in `finally` releases it."""
+    """W takes a picked row's lock and does NOT commit. One backfill statement (the locked
+    row plus a free one, batch=2) must give up with PostgreSQL's lock-timeout error
+    (SQLSTATE 55P03) inside its `SET LOCAL lock_timeout`, and roll back WHOLE: neither row
+    stays changed. Without the lock_timeout it would wait on a live writer until
+    statement_timeout (120s); the thread's 15s join catches that, and W's rollback in
+    `finally` releases it."""
     import threading
     import time
 
@@ -698,6 +736,8 @@ def test_a_held_lock_fails_the_statement_fast_and_writes_nothing(db, seeded, sta
 
     w = _raw_connection()
     out: dict[str, Any] = {}
+    t: threading.Thread | None = None
+    waited_forever = False
     try:
         with w.cursor() as cur:  # the live writer: holds the row, never commits
             cur.execute(
@@ -721,8 +761,107 @@ def test_a_held_lock_fails_the_statement_fast_and_writes_nothing(db, seeded, sta
     finally:
         w.rollback()
         w.close()
-    t.join(timeout=30)
+    if t is not None:
+        t.join(timeout=30)
     assert not waited_forever, "the backfill waited >15s on a live writer's lock"
     assert isinstance(out.get("error"), psycopg2.errors.LockNotAvailable), out
     assert out["elapsed"] < 10, out["elapsed"]
     assert {pid: _state(db, pid) for pid in (locked, free)} == before  # nothing written
+
+
+@pytest.mark.parametrize(("ci", "outcome"), [("true", "fail"), (None, "skip")])
+def test_an_unreachable_database_fails_in_ci_and_skips_only_locally(monkeypatch, ci, outcome):
+    """No database (or none at 071) is the ONLY skip left, and in CI it is a failure: a
+    green CI must have RUN this suite."""
+    if ci is None:
+        monkeypatch.delenv("CI", raising=False)
+    else:
+        monkeypatch.setenv("CI", ci)
+    expected = pytest.fail.Exception if outcome == "fail" else pytest.skip.Exception
+    # Catch ANY outcome and check its exact type: a Skipped escaping `pytest.raises(Failed)`
+    # would mark THIS test skipped, the very silent skip it guards against (sweep I4).
+    with pytest.raises(BaseException) as raised:
+        _unavailable("no database")
+    assert type(raised.value) is expected, type(raised.value)
+    assert "no database" in str(raised.value)
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_every_tool_transaction_is_time_bounded_and_only_locally(db, read_only):
+    """Inside the tool's transaction (`_begin`, used by every dry-run, apply and revert
+    statement) neither statement_timeout nor lock_timeout is '0' (unlimited). The session
+    default measured on the dev and CI databases IS '0', with no role or database override,
+    so deleting a `SET LOCAL` line reads '0' here. The values are a tolerance, not the
+    contract. And they are LOCAL: after the transaction the pooled connection is back to
+    its default, so nothing leaks to later statements."""
+
+    def show() -> tuple[str, str]:
+        with db.transaction() as conn, conn.cursor() as cur:
+            cur.execute("SHOW statement_timeout")
+            st = cur.fetchone()[0]
+            cur.execute("SHOW lock_timeout")
+            return st, cur.fetchone()[0]
+
+    before = show()
+    with db.transaction() as conn, conn.cursor() as cur:
+        bpc._begin(cur, read_only=read_only)
+        cur.execute("SHOW statement_timeout")
+        inside_st = cur.fetchone()[0]
+        cur.execute("SHOW lock_timeout")
+        inside_lt = cur.fetchone()[0]
+    assert "0" not in (inside_st, inside_lt), (inside_st, inside_lt)
+    assert show() == before
+
+
+# ── the isolation itself ──────────────────────────────────────────────────────────────
+
+
+def test_the_suite_is_isolated_from_the_shared_ledger(db, seeded):
+    """A row that a CONCURRENT test writes to the shared ledger (another xdist worker, on a
+    connection with the default search_path) is neither counted by the dry run nor labelled
+    by apply, and is untouched afterwards. It is a provable weather_baseline row, so on the
+    shared table the tool WOULD label it. RED with the search_path setup removed."""
+    import psycopg2
+
+    from sibyl.db import SibylDatabaseConfig
+
+    # `options` overrides the PGOPTIONS this test process now carries: the default path
+    pub = psycopg2.connect(SibylDatabaseConfig.from_env().to_url(), options="-c search_path=public")
+    model = f"itest_pconv_foreign_{uuid.uuid4().hex[:8]}"
+    pid = str(uuid.uuid4())
+    try:
+        with pub, pub.cursor() as cur:
+            cur.execute("SELECT current_schema()")
+            assert cur.fetchone()[0] == "public"
+            cur.execute(
+                "INSERT INTO model_registry (model_id, domain, version, path, status) "
+                "VALUES (%s, 'test', 1, '/tmp/pconv-foreign', 'candidate')",
+                (model,),
+            )
+            cur.execute(
+                "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
+                "strategy, contract_id, predicted_prob, predicted_at, side, record_only) "
+                "VALUES (%s, %s, 1, 'weather', 'weather_baseline', 'KXHIGHNY-26SEP21-B75F', 0.5, "
+                "%s, 'yes', TRUE)",
+                (pid, model, bpc.WEATHER_EPOCH + timedelta(hours=2)),
+            )
+        counts, _ = bpc.dry_run(db)
+        assert dict(counts) == dict(Counter(r["q3_label"] for _p, r in seeded))
+        done = bpc.apply(db, sha=SHA)
+        assert done == Counter(
+            r["q3_label"].split("|")[1]
+            for _p, r in seeded
+            if not r["q3_label"].startswith("unknown|")
+        )
+        with pub, pub.cursor() as cur:
+            cur.execute(
+                "SELECT prob_convention, prob_convention_basis FROM alpha_event_ledger "
+                "WHERE prediction_id = %s",
+                (pid,),
+            )
+            assert cur.fetchone() == ("unknown", None)
+    finally:
+        with pub, pub.cursor() as cur:
+            cur.execute("DELETE FROM alpha_event_ledger WHERE prediction_id = %s", (pid,))
+            cur.execute("DELETE FROM model_registry WHERE model_id = %s", (model,))
+        pub.close()
