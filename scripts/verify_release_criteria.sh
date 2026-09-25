@@ -665,7 +665,8 @@ check_m3() {
 # read from the script's STDOUT only, and the no-production match is against the
 # exact TAGGED line. The temp file can hold a secret (a DB traceback can print its
 # DSN), so a trap removes it on EXIT and on HUP/INT/TERM too: a hung-up ssh skips
-# the plain rm at the end. The env-sourcing link keeps its own 2>/dev/null, so a
+# the plain rm at the end. The trap is set BEFORE mktemp, so no signal can land
+# between the file's creation and its trap (an early `rm -f ""` is harmless). The env-sourcing link keeps its own 2>/dev/null, so a
 # broken env file cannot print its lines into $out. $out is only PARSED (a VERDICT
 # line, this exact line), never echoed into a reason. The LAST stdout VERDICT line
 # is the verdict.
@@ -684,7 +685,7 @@ check_m4() {
         forward) cmd="cd $REMOTE_REPO && .venv/bin/python scripts/check_mlb_live_secondary.py --baseline forward" ;;
         *) record M4 SKIP "unknown M4_BASELINE='$M4_BASELINE' (market|forward)"; return ;;
     esac
-    out=$(remote_with_env "e=\$(mktemp) || exit 1; trap 'rm -f \"\$e\"' EXIT HUP INT TERM; ($cmd) 2>\"\$e\"; sed 's/^/$M4_STDERR_TAG/' \"\$e\"; rm -f \"\$e\"")
+    out=$(remote_with_env "trap 'rm -f \"\$e\"' EXIT HUP INT TERM; e=\$(mktemp) || exit 1; ($cmd) 2>\"\$e\"; sed 's/^/$M4_STDERR_TAG/' \"\$e\"; rm -f \"\$e\"")
     verdict=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*VERDICT: //p' | tail -1)
     case "$verdict" in
         PASS)

@@ -224,8 +224,8 @@ def test_the_exact_command_per_baseline(tmp_path, baseline, argv, shown):
     repo = tmp_path / "repo"
     (sent,) = (tmp_path / "ssh_cmd.log").read_text().splitlines()
     assert sent == (
-        f"set -a; . /etc/sibyl/env 2>/dev/null; set +a; e=$(mktemp) || exit 1; "
-        "trap 'rm -f \"$e\"' EXIT HUP INT TERM; "
+        "set -a; . /etc/sibyl/env 2>/dev/null; set +a; "
+        "trap 'rm -f \"$e\"' EXIT HUP INT TERM; e=$(mktemp) || exit 1; "
         f'(cd {repo} && .venv/bin/python {argv}) 2>"$e"; '
         'sed \'s/^/STDERR: /\' "$e"; rm -f "$e"'
     )
@@ -263,11 +263,12 @@ def test_the_stderr_file_is_removed_after_the_run(tmp_path, fake):
     assert list(remote_tmp.iterdir()) == []
 
 
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGHUP"])
 @pytest.mark.parametrize("shell", ["zsh", "dash", "bash"])
-def test_the_stderr_file_is_removed_when_the_remote_shell_is_terminated(tmp_path, shell):
+def test_the_stderr_file_is_removed_when_the_remote_shell_is_terminated(tmp_path, shell, sig):
     """A hung-up ssh signals the remote shell, and the plain rm at the end never runs.
-    SIGTERM the remote shell while the script is mid-run, after it wrote its stderr:
-    the trap still removes the file.
+    Signal the remote shell (TERM, or HUP as a hang-up sends) while the script is
+    mid-run, after it wrote its stderr: the trap still removes the file.
 
     Under each shell ssh may run the command with. gmk's remote user logs in to zsh
     (``getent passwd``, 2026-09-25T17:55:04Z). Measured (sibyl-0c, 17:55Z): with an
@@ -295,7 +296,7 @@ def test_the_stderr_file_is_removed_when_the_remote_shell_is_terminated(tmp_path
     else:
         proc.kill()
         pytest.fail("the remote side never wrote its stderr file")
-    os.kill(int((tmp_path / "ssh.pid").read_text()), signal.SIGTERM)
+    os.kill(int((tmp_path / "ssh.pid").read_text()), getattr(signal, sig))
     proc.communicate(timeout=30)
     assert list(remote_tmp.iterdir()) == []
 
@@ -303,11 +304,25 @@ def test_the_stderr_file_is_removed_when_the_remote_shell_is_terminated(tmp_path
 # ── several VERDICT lines: the last one on stdout is the verdict ────────────────
 
 
-@pytest.mark.parametrize(("first", "last"), [("FAIL", "PASS"), ("PASS", "FAIL")])
-def test_the_last_stdout_verdict_wins(tmp_path, first, last):
-    status, detail, _ = _m4(tmp_path, stdout=f"  VERDICT: {first}\n  VERDICT: {last}\n")
-    assert status == last
-    assert detail.startswith(f"live-secondary VERDICT: {last} (baseline=market)")
+@pytest.mark.parametrize(
+    "verdicts",
+    [("FAIL", "PASS"), ("PASS", "FAIL"), ("FAIL", "PASS", "FAIL"), ("PASS", "FAIL", "PASS")],
+)
+def test_the_last_stdout_verdict_wins(tmp_path, verdicts):
+    """The LAST line, not the first nor the second: three lines kill `head -1` and
+    `sed -n '1,2p' | tail -1` alike (round 3, OpenAI)."""
+    out = "".join(f"  VERDICT: {v}\n" for v in verdicts)
+    status, detail, _ = _m4(tmp_path, stdout=out)
+    assert status == verdicts[-1]
+    assert detail.startswith(f"live-secondary VERDICT: {verdicts[-1]} (baseline=market)")
+
+
+@pytest.mark.parametrize("indent", ["", "  ", "\t", " \t "], ids=["none", "spaces", "tab", "mixed"])
+def test_any_leading_whitespace_before_verdict_parses(tmp_path, indent):
+    """The contract is [[:space:]]*, not spaces only (round 3, Kimi): a TAB-indented FAIL
+    is a FAIL, not an unparsed SKIP."""
+    status, _, _ = _m4(tmp_path, stdout=f"{indent}VERDICT: FAIL\n")
+    assert status == "FAIL"
 
 
 # ── what must stay SKIP ────────────────────────────────────────────────────────
