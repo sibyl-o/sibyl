@@ -14,7 +14,7 @@ Local model artifacts for Sibyl's prediction models — **53 directories on disk
 | Equities | **equities_v7** | Rank IC **0.0474** | IR 1.331 · 252d LambdaRank (ADR-028 2026-08-04 rebaseline; retired 0.139/1.056/hit-0.899 preserved in `metadata.json` `invalidated_metrics_pre_2026_08_04`; challenger gate bar **0.0563 / IR 1.88** — deliberately harder than the artifact number) | 97 (of 497) | 50 periods × ~431 names (n_test=21,530) |
 | NFL | **nfl_lf4_20260711** ⚠️ | Win acc **63.60%** | AUC 0.678 · Brier 0.225 · spread/total MAE 10.24/11.40 | 88 | 2025 (n_val 272) |
 | MLB | — *(no production model)* | — | `mlb_20260712` REVOKED 2026-08-08 after FAILING its pre-registered ADR-025 look-1 verdict at n=100/100 (Δ+0.0139 excess vs market, bar +0.01, AND Brier 0.2592 > the 0.25 ceiling — both legs); PG `deprecated`; `get_production("mlb")` → None; `/etc/sibyl/paper-mlb.toml` pinned to the artifact path (#1765 audit restores `@production` on successor promotion) | — | — |
-| NHL | **nhl_honest_20260711** ⚠️ | — *(gmk-only artifact)* | ADR-025 §4 honest rebaseline, registered at **version 0** (a real identity); metrics not in this checkout; + NHLFuturesModel ships inside the plugin, not a separate registry entry | — | — |
+| NHL | **nhl_honest_20260711** ⚠️ | Win acc **57.33%** *(PG registry; artifact gmk-only)* | AUC 0.617 · Brier 0.242 · ADR-025 §4 honest rebaseline, registered at **version 0** (a real identity); + NHLFuturesModel ships inside the plugin, not a separate registry entry | 56 | — |
 | Weather | **weather_v2** | Acc **92.99%** | AUC 0.967 · Brier 0.066 (bias-corrected GFS-Ensemble) | 34 (of 58) | val_fraction 0.2 |
 | Economics | **economics_bayesian_v3** | Rhat **1.003** | ESS 2,317 · 0 divergences · 6,000 draws | 15 (+ per-indicator CPI/GDP/PAYROLLS) | MCMC |
 
@@ -22,15 +22,11 @@ Local model artifacts for Sibyl's prediction models — **53 directories on disk
 >
 > ⚠️ **The NFL (`nfl_lf4_20260711`) and NHL (`nhl_honest_20260711`) production models live on gmk only** — not checked into this repo. The most recent NFL artifacts actually committed here (`models/nfl_v3`, `models/nfl_v4`) are both `deprecated` in the live PG registry, promoted out by `nfl_lf4_20260711` on 2026-07-11 (ADR-024's "LF-v4" leakage-rebaselined replacement); likewise `nhl_v1`/`nhl_v2` here are superseded by `nhl_honest_20260711` (ADR-025 §4 honest rebaseline, registered at version 0). Trust `SELECT * FROM model_registry WHERE domain IN ('nfl','nhl')` on gmk, not this checkout's `models/` listing, for current status.
 
-### Shadow & Candidates (Equities)
+### Shadow & Candidates
 
 The autonomous learning loop (ADR-005) auto-promotes experimental → candidate → shadow without operator action; only **shadow → live capital** requires `/promote_from_shadow` sign-off.
 
-| Model | Status | IC | IR | Notes |
-|-------|--------|:--:|:--:|-------|
-| **equities_v8_use_meta_features_2026-05-31** | shadow_production (**label VOID**) | 0.158† | 1.221† | † retired basis; label VOID (2026-09-01): the registered IC 0.158 / IR 1.221 / PBO 0.0 were measured on the RETIRED per-ticker-phase basis (ADR-028; `n_periods=148` is that basis's signature, `pbo_n_splits=0` makes the PBO vacuous), and the artifact `models/equities_v8_use_meta_features_2026-05-31` is MISSING from gmk and every surviving borg archive — unrecoverable, never re-scorable. Operator action pending: demote to `deprecated`. Corrected-basis question → `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md` (pre-registered paired retrain; never a promotion). The earlier `v8c` residualized variant was **demoted**. (The two v9 candidate rows below are likewise pre-ADR-028 evidence only.) |
-| equities_v9_20260428 | candidate | 0.151 | 0.878 | Auto-promoted on IC-ratio ≥ 1.05 vs v7. Awaiting full 6-metric gate. |
-| equities_v9_20260510_fmpfix | candidate | 0.207 | 1.44 | Post-FMP-fix (542-feature panel → 78); reports hit-rate 0.987 — **treat as experimental** until the gate validates the suspiciously high hit-rate. |
+**Equities: none.** As of gmk `sibyl model list` 2026-09-25T22:37Z, `equities_v8_use_meta_features_2026-05-31` (the VOID-label shadow: registered IC 0.158 / IR 1.221 on the retired ADR-028 basis, artifact unrecoverable), `equities_v9_20260428` and `equities_v9_20260510_fmpfix` are all `deprecated`, and the registry holds no `candidate` row in any domain. The corrected-basis question stays with `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md` (a paired retrain, never a promotion). Live `shadow_production` rows are non-equities: `crypto_20260704_1900` (acc 0.8545 · AUC 0.9445 · Brier 0.1057, 65 features) and `deep_hedger_{spy,btc,eth}` (ADR-012; no weights ship until `hedger_gate.py` passes).
 
 The full promotion gate (IC, IR, hit, corr-vs-v7, DSR, PBO) is required before any candidate/shadow can route live capital. v7 stays frozen as the comparison baseline.
 

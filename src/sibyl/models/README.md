@@ -8,7 +8,7 @@ schema contract and the JSON↔PG drift / revalidation tooling.
 
 | Module | Purpose |
 |--------|---------|
-| `registry.py` | `ModelRegistry` (register/get/list/promote/deprecate, `get_production`, `get_shadow_production`, `compare`) + `ModelEntry` dataclass + `VALID_STATUSES`. JSON or PG backend; includes `scan_models_dir` rebuild and per-domain scanners. |
+| `registry.py` | `ModelRegistry` (register/get/list/promote/deprecate, `get_production`, `get_shadow_production`, `compare`, `register_counted`) + `ModelEntry` dataclass + `VALID_STATUSES`. JSON or PG backend; includes `scan_models_dir` rebuild and per-domain scanners. `register_counted(entry, lock_key=, admit=)` (RSI PR-4 #2343) is INSERT-only: it never updates an existing id and raises `ValueError` instead. It runs read → `admit` check → insert as ONE step. On PG that step takes `pg_advisory_xact_lock` and uses `ON CONFLICT DO NOTHING`. On JSON there is no lock, and the guarantee is the single-writer systemd deployment. It is how a trial budget (the weather family's 12 θ, `research/weather_predictor.py`) is counted and written without a race. |
 | `feature_schema.py` | `FeatureSchema` / `FeatureSpec` dataclasses + writer/reader for the per-model `feature_schema.json` (ordered feature names, dtype, nullable). Lets `predict()` validate inputs against the trained contract. |
 | `registry_diff.py` | Diffs the JSON file against the `model_registry` PG table to surface stale-registry drift (e.g. a model deprecated in one but live in the other). |
 | `revalidations.py` | Persists model revalidation verdicts (`PASS`/`WARN`/`HALT`) to the PG-only `model_revalidations` table (migration 018) — the audit trail of revalidation runs. |

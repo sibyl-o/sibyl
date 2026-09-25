@@ -321,6 +321,10 @@ The 2026-07 liveness audit found **zero `OnFailure=` directives fleet-wide** —
 
 **Scope rule**: `OnFailure=` can only reference units in the SAME systemd scope — that is why the template exists twice (`deploy/systemd/sibyl-alert@.service` and `deploy/systemd-user/sibyl-alert@.service`; the user twin passes `--user` so the script queries the right manager). The alert helper is fail-soft (always exits 0) so it can never crash-loop into `--failed` noise itself.
 
+### Drop-ins (`<unit>.d/*.conf`)
+
+A unit is amended without forking it by a tracked drop-in directory beside it: `deploy/systemd-user/<unit>.d/<name>.conf` (user scope) or `deploy/systemd/<unit>.d/<name>.conf` (system scope). `scripts/sync_user_units.sh` installs user-scope drop-ins into `~/.config/systemd/user/<unit>.d/` and daemon-reloads when anything changed. System-scope drop-ins need `sudo cp` + `daemon-reload`, like their units. The directory name may be a single INSTANCE of a template: `sibyl-tournament-round@weather.service.d/rsi-weather-family.conf` (RSI PR-5, #2344) changes ONLY the weather instance's `ExecStart` (an empty `ExecStart=` then the full command), adding `--register-weather-family --models-root /home/sibyl/sibyl/models`. The other six domains keep the template's line, and `tests/unit/research/test_weather_family.py` pins the rest of the command byte-identical to the template's. A drop-in is only live after sync + reload. Verify with `systemctl --user show -p ExecStart sibyl-tournament-round@weather.service`, not `systemctl cat`. Current tracked drop-ins: `openclaw-gateway`, `sibyl-dx-kernel`, `sibyl-dx-paper`, `sibyl-options-proxy`, `sibyl-strat@` (template-wide) and `sibyl-tournament-round@weather` (user); `sibyl-dx-live` and `sibyl-dx-paper-covered-call` (system).
+
 ### Trader Service Hardening
 
 Both trader services include:

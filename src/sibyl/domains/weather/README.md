@@ -38,14 +38,18 @@ GFS has systematic per-city, per-season biases that raw market prices do not ful
 - Over-predicts lows in cities with marine influence (SFO, SEA)
 - Ensemble spread provides day-specific uncertainty (vs seasonal average)
 
-## Contract Parser Patterns (4)
+## Contract Parser Patterns
 
 | Pattern | Type | Example |
 |---------|------|---------|
-| `KXHIGH-{YY}{MON}{DD}-{CITY}-T{TEMP}` | daily_high | `KXHIGH-26JAN15-CHI-T35` |
-| `KXLOW-{YY}{MON}{DD}-{CITY}-T{TEMP}` | daily_low | `KXLOW-26JAN15-NYC-T20` |
+| `KXHIGH{CITY}-{YY}{MON}{DD}-{T\|B}{LABEL}` (compact — what the live scanner emits) | daily_high | `KXHIGHCHI-26SEP18-B76.5` |
+| `KXLOW{CITY}-{YY}{MON}{DD}-{T\|B}{LABEL}` (compact) | daily_low | `KXLOWDEN-26MAY09-B38.5` |
+| `KXHIGH-{YY}{MON}{DD}-{CITY}-T{TEMP}` / `KXLOW-…` (legacy) | daily_high / daily_low | `KXHIGH-26JAN15-CHI-T35` |
 | `KXSNOW-{YY}{MON}{DD}-{CITY}-S{INCHES}` | snowfall | `KXSNOW-26JAN15-CHI-S6` |
 | `KXRAIN-{YY}{MON}{DD}-{CITY}-R{INCHES}` | precipitation | `KXRAIN-26JAN15-CHI-R1` |
+| `KXWIND-{YY}{MON}{DD}-{CITY}-W{MPH}` | wind_speed | `KXWIND-26JAN15-CHI-W25` |
+
+**The `T`/`B` letter is a rung LABEL, not a direction (#2289).** From Kalshi's `rules_primary`, 2026-09-18: `KXHIGHCHI-26SEP18-T77` is `greater` 77, `…-T70` is `less` 70, and `…-B76.5` is the INTERVAL [76, 77]. The ticker reading agreed with the venue 47.9% of the time, and the venue geometry 85.3%. Geometry therefore comes only from `parse_from_market(market)` (`strike_type`/`floor_strike`/`cap_strike`). `parse()` is kept for city/date/type, and its direction is a heuristic. Every parse carries `extra["geometry_source"]` = `"venue"` or `"ticker_heuristic"`. `resolve_from_geometry` applies the venue's comparisons verbatim (`greater`/`less` strict, `between` inclusive) and returns None when undecidable, never False.
 
 ## Supported Cities (15)
 
@@ -77,7 +81,7 @@ ATL  BOS  MSP  DTW  STL  SFO  DCA
 | Open-Meteo GFS | `api.open-meteo.com/v1/gfs` | None (free) | Deterministic forecasts (all daily variables) |
 | Open-Meteo Historical | `historical-forecast-api.open-meteo.com` | None (free) | Historical forecasts for bias training |
 | Open-Meteo Ensemble | `ensemble-api.open-meteo.com/v1/ensemble` | None (free) | 31-member GFS ensemble (uncertainty) |
-| NWS Observations | `api.weather.gov` | None (free) | Settlement source (actual temperatures, precip, snow) |
+| NWS Observations | `api.weather.gov` | None (free) | Observed actuals (temperatures, precip, snow): the realized scalar CRPS scores against, and bias/training data. NOT the settlement source: the YES/NO comes from `venue_determination`, Kalshi's own verdict (#2313), and Kalshi settles on The Weather Company at a named station |
 
 Forecast data is file-cached per city-date. Cache TTL configurable (default 6h). Retry logic with 3 retries via `httpx.AsyncHTTPTransport`.
 
@@ -117,11 +121,12 @@ Base: 0.4 * signal_strength + 0.3 * precision + 0.3 * observation_factor
 - Observation factor: `min(1, n_obs / 100)`
 - Horizon scaling: `confidence *= max(0.3, 1.0 - 0.1 * days_ahead)`
 
-## Monotonicity Enforcement
+## Monotonicity Enforcement and Cell Pricing
 
-PAVA (Pool Adjacent Violators Algorithm) ensures:
-- P(T > 30°F) >= P(T > 35°F) for same city/date
-- Applied at batch level after scanning all thresholds per city/date
+PAVA (Pool Adjacent Violators Algorithm) keeps the SURVIVAL ladder S(t) = P(high > t) monotone. It pools once per (event, snapshot) over the event's CUT points, read from `ladder_cache`. A temperature contract's probability is its **cell mass** in the venue's integer partition, not S(t) (#2289):
+- `less 70` → P = 1 − S(69.5); `[70, 71]` → S(69.5) − S(71.5); `greater 77` → S(77.5) (`parser.cell_cut_points` / `event_cut_points`)
+- The cells telescope to 1 for any monotone S. Before the fix, the six cells of one event summed to a median of 3.459 on the production ledger.
+- Without the event's ladder the contract's cell cannot be placed, and `predict_full` refuses with `cell_unplaceable` rather than emitting S(t).
 
 ## Staleness Detection
 
@@ -177,7 +182,7 @@ When no live Kalshi markets, paper mode generates synthetic contracts:
 | File | Purpose |
 |------|---------|
 | `plugin.py` | `WeatherDomainPlugin` -- forecast service integration, ensemble support, extended context fields |
-| `parser.py` | `WeatherContractParser` -- 5 regex patterns (high/low/snow/precip/wind), FX- prefix for ForecastEx |
+| `parser.py` | `WeatherContractParser` -- 7 regex patterns (high/low in legacy + compact form, snow/precip/wind), FX- prefix for ForecastEx. `parse_from_market` takes geometry from the venue's `strike_type`/`floor_strike`/`cap_strike` (#2289); `parse()`'s direction is a ticker heuristic. Also exports `resolve_from_geometry`, `cell_cut_points` and `event_cut_points` |
 | `model.py` | `WeatherPredictionModel` -- XGBoost + bias-corrected GFS, normal CDF, log-normal snow/precip, logistic snow gate, PAVA monotonicity, horizon scaling, ensemble sigma |
 | `touchable.py` | Side, executable price and Kelly fraction against the price you can actually TRADE — a YES buy pays the ask, a NO buy costs `100 - bid`. Sizing off the mid overstates edge by half the spread on every entry: harmless while the spread was synthetic, wrong once the book carries a real two-sided quote. Returns nothing for a model INSIDE the spread, which the mid version scored as profitable against a price neither side can trade. |
 | `baseline_observations.py` | `build_observation_signals()` -- the unselected market baseline (PR #2014): one uniform `record_only` observation per SCANNED strike (coherent PAVA ladder P(YES) from the model's own memo, the venue's real two-sided touch, `quantity=0`, one shared `snapshot_id`/`predicted_at` per event ladder), `strategy="weather_baseline"`. Driven once per moved forecast from `LiveTrader._record_weather_baseline_observations` at end of cycle; the quote comes from the shared `KalshiQuoteFeed` sweep (#2037). The decision rows and the observation rows are each self-sufficient cohorts -- never union them, and never filter to "the ones we did not trade" (that re-creates the selection in reverse). **Readers are NOT cut over yet**: `_CRPS_LEDGER_SELECT`, the completeness gate and the doctor probe stay on the decision-row cohort until n >= 100 settled observation events or 30 days of accrual, then the operator decides (second PR). Aliveness proof through the real composition root: `tests/unit/execution/test_weather_baseline_aliveness.py`. Only a book with a ledger identity source records anything -- `/etc/sibyl/paper_weather.toml` (`[tournament] model_id = "weather_v2"`) does; the ensemble book has none. |
@@ -195,7 +200,7 @@ Tag `ref/weather-provenance-2026-08-31` preserves the closed #2046 design: `quot
 | `data/openmeteo_fetcher.py` | `OpenMeteoFetcher` -- GFS forecasts via Open-Meteo, all daily vars, file-cached, retry, cache TTL |
 | `data/ensemble_fetcher.py` | `EnsembleFetcher` -- 31-member GFS ensemble via Open-Meteo Ensemble API, statistics (mean/std/percentiles/skew) |
 | `station_tz.py` | `CITY_TIMEZONES` + `city_timezone(city)` -- the per-station IANA zone that defines the settlement day. Kalshi settles on the observing station's LOCAL calendar day, so both `data/nws_fetcher.py::_local_day_features` (observations) and `data/openmeteo_fetcher.py::request_timezone` (forecasts, and the five sibling model fetchers) resolve through this one map -- previously observations used a 48h UTC window and forecasts hardcoded `America/New_York`, so the two sides were bucketed on different days for 9 of 15 cities. `test_every_station_has_a_timezone` locks `CITY_STATIONS` as a subset. |
-| `data/nws_fetcher.py` | `NWSFetcher` -- NWS observations (settlement source), C-to-F conversion, precipitation/snowfall parsing |
+| `data/nws_fetcher.py` | `NWSFetcher` -- NWS observations (the realized scalar; the outcome is the venue's verdict, #2313), C-to-F conversion, precipitation/snowfall parsing |
 | `data/bias_correction.py` | `BiasCorrector` -- per-city/4-season bias model, JSON save/load, backward compat for 2-season files |
 | `data/staleness.py` | `is_stale()`, `latest_available_run()`, `hours_since_fetch()` -- GFS run cycle awareness |
 | `bayesian_expert.py` | `WeatherBayesianExpert` -- conjugate normal-normal updating, per-city/variable posterior tracking |

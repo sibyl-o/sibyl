@@ -579,12 +579,12 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1347 files, ~476K LOC |
+| Python source | ~1348 files, ~478K LOC |
 | R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 255 files (131 lib + 124 test, ~25K + ~26K LOC) |
-| Unit tests | ~33.2K Python collected + ~1380 OCaml |
-| Integration tests | 839 |
+| Unit tests | ~37.4K Python collected + ~1600 OCaml |
+| Integration tests | 1025 |
 | Alembic migrations | 69 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
@@ -643,11 +643,11 @@ sibyl config show · sibyl db status · sibyl version
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests (~33.2K)
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~33.2K + 839)
+uv run pytest tests/ -q                         # Unit tests (~37.4K)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~37.4K + 1025)
 uv run ruff check src/ tests/                    # Lint (must also pass `ruff format --check`)
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
-cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1380)
+cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1600)
 just pre-push                                    # Local mirror of CI gates (~2 min)
 ```
 
