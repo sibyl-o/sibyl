@@ -46,6 +46,12 @@ Rows after the horizon are reported, never labelled. ``PROOF_HORIZON`` is set at
 time to migration 071's deploy restart. Until then it is unset, ``--apply`` refuses, and the
 dry-run reports against ``PROVEN_THROUGH``.
 
+This is BY DESIGN, not an unusable tool. The horizon is a measurement of an event that has
+not happened yet, so it arrives as a COMMITTED follow-up (pconv PR-2b, drafted, gated on the
+071 deploy). The operator's checkout therefore stays clean and :func:`checkout_sha` stamps the
+commit that carries the horizon. An operator never edits the constant locally: a modified
+copy of this file is refused.
+
 USAGE (operator; after 071 is applied)
 --------------------------------------
     .venv/bin/python scripts/backfill_prob_convention.py                  # dry-run (default)
@@ -60,6 +66,14 @@ transaction each (``statement_timeout``, ``lock_timeout``), and stamps each row 
 and the tool refuses to apply from a modified copy of itself. A rule later found wrong
 reverts on exactly its rows with ``--revert-basis``, which also refuses any basis that is
 not a ``backfill:`` one: it never touches a writer's label.
+
+BASIS VOCABULARY
+----------------
+``backfill:<rule>@<sha>`` is deliberately NOT in ``sibyl.learning.prob_convention.KNOWN_BASES``.
+That registry validates WRITER declarations on the INSERT path (``alpha_event_ledger.py``); this
+tool writes by UPDATE, and migration 071's CHECK asks only for a non-blank basis. A consumer
+(pconv PR-3) therefore filters on ``prob_convention``, never on basis membership: the basis
+says who vouched, the label says what the probability is of.
 """
 
 from __future__ import annotations
@@ -126,6 +140,12 @@ _MLB_HOME = f"mlbblk[1] LIKE '%' || {_MLB_TEAM}"
 _MLB_F92_RUNNING = "predicted_at >= '2026-07-03T00:19:40Z'"  # first proven post-f92 process
 
 RULES: tuple[Rule, ...] = (
+    # ── equities ───────────────────────────────────────────────────────────────────────
+    Rule(
+        "eq_rank_only_nan",
+        "not_probability",
+        "domain='equities' AND strategy='equities_slate'",
+    ),
     # ── crypto ─────────────────────────────────────────────────────────────────────────
     Rule("crypto_unparsed_ticker", "unknown", "domain='crypto' AND expiry_et IS NULL"),
     Rule(
@@ -196,12 +216,6 @@ RULES: tuple[Rule, ...] = (
         "domain='economics' AND contract_id LIKE 'KXGDP-26Q1-%'",
     ),
     Rule("econ_rule_based_plus_unrecorded_tracker", "unknown", "domain='economics'"),
-    # ── equities ───────────────────────────────────────────────────────────────────────
-    Rule(
-        "eq_rank_only_nan",
-        "not_probability",
-        "domain='equities' AND strategy='equities_slate'",
-    ),
     # ── weather ────────────────────────────────────────────────────────────────────────
     Rule(
         "weather_cell_geometry_207ccb271_running",
@@ -268,7 +282,7 @@ WITH base AS (
     CASE WHEN domain = 'crypto' AND ev IS NOT NULL THEN ev[4]::int BETWEEN 20 AND 23 END AS evening
   FROM base
 ), classified AS (
-  SELECT prediction_id, contract_id, __CASE__ AS rule_label FROM derived
+  SELECT prediction_id, contract_id, predicted_at, __CASE__ AS rule_label FROM derived
 )
 """
 
@@ -297,29 +311,44 @@ SAMPLES_SQL = derived_sql() + (
     "         row_number() OVER (PARTITION BY rule_label ORDER BY contract_id) AS n"
     "  FROM classified) s WHERE n <= %(samples)s"
 )
+#: One batch. It returns ONE row: how many rows it PICKED, and the rule of each row it
+#: UPDATED. The two differ when the ``'unknown'`` recheck skips a picked row that another
+#: transaction labelled after this statement's snapshot. The loop ends on an empty PICK, never
+#: on a short or empty update: a batch the recheck emptied is not the end of the window
+#: (PR-2 panel round 1). A picked row always leaves the pick set, either labelled here or labelled
+#: by the other transaction, so the loop terminates. The pick order is fixed, so a re-run
+#: from the same state takes the same batches.
 APPLY_SQL = derived_sql() + (
-    ", pick AS ("
+    ", pick AS MATERIALIZED ("
     "  SELECT prediction_id, split_part(rule_label, '|', 1) AS label,"
     "         split_part(rule_label, '|', 2) AS rule"
     "  FROM classified WHERE split_part(rule_label, '|', 1) <> 'unknown'"
+    "  ORDER BY predicted_at, prediction_id"
     "  LIMIT %(batch)s)"
+    ", upd AS ("
     " UPDATE alpha_event_ledger a"
     " SET prob_convention = pick.label,"
     "     prob_convention_basis = 'backfill:' || pick.rule || '@' || %(sha)s"
     " FROM pick"
     " WHERE a.prediction_id = pick.prediction_id AND a.prob_convention = 'unknown'"
-    " RETURNING pick.rule"
+    " RETURNING pick.rule)"
+    " SELECT (SELECT count(*) FROM pick),"
+    "        COALESCE((SELECT array_agg(rule) FROM upd), ARRAY[]::text[])"
 )
+#: The same shape as :data:`APPLY_SQL`: (picked, updated). The loop ends on an empty pick.
 REVERT_SQL = (
-    "WITH pick AS ("
+    "WITH pick AS MATERIALIZED ("
     "  SELECT prediction_id FROM alpha_event_ledger"
     "  WHERE domain = %(domain)s AND predicted_at >= %(start)s AND predicted_at < %(end)s"
     "    AND prob_convention_basis = %(basis)s"
+    "  ORDER BY predicted_at, prediction_id"
     "  LIMIT %(batch)s)"
+    ", upd AS ("
     " UPDATE alpha_event_ledger a SET prob_convention = 'unknown', prob_convention_basis = NULL"
     " FROM pick WHERE a.prediction_id = pick.prediction_id"
     "   AND a.prob_convention_basis = %(basis)s"
-    " RETURNING 1"
+    " RETURNING 1)"
+    " SELECT (SELECT count(*) FROM pick), (SELECT count(*) FROM upd)"
 )
 _DOMAINS_SQL = (
     "SELECT domain, min(predicted_at), max(predicted_at) FROM alpha_event_ledger "
@@ -417,18 +446,23 @@ def apply(db: Any, *, sha: str, batch: int = BATCH_DEFAULT) -> Counter[str]:
                         APPLY_SQL,
                         _params(domain, start, end, horizon=horizon, batch=batch, sha=sha),
                     )
-                    rows = cur.fetchall()
-                for (rule,) in rows:
+                    picked, rules = cur.fetchone()
+                for rule in rules:
                     done[rule] += 1
-                if len(rows) < batch:
+                if not picked:
                     break
     return done
 
 
-def revert(db: Any, *, basis: str, batch: int = BATCH_DEFAULT) -> int:
-    """Reset exactly the rows stamped ``basis`` to ('unknown', NULL). Backfill bases only."""
+def check_revertable(basis: str) -> None:
+    """Only a ``backfill:<rule>@<sha>`` basis may be reverted: never a writer's label."""
     if not basis.startswith("backfill:") or "@" not in basis:
         raise ValueError(f"refusing to revert {basis!r}: only a 'backfill:<rule>@<sha>' basis")
+
+
+def revert(db: Any, *, basis: str, batch: int = BATCH_DEFAULT) -> int:
+    """Reset exactly the rows stamped ``basis`` to ('unknown', NULL). Backfill bases only."""
+    check_revertable(basis)
     total = 0
     for domain, lo, hi in _spans(db, "prob_convention_basis = %s", (basis,)):
         for start, end in _windows(lo, hi):
@@ -445,9 +479,9 @@ def revert(db: Any, *, basis: str, batch: int = BATCH_DEFAULT) -> int:
                             "batch": batch,
                         },
                     )
-                    n = len(cur.fetchall())
-                total += n
-                if n < batch:
+                    picked, n = cur.fetchone()
+                total += int(n)
+                if not picked:
                     break
     return total
 
@@ -497,10 +531,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.batch <= 0:
         ap.error("--batch must be positive")
 
+    # Refuse before touching git or the database.
+    sha = ""
+    if args.revert_basis is not None:  # '' is a (refused) basis, not an absent one
+        try:
+            check_revertable(args.revert_basis)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+    elif args.apply:
+        apply_horizon()
+        sha = checkout_sha()
+
     from sibyl.db import SibylDatabase
 
     db = SibylDatabase.from_env()
-    if args.revert_basis:
+    if args.revert_basis is not None:
         if not args.apply:  # a revert's dry-run: count what it would reset
             with db.transaction() as conn, conn.cursor() as cur:
                 _begin(cur, read_only=True)
@@ -514,7 +559,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"reset {revert(db, basis=args.revert_basis, batch=args.batch):,} row(s)")
         return 0
     if args.apply:
-        sha = checkout_sha()
         done = apply(db, sha=sha, batch=args.batch)
         _report(Counter({f"applied|{k}": v for k, v in done.items()}), {})
         return 0

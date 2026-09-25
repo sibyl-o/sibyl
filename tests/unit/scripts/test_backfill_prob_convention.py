@@ -17,6 +17,7 @@ import pytest
 
 SCRIPT = Path("scripts/backfill_prob_convention.py")
 Q3 = Path("docs/process/2026-09-24-prob-convention/q3_classify.sql")
+PERIOD_ENDS = Path("tests/fixtures/prob_convention/analysed_period_ends.json")
 
 
 def _load():
@@ -160,26 +161,68 @@ def test_the_rule_set_is_the_adjudicated_table_in_both_directions():
     assert tool == q3
 
 
-_TS = r"'(\d{4}-\d{2}-\d{2}T[\d:.]+Z)'"
+#: One q3 CASE arm per line: ``WHEN <condition> THEN '<label>|<rule>'``.
+_Q3_ARM = re.compile(r"^\s*WHEN (.*) THEN '(\w+)\|(\w+)'\s*$", re.MULTILINE)
+#: A time bound: comparator + literal. The comparator matters as much as the literal:
+#: ``<`` -> ``<=`` moves a boundary by one tick, and no sampled row sits exactly on it.
+_BOUND = re.compile(r"predicted_at\s*(<=|>=|<|>)\s*'(\d{4}-\d{2}-\d{2}T[\d:.]+Z)'")
 
 
-def test_every_adjudicated_time_boundary_is_the_tools_verbatim():
-    """The boundaries ARE the measurement (journal/reflog-proven restarts, the fix-on-disk
-    time). A boundary literal moved by an hour relabels real rows, and no sampled row sits
-    exactly on it, so pin the literals against the oracle SQL, both directions. The only
-    extras are the declared analysed-period ends, and the weather epoch, passed as a
-    parameter."""
-    q3 = set(re.findall(_TS, Q3.read_text()))
-    tool = set(re.findall(_TS, " ".join(r.when for r in bpc.RULES)))
-    periods = {
-        "2026-08-30T00:00:00Z",  # crypto: last analysed row 08-29T12:40Z
-        "2026-07-16T00:00:00Z",  # crypto directional: last row 07-15T21:05Z
-        "2026-08-09T00:00:00Z",  # mlb: last row 08-08T12:23Z
-        "2026-07-09T00:00:00Z",  # nfl_v4: last row 07-08T18:56Z
-    }
-    assert tool - periods == q3 - {"2026-09-20T16:28:15Z"}
-    assert "2026-09-20T16:28:15Z" in q3  # the epoch is q3's weather boundary...
-    assert bpc.WEATHER_EPOCH.isoformat().replace("+00:00", "Z") == "2026-09-20T16:28:15Z"
+def _q3_arms() -> list[tuple[str, str, str]]:
+    """(condition, label, rule) per q3 WHEN arm, in q3's order, UNCLASSIFIED excluded."""
+    arms = [(c, lab, rule) for c, lab, rule in _Q3_ARM.findall(Q3.read_text())]
+    assert arms and all(rule != "UNCLASSIFIED" for _, _, rule in arms)  # ELSE, not a WHEN
+    return arms
+
+
+def _epoch_literal() -> str:
+    return bpc.WEATHER_EPOCH.isoformat().replace("+00:00", "Z")
+
+
+def _tool_bounds(rule) -> set[tuple[str, str]]:
+    when = rule.when.replace("%(weather_epoch)s", f"'{_epoch_literal()}'")
+    return set(_BOUND.findall(when))
+
+
+def test_the_rule_order_is_q3s_when_order():
+    """First match wins, so ORDER is part of the rule set. q3 states a rule in more than
+    one consecutive arm where the tool ORs them (the two MLB frame rules); collapse those."""
+    q3_order: list[str] = []
+    for _cond, _label, rule in _q3_arms():
+        if not q3_order or q3_order[-1] != rule:
+            q3_order.append(rule)
+    assert len(q3_order) == len(set(q3_order)), "a q3 rule is split across the order"
+    assert [r.name for r in bpc.RULES] == q3_order
+
+
+def test_each_rules_time_bounds_are_q3s_plus_its_declared_period_end():
+    """Per rule, not a global set: a bound moved to ANOTHER rule, dropped from its rule, or
+    given another comparator is caught. Expected = q3's bounds for the rule (union over its
+    arms) plus the analysed-period end declared for it in the fixture, if any."""
+    import json
+
+    ends = json.loads(PERIOD_ENDS.read_text())["ends"]
+    q3: dict[str, set[tuple[str, str]]] = {}
+    for cond, _label, rule in _q3_arms():
+        q3.setdefault(rule, set()).update(_BOUND.findall(cond))
+    assert set(ends) <= set(q3), "a declared end names no q3 rule"
+    for rule in bpc.RULES:
+        expected = set(q3[rule.name])
+        if rule.name in ends:
+            expected.add(("<", ends[rule.name]["lt"]))
+        assert _tool_bounds(rule) == expected, rule.name
+    # the weather boundary is q3's, and its end is the epoch the p_yes rule starts at
+    assert (">=", _epoch_literal()) in q3["weather_cell_geometry_207ccb271_running"]
+    assert ends["weather_survival_not_cell"]["lt"] == _epoch_literal()
+
+
+def test_every_declared_period_end_only_narrows_a_labelling_rule():
+    """An end may only move rows TOWARD 'unknown': it belongs on a rule that writes a label."""
+    import json
+
+    ends = json.loads(PERIOD_ENDS.read_text())["ends"]
+    labels = {r.name: r.label for r in bpc.RULES}
+    assert all(labels[name] != "unknown" for name in ends)
 
 
 def test_checkout_sha_refuses_a_modified_copy_of_itself(tmp_path, monkeypatch):
@@ -259,3 +302,50 @@ def test_every_dry_run_transaction_is_read_only_before_anything_else():
         assert not any(
             re.search(r"\b(UPDATE|INSERT INTO|DELETE FROM)\s+alpha_event_ledger", s) for s in stmts
         )
+
+
+class _NoDb:
+    """Stands in for ``SibylDatabase``: any use of it is a test failure."""
+
+    @classmethod
+    def from_env(cls):
+        raise AssertionError("main() opened the database before refusing")
+
+
+@pytest.fixture
+def no_db_no_git(monkeypatch):
+    import sibyl.db
+
+    monkeypatch.setattr(sibyl.db, "SibylDatabase", _NoDb)
+    monkeypatch.setattr(
+        bpc, "checkout_sha", lambda: (_ for _ in ()).throw(AssertionError("git before refusal"))
+    )
+
+
+def test_main_refuses_apply_while_the_horizon_is_unset(monkeypatch, no_db_no_git):
+    """Refused first: before git (a dirty operator checkout would otherwise answer first)
+    and before the database."""
+    monkeypatch.setattr(bpc, "PROOF_HORIZON", None)
+    with pytest.raises(SystemExit) as exc:
+        bpc.main(["--apply"])
+    assert exc.value.code == (
+        "refusing to apply: PROOF_HORIZON is unset. It is set to migration 071's deploy "
+        "restart once the operator has deployed it (see the module docstring)"
+    )
+
+
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize("basis", ["writer:weather_baseline/cell_memo", "backfill:no_sha", ""])
+def test_main_refuses_a_non_backfill_revert_even_as_a_dry_run(no_db_no_git, basis, apply):
+    """A dry-run would otherwise COUNT a writer's rows as revertable."""
+    with pytest.raises(SystemExit) as exc:
+        bpc.main(["--revert-basis", basis, *(["--apply"] if apply else [])])
+    assert exc.value.code == (f"refusing to revert {basis!r}: only a 'backfill:<rule>@<sha>' basis")
+
+
+def test_batches_are_taken_in_a_fixed_order():
+    """A re-run from the same state takes the same batches, and the real-PG race tests
+    rely on the raced row being picked first. LIMIT without ORDER BY is the planner's
+    choice; the order must be total (prediction_id breaks predicted_at ties)."""
+    for sql in (bpc.APPLY_SQL, bpc.REVERT_SQL):
+        assert "ORDER BY predicted_at, prediction_id  LIMIT %(batch)s" in sql

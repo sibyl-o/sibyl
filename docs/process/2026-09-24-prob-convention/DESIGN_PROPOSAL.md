@@ -196,13 +196,27 @@ after PR-2 lands.
 The tool is `scripts/backfill_prob_convention.py`.
 
 - **The rules** are q3's CASE rows, in q3's first-match order. A unit test drift-locks them to
-  `q3_classify.sql` both ways: names, labels, and every time literal. Each rule is bounded by the period its
+  `q3_classify.sql` both ways: names, labels and ORDER. It also locks each rule's OWN time bounds (comparator and
+  literal): q3's bounds for that rule, plus the analysed-period end declared for it in
+  `tests/fixtures/prob_convention/analysed_period_ends.json`. Each rule is bounded by the period its
   code-history proof covers.
 - **Open-ended rules end at `PROOF_HORIZON`**, which is set at deploy time to migration 071's deploy
   restart. Until then it is `None` and `--apply` refuses, so no run can guess it. The dry-run reports
-  against `PROVEN_THROUGH`, the code-history proof as of writing.
+  against `PROVEN_THROUGH`, the code-history proof as of writing. This is by design: the horizon arrives as a
+  COMMITTED follow-up (PR-2b), so the operator's checkout stays clean and the stamped sha carries it.
+- **`--apply`** labels in ordered batches. A batch reports how many rows it picked and which it updated, and
+  the loop ends only on an empty pick. A batch that the `unknown` recheck emptied (a concurrent writer) is
+  not the end of the window.
+- **`--revert-basis 'backfill:<rule>@<sha>'`** resets exactly that rule's rows to `('unknown', NULL)`: a
+  dry-run count by default, a write with `--apply`. It refuses any basis that is not `backfill:`, before
+  touching the database.
+- **Basis vocabulary.** `backfill:<rule>@<sha>` is deliberately NOT in `KNOWN_BASES`. That registry validates
+  WRITER declarations on the INSERT path (`_record_prediction`), and 071's CHECK needs only a non-blank basis.
+  PR-3 consumers filter on `prob_convention`, never on basis membership.
 - **The test oracle is the measurement, not the tool.** The fixture rows are real gmk identity rows whose
-  expected label comes from q3's CASE embedded verbatim (`q8_backfill_fixture_sample.sql`).
+  expected label comes from q3's CASE embedded verbatim (`q8_backfill_fixture_sample.sql`). The period-edge
+  rows are CONSTRUCTED, and their expected labels come from running q3's CASE verbatim in PG, narrowed to
+  `unknown` past a rule's declared analysed-period end.
 
 ## 6. Consumers: PR-3, after PR-2
 

@@ -7,17 +7,21 @@ over targeted days (``_meta.oracle``). If the tool's own classifier had produced
 expected labels, a classifier bug would be written into its own test.
 
 WHAT IS CONSTRUCTED (and says so): a row beyond the proof horizon; a row a writer already
-labelled; a value-varied control; and the revert.
+labelled; a value-varied control; the revert; the rows on both sides of every period edge
+(their expected labels come from q3's CASE run VERBATIM in PG, never from the tool); and a
+concurrent writer, simulated by triggers.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import struct
 import sys
 import uuid
-from datetime import timedelta
+from collections import Counter
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +32,8 @@ pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "backfill_prob_convention.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "prob_convention" / "backfill_sample_rows.json"
+PERIOD_ENDS = ROOT / "tests" / "fixtures" / "prob_convention" / "analysed_period_ends.json"
+Q3 = ROOT / "docs" / "process" / "2026-09-24-prob-convention" / "q3_classify.sql"
 SHA = "testsha01"
 
 
@@ -141,7 +147,13 @@ def test_dry_run_writes_nothing(db, seeded):
 
 def test_apply_labels_exactly_the_oracles_proven_rows(db, seeded):
     before = {pid: _state(db, pid)[2] for pid, _ in seeded}
-    bpc.apply(db, sha=SHA)
+    done = bpc.apply(db, sha=SHA)
+    # The per-rule Counter is the report the operator approves: it must BE the oracle's.
+    assert done == Counter(
+        r["q3_label"].split("|")[1]
+        for _pid, r in seeded
+        if not r["q3_label"].startswith("unknown|")
+    )
     for pid, r in seeded:
         label, rule = r["q3_label"].split("|")
         conv, basis, prob = _state(db, pid)
@@ -191,9 +203,14 @@ def test_revert_restores_exactly_one_rules_rows(db, seeded):
             assert _state(db, pid) == snapshot[pid]
 
 
-def test_a_row_beyond_the_proof_horizon_is_held(db, seeded):
-    """CONSTRUCTED: a weather_baseline row written after the horizon. Code after the
-    horizon is unproven, so the row stays 'unknown' whatever its shape."""
+@pytest.mark.parametrize(
+    ("offset", "held"),
+    [(timedelta(hours=1), True), (timedelta(0), True), (timedelta(microseconds=-1), False)],
+)
+def test_the_proof_horizon_is_exclusive_from_both_sides(db, seeded, offset, held):
+    """CONSTRUCTED: a weather_baseline row AT the horizon was written by code the proof
+    does not reach (the horizon is the restart onto it), so it is held; one microsecond
+    before is labelled. Pins `>=` against `>` and against `<=`."""
     _pid, r = next((p, r) for p, r in seeded if r["q3_label"].startswith("p_yes|weather"))
     pid = str(uuid.uuid4())
     db.execute(
@@ -201,12 +218,17 @@ def test_a_row_beyond_the_proof_horizon_is_held(db, seeded):
         "contract_id, predicted_prob, predicted_at, side, record_only) "
         "VALUES (%s, %s, 1, 'weather', %s, %s, 0.5, %s, %s, %s)",
         (pid, r["model_id"], r["strategy"], r["contract_id"] + "X",
-         bpc.PROOF_HORIZON + timedelta(hours=1), r["side"], r["record_only"]),
+         bpc.PROOF_HORIZON + offset, r["side"], r["record_only"]),
     )  # fmt: skip
     counts, _ = bpc.dry_run(db)
-    assert counts["unknown|beyond_proof_horizon"] == 1
+    assert counts["unknown|beyond_proof_horizon"] == (1 if held else 0)
     bpc.apply(db, sha=SHA)
-    assert _state(db, pid)[:2] == ("unknown", None)
+    expected = (
+        ("unknown", None)
+        if held
+        else ("p_yes", f"backfill:weather_cell_geometry_207ccb271_running@{SHA}")
+    )
+    assert _state(db, pid)[:2] == expected
 
 
 def test_the_value_never_decides_the_label(db, seeded):
@@ -242,3 +264,257 @@ def test_the_weather_epoch_is_inclusive_from_both_sides(db, seeded, offset, expe
     )  # fmt: skip
     bpc.apply(db, sha=SHA)
     assert _state(db, pid)[0] == expected
+
+
+# ── a concurrent writer: the batch loops end on an empty PICK, not a short update ───────
+
+#: A concurrent writer, simulated deterministically. The backfill's own UPDATE of a '-RACE'
+#: row is skipped (the BEFORE trigger returns NULL), exactly as the 'unknown' (or basis)
+#: recheck skips a row another transaction changed after this statement's snapshot. The
+#: AFTER STATEMENT trigger then lands that other transaction's write on EXACTLY the rows
+#: skipped, so they leave both pick sets. Two raced rows make the old loop fail in ANY pick
+#: order: the first skip ends the loop and strands the other raced row (and, depending on
+#: the order, the plain one).
+_RACE_SQL = (
+    "CREATE TABLE itest_pconv_raced (prediction_id uuid PRIMARY KEY)",
+    """
+CREATE FUNCTION itest_pconv_race_skip() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.contract_id LIKE '%-RACE' AND pg_trigger_depth() = 1 THEN
+    INSERT INTO itest_pconv_raced VALUES (OLD.prediction_id) ON CONFLICT DO NOTHING;
+    RETURN NULL;
+  END IF;
+  RETURN NEW;
+END $$""",
+    "CREATE TRIGGER itest_pconv_race_skip BEFORE UPDATE ON alpha_event_ledger "
+    "FOR EACH ROW EXECUTE FUNCTION itest_pconv_race_skip()",
+    """
+CREATE FUNCTION itest_pconv_race_writer() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF pg_trigger_depth() = 1 THEN
+    UPDATE alpha_event_ledger
+       SET prob_convention = 'p_yes', prob_convention_basis = 'writer:itest/race'
+     WHERE prediction_id IN (SELECT prediction_id FROM itest_pconv_raced);
+    DELETE FROM itest_pconv_raced;
+  END IF;
+  RETURN NULL;
+END $$""",
+    "CREATE TRIGGER itest_pconv_race_writer AFTER UPDATE ON alpha_event_ledger "
+    "FOR EACH STATEMENT EXECUTE FUNCTION itest_pconv_race_writer()",
+)
+_RACE_DROP = (
+    "DROP TRIGGER IF EXISTS itest_pconv_race_writer ON alpha_event_ledger",
+    "DROP TRIGGER IF EXISTS itest_pconv_race_skip ON alpha_event_ledger",
+    "DROP FUNCTION IF EXISTS itest_pconv_race_writer()",
+    "DROP FUNCTION IF EXISTS itest_pconv_race_skip()",
+    "DROP TABLE IF EXISTS itest_pconv_raced",
+)
+_WEATHER_BASIS = f"backfill:weather_cell_geometry_207ccb271_running@{SHA}"
+
+
+@pytest.fixture
+def race_rows(db, seeded):
+    """Three post-epoch weather_baseline rows in ONE window: two raced, one plain. The
+    triggers are installed by the test, after its setup."""
+    _pid, r = next((p, r) for p, r in seeded if r["q3_label"].startswith("p_yes|weather"))
+    ids = {}
+    for key, suffix, minutes in (("race1", "-RACE", 1), ("race2", "-RACE", 2), ("plain", "", 3)):
+        ids[key] = str(uuid.uuid4())
+        db.execute(
+            "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
+            "strategy, contract_id, predicted_prob, predicted_at, side, record_only) "
+            "VALUES (%s, %s, 1, 'weather', 'weather_baseline', %s, 0.5, %s, 'yes', TRUE)",
+            (ids[key], r["model_id"], f"KXHIGHNY-26SEP20-B7{minutes}{suffix}",
+             bpc.WEATHER_EPOCH + timedelta(minutes=minutes)),
+        )  # fmt: skip
+    try:
+        yield ids
+    finally:
+        for stmt in _RACE_DROP:
+            db.execute(stmt)
+
+
+def _arm_race(db) -> None:
+    for stmt in _RACE_SQL:
+        db.execute(stmt)
+
+
+def test_apply_does_not_stop_at_a_batch_a_concurrent_writer_emptied(db, race_rows):
+    """RED on bbbb69b80, and on the `if not rows: break` fix: with batch=1 a raced pick comes
+    back with an EMPTY update, the loop ended there, and provable rows stayed 'unknown'
+    while the report looked complete. The loop must end only on an empty PICK."""
+    _arm_race(db)
+    done = bpc.apply(db, sha=SHA, batch=1)
+    for key in ("race1", "race2"):
+        assert _state(db, race_rows[key])[:2] == ("p_yes", "writer:itest/race"), key
+    assert _state(db, race_rows["plain"])[:2] == ("p_yes", _WEATHER_BASIS)
+    # every other provable fixture row was labelled too; the raced rows are not counted
+    assert done["weather_cell_geometry_207ccb271_running"] == 1 + sum(
+        1 for r in _rows() if r["q3_label"] == "p_yes|weather_cell_geometry_207ccb271_running"
+    )
+
+
+def test_revert_does_not_stop_at_a_batch_a_concurrent_writer_emptied(db, race_rows):
+    """The same hazard on the revert loop: a raced row's basis changes under it."""
+    db.execute(
+        "UPDATE alpha_event_ledger SET prob_convention = 'p_yes', prob_convention_basis = %s "
+        "WHERE prediction_id = ANY(%s::uuid[])",
+        (_WEATHER_BASIS, list(race_rows.values())),
+    )
+    _arm_race(db)
+    assert bpc.revert(db, basis=_WEATHER_BASIS, batch=1) == 1
+    for key in ("race1", "race2"):
+        assert _state(db, race_rows[key])[:2] == ("p_yes", "writer:itest/race"), key
+    assert _state(db, race_rows["plain"])[:2] == ("unknown", None)
+
+
+# ── both sides of every period edge, the oracle being q3's CASE run verbatim ─────────────
+
+#: (domain, strategy, side, record_only, model_id, contract_id, strike_type, edge). Each
+#: yields two CONSTRUCTED rows: one microsecond before the edge, and exactly at it.
+_EDGES = (
+    # crypto ladder: the analysed-period end
+    ("crypto", "crypto_full_ladder", "yes", True, "itest_pconv_edge", "KXBTCD-26AUG3016-T100000",
+     "less", "2026-08-30T00:00:00Z"),
+    # crypto directional: the analysed-period end, for both of its labelling rules
+    ("crypto", "directional", "yes", False, "itest_pconv_edge", "KXBTCD-26JUL1617-B100000",
+     "between", "2026-07-16T00:00:00Z"),
+    ("crypto", "directional", "yes", False, "itest_pconv_edge", "KXBTCD-26JUL1617-T100000",
+     "less", "2026-07-16T00:00:00Z"),
+    # crypto: q3's own boundaries (the evening expiry fix and its running proof; the
+    # lognormal era)
+    ("crypto", "crypto_full_ladder", "yes", True, "itest_pconv_edge", "KXBTCD-26JUL1521-T100000",
+     "less", "2026-07-15T21:23:49Z"),
+    ("crypto", "crypto_full_ladder", "yes", True, "itest_pconv_edge", "KXBTCD-26AUG0221-T100000",
+     "less", "2026-08-02T10:48:06.452464Z"),
+    ("crypto", "directional", "yes", False, "itest_pconv_edge", "KXBTCD-26JUL1521-B100000",
+     "between", "2026-07-14T23:33:16Z"),
+    # mlb: the analysed-period end, home and away slot
+    ("mlb", "sports_ml", "yes", False, "itest_pconv_edge", "KXMLBGAME-26AUG091410LAAMIN-MIN",
+     None, "2026-08-09T00:00:00Z"),
+    ("mlb", "sports_ml", "yes", False, "itest_pconv_edge", "KXMLBGAME-26AUG091410LAAMIN-LAA",
+     None, "2026-08-09T00:00:00Z"),
+    # mlb: the f92 running proof (side 'no', so only the time arm can match)
+    ("mlb", "sports_ml", "no", False, "itest_pconv_edge", "KXMLBGAME-26JUL031910LAAMIN-MIN",
+     None, "2026-07-03T00:19:40Z"),
+    ("mlb", "sports_ml", "no", False, "itest_pconv_edge", "KXMLBGAME-26JUL031910LAAMIN-LAA",
+     None, "2026-07-03T00:19:40Z"),
+    # nfl_v4: the analysed-period end
+    ("nfl", "sports_ml", "yes", False, "nfl_v4", "KXNFLWINS-26-KC", None, "2026-07-09T00:00:00Z"),
+)  # fmt: skip
+
+
+def _ts(literal: str) -> datetime:
+    return datetime.fromisoformat(literal.replace("Z", "+00:00")).astimezone(UTC)
+
+
+def _q3_oracle_sql(keys: list[tuple[str, datetime]]) -> str:
+    """q3's CTEs VERBATIM, with one edit: lab also selects contract_id and predicted_at, so
+    each label maps back to its row. Run with no parameters (q3's LIKE '%' stay literal)."""
+    q3 = Q3.read_text()
+    head, tail, anchor = (
+        "WITH base AS (",
+        "\nSELECT split_part(label",
+        ("SELECT domain, strategy, side, record_only,\n  CASE"),
+    )
+    assert q3.count(head) == q3.count(tail) == q3.count(anchor) == 1
+    ctes = q3[q3.index(head) : q3.index(tail)].replace(
+        anchor, "SELECT domain, strategy, side, record_only, contract_id, predicted_at,\n  CASE"
+    )
+    for cid, _at in keys:
+        assert re.fullmatch(r"[A-Z0-9-]+", cid), cid  # inlined below
+    wanted = ", ".join(sorted({f"'{cid}'" for cid, _at in keys}))
+    return (
+        ctes + f"\nSELECT contract_id, predicted_at, label FROM lab WHERE contract_id IN ({wanted})"
+    )
+
+
+@pytest.fixture
+def edge_rows(db):
+    models = sorted({e[4] for e in _EDGES})
+    created = []
+    for m in models:
+        if not db.fetch_one("SELECT 1 FROM model_registry WHERE model_id = %s", (m,)):
+            db.execute(
+                "INSERT INTO model_registry (model_id, domain, version, path, status) "
+                "VALUES (%s, 'test', 1, '/tmp/pconv-backfill', 'candidate')",
+                (m,),
+            )
+            created.append(m)
+    rows = []
+    for domain, strategy, side, record_only, model, cid, strike, edge in _EDGES:
+        for at in (_ts(edge) - timedelta(microseconds=1), _ts(edge)):
+            pid = str(uuid.uuid4())
+            db.execute(
+                "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
+                "strategy, contract_id, predicted_prob, predicted_at, side, record_only, "
+                "strike_type) VALUES (%s, %s, 1, %s, %s, %s, 0.5, %s, %s, %s, %s)",
+                (pid, model, domain, strategy, cid, at, side, record_only, strike),
+            )  # fmt: skip
+            rows.append((pid, cid, at))
+    try:
+        yield rows
+    finally:
+        db.execute("DELETE FROM alpha_event_ledger WHERE model_id = ANY(%s)", (models,))
+        for m in created:
+            db.execute("DELETE FROM model_registry WHERE model_id = %s", (m,))
+
+
+def test_both_sides_of_every_period_edge_get_q3s_label_or_are_held(db, edge_rows):
+    """Expected = q3's label for the row, run verbatim in PG, EXCEPT at or past the
+    analysed-period end declared for q3's rule, where the proof does not reach and the row
+    is held 'unknown'. ACCEPT dies only on an inward move of a bound, REJECT only on an
+    outward one, so every edge has a row on each side."""
+    ends = {k: _ts(v["lt"]) for k, v in json.loads(PERIOD_ENDS.read_text())["ends"].items()}
+    with db.transaction() as conn, conn.cursor() as cur:
+        cur.execute(_q3_oracle_sql([(cid, at) for _pid, cid, at in edge_rows]))
+        oracle = {(cid, at): label for cid, at, label in cur.fetchall()}
+    assert len(oracle) == len(edge_rows)
+
+    bpc.apply(db, sha=SHA)
+    seen_held_past_end = 0
+    for pid, cid, at in edge_rows:
+        label, rule = oracle[(cid, at)].split("|")
+        if rule in ends and at >= ends[rule]:
+            expected, seen_held_past_end = ("unknown", None), seen_held_past_end + 1
+        elif label == "unknown":
+            expected = ("unknown", None)
+        else:
+            expected = (label, f"backfill:{rule}@{SHA}")
+        assert _state(db, pid)[:2] == expected, (cid, at.isoformat(), oracle[(cid, at)])
+    # the ladder, both directional rules, the two mlb slots, nfl_v4: one row AT each end
+    assert seen_held_past_end == 6
+
+
+# ── main(), driven ────────────────────────────────────────────────────────────────────
+
+
+def test_main_dry_run_reports_the_oracle_and_writes_nothing(db, seeded, capsys):
+    before = [_state(db, pid) for pid, _ in seeded]
+    assert bpc.main([]) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[0].startswith(f"PROOF_HORIZON {bpc.PROOF_HORIZON.isoformat()};")
+    reported = {
+        f"{label}|{rule}": int(n.replace(",", ""))
+        for label, rule, n in re.findall(r"^(\S+)\s+(\w+)\s+([\d,]+)$", out, re.MULTILINE)
+    }
+    expected = Counter(r["q3_label"] for _pid, r in seeded)
+    assert reported == dict(expected)
+    by_label = Counter()
+    for key, n in expected.items():
+        by_label[key.split("|")[0]] += n
+    assert out.splitlines()[-1] == "totals: " + ", ".join(
+        f"{k} {v:,}" for k, v in sorted(by_label.items())
+    )
+    assert [_state(db, pid) for pid, _ in seeded] == before
+
+
+def test_main_revert_dry_run_counts_and_writes_nothing(db, seeded, capsys):
+    bpc.apply(db, sha=SHA)
+    target = f"backfill:weather_cell_geometry_207ccb271_running@{SHA}"
+    snapshot = [_state(db, pid) for pid, _ in seeded]
+    n = sum(1 for s in snapshot if s[1] == target)
+    assert n > 0
+    assert bpc.main(["--revert-basis", target]) == 0
+    assert capsys.readouterr().out == f"dry-run: would reset {n:,} row(s) stamped {target!r}\n"
+    assert [_state(db, pid) for pid, _ in seeded] == snapshot
