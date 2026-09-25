@@ -28,10 +28,12 @@ import pytest
 
 from sibyl.autopilot.live_confirmation import (
     DEFERRED_DOMAIN,
+    INSUFFICIENT,
     LIVE_GATE_DOMAINS,
     PASS_NON_INFERIORITY,
     LiveConfirmation,
     deferred_domain_confirmation,
+    live_gate_outcome,
 )
 from sibyl.autopilot.retrain_loop import (
     AutopilotConfig,
@@ -229,9 +231,16 @@ def test_weather_mandatory_canary_winner_holds_without_a_live_gate(
     assert result["live_confirmation"]["verdict"] == DEFERRED_DOMAIN
     assert result["live_confirmation"]["passed"] is False
     assert result["live_gate_mode"] == "mandatory"
-    # The verdict names the challenger the canary actually evaluated (#2329 r2).
+    # The verdict names the challenger the canary actually evaluated (#2329 r2),
+    # and the domain it evaluated it for (#2329 r3, Gemini).
     assert result["live_confirmation"]["challenger_id"] == "weather_v3"
     assert result["live_confirmation"]["challenger_version"] == 3
+    assert result["live_confirmation"]["domain"] == "weather"
+    # The BLOCK annotation carries the verdict's OWN reason (#2329 r3, GLM): a fixed
+    # string would hold every domain for the same unexplained cause.
+    assert result["reason"].endswith(
+        f"; LIVE-GATE BLOCK (mandatory): {result['live_confirmation']['reason']}"
+    )
     # A non-gated domain's verdict is the deferral itself; the injected live
     # function (a would-PASS stub) is never consulted for it.
     assert live_fn.calls == 0
@@ -550,17 +559,21 @@ def test_the_h2_hold_is_recorded_in_the_audit_trail(
     registry.register(
         _entry("weather_v3", "weather", 3, tmp_path, status="shadow_production", age_weeks=5)
     )
-    canary_check(
+    result = canary_check(
         "weather", _cfg(tmp_path, "mandatory"), registry, metric_lookup=lambda d, m, c: 0.12
     )
     rec = _last_audit(tmp_path)
     assert rec["event"] == "autopilot_canary" and rec["decision"] == "hold"
     # The COMPLETE reason: a substring pin let a corrupted command (`… --bogus`) pass.
-    assert rec["reason"] == (
+    # Pinned on the RETURNED result as well as the audit row (#2329 r3, DeepSeek): the
+    # caller acts on the result, and the two must not diverge.
+    h2 = (
         "shadow_production weather_v3 aged 5.0wk, but weather has no production model "
         "and live_gate_mode is mandatory: an empty slot is not filled with no comparison "
         "and no live verdict — operator bootstrap: `sibyl model promote weather_v3`"
     )
+    assert rec["reason"] == h2
+    assert result["reason"] == h2
 
 
 def test_the_h3_hold_is_recorded_and_leaves_the_candidate_registered(
@@ -587,3 +600,71 @@ def test_the_h3_hold_is_recorded_and_leaves_the_candidate_registered(
             "operator bootstrap: `sibyl model promote weather_v99`"
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# #2329 round 3 — the BLOCK annotation carries the verdict's own reason
+# ---------------------------------------------------------------------------
+
+
+def _not_passed(domain: str) -> LiveConfirmation:
+    """A gated domain's verdict that did not pass and is not a FAIL (a FAIL returns
+    earlier, as Edge A), so it reaches live_gate_outcome's mandatory block."""
+    return LiveConfirmation(
+        domain=domain,
+        challenger_id="eq_v8",
+        challenger_version=8,
+        incumbent_id="eq_v7",
+        incumbent_version=7,
+        metric_kind="rank_ic",
+        verdict=INSUFFICIENT,
+        stage="non_inferiority",
+        passed=False,
+        pre_registered=True,
+        n_matched=4,
+        n_dropped_universe_mismatch=0,
+        mismatch_frac=0.0,
+        mean_delta=0.0,
+        delta_ci_low=None,
+        delta_ci_high=None,
+        low_sample=True,
+        min_n=12,
+        superiority_n=26,
+        reason="only 4 matched units; the live gate needs 12",
+    )
+
+
+@pytest.mark.parametrize(
+    "lc",
+    [
+        deferred_domain_confirmation(domain="weather", challenger_id="w3", challenger_version=3),
+        _not_passed("equities"),
+    ],
+    ids=["deferred-weather", "gated-equities"],
+)
+def test_the_mandatory_block_annotation_carries_the_verdicts_reason(lc: LiveConfirmation) -> None:
+    """GLM (#2329 r3): a fixed annotation passed every existing test, for weather and
+    gated domains alike. The annotation IS the reason a hold gives the operator."""
+    promote, annotation = live_gate_outcome(True, lc, "mandatory")
+    assert promote is False
+    assert annotation == f"LIVE-GATE BLOCK (mandatory): {lc.reason}"
+
+
+def test_a_gated_canary_hold_says_the_verdicts_reason(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    registry.register(_entry("eq_v7", "equities", 7, tmp_path, status="production"))
+    registry.register(
+        _entry("eq_v8", "equities", 8, tmp_path, status="shadow_production", age_weeks=5)
+    )
+    lc = _not_passed("equities")
+    result = canary_check(
+        "equities",
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        metric_lookup=_beats("eq_v8"),
+        live_confirmation_fn=lambda **kw: lc,
+    )
+    assert result["decision"] == "hold", result
+    assert result["reason"].endswith(f"; LIVE-GATE BLOCK (mandatory): {lc.reason}")
+    assert result["live_confirmation"]["domain"] == "equities"
