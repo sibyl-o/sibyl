@@ -1179,11 +1179,14 @@ def test_the_fitness_statements_score_only_the_live_settled_record_only_cohort(
         challenger_name="weather_v2_baseline", as_of=FITNESS_AS_OF, window_days=30, db=db
     )
     # Exactly two events: every canary below that leaked through a dropped filter
-    # would make it three.
-    assert "n_events=2 " in r.notes, r.notes
-    assert r.n_observations == 6, r.notes
-    assert r.ic == pytest.approx(1 - (0.2**2 + 0.3**2 + 0.4**2 + 0.1**2 + 0.1**2 + 0.2**2) / 6), (
-        r.notes
-    )
+    # would make it three. A round's observations are its EVENTS (RSI PR-3a); its
+    # cells, the six legs here, are reported as n_legs.
+    assert "n_events=2 n_legs=6 " in r.notes, r.notes
+    assert r.n_observations == 2, r.notes
+    # The mean over events of each event's mean cell Brier. Both events have three
+    # cells, so this also equals the old per-leg mean.
+    good = (0.2**2 + 0.3**2 + 0.4**2) / 3
+    skipped = (0.1**2 + 0.1**2 + 0.2**2) / 3
+    assert r.ic == pytest.approx(1 - (good + skipped) / 2), r.notes
     assert "incomplete_pass_events=1 unpriced_legs=1" in r.notes, r.notes
     assert "event_not_exactly_one_yes" not in r.notes, r.notes

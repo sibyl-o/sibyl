@@ -1108,3 +1108,32 @@ def test_the_market_residual_is_taken_on_the_half_cent_grid(quotes, in_market):
     # 0.45 (NO), B66.5 at 0.545 (YES) and the rest cell at 0.005 (NO).
     event_21 = (0.45**2 + (0.545 - 1) ** 2 + 0.005**2) / 3
     assert f" market_brier={(0.2 / 6 + event_21) / 2:.4f} n_quoted_events=2 " in r.notes
+
+
+@pytest.mark.parametrize(
+    ("quotes", "rest"),
+    [
+        ([(45, 45), (54, 55)], 0.005),  # the smallest residual a quote can leave
+        ([(19, 21), (29, 31)], 0.5),
+        ([(45, 45), (55, 55)], None),  # exactly 1
+        ([(1, 1), (29, 29), (70, 70)], None),  # exactly 1; 0.9999999999999999 as a float sum
+        ([(50, 60), (50, 60)], None),  # over-rounded
+        ([(45, 45), None], None),  # one priced leg unquoted: no market price at all
+    ],
+    ids=["half-cent", "half", "exactly-one", "float-noise", "overround", "unquoted-leg"],
+)
+def test_the_market_rest_price_is_the_exact_half_cent_residual(quotes, rest):
+    """The rest cell's market PRICE itself, not a Brier rounded to 4 decimals: a price
+    one tenth of a cent off (0.004 for 0.005) moves the round's market_brier by ~1.5e-6
+    and survived the notes-level test (panel #2334 r2, OpenAI; verify: a real survivor)."""
+    mids = [None if q is None else wf._yes_mid(*q) for q in quotes]
+    rows = [{"predicted_prob": 0.2, "predicted_at": MORNING} for _ in quotes]
+    cell = wf._rest_of_ladder(
+        "WX:DAILY_HIGH:2026-09-22:NY",
+        rows,
+        mids,
+        {"KXHIGHNY-26SEP22-T70"},
+        {"KXHIGHNY-26SEP22-T70": False},
+        wf.FitnessPopulation(),
+    )
+    assert cell.mid_yes == rest
