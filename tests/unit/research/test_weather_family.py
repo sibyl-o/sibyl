@@ -71,6 +71,7 @@ def _family(
     t._current_regime = lambda: None  # type: ignore[method-assign]
     t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
     reg = registry or ModelRegistry(path=tmp_path / "registry.json", backend="json")
+    monkeypatch.setattr(wp, "scoring_registry", lambda: reg)
     return wp, t, reg
 
 
@@ -241,8 +242,12 @@ def test_a_fresh_epoch_gets_the_twelve_back_and_nothing_more(tmp_path, monkeypat
     )
     assert (tmp_path / "registry.json").read_bytes() == registry_bytes, "no row rewritten"
     assert wp.family_trial_count(reg) == 12
-    with pytest.raises(wp.BudgetExhausted):
-        wp.register_weather_challenger(fresh, reg, a=0.25, b=0.25, models_root=tmp_path / "models")
+    # A thirteenth θ cannot even reach the budget check: it is off the committed list.
+    with pytest.raises(ValueError, match="not in weather_logit_blend_v1's committed list"):
+        wp.register_weather_challenger(
+            fresh, reg, a=0.25, b=0.25, models_root=tmp_path / "models",
+            theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+        )  # fmt: skip
 
 
 def test_the_generator_takes_theta_only_from_the_list():
@@ -394,7 +399,14 @@ def test_pruning_retires_the_row_keeps_it_counted_and_it_never_comes_back(
     """AUTO_DEACTIVATE_MIN_ROUNDS stays 4 (tau 2026-09-25): a retired θ stays in K, so
     pruning stops a hypothesis early and cannot inflate the false-positive rate."""
     wp, t, reg = _family(tmp_path, monkeypatch)
-    spec = wp.register_weather_challenger(t, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+    spec = wp.register_weather_challenger(
+        t,
+        reg,
+        a=0.5,
+        b=0.5,
+        models_root=tmp_path / "models",
+        theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+    )
     k = wp.family_trial_count(reg)
     for i in range(4):
         at = (REG + timedelta(days=1 + 7 * i)).isoformat()
@@ -407,10 +419,24 @@ def test_pruning_retires_the_row_keeps_it_counted_and_it_never_comes_back(
     assert reg.get(spec.name).status == "deprecated", "the row stays, retired"
     assert wp.family_trial_count(reg) == k, "K counts the retired θ"
     with pytest.raises(ValueError):
-        wp.register_weather_challenger(t, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+        wp.register_weather_challenger(
+            t,
+            reg,
+            a=0.5,
+            b=0.5,
+            models_root=tmp_path / "models",
+            theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+        )
     _, fresh, _ = _family(tmp_path, monkeypatch, state="state_v3.json", registry=reg)
     with pytest.raises(wp.RetiredTheta):
-        wp.register_weather_challenger(fresh, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+        wp.register_weather_challenger(
+            fresh,
+            reg,
+            a=0.5,
+            b=0.5,
+            models_root=tmp_path / "models",
+            theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+        )
 
 
 def test_a_retired_list_member_is_skipped_by_the_generator(tmp_path, monkeypatch):
@@ -588,13 +614,24 @@ def test_deactivating_a_challenger_with_no_registry_to_retire_it_is_an_error(
     tmp_path, monkeypatch, archive
 ):
     """Retiring the row is what keeps a pruned θ out of every later epoch, so a
-    deactivation that cannot retire it says so rather than leave that gap silently."""
+    deactivation that cannot retire it says so rather than leave that gap silently.
+    And it changes NOTHING (RSI PR-5 r1: retire first): the entry stays active, so the
+    next prune retries rather than skipping an already-inactive entry forever."""
     wp, t, reg = _family(tmp_path, monkeypatch)
-    spec = wp.register_weather_challenger(t, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+    spec = wp.register_weather_challenger(
+        t,
+        reg,
+        a=0.5,
+        b=0.5,
+        models_root=tmp_path / "models",
+        theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+    )
     t.trials_registry = None
-    with pytest.raises(RuntimeError, match="could not be retired"):
+    state_before = (tmp_path / "state.json").read_text()
+    with pytest.raises(RuntimeError, match="cannot be retired: no registry"):
         t.deactivate_challenger(spec.name, registry=None)
-    assert t.state.challengers[spec.name]["active"] is False
+    assert t.state.challengers[spec.name]["active"] is True
+    assert (tmp_path / "state.json").read_text() == state_before
     assert reg.get(spec.name).status == "experimental"
 
 
@@ -622,7 +659,14 @@ def test_a_round_at_the_registration_instant_is_not_yet_forward(tmp_path, monkey
     """The boundary, from the refuse side: record_round refuses round_at == registered_at,
     so the round script must skip it too."""
     wp, t, reg = _family(tmp_path, monkeypatch)
-    spec = wp.register_weather_challenger(t, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+    spec = wp.register_weather_challenger(
+        t,
+        reg,
+        a=0.5,
+        b=0.5,
+        models_root=tmp_path / "models",
+        theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+    )
     outcomes = _round_script().score_active_challengers(
         domain="weather",
         tournament=t,
@@ -732,7 +776,14 @@ def test_the_door_refuses_a_retired_theta(tmp_path, monkeypatch):
     """The generator skips a retired θ, and register_weather_challenger refuses it.
     The door itself refuses it too, so a direct call cannot bring it back."""
     wp, t, reg = _family(tmp_path, monkeypatch)
-    spec = wp.register_weather_challenger(t, reg, a=0.5, b=0.5, models_root=tmp_path / "models")
+    spec = wp.register_weather_challenger(
+        t,
+        reg,
+        a=0.5,
+        b=0.5,
+        models_root=tmp_path / "models",
+        theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+    )
     reg.deprecate(spec.name)
     _, fresh, _ = _family(tmp_path, monkeypatch, state="state_v3.json", registry=reg)
     bare = ChallengerSpec(
@@ -777,3 +828,197 @@ def test_an_off_book_roster_fails_the_weekly_run_visibly_and_still_scores(
     assert "weather family REFUSED: " in out.err and "registry row" in out.err
     monkeypatch.setattr(tr, "_INSTANCES", {})
     assert len(tr.get_tournament("weather").rounds_for(BASE)) == 1
+
+
+# ── PR-5 round 2 ──────────────────────────────────────────────────────────────────
+
+
+def _reg_theta(wp: Any, t: Any, reg: Any, tmp_path: Path, a: float, b: float, **kw: Any) -> Any:
+    return wp.register_weather_challenger(t, reg, a=a, b=b, models_root=tmp_path / "models", **kw)
+
+
+def test_an_off_grid_theta_is_refused_at_the_door(tmp_path, monkeypatch):
+    """Round 1 (OpenAI): the door took any in-box θ, so a direct call could spend one
+    of the 12 slots before the generator ran, leaving the committed family
+    permanently incomplete. Refused, with nothing written."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="not in weather_logit_blend_v1's committed list"):
+        _reg_theta(wp, t, reg, tmp_path, 0.25, 0.25, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
+    assert reg.list_all() == [] and list(t.state.challengers) == [BASE]
+    assert not (tmp_path / "models").exists()
+
+
+@pytest.mark.parametrize("sha", [None, "0" * 64], ids=["none", "another-list"])
+def test_the_door_requires_the_committed_lists_sha(tmp_path, monkeypatch, sha):
+    """An ON-grid θ under no sha, or under another list's, is refused too: a θ exists
+    only as a member of the committed family."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match=f"theta_list_sha={sha!r}"):
+        _reg_theta(wp, t, reg, tmp_path, 0.5, 0.5, theta_list_sha=sha)
+    assert reg.list_all() == []
+
+
+def test_the_door_refuses_when_the_code_no_longer_reproduces_the_list(tmp_path, monkeypatch):
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    real = wp.predict_event
+    monkeypatch.setattr(wp, "predict_event", lambda p, cells: list(reversed(real(p, cells))))
+    with pytest.raises(wp.FamilyCommitmentError, match="no longer hashes"):
+        _reg_theta(wp, t, reg, tmp_path, 0.5, 0.5, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
+    assert reg.list_all() == []
+
+
+def test_a_family_row_outside_the_list_makes_the_generator_write_nothing(tmp_path, monkeypatch):
+    """PREFLIGHT: a family row the committed list does not hold (written around the
+    door) refuses the whole family before any write."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    predictor = wp.canonical_predictor(0.25, 0.25)
+    digest = wp.predictor_digest(predictor)
+    stray = wp.model_entry_for(
+        wp.challenger_name(digest), predictor, digest,
+        registered_at=REG.isoformat(), models_root=tmp_path / "models",
+    )  # fmt: skip
+    reg.register(stray)
+    with pytest.raises(wp.FamilyCommitmentError, match="rows outside the committed list"):
+        wp.register_family(t, reg, models_root=tmp_path / "models")
+    assert [e.model_id for e in reg.list_all()] == [stray.model_id]
+    assert list(t.state.challengers) == [BASE] and not (tmp_path / "models").exists()
+
+
+def _losing(t: Any, spec: Any) -> None:
+    for i in range(4):
+        at = (REG + timedelta(days=1 + 7 * i)).isoformat()
+        t.record_round(RoundResult(BASE, at, 0.80, 50, 50))
+        t.record_round(
+            RoundResult(spec.name, at, 0.70, 50, 50, predictor_digest=spec.predictor_digest)
+        )
+
+
+def test_a_failed_retirement_changes_nothing_and_the_next_prune_retires(
+    tmp_path, monkeypatch, archive
+):
+    """Round 1 (OpenAI, GLM). Retire FIRST: when deprecate raises, the entry stays
+    active and its row unretired, so the NEXT prune retries and retires. Deactivating
+    first made the failure one-shot."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    spec = _reg_theta(wp, t, reg, tmp_path, 0.5, 0.5, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
+    _losing(t, spec)
+    real = reg.deprecate
+
+    def down(name: str) -> None:
+        raise OSError("registry write failed")
+
+    monkeypatch.setattr(reg, "deprecate", down)
+    with pytest.raises(OSError, match="registry write failed"):
+        t.prune_underperformers(registry=reg)
+    assert t.state.challengers[spec.name]["active"] is True
+    assert reg.get(spec.name).status == "experimental"
+    monkeypatch.setattr(reg, "deprecate", real)
+    assert t.prune_underperformers(registry=reg) == [spec.name]
+    assert t.state.challengers[spec.name]["active"] is False
+    assert reg.get(spec.name).status == "deprecated"
+
+
+def test_a_retired_theta_gets_no_params_json_write(tmp_path, monkeypatch):
+    """Round 1 (OpenAI mutation): the retired check precedes the params restore, so a
+    retired row's missing artifact is NOT rewritten before the refusal."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    spec = _reg_theta(wp, t, reg, tmp_path, 0.5, 0.5, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
+    params = tmp_path / "models" / spec.name / "params.json"
+    params.unlink()
+    reg.deprecate(spec.name)
+    _, fresh, _ = _family(tmp_path, monkeypatch, state="state_v3.json", registry=reg)
+    with pytest.raises(wp.RetiredTheta):
+        _reg_theta(wp, fresh, reg, tmp_path, 0.5, 0.5, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
+    assert not params.exists()
+
+
+def test_a_registry_outage_fails_the_run_visibly_and_still_scores_the_baseline(
+    tmp_path, monkeypatch, archive, capsys
+):
+    """Round 1 (Kimi). Only the commitment and ValueError refusals were caught, so a
+    registry that raises on read crashed main() BEFORE the baseline's week was scored."""
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    monkeypatch.setattr(_wp(), "_utcnow", lambda: REG)
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    tr._FACTORIES["weather"]().register_challenger(
+        ChallengerSpec(name=BASE, parent_model_id="weather_v2")
+    )
+
+    def down(self: Any, *a: Any, **kw: Any) -> Any:
+        raise ConnectionError("registry backend unreachable")
+
+    monkeypatch.setattr(ModelRegistry, "list_all", down)
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    rc = _main(
+        monkeypatch,
+        "--domain", "weather", "--all-active", "--window-days", "7",
+        "--register-weather-family", "--models-root", str(tmp_path / "models"),
+        "--as-of", AS_OF,
+    )  # fmt: skip
+    assert rc == 1
+    out = capsys.readouterr()
+    assert "weather family REFUSED: registry backend unreachable" in out.err
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert len(tr.get_tournament("weather").rounds_for(BASE)) == 1
+
+
+@pytest.mark.parametrize("registered_at", [None, "not-a-time"], ids=["missing", "unparseable"])
+def test_an_entry_without_a_usable_registration_time_is_skipped(
+    tmp_path, monkeypatch, registered_at
+):
+    """Round 1 (DeepSeek, Mistral). An unparseable or missing registration time was
+    treated as "forward", so the entry was SCORED over events it may predate. It is
+    skipped, with the reason, and its scorer is never called; the baseline is scored."""
+    wp, t, reg = _family(tmp_path, monkeypatch)
+    spec = _reg_theta(wp, t, reg, tmp_path, 0.5, 0.5, theta_list_sha=wp.FAMILY_THETAS_V1_SHA)
+    t.state.challengers[spec.name]["registered_at"] = registered_at
+    real = _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    called: list[str] = []
+
+    def spy(payload: dict[str, Any], as_of: str) -> Any:
+        called.append(payload["challenger_name"])
+        return real(payload, as_of)
+
+    outcomes = _round_script().score_active_challengers(
+        domain="weather", tournament=t, scorer=spy, as_of=AS_OF, dry_run=False
+    )
+    by_name = {o.challenger_name: o for o in outcomes}
+    assert by_name[spec.name].skipped is True
+    assert by_name[spec.name].skip_reason == (
+        f"no parseable registration time ({registered_at!r}): not scored"
+    )
+    assert called == [BASE] and t.rounds_for(spec.name) == []
+
+
+def test_an_unparseable_as_of_is_refused_at_the_cli(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        _main(monkeypatch, "--domain", "weather", "--all-active", "--as-of", "2026-13-45")
+    assert exc.value.code == 2
+    assert "--as-of '2026-13-45' is not an ISO-8601 timestamp" in capsys.readouterr().err
+
+
+def test_a_dry_run_says_the_family_registration_is_skipped(tmp_path, monkeypatch, capsys):
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    _main(
+        monkeypatch,
+        "--domain", "weather", "--all-active", "--dry-run",
+        "--register-weather-family", "--models-root", str(tmp_path / "models"),
+        "--as-of", AS_OF,
+    )  # fmt: skip
+    assert "weather family: registration SKIPPED (--dry-run writes nothing)" in (
+        capsys.readouterr().out
+    )
+    assert not (tmp_path / "models").exists()

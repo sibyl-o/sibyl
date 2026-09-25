@@ -336,19 +336,35 @@ def run(
     return outcomes
 
 
-def _not_yet_forward(registered_at: Any, as_of: str) -> bool:
-    """True when a round at ``as_of`` does not fall after ``registered_at``. An
-    unparseable value is left for ``record_round`` to judge."""
-    if not isinstance(registered_at, str):
-        return False
+def _utc(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
     try:
-        reg = datetime.fromisoformat(registered_at)
-        at = datetime.fromisoformat(as_of)
+        ts = datetime.fromisoformat(value)
     except ValueError:
-        return False
-    reg = reg if reg.tzinfo else reg.replace(tzinfo=UTC)
-    at = at if at.tzinfo else at.replace(tzinfo=UTC)
-    return at <= reg
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+
+
+def _not_forward_reason(spec: Any, as_of: str) -> str | None:
+    """Why a PREDICTOR challenger's round at ``as_of`` must not be scored, or None.
+
+    A challenger registered in THIS run falls after ``as_of``: "not yet forward".
+    A predictor entry whose registration time is missing or unparseable cannot show
+    that the round falls after it, so it is SKIPPED too (RSI PR-5 r1). Treating it as
+    forward would score events predicted before registration. Only a predictor entry
+    carries a registration time, so every other entry, in every domain, is None
+    exactly as before."""
+    if getattr(spec, "predictor", None) is None:
+        return None
+    registered_at = getattr(spec, "registered_at", None)
+    reg = _utc(registered_at)
+    if reg is None:
+        return f"no parseable registration time ({registered_at!r}): not scored"
+    at = _utc(as_of)
+    if at is None:
+        return f"unparseable as_of {as_of!r}: not scored"
+    return "not yet forward" if at <= reg else None
 
 
 def score_active_challengers(
@@ -413,7 +429,8 @@ def score_active_challengers(
         # RSI PR-5: a challenger registered in THIS run (after as_of was taken) has no
         # forward events in the round, and record_round would refuse its round. Say so
         # instead of failing a record.
-        if _not_yet_forward(getattr(spec, "registered_at", None), as_of):
+        why_not = _not_forward_reason(spec, as_of)
+        if why_not is not None:
             outcomes.append(
                 RoundOutcome(
                     ticket_id=None,
@@ -422,7 +439,7 @@ def score_active_challengers(
                     ic=None,
                     n_observations=0,
                     skipped=True,
-                    skip_reason="not yet forward",
+                    skip_reason=why_not,
                 )
             )
             continue
@@ -707,6 +724,8 @@ def main() -> int:
         ),
     )
     args = parser.parse_args()
+    if args.as_of is not None and _utc(args.as_of) is None:
+        parser.error(f"--as-of {args.as_of!r} is not an ISO-8601 timestamp")
     if args.register_weather_family:
         if args.domain != "weather":
             parser.error("--register-weather-family is only for --domain weather")
@@ -749,6 +768,8 @@ def main() -> int:
     # now falls after as_of, so this round skips it as not yet forward. The same
     # registry instance then feeds the weather deflation its durable trial count.
     family: dict[str, Any] = {}
+    if args.register_weather_family and args.dry_run:
+        print("[tour-round] weather family: registration SKIPPED (--dry-run writes nothing)")
     if args.register_weather_family and not args.dry_run:
         from pathlib import Path
 
@@ -763,10 +784,11 @@ def main() -> int:
             )
             family = {"added": len(added), "trials": wp.family_trial_count(family_registry)}
             print(f"[tour-round] weather family: registered {len(added)} ({family['trials']} ever)")
-        except (wp.FamilyCommitmentError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 — the baseline's week must still be scored
             # Every refusal (a broken commitment, an off-book roster entry, a spent
-            # budget, a retired θ) fails the run visibly, and the week's scoring of
-            # the existing roster still happens.
+            # budget, a retired θ) AND every failure (a registry outage, an OSError on
+            # params.json; RSI PR-5 r1) fails the run visibly, and the week's scoring
+            # of the existing roster still happens.
             family = {"error": f"{type(exc).__name__}: {exc}"}
             print(f"[tour-round] weather family REFUSED: {exc}", file=sys.stderr)
 

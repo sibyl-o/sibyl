@@ -76,6 +76,17 @@ def _wp() -> Any:
     return weather_predictor
 
 
+#: θ these tests register that are not in the committed v1 list (see ``_setup``).
+_TEST_THETAS: tuple[tuple[float, float], ...] = (
+    (0.25, 0.25),
+    (1.5, 1.5),
+    (1.4, 1.5),
+    (0.37, 1.21),
+    (0.5, 0.0),
+    (0.0, 0.5),
+)
+
+
 def _setup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -93,13 +104,21 @@ def _setup(
     reg = registry or ModelRegistry(path=tmp_path / "registry.json", backend="json")
     # The round's scoring guard reads the family rows from this same registry.
     monkeypatch.setattr(wp, "scoring_registry", lambda: reg)
+    # RSI PR-5 admits only the committed list at the door. These tests exercise PR-4's
+    # mechanics on θ outside it, so they commit a list that also holds those θ, under
+    # that list's own sha. The door's membership and sha checks still run on it.
+    committed = tuple(dict.fromkeys((*wp.FAMILY_THETAS_V1, *TWELVE, *_TEST_THETAS)))
+    monkeypatch.setattr(wp, "FAMILY_THETAS_V1", committed)
+    monkeypatch.setattr(wp, "FAMILY_THETAS_V1_SHA", wp.theta_list_sha(committed))
     return wp, t, reg
 
 
 def _register(
     wp: Any, t: WeatherTournament, reg: ModelRegistry, tmp_path: Path, a: float, b: float
 ):
-    return wp.register_weather_challenger(t, reg, a=a, b=b, models_root=tmp_path / "models")
+    return wp.register_weather_challenger(
+        t, reg, a=a, b=b, models_root=tmp_path / "models", theta_list_sha=wp.FAMILY_THETAS_V1_SHA
+    )
 
 
 def _scorer(monkeypatch: pytest.MonkeyPatch, db: _FakeDB) -> Any:
@@ -716,7 +735,10 @@ def test_the_model_entry_and_params_json(tmp_path, monkeypatch):
     assert entry.path == str(tmp_path / "models" / spec.name)
     assert entry.n_features == 2 and entry.features == ["incumbent_p_yes", "yes_mid"]
     assert entry.hyperparams == spec.predictor
-    assert entry.metrics == {"config_hash": spec.predictor_digest}
+    assert entry.metrics == {
+        "config_hash": spec.predictor_digest,
+        "theta_list_sha": wp.FAMILY_THETAS_V1_SHA,
+    }
     assert entry.parent_version == "weather_v2"
     assert entry.tags == ["weather_challenger", "weather_logit_blend_v1"]
     assert entry.registered_at == entry.trained_at == REG.isoformat()

@@ -526,12 +526,19 @@ def register_weather_challenger(
     last slot. ``models_root`` has no default, because a relative default writes into
     whatever checkout the caller runs in (#2328). ``theta_list_sha`` is recorded on a
     NEW row when the generator registers from the committed list.
+
+    THE COMMITMENT (RSI PR-5 r1). θ must be one of :data:`FAMILY_THETAS_V1`, and
+    ``theta_list_sha`` must be :data:`FAMILY_THETAS_V1_SHA`
+    (:func:`require_committed`). Otherwise a direct call could spend one of the 12
+    slots on an off-grid θ, and the generator would then leave the committed family
+    permanently incomplete.
     """
     from sibyl.research.tournament import ChallengerSpec
 
     predictor = canonical_predictor(a, b)
     digest = predictor_digest(predictor)
     name = challenger_name(digest)
+    require_committed(digest, theta_list_sha)
     if name in tournament.state.challengers:
         raise ValueError(f"challenger {name!r} already registered")
     existing = _family_rows(registry).get(name)
@@ -639,6 +646,32 @@ def family_row_problem(rows: dict[str, ModelEntry], name: str, digest: str) -> s
     return None
 
 
+def committed_digests() -> frozenset[str]:
+    """The digests of :data:`FAMILY_THETAS_V1`, as the running code computes them."""
+    return frozenset(predictor_digest(canonical_predictor(a, b)) for a, b in FAMILY_THETAS_V1)
+
+
+def require_committed(digest: str, list_sha: str | None) -> None:
+    """``ValueError`` unless θ (by ``digest``) is one of the committed list, registered
+    under that list's sha, and the running code still reproduces the sha. A version-1
+    θ exists only as a member of the committed family (RSI PR-5 r1)."""
+    if list_sha != FAMILY_THETAS_V1_SHA:
+        raise ValueError(
+            f"theta_list_sha={list_sha!r}: {FAMILY_TAG} registers only under its "
+            f"committed list {FAMILY_THETAS_V1_SHA[:16]}"
+        )
+    if theta_list_sha(FAMILY_THETAS_V1) != FAMILY_THETAS_V1_SHA:
+        raise FamilyCommitmentError(
+            f"{FAMILY_TAG}'s committed θ list no longer hashes to {FAMILY_THETAS_V1_SHA[:16]} "
+            "under the running code"
+        )
+    if digest not in committed_digests():
+        raise ValueError(
+            f"θ with digest {digest[:16]} is not in {FAMILY_TAG}'s committed list: a "
+            "version-1 θ is registered only as a member of FAMILY_THETAS_V1"
+        )
+
+
 def theta_list_sha(thetas: Sequence[tuple[float, float]]) -> str:
     """sha256 over the SORTED predictor digests of ``thetas``: a commitment to the SET
     of θ, as the running code would score them. Order is not part of it."""
@@ -661,6 +694,10 @@ def register_family(
       anyone counted it (RSI PR-4 r1). Every such entry is checked BEFORE any write;
     - a θ counted in an earlier state epoch re-enters without spending budget;
     - a retired θ never re-enters.
+
+    PREFLIGHT (RSI PR-5 r1): a family row in the registry whose digest is NOT in the
+    committed list (one written around the door) refuses everything, with nothing
+    written. It would hold a budget slot the committed family needs.
     """
     if len(FAMILY_THETAS_V1) != FAMILY_BUDGET:
         raise FamilyCommitmentError(
@@ -672,6 +709,17 @@ def register_family(
             f"{FAMILY_TAG}'s committed θ list hashes to {sha}, not the committed "
             f"{FAMILY_THETAS_V1_SHA}: the list, the family's code or the incumbent epoch "
             "changed, so the list no longer describes what would run. Nothing registered."
+        )
+    committed = committed_digests()
+    foreign = sorted(
+        e.model_id
+        for e in _family_rows(registry).values()
+        if (e.metrics or {}).get("config_hash") not in committed
+    )
+    if foreign:
+        raise FamilyCommitmentError(
+            f"{FAMILY_TAG} rows outside the committed list: {foreign}. They hold budget "
+            "slots the committed family needs. Nothing registered."
         )
     on_roster: set[str] = set()
     for a, b in FAMILY_THETAS_V1:
