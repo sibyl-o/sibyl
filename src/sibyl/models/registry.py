@@ -200,25 +200,35 @@ class ModelRegistry:
     ) -> None:
         """Register a NEW ``entry`` only if ``admit`` accepts the registry as it stands.
         The read, the check and the write are ONE step against every other caller with
-        the same ``lock_key``.
+        the same ``lock_key``. INSERT-only: an existing row with ``entry``'s id is
+        never updated, and the call raises ``ValueError`` instead.
 
         ``admit`` gets every row and raises to refuse, and then nothing is written. A
         budget ("at most N rows carry tag T") read and then written in two steps lets
         two writers both see room for one more (RSI PR-4 r1).
 
         PG: one transaction takes ``pg_advisory_xact_lock`` on the key, reads, calls
-        ``admit`` and upserts. A second writer waits at the lock until the first
-        commits, and then its read sees the first's row.
+        ``admit`` and inserts with ``ON CONFLICT (model_id) DO NOTHING``. A second
+        writer on the same key waits at the lock until the first commits, and then its
+        read sees the first's row. The lock serialises only callers that take it: a
+        row some other writer commits under the same id between the read and the
+        insert makes the insert a no-op, which is refused, never an overwrite (RSI
+        PR-4 r2).
 
-        JSON: no lock. The file backend is single-writer by construction. It keeps
-        every row in memory and rewrites the whole file on each write, so two processes
-        sharing one file lose each other's rows whatever this method does.
+        JSON: no lock. The guarantee is the DEPLOYMENT, not the backend: the file is
+        written by one systemd weekly unit, which systemd never runs twice at once.
+        The backend keeps every row in memory and rewrites the whole file on each
+        write, so two processes sharing one file would lose each other's rows
+        whatever this method does.
         """
         if entry.status not in VALID_STATUSES:
             msg = f"Invalid status '{entry.status}'. Valid: {VALID_STATUSES}"
             raise ValueError(msg)
+        taken = f"registry row {entry.model_id!r} already exists; register_counted never updates"
         if self._backend != "pg":
             admit(self.list_all())
+            if entry.model_id in self._entries:
+                raise ValueError(taken)
             self.register(entry)
             return
         with self._get_db().transaction() as conn, conn.cursor() as cur:
@@ -226,7 +236,9 @@ class ModelRegistry:
             cur.execute("SELECT * FROM model_registry ORDER BY domain, version")
             cols = [d[0] for d in cur.description]
             admit([_row_to_entry(dict(zip(cols, row, strict=True))) for row in cur.fetchall()])
-            cur.execute(self._UPSERT_SQL, self._upsert_params(entry))
+            cur.execute(self._INSERT_NEW_SQL, self._upsert_params(entry))
+            if cur.rowcount != 1:
+                raise ValueError(taken)
 
     def get(self, model_id: str) -> ModelEntry | None:
         """Get a model entry by ID."""
@@ -541,6 +553,12 @@ class ModelRegistry:
             live_validated_at = EXCLUDED.live_validated_at,
             live_validation_note = EXCLUDED.live_validation_note
     """
+    #: The same INSERT with no update half: a conflicting id inserts nothing, and
+    #: ``rowcount`` 0 tells the caller (``register_counted``).
+    _INSERT_NEW_SQL = (
+        _UPSERT_SQL.split("ON CONFLICT (model_id) DO UPDATE SET")[0]
+        + "ON CONFLICT (model_id) DO NOTHING"
+    )
 
     def _pg_upsert(self, entry: ModelEntry) -> None:
         self._get_db().execute(self._UPSERT_SQL, self._upsert_params(entry))

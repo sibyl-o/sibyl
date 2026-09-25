@@ -91,6 +91,8 @@ def _setup(
     t._current_regime = lambda: None  # type: ignore[method-assign]
     t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
     reg = registry or ModelRegistry(path=tmp_path / "registry.json", backend="json")
+    # The round's scoring guard reads the family rows from this same registry.
+    monkeypatch.setattr(wp, "scoring_registry", lambda: reg)
     return wp, t, reg
 
 
@@ -1192,6 +1194,8 @@ class _TxnDB:
         self.log: list[tuple[int, str, Any]] = []
         self.committed: list[int] = []
         self._txn = 0
+        #: What the INSERT reports: 1 row, or 0 when the id was already taken.
+        self.inserted = 1
 
     def transaction(self) -> Any:
         import contextlib
@@ -1219,6 +1223,7 @@ class _TxnCursor:
 
     def __init__(self, db: _TxnDB, n: int) -> None:
         self.db, self.n = db, n
+        self.rowcount = -1
 
     def __enter__(self) -> _TxnCursor:
         return self
@@ -1228,6 +1233,8 @@ class _TxnCursor:
 
     def execute(self, sql: str, params: Any = None) -> None:
         self.db.log.append((self.n, " ".join(sql.split()), params))
+        if sql.lstrip().startswith("INSERT"):
+            self.rowcount = self.db.inserted
 
     def fetchall(self) -> list[tuple[Any, ...]]:
         return []
@@ -1237,9 +1244,11 @@ def test_the_count_and_the_insert_hold_one_advisory_lock(tmp_path):
     """Round 1 (OpenAI, DeepSeek, GLM, Kimi): the budget was checked then acted on.
     On PG the lock, the read, the check and the upsert run in ONE transaction, on the
     family's own key; a refusal writes nothing. (Two real writers against PG:
-    tests/integration/test_weather_family_budget_pg.py.)"""
-    from sibyl.models.registry import _advisory_key
+    tests/integration/test_weather_family_budget_pg.py.)
 
+    The key is the GOLDEN literal, never recomputed with _advisory_key itself (round 2:
+    Grok, DeepSeek, GLM). A per-process salted hash(name) passed a recomputed assert,
+    and then the weekly unit and a manual run would lock DIFFERENT keys."""
     wp = _wp()
     db = _TxnDB()
     reg = ModelRegistry(backend="pg", db=db)
@@ -1251,7 +1260,9 @@ def test_the_count_and_the_insert_hold_one_advisory_lock(tmp_path):
         (1, "SELECT * FROM model_registry ORDER BY domain, version"),
         (1, "INSERT INTO model_registry"),
     ]
-    assert db.log[0][2] == (_advisory_key("weather_logit_blend_v1"),)
+    assert db.log[0][2] == (2178430227379367816,)
+    assert db.log[2][1].endswith("ON CONFLICT (model_id) DO NOTHING")
+    assert "DO UPDATE" not in db.log[2][1]
     assert db.log[2][2][0] == entry.model_id and seen == [[]] and db.committed == [1]
 
     def refuse(rows: list[ModelEntry]) -> None:
@@ -1261,6 +1272,52 @@ def test_the_count_and_the_insert_hold_one_advisory_lock(tmp_path):
         reg.register_counted(entry, lock_key=wp.FAMILY_TAG, admit=refuse)
     assert [sql[:6] for n, sql, _ in db.log if n == 2] == ["SELECT", "SELECT"]
     assert db.committed == [1]
+
+    # Round 2 (OpenAI, DeepSeek): the lock serialises only the callers that take it.
+    # An id some other writer took between the read and the insert inserts nothing,
+    # and that is a refusal, never an overwrite.
+    db.inserted = 0
+    with pytest.raises(ValueError, match="already exists; register_counted never updates"):
+        reg.register_counted(entry, lock_key=wp.FAMILY_TAG, admit=seen.append)
+    assert db.committed == [1]
+
+
+def test_the_lock_key_is_the_same_in_every_process():
+    """The key two processes compute must agree whatever their hash seed. Two fresh
+    interpreters under different PYTHONHASHSEEDs both print the golden literal."""
+    import os
+    import subprocess
+
+    code = (
+        "from sibyl.models.registry import _advisory_key as k; print(k('weather_logit_blend_v1'))"
+    )
+    keys = {
+        subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "PYTHONHASHSEED": seed},
+        ).stdout.strip()
+        for seed in ("1", "2")
+    }
+    assert keys == {"2178430227379367816"}
+
+
+def test_a_json_registry_never_overwrites_a_row_taken_after_the_check(tmp_path):
+    """JSON: the same insert-only contract. A row that appears under the id after the
+    check passed is refused, not replaced."""
+    wp = _wp()
+    reg = ModelRegistry(path=tmp_path / "registry.json", backend="json")
+    entry = _row(wp, ModelRegistry(path=tmp_path / "r.json", backend="json"), tmp_path, 0.5, 0.5)
+    foreign = dataclasses.replace(entry, tags=[], description="foreign")
+
+    def admit_then_someone_writes(rows: list[ModelEntry]) -> None:
+        reg.register(foreign)
+
+    with pytest.raises(ValueError, match="already exists; register_counted never updates"):
+        reg.register_counted(entry, lock_key=wp.FAMILY_TAG, admit=admit_then_someone_writes)
+    assert reg.get(entry.model_id) == foreign
 
 
 def test_register_weather_challenger_counts_under_the_family_lock(tmp_path, monkeypatch):
@@ -1447,3 +1504,103 @@ def test_a_resume_refuses_an_artifact_naming_another_theta(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="names digest"):
         _register(wp, t2, reg, tmp_path, 0.5, 0.5)
     assert spec.name not in t2.state.challengers
+
+
+# ── PR-4 round 3 ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("has_row", [False, True], ids=["unregistered", "control-registered"])
+def test_an_unregistered_roster_entry_is_not_scored(tmp_path, monkeypatch, has_row):
+    """Round 2 (OpenAI, DeepSeek). The door refuses to register a θ without its
+    family row, but a hand-edited or pre-door state file could still hold one, and it
+    was SCORED every week, outside K. It is refused before any ledger row is read, and
+    its week is recorded unscored with the reason, through the real weekly path. The
+    control is the same entry WITH its row: scored."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _spec(wp, 0.5, 0.5)
+    if has_row:
+        _row(wp, reg, tmp_path, 0.5, 0.5)
+    state = json.loads((tmp_path / "state.json").read_text())
+    state["challengers"][spec.name] = dataclasses.asdict(spec) | {
+        "registered_at": REG.isoformat(),
+        "active": True,
+    }
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    t2 = WeatherTournament(state_path=tmp_path / "state.json")
+    t2._current_regime = lambda: None  # type: ignore[method-assign]
+    db = _db_of(EV_A, EV_B)
+    scorer = _scorer(monkeypatch, db)
+    direct = scorer(_payload(t2, spec.name), AS_OF)
+    if has_row:
+        assert direct.ic is not None
+        return
+    assert direct.ic is None and db.calls == []
+    assert direct.notes.startswith(
+        f"UNREGISTERED (not scored): {spec.name!r} has no weather_logit_blend_v1 registry row"
+    )
+    outcomes = _round_script().score_active_challengers(
+        domain="weather", tournament=t2, scorer=scorer, as_of=AS_OF, dry_run=False
+    )
+    assert [o.skipped for o in outcomes] == [False, False]
+    (r,) = t2.rounds_for(spec.name)
+    assert r.ic is None and r.notes == direct.notes
+    (base,) = t2.rounds_for(BASE)
+    assert base.ic is not None
+
+
+def test_an_unreadable_registry_scores_nothing(tmp_path, monkeypatch):
+    """Unreadable is not unregistered, and it is no evidence either: FAIL-CLOSED, and no
+    ledger row is read."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
+
+    def down() -> ModelRegistry:
+        raise OSError("registry down")
+
+    monkeypatch.setattr(wp, "scoring_registry", down)
+    db = _db_of(EV_A, EV_B)
+    r = _scorer(monkeypatch, db)(_payload(t, spec.name), AS_OF)
+    assert r.ic is None and db.calls == []
+    assert r.notes == "FAIL-CLOSED registry unreadable: OSError: registry down"
+
+
+@pytest.mark.parametrize(
+    "cells",
+    [
+        [(0.2, 0.2, False), (0.3, None, True), (0.5, None, True)],
+        [(1.0, None, True)],
+        [(0.4, None, False), (0.6, 0.6, False)],
+    ],
+    ids=["two-rest-cells", "no-priced-cell", "unquoted-priced-cell"],
+)
+def test_every_event_shape_error_is_a_predictor_output_error(cells):
+    """Round 2 (OpenAI). Each shape the family cannot transform raises EventShapeError,
+    which every scorer catches as a PredictorOutputError (FAIL-CLOSED). The round path
+    never reaches the UNQUOTED branch: the scorer drops such an event before calling
+    predict_event (``events_unquoted``, pinned by
+    test_a_priced_cell_without_a_quote_excludes_its_event_for_the_challenger). So the
+    branch is pinned here, where a caller that skips that filter (PR-7's serving) meets
+    it."""
+    wp = _wp()
+    with pytest.raises(wp.PredictorOutputError) as exc:
+        wp.predict_event(wp.canonical_predictor(0.5, 0.5), [wp.Cell(*c) for c in cells])
+    assert type(exc.value) is wp.EventShapeError
+
+
+def test_two_hashless_rows_are_two_trials(tmp_path):
+    """Round 2 (Kimi): a row without a digest counts ON ITS OWN, so two are two, not one."""
+    wp = _wp()
+    reg = ModelRegistry(path=tmp_path / "registry.json", backend="json")
+    _row(wp, reg, tmp_path, 0.1, 0.25, model_id="weather_blend_nohash1", metrics={})
+    _row(wp, reg, tmp_path, 0.2, 0.25, model_id="weather_blend_nohash2", metrics={})
+    assert wp.family_trial_count(reg) == 2
+
+
+def test_a_family_row_with_no_metrics_is_refused_cleanly(tmp_path, monkeypatch):
+    """Round 2 (Mistral): a family row whose metrics are null is not this θ's row. The
+    door refuses it with its own ValueError, not an AttributeError."""
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    _row(wp, reg, tmp_path, 0.5, 0.5, metrics=None)
+    with pytest.raises(ValueError, match="no weather_logit_blend_v1 registry row"):
+        t.register_challenger(_spec(wp, 0.5, 0.5), registry=reg)
+    assert list(t.state.challengers) == [BASE]

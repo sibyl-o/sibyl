@@ -643,6 +643,13 @@ def score_round_for_weather_challenger(
     dropped, because they are not forward of θ. So are events with a PRICED cell that
     has no quote, because the family needs a mid there and the incumbent's price is
     never substituted for one. Each is counted in the notes.
+
+    UNREGISTERED entries are not scored (RSI PR-4 r2). An entry with no family registry
+    row for its digest (a hand-edited or pre-door state file) never went through
+    :func:`~sibyl.research.weather_predictor.register_weather_challenger`, so it is
+    outside the budget and the trial count. It is refused before any ledger row is
+    read, as an unscored round: no judgement, never a FAIL. So is an entry whose row
+    cannot be read.
     """
     from sibyl.research import weather_predictor as wp
     from sibyl.research.tournament import RoundResult, _parse_utc
@@ -672,6 +679,15 @@ def score_round_for_weather_challenger(
     registered = _parse_utc(registered_at)
     if registered is None:
         return _unscored(f"FAIL-CLOSED no registration time: registered_at={registered_at!r}")
+    try:
+        registry = wp.scoring_registry()
+        registry.list_all(domain="weather")  # unreadable is not the same as unregistered
+    except Exception as exc:  # noqa: BLE001 — an unreadable registry is no evidence either
+        return _unscored(f"FAIL-CLOSED registry unreadable: {type(exc).__name__}: {exc}")
+    try:
+        wp.require_family_row(registry, challenger_name, digest)
+    except ValueError as exc:
+        return _unscored(f"UNREGISTERED (not scored): {exc}")
 
     loaded = _round_population(as_of, window_days, db)
     if isinstance(loaded, str):

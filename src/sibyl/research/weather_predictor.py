@@ -506,6 +506,15 @@ def register_weather_challenger(
     return next(s for s in tournament.list_challengers(active_only=False) if s.name == name)
 
 
+def scoring_registry() -> ModelRegistry:
+    """The registry a round checks a challenger's family row in: ``ModelRegistry()``
+    under this process's environment (``SIBYL_REGISTRY_BACKEND=pg`` on gmk, from the
+    weekly unit's EnvironmentFile). A module function, so a test hands in its own."""
+    from sibyl.models.registry import ModelRegistry
+
+    return ModelRegistry()
+
+
 def require_family_row(registry: ModelRegistry | None, name: str, digest: str) -> None:
     """``ValueError`` unless ``registry`` holds this family's row for ``name`` with
     ``digest``. The door :meth:`WeatherTournament.register_challenger` keeps: a θ that
