@@ -278,6 +278,55 @@ def test_clear_winner_is_latched_insufficient(tmp_path, archive):
 
     ok, reason = t.is_auto_promotable(e)
     assert not ok and reason.code.value == "paired_gate_absent"
+    # The archived text, pinned (panel #2331 r1: unpinned, so it could say anything).
+    assert str(reason) == (
+        "strict gates pass; weather shadow promotion requires the paired gate (RSI PR-3b)"
+    )
+
+
+def test_a_subclass_cannot_override_the_latch():
+    """Panel #2331 r1 (OpenAI): a subclass returning the base verdict would promote on
+    the unpaired gate, and the override inventory only sees subclasses its imports
+    load. The class refuses one wherever it is defined."""
+    with pytest.raises(TypeError, match="may not override is_auto_promotable"):
+
+        class _Unlatched(WeatherTournament):
+            def is_auto_promotable(self, entry, **kwargs):
+                return Tournament.is_auto_promotable(self, entry, **kwargs)
+
+    class _Harmless(WeatherTournament):  # control: other subclasses are still allowed
+        pass
+
+    assert issubclass(_Harmless, WeatherTournament)
+
+
+def test_the_constructor_reads_the_registered_bar_not_its_values():
+    """Every threshold the constructor passes comes FROM the bar, so a class registering
+    another bar runs on that bar's values (panel #2331 r1, Gemini: a literal 0.02 in the
+    constructor was equivalent only while the bar's delta is 0.02)."""
+    other = dataclasses.replace(
+        BAR, version="weather-venue-bar-test", ic_delta=0.03, streak_required=5
+    )
+
+    class _OtherBar(WeatherTournament):
+        PROMOTION_BAR = other
+
+    t = _OtherBar()
+    assert t.promotion_ic_delta == 0.03
+    assert t.promotion_streak_required == 5
+
+
+def test_drift_is_refused_on_the_display_path_too(tmp_path):
+    """Panel #2331 r1 (OpenAI, DeepSeek, GLM; sweep SF4): off-bar drift was refused at
+    the strict gate only, so a drifted instance could still move the soft flag the
+    leaderboard displays. The leaderboard refuses it too."""
+    t = _tour(tmp_path, [B] * 4, CLEAR_WIN)
+    t.compute_leaderboard()  # control: an on-bar instance computes
+    t.AUTO_PROMOTE_DSR_FLOOR = 0.5
+    with pytest.raises(ValueError, match="refusing off-bar thresholds"):
+        t.compute_leaderboard()
+    with pytest.raises(ValueError, match="refusing off-bar thresholds"):
+        t._is_promotion_eligible(mean_ic=B + 0.05, consecutive=4, deflated_sharpe=0.55)
 
 
 def test_the_latch_only_refuses_what_passed(tmp_path):
@@ -526,6 +575,7 @@ def test_the_archived_digest_is_the_bar_that_judged(tmp_path, archive):
     t.auto_promote_eligible(t.compute_leaderboard(), _RegistrySpy(), _verdict_db=object())
     row = _row(archive)
     assert row["bar"]["bar_digest"] == t.PROMOTION_BAR.digest() != BAR.digest()
+    assert row["bar"]["bar_version"] == "weather-venue-bar-v2-test"
     assert row["idempotency_key"].endswith(f"|bar:{t.PROMOTION_BAR.digest()}")
 
 

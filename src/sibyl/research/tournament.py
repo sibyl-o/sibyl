@@ -2789,6 +2789,18 @@ class WeatherTournament(Tournament):
         {ReasonCode.NO_MEAN_IC, ReasonCode.NO_BASELINE_BAR, ReasonCode.PAIRED_GATE_ABSENT}
     )
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        # The latch lives in `is_auto_promotable`; a subclass redefining it could
+        # return the base verdict and promote on the unpaired gate. The override
+        # inventory test only sees subclasses its imports load, so this refuses one
+        # wherever it is defined — until RSI PR-3b's paired gate replaces the latch.
+        super().__init_subclass__(**kwargs)
+        if "is_auto_promotable" in cls.__dict__:
+            raise TypeError(
+                f"{cls.__name__} may not override is_auto_promotable: the weather latch "
+                "(PAIRED_GATE_ABSENT) holds until RSI PR-3b's paired gate exists"
+            )
+
     def __init__(
         self,
         *,
@@ -2884,7 +2896,10 @@ class WeatherTournament(Tournament):
     ) -> bool:
         # The soft flag keeps its "consider for human review" meaning; it is only
         # displayed. What changes is that it can no longer disagree with the strict
-        # gate about the DSR floor (the base soft flag reads 0.5).
+        # gate about the DSR floor (the base soft flag reads 0.5) — and that a
+        # drifted instance is refused here too, not only at the strict gate: the
+        # leaderboard reads the same thresholds.
+        self._refuse_off_bar()
         return (
             super()._is_promotion_eligible(
                 mean_ic=mean_ic, consecutive=consecutive, deflated_sharpe=deflated_sharpe
