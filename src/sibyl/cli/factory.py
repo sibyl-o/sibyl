@@ -4237,6 +4237,7 @@ def _wire_economics_macro(
             macro[series_id] = df
 
     # If no local data, attempt a live FRED fetch
+    fetch_error: str | None = None
     if not macro:
         try:
             import asyncio
@@ -4244,10 +4245,24 @@ def _wire_economics_macro(
 
             if os.environ.get("FRED_API_KEY"):
                 from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
+                from sibyl.domains.crypto.data.schema import MacroPoint
 
-                fetcher = MacroFetcher()
-                raw = asyncio.run(fetcher.fetch_all())
-                asyncio.run(fetcher.close())
+                # Fetch AND close under ONE asyncio.run (#2341). The fetcher's httpx
+                # client pools connections bound to the loop that opened them, so closing
+                # it in a SECOND asyncio.run raised "Event loop is closed". The except
+                # below caught that BEFORE the build/save loop, so every fetched series
+                # was discarded and no parquet was saved: every restart repeated it.
+                async def _fetch_and_close() -> dict[str, list[MacroPoint]]:
+                    fetcher = MacroFetcher()
+                    try:
+                        return await fetcher.fetch_all()
+                    finally:
+                        try:
+                            await fetcher.close()
+                        except Exception:  # noqa: BLE001 — cleanup; the series are in hand
+                            logger.debug("FRED fetcher close failed", exc_info=True)
+
+                raw = asyncio.run(_fetch_and_close())
                 for sid, points in raw.items():
                     if points:
                         df = pd.DataFrame(
@@ -4259,7 +4274,8 @@ def _wire_economics_macro(
                         macro[sid] = df
                         store.save_macro(sid, points)
                 logger.info("Fetched FRED macro data for economics: %d series", len(macro))
-        except Exception:
+        except Exception as exc:
+            fetch_error = f"{type(exc).__name__}: {exc}"
             logger.warning("Failed to fetch FRED data for economics", exc_info=True)
 
     if macro:
@@ -4277,11 +4293,14 @@ def _wire_economics_macro(
         # FRED_API_KEY / empty parquet was invisible.
         import os
 
-        reason = (
-            "FRED_API_KEY unset and no local macro parquet"
-            if not os.environ.get("FRED_API_KEY")
-            else "FRED fetch returned no series and no local macro parquet"
-        )
+        # The reason names what HAPPENED: a fetch that raised is not FRED answering with
+        # nothing, and reporting it as "returned no series" sent the reader to FRED.
+        if not os.environ.get("FRED_API_KEY"):
+            reason = "FRED_API_KEY unset and no local macro parquet"
+        elif fetch_error is not None:
+            reason = f"FRED fetch FAILED ({fetch_error}) and no local macro parquet"
+        else:
+            reason = "FRED fetch returned no series and no local macro parquet"
         logger.warning(
             "economics macro is EMPTY (%s) under data_dir=%s — the economics "
             "model will score every macro contract at the neutral "
