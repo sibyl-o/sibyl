@@ -219,15 +219,37 @@ _VALID_DOMAINS: tuple[str, ...] = (
 )
 _VALID_CANARY_METRICS: tuple[str, ...] = ("ic", "sharpe", "hit_rate")
 _DEFAULT_AUDIT_PATH = "data/audit_trail.jsonl"
-# Overrides BOTH the default above and configs/autopilot.toml's `audit_path`. It
-# exists so a test process — and every subprocess it spawns, e.g. a real
-# `uv run sibyl autopilot canary` — cannot append to a checkout's real trail:
-# tests/conftest.py points it at a session tmp dir (#2328). Unset in production.
+# Test isolation for the audit trail (#2328). When set, this path overrides BOTH the
+# default above and configs/autopilot.toml's `audit_path`, in this process and in
+# every child it spawns, since children inherit the environment. tests/conftest.py
+# points it at a session tmp dir, so a real `sibyl autopilot canary` child writes
+# there, not into the checkout's trail.
+#
+# The CONTRACT: it overrides DEFAULTS only. An explicit `audit_path=` argument is
+# honoured as given, so a caller that names the checkout's trail still writes it (the
+# in-process test guard refuses that, and #2332's filesystem tripwire is the backstop).
+# A child spawned with a scrubbed environment (`env={}`) does not inherit it either.
+#
+# Production does not set it. On gmk (2026-09-25 ~16:58Z) no SIBYL_AUTOPILOT* name was
+# in /etc/sibyl/env or the user systemd environment, and no unit file mentions it.
+# Whenever it is in force it is logged at WARNING, so a stray setting can never
+# redirect the trail silently.
 _AUDIT_PATH_ENV = "SIBYL_AUTOPILOT_AUDIT_PATH"
 
 
+def _audit_path_override() -> str | None:
+    """The override's path when set, logged at WARNING by name and path; else None."""
+    path = os.environ.get(_AUDIT_PATH_ENV)
+    if not path:
+        return None
+    logger.warning(
+        "autopilot audit trail redirected: %s=%s (test isolation, #2328)", _AUDIT_PATH_ENV, path
+    )
+    return path
+
+
 def _default_audit_path() -> str:
-    return os.environ.get(_AUDIT_PATH_ENV) or _DEFAULT_AUDIT_PATH
+    return _audit_path_override() or _DEFAULT_AUDIT_PATH
 
 
 # ADR-021 P0c (DSR fail-closed). Per-gate FLOOR for the number of trials the
@@ -488,9 +510,7 @@ class AutopilotConfig:
             where="[defaults]",
         )
         cfg.dry_run = bool(defaults.get("dry_run", cfg.dry_run))
-        cfg.audit_path = os.environ.get(_AUDIT_PATH_ENV) or str(
-            defaults.get("audit_path", cfg.audit_path)
-        )
+        cfg.audit_path = _audit_path_override() or str(defaults.get("audit_path", cfg.audit_path))
         cfg.live_gate_mode = str(defaults.get("live_gate_mode", cfg.live_gate_mode))
         cfg.live_min_n = int(defaults.get("live_min_n", cfg.live_min_n))
         cfg.live_superiority_n = int(defaults.get("live_superiority_n", cfg.live_superiority_n))

@@ -18,6 +18,7 @@ both in ``tests/conftest.py``:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -33,6 +34,9 @@ from sibyl.models.registry import ModelRegistry
 
 _CHECKOUT = Path(__file__).resolve().parents[3]
 _ENV = "SIBYL_AUTOPILOT_AUDIT_PATH"
+#: Captured when this module is IMPORTED, at collection time, before any fixture
+#: runs. tests/conftest.py must export the redirect at ITS import (round 1, DeepSeek).
+_AT_IMPORT = (os.environ.get(_ENV), AutopilotConfig().audit_path)
 
 
 def _state(path: Path) -> tuple:
@@ -57,6 +61,49 @@ def test_the_session_redirect_is_armed() -> None:
     assert _outside_checkout(os.environ[_ENV])
 
 
+def test_the_redirect_is_exported_at_import_not_by_a_fixture() -> None:
+    env, audit_path = _AT_IMPORT
+    assert env, "no redirect at collection time: conftest must export it when imported"
+    assert _outside_checkout(env)
+    assert audit_path == env
+
+
+def test_an_active_override_is_logged_by_name_and_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Honoured, but never silently (round 1: OpenAI, DeepSeek, GLM, Kimi).
+    AutopilotConfig() consults it once; load() consults it twice (the default, then
+    the TOML), and each time says so."""
+    path = str(tmp_path / "redirected.jsonl")
+    monkeypatch.setenv(_ENV, path)
+
+    def warnings() -> list[str]:
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING and r.name == retrain_loop.__name__
+        ]
+
+    with caplog.at_level(logging.WARNING, logger=retrain_loop.__name__):
+        AutopilotConfig()
+        assert warnings() == [
+            f"autopilot audit trail redirected: {_ENV}={path} (test isolation, #2328)"
+        ]
+        caplog.clear()
+        AutopilotConfig.load(_CHECKOUT / "configs" / "autopilot.toml")
+        assert len(warnings()) == 2 and all(_ENV in m and path in m for m in warnings())
+
+
+def test_control_no_override_no_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv(_ENV, raising=False)
+    with caplog.at_level(logging.WARNING, logger=retrain_loop.__name__):
+        AutopilotConfig()
+        AutopilotConfig.load(_CHECKOUT / "configs" / "autopilot.toml")
+    assert not [r for r in caplog.records if "redirected" in r.getMessage()]
+
+
 def test_a_default_config_writes_the_redirect_not_the_checkout(
     tmp_path: Path, real_trail: Path
 ) -> None:
@@ -78,17 +125,38 @@ def test_the_toml_audit_path_is_overridden_too() -> None:
     assert cfg.audit_path == os.environ[_ENV]
 
 
-def test_a_subprocess_inherits_the_redirect() -> None:
-    """The class the in-process wrap cannot see: a child process."""
-    code = (
-        "from sibyl.autopilot.retrain_loop import AutopilotConfig\n"
-        "print(AutopilotConfig().audit_path)\n"
-        "print(AutopilotConfig.load('configs/autopilot.toml').audit_path)\n"
+def test_a_real_cli_child_writes_the_redirect_not_the_checkout(tmp_path: Path) -> None:
+    """The class the in-process wrap cannot see: a REAL `sibyl autopilot canary`
+    child, the entry test_equities_v8c_canary_decision spawns. It is not `python -c`
+    and not pytest (round 1, OpenAI): an override gated on "running under a test"
+    would pass a `-c` probe and still let this child write the checkout. The child
+    loads configs/autopilot.toml, whose audit_path is the checkout's, so it also
+    proves the override beats the TOML in a real process."""
+    target = tmp_path / f"cli-{uuid.uuid4().hex}.jsonl"
+    real_trail = _CHECKOUT / retrain_loop._DEFAULT_AUDIT_PATH
+    before = _state(real_trail)
+    proc = subprocess.run(
+        [
+            str(Path(sys.executable).with_name("sibyl")),
+            "autopilot",
+            "canary",
+            "--domain",
+            "weather",
+            "--dry-run",
+        ],
+        cwd=_CHECKOUT,
+        env={**os.environ, _ENV: str(target), "SIBYL_REGISTRY_BACKEND": "json"},
+        capture_output=True,
+        text=True,
+        timeout=300,
     )
-    out = subprocess.run(
-        [sys.executable, "-c", code], cwd=_CHECKOUT, capture_output=True, text=True, check=True
-    ).stdout.split()
-    assert out == [os.environ[_ENV]] * 2
+    assert proc.returncode == 0, proc.stderr
+    records = [json.loads(line) for line in target.read_text().splitlines()]
+    assert [(r["event"], r["domain"], r["decision"]) for r in records] == [
+        ("autopilot_canary", "weather", "no_shadow")
+    ]
+    assert _state(real_trail) == before
+    assert not real_trail.exists(), "the checkout's data/audit_trail.jsonl was created"
 
 
 def test_an_explicit_relative_default_is_redirected_in_process(
@@ -107,6 +175,45 @@ def test_an_explicit_relative_default_is_redirected_in_process(
     (landed,) = new_dirs
     records = [json.loads(line) for line in (landed / "audit_trail.jsonl").read_text().splitlines()]
     assert [r["ts"] for r in records] == [now.isoformat()]
+
+
+@pytest.mark.parametrize("spelling", ["absolute", "dot-relative"])
+def test_other_spellings_of_the_checkout_trail_are_redirected_too(
+    spelling: str,
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    real_trail: Path,
+) -> None:
+    """The resolve() half of the guard (round 1, Grok). The checkout's trail named
+    absolutely, or as ./data/…, is the same file and must land in tmp as well."""
+    path = (
+        str(Path.cwd() / retrain_loop._DEFAULT_AUDIT_PATH)
+        if spelling == "absolute"
+        else "./" + retrain_loop._DEFAULT_AUDIT_PATH
+    )
+    before = _state(real_trail)
+    base = tmp_path_factory.getbasetemp()
+    dirs_before = {d.resolve() for d in base.glob("audit_trail*")}
+    cfg = AutopilotConfig(audit_path=path)
+    registry = ModelRegistry(path=tmp_path / "registry.json", backend="json")
+    now = datetime(2003, 4, 5, 6, 7, 8, tzinfo=UTC)
+    canary_check("equities", cfg, registry, now=now)
+    assert _state(real_trail) == before
+    (landed,) = {d.resolve() for d in base.glob("audit_trail*")} - dirs_before
+    records = [json.loads(line) for line in (landed / "audit_trail.jsonl").read_text().splitlines()]
+    assert [r["ts"] for r in records] == [now.isoformat()]
+
+
+def test_a_non_default_toml_audit_path_is_honoured_when_the_env_is_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Behaviour from before this PR, now pinned (round 1, Kimi). The control below
+    loads configs/autopilot.toml, whose value EQUALS the default, so it could not tell
+    the TOML's audit_path being read from being ignored."""
+    monkeypatch.delenv(_ENV, raising=False)
+    toml = tmp_path / "autopilot.toml"
+    toml.write_text('[defaults]\naudit_path = "/elsewhere/autopilot/trail.jsonl"\n')
+    assert AutopilotConfig.load(toml).audit_path == "/elsewhere/autopilot/trail.jsonl"
 
 
 def test_a_write_inside_the_checkout_fails_loudly() -> None:
