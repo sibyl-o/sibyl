@@ -136,17 +136,20 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         from sibyl.exchanges.kalshi.auth import KalshiAuth
         from sibyl.exchanges.kalshi.client import KalshiClient
 
+        # Everything that can fail is built BEFORE anything that must be closed: the idle
+        # branch below closes nothing, so a raise after the loop existed leaked it.
+        db = get_db()
+        extractor = NFLFeatureExtractor(db=db)
         # KalshiAuth.from_env() is the factory; KalshiClient takes the
         # auth instance + optional config (the daemon doesn't care
         # about config knobs — defaults suffice for the read-only scan).
         auth = KalshiAuth.from_env()
         client = KalshiClient(auth=auth)
-        # ONE loop for the daemon's lifetime: the client's pooled connections are bound to
-        # the loop that opened them (asyncio.run per cycle broke every later cycle, #2338).
-        live = PersistentLoop(client)
         scanner = NFLMarketScanner(client=client)
-        db = get_db()
-        extractor = NFLFeatureExtractor(db=db)
+        # ONE loop for the daemon's lifetime, built LAST: the client's pooled connections are
+        # bound to the loop that opened them (asyncio.run per cycle broke every later cycle,
+        # #2338). A raise before this point leaves at most a client that never connected.
+        live = PersistentLoop(client)
     except Exception as exc:  # noqa: BLE001
         log.warning(
             "live IO unavailable (%s) — daemon will idle (empty contract list per cycle). "

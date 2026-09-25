@@ -215,6 +215,52 @@ def test_the_live_io_close_shuts_the_real_client_and_its_loop(live_io):
     assert http.is_closed and live.closed
 
 
+@pytest.mark.parametrize("raising", ["extractor", "scanner"])
+@pytest.mark.parametrize("live_io", ["nfl", "mlb", "nhl"], indirect=True)
+def test_a_constructor_that_raises_leaves_no_loop_behind(live_io, monkeypatch, raising):
+    """#2338 r1 (GLM): the idle branch closes nothing, so everything that must be closed is
+    built LAST. An extractor that cannot be built (no DB) leaves no loop AND no client; a
+    scanner that cannot be built leaves no loop (the client it was handed never connected)."""
+    import sibyl.domains.shared.cohort_live_io as live_io_mod
+    import sibyl.exchanges.kalshi.client as kalshi_client
+
+    mod, _stub, domain = live_io
+    loops: list = []
+    clients: list = []
+
+    class _Loop(live_io_mod.PersistentLoop):
+        def __init__(self, client: Any) -> None:
+            super().__init__(client)
+            loops.append(self)
+
+    class _Client(kalshi_client.KalshiClient):
+        def __init__(self, *a: Any, **k: Any) -> None:
+            super().__init__(*a, **k)
+            clients.append(self)
+
+    def _cannot_build(*a: Any, **k: Any) -> Any:
+        raise RuntimeError(f"no {raising} here")
+
+    monkeypatch.setattr(live_io_mod, "PersistentLoop", _Loop)
+    monkeypatch.setattr(kalshi_client, "KalshiClient", _Client)
+    if raising == "extractor":
+        target = importlib.import_module(f"sibyl.domains.{domain}.features.extractor")
+        monkeypatch.setattr(target, f"{domain.upper()}FeatureExtractor", _cannot_build)
+    else:
+        target = importlib.import_module(f"sibyl.domains.{domain}.market_scanner")
+        monkeypatch.setattr(target, f"{domain.upper()}MarketScanner", _cannot_build)
+    try:
+        scan, _extract, close = mod._build_live_io()
+        assert scan() == []  # the daemon idles
+        close()
+        assert loops == [], "a loop was built before a constructor that can fail"
+        if raising == "extractor":
+            assert clients == [], "a client was built before the extractor"
+    finally:
+        for loop in loops:
+            loop.close()
+
+
 class _Daemon:
     def __init__(self, action: str) -> None:
         self.action = action
