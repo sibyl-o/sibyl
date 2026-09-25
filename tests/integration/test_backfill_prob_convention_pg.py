@@ -8,8 +8,9 @@ expected labels, a classifier bug would be written into its own test.
 
 WHAT IS CONSTRUCTED (and says so): a row beyond the proof horizon; a row a writer already
 labelled; a value-varied control; the revert; the rows on both sides of every period edge
-(their expected labels come from q3's CASE run VERBATIM in PG, never from the tool); and a
-concurrent writer, simulated by triggers.
+(their expected labels come from q3's CASE run VERBATIM in PG, never from the tool); a
+concurrent writer simulated by triggers (the loops); and a REAL concurrent writer on a second
+connection (the rechecks).
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ SCRIPT = ROOT / "scripts" / "backfill_prob_convention.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "prob_convention" / "backfill_sample_rows.json"
 PERIOD_ENDS = ROOT / "tests" / "fixtures" / "prob_convention" / "analysed_period_ends.json"
 Q3 = ROOT / "docs" / "process" / "2026-09-24-prob-convention" / "q3_classify.sql"
-SHA = "testsha01"
+SHA = "abc123def"  # a checkout sha: 7-40 lowercase hex (revertable)
 
 
 def _load():
@@ -167,7 +168,7 @@ def test_apply_labels_exactly_the_oracles_proven_rows(db, seeded):
 def test_apply_is_idempotent(db, seeded):
     bpc.apply(db, sha=SHA)
     after_first = [_state(db, pid) for pid, _ in seeded]
-    assert sum(bpc.apply(db, sha="othersha1").values()) == 0
+    assert sum(bpc.apply(db, sha="fedcba987").values()) == 0
     assert [_state(db, pid) for pid, _ in seeded] == after_first
 
 
@@ -518,3 +519,144 @@ def test_main_revert_dry_run_counts_and_writes_nothing(db, seeded, capsys):
     assert bpc.main(["--revert-basis", target]) == 0
     assert capsys.readouterr().out == f"dry-run: would reset {n:,} row(s) stamped {target!r}\n"
     assert [_state(db, pid) for pid, _ in seeded] == snapshot
+
+
+# ── never clobber, with a REAL concurrent writer: the recheck decides under EPQ ─────────
+#
+# The trigger race above skips the raced rows whatever the UPDATE's WHERE says, so it tests
+# the LOOP, not the recheck. Here connection W holds a writer's relabel of a picked row
+# UNCOMMITTED. The backfill statement (in a thread) picks the row from its snapshot, then
+# blocks on W's row lock. W commits, and PostgreSQL re-evaluates the UPDATE's WHERE against
+# the NEW row version (READ COMMITTED's EvalPlanQual). Only the recheck stops the overwrite.
+
+_WRITER = ("p_yes", "writer:weather_baseline/cell_memo")
+
+
+def _raw_connection():
+    import psycopg2
+
+    from sibyl.db import SibylDatabaseConfig
+
+    return psycopg2.connect(SibylDatabaseConfig.from_env().to_url())
+
+
+def _race_one_statement(db, pid: str, run_statement) -> Any:
+    """W relabels ``pid`` and holds the lock; ``run_statement`` runs in a thread until it
+    BLOCKS on W (pg_blocking_pids, polled); then W commits. Returns the statement's
+    result. The backfill's own lock_timeout is 3s: a missed handover fails LOUDLY."""
+    import threading
+    import time
+
+    w = _raw_connection()
+    try:
+        with w.cursor() as cur:
+            cur.execute(
+                "UPDATE alpha_event_ledger SET prob_convention = %s, prob_convention_basis = %s "
+                "WHERE prediction_id = %s",
+                (*_WRITER, pid),
+            )
+            cur.execute("SELECT pg_backend_pid()")
+            w_pid = cur.fetchone()[0]
+        out: dict[str, Any] = {}
+
+        def target() -> None:
+            try:
+                out["result"] = run_statement()
+            except BaseException as exc:  # noqa: BLE001 — re-raised in the test thread
+                out["error"] = exc
+
+        t = threading.Thread(target=target)
+        t.start()
+        deadline = time.monotonic() + 2.5
+        blocked = False
+        while time.monotonic() < deadline and not blocked:
+            with w.cursor() as cur:
+                cur.execute(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                    "WHERE %s = ANY(pg_blocking_pids(pid)))",
+                    (w_pid,),
+                )
+                blocked = cur.fetchone()[0]
+            if not blocked:
+                time.sleep(0.005)
+        w.commit()
+        t.join(timeout=10)
+        assert blocked, "the backfill statement never blocked on W: the race did not happen"
+        assert not t.is_alive()
+        if "error" in out:
+            raise out["error"]
+        return out["result"]
+    finally:
+        w.close()
+
+
+def _weather_row(db, seeded, *, minutes: int) -> str:
+    _pid, r = next((p, r) for p, r in seeded if r["q3_label"].startswith("p_yes|weather"))
+    pid = str(uuid.uuid4())
+    db.execute(
+        "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
+        "strategy, contract_id, predicted_prob, predicted_at, side, record_only) "
+        "VALUES (%s, %s, 1, 'weather', 'weather_baseline', %s, 0.5, %s, 'yes', TRUE)",
+        (pid, r["model_id"], f"KXHIGHNY-26SEP20-B8{minutes}",
+         bpc.WEATHER_EPOCH + timedelta(minutes=minutes)),
+    )  # fmt: skip
+    return pid
+
+
+_EPOCH_DAY = (
+    bpc.WEATHER_EPOCH.replace(hour=0, minute=0, second=0, microsecond=0),
+    bpc.WEATHER_EPOCH.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1),
+)
+
+
+def test_apply_never_overwrites_a_label_a_writer_committed_mid_statement(db, seeded):
+    """RED with APPLY's `AND a.prob_convention = 'unknown'` recheck deleted: the backfill
+    overwrote the writer's committed label with its own."""
+    pid = _weather_row(db, seeded, minutes=1)
+    picked, rules = _race_one_statement(
+        db, pid,
+        lambda: bpc._apply_batch(
+            db, "weather", *_EPOCH_DAY, horizon=bpc.PROOF_HORIZON, batch=1, sha=SHA
+        ),
+    )  # fmt: skip
+    assert (picked, rules) == (1, [])  # picked from the snapshot, then skipped
+    assert _state(db, pid)[:2] == _WRITER
+
+
+def test_revert_never_resets_a_label_a_writer_committed_mid_statement(db, seeded):
+    """RED with REVERT's `AND a.prob_convention_basis = %(basis)s` recheck deleted: the
+    revert wiped the writer's committed label back to ('unknown', NULL)."""
+    pid = _weather_row(db, seeded, minutes=1)
+    basis = f"backfill:weather_cell_geometry_207ccb271_running@{SHA}"
+    db.execute(
+        "UPDATE alpha_event_ledger SET prob_convention = 'p_yes', prob_convention_basis = %s "
+        "WHERE prediction_id = %s",
+        (basis, pid),
+    )
+    picked, reset = _race_one_statement(
+        db, pid, lambda: bpc._revert_batch(db, "weather", *_EPOCH_DAY, basis=basis, batch=1)
+    )
+    assert (picked, reset) == (1, 0)
+    assert _state(db, pid)[:2] == _WRITER
+
+
+# ── one statement takes exactly `batch` rows ──────────────────────────────────────────
+
+
+def test_one_statement_takes_exactly_batch_rows(db, seeded):
+    """batch=1 over three eligible rows: each statement picks and writes ONE, for apply and
+    for revert. The loop's end state cannot see the batch size (`LIMIT %(batch)s + 1`
+    survived round 2's substring pin)."""
+    pids = [_weather_row(db, seeded, minutes=m) for m in (1, 2, 3)]
+    basis = f"backfill:weather_cell_geometry_207ccb271_running@{SHA}"
+    applied = [
+        bpc._apply_batch(db, "weather", *_EPOCH_DAY, horizon=bpc.PROOF_HORIZON, batch=1, sha=SHA)
+        for _ in range(4)
+    ]
+    rule = "weather_cell_geometry_207ccb271_running"
+    assert applied == [(1, [rule]), (1, [rule]), (1, [rule]), (0, [])]
+    assert all(_state(db, pid)[:2] == ("p_yes", basis) for pid in pids)
+    reverted = [
+        bpc._revert_batch(db, "weather", *_EPOCH_DAY, basis=basis, batch=1) for _ in range(4)
+    ]
+    assert reverted == [(1, 1), (1, 1), (1, 1), (0, 0)]

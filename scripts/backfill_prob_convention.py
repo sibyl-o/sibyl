@@ -69,7 +69,8 @@ not a ``backfill:`` one: it never touches a writer's label.
 
 BASIS VOCABULARY
 ----------------
-``backfill:<rule>@<sha>`` is deliberately NOT in ``sibyl.learning.prob_convention.KNOWN_BASES``.
+``backfill:<rule>@<sha>`` is written and reverted ONLY by this tool, and it is deliberately NOT
+in ``sibyl.learning.prob_convention.KNOWN_BASES``.
 That registry validates WRITER declarations on the INSERT path (``alpha_event_ledger.py``); this
 tool writes by UPDATE, and migration 071's CHECK asks only for a non-blank basis. A consumer
 (pconv PR-3) therefore filters on ``prob_convention``, never on basis membership: the basis
@@ -317,7 +318,10 @@ SAMPLES_SQL = derived_sql() + (
 #: on a short or empty update: a batch the recheck emptied is not the end of the window
 #: (PR-2 panel round 1). A picked row always leaves the pick set, either labelled here or labelled
 #: by the other transaction, so the loop terminates. The pick order is fixed, so a re-run
-#: from the same state takes the same batches.
+#: from the same state takes the same batches. ``MATERIALIZED`` is explicit although PG 16
+#: already materializes a CTE referenced twice (the plans are identical): ``picked`` must
+#: count the SAME rows the UPDATE considered, and the keyword keeps that true if the second
+#: reference is ever edited away.
 APPLY_SQL = derived_sql() + (
     ", pick AS MATERIALIZED ("
     "  SELECT prediction_id, split_part(rule_label, '|', 1) AS label,"
@@ -431,22 +435,41 @@ def dry_run(db: Any, *, samples: int = 0) -> tuple[Counter[str], dict[str, list[
     return counts, examples
 
 
+#: A commit sha as ``checkout_sha`` stamps it (``--short=9``, longer when ambiguous).
+_SHA = r"[0-9a-f]{7,40}"
+#: Exactly the bases :func:`apply` can write: a LABELLING rule of this rule set and a sha. A
+#: rule found wrong is reverted BEFORE it is removed from ``RULES`` (or from the checkout that
+#: applied it): a basis naming no rule here is refused.
+_REVERTABLE = re.compile(
+    rf"backfill:(?:{'|'.join(re.escape(r.name) for r in RULES if r.label != 'unknown')})@{_SHA}"
+)
+
+
+def _apply_batch(
+    db: Any, domain: str, start: datetime, end: datetime, *, horizon: datetime, batch: int,
+    sha: str,
+) -> tuple[int, list[str]]:  # fmt: skip
+    """ONE batch, one committed transaction: (rows picked, rule of each row updated)."""
+    with db.transaction() as conn, conn.cursor() as cur:
+        _begin(cur, read_only=False)
+        cur.execute(APPLY_SQL, _params(domain, start, end, horizon=horizon, batch=batch, sha=sha))
+        picked, rules = cur.fetchone()
+    return int(picked), list(rules)
+
+
 def apply(db: Any, *, sha: str, batch: int = BATCH_DEFAULT) -> Counter[str]:
     """Label every provable still-'unknown' row: one committed transaction per batch."""
-    if not sha or not sha.strip():
-        raise ValueError("a basis needs the rule set's sha")
+    if not isinstance(sha, str) or not re.fullmatch(_SHA, sha):
+        # every basis this writes must be one --revert-basis accepts
+        raise ValueError(f"a basis needs the rule set's sha (7-40 lowercase hex), got {sha!r}")
     horizon = apply_horizon()
     done: Counter[str] = Counter()
     for domain, lo, hi in _spans(db, "prob_convention = 'unknown'"):
         for start, end in _windows(lo, hi):
             while True:
-                with db.transaction() as conn, conn.cursor() as cur:
-                    _begin(cur, read_only=False)
-                    cur.execute(
-                        APPLY_SQL,
-                        _params(domain, start, end, horizon=horizon, batch=batch, sha=sha),
-                    )
-                    picked, rules = cur.fetchone()
+                picked, rules = _apply_batch(
+                    db, domain, start, end, horizon=horizon, batch=batch, sha=sha
+                )
                 for rule in rules:
                     done[rule] += 1
                 if not picked:
@@ -455,8 +478,9 @@ def apply(db: Any, *, sha: str, batch: int = BATCH_DEFAULT) -> Counter[str]:
 
 
 def check_revertable(basis: str) -> None:
-    """Only a ``backfill:<rule>@<sha>`` basis may be reverted: never a writer's label."""
-    if not basis.startswith("backfill:") or "@" not in basis:
+    """Only a ``backfill:<rule>@<sha>`` basis may be reverted: never a writer's label. A FULL
+    match, so a writer basis that merely carries an '@' cannot pass."""
+    if not isinstance(basis, str) or not _REVERTABLE.fullmatch(basis):
         raise ValueError(f"refusing to revert {basis!r}: only a 'backfill:<rule>@<sha>' basis")
 
 
@@ -467,23 +491,25 @@ def revert(db: Any, *, basis: str, batch: int = BATCH_DEFAULT) -> int:
     for domain, lo, hi in _spans(db, "prob_convention_basis = %s", (basis,)):
         for start, end in _windows(lo, hi):
             while True:
-                with db.transaction() as conn, conn.cursor() as cur:
-                    _begin(cur, read_only=False)
-                    cur.execute(
-                        REVERT_SQL,
-                        {
-                            "domain": domain,
-                            "start": start,
-                            "end": end,
-                            "basis": basis,
-                            "batch": batch,
-                        },
-                    )
-                    picked, n = cur.fetchone()
-                total += int(n)
+                picked, n = _revert_batch(db, domain, start, end, basis=basis, batch=batch)
+                total += n
                 if not picked:
                     break
     return total
+
+
+def _revert_batch(
+    db: Any, domain: str, start: datetime, end: datetime, *, basis: str, batch: int
+) -> tuple[int, int]:
+    """ONE batch, one committed transaction: (rows picked, rows reset)."""
+    with db.transaction() as conn, conn.cursor() as cur:
+        _begin(cur, read_only=False)
+        cur.execute(
+            REVERT_SQL,
+            {"domain": domain, "start": start, "end": end, "basis": basis, "batch": batch},
+        )
+        picked, n = cur.fetchone()
+    return int(picked), int(n)
 
 
 def checkout_sha() -> str:

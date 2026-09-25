@@ -139,10 +139,61 @@ def test_apply_only_ever_touches_unknown_rows():
     assert "<> 'unknown'" in bpc.APPLY_SQL  # never writes an 'unknown' label with a basis
 
 
-def test_revert_refuses_anything_but_a_backfill_basis():
-    for basis in ("writer:directional/weather.partition_cell_mass", "backfill:no_sha", ""):
-        with pytest.raises(ValueError, match="refusing to revert"):
-            bpc.revert(None, basis=basis)
+_W = "weather_cell_geometry_207ccb271_running"
+
+
+@pytest.mark.parametrize(
+    "basis",
+    [
+        "writer:directional/weather.partition_cell_mass",
+        "writer:weather@abc123def",  # a writer basis carrying an '@' and a hex tail
+        "writer:foo@bar",
+        f"xbackfill:{_W}@abc123def",  # the prefix is anchored
+        f" backfill:{_W}@abc123def",
+        f"backfill:{_W}@abc123def\n",  # full match: no trailing newline
+        "backfill:no_sha",
+        "backfill:@abc123def",  # empty rule
+        f"backfill:{_W}@",  # empty sha
+        "backfill:not_a_rule@abc123def",  # unknown rule
+        "backfill:crypto_post_close_validity@abc123def",  # a HOLD rule: never stamped
+        f"backfill:{_W}@XYZ12345",  # non-hex sha
+        f"backfill:{_W}@ABCDEF12",  # checkout_sha is lowercase
+        f"backfill:{_W}@abc12",  # too short
+        f"backfill:{_W}@abc123def@abc123def",
+        "",
+    ],
+)
+def test_revert_refuses_anything_but_a_backfill_basis(basis):
+    """A FULL match against exactly the bases apply() can write. `"@" in basis` alone
+    passed every refused basis of round 2, and `writer:foo@bar` was revertable with the
+    prefix check dropped."""
+    with pytest.raises(ValueError, match="refusing to revert"):
+        bpc.revert(None, basis=basis)
+
+
+def test_every_basis_apply_can_write_is_revertable():
+    """MUST PASS: the refusal is not a blanket one. Every labelling rule, with a short and
+    a full-length sha, is revertable."""
+    for rule in bpc.RULES:
+        if rule.label != "unknown":
+            for sha in ("abc123def", "0" * 40):
+                bpc.check_revertable(f"backfill:{rule.name}@{sha}")
+
+
+@pytest.mark.parametrize("sha", ["testsha01", "ABC123DEF", "abc12", "abc123def\n", "g" * 9])
+def test_apply_refuses_a_sha_that_would_stamp_an_unrevertable_basis(sha):
+    """apply() and --revert-basis agree on what a sha is, so no row can carry a basis
+    that the tool then refuses to revert. Refused before the horizon or the DB."""
+    with pytest.raises(ValueError, match="sha"):
+        bpc.apply(None, sha=sha)
+
+
+def test_apply_accepts_a_revertable_sha(monkeypatch):
+    """The accepted side: a checkout sha passes the sha check and reaches the horizon
+    refusal (the horizon is unset here), not the sha refusal."""
+    monkeypatch.setattr(bpc, "PROOF_HORIZON", None)
+    with pytest.raises(SystemExit, match="PROOF_HORIZON is unset"):
+        bpc.apply(None, sha="abc123def")
 
 
 def test_apply_refuses_without_a_sha():
@@ -335,7 +386,10 @@ def test_main_refuses_apply_while_the_horizon_is_unset(monkeypatch, no_db_no_git
 
 
 @pytest.mark.parametrize("apply", [False, True])
-@pytest.mark.parametrize("basis", ["writer:weather_baseline/cell_memo", "backfill:no_sha", ""])
+@pytest.mark.parametrize(
+    "basis",
+    ["writer:weather_baseline/cell_memo", "writer:weather@abc123def", "backfill:no_sha", ""],
+)
 def test_main_refuses_a_non_backfill_revert_even_as_a_dry_run(no_db_no_git, basis, apply):
     """A dry-run would otherwise COUNT a writer's rows as revertable."""
     with pytest.raises(SystemExit) as exc:

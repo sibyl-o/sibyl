@@ -203,14 +203,24 @@ The tool is `scripts/backfill_prob_convention.py`.
 - **Open-ended rules end at `PROOF_HORIZON`**, which is set at deploy time to migration 071's deploy
   restart. Until then it is `None` and `--apply` refuses, so no run can guess it. The dry-run reports
   against `PROVEN_THROUGH`, the code-history proof as of writing. This is by design: the horizon arrives as a
-  COMMITTED follow-up (PR-2b), so the operator's checkout stays clean and the stamped sha carries it.
+  COMMITTED follow-up, so the operator's checkout stays clean and the stamped sha carries it.
+  - **pconv PR-2b** (drafted as `DRAFT_pr2b_proof_horizon.md` in the lane handoff) sets `PROOF_HORIZON` to the floor-to-second
+    of the EARLIEST of:
+    1. the min mtime of the `src/` files the 071-carrying pull changed. A running daemon can lazily import new code from
+       that instant;
+    2. that pull's reflog time;
+    3. every ledger-writer unit's `ExecMainStartTimestamp`.
+  - These are captured read-only on gmk by the deploy runbook's q10 step, into `q10_proof_horizon.out`. A PR-2b test
+    re-derives the constant from that file.
 - **`--apply`** labels in ordered batches. A batch reports how many rows it picked and which it updated, and
   the loop ends only on an empty pick. A batch that the `unknown` recheck emptied (a concurrent writer) is
   not the end of the window.
 - **`--revert-basis 'backfill:<rule>@<sha>'`** resets exactly that rule's rows to `('unknown', NULL)`: a
   dry-run count by default, a write with `--apply`. It refuses any basis that is not `backfill:`, before
   touching the database.
-- **Basis vocabulary.** `backfill:<rule>@<sha>` is deliberately NOT in `KNOWN_BASES`. That registry validates
+- **Basis vocabulary.** `backfill:<rule>@<sha>` is written and reverted ONLY by this tool, and is deliberately NOT in `KNOWN_BASES`.
+  `--revert-basis` accepts exactly the bases `--apply` can write (a full match on a labelling rule's name and a 7-40 hex
+  sha), and `--apply` refuses any sha that would stamp an unrevertable basis. That registry validates
   WRITER declarations on the INSERT path (`_record_prediction`), and 071's CHECK needs only a non-blank basis.
   PR-3 consumers filter on `prob_convention`, never on basis membership.
 - **The test oracle is the measurement, not the tool.** The fixture rows are real gmk identity rows whose
