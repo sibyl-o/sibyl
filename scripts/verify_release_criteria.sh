@@ -651,6 +651,27 @@ check_m3() {
 # gate-passing promotion under the ADR-025 §4 forward gate.
 # The promotion-provenance half (auto-promoted by the sports_promotion gate,
 # not hand-forced) is operator judgment -> printed as a MANUAL marker.
+#
+# NO MODEL IN PRODUCTION is a known state, not an infrastructure fault. Without
+# --candidate the script resolves the registry's production model, and with none it
+# exits 1 printing exactly this line, on STDERR
+# (check_mlb_live_secondary._resolve_candidate). ADR-026 counts even INSUFFICIENT_N /
+# ACCUMULATING as "pending, not met" (FAIL), and a revoked candidate (ADR-025 §4
+# codification, item 3: "production falls back to the market-follower baseline")
+# leaves M4 further from met.
+# run_remote discards stderr, so the script's command alone has its stderr captured
+# to a remote temp file, then printed AFTER its stdout with every line tagged
+# M4_STDERR_TAG. A tagged line can never match the VERDICT parser, so VERDICT is
+# read from the script's STDOUT only, and the no-production match is against the
+# exact TAGGED line. The temp file can hold a secret (a DB traceback can print its
+# DSN), so a trap removes it on EXIT and on HUP/INT/TERM too: a hung-up ssh skips
+# the plain rm at the end. The trap is set BEFORE mktemp, so no signal can land
+# between the file's creation and its trap (an early `rm -f ""` is harmless). The env-sourcing link keeps its own 2>/dev/null, so a
+# broken env file cannot print its lines into $out. $out is only PARSED (a VERDICT
+# line, this exact line), never echoed into a reason. The LAST stdout VERDICT line
+# is the verdict.
+M4_NO_PRODUCTION="no production model in registry for domain=mlb"
+M4_STDERR_TAG="STDERR: "
 M4_BASELINE="${M4_BASELINE:-market}"
 check_m4() {
     if [ "$USE_REMOTE" = 0 ]; then
@@ -664,7 +685,7 @@ check_m4() {
         forward) cmd="cd $REMOTE_REPO && .venv/bin/python scripts/check_mlb_live_secondary.py --baseline forward" ;;
         *) record M4 SKIP "unknown M4_BASELINE='$M4_BASELINE' (market|forward)"; return ;;
     esac
-    out=$(remote_with_env "$cmd")
+    out=$(remote_with_env "trap 'rm -f \"\$e\"' EXIT HUP INT TERM; e=\$(mktemp) || exit 1; ($cmd) 2>\"\$e\"; sed 's/^/$M4_STDERR_TAG/' \"\$e\"; rm -f \"\$e\"")
     verdict=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*VERDICT: //p' | tail -1)
     case "$verdict" in
         PASS)
@@ -674,9 +695,14 @@ check_m4() {
         INSUFFICIENT_N|ACCUMULATING)
             record M4 FAIL "pending: VERDICT: $verdict (baseline=$M4_BASELINE) — live window still accruing (runbook §1: expected late Jul–Aug)" ;;
         "")
-            record M4 SKIP "$REMOTE_HOST check_mlb_live_secondary produced no VERDICT line (ssh/env/DB?)" ;;
+            if printf '%s\n' "$out" | grep -qxF "$M4_STDERR_TAG$M4_NO_PRODUCTION"; then
+                record M4 FAIL "no MLB model in production (baseline=$M4_BASELINE; check_mlb_live_secondary: '$M4_NO_PRODUCTION') — M4 needs the NEXT gate-passing promotion to PASS its live check; once one exists, run with M4_BASELINE=forward (ADR-025 §4 forward gate)"
+            else
+                record M4 SKIP "$REMOTE_HOST check_mlb_live_secondary produced no VERDICT line (ssh/env/DB?)"
+            fi ;;
         *)
-            record M4 SKIP "unrecognized live-secondary verdict '$verdict' — cannot map to a gate state" ;;
+            # Never the text itself: an unrecognized line is unknown content.
+            record M4 SKIP "unrecognized live-secondary verdict (${#verdict} chars, not shown) — cannot map to a gate state" ;;
     esac
 }
 
