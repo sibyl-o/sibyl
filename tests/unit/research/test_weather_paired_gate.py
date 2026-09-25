@@ -723,3 +723,226 @@ def test_family_matrices_are_saved_only_when_set(tmp_path):
     s.save(tmp_path / "b.json")
     back = TournamentState.load(tmp_path / "b.json")
     assert back.family_matrices == s.family_matrices
+
+
+# ── the family matrix (FOLD 6) ─────────────────────────────────────────────────────
+
+
+def _two_registered(tmp_path, monkeypatch, *, second_at: Any = None) -> tuple[Any, ...]:
+    from .test_weather_challenger import REG, _register, _setup
+
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    a = _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    if second_at is not None:
+        monkeypatch.setattr(wp, "_utcnow", lambda: second_at)
+    b = _register(wp, t, reg, tmp_path, 0.25, 0.25)
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG)
+    return wp, t, reg, a, b
+
+
+def test_each_challengers_paired_record_is_its_row_of_the_matrix(tmp_path, monkeypatch):
+    """PARITY. The round's matrix, from ONE load, holds every family θ, and each
+    challenger's persisted paired record equals its row: same events, same b_base,
+    same b_ch, same cell counts. Both are built by one function."""
+    from sibyl.research import weather_fitness as wf
+
+    from .test_weather_challenger import EV_A, EV_B, _payload, _scorer
+    from .test_weather_venue_fitness import AS_OF, _db_of
+
+    wp, t, reg, a, b = _two_registered(tmp_path, monkeypatch)
+    db = _db_of(EV_A, EV_B)
+    scorer = _scorer(monkeypatch, db)
+    matrix = wf.score_family_round(
+        predictors=wp.family_predictors(reg), registered_at=b.registered_at, as_of=AS_OF, db=db
+    )
+    assert isinstance(matrix, dict) and set(matrix["b_ch"]) == {
+        a.predictor_digest,
+        b.predictor_digest,
+    }
+    parsed = G.parse_matrix(matrix)
+    assert parsed is not None
+    for spec in (a, b):
+        events = G.parse_paired(scorer(_payload(t, spec.name), AS_OF).paired)
+        assert events is not None
+        assert G._matrix_problem(parsed, events, spec.predictor_digest, 2, None) is None
+        assert [
+            [e.key, e.b_base, e.b_ch, e.n_cells] for e in events
+        ] == [
+            [k, base, row, n]
+            for (k, base, n), row in zip(parsed.events, parsed.b_ch[spec.predictor_digest], strict=True)
+        ]  # fmt: skip
+
+
+def test_a_retired_theta_keeps_its_row(tmp_path, monkeypatch):
+    """The family is a deterministic transform of recorded inputs: a retired θ is still
+    predicted, so K and the matrix cover it."""
+    from sibyl.research import weather_fitness as wf
+
+    from .test_weather_challenger import EV_A, EV_B
+    from .test_weather_venue_fitness import AS_OF, _db_of
+
+    wp, t, reg, a, b = _two_registered(tmp_path, monkeypatch)
+    t.deactivate_challenger(a.name, registry=reg)
+    matrix = wf.score_family_round(
+        predictors=wp.family_predictors(reg), registered_at=b.registered_at, as_of=AS_OF,
+        db=_db_of(EV_A, EV_B),
+    )  # fmt: skip
+    assert isinstance(matrix, dict) and a.predictor_digest in matrix["b_ch"]
+
+
+def test_a_row_outside_the_committed_list_has_no_predictor(tmp_path, monkeypatch):
+    """Written around the door: the matrix cannot predict it, so it misses it and the gate
+    falls back to Bonferroni over K (fail-closed)."""
+    from .test_weather_challenger import REG
+
+    wp, t, reg, a, b = _two_registered(tmp_path, monkeypatch)
+    predictor = wp.canonical_predictor(1.1, 0.2)
+    digest = wp.predictor_digest(predictor)
+    reg.register(
+        wp.model_entry_for(wp.challenger_name(digest), predictor, digest,
+                           registered_at=REG.isoformat(), models_root=tmp_path / "m")
+    )  # fmt: skip
+    assert wp.family_trial_count(reg) == 3
+    assert set(wp.family_predictors(reg)) == {a.predictor_digest, b.predictor_digest}
+
+
+def test_a_predictor_that_does_not_reproduce_its_digest_gets_no_row(tmp_path, monkeypatch):
+    from sibyl.research import weather_fitness as wf
+
+    from .test_weather_challenger import EV_A, EV_B
+    from .test_weather_venue_fitness import AS_OF, _db_of
+
+    wp, t, reg, a, b = _two_registered(tmp_path, monkeypatch)
+    forged = {**wp.family_predictors(reg), "f" * 64: wp.canonical_predictor(0.5, 0.5)}
+    matrix = wf.score_family_round(predictors=forged, registered_at=b.registered_at, as_of=AS_OF,
+                                   db=_db_of(EV_A, EV_B))  # fmt: skip
+    assert isinstance(matrix, dict) and "f" * 64 not in matrix["b_ch"] and len(matrix["b_ch"]) == 2
+
+
+def test_an_earlier_registration_sees_more_events_and_falls_back(tmp_path, monkeypatch):
+    """One event set per round: the latest registration's. A θ registered EARLIER, whose
+    paired record holds an event predicted in between, no longer matches the matrix, so
+    its bound is Bonferroni, named, rather than a max-stat on a different event set."""
+    from sibyl.research import weather_fitness as wf
+
+    from .test_weather_challenger import EV_A, EV_B, REG, _payload, _scorer
+    from .test_weather_venue_fitness import AS_OF, _db_of, _event
+
+    ev_c = _event(23, {"B67.5": 0.2, "B69.5": 0.5, "T70": 0.3}, "B69.5",
+                  mids={"B67.5": 10, "B69.5": 60, "T70": 30})  # fmt: skip
+    # Passes are predicted at 12:00Z on their day: 09-21 (EV_B), 09-22 (EV_A), 09-23. b is
+    # registered at 09-21 13:00Z, after EV_B's pass; a at REG, before all three.
+    wp, t, reg, a, b = _two_registered(
+        tmp_path, monkeypatch, second_at=datetime(2026, 9, 21, 13, 0, tzinfo=REG.tzinfo)
+    )
+    db = _db_of(EV_A, EV_B, ev_c)
+    scorer = _scorer(monkeypatch, db)
+    early = G.parse_paired(scorer(_payload(t, a.name), AS_OF).paired)
+    late = G.parse_paired(scorer(_payload(t, b.name), AS_OF).paired)
+    matrix = wf.score_family_round(
+        predictors=wp.family_predictors(reg), registered_at=b.registered_at, as_of=AS_OF, db=db
+    )
+    assert isinstance(matrix, dict), matrix
+    parsed = G.parse_matrix(matrix)
+    assert early is not None and late is not None and parsed is not None
+    assert (len(early), len(late), len(parsed.events)) == (3, 2, 2)
+    assert G._matrix_problem(parsed, early, a.predictor_digest, 2, None) == (
+        "the matrix's events are not this round's"
+    )
+    assert G._matrix_problem(parsed, late, b.predictor_digest, 2, None) is None
+
+
+def test_the_weekly_main_records_the_rounds_matrix(tmp_path, monkeypatch, capsys):
+    """Through the real weekly path: the round's matrix lands in the state under the
+    round's as_of, and the run says so. A dry run records none."""
+    import sys
+    from unittest.mock import MagicMock
+
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+    from sibyl.research.tournament import ChallengerSpec
+
+    from .test_weather_challenger import BASE, EV_A, EV_B, REG, _round_script, _scorer
+    from .test_weather_venue_fitness import AS_OF, _db_of
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    from sibyl.research import weather_predictor as wp
+
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG)
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    t = tr._FACTORIES["weather"]()
+    t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
+    from sibyl.models.registry import ModelRegistry
+
+    reg = ModelRegistry(backend="json")
+    spec = wp.register_weather_challenger(
+        t,
+        reg,
+        a=0.5,
+        b=0.5,
+        models_root=tmp_path / "models",
+        theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+    )
+    mod = _round_script()
+    argv = ["tournament_round.py", "--domain", "weather", "--all-active", "--as-of", AS_OF]
+    monkeypatch.setattr(sys, "argv", [*argv, "--dry-run"])
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert mod.main() == 0
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert tr.get_tournament("weather").state.family_matrices == {}
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert mod.main() == 0
+    out = capsys.readouterr().out
+    assert "[tour-round] weather family matrix: 1 θ x 2 events" in out
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    matrices = tr.get_tournament("weather").state.family_matrices
+    assert set(matrices) == {AS_OF} and set(matrices[AS_OF]["b_ch"]) == {spec.predictor_digest}
+
+
+def test_a_failed_matrix_costs_the_matrix_not_the_round(tmp_path, monkeypatch, capsys):
+    import sys
+    from unittest.mock import MagicMock
+
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+    from sibyl.research import weather_fitness as wf
+    from sibyl.research.tournament import ChallengerSpec
+
+    from .test_weather_challenger import BASE, EV_A, EV_B, REG, _round_script, _scorer
+    from .test_weather_venue_fitness import AS_OF, _db_of
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    from sibyl.research import weather_predictor as wp
+
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG)
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    t = tr._FACTORIES["weather"]()
+    t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
+    from sibyl.models.registry import ModelRegistry
+
+    wp.register_weather_challenger(
+        t, ModelRegistry(backend="json"), a=0.5, b=0.5, models_root=tmp_path / "models",
+        theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+    )  # fmt: skip
+
+    def boom(**kw: Any) -> Any:
+        raise RuntimeError("population load failed")
+
+    monkeypatch.setattr(wf, "score_family_round", boom)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["tournament_round.py", "--domain", "weather", "--all-active", "--as-of", AS_OF],
+    )
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert _round_script().main() == 0
+    out = capsys.readouterr().out
+    assert "weather family matrix: FAILED RuntimeError: population load failed" in out
+    assert "[tour-round] OK challenger=" in out
