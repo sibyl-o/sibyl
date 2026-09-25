@@ -10,6 +10,11 @@ Tests marked MUST-FAIL-ON-OLD fail on 9fb96f1d6. Tests marked CONTROL pass on bo
 9fb96f1d6 and this PR; they pin what must NOT move (every other domain, the strict
 gate's own bound, a real loss staying FAIL). The module imports cleanly on the old
 code on purpose — new names are read with ``getattr`` — so the controls can run there.
+
+RSI PR-3a registered weather-venue-bar-v2 (events, not cells, as the scoring unit) and
+made it the bar in force, so ``BAR`` below is v2. v1 is kept unchanged as the
+registration its archived digest resolves to, and is pinned whole on its own. The
+tests in the "weather-venue-bar-v2" section fail on 1c9bdcadc (PR-2's head).
 """
 
 from __future__ import annotations
@@ -47,6 +52,8 @@ from sibyl.research.tournament import (
 )
 
 BAR = getattr(T, "WEATHER_PROMOTION_BAR", None)
+BAR_V1 = getattr(T, "WEATHER_PROMOTION_BAR_V1", None)
+BAR_V2 = getattr(T, "WEATHER_PROMOTION_BAR_V2", None)
 T0 = datetime(2026, 9, 1, 12, tzinfo=UTC)
 B = 0.70
 #: The map's probe A: inside the old 0.003 streak margin, outside the 0.02 strict one.
@@ -614,7 +621,7 @@ def test_the_archived_bar_names_its_version(tmp_path, archive):
             "dsr_floor": 0.6,
             "streak_required": 4,
             "ic_delta_required": 0.02,
-            "bar_version": "weather-venue-bar-v1",
+            "bar_version": "weather-venue-bar-v2",
             "bar_digest": _expected_digest(BAR),
             "streak_ic_delta": 0.02,
             "min_pred_std": 0.05,
@@ -645,7 +652,7 @@ def test_archived_thresholds_are_the_values_in_force(tmp_path):
 def test_one_value_feeds_every_gate():
     """Literals, not a second reference to the bar: a moved field must fail here."""
     t = WeatherTournament()
-    assert BAR.version == "weather-venue-bar-v1"
+    assert BAR.version == "weather-venue-bar-v2"
     assert BAR.ic_delta == 0.02
     assert t.promotion_ic_delta == 0.02
     assert WeatherTournament.AUTO_PROMOTE_IC_DELTA_REQUIRED == 0.02
@@ -709,8 +716,9 @@ def test_the_registered_bar_is_pinned_whole():
     in place. Every other test derives its expected digest from BAR itself, so an
     in-place text edit — "not evidence of edge" -> "evidence of edge", "refused" ->
     "allowed" — kept every test green (the independent sweep's WB10-WB13 survived).
-    Changing ANY value below means registering a new version, not editing this one."""
-    assert dataclasses.asdict(BAR) == {
+    Changing ANY value below means registering a new version, not editing this one.
+    (This pins v1, which RSI PR-3a superseded and kept; v2 is pinned below.)"""
+    assert dataclasses.asdict(BAR_V1) == {
         "version": "weather-venue-bar-v1",
         "ic_delta": 0.02,
         "streak_required": 4,
@@ -728,6 +736,66 @@ def test_the_registered_bar_is_pinned_whole():
         ),
         "paired_gate": "absent: shadow promotion refused until RSI PR-3b",
     }
+
+
+# ── weather-venue-bar-v2 (RSI PR-3a) ──────────────────────────────────────────────
+
+#: The digests archived verdicts carry, each computed once from its registration (v1's
+#: from 1c9bdcadc's WEATHER_PROMOTION_BAR). An archived key must keep resolving to its
+#: bar, so neither may move.
+V1_DIGEST = "fa1e94924bef48d7"
+V2_DIGEST = "d21713fb6c196f80"
+
+
+def test_bar_v2_is_pinned_whole():
+    """v2's registration, whole. As for v1: changing any value below means registering
+    a new version, not editing this one."""
+    assert dataclasses.asdict(BAR_V2) == {
+        "version": "weather-venue-bar-v2",
+        "ic_delta": 0.02,
+        "streak_required": 4,
+        "dsr_floor": 0.6,
+        "min_pred_std": 0.05,
+        "fallback_baseline_ic": None,
+        "basis": (
+            "ic = 1 - event-weighted mean cell Brier vs venue verdict; n_observations = events; "
+            "bar = mean ic of the single venue-scored baseline"
+        ),
+        "edge_claim": "beats_incumbent_only: not evidence of edge over the venue",
+        "anchor": (
+            "not M4-countable: ADR-026 'The four preconditions (R1-R4)' voids it until "
+            "weather R2 PASS; R2 is measured by docs/adr/026-r2-weather.sql (scorecard row: "
+            "#2318)"
+        ),
+        "paired_gate": "absent: shadow promotion refused until RSI PR-3b",
+    }
+
+
+def test_bar_v2_is_v1_with_the_event_basis_and_is_in_force():
+    """Only the version and the basis moved; every threshold and label is v1's. v1's
+    digest is still the one its archived verdicts carry, v2's is new, and v2 is the bar
+    every weather gate reads."""
+    names = [f.name for f in dataclasses.fields(BAR_V2)]
+    assert {n for n in names if getattr(BAR_V1, n) != getattr(BAR_V2, n)} == {"version", "basis"}
+    assert BAR_V1.digest() == V1_DIGEST
+    assert BAR_V2.digest() == V2_DIGEST != V1_DIGEST
+    assert T.WEATHER_PROMOTION_BAR is BAR_V2
+    assert WeatherTournament.PROMOTION_BAR is BAR_V2
+    assert WeatherTournament().PROMOTION_BAR is BAR_V2
+
+
+def test_archived_verdicts_carry_the_v2_digest(tmp_path, archive):
+    """Real path, ``auto_promote_eligible`` -> ``record_verdict``: the challenger's and the
+    baseline's rows name v2 and end their idempotency key with v2's digest, so a v2
+    verdict is a new row beside any v1 verdict for the same subject."""
+    t = _tour(tmp_path, [B] * 4, REAL_LOSS)
+    t.auto_promote_eligible(t.compute_leaderboard(), _RegistrySpy(), _verdict_db=object())
+    for name in ("wx_chal", "weather_v2_baseline"):
+        row = _row(archive, name)
+        assert row["bar"]["bar_version"] == "weather-venue-bar-v2"
+        assert row["bar"]["bar_digest"] == V2_DIGEST
+        assert row["idempotency_key"].endswith(f"|bar:{V2_DIGEST}")
+        assert V1_DIGEST not in row["idempotency_key"]
 
 
 def test_the_baseline_row_is_archived_insufficient_not_fail(tmp_path, archive):
